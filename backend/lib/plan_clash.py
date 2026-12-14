@@ -1258,7 +1258,9 @@ def _floors_problem(rg: Optional[dict]) -> Optional[str]:
     if not rg:
         return "no registration stored on the row"
     if rg.get("usable") is not True:
-        return "the registration is not usable: " + str(rg.get("refused") or rg.get("why_not") or "refused")
+        return ("the registration is not usable: " + str(rg.get("refused") or rg.get("why_not") or
+                "the shared offset rule (plan_sheet.register_offset) refused it: no single confident "
+                "best peak, or under the anchor-fraction / margin floors"))
     c = conf.confidence(rg, rg.get("corners_arch") or 0, rg.get("corners_other") or 0)
     if not c["confident"]:
         return ("the registration does not meet the confidence floors: " + "; ".join(c["reasons"])

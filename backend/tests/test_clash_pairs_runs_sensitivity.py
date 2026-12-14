@@ -259,5 +259,35 @@ class ReviewQueueDoesNotDuplicate(unittest.TestCase):
         self.assertEqual(len({i["_id"] for i in ia}), len(ia))
 
 
+class FIXTURE_WrongPairOnTheRealDrawings(unittest.TestCase):
+    """FIXTURE (588 drawings; skipped without them). S-104 (4TH FLOOR FRAMING PLAN) registered to A-102
+    (THIRD FLOOR PLAN): measured 2026-12-14, the shared rule calls this wrong pair USABLE (margin 1.60,
+    anchor fraction 0.136; 24 of the 30 wrong S x A pairs on the filed set register usable). The gate
+    refuses it by the printed titles."""
+
+    def test_a_wrong_floor_registers_usable_and_the_gate_refuses_it(self):
+        from lib import plan_sheet as PS
+        from lib.plan_page import PlanPage
+        B = [{"page_id": "s104", "sheet_number": "S-104.00", "sheet_title": "4TH FLOOR FRAMING PLAN",
+              "file_name": "ST - 7.29.26.pdf", "file_id": "f-st", "page_number": 8},
+             {"page_id": "a102", "sheet_number": "A-102.00", "sheet_title": "THIRD FLOOR PLAN",
+              "file_name": "AR - 3.28.25.pdf", "file_id": "f-ar", "page_number": 13}]
+        sh = []
+        for b in B:
+            pg = PlanPage(str(require_pdf(b["file_name"])), b["page_number"])
+            try:
+                sh.append(PS.load_sheet(pg))
+            finally:
+                pg.close()
+        reg = PS.register_offset(sh[1], sh[0])
+        self.assertTrue(reg["usable"], "the premise: registration confirms the wrong floor")
+        rg = dict(reg, wall_share_best=0.7, wall_share_second=0.2, wall_check=True)   # give the S check its pass
+        row = {"element": "shear_wall", "track": "filed", "level": "FLOOR_4", "registration": rg,
+               "s_sheet": B[0], "a_sheet": B[1]}
+        g = C.pair_gate([row], [], B)
+        self.assertEqual(g["structure"], [])
+        self.assertIn("not the same floor", g["refused"][0]["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()
