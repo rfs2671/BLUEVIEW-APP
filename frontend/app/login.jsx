@@ -47,7 +47,7 @@ export default function LoginScreen() {
   const { colors, isDark } = useTheme();
   const s = buildStyles(colors, isDark);
   const router = useRouter();
-  const { login, isAuthenticated, isLoading: authLoading, siteMode, user } = useAuth();
+  const { login, isAuthenticated, isLoading: authLoading, siteMode, user, sessionNotice, clearSessionNotice } = useAuth();
   const toast = useToast();
 
   const [email, setEmail] = useState('');
@@ -205,6 +205,7 @@ export default function LoginScreen() {
   };
 
   const finishLogin = (userData) => {
+    if (clearSessionNotice) clearSessionNotice();
     const dest = getRedirectPath(userData);
 
     if (userData.site_mode) {
@@ -363,6 +364,9 @@ export default function LoginScreen() {
                     />
                   </View>
 
+                  {!error && sessionNotice === 'expired' ? (
+                    <Text style={s.errorText} accessibilityLiveRegion="polite">{t('sessionExpired')}</Text>
+                  ) : null}
                   {error ? (
                     <Text style={s.errorText}>{error}</Text>
                   ) : null}

@@ -63,7 +63,7 @@ const S = load('sessionSurvival.js');
 const {
   decodeJwtPayload, tokenExpiresAtMs, isTokenExpired,
   REFRESHED_TOKEN_HEADER, refreshedTokenFrom,
-  KEEP, VERIFY, REJECTED, unauthorizedVerdict,
+  KEEP, VERIFY, REJECTED, EXPIRED, unauthorizedVerdict, isSiteDeviceToken,
 } = S;
 
 {
@@ -173,6 +173,29 @@ console.log('\n── an expired token is never destroyed ──');
     'a token we cannot date is corroborated, not assumed dead and not '
     + 'assumed alive',
   );
+}
+
+console.log('\n── a PERSON whose session ran out goes back to sign-in ──');
+{
+  const SUPER_DEAD = jwtOf({ sub: 'u1', role: 'superintendent', site_mode: false, exp: (NOW - HOUR) / 1000 });
+  const SUPER_LIVE = jwtOf({ sub: 'u1', role: 'superintendent', site_mode: false, exp: (NOW + HOUR) / 1000 });
+  const DEVICE_ROLE_DEAD = jwtOf({ sub: 'd2', role: 'site_device', exp: (NOW - HOUR) / 1000 });
+  eq(
+    unauthorizedVerdict({ url: '/api/logbooks/project/p1/daily-jobsite/late-arrivals', token: SUPER_DEAD, nowMs: NOW }),
+    EXPIRED,
+    'THE SUPERINTENDENT, 2026-12-14. 388 saves refused "Token expired" in three hours while the '
+    + 'screen looked signed in. A person knows their password: send them to sign in',
+  );
+  eq(unauthorizedVerdict({ url: '/api/auth/me', token: SUPER_DEAD, nowMs: NOW }), EXPIRED,
+    'the identity endpoint says the same for a person');
+  eq(unauthorizedVerdict({ url: '/api/logbooks', token: SUPER_LIVE, nowMs: NOW }), VERIFY,
+    'a person whose token is still live is corroborated as before, not signed out');
+  eq(unauthorizedVerdict({ url: '/api/logbooks', token: DEVICE_ROLE_DEAD, nowMs: NOW }), KEEP,
+    'a tablet known by its role alone still keeps its cache');
+  eq(isSiteDeviceToken(DEAD), true, 'site_mode marks a tablet');
+  eq(isSiteDeviceToken(SUPER_DEAD), false, 'a superintendent is not a tablet');
+  eq(isSiteDeviceToken('garbage'), true,
+    'A TOKEN THAT WILL NOT READ IS TREATED AS A TABLET: "I cannot tell" keeps the safe behaviour');
 }
 
 // ── Adopting the re-issued token ───────────────────────────────────────────

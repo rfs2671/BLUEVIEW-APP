@@ -4,7 +4,7 @@ import { clearAllCpProfiles } from './cpProfileCache';
 import { clearAccountQueues } from './accountQueues';
 import Constants from 'expo-constants';
 import {
-  refreshedTokenFrom, unauthorizedVerdict, KEEP, VERIFY, REJECTED,
+  refreshedTokenFrom, unauthorizedVerdict, KEEP, EXPIRED, VERIFY, REJECTED,
 } from './sessionSurvival';
 
 // The NATIVE build's version, which is what eligibility for an OTA is keyed on.
@@ -310,6 +310,22 @@ const endSession = async () => {
 };
 
 /**
+ * A PERSON'S SESSION RAN OUT. Back to sign-in, WITHOUT emptying the queues:
+ * a log typed while the token was dead is waiting in them, and every queued
+ * item carries its owner (accountQueues.ownerOfToken), so it is sent when
+ * the same person signs back in and dropped for anyone else. Signer profiles
+ * still go, as at every logout (a signature must never cross accounts).
+ */
+export const expireSession = async () => {
+  try { await removeToken(); } catch (_e) { /* best effort */ }
+  try { await removeStoredUser(); } catch (_e) { /* best effort */ }
+  try { await clearAllCpProfiles(); } catch (_e) { /* best effort */ }
+  try {
+    if (_onAuthRejected) _onAuthRejected('expired');
+  } catch (_e) { /* the sign-out must complete even if a listener throws */ }
+};
+
+/**
  * ONE 401 IS NOT A VERDICT — see sessionSurvival.js for why this is not the
  * one-liner it used to be. In short: /api/projects/{id}/dropbox-files answers
  * 401 "No refresh token. Please reconnect Dropbox." That is a statement about
@@ -327,6 +343,7 @@ export const handleUnauthorized = async (error) => {
     const verdict = unauthorizedVerdict({ url, token });
 
     if (verdict === KEEP) return;
+    if (verdict === EXPIRED) { await expireSession(); return; }
     if (verdict === REJECTED) { await endSession(); return; }
 
     if (verdict === VERIFY) {

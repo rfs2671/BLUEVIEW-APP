@@ -245,6 +245,7 @@ export default {
     back: 'Usar otro correo electrónico',
     failed: 'No se completó el inicio de sesión. Inténtelo de nuevo.',
     failedTitle: 'Falló el inicio de sesión',
+    sessionExpired: 'Su sesión expiró. Inicie sesión de nuevo: lo que aún no había enviado sigue en este teléfono y se enviará.',
     role_admin: 'Administrador',
     role_pm: 'Gerente de proyecto',
     role_cp: 'Persona competente',
