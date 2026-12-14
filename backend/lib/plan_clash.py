@@ -123,7 +123,7 @@ import math
 import re
 from collections import defaultdict
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_registration as reg
 from lib.plan_sheet import PT_PER_INCH
@@ -910,7 +910,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                 fid = _flag_id(KIND_STACK, f["track"], key[1], f["label"])
                 out_list.append(_numbered(
                     dict(base, flag_id=_flag_id(KIND_TOLERANCE, fid) if tolerance else fid,
-                         stacks=part, counts={"stacks": len(part)}), part, None))
+                         stacks=part, counts={"stacks": len(part), "runs": 0, "risers": len(part)}), part, None))
     flags.sort(key=_flag_order)
     incons.sort(key=_flag_order)
     tol_items.sort(key=_flag_order)
@@ -956,8 +956,68 @@ def _inconsistency(f: dict, prow: dict, e: dict, info: dict, mine: Sequence[dict
                 "in_hold_down_zone": sum(1 for p in pieces if p["hold_down_end"])})
 
 
+#: pieces whose ends are within this (display pt) are one connected drawing; 0.5 pt is a third of
+#: an inch, under any real gap between two pipes and over the rounding of a drawn joint
+JOIN_PT = 0.5
+#: a connected group of CURVED pieces no larger than this across is a riser's circle seen from above,
+#: not a run of pipe (a stack circle is about 3 in across; 8 in leaves room for a fitting around it)
+RISER_MAX_IN = 8.0
+
+
+def components(pieces: Sequence[dict], join_pt: float = JOIN_PT) -> List[List[dict]]:
+    """The pieces as connected drawings: two pieces are joined when any part of one lies within
+    join_pt of the other (path to path). A riser circle drawn as eight arcs is ONE component."""
+    n = len(pieces)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    pts_ = [p["points"] for p in pieces]
+    boxes = [(min(q[0] for q in ps), min(q[1] for q in ps), max(q[0] for q in ps), max(q[1] for q in ps))
+             for ps in pts_]
+
+    def touch(i, j):
+        a, b = boxes[i], boxes[j]
+        if a[0] > b[2] + join_pt or b[0] > a[2] + join_pt or a[1] > b[3] + join_pt or b[1] > a[3] + join_pt:
+            return False
+        for u, v in zip(pts_[i], pts_[i][1:] or pts_[i]):
+            for x, y in zip(pts_[j], pts_[j][1:] or pts_[j]):
+                if segs_intersect(u, v, x, y) or min(
+                        point_seg_dist(u, x, y), point_seg_dist(v, x, y),
+                        point_seg_dist(x, u, v), point_seg_dist(y, u, v)) <= join_pt:
+                    return True
+        return False
+    for i in range(n):
+        for j in range(i + 1, n):
+            if find(i) != find(j) and touch(i, j):
+                parent[find(i)] = find(j)
+    groups: Dict[int, List[dict]] = defaultdict(list)
+    for i in range(n):
+        groups[find(i)].append(pieces[i])
+    return list(groups.values())
+
+
+def is_riser(comp: Sequence[dict], max_in: float = RISER_MAX_IN) -> bool:
+    if any(p["piece"] != "curved" for p in comp):
+        return False
+    xs = [q[0] for p in comp for q in p["points"]]
+    ys = [q[1] for p in comp for q in p["points"]]
+    return inches(max(max(xs) - min(xs), max(ys) - min(ys))) <= max_in
+
+
+def run_riser_counts(pieces: Sequence[dict]) -> Dict[str, int]:
+    """{"runs", "risers"}: connected horizontal runs of pipe and riser circles among the pieces,
+    beside the piece count (8 curved pieces round one riser are 1 riser, not 8 pipes)."""
+    comps = components(pieces)
+    risers = sum(1 for c in comps if is_riser(c))
+    return {"runs": len(comps) - risers, "risers": risers}
+
+
 def _counts(pieces: Sequence[dict], tol_in: float) -> dict:
-    return {"pieces": len(pieces),
+    return {**run_riser_counts(pieces), "pieces": len(pieces),
             "straight": sum(1 for p in pieces if p["piece"] == "straight"),
             "curved": sum(1 for p in pieces if p["piece"] == "curved"),
             "in_hold_down_zone": sum(1 for p in pieces if p["hold_down_end"]),
@@ -1076,11 +1136,490 @@ def rows_for_store(result: Dict[str, Any], *, project_id: str,
                   + list(result.get("not_checked") or []))]
 
 
+SIGMA_K = 3.0
+SIGMA_RULE = "3 x sqrt(rms_in(P->A)^2 + rms_in(S->A)^2)"
+
+
+def sigma_bound(residual: Optional[dict], k: float = SIGMA_K) -> Optional[float]:
+    """The statistical bound on an entry's registration error: k sigma of the two registrations'
+    rms residuals, independent, in quadrature (Roy, 2026-10-30: about 1.1 in on SW 1). None when
+    either rms is not on the entry."""
+    if not residual:
+        return None
+    pr, sr = residual.get("p_to_a_rms_in"), residual.get("s_to_a_rms_in")
+    if pr is None or sr is None:
+        return None
+    return round(k * math.hypot(float(pr), float(sr)), 3)
+
+
+def sensitivity(result: Dict[str, Any], k: float = SIGMA_K) -> Dict[str, Any]:
+    """A SENSITIVITY LINE ONLY (Roy 2026-10-30, 2026-12-14): how many flags would remain if the
+    tolerance were k sigma of the registration residual instead of the worst anchor. The ruling
+    stays the worst case; nothing here moves an item. Entries (a drawn piece, a stack) are the
+    unit that moves; an item is a flag while it keeps one. An entry whose rms is not on the row
+    keeps the status it has."""
+    def key(it):
+        return (it.get("track"), it.get("level"), (it.get("frame") or {}).get("label"),
+                it.get("of_kind") or it["kind"], (it.get("plumbing") or {}).get("sheet_number"),
+                it.get("system"))
+    groups: Dict[Tuple, Dict[str, int]] = {}
+    ent = {"flag_entries": 0, "tolerance_entries": 0, "flag_to_tolerance": 0, "tolerance_to_flag": 0,
+           "no_rms": 0}
+    for lst, was_flag in (("flags", True), ("within_tolerance", False)):
+        for it in result.get(lst) or []:
+            g = groups.setdefault(key(it), {"now": 0, "at_k": 0})
+            for e in (it.get("pieces") or it.get("stacks") or []):
+                ent["flag_entries" if was_flag else "tolerance_entries"] += 1
+                b = sigma_bound(e.get("residual", it.get("residual")), k)
+                is_flag = was_flag if b is None else e["overlap_in"] >= b
+                if b is None:
+                    ent["no_rms"] += 1
+                g["now"] += was_flag
+                g["at_k"] += is_flag
+                ent["flag_to_tolerance"] += was_flag and not is_flag
+                ent["tolerance_to_flag"] += (not was_flag) and is_flag
+    items_now = sum(1 for g in groups.values() if g["now"])
+    items_k = sum(1 for g in groups.values() if g["at_k"])
+    flips = sum(1 for g in groups.values() if g["at_k"] and not g["now"])
+    entries_k = ent["flag_entries"] - ent["flag_to_tolerance"] + ent["tolerance_to_flag"]
+    return {"rule": SIGMA_RULE, "k": k, "ruling": "worst case: max_in(P->A) + max_in(S->A); this line moves nothing",
+            "flag_items_worst_case": items_now, "flag_items_at_k_sigma": items_k,
+            "tolerance_items_that_would_flip_to_flags": flips,
+            "flag_entries_worst_case": ent["flag_entries"], "flag_entries_at_k_sigma": entries_k,
+            "tolerance_entries_that_would_flip_to_flags": ent["tolerance_to_flag"],
+            "flag_entries_that_would_become_tolerance": ent["flag_to_tolerance"],
+            "entries_without_rms": ent["no_rms"],
+            "text": (f"At {k:g}-sigma of the registration residual ({SIGMA_RULE}) instead of the worst "
+                     f"anchor, {items_k} of the places would stay flags ({items_now} now) and "
+                     f"{flips} within-tolerance items would flip to flags; by drawn piece or stack, "
+                     f"{entries_k} stay flags ({ent['flag_entries']} now), "
+                     f"{ent['tolerance_to_flag']} of {ent['tolerance_entries']} within-tolerance entries "
+                     f"flip. The ruling stays the worst case; nothing is dropped.")}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 5. WHICH SHEETS BELONG TOGETHER: the pair gate (lane CLASH, 2026-12-14)
+# ══════════════════════════════════════════════════════════════════════════
+#
+# follow_ups/STWINDOW/DIAG_REPORT.md: the registration rule "confirmed" 28 of 30
+# deliberately WRONG structure-to-architecture sheet pairs on 588 (Wilson 95%
+# [0.79, 0.98]). What registers is the sheet frame and title block, which every
+# floor of a set shares, so a registration that passes is NOT evidence that two
+# sheets are the same floor. plan_structural.pair_by_level and
+# plan_stacks.pair_by_title_level already pair by printed title level and the
+# set-wide series offset; this gate makes clash say so for itself, from the rows
+# it is handed, instead of trusting that they were paired that way:
+#
+#   * the S sheet, the A sheet and (for a P row) the P sheet must each PRINT
+#     one level in their title, and it must be the same level. The P sheet's
+#     title is not on its rows, so the caller hands in the track's index
+#     `pages` (page_id -> sheet_title); a P sheet the index does not know
+#     cannot be shown to belong and is refused
+#   * the pair's sheet-number offset (S index - A index; P index - A index)
+#     must be the one more than half of its track's pairs hold
+#   * the registration must carry the confidence floors the shared rule sets
+#     (plan_registration_confidence: anchor fraction and margin), RE-READ here
+#     from the row, failing closed on a stored row that lacks the corner counts
+#     (a pass from before the floors: "run the pass again")
+#   * an S pair must also pass its own independent check, the wall check
+#     (plan_structural.wall_check: the walls stand on the architect's walls and
+#     the runner-up peak does not do as well). No such check exists for a P
+#     pair: it rests on its printed title level and offset, and says so
+#
+# GRID-LINE LABELS were considered as a second independent check and are NOT
+# used: a stacked building prints the same grid on every floor, so matching
+# labels would confirm the building and still not the floor (the same reason
+# registration cannot). Floor identity is the printed title, nothing else.
+#
+# A pair that fails any part is REFUSED BY NAME (one not_checked entry per pair
+# with the reason and the number of rows it held back): its rows never reach
+# `check`, so a wrong pair makes neither a flag nor a "within tolerance" item.
+
+_PLAN_SHEET = re.compile(r"^([A-Z])-(\d)(\d\d)(?:\.(\d\d))?$")
+PAIR_BASIS_P = ("printed title level (P, A) and series offset; no independent drawing check exists "
+                "for a P->A pair: the registration only places it")
+PAIR_BASIS_S = ("printed title level (S, A) and series offset; independent wall check: the S walls "
+                "stand on the A walls and the runner-up peak does not")
+
+
+def _majority(values: Sequence[Any]) -> Any:
+    n = len(values)
+    counts: Dict[Any, int] = defaultdict(int)
+    for v in values:
+        counts[v] += 1
+    return next((k for k, c in counts.items() if 2 * c > n), None)
+
+
+def _floors_problem(rg: Optional[dict]) -> Optional[str]:
+    """Why a stored registration view does not meet the shared confidence floors; None when it does.
+    Re-reads plan_registration_confidence.confidence on the row's own numbers (never a copy of its
+    thresholds); an unmeasurable fraction or margin fails closed."""
+    from lib import plan_registration_confidence as conf
+    if not rg:
+        return "no registration stored on the row"
+    if rg.get("usable") is not True:
+        return "the registration is not usable: " + str(rg.get("refused") or rg.get("why_not") or "refused")
+    c = conf.confidence(rg, rg.get("corners_arch") or 0, rg.get("corners_other") or 0)
+    if not c["confident"]:
+        return ("the registration does not meet the confidence floors: " + "; ".join(c["reasons"])
+                + " (a row stored before the floors carries no corner counts: run the pass again)")
+    return None
+
+
+def _wall_problem(rg: Optional[dict]) -> Optional[str]:
+    """The S pair's independent check, from the numbers its row stores."""
+    rg = rg or {}
+    best, second = rg.get("wall_share_best"), rg.get("wall_share_second")
+    if rg.get("wall_check") is False:
+        return "the wall check failed: the S walls do not choose this offset"
+    if best is None or second is None:
+        return "the wall check is not on the row (its independent check cannot be shown)"
+    if not second < best:
+        return (f"the wall check does not choose the offset: {best:.1%} of the S wall length on A walls "
+                f"at it, {second:.1%} at the runner-up peak")
+    return None
+
+
+def _index_by_page(pages: Iterable[dict]) -> Dict[str, dict]:
+    return {str(p.get("page_id")): p for p in pages or [] if p.get("page_id")}
+
+
+def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict]) -> Dict[str, Any]:
+    """{"structure", "plumbing", "refused", "basis"}: the rows whose pair is shown by printed
+    level and title, the not_checked entries for the pairs that are not, and for each kept (track,
+    A page id) the evidence. See the section comment."""
+    from lib.plan_structural import plan_index, title_level
+    idx = _index_by_page(pages)
+    structure, plumbing = list(structure), list(plumbing)
+    refused: List[dict] = []
+
+    def title_of(ref: Optional[dict]) -> Optional[str]:
+        ref = ref or {}
+        t = ref.get("sheet_title")
+        if t is None:
+            t = (idx.get(str(ref.get("page_id"))) or {}).get("sheet_title")
+        return t
+
+    # ── S pairs: one decision per (track, S page, A page) ──────────────────
+    spairs: Dict[Tuple, dict] = {}
+    for r in structure:
+        if r.get("element") not in FRAME_ELEMENTS and r.get("element") != "hold_down":
+            continue
+        s, a = r.get("s_sheet") or {}, r.get("a_sheet") or {}
+        k = (r.get("track"), str(s.get("page_id")), str(a.get("page_id")))
+        d = spairs.setdefault(k, {"rows": [], "s": s, "a": a, "reg": r.get("registration"),
+                                  "row_level": r.get("level")})
+        d["rows"].append(r)
+    for k, d in spairs.items():
+        s, a = d["s"], d["a"]
+        sl, al = title_level(title_of(s)), title_level(title_of(a))
+        why = None
+        if sl is None:
+            why = f"{s.get('sheet_number')}'s printed title {title_of(s)!r} does not name one level"
+        elif al is None:
+            why = f"{a.get('sheet_number')}'s printed title {title_of(a)!r} does not name one level"
+        elif sl != al:
+            why = (f"{s.get('sheet_number')} prints {sl} ({title_of(s)!r}) and {a.get('sheet_number')} "
+                   f"prints {al} ({title_of(a)!r}): not the same floor, whatever the registration says")
+        elif d["row_level"] not in (None, sl):
+            why = f"the row says {d['row_level']} but both titles print {sl}"
+        d.update(level=sl, why=why)
+    for track in {k[0] for k in spairs}:
+        ok = [(k, d) for k, d in spairs.items() if k[0] == track and d["why"] is None]
+        offs = {}
+        for k, d in ok:
+            i, j = plan_index(d["s"].get("sheet_number")), plan_index(d["a"].get("sheet_number"))
+            offs[k] = (i[1] - j[1]) if i and j else None
+        majority = _majority([v for v in offs.values()])
+        for k, d in ok:
+            if offs[k] is None:
+                d["why"] = (f"{d['s'].get('sheet_number')} or {d['a'].get('sheet_number')} is not a "
+                            "numbered plan sheet: the series offset cannot be read")
+            elif majority is None:
+                d["why"] = "the track's S/A pairs state no one series offset"
+            elif offs[k] != majority:
+                d["why"] = (f"{d['s'].get('sheet_number')} pairs with {d['a'].get('sheet_number')} at "
+                            f"{offs[k]:+d} in the series; the track's offset is {majority:+d}")
+            d["offset"] = offs[k]
+    for k, d in spairs.items():
+        if d["why"] is None:
+            d["why"] = _floors_problem(d["reg"]) or _wall_problem(d["reg"])
+        if d["why"]:
+            refused.append(_not_checked(
+                "structure pair", f"{d['s'].get('sheet_number')} on {d['a'].get('sheet_number')}", k[0],
+                d.get("level"), _sheet(d["a"]), "the pair is not shown to be one floor: " + d["why"],
+                rows_held_back=len(d["rows"]), basis="refused"))
+    bad_s = {k for k, d in spairs.items() if d["why"]}
+    keep_s = [r for r in structure
+              if (r.get("track"), str((r.get("s_sheet") or {}).get("page_id")),
+                  str((r.get("a_sheet") or {}).get("page_id"))) not in bad_s]
+
+    # ── P pairs: one decision per (track, P page, A page) ──────────────────
+    ppairs: Dict[Tuple, dict] = {}
+    for r in plumbing:
+        if r.get("record_type") not in ("pipe_segments", "stack") or r.get("level") == BELOW_SLAB_LEVEL:
+            continue
+        placed = (r.get("segments") is not None or r.get("curves") is not None
+                  if r["record_type"] == "pipe_segments" else bool(r.get("footprint_arch")))
+        if not placed:
+            continue                       # already not checked by `check`, with its own reason
+        a = r.get("a_sheet") or {}
+        k = (r.get("track"), str(r.get("plumbing_page_id")), str(a.get("page_id") or r.get("arch_page_id")))
+        d = ppairs.setdefault(k, {"rows": [], "a": a, "p_sheet": r.get("plumbing_sheet"), "reg": None})
+        d["rows"].append(r)
+        if d["reg"] is None:
+            d["reg"] = r.get("registration")
+    for k, d in ppairs.items():
+        a = d["a"]
+        pp = idx.get(k[1]) or {}
+        ptitle = pp.get("sheet_title")
+        pl, al = title_level(ptitle), title_level(title_of(a))
+        why = None
+        if not pp:
+            why = f"{d['p_sheet']} is not in the track's index: its printed title cannot be read"
+        elif pl is None:
+            why = f"{d['p_sheet']}'s printed title {ptitle!r} does not name one level"
+        elif al is None:
+            why = f"{a.get('sheet_number')}'s printed title {title_of(a)!r} does not name one level"
+        elif pl != al:
+            why = (f"{d['p_sheet']} prints {pl} ({ptitle!r}) and {a.get('sheet_number')} prints {al} "
+                   f"({title_of(a)!r}): not the same floor, whatever the registration says")
+        d.update(level=pl, why=why, p_title=ptitle)
+    def p_series(d):
+        m = _PLAN_SHEET.match(str(d["p_sheet"] or "").strip().upper())
+        return m.group(2) if m else None
+    for track, digit in {(k[0], p_series(d)) for k, d in ppairs.items()}:
+        ok = [(k, d) for k, d in ppairs.items()
+              if k[0] == track and d["why"] is None and p_series(d) == digit]
+        offs = {}
+        for k, d in ok:
+            i, j = plan_index(d["p_sheet"], digit or "2"), plan_index(d["a"].get("sheet_number"))
+            offs[k] = (i[1] - j[1]) if i and j else None
+        majority = _majority(list(offs.values()))
+        for k, d in ok:
+            if offs[k] is None:
+                d["why"] = (f"{d['p_sheet']} or {d['a'].get('sheet_number')} is not a numbered plan sheet: "
+                            "the series offset cannot be read")
+            elif majority is None:
+                d["why"] = "the track's P/A pairs state no one series offset"
+            elif offs[k] != majority:
+                d["why"] = (f"{d['p_sheet']} pairs with {d['a'].get('sheet_number')} at {offs[k]:+d} in "
+                            f"the series; the track's offset is {majority:+d}")
+    for k, d in ppairs.items():
+        if d["why"] is None:
+            d["why"] = _floors_problem(d["reg"])
+        if d["why"]:
+            refused.append(_not_checked(
+                "plumbing pair", f"{d['p_sheet']} on {d['a'].get('sheet_number')}", k[0], d.get("level"),
+                _sheet(d["a"]), "the pair is not shown to be one floor: " + d["why"],
+                rows_held_back=len(d["rows"]), plumbing_sheet=d["p_sheet"], basis="refused"))
+    bad_p = {k for k, d in ppairs.items() if d["why"]}
+    keep_p = []
+    for r in plumbing:
+        a = r.get("a_sheet") or {}
+        k = (r.get("track"), str(r.get("plumbing_page_id")), str(a.get("page_id") or r.get("arch_page_id")))
+        if k not in bad_p:
+            keep_p.append(r)
+    basis: Dict[Tuple, dict] = {}
+    for k, d in spairs.items():
+        if not d["why"]:
+            b = basis.setdefault((k[0], k[2]), {"level": d["level"], "a": f"{d['a'].get('sheet_number')} "
+                                 f"{title_of(d['a'])!r}", "p": []})
+            b["s"] = f"{d['s'].get('sheet_number')} {title_of(d['s'])!r}"
+            b["s_basis"] = PAIR_BASIS_S
+    for k, d in ppairs.items():
+        if not d["why"]:
+            b = basis.setdefault((k[0], k[2]), {"level": d["level"], "a": f"{d['a'].get('sheet_number')} "
+                                 f"{title_of(d['a'])!r}", "p": []})
+            b["p"].append(f"{d['p_sheet']} {d['p_title']!r}")
+            b["p_basis"] = PAIR_BASIS_P
+    return {"structure": keep_s, "plumbing": keep_p, "refused": refused, "basis": basis}
+
+
+def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
+                tol_in: float = TOL_IN) -> Dict[str, Any]:
+    """THE ENTRY POINT THE ROUTE AND THE PASS USE: `pair_gate`, then `check` on what it kept.
+    Every refused pair is a not_checked entry; every flag and tolerance item carries the
+    evidence its pair rests on (`pair_basis`). `check` alone does not look at titles."""
+    g = pair_gate(structure, plumbing, pages)
+    res = check(g["structure"], g["plumbing"], tol_in=tol_in)
+    res["not_checked"] = g["refused"] + res["not_checked"]
+    for lst in ("flags", "within_tolerance", "inconsistencies"):
+        for it in res[lst]:
+            it["pair_basis"] = g["basis"].get((it.get("track"), (it.get("a_sheet") or {}).get("page_id")))
+    res["summary"] = summarize(res["flags"], res["not_checked"], res["skipped"], res["inconsistencies"],
+                               res["within_tolerance"])
+    res["summary"]["pairs_refused"] = len(g["refused"])
+    res["summary"]["sensitivity"] = sensitivity(res)
+    res["limits"] = list(STANDING_LIMITS)
+    return res
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 6. THE LIST THE APP READS: stored rows -> the plan-clash route's JSON and workbook
+# ══════════════════════════════════════════════════════════════════════════
+#
+# The pass (server._plan_glyph_pass) runs `check_gated` while the drawings are open, because the
+# S->A residual (rms_in / max_in) is on the run's summary pairs and on no stored row, and stores
+# `pass_rows`. The route READS those rows (`route_payload`); it opens no drawing and computes no
+# geometry. Until a pass has stored them the answer is "not_ready" and says so.
+
+#: the limits clash v1 keeps, always listed, whatever the project (Roy, 2026-12-14)
+STANDING_LIMITS = [
+    {"what": "the roof", "why": "roof stacks and pipes (P-105, P-206) are placed on no plan where the "
+     "registration to the roof plan is refused, and a roof's walls are drawn below; nothing on the roof "
+     "is checked, and no absence of a flag there means clear"},
+    {"what": "sleeves through concrete", "why": "only plumbing against cold-formed steel shear walls and "
+     "braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for"},
+    {"what": "ducts through shear walls", "why": "mechanical duct runs are not read: only plumbing "
+     "stacks and pipes are compared with the frames"},
+    {"what": "anything with unproven height", "why": "this is a plan-view comparison: no pipe's or "
+     "frame's height is proven from the drawings, so a pipe drawn through a wall in plan may pass above or "
+     "below it. Every flag is for an engineer to look at, none is a finding"},
+]
+
+STATUS_FLAG, STATUS_WITHIN = "flag", "within_tolerance"
+ROUTE_NOT_READY = ("no clash list is stored for this project: it is computed by the glyph pass, "
+                   "which an administrator runs after the drawings are indexed")
+
+
+def _status_of(it: dict) -> str:
+    return STATUS_WITHIN if it.get("kind") == KIND_TOLERANCE else STATUS_FLAG
+
+
+def item_view(it: dict) -> Dict[str, Any]:
+    """The contract's item: {id, level, track, a, b, where, status, note}, plus the numbers behind it."""
+    kind = it.get("of_kind") or it.get("kind")
+    shown = dict(it, kind=kind)
+    d = describe(shown)
+    c = it.get("counts") or {}
+    if _status_of(it) == STATUS_WITHIN:
+        note = (f"{TOLERANCE_LABEL}: overlap {it.get('overlap_in'):g} in is smaller than the registration "
+                f"residual {it.get('residual_in'):g} in ({RESIDUAL_RULE}); {d['detail'].split(': ', 1)[-1]}")
+    else:
+        note = d["detail"]
+    if c.get("runs") is not None:
+        note += f"; {c.get('runs')} horizontal run(s) and {c.get('risers')} riser(s)"
+    return {"id": it.get("flag_id"), "level": it.get("level"), "track": it.get("track"),
+            "a": d["a"], "b": d["b"], "where": d["where"], "status": _status_of(it),
+            "label": it.get("label"), "note": note, "kind": kind, "overlap_in": it.get("overlap_in"),
+            "residual_in": it.get("residual_in"), "counts": c, "sheets": d["sheets"],
+            "pair_basis": it.get("pair_basis")}
+
+
+def pass_rows(result: Dict[str, Any], *, project_id: str, company_id: Optional[str],
+              now: datetime) -> List[dict]:
+    """What the pass stores: `rows_for_store` plus one summary row (summary, sensitivity, limits, when).
+    Replace the project's rows whole, like every other pass collection."""
+    rows = rows_for_store(result, project_id=project_id, company_id=company_id)
+    rows.append({"record_type": "clash_summary", "emit_version": EMIT_VERSION, "project_id": str(project_id),
+                 "company_id": company_id, "computed_at": now.isoformat(), "summary": result.get("summary"),
+                 "limits": STANDING_LIMITS})
+    return rows
+
+
+def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
+    """GET /api/projects/{id}/plan-clash from the stored rows (see the route contract)."""
+    rows = list(rows)
+    summ = next((r for r in rows if r.get("record_type") == "clash_summary"), None)
+    if summ is None:
+        return {"status": "not_ready", "reason": ROUTE_NOT_READY, "summary": {"flags": 0, "within_tolerance": 0},
+                "items": [], "not_checked": list(STANDING_LIMITS), "inconsistencies": []}
+    if summ.get("emit_version") != EMIT_VERSION:
+        return {"status": "not_ready", "reason": "the stored clash list is from an older version of the "
+                "check: the glyph pass must be run again", "summary": {"flags": 0, "within_tolerance": 0},
+                "items": [], "not_checked": list(STANDING_LIMITS), "inconsistencies": []}
+    flags = [r for r in rows if r.get("record_type") == "clash_flag"]
+    tol = [r for r in rows if r.get("record_type") == "clash_within_tolerance"]
+    inc = [r for r in rows if r.get("record_type") == "clash_inconsistency"]
+    nc = [r for r in rows if r.get("record_type") == "clash_not_checked"]
+    items = [item_view(r) for r in sorted(flags + tol, key=_flag_order)]
+    sm = summ.get("summary") or {}
+    out_nc = [{"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
+               "track": n.get("track"), "level": n.get("level")} for n in nc] + list(summ.get("limits") or STANDING_LIMITS)
+    return {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
+            "summary": {"flags": len(flags), "within_tolerance": len(tol),
+                        "drawing_inconsistencies": len(inc), "not_checked": len(out_nc),
+                        "sensitivity": (sm.get("sensitivity") or {}).get("text")},
+            "items": items,
+            "inconsistencies": [{"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),
+                                 "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} {r.get('level')} "
+                                          f"({r.get('track')})", "note": r.get("message") + ": " + r.get("detail", "")}
+                                for r in sorted(inc, key=_flag_order)],
+            "not_checked": out_nc}
+
+
+def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: str = "") -> bytes:
+    """The same list as a workbook: Items (flags and within tolerance), Drawing inconsistencies, Not checked."""
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Items"
+    ws.append([f"Clash list for {project_name}".strip(), "", "", "", "", "", "", ""])
+    ws.append([f"{FLAG_LABEL}; never a pass or fail. {generated}".strip()])
+    ws.append([payload.get("reason") or (payload.get("summary") or {}).get("sensitivity") or ""])
+    ws.append([])
+    head = ["Status", "Track", "Level", "Where", "A", "B", "Overlap (in)", "Residual (in)", "Note"]
+    ws.append(head)
+    for c in ws[ws.max_row]:
+        c.font = Font(bold=True)
+    for it in payload.get("items") or []:
+        ws.append([TOLERANCE_LABEL if it["status"] == STATUS_WITHIN else FLAG_LABEL, it["track"], it["level"],
+                   it["where"], it["a"], it["b"], it.get("overlap_in"), it.get("residual_in"), it["note"]])
+    w2 = wb.create_sheet("Drawing inconsistencies")
+    w2.append(["Track", "Level", "Where", "Note"])
+    for it in payload.get("inconsistencies") or []:
+        w2.append([it["track"], it["level"], it["where"], it["note"]])
+    w3 = wb.create_sheet("Not checked")
+    w3.append(["What", "Why", "Track", "Level"])
+    for n in payload.get("not_checked") or []:
+        w3.append([n["what"], n["why"], n.get("track"), n.get("level")])
+    for w in (ws, w2, w3):
+        for col, width in zip("ABCDEFGHI", (28, 30, 40, 40, 36, 36, 14, 14, 110)):
+            w.column_dimensions[col].width = width
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def structure_pass(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any], *,
+                   project_id: str, company_id: Optional[str]) -> Dict[str, Any]:
+    """plan_structural.pass_rows, run once, that ALSO hands back the rows with their S->A residuals.
+    The stored structure rows and track rows are exactly pass_rows'; `clash_input` is the same
+    rows through with_s_residuals (the run's summary pairs hold the rms_in / max_in that no stored
+    row carries), for check_gated. One structure run serves both."""
+    from lib import plan_structural as S
+    out = S.run_tracks(tracks, open_page)
+    rows: List[dict] = []
+    clash_in: List[dict] = []
+    for t, _pages in tracks:
+        res = out.get(t) or {}
+        rows += S.rows_for_store(res.get("rows") or [], project_id=project_id, company_id=company_id)
+        rows.append(S.track_row(t, res, project_id=project_id, company_id=company_id))
+        clash_in += with_s_residuals(res.get("rows") or [], (res.get("summary") or {}).get("pairs") or [])
+    return {"rows": rows, "clash_input": clash_in,
+            "by_track": {t: len((out.get(t) or {}).get("rows") or []) for t, _ in tracks}}
+
+
+async def enqueue_flags(flags: Iterable[dict], company_id: Any, project_id: Any, add) -> Dict[str, int]:
+    """Each flag to the review queue once: `add` is server._review_queue_add (a unique key per flag, so
+    a re-run finds the same item and queues nothing new). Within-tolerance items and drawing
+    inconsistencies are never queued: they are not clashes."""
+    flags = list(flags)
+    n_ok = 0
+    for d in review_items(flags, company_id, project_id, now=datetime.now().astimezone()):
+        if await add(d):
+            n_ok += 1
+    return {"flags": len(flags), "queued_or_known": n_ok}
+
+
 __all__ = [
     "EMIT_VERSION", "COLLECTION", "FLAG_LABEL", "KIND_PIPE", "KIND_HOLD_DOWN", "KIND_STACK",
     "KIND_INCONSISTENCY", "KIND_TOLERANCE", "TOLERANCE_LABEL", "RESIDUAL_RULE", "residual_for",
     "within_tolerance", "with_s_residuals", "penetration_depth", "circle_penetration", "AGREE_IN", "TOUCH_IN", "MATCH_PT", "moves_with_stack", "stack_inconsistencies", "inconsistency_message",
-    "KINDS", "FRAME_ELEMENTS", "TOL_IN", "check", "frames_by_page", "summarize", "describe", "margins_text",
+    "KINDS", "FRAME_ELEMENTS", "TOL_IN", "check", "check_gated", "pair_gate", "sensitivity", "sigma_bound", "components", "run_riser_counts", "pass_rows", "route_payload", "xlsx_bytes", "enqueue_flags", "structure_pass", "item_view", "STANDING_LIMITS", "frames_by_page", "summarize", "describe", "margins_text",
     "review_items", "rows_for_store", "point_in_poly", "seg_poly_dist", "path_poly_dist",
     "circle_relation", "segs_intersect", "bbox", "inches", "pts",
 ]

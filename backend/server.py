@@ -69251,16 +69251,37 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         # and the count gate never read it. A failure writes one marker row,
         # never sinks the pass.
         from lib import plan_structural as _structural
+        from lib import plan_clash as _clash
+        clash_input, clash_rows, clash_flags, clash_company = [], [], [], None
         if progress is not None:
             progress.server_stage("structure")
         try:
             cid = next((p.get("company_id") for _t, ps in by_track for p in ps
                         if p.get("company_id")), None)
-            structure = (await asyncio.to_thread(_structural.pass_rows, by_track, open_page,
-                                                 project_id=pid, company_id=cid))["rows"]
+            got_s = await asyncio.to_thread(_clash.structure_pass, by_track, open_page,
+                                            project_id=pid, company_id=cid)
+            structure = got_s["rows"]
+            clash_input = got_s["clash_input"]
         except Exception as e:
             logger.exception("plan structure %s failed: %r", pid, e)
             structure = [_structural.unavailable(e, datetime.now(timezone.utc), project_id=pid)]
+        # CLASH (lane CLASH, lib.plan_clash): plumbing against the frames just read, from the
+        # in-memory rows (the S->A residual is on the run's pairs, not on any stored row). Pairs
+        # are admitted only by printed title level (check_gated). Own collection; a failure
+        # writes nothing and never sinks the pass.
+        try:
+            if not clash_input:
+                raise RuntimeError("the structure step produced no rows: nothing to compare plumbing with")
+            clash_company = next((p.get("company_id") for _t, ps in by_track for p in ps
+                                  if p.get("company_id")), None)
+            clash_res = await asyncio.to_thread(
+                _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps])
+            clash_rows = _clash.pass_rows(clash_res, project_id=pid, company_id=clash_company,
+                                          now=datetime.now(timezone.utc))
+            clash_flags = clash_res["flags"]
+        except Exception as e:
+            logger.exception("plan clash %s failed: %r", pid, e)
+            clash_rows, clash_flags, clash_company = [], [], None
     # one numbering across the tracks: a row is (page_id, ordinal), and every
     # track's rows of a mechanical sheet cite that sheet's page
     for i, r in enumerate(rows):
@@ -69283,6 +69304,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["areas_written"] = await _write_area_records(pid, areas)
     summary["walls_written"] = await _write_wall_records(pid, walls)
     summary["structure_written"] = await _write_structural_rows(pid, structure)
+    summary["clash_written"] = await _write_clash_rows(pid, clash_rows)
+    summary["clash_queued"] = await _queue_clash_flags(clash_company, pid, clash_flags)
     try:
         summary["set_questions"] = await _store_set_questions(
             pid, set_questions, opening_rows, actor or "system:glyph_pass")
@@ -69951,6 +69974,38 @@ async def _write_structural_rows(project_id: str, rows: List[dict]) -> int:
     await db[COLLECTION].insert_many([dict(r, project_id=pid, ordinal=i, created_at=now)
                                       for i, r in enumerate(rows)])
     return len(rows)
+
+
+async def _write_clash_rows(project_id: str, rows: List[dict]) -> int:
+    """Replace the project's clash list with one pass's (lib.plan_clash.COLLECTION). WHOLE-PROJECT
+    REPLACE, like structure: the list is the pass's. A pass whose clash step failed passes no rows
+    and leaves the last list as it was."""
+    from lib.plan_clash import COLLECTION
+    pid = str(project_id)
+    if not rows:
+        return 0
+    await db[COLLECTION].delete_many({"project_id": pid})
+    now = datetime.now(timezone.utc)
+    await db[COLLECTION].insert_many([dict(r, project_id=pid, ordinal=i, created_at=now)
+                                      for i, r in enumerate(rows)])
+    return len(rows)
+
+
+async def _queue_clash_flags(company_id: Any, project_id: str, flags: List[dict]) -> Optional[dict]:
+    """Each flag ("flag for engineer review") to the operator's review queue once. The item key is
+    (project, the pair, where), so a re-run finds the same items and adds none. Within-tolerance
+    items and drawing inconsistencies are not queued."""
+    if not flags or not company_id:
+        return None
+    from lib import plan_clash as _clash
+
+    async def add(doc):
+        return await _review_queue_add(doc)
+    try:
+        return await _clash.enqueue_flags(flags, company_id, project_id, add)
+    except Exception as e:
+        logger.warning("plan clash %s: queue failed: %r", project_id, e)
+        return None
 
 
 async def _area_evidence(project_id: str) -> List[dict]:
@@ -87759,6 +87814,45 @@ async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_adm
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition":
                  f'attachment; filename="Levelog_takeoff_{safe}_{now:%Y-%m-%d}.xlsx"'},
+    )
+
+
+async def _clash_payload(project_id: str) -> dict:
+    """The stored clash list as the route contract's JSON. Reads the pass's rows only."""
+    from lib import plan_clash as _clash
+    rows = await db[_clash.COLLECTION].find({"project_id": str(project_id)},
+                                            {"_id": 0, "created_at": 0}).to_list(20000)
+    return _clash.route_payload(rows)
+
+
+@api_router.get("/projects/{project_id}/plan-clash",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_plan_clash(project_id: str, current_user=Depends(get_admin_user)):
+    """Plumbing against the shear walls and braced frames, as a list FOR AN ENGINEER TO REVIEW
+    (lib/plan_clash.py; never pass or fail). Read-only on what the glyph pass stored: no drawing is
+    opened here. `status` is "not_ready" until a pass has stored the list. Every item names the
+    sheets, the overlap and the registration residual behind it; `not_checked` lists what was
+    refused and the standing limits."""
+    return await _clash_payload(project_id)
+
+
+@api_router.get("/projects/{project_id}/plan-clash.xlsx",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_admin_user)):
+    """The same list as a workbook (Items, Drawing inconsistencies, Not checked)."""
+    from lib import plan_clash as _clash
+    payload = await _clash_payload(project_id)
+    project = await db.projects.find_one({"_id": to_query_id(str(project_id))}, {"name": 1})
+    now = datetime.now(timezone.utc)
+    name = str((project or {}).get("name") or "project")
+    content = await asyncio.to_thread(_clash.xlsx_bytes, payload, project_name=name,
+                                      generated=now.strftime("%Y-%m-%d %H:%M UTC"))
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition":
+                 f'attachment; filename="Levelog_clash_{safe}_{now:%Y-%m-%d}.xlsx"'},
     )
 
 

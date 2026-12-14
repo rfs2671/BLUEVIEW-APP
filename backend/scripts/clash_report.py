@@ -87,6 +87,17 @@ def _numbers(f):
             f"(rms {_n(r['p_to_a_rms_in'])} / {_n(r['s_to_a_rms_in'])})")
 
 
+def _sigma_line(f):
+    """Per item: how many of its entries stay clashes at 3 sigma instead of the worst case."""
+    ents = f.get("pieces") or f.get("stacks") or []
+    bs = [C.sigma_bound(e.get("residual", f.get("residual"))) for e in ents]
+    if not ents or any(b is None for b in bs):
+        return "3-sigma sensitivity: not computed (the rows carry no rms residual); the ruling is the worst case"
+    n = sum(1 for e, b in zip(ents, bs) if e["overlap_in"] >= b)
+    return (f"sensitivity only: at 3 sigma ({bs[0]:g} in) {n} of {len(ents)} entries here would be a flag; "
+            f"the ruling stays the worst case ({f.get('residual_in')} in)")
+
+
 def _flag_geometry(f):
     out = [tuple(p) for p in f["frame"]["polygon_a"]]
     for p in f.get("pieces") or []:
@@ -248,16 +259,22 @@ def _header(f):
              _numbers(f) + ("  -  every entry here is smaller than its residual" if tol else ""),
              f"registration margins (best / second peak): {C.margins_text(f)}"]
     if _of(f) == C.KIND_STACK:
-        lines.append("stacks: " + "; ".join(
+        lines.append(f"{c.get('stacks')} riser(s), 0 horizontal runs  |  stacks: " + "; ".join(
             f"{s['tag_id']} {s['relation']}, overlap {s['overlap_in']:g} in vs residual "
             f"{s['residual_in'] if s.get('residual_in') is not None else 'n/a'}"
             + (f" (rim {s['edge_clearance_in']} in from the face)"
                if s.get("edge_clearance_in") is not None else "")
             + f", gap {s['distance_in']} in" for s in f["stacks"]))
     else:
-        lines.append(f"pieces {c.get('pieces')} ({c.get('straight')} straight, {c.get('curved')} curved)  |  "
+        lines.append(f"pieces {c.get('pieces')} ({c.get('straight')} straight, {c.get('curved')} curved) = "
+                     f"{c.get('runs')} horizontal run(s) + {c.get('risers')} riser(s)  |  "
                      f"within {f['tolerance_in']:g} in of an end post: {c.get('in_hold_down_zone')}  |  "
                      f"touching an end post as drawn: {c.get('touching_end_post')}  (orange = in the zone)")
+    lines.append(_sigma_line(f))
+    pb = f.get("pair_basis")
+    if pb:
+        lines.append(f"pair: A {pb['a']}  |  S {pb.get('s', 'n/a')}  |  P {', '.join(pb['p']) or 'n/a'}  |  "
+                     f"both print {pb['level']}; registration only places the sheets")
     if f.get("structure_note"):
         lines.append(f["structure_note"])
     if _of(f) != C.KIND_STACK:
@@ -285,7 +302,92 @@ def one_per_group(items):
     return [f for _r, f in sorted(best.values(), key=lambda t: t[0][2])]
 
 
-def contact_sheet(pngs, out_png: Path, cols=4, w=480):
+def s_line(res):
+    return res["summary"]["sensitivity"]["text"]
+
+
+def _is_roof(title):
+    from lib.plan_structural import title_level
+    return title_level(title) in ("ROOF", "BULKHEAD") or "ROOF" in str(title or "").upper()
+
+
+def render_roof_not_checked(res, pdfs: Path, plumbing_rows, pages, out_png: Path):
+    """The roof area that is NOT checked, marked so. Left: the architectural roof plan the unplaced
+    roof stacks and pipes were paired to, hatched and stamped NOT CHECKED. Right: the plumbing roof
+    sheet around the stack tags that could not be placed (their own P-sheet position - the only one
+    there is, because the registration to the roof was refused). Nothing here is a finding."""
+    from PIL import Image, ImageDraw
+    from lib.plan_page import PlanPage
+    nc = [n for n in res["not_checked"] if n.get("what") in ("stack", "pipes")
+          and (_is_roof((n.get("a_sheet") or {}).get("sheet_title"))
+               or _is_roof((pages.get(next((r.get("plumbing_page_id") for r in plumbing_rows
+                                            if r.get("plumbing_sheet") == n.get("plumbing_sheet")), None)) or {})
+                           .get("sheet_title")))]
+    if not nc:
+        return None
+    sheets = sorted({n["plumbing_sheet"] for n in nc if n.get("plumbing_sheet")})
+    a = next((n["a_sheet"] for n in nc if n.get("a_sheet")), None)
+    panels = []
+    if a:
+        pg = PlanPage(str(_pdf(pdfs, a["file_name"])), int(a["page_number"]))
+        try:
+            im = pg.render((0, 0, pg.width, pg.height), 72).convert("RGB")
+        finally:
+            pg.close()
+        ov = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(ov)
+        for x in range(-im.height, im.width, 28):
+            d.line([(x, im.height), (x + im.height, 0)], fill=(220, 20, 60, 70), width=2)
+        d.rectangle([0, 0, im.width - 1, im.height - 1], outline=(220, 20, 60, 255), width=6)
+        im = Image.alpha_composite(im.convert("RGBA"), ov).convert("RGB")
+        d = ImageDraw.Draw(im)
+        d.text((24, 24), f"NOT CHECKED: {a['sheet_number']} roof area (track {nc[0].get('track')})",
+               fill=(200, 0, 40), font=_font(40))
+        panels.append(im)
+    for sh in sheets:
+        tags = [r for r in plumbing_rows if r.get("plumbing_sheet") == sh and r.get("record_type") == "stack"
+                and r.get("tag_at") and not r.get("footprint_arch")]
+        row = next((r for r in plumbing_rows if r.get("plumbing_sheet") == sh and r.get("plumbing_file")), None)
+        if not row:
+            continue
+        pg = PlanPage(str(_pdf(pdfs, row["plumbing_file"])), int(row["plumbing_page"]))
+        try:
+            xs = [t["tag_at"][0] for t in tags] or [pg.width / 2]
+            ys = [t["tag_at"][1] for t in tags] or [pg.height / 2]
+            x0, y0 = max(0, min(xs) - 150), max(0, min(ys) - 150)
+            x1, y1 = min(pg.width, max(xs) + 150), min(pg.height, max(ys) + 150)
+            im = pg.render((x0, y0, x1, y1), 108).convert("RGB")
+        finally:
+            pg.close()
+        d = ImageDraw.Draw(im)
+        for t in tags:
+            cx, cy = (t["tag_at"][0] - x0) * 1.5, (t["tag_at"][1] - y0) * 1.5
+            d.ellipse([cx - 20, cy - 20, cx + 20, cy + 20], outline=(220, 20, 60), width=4)
+            d.text((cx + 24, cy - 10), f"{t.get('tag_id')} - NOT CHECKED", fill=(200, 0, 40), font=_font(20))
+        d.rectangle([0, 0, im.width - 1, im.height - 1], outline=(220, 20, 60), width=6)
+        d.text((12, 8), f"NOT CHECKED: {sh} roof stacks, unplaced", fill=(200, 0, 40), font=_font(26))
+        panels.append(im)
+    why = sorted({n["reason"] for n in nc})[0]
+    head = [f"NOT CHECKED  -  the roof: {len(nc)} stack/pipe entries on {', '.join(sheets)} are placed on no plan",
+            "why: " + why, "limit: the roof has no checked frame to compare against; no flag or clear is claimed for it"]
+    head = [w for line in head for w in (textwrap.wrap(line, 160) or [line])]
+    H = max(p.height for p in panels) if panels else 100
+    canvas = Image.new("RGB", (max(1300, sum(p.width for p in panels) + 8 * len(panels)), H + 24 * len(head) + 14),
+                       (255, 255, 255))
+    cd = ImageDraw.Draw(canvas)
+    cd.rectangle([0, 0, canvas.width, 30], fill=(255, 230, 0))
+    for k, line in enumerate(head):
+        cd.text((8, 6 + 24 * k), line, fill=(0, 0, 0), font=_font(19) if k == 0 else _font(17))
+    x = 0
+    for p in panels:
+        canvas.paste(p, (x, 24 * len(head) + 14))
+        x += p.width + 8
+    canvas.thumbnail((2600, 2600))
+    canvas.save(out_png)
+    return canvas.size
+
+
+def contact_sheet(pngs, out_png: Path, cols=4, w=480, footer=None):
     from PIL import Image, ImageDraw
     thumbs = []
     for p in pngs:
@@ -296,7 +398,7 @@ def contact_sheet(pngs, out_png: Path, cols=4, w=480):
         return None
     rows = math.ceil(len(thumbs) / cols)
     hmax = max(im.height for _p, im in thumbs) + 22
-    sheet = Image.new("RGB", (cols * (w + 8), rows * hmax + 40), (255, 255, 255))
+    sheet = Image.new("RGB", (cols * (w + 8), rows * hmax + 70), (255, 255, 255))
     d = ImageDraw.Draw(sheet)
     d.text((8, 8), f"{C.FLAG_LABEL.upper()} / {C.TOLERANCE_LABEL.upper()} - {len(thumbs)} crops "
                    f"(flags, within-tolerance items, drawing inconsistencies)", fill=(0, 0, 0), font=_font(22))
@@ -304,6 +406,8 @@ def contact_sheet(pngs, out_png: Path, cols=4, w=480):
         x, y = (k % cols) * (w + 8), 40 + (k // cols) * hmax
         sheet.paste(im, (x, y + 20))
         d.text((x + 2, y + 2), Path(p).stem[:60], fill=(0, 0, 0), font=_font(13))
+    if footer:
+        d.text((8, sheet.height - 28), footer[:230], fill=(0, 0, 0), font=_font(14))
     sheet.save(out_png)
     return sheet.size
 
@@ -352,7 +456,11 @@ def main(argv=None):
     else:
         from lib import plan_stacks
         plumbing = plan_stacks.run_stacks(tracks, open_page, None, 56.0)["rows"]
-    res = C.check(structure, plumbing)
+    pages = {}
+    for _t, ps in (tracks or []):
+        for p in ps:
+            pages[str(p.get("page_id"))] = p
+    res = C.check_gated(structure, plumbing, list(pages.values()))
     json.dump(res, open(out / "flags.json", "w", encoding="utf-8"), indent=1, default=str)
     items = C.review_items(res["flags"], args.company_id, args.project_id,
                            now=datetime.now(timezone.utc))
@@ -370,7 +478,10 @@ def main(argv=None):
             render_flag(f, pdfs, plumbing, png)
             f["crop"] = str(png)
             pngs.append(png)
-        contact_sheet(pngs, out / "index.png")
+        roof = render_roof_not_checked(res, pdfs, plumbing, pages, out / "roof_not_checked.png")
+        if roof:
+            pngs.append(out / "roof_not_checked.png")
+        contact_sheet(pngs, out / "index.png", footer=s_line(res))
         json.dump(res, open(out / "flags.json", "w", encoding="utf-8"), indent=1, default=str)
     s = res["summary"]
     print(f"{s['flags']} flags ({C.FLAG_LABEL}), {s['within_tolerance']} items ({C.TOLERANCE_LABEL}), "
@@ -379,6 +490,7 @@ def main(argv=None):
           f"{s['skipped']} skipped")
     for k, v in s["by_track_kind"].items():
         print(f"  {k}: {v}")
+    print("  " + s_line(res))
     return res
 
 
