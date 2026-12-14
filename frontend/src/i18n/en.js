@@ -2330,6 +2330,7 @@ export default {
     back: 'Use a different email',
     failed: 'Sign-in did not finish. Try again.',
     failedTitle: 'Sign-in failed',
+    sessionExpired: 'Your session expired. Sign in again: anything you had not sent yet is still on this phone and will send.',
     role_admin: 'Admin',
     role_pm: 'Project manager',
     role_cp: 'Competent person',

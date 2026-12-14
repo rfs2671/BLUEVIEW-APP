@@ -128,7 +128,7 @@ const tick = async (n = 12) => {
  */
 async function mountAuthProvider({ token, storedUser, meAnswers }) {
   const calls = {
-    clearAuth: 0, getMe: 0, storedWrites: [], rejectedHandler: null,
+    clearAuth: 0, expireSession: 0, getMe: 0, storedWrites: [], rejectedHandler: null,
   };
   const api = {
     authAPI: {
@@ -145,6 +145,7 @@ async function mountAuthProvider({ token, storedUser, meAnswers }) {
     getStoredUser: async () => storedUser,
     setStoredUser: async (u) => { calls.storedWrites.push(u); },
     clearAuth: async () => { calls.clearAuth += 1; },
+    expireSession: async () => { calls.expireSession += 1; },
     registerAuthRejectedHandler: (fn) => { calls.rejectedHandler = fn; },
   };
   const sentry = { setSentryUser() {}, clearSentryUser() {} };
@@ -299,6 +300,29 @@ async function mountAuthProvider({ token, storedUser, meAnswers }) {
       'with no cached principal there is nothing to preserve and nothing to '
       + 'render — this one really does belong at the login screen');
     ok(bare.value.isAuthenticated === false, 'and it is not authenticated');
+  }
+
+  // ── A PERSON is not a tablet ─────────────────────────────────────────────
+  console.log('\n── a superintendent whose session ran out ──');
+  {
+    const SUPER_EXPIRED = jwtOf({
+      sub: 'u1', role: 'superintendent', site_mode: false, exp: (Date.now() - 24 * HOUR) / 1000,
+    });
+    const person = await mountAuthProvider({
+      token: SUPER_EXPIRED,
+      storedUser: { id: 'u1', role: 'superintendent', site_mode: false, name: 'Super' },
+      meAnswers: () => offline(),
+    });
+    ok(person.value.isAuthenticated === false,
+      'THE SUPERINTENDENT, 2026-12-14: the phone looked signed in and every save answered '
+      + '401 "Token expired". A person is sent to sign in instead');
+    ok(person.calls.expireSession === 1 && person.calls.clearAuth === 0,
+      'AND THE UNSENT LOG SURVIVES: the session ends without emptying the queues '
+      + '(clearAuth empties them; expireSession does not)');
+    ok(person.value.sessionNotice === 'expired', 'and the login screen is told why');
+    ok(person.calls.getMe === 0, 'without asking the server about a token it knows is dead');
+    ok(dead.calls.expireSession === 0 && dead.value.isAuthenticated === true,
+      'while the gate tablet above still serves its cache');
   }
 
   // ── The grace that already existed must not regress ──────────────────────
