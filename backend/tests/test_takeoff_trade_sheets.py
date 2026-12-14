@@ -588,3 +588,14 @@ def test_a_door_in_a_gap_between_two_runs_of_one_type_counts_as_a_header_span_on
     r2 = T.build(wall_rows=[a, b], opening_rows=[wide])
     assert by(r2.lines, "Gross")[0].qty == 20.0 and by(r2.lines, "Gross")[0].basis == "Gross LF (measured wall runs)"
     assert not r2.openings[0].matched
+
+
+def test_a_door_within_the_wall_thickness_of_a_run_end_counts_as_touching_it():
+    w = wall("w1", "P2", 20.0)                        # x 100..460, 16 pt thick
+    g = opening("G", [470.0, 100.0, 495.0, 124.0])    # starts 10 pt past the end: a run that stops at the jamb
+    far = opening("G", [500.0, 100.0, 525.0, 124.0])  # 40 pt past: more than a wall thickness
+    r = T.build(wall_rows=[w], opening_rows=[g])
+    gross = by(r.lines, "Gross")[0]
+    assert gross.basis == "Gross LF (measured wall runs)" and "G door x1" in gross.note
+    r2 = T.build(wall_rows=[w], opening_rows=[far])
+    assert by(r2.lines, "Gross")[0].basis == "Gross LF (framing, plus headers)"

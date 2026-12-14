@@ -469,7 +469,10 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 rc, ppi = p.get("rect"), pt_per_inch(p.get("scale_text"))
                 if p.get("kind") != "wall" or not rc or len(rc) != 4 or not ppi:
                     continue
-                if sb[0] <= rc[2] + 3 and sb[2] >= rc[0] - 3 and sb[1] <= rc[3] + 3 and sb[3] >= rc[1] - 3:
+                # a symbol within the wall's own thickness of a run's end touches it
+                # (a run that stops at the jamb), not only one that overlaps the rect
+                pad = max(3.0, min(rc[2] - rc[0], rc[3] - rc[1]))
+                if sb[0] <= rc[2] + pad and sb[2] >= rc[0] - pad and sb[1] <= rc[3] + pad and sb[3] >= rc[1] - pad:
                     ax = p.get("axis")
                     al, ah = (sb[0], sb[2]) if ax == "h" else (sb[1], sb[3])
                     inside = orow.kind == "window" or any(
