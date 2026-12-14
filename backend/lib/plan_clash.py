@@ -122,7 +122,7 @@ import hashlib
 import math
 import re
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_registration as reg
@@ -1520,10 +1520,36 @@ def pass_rows(result: Dict[str, Any], *, project_id: str, company_id: Optional[s
     return rows
 
 
+def failure_row(reason: str, *, project_id: str, company_id: Optional[str], now: datetime) -> dict:
+    """The marker a pass leaves when its clash step failed or had nothing to compare with. The earlier
+    list stays stored; the route says it is out of date while this is newer than it."""
+    return {"record_type": "clash_failed", "emit_version": EMIT_VERSION, "project_id": str(project_id),
+            "company_id": company_id, "failed_at": now.isoformat(), "reason": str(reason)[:400]}
+
+
+def _when(v: Any) -> Optional[datetime]:
+    try:
+        d = datetime.fromisoformat(str(v))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
 def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     """GET /api/projects/{id}/plan-clash from the stored rows (see the route contract)."""
     rows = list(rows)
     summ = next((r for r in rows if r.get("record_type") == "clash_summary"), None)
+    fail = next((r for r in rows if r.get("record_type") == "clash_failed"), None)
+    if fail is not None:
+        ft, ct = _when(fail.get("failed_at")), _when((summ or {}).get("computed_at"))
+        if summ is None or (ft and (ct is None or ft > ct)):
+            day = str(fail.get("failed_at") or "")[:10]
+            tail = "; the earlier list is out of date" if summ is not None else ""
+            return {"status": "not_ready", "reason": f"the last pass on {day} could not compare plumbing "
+                    f"with structure: {fail.get('reason')}{tail}", "failed_at": fail.get("failed_at"),
+                    "computed_at": (summ or {}).get("computed_at"),
+                    "summary": {"flags": 0, "within_tolerance": 0}, "items": [],
+                    "not_checked": list(STANDING_LIMITS), "inconsistencies": []}
     if summ is None:
         return {"status": "not_ready", "reason": ROUTE_NOT_READY, "summary": {"flags": 0, "within_tolerance": 0},
                 "items": [], "not_checked": list(STANDING_LIMITS), "inconsistencies": []}
@@ -1560,8 +1586,11 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     ws = wb.active
     ws.title = "Items"
     ws.append([f"Clash list for {project_name}".strip(), "", "", "", "", "", "", ""])
-    ws.append([f"{FLAG_LABEL}; never a pass or fail. {generated}".strip()])
-    ws.append([payload.get("reason") or (payload.get("summary") or {}).get("sensitivity") or ""])
+    ws.append([f"{FLAG_LABEL}; never a pass or fail. File made {generated}".strip()])
+    ca = payload.get("computed_at")
+    ws.append([(payload.get("reason") or "") if payload.get("status") != "ready" else
+               f"List computed by the pass of {str(ca)[:16].replace('T', ' ')} UTC. "
+               + ((payload.get("summary") or {}).get("sensitivity") or "")])
     ws.append([])
     head = ["Status", "Track", "Level", "Where", "A", "B", "Overlap (in)", "Residual (in)", "Note"]
     ws.append(head)
@@ -1621,7 +1650,7 @@ __all__ = [
     "EMIT_VERSION", "COLLECTION", "FLAG_LABEL", "KIND_PIPE", "KIND_HOLD_DOWN", "KIND_STACK",
     "KIND_INCONSISTENCY", "KIND_TOLERANCE", "TOLERANCE_LABEL", "RESIDUAL_RULE", "residual_for",
     "within_tolerance", "with_s_residuals", "penetration_depth", "circle_penetration", "AGREE_IN", "TOUCH_IN", "MATCH_PT", "moves_with_stack", "stack_inconsistencies", "inconsistency_message",
-    "KINDS", "FRAME_ELEMENTS", "TOL_IN", "check", "check_gated", "pair_gate", "sensitivity", "sigma_bound", "components", "run_riser_counts", "pass_rows", "route_payload", "xlsx_bytes", "enqueue_flags", "structure_pass", "item_view", "STANDING_LIMITS", "frames_by_page", "summarize", "describe", "margins_text",
+    "KINDS", "FRAME_ELEMENTS", "TOL_IN", "check", "check_gated", "pair_gate", "sensitivity", "sigma_bound", "components", "run_riser_counts", "pass_rows", "failure_row", "route_payload", "xlsx_bytes", "enqueue_flags", "structure_pass", "item_view", "STANDING_LIMITS", "frames_by_page", "summarize", "describe", "margins_text",
     "review_items", "rows_for_store", "point_in_poly", "seg_poly_dist", "path_poly_dist",
     "circle_relation", "segs_intersect", "bbox", "inches", "pts",
 ]

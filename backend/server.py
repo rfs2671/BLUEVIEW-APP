@@ -69253,6 +69253,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         from lib import plan_structural as _structural
         from lib import plan_clash as _clash
         clash_input, clash_rows, clash_flags, clash_company = [], [], [], None
+        clash_failure = None
         if progress is not None:
             progress.server_stage("structure")
         try:
@@ -69282,6 +69283,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         except Exception as e:
             logger.exception("plan clash %s failed: %r", pid, e)
             clash_rows, clash_flags, clash_company = [], [], None
+            clash_failure = f"{type(e).__name__}: {str(e)[:200] or 'no detail'}"
     # one numbering across the tracks: a row is (page_id, ordinal), and every
     # track's rows of a mechanical sheet cite that sheet's page
     for i, r in enumerate(rows):
@@ -69304,7 +69306,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["areas_written"] = await _write_area_records(pid, areas)
     summary["walls_written"] = await _write_wall_records(pid, walls)
     summary["structure_written"] = await _write_structural_rows(pid, structure)
-    summary["clash_written"] = await _write_clash_rows(pid, clash_rows)
+    summary["clash_written"] = await _write_clash_rows(pid, clash_rows, failure=clash_failure,
+                                                        company_id=clash_company)
     summary["clash_queued"] = await _queue_clash_flags(clash_company, pid, clash_flags)
     try:
         summary["set_questions"] = await _store_set_questions(
@@ -69976,16 +69979,23 @@ async def _write_structural_rows(project_id: str, rows: List[dict]) -> int:
     return len(rows)
 
 
-async def _write_clash_rows(project_id: str, rows: List[dict]) -> int:
-    """Replace the project's clash list with one pass's (lib.plan_clash.COLLECTION). WHOLE-PROJECT
-    REPLACE, like structure: the list is the pass's. A pass whose clash step failed passes no rows
-    and leaves the last list as it was."""
+async def _write_clash_rows(project_id: str, rows: List[dict], failure: Optional[str] = None,
+                            company_id: Any = None) -> int:
+    """Replace the project's clash list with one pass's (lib.plan_clash.COLLECTION), WHOLE-PROJECT,
+    which also clears any failure marker. A pass whose clash step failed or had no input passes no
+    rows and a `failure`: the earlier list stays stored, and ONE marker row (clash_failed: when, why)
+    makes the route say the list is out of date instead of "ready"."""
+    from lib import plan_clash as _clash
     from lib.plan_clash import COLLECTION
     pid = str(project_id)
+    now = datetime.now(timezone.utc)
     if not rows:
+        if failure:
+            await db[COLLECTION].delete_many({"project_id": pid, "record_type": "clash_failed"})
+            await db[COLLECTION].insert_one(dict(_clash.failure_row(
+                failure, project_id=pid, company_id=company_id, now=now), created_at=now))
         return 0
     await db[COLLECTION].delete_many({"project_id": pid})
-    now = datetime.now(timezone.utc)
     await db[COLLECTION].insert_many([dict(r, project_id=pid, ordinal=i, created_at=now)
                                       for i, r in enumerate(rows)])
     return len(rows)

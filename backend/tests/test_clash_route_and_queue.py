@@ -196,5 +196,64 @@ class TheQueue(unittest.TestCase):
         self.assertEqual((n1, n2, kept, total), (len(rows), len(rows), 0, len(rows)))
 
 
+class TheListGoesStaleWhenAPassCannotRefreshIt(unittest.TestCase):
+    """A pass whose clash step fails must not leave "ready" over older drawings' list."""
+
+    def _run(self, steps):
+        _res, good = _stored()
+        db = _UniqueDb()
+
+        async def run():
+            out = []
+            with patch.object(server, "db", db):
+                for st in steps:
+                    if st == "good":
+                        await server._write_clash_rows("proj1", good, company_id="co_a")
+                    else:
+                        await server._write_clash_rows("proj1", [], failure=st, company_id="co_a")
+                    rows = [dict(d) for d in db[C.COLLECTION].docs]
+                    out.append(C.route_payload(rows))
+            return out
+        return asyncio.run(run()), db
+
+    def test_good_then_failed_is_not_ready_and_keeps_the_old_rows(self):
+        out, db = self._run(["good", "RuntimeError: the structure step produced no rows"])
+        self.assertEqual(out[0]["status"], "ready")
+        self.assertEqual(out[1]["status"], "not_ready")
+        self.assertEqual(out[1]["items"], [])
+        self.assertIn("could not compare plumbing with structure", out[1]["reason"])
+        self.assertIn("the earlier list is out of date", out[1]["reason"])
+        self.assertTrue(any(d["record_type"] == "clash_summary" for d in db[C.COLLECTION].docs))
+
+    def test_good_failed_good_is_ready_again_and_the_marker_is_gone(self):
+        out, db = self._run(["good", "boom", "good"])
+        self.assertEqual([o["status"] for o in out], ["ready", "not_ready", "ready"])
+        self.assertFalse(any(d["record_type"] == "clash_failed" for d in db[C.COLLECTION].docs))
+
+    def test_two_failures_leave_one_marker(self):
+        out, db = self._run(["good", "a", "b"])
+        self.assertEqual(sum(d["record_type"] == "clash_failed" for d in db[C.COLLECTION].docs), 1)
+        self.assertIn("b", out[2]["reason"])
+
+    def test_a_failure_with_no_earlier_list_is_not_ready_with_the_reason(self):
+        out, _ = self._run(["boom"])
+        self.assertEqual(out[0]["status"], "not_ready")
+        self.assertIn("boom", out[0]["reason"])
+
+    def test_the_workbook_says_so_and_lists_no_items(self):
+        out, _ = self._run(["good", "boom"])
+        wb = load_workbook(io.BytesIO(C.xlsx_bytes(out[1], project_name="p", generated="2026-12-14")))
+        text = " ".join(str(c) for row in wb["Items"].iter_rows(values_only=True) for c in row if c)
+        self.assertIn("out of date", text)
+        self.assertEqual([r for r in wb["Items"].iter_rows(min_row=6, values_only=True) if r[0]], [])
+
+    def test_the_workbook_carries_the_lists_own_date(self):
+        out, _ = self._run(["good"])
+        ca = out[0]["computed_at"][:10]
+        wb = load_workbook(io.BytesIO(C.xlsx_bytes(out[0], project_name="p", generated="2030-01-01 00:00 UTC")))
+        text = " ".join(str(c) for row in wb["Items"].iter_rows(values_only=True) for c in row if c)
+        self.assertIn(f"List computed by the pass of {ca}", text)
+
+
 if __name__ == "__main__":
     unittest.main()
