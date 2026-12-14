@@ -1,0 +1,783 @@
+"""THE TAKEOFF'S TRADE SHEETS FROM THE STORED PASS ROWS: walls, plumbing
+stacks, structure.
+
+The glyph counts, areas and legend symbols of lib.plan_takeoff_export are
+bound by the chat's answer gate (plan_search.answer_is_grounded). The three
+families here have no sentence the gate reads: their rows are written by the
+operator's passes (plan_walls, plan_stacks, plan_structural) into their own
+collections. So this module applies ONE written standard, row by row, to what
+each row says about itself, and nothing here measures, counts or reads a PDF:
+
+  A line is VERIFIED when every row under it
+    * says what it is (a wall has a wall-type tag, a stack a tag that the
+      pass's own vote read, a member a size or schedule it states);
+    * says the scale it was measured at, and that scale verified (a wall row
+      exists only in a drawing whose scale verified; a refused viewport is a
+      row of its own and states no length);
+    * where it is placed on another sheet (stacks, structure), carries a
+      registration that is usable AND confident: the live floors of
+      lib.plan_registration_confidence when the row records its anchor
+      fraction, else - for rows written before the floor existed - a margin
+      of at least LEGACY_MIN_MARGIN, the lowest margin among the verified
+      levels the floors were calibrated on (regthresh/REPORT.md).
+  Anything else is REFUSED, by name, with the reason, and listed on the
+  "Not verified - refused" sheet. A refusal is never turned into a number.
+
+TRACKS ARE NEVER ADDED. Every line is per drawing track (the filed set or the
+owner's post-CO set); a total is per track, and a total whose parts include a
+refused part says what is missing from it.
+
+WALLS, GROSS AND NET ARE SEPARATE LINES. A wall row's `lf` is the length where
+both faces are drawn or the drawing explains the joint, and its `opening_lf`
+is the doorways the pass bridged inside the run (reported, never in `lf`).
+  gross  = lf + opening_lf   (the run face to face; framing, with headers)
+  net    = gross - the openings MATCHED BY POSITION   (sheetrock)
+A bridged doorway is matched when exactly one stored door or window symbol
+lies on it and that symbol lies on no other doorway of the page. An opening
+no doorway holds, and a doorway no symbol holds, are listed - the first is
+not deducted from anything (it is in no run's length), the second is not
+deducted from the net.
+SQUARE FEET ARE NOT GIVEN: no stored row proves a wall's height.
+
+Pure: no database, no network, no PDF.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
+
+WALLS = "Walls"
+STACKS = "Plumbing stacks"
+STRUCTURE = "Structure"
+TRADE_SHEETS = (WALLS, STACKS, STRUCTURE)
+
+VERIFIED, REFUSED = "Verified", "Refused"
+FILED_LABEL = "the filed set"
+
+#: lib.plan_registration_confidence floors (recommended pair)
+MIN_ANCHOR_FRACTION = 0.10
+MIN_MARGIN = 1.30
+#: A registration row written before the anchor fraction was recorded:
+#: every verified level of the calibration had margin >= 1.618, every known
+#: wrong peak <= 1.158 (plan_registration_confidence docstring).
+LEGACY_MIN_MARGIN = 1.618
+MIN_ANCHORS = 8
+
+#: a gap between two pieces of one wall run at least this wide (ft) can be a
+#: doorway; narrower ones are junctions, a face running on, drafting gaps
+DOORWAY_MIN_FT = 1.5
+#: the doorway gaps of a row must add up to its opening_lf within this (ft)
+RECONCILE_FT = 0.1
+#: a doorway matched to a door symbol must be as wide as the symbol's extent
+#: along the wall, within this (ft): a 4'-2" gap under a symbol 3'-4" wide is
+#: not matched (A-100.00's D2: the printed dimension is 3'-4")
+DOOR_WIDTH_TOL_FT = 0.4
+SMALL_PT = 0.5
+
+
+class TLine(NamedTuple):
+    trade: str
+    item: str              # "Wall type P2" / "Stack S-2" / "Post"
+    detail: str            # size, system, schedule
+    basis: str             # "Gross LF (framing)" / "Net LF (sheetrock)" / "Located"
+    level: str             # the floor as the drawing titles it
+    sheet: str             # drawing sheet(s)
+    track: str             # the drawing set it is per
+    qty: Optional[float]
+    unit: str
+    method: str
+    source: str            # "A-100.00: AR - 6.9.26.pdf p1"
+    evidence: str          # what the rows say about themselves
+    status: str            # Verified | Refused
+    note: str = ""         # beside-figure / caveat on a verified line
+    reason: str = ""       # why refused ("" on a verified line)
+
+
+class Total(NamedTuple):
+    trade: str
+    item: str
+    basis: str
+    track: str
+    qty: Optional[float]
+    unit: str
+    parts: int             # verified lines it adds
+    missing: str           # what is NOT in it ("" when nothing is withheld)
+
+
+class OpeningRow(NamedTuple):
+    sheet: str
+    track: str
+    tag: str
+    kind: str              # door | window
+    matched: bool
+    wall: str              # wall type of the doorway it sits on
+    width_ft: Optional[float]
+    note: str
+
+
+class Result(NamedTuple):
+    lines: List[TLine]
+    refused: List[TLine]
+    totals: List[Total]
+    openings: List[OpeningRow]
+
+
+# ── small helpers ──────────────────────────────────────────────────────────
+
+def _f(x: Any) -> Optional[float]:
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _r2(x: float) -> float:
+    return round(x + 1e-9, 2)
+
+
+def track_label(track: Any, label: Any = None, src: Optional[dict] = None) -> str:
+    if src and src.get("set_name"):
+        return str(src["set_name"])
+    if label:
+        return str(label)
+    return FILED_LABEL if track in (None, "filed") else f"the {track} set"
+
+
+_SCALE = re.compile(r"""(\d+(?:/\d+)?)\s*(?:"|in)\s*=\s*(\d+)\s*'\s*(?:-?\s*(\d+)\s*")?""")
+
+
+def pt_per_inch(scale_text: Any) -> Optional[float]:
+    """Paper points per real inch of a printed scale note: 1/4" = 1'-0" -> 1.5."""
+    m = _SCALE.search(str(scale_text or ""))
+    if not m:
+        return None
+    n, _, d = m.group(1).partition("/")
+    paper = float(n) / float(d or 1)
+    real = 12.0 * float(m.group(2)) + float(m.group(3) or 0)
+    return 72.0 * paper / real if real > 0 else None
+
+
+def registration_ok(reg: Optional[dict]) -> Tuple[bool, str]:
+    """(confident, why not) for a stored registration view, by the live floors
+    where the row records its anchor fraction, else the legacy margin floor."""
+    if not isinstance(reg, dict):
+        return False, "no registration recorded on the row"
+    if not reg.get("usable"):
+        why = reg.get("why_not") or reg.get("refused")
+        if isinstance(why, (list, tuple)):
+            why = "; ".join(str(w) for w in why)
+        return False, f"registration not usable: {why or 'refused by the pass'}"
+    anchors = reg.get("best_peak_anchors") or reg.get("anchors") or 0
+    if anchors < MIN_ANCHORS:
+        return False, f"registration holds only {anchors} anchors (need {MIN_ANCHORS})"
+    margin, frac = _f(reg.get("margin")), _f(reg.get("anchor_fraction"))
+    if frac is not None:
+        if frac < MIN_ANCHOR_FRACTION:
+            return False, f"registration anchor fraction {frac:.3f} under {MIN_ANCHOR_FRACTION:.2f}"
+        if margin is None or margin < MIN_MARGIN:
+            return False, f"registration margin {margin} under {MIN_MARGIN}"
+        return True, ""
+    if margin is None:
+        return False, "registration margin not recorded"
+    if margin < LEGACY_MIN_MARGIN:
+        return False, (f"registration margin {margin:g} under {LEGACY_MIN_MARGIN} "
+                       "(anchor fraction not recorded on this row)")
+    return True, ""
+
+
+def _reg_text(reg: Optional[dict]) -> str:
+    if not isinstance(reg, dict):
+        return "no registration"
+    bits = [f"margin {reg.get('margin')}", f"{reg.get('best_peak_anchors') or reg.get('anchors')} anchors"]
+    if reg.get("rms_in") is not None:
+        bits.append(f"rms {reg['rms_in']}in")
+    if reg.get("anchor_fraction") is not None:
+        bits.append(f"fraction {reg['anchor_fraction']}")
+    if reg.get("wall_share_best") is not None:
+        bits.append(f"walls on A walls {reg['wall_share_best']:.0%} (runner-up {reg.get('wall_share_second'):.0%})"
+                    if reg.get("wall_share_second") is not None else f"walls on A walls {reg['wall_share_best']:.0%}")
+    return ", ".join(bits)
+
+
+def _src(sheet: str, fname: Any, page: Any) -> str:
+    where = " ".join(x for x in (str(fname or "").strip(), f"p{page}" if page is not None else "") if x)
+    return f"{sheet}: {where}" if where else sheet
+
+
+def _join(xs: Iterable[str]) -> str:
+    return "; ".join(dict.fromkeys(x for x in xs if x))
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# WALLS
+# ══════════════════════════════════════════════════════════════════════════
+
+def _gaps(payload: dict) -> List[Tuple[float, float, float, float]]:
+    """The gaps between the pieces of one wall row along its axis, as
+    (from, to, perp_lo, perp_hi) in page points."""
+    ax = payload.get("axis")
+    ps = [p for p in payload.get("pieces") or [] if len(p) == 4]
+    if not ps or ax not in ("h", "v"):
+        return []
+    a0, a1, p0, p1 = (0, 2, 1, 3) if ax == "h" else (1, 3, 0, 2)
+    ps = sorted(ps, key=lambda q: q[a0])
+    lo, hi = min(q[p0] for q in ps), max(q[p1] for q in ps)
+    out, end = [], ps[0][a1]
+    for q in ps[1:]:
+        if q[a0] - end > SMALL_PT:
+            out.append((end, q[a0], lo, hi))
+        end = max(end, q[a1])
+    return out
+
+
+def _overlap(a0, a1, b0, b1) -> float:
+    return max(0.0, min(a1, b1) - max(a0, b0))
+
+
+def _opening_kind(row: dict) -> str:
+    fam = str((row.get("payload") or {}).get("family") or "")
+    return "window" if re.search(r"WINDOW", fam, re.I) else "door"
+
+
+def _symbol_box(row: dict) -> Optional[Sequence[float]]:
+    p = row.get("payload") or {}
+    b = p.get("symbol_bbox")
+    if b and len(b) == 4 and row.get("glyph_status") == "resolved":
+        return b
+    return None
+
+
+def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
+               sources: Dict[str, dict], audits: Sequence[dict] = ()) -> Result:
+    lines: List[TLine] = []
+    refused: List[TLine] = []
+    openings: List[OpeningRow] = []
+
+    def src_of(r):
+        return sources.get(str(r.get("file_id") or ""))
+
+    rows = [r for r in wall_rows if (r.get("record_type") or "wall") == "wall"]
+    by_page: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
+    for r in rows:
+        p = r.get("payload") or {}
+        by_page[(str(r.get("page_id")), str(p.get("track") or p.get("drawing_track") or "filed"))].append(r)
+
+    ops_by_page: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
+    for o in opening_rows:
+        p = o.get("payload") or {}
+        if p.get("kind") != "opening":
+            continue
+        ops_by_page[(str(o.get("page_id")), str(p.get("track") or "filed"))].append(o)
+
+    # per (track, sheet, level, type): sums
+    agg: Dict[tuple, Dict[str, Any]] = {}
+    beside: Dict[Tuple[str, str], Dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    track_missing: Dict[str, Dict[Tuple[str, str], float]] = defaultdict(lambda: defaultdict(float))
+
+    for (page_id, track), prs in sorted(by_page.items(), key=lambda kv: (kv[0][1], str(kv[1][0].get("sheet_number")))):
+        first = prs[0]
+        sheet = str(first.get("sheet_number") or "")
+        title = str(first.get("sheet_title") or "")
+        fsrc = src_of(first)
+        label = track_label(track, (first.get("payload") or {}).get("drawing_track_label"), fsrc)
+        source = _src(sheet, first.get("file_name"), first.get("page_number"))
+        level = f"{title}".strip() or sheet
+
+        def refuse(kind_item, detail, reason, basis="Gross LF", qty_note=""):
+            refused.append(TLine(WALLS, kind_item, detail, basis, level, sheet, label, None, "LF",
+                                 "wall layer faces + wall-type tags + verified viewport scale",
+                                 source, qty_note, REFUSED, "", reason))
+
+        # --- openings of this page, deduplicated by (tag, symbol)
+        ops, seen = [], set()
+        for o in ops_by_page.get((page_id, track), []):
+            key = (o.get("label"), tuple(round(v) for v in (o.get("payload") or {}).get("symbol_at") or (o.get("bbox") or [])[:2]))
+            if key in seen:
+                continue
+            seen.add(key)
+            ops.append(o)
+        sym_ops = [o for o in ops if _symbol_box(o)]
+        used_gap: Dict[int, List[int]] = defaultdict(list)     # gap id -> opening idx
+        used_op: Dict[int, List[int]] = defaultdict(list)
+        gap_list: List[Tuple[dict, Tuple[float, float, float, float], str, float]] = []
+
+        for r in prs:
+            p = r.get("payload") or {}
+            if p.get("kind") != "wall":
+                continue
+            ppi = pt_per_inch(p.get("scale_text"))
+            if not ppi or (p.get("opening_lf") or 0) <= 0:
+                continue
+            ax = p.get("axis")
+            cand = [(g, (g[1] - g[0]) / ppi / 12.0) for g in _gaps(p)]
+            cand = [(g, w) for g, w in cand if w >= DOORWAY_MIN_FT]
+            if abs(sum(w for _g, w in cand) - float(p["opening_lf"])) > RECONCILE_FT:
+                continue              # the doorways cannot be told apart: nothing is matched on this row
+            for g, w in cand:
+                gap_list.append((r, g, ax, w))
+        for gi, (r, g, ax, w) in enumerate(gap_list):
+            for oi, o in enumerate(sym_ops):
+                sb = _symbol_box(o)
+                al, ah, pl, ph = (sb[0], sb[2], sb[1], sb[3]) if ax == "h" else (sb[1], sb[3], sb[0], sb[2])
+                ppi_g = pt_per_inch((r.get("payload") or {}).get("scale_text")) or 1.5
+                # the symbol's own extent along the wall is the opening's
+                # width: a doorway that is not about that wide is not this door
+                if abs((ah - al) / ppi_g / 12.0 - w) > DOOR_WIDTH_TOL_FT:
+                    continue
+                if _overlap(g[0], g[1], al, ah) >= 0.5 * (g[1] - g[0]) and _overlap(g[2] - 3, g[3] + 3, pl, ph) > 0:
+                    used_gap[gi].append(oi)
+                    used_op[oi].append(gi)
+        # A WINDOW sits in the wall's own faces (no gap): it is matched when its
+        # symbol lies wholly inside ONE wall run's length and across its band
+        win_w: Dict[str, float] = defaultdict(float)
+        win_match: Dict[int, Tuple[dict, float]] = {}
+        for oi, o in enumerate(sym_ops):
+            if _opening_kind(o) != "window":
+                continue
+            sb = _symbol_box(o)
+            hits = []
+            for r in prs:
+                p = r.get("payload") or {}
+                rc, ppi = p.get("rect"), pt_per_inch(p.get("scale_text"))
+                if p.get("kind") != "wall" or not rc or len(rc) != 4 or not ppi:
+                    continue
+                ax = p.get("axis")
+                ral, rah, rpl, rph = (rc[0], rc[2], rc[1], rc[3]) if ax == "h" else (rc[1], rc[3], rc[0], rc[2])
+                bal, bah, bpl, bph = (sb[0], sb[2], sb[1], sb[3]) if ax == "h" else (sb[1], sb[3], sb[0], sb[2])
+                if bal >= ral - 1.0 and bah <= rah + 1.0 and _overlap(rpl - 1, rph + 1, bpl, bph) > 0 \
+                        and bph - bpl <= (rph - rpl) + 6.0 and (bah - bal) >= (bph - bpl):
+                    hits.append((r, (bah - bal) / ppi / 12.0))
+            if len(hits) == 1:
+                win_match[oi] = hits[0]
+                if hits[0][0].get("status") == "typed":
+                    win_w[str(hits[0][0].get("_id") or id(hits[0][0]))] += hits[0][1]
+        matched_w: Dict[str, float] = defaultdict(float)      # wall row _id -> matched ft
+        unmatched_gaps: Dict[str, List[float]] = defaultdict(list)
+        for gi, (r, g, ax, w) in enumerate(gap_list):
+            rid = str(r.get("_id") or id(r))
+            if len(used_gap.get(gi, [])) == 1 and len(used_op[used_gap[gi][0]]) == 1:
+                matched_w[rid] += w
+            else:
+                unmatched_gaps[rid].append(w)
+        for oi, o in enumerate(ops):
+            idx = sym_ops.index(o) if o in sym_ops else None
+            tag, kind = str(o.get("label") or ""), _opening_kind(o)
+            if idx is None:
+                openings.append(OpeningRow(sheet, label, tag, kind, False, "", None,
+                                           "not matched: the symbol's position is not stored"
+                                           f" (tag {o.get('glyph_status') or 'unread'})"))
+                continue
+            gs = used_op.get(idx, [])
+            if kind == "window" and idx in win_match:
+                wr, ww = win_match[idx]
+                openings.append(OpeningRow(sheet, label, tag, kind, True,
+                                           str((wr.get("payload") or {}).get("wall_type") or "untyped"), _r2(ww),
+                                           "deducted from the net of that wall type (symbol inside one wall run)"
+                                           if wr.get("status") == "typed" else
+                                           "on an untyped wall: nothing stated"))
+            elif kind == "window":
+                openings.append(OpeningRow(sheet, label, tag, kind, False, "", None,
+                                           "not matched: the symbol lies inside no wall run, or inside more than one"))
+            elif len(gs) == 1 and len(used_gap[gs[0]]) == 1:
+                r, g, ax, w = gap_list[gs[0]]
+                openings.append(OpeningRow(sheet, label, tag, kind, True,
+                                           str((r.get("payload") or {}).get("wall_type") or "untyped"),
+                                           _r2(w), "deducted from the net of that wall type"
+                                           if r.get("status") == "typed"
+                                           else "on an untyped wall: nothing stated"))
+            elif len(gs) > 1:
+                openings.append(OpeningRow(sheet, label, tag, kind, False, "", None,
+                                           f"not matched: the symbol lies on {len(gs)} doorways of the plan"))
+            else:
+                openings.append(OpeningRow(sheet, label, tag, kind, False, "", None,
+                                           "not matched: no bridged doorway of a measured wall holds it "
+                                           "(in no wall's length, so nothing is deducted for it)"))
+
+        # --- the rows
+        for r in sorted(prs, key=lambda r: r.get("ordinal") or 0):
+            p = r.get("payload") or {}
+            kind = p.get("kind")
+            if kind == "refused_viewport":
+                refuse("Wall (drawing refused)", p.get("viewport") or "(untitled drawing)",
+                       str(p.get("why") or "scale not verified"), qty_note=
+                       f"{p.get('wall_line_paper_pt')} pt of wall lines on paper; no length stated")
+                track_missing[label][(sheet, "drawing with unverified scale, no length stated")] += 0.0
+                continue
+            if kind == "refused_sheet":
+                refuse("Wall (sheet refused)", "", str(p.get("why") or "sheet refused"))
+                track_missing[label][(sheet, "sheet refused: " + str(p.get("why") or ""))] += 0.0
+                continue
+            if kind == "unattached_tag":
+                refuse("Wall-type tag", str(p.get("tag") or ""), "tag names no wall: " + str(p.get("why") or ""),
+                       basis="tag")
+                continue
+            if kind != "wall":
+                continue
+            lf, open_lf = _f(p.get("lf")), _f(p.get("opening_lf")) or 0.0
+            wt = p.get("wall_type")
+            ppi = pt_per_inch(p.get("scale_text"))
+            why = None
+            if r.get("status") != "typed" or not wt:
+                why = (p.get("why") or "no wall type") + (" (ambiguous between two types)"
+                                                          if r.get("status") == "ambiguous" else "")
+            elif lf is None or lf <= 0:
+                why = "no length on the row"
+            elif not ppi:
+                why = f"no verified scale recorded on the row ({p.get('scale_text') or 'blank'})"
+            if why:
+                beside[(label, sheet)]["untyped" if r.get("status") != "typed" else "other"] += lf or 0.0
+                track_missing[label][(sheet, f"{r.get('status') or 'refused'} wall length (LF)")] += lf or 0.0
+                refuse("Wall, no type" if not wt else f"Wall type {wt}", f"{_r2(lf or 0)} LF at {p.get('scale_text') or '?'}",
+                       why, qty_note=f"length {_r2(lf or 0)} LF measured; not stated as any type")
+                continue
+            rid = str(r.get("_id") or id(r))
+            gross = lf + open_lf
+            matched = min(matched_w.get(rid, 0.0), open_lf) + win_w.get(rid, 0.0)
+            net = gross - matched
+            k = (label, track, sheet, level, wt)
+            a = agg.setdefault(k, {"gross": 0.0, "net": 0.0, "matched": 0.0, "n": 0, "unm_gap": 0.0,
+                                   "file": first.get("file_name"), "page": first.get("page_number"),
+                                   "scale": p.get("scale_text"), "tags": 0})
+            a["gross"] += gross
+            a["net"] += net
+            a["matched"] += matched
+            a["unm_gap"] += sum(unmatched_gaps.get(rid, []))
+            a["n"] += 1
+            a["tags"] += len(p.get("tags") or [])
+
+    # untyped LF beside each sheet's typed figures
+    for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
+        label, track, sheet, level, wt = k
+        b = beside.get((label, sheet), {})
+        note = []
+        if b.get("untyped"):
+            note.append(f"beside it on this sheet: {_r2(b['untyped'])} LF with no wall type (in no type)")
+        meth = ("wall-layer faces (plan_walls) + wall-type tag leader; scale "
+                f"{a['scale']} verified for the drawing")
+        evid = f"{a['n']} wall run(s); typed by {a['tags']} tag read(s); scale verified"
+        source = _src(sheet, a["file"], a["page"])
+        common = dict(trade=WALLS, item=f"Wall type {wt}", level=level, sheet=sheet, track=label,
+                      unit="LF", method=meth, source=source, evidence=evid, status=VERIFIED)
+        lines.append(TLine(detail="whole runs, doorways bridged inside them included",
+                           basis="Gross LF (framing, plus headers)", qty=_r2(a["gross"]),
+                           note="; ".join(note + ["square feet not given: wall height not proven"]), **common))
+        nn = list(note)
+        if a["unm_gap"]:
+            nn.append(f"{_r2(a['unm_gap'])} LF of bridged doorway has no door or window symbol at its "
+                      "position: not deducted")
+        nn.append("only openings whose symbol was read AND matched by position are deducted; "
+                  "an opening with no tag read is neither deducted nor listed")
+        lines.append(TLine(detail="gross less the openings matched by position",
+                           basis="Net LF (sheetrock)", qty=_r2(a["net"]),
+                           note="; ".join(nn + ["square feet not given: wall height not proven"]), **common))
+        lines.append(TLine(detail="widths of the doorways a symbol was matched to (header span)",
+                           basis="Openings matched (LF)", qty=_r2(a["matched"]),
+                           note="", **common))
+
+    lines = _apply_audits(lines, refused, audits, WALLS)
+    totals = _wall_totals(lines, refused, track_missing)
+    return Result(lines, refused, totals, openings)
+
+
+def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[str, Dict[Tuple[str, str], float]]) -> List[Total]:
+    out = []
+    by: Dict[Tuple[str, str, str], List[TLine]] = defaultdict(list)
+    for ln in lines:
+        by[(ln.track, ln.item, ln.basis)].append(ln)
+    for r in refused:                      # a figure refused whole still has its total: nothing, and why
+        if r.trade == WALLS and r.reason.startswith("an independent re-derivation"):
+            by.setdefault((r.track, r.item, r.basis), [])
+    for (track, item, basis), ls in sorted(by.items()):
+        parts = []
+        for (sheet, what), lf in sorted(track_missing.get(track, {}).items()):
+            parts.append(f"{sheet} {what}" + (f" {_r2(lf)}" if lf else ""))
+        audited = [f"{r.sheet} ({r.reason[:60]}...)" for r in refused
+                   if r.trade == WALLS and r.item == item and r.track == track and r.basis.startswith(basis[:3])
+                   and r.reason.startswith("an independent re-derivation")]
+        if audited:
+            parts.append("lines refused by an independent re-derivation: " + ", ".join(audited))
+        out.append(Total(WALLS, item, basis, track, _r2(sum(l.qty or 0 for l in ls)) if ls else None, "LF", len(ls),
+                         ("not in it (walls this type's figure cannot say, per sheet): " + "; ".join(parts)) if parts else ""))
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# PLUMBING STACKS
+# ══════════════════════════════════════════════════════════════════════════
+
+_TALLY = re.compile(r"(\w+)\s+x(\d+)")
+_VOTE_PART = re.compile(r"((?:\w+\s+x\d+(?:,\s*)?)+)\s+of\s+\d+\s+renderings")
+
+
+def tag_vote_ok(read: Any) -> Tuple[bool, str]:
+    """Re-apply the pass's own voting rule (plan_stacks.vote) to the tally it
+    recorded on the row: the winning reading has at least two votes, at least
+    twice any other's, and a majority of the readings that read anything.
+    A tag read by one glyph per half has two tallies; a hyphenated number
+    (3-4) has one per digit."""
+    s = str(read or "")
+    parts = _VOTE_PART.findall(s)
+    if len(parts) < 2 or "contested" in s or "unread" in s:
+        return False, "the tag reading carries no decisive vote tally"
+    for part in parts:
+        tallies = sorted((int(n) for _t, n in _TALLY.findall(part)), reverse=True)
+        win, other, read_n = tallies[0], (tallies[1] if len(tallies) > 1 else 0), sum(tallies)
+        if win < 2 or win < 2 * other or 2 * win <= read_n:
+            return False, f"the tag reading's vote is not decisive ({part.strip()})"
+    return True, ""
+
+
+def _stack_level(r: dict) -> str:
+    t = (r.get("a_sheet") or {}).get("sheet_title") or ""
+    if r.get("level") == "BELOW_SLAB":
+        return f"under-slab plan, paired to {t or r.get('arch_sheet')}".strip()
+    return str(t or r.get("arch_sheet") or "")
+
+
+def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict], audits: Sequence[dict] = ()) -> Result:
+    rows = [r for r in stack_rows if r.get("record_type") == "stack"]
+    cross = next((r for r in stack_rows if r.get("record_type") == "stack_crosscheck"), None)
+    not_on_riser = set((cross or {}).get("crosscheck", {}).get("on_plans_not_riser") or []) if cross else set()
+    cross_ids = ((cross or {}).get("crosscheck") or {}).get("ids") or {}
+    lines: List[TLine] = []
+    refused: List[TLine] = []
+    agg: Dict[tuple, Dict[str, Any]] = {}
+    for r in rows:
+        track = str(r.get("track") or "filed")
+        a_sheet = r.get("a_sheet") or {}
+        label = track_label(track, None, sources.get(str(a_sheet.get("file_id") or "")))
+        psheet = str(r.get("plumbing_sheet") or "")
+        tag = str(r.get("tag_id") or "(tag unread)")
+        source = _src(psheet, r.get("plumbing_file"), r.get("plumbing_page"))
+        level = _stack_level(r)
+        why = None
+        ok_reg, why_reg = registration_ok(r.get("registration"))
+        if r.get("status") != "located":
+            why = f"not located: {r.get('reason') or r.get('status')}"
+        elif not r.get("tag_id") or not r.get("tag_letter") or not r.get("tag_number"):
+            why = "the tag could not be read"
+        elif r.get("findings"):
+            why = "the tag and the pipe disagree: " + "; ".join(r["findings"])
+        elif not tag_vote_ok(r.get("tag_read"))[0]:
+            why = tag_vote_ok(r.get("tag_read"))[1]
+        elif tag in not_on_riser:
+            why = f"{tag} is on the plans but on no riser diagram (the cross-check disagrees)"
+        elif not ok_reg:
+            why = why_reg
+        elif r.get("placement_refused") or not r.get("at_arch"):
+            why = str(r.get("placement_refused") or "no placement on the architectural plan")
+        if why:
+            refused.append(TLine(STACKS, f"Stack {tag}", str(r.get("tag_system") or ""), "Located", level, psheet,
+                                 label, None, "ea", "split-circle tag voted OCR + leader to pipe circle",
+                                 source, f"registration: {_reg_text(r.get('registration'))}", REFUSED, "", why))
+            continue
+        k = (label, track, psheet, tag)
+        a = agg.setdefault(k, {"n": 0, "level": level, "source": source, "reg": r.get("registration"),
+                               "arch": r.get("arch_sheet"), "sys": r.get("tag_system"),
+                               "drawn": set(), "aim": 0.0})
+        a["n"] += 1
+        a["drawn"].add(r.get("pipe_drawn") or "?")
+        a["aim"] = max(a["aim"], r.get("aim_off_pt") or 0.0)
+    for (label, track, psheet, tag), a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], _tagkey(kv[0][3]))):
+        riser = cross_ids.get(tag, {}).get("risers") or []
+        rtxt = ("on riser diagram " + ", ".join(f"{s} x{n}" for s, n in riser)) if riser else "no riser diagram entry"
+        lines.append(TLine(STACKS, f"Stack {tag}", f"{a['sys']} stack, one per leader end",
+                           "Located on this floor", a["level"], psheet, label, float(a["n"]), "ea",
+                           "split-circle tag voted OCR + leader to pipe circle; placed on "
+                           f"{a['arch']} by title-level pairing and registration",
+                           a["source"], f"{rtxt}; registration: {_reg_text(a['reg'])}; "
+                           f"pipe circle {'/'.join(sorted(a['drawn']))}; leader tip {a['aim']}pt from circle",
+                           VERIFIED, "one riser passes every floor: do not add floors to get a stack count"))
+    lines = _apply_audits(lines, refused, audits, STACKS)
+    totals = []
+    by: Dict[str, List[TLine]] = defaultdict(list)
+    for ln in lines:
+        by[ln.track].append(ln)
+    for track, ls in sorted(by.items()):
+        miss = _group_missing([(x.reason[:90], f"{x.item} {x.sheet}") for x in refused if x.track == track])
+        ids = sorted({l.item for l in ls})
+        totals.append(Total(STACKS, "Distinct stack IDs located", "IDs", track, float(len(ids)), "ids", len(ls),
+                            ("not located or not placed: " + miss) if miss else ""))
+        totals.append(Total(STACKS, "Stack-floor locations (a riser counted once per floor)", "Floor locations",
+                            track, float(sum(l.qty or 0 for l in ls)), "ea", len(ls),
+                            ("not located or not placed: " + miss) if miss else ""))
+    return Result(lines, refused, totals, [])
+
+
+def _apply_audits(lines: List[TLine], refused: List[TLine], audits: Sequence[dict], trade: str) -> List[TLine]:
+    """AN INDEPENDENT RE-DERIVATION THAT DISAGREED REFUSES THE LINE. Each audit
+    is {"trade", "sheet", "track", "item", "basis", "reason"}: a verified line
+    it names (every key given must match; basis by prefix, track by substring)
+    moves to the refused list with the audit's reason. Nothing is ever turned
+    from refused into verified by an audit."""
+    keep = []
+    for ln in lines:
+        hit = next((a for a in audits or () if a.get("trade", trade) == trade == ln.trade
+                    and all(a.get(k) in (None, getattr(ln, k)) for k in ("sheet", "item"))
+                    and (a.get("track") is None or a["track"] in ln.track)
+                    and (a.get("basis") is None or ln.basis.startswith(a["basis"]))), None)
+        if hit is None:
+            keep.append(ln)
+            continue
+        refused.append(ln._replace(qty=None, status=REFUSED, note="",
+                                   evidence=(ln.evidence + "; " if ln.evidence else "") +
+                                   f"line was {ln.qty:g} {ln.unit}",
+                                   reason="an independent re-derivation disagreed: " + str(hit.get("reason") or "")))
+    return keep
+
+
+def _group_missing(pairs: List[Tuple[str, str]]) -> str:
+    """"3 x <reason> [where, where]" for the refused parts a total lacks."""
+    g: Dict[str, List[str]] = defaultdict(list)
+    for reason, where in pairs:
+        g[reason].append(where)
+    return "; ".join(f"{len(ws)} x {reason} [{', '.join(sorted(dict.fromkeys(ws)))}]" for reason, ws in sorted(g.items()))
+
+
+def _tagkey(t: str):
+    m = re.match(r"([A-Z]+)-?(\d+)", t)
+    return (m.group(1), int(m.group(2))) if m else (t, 0)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# STRUCTURE
+# ══════════════════════════════════════════════════════════════════════════
+
+_ELEMENT_NAME = {"shear_wall": "Shear wall", "bearing_wall": "Bearing wall", "post": "Post",
+                 "beam": "Beam", "header": "Header", "hold_down": "Hold-down", "joist_bay": "Joist bay",
+                 "joist_span": "Joist span", "wall": "Wall (unclassified)"}
+
+
+def _detail(r: dict) -> str:
+    a = r.get("attrs") or {}
+    el = r.get("element")
+    if el == "shear_wall":
+        sch = a.get("schedule") or {}
+        spec = sch.get("STUDS") or sch.get("END MEMBERS") or ""
+        return f"{r.get('tag') or '?'} ({a.get('system') or ''}); studs {spec}".strip()
+    if el == "bearing_wall":
+        return "stud bearing wall"
+    if el == "post":
+        if a.get("in_shear_wall"):
+            # a post inside a shear wall can be sized by a leader label AND by
+            # the shear wall schedule's end members, and the two can disagree
+            # (S-102.00 SW 3: three 6SW16 labels, two posts so sized): the
+            # count stands, the size is not stated
+            return "in a shear wall: size not stated (leader label and schedule can both name it)"
+        return a.get("size") or "size not stated"
+    if el in ("beam", "header"):
+        return a.get("size") or (f"size not stated; {a.get('default')}" if a.get("default") else "size not stated")
+    if el == "hold_down":
+        spec = (a.get("spec") or [{}])[0].get("text") or ""
+        return f"at {r.get('tag')}: {spec}"[:120]
+    if el == "joist_bay":
+        return f"{a.get('size') or 'size not stated'} @ {a.get('spacing_in')}in o.c., {a.get('direction')}"
+    return ""
+
+
+def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict], audits: Sequence[dict] = ()) -> Result:
+    rows = [r for r in rows_in if r.get("record_type") == "structure"]
+    lines: List[TLine] = []
+    refused: List[TLine] = []
+    agg: Dict[tuple, Dict[str, Any]] = {}
+    # a hold-down is verified only if its shear wall is, on the same sheet
+    sw_ok: Dict[tuple, bool] = {}
+    for r in rows:
+        if r.get("element") == "shear_wall":
+            sw_ok[(r.get("track"), (r.get("s_sheet") or {}).get("sheet_number"), r.get("tag"))] = \
+                r.get("placement") == "placed" and registration_ok(r.get("registration"))[0]
+    for r in rows:
+        track = str(r.get("track") or "filed")
+        s_sheet, a_sheet = r.get("s_sheet") or {}, r.get("a_sheet") or {}
+        label = track_label(track, None, sources.get(str(a_sheet.get("file_id") or "")))
+        note_track = r.get("structure_note")
+        if note_track:
+            label = f"{label} (structure per the filed set)"
+        ssh = str(s_sheet.get("sheet_number") or "")
+        level = str(s_sheet.get("sheet_title") or r.get("level") or "")
+        el = str(r.get("element") or "")
+        item = _ELEMENT_NAME.get(el, el)
+        detail = _detail(r)
+        source = _src(ssh, s_sheet.get("file_name"), s_sheet.get("page_number"))
+        ok_reg, why_reg = registration_ok(r.get("registration"))
+        why = None
+        if r.get("placement") != "placed" or r.get("refused"):
+            why = str(r.get("refused") or f"not placed: {r.get('placement')}")
+        elif not ok_reg:
+            why = why_reg
+        elif el == "wall":
+            why = "a wall the pass could not classify (no braced-frame or bearing-wall hatch)"
+        elif el == "hold_down" and not sw_ok.get((r.get("track"), ssh, r.get("tag"))):
+            why = f"its shear wall {r.get('tag')} is not verified"
+        elif el == "shear_wall" and not (r.get("attrs") or {}).get("schedule"):
+            why = f"{r.get('tag') or 'a shear wall'} has no row in the shear wall schedule"
+        if why:
+            refused.append(TLine(STRUCTURE, item, detail, "Count", level, ssh, label, None, "ea",
+                                 "framing-plan layer geometry, registered to " + str(a_sheet.get("sheet_number")),
+                                 source, f"registration: {_reg_text(r.get('registration'))}", REFUSED, "", why))
+            continue
+        k = (label, track, ssh, level, el, detail, str(a_sheet.get("sheet_number")))
+        a = agg.setdefault(k, {"n": 0, "item": item, "source": source, "reg": r.get("registration"),
+                               "lengths": [], "arch": a_sheet.get("sheet_number"),
+                               "note": note_track or ""})
+        a["n"] += 1
+        if (r.get("attrs") or {}).get("length_in") is not None:
+            a["lengths"].append(r["attrs"]["length_in"])
+    for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4], kv[0][5])):
+        label, track, ssh, level, el, detail, arch = k
+        method = (f"framing-plan layer geometry ({ssh}); " +
+                  ("hold-down is specified by S-302 detail B at each end member, not drawn on the plan; "
+                   if el == "hold_down" else "") + f"placed on {arch} by title-level pairing and registration")
+        note = a["note"]
+        lines.append(TLine(STRUCTURE, a["item"], detail, "Count", level, ssh, label, float(a["n"]), "ea", method,
+                           a["source"], f"registration: {_reg_text(a['reg'])}", VERIFIED,
+                           (note + "; " if note else "") +
+                           ("length not stated: the S sheet's scale is not verified on the row" if a["lengths"] else "")))
+        if el in ("beam", "header", "shear_wall", "bearing_wall") and a["lengths"]:
+            refused.append(TLine(STRUCTURE, a["item"], detail, "Length (LF)", level, ssh, label, None, "LF",
+                                 "framing-plan layer geometry", a["source"],
+                                 f"{_r2(sum(a['lengths']) / 12)} LF at an assumed 1/4\" = 1'-0\" (not stated)",
+                                 REFUSED, "", "the S sheet's scale was assumed, not verified, when the row was "
+                                 "written: no length is stated"))
+    lines = _apply_audits(lines, refused, audits, STRUCTURE)
+    totals = []
+    by: Dict[Tuple[str, str], List[TLine]] = defaultdict(list)
+    for ln in lines:
+        by[(ln.track, ln.item)].append(ln)
+    for (track, item), ls in sorted(by.items()):
+        miss = _group_missing([(x.reason[:90], x.level) for x in refused
+                               if x.track == track and x.item == item and x.basis == "Count"])
+        totals.append(Total(STRUCTURE, item, "Count", track, float(sum(l.qty or 0 for l in ls)), "ea", len(ls),
+                            ("not in it: " + miss) if miss else ""))
+    return Result(lines, refused, totals, [])
+
+
+# ══════════════════════════════════════════════════════════════════════════
+
+def build(*, wall_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
+          stack_rows: Sequence[dict] = (), structure_rows: Sequence[dict] = (),
+          sources: Optional[Dict[str, dict]] = None, audits: Sequence[dict] = ()) -> Result:
+    sources = dict(sources or {})
+    parts = []
+    if wall_rows:
+        parts.append(wall_lines(wall_rows, opening_rows, sources, audits))
+    if stack_rows:
+        parts.append(stack_lines(stack_rows, sources, audits))
+    if structure_rows:
+        parts.append(structure_lines(structure_rows, sources, audits))
+    return Result([l for p in parts for l in p.lines], [l for p in parts for l in p.refused],
+                  [t for p in parts for t in p.totals], [o for p in parts for o in p.openings])
+
+
+def file_ids(*row_sets: Iterable[dict]) -> List[str]:
+    """The files these rows cite, for plan_sources.source_of."""
+    ids = []
+    for rows in row_sets:
+        for r in rows or []:
+            ids.append(r.get("file_id"))
+            for k in ("a_sheet", "s_sheet"):
+                if isinstance(r.get(k), dict):
+                    ids.append(r[k].get("file_id"))
+    return [i for i in dict.fromkeys(ids) if i]

@@ -157,6 +157,10 @@ def _route(legend):
         # stored light fixture tag counts (T6): none here
         return []
 
+    async def _no_pass_rows(pid, collection):
+        # the wall / stack / structure passes' stored rows: none stored here
+        return []
+
     server.app.dependency_overrides[server.get_current_user] = _user
     try:
         with patch.object(server, "db", T5._Db(T5.PROJECT)), \
@@ -165,6 +169,7 @@ def _route(legend):
                 patch.object(server, "_plan_file_sources", _sources), \
                 patch.object(server, "_legend_count_evidence", _legend), \
                 patch.object(server, "_light_fixture_evidence", _lights), \
+                patch.object(server, "_takeoff_pass_rows", _no_pass_rows), \
                 patch.object(server, "_review_queue_takeoff", _queue):
             return TestClient(server.app).get("/api/projects/proj1/takeoff.xlsx"), queued
     finally:

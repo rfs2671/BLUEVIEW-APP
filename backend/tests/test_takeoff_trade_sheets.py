@@ -1,0 +1,354 @@
+"""The takeoff's wall, plumbing stack and structure sheets
+(lib/plan_takeoff_trades.py, wired into lib/plan_takeoff_export.build/write).
+
+Small fakes, no database, no PDF. Each test names the claim it holds."""
+import io
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from lib import plan_takeoff_export as X  # noqa: E402
+from lib import plan_takeoff_trades as T  # noqa: E402
+
+SCALE = '1/4" = 1\'-0"'      # 1.5 pt per inch: 18 pt per foot
+
+
+def wall(rid, wt, lf, *, opening=0.0, status="typed", pieces=None, sheet="A-101.00", track="filed",
+         scale=SCALE, rect=None, axis="h", page="pg1", ordinal=0):
+    pieces = pieces or [[100.0, 100.0, 100.0 + lf * 18, 116.0]]
+    xs = [p[0] for p in pieces] + [p[2] for p in pieces]
+    ys = [p[1] for p in pieces] + [p[3] for p in pieces]
+    return {"_id": rid, "record_type": "wall", "status": status, "page_id": page, "file_id": "f1",
+            "file_name": "AR.pdf", "page_number": 1, "sheet_number": sheet, "sheet_title": "SECOND FLOOR PLAN",
+            "ordinal": ordinal,
+            "payload": {"kind": "wall", "track": track, "drawing_track": track, "wall_type": wt, "lf": lf,
+                        "drawn_lf": lf, "joint_lf": 0.0, "opening_lf": opening, "axis": axis,
+                        "rect": rect or [min(xs), min(ys), max(xs), max(ys)], "pieces": pieces,
+                        "tags": [wt] if wt else [], "scale_text": scale, "viewport": "PLAN",
+                        "why": "" if status == "typed" else "no wall-type tag reaches this wall"}}
+
+
+def opening(tag, bbox, *, family="INTERIOR DOOR SCHEDULE", track="filed", page="pg1", status="resolved"):
+    return {"record_type": "glyph", "page_id": page, "sheet_number": "A-101.00", "label": tag,
+            "glyph_status": status,
+            "payload": {"kind": "opening", "family": family, "track": track, "symbol_bbox": bbox,
+                        "symbol_at": [bbox[0], bbox[1]]}}
+
+
+def by(lines, basis_start, **kw):
+    return [ln for ln in lines if ln.basis.startswith(basis_start)
+            and all(getattr(ln, k) == v for k, v in kw.items())]
+
+
+# ── walls ─────────────────────────────────────────────────────────────────
+
+def test_gross_and_net_are_separate_lines_and_no_square_feet():
+    # one run, 20 ft drawn + a 3 ft doorway bridged inside it: pieces 0-8ft, 11-23ft
+    pieces = [[100.0, 100.0, 244.0, 116.0], [298.0, 100.0, 514.0, 116.0]]   # gap 54pt = 3 ft
+    w = wall("w1", "P2", 27.0, opening=3.0, pieces=pieces)
+    d = opening("B", [244.0, 100.0, 298.0, 160.0])                           # door box 3 ft wide
+    r = T.build(wall_rows=[w], opening_rows=[d])
+    gross = by(r.lines, "Gross", item="Wall type P2")[0]
+    net = by(r.lines, "Net", item="Wall type P2")[0]
+    hdr = by(r.lines, "Openings matched", item="Wall type P2")[0]
+    assert gross.qty == 30.0 and net.qty == 27.0 and hdr.qty == 3.0
+    assert {l.unit for l in r.lines} == {"LF"}, "no square feet: no height is proven"
+    assert "square feet not given" in net.note
+
+
+def test_a_doorway_no_symbol_holds_is_not_deducted_and_a_symbol_on_no_doorway_is_listed():
+    pieces = [[100.0, 100.0, 244.0, 116.0], [298.0, 100.0, 514.0, 116.0]]
+    w = wall("w1", "P2", 27.0, opening=3.0, pieces=pieces)
+    far = opening("B", [900.0, 100.0, 954.0, 160.0])
+    r = T.build(wall_rows=[w], opening_rows=[far])
+    net = by(r.lines, "Net")[0]
+    assert net.qty == 30.0 and "no door or window symbol" in net.note
+    assert [o.matched for o in r.openings] == [False]
+    assert "nothing is deducted" in r.openings[0].note
+
+
+def test_a_symbol_not_as_wide_as_the_doorway_is_not_matched():
+    pieces = [[100.0, 100.0, 244.0, 116.0], [298.0, 100.0, 514.0, 116.0]]
+    w = wall("w1", "P2", 27.0, opening=3.0, pieces=pieces)
+    wide = opening("D2", [230.0, 100.0, 330.0, 160.0])        # 100 pt = 5.6 ft under a 3 ft gap
+    r = T.build(wall_rows=[w], opening_rows=[wide])
+    assert by(r.lines, "Net")[0].qty == 30.0 and not r.openings[0].matched
+
+
+def test_a_window_inside_one_run_is_deducted_by_position():
+    w = wall("w1", "W1", 20.0)                                  # 360 pt run
+    win = opening("W1", [200.0, 100.0, 290.0, 107.0], family="WINDOW SCHEDULE")   # 90 pt = 5 ft
+    r = T.build(wall_rows=[w], opening_rows=[win])
+    assert by(r.lines, "Gross")[0].qty == 20.0 and by(r.lines, "Net")[0].qty == 15.0
+    assert r.openings[0].matched and r.openings[0].width_ft == 5.0
+
+
+def test_an_untyped_wall_is_refused_with_its_reason_and_counts_in_no_type():
+    r = T.build(wall_rows=[wall("w1", "P2", 10.0), wall("w2", None, 7.5, status="untyped")])
+    assert [l.qty for l in by(r.lines, "Gross")] == [10.0]
+    ref = [l for l in r.refused if l.item == "Wall, no type"]
+    assert len(ref) == 1 and "no wall-type tag" in ref[0].reason
+    tot = by(r.totals, "Gross")[0] if False else [t for t in r.totals if t.basis.startswith("Gross")][0]
+    assert tot.qty == 10.0 and "untyped wall length" in tot.missing and "7.5" in tot.missing
+
+
+def test_a_row_with_no_scale_is_refused_never_stated():
+    r = T.build(wall_rows=[wall("w1", "P2", 10.0, scale="")])
+    assert not r.lines and "no verified scale" in r.refused[0].reason
+
+
+def test_a_refused_viewport_and_an_unattached_tag_are_refused_lines():
+    rv = wall("rv", None, 0.0)
+    rv["payload"].update(kind="refused_viewport", why="scale not verified: no title bar", viewport="",
+                         wall_line_paper_pt=900.0)
+    ut = wall("ut", None, 0.0)
+    ut["payload"].update(kind="unattached_tag", tag="W2", why="no leader, and the diamond touches 0 walls")
+    r = T.build(wall_rows=[wall("w1", "P2", 10.0), rv, ut])
+    reasons = " | ".join(l.reason for l in r.refused)
+    assert "scale not verified" in reasons and "tag names no wall" in reasons
+    tot = [t for t in r.totals if t.basis.startswith("Gross")][0]
+    assert "drawing with unverified scale" in tot.missing
+
+
+def test_tracks_are_never_added_and_each_total_is_per_track():
+    a = wall("a", "P2", 10.0, track="filed", page="pa")
+    b = wall("b", "P2", 12.0, track="post_co", page="pb")
+    b["payload"]["drawing_track_label"] = "the owner's post-CO set"
+    r = T.build(wall_rows=[a, b])
+    tots = [t for t in r.totals if t.basis.startswith("Gross")]
+    assert sorted((t.track, t.qty) for t in tots) == [("the filed set", 10.0), ("the owner's post-CO set", 12.0)]
+    assert not [t for t in r.totals if t.qty == 22.0]
+
+
+def test_pt_per_inch_reads_a_printed_scale():
+    assert T.pt_per_inch('1/4" = 1\'-0"') == 1.5
+    assert abs(T.pt_per_inch('1/8" = 1\'-0"') - 0.75) < 1e-9
+    assert T.pt_per_inch("") is None and T.pt_per_inch("NTS") is None
+
+
+# ── registration ──────────────────────────────────────────────────────────
+
+def test_registration_floors():
+    ok = {"usable": True, "margin": 3.4, "best_peak_anchors": 1400, "anchors": 1400}
+    assert T.registration_ok(ok)[0]
+    assert not T.registration_ok(dict(ok, margin=1.514))[0]                  # under the legacy floor
+    assert not T.registration_ok(dict(ok, usable=False, why_not=["two peaks tie"]))[0]
+    assert not T.registration_ok(dict(ok, anchor_fraction=0.09, margin=2.0))[0]   # live floor
+    assert T.registration_ok(dict(ok, anchor_fraction=0.12, margin=1.4))[0]
+    assert not T.registration_ok(None)[0]
+
+
+# ── stacks ────────────────────────────────────────────────────────────────
+
+REG = {"usable": True, "margin": 3.4, "best_peak_anchors": 1400, "anchors": 1400, "rms_in": 0.08, "max_in": 0.8}
+VOTE = "letter: S x44 of 44 renderings; number 2: 2 x121, 7 x13 of 148 renderings"
+
+
+def stack(tag, sheet="P-201.00", track="filed", **kw):
+    row = {"record_type": "stack", "track": track, "plumbing_sheet": sheet, "plumbing_file": "PL.pdf",
+           "plumbing_page": 9, "arch_sheet": "A-100.00",
+           "a_sheet": {"file_id": "f1", "sheet_title": "FIRST FLOOR PLAN", "sheet_number": "A-100.00"},
+           "registration": REG, "tag_id": tag, "tag_letter": tag.split("-")[0], "tag_number": tag.split("-")[1],
+           "tag_read": VOTE, "tag_system": "sanitary", "findings": None, "status": "located",
+           "stack_at": [10.0, 10.0], "at_arch": [11.0, 11.0], "placement_refused": None,
+           "pipe_drawn": "closed", "aim_off_pt": 1.0}
+    row.update(kw)
+    return row
+
+
+def test_a_stack_is_verified_when_its_rows_prove_it_and_refused_by_name_otherwise():
+    rows = [stack("S-2"), stack("S-2"),
+            stack("S-3", tag_read="letter: S x44 of 44 renderings; number 3: 3 x40, 7 x5, 5 x4 of 108 renderings"),
+            stack("V-1", findings=["V-1 points at a sanitary circle (P-Pipe-Sswr)"]),
+            stack("S-9", tag_read="letter: S x20 of 20 renderings; number 9: 9 x3, 8 x3 of 40 renderings"),
+            stack("W-5"),
+            stack("S-4", registration=dict(REG, usable=False, why_not=["two peaks tie"])),
+            stack("S-5", registration=dict(REG, margin=1.03)),
+            stack("S-6", status="no_stack", reason="the arrow points at no pipe circle", stack_at=None, at_arch=None),
+            {"record_type": "stack_crosscheck", "crosscheck": {"ids": {}, "on_plans_not_riser": ["W-5"]}}]
+    r = T.build(stack_rows=rows)
+    ok = {l.item: l.qty for l in r.lines}
+    assert ok == {"Stack S-2": 2.0, "Stack S-3": 1.0}, ok       # S-3's vote wins: 40 of 49 readings, 8x the next
+    why = {l.item: l.reason for l in r.refused}
+    assert "disagree" in why["Stack V-1"]
+    assert "vote is not decisive" in why["Stack S-9"]
+    assert "no riser diagram" in why["Stack W-5"]
+    assert "not usable" in why["Stack S-4"] and "margin 1.03" in why["Stack S-5"]
+    assert "not located" in why["Stack S-6"]
+
+
+def test_stack_totals_say_what_is_missing_and_a_riser_is_not_added_per_floor():
+    rows = [stack("S-2", sheet="P-201.00"), stack("S-2", sheet="P-202.00"), stack("S-2", sheet="P-203.00"),
+            stack("V-1", findings=["V-1 points at a sanitary circle"])]
+    r = T.build(stack_rows=rows)
+    ids = [t for t in r.totals if t.basis == "IDs"][0]
+    floors = [t for t in r.totals if t.basis == "Floor locations"][0]
+    assert ids.qty == 1.0 and floors.qty == 3.0
+    assert "disagree" in ids.missing and "disagree" in floors.missing
+
+
+# ── structure ─────────────────────────────────────────────────────────────
+
+SREG = {"usable": True, "margin": 1.7, "best_peak_anchors": 90, "anchors": 90, "wall_share_best": 0.95,
+        "wall_share_second": 0.2}
+
+
+def member(el, *, tag=None, attrs=None, reg=SREG, placement="placed", refused=None, track="filed",
+           sheet="S-101.00", note=None):
+    return {"record_type": "structure", "track": track, "level": "FLOOR_1", "element": el, "tag": tag,
+            "s_sheet": {"sheet_number": sheet, "sheet_title": "1ST FLOOR FRAMING PLAN", "file_name": "ST.pdf",
+                        "page_number": 5},
+            "a_sheet": {"sheet_number": "A-100.00", "file_id": "f1"}, "registration": reg,
+            "placement": placement, "refused": refused, "attrs": attrs or {}, "structure_note": note}
+
+
+def test_structure_counts_and_what_it_will_not_state():
+    sw_attrs = {"system": "cfs_braced_frame", "length_in": 284.0, "schedule": {"STUDS": "6J12 @ 16"}}
+    rows = [member("post", attrs={"size": "(2) 6J18", "in_shear_wall": None}),
+            member("post", attrs={"size": "(2) 6J18", "in_shear_wall": None}),
+            member("post", attrs={"size": "(2) 6J12", "in_shear_wall": "SW 3"}),
+            member("shear_wall", tag="SW 3", attrs=sw_attrs),
+            member("hold_down", tag="SW 3", attrs={"spec": [{"text": "S/HD8S"}]}),
+            member("hold_down", tag="SW 9", attrs={"spec": [{"text": "S/HD8S"}]}),     # its wall is not a row
+            member("beam", attrs={"size": None, "default": "(2) 800S162-54 BOX BEAM U.O.N.", "length_in": 75.8}),
+            member("post", attrs={"size": "(2) 6J18"}, sheet="S-106.00", reg=dict(SREG, margin=1.514)),
+            member("post", attrs={"size": "(2) 6J18"}, sheet="S-106.00", placement="refused",
+                   refused="the offset holds 13 anchors")]
+    r = T.build(structure_rows=rows)
+    got = {(l.item, l.detail[:22]): l.qty for l in r.lines}
+    assert got[("Post", "(2) 6J18")] == 2.0
+    assert got[("Post", "in a shear wall: size ")] == 1.0, "a post in a shear wall: counted, size not stated"
+    assert got[("Shear wall", "SW 3 (cfs_braced_frame")] == 1.0
+    assert got[("Hold-down", "at SW 3: S/HD8S")] == 1.0
+    assert not any("SW 9" in l.detail for l in r.lines)
+    reasons = " | ".join(l.reason for l in r.refused)
+    assert "its shear wall SW 9 is not verified" in reasons
+    assert "margin 1.514 under 1.618" in reasons and "13 anchors" in reasons
+    assert "scale was assumed" in reasons, "no beam or wall length is stated: the S sheet's scale is not verified"
+    assert not [l for l in r.lines if l.unit == "LF"]
+    post_tot = [t for t in r.totals if t.item == "Post"][0]
+    assert post_tot.qty == 3.0 and "1 x" in post_tot.missing and post_tot.missing.count(" x ") == 2
+
+
+def test_a_structure_row_per_the_filed_set_is_marked_and_never_added_to_it():
+    a = member("post", attrs={"size": "(2) 6J18"})
+    b = member("post", attrs={"size": "(2) 6J18"}, track="post_co",
+               note="structure per filed set S-101.00; the owner's set has no structural sheets")
+    r = T.build(structure_rows=[a, b])
+    tracks = sorted({t.track for t in r.totals})
+    assert len(tracks) == 2 and any("structure per the filed set" in t for t in tracks)
+    assert all(t.qty == 1.0 for t in r.totals)
+
+
+# ── the workbook ──────────────────────────────────────────────────────────
+
+def test_the_workbook_has_the_trade_sheets_and_the_refusals_and_no_formula_errors():
+    from openpyxl import load_workbook
+    pieces = [[100.0, 100.0, 244.0, 116.0], [298.0, 100.0, 514.0, 116.0]]
+    walls = [wall("w1", "P2", 27.0, opening=3.0, pieces=pieces), wall("w2", None, 4.0, status="untyped")]
+    records = [opening("B", [244.0, 100.0, 298.0, 160.0])]
+    tk = X.build(records, wall_rows=walls, stack_rows=[stack("S-2"), stack("V-1", findings=["x"])],
+                 structure_rows=[member("post", attrs={"size": "(2) 6J18"})])
+    wb = load_workbook(io.BytesIO(X.write(tk, project_name="T")))
+    names = wb.sheetnames
+    for n in ("Walls", "Plumbing stacks", "Structure", "Totals by drawing set", "Wall openings",
+              "Not verified - refused"):
+        assert n in names, names
+    walls_ws = wb["Walls"]
+    basis = [c.value for c in walls_ws["C"]]
+    assert any(str(b).startswith("Gross") for b in basis) and any(str(b).startswith("Net") for b in basis)
+    refused = " ".join(str(c.value) for row in wb["Not verified - refused"].iter_rows() for c in row)
+    assert "no wall-type tag reaches this wall" in refused and "V-1" in refused
+    for ws in wb:
+        for row in ws.iter_rows():
+            for c in row:
+                assert not (isinstance(c.value, str) and c.value.startswith("=")), (ws.title, c.value)
+                assert c.value not in ("#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A")
+
+
+def test_build_without_the_new_rows_is_what_it_was():
+    tk = X.build([])
+    assert tk.trades is None
+    wb_bytes = X.write(tk, project_name="T")
+    from openpyxl import load_workbook
+    assert "Walls" not in load_workbook(io.BytesIO(wb_bytes)).sheetnames
+
+
+def test_an_audit_that_disagreed_refuses_the_line_and_the_total_says_so():
+    w = wall("w1", "W1", 20.0)
+    win = opening("W1", [200.0, 100.0, 290.0, 107.0], family="WINDOW SCHEDULE")
+    audit = {"trade": "Walls", "sheet": "A-101.00", "track": "filed", "item": "Wall type W1", "basis": "Net",
+             "reason": "the glazing geometry holds 2 windows, 1 was matched"}
+    r = T.build(wall_rows=[w], opening_rows=[win], audits=[audit])
+    assert not by(r.lines, "Net")
+    assert by(r.lines, "Gross")[0].qty == 20.0, "the gross line is not the audit's subject"
+    ref = [l for l in r.refused if l.basis.startswith("Net")]
+    assert len(ref) == 1 and ref[0].qty is None and "an independent re-derivation disagreed" in ref[0].reason
+    assert "line was 15 LF" in ref[0].evidence
+    net_tot = [t for t in r.totals if t.basis.startswith("Net")]
+    assert net_tot[0].qty is None and net_tot[0].parts == 0 and "independent re-derivation" in net_tot[0].missing
+
+
+# ── the route ─────────────────────────────────────────────────────────────
+
+def test_the_route_loads_the_three_collections_and_queues_none_of_their_refusals():
+    from pathlib import Path
+    from unittest.mock import patch
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
+    os.environ.setdefault("DB_NAME", "smoke_test")
+    os.environ.setdefault("JWT_SECRET", "smoke_test_secret")
+    os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
+    from fastapi.testclient import TestClient
+    from openpyxl import load_workbook
+    import server
+    import test_a_takeoff_line_is_one_the_gate_binds as T5
+
+    asked, queued = [], []
+
+    async def _user():
+        return {"_id": "u1", "id": "u1", "role": "admin", "company_id": "co_a",
+                "account_status": "approved", "full_name": "Test", "assigned_projects": []}
+
+    async def _queue(company_id, project_id, **line):
+        queued.append(line)
+        return True
+
+    async def _glyphs(pid, subject, *, everything=False):
+        return T5._world()
+
+    async def _areas(pid):
+        return T5.AREAS
+
+    async def _sources(pid, fids):
+        asked.append(set(fids))
+        return T5.SOURCES
+
+    async def _none(pid):
+        return []
+
+    async def _rows(pid, collection):
+        return {"plan_walls": [wall("w1", "P2", 10.0), wall("w2", None, 5.0, status="untyped")],
+                "plan_stacks": [stack("S-2")],
+                "plan_structural": [member("post", attrs={"size": "(2) 6J18"})]}[collection]
+
+    server.app.dependency_overrides[server.get_current_user] = _user
+    try:
+        with patch.object(server, "db", T5._Db(T5.PROJECT)), \
+                patch.object(server, "_glyph_evidence", _glyphs), \
+                patch.object(server, "_area_evidence", _areas), \
+                patch.object(server, "_plan_file_sources", _sources), \
+                patch.object(server, "_legend_count_evidence", _none), \
+                patch.object(server, "_light_fixture_evidence", _none), \
+                patch.object(server, "_takeoff_pass_rows", _rows), \
+                patch.object(server, "_review_queue_takeoff", _queue):
+            resp = TestClient(server.app).get("/api/projects/proj1/takeoff.xlsx")
+    finally:
+        server.app.dependency_overrides.pop(server.get_current_user, None)
+    assert resp.status_code == 200
+    wb = load_workbook(io.BytesIO(resp.content))
+    assert {"Walls", "Plumbing stacks", "Structure"} <= set(wb.sheetnames)
+    assert any(str(c.value).startswith("Gross") for c in wb["Walls"]["C"])
+    assert not [q for q in queued if q.get("trade") in (T.WALLS, T.STACKS, T.STRUCTURE)]
+    assert "f1" in set().union(*asked), "the files the new rows cite are looked up for their set names"

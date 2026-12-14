@@ -69962,6 +69962,17 @@ async def _area_evidence(project_id: str) -> List[dict]:
                                      {"_id": 0, "created_at": 0}).to_list(2000)
 
 
+async def _takeoff_pass_rows(project_id: str, collection: str) -> List[dict]:
+    """Every stored row of one operator pass (lib.plan_walls / plan_stacks /
+    plan_structural: each its own collection) for the takeoff export. Read
+    only; rows keep their `_id` as text so a wall row can be told apart."""
+    rows = await db[collection].find({"project_id": str(project_id)},
+                                     {"created_at": 0}).to_list(20000)
+    for r in rows:
+        r["_id"] = str(r.get("_id"))
+    return rows
+
+
 async def _legend_count_evidence(project_id: str) -> List[dict]:
     """Every stored legend symbol count of the project (lib.plan_legend_symbols,
     its own collection). None is stored until a pass runs (ruling 78: not
@@ -87731,7 +87742,14 @@ async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_adm
     areas = await _area_evidence(pid)
     legend = await _legend_count_evidence(pid)
     lights = await _light_fixture_evidence(pid)
-    fids = set()
+    from lib import plan_takeoff_trades as _tt
+    from lib.plan_walls import COLLECTION as _WALLS
+    from lib.plan_stacks import COLLECTION as _STACKS
+    from lib.plan_structural import COLLECTION as _STRUCT
+    wall_rows = await _takeoff_pass_rows(pid, _WALLS)
+    stack_rows = await _takeoff_pass_rows(pid, _STACKS)
+    structure_rows = await _takeoff_pass_rows(pid, _STRUCT)
+    fids = set(_tt.file_ids(wall_rows, stack_rows, structure_rows))
     for r in list(records) + list(areas) + list(legend) + list(lights):
         fids.add(r.get("file_id"))
         a = (r.get("payload") or {}).get("arch") if isinstance(r.get("payload"), dict) else None
@@ -87739,7 +87757,8 @@ async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_adm
             fids.add(a.get("file_id"))
     sources = await _plan_file_sources(pid, fids)
     takeoff = await asyncio.to_thread(_tx.build, records, areas, sources, legend,
-                                      light_rows=lights)
+                                      light_rows=lights, wall_rows=wall_rows,
+                                      stack_rows=stack_rows, structure_rows=structure_rows)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     company_id = (project or {}).get("company_id") or get_user_company_id(current_user)
     for ln in takeoff.refused:

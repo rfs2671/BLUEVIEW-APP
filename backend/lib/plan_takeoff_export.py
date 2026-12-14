@@ -77,6 +77,9 @@ class Line(NamedTuple):
 class Takeoff(NamedTuple):
     lines: List[Line]           # verified
     refused: List[Line]
+    #: lib.plan_takeoff_trades.Result: the wall, plumbing stack and structure
+    #: sheets, their totals and the wall openings list (None: not built)
+    trades: Any = None
 
     def by_trade(self) -> Dict[str, List[Line]]:
         out: Dict[str, List[Line]] = {t: [] for t in TRADES}
@@ -544,13 +547,23 @@ def _light_fixture_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
 def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]] = (),
           sources: Optional[Dict[str, dict]] = None,
           legend_rows: Sequence[Dict[str, Any]] = (),
-          light_rows: Sequence[Dict[str, Any]] = ()) -> Takeoff:
+          light_rows: Sequence[Dict[str, Any]] = (),
+          wall_rows: Sequence[Dict[str, Any]] = (),
+          stack_rows: Sequence[Dict[str, Any]] = (),
+          structure_rows: Sequence[Dict[str, Any]] = (),
+          audits: Sequence[Dict[str, Any]] = ()) -> Takeoff:
     """Every candidate line, put to the gate. `records`: the located-symbol
     evidence (rows, censuses, set health) of every family; `area_rows`: the
     project's area rows; `sources`: {file_id: plan_sources.source_of};
     `legend_rows`: stored legend symbol counts, each listed as not verified
     (_legend_lines); `light_rows`: stored light fixture tag counts, likewise
-    (_light_fixture_lines) - none stored, nothing changes."""
+    (_light_fixture_lines) - none stored, nothing changes. `wall_rows`,
+    `stack_rows`, `structure_rows`: the stored rows of the wall, plumbing
+    stack and structure passes, put to lib.plan_takeoff_trades' written
+    standard (no sentence the chat gate reads exists for them); the door and
+    window symbols in `records` place the openings on the walls. `audits`:
+    lines an independent re-derivation disagreed on (plan_takeoff_trades.
+    _apply_audits): refused, with the audit's reason."""
     records = list(records or [])
     sources = dict(sources or {})
     ctx = _Ctx(records, sources, list(sources.values()), [], [], _qty_readings(records))
@@ -577,7 +590,14 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         _legend_lines(ctx, legend_rows)
     if light_rows:
         _light_fixture_lines(ctx, light_rows)
-    return Takeoff(ctx.out, ctx.refused)
+    trades = None
+    if wall_rows or stack_rows or structure_rows:
+        from lib import plan_takeoff_trades as _tt
+        openings = [r for r in records if r.get("record_type") == "glyph"
+                    and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"]
+        trades = _tt.build(wall_rows=wall_rows, opening_rows=openings, stack_rows=stack_rows,
+                           structure_rows=structure_rows, sources=sources, audits=audits)
+    return Takeoff(ctx.out, ctx.refused, trades)
 
 
 # ── the workbook ───────────────────────────────────────────────────────────
@@ -586,6 +606,19 @@ _COLUMNS = ("Item", "Tag / type", "Scope", "Level", "Qty", "Unit", "Set", "Sheet
             "Source (file, page)", "Cross-check", "Verified as")
 _REFUSED_COLUMNS = ("Trade", "Item", "Tag / type", "Scope", "Level", "Set", "Sheets",
                     "Source (file, page)", "Reason")
+
+
+TOTALS_SHEET = "Totals by drawing set"
+OPENINGS_SHEET = "Wall openings"
+_TRADE_COLUMNS = ("Item", "Type / size / detail", "Basis", "Level", "Sheet", "Drawing set", "Qty", "Unit",
+                  "Status", "Method", "Source (file, page)", "What the rows say", "Note")
+_TOTAL_COLUMNS = ("Trade", "Item", "Basis", "Drawing set", "Total", "Unit", "Lines added",
+                  "What is missing from it")
+_OPENING_COLUMNS = ("Sheet", "Drawing set", "Tag", "Kind", "Match by position", "Wall type", "Width (ft)", "Note")
+
+
+def _num(q):
+    return int(q) if q is not None and float(q).is_integer() else q
 
 
 def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
@@ -598,8 +631,10 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
     wb = Workbook()
     bold = Font(bold=True)
     head = (f"Takeoff - {project_name}" if project_name else "Takeoff")
-    note = ("Every figure here is one the plan check binds to the drawings; anything it "
-            "could not verify is on the '" + REFUSED_SHEET + "' sheet with its reason.")
+    note = ("Every figure here is one the plan check binds to the drawings (counts, areas) or one "
+            "whose stored rows meet the written standard in lib/plan_takeoff_trades.py (walls, "
+            "stacks, structure); anything not verified is on the '" + REFUSED_SHEET +
+            "' sheet with its reason. Drawing sets are never added together.")
     meta = " · ".join(x for x in (f"Generated {generated}" if generated else "",
                                    f"build {code_sha[:12]}" if code_sha else "") if x)
 
@@ -631,10 +666,29 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
              int(ln.qty) if ln.qty is not None and float(ln.qty).is_integer() else ln.qty,
              ln.unit, ln.set_label, ln.sheets, ln.source, ln.check, ln.sentence)
             for ln in trades.get(trade, [])])
+    tr = takeoff.trades
+    extra_refused: List[tuple] = []
+    if tr is not None:
+        from lib import plan_takeoff_trades as _tt
+        for t in _tt.TRADE_SHEETS:
+            ws = wb.create_sheet(t[:31])
+            sheet(ws, _TRADE_COLUMNS, [
+                (l.item, l.detail, l.basis, l.level, l.sheet, l.track, _num(l.qty), l.unit, l.status,
+                 l.method, l.source, l.evidence, l.note) for l in tr.lines if l.trade == t])
+        ws = wb.create_sheet(TOTALS_SHEET)
+        sheet(ws, _TOTAL_COLUMNS, [
+            (t.trade, t.item, t.basis, t.track, _num(t.qty), t.unit, t.parts, t.missing or "nothing withheld")
+            for t in tr.totals])
+        ws = wb.create_sheet(OPENINGS_SHEET)
+        sheet(ws, _OPENING_COLUMNS, [
+            (o.sheet, o.track, o.tag, o.kind, "matched" if o.matched else "not matched", o.wall,
+             o.width_ft, o.note) for o in tr.openings])
+        extra_refused = [(l.trade, l.item, l.detail, l.basis, l.level, l.track, l.sheet, l.source,
+                          l.reason + (f" [{l.evidence}]" if l.evidence else "")) for l in tr.refused]
     ws = wb.create_sheet(REFUSED_SHEET[:31])
     sheet(ws, _REFUSED_COLUMNS, [
         (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,
-         ln.source, ln.reason) for ln in takeoff.refused])
+         ln.source, ln.reason) for ln in takeoff.refused] + extra_refused)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
