@@ -63,7 +63,9 @@ def post(i, level, poly, track="filed"):
     pid, sn, title = PAGES[level]
     return {"_id": f"s{i}{level}{track}", "record_type": "structure", "track": track, "level": level,
             "element": "post", "placement": "placed", "polygon_a": poly, "label": "post",
-            "attrs": {"size": "(2) 6J18"}, "a_sheet": {"page_id": pid, "sheet_number": sn, "sheet_title": title}}
+            "attrs": {"size": "(2) 6J18"}, "a_sheet": {"page_id": pid, "sheet_number": sn, "sheet_title": title},
+            "s_sheet": {"page_id": "s-" + pid, "sheet_number": "S-" + sn},
+            "registration": {"dx": 40.0, "dy": -20.0, "usable": True}}
 
 
 def beam(i, level, poly, track="filed"):
@@ -76,6 +78,8 @@ def stack(i, level, x, y, track="filed"):
     pid, sn, title = PAGES[level]
     return {"_id": f"k{i}{level}{track}", "record_type": "stack", "track": track, "status": "located",
             "tag_id": f"S-{i}", "arch_sheet": sn, "arch_page_id": pid,
+            "plumbing_page_id": "p-" + pid, "plumbing_sheet": "P-" + sn, "plumbing_file": "pl.pdf", "plumbing_page": 3,
+            "registration": {"dx": -25.0, "dy": -66.0, "usable": True},
             "a_sheet": {"page_id": pid, "sheet_number": sn, "sheet_title": title},
             "footprint_arch": {"type": "circle", "x": x, "y": y, "r": 2.25}}
 
@@ -106,7 +110,17 @@ def rows(track="filed"):
     return W, S, K, A
 
 
-REGS = [reg("FLOOR_1", base=True), reg("FLOOR_2", dx=18.0, dy=-9.0), reg("FLOOR_3", dx=0.0, dy=0.0)]
+def pair(level, kind, track="filed", usable=True, agrees=True, refused=None):
+    pid = PAGES[level][0]
+    dx, dy = (40.0, -20.0) if kind == "structure" else (-25.0, -66.0)
+    return {"record_type": M.RECORD_PAIR, "track": track, "kind": kind,
+            "other_page_id": ("s-" if kind == "structure" else "p-") + pid, "a_page_id": pid,
+            "usable": usable, "agrees_with_stored": agrees, "dx": dx, "dy": dy, "stored_dx": dx, "stored_dy": dy,
+            "refused": refused}
+
+
+PAIRS = [pair(lv, k) for lv in PAGES for k in ("structure", "stack")]
+REGS = [reg("FLOOR_1", base=True), reg("FLOOR_2", dx=18.0, dy=-9.0), reg("FLOOR_3", dx=0.0, dy=0.0)] + PAIRS
 
 
 def build(track="filed", regs=None, level=LEVELS, wall_height=None, mutate=None):
@@ -226,18 +240,18 @@ class Build(unittest.TestCase):
         self.assertAlmostEqual(w["z_top_ft"] - w["z_bottom_ft"], 110 / 12.0, places=3)
         self.assertTrue(w["height_confirmed"])
         self.assertIn("A-5", w["height_status"])
-        p = [e for e in m["elements"] if e["kind"] == "post" and e["level"] == "FLOOR_2"][0]
+        p = [e for e in m["elements"] if e["kind"] == "structural post" and e["level"] == "FLOOR_2"][0]
         self.assertEqual(p["z_top_ft"], 125.0)
         self.assertFalse(p["height_confirmed"])
 
     def test_beams_and_areas_are_flat_outlines_with_no_invented_depth(self):
-        for kind in ("beam", "area"):
+        for kind in ("beam", "area label"):
             e = [x for x in self.m["elements"] if x["kind"] == kind][0]
             self.assertIsNone(e["z_top_ft"])
             self.assertIn("flat outline" if kind == "beam" else "label", e["height_status"])
         js, _b = M.read_glb(self.m["glb"])
         for n in M.element_nodes(js):
-            if n["extras"]["kind"] in ("beam", "area"):
+            if n["extras"]["kind"] in ("beam", "area label"):
                 lo, hi = M.node_bounds(js, n)
                 self.assertAlmostEqual(float(hi[1] - lo[1]), 0.0, places=6)
 
@@ -261,7 +275,7 @@ class Build(unittest.TestCase):
         # drawn at the same page point stands 1 ft east and 0.5 ft south-ward
         js, _b = M.read_glb(self.m["glb"])
         pos = {n["extras"]["level"]: M.node_bounds(js, n)[0] for n in M.element_nodes(js)
-               if n["extras"]["kind"] == "post"}
+               if n["extras"]["kind"] == "structural post"}
         self.assertAlmostEqual(float(pos["FLOOR_1"][0] - pos["FLOOR_2"][0]), 1.0, places=3)
         self.assertAlmostEqual(float(pos["FLOOR_1"][2] - pos["FLOOR_2"][2]), -0.5, places=3)
 
@@ -365,6 +379,43 @@ class Refusals(unittest.TestCase):
         self.assertEqual(s["tracks"], [])
 
 
+class Pairs(unittest.TestCase):
+    """A structure or stack element also rests on its source sheet's registration
+    (S->A, P->A): re-registered by the model step with the one rule, and it must
+    land where the stored row put it."""
+
+    def _regs(self, drop=None, **kw):
+        regs = [r for r in REGS if r.get("record_type") == M.RECORD_REGISTRATION]
+        return regs + [p for p in PAIRS if not (drop and (p["a_page_id"], p["kind"]) == drop)] + (
+            [pair(**kw)] if kw else [])
+
+    def test_a_pair_that_is_not_confident_leaves_its_elements_out(self):
+        regs = [r for r in REGS if r.get("record_type") == M.RECORD_REGISTRATION] + [
+            pair(lv, k, usable=not (lv == "FLOOR_2" and k == "structure"),
+                 refused="registration not confident: anchor fraction 0.090 under 0.100"
+                 if (lv == "FLOOR_2" and k == "structure") else None)
+            for lv in PAGES for k in ("structure", "stack")]
+        m = build(regs=regs)
+        self.assertFalse([e for e in m["elements"] if e["level"] == "FLOOR_2" and e["kind"] in ("structural post", "beam")])
+        self.assertTrue([r for r in m["refused"] if "anchor fraction 0.090" in r["why"]])
+        # the same level's walls (not on that pair) and the other levels' structure stay
+        self.assertTrue([e for e in m["elements"] if e["level"] == "FLOOR_2" and e["kind"] == "wall"])
+        self.assertTrue([e for e in m["elements"] if e["level"] == "FLOOR_1" and e["kind"] == "structural post"])
+
+    def test_a_pair_that_lands_elsewhere_than_the_stored_row_is_refused(self):
+        regs = [r for r in REGS if r.get("record_type") == M.RECORD_REGISTRATION] + [
+            dict(p, agrees_with_stored=False, dx=p["dx"] + 30) if p["a_page_id"] == "p2" and p["kind"] == "structure" else p
+            for p in PAIRS]
+        m = build(regs=regs)
+        self.assertFalse([e for e in m["elements"] if e["level"] == "FLOOR_2" and e["kind"] == "structural post"])
+        self.assertTrue([r for r in m["refused"] if "but the row was placed at" in r["why"]])
+
+    def test_a_pair_the_model_step_never_saw_is_refused_not_trusted(self):
+        m = build(regs=self._regs(drop=("p1", "stack")))
+        self.assertFalse([e for e in m["elements"] if e["level"] == "FLOOR_1" and e["kind"] == "stack"])
+        self.assertTrue([r for r in m["refused"] if "has not re-registered" in r["why"]])
+
+
 class PassStep(unittest.TestCase):
     """registration_rows: the base plan is the lowest numbered floor with a zero
     offset; every other plan gets register_offset's answer, refused or not."""
@@ -381,7 +432,7 @@ class PassStep(unittest.TestCase):
 
         def fake_register(base, other, **kw):
             calls.append((base["name"], other["name"]))
-            if other["name"] == "p3":
+            if other["name"].endswith("p3"):
                 return {"usable": False, "dx": 1.0, "dy": 2.0, "refused": "two peaks tie", "anchors": 9}
             return {"usable": True, "dx": 5.0, "dy": -3.0, "anchors": 90, "margin": 2.1}
         with patch("lib.plan_sheet.load_sheet", lambda pg: {"name": pg.pid}), \
@@ -390,13 +441,23 @@ class PassStep(unittest.TestCase):
                 p = Page()
                 p.pid = pg["page_id"]
                 return p
-            out = M.registration_rows(W, opener, project_id="proj", company_id="co")
+            out = M.registration_rows(W + S + K, opener, project_id="proj", company_id="co")
+        pairs = [r for r in out if r["record_type"] == M.RECORD_PAIR]
+        out = [r for r in out if r["record_type"] == M.RECORD_REGISTRATION]
+        # one pair row per source sheet the structure / stack rows stand on, with whether it lands where the row put it
+        self.assertEqual(sorted((p["kind"], p["a_page_id"]) for p in pairs),
+                         sorted((k, pid) for k in ("structure", "stack") for pid in ("p1", "p2", "p3")
+                                if (k, pid) in {("structure", "p1"), ("structure", "p2"), ("stack", "p1"), ("stack", "p3")}))
+        got = {(p["kind"], p["a_page_id"]): p for p in pairs}
+        self.assertFalse(got[("structure", "p1")]["agrees_with_stored"])      # fake says 5, -3; row says 40, -20
+        self.assertTrue(all(p["usable"] for p in pairs if p["a_page_id"] != "p3"))
+        self.assertFalse(got[("stack", "p3")]["usable"])
         by = {r["page_id"]: r for r in out}
         self.assertTrue(by["p1"]["is_base"] and by["p1"]["usable"] and by["p1"]["dx"] == 0.0)
         self.assertEqual((by["p2"]["dx"], by["p2"]["dy"], by["p2"]["usable"]), (5.0, -3.0, True))
         self.assertFalse(by["p3"]["usable"])
         self.assertEqual(by["p3"]["refused"], "two peaks tie")
-        self.assertEqual(calls, [("p1", "p2"), ("p1", "p3")])
+        self.assertEqual(calls[:2], [("p1", "p2"), ("p1", "p3")])
         self.assertTrue(all(r["record_type"] == M.RECORD_REGISTRATION and r["track"] == "filed" for r in out))
 
 

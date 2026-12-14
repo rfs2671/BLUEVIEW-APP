@@ -66,6 +66,7 @@ log = logging.getLogger(__name__)
 #: where the pass writes its registration rows
 COLLECTION = "plan_model3d"
 RECORD_REGISTRATION = "model3d_registration"
+RECORD_PAIR = "model3d_pair"
 RECORD_UNAVAILABLE = "model3d_unavailable"
 MODEL_VERSION = 1
 
@@ -95,6 +96,17 @@ WALL_UNTYPED = (0.80, 0.80, 0.80, 1.0)
 SOLID_STRUCTURE = ("shear_wall", "braced_frame", "bearing_wall", "post")
 #: and as FLAT outlines at the level line (no depth in any stored row)
 FLAT_STRUCTURE = ("beam", "header", "joist_bay", "hold_down")
+
+#: the names a person sees (node extras, element counts, the refused list)
+PLAIN = {"wall": "wall", "shear_wall": "shear wall", "braced_frame": "braced frame",
+         "bearing_wall": "bearing wall", "post": "structural post", "beam": "beam", "header": "header",
+         "joist_bay": "joist bay", "hold_down": "hold-down zone", "stack": "plumbing stack",
+         "area": "area label", "stack_tag": "stack tag"}
+
+
+def plain(kind: str) -> str:
+    return PLAIN.get(kind, str(kind).replace("_", " "))
+
 
 HEIGHT_NOT_CONFIRMED = "height not confirmed"
 LEVEL_TO_LEVEL = "drawn level to level - " + HEIGHT_NOT_CONFIRMED
@@ -353,7 +365,7 @@ def write_glb(elements: Sequence[dict], meshes: Sequence[Mesh], *, name: str,
 
     nodes: List[dict] = []
     meshes_j: List[dict] = []
-    groups: Dict[str, List[int]] = {k: [] for k in kinds}
+    groups: Dict[str, List[int]] = {}
     for e, m in zip(elements, meshes):
         pos = np.array(m.pos, dtype="<f4")
         nrm = np.array(m.nrm, dtype="<f4")
@@ -365,9 +377,9 @@ def write_glb(elements: Sequence[dict], meshes: Sequence[Mesh], *, name: str,
         meshes_j.append({"name": e["name"], "primitives": [{
             "attributes": {"POSITION": ap, "NORMAL": an}, "indices": ai, "material": mi}]})
         nodes.append({"name": e["name"], "mesh": len(meshes_j) - 1, "extras": e["extras"]})
-        groups[e["kind"]].append(len(nodes) - 1)
+        groups.setdefault(e["extras"]["kind"], []).append(len(nodes) - 1)
     layer_ids = []
-    for k in kinds:
+    for k in sorted(groups):
         nodes.append({"name": f"LAYER {k}", "children": groups[k],
                       "extras": {"layer": "kind", "kind": k, "count": len(groups[k])}})
         layer_ids.append(len(nodes) - 1)
@@ -478,7 +490,7 @@ class _Refusals:
         out = []
         for (kind, why), its in sorted(g.items()):
             sheets = sorted({str(i["sheet"]) for i in its if i["sheet"]})
-            out.append({"what": f"{len(its)} {kind.replace('_', ' ')}"
+            out.append({"what": f"{len(its)} {plain(kind)}"
                                 + (f" on {', '.join(sheets)}" if sheets else ""),
                         "why": why})
         return out
@@ -518,6 +530,30 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         res["reason"] = ("no level-to-level registration is stored for this track: the model step "
                          "of the glyph pass has not run (it registers each level's plan to the base plan)")
         return res
+
+    pairs = {(r.get("track"), str(r.get("other_page_id")), str(r.get("a_page_id"))): r for r in registrations
+             if r.get("record_type") == RECORD_PAIR and r.get("track") == track}
+
+    def pair_problem(row) -> Optional[str]:
+        """Why the S->A (or P->A) registration this row stands on is not
+        trusted, or None. The model step re-registers each pair with the one
+        offset rule and its confidence floors; an element rests on its pair
+        only when that pair is usable AND lands where the stored row put it."""
+        if row.get("record_type") == "structure":
+            other = str((row.get("s_sheet") or {}).get("page_id"))
+        else:
+            other = str(row.get("plumbing_page_id"))
+        pr = pairs.get((track, other, _page_of(row) or ""))
+        if pr is None:
+            return "the model step has not re-registered the sheet this element was read from"
+        if not pr.get("usable"):
+            return ("its source sheet does not register to the architectural plan: "
+                    + str(pr.get("refused") or "refused"))
+        if not pr.get("agrees_with_stored"):
+            return ("its source sheet registers to the architectural plan at "
+                    f"{pr.get('dx'):.1f}, {pr.get('dy'):.1f} pt but the row was placed at "
+                    f"{pr.get('stored_dx'):.1f}, {pr.get('stored_dy'):.1f}")
+        return None
 
     refused = _Refusals()
     # ── the scale each A page prints (a verified wall viewport's note) ───
@@ -610,6 +646,10 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         got = place(s, kind)
         if not got:
             continue
+        pp = pair_problem(s)
+        if pp:
+            refused.add(kind, _rid(s), _sheet_of(s), got[4], pp, kind)
+            continue
         dx, dy, ppf, li, level = got
         poly = [(x - dx, y - dy) for x, y in s["polygon_a"]]
         if len(poly) < 3:
@@ -651,6 +691,10 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             continue
         got = place(s, "stack")
         if not got:
+            continue
+        pp = pair_problem(s)
+        if pp:
+            refused.add("stack", _rid(s), _sheet_of(s), got[4], pp, "stack")
             continue
         dx, dy, ppf, li, level = got
         elements.append({"row": s, "kind": "stack", "shapes": [("circle", fp["x"] - dx, fp["y"] - dy, float(fp["r"]))],
@@ -722,8 +766,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         row = e["row"]
         rid = _rid(row)
         status = e["status"] or ""
-        name = f"{e['kind']} | {e['sheet']} | {e['level']} | {status} | {rid}"
-        ex = {"id": rid, "row_id": rid, "kind": e["kind"], "track": track, "sheet": e["sheet"],
+        name = f"{plain(e['kind'])} | {e['sheet']} | {e['level']} | {status} | {rid}"
+        ex = {"id": rid, "row_id": rid, "kind": plain(e["kind"]), "class": plain(e["kind"]), "track": track, "sheet": e["sheet"],
               "level": e["level"], "status": status, "height_status": e["height_status"],
               "label": e.get("label"), "tag": e.get("tag"), "size": e.get("size"),
               "wall_type": e.get("wall_type"),
@@ -734,7 +778,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
 
     counts: Dict[str, int] = defaultdict(int)
     for e in outs:
-        counts[e["kind"]] += 1
+        counts[plain(e["kind"])] += 1
     manifest = []
     for e in outs:
         manifest.append({k: e["extras"][k] for k in ("id", "kind", "sheet", "level", "status", "height_status",
@@ -901,20 +945,64 @@ def level_pages(rows: Iterable[dict]) -> Dict[Tuple[str, str], dict]:
     return out
 
 
+def pair_requests(rows: Iterable[dict], pages: Optional[Dict[str, dict]] = None) -> Dict[Tuple[str, str, str, str], dict]:
+    """{(track, kind, other_page_id, a_page_id): {"other": page, "a": page,
+    "stored": {dx, dy}}} - the S->A and P->A pairs the stored structure and
+    stack rows stand on. `pages` (page_id -> the pass's page dict) supplies
+    a page's file id, which the stack rows do not carry for the P sheet."""
+    pages = pages or {}
+    out: Dict[Tuple[str, str, str, str], dict] = {}
+    for r in rows:
+        rt = r.get("record_type")
+        track = r.get("track")
+        reg = r.get("registration") or {}
+        if rt == "structure" and r.get("s_sheet") and r.get("a_sheet"):
+            other, a, kind = dict(r["s_sheet"]), dict(r["a_sheet"]), "structure"
+        elif rt == "stack" and r.get("plumbing_page_id") and r.get("a_sheet") and r.get("status") == "located":
+            other = {"page_id": r["plumbing_page_id"], "file_name": r.get("plumbing_file"),
+                     "page_number": r.get("plumbing_page"), "sheet_number": r.get("plumbing_sheet")}
+            a, kind = dict(r["a_sheet"]), "stack"
+        else:
+            continue
+        if reg.get("dx") is None or not other.get("page_id") or not a.get("page_id"):
+            continue
+        other = {**pages.get(str(other["page_id"]), {}), **{k: v for k, v in other.items() if v is not None}}
+        a = {**pages.get(str(a["page_id"]), {}), **{k: v for k, v in a.items() if v is not None}}
+        out.setdefault((track, kind, str(other["page_id"]), str(a["page_id"])),
+                       {"other": other, "a": a, "stored": {"dx": reg.get("dx"), "dy": reg.get("dy")}})
+    return out
+
+
 def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
-                      project_id: str, company_id: Optional[str]) -> List[dict]:
+                      project_id: str, company_id: Optional[str],
+                      pages: Optional[Dict[str, dict]] = None) -> List[dict]:
     """THE PASS STEP: for each track, load each level's architectural plan
     and register it to the track's base plan (the lowest numbered floor) with
     plan_sheet.register_offset - the one offset rule, its confidence floors
     unchanged. One stored row per plan, usable or refused with the reason;
     the base plan's row is `is_base` with a zero offset. Heavy (it reads the
     PDFs); the glyph pass holds the pages open."""
+    from lib import plan_registration as reg
     from lib import plan_sheet as PS
+    all_pages = pages or {}
     pages = level_pages(rows)
     by_track: Dict[str, List[dict]] = defaultdict(list)
     for (t, _pid), pg in pages.items():
         by_track[t].append(pg)
     out: List[dict] = []
+    loaded: Dict[str, dict] = {}
+
+    def sheet_of(pg: dict) -> dict:
+        """One page, read once however many registrations use it."""
+        key = str(pg.get("page_id"))
+        if key not in loaded:
+            op = open_page({**all_pages.get(key, {}), **pg})
+            try:
+                loaded[key] = PS.load_sheet(op)
+            finally:
+                op.close()
+        return loaded[key]
+
     for t in sorted(by_track):
         pgs = sorted((p for p in by_track[t] if p.get("level")), key=lambda p: (_level_key(p["level"]), str(p.get("sheet_number"))))
         for p in by_track[t]:
@@ -924,22 +1012,35 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
         if not pgs:
             continue
         base = pgs[0]
-        bpage = open_page(base)
-        try:
-            bsheet = PS.load_sheet(bpage)
-        finally:
-            bpage.close()
+        bsheet = sheet_of(base)
         out.append(_reg_row(t, base, base, True, usable=True, dx=0.0, dy=0.0,
                             project_id=project_id, company_id=company_id))
         for p in pgs[1:]:
-            pg = open_page(p)
-            try:
-                other = PS.load_sheet(pg)
-            finally:
-                pg.close()
-            r = PS.register_offset(bsheet, other)
+            r = PS.register_offset(bsheet, sheet_of(p))
             out.append(_reg_row(t, p, base, False, usable=bool(r.get("usable")), dx=r.get("dx"), dy=r.get("dy"),
                                 reg=r, refused=r.get("refused"), project_id=project_id, company_id=company_id))
+    # the pairs the structure and stack rows stand on, re-registered by the
+    # same rule: usable under the floors AND where the stored row put it
+    tol = PS._pts(reg.ANCHOR_MATCH_RADIUS_IN)
+    for (t, kind, opid, apid), want in sorted(pair_requests(rows, all_pages).items(), key=str):
+        apg = {**all_pages.get(apid, {}), **want["a"]}
+        opg = {**all_pages.get(opid, {}), **want["other"]}
+        try:
+            r = PS.register_offset(sheet_of(apg), sheet_of(opg))
+        except Exception as e:                        # a sheet that will not open is a refusal, not a crash
+            r = {"usable": False, "dx": None, "dy": None, "refused": f"could not be read: {type(e).__name__}: {e}"[:300]}
+        sdx, sdy = want["stored"]["dx"], want["stored"]["dy"]
+        agrees = bool(r.get("usable") and r.get("dx") is not None
+                      and abs(r["dx"] - sdx) <= tol and abs(r["dy"] - sdy) <= tol)
+        out.append({"record_type": RECORD_PAIR, "model_version": MODEL_VERSION, "project_id": str(project_id),
+                    "company_id": company_id, "track": t, "kind": kind,
+                    "other_page_id": opid, "other_sheet": opg.get("sheet_number"),
+                    "a_page_id": apid, "a_sheet": apg.get("sheet_number"),
+                    "usable": bool(r.get("usable")), "agrees_with_stored": agrees,
+                    "dx": r.get("dx"), "dy": r.get("dy"), "stored_dx": sdx, "stored_dy": sdy,
+                    "anchors": r.get("anchors"), "best_peak_anchors": r.get("best_peak_anchors"),
+                    "second_peak_anchors": r.get("second_peak_anchors"), "margin": r.get("margin"),
+                    "anchor_fraction": r.get("anchor_fraction"), "refused": r.get("refused")})
     return out
 
 
@@ -967,6 +1068,6 @@ def unavailable(error: BaseException, when, *, project_id: str) -> dict:
             "error": f"{type(error).__name__}: {error}"[:500], "at": when}
 
 
-__all__ = ["COLLECTION", "RECORD_REGISTRATION", "RECORD_UNAVAILABLE", "points_per_foot", "resolve_levels",
+__all__ = ["COLLECTION", "RECORD_REGISTRATION", "RECORD_PAIR", "pair_requests", "RECORD_UNAVAILABLE", "points_per_foot", "resolve_levels",
            "printed_wall_heights", "build_track", "build_all", "summary", "registration_rows", "write_glb",
            "read_glb", "element_nodes", "node_bounds", "level_pages", "unavailable"]
