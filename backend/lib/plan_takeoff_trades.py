@@ -54,6 +54,10 @@ STRUCTURE = "Structure"
 TRADE_SHEETS = (WALLS, STACKS, STRUCTURE)
 
 VERIFIED, REFUSED = "Verified", "Refused"
+#: a figure made from a height a person confirmed: never "Verified" (no drawing proves it)
+CONFIRMED = "Operator-confirmed height"
+#: the printed level table and the confirmed height may differ by this (inches)
+LEVEL_TABLE_TOL_IN = 0.12
 FILED_LABEL = "the filed set"
 
 #: lib.plan_registration_confidence floors (recommended pair)
@@ -249,8 +253,31 @@ def _symbol_box(row: dict) -> Optional[Sequence[float]]:
     return None
 
 
+_SIZE = re.compile(r"(?m)^\s*([A-Z]{1,2}\d{0,2})\b[^\n]{0,30}?(\d+)\s*'\s*-\s*(\d+)\s*\"\s*[Xx]\s*(\d+)\s*'\s*-\s*(\d+)\s*\"")
+
+
+def opening_sizes(schedules: Iterable[dict]) -> Dict[str, Tuple[float, float]]:
+    """tag -> (width_in, height_in), ONLY where a schedule cell prints the tag
+    with `W'-I" X H'-I"`. A schedule that draws its types as panels with
+    dimension strings (588's A-400.00) prints no such pair and gives nothing:
+    the height is never guessed from the order of the numbers. A tag printed
+    with two different sizes is dropped."""
+    found: Dict[str, set] = defaultdict(set)
+    for sc in schedules or []:
+        pl = (sc.get("payload") if isinstance(sc.get("payload"), dict) else sc) or {}
+        cells = [str(h.get("header") or "") for h in pl.get("columns") or [] if isinstance(h, dict)]
+        for row in pl.get("rows") or []:
+            cells += [str(c) for c in (row if isinstance(row, (list, tuple)) else [row])]
+        for c in cells:
+            for tag, wf, wi, hf, hi in _SIZE.findall(c):
+                found[tag].add((int(wf) * 12.0 + int(wi), int(hf) * 12.0 + int(hi)))
+    return {t: next(iter(v)) for t, v in found.items() if len(v) == 1}
+
+
 def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
-               sources: Dict[str, dict]) -> Result:
+               sources: Dict[str, dict], height: Optional[dict] = None,
+               level_table_in: Sequence[float] = (),
+               sizes: Optional[Dict[str, Tuple[float, float]]] = None) -> Result:
     lines: List[TLine] = []
     refused: List[TLine] = []
     openings: List[OpeningRow] = []
@@ -332,6 +359,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         # A WINDOW sits in the wall's own faces (no gap): it is matched when its
         # symbol lies wholly inside ONE wall run's length and across its band
         win_w: Dict[str, float] = defaultdict(float)
+        mtags: Dict[str, List[str]] = defaultdict(list)       # wall row _id -> tags of matched openings
         win_match: Dict[int, Tuple[dict, float]] = {}
         for oi, o in enumerate(sym_ops):
             if _opening_kind(o) != "window":
@@ -353,12 +381,14 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 win_match[oi] = hits[0]
                 if hits[0][0].get("status") == "typed":
                     win_w[str(hits[0][0].get("_id") or id(hits[0][0]))] += hits[0][1]
+                    mtags[str(hits[0][0].get("_id") or id(hits[0][0]))].append(str(o.get("label") or ""))
         matched_w: Dict[str, float] = defaultdict(float)      # wall row _id -> matched ft
         unmatched_gaps: Dict[str, List[float]] = defaultdict(list)
         for gi, (r, g, ax, w) in enumerate(gap_list):
             rid = str(r.get("_id") or id(r))
             if len(used_gap.get(gi, [])) == 1 and len(used_op[used_gap[gi][0]]) == 1:
                 matched_w[rid] += w
+                mtags[rid].append(str(sym_ops[used_gap[gi][0]].get("label") or ""))
             else:
                 unmatched_gaps[rid].append(w)
         n_open0 = len(openings)
@@ -461,6 +491,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             a["unm_gap"] += sum(unmatched_gaps.get(rid, []))
             a["n"] += 1
             a["tags"] += len(p.get("tags") or [])
+            a.setdefault("mtags", []).extend(mtags.get(rid, []))
             a.setdefault("touch", []).extend(touch.get(rid, []))
 
     # untyped LF beside each sheet's typed figures
@@ -496,8 +527,59 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            basis="Openings matched (LF)", qty=_r2(a["matched"]),
                            note="", **common))
 
+    if height:
+        _square_feet(agg, lines, refused, height, level_table_in, sizes or {})
     totals = _wall_totals(lines, refused, track_missing)
     return Result(lines, refused, totals, openings)
+
+
+def _square_feet(agg, lines, refused, height, level_table_in, sizes) -> None:
+    """Gross and net square feet per (track, sheet, level, wall type), from a
+    floor-to-floor a person confirmed. Gross = gross LF x height. Net takes off
+    only the openings matched by position whose width AND height a schedule
+    prints; if any matched opening has no printed size the net line is refused
+    (it would be a gross figure under a net label). If the drawings' own level
+    table gives a different floor-to-floor, every square foot is refused and
+    both figures are said."""
+    h_in = float(height["inches"])
+    h_txt = _fi(h_in)
+    label = (f"floor-to-floor height {h_txt} confirmed by {height.get('by')}, {height.get('at')}; "
+             "not a clear ceiling height")
+    off = sorted({round(float(x), 2) for x in level_table_in or [] if abs(float(x) - h_in) > LEVEL_TABLE_TOL_IN})
+    for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
+        _lab, track, sheet, level, wt = k
+        common = dict(trade=WALLS, item=f"Wall type {wt}", level=level, sheet=sheet, track=_lab, unit="SF",
+                      source=_src(sheet, a["file"], a["page"]),
+                      evidence=f"{a['n']} wall run(s); scale verified; height confirmed by a person, not read from a drawing")
+        meth = f"gross LF x {label}"
+        if off:
+            why = (f"the drawings' printed level table gives floor-to-floor "
+                   + ", ".join(_fi(x) for x in off) + f" but the confirmed height is {h_txt}: "
+                   "square feet refused until they agree")
+            for basis in ("Gross SF (framing)", "Net SF (sheetrock)"):
+                refused.append(TLine(detail="", basis=basis, qty=None, method=meth, status=REFUSED, note="",
+                                     reason=why, **common))
+            continue
+        gross_sf = a["gross"] * h_in / 12.0
+        lines.append(TLine(detail="gross LF (doorways bridged inside) x height", basis="Gross SF (framing)",
+                           qty=_r2(gross_sf), method=meth, status=CONFIRMED,
+                           note=label + "; " + ("no level table printed to check it against"
+                                                if not level_table_in else "agrees with the printed level table"),
+                           **common))
+        tags = list(a.get("mtags") or [])
+        miss = sorted({t for t in tags if t not in sizes})
+        if miss:
+            refused.append(TLine(detail="", basis="Net SF (sheetrock)", qty=None, method=meth, status=REFUSED,
+                                 note="", reason=("matched opening(s) " + ", ".join(miss) + " have no width AND "
+                                                  "height printed in a schedule, so their area is not taken off; "
+                                                  "gross SF is given instead"), **common))
+            continue
+        take = sum(sizes[t][0] * sizes[t][1] / 144.0 for t in tags)
+        lines.append(TLine(detail="gross SF less the matched openings' printed width x height",
+                           basis="Net SF (sheetrock)", qty=_r2(gross_sf - take), method=meth, status=CONFIRMED,
+                           note=label + (f"; {len(tags)} matched opening(s) deducted at their printed size ("
+                                         f"{_r2(take)} SF)" if tags else "; no opening matched by position") +
+                           "; unmatched doorways and untagged glazing are not deducted", **common))
 
 
 def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[str, Dict[Tuple[str, str], float]]) -> List[Total]:
@@ -743,13 +825,20 @@ def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict]) -> Result
 
 # ══════════════════════════════════════════════════════════════════════════
 
+def _fi(inches: float) -> str:
+    from lib.plan_project_settings import feet_inches
+    return feet_inches(float(inches))
+
+
 def build(*, wall_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
           stack_rows: Sequence[dict] = (), structure_rows: Sequence[dict] = (),
-          sources: Optional[Dict[str, dict]] = None) -> Result:
+          sources: Optional[Dict[str, dict]] = None, height: Optional[dict] = None,
+          level_table_in: Sequence[float] = (), schedules: Sequence[dict] = ()) -> Result:
     sources = dict(sources or {})
     parts = []
     if wall_rows:
-        parts.append(wall_lines(wall_rows, opening_rows, sources))
+        parts.append(wall_lines(wall_rows, opening_rows, sources, height, level_table_in,
+                                opening_sizes(schedules)))
     if stack_rows:
         parts.append(stack_lines(stack_rows, sources))
     if structure_rows:

@@ -550,7 +550,10 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
           light_rows: Sequence[Dict[str, Any]] = (),
           wall_rows: Sequence[Dict[str, Any]] = (),
           stack_rows: Sequence[Dict[str, Any]] = (),
-          structure_rows: Sequence[Dict[str, Any]] = ()) -> Takeoff:
+          structure_rows: Sequence[Dict[str, Any]] = (),
+          plan_settings: Optional[Dict[str, Any]] = None,
+          level_table_in: Sequence[float] = (),
+          schedules: Sequence[Dict[str, Any]] = ()) -> Takeoff:
     """Every candidate line, put to the gate. `records`: the located-symbol
     evidence (rows, censuses, set health) of every family; `area_rows`: the
     project's area rows; `sources`: {file_id: plan_sources.source_of};
@@ -591,10 +594,13 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     trades = None
     if wall_rows or stack_rows or structure_rows:
         from lib import plan_takeoff_trades as _tt
+        from lib import plan_project_settings as _pps
         openings = [r for r in records if r.get("record_type") == "glyph"
                     and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"]
         trades = _tt.build(wall_rows=wall_rows, opening_rows=openings, stack_rows=stack_rows,
-                           structure_rows=structure_rows, sources=sources)
+                           structure_rows=structure_rows, sources=sources,
+                           height=_pps.for_takeoff(plan_settings), level_table_in=level_table_in,
+                           schedules=schedules)
     return Takeoff(ctx.out, ctx.refused, trades)
 
 

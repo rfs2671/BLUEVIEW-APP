@@ -317,6 +317,9 @@ def test_the_route_loads_the_three_collections_and_queues_none_of_their_refusals
                   "plan_stacks": [stack("S-2")],
                   "plan_structural": [member("post", attrs={"size": "(2) 6J18"})]}
 
+    async def _settings_in(pid):
+        return {"plan_settings": {"floor_to_floor_in": 120.0, "confirmed_by": "Roy", "confirmed_at": "2026-12-14T00:00:00+00:00"}, "level_table_in": [], "schedules": []}
+
     async def _rows(pid, collection):
         return await_rows[collection]
 
@@ -329,6 +332,7 @@ def test_the_route_loads_the_three_collections_and_queues_none_of_their_refusals
                 patch.object(server, "_legend_count_evidence", _none), \
                 patch.object(server, "_light_fixture_evidence", _none), \
                 patch.object(server, "_takeoff_pass_rows", _rows), \
+                patch.object(server, "_takeoff_settings_inputs", _settings_in), \
                 patch.object(server, "_review_queue_takeoff", _queue):
             resp = TestClient(server.app).get("/api/projects/proj1/takeoff.xlsx")
     finally:
@@ -340,7 +344,10 @@ def test_the_route_loads_the_three_collections_and_queues_none_of_their_refusals
     assert not [q for q in queued if q.get("trade") in (T.WALLS, T.STACKS, T.STRUCTURE)]
     direct = X.build(T5._world(), T5.AREAS, T5.SOURCES, [], light_rows=[],
                      wall_rows=await_rows["plan_walls"], stack_rows=await_rows["plan_stacks"],
-                     structure_rows=await_rows["plan_structural"])
+                     structure_rows=await_rows["plan_structural"],
+                     plan_settings={"floor_to_floor_in": 120.0, "confirmed_by": "Roy",
+                                    "confirmed_at": "2026-12-14T00:00:00+00:00"})
+    assert any(str(c.value).startswith("Gross SF") for c in wb["Walls"]["C"])
     dwb = load_workbook(io.BytesIO(X.write(direct, project_name="x")))
     for n in ("Walls", "Plumbing stacks", "Structure", "Totals by drawing set", "Wall openings"):
         got = [r for r in wb[n].iter_rows(min_row=4, values_only=True)]
@@ -366,3 +373,153 @@ def test_the_route_and_a_direct_build_give_the_same_lines_from_the_same_rows():
                 structure_rows=[member("post", attrs={"size": "(2) 6J18"})])
     a, b = X.build([], **rows), X.build([], **rows)
     assert a.trades.lines == b.trades.lines and a.trades.refused == b.trades.refused
+
+
+# ── square feet: only from a floor-to-floor a person confirmed ─────────────
+
+HEIGHT = {"inches": 120.0, "by": "Roy", "at": "2026-12-14"}
+LABEL = "floor-to-floor height 10'-0\" confirmed by Roy, 2026-12-14; not a clear ceiling height"
+
+
+def _door_world():
+    pieces = [[100.0, 100.0, 244.0, 116.0], [298.0, 100.0, 514.0, 116.0]]
+    return wall("w1", "P2", 27.0, opening=3.0, pieces=pieces), opening("B", [244.0, 100.0, 298.0, 160.0])
+
+
+def test_with_no_height_set_the_lines_are_linear_feet_only_as_before():
+    w, d = _door_world()
+    r = T.build(wall_rows=[w], opening_rows=[d])
+    assert {l.unit for l in r.lines} == {"LF"} and not [x for x in r.refused if x.unit == "SF"]
+
+
+def test_a_confirmed_height_adds_gross_and_net_square_feet_labelled_and_never_verified():
+    w, d = _door_world()
+    sizes = [{"payload": {"name": "INTERIOR DOOR SCHEDULE", "columns": [], "rows": [["B  3'-0\" X 7'-0\" 20 MIN"]]}}]
+    r = T.build(wall_rows=[w], opening_rows=[d], height=HEIGHT, level_table_in=[120.0, 120.0], schedules=sizes)
+    g = by(r.lines, "Gross SF")[0]
+    n = by(r.lines, "Net SF")[0]
+    assert g.qty == 300.0 and g.unit == "SF"                 # 30 LF x 10 ft
+    assert n.qty == 279.0                                     # less 3 x 7 = 21 SF
+    for ln in (g, n):
+        assert ln.status == T.CONFIRMED and ln.status != T.VERIFIED
+        assert LABEL in ln.note and LABEL in ln.method
+    assert "agrees with the printed level table" in g.note
+    assert by(r.lines, "Gross LF")[0].qty == 30.0 and by(r.lines, "Net LF")[0].qty == 27.0   # LF unchanged
+
+
+def test_net_square_feet_are_refused_when_a_matched_opening_has_no_printed_width_and_height():
+    w, d = _door_world()
+    r = T.build(wall_rows=[w], opening_rows=[d], height=HEIGHT)          # no schedule sizes
+    assert by(r.lines, "Gross SF")[0].qty == 300.0
+    assert not by(r.lines, "Net SF")
+    ref = [x for x in r.refused if x.basis == "Net SF (sheetrock)"]
+    assert len(ref) == 1 and "B" in ref[0].reason and "no width AND height printed" in ref[0].reason
+
+
+def test_a_level_table_that_disagrees_refuses_every_square_foot_and_says_both_figures():
+    w, d = _door_world()
+    r = T.build(wall_rows=[w], opening_rows=[d], height=HEIGHT, level_table_in=[120.0, 114.0])
+    assert not [l for l in r.lines if l.unit == "SF"]
+    reasons = [x.reason for x in r.refused if x.unit == "SF"]
+    assert len(reasons) == 2 and all("9'-6\"" in x and "10'-0\"" in x for x in reasons)
+
+
+def test_an_elevation_style_schedule_gives_no_sizes_the_pair_is_never_guessed():
+    panel = {"payload": {"name": "WINDOW SCHEDULE", "columns": [{"header": "W2 NUMBER"}],
+                         "rows": [["FRAMES AND ROUGH OPENINGS 4'-0\" \"0-'5 \"6-'2 FINISHED FLOOR"]]}}
+    assert T.opening_sizes([panel]) == {}
+    assert T.opening_sizes([{"payload": {"columns": [], "rows": [["W2 4'-0\" X 5'-0\" QTY. 2"]]}}]) == {"W2": (48.0, 60.0)}
+
+
+def test_the_workbook_with_a_height_has_no_formula_errors():
+    from openpyxl import load_workbook
+    w, d = _door_world()
+    tk = X.build([], wall_rows=[w], plan_settings={"floor_to_floor_in": 120.0, "confirmed_by": "Roy",
+                                                  "confirmed_at": "2026-12-14T10:00:00+00:00"})
+    wb = load_workbook(io.BytesIO(X.write(tk, project_name="x")))
+    cells = [c.value for ws in wb for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
+    assert not [c for c in cells if c.startswith("=") or c in ("#REF!", "#VALUE!", "#DIV/0!", "#NAME?")]
+    assert any("Gross SF" in c for c in cells) and any(LABEL in c for c in cells)
+
+
+# ── the setting ───────────────────────────────────────────────────────────
+
+def test_the_setting_validates_keeps_history_and_clears():
+    from lib import plan_project_settings as S
+    a = S.apply_floor_to_floor(None, 120, by="Roy", at="2026-12-14T00:00:00+00:00")
+    assert a["floor_to_floor_in"] == 120.0 and a["confirmed_by"] == "Roy" and a["history"] == []
+    b = S.apply_floor_to_floor(a, 126, by="Sam", at="2026-12-15T00:00:00+00:00")
+    assert b["floor_to_floor_in"] == 126.0 and b["history"][0]["floor_to_floor_in"] == 120.0
+    assert b["history"][0]["confirmed_by"] == "Roy" and b["history"][0]["replaced_by"] == "Sam"
+    c = S.apply_floor_to_floor(b, None, by="Sam", at="2026-12-16T00:00:00+00:00")
+    assert c["floor_to_floor_in"] is None and c["confirmed_by"] is None and len(c["history"]) == 2
+    assert S.for_takeoff(c) is None and S.for_takeoff(b)["inches"] == 126.0
+    for bad in (10, 5000, True, "120", float("nan")):
+        try:
+            S.validate_floor_to_floor(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+    assert S.feet_inches(120) == "10'-0\""
+
+
+def _settings_client(user, store):
+    from pathlib import Path
+    from unittest.mock import patch
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
+    os.environ.setdefault("DB_NAME", "smoke_test")
+    os.environ.setdefault("JWT_SECRET", "smoke_test_secret")
+    os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
+    from fastapi.testclient import TestClient
+    import server
+
+    class _Projects:
+        async def find_one(self, q, proj=None):
+            return {"plan_settings": store["doc"]} if store.get("doc") else {}
+
+        async def update_one(self, q, upd):
+            store["doc"] = upd["$set"]["plan_settings"]
+
+    class _Db:
+        projects = _Projects()
+
+    async def _user():
+        return user
+
+    async def _access(project_id):
+        if project_id != "p1":
+            raise server.HTTPException(status_code=404, detail="no")
+        return {}
+
+    server.app.dependency_overrides[server.get_current_user] = _user
+    server.app.dependency_overrides[server.require_project_access] = _access
+    return server, TestClient(server.app), patch.object(server, "db", _Db())
+
+
+def test_the_setting_routes_put_get_history_and_guards():
+    user = {"_id": "u1", "id": "u1", "role": "admin", "company_id": "co_a", "account_status": "approved",
+            "full_name": "Roy Test", "assigned_projects": []}
+    store = {}
+    server, client, dbp = _settings_client(user, store)
+    try:
+        with dbp:
+            r = client.get("/api/projects/p1/plan-settings")
+            assert r.status_code == 200 and r.json()["floor_to_floor_in"] is None
+            r = client.put("/api/projects/p1/plan-settings", json={"floor_to_floor_in": 120})
+            assert r.status_code == 200, r.text
+            j = r.json()
+            assert j["floor_to_floor_in"] == 120.0 and j["confirmed_by"] == "Roy Test" and j["confirmed_at"]
+            r = client.put("/api/projects/p1/plan-settings", json={"floor_to_floor_in": 126})
+            assert r.json()["history"][0]["floor_to_floor_in"] == 120.0
+            assert client.put("/api/projects/p1/plan-settings", json={"floor_to_floor_in": 3}).status_code == 422
+            assert client.put("/api/projects/p1/plan-settings", json={"floor_to_floor_in": 9000}).status_code == 422
+            assert client.get("/api/projects/p1/plan-settings").json()["floor_to_floor_in"] == 126.0
+            assert client.put("/api/projects/other/plan-settings", json={"floor_to_floor_in": 120}).status_code == 404
+            user["account_status"] = "pending"          # require_approved is in front of the PUT
+            assert client.put("/api/projects/p1/plan-settings", json={"floor_to_floor_in": 120}).status_code == 403
+            user["account_status"] = "approved"
+            user["role"] = "cp"                          # same admin gate as takeoff.xlsx
+            assert client.put("/api/projects/p1/plan-settings", json={"floor_to_floor_in": 120}).status_code == 403
+    finally:
+        server.app.dependency_overrides.clear()
