@@ -2127,6 +2127,17 @@ export const planToolsAPI = {
     const m = cd.match(/filename="?([^";]+)"?/i);
     return { blob: response.data, fileName: m ? m[1] : name };
   },
+  // { floor_to_floor_in, confirmed_by, confirmed_at, history }. 404 = not deployed yet.
+  planSettings: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-settings`);
+    return response.data;
+  },
+  // inches (72..240) or null to clear; the server records who and when.
+  savePlanSettings: async (projectId, floorToFloorIn) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/plan-settings`,
+      { floor_to_floor_in: floorToFloorIn });
+    return response.data;
+  },
   // Admins and "Same as admin" PMs: { running, last_written_at, rows, reindex_in_flight,
   //   progress, last_result }
   planReadingStatus: async (projectId) => {

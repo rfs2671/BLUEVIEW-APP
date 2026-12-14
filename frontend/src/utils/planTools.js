@@ -66,6 +66,7 @@ function cleanTracks(list) {
     seen.add(track);
     out.push({
       track,
+      madeOn: madeOnIso(t),
       label: trackLabel(track, t.label),
       url: typeof t.url === 'string' ? t.url : null,
       elements: t.elements && typeof t.elements === 'object' ? t.elements : {},
@@ -93,7 +94,7 @@ export function normalizeModel(body) {
   const b = body && typeof body === 'object' ? body : {};
   const tracks = cleanTracks(b.tracks);
   if (b.status === 'ready' && tracks.some((t) => t.url)) {
-    return { status: 'ready', reason: null, tracks: tracks.filter((t) => t.url) };
+    return { status: 'ready', reason: null, madeOn: madeOnIso(b), tracks: tracks.filter((t) => t.url) };
   }
   if (b.status === 'ready') {
     return { status: 'not_ready', reason: 'The model has no file yet.', tracks: [] };
@@ -113,11 +114,12 @@ export const CLASH_STATUS = { flag: 'flag', withinTolerance: 'within_tolerance' 
 export function normalizeClash(body) {
   const b = body && typeof body === 'object' ? body : {};
   if (b.status === 'not_ready') {
-    return { status: 'not_ready', reason: b.reason ? String(b.reason) : null,
-             summary: null, items: [], notChecked: cleanReasons(b.not_checked) };
+    // NOT READY SHOWS NO LIST, even if the server sent items: an old list must never read as current.
+    return { status: 'not_ready', reason: b.reason ? String(b.reason) : null, computedAt: null,
+             summary: null, items: [], inconsistencies: [], notChecked: cleanReasons(b.not_checked) };
   }
   if (b.status !== 'ready') {
-    return { status: 'not_ready', reason: UNREADABLE, summary: null, items: [], notChecked: [] };
+    return { status: 'not_ready', reason: UNREADABLE, computedAt: null, summary: null, items: [], inconsistencies: [], notChecked: [] };
   }
   const items = (Array.isArray(b.items) ? b.items : [])
     .filter((i) => i && typeof i === 'object')
@@ -135,10 +137,30 @@ export function normalizeClash(body) {
   return {
     status: 'ready',
     reason: null,
-    summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0 },
+    computedAt: madeOnIso(b),
+    summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0,
+               sensitivity: typeof s.sensitivity === 'string' ? s.sensitivity : '' },
     items,
+    inconsistencies: (Array.isArray(b.inconsistencies) ? b.inconsistencies : [])
+      .filter((i) => i && typeof i === 'object')
+      .map((i, n) => ({ id: String(i.id != null ? i.id : `inc-${n}`),
+        level: i.level == null || i.level === '' ? null : String(i.level),
+        track: typeof i.track === 'string' ? i.track : null,
+        where: String(i.where || ''), note: String(i.note || '') })),
     notChecked: cleanReasons(b.not_checked),
   };
+}
+
+/** The date a list or model was made: computed_at, or made_at / built_at. ISO string or null. */
+export function madeOnIso(o) {
+  const v = o && (o.computed_at || o.made_at || o.built_at);
+  return v && !Number.isNaN(new Date(v).getTime()) ? String(v) : null;
+}
+
+/** "List made on Dec 3, 2026" / "Model made on ..."; null when the server gave no date. */
+export function madeOnLine(what, iso) {
+  const w = dateWords(iso);
+  return w ? `${what} made on ${w}` : null;
 }
 
 // ── the words ────────────────────────────────────────────────────────────────
@@ -381,4 +403,76 @@ export function downloadErrorText(error) {
   const c = classifyFailure(error);
   if (c.state === 'unavailable') return 'The workbook is not available yet.';
   return STATE_WORDS[c.state] || STATE_WORDS.failed;
+}
+
+// ── floor to floor height (plan-settings) ────────────────────────────────────
+
+export const FLOOR_MIN_IN = 72;
+export const FLOOR_MAX_IN = 240;
+export const FLOOR_HEIGHT_HELP = 'Finished floor to finished floor, not ceiling height. The takeoff uses it for square feet.';
+export const FLOOR_RANGE_WORDS = "6'-0\" to 20'-0\"";
+
+/** 120 -> 10'-0"; 126.5 -> 10'-6 1/2" is not needed: inches keep a decimal. */
+export function formatFeetInches(inches) {
+  const n = Number(inches);
+  if (!Number.isFinite(n)) return '';
+  const ft = Math.floor(n / 12);
+  const inch = Math.round((n - ft * 12) * 100) / 100;
+  return `${ft}'-${inch}"`;
+}
+
+/**
+ * What a person typed -> { inches } or { error }. Accepts 10'-6", 10' 6", 10-6, 10ft 6in,
+ * 10 (feet) and 126in. Blank is { inches: null }: the setting is cleared.
+ */
+export function parseFeetInches(text) {
+  const t = String(text == null ? '' : text).trim().toLowerCase();
+  if (!t) return { inches: null };
+  let inches = null;
+  let m = t.match(/^(\d+(?:\.\d+)?)\s*(?:in|")$/);
+  if (m) inches = Number(m[1]);
+  else {
+    m = t.match(/^(\d+)\s*(?:'|ft)?\s*-?\s*(?:(\d+(?:\.\d+)?)\s*(?:"|in)?)?$/);
+    if (m) inches = Number(m[1]) * 12 + (m[2] ? Number(m[2]) : 0);
+  }
+  if (inches == null || !Number.isFinite(inches)) {
+    return { error: `Type feet and inches, like 10'-0". Allowed: ${FLOOR_RANGE_WORDS}.` };
+  }
+  if (inches < FLOOR_MIN_IN || inches > FLOOR_MAX_IN) {
+    return { error: `Floor to floor height must be between ${FLOOR_RANGE_WORDS}.` };
+  }
+  return { inches };
+}
+
+/** GET plan-settings -> what the section shows. */
+export function describeFloorHeight(settings) {
+  const s = settings && typeof settings === 'object' ? settings : {};
+  const inches = Number.isFinite(Number(s.floor_to_floor_in)) && s.floor_to_floor_in !== null ? Number(s.floor_to_floor_in) : null;
+  if (inches == null) {
+    return { inches: null, value: '', line: 'No floor to floor height is set. The takeoff gives linear feet only.' };
+  }
+  const who = s.confirmed_by ? String(s.confirmed_by) : null;
+  const when = dateWords(s.confirmed_at);
+  const by = who ? `Confirmed by ${who}${when ? ` on ${when}` : ''}.` : 'Who confirmed it was not recorded.';
+  return { inches, value: formatFeetInches(inches), line: `Set to ${formatFeetInches(inches)}. ${by}` };
+}
+
+export function floorHeightConfirm(inches) {
+  return inches == null
+    ? { title: 'Clear the floor to floor height?', message: 'The takeoff will give linear feet only until a height is set again.', confirmLabel: 'Clear it' }
+    : { title: `Save ${formatFeetInches(inches)}?`,
+        message: `Floor to floor height ${formatFeetInches(inches)} will be recorded as confirmed by you, today. `
+          + 'The takeoff uses it for square feet. It is a height you are stating, not one read from the drawings.',
+        confirmLabel: 'Save height' };
+}
+
+/** The server's own 422 words when it sent a plain string; else a safe line. */
+export function floorSaveError(error) {
+  const status = error && error.response && Number(error.response.status);
+  const detail = error && error.response && error.response.data && error.response.data.detail;
+  if (status === 422 && typeof detail === 'string' && detail) return detail;
+  if (status === 422 && Array.isArray(detail) && detail[0] && typeof detail[0].msg === 'string') return detail[0].msg;
+  if (status === 422) return `Floor to floor height must be between ${FLOOR_RANGE_WORDS}.`;
+  const c = classifyFailure(error);
+  return c.state === 'unavailable' ? 'This setting is not available yet.' : STATE_WORDS[c.state] || STATE_WORDS.failed;
 }

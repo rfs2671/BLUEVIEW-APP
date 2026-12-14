@@ -209,7 +209,7 @@ const seen = { preflights: 0, refused: [] };
 // What the API answers depends on which route is mounting (the gate tablet
 // sees a different /auth/me; a filed route needs the filed by-project read).
 // Pages are driven strictly one at a time, so a single mutable cell is enough.
-const current = { me: null, filed: null };
+const current = { me: null, filed: null, pt: null };
 
 if (!fs.existsSync(path.join(DIST, 'index.html'))) {
   console.error(`✗ no index.html in ${DIST} — run: npx expo export --platform web --output-dir ${DIST}`);
@@ -247,6 +247,9 @@ const ROUTES = [
   // routes with scripts/fixtures/plan_tools.json (the SHIP contract shapes) so
   // the READY branches mount; PLAN_TOOLS_MUST_SHOW is what the mount checks.
   '/projects/p1/plan-tools',
+  // The other states: the clash pass could not run (reason shown, the stale item NOT shown) and the
+  // plan-settings route not deployed yet (404: the floor to floor height section is hidden).
+  '/projects/p1/plan-tools?pt=stale',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -491,7 +494,9 @@ const DOB_SCREEN_MUST_SHOW = ['3A88489', '3A88492', 'NO ROOF PROTECTION', 'Compl
 const PLAN_TOOLS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools.json'), 'utf8'));
 const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model.glb'));
 const PLAN_TOOLS_MUST_SHOW = ['Takeoff & Model', 'Filed set', 'Flag for engineer review',
-  'Within drawing tolerance, verify on site', 'Last plan reading finished on Dec 3, 2026', 'Not modelled - refused'];
+  'Within drawing tolerance, verify on site', 'Last plan reading finished on Dec 3, 2026', 'Not modelled - refused',
+  'List made on Dec 3, 2026', 'Moving any wall 1 in', 'Drawing inconsistencies (not clashes)', 'Floor to floor height',
+  'Set to 10\'-0"', 'Confirmed by Pat Manager on Dec 10, 2026', 'Model made on Dec 5, 2026'];
 
 const PENDING_DELETION = {
   count: 4,
@@ -599,8 +604,12 @@ function apiHandler(req, res) {
     return res.end(PLAN_TOOLS_GLB);
   }
   else if (/\/plan-model3d(\?|$)/.test(url)) body = PLAN_TOOLS.model;
-  else if (/\/plan-clash(\?|$)/.test(url)) body = PLAN_TOOLS.clash;
+  else if (/\/plan-clash(\?|$)/.test(url)) body = current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : PLAN_TOOLS.clash;
   else if (/\/plan-glyphs\/status(\?|$)/.test(url)) body = PLAN_TOOLS.reading;
+  else if (/\/plan-settings(\?|$)/.test(url)) {
+    if (current.pt === 'stale') { res.writeHead(404, cors); return res.end(JSON.stringify({ detail: 'Not Found' })); }
+    body = PLAN_TOOLS.settings;
+  }
   else if (url.includes('/dob-freshness')) body = DOB_FRESHNESS;
   else if (url.match(/\/api\/projects\/p1\/dob-logs(\?|$)/)) body = DOB_LOGS;
   else if (url.match(/\/api\/projects\/p1(\?|$)/)) body = PROJECT;
@@ -679,6 +688,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       // an empty editable day and the filed view is never executed.
       current.filed = (route.match(/[?&]filed=([a-z_]+)/) || [])[1] || null;
       current.me = me;
+      current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
       const errors = [];
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
       page.on('console', (m) => {
@@ -707,6 +717,13 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `compliance-546-${theme}.png`),
                                     fullPage: true });
           }
+        }
+        if (route === '/projects/p1/plan-tools?pt=stale') {
+          await page.waitForTimeout(1200);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          if (!t.includes('The last pass could not run the comparison.')) errors.push('stale clash: the server reason was not shown');
+          if (t.includes('Old A')) errors.push('stale clash: an old item was shown although the status is not_ready');
+          if (t.includes('Floor to floor height')) errors.push('plan-settings 404: the floor to floor height section should be hidden');
         }
         if (route === '/projects/p1/plan-tools') {
           // The viewer loads three on demand and draws a canvas: wait for it, then ask what is on screen.

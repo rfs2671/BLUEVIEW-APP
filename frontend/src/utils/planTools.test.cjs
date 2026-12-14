@@ -172,5 +172,36 @@ ok(!/\bpass(ed|es)?\b|\bfail(ed|s|ure)?\b|pass\/fail|100%|accurate/i.test(screen
 ok(/The 3D model is not ready\. \$\{model\.reason/.test(screen) && /The clash list is not ready\. \$\{clash\.reason/.test(screen),
   'a not-ready part prints the server\'s reason');
 
+// ── floor to floor height, made-on dates, inconsistencies (coordinator additions) ─
+ok(M.parseFeetInches("10'-0\"").inches === 120 && M.parseFeetInches("10' 6\"").inches === 126 && M.parseFeetInches('10-6').inches === 126
+  && M.parseFeetInches('10').inches === 120 && M.parseFeetInches('126in').inches === 126 && M.parseFeetInches('10ft 6in').inches === 126, 'feet and inches parse to inches');
+ok(M.parseFeetInches('').inches === null && M.parseFeetInches('  ').inches === null, 'blank clears');
+ok(/between 6'-0" to 20'-0"|between 6'-0" and|6'-0" to 20'-0"/.test(M.parseFeetInches("5'-0\"").error) && M.parseFeetInches("21'-0\"").error && M.parseFeetInches('abc').error,
+  'out of range 72..240 and junk are refused with the range in words');
+ok(M.parseFeetInches("6'-0\"").inches === 72 && M.parseFeetInches("20'-0\"").inches === 240, 'the range ends are allowed');
+ok(M.formatFeetInches(120) === "10'-0\"" && M.formatFeetInches(126) === "10'-6\"", 'inches shown as feet and inches');
+const fh = M.describeFloorHeight({ floor_to_floor_in: 120, confirmed_by: 'Pat Manager', confirmed_at: '2026-12-10T15:00:00Z' });
+ok(fh.line === "Set to 10'-0\". Confirmed by Pat Manager on Dec 10, 2026." && fh.inches === 120, 'who confirmed it and when, from the server');
+ok(M.describeFloorHeight({ floor_to_floor_in: null }).inches === null && /linear feet only/.test(M.describeFloorHeight(null).line), 'unset says linear feet only');
+ok(M.FLOOR_HEIGHT_HELP === 'Finished floor to finished floor, not ceiling height. The takeoff uses it for square feet.', 'the help line is verbatim');
+ok(/10'-0"/.test(M.floorHeightConfirm(120).title) && /10'-0"/.test(M.floorHeightConfirm(120).message) && /Clear/.test(M.floorHeightConfirm(null).title), 'the confirmation states the value');
+ok(M.floorSaveError({ response: { status: 422, data: { detail: "Must be 6'-0\" to 20'-0\"" } } }) === "Must be 6'-0\" to 20'-0\"", 'a 422 shows the server\'s message');
+ok(/6'-0" to 20'-0"/.test(M.floorSaveError({ response: { status: 422, data: { detail: { code: 'x' } } } })), 'a 422 with no plain message still gives the range');
+const made = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00Z', summary: { flags: 1, within_tolerance: 0, sensitivity: 'A 1 in change flips 3 items.' },
+  items: [{ id: 'a', track: 'filed', status: 'flag' }], inconsistencies: [{ id: 'i1', level: 'FLOOR_3', track: 'filed', where: 'Stack S-2', note: 'off the other floors' }] });
+ok(M.madeOnLine('List', made.computedAt) === 'List made on Dec 3, 2026' && made.summary.sensitivity === 'A 1 in change flips 3 items.', 'List made on <date> and the sensitivity line');
+ok(made.inconsistencies.length === 1 && made.inconsistencies[0].where === 'Stack S-2' && made.items.length === 1, 'inconsistencies are kept apart from items');
+const stale = M.normalizeClash({ status: 'not_ready', reason: 'the last pass could not run the comparison', computed_at: '2026-01-01T00:00:00Z',
+  items: [{ id: 'old', status: 'flag' }], inconsistencies: [{ id: 'o' }], not_checked: [{ what: 'Roof', why: 'standing limit' }] });
+ok(stale.status === 'not_ready' && stale.items.length === 0 && stale.inconsistencies.length === 0 && stale.computedAt === null && /could not run/.test(stale.reason)
+  && stale.notChecked.length === 1, 'not_ready shows the reason and NO items, even when items are present');
+ok(M.madeOnLine('List', null) === null && M.madeOnLine('List', 'garbage') === null, 'no date given, none shown');
+const mm = M.normalizeModel({ status: 'ready', made_at: '2026-12-05T10:00:00Z', tracks: [{ track: 'filed', url: '/a', computed_at: '2026-12-04T10:00:00Z' }] });
+ok(M.madeOnLine('Model', mm.tracks[0].madeOn) === 'Model made on Dec 4, 2026' && M.madeOnLine('Model', mm.madeOn) === 'Model made on Dec 5, 2026', 'model made-on date, per track or overall');
+const ms = M.normalizeModel({ status: 'not_ready', reason: 'rebuild failed', made_at: '2026-01-01T00:00:00Z', tracks: [{ track: 'filed', url: '/old.glb' }] });
+ok(ms.status === 'not_ready' && ms.tracks.length === 0 && ms.madeOn === undefined && ms.reason === 'rebuild failed', 'a not_ready model never shows an old model');
+const scr = read('app/projects/[id]/plan-tools.jsx');
+ok(/Drawing inconsistencies \(not clashes\)/.test(scr) && /heightPart\.phase !== 'unavailable'/.test(scr), 'the screen has the inconsistencies title, and hides the height section on 404');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

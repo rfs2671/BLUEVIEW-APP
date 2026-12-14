@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform,
+  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform, TextInput,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -25,7 +25,8 @@ import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure, STATE_WORDS,
   clashStatusLabel, clashCountsLine, countClash, filterClash, levelsOf, clashTracks, levelLabel,
   sortLevels, elementInfo, elementCounts, describePlanReading, runOutcome, RUN_CONFIRM,
-  TAKEOFF_COVERS, downloadErrorText, trackLabel, CLASH_STATUS,
+  TAKEOFF_COVERS, downloadErrorText, trackLabel, CLASH_STATUS, madeOnLine, describeFloorHeight,
+  parseFeetInches, floorHeightConfirm, floorSaveError, FLOOR_HEIGHT_HELP,
 } from '../../../src/utils/planTools';
 
 // Project -> Takeoff & Model. Three parts (the takeoff workbook, the 3D model,
@@ -205,6 +206,34 @@ export default function ProjectPlanToolsScreen() {
   const [readingPart, reloadReading] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.planReadingStatus(projectId) : null),
       [projectId, allowed]), isOnline);
+  const [heightPart, reloadHeight] = usePart(
+    useCallback(async () => (allowed ? planToolsAPI.planSettings(projectId) : null), [projectId, allowed]), isOnline);
+  const [heightText, setHeightText] = useState('');
+  const [heightMsg, setHeightMsg] = useState(null);
+  const [heightAsk, setHeightAsk] = useState(undefined);     // inches | null (clear) | undefined (not asking)
+  const [heightSaving, setHeightSaving] = useState(false);
+  const heightNow = describeFloorHeight(heightPart.data);
+  useEffect(() => { setHeightText(heightNow.value); }, [heightNow.value]);
+  const askHeight = () => {
+    const r = parseFeetInches(heightText);
+    if (r.error) { setHeightMsg(r.error); return; }
+    setHeightMsg(null);
+    setHeightAsk(r.inches);
+  };
+  const saveHeight = async () => {
+    const inches = heightAsk;
+    setHeightAsk(undefined);
+    setHeightSaving(true);
+    try {
+      await planToolsAPI.savePlanSettings(projectId, inches);
+      setHeightMsg(null);
+      toast?.success?.('Floor to floor height', inches == null ? 'Cleared.' : 'Saved.');
+      await reloadHeight();
+    } catch (e) {
+      setHeightMsg(floorSaveError(e));
+    }
+    setHeightSaving(false);
+  };
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
 
@@ -344,6 +373,38 @@ export default function ProjectPlanToolsScreen() {
               {takeoff.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
             </GlassCard>
 
+            {/* ── FLOOR TO FLOOR HEIGHT (hidden until the server has the setting) ── */}
+            {heightPart.phase !== 'unavailable' ? (
+              <View>
+                <SectionLabel label="FLOOR TO FLOOR HEIGHT" />
+                <GlassCard style={styles.card}>
+                  {heightPart.phase !== 'ok' ? (
+                    <PartNotice phase={heightPart.phase} onRetry={reloadHeight} colors={colors} />
+                  ) : (
+                    <View style={styles.block}>
+                      <Text style={[styles.label, text]}>Floor to floor height</Text>
+                      <Text style={[styles.small, muted]}>{FLOOR_HEIGHT_HELP}</Text>
+                      <Text style={[styles.body2, text]}>{heightNow.line}</Text>
+                      <TextInput
+                        value={heightText}
+                        onChangeText={(v) => { setHeightText(v); setHeightMsg(null); }}
+                        placeholder={"10'-0\""}
+                        placeholderTextColor={colors.text.muted}
+                        accessibilityLabel="Floor to floor height"
+                        autoCapitalize="none"
+                        style={[styles.input, { color: colors.text.primary, borderColor: colors.glass.border }]}
+                      />
+                      {heightMsg ? <Text style={[styles.small, { color: colors.status.error }]}>{heightMsg}</Text> : null}
+                      <View style={styles.actions}>
+                        <GlassButton title={heightText.trim() ? 'Save height' : 'Clear height'} onPress={askHeight}
+                          loading={heightSaving} disabled={!isOnline || (!heightText.trim() && heightNow.inches == null)} />
+                      </View>
+                    </View>
+                  )}
+                </GlassCard>
+              </View>
+            ) : null}
+
             {/* ── 3D MODEL ────────────────────────────────────────────── */}
             <SectionLabel label="3D MODEL" />
             <GlassCard style={styles.card}>
@@ -365,6 +426,9 @@ export default function ProjectPlanToolsScreen() {
                     {`Showing the ${trackLabel(track.track, track.label).toLowerCase()} only. `}
                     {elementCounts(track.elements).slice(0, 6).map((c) => `${c.n} ${c.kind.toLowerCase()}`).join(', ')}
                   </Text>
+                  {madeOnLine('Model', track.madeOn || model.madeOn) ? (
+                    <Text style={[styles.small, muted]}>{madeOnLine('Model', track.madeOn || model.madeOn)}</Text>
+                  ) : null}
                   {track.heightsBasis ? (
                     <Text style={[styles.small, muted]}>{`Heights: ${track.heightsBasis}`}</Text>
                   ) : null}
@@ -421,6 +485,12 @@ export default function ProjectPlanToolsScreen() {
                     Places where two things on the drawings meet or overlap. A flagged item is for an engineer
                     to review. An item within drawing tolerance still has to be verified on site.
                   </Text>
+                  {madeOnLine('List', clash.computedAt) ? (
+                    <Text style={[styles.label, text]}>{madeOnLine('List', clash.computedAt)}</Text>
+                  ) : null}
+                  {clash.summary && clash.summary.sensitivity ? (
+                    <Text style={[styles.small, muted]}>{clash.summary.sensitivity}</Text>
+                  ) : null}
                   {clashSets.length > 1 ? (
                     <ChipRow colors={colors} value={activeSet} onChange={setClashTrackKey}
                       chips={clashSets.map((t) => ({ value: t, label: trackLabel(t) }))} />
@@ -451,6 +521,7 @@ export default function ProjectPlanToolsScreen() {
                       icon={<Download size={16} color={colors.text.primary} />} />
                   </View>
                   {clashSheet.error ? <Text style={[styles.small, { color: colors.status.error }]}>{clashSheet.error}</Text> : null}
+                  <Inconsistencies rows={filterClash(clash.inconsistencies, { track: activeSet })} colors={colors} />
                   <ReasonList title="Not checked" rows={clash.notChecked} colors={colors} />
                 </View>
               )}
@@ -481,6 +552,16 @@ export default function ProjectPlanToolsScreen() {
         </ScrollView>
       </SafeAreaView>
       <ConfirmDialog
+        visible={heightAsk !== undefined}
+        destructive={false}
+        title={floorHeightConfirm(heightAsk === undefined ? null : heightAsk).title}
+        message={floorHeightConfirm(heightAsk === undefined ? null : heightAsk).message}
+        confirmLabel={floorHeightConfirm(heightAsk === undefined ? null : heightAsk).confirmLabel}
+        cancelLabel="Not now"
+        onConfirm={saveHeight}
+        onCancel={() => setHeightAsk(undefined)}
+      />
+      <ConfirmDialog
         visible={confirmRun}
         destructive={false}
         title={RUN_CONFIRM.title}
@@ -502,6 +583,26 @@ function ElementCard({ info, colors }) {
       <Text style={[styles.small, { color: colors.text.secondary }]}>{`Sheet: ${info.sheet}`}</Text>
       <Text style={[styles.small, { color: colors.text.secondary }]}>{`Level: ${info.level}`}</Text>
       <Text style={[styles.small, { color: colors.text.secondary }]}>{`Status: ${info.status}`}</Text>
+    </View>
+  );
+}
+
+function Inconsistencies({ rows, colors }) {
+  if (!rows || rows.length === 0) return null;
+  return (
+    <View style={styles.block}>
+      <Text style={[styles.label, { color: colors.text.primary }]}>Drawing inconsistencies (not clashes)</Text>
+      <Text style={[styles.small, { color: colors.text.secondary }]}>
+        Places where the drawings disagree with each other. For an engineer to review.
+      </Text>
+      {rows.map((r) => (
+        <View key={r.id} style={[styles.clash, { borderColor: colors.glass.border }]}>
+          <Text style={[styles.small, { color: colors.text.primary }]}>
+            {[levelLabel(r.level), r.where].filter(Boolean).join(' - ')}
+          </Text>
+          {r.note ? <Text style={[styles.small, { color: colors.text.secondary }]}>{r.note}</Text> : null}
+        </View>
+      ))}
     </View>
   );
 }
@@ -550,5 +651,6 @@ const styles = StyleSheet.create({
   viewer: { marginVertical: spacing.sm },
   element: { borderWidth: 2, borderRadius: borderRadius.md || 10, padding: spacing.sm, gap: 2 },
   clash: { borderTopWidth: 1, paddingTop: spacing.sm, gap: 2 },
+  input: { minHeight: 44, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, fontSize: 15, maxWidth: 220 },
   offlineBar: { borderWidth: 1, borderRadius: 10, padding: spacing.sm, marginBottom: spacing.xs },
 });
