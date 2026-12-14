@@ -123,13 +123,13 @@ PAIRS = [pair(lv, k) for lv in PAGES for k in ("structure", "stack")]
 REGS = [reg("FLOOR_1", base=True), reg("FLOOR_2", dx=18.0, dy=-9.0), reg("FLOOR_3", dx=0.0, dy=0.0)] + PAIRS
 
 
-def build(track="filed", regs=None, level=LEVELS, wall_height=None, mutate=None):
+def build(track="filed", regs=None, level=LEVELS, wall_height=None, mutate=None, ftf=None):
     W, S, K, A = rows(track)
     if mutate:
         mutate(W, S, K, A)
     return M.build_track(track, wall_rows=W, structure_rows=S, stack_rows=K, area_rows=A,
                          level_record=level, registrations=regs if regs is not None else REGS,
-                         wall_height=wall_height)
+                         wall_height=wall_height, floor_to_floor=ftf)
 
 
 class NoProjectConstants(unittest.TestCase):
@@ -377,6 +377,43 @@ class Refusals(unittest.TestCase):
         self.assertEqual(s["status"], "not_ready")
         self.assertIn("no level marks", s["reason"])
         self.assertEqual(s["tracks"], [])
+
+
+class ConfirmedFloorToFloor(unittest.TestCase):
+    """The operator's confirmed floor-to-floor height, against the printed marks."""
+    OK = {"inches": 150.0, "confirmed_by": "A. Operator", "confirmed_at": "2026-12-14"}
+
+    def test_a_confirmed_value_that_agrees_with_the_marks_is_named_in_the_basis(self):
+        m = build(ftf=self.OK)
+        self.assertEqual(m["status"], "ready")
+        self.assertIn("Floor to floor, printed on", m["heights_basis"])
+        self.assertIn("confirmed by A. Operator", m["heights_basis"])
+        self.assertIn("not a clear wall height", m["heights_basis"])
+        w = [e for e in m["elements"] if e["kind"] == "wall"][0]
+        self.assertIn("floor to floor", w["height_status"])
+        self.assertNotIn("height not confirmed", w["height_status"])
+        self.assertFalse(w["height_confirmed"])             # still no clear wall height
+
+    def test_a_confirmed_value_that_disagrees_refuses_and_gives_both(self):
+        m = build(ftf=dict(self.OK, inches=120.0))
+        self.assertEqual(m["status"], "refused")
+        self.assertIn("120 in", m["reason"])
+        self.assertIn("150 in", m["reason"])
+        self.assertIsNone(m["glb"])
+
+    def test_unset_keeps_height_not_confirmed(self):
+        m = build(ftf=None)
+        self.assertIn("height not confirmed", [e for e in m["elements"] if e["kind"] == "wall"][0]["height_status"])
+        self.assertNotIn("Floor to floor", m["heights_basis"])
+
+    def test_the_setting_is_read_defensively(self):
+        self.assertIsNone(M.read_floor_to_floor(None))
+        self.assertIsNone(M.read_floor_to_floor({"plan_settings": {"floor_to_floor_in": "abc"}}))
+        self.assertIsNone(M.read_floor_to_floor({"plan_settings": {}}))
+        self.assertIsNone(M.read_floor_to_floor({"floor_to_floor_in": 0}))
+        got = M.read_floor_to_floor({"plan_settings": {"floor_to_floor_in": "120", "confirmed_by": {"name": "N"}}})
+        self.assertEqual((got["inches"], got["confirmed_by"]), (120.0, "N"))
+        self.assertEqual(M.read_floor_to_floor({"floor_to_floor_in": 120})["inches"], 120.0)
 
 
 class Pairs(unittest.TestCase):

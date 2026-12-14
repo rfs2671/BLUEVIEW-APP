@@ -87843,8 +87843,16 @@ async def _model3d_inputs(pid: str) -> dict:
         heights = {"filed": printed, "post_co": printed}
     except Exception as e:
         logger.warning("model3d wall-height notes unreadable for %s: %r", pid, e)
+    ftf = None
+    try:        # the project's confirmed floor-to-floor, wherever the settings are kept; unset when absent
+        from bson import ObjectId as _Oid
+        ftf = _m3.read_floor_to_floor(await db.projects.find_one({"_id": _Oid(pid)}, {"plan_settings": 1}))
+        if ftf is None:
+            ftf = _m3.read_floor_to_floor(await db["plan_settings"].find_one({"project_id": pid}))
+    except Exception as e:
+        logger.warning("model3d floor-to-floor setting unreadable for %s: %r", pid, e)
     return {"walls": walls, "structure": struct, "stacks": stacks, "areas": areas,
-            "registrations": regs, "levels": levels, "wall_heights": heights}
+            "registrations": regs, "levels": levels, "wall_heights": heights, "floor_to_floor": ftf}
 
 
 async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
@@ -87853,7 +87861,7 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
     return await asyncio.to_thread(
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],
-        wall_heights=inp["wall_heights"])
+        wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"))
 
 
 @api_router.get("/projects/{project_id}/plan-model3d",

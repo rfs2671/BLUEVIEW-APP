@@ -110,6 +110,44 @@ def plain(kind: str) -> str:
 
 HEIGHT_NOT_CONFIRMED = "height not confirmed"
 LEVEL_TO_LEVEL = "drawn level to level - " + HEIGHT_NOT_CONFIRMED
+FLOOR_TO_FLOOR = "drawn floor to floor, as confirmed - not a clear wall height"
+FLOOR_TO_FLOOR_TOLERANCE_IN = 0.25
+
+
+def read_floor_to_floor(doc: Any) -> Optional[dict]:
+    """The project's confirmed floor-to-floor height from whatever settings
+    document the caller found (the project row's `plan_settings`, or the
+    settings row itself): {"inches", "confirmed_by", "confirmed_at"} or None.
+    Read defensively - a missing, empty or non-numeric value is "unset"."""
+    if not isinstance(doc, dict):
+        return None
+    node = doc.get("plan_settings") if isinstance(doc.get("plan_settings"), dict) else doc
+    try:
+        inches = float(node.get("floor_to_floor_in"))
+    except (TypeError, ValueError):
+        return None
+    if not inches > 0:
+        return None
+    by = node.get("confirmed_by")
+    if isinstance(by, dict):
+        by = by.get("name") or by.get("email")
+    return {"inches": inches, "confirmed_by": str(by) if by else None,
+            "confirmed_at": str(node.get("confirmed_at")) if node.get("confirmed_at") else None}
+
+
+def check_floor_to_floor(lv: dict, ftf: Optional[dict]) -> Dict[str, Any]:
+    """{"state": "unset"|"agrees"|"disagrees", "reason"}: the confirmed value
+    against the level-to-level spans the printed marks give. All must agree."""
+    if not ftf:
+        return {"state": "unset"}
+    spans = {k: (v["top"] - v["bottom"]) * 12.0 for k, v in lv["levels"].items()}
+    bad = {k: h for k, h in spans.items() if abs(h - ftf["inches"]) > FLOOR_TO_FLOOR_TOLERANCE_IN}
+    if not bad:
+        return {"state": "agrees"}
+    return {"state": "disagrees",
+            "reason": (f"the confirmed floor-to-floor height is {ftf['inches']:g} in, but the printed level marks "
+                       f"({lv['basis']}) give " + ", ".join(f"{k} {h:g} in" for k, h in sorted(bad.items()))
+                       + ": which is right is not decided here")}
 FLAT_OUTLINE = "flat outline at the level line - no depth printed"
 
 #: a registered offset can only be taken between plans at one scale
@@ -499,7 +537,8 @@ class _Refusals:
 def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequence[dict],
                 stack_rows: Sequence[dict], area_rows: Sequence[dict],
                 level_record: Optional[dict], registrations: Sequence[dict],
-                wall_height: Optional[dict] = None, label: Optional[str] = None) -> Dict[str, Any]:
+                wall_height: Optional[dict] = None, label: Optional[str] = None,
+                floor_to_floor: Optional[dict] = None) -> Dict[str, Any]:
     """One track's model: {"track", "label", "status": "ready"|"refused",
     "reason", "elements": [...], "refused": [...] (grouped), "refused_detail":
     [...], "counts": {kind: n}, "rows": {...}, "heights_basis", "glb": bytes}.
@@ -522,6 +561,12 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     if not lv["ok"]:
         res["reason"] = lv["reason"]
         return res
+    ftf_check = check_floor_to_floor(lv, floor_to_floor)
+    if ftf_check["state"] == "disagrees":
+        res["reason"] = ftf_check["reason"]
+        return res
+    ftf_ok = ftf_check["state"] == "agrees"
+    ltl = FLOOR_TO_FLOOR if ftf_ok else LEVEL_TO_LEVEL
     res["levels"] = lv["levels"]
     regs = {str(r.get("page_id")): r for r in registrations
             if r.get("record_type") == RECORD_REGISTRATION and r.get("track") == track}
@@ -627,7 +672,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             z0, z1 = li["bottom"], li["bottom"] + printed_h_in / 12.0
             hs = f"printed wall height {printed_h_in:g} in ({', '.join(wall_h.get('sheets') or [])})"
         else:
-            z0, z1, hs = li["bottom"], li["top"], LEVEL_TO_LEVEL
+            z0, z1, hs = li["bottom"], li["top"], ltl
         elements.append({"row": w, "kind": "wall", "shapes": shapes, "z0": z0, "z1": z1,
                          "level": level, "sheet": _sheet_of(w), "status": w.get("status"),
                          "height_status": hs, "wall_type": p.get("wall_type"),
@@ -656,7 +701,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             refused.add(kind, _rid(s), _sheet_of(s), level, "a line, not an outline", kind)
             continue
         if kind in SOLID_STRUCTURE:
-            z0, z1, hs = li["bottom"], li["top"], LEVEL_TO_LEVEL
+            z0, z1, hs = li["bottom"], li["top"], ltl
             if len(poly) == 4 and _axis_rect(poly):
                 shapes = [("rect",) + _bbox(poly)]
             elif _is_convex(poly):
@@ -699,7 +744,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         dx, dy, ppf, li, level = got
         elements.append({"row": s, "kind": "stack", "shapes": [("circle", fp["x"] - dx, fp["y"] - dy, float(fp["r"]))],
                          "z0": li["bottom"], "z1": li["top"], "level": level, "sheet": _sheet_of(s),
-                         "status": s.get("status"), "height_status": LEVEL_TO_LEVEL, "tag": s.get("tag_id"),
+                         "status": s.get("status"), "height_status": ltl, "tag": s.get("tag_id"),
                          "label": f"stack {s.get('tag_id')}", "ppf": ppf})
     # areas ----------------------------------------------------------------
     for a in areas:
@@ -786,7 +831,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     gmeta = {"track": track, "track_label": label, "units": "feet (1 scene unit = 1 ft)",
              "axes": "glTF X=east, Y=up (printed elevation, ft), Z=south; origin at the base level's south-west corner",
              "tracks_never_summed": True, "model_version": MODEL_VERSION,
-             "heights_basis": _heights_basis(lv, printed_h_in, wall_h),
+             "heights_basis": _heights_basis(lv, printed_h_in, wall_h, floor_to_floor if ftf_ok else None),
              "outline_ft": outline, "base_sheet": base.get("sheet_number")}
     glb = write_glb(outs, meshes, name=f"model_{track}", extras=gmeta)
     res.update({"status": "ready", "reason": None, "elements": manifest, "counts": dict(counts),
@@ -814,18 +859,27 @@ def _row_counts(walls, structure, stacks, areas, drawn, refusals) -> Dict[str, D
     return out
 
 
-def _heights_basis(lv: dict, printed_in, wall_h) -> str:
+def _heights_basis(lv: dict, printed_in, wall_h, ftf=None) -> str:
     s = lv["basis"] + ". "
     first = [k for k, v in lv["levels"].items() if v.get("first_storey_from_datum")]
     if first:
         s += "The first storey runs from the lowest printed mark, as printed. "
     if printed_in:
         s += (f"Walls are {printed_in:g} in high as printed ({', '.join(wall_h.get('sheets') or [])}). ")
+    elif ftf:
+        who = ftf.get("confirmed_by") or "the project's operator"
+        when = f" on {ftf['confirmed_at']}" if ftf.get("confirmed_at") else ""
+        s = (f"Floor to floor, printed on {lv['sheet']} ({ftf['inches']:g} in between every pair of marks) and "
+             f"confirmed by {who}{when}. " + s +
+             "Walls, posts, shear walls, braced frames, bearing walls and stacks are drawn the full floor to floor: "
+             "that is not a clear wall height and is never a quantity. ")
     else:
         s += ("No sheet prints a wall height: walls are drawn level to level and marked 'height not confirmed'; "
               "that drawn height is never a quantity. ")
-    s += ("Posts, shear walls, braced frames, bearing walls and stacks are also drawn level to level, "
-          "height not confirmed. Beams, headers, joist bays, hold-down zones and area labels have no printed "
+    if not ftf:
+        s += ("Posts, shear walls, braced frames, bearing walls and stacks are also drawn level to level, "
+              "height not confirmed. ")
+    s += ("Beams, headers, joist bays, hold-down zones and area labels have no printed "
           "depth: flat outlines at the level line.")
     return s
 
@@ -861,7 +915,7 @@ def _ys(sh):
 def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stack_rows: Sequence[dict],
               area_rows: Sequence[dict], level_records: Dict[str, Optional[dict]],
               registrations: Sequence[dict], wall_heights: Optional[Dict[str, dict]] = None,
-              labels: Optional[Dict[str, str]] = None) -> Dict[str, Dict[str, Any]]:
+              labels: Optional[Dict[str, str]] = None, floor_to_floor: Optional[dict] = None) -> Dict[str, Dict[str, Any]]:
     """{track: build_track(...)} for every track that has a stored row. The
     tracks are built from their own rows only: a row is never read for a
     track that does not carry it. `level_records` / `wall_heights`: by track."""
@@ -878,7 +932,8 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
             stack_rows=[r for r in stack_rows if track_of(r) == t],
             area_rows=[r for r in area_rows if track_of(r) == t],
             level_record=(level_records or {}).get(t), registrations=registrations,
-            wall_height=(wall_heights or {}).get(t), label=(labels or {}).get(t))
+            wall_height=(wall_heights or {}).get(t), label=(labels or {}).get(t),
+            floor_to_floor=floor_to_floor)
     return out
 
 
@@ -1069,5 +1124,5 @@ def unavailable(error: BaseException, when, *, project_id: str) -> dict:
 
 
 __all__ = ["COLLECTION", "RECORD_REGISTRATION", "RECORD_PAIR", "pair_requests", "RECORD_UNAVAILABLE", "points_per_foot", "resolve_levels",
-           "printed_wall_heights", "build_track", "build_all", "summary", "registration_rows", "write_glb",
+           "printed_wall_heights", "read_floor_to_floor", "check_floor_to_floor", "build_track", "build_all", "summary", "registration_rows", "write_glb",
            "read_glb", "element_nodes", "node_bounds", "level_pages", "unavailable"]
