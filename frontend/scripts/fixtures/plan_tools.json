@@ -1,0 +1,30 @@
+{
+  "_what": "FAKE data shaped like the plan-model3d, plan-clash and plan-glyphs/status answers (the SHIP route contract). Used by scripts/smoke-mount.cjs so Takeoff & Model mounts its READY branches. plan_tools_model.glb is a 28-box fake building whose nodes carry level/class/sheet/quantity_status extras; it is not a real project.",
+  "model": {
+    "status": "ready",
+    "reason": null,
+    "tracks": [
+      {"track": "filed", "label": "Filed", "url": "/api/projects/p1/plan-model3d/filed.glb",
+       "elements": {"wall": 16, "slab": 4, "struct_post": 9, "duct": 3},
+       "refused": [{"what": "Roof framing", "why": "no framing section is printed for the roof"}],
+       "heights_basis": "printed floor elevations"},
+      {"track": "post_co", "label": "Owner's", "url": "/api/projects/p1/plan-model3d/post_co.glb",
+       "elements": {"wall": 17, "slab": 4}, "refused": [], "heights_basis": "printed floor elevations"}
+    ]
+  },
+  "clash": {
+    "status": "ready",
+    "reason": null,
+    "summary": {"flags": 2, "within_tolerance": 1},
+    "items": [
+      {"id": "c1", "level": "FLOOR_2", "track": "filed", "a": "Duct D-1", "b": "Beam B-4", "where": "Gridline C/4, sheet M-102.00", "status": "flag", "note": "Overlap about 3.5 in where they cross."},
+      {"id": "c2", "level": "FLOOR_3", "track": "filed", "a": "Sprinkler pipe SP-2", "b": "Duct D-3", "where": "Gridline B/2", "status": "within_tolerance", "note": "Overlap is 0.4 in, inside what the drawing scale can resolve."},
+      {"id": "c3", "level": "FLOOR_2", "track": "post_co", "a": "Duct D-1", "b": "Beam B-5", "where": "Gridline C/5", "status": "flag", "note": ""}
+    ],
+    "not_checked": [{"what": "Fire-stopping at sleeves", "why": "sleeve sizes are not printed"}]
+  },
+  "reading": {
+    "running": false, "last_written_at": "2026-12-03T15:00:00Z", "rows": 1200, "reindex_in_flight": [], "progress": null,
+    "last_result": {"result": "ok", "ended_at": "2026-12-03T15:40:00Z", "duration_s": 3600, "summary": {}}
+  }
+}

@@ -241,6 +241,12 @@ const ROUTES = [
   // <Image> per plan — a thumbnail component that throws takes the whole list
   // with it, and every static gate here would still be green.
   '/projects/p1/files',
+  // TAKEOFF & MODEL: nothing else executes it, and its 3D viewer is the one
+  // screen that loads a library on demand (a dynamic import of three) and
+  // draws a canvas. The stub below answers the model, clash and plan-reading
+  // routes with scripts/fixtures/plan_tools.json (the SHIP contract shapes) so
+  // the READY branches mount; PLAN_TOOLS_MUST_SHOW is what the mount checks.
+  '/projects/p1/plan-tools',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -482,6 +488,11 @@ const DOB_LOGS = DOB_546.dob_logs;
 const DOB_FRESHNESS = DOB_546.freshness;
 const DOB_SCREEN_MUST_SHOW = ['3A88489', '3A88492', 'NO ROOF PROTECTION', 'Complaints checked on DOB BIS'];
 
+const PLAN_TOOLS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools.json'), 'utf8'));
+const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model.glb'));
+const PLAN_TOOLS_MUST_SHOW = ['Takeoff & Model', 'Filed set', 'Flag for engineer review',
+  'Within drawing tolerance, verify on site', 'Last plan reading finished on Dec 3, 2026', 'Not modelled - refused'];
+
 const PENDING_DELETION = {
   count: 4,
   items: [
@@ -582,6 +593,14 @@ function apiHandler(req, res) {
   // `.items` off it, gets undefined, and renders "Nothing pending deletion".
   // That mounts green while executing none of the retention branches.
   else if (url.includes('/api/projects/pending-deletion')) body = PENDING_DELETION;
+  // The Takeoff & Model reads, BEFORE the generic /api/projects match below.
+  else if (/\/plan-model3d\/(filed|post_co)\.glb(\?|$)/.test(url)) {
+    res.writeHead(200, { ...cors, 'Content-Type': 'model/gltf-binary' });
+    return res.end(PLAN_TOOLS_GLB);
+  }
+  else if (/\/plan-model3d(\?|$)/.test(url)) body = PLAN_TOOLS.model;
+  else if (/\/plan-clash(\?|$)/.test(url)) body = PLAN_TOOLS.clash;
+  else if (/\/plan-glyphs\/status(\?|$)/.test(url)) body = PLAN_TOOLS.reading;
   else if (url.includes('/dob-freshness')) body = DOB_FRESHNESS;
   else if (url.match(/\/api\/projects\/p1\/dob-logs(\?|$)/)) body = DOB_LOGS;
   else if (url.match(/\/api\/projects\/p1(\?|$)/)) body = PROJECT;
@@ -629,6 +648,10 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       '--no-sandbox',
       `--host-resolver-rules=MAP ${API_HOST} 127.0.0.1:${API_PORT}`,
       '--ignore-certificate-errors',
+      // Takeoff & Model draws a WebGL canvas; a headless Chromium with no GPU needs the software rasteriser.
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+      '--ignore-gpu-blocklist',
     ],
   };
   if (process.env.CHROME) launch.executablePath = process.env.CHROME;
@@ -683,6 +706,23 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `compliance-546-${theme}.png`),
                                     fullPage: true });
+          }
+        }
+        if (route === '/projects/p1/plan-tools') {
+          // The viewer loads three on demand and draws a canvas: wait for it, then ask what is on screen.
+          await page.waitForSelector('[data-testid="model-canvas"]', { timeout: 15000 }).catch(() => null);
+          const seenText = await page.evaluate((want) => {
+            const body = document.body.innerText || '';
+            return {
+              missing: want.filter((s) => !body.includes(s)),
+              canvas: !!document.querySelector('[data-testid="model-canvas"]'),
+              nonBlank: (() => { const c = document.querySelector('[data-testid="model-canvas"]'); return !!(c && c.width > 0 && c.height > 0); })(),
+            };
+          }, PLAN_TOOLS_MUST_SHOW);
+          if (seenText.missing.length) errors.push(`Takeoff & Model did not show: ${seenText.missing.join(', ')}`);
+          if (!seenText.canvas) errors.push('Takeoff & Model: the 3D viewer drew no canvas (is WebGL available to this Chromium?)');
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-${theme}.png`), fullPage: true });
           }
         }
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.
