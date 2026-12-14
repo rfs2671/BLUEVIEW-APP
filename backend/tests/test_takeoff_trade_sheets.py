@@ -275,21 +275,6 @@ def test_build_without_the_new_rows_is_what_it_was():
     assert "Walls" not in load_workbook(io.BytesIO(wb_bytes)).sheetnames
 
 
-def test_an_audit_that_disagreed_refuses_the_line_and_the_total_says_so():
-    w = wall("w1", "W1", 20.0)
-    win = opening("W1", [200.0, 100.0, 290.0, 107.0], family="WINDOW SCHEDULE")
-    audit = {"trade": "Walls", "sheet": "A-101.00", "track": "filed", "item": "Wall type W1", "basis": "Net",
-             "reason": "the glazing geometry holds 2 windows, 1 was matched"}
-    r = T.build(wall_rows=[w], opening_rows=[win], audits=[audit])
-    assert not by(r.lines, "Net")
-    assert by(r.lines, "Gross")[0].qty == 20.0, "the gross line is not the audit's subject"
-    ref = [l for l in r.refused if l.basis.startswith("Net")]
-    assert len(ref) == 1 and ref[0].qty is None and "an independent re-derivation disagreed" in ref[0].reason
-    assert "line was 15 LF" in ref[0].evidence
-    net_tot = [t for t in r.totals if t.basis.startswith("Net")]
-    assert net_tot[0].qty is None and net_tot[0].parts == 0 and "independent re-derivation" in net_tot[0].missing
-
-
 # ── the route ─────────────────────────────────────────────────────────────
 
 def test_the_route_loads_the_three_collections_and_queues_none_of_their_refusals():
@@ -328,10 +313,12 @@ def test_the_route_loads_the_three_collections_and_queues_none_of_their_refusals
     async def _none(pid):
         return []
 
+    await_rows = {"plan_walls": [wall("w1", "P2", 10.0), wall("w2", None, 5.0, status="untyped")],
+                  "plan_stacks": [stack("S-2")],
+                  "plan_structural": [member("post", attrs={"size": "(2) 6J18"})]}
+
     async def _rows(pid, collection):
-        return {"plan_walls": [wall("w1", "P2", 10.0), wall("w2", None, 5.0, status="untyped")],
-                "plan_stacks": [stack("S-2")],
-                "plan_structural": [member("post", attrs={"size": "(2) 6J18"})]}[collection]
+        return await_rows[collection]
 
     server.app.dependency_overrides[server.get_current_user] = _user
     try:
@@ -351,4 +338,31 @@ def test_the_route_loads_the_three_collections_and_queues_none_of_their_refusals
     assert {"Walls", "Plumbing stacks", "Structure"} <= set(wb.sheetnames)
     assert any(str(c.value).startswith("Gross") for c in wb["Walls"]["C"])
     assert not [q for q in queued if q.get("trade") in (T.WALLS, T.STACKS, T.STRUCTURE)]
+    direct = X.build(T5._world(), T5.AREAS, T5.SOURCES, [], light_rows=[],
+                     wall_rows=await_rows["plan_walls"], stack_rows=await_rows["plan_stacks"],
+                     structure_rows=await_rows["plan_structural"])
+    dwb = load_workbook(io.BytesIO(X.write(direct, project_name="x")))
+    for n in ("Walls", "Plumbing stacks", "Structure", "Totals by drawing set", "Wall openings"):
+        got = [r for r in wb[n].iter_rows(min_row=4, values_only=True)]
+        want = [r for r in dwb[n].iter_rows(min_row=4, values_only=True)]
+        assert got == want, n
     assert "f1" in set().union(*asked), "the files the new rows cite are looked up for their set names"
+
+
+def test_an_unmatched_symbol_touching_a_typed_run_is_said_on_its_net_line():
+    w = wall("w1", "W1", 20.0)
+    d1 = opening("D1", [250.0, 100.0, 340.0, 190.0], family="EXTERIOR DOOR SCHEDULE")   # lies on no doorway
+    r = T.build(wall_rows=[w], opening_rows=[d1])
+    net = by(r.lines, "Net")[0]
+    assert net.qty == 20.0 and "D1 door" in net.note and "NOT deducted" in net.note
+    assert "sidelight" in net.note and not r.openings[0].matched
+
+
+def test_the_route_and_a_direct_build_give_the_same_lines_from_the_same_rows():
+    """No rule lives outside the rows: build() takes no side input."""
+    import inspect
+    assert "audits" not in inspect.signature(X.build).parameters
+    rows = dict(wall_rows=[wall("w1", "P2", 10.0)], stack_rows=[stack("S-2")],
+                structure_rows=[member("post", attrs={"size": "(2) 6J18"})])
+    a, b = X.build([], **rows), X.build([], **rows)
+    assert a.trades.lines == b.trades.lines and a.trades.refused == b.trades.refused

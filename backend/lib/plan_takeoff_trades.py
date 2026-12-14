@@ -250,7 +250,7 @@ def _symbol_box(row: dict) -> Optional[Sequence[float]]:
 
 
 def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
-               sources: Dict[str, dict], audits: Sequence[dict] = ()) -> Result:
+               sources: Dict[str, dict]) -> Result:
     lines: List[TLine] = []
     refused: List[TLine] = []
     openings: List[OpeningRow] = []
@@ -361,6 +361,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 matched_w[rid] += w
             else:
                 unmatched_gaps[rid].append(w)
+        n_open0 = len(openings)
         for oi, o in enumerate(ops):
             idx = sym_ops.index(o) if o in sym_ops else None
             tag, kind = str(o.get("label") or ""), _opening_kind(o)
@@ -394,6 +395,20 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 openings.append(OpeningRow(sheet, label, tag, kind, False, "", None,
                                            "not matched: no bridged doorway of a measured wall holds it "
                                            "(in no wall's length, so nothing is deducted for it)"))
+
+        # unmatched symbols that touch a wall run: said on that run's net line
+        touch: Dict[str, List[str]] = defaultdict(list)
+        for o, orow in zip(ops, openings[n_open0:]):
+            sb = _symbol_box(o)
+            if orow.matched or not sb:
+                continue
+            for r in prs:
+                p = r.get("payload") or {}
+                rc, ppi = p.get("rect"), pt_per_inch(p.get("scale_text"))
+                if p.get("kind") != "wall" or not rc or len(rc) != 4 or not ppi:
+                    continue
+                if sb[0] <= rc[2] + 3 and sb[2] >= rc[0] - 3 and sb[1] <= rc[3] + 3 and sb[3] >= rc[1] - 3:
+                    touch[str(r.get("_id") or id(r))].append(f"{orow.tag} {orow.kind}")
 
         # --- the rows
         for r in sorted(prs, key=lambda r: r.get("ordinal") or 0):
@@ -446,6 +461,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             a["unm_gap"] += sum(unmatched_gaps.get(rid, []))
             a["n"] += 1
             a["tags"] += len(p.get("tags") or [])
+            a.setdefault("touch", []).extend(touch.get(rid, []))
 
     # untyped LF beside each sheet's typed figures
     for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
@@ -467,8 +483,12 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         if a["unm_gap"]:
             nn.append(f"{_r2(a['unm_gap'])} LF of bridged doorway has no door or window symbol at its "
                       "position: not deducted")
+        if a.get("touch"):
+            nn.append("opening symbol(s) touch this wall and are NOT deducted (listed on 'Wall openings'): "
+                      + ", ".join(dict.fromkeys(a["touch"])))
         nn.append("only openings whose symbol was read AND matched by position are deducted; "
-                  "an opening with no tag read is neither deducted nor listed")
+                  "glazing drawn beside a door with no tag of its own (a sidelight) has no stored row: "
+                  "not deducted, not listed")
         lines.append(TLine(detail="gross less the openings matched by position",
                            basis="Net LF (sheetrock)", qty=_r2(a["net"]),
                            note="; ".join(nn + ["square feet not given: wall height not proven"]), **common))
@@ -476,7 +496,6 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            basis="Openings matched (LF)", qty=_r2(a["matched"]),
                            note="", **common))
 
-    lines = _apply_audits(lines, refused, audits, WALLS)
     totals = _wall_totals(lines, refused, track_missing)
     return Result(lines, refused, totals, openings)
 
@@ -486,19 +505,11 @@ def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[s
     by: Dict[Tuple[str, str, str], List[TLine]] = defaultdict(list)
     for ln in lines:
         by[(ln.track, ln.item, ln.basis)].append(ln)
-    for r in refused:                      # a figure refused whole still has its total: nothing, and why
-        if r.trade == WALLS and r.reason.startswith("an independent re-derivation"):
-            by.setdefault((r.track, r.item, r.basis), [])
     for (track, item, basis), ls in sorted(by.items()):
         parts = []
         for (sheet, what), lf in sorted(track_missing.get(track, {}).items()):
             parts.append(f"{sheet} {what}" + (f" {_r2(lf)}" if lf else ""))
-        audited = [f"{r.sheet} ({r.reason[:60]}...)" for r in refused
-                   if r.trade == WALLS and r.item == item and r.track == track and r.basis.startswith(basis[:3])
-                   and r.reason.startswith("an independent re-derivation")]
-        if audited:
-            parts.append("lines refused by an independent re-derivation: " + ", ".join(audited))
-        out.append(Total(WALLS, item, basis, track, _r2(sum(l.qty or 0 for l in ls)) if ls else None, "LF", len(ls),
+        out.append(Total(WALLS, item, basis, track, _r2(sum(l.qty or 0 for l in ls)), "LF", len(ls),
                          ("not in it (walls this type's figure cannot say, per sheet): " + "; ".join(parts)) if parts else ""))
     return out
 
@@ -536,7 +547,7 @@ def _stack_level(r: dict) -> str:
     return str(t or r.get("arch_sheet") or "")
 
 
-def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict], audits: Sequence[dict] = ()) -> Result:
+def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
     rows = [r for r in stack_rows if r.get("record_type") == "stack"]
     cross = next((r for r in stack_rows if r.get("record_type") == "stack_crosscheck"), None)
     not_on_riser = set((cross or {}).get("crosscheck", {}).get("on_plans_not_riser") or []) if cross else set()
@@ -590,7 +601,6 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict], audits: Se
                            a["source"], f"{rtxt}; registration: {_reg_text(a['reg'])}; "
                            f"pipe circle {'/'.join(sorted(a['drawn']))}; leader tip {a['aim']}pt from circle",
                            VERIFIED, "one riser passes every floor: do not add floors to get a stack count"))
-    lines = _apply_audits(lines, refused, audits, STACKS)
     totals = []
     by: Dict[str, List[TLine]] = defaultdict(list)
     for ln in lines:
@@ -604,28 +614,6 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict], audits: Se
                             track, float(sum(l.qty or 0 for l in ls)), "ea", len(ls),
                             ("not located or not placed: " + miss) if miss else ""))
     return Result(lines, refused, totals, [])
-
-
-def _apply_audits(lines: List[TLine], refused: List[TLine], audits: Sequence[dict], trade: str) -> List[TLine]:
-    """AN INDEPENDENT RE-DERIVATION THAT DISAGREED REFUSES THE LINE. Each audit
-    is {"trade", "sheet", "track", "item", "basis", "reason"}: a verified line
-    it names (every key given must match; basis by prefix, track by substring)
-    moves to the refused list with the audit's reason. Nothing is ever turned
-    from refused into verified by an audit."""
-    keep = []
-    for ln in lines:
-        hit = next((a for a in audits or () if a.get("trade", trade) == trade == ln.trade
-                    and all(a.get(k) in (None, getattr(ln, k)) for k in ("sheet", "item"))
-                    and (a.get("track") is None or a["track"] in ln.track)
-                    and (a.get("basis") is None or ln.basis.startswith(a["basis"]))), None)
-        if hit is None:
-            keep.append(ln)
-            continue
-        refused.append(ln._replace(qty=None, status=REFUSED, note="",
-                                   evidence=(ln.evidence + "; " if ln.evidence else "") +
-                                   f"line was {ln.qty:g} {ln.unit}",
-                                   reason="an independent re-derivation disagreed: " + str(hit.get("reason") or "")))
-    return keep
 
 
 def _group_missing(pairs: List[Tuple[str, str]]) -> str:
@@ -677,7 +665,7 @@ def _detail(r: dict) -> str:
     return ""
 
 
-def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict], audits: Sequence[dict] = ()) -> Result:
+def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict]) -> Result:
     rows = [r for r in rows_in if r.get("record_type") == "structure"]
     lines: List[TLine] = []
     refused: List[TLine] = []
@@ -741,7 +729,6 @@ def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict], audits: S
                                  f"{_r2(sum(a['lengths']) / 12)} LF at an assumed 1/4\" = 1'-0\" (not stated)",
                                  REFUSED, "", "the S sheet's scale was assumed, not verified, when the row was "
                                  "written: no length is stated"))
-    lines = _apply_audits(lines, refused, audits, STRUCTURE)
     totals = []
     by: Dict[Tuple[str, str], List[TLine]] = defaultdict(list)
     for ln in lines:
@@ -758,15 +745,15 @@ def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict], audits: S
 
 def build(*, wall_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
           stack_rows: Sequence[dict] = (), structure_rows: Sequence[dict] = (),
-          sources: Optional[Dict[str, dict]] = None, audits: Sequence[dict] = ()) -> Result:
+          sources: Optional[Dict[str, dict]] = None) -> Result:
     sources = dict(sources or {})
     parts = []
     if wall_rows:
-        parts.append(wall_lines(wall_rows, opening_rows, sources, audits))
+        parts.append(wall_lines(wall_rows, opening_rows, sources))
     if stack_rows:
-        parts.append(stack_lines(stack_rows, sources, audits))
+        parts.append(stack_lines(stack_rows, sources))
     if structure_rows:
-        parts.append(structure_lines(structure_rows, sources, audits))
+        parts.append(structure_lines(structure_rows, sources))
     return Result([l for p in parts for l in p.lines], [l for p in parts for l in p.refused],
                   [t for p in parts for t in p.totals], [o for p in parts for o in p.openings])
 

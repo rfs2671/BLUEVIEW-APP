@@ -550,8 +550,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
           light_rows: Sequence[Dict[str, Any]] = (),
           wall_rows: Sequence[Dict[str, Any]] = (),
           stack_rows: Sequence[Dict[str, Any]] = (),
-          structure_rows: Sequence[Dict[str, Any]] = (),
-          audits: Sequence[Dict[str, Any]] = ()) -> Takeoff:
+          structure_rows: Sequence[Dict[str, Any]] = ()) -> Takeoff:
     """Every candidate line, put to the gate. `records`: the located-symbol
     evidence (rows, censuses, set health) of every family; `area_rows`: the
     project's area rows; `sources`: {file_id: plan_sources.source_of};
@@ -561,9 +560,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     `stack_rows`, `structure_rows`: the stored rows of the wall, plumbing
     stack and structure passes, put to lib.plan_takeoff_trades' written
     standard (no sentence the chat gate reads exists for them); the door and
-    window symbols in `records` place the openings on the walls. `audits`:
-    lines an independent re-derivation disagreed on (plan_takeoff_trades.
-    _apply_audits): refused, with the audit's reason."""
+    window symbols in `records` place the openings on the walls.
+    """
     records = list(records or [])
     sources = dict(sources or {})
     ctx = _Ctx(records, sources, list(sources.values()), [], [], _qty_readings(records))
@@ -596,7 +594,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         openings = [r for r in records if r.get("record_type") == "glyph"
                     and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"]
         trades = _tt.build(wall_rows=wall_rows, opening_rows=openings, stack_rows=stack_rows,
-                           structure_rows=structure_rows, sources=sources, audits=audits)
+                           structure_rows=structure_rows, sources=sources)
     return Takeoff(ctx.out, ctx.refused, trades)
 
 
