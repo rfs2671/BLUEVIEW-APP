@@ -344,6 +344,34 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 continue              # the doorways cannot be told apart: nothing is matched on this row
             for g, w in cand:
                 gap_list.append((r, g, ax, w))
+        # A doorway the pass did not bridge lies BETWEEN two collinear runs of one
+        # wall type. It is a header span only on the same proof as a bridged one:
+        # exactly one door symbol lies on the gap, and is as wide as it.
+        n_row_gaps = len(gap_list)
+        typed_runs = []
+        for r in prs:
+            p = r.get("payload") or {}
+            rc, ppi = p.get("rect"), pt_per_inch(p.get("scale_text"))
+            if p.get("kind") == "wall" and r.get("status") == "typed" and p.get("wall_type") \
+                    and rc and len(rc) == 4 and ppi and p.get("axis") in ("h", "v"):
+                typed_runs.append((r, p, rc, ppi))
+        for i, (ra, pa, rca, ppi_a) in enumerate(typed_runs):
+            for rb, pb, rcb, _ppi_b in typed_runs[i + 1:]:
+                if pa["wall_type"] != pb["wall_type"] or pa["axis"] != pb["axis"]:
+                    continue
+                ax = pa["axis"]
+                a0, a1, q0, q1 = (0, 2, 1, 3) if ax == "h" else (1, 3, 0, 2)
+                lo_r, hi_r = (rca, rcb) if rca[a1] <= rcb[a0] else (rcb, rca)
+                if lo_r[a1] > hi_r[a0] or _overlap(rca[q0], rca[q1], rcb[q0], rcb[q1]) < 0.5 * min(
+                        rca[q1] - rca[q0], rcb[q1] - rcb[q0]):
+                    continue
+                w = (hi_r[a0] - lo_r[a1]) / ppi_a / 12.0
+                if w < DOORWAY_MIN_FT or w > 8.0:
+                    continue
+                if any(rx is not ra and rx is not rb and _overlap(lo_r[a1], hi_r[a0], rcx[a0], rcx[a1]) > 0
+                       and _overlap(rca[q0], rca[q1], rcx[q0], rcx[q1]) > 0 for rx, _px, rcx, _pp in typed_runs):
+                    continue                              # another run stands in the gap
+                gap_list.append((ra, (lo_r[a1], hi_r[a0], min(rca[q0], rcb[q0]), max(rca[q1], rcb[q1])), ax, w))
         for gi, (r, g, ax, w) in enumerate(gap_list):
             for oi, o in enumerate(sym_ops):
                 sb = _symbol_box(o)
@@ -360,6 +388,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         # symbol lies wholly inside ONE wall run's length and across its band
         win_w: Dict[str, float] = defaultdict(float)
         mtags: Dict[str, List[str]] = defaultdict(list)       # wall row _id -> tags of matched openings
+        cross_w: Dict[str, float] = defaultdict(float)        # header spans between two runs, per first run
         win_match: Dict[int, Tuple[dict, float]] = {}
         for oi, o in enumerate(sym_ops):
             if _opening_kind(o) != "window":
@@ -387,9 +416,12 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         for gi, (r, g, ax, w) in enumerate(gap_list):
             rid = str(r.get("_id") or id(r))
             if len(used_gap.get(gi, [])) == 1 and len(used_op[used_gap[gi][0]]) == 1:
-                matched_w[rid] += w
+                if gi >= n_row_gaps:
+                    cross_w[rid] += w
+                else:
+                    matched_w[rid] += w
                 mtags[rid].append(str(sym_ops[used_gap[gi][0]].get("label") or ""))
-            else:
+            elif gi < n_row_gaps:
                 unmatched_gaps[rid].append(w)
         n_open0 = len(openings)
         for oi, o in enumerate(ops):
@@ -438,7 +470,12 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 if p.get("kind") != "wall" or not rc or len(rc) != 4 or not ppi:
                     continue
                 if sb[0] <= rc[2] + 3 and sb[2] >= rc[0] - 3 and sb[1] <= rc[3] + 3 and sb[3] >= rc[1] - 3:
-                    touch[str(r.get("_id") or id(r))].append(f"{orow.tag} {orow.kind}")
+                    ax = p.get("axis")
+                    al, ah = (sb[0], sb[2]) if ax == "h" else (sb[1], sb[3])
+                    inside = orow.kind == "window" or any(
+                        gr is r and gi < n_row_gaps and _overlap(g[0], g[1], al, ah) >= 0.5 * (g[1] - g[0])
+                        for gi, (gr, g, _a, _w) in enumerate(gap_list))
+                    touch[str(r.get("_id") or id(r))].append((orow.tag, orow.kind, inside, id(orow)))
 
         # --- the rows
         for r in sorted(prs, key=lambda r: r.get("ordinal") or 0):
@@ -478,8 +515,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                        why, qty_note=f"length {_r2(lf or 0)} LF measured; not stated as any type")
                 continue
             rid = str(r.get("_id") or id(r))
-            gross = lf + open_lf
-            matched = min(matched_w.get(rid, 0.0), open_lf) + win_w.get(rid, 0.0)
+            gross = lf + open_lf + cross_w.get(rid, 0.0)
+            matched = min(matched_w.get(rid, 0.0), open_lf) + win_w.get(rid, 0.0) + cross_w.get(rid, 0.0)
             net = gross - matched
             k = (label, track, sheet, level, wt)
             a = agg.setdefault(k, {"gross": 0.0, "net": 0.0, "matched": 0.0, "n": 0, "unm_gap": 0.0,
@@ -492,7 +529,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             a["n"] += 1
             a["tags"] += len(p.get("tags") or [])
             a.setdefault("mtags", []).extend(mtags.get(rid, []))
-            a.setdefault("touch", []).extend(touch.get(rid, []))
+            seen_t = {x[3] for x in a.setdefault("touch", [])}
+            a["touch"].extend(x for x in touch.get(rid, []) if x[3] not in seen_t)
 
     # untyped LF beside each sheet's typed figures
     for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
@@ -507,30 +545,54 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         source = _src(sheet, a["file"], a["page"])
         common = dict(trade=WALLS, item=f"Wall type {wt}", level=level, sheet=sheet, track=label,
                       unit="LF", method=meth, source=source, evidence=evid, status=VERIFIED)
+        unm = _tag_counts([f"{t} {k}" for t, k, _i, _o in a.get("touch", [])])
+        if unm:
+            a["unm_tags"] = unm
+            gross_basis = "Gross LF (measured wall runs)"
+            gnote = [f"header span NOT in this figure for: {unm}; a framer must add those headers"]
+        else:
+            gross_basis, gnote = "Gross LF (framing, plus headers)", []
+        a["gross_basis"] = gross_basis
         lines.append(TLine(detail="whole runs, doorways bridged inside them included",
-                           basis="Gross LF (framing, plus headers)", qty=_r2(a["gross"]),
-                           note="; ".join(note + ["square feet not given: wall height not proven"]), **common))
+                           basis=gross_basis, qty=_r2(a["gross"]),
+                           note="; ".join(note + gnote + ["square feet not given: wall height not proven"]), **common))
         nn = list(note)
         if a["unm_gap"]:
             nn.append(f"{_r2(a['unm_gap'])} LF of bridged doorway has no door or window symbol at its "
                       "position: not deducted")
-        if a.get("touch"):
-            nn.append("opening symbol(s) touch this wall and are NOT deducted (listed on 'Wall openings'): "
-                      + ", ".join(dict.fromkeys(a["touch"])))
+        ins = _tag_counts([f"{t} {k}" for t, k, i, _o in a.get("touch", []) if i])
+        outs = _tag_counts([f"{t} {k}" for t, k, i, _o in a.get("touch", []) if not i])
+        if ins:
+            nn.append("opening symbol(s) lie inside the measured length and are NOT deducted (listed on "
+                      "'Wall openings'): " + ins)
+        if outs:
+            nn.append("opening(s) at this wall are already outside the measured length, nothing to deduct "
+                      "(listed on 'Wall openings'): " + outs)
         nn.append("only openings whose symbol was read AND matched by position are deducted; "
                   "glazing drawn beside a door with no tag of its own (a sidelight) has no stored row: "
                   "not deducted, not listed")
         lines.append(TLine(detail="gross less the openings matched by position",
                            basis="Net LF (sheetrock)", qty=_r2(a["net"]),
                            note="; ".join(nn + ["square feet not given: wall height not proven"]), **common))
+        nm = len(a.get("mtags") or [])
         lines.append(TLine(detail="widths of the doorways a symbol was matched to (header span)",
                            basis="Openings matched (LF)", qty=_r2(a["matched"]),
-                           note="", **common))
+                           note=(f"{nm} matched, {sum(1 for _ in a.get('touch', []))} not matched ({unm})" if unm
+                                 else f"{nm} matched, 0 not matched"), **common))
+        if unm:
+            track_missing[label][(sheet, f"type {wt}: header span of unmatched opening(s) {unm}")] += 0.0
 
     if height:
         _square_feet(agg, lines, refused, height, level_table_in, sizes or {})
     totals = _wall_totals(lines, refused, track_missing)
     return Result(lines, refused, totals, openings)
+
+
+def _tag_counts(items: Sequence[str]) -> str:
+    c: Dict[str, int] = {}
+    for i in items:
+        c[i] = c.get(i, 0) + 1
+    return ", ".join(f"{k} x{n}" for k, n in sorted(c.items()))
 
 
 def _square_feet(agg, lines, refused, height, level_table_in, sizes) -> None:
@@ -556,14 +618,16 @@ def _square_feet(agg, lines, refused, height, level_table_in, sizes) -> None:
             why = (f"the drawings' printed level table gives floor-to-floor "
                    + ", ".join(_fi(x) for x in off) + f" but the confirmed height is {h_txt}: "
                    "square feet refused until they agree")
-            for basis in ("Gross SF (framing)", "Net SF (sheetrock)"):
+            for basis in ("Gross SF (framing, plus headers)", "Net SF (sheetrock)"):
                 refused.append(TLine(detail="", basis=basis, qty=None, method=meth, status=REFUSED, note="",
                                      reason=why, **common))
             continue
         gross_sf = a["gross"] * h_in / 12.0
-        lines.append(TLine(detail="gross LF (doorways bridged inside) x height", basis="Gross SF (framing)",
+        sf_basis = "Gross SF (measured wall runs)" if a.get("unm_tags") else "Gross SF (framing, plus headers)"
+        lines.append(TLine(detail="gross LF (doorways bridged inside) x height", basis=sf_basis,
                            qty=_r2(gross_sf), method=meth, status=CONFIRMED,
-                           note=label + "; " + ("no level table printed to check it against"
+                           note=label + ("; header span NOT in this figure for: " + a["unm_tags"]
+                                         if a.get("unm_tags") else "") + "; " + ("no level table printed to check it against"
                                                 if not level_table_in else "agrees with the printed level table"),
                            **common))
         tags = list(a.get("mtags") or [])

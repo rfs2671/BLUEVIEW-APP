@@ -361,7 +361,7 @@ def test_an_unmatched_symbol_touching_a_typed_run_is_said_on_its_net_line():
     d1 = opening("D1", [250.0, 100.0, 340.0, 190.0], family="EXTERIOR DOOR SCHEDULE")   # lies on no doorway
     r = T.build(wall_rows=[w], opening_rows=[d1])
     net = by(r.lines, "Net")[0]
-    assert net.qty == 20.0 and "D1 door" in net.note and "NOT deducted" in net.note
+    assert net.qty == 20.0 and "D1 door x1" in net.note and "already outside the measured length" in net.note
     assert "sidelight" in net.note and not r.openings[0].matched
 
 
@@ -523,3 +523,68 @@ def test_the_setting_routes_put_get_history_and_guards():
             assert client.put("/api/projects/p1/plan-settings", json={"floor_to_floor_in": 120}).status_code == 403
     finally:
         server.app.dependency_overrides.clear()
+
+
+# ── a gross line says "plus headers" only when no opening at those runs is unmatched ──
+
+def _stair_world():
+    w = wall("w1", "P1", 20.0)                                      # runs 100..460 pt; doorway never bridged
+    f1 = opening("A", [200.0, 90.0, 254.0, 150.0])                  # a door symbol on the run, no gap
+    f2 = opening("A", [300.0, 90.0, 354.0, 150.0])
+    return w, f1, f2
+
+
+def test_a_gross_line_with_an_unmatched_door_is_not_called_plus_headers_and_names_it():
+    w, f1, f2 = _stair_world()
+    r = T.build(wall_rows=[w], opening_rows=[f1, f2], height=HEIGHT)
+    g = [l for l in r.lines if l.basis.startswith("Gross LF")][0]
+    assert g.basis == "Gross LF (measured wall runs)" and "plus headers" not in g.basis
+    assert "header span NOT in this figure for: A door x2" in g.note
+    sf = [l for l in r.lines if l.basis.startswith("Gross SF")][0]
+    assert sf.basis == "Gross SF (measured wall runs)" and "A door x2" in sf.note
+    tot = [t for t in r.totals if t.basis.startswith("Gross LF")][0]
+    assert "A door x2" in tot.missing and "P1" in tot.missing
+
+
+def test_a_gross_line_with_every_opening_matched_keeps_plus_headers():
+    pieces = [[100.0, 100.0, 244.0, 116.0], [298.0, 100.0, 514.0, 116.0]]
+    w = wall("w1", "P2", 27.0, opening=3.0, pieces=pieces)
+    d = opening("B", [244.0, 100.0, 298.0, 160.0])
+    r = T.build(wall_rows=[w], opening_rows=[d])
+    assert by(r.lines, "Gross")[0].basis == "Gross LF (framing, plus headers)"
+    assert "1 matched, 0 not matched" in by(r.lines, "Openings matched")[0].note
+
+
+def test_openings_matched_zero_says_how_many_were_not_matched_and_which():
+    w, f1, f2 = _stair_world()
+    r = T.build(wall_rows=[w], opening_rows=[f1, f2])
+    m = by(r.lines, "Openings matched")[0]
+    assert m.qty == 0.0 and "0 matched, 2 not matched (A door x2)" in m.note
+
+
+def test_outside_the_measured_length_is_not_worded_as_a_net_that_is_too_high():
+    w, f1, f2 = _stair_world()
+    net = by(T.build(wall_rows=[w], opening_rows=[f1, f2]).lines, "Net")[0]
+    assert "already outside the measured length, nothing to deduct" in net.note
+    assert "touch this wall" not in net.note
+    # a bridged doorway whose symbol does not fit is the old wording: it IS inside the length
+    pieces = [[100.0, 100.0, 244.0, 116.0], [298.0, 100.0, 514.0, 116.0]]
+    w2 = wall("w2", "P2", 27.0, opening=3.0, pieces=pieces)
+    wide = opening("D2", [230.0, 100.0, 330.0, 160.0])
+    n2 = by(T.build(wall_rows=[w2], opening_rows=[wide]).lines, "Net")[0]
+    assert "lie inside the measured length and are NOT deducted" in n2.note
+
+
+def test_a_door_in_a_gap_between_two_runs_of_one_type_counts_as_a_header_span_only_when_as_wide():
+    a = wall("a", "P3", 8.0, pieces=[[100.0, 100.0, 244.0, 116.0]], ordinal=0)             # 100..244 pt
+    b = wall("b", "P3", 12.0, pieces=[[298.0, 100.0, 514.0, 116.0]], ordinal=1)            # gap 54 pt = 3 ft
+    door = opening("F", [244.0, 100.0, 298.0, 160.0])
+    r = T.build(wall_rows=[a, b], opening_rows=[door])
+    g = by(r.lines, "Gross")[0]
+    assert g.qty == 23.0 and g.basis == "Gross LF (framing, plus headers)"      # 8 + 12 + the 3 ft header
+    assert by(r.lines, "Openings matched")[0].qty == 3.0 and by(r.lines, "Net")[0].qty == 20.0
+    assert r.openings[0].matched
+    wide = opening("F", [230.0, 100.0, 330.0, 160.0])                           # 5.6 ft symbol on a 3 ft gap
+    r2 = T.build(wall_rows=[a, b], opening_rows=[wide])
+    assert by(r2.lines, "Gross")[0].qty == 20.0 and by(r2.lines, "Gross")[0].basis == "Gross LF (measured wall runs)"
+    assert not r2.openings[0].matched
