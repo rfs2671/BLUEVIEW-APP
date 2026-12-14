@@ -240,6 +240,23 @@ def _overlap(a0, a1, b0, b1) -> float:
     return max(0.0, min(a1, b1) - max(a0, b0))
 
 
+def _touches(sb, rc, axis) -> bool:
+    """A door/window symbol belongs to a wall run only if it lies along the
+    run (at its end, within the wall's thickness, or inside it) AND the run's
+    centre line passes through the symbol's width across the wall (within one
+    wall thickness). A door whose opening runs across the wall, even one
+    standing half a foot from its face, is the other wall's."""
+    if axis not in ("h", "v") or len(rc) != 4:
+        return False
+    a0, a1, q0, q1 = (0, 2, 1, 3) if axis == "h" else (1, 3, 0, 2)
+    thick = rc[q1] - rc[q0]
+    pad = max(3.0, thick)
+    along = sb[a0] <= rc[a1] + pad and sb[a1] >= rc[a0] - pad
+    centre = (rc[q0] + rc[q1]) / 2.0
+    across = sb[q0] - pad <= centre <= sb[q1] + pad
+    return along and across
+
+
 def _opening_kind(row: dict) -> str:
     fam = str((row.get("payload") or {}).get("family") or "")
     return "window" if re.search(r"WINDOW", fam, re.I) else "door"
@@ -469,10 +486,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 rc, ppi = p.get("rect"), pt_per_inch(p.get("scale_text"))
                 if p.get("kind") != "wall" or not rc or len(rc) != 4 or not ppi:
                     continue
-                # a symbol within the wall's own thickness of a run's end touches it
-                # (a run that stops at the jamb), not only one that overlaps the rect
-                pad = max(3.0, min(rc[2] - rc[0], rc[3] - rc[1]))
-                if sb[0] <= rc[2] + pad and sb[2] >= rc[0] - pad and sb[1] <= rc[3] + pad and sb[3] >= rc[1] - pad:
+                if _touches(sb, rc, p.get("axis")):
                     ax = p.get("axis")
                     al, ah = (sb[0], sb[2]) if ax == "h" else (sb[1], sb[3])
                     inside = orow.kind == "window" or any(

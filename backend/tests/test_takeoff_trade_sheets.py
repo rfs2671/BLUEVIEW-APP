@@ -599,3 +599,24 @@ def test_a_door_within_the_wall_thickness_of_a_run_end_counts_as_touching_it():
     assert gross.basis == "Gross LF (measured wall runs)" and "G door x1" in gross.note
     r2 = T.build(wall_rows=[w], opening_rows=[far])
     assert by(r2.lines, "Gross")[0].basis == "Gross LF (framing, plus headers)"
+
+
+def test_a_door_across_a_wall_is_not_named_on_that_wall_a1_closet_g():
+    """A-101.00 filed, measured: the closet G door [960,803,985,827] opens along the vertical
+    closet-front partition (untyped); the horizontal P2 wall [763,787,1273,796] passes 11 pt
+    from its edge and holds no door. It belongs to the partition, never to P2."""
+    p2 = wall("p2", "P2", 28.33, pieces=[[763.0, 787.0, 1273.0, 796.0]], axis="h", ordinal=0)
+    part = wall("pt", None, 4.9, status="untyped", pieces=[[979.0, 715.0, 985.0, 803.0]], axis="v", ordinal=1)
+    g = opening("G", [959.94, 803.28, 985.02, 827.46])
+    r = T.build(wall_rows=[p2, part], opening_rows=[g])
+    gross = by(r.lines, "Gross", item="Wall type P2")[0]
+    assert gross.basis == "Gross LF (framing, plus headers)" and "G door" not in gross.note
+    assert "G door" not in by(r.lines, "Net", item="Wall type P2")[0].note
+    assert T._touches([959.94, 803.28, 985.02, 827.46], [979.0, 715.0, 985.0, 803.0], "v")      # untyped partition
+    assert not T._touches([959.94, 803.28, 985.02, 827.46], [763.0, 787.0, 1273.0, 796.0], "h")
+
+
+def test_a_door_at_a_runs_end_and_collinear_with_it_still_touches_it():
+    w = wall("w1", "P2", 20.0)                        # x 100..460, y 100..116
+    assert T._touches([470.0, 100.0, 495.0, 124.0], [100.0, 100.0, 460.0, 116.0], "h")
+    assert not T._touches([470.0, 140.0, 495.0, 170.0], [100.0, 100.0, 460.0, 116.0], "h")   # beside, not on it
