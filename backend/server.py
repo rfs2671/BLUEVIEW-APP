@@ -87838,7 +87838,7 @@ async def _model3d_inputs(pid: str) -> dict:
             {"project_id": pid, "page_id": {"$in": page_ids},
              "quote": {"$regex": r"(WALL|PARTITION)S?\s+(HEIGHT|HT)|(HEIGHT|HT)\.?\s+OF\s+(ALL\s+)?(WALL|PARTITION)",
                        "$options": "i"}},
-            {"_id": 0, "embedding": 0, "quote": 1, "sheet_number": 1, "file_name": 1}).to_list(2000)
+            {"_id": 0, "quote": 1, "sheet_number": 1, "file_name": 1}).to_list(2000)
         printed = _m3.printed_wall_heights(found)
         heights = {"filed": printed, "post_co": printed}
     except Exception as e:
