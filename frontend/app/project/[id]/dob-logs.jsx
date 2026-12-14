@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -21,6 +21,7 @@ import {
   CheckCircle,
   RefreshCw,
   Settings,
+  SlidersHorizontal,
   ChevronDown,
   ChevronUp,
   X,
@@ -35,6 +36,8 @@ import {
 import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
 import GlassButton from '../../../src/components/GlassButton';
+import SyncIconButton from '../../../src/components/SyncIconButton';
+import { useCornerInset, useBrandRoom } from '../../../src/components/CornerInset';
 import GlassInput from '../../../src/components/GlassInput';
 import FloatingNav from '../../../src/components/FloatingNav';
 import { useToast } from '../../../src/components/Toast';
@@ -93,6 +96,8 @@ const formatDate = formatRecordDate;
 export default function DOBLogsScreen() {
   const { colors, isDark } = useTheme();
   const s = buildStyles(colors, isDark);
+  const cornerInset = useCornerInset();
+  const brandRoom = useBrandRoom();
   const router = useRouter();
   // `tab=dot` opens the DOT tab directly (a deep link, and the mount smoke).
   const { id: projectId, tab: initialTab } = useLocalSearchParams();
@@ -101,10 +106,13 @@ export default function DOBLogsScreen() {
   const tc = useT('compliance');
   const tEmbargo = useT('dotEmbargo');
   const tDot = useT('dotCompliance');
+  const tFresh = useT('dobFreshness');
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState('idle'); // idle | syncing | success | error: drives the sync button's animation
+  const syncTimer = useRef(null);
   const [projectName, setProjectName] = useState('');
   const [nycBin, setNycBin] = useState('');
   const [trackDobStatus, setTrackDobStatus] = useState(false);
@@ -116,6 +124,7 @@ export default function DOBLogsScreen() {
   // the window (Nov 1 – Jan 2, New York) and `show`; null = not loaded, and
   // a failed read shows nothing rather than a claim either way.
   const [embargo, setEmbargo] = useState(null);
+  const [freshness, setFreshness] = useState(null);
   const [activeTab, setActiveTab] = useState(initialTab === 'dot' ? 'dot' : 'all');
   const [expandedLogId, setExpandedLogId] = useState(null);
   const [showConfigModal, setShowConfigModal] = useState(false);
@@ -148,12 +157,14 @@ export default function DOBLogsScreen() {
     // (default '30d' empties the list ~30 days after the sync stamp). Tile
     // numbers come from dob-summary; both are fetched together, each settling
     // independently so one failure can't blank the other.
-    const [logsRes, summaryRes, embargoRes] = await Promise.all([
+    const [logsRes, summaryRes, embargoRes, freshRes] = await Promise.all([
       settleFetch(() => dobAPI.getLogs(projectId, { limit: 200, date_range: 'all' })),
       settleFetch(() => dobAPI.getSummary(projectId)),
       settleFetch(() => dobAPI.getDotEmbargo(projectId)),
+      settleFetch(() => dobAPI.getDobFreshness(projectId)),
     ]);
     setEmbargo(embargoRes.status === 'ok' ? (embargoRes.data || null) : null);
+    setFreshness(freshRes.status === 'ok' ? (freshRes.data || null) : null);
 
     setFetchState(logsRes.status);
     if (logsRes.status === 'ok') {
@@ -182,15 +193,30 @@ export default function DOBLogsScreen() {
     setRefreshing(false);
   };
 
+  // The button spins while the sync runs and turns into a green check when it is done (the same control and motion as
+  // the dashboard's sync button), then settles back. A success needs no message; a sync that found new records says
+  // so, and failures still get a toast because they have to say what went wrong.
+  const settleSync = (next) => {
+    setSyncStatus(next);
+    if (syncTimer.current) clearTimeout(syncTimer.current);
+    syncTimer.current = setTimeout(() => setSyncStatus('idle'), 2200);
+  };
+  useEffect(() => () => { if (syncTimer.current) clearTimeout(syncTimer.current); }, []);
+
   const handleSync = async () => {
+    if (syncing) return;
     setSyncing(true);
+    setSyncStatus('syncing');
+    if (syncTimer.current) clearTimeout(syncTimer.current);
     try {
       const result = await dobAPI.syncNow(projectId);
-      toast.success('Sync Complete', result.new_records > 0 ? `${result.new_records} new record(s) found.` : 'No new records found.');
       await fetchLogs();
+      settleSync('success');
+      if (result && result.new_records > 0) toast.success('Sync Complete', `${result.new_records} new record(s) found.`);
     } catch (error) {
       // Sync pulls from NYC DOB via our backend — impossible offline, and a
       // failed sync must not be mistaken for "no new records found".
+      settleSync('error');
       if (isOfflineError(error)) {
         toast.error('Offline', 'Syncing needs a connection. No DOB data was checked.');
         return;
@@ -362,10 +388,8 @@ export default function DOBLogsScreen() {
     const days = daysUntil(l.expiration_date);
     return days !== null && days >= 0;
   });
-  const expiredPermits = renewablePermits.filter(l => {
-    const days = daysUntil(l.expiration_date);
-    return days !== null && days < 0;
-  });
+  // Expired = renewable but not still-to-expire: includes a permit with no date whose status says expired.
+  const expiredCount = renewablePermits.length - expiringPermits.length;
 
   // DOT holiday embargo: an active, CONFIRMED permit exposed to Nov 15 –
   // Jan 2 with no waiver (stipulation 410), or whose stipulations could not be
@@ -401,6 +425,37 @@ export default function DOBLogsScreen() {
       )}
     </>
   );
+
+  // HOW FRESH THE COMPLAINT LIST IS (backend lib/complaint_watch.freshness).
+  // An empty Complaints tab said "No records of this type" while two DOB
+  // safety complaints sat on BIS (546 Saratoga, 2026-11-10): Open Data is a
+  // daily extract. This line says what was checked and when. Timestamps only
+  // (never a bare calendar day), so Date.parse is exact here.
+  const agoText = (iso) => {
+    const t = iso ? Date.parse(iso) : NaN;
+    if (Number.isNaN(t)) return null;
+    const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+    if (m < 1) return tFresh('justNow');
+    if (m < 90) return tFresh('minutes').replace('{n}', String(m));
+    return tFresh('hours').replace('{n}', String(Math.round(m / 60)));
+  };
+  const freshRow = (key) => ((freshness && freshness.sources) || []).find((r) => r.source === key) || null;
+  const bisFresh = freshRow('bis_complaints');
+  const odFresh = freshRow('dob_complaints');
+  const freshnessNote = freshness ? (
+    <View style={s.freshnessNote}>
+      <Text style={s.freshnessText}>
+        {freshness.can_say_no_new_complaints && bisFresh
+          ? tFresh('live').replace('{ago}', agoText(bisFresh.last_success_at) || '')
+          : freshness.bis_watch_mode === 'shadow' && bisFresh && bisFresh.status === 'fresh'
+            ? tFresh('shadow')
+            : tFresh('notLive')}
+        {bisFresh && bisFresh.last_error ? ` ${tFresh('failed').replace('{error}', bisFresh.last_error)}` : ''}
+        {odFresh && agoText(odFresh.last_success_at)
+          ? ` ${tFresh('openData').replace('{ago}', agoText(odFresh.last_success_at))}` : ''}
+      </Text>
+    </View>
+  ) : null;
 
   const handlePrepareRenewal = async (log) => {
     setPreparingId(log.id);
@@ -488,8 +543,7 @@ export default function DOBLogsScreen() {
     const isBisLegacy = jobClean && /^\d+$/.test(jobClean);
 
     return (
-      <Pressable key={log.id} onPress={() => setExpandedLogId(isExpanded ? null : log.id)}>
-        <GlassCard style={s.logCard}>
+      <GlassCard key={log.id} onPress={() => setExpandedLogId(isExpanded ? null : log.id)} style={s.logCard} contentStyle={s.logCardContent}>
           <View style={s.logHeader}>
             <View style={s.logHeaderLeft}>
               <View style={[s.severityDot, { backgroundColor: sevConfig.color }]} />
@@ -586,7 +640,6 @@ export default function DOBLogsScreen() {
             </View>
           )}
         </GlassCard>
-      </Pressable>
     );
   };
 
@@ -619,8 +672,7 @@ export default function DOBLogsScreen() {
     const displayDate = log.violation_date;
 
     return (
-      <Pressable key={log.id} onPress={() => setExpandedLogId(isExpanded ? null : log.id)}>
-        <GlassCard style={[s.logCard, isSWO && s.swoCard]}>
+      <GlassCard key={log.id} onPress={() => setExpandedLogId(isExpanded ? null : log.id)} style={[s.logCard, isSWO && s.swoCard]} contentStyle={s.logCardContent}>
           <View style={s.logHeader}>
             <View style={s.logHeaderLeft}>
               <View style={[s.severityDot, { backgroundColor: sevConfig.color }]} />
@@ -705,7 +757,6 @@ export default function DOBLogsScreen() {
             </View>
           )}
         </GlassCard>
-      </Pressable>
     );
   };
 
@@ -729,8 +780,7 @@ export default function DOBLogsScreen() {
     const hasLinkedViolation = !!log.linked_violation_id;
 
     return (
-      <Pressable key={log.id} onPress={() => setExpandedLogId(isExpanded ? null : log.id)}>
-        <GlassCard style={s.logCard}>
+      <GlassCard key={log.id} onPress={() => setExpandedLogId(isExpanded ? null : log.id)} style={s.logCard} contentStyle={s.logCardContent}>
           <View style={s.logHeader}>
             <View style={s.logHeaderLeft}>
               <View style={[s.severityDot, { backgroundColor: riskColor }]} />
@@ -838,7 +888,6 @@ export default function DOBLogsScreen() {
             </View>
           )}
         </GlassCard>
-      </Pressable>
     );
   };
 
@@ -852,8 +901,7 @@ export default function DOBLogsScreen() {
       : { color: semantic.verified, label: 'Passed', bg: withAlpha(semantic.verified, 0.1) };
 
     return (
-      <Pressable key={log.id} onPress={() => setExpandedLogId(isExpanded ? null : log.id)}>
-        <GlassCard style={s.logCard}>
+      <GlassCard key={log.id} onPress={() => setExpandedLogId(isExpanded ? null : log.id)} style={s.logCard} contentStyle={s.logCardContent}>
           <View style={s.logHeader}>
             <View style={s.logHeaderLeft}>
               <View style={[s.severityDot, { backgroundColor: resultConfig.color }]} />
@@ -888,7 +936,6 @@ export default function DOBLogsScreen() {
             </View>
           )}
         </GlassCard>
-      </Pressable>
     );
   };
 
@@ -899,8 +946,7 @@ export default function DOBLogsScreen() {
     const typeColor = colors.primary;
 
     return (
-      <Pressable key={log.id} onPress={() => setExpandedLogId(isExpanded ? null : log.id)}>
-        <GlassCard style={s.logCard}>
+      <GlassCard key={log.id} onPress={() => setExpandedLogId(isExpanded ? null : log.id)} style={s.logCard} contentStyle={s.logCardContent}>
           <View style={s.logHeader}>
             <View style={s.logHeaderLeft}>
               <View style={[s.severityDot, { backgroundColor: sevConfig.color }]} />
@@ -931,7 +977,6 @@ export default function DOBLogsScreen() {
             </View>
           )}
         </GlassCard>
-      </Pressable>
     );
   };
 
@@ -963,10 +1008,11 @@ export default function DOBLogsScreen() {
         <View style={s.header}>
           <View style={s.headerLeft}>
             <GlassButton variant="icon" icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />} onPress={() => router.back()} />
-            <HeaderBrand />
+            <HeaderBrand style={brandRoom} />
           </View>
-          <View style={s.headerRight}>
-            {isAdmin && <GlassButton variant="icon" icon={<Settings size={20} strokeWidth={1.5} color={colors.text.primary} />} onPress={openConfigModal} />}
+          <View style={[s.headerRight, cornerInset]}>
+            {/* NOT a gear: the corner of every screen already holds the app's Settings gear, and two gears side by side read as a mistake. */}
+            {isAdmin && <GlassButton variant="icon" icon={<SlidersHorizontal size={20} strokeWidth={1.6} color={colors.text.primary} />} onPress={openConfigModal} />}
           </View>
         </View>
 
@@ -982,8 +1028,10 @@ export default function DOBLogsScreen() {
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={fetchLogs} tintColor={colors.text.muted} />}
           data={loading ? [] : filteredLogs}
           keyExtractor={(item) => String(item.id)}
+          initialNumToRender={10}
+          windowSize={11}
           renderItem={({ item }) => renderLogCard(item)}
-          ItemSeparatorComponent={() => <View style={{ height: spacing.md }} />}
+          ItemSeparatorComponent={() => <View style={{ height: spacing.xl }} />}
           ListHeaderComponent={
             <>
           {/* Title. The refresh control lives up here as a quiet icon-button:
@@ -992,17 +1040,16 @@ export default function DOBLogsScreen() {
           <View style={s.titleSection}>
             <View style={s.titleTopRow}>
               <Text style={s.titleLabel}>{tc('title')}</Text>
-              <Pressable
-                onPress={handleSync}
-                disabled={syncing}
-                hitSlop={10}
-                accessibilityRole="button"
-                accessibilityLabel={syncing ? 'Syncing with NYC DOB' : 'Sync now'}
-                style={({ hovered }) => [s.syncChip, hovered && s.syncChipHover, syncing && s.syncChipDisabled]}
-              >
-                <RefreshCw size={13} strokeWidth={1.5} color={semantic.neutral} />
-                <Text style={s.syncChipText}>{syncing ? 'Syncing…' : 'Synced automatically'}</Text>
-              </Pressable>
+              <View style={s.syncRow}>
+                <Text style={s.syncChipText}>{syncStatus === 'syncing' ? 'Syncing…' : syncStatus === 'success' ? 'Up to date' : syncStatus === 'error' ? 'Sync failed' : 'Synced automatically'}</Text>
+                <SyncIconButton
+                  status={syncStatus}
+                  onPress={handleSync}
+                  disabled={syncing}
+                  size={44}
+                  accessibilityLabel={syncing ? 'Syncing with NYC DOB' : 'Sync now'}
+                />
+              </View>
             </View>
             <Text style={s.titleText}>{projectName}</Text>
             {isValidBin(nycBin) ? (
@@ -1024,36 +1071,68 @@ export default function DOBLogsScreen() {
                 Each shows "{open} of {total}" (open subset of the deduped total)
                 so the count matches the list once you drill in. ── */}
           <View style={s.navRow}>
-            <Pressable style={s.navCardWrap} onPress={() => { setActiveTab(activeTab === 'permit' ? 'all' : 'permit'); setExpandedLogId(null); }}>
-              <GlassCard style={[s.navCard, activeTab === 'permit' && s.navCardActive]}>
+            <GlassCard
+              onPress={() => { setActiveTab(activeTab === 'permit' ? 'all' : 'permit'); setExpandedLogId(null); }}
+              selected={activeTab === 'permit'}
+              style={[s.navCardWrap, s.navCard]}
+            >
+                {/* Permit warnings are two small marks on this tile instead of a banner of their own: a yellow warning with the
+                    number expiring (within 30 days), and a red one with the number already expired. Tap the tile to see them. */}
+                {(expiringPermits.length > 0 || expiredCount > 0) && (
+                  <View style={s.permitBadges} pointerEvents="none">
+                    {expiringPermits.length > 0 && (
+                      <View
+                        style={[s.permitBadge, { backgroundColor: semantic.attentionBg, borderColor: semantic.attentionBorder }]}
+                        accessibilityLabel={`${expiringPermits.length} permit${expiringPermits.length > 1 ? 's' : ''} expiring soon`}
+                      >
+                        <AlertTriangle size={12} strokeWidth={2.2} color={semantic.attention} />
+                        <Text style={[s.permitBadgeText, { color: semantic.attention }]}>{expiringPermits.length}</Text>
+                      </View>
+                    )}
+                    {expiredCount > 0 && (
+                      <View
+                        style={[s.permitBadge, { backgroundColor: semantic.criticalBg, borderColor: semantic.criticalBorder }]}
+                        accessibilityLabel={`${expiredCount} permit${expiredCount > 1 ? 's' : ''} expired`}
+                      >
+                        <AlertTriangle size={12} strokeWidth={2.2} color={semantic.criticalText} />
+                        <Text style={[s.permitBadgeText, { color: semantic.criticalText }]}>{expiredCount}</Text>
+                      </View>
+                    )}
+                  </View>
+                )}
                 <FileCheck size={22} strokeWidth={1.5} color={activeTab === 'permit' ? chrome.brand : colors.text.muted} />
                 <Text numberOfLines={1} adjustsFontSizeToFit style={[s.navCount, activeTab === 'permit' && s.navCountActive]}>{ofText(permitsExpiring, activePermits)}</Text>
                 <Text numberOfLines={1} adjustsFontSizeToFit style={[s.navLabel, activeTab === 'permit' && s.navLabelActive]}>Expiring / Active Permits</Text>
               </GlassCard>
-            </Pressable>
-            <Pressable style={s.navCardWrap} onPress={() => { setActiveTab(activeTab === 'violation' ? 'all' : 'violation'); setExpandedLogId(null); }}>
-              <GlassCard style={[s.navCard, activeTab === 'violation' && s.navCardActive]}>
+            <GlassCard
+              onPress={() => { setActiveTab(activeTab === 'violation' ? 'all' : 'violation'); setExpandedLogId(null); }}
+              selected={activeTab === 'violation'}
+              style={[s.navCardWrap, s.navCard]}
+            >
                 <Gavel size={22} strokeWidth={1.5} color={activeTab === 'violation' ? chrome.brand : (openViolations > 0 ? semantic.critical : colors.text.muted)} />
                 <Text numberOfLines={1} adjustsFontSizeToFit style={[s.navCount, openViolations > 0 && { color: semantic.criticalText }, activeTab === 'violation' && s.navCountActive]}>{ofText(openViolations, totalViolations)}</Text>
                 <Text numberOfLines={1} adjustsFontSizeToFit style={[s.navLabel, activeTab === 'violation' && s.navLabelActive]}>Open Violations</Text>
               </GlassCard>
-            </Pressable>
-            <Pressable style={s.navCardWrap} onPress={() => { setActiveTab(activeTab === 'complaint' ? 'all' : 'complaint'); setExpandedLogId(null); }}>
-              <GlassCard style={[s.navCard, activeTab === 'complaint' && s.navCardActive]}>
+            <GlassCard
+              onPress={() => { setActiveTab(activeTab === 'complaint' ? 'all' : 'complaint'); setExpandedLogId(null); }}
+              selected={activeTab === 'complaint'}
+              style={[s.navCardWrap, s.navCard]}
+            >
                 <MessageSquare size={22} strokeWidth={1.5} color={activeTab === 'complaint' ? chrome.brand : (openComplaints > 0 ? semantic.attention : colors.text.muted)} />
                 <Text numberOfLines={1} adjustsFontSizeToFit style={[s.navCount, openComplaints > 0 && { color: semantic.attention }, activeTab === 'complaint' && s.navCountActive]}>{ofText(openComplaints, totalComplaints)}</Text>
                 <Text numberOfLines={1} adjustsFontSizeToFit style={[s.navLabel, activeTab === 'complaint' && s.navLabelActive]}>Open Complaints</Text>
               </GlassCard>
-            </Pressable>
             {/* DOT Phase 1 B: DOT street permits — setup, needs confirmation,
                 permits (src/components/DotCompliancePanel.jsx). */}
-            <Pressable style={s.navCardWrap} onPress={() => { setActiveTab(activeTab === 'dot' ? 'all' : 'dot'); setExpandedLogId(null); }}>
-              <GlassCard style={[s.navCard, activeTab === 'dot' && s.navCardActive]}>
+            <GlassCard
+              onPress={() => { setActiveTab(activeTab === 'dot' ? 'all' : 'dot'); setExpandedLogId(null); }}
+              selected={activeTab === 'dot'}
+              style={[s.navCardWrap, s.navCard]}
+            >
                 <MapPin size={22} strokeWidth={1.5} color={activeTab === 'dot' ? chrome.brand : colors.text.muted} />
                 <Text numberOfLines={1} adjustsFontSizeToFit style={[s.navCount, activeTab === 'dot' && s.navCountActive]}>DOT</Text>
                 <Text numberOfLines={1} adjustsFontSizeToFit style={[s.navLabel, activeTab === 'dot' && s.navLabelActive]}>{tDot('tabLabel')}</Text>
               </GlassCard>
-            </Pressable>
           </View>
 
           {/* Disclosure: permits with no expiry date are excluded from the
@@ -1081,52 +1160,11 @@ export default function DOBLogsScreen() {
           {/* DOT holiday embargo (outside the DOT tab; inside it, the
               panel places it between the setup card and the permits). */}
           {activeTab !== 'dot' && embargoBanner}
+          {activeTab !== 'dot' && freshnessNote}
 
           {/* The DOT tab (DOT Phase 1 B). */}
           {activeTab === 'dot' && (
             <DotCompliancePanel projectId={projectId} embargoBanner={embargoBanner} toast={toast} />
-          )}
-
-          {/* Renewal status banner */}
-          {activeTab !== 'dot' && renewablePermits.length > 0 && (
-            <GlassCard style={s.renewalBanner}>
-              <View style={s.renewalBannerHeader}>
-                <ShieldAlert size={16} strokeWidth={2} color={semantic.attention} />
-                <Text style={s.renewalBannerTitle}>
-                  {renewablePermits.length} Permit{renewablePermits.length > 1 ? 's' : ''} Need Renewal
-                </Text>
-              </View>
-              <View style={s.renewalStatsRow}>
-                {expiringPermits.length > 0 && (
-                  <View style={s.renewalStat}>
-                    <Text style={[s.renewalStatNum, { color: semantic.attention }]}>{expiringPermits.length}</Text>
-                    <Text style={s.renewalStatLabel}>Expiring</Text>
-                  </View>
-                )}
-                {expiredPermits.length > 0 && (
-                  <View style={s.renewalStat}>
-                    <Text style={[s.renewalStatNum, { color: semantic.criticalText }]}>{expiredPermits.length}</Text>
-                    <Text style={s.renewalStatLabel}>Expired</Text>
-                  </View>
-                )}
-              </View>
-              {renewablePermits.slice(0, 3).map((p) => {
-                const d = daysUntil(p.expiration_date);
-                return (
-                  <View key={p.id} style={s.renewalItem}>
-                    <Text style={s.renewalItemText} numberOfLines={1}>
-                      {p.work_type || p.permit_type || 'Permit'} ({p.job_number || '—'})
-                    </Text>
-                    <Text style={[s.renewalItemDays, { color: d !== null && d < 0 ? semantic.criticalText : semantic.attention }]}>
-                      {d !== null ? (d < 0 ? `${Math.abs(d)}d overdue` : `${d}d left`) : 'Expired'}
-                    </Text>
-                  </View>
-                );
-              })}
-              {renewablePermits.length > 3 && (
-                <Text style={s.renewalMore}>+{renewablePermits.length - 3} more — filter by Permits to see all</Text>
-              )}
-            </GlassCard>
           )}
 
             </>
@@ -1174,7 +1212,7 @@ export default function DOBLogsScreen() {
                   {isAdmin ? (
                     <GlassButton
                       title="Open DOB Config"
-                      icon={<Settings size={16} strokeWidth={1.5} color={colors.text.primary} />}
+                      icon={<SlidersHorizontal size={16} strokeWidth={1.6} color={colors.text.primary} />}
                       onPress={openConfigModal}
                       style={{ marginTop: spacing.sm }}
                     />
@@ -1315,12 +1353,17 @@ function buildStyles(colors, isDark) {
     // inside GlassCard's built-in cardContent padding (spacing.xl each
     // side). 118px leaves ~70px usable which comfortably fits both.
     navCardWrap: { flexGrow: 1, flexBasis: 150, minWidth: 150 },
-    navCard: { alignItems: 'center', paddingVertical: spacing.md, paddingHorizontal: spacing.xs, gap: 4 },
+    // The same top room on all four tiles (the Permits tile carries warning marks in that corner) and `flex: 1` so a tile
+    // stretches to the height of the one beside it: the pairs always match.
+    navCard: { alignItems: 'center', paddingTop: spacing.xl, paddingBottom: spacing.md, paddingHorizontal: spacing.xs, gap: 4 },
     navCardActive: { borderColor: semantic.verifiedBorder, backgroundColor: semantic.verifiedBg },
     navCount: { fontSize: 20, fontWeight: '700', color: colors.text.primary },
     navCountActive: { color: chrome.brand },
     navLabel: { fontSize: 11, color: colors.text.muted, textTransform: 'uppercase', letterSpacing: 0.5 },
     navLabelActive: { color: chrome.brand },
+    permitBadges: { position: 'absolute', top: 6, right: 8, flexDirection: 'row', gap: 4, zIndex: 2 },
+    permitBadge: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 999, borderWidth: 1 },
+    permitBadgeText: { fontSize: 12, fontWeight: '700' },
 
     // Filter banner
     filterBanner: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: spacing.md, paddingVertical: spacing.sm, marginBottom: spacing.md, borderRadius: borderRadius.lg, backgroundColor: semantic.verifiedBg, borderWidth: 1, borderColor: semantic.verifiedBorder },
@@ -1355,6 +1398,7 @@ function buildStyles(colors, isDark) {
 
     // Full-width sync button
     titleTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, marginBottom: spacing.sm },
+    syncRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     syncChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4, paddingHorizontal: spacing.sm, borderRadius: borderRadius.sm, borderWidth: 1, borderColor: border.subtle },
     syncChipText: { color: text.secondary, fontSize: 11, fontWeight: '500' },
     syncChipHover: { borderColor: border.medium, backgroundColor: surface.glassHover },
@@ -1362,7 +1406,11 @@ function buildStyles(colors, isDark) {
     totalText: { fontSize: 12, color: colors.text.muted, textAlign: 'center', marginBottom: spacing.lg },
 
     logsList: { gap: spacing.md },
-    logCard: { gap: spacing.sm },
+    // `gap` on the card's own style never reached the rows inside it (the style lands on the wrapper, which holds one
+    // child), which is why the badges, the title and the status lines were jammed together. The spacing lives on the
+    // content layer.
+    logCard: {},
+    logCardContent: { padding: spacing.lg, gap: spacing.md },
     swoCard: { borderColor: semantic.criticalBorder, borderWidth: 1 },
     // Header wraps on narrow viewports so date chips drop below
     // badges instead of pushing them off-screen.
@@ -1399,7 +1447,8 @@ function buildStyles(colors, isDark) {
       fontSize: 14,
       color: colors.text.primary,
       lineHeight: 20,
-      flex: 1,
+      // NOT `flex: 1`: in a card whose lines are spaced with `gap` that collapsed the text to zero height, leaving the
+      // gap and an empty card.
       flexShrink: 1,
     },
     expirationBanner: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: borderRadius.lg },
@@ -1414,6 +1463,8 @@ function buildStyles(colors, isDark) {
     dobLinkBtn: { marginTop: spacing.sm },
     detectedText: { fontSize: 11, color: colors.text.subtle, marginTop: spacing.sm },
     emptyCard: { alignItems: 'center', gap: spacing.md, paddingVertical: spacing.xl },
+    freshnessNote: { paddingHorizontal: spacing.xs, paddingBottom: spacing.sm },
+    freshnessText: { fontSize: 12, lineHeight: 17, color: colors.text.muted },
     emptyTitle: { fontSize: 18, fontWeight: '500', color: colors.text.primary },
     emptySubtitle: { fontSize: 14, color: colors.text.muted, textAlign: 'center' },
     modalOverlay: { flex: 1, backgroundColor: withAlpha('#000000', 0.6), justifyContent: 'center', alignItems: 'center' },

@@ -1,9 +1,10 @@
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearAllCpProfiles } from './cpProfileCache';
+import { clearAccountQueues } from './accountQueues';
 import Constants from 'expo-constants';
 import {
-  refreshedTokenFrom, unauthorizedVerdict, KEEP, VERIFY, REJECTED,
+  refreshedTokenFrom, unauthorizedVerdict, KEEP, EXPIRED, VERIFY, REJECTED,
 } from './sessionSurvival';
 
 // The NATIVE build's version, which is what eligibility for an OTA is keyed on.
@@ -162,7 +163,16 @@ export const removeStoredUser = async () => {
 // AND EVERY SAVED SIGNER PROFILE ON THE DEVICE. A signature left behind on a
 // shared phone is how Shawn's drawing reached Michael's filed logs; see
 // utils/cpProfileCache.
+//
+// AND EVERY QUEUED WRITE, FIRST. The offline queue, the pending logbook pushes
+// and the filed-photo queue replay on their own after the next sign-in, under
+// whoever that is. Every path that ends a session comes through here: the
+// explicit logout (which has already tried to SEND them, see
+// logoutQueues.drainAndClearAccountQueues), a 401 the server means, a session
+// that cannot be restored at boot. So this is where they are emptied, before
+// the token goes. clearAccountQueues never throws.
 export const clearAuth = async () => {
+  await clearAccountQueues();
   await removeToken();
   await removeStoredUser();
   await clearAllCpProfiles();
@@ -300,6 +310,22 @@ const endSession = async () => {
 };
 
 /**
+ * A PERSON'S SESSION RAN OUT. Back to sign-in, WITHOUT emptying the queues:
+ * a log typed while the token was dead is waiting in them, and every queued
+ * item carries its owner (accountQueues.ownerOfToken), so it is sent when
+ * the same person signs back in and dropped for anyone else. Signer profiles
+ * still go, as at every logout (a signature must never cross accounts).
+ */
+export const expireSession = async () => {
+  try { await removeToken(); } catch (_e) { /* best effort */ }
+  try { await removeStoredUser(); } catch (_e) { /* best effort */ }
+  try { await clearAllCpProfiles(); } catch (_e) { /* best effort */ }
+  try {
+    if (_onAuthRejected) _onAuthRejected('expired');
+  } catch (_e) { /* the sign-out must complete even if a listener throws */ }
+};
+
+/**
  * ONE 401 IS NOT A VERDICT — see sessionSurvival.js for why this is not the
  * one-liner it used to be. In short: /api/projects/{id}/dropbox-files answers
  * 401 "No refresh token. Please reconnect Dropbox." That is a statement about
@@ -317,6 +343,7 @@ export const handleUnauthorized = async (error) => {
     const verdict = unauthorizedVerdict({ url, token });
 
     if (verdict === KEEP) return;
+    if (verdict === EXPIRED) { await expireSession(); return; }
     if (verdict === REJECTED) { await endSession(); return; }
 
     if (verdict === VERIFY) {
@@ -398,13 +425,31 @@ export const authAPI = {
     const response = await apiClient.post('/api/auth/login', {
       email,
       password,
+      // THIS APP CAN SHOW A COMPANY PICKER. One email may hold an account in
+      // several companies; when the password opens more than one, the server
+      // answers { choose_company, accounts } and NO token (see loginChoice.js).
+      // An app without this flag gets a 409 asking the person to update.
+      company_picker: true,
     });
 
-    // Store token (API returns 'token' not 'access_token')
+    // Store token (API returns 'token' not 'access_token'). A picker answer
+    // carries none, so nothing is stored until a company is chosen.
     if (response.data.token) {
       await setToken(response.data.token);
     }
 
+    return response.data;
+  },
+
+  // The second half of a login with a company picker: the chosen account's
+  // five-minute choice, exchanged for its session.
+  chooseLoginCompany: async (choiceToken) => {
+    const response = await apiClient.post('/api/auth/login/choose', {
+      choice_token: choiceToken,
+    });
+    if (response.data.token) {
+      await setToken(response.data.token);
+    }
     return response.data;
   },
 
@@ -904,6 +949,26 @@ export const dropboxAPI = {
     return response.data;
   },
 
+  // The files in ONE site-device folder, each with `hidden` (true = the gate
+  // tablet does not show it). Admin only.
+  getSiteDeviceFolderFiles: async (projectId, folder) => {
+    const response = await apiClient.get(
+      `/api/projects/${projectId}/site-device-files`,
+      { params: { folder } }
+    );
+    return response.data;
+  },
+
+  // Replace which files in ONE folder the gate tablet hides. Other folders'
+  // choices are untouched.
+  setSiteDeviceHiddenFiles: async (projectId, folder, hidden) => {
+    const response = await apiClient.put(
+      `/api/projects/${projectId}/site-device-files`,
+      { folder, hidden }
+    );
+    return response.data;
+  },
+
   setSiteDeviceSubfolders: async (projectId, subfolders) => {
     const response = await apiClient.put(
       `/api/projects/${projectId}/site-device-subfolders`,
@@ -1308,6 +1373,16 @@ export const logbooksAPI = {
     return Array.isArray(data) ? data : (data?.items ?? []);
   },
 
+  // A per-worker log (the orientation) holds one row per man and outgrows the
+  // server's default page of 50 on a real job. Same read, the server's max page.
+  getAllByProject: async (projectId, logType) => {
+    const response = await apiClient.get(`/api/logbooks/project/${projectId}`, {
+      params: { log_type: logType, limit: 500 },
+    });
+    const data = response.data;
+    return Array.isArray(data) ? data : (data?.items ?? []);
+  },
+
   getById: async (logbookId) => {
     const response = await apiClient.get(`/api/logbooks/${logbookId}`);
     return response.data;
@@ -1365,6 +1440,16 @@ export const logbooksAPI = {
   withdraw: async (logbookId, signature, reason = undefined) => {
     const response = await apiClient.post(
       `/api/logbooks/${logbookId}/withdraw`, { reason, signature });
+    return response.data;
+  },
+
+  // Workers who checked in after today's Daily Jobsite Log was signed. The
+  // server opens the correction (with the reason filled in) if one is not
+  // already open; the CP reviews and signs it.
+  syncLateArrivals: async (projectId) => {
+    const response = await apiClient.post(
+      `/api/logbooks/project/${projectId}/daily-jobsite/late-arrivals`, {},
+    );
     return response.data;
   },
 
@@ -1459,7 +1544,7 @@ export const logbooksAPI = {
    * being logged; priors are read from the most recent daily_jobsite log
    * STRICTLY BEFORE it.
    */
-  getActivityChips: async (projectId, date = null, trade = null) => {
+  getActivityChips: async (projectId, date = null, trade = null, opts = {}) => {
     const params = {};
     if (date) params.date = date;
     // The CREW's roster trade. Without it the whole catalogue comes back, as
@@ -1467,6 +1552,12 @@ export const logbooksAPI = {
     // an electrical crew was being offered drywall because the ranking keyed
     // off the PROJECT's prior day and nothing else.
     if (trade) params.trade = trade;
+    // The crew's COMPANY: its other rostered trades on this project join the
+    // catalog band after the crew's own (one company frames, hangs sheetrock,
+    // tapes and paints). `catalog` adds every catalog trade's work for the
+    // card's "More work" picker.
+    if (opts && opts.company) params.company = opts.company;
+    if (opts && opts.catalog) params.catalog = true;
     const response = await apiClient.get(
       `/api/projects/${projectId}/activity-chips`, { params },
     );
@@ -1623,6 +1714,16 @@ export const dobAPI = {
   getDotEmbargo: async (projectId) => {
     const response = await apiClient.get(
       `/api/projects/${encodeURIComponent(projectId)}/dot/embargo`
+    );
+    return response.data;
+  },
+
+  // What was checked and when, per complaint source (backend
+  // lib/complaint_watch.freshness). An empty Complaints list is "none found in
+  // what was checked", never "none": NYC Open Data is a daily extract.
+  getDobFreshness: async (projectId) => {
+    const response = await apiClient.get(
+      `/api/projects/${encodeURIComponent(projectId)}/dob-freshness`
     );
     return response.data;
   },

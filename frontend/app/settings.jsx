@@ -52,6 +52,7 @@ import OfflineNotice from '../src/components/OfflineNotice';
 import { settleFetch, isOfflineError } from '../src/utils/offlineState';
 import { useToast, ToastHost } from '../src/components/Toast';
 import { useAuth, isCompanyAdmin, isAccountAdmin, isPlatformOperator } from '../src/context/AuthContext';
+import { useLogoutConfirm } from '../src/hooks/useLogoutConfirm';
 import { useTheme } from '../src/context/ThemeContext';
 import { useT } from '../src/i18n';
 import { retentionSentence, drainWarning, accessRemovedSentence } from '../src/utils/retentionCopy';
@@ -125,7 +126,7 @@ const formatDate = (dateStr) => {
 
 export default function SettingsScreen() {
   const router = useRouter();
-  const { user, logout, isAuthenticated, isLoading: authLoading, siteMode, updateUser } = useAuth();
+  const { user, isAuthenticated, isLoading: authLoading, siteMode, updateUser } = useAuth();
   const { isDark, toggleTheme, themeForced, colors } = useTheme();
   const datePalette = { error: colors.status.error, hint: colors.text.muted };
   const toast = useToast();
@@ -603,10 +604,10 @@ export default function SettingsScreen() {
     }
   };
 
-  const handleLogout = async () => {
-    await logout();
-    router.replace('/login');
-  };
+  // Drains what is queued, asks before deleting what could not be sent.
+  const { requestLogout: handleLogout, logoutDialog } = useLogoutConfirm({
+    onLoggedOut: () => router.replace('/login'),
+  });
 
   const s = buildStyles(colors);
 
@@ -672,8 +673,8 @@ export default function SettingsScreen() {
                 value={isDark}
                 onValueChange={toggleTheme}
                 disabled={themeForced}
-                trackColor={{ false: colors.glass.border, true: colors.primary }}
-                thumbColor={colors.white}
+                trackColor={{ false: colors.glass.border, true: colors.switchOn }}
+                thumbColor={colors.switchThumb}
               />
             </View>
           </GlassCard>
@@ -684,12 +685,7 @@ export default function SettingsScreen() {
           {isPlatformOperator(user) ? (
             <>
               <SectionLabel label="PLATFORM" />
-              <Pressable
-                onPress={() => router.push('/owner')}
-                accessibilityRole="button"
-                style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}
-              >
-                <GlassCard style={s.card}>
+              <GlassCard onPress={() => router.push('/owner')} accessibilityRole="button" style={s.card}>
                   <View style={s.settingRow}>
                     <View style={s.settingLeft}>
                       <ShieldCheck size={20} strokeWidth={1.5} color={colors.text.secondary} />
@@ -703,19 +699,12 @@ export default function SettingsScreen() {
                     <ChevronRight size={20} strokeWidth={1.5} color={colors.text.muted} />
                   </View>
                 </GlassCard>
-              </Pressable>
             </>
           ) : null}
 
           {/* ── NOTIFICATIONS ─────────────────────────────────────────── */}
           <SectionLabel label="NOTIFICATIONS" />
-          <Pressable
-            onPress={() => router.push('/settings/notifications')}
-            style={({ pressed }) => [
-              { opacity: pressed ? 0.7 : 1 },
-            ]}
-          >
-            <GlassCard style={s.card}>
+          <GlassCard onPress={() => router.push('/settings/notifications')} style={s.card}>
               <View style={s.settingRow}>
                 <View style={[s.settingLeft, { flex: 1, minWidth: 0 }]}>
                   <Bell size={20} strokeWidth={1.5} color={colors.text.secondary} />
@@ -729,7 +718,6 @@ export default function SettingsScreen() {
                 <ChevronRight size={20} strokeWidth={1.5} color={colors.text.muted} />
               </View>
             </GlassCard>
-          </Pressable>
 
           {/* ── PERSONAL DETAILS ───────────────────────────────────────── */}
           <SectionLabel label="PERSONAL DETAILS" />
@@ -1411,6 +1399,7 @@ export default function SettingsScreen() {
         {isCp ? <CpNav /> : <FloatingNav />}
 
       </SafeAreaView>
+      {logoutDialog}
     </AnimatedBackground>
   );
 }

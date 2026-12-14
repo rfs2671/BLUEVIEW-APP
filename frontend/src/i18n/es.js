@@ -82,6 +82,16 @@ export default {
   },
 
   // ── Botón Descargar (Planos y archivos) y abrir en el navegador (web) ─────
+  multiUpload: {
+    uploadingTitle: 'Subiendo',
+    uploadingMany: 'Subiendo {n} archivos...',
+    uploadedTitle: 'Subido',
+    uploadedAll: '{n} archivos subidos',
+    someFailedTitle: 'Algunos archivos no se subieron',
+    someFailedBody: '{ok} de {n} subidos. No se subieron: {names}',
+    photosAddedTitle: 'Fotos agregadas',
+    photosAddedBody: '{n} fotos agregadas',
+  },
   fileDownload: {
     downloading: 'Descargando',
     progress: '{pct}% de {total} MB',
@@ -97,6 +107,16 @@ export default {
     shareUnavailable: 'Este dispositivo no tiene opción para compartir archivos.',
     offlineTitle: 'No disponible sin conexión',
     offlineBody: 'Este archivo no está guardado en este dispositivo. Vuelva a conectarse e inténtelo de nuevo.',
+    savedTitle: 'Guardado en Descargas',
+    savedBody: '{name} está en {folder}.',
+    notSavedTitle: 'No se guardó',
+    noFolder: 'Elija una carpeta en Descargas para guardar los archivos allí.',
+    saveFailed: 'No se pudo guardar en Descargas. Use las opciones para compartir.',
+    pickTitle: 'Elija dónde guardar',
+    pickBody: 'Android lo pregunta una sola vez. Se abrirá Descargas: cree o elija una carpeta (por ejemplo "LeveLog") y toque "Usar esta carpeta". Desde entonces los archivos se guardarán allí.',
+    pickGo: 'Continuar',
+    saveLabel: 'Guardar',
+    downloadLabel: 'Descargar',
   },
 
   // ── La etiqueta de Cumplimiento (ver en.js: una etiqueta, un espacio) ─────
@@ -121,6 +141,18 @@ export default {
     action: 'Solicite una exención o detenga el trabajo del 15 de nov al 2 de ene.',
     unverifiedTitle: 'Embargo navideño del 15 de nov al 2 de ene: revise estos permisos',
     unverified: 'Exención no verificada: {list}',
+  },
+
+  // ── app/project/[id]/dob-logs.jsx — qué tan reciente es la lista de quejas ─
+  dobFreshness: {
+    live: 'Quejas revisadas en DOB BIS {ago}.',
+    notLive: 'No se ha revisado DOB BIS recientemente. NYC Open Data se actualiza una vez al día, así que una queja presentada hoy puede no aparecer aquí hasta mañana por la tarde.',
+    failed: 'La última revisión de DOB BIS falló ({error}).',
+    shadow: 'DOB BIS se está revisando en un modo de prueba que todavía no agrega registros aquí. NYC Open Data se actualiza una vez al día, así que una queja presentada hoy puede no aparecer aquí hasta mañana por la tarde.',
+    openData: 'NYC Open Data leído {ago}.',
+    justNow: 'ahora mismo',
+    minutes: 'hace {n} min',
+    hours: 'hace {n} h',
   },
 
   // ── app/project/[id]/dob-logs.jsx — la pestaña del DOT (DOT Fase 1 B) ────
@@ -204,5 +236,47 @@ export default {
     matchedByPermit: 'Vinculada por el permiso {permit}',
     matchedByBlock: 'Vinculada por su cuadra',
     lag: 'El DOT publica los permisos en un día, las citaciones en unos 3 días y las inspecciones cada mes.',
+  },
+
+  loginPicker: {
+    title: 'Elija una empresa',
+    hint: 'Este correo electrónico tiene una cuenta en más de una empresa. Elija en cuál iniciar sesión.',
+    noCompany: 'Todavía sin empresa (registro nuevo)',
+    back: 'Usar otro correo electrónico',
+    failed: 'No se completó el inicio de sesión. Inténtelo de nuevo.',
+    failedTitle: 'Falló el inicio de sesión',
+    sessionExpired: 'Su sesión expiró. Inicie sesión de nuevo: lo que aún no había enviado sigue en este teléfono y se enviará.',
+    role_admin: 'Administrador',
+    role_pm: 'Gerente de proyecto',
+    role_cp: 'Persona competente',
+    role_superintendent: 'Superintendente',
+    role_demo: 'Cuenta de demostración',
+  },
+
+  // ── Cerrar sesión con cambios aún en el dispositivo (useLogoutConfirm) ──
+  logout: {
+    unsentTitle: 'Cambios sin enviar',
+    unsentBody: '{n} cambios no se han enviado y se eliminarán si cierra sesión.',
+    unsentBodyOne: '1 cambio no se ha enviado y se eliminará si cierra sesión.',
+    logOutAnyway: 'Cerrar sesión de todos modos',
+    cancel: 'Cancelar',
+  },
+
+  adminUserReadd: {
+    title: 'Cuenta restaurada',
+    body: 'Esta persona tenía una cuenta eliminada en su empresa. Ya está de vuelta, con el rol y los datos que ingresó y con su historial.',
+  },
+
+  lateArrivals: {
+    recordedTitle: '{n} llegaron después de firmar el registro',
+    recordedTitleOne: '1 llegó después de firmar el registro',
+    recordedBody: 'Trabajan para cuadrillas que ya están en el Registro Diario de Obra de hoy, así que no hay que firmar de nuevo. Figuran en el registro firmado como llegados después de la firma.',
+    correctionTitle: '{n} trabajadores llegaron después de firmar el Registro Diario de Obra',
+    correctionTitleOne: '1 trabajador llegó después de firmar el Registro Diario de Obra',
+    correctionBody: '{crews} se agregaron a una corrección del registro de hoy. Toque para revisarla y firmarla.',
+    newCrews: 'Cuadrillas nuevas',
+    sectionTitle: 'Llegaron después de la firma',
+    sectionNote: 'Registraron entrada en la puerta después de firmar este registro. No forman parte de lo que se certificó al firmar.',
+    checkedIn: 'Entrada',
   },
 };

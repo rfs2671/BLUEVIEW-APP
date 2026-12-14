@@ -1,10 +1,12 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import {
   authAPI, getToken, getStoredUser, setStoredUser, clearAuth,
-  registerAuthRejectedHandler,
+  registerAuthRejectedHandler, expireSession,
 } from '../utils/api';
-import { isTokenExpired } from '../utils/sessionSurvival';
+import { isTokenExpired, isSiteDeviceToken } from '../utils/sessionSurvival';
 import { setSentryUser, clearSentryUser } from '../lib/sentry';
+import { drainAccountQueues, drainAndClearAccountQueues } from '../utils/logoutQueues';
+import { countPendingWrites } from '../utils/accountQueues';
 
 const AuthContext = createContext(null);
 
@@ -19,6 +21,9 @@ export const AuthProvider = ({ children }) => {
   // its own cache and nothing else — a screen that wants to refuse a WRITE
   // has to be able to tell that from a live session.
   const [isSessionExpired, setIsSessionExpired] = useState(false);
+  // 'expired' when a person's session ran out and they were sent to sign in;
+  // the login screen says so. Cleared by the next successful sign-in.
+  const [sessionNotice, setSessionNotice] = useState(null);
 
   // Guard: when true, the 401 interceptor should NOT wipe auth
   const isValidatingRef = useRef(false);
@@ -33,7 +38,8 @@ export const AuthProvider = ({ children }) => {
   // again. The token came off the disk mid-session and the screen carried on
   // looking fine until the next cold boot. This is that missing wire.
   useEffect(() => {
-    registerAuthRejectedHandler(() => {
+    registerAuthRejectedHandler((reason) => {
+      setSessionNotice(reason === 'expired' ? 'expired' : null);
       setUser(null);
       setIsAuthenticated(false);
       setSiteMode(false);
@@ -97,6 +103,18 @@ export const AuthProvider = ({ children }) => {
       // NO REQUEST IS MADE. A token we already know is dead can only earn a
       // 401, and a 401 is one more thing that used to end with clearAuth().
       if (isTokenExpired(token)) {
+        // A PERSON signs in again (they know their password); their unsent
+        // work stays queued for them. Only a gate tablet serves its cache.
+        if (!(storedUser?.site_mode) && !isSiteDeviceToken(token)) {
+          await expireSession();
+          setSessionNotice('expired');
+          setUser(null);
+          setIsAuthenticated(false);
+          setSiteMode(false);
+          setSiteProject(null);
+          setIsSessionExpired(false);
+          return;
+        }
         if (!storedUser) {
           // Nothing cached: nothing to preserve and nothing to render. This
           // one really does belong at the login screen.
@@ -183,8 +201,20 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const login = async (email, password) => {
-    await authAPI.login(email, password);
+  // `choiceToken`: the company the person picked when one email has accounts
+  // in several companies. Without it this is the ordinary sign-in; with it,
+  // the picked account's choice is exchanged for its session.
+  const login = async (email, password, choiceToken) => {
+    const answer = choiceToken
+      ? await authAPI.chooseLoginCompany(choiceToken)
+      : await authAPI.login(email, password);
+
+    // SEVERAL COMPANIES: there is no session yet, so there is nothing to ask
+    // /auth/me about. The login screen shows the picker and calls back here
+    // with the choice.
+    if (answer && answer.choose_company === true) {
+      return { choose_company: true, accounts: answer.accounts || [] };
+    }
 
     const userData = await authAPI.getMe();
     const normalizedUser = {
@@ -219,7 +249,35 @@ export const AuthProvider = ({ children }) => {
     return normalizedUser;
   };
 
-  const logout = async () => {
+  /**
+   * BEFORE A LOGOUT: try to send what is queued, then say what is left.
+   *
+   * Runs with the token still on disk, so anything that goes, goes under the
+   * account that queued it. Returns the count still unsent — the number the
+   * "will be deleted if you log out" confirm shows (useLogoutConfirm).
+   */
+  const prepareLogout = async () => {
+    try { await drainAccountQueues(); } catch (e) { /* the count below still answers */ }
+    try {
+      return await countPendingWrites();
+    } catch (e) {
+      return { offline: 0, drafts: 0, photos: 0, total: 0 };
+    }
+  };
+
+  // `drain: false` when prepareLogout already drained and the person chose to
+  // delete the rest. A bare logout() drains first. Either way the queues are
+  // EMPTIED before the token goes: nothing queued here may replay after the
+  // next sign-in, under whoever that is (logoutQueues).
+  // (Read off `opts` rather than destructured: a screen may still pass this
+  // straight to onPress, which hands it an event, or nothing.)
+  const logout = async (opts) => {
+    const drain = !(opts && opts.drain === false);
+    try {
+      await drainAndClearAccountQueues({ drain });
+    } catch (e) {
+      // clearAuth below empties them again; a logout must complete.
+    }
     try {
       await authAPI.logout();
     } catch (e) {
@@ -264,10 +322,13 @@ export const AuthProvider = ({ children }) => {
         // Authenticated against the device cache only: the token has run out
         // and nothing on screen came from the server this session.
         isSessionExpired,
+        sessionNotice,
+        clearSessionNotice: () => setSessionNotice(null),
         siteMode,
         siteProject,
         login,
         logout,
+        prepareLogout,
         validateSession,
         updateUser,
       }}

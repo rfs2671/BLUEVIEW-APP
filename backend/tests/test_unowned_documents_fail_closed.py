@@ -35,6 +35,7 @@ unreachable and no backfill is needed.
     python backend/tests/test_unowned_documents_fail_closed.py
 """
 
+import importlib
 import ast
 import asyncio
 import os
@@ -346,14 +347,20 @@ class NoDoublePermissiveLineSurvives(unittest.TestCase):
         pass copies onto every row and the render then names in answers. It
         holds the file to the admin's company with this same comparison, so
         another tenant's admin cannot relabel - or quietly un-label - someone
-        else's drawings."""
+        else's drawings.
+
+        THE ELEVENTH READS THAT TRACK BACK. GET /projects/{id}/files/{file_id}/
+        drawing-track returns the file's track plus the page / glyph / stack
+        counts that an ignored file must read as 0, so it holds the file to the
+        admin's company with this same comparison -- another tenant's admin
+        learns nothing about whose drawings these are."""
         tree = ast.parse(self.SRC)
         calls = sum(
             1 for n in ast.walk(tree)
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
             and n.func.id == "_same_company_or_403")
         self.assertGreaterEqual(calls, 3)
-        self.assertEqual(calls, 10)
+        self.assertEqual(calls, 11)
 
     def test_the_helper_treats_empty_string_as_absent(self):
         """The mechanism, not just the outcome: both sides are coerced and
@@ -379,7 +386,7 @@ class NoDoublePermissiveLineSurvives(unittest.TestCase):
 class TheSweepIsDown(unittest.TestCase):
 
     def test_the_sweep_matches_the_single_pinned_total(self):
-        mod = __import__("test_pm_load_project_fails_closed")
+        mod = importlib.import_module("tests.test_pm_load_project_fails_closed")
         self.assertEqual(len(mod.sweep_bypass_sites()),
                          mod.TheSweepCountOnlyGoesDOWN.EXPECTED_TOTAL)
 

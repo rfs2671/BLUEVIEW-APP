@@ -40,6 +40,7 @@ search finds. `render_records` reads `quote`; it has never read `label`.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 from fractions import Fraction
@@ -49,6 +50,7 @@ from typing import (Any, Collection, Dict, Iterable, List, NamedTuple,
 from lib import plan_areas as _areas
 from lib import plan_dimensions as _dims
 from lib import plan_floor_to_floor as _f2f
+from lib import plan_sources as _PS
 from lib.plan_records import TIER_ORDER, column_role, tier_rank
 from lib.plan_text import SHEET_ID_RE
 
@@ -2245,6 +2247,10 @@ def strip_source_citations(text: str, records: Sequence[Dict[str, Any]],
                            sources: Iterable[Dict[str, Any]] = ()) -> str:
     """`text` with every set label said as its set's phrase and every file
     name removed: what the gate reads figures from."""
+    # A SHEET THAT BORROWED ITS NUMBER IS TAGGED where it is cited (ruling
+    # 136): 'A-105.01 (gas-change set, unnumbered) "Roof Plan"'. The tag and
+    # the printed title are where the sheet comes from, never a figure.
+    text = _PS.without_tags(text)
     names, labels = source_citations(records, sources)
     for lab, tr in labels:
         text = re.sub(_ALNUM_BEFORE + re.escape(lab) + _ALNUM_AFTER, " " + _SET_PLAIN[tr] + " ",
@@ -3023,8 +3029,12 @@ def glyph_values(clause: str, book) -> set:
       a floor or building figure  from the totals: each symbol once;
       a per-apartment figure      per track - the tracks must AGREE; if they
                                   differ nothing binds; if one track alone
-                                  has a figure, it binds (label, don't
-                                  refuse - the render names its set)."""
+                                  has a figure it binds ONLY when the other
+                                  has nothing at that scope (a floor or unit
+                                  it does not draw) - a track that located
+                                  the symbols there and states no figure
+                                  differs (ruling 150, _located_but_silent;
+                                  the render names each set's figure)."""
     named, bare = _track_claim(clause)
     if isinstance(book, GlyphBook):
         return set() if named else _book_values(clause, book)
@@ -3045,7 +3055,19 @@ def glyph_values(clause: str, book) -> set:
     vals = [v for v in (_book_values(bare, b, zero=True) for b in books.tracks.values()) if v]
     if not vals:
         return set()
-    return set(vals[0]) - {"0"} if all(v == vals[0] for v in vals) else set()
+    if not all(v == vals[0] for v in vals):
+        return set()
+    # A FIGURE THAT NAMES NO SET MUST NOT BIND WHILE THE OTHER SET DIFFERS
+    # (ruling 150, Roy's two-track rule). A track that gives NO figure was
+    # left out above - and that is right only when it has nothing there (a
+    # floor one set alone draws, a unit one set alone numbers). Where it
+    # located the symbols in scope and still states no uniform figure, the
+    # sets differ: "PTAC units in each unit on the first floor: 1." is the
+    # filed set's figure, and the owner's 1A holds 2. The set's own figure
+    # binds when the claim names the set (above).
+    if _located_but_silent(bare, books, vals[0], _SILENT_TRACK_STOPS_COUNT):
+        return set()
+    return set(vals[0]) - {"0"}
 
 
 def _book_values(clause: str, book: GlyphBook, zero: bool = False) -> set:
@@ -4068,6 +4090,91 @@ def _scalars(v: Any) -> List[str]:
     return out
 
 
+_HEADER_TAG = re.compile(r"(?<![A-Za-z0-9])(?<!NO\. )(?<!NO )(?:[A-Za-z]{1,5}-?\d{1,2}|(?<=NUMBER )[A-G]|(?<=TYPE )[A-G])(?![A-Za-z0-9])")
+
+
+def _header_tags(header: str) -> List[str]:
+    """The tags a column header prints: marks (W1, D2, EF-1) and a lettered
+    type after NUMBER / TYPE (door type A)."""
+    return sorted({m.group(0).upper() for m in _HEADER_TAG.finditer(str(header or ""))})
+
+
+def _strip_header_tags(header: str) -> str:
+    return re.sub(r"\s+", " ", _HEADER_TAG.sub(" ", str(header or ""))).strip()
+
+
+#: Sheets drawn as PANELS, not as a column table: one panel per door and window
+#: type (its tag, its dimensioned drawing, its info table beneath). A-400.00
+#: puts the second row of panels (door types F, G) under D and E, so the grid
+#: reader put F's table in column "NUMBER D": "INTERIOR STANDARD, 2'-10" X
+#: 6'-8"" (type F's) bound to D and to A (crop-read 2026-10-30,
+#: crop_a400/REPORT.md). #938 (Roy, 2026-10-30) refused every value-path bind
+#: from the sheet. TYPE-BY-PANEL (this rule) restores the ones whose cell lies
+#: inside exactly one type's panel (_panel_tags). What stays refused on these
+#: sheets: a claim that names NO panel tag (a family claim - "interior doors:
+#: 3'-0"" - would have to hold in every panel, and F's and G's do not), unless a
+#: counting source confirms it.
+_PANEL_SHEETS = frozenset({"A-400.00"})
+
+
+#: True only while `_route_counts` re-reads a clause the count rule has already
+#: bound from a counting source (a located tally the census checked, every
+#: track stating it): a family claim on a panel sheet is then allowed, exactly
+#: as before #938, so the value path can still agree.
+_COUNT_CONFIRMED: contextvars.ContextVar = contextvars.ContextVar("plan_search_count_confirmed", default=False)
+
+
+def _is_panel_sheet(record: Dict[str, Any]) -> bool:
+    """Is this record a grid from a sheet drawn as panels?"""
+    return str(record.get("sheet_number") or "").strip().upper() in _PANEL_SHEETS
+
+
+_PANEL_LABEL_WORDS = frozenset({"NUMBER", "TYPE", "NO", "MARK", "TAG", "SYMBOL"})
+
+
+def _panel_label(cell: Any) -> Optional[List[str]]:
+    """The tags a BODY cell labels a panel with, or None when it is no label.
+    A label is a cell that is only a label word (NUMBER, TYPE, NO, MARK, TAG,
+    SYMBOL) and tags: "NUMBER F", "TYPE G", "W4 NUMBER". A bare mark, or a cell
+    with any other words ("TYPE F.P.S.C"), is content, never a label."""
+    text = str(cell if cell is not None else "").strip()
+    tags = _header_tags(text)
+    if not tags:
+        return None
+    rest = _strip_header_tags(text).upper().replace(".", " ").split()
+    if not rest or any(w not in _PANEL_LABEL_WORDS for w in rest):
+        return None
+    return tags
+
+
+def _panel_tags(col_tags: Sequence[Sequence[str]], rows: Sequence[Any]) -> List[List[str]]:
+    """For every cell of an ID-less tag-headed grid, the ONE tag whose panel
+    the cell lies in, or "" when it lies in none or in more than one.
+
+    The reader gives a grid of cells; a panel is a rectangle of them. Its
+    TAG LOCATION is a label: the header cell over the column, or a body cell
+    that is only a label (_panel_label) - the tag of the panel that STARTS
+    there. Its BOUNDS are the column (a panel is as wide as the column its
+    label sits in) and, downward, the next label in that column or the end of
+    the grid. So the cells under "NUMBER F" (row 6 of A-400.00's interior door
+    grid, column 6) are F's, not the header's D, and the cells above it stay
+    D's. A header over several tags, or a body label of several, leaves the
+    column unowned from there to the next label (ambiguous: refuse); a column
+    whose header carries no tag owns nothing until a label starts a panel."""
+    cur = [(t[0] if len(t) == 1 else "") for t in col_tags]
+    out: List[List[str]] = []
+    for row in rows:
+        cells = row if isinstance(row, list) else []
+        line: List[str] = []
+        for j in range(len(cur)):
+            lab = _panel_label(cells[j]) if j < len(cells) else None
+            if lab is not None:
+                cur[j] = lab[0] if len(lab) == 1 else ""
+            line.append(cur[j])
+        out.append(line)
+    return out
+
+
 def value_parts(record: Dict[str, Any]) -> List[Tuple[List[str], str]]:
     """(the texts a value may be read from, the text that names what they
     are), part by part. The value texts are what `_supported_values` and
@@ -4092,12 +4199,32 @@ def value_parts(record: Dict[str, Any]) -> List[Tuple[List[str], str]]:
         if k not in ("rows", "columns"):
             whole += _scalars(v)
     parts: List[Tuple[List[str], str]] = [(whole, grid)]
-    for row in rows:
+    # RULING 154 (interim): a schedule with NO identifier column and TWO OR MORE
+    # TAGS in its headers (A-400.00's W1/W2/W3, D1/D2, door types A-G) names every
+    # cell by every tag (a grid that prints one tag - a pump's SYMBOL WBP-1 over
+    # its GPM and HP - is about that one thing, and is left as it was), so a stray digit under W3 bound as "W1: 3". A cell is named by
+    # the tag of its OWN column only; the grid as a whole, and a cell whose
+    # column carries no tag (or several), is named by none. Refusals only: a
+    # naming loses words, it gains none.
+    any_tag, own, neutral = False, [], grid
+    if not ident:
+        col_tags = [_header_tags(h) for h in headers]
+        any_tag = len({t for ts in col_tags for t in ts}) >= 2
+        if any_tag:
+            strip = lambda t: _strip_header_tags(t)
+            neutral = " | ".join([str(payload.get("name") or "")] + [strip(h) for h in headers]
+                                 + [str(t) for t in (record.get("subject_terms") or [])])
+            own = _panel_tags(col_tags, rows)
+            parts = [(whole, neutral)]
+    for ri, row in enumerate(rows):
         if not isinstance(row, list) or not row:
             continue
         cells = [str(c if c is not None else "") for c in row]
         if ident:
             parts.append((cells, grid + " | " + " | ".join(cells)))
+        elif any_tag:
+            parts.extend(([c], neutral + (" | " + own[ri][j] if j < len(own[ri]) and own[ri][j] else "") + " | " + c)
+                         for j, c in enumerate(cells))
         else:
             parts.extend(([c], grid + " | " + c) for c in cells)
     return parts
@@ -4147,8 +4274,12 @@ def _claim_subject(clause: str, spans: Sequence[Tuple[int, int]]) -> List[str]:
 # RULING 123 (2026-10-30) adds the mirror shape (_plural_integer_phrases): a
 # PLURAL noun phrase followed by a bare integer ("floor drains on the roof:
 # 2.") states a count too, whatever the noun - a singular tag still does not.
-# REFUSALS ONLY: under attribute it must satisfy the count rule AND the value
-# path (_route_counts); it never binds what the value path refused.
+# Under attribute it is the count rule's like the others (_route_counts): it
+# binds when the count rule binds it from a counting source, and the count
+# rule's refusal stands when it does not. (#931 first asked the count rule AND
+# the value path, refusals only; the ruling of 2026-10-30 on the 867 located
+# counts that left refused took the value path out for the ones the count rule
+# binds.)
 _COUNT_WORD = r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*"
 _COUNTED = re.compile(
     r"(?<![A-Za-z0-9.\-/])(\d[\d,]*(?:\.\d+)?)[ \t]+(" + _COUNT_WORD
@@ -4205,8 +4336,10 @@ def _plural_integer_phrases(clause: str) -> List[Tuple[str, List[str]]]:
     RULING 123 (Roy, 2026-10-30): "yes: small separate PR, refusals only".
     Under the attribute intent, any "plural noun phrase: bare integer" clause
     is a count, even when the noun names no family the records know - so the
-    count rule must bear it out too (_route_counts), and it binds no more
-    than the value path bound it. Measured
+    count rule decides it (_route_counts: it binds where the count rule binds
+    it from a counting source, and only there; #931 first asked the count rule
+    AND the value path, and the ruling on its 867 located counts took the
+    value path out). Measured
     before: "floor drains on the roof: 2." bound in 12 forms because P-400's
     FLOOR DRAIN row prints a 2, which is a PIPE SIZE (it refused under
     count). Same grammar as the shapes above, mirrored:
@@ -4219,15 +4352,27 @@ def _plural_integer_phrases(clause: str) -> List[Tuple[str, List[str]]]:
         noun - a singular tag ("PTAC-1: 9000", "EF-1: 50") or a thing
         ("occupancy load: 10") is a value's;
       - a magnitude word (ASKING_WORDS: "heights: 9") is a measurement's."""
+    got = _bare_integer_subject(clause)
+    if got is None or not _plural_noun(got[1][-1]):
+        return []
+    return [got]
+
+
+def _bare_integer_subject(clause: str) -> Optional[Tuple[str, List[str]]]:
+    """(the bare integer, the first run of words before it up to the first stop
+    word) for a clause that puts ONE bare integer last and says nothing more,
+    or None: the shape _plural_integer_phrases and _mark_integer_phrases share.
+    A decimal, a value with a unit of measure (_UNIT_VALUE), a word after the
+    integer, or a magnitude word (ASKING_WORDS) in the run is none of it."""
     c = clause or ""
     vals = list(_VALUE_RE.finditer(c))
     if not vals or any("." in m.group(0).rstrip(".") for m in vals):
-        return []
+        return None
     if any(_UNIT_VALUE.match(c, m.start()) for m in vals):
-        return []
+        return None
     last = vals[-1]
     if re.search(r"[A-Za-z0-9]", c[last.end():]):
-        return []
+        return None
     lead = c[vals[-2].end():last.start()] if len(vals) > 1 else c[:last.start()]
     run: List[str] = []
     for w in _PHRASE_WORD.findall(lead):
@@ -4236,11 +4381,54 @@ def _plural_integer_phrases(clause: str) -> List[Tuple[str, List[str]]]:
                 break
             continue
         run.append(w)
-    if not run or not _plural_noun(run[-1]):
-        return []
+    if not run:
+        return None
     if any(w.lower() in ASKING_WORDS or _stem(w) in ASKING_WORDS for w in run):
+        return None
+    return last.group(0).rstrip("."), run
+
+
+def _located_tags(records: Sequence[Dict[str, Any]]) -> set:
+    """The tags of every family the count rule COUNTS from located symbols or
+    a door / window book (the glyph and opening books), upper-cased: the marks
+    a bare integer after them can be a count of. A pump or a fan schedule's
+    mark (HWRP-1) is not in it: an integer after one is a value's (13 GPM)."""
+    out: set = set()
+    books = glyph_books(records)
+    obooks = opening_books(records)
+    for b in [books.totals, *books.tracks.values(), *obooks.tracks.values()]:
+        if b is None:
+            continue
+        for fam in b.families.values():
+            out.update(str(t).upper() for t in fam.tags or [])
+    return out
+
+
+def _mark_integer_phrases(clause: str) -> List[Tuple[str, List[str]]]:
+    """(number, the words it numbers) for a clause that puts a bare integer
+    AFTER a singular MARK and says nothing more: "D1: 3.", "W2 in the filed
+    set: 5", "D1 on the first floor 3." - the mirror of _plural_integer_phrases
+    for a tag, which is what a count of the tag reads like (ruling 151).
+    The subject run ends in a mark (a word with a letter and a digit); a value
+    with a unit or a dimension ("PTAC-1: 9000 BTUH", "EF-1: 50 CFM", "W1:
+    5'-0"") is not a bare integer (_bare_integer_subject)."""
+    got = _bare_integer_subject(clause)
+    if got is None:
         return []
-    return [(last.group(0).rstrip("."), run)]
+    run = list(got[1])
+    # "W2 per the owner's set: 6.": a set phrase's linking word ("per") is
+    # not a stop word, so it closes the run after the mark - it is dropped,
+    # never counted as the subject.
+    while run and run[-1].lower() in _MARK_LINK_WORDS:
+        run.pop()
+    if not run or not _is_mark(run[-1]):
+        return []
+    return [(got[0], run)]
+
+
+#: Words that link a mark to the set or scope it is stated of ("W2 per the
+#: owner's set: 6.") and may follow the mark in _bare_integer_subject's run.
+_MARK_LINK_WORDS = frozenset({"per", "for", "across"})
 
 
 def states_a_count(clause: str) -> bool:
@@ -4253,6 +4441,12 @@ def states_a_plural_integer(clause: str) -> bool:
     """Ruling 123: does the clause put a bare integer after a plural noun
     phrase and say nothing more (_plural_integer_phrases)?"""
     return bool(_plural_integer_phrases(clause))
+
+
+def states_a_mark_integer(clause: str) -> bool:
+    """Ruling 151: does the clause put a bare integer after a singular mark
+    and say nothing more (_mark_integer_phrases)?"""
+    return bool(_mark_integer_phrases(clause))
 
 
 # ── A FAMILY'S COUNT IS THE COUNT RULE'S, UNDER EVERY INTENT ──────────────
@@ -4316,11 +4510,14 @@ def _count_families(records: Sequence[Dict[str, Any]]) -> Dict[str, List[str]]:
     return {n: sorted(t) for n, t in fams.items() if n}
 
 
-def _names_a_family(words: Sequence[str], fams: Dict[str, List[str]]) -> bool:
+def _names_a_family(words: Sequence[str], fams: Optional[Dict[str, List[str]]]) -> bool:
     """Is the phrase's plural head one of a family's words, or is a tag of
-    the family named beside a plural head?"""
+    the family named beside a plural head? `fams` None: the families are not
+    known (their read failed), so every plural head may name one."""
     if not words or not _is_plural(words[-1]):
         return False
+    if fams is None:
+        return True
     head = _stem(words[-1])
     # A generic head ("PTAC units", "door types") is named by the words before it.
     heads = {head} | ({_stem(w) for w in words[:-1]} if head in _GENERIC_FAMILY_WORDS else set())
@@ -4331,13 +4528,18 @@ def _names_a_family(words: Sequence[str], fams: Dict[str, List[str]]) -> bool:
     return False
 
 
+#: The reason a count is refused when the project's families could not be
+#: read (ruling 83): it is carried on every figure so refused.
+FAMILIES_UNREAD = "the project's families could not be read"
+
 _PHRASE_WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*")
 
 
-def states_a_family_count(clause: str, fams: Dict[str, List[str]]) -> bool:
+def states_a_family_count(clause: str, fams: Optional[Dict[str, List[str]]]) -> bool:
     """Ruling 51: does the clause (dimensions and set names blanked) state a
     bare integer of a family the records know - its plural before the
-    integer, or after it - or a bare integer of a mark?"""
+    integer, or after it - or a bare integer of a mark? `fams` None: any
+    plural (the families' read failed - see FAMILIES_UNREAD)."""
     c = clause or ""
     vals = list(_VALUE_RE.finditer(c))
     if not vals or any("." in m.group(0).rstrip(".") for m in vals):
@@ -4353,13 +4555,100 @@ def states_a_family_count(clause: str, fams: Dict[str, List[str]]) -> bool:
     return False
 
 
+def _located_in_scope(bare: str, b: GlyphBook) -> bool:
+    """Did this track locate (resolve) the clause's symbols at the scope the
+    clause names - the floors it names, the units it names (a unit the track
+    does not number is no scope of its), else the building?"""
+    keys, unknown = _clause_floors(bare, b)
+    units, _uu = _clause_units(bare, b)
+    if unknown and not keys:
+        return False        # a floor this track does not draw is no scope of its
+    for fam, tags in _clause_subjects(bare, b) or []:
+        for r in _resolved(fam, tags):
+            if units:
+                if r.get("unit") in units and (not keys or _row_floor(r) in keys
+                                               or any(keys & set(_apartment_floors(b, u) or ())
+                                                      for u in units)):
+                    return True
+            elif not keys or _row_floor(r) in keys:
+                return True
+    return False
+
+
+def _known_counts_differ(bare: str, b: GlyphBook, figure: set) -> bool:
+    """Does this track state per-apartment counts at the clause's scope that
+    are not `figure`? A count it cannot state (a symbol unplaced, a sheet
+    refused, a duplex unlinked) is no count: that is a track saying nothing,
+    not a track saying something else."""
+    keys, _unknown = _clause_floors(bare, b)
+    units, _uu = _clause_units(bare, b)
+    floors = keys or {k for k, us in b.units.items() if us}
+    for fam, tags in _clause_subjects(bare, b) or []:
+        for k in floors:
+            counts = _unit_counts(b, fam, tags, k)
+            if not counts:
+                continue
+            # a clause naming units is read at those units only
+            vals = [n for u, n in counts.items() if not units or u in units]
+            if any(str(n) not in figure for n in vals):
+                return True
+    return False
+
+
+# Whether a track that located the symbols and withholds its count (an
+# unplaced symbol, a refused sheet: it says NOTHING, not something else)
+# also stops a figure naming no set. Ruling 150 asks for a track that "states
+# a different figure"; False keeps ruling 2026-10-24's "one track alone has a
+# figure, it binds" for the count rule.
+_SILENT_TRACK_STOPS_COUNT = False
+
+
+def _located_but_silent(bare: str, books: GlyphBooks, figure: Optional[set] = None,
+                        silent_stops: bool = True) -> bool:
+    """Some OTHER drawing track located the clause's symbols at its scope and
+    does not state the figure - so a figure naming no set cannot be called
+    both sets'. Only a per-apartment clause naming no set can be silent:
+    glyph_values leaves a figureless track out (ruling 2026-10-24), which is
+    right only for a track with nothing at that scope.
+
+    `silent_stops`: a track that located the symbols and withheld its count
+    stops the figure too (the attribute path, ruling 2026-10-30, #933);
+    False: only a track whose own counts differ from `figure` does."""
+    if len(books.tracks) <= 1 or not _apartment_clause(bare, books):
+        return False
+    for b in books.tracks.values():
+        if _book_values(bare, b, zero=True) or not _located_in_scope(bare, b):
+            continue
+        if silent_stops or _known_counts_differ(bare, b, figure or set()):
+            return True
+    return False
+
+
+def _every_track_states_it(clause: str, records: Sequence[Dict[str, Any]]) -> bool:
+    """Does every drawing track that located the clause's symbols in its scope
+    state the figure? (Only a per-apartment clause naming no set can fail.)
+
+    The count rule says so itself since ruling 150 (glyph_values ->
+    _located_but_silent); #933 asked it of a located count bound through the
+    attribute intent (ruling 2026-10-30), and still does, through the same
+    guard."""
+    named, bare = _track_claim(clause)
+    if named:
+        return True
+    return not _located_but_silent(bare, glyph_books(records))
+
+
 def _route_counts(text: str, records: Sequence[Dict[str, Any]], every: bool,
-                  families: Optional[Dict[str, Sequence[str]]] = None
+                  families: Optional[Dict[str, Sequence[str]]] = None,
+                  families_unread: Optional[str] = None
                   ) -> Tuple[str, List[str]]:
     """(the text with every count clause blanked, what the count rule refuses
     in them). `every`: route every count-shaped clause (intent=attribute,
     ruling 50); else only a family's or a mark's (ruling 51). A clause with a
-    dimension, or an area clause with area rows in hand, is left as before."""
+    dimension, or an area clause with area rows in hand, is left as before.
+    `families_unread` (why the project's families could not be read): every
+    clause that any family could make a count is refused, with that reason -
+    never decided on the families in hand (ruling 83)."""
     source = _areas.join_thousands(text or "")
     masked = _dims.mask_quotation_marks(source)
     hold = list(masked)
@@ -4378,6 +4667,19 @@ def _route_counts(text: str, records: Sequence[Dict[str, Any]], every: bool,
         if has_areas and _areas.is_area_clause(bare):
             continue
         clause = _strip_citations(bare, citations)
+        # A FAILED FAMILY READ REFUSES THE COUNT (ruling 83, Roy 2026-10-29:
+        # "a failed family read refuses the count"). Without the project's
+        # families no one can say which plurals name one, so every clause
+        # that ANY family could make a count is refused - with the reason -
+        # and the families of the records in hand are not consulted: falling
+        # back to them is the gap ruling 51 closed.
+        if families_unread is not None:
+            if states_a_count(clause) or states_a_family_count(clause, None):
+                bad += [f"{v} ({FAMILIES_UNREAD}: {families_unread})"
+                        for v in _values(_strip_citations(bare, citations))]
+                out[c0:c1] = " " * (c1 - c0)
+            continue
+        decided = None
         route = every and states_a_count(clause)
         if not route:
             if fams is None:
@@ -4386,15 +4688,61 @@ def _route_counts(text: str, records: Sequence[Dict[str, Any]], every: bool,
                     fams[str(name).upper()] = sorted(set(fams.get(str(name).upper(), []))
                                                      | {str(t).upper() for t in tags or []})
             route = states_a_family_count(clause, fams)
-            # RULING 123, REFUSALS ONLY: "<plural noun phrase>: <bare integer>"
-            # under attribute must ALSO satisfy the count rule - and keeps the
-            # value path as it was, so nothing newly binds. (Routed whole, the
-            # count rule would bind 867 true located counts the value path
-            # refuses: "EF-1 exhaust fans in 1B: 1." - not this change's.)
+            # RULING 123 (#931) and the ruling of 2026-10-30 on its 867:
+            # "<plural noun phrase>: <bare integer>" under attribute is the
+            # COUNT RULE'S. It binds when _count_answer_is_bound binds it -
+            # which is only ever from a counting source: a located tally the
+            # census checked, at the scope the clause names, with nothing
+            # unread or refused in it; a schedule's QTY at building scope; a
+            # door or window book's figure - and then it is blanked from the
+            # value path, which would refuse "EF-1 exhaust fans in 1B: 1."
+            # because no record prints a 1 beside that subject. When the count
+            # rule refuses it (no counting source: "floor drains on the roof:
+            # 2." rests on a pipe size; an unread or refused row in scope; a
+            # wrong figure) the clause is NOT blanked: its refusal is kept and
+            # the value path still has its say (#931's refusals stand).
             if not route and every and states_a_plural_integer(clause):
-                bad += _count_answer_is_bound(source[c0:c1], records)[1]
+                ok, refused = _count_answer_is_bound(source[c0:c1], records)
+                if ok and not _every_track_states_it(source[c0:c1], records):
+                    ok, refused = False, [n for n, _w in _plural_integer_phrases(clause)]
+                if ok:
+                    route, decided = True, (ok, refused)
+                else:
+                    bad += refused
+            # RULING 151 (Roy, 2026-10-30, on the 156 wrong or unconfirmed of
+            # the 168 "D1: 3." / "W2: 5." claims that bound): "<singular mark>
+            # [scope] [set]: <bare integer>" under attribute is a count's
+            # shape too, and a REFUSAL ONLY. The identifier-less door and
+            # window schedules make every cell its own part named by the
+            # header ("W1 NUMBER | W2 NUMBER"), so a stray digit in an OCR'd
+            # dimension fragment "named" W1 and the value path bound it. The
+            # count rule's refusal is added to `bad`; the clause is never
+            # blanked and never bound on the count rule alone - when the count
+            # rule says ok (and every track states it) the value path decides
+            # exactly as before.
+            elif (not route and every and states_a_mark_integer(clause)
+                  and _mark_integer_phrases(clause)[0][1][-1].upper() in _located_tags(records)):
+                ok, refused = _count_answer_is_bound(source[c0:c1], records)
+                if ok and not _every_track_states_it(source[c0:c1], records):
+                    ok, refused = False, [n for n, _w in _mark_integer_phrases(clause)]
+                if not ok:
+                    bad += refused
+                elif any(_is_panel_sheet(r) for r in records or []):
+                    # RULING (Roy, 2026-10-30): a figure read from an unmapped
+                    # sheet's own column (A-400.00) binds only when a counting
+                    # source confirms it. The count rule just did; the value
+                    # path then decides it with that sheet's own-column naming
+                    # allowed, as it always did, and the clause is blanked
+                    # only if that path binds it - never a new bind.
+                    tok = _COUNT_CONFIRMED.set(True)
+                    try:
+                        value_bad = _attribute_answer_is_bound(source[c0:c1], records, None)[1]
+                    finally:
+                        _COUNT_CONFIRMED.reset(tok)
+                    if not value_bad:
+                        route, decided = True, (ok, refused)
         if route:
-            bad += _count_answer_is_bound(source[c0:c1], records)[1]
+            bad += (decided or _count_answer_is_bound(source[c0:c1], records))[1]
             out[c0:c1] = " " * (c1 - c0)
     return "".join(out), bad
 
@@ -4451,6 +4799,39 @@ def _names_ceiling_height(naming: str) -> bool:
     return _f2f.names_ceiling_and_height(naming)
 
 
+def _idless_tags(record: Dict[str, Any]) -> set:
+    """The tags of a schedule with no identifier column and two or more distinct
+    tags in its headers (ruling 154); empty for any other record."""
+    if record.get("record_type") != "schedule":
+        return set()
+    payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+    cols = payload.get("columns") or []
+    if any(isinstance(c, dict) and c.get("role") == "identifier" for c in cols):
+        return set()
+    tags = {t for c in cols for t in _header_tags(str((c.get("header") if isinstance(c, dict) else c) or ""))}
+    if len(tags) < 2:
+        return set()
+    # a panel started by a body label (F, G under D and E on A-400.00) is a tag of the grid too
+    for row in payload.get("rows") or []:
+        for cell in (row if isinstance(row, list) else []):
+            tags.update(_panel_label(cell) or [])
+    return tags
+
+
+def _cells_agree(cands: Sequence[Sequence[str]], found: Sequence[Any], nums: Sequence[Tuple[str, Any]]) -> bool:
+    """Does EVERY candidate cell print every figure of the clause?"""
+    for t in cands:
+        ev = _dims.evidence(t)
+        if any(not _dims.supported(f, ev) for f in found):
+            return False
+        printed = set()
+        for x in t:
+            printed.update(_values(x))
+        if any(v not in printed for v, _sp in nums):
+            return False
+    return True
+
+
 def _subject_bound(clause: str, records: Sequence[Dict[str, Any]],
                    citations: Sequence[str],
                    aliases: Optional[Dict[str, Dict[str, List[str]]]] = None
@@ -4476,17 +4857,60 @@ def _subject_bound(clause: str, records: Sequence[Dict[str, Any]],
     ceiling = is_ceiling_height_clause(masked)
     if ceiling:
         subject = search_terms(_without_ceiling_height(flat[:min(s for s, _ in spans)]))
+    clause_found, clause_nums = found, nums
     named: List[List[str]] = []
     if subject or ceiling:
         for r in records or []:
             if _vouches_for_nothing(r):
                 continue
             table = (aliases or {}).get(str(r.get("file_id") or ""))
-            for texts, naming in value_parts(r):
+            # RULING 154, step 3: in a grid with no identifier column and two or
+            # more tags, a claim that names none of the tags is about the whole
+            # family, so it binds only when EVERY cell of the family (every tag
+            # column and every blank-header column) prints the figure, or the
+            # family is one cell. The grid-as-a-whole part is not a candidate.
+            gtags = _idless_tags(r)
+            family = bool(gtags) and not ({w.upper() for w in subject} & gtags)
+            if family:
+                # "partition type 2" is named by ONE column's own header (P2's):
+                # a column-specific claim, decided by step 2, not a family claim.
+                sw = [w for w in subject if not _is_mark(w)]
+                heads = [str((c.get("header") if isinstance(c, dict) else c) or "")
+                         for c in ((r.get("payload") or {}).get("columns") or [])]
+                if sw:      # the figures are part of the name: "type 2" is "partition type 2"
+                    sw = sw + [v for v, _sp in clause_nums]
+                sw = [w for w in sw if any(names_subject(h, [w], table) for h in heads)]
+                hits = [h for h in heads if sw and names_subject(h, sw, table)]
+                if hits and len(hits) < len(heads):
+                    family = False
+            # TYPE-BY-PANEL (Roy, 2026-10-30, after #938): on a sheet drawn as
+            # panels (A-400.00) a claim that names a type binds on that type's
+            # panel (value_parts names a cell by the panel it lies in); a
+            # claim that names NO type is about every panel, which the cells
+            # do not all print, so it needs a counting source and none is read
+            # here.
+            #
+            # WHOLE PRINTED DIMENSIONS ONLY (Roy, 2026-10-31, on #939): a bare
+            # integer in a panel's cell is a fragment of a dimension (the 5 of
+            # 5'-0", the 10 of 2'-10") - the reader splits what the drawing prints
+            # whole - and a decimal (0.25: infiltration, U, SHGC) is no dimension;
+            # a clause stating either refuses on a panel sheet. Only a whole
+            # dimension (clause_found) binds.
+            if gtags and _is_panel_sheet(r) and not _COUNT_CONFIRMED.get() and (
+                    family or bool(clause_nums)):
+                continue
+            cands: List[List[str]] = []
+            for k, (texts, naming) in enumerate(value_parts(r)):
                 if ceiling and not _names_ceiling_height(naming):
                     continue
                 if (not subject) or names_subject(naming, subject, table):
-                    named.append(texts)
+                    if family:
+                        if k:
+                            cands.append(texts)
+                    else:
+                        named.append(texts)
+            if family and cands and _cells_agree(cands, clause_found, clause_nums):   # one cell: it must print it
+                named.extend(cands)
     bad = [f.text.strip() for f in found
            if not any(_dims.supported(f, _dims.evidence(t)) for t in named)]
     printed = set()
@@ -4634,7 +5058,8 @@ def answer_is_grounded(text: str, records: Sequence[Dict[str, Any]],
                        intent: str = "",
                        aliases: Optional[Dict[str, Dict[str, List[str]]]] = None,
                        sources: Iterable[Dict[str, Any]] = (),
-                       families: Optional[Dict[str, Sequence[str]]] = None
+                       families: Optional[Dict[str, Sequence[str]]] = None,
+                       families_unread: Optional[str] = None
                        ) -> Tuple[bool, List[str]]:
     """(ok, the numbers nothing returned can vouch for).
 
@@ -4659,22 +5084,22 @@ def answer_is_grounded(text: str, records: Sequence[Dict[str, Any]],
     # Without level evidence, or without such a clause, nothing changes.
     """
     if not any(_f2f.is_level_evidence(r) for r in records or []):
-        return _answer_is_grounded(text, records, intent, aliases, sources, families)
+        return _answer_is_grounded(text, records, intent, aliases, sources, families, families_unread)
     kinds = _level_kinds(text, _citation_texts(records))
     if all(k == _NO_LEVEL_KIND for _a, _b, k in kinds):
-        return _answer_is_grounded(text, records, intent, aliases, sources, families)
+        return _answer_is_grounded(text, records, intent, aliases, sources, families, families_unread)
     plain = [r for r in records if not _f2f.is_level_evidence(r)]
     f2f = _f2f.floor_to_floor_in(records)
     stated = set(_f2f.stated_floor_to_floor(records))
     bad: List[str] = []
     rest = _blank(text, [(a, b) for a, b, k in kinds if k != _NO_LEVEL_KIND])
     if _clause_spans(rest):
-        bad += _answer_is_grounded(rest, records, intent, aliases, sources, families)[1]
+        bad += _answer_is_grounded(rest, records, intent, aliases, sources, families, families_unread)[1]
     for a, b, kind in kinds:
         clause = text[a:b]
         found = [f for f in _dims.find(_dims.mask_quotation_marks(clause)) if f.dims]
         if kind == _CEILING_KIND:
-            bad += _answer_is_grounded(clause, plain, intent, aliases, sources, families)[1]
+            bad += _answer_is_grounded(clause, plain, intent, aliases, sources, families, families_unread)[1]
             for f in found:
                 d = f.dims[0]
                 if (d.unit == "in" and f2f and (Fraction(d.value) in f2f or d.value >= max(f2f))
@@ -4684,7 +5109,7 @@ def answer_is_grounded(text: str, records: Sequence[Dict[str, Any]],
             held = [f.span for f in found if len(f.dims) == 1 and f.dims[0].unit == "in"
                     and Fraction(f.dims[0].value) in stated]
             bad += _answer_is_grounded(_blank(_dims.mask_quotation_marks(clause), held),
-                                       records, intent, aliases, sources, families)[1]
+                                       records, intent, aliases, sources, families, families_unread)[1]
     return (not bad), bad
 
 
@@ -4692,7 +5117,8 @@ def _answer_is_grounded(text: str, records: Sequence[Dict[str, Any]],
                         intent: str = "",
                         aliases: Optional[Dict[str, Dict[str, List[str]]]] = None,
                         sources: Iterable[Dict[str, Any]] = (),
-                        families: Optional[Dict[str, Sequence[str]]] = None
+                        families: Optional[Dict[str, Sequence[str]]] = None,
+                        families_unread: Optional[str] = None
                         ) -> Tuple[bool, List[str]]:
     """(ok, the numbers nothing returned can vouch for), level evidence aside.
 
@@ -4705,7 +5131,11 @@ def _answer_is_grounded(text: str, records: Sequence[Dict[str, Any]],
 
     `families` (server.plan_count_families): the project's countable families,
     name -> tags, so a plural names its family whatever the search returned
-    (ruling 51); the records' own families count without it."""
+    (ruling 51); the records' own families count without it.
+
+    `families_unread` (why that read failed): every clause any family could
+    make a count is refused with the reason, under every intent but count -
+    never decided on the families in hand (ruling 83)."""
     text = strip_source_citations(text or "", records, sources)
     it = (intent or "").strip().lower()
     # A COUNT CLAUSE IS DECIDED BY THE COUNT RULE, from its counting sources,
@@ -4714,7 +5144,7 @@ def _answer_is_grounded(text: str, records: Sequence[Dict[str, Any]],
     routed: List[str] = []
     if it != "count":
         text, routed = _route_counts(text, records, every=(it == "attribute"),
-                                     families=families)
+                                     families=families, families_unread=families_unread)
     # AN ATTRIBUTE BINDS TO THE SUBJECT ITS RECORD NAMES (ruling 2026-10-27,
     # _attribute_answer_is_bound). `aliases`: file_id -> that file's own
     # abbreviations table (abbreviation_table), the alternative names.
@@ -4863,8 +5293,15 @@ def not_found_text(closest_sheet: str = "") -> str:
             else NOT_FOUND)
 
 
+def _sources_by_file(sources: Any) -> Dict[str, Dict[str, Any]]:
+    """{file_id: plan_sources.source_of row} from a dict of them or a list."""
+    if isinstance(sources, dict):
+        return {str(k): v for k, v in sources.items() if isinstance(v, dict)}
+    return {str(s.get("file_id")): s for s in sources or [] if isinstance(s, dict) and s.get("file_id")}
+
+
 def render_records(records: Sequence[Dict[str, Any]], subject: str = "",
-                   limit: int = 3) -> str:
+                   limit: int = 3, sources: Any = None) -> str:
     """What the records say, and nothing else. The fallback when the gate
     refuses a composed answer, and the only renderer that exists.
 
@@ -4907,7 +5344,7 @@ def render_records(records: Sequence[Dict[str, Any]], subject: str = "",
                     for r in everything if _f2f.is_level_record(r))
         if alone:
             return "\n".join(said)
-        rest = render_records(records, subject, limit) if records else ""
+        rest = render_records(records, subject, limit, sources) if records else ""
         return "\n".join(said + ([rest] if rest and rest != NOT_FOUND else []))
     if terms:
         records = [r for r in records if not matched_only_through_label(r, terms)]
@@ -4922,6 +5359,7 @@ def render_records(records: Sequence[Dict[str, Any]], subject: str = "",
         # the sheets.
         return NOT_FOUND
     lines: List[str] = []
+    by_file = _sources_by_file(sources)
     for r in records[:limit]:
         where = cite(r)
         if not where:
@@ -4929,6 +5367,9 @@ def render_records(records: Sequence[Dict[str, Any]], subject: str = "",
         quote = re.sub(r"\s+", " ", r.get("quote") or "").strip()
         if not quote:
             continue
+        # A sheet number a replacing page borrowed is said so (ruling 136).
+        if (r.get("sheet_number") or "").strip():
+            where = _PS.tag_sheet(where, by_file.get(str(r.get("file_id") or "")), r.get("page_number"))
         # A note collapsed across sheets says so. The crew asked what the
         # drawings say; "on six sheets" is part of the answer, and hiding the
         # merge would make one stamping look like the only one.

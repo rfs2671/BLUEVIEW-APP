@@ -87,6 +87,24 @@ export const isTokenExpired = (token, nowMs = Date.now()) => {
 export const KEEP = 'keep';         // this 401 says nothing about our session
 export const VERIFY = 'verify';     // ask the identity endpoint, then decide
 export const REJECTED = 'rejected'; // the server refused a live token: log out
+export const EXPIRED = 'expired';   // a PERSON's token ran out: back to sign-in, unsent work kept
+
+/**
+ * A gate tablet's token, by its own claims. Only a tablet keeps serving its
+ * cache on an expired token: nobody on site knows its password.
+ *
+ * A PERSON IS NOT A TABLET. A superintendent's phone with a 30-day token that
+ * ran out looked signed in, showed today's log, and every save answered 401
+ * "Token expired" -- 2026-12-14, 388 refusals in three hours, nothing on
+ * screen. A person knows their password; the sign-in screen is the answer.
+ * A token that will not decode is treated as a tablet's, so "I cannot tell"
+ * keeps the old, safe behaviour.
+ */
+export const isSiteDeviceToken = (token) => {
+  const p = decodeJwtPayload(token);
+  if (!p) return true;
+  return p.site_mode === true || p.role === 'site_device';
+};
 
 // The identity endpoint is the corroboration. A 401 from it is not evidence
 // about the session, it IS the session's verdict.
@@ -95,7 +113,12 @@ const IDENTITY_PATH = '/api/auth/me';
 // Endpoints that do not carry a session judgement at all. A wrong password at
 // the login form answers 401 (server.py:5769) and used to wipe whatever was
 // stored — which on a shared tablet is somebody else's live session.
-const UNAUTHENTICATED_PATHS = ['/api/auth/login', '/api/auth/register'];
+// `/login/choose` is the second half of a login when one email has accounts
+// in several companies: a 401 there means the five-minute choice expired, and
+// says nothing about any session already on the device.
+const UNAUTHENTICATED_PATHS = [
+  '/api/auth/login', '/api/auth/login/choose', '/api/auth/register',
+];
 
 const pathOf = (url) => String(url || '').split('?')[0];
 
@@ -116,7 +139,8 @@ export const unauthorizedVerdict = ({ url, token, nowMs = Date.now() } = {}) => 
 
   // THE TABLET IN THE INSPECTOR'S HANDS. We already know this token is dead;
   // the server agreeing costs us the cache and tells us nothing new.
-  if (isTokenExpired(token, nowMs)) return KEEP;
+  // A PERSON goes back to sign-in instead (see isSiteDeviceToken).
+  if (isTokenExpired(token, nowMs)) return isSiteDeviceToken(token) ? KEEP : EXPIRED;
 
   if (isIdentityRequest(url)) return REJECTED;   // asked directly, refused
   return VERIFY;                                 // one 401 is not a verdict

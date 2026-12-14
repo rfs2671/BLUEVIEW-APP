@@ -11,11 +11,14 @@ import {
   Platform,
   Image,
   Modal,
+  Alert,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { readSiteReadiness } from '../../../src/utils/siteDeviceReadiness';
+import { readSiteReadiness, readinessForFilesScreen } from '../../../src/utils/siteDeviceReadiness';
+import { uploadEach, errorDetail, batchSummary } from '../../../src/utils/multiUpload';
 import SiteReadinessNotice from '../../../src/components/SiteReadinessNotice';
+import SiteVisibilityPanel from '../../../src/components/SiteVisibilityPanel';
 import { noteProjectOpened } from '../../../src/utils/adminPlanPrefetch';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -42,12 +45,15 @@ import {
   ChevronRight,
   Unlink,
   X,
+  MoreHorizontal,
 } from 'lucide-react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard, StatCard, IconPod } from '../../../src/components/GlassCard';
 import GlassButton from '../../../src/components/GlassButton';
 import GlassInput from '../../../src/components/GlassInput';
+import SyncIconButton from '../../../src/components/SyncIconButton';
+import { SoftBox, SoftPebble } from '../../../src/components/SoftPanel';
 import { GlassSkeleton } from '../../../src/components/GlassSkeleton';
 import OfflineNotice from '../../../src/components/OfflineNotice';
 import { useToast } from '../../../src/components/Toast';
@@ -83,6 +89,7 @@ import { useT } from '../../../src/i18n';
 import {
   openSignedDownload, startNativeDownload, shareDownloadedFile,
 } from '../../../src/utils/fileDownload';
+import { saveToAndroidDownloads } from '../../../src/utils/saveToDownloads';
 import {
   downloadSource, downloadFraction, signedUrlErrorKey,
 } from '../../../src/utils/fileDownloadPlan';
@@ -217,6 +224,8 @@ export default function ProjectFilesScreen() {
 
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  // Folder link + site-device visibility live in a sheet, not on the page.
+  const [showSettings, setShowSettings] = useState(false);
   const [project, setProject] = useState(null);
   const [files, setFiles] = useState([]);
   // WHAT IS ACTUALLY ON THE DISK. Re-read rather than remembered: a stored
@@ -238,6 +247,7 @@ export default function ProjectFilesScreen() {
   // The one native download in flight: { name, written, expected, cancel }.
   const [download, setDownload] = useState(null);
   const tDl = useT('fileDownload');
+  const tUp = useT('multiUpload');
   // 'ok' | 'offline' | 'error'. This screen used to swallow the failure with
   // `.catch(() => [])`, which rendered a silent blank plan list.
   const [fetchState, setFetchState] = useState('ok');
@@ -263,11 +273,8 @@ export default function ProjectFilesScreen() {
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
 
-  // Site-device visibility -- which top-level subfolders the kiosk role may
-  // see. Empty selection = the kiosk sees nothing.
-  const [siteDeviceSubfolders, setSiteDeviceSubfolders] = useState([]);
-  const [siteDeviceSelected, setSiteDeviceSelected] = useState([]);
-  const [savingSiteVisibility, setSavingSiteVisibility] = useState(false);
+  // Site-device visibility lives in <SiteVisibilityPanel>, which loads and
+  // saves its own state (a folder switch, then per-file switches inside it).
 
   /**
    * THE ONE ROLE PREDICATE ON THIS SCREEN. Every admin-gated control below
@@ -508,7 +515,6 @@ export default function ProjectFilesScreen() {
     }
 
     if (isAdmin && effectiveProject?.dropbox_folder_path) {
-      fetchSiteDeviceVisibility();
     }
 
     setLoading(false);
@@ -522,7 +528,7 @@ export default function ProjectFilesScreen() {
       // carries the recursive Dropbox count with it. The list read below is
       // therefore a MID-SYNC read: it is what we hold right now, not the result
       // of the sync. Say the target rather than implying the copy is complete.
-      const res = await dropboxAPI.syncProject(projectId);
+      await dropboxAPI.syncProject(projectId);
       const filesData = await dropboxAPI.getProjectFiles(projectId);
       // NOT CACHED, AND NO RECORD NEEDS CONSULTING: we started the sync one
       // line ago, so this read is mid-sync by construction. Asking the server
@@ -530,13 +536,9 @@ export default function ProjectFilesScreen() {
       adoptFiles(filesData, { mayCache: false });
       setLastSynced(new Date().toISOString());
       setSyncStatus('success');
-      const target = Number.isFinite(res?.file_count) ? res.file_count : null;
-      toast.success(
-        'Sync started',
-        target === null
-          ? 'Files are being copied from Dropbox.'
-          : `Copying ${target} file${target === 1 ? '' : 's'} from Dropbox. This list fills in as they arrive.`,
-      );
+      // No pop-up: the sync button spins while this runs and turns green when it
+      // is done. (The copy from Dropbox carries on in the background and the list
+      // fills in as files arrive.)
     } catch (error) {
       console.error('Failed to sync:', error);
       setSyncStatus('error');
@@ -568,6 +570,13 @@ export default function ProjectFilesScreen() {
     fetchFolders(linkedFolder || '');
   };
 
+  // The settings sheet is a Modal, and iOS will not stack a second Modal on a
+  // closing first one: let the sheet go, then open the next thing.
+  const afterClosingSettings = (fn) => {
+    setShowSettings(false);
+    setTimeout(fn, 280);
+  };
+
   /**
    * THE CLASS, NOT THE ONE CONTROL. '' and '/' both mean "the whole Dropbox"
    * to link_dropbox_to_project, and the sync lists RECURSIVELY -- so a root
@@ -588,7 +597,6 @@ export default function ProjectFilesScreen() {
       setShowFolderPicker(false);
       toast.success('Linked', `This project now reads from ${target}.`);
       handleSync();
-      if (isAdmin) fetchSiteDeviceVisibility();
     } catch (error) {
       console.error('Failed to link folder:', error);
       toast.error('Error', error.response?.data?.detail || 'Could not link folder');
@@ -615,8 +623,9 @@ export default function ProjectFilesScreen() {
     try {
       await dropboxAPI.linkToProject(projectId, null);
       setProject((p) => (p ? { ...p, dropbox_folder_path: null } : p));
-      setSiteDeviceSubfolders([]);
-      setSiteDeviceSelected([]);
+      // The site-device folder state moved into <SiteVisibilityPanel> (#1048);
+      // the two setters left here no longer existed, so a successful unlink
+      // threw and reported "Could not unlink the folder".
       setConfirmUnlink(false);
       toast.success('Unlinked', 'This project no longer reads from Dropbox.');
     } catch (error) {
@@ -624,49 +633,6 @@ export default function ProjectFilesScreen() {
       toast.error('Error', error.response?.data?.detail || 'Could not unlink the folder');
     } finally {
       setUnlinking(false);
-    }
-  };
-
-  // ── Site-device visibility ─────────────────────────────────────────────
-  const fetchSiteDeviceVisibility = async () => {
-    if (!projectId) return;
-    try {
-      const data = await dropboxAPI.getSiteDeviceSubfolders(projectId);
-      setSiteDeviceSubfolders(Array.isArray(data?.subfolders) ? data.subfolders : []);
-      setSiteDeviceSelected(Array.isArray(data?.selected) ? data.selected : []);
-    } catch (e) {
-      // Admin-only endpoint; a non-admin gets 403 and simply sees no card.
-      console.warn('Site device visibility load failed:', e?.message);
-      setSiteDeviceSubfolders([]);
-      setSiteDeviceSelected([]);
-    }
-  };
-
-  const toggleSiteSubfolder = (name) => {
-    if (!isAdmin) return;
-    setSiteDeviceSelected((prev) => {
-      const low = (name || '').toLowerCase();
-      const has = prev.some((x) => x.toLowerCase() === low);
-      return has ? prev.filter((x) => x.toLowerCase() !== low) : [...prev, name];
-    });
-  };
-
-  const handleSaveSiteVisibility = async () => {
-    if (!isAdmin) return;
-    setSavingSiteVisibility(true);
-    try {
-      await dropboxAPI.setSiteDeviceSubfolders(projectId, siteDeviceSelected);
-      toast.success(
-        'Saved',
-        siteDeviceSelected.length === 0
-          ? 'Site devices will see no files from this project.'
-          : `Site devices can see ${siteDeviceSelected.length} folder(s).`,
-      );
-    } catch (e) {
-      console.error('Save site visibility failed:', e);
-      toast.error('Error', e.response?.data?.detail || 'Could not save');
-    } finally {
-      setSavingSiteVisibility(false);
     }
   };
 
@@ -682,67 +648,79 @@ export default function ProjectFilesScreen() {
     }
   };
 
+  // One picked PDF as the upload's form body. On web, expo-document-picker
+  // exposes the native File via `file.file` -- prefer that over
+  // `fetch(file.uri).blob()`, which adds a hop and fails silently if the blob
+  // URL was revoked.
+  const formDataFor = async (file) => {
+    const name = file.name || 'file.pdf';
+    const formData = new FormData();
+    if (Platform.OS === 'web') {
+      let blob = file.file;  // native File instance if available
+      if (!blob) {
+        if (!file.uri) {
+          throw new Error('Web upload: no file.file or file.uri provided by picker');
+        }
+        try {
+          const resp = await fetch(file.uri);
+          if (!resp.ok) throw new Error(`fetch(${file.uri}) returned ${resp.status}`);
+          blob = await resp.blob();
+        } catch (fetchErr) {
+          throw new Error(`Could not read picked file: ${fetchErr.message || fetchErr}`);
+        }
+      }
+      if (!blob || (blob.size === 0)) {
+        throw new Error('Picked file is empty (0 bytes)');
+      }
+      formData.append('file', blob, name);
+    } else {
+      formData.append('file', { uri: file.uri, name, type: 'application/pdf' });
+    }
+    return formData;
+  };
+
   const handleUploadFile = async () => {
-    let pickedName = 'file';
     try {
+      // SEVERAL AT ONCE (operator, 2026-11-11). Uploaded one after another;
+      // one that fails does not stop the rest (src/utils/multiUpload).
       const result = await DocumentPicker.getDocumentAsync({
         type: 'application/pdf',
         copyToCacheDirectory: true,
+        multiple: true,
       });
       if (result.canceled) return;
-      const file = result.assets?.[0];
-      if (!file) {
+      const files = (result.assets || []).filter(Boolean);
+      if (!files.length) {
         toast.error('Upload Error', 'No file was selected');
         return;
       }
-      pickedName = file.name || 'file.pdf';
-
       setUploading(true);
-      toast.info('Uploading', `Uploading ${pickedName}...`);
-
-      // Build FormData. On web, expo-document-picker exposes the native File
-      // via `file.file` — prefer that over `fetch(file.uri).blob()` which adds
-      // an extra hop (and fails silently if the blob URL was revoked).
-      const formData = new FormData();
-      if (Platform.OS === 'web') {
-        let blob = file.file;  // native File instance if available
-        if (!blob) {
-          if (!file.uri) {
-            throw new Error('Web upload: no file.file or file.uri provided by picker');
-          }
-          try {
-            const resp = await fetch(file.uri);
-            if (!resp.ok) throw new Error(`fetch(${file.uri}) returned ${resp.status}`);
-            blob = await resp.blob();
-          } catch (fetchErr) {
-            throw new Error(`Could not read picked file: ${fetchErr.message || fetchErr}`);
-          }
-        }
-        if (!blob || (blob.size === 0)) {
-          throw new Error('Picked file is empty (0 bytes)');
-        }
-        formData.append('file', blob, pickedName);
+      if (files.length === 1) {
+        toast.info('Uploading', `Uploading ${files[0].name || 'file.pdf'}...`);
       } else {
-        formData.append('file', {
-          uri: file.uri,
-          name: pickedName,
-          type: 'application/pdf',
-        });
+        toast.info(tUp('uploadingTitle'), tUp('uploadingMany').replace('{n}', String(files.length)));
       }
-
-      await dropboxAPI.uploadFile(projectId, formData);
-      toast.success('Uploaded', `${pickedName} uploaded successfully`);
-      fetchFiles(); // refresh the file list
+      const res = await uploadEach(files, async (file) => {
+        await dropboxAPI.uploadFile(projectId, await formDataFor(file));
+      });
+      if (files.length === 1) {
+        if (res.failed.length) {
+          const error = res.failed[0].error;
+          console.error('Upload failed:', error);
+          toast.error('Upload Error', errorDetail(error, 'Could not upload file'));
+        } else {
+          toast.success('Uploaded', `${files[0].name || 'file.pdf'} uploaded successfully`);
+        }
+      } else {
+        res.failed.forEach((f) => console.error('Upload failed:', f.item?.name, f.error));
+        const sum = batchSummary(tUp, res, (f) => f?.name);
+        toast[sum.kind](sum.title, sum.body);
+      }
+      if (res.ok.length) fetchFiles(); // refresh the file list
     } catch (error) {
       // Surface the real reason so the user sees more than "Could not upload file".
       console.error('Upload failed:', error);
-      const detail =
-        error?.response?.data?.detail ||
-        error?.response?.statusText ||
-        error?.message ||
-        (typeof error === 'string' ? error : null) ||
-        'Could not upload file';
-      toast.error('Upload Error', detail);
+      toast.error('Upload Error', errorDetail(error, 'Could not upload file'));
     } finally {
       setUploading(false);
     }
@@ -851,9 +829,10 @@ export default function ProjectFilesScreen() {
       return;
     }
 
-    // NATIVE: bytes to the device with the token in a HEADER, then the share
-    // sheet. A plan already saved for offline is shared from disk, so this is
-    // not refused offline up front.
+    // NATIVE: bytes to the device with the token in a HEADER. Android then
+    // saves them straight into Downloads (saveToDownloads.js); iPhone keeps
+    // the share sheet, whose "Save to Files" is the save. A plan already saved
+    // for offline is taken from disk, so this is not refused offline up front.
     if (download) return;
     const job = startNativeDownload({
       file,
@@ -867,6 +846,24 @@ export default function ProjectFilesScreen() {
     try {
       const { uri } = await job.promise;
       setDownload(null);
+      if (Platform.OS === 'android') {
+        try {
+          const res = await saveToAndroidDownloads(uri, file, { confirmFirstPick: askWhereToSave });
+          if (res.saved) {
+            toast.success(
+              tDl('savedTitle'),
+              tDl('savedBody').replace('{name}', res.name).replace('{folder}', res.folder || 'Download'),
+            );
+          } else {
+            toast.info(tDl('notSavedTitle'), tDl('noFolder'));
+          }
+          return;
+        } catch (_e) {
+          // The file is on the device; never strand it. The share sheet is
+          // the way out when the folder could not be written.
+          toast.error(tDl('failTitle'), tDl('saveFailed'));
+        }
+      }
       if (!(await shareDownloadedFile(uri, file))) {
         toast.info(tDl('failTitle'), tDl('shareUnavailable'));
       }
@@ -878,6 +875,14 @@ export default function ProjectFilesScreen() {
       else toast.error(tDl('failTitle'), tDl(code));
     }
   };
+
+  // Android asks for the folder once; say why before the system picker opens.
+  const askWhereToSave = () => new Promise((resolve) => {
+    Alert.alert(tDl('pickTitle'), tDl('pickBody'), [
+      { text: tDl('cancel'), style: 'cancel', onPress: () => resolve(false) },
+      { text: tDl('pickGo'), onPress: () => resolve(true) },
+    ], { cancelable: true, onDismiss: () => resolve(false) });
+  });
 
   const downloadMeta = () => {
     if (!download) return '';
@@ -980,10 +985,58 @@ export default function ProjectFilesScreen() {
           contentContainerStyle={s.scrollContent}
           showsVerticalScrollIndicator={false}
         >
-          {/* Title */}
+          {/* Title row: name, count, and the three everyday actions. */}
           <View style={s.titleSection}>
-            <Text style={s.titleLabel}>{project?.name || 'PROJECT'}</Text>
-            <Text style={s.titleText}>Files</Text>
+            <View style={s.titleRow}>
+              <View style={s.titleCol}>
+                <View style={s.titleLine}>
+                  <Text style={s.titleText}>Files</Text>
+                  {!loading && files.length > 0 && (
+                    <Text style={s.titleCount}>{files.length}</Text>
+                  )}
+                </View>
+                <Text style={s.titleLabel} numberOfLines={1}>{project?.name || 'PROJECT'}</Text>
+              </View>
+              {!loading && (
+                <View style={s.titleActions}>
+                  {isAdmin && (
+                    <SoftPebble
+                      onPress={handleUploadFile}
+                      disabled={uploading}
+                      accessibilityRole="button"
+                      accessibilityLabel="Upload PDF"
+                    >
+                      {uploading
+                        ? <ActivityIndicator size="small" color={colors.primary} />
+                        : <Upload size={19} strokeWidth={1.7} color={colors.primary} />}
+                    </SoftPebble>
+                  )}
+                  {isAdmin && (project?.dropbox_folder_path ? (
+                    <SyncIconButton
+                      status={syncStatus === 'syncing' ? 'syncing' : syncStatus === 'success' ? 'success' : syncStatus === 'error' ? 'error' : 'idle'}
+                      onPress={handleSync}
+                      disabled={syncing}
+                      accessibilityLabel="Sync Dropbox"
+                    />
+                  ) : (
+                    <SoftPebble
+                      onPress={openFolderPicker}
+                      accessibilityRole="button"
+                      accessibilityLabel="Link a Dropbox folder"
+                    >
+                      <Folder size={19} strokeWidth={1.7} color={colors.text.primary} />
+                    </SoftPebble>
+                  ))}
+                  <SoftPebble
+                    onPress={() => setShowSettings(true)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Folder and site device settings"
+                  >
+                    <MoreHorizontal size={19} strokeWidth={1.7} color={colors.text.primary} />
+                  </SoftPebble>
+                </View>
+              )}
+            </View>
           </View>
 
           {loading ? (
@@ -995,145 +1048,6 @@ export default function ProjectFilesScreen() {
             </View>
           ) : (
             <>
-              {/* Action bar */}
-              {isAdmin && (
-                <View style={{ flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.md }}>
-                  <Pressable
-                    onPress={handleUploadFile}
-                    disabled={uploading}
-                    style={({ pressed }) => [
-                      { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
-                        paddingVertical: 14, borderRadius: 12, backgroundColor: withAlpha(colors.primary, 0.15),
-                        borderWidth: 1, borderColor: withAlpha(colors.primary, 0.3) },
-                      pressed && { opacity: 0.7 },
-                      uploading && { opacity: 0.5 },
-                    ]}
-                  >
-                    <Upload size={18} strokeWidth={1.5} color={colors.primary} />
-                    <Text style={{ color: colors.primary, fontSize: 14, fontWeight: '600' }}>
-                      {uploading ? 'Uploading...' : 'Upload PDF'}
-                    </Text>
-                  </Pressable>
-                  {project?.dropbox_folder_path ? (
-                    <Pressable
-                      onPress={handleSync}
-                      disabled={syncing}
-                      style={({ pressed }) => [
-                        { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
-                          paddingVertical: 14, borderRadius: 12, backgroundColor: withAlpha('#ffffff', 0.05),
-                          borderWidth: 1, borderColor: withAlpha('#ffffff', 0.1) },
-                        pressed && { opacity: 0.7 },
-                        syncing && { opacity: 0.5 },
-                      ]}
-                    >
-                      <RefreshCw size={18} strokeWidth={1.5} color={colors.text.secondary} />
-                      <Text style={{ color: colors.text.secondary, fontSize: 14, fontWeight: '600' }}>
-                        {syncing ? 'Syncing...' : 'Sync Dropbox'}
-                      </Text>
-                    </Pressable>
-                  ) : (
-                    <Pressable
-                      onPress={openFolderPicker}
-                      style={({ pressed }) => [
-                        { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
-                          paddingVertical: 14, borderRadius: 12, backgroundColor: withAlpha('#ffffff', 0.05),
-                          borderWidth: 1, borderColor: withAlpha('#ffffff', 0.1) },
-                        pressed && { opacity: 0.7 },
-                      ]}
-                    >
-                      <Folder size={18} strokeWidth={1.5} color={colors.text.muted} />
-                      <Text style={{ color: colors.text.muted, fontSize: 14, fontWeight: '600' }}>
-                        Link Dropbox Folder
-                      </Text>
-                    </Pressable>
-                  )}
-                </View>
-              )}
-
-              {/* ── LINKED FOLDER ────────────────────────────────────────
-                  One row, one field. Linked-ness is bool(dropbox_folder_path),
-                  so there is nothing here to fall out of step with the server. */}
-              <GlassCard style={s.linkCard}>
-                <Text style={s.cardLabel}>DROPBOX FOLDER</Text>
-                {linkedFolder ? (
-                  <>
-                    <Pressable
-                      onPress={isAdmin ? openFolderPicker : undefined}
-                      disabled={!isAdmin}
-                      style={({ pressed }) => [
-                        s.linkedRow, pressed && isAdmin && { opacity: 0.7 },
-                      ]}
-                    >
-                      <FolderOpen size={20} strokeWidth={1.5} color={isDark ? DROPBOX_BLUE_ON_DARK : DROPBOX_BLUE} />
-                      <Text style={s.linkedPath} numberOfLines={2}>{linkedFolder}</Text>
-                      {isAdmin && (
-                        <ChevronRight size={18} strokeWidth={1.5} color={colors.text.muted} />
-                      )}
-                    </Pressable>
-                    {isAdmin && (
-                      <Pressable
-                        onPress={() => setConfirmUnlink(true)}
-                        accessibilityRole="button"
-                        style={({ pressed }) => [s.unlinkBtn, pressed && { opacity: 0.7 }]}
-                      >
-                        <Unlink size={16} strokeWidth={1.5} color={semantic.neutral} />
-                        <Text style={s.unlinkText}>Unlink this folder</Text>
-                      </Pressable>
-                    )}
-                  </>
-                ) : (
-                  <View style={s.notLinkedRow}>
-                    <Text style={s.notLinkedInline}>Not linked</Text>
-                    {isAdmin && (
-                      <GlassButton
-                        title="Choose a folder"
-                        icon={<Folder size={16} strokeWidth={1.5} color={colors.text.primary} />}
-                        onPress={openFolderPicker}
-                      />
-                    )}
-                  </View>
-                )}
-              </GlassCard>
-
-              {/* Site-device visibility. Lives beside the folder it scopes. */}
-              {/* NOT gated on linkedFolder. A project whose files all arrived
-                  through the app has no Dropbox folder, and the server now
-                  offers those files a folder to be ticked by — gating the card
-                  on a Dropbox link left that the one project where nothing
-                  could ever be made visible. The card renders whenever the
-                  server offers something selectable. */}
-              {isAdmin && siteDeviceSubfolders.length > 0 && (
-                <GlassCard style={s.linkCard}>
-                  <Text style={s.cardLabel}>VISIBLE ON SITE DEVICES</Text>
-                  <Text style={s.siteHint}>
-                    Kiosks see only the folders ticked here. With none ticked they
-                    see no files from this project. Files uploaded in the app are
-                    ticked as "Uploaded in App".
-                  </Text>
-                  {siteDeviceSubfolders.map((name) => {
-                    const on = siteDeviceSelected.some(
-                      (x) => x.toLowerCase() === name.toLowerCase());
-                    return (
-                      <Pressable
-                        key={name}
-                        onPress={() => toggleSiteSubfolder(name)}
-                        style={({ pressed }) => [s.siteRow, pressed && { opacity: 0.7 }]}
-                      >
-                        {on
-                          ? <CheckCircle size={18} strokeWidth={1.5} color={semantic.verified} />
-                          : <Folder size={18} strokeWidth={1.5} color={colors.text.subtle} />}
-                        <Text style={s.siteName}>{name}</Text>
-                      </Pressable>
-                    );
-                  })}
-                  <GlassButton
-                    title={savingSiteVisibility ? 'Saving…' : 'Save visibility'}
-                    onPress={handleSaveSiteVisibility}
-                    loading={savingSiteVisibility}
-                  />
-                </GlassCard>
-              )}
-
               {/* A failed load is not an empty project. Disclose which it was,
                   above the list (or the absence of one) it describes. */}
               {fetchState !== 'ok' && (
@@ -1182,7 +1096,18 @@ export default function ProjectFilesScreen() {
                   in, not at the bottom of a scroll. Renders nothing at all
                   when the set is complete and current — a banner that is
                   always there is furniture. */}
-              <SiteReadinessNotice readiness={held.readiness} />
+              {/* "May be out of date" is a claim that this device could not pick up
+                  newer records. Right after the server has just answered this
+                  screen's own request, that claim is false, and there is nothing
+                  for the user to do about it. Show it only when the server could
+                  not be reached. The other states (never ready, no space,
+                  still saving) are unaffected. */}
+              {/* Only what the small "saved on this device" line below cannot
+                  say: full and stopped, or out of date with no server reply.
+                  A phone never set up to hold this project offline is not a
+                  tablet that failed (src/utils/siteDeviceReadiness
+                  .readinessForFilesScreen). */}
+              <SiteReadinessNotice readiness={readinessForFilesScreen(held.readiness, fetchState)} />
 
               {/* Filter Tabs */}
               <ScrollView
@@ -1192,23 +1117,15 @@ export default function ProjectFilesScreen() {
                 contentContainerStyle={s.filterContainer}
               >
                 {filterOptions.map((option) => (
-                  <Pressable
+                  // soft pills; the chosen filter stays dented
+                  <GlassButton
                     key={option.key}
+                    title={option.label}
+                    selected={filterType === option.key}
                     onPress={() => setFilterType(option.key)}
-                    style={[
-                      s.filterTab,
-                      filterType === option.key && s.filterTabActive,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        s.filterTabText,
-                        filterType === option.key && s.filterTabTextActive,
-                      ]}
-                    >
-                      {option.label}
-                    </Text>
-                  </Pressable>
+                    style={s.filterPill}
+                    textStyle={s.filterPillText}
+                  />
                 ))}
               </ScrollView>
 
@@ -1219,22 +1136,22 @@ export default function ProjectFilesScreen() {
                   Dropbox and bumps its cache_version, and it would then promise
                   something untrue at the exact moment it matters. */}
               {readiness.state === READY_UNCHECKED ? (
-                <View style={s.readyStrip}>
+                <SoftBox kind="slimw" style={s.readyStripSlot} contentStyle={s.readyStrip}>
                   <Text style={s.readyTextMuted}>
                     {readiness.neverSynced
                       ? 'Not checked yet — sync this project to see which plans are saved on this device.'
                       : 'Not checked yet — the last sync did not finish, so what is saved here cannot be confirmed.'}
                   </Text>
-                </View>
+                </SoftBox>
               ) : readiness.state === READY_ALL ? (
-                <View style={s.readyStrip}>
+                <SoftBox kind="slimw" style={s.readyStripSlot} contentStyle={s.readyStrip}>
                   <Check size={16} strokeWidth={2} color={semantic.verified} />
                   <Text style={s.readyTextOk}>
                     All {readiness.savable} plan{readiness.savable === 1 ? '' : 's'} saved on this device
                   </Text>
-                </View>
+                </SoftBox>
               ) : (
-                <View style={s.readyStrip}>
+                <SoftBox kind="slimw" style={s.readyStripSlot} contentStyle={s.readyStrip}>
                   <View style={{ flex: 1 }}>
                     <Text style={s.readyText}>
                       {readiness.state === READY_NONE
@@ -1242,23 +1159,15 @@ export default function ProjectFilesScreen() {
                         : `${readiness.saved} of ${readiness.savable} saved · ${megabytes(readiness.bytesRemaining)} MB to go`}
                     </Text>
                   </View>
-                  <Pressable
+                  <GlassButton
+                    title={savingAll
+                      ? `Saving ${saveProgress.done} of ${saveProgress.total}...`
+                      : 'Save for offline'}
                     onPress={handleSaveAll}
                     disabled={savingAll || offline}
-                    accessibilityRole="button"
-                    style={({ pressed }) => [
-                      s.saveAllBtn,
-                      pressed && { opacity: 0.7 },
-                      (savingAll || offline) && { opacity: 0.5 },
-                    ]}
-                  >
-                    <Text style={s.saveAllText}>
-                      {savingAll
-                        ? `Saving ${saveProgress.done} of ${saveProgress.total}...`
-                        : 'Save for offline'}
-                    </Text>
-                  </Pressable>
-                </View>
+                    textStyle={s.saveAllText}
+                  />
+                </SoftBox>
               )}
 
               {/* OUT OF THE DENOMINATOR, WITH THE REASON. These files failed
@@ -1301,13 +1210,14 @@ export default function ProjectFilesScreen() {
                     const FileIcon = typeInfo.icon;
 
                     return (
-                      <Pressable
+                      <SoftBox
                         key={file.path || index}
-                        style={({ pressed }) => [
-                          s.fileItem,
-                          pressed && s.fileItemPressed,
-                        ]}
+                        kind="card"
+                        style={s.fileItemSlot}
+                        contentStyle={s.fileItem}
                         onPress={() => handleViewFile(file)}
+                        onLongPress={isAdmin ? () => handleDeleteFile(file) : undefined}
+                        delayLongPress={500}
                       >
                         {/* File Icon — or page one of the plan, when we have
                             it. Only PDFs have pages; everything else keeps the
@@ -1387,39 +1297,35 @@ export default function ProjectFilesScreen() {
                           )}
                         </View>
 
-                        {/* Actions */}
+                        {/* Actions: the same soft round buttons as everywhere else */}
                         <View style={s.fileActions}>
-                          <Pressable
+                          <SoftPebble
                             onPress={(e) => {
-                              e.stopPropagation();
+                              if (e && e.stopPropagation) e.stopPropagation();
                               handleViewFile(file);
                             }}
-                            style={s.fileActionBtn}
+                            accessibilityRole="button"
+                            accessibilityLabel="View"
                           >
-                            <Eye size={18} strokeWidth={1.5} color={colors.text.muted} />
-                          </Pressable>
-                          <Pressable
-                            onPress={(e) => {
-                              e.stopPropagation();
-                              handleDownloadFile(file);
-                            }}
-                            style={s.fileActionBtn}
-                          >
-                            <Download size={18} strokeWidth={1.5} color={colors.text.muted} />
-                          </Pressable>
-                          {isAdmin && (
-                            <Pressable
+                            <Eye size={19} strokeWidth={1.6} color={colors.text.primary} />
+                          </SoftPebble>
+                          <View style={s.fileActionCol}>
+                            <SoftPebble
                               onPress={(e) => {
-                                e.stopPropagation();
-                                handleDeleteFile(file);
+                                if (e && e.stopPropagation) e.stopPropagation();
+                                handleDownloadFile(file);
                               }}
-                              style={s.fileActionBtn}
+                              accessibilityRole="button"
+                              accessibilityLabel={Platform.OS === 'ios' ? tDl('saveLabel') : tDl('downloadLabel')}
                             >
-                              <Trash2 size={18} strokeWidth={1.5} color={semantic.neutral} />
-                            </Pressable>
-                          )}
+                              <Download size={19} strokeWidth={1.6} color={colors.text.primary} />
+                            </SoftPebble>
+                            {Platform.OS === 'ios' && (
+                              <Text style={s.fileActionLabel}>{tDl('saveLabel')}</Text>
+                            )}
+                          </View>
                         </View>
-                      </Pressable>
+                      </SoftBox>
                     );
                   })}
                   </View>
@@ -1484,6 +1390,93 @@ export default function ProjectFilesScreen() {
                 accessibilityLabel={tDl('cancel')}
               />
             </GlassCard>
+          </View>
+        </Modal>
+
+        {/* ── PROJECT FILES SETTINGS ────────────────────────────────────
+            The Dropbox link, its unlink, and which folders site devices see.
+            Set once and rarely touched, so they live behind the ... button
+            instead of taking the top of the page above the plans. */}
+        <Modal
+          visible={showSettings}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setShowSettings(false)}
+        >
+          <View style={s.sheetOverlay}>
+            <Pressable style={s.modalBackdrop} onPress={() => setShowSettings(false)} />
+            <View style={[s.sheet, { backgroundColor: isDark ? '#243749' : '#FFFFFF' }]}>
+              <View style={s.sheetGrab} />
+              <View style={s.pickerHeader}>
+                <Text style={s.pickerTitle}>Project files settings</Text>
+                <Pressable
+                  onPress={() => setShowSettings(false)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close"
+                  hitSlop={8}
+                >
+                  <X size={20} strokeWidth={1.5} color={colors.text.muted} />
+                </Pressable>
+              </View>
+              <ScrollView showsVerticalScrollIndicator={false}>
+              {/* ── LINKED FOLDER ────────────────────────────────────────
+                  One row, one field. Linked-ness is bool(dropbox_folder_path),
+                  so there is nothing here to fall out of step with the server. */}
+              <GlassCard style={s.linkCard}>
+                <Text style={s.cardLabel}>DROPBOX FOLDER</Text>
+                {linkedFolder ? (
+                  <>
+                    <Pressable
+                      onPress={isAdmin ? () => afterClosingSettings(openFolderPicker) : undefined}
+                      disabled={!isAdmin}
+                      style={({ pressed }) => [
+                        s.linkedRow, pressed && isAdmin && { opacity: 0.7 },
+                      ]}
+                    >
+                      <FolderOpen size={20} strokeWidth={1.5} color={isDark ? DROPBOX_BLUE_ON_DARK : DROPBOX_BLUE} />
+                      <Text style={s.linkedPath} numberOfLines={2}>{linkedFolder}</Text>
+                      {isAdmin && (
+                        <ChevronRight size={18} strokeWidth={1.5} color={colors.text.muted} />
+                      )}
+                    </Pressable>
+                    {isAdmin && (
+                      <Pressable
+                        onPress={() => afterClosingSettings(() => setConfirmUnlink(true))}
+                        accessibilityRole="button"
+                        style={({ pressed }) => [s.unlinkBtn, pressed && { opacity: 0.7 }]}
+                      >
+                        <Unlink size={16} strokeWidth={1.5} color={semantic.neutral} />
+                        <Text style={s.unlinkText}>Unlink this folder</Text>
+                      </Pressable>
+                    )}
+                  </>
+                ) : (
+                  <View style={s.notLinkedRow}>
+                    <Text style={s.notLinkedInline}>Not linked</Text>
+                    {isAdmin && (
+                      <GlassButton
+                        title="Choose a folder"
+                        icon={<Folder size={16} strokeWidth={1.5} color={colors.text.primary} />}
+                        onPress={() => afterClosingSettings(openFolderPicker)}
+                      />
+                    )}
+                  </View>
+                )}
+              </GlassCard>
+
+              {/* Site-device visibility. Lives beside the folder it scopes. */}
+              {/* NOT gated on linkedFolder. A project whose files all arrived
+                  through the app has no Dropbox folder, and the server now
+                  offers those files a folder to be ticked by — gating the card
+                  on a Dropbox link left that the one project where nothing
+                  could ever be made visible. The card renders whenever the
+                  server offers something selectable. */}
+              {isAdmin && (
+                <SiteVisibilityPanel projectId={projectId} toast={toast} />
+              )}
+
+              </ScrollView>
+            </View>
           </View>
         </Modal>
 
@@ -1686,6 +1679,9 @@ function buildStyles(colors, isDark) {
   },
   folderGroup: {
     marginBottom: spacing.lg,
+    // The cards sit inside the group, not directly in filesList, so the list's
+    // own gap never reached them and they touched. Space them here.
+    gap: spacing.sm,
   },
   folderGroupHeader: {
     flexDirection: 'row',
@@ -1861,12 +1857,68 @@ function buildStyles(colors, isDark) {
     paddingBottom: 120,
   },
   titleSection: {
-    marginBottom: spacing.lg,
+    marginBottom: spacing.md,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  titleCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  titleLine: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: spacing.sm,
+  },
+  titleCount: {
+    fontSize: 14,
+    color: colors.text.subtle,
+  },
+  titleActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  iconAction: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.glass.background,
+    borderWidth: 1,
+    borderColor: colors.glass.border,
+  },
+  iconActionPrimary: {
+    backgroundColor: withAlpha(colors.primary, 0.15),
+    borderColor: withAlpha(colors.primary, 0.3),
+  },
+  sheetOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    maxHeight: '85%',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.lg,
+  },
+  sheetGrab: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.border.medium,
+    alignSelf: 'center',
+    marginBottom: spacing.md,
   },
   titleLabel: {
     ...typography.label,
     color: colors.text.muted,
-    marginBottom: spacing.sm,
+    marginTop: 2,
   },
   titleText: {
     fontSize: 30,
@@ -1952,10 +2004,15 @@ function buildStyles(colors, isDark) {
   filterScroll: {
     marginBottom: spacing.md,
   },
+  // room above and below so the soft pills' shadows are not clipped by the scroller
   filterContainer: {
-    gap: spacing.sm,
+    gap: spacing.lg,
     paddingRight: spacing.lg,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.xs,
   },
+  filterPill: { minWidth: 92 },
+  filterPillText: { fontSize: 14 },
   filterTab: {
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
@@ -1977,20 +2034,18 @@ function buildStyles(colors, isDark) {
     color: colors.text.primary,
   },
   filesCount: {
-    fontSize: 13,
+    fontSize: 12,
     color: colors.text.muted,
-    marginBottom: spacing.md,
+    marginBottom: spacing.sm,
   },
 
   // ── Offline readiness strip ────────────────────────────────────────────
   // Sits directly above the list it describes. Full touch target on the
   // action: this is a gloved thumb, outdoors, deciding whether to go down.
+  readyStripSlot: { marginBottom: spacing.lg },
   readyStrip: {
     flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
-    paddingVertical: spacing.sm, paddingHorizontal: spacing.md,
-    marginBottom: spacing.sm, borderRadius: 12,
-    backgroundColor: withAlpha('#ffffff', 0.05),
-    borderWidth: 1, borderColor: withAlpha('#ffffff', 0.1),
+    paddingVertical: spacing.sm, paddingHorizontal: spacing.lg,
     minHeight: 56,
   },
   readyText: { flex: 1, fontSize: 13, fontWeight: '600', color: colors.text.secondary },
@@ -2002,7 +2057,7 @@ function buildStyles(colors, isDark) {
     borderWidth: 1, borderColor: withAlpha(colors.primary, 0.3),
     backgroundColor: withAlpha(colors.primary, 0.15),
   },
-  saveAllText: { fontSize: 13, fontWeight: '700', color: colors.primary },
+  saveAllText: { fontSize: 14, fontWeight: '600' },
   readyUnsavable: {
     fontSize: 12, color: colors.text.muted, lineHeight: 17,
     marginBottom: spacing.sm,
@@ -2010,17 +2065,13 @@ function buildStyles(colors, isDark) {
   filesList: {
     gap: spacing.sm,
   },
+  fileItemSlot: { marginBottom: spacing.lg },
   fileItem: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: spacing.md,
-    backgroundColor: colors.glass.background,
-    borderRadius: borderRadius.xl,
-    borderWidth: 1,
-    borderColor: colors.glass.border,
     padding: spacing.md,
-    transition: 'all 0.2s ease',
   },
   fileItemPressed: {
     backgroundColor: withAlpha('#ffffff', 0.12),
@@ -2043,11 +2094,15 @@ function buildStyles(colors, isDark) {
   // row without are the same height and the list does not jump as they load.
   // White ground because a plan sheet is white and a transparent JPEG edge
   // against a dark surface reads as a rendering fault.
+  // A plan's first page is white paper, so on the light page it needs an edge: a firm outline in the opposite tone to
+  // the theme (dark on light, light on dark) so the sheet reads as an object, not a hole.
   fileThumb: {
     width: 56,
     height: 56,
     borderRadius: borderRadius.lg,
     backgroundColor: '#ffffff',
+    borderWidth: 1.5,
+    borderColor: isDark ? withAlpha('#ECEDE9', 0.65) : withAlpha('#1C2B38', 0.65),
   },
   fileTypeLabel: {
     fontSize: 9,
@@ -2079,8 +2134,10 @@ function buildStyles(colors, isDark) {
   },
   fileActions: {
     flexDirection: 'row',
-    gap: spacing.xs,
+    alignItems: 'flex-start',
+    gap: spacing.md,
   },
+  fileActionCol: { alignItems: 'center', gap: 2 },
   fileActionBtn: {
     width: 36,
     height: 36,
@@ -2088,6 +2145,17 @@ function buildStyles(colors, isDark) {
     backgroundColor: colors.glass.background,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  // iPhone: the download button says "Save" (it opens the share sheet).
+  fileActionBtnLabeled: {
+    width: 'auto',
+    flexDirection: 'row',
+    gap: 4,
+    paddingHorizontal: spacing.sm,
+  },
+  fileActionLabel: {
+    fontSize: 12,
+    color: colors.text.muted,
   },
   emptyFiles: {
     alignItems: 'center',

@@ -27,10 +27,14 @@ WHAT IS DELIBERATELY NOT IN THIS REPORT (and why)
   * Individual workers: counts by sub only.
   * Free-text site observations: unclassified and potentially personal. The
     structured daily inspections (pass / fail per item) are included.
-  * A percent complete derived from manpower, log wording or photographs. A
-    percent appears only when the schedule file itself reports it (lib/
-    schedule_plan.py), attributed to that file and its data date.
-  * Any financial figure that was not provided and confirmed.
+  * A MEASURED percent complete. Operator ruling 2026-11-18: the report reads
+    progress from the daily logs and their photographs automatically -- a
+    trade-by-floor stage board with an ESTIMATED percent per trade (lib/
+    progress_stages.py), printed only on the progress page and the page-1
+    progress card, always labelled as estimated from site records. A schedule
+    file's own percent (lib/schedule_plan.py) is still printed as the file's.
+  * Financial figures. Ruled 2026-11-18: hidden -- no screen collects them,
+    so the report has no financial card or section at all.
 
 PERIOD-AWARE, NOT PERIOD-SPECIFIC. Weekly, bi-weekly, monthly, quarterly and
 custom reports are the same report. The period changes only the granularity
@@ -50,21 +54,22 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from lib import attendance as att
 from lib import project_report as base
-from lib import report_calendar, report_regulatory
+from lib import progress_stages, report_calendar, report_regulatory
 from lib.datefmt import strftime as _fmt
 
 NY = base.NY
-ENGINE_VERSION = "2026.10.2"
+ENGINE_VERSION = "2026.11.2"
 UPCOMING_DAYS = 30
-#: A row of up to FIVE photographs per sub, spread across the period in date order
-#: (the real 588 logs held 209 photographs in 11 days; the first version judged 30
-#: and showed 2 per sub). Never padded: a sub with three qualifying photographs
-#: gets three. MAX_PHOTOS is the page budget for the whole report.
-MIN_PHOTOS, MAX_PHOTOS = 4, 35
-MAX_PER_SUB = 5
+#: Up to EIGHT photographs per sub AND kind of work (operator ruling 2026-11-18:
+#: the Nov 4-17 588 report printed 26 of 223 filed photos at five per sub),
+#: spread across the period and the floors. Never padded: a trade with three
+#: qualifying photographs gets three. MAX_PHOTOS is the page budget.
+MIN_PHOTOS, MAX_PHOTOS = 4, 100
+MAX_PER_SUB = 8
 #: What vision is asked to judge: up to this many photographs per sub, evenly
-#: spread over the period (cost is about $0.0005 each and verdicts are cached).
-JUDGE_PER_SUB = 14
+#: spread over the period (cost is about $0.0005 each and verdicts are cached;
+#: the filing-time pipeline has usually judged them all already).
+JUDGE_PER_SUB = 20
 #: A photograph must show installed work STRONGLY to appear: fewer than four
 #: photographs is better than a weak one used to fill the page.
 MIN_SCORE = 6.0
@@ -75,6 +80,8 @@ SOURCE_LINE = "Source: Levelog records — site check-ins, filed daily logs, DOB
 #: at least this many workers; a whole-site change uses the same rule.
 CHANGE_PCT = 0.30
 CHANGE_WORKERS = 3
+#: A crew must have been seen this many days last period to compare its size.
+CHANGE_MIN_PREV_DAYS = 3
 WORKFORCE_NOTE_PCT = 0.15
 #: Gate and log headcount "agree" within this many workers or this share.
 AGREE_WORKERS = 1
@@ -208,7 +215,7 @@ def floors_label(floors: Iterable[int]) -> str:
         return f"floor {fs[0]}"
     if fs == list(range(fs[0], fs[-1] + 1)):
         return f"floors {fs[0]}–{fs[-1]}"
-    return "floors " + ", ".join(str(f) for f in fs)
+    return "floors " + ", ".join(progress_stages.floor_runs(fs))
 
 
 def _clean_work(text: Any) -> str:
@@ -251,7 +258,8 @@ waterproofing windows doors painting taping spackle flooring tile layout inspect
 #: never "corrected".
 _REAL_WORDS = frozenset("""wide wipe wise wine wore tile pile pale pole pose post poor door fire hire tire core care
 bore base case cast cost last list lift loft soft roof room tube tune cube dust just must rust bust beam beams team
-seam seat heat head load road lead leak lean mean meat neat wall well will wind wing wood wool word work worn""".split())
+seam seat heat head load road lead leak lean mean meat neat wall well will wind wing wood wool word work worn
+rain rains main mains""".split())      # "Rain" on a rain day's log was printed as "Drain" (found on demo data, 2026-11-23)
 
 
 def spelling_fixes(texts: Iterable[str]) -> Dict[str, str]:
@@ -350,6 +358,7 @@ def _log_activities(logs: Iterable[dict], start: date, end: date) -> List[Dict[s
             out.append({"date": d, "company": company, "log": f"{lg.get('_id') or d}:{slot}",
                         "log_id": str(lg.get("_id") or ""), "key": key,
                         "trade": str(a.get("trade") or "").strip(), "workers": workers, "work": work,
+                        "work_trades": [str(t) for t in (a.get("work_trades") or []) if t],
                         "where": where, "floors": floors_in(where) or floors_in(a.get("work_description")),
                         "photos": [p for p in (a.get("photos") or []) if isinstance(p, dict)],
                         "amended": amended})
@@ -507,7 +516,12 @@ def _sub_rows(win: Dict[str, Any], prev: Dict[str, Any], canon_names: Dict[str, 
 # ── THE WORK: BY TRADE AND FLOOR, AGAINST THE PREVIOUS PERIOD ────────────────
 
 _PHRASE_SPLIT = re.compile(r"\s*(?:,|;|\s\+\s|\s&\s|\band\b)\s*", re.IGNORECASE)
-_PHRASE_NOISE = frozenset({"install", "installation", "installing", "installed", "work", "works", "the", "of"})
+_PHRASE_NOISE = frozenset({"install", "installation", "installing", "installed", "work", "works", "the", "of",
+                           # "Electrical rough-in" and "Electrical rough-in complete" are one activity on two days
+                           "complete", "completed", "done", "finished"})
+
+
+_DONE_WORD = re.compile(r"\b(?:complete|completed|done|finished)\b", re.I)
 
 
 def work_phrases(text: Any) -> List[str]:
@@ -544,6 +558,13 @@ def lc_first(text: str) -> str:
     return text if (len(first) > 1 and first[:2].isupper()) else text[:1].lower() + text[1:]
 
 
+#: A work line that says where it is ("Roof MEP", "Rooftop unit", "Stucco outer
+#: bldg") is not also on the crew row's floors: the row's floors belong to the
+#: row, and a row naming three activities printed "Roof MEP — floors 1–4".
+_NAMES_ITS_PLACE = re.compile(
+    r"\b(?:roof\w*|bulkhead|cellar|basement|exterior|outer\s+(?:bldg|building|wall)|facade|yard|sidewalk)\b", re.I)
+
+
 def _work(cur: List[Dict[str, Any]], prev: List[Dict[str, Any]], canon: Dict[str, str],
           subs: List[Dict[str, Any]], comparable: bool = True) -> List[Dict[str, Any]]:
     """What each sub reported doing, in a few lines: one line per ACTIVITY
@@ -577,20 +598,24 @@ def _work(cur: List[Dict[str, Any]], prev: List[Dict[str, Any]], canon: Dict[str
         shown: Dict[str, str] = {}
         for k, ph, a in expand(sorted(mine, key=lambda x: x["date"])):
             by_work[k].append(a)
-            shown.setdefault(k, ph)
+            # one activity, worded "… complete" on some days and not on others: the line covers all of
+            # its floors, so it does not say "complete" (the progress page says where it is)
+            if k not in shown:
+                shown[k] = ph
+            elif bool(_DONE_WORD.search(ph)) != bool(_DONE_WORD.search(shown[k])):
+                shown[k] = " ".join(_DONE_WORD.sub("", shown[k]).split()).strip(" ,;-") or shown[k]
         items = []
         for k, rows in by_work.items():
-            floors = sorted({f for a in rows for f in a["floors"]})
-            places = Counter(a["where"] for a in rows if a["where"] and not a["floors"])
+            floors = [] if _NAMES_ITS_PLACE.search(shown[k]) else sorted({f for a in rows for f in a["floors"]})
+            places = Counter(a["where"] for a in rows
+                             if a["where"] and not a["floors"] and not _NAMES_ITS_PLACE.search(shown[k]))
             seen_before = k in before_floors
             new_floors = sorted(set(floors) - before_floors.get(k, set()))
             installs = not any(w in f"{s.get('trade') or ''} {s.get('name') or ''}".lower() for w in _NON_INSTALL)
             status = ("reported" if not comparable else
                       "advanced" if installs and seen_before and new_floors and floors else
                       "continued" if seen_before else "reported")
-            fam_sub, fam_work = trade_family(s.get("trade"), s.get("name")), trade_family(shown[k])
             items.append({"work": shown[k], "floors": floors,
-                          "trade_mismatch": bool(fam_sub and fam_work and fam_sub != fam_work),
                           "place": floors_label(floors) or (places.most_common(1)[0][0][:60] if places else ""),
                           "first": rows[0]["date"], "last": rows[-1]["date"], "days": len({a["date"] for a in rows}),
                           "status": status, "new_floors": new_floors if seen_before else [],
@@ -667,7 +692,9 @@ def photo_candidates(acts: List[Dict[str, Any]], start: date, end: date,
             if key:
                 out.append({"key": key, "date": a["date"], "sub": a["company"], "trade": a["trade"],
                             "where": place, "words": work_line(a["work"] or a["trade"], place),
-                            "work": a["work"], "log_id": a["log_id"], "source": "daily log", "photo": p})
+                            "work": a["work"], "log_id": a["log_id"], "source": "daily log", "photo": p,
+                            "families": list(dict.fromkeys(f for f, _ph in progress_stages.families_of(a))),
+                            "floors": list(a["floors"])})
     seen, uniq = set(), []
     for c in sorted(out, key=lambda c: (c["date"], c["key"])):
         if c["key"] not in seen:
@@ -791,35 +818,99 @@ WORK_CAPTION = {"framing": "Framing in place", "plumbing": "Plumbing installed",
                 "facade": "Facade work", "other": "Installed work", "none": "Installed work"}
 
 
+#: The kinds of work (lib/progress_stages) a vision `work` answer can show: it
+#: tells studs from pipe but not sheetrock from taping, so "framing" covers
+#: everything built in a wall.
+VISION_FAMILIES = {
+    "framing": {"framing", "drywall", "taping", "painting", "insulation"},
+    "plumbing": {"plumbing", "plumbing_finish", "sprinkler", "sprinkler_finish"},
+    "electrical": {"electrical", "electrical_finish", "low_voltage", "low_voltage_finish"},
+    "hvac": {"hvac", "hvac_finish"}, "stairs": {"steel"},
+    # underlayment and self-levelling read as concrete; exterior work is shot from the scaffold
+    "concrete": {"concrete", "excavation", "flooring"}, "masonry": {"facade"},
+    "facade": {"facade", "windows", "roofing"}, "demolition": {"demolition"},
+    "scaffolding": {"facade", "windows", "roofing"}}
+#: What the photograph shows, in FIXED words, by the kind of work it is filed
+#: under -- printed only when the vision model saw that kind of work.
+FAMILY_CAPTION = {"framing": "Framing in place", "drywall": "Drywall / sheetrock", "taping": "Taping & compound",
+                  "painting": "Painting", "insulation": "Insulation installed", "plumbing": "Plumbing installed",
+                  "plumbing_finish": "Plumbing fixtures", "electrical": "Electrical work installed",
+                  "electrical_finish": "Electrical finish", "low_voltage": "Low-voltage work installed",
+                  "hvac": "Ductwork installed", "hvac_finish": "HVAC finish", "sprinkler": "Sprinkler piping",
+                  "flooring": "Flooring / tile", "steel": "Stair installed", "concrete": "Concrete work",
+                  "excavation": "Excavation / foundations", "facade": "Facade work", "windows": "Windows",
+                  "roofing": "Roofing", "demolition": "Demolition work"}
+
+
+def photo_family(c: Dict[str, Any], v: Dict[str, Any]) -> str:
+    """The kind of work a photo is filed under: the one its log line names; of
+    several ("Ceiling drops, interior framing, sheet rack"), the one the
+    vision model saw, else the first. '' when the line names none."""
+    fams = _line_families(c)           # without its line's work: the crew's trade
+    if not fams:
+        return ""
+    seen = VISION_FAMILIES.get(str(v.get("work") or "none"))
+    if seen:
+        for f in fams:
+            if f in seen:
+                return f
+    return fams[0]
+
+
+#: What the vision model can tell apart from wall work without doubt: a stair,
+#: a slab, a scaffold, a facade. A photo of one of these filed under a line that
+#: names none of them is someone else's work (an audit found a stair under a
+#: plumber's line).
+DISTINCT_SIGHTS = ("stairs", "concrete", "scaffolding", "demolition", "facade", "masonry")
+
+
+def _line_families(c: Dict[str, Any]) -> List[str]:
+    fams = list(c.get("families") or [])
+    if not fams:
+        crew = progress_stages.crew_family(c.get("trade"), c.get("sub"))
+        fams = [crew] if crew else []
+    return fams
+
+
 def _consistent(c: Dict[str, Any], v: Dict[str, Any]) -> bool:
-    """A photo is the sub's evidence only if what it shows is that sub's kind
-    of work: a plumber's log with a photo of a stair is not plumbing progress,
-    and a crew that installs nothing has no installed-work photo. Unknown on
-    either side is not a contradiction."""
+    """A photo is the sub's evidence unless the crew installs nothing (a cleaning
+    crew was credited with a framing photo on the first real 588 report) or
+    the model clearly SEES a different, unmistakable kind of work
+    (DISTINCT_SIGHTS) than anything the photo's log line names.
+
+    NO VETO OVER WALL WORK (operator ruling 2026-11-18, "very little photos").
+    The old rule dropped a photo whenever the model's one-word trade differed
+    from the sub's: on the Nov 4-17 588 report that removed 38 photographs,
+    most of them an electrician's or plumber's work in an open stud wall the
+    model called "framing". Studs, pipe, conduit and duct share a wall; such a
+    photo is kept and only its caption is withheld."""
     label = f"{c.get('trade') or ''} {c.get('sub') or ''}".lower()
     if any(w in label for w in _NON_INSTALL):
         return False
-    sub_fam = trade_family(c.get("trade"), c.get("sub"))
     seen = str(v.get("work") or "none")
-    if not sub_fam or seen in ("none", "other"):
-        return True
-    return seen == sub_fam
+    fams = _line_families(c)
+    if seen in DISTINCT_SIGHTS and fams:
+        return bool(VISION_FAMILIES.get(seen, set()) & set(fams))
+    return True
+
+
+def _floor_order(c: Dict[str, Any]) -> Tuple[int, str]:
+    fl = c.get("floors") or []
+    return (min(fl) if fl else 999, str(c.get("where") or ""))
 
 
 def pick_photos(cands: List[Dict[str, Any]], verdicts: Dict[str, Dict[str, Any]],
                 most: int = MAX_PHOTOS) -> List[Dict[str, Any]]:
-    """Four to eight photographs that show INSTALLED work: only photos vision
-    calls a clear progress shot (never materials, a corridor, people, a
-    document or a blur) whose visible work matches the sub's kind of work,
-    the strongest of each sub first, then the next strongest, never the same
-    sub, day and place twice and never more than two of one sub.
+    """Up to MAX_PER_SUB photographs per sub AND kind of work that show
+    INSTALLED work: only photos vision calls a clear progress shot (never
+    materials, a corridor, people, a document or a blur), spread across the
+    floors the work was filed on and across the period, never the same sub,
+    work, day and place twice.
 
-    THE CAPTION IS WHAT THE PHOTO SHOWS, in FIXED WORDS by the kind of work the
-    model sees (WORK_CAPTION), not the log's words for the activity row it was
-    attached to (an audit found a stair photographed under a plumber's log
-    line) and not the model's free text (the first real report read "wooden
-    stairs" for a steel stair). The sub, date and place are as the log filed
-    them.
+    THE CAPTION IS WHAT THE PHOTO SHOWS, in FIXED WORDS (FAMILY_CAPTION), and
+    only when the vision model saw that kind of work (VISION_FAMILIES) -- not
+    the model's free text (the first real report read "wooden stairs" for a
+    steel stair). The sub, date and place are as the log filed them.
 
     NO BEFORE / AFTER: nothing checks that two photos show the same place."""
     good = []
@@ -829,28 +920,37 @@ def pick_photos(cands: List[Dict[str, Any]], verdicts: Dict[str, Dict[str, Any]]
         v = verdicts.get(c["key"]) or {}
         if (v.get("ok") and v.get("kind", "progress") == "progress" and _consistent(c, v)
                 and float(v.get("score") or 0) >= MIN_SCORE):
-            good.append({**c, "score": float(v.get("score") or 0),
-                         "caption": WORK_CAPTION.get(str(v.get("work") or "none"), WORK_CAPTION["none"]),
+            fam = photo_family(c, v)
+            seen = VISION_FAMILIES.get(str(v.get("work") or "none"))
+            good.append({**c, "score": float(v.get("score") or 0), "family": fam,
+                         "family_label": progress_stages.LABEL.get(fam, ""),
+                         "caption": FAMILY_CAPTION.get(fam, "") if fam and seen and fam in seen else "",
                          "work": str(v.get("work") or "none")})
-    by_sub: Dict[str, List[dict]] = defaultdict(list)
+    by_group: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for c in good:
-        by_sub[company_key(c["sub"]) or c["sub"]].append(c)
+        by_group[(company_key(c["sub"]) or c["sub"], c["family"])].append(c)
     chosen: List[dict] = []
-    for _, group in sorted(by_sub.items()):
-        # A ROW THAT READS AS PROGRESS: the qualifying photographs in date order,
-        # cut into as many equal stretches as the row has places, the strongest
-        # photograph of each stretch -- never two of one sub, day and place.
-        group = sorted(group, key=lambda c: (str(c["date"]), c["key"]))
-        n = min(MAX_PER_SUB, len(group))
-        row: List[dict] = []
-        for i in range(n):
-            lo, hi = i * len(group) // n, (i + 1) * len(group) // n
-            for c in sorted(group[lo:hi], key=lambda c: (-c["score"], str(c["date"]))):
-                if any(x["date"] == c["date"] and x["where"] == c["where"] for x in row):
-                    continue
-                row.append(c)
-                break
-        chosen += row
+    for _, group in sorted(by_group.items()):
+        # One per sub, work, day and place: the strongest of each.
+        best: Dict[Tuple[str, str], dict] = {}
+        for c in sorted(group, key=lambda c: (-c["score"], str(c["date"]), c["key"])):
+            best.setdefault((str(c["date"]), str(c["where"])), c)
+        # SPREAD OVER THE FLOORS, THEN THE PERIOD: the places in floor order take
+        # turns, each giving its photographs evenly spaced in time.
+        places: Dict[str, List[dict]] = defaultdict(list)
+        for c in sorted(best.values(), key=lambda c: (str(c["date"]), c["key"])):
+            places[str(c["where"])].append(c)
+        order = sorted(places, key=lambda w: _floor_order(places[w][0]))
+        quota = {w: 0 for w in order}
+        left = min(MAX_PER_SUB, sum(len(v) for v in places.values()))
+        while left:
+            for w in order:
+                if left and quota[w] < len(places[w]):
+                    quota[w] += 1
+                    left -= 1
+        for w in order:
+            if quota[w]:
+                chosen += _spread(places[w], quota[w])
     if len(chosen) > most:                 # the page budget: the weakest go first
         chosen = sorted(chosen, key=lambda c: -c["score"])[:most]
     chosen.sort(key=lambda c: (c["date"], c["sub"]))
@@ -860,20 +960,32 @@ def pick_photos(cands: List[Dict[str, Any]], verdicts: Dict[str, Dict[str, Any]]
 # ── COMING UP ────────────────────────────────────────────────────────────────
 
 def coming_up(events: Iterable[dict], end: date, plan: Optional[Dict[str, Any]],
-              regulatory: Dict[str, Any]) -> List[Dict[str, Any]]:
+              regulatory: Dict[str, Any], today: Optional[date] = None) -> List[Dict[str, Any]]:
     """What is dated and next, from records with their own date: the city's
     hearing and permit dates, permits that expire, and the schedule's
     upcoming milestones. NOT from chat: a date a model read out of a message
     is a guess an owner would take for a commitment.
 
     The window is anchored on the period's LAST DAY, not on today, so a
-    report for last month shows what was upcoming then."""
+    report for last month shows what was upcoming then. A period that has
+    NOT ENDED when the report is prepared ("November", asked on the 18th) is
+    anchored on the day it was prepared: anchored on the 30th it left out
+    everything dated the 19th to the 30th, the dates nearest the reader."""
+    if today is not None and today < end:
+        end = today
     horizon = end + timedelta(days=UPCOMING_DAYS)
     out: List[Dict[str, Any]] = []
     for e in events:
         if str(e.get("source") or "city") != "city" or e.get("status") in ("cancelled", "dismissed"):
             continue
         d = base._d(e.get("date"))
+        # A report for a past period is prepared from today's rows: an event
+        # LeveLog first recorded AFTER the anchor day (a hearing for a
+        # violation issued later) was not upcoming then, and its record is in
+        # neither the regulatory table nor the evidence index of this report.
+        seen_on = att.local_day(e["created_at"]) if isinstance(e.get("created_at"), datetime) else base._d(e.get("created_at"))
+        if seen_on and seen_on > end:
+            continue
         if d and end < d <= horizon:
             out.append({"date": d, "what": base.no_phone(e.get("title")), "src": "R",
                         "kind": str(e.get("kind") or "")})
@@ -888,9 +1000,13 @@ def coming_up(events: Iterable[dict], end: date, plan: Optional[Dict[str, Any]],
         dup = bool(num) and any(o["date"] == p["expires"] and num in str(o["what"]).upper() for o in out)
         if p["expires"] and p["expires"] <= horizon and (p["expires"], what) not in seen and not dup:
             out.append({"date": p["expires"], "what": what, "src": "R", "kind": "permit_expiration"})
-    for m in (plan or {}).get("milestones", {}).get("upcoming") or []:
+    ms = (plan or {}).get("milestones", {})
+    # a milestone the file dates between the day the report was prepared and
+    # the period's last day is upcoming too (it sits in `unconfirmed`)
+    for m in list(ms.get("upcoming") or []) + [m for m in ms.get("unconfirmed") or []
+                                               if (base._d(m.get("date")) or end) > end]:
         d = base._d(m.get("date")) or base._d(m.get("current_finish")) or base._d(m.get("baseline_finish"))
-        if d:
+        if d and d <= horizon:
             out.append({"date": d, "what": f"Milestone: {m.get('name')}", "src": "S", "kind": "milestone"})
     out.sort(key=lambda x: (x["date"], x["what"]))
     return out[:8]
@@ -937,7 +1053,8 @@ def compute(*, job: str, address: str, gc: str, start: date, end: date, now: dat
             dob_rows: Iterable[dict] = (), dot_rows: Iterable[dict] = (),
             events: Iterable[dict] = (), schedule: Optional[Dict[str, Any]] = None,
             schedule_meta: Optional[Dict[str, Any]] = None, financials: Optional[Dict[str, Any]] = None, sync: Optional[Dict[str, Any]] = None,
-            first_activity: Optional[date] = None, project_bins: Iterable[Any] = (), **_ignored: Any) -> Dict[str, Any]:
+            first_activity: Optional[date] = None, project_bins: Iterable[Any] = (),
+            history: Iterable[dict] = (), **_ignored: Any) -> Dict[str, Any]:
     """Everything of one job's report for [start, end], from its rows.
 
     `checkins` and `logbooks` span the period AND the previous period of the
@@ -987,10 +1104,28 @@ def compute(*, job: str, address: str, gc: str, start: date, end: date, now: dat
         except Exception:                      # a schedule that cannot be read is no schedule
             plan = None
     insp = inspections(logs, start, end)
+    # THE PROGRESS BOARD reads the job's whole filed history to the end of the
+    # period (`history`, chain heads the server picked); without it, the
+    # period and the previous one.
+    hist = effective_logs(history)["items"] if history else logs
+    # THE FLOORS IT IS COUNTED OVER. The report is not told how many floors the
+    # job has. With a confirmed, usable schedule, the floors its activities
+    # name ("Concrete floor 22", "Ductwork floors 9-16") are counted too, so a
+    # trade on 17 floors of a 22-floor schedule is not "of 17". Without one,
+    # only the floors a filed log has named, and the report says so.
+    plan_floors: List[int] = []
+    if plan and plan.get("usable"):
+        plan_floors = sorted({f for a in (schedule or {}).get("activities") or []
+                              for f in progress_stages.floors_of_text(a.get("name"))})
+    board = progress_stages.build(_log_activities(hist, date(1900, 1, 1), end), end=end, period_start=start,
+                                  plan_floors=plan_floors)
     rep: Dict[str, Any] = {
         "engine": ENGINE_VERSION, "kind": kind or "custom",
         "job": job_title(job), "job_full": job, "address": address, "gc": gc,
         "start": start, "end": end, "today": today, "generated": now, "length": length,
+        # the last day the records can cover: the period's end, or the day the
+        # report was prepared when the period has not ended yet
+        "through": last, "in_progress": last < end,
         "prev_start": prev_start, "prev_end": prev_end, "grain": grain,
         "period": base.period_label(start, end), "period_short": short_period(start, end, now),
         "subs": subs, "work": work, "floor_matrix": _floor_matrix(cur_acts, prev_acts, canon, subs),
@@ -999,9 +1134,13 @@ def compute(*, job: str, address: str, gc: str, start: date, end: date, now: dat
                  "series": series(cur["totals"], cur["worked"], start, end, grain),
                  "prev_series": series(prv["totals"], prv["worked"], prev_start, prev_end, grain),
                  "basis": report_calendar.BASIS_NOTE,
-                 "holidays": report_calendar.holiday_names(start, last)},
+                 # a holiday before the job's first day was never a working day of this job: not named
+                 "holidays": report_calendar.holiday_names(max(start, first_activity) if first_activity else start,
+                                                           last, worked=cur["worked"])},
         "prev": {**prev_stats, "possible": len(prev_possible), "worked": len(prv["worked"])},
-        "regulatory": reg, "inspections": insp, "schedule": plan, "financials": _financials(financials),
+        "regulatory": reg, "inspections": insp, "schedule": plan, "progress": board,
+        # Ruled 2026-11-18: no financial card or section (nothing collects the figures).
+        "financials": None,
         "photo_candidates": photo_candidates(cur_acts, start, end), "photos": [],
         "log_set": {"filed": len([lg for lg in logs if start <= (base._d(lg.get("date")) or start) <= end]),
                     "amended": [d for d in log_set["amended"] if d and start <= d <= end],
@@ -1015,7 +1154,7 @@ def compute(*, job: str, address: str, gc: str, start: date, end: date, now: dat
                          "last": max((d for d, e in s["days"].items() if e["count"] > 0), default=None)}
                         for k, s in prv["per"].items() if any(e["count"] > 0 for e in s["days"].values())]
     rep["mobilization"] = mobilization(rep)
-    rep["upcoming"] = coming_up(list(events), end, plan, reg)
+    rep["upcoming"] = coming_up(list(events), end, plan, reg, today=today)
     rep["risks"] = risks(rep)
     rep["status"] = status(rep)
     rep["changes"] = changes(rep)
@@ -1062,7 +1201,10 @@ def mobilization(rep: Dict[str, Any]) -> Dict[str, Any]:
             out["new"].append({"name": s["name"], "first": s["first"], "avg": s["avg"]})
         else:
             delta = s["avg"] - s["prev_avg"]
-            if abs(delta) >= CHANGE_WORKERS and abs(delta) >= CHANGE_PCT * max(s["prev_avg"], 1):
+            # A crew seen for a day or two last period has no size to compare
+            # against ("decreased to 4.3 from 9": the 9 was one day).
+            if (s["prev_days"] >= CHANGE_MIN_PREV_DAYS and abs(delta) >= CHANGE_WORKERS
+                    and abs(delta) >= CHANGE_PCT * max(s["prev_avg"], 1)):
                 out["changed"].append({"name": s["name"], "avg": s["avg"], "prev_avg": s["prev_avg"],
                                        "direction": "up" if delta > 0 else "down"})
     return out
@@ -1083,7 +1225,7 @@ def changes(rep: Dict[str, Any]) -> List[Dict[str, Any]]:
     new_issues = [r for r in reg["issued"] if r["type"] in report_regulatory.OPEN_TYPES]
     if new_issues:
         out.append({"src": "R", "refs": [r["id"] for r in new_issues[:3]],
-                    "text": f"{_n(len(new_issues), 'new DOB/DOT violation or order')} issued: "
+                    "text": f"{_n(len(new_issues), 'new DOB/DOT record')} issued: "
                     + _join([f"{r['kind']} {r['number']}".strip() for r in new_issues[:3]]) + "."})
     resolved = [r for r in reg["changed"] if r["closed"] and r["type"] in report_regulatory.OPEN_TYPES
                 and r["id"] not in {x["id"] for x in reg["swo_lifted"]}]
@@ -1111,11 +1253,24 @@ def changes(rep: Dict[str, Any]) -> List[Dict[str, Any]]:
     for m in mob["changed"][:2]:
         out.append({"src": "G", "text": f"{m['name']} crew {'increased' if m['direction'] == 'up' else 'decreased'} "
                     f"to an average of {m['avg']:g} from {m['prev_avg']:g}."})
-    adv = [(w["name"], i) for w in rep["work"] for i in w["items"]
-           if i["status"] == "advanced" and not i.get("trade_mismatch")]
-    for name, i in adv[:3]:
-        out.append({"src": "L", "text": f"{name}: {lc_first(i['work'])} advanced to {floors_label(i['new_floors'])}."})
     return out[:6]
+
+
+def _failed_words(insp: Dict[str, Any], most: int = 3) -> str:
+    """"Fall protection (Nov 2), Perimeter fence (Nov 6) and 7 more": the list
+    never reads as complete when it is not."""
+    named = sorted({f"{f['item']} ({_day(f['date'])})" for f in insp["failed_items"]})[:most]
+    more = insp["failed"] - len(named)
+    return _join(named[:-1] + [named[-1]]) if more <= 0 else ", ".join(named) + f" and {more} more"
+
+
+def schedule_date_words(plan: Dict[str, Any]) -> str:
+    """How a schedule's data date stands against the period, in words, or ""
+    when it is inside it: a file NEWER than the period reports a later status."""
+    n = plan.get("after_period_days") or 0
+    if n > 0 and plan.get("as_of"):
+        return f"{_n(n, 'day')} after this period ended; its counts and forecast are as of that date"
+    return ""
 
 
 def risks(rep: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1136,7 +1291,7 @@ def risks(rep: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "text": f"{_n(len(opens), 'DOB/DOT violation or complaint', 'DOB/DOT violations or complaints')} open: "
                     + _join([f"{r['kind']} {r['number']}".strip() for r in opens[:3]])
                     + (f" and {len(opens) - 3} more" if len(opens) > 3 else "") + "."})
-    soon = [p for p in reg["expiring"] if p["expires"] and (p["expires"] - rep["end"]).days <= 30]
+    soon = [p for p in reg["expiring"] if p["expires"] and (p["expires"] - rep.get("through", rep["end"])).days <= 30]
     if soon:
         out.append({"level": "watch", "src": "R", "ref": ",".join(p["id"] for p in soon[:5]),
                     "refs": [p["id"] for p in soon[:3]],
@@ -1147,7 +1302,7 @@ def risks(rep: Dict[str, Any]) -> List[Dict[str, Any]]:
     if insp["failed"]:
         out.append({"level": "high", "src": "L", "ref": "",
                     "text": f"{_n(insp['failed'], 'daily inspection item')} recorded as failed in the daily logs: "
-                    + _join(sorted({f"{f['item']} ({_day(f['date'])})" for f in insp["failed_items"]})[:3]) + "."})
+                    + _failed_words(insp) + "."})
     plan = rep["schedule"]
     if plan and plan.get("usable"):
         od = plan["milestones"]["overdue"]
@@ -1177,7 +1332,7 @@ def status(rep: Dict[str, Any]) -> Dict[str, Any]:
     if "critical" in levels:
         label, level = "Needs attention", "critical"
     elif "high" in levels:
-        label, level = "Watch", "high"
+        label, level = "High risk", "high"          # was "Watch" above a risk printed HIGH
     elif levels:
         label, level = "Watch", "watch"
     else:
@@ -1198,7 +1353,9 @@ def overview(rep: Dict[str, Any]) -> List[str]:
     out: List[str] = []
     if site["worked"]:
         s = (f"{_n(len(subs), 'subcontractor')} worked on site on {site['worked']} of {site['possible']} "
-             f"working days, averaging {site['avg']:g} workers a day with a peak of {site['peak']} on "
+             f"working day{'' if site['possible'] == 1 else 's'}"
+             + (f" to {_day(rep['through'])} (the period has not ended)" if rep.get("in_progress") else "")
+             + f", averaging {site['avg']:g} workers a day with a peak of {site['peak']} on "
              f"{_wday(site['peak_day'])}.")
         if prev["days"]:
             delta = site["avg"] - prev["avg"]
@@ -1211,7 +1368,7 @@ def overview(rep: Dict[str, Any]) -> List[str]:
         out.append("No site check-ins or filed crew reports were recorded in this period.")
     lines = []
     for w in rep["work"][:4]:
-        for i in [x for x in w["items"] if not x.get("trade_mismatch")][:1]:
+        for i in w["items"][:1]:
             lines.append(f"{w['name']}: {lc_first(i['work'])}" + (f" on {i['place']}" if i["place"] else ""))
     if lines:
         out.append("Reported work — " + "; ".join(lines) + ".")
@@ -1234,6 +1391,8 @@ def overview(rep: Dict[str, Any]) -> List[str]:
     if plan and plan.get("usable"):
         proj = plan["project"]
         s = f"Schedule — per the project schedule dated {_dayy(plan['as_of'])}"
+        if schedule_date_words(plan):
+            s += f" ({schedule_date_words(plan)})"
         if plan["as_of"] is None:
             s = "Schedule — per the imported project schedule"
         parts = []
@@ -1246,10 +1405,41 @@ def overview(rep: Dict[str, Any]) -> List[str]:
             parts.append(f"forecast finish {_dayy(proj['forecast_finish'])} against an original "
                          f"{_dayy(proj['baseline_finish'])}")
         out.append(s + (": " + _join(parts) if parts else ".") + ("." if parts else ""))
-    else:
-        out.append("Schedule — no confirmed project schedule is on file, so schedule status and "
-                   "completion are not reported.")
+    line = progress_line(rep.get("progress"))
+    if line:
+        out.append(line)
     return out
+
+
+def progress_line(board: Optional[Dict[str, Any]], most: int = 4) -> str:
+    """"Progress — framing in progress on floors 1–4; HVAC / ductwork rough-in
+    appears complete on floors 1–4; ..." for the overview: the kinds of work of
+    this period, their stage in words. The estimates are on the progress page."""
+    if not board or not board.get("trades"):
+        return ""
+    keys = board.get("worked_in_period") or list(board["trades"])
+    bits = []
+    for k in keys[:most]:
+        t = board["trades"][k]
+        by: Dict[str, List[int]] = defaultdict(list)
+        for f, c in t["cells"].items():
+            by[c["stage"]].append(f)
+        words = []
+        if by.get(progress_stages.DONE):
+            words.append(f"appears complete on {progress_stages.floors_words(by[progress_stages.DONE])}")
+        if by.get(progress_stages.ACTIVE):
+            words.append(f"in progress on {progress_stages.floors_words(by[progress_stages.ACTIVE])}")
+        if not words and t.get("elsewhere"):
+            words.append(progress_stages.STAGE_LABEL[t["elsewhere"]["stage"]].lower())
+        if not words and by.get(progress_stages.STARTED):
+            words.append(f"started on {progress_stages.floors_words(by[progress_stages.STARTED])}")
+        if words:
+            bits.append(f"{lc_first(t['label'])} {', '.join(words)}")
+    if not bits:
+        return ""
+    more = len(keys) - min(len(keys), most)
+    tail = f" (and {_n(more, 'more kind of work', 'more kinds of work')} on the progress page)" if more > 0 else ""
+    return "Progress — " + "; ".join(bits) + tail + ", as read from the daily logs."
 
 
 def limitations(rep: Dict[str, Any]) -> List[str]:
@@ -1257,15 +1447,13 @@ def limitations(rep: Dict[str, Any]) -> List[str]:
     short and printed once, at the end."""
     out = []
     if not (rep["schedule"] and rep["schedule"].get("usable")):
-        out.append("No confirmed project schedule is on file: completion percentages, planned-versus-actual "
-                   "progress and milestone status are not reported.")
+        out.append("No project schedule file is on file: planned-versus-actual dates and milestones are not "
+                   "reported.")
     else:
         out.extend(rep["schedule"].get("limitations") or [])
-    if not rep["financials"]:
-        out.append("No confirmed financial data is on file: budget, change-order, cost and draw information "
-                   "is not reported.")
-    out.append("Progress is as reported in the daily logs and site check-ins. It is not independently "
-               "verified, and no percent complete is derived from headcount, log wording or photographs.")
+    out.append("Progress stages and estimates are read from the filed daily logs by the fixed rules on the "
+               "progress page. They are not measured or independently verified on site, and no figure is "
+               "derived from headcount.")
     out.append("Photographs are supplied in the filed daily logs; their location and date are as filed and "
                "are not independently verified.")
     out.append("Internal GC coordination (messages, reminders, punch-list assignments, free-text site "
@@ -1278,11 +1466,6 @@ def data_notes(rep: Dict[str, Any], logs: List[dict], checkins: List[dict], work
     days with no filed log, amended days, gate/log differences."""
     out = []
     site, ls, rc = rep["site"], rep["log_set"], rep["recon"]
-    odd = [(w["name"], i["work"]) for w in rep.get("work") or [] for i in w["items"] if i.get("trade_mismatch")]
-    if odd:
-        out.append("Listed under a sub whose trade does not match the work: "
-                   + "; ".join(f"{n}: {t}" for n, t in odd[:4])
-                   + ". Shown as filed, marked CHECK, and not used in the summary; the daily log may have the wrong company on that line.")
     reg = rep.get("regulatory") or {}
     left = reg.get("excluded") or []
     if left:
@@ -1308,7 +1491,8 @@ def data_notes(rep: Dict[str, Any], logs: List[dict], checkins: List[dict], work
                                                             rep["end"])]
     if site["worked"]:
         missing = [d for d in worked if d not in {base._d(lg.get("date")) for lg in logs}]
-        out.append(f"Daily logs were filed for {ls['filed']} of the {site['worked']} days with site activity"
+        out.append(f"Daily logs were filed for {ls['filed']} of the {site['worked']} "
+                   f"day{'' if site['worked'] == 1 else 's'} with site activity"
                    + (f" (no filed log on {_join([_day(d) for d in missing[:4]])}"
                       + (f" and {len(missing) - 4} more" if len(missing) > 4 else "") + ")." if missing else "."))
     if ls["amended"]:
@@ -1398,7 +1582,8 @@ def whatsapp_message(rep: Dict[str, Any], *, attached: bool = True, link: Option
     lines = [f"{rep['job']} · {rep['period_short']}"]
     site, prev = rep["site"], rep["prev"]
     if site["worked"]:
-        bit = f"- Site: {_n(len(rep['subs']), 'sub')} · {site['worked']} of {site['possible']} days · " \
+        bit = f"- Site: {_n(len(rep['subs']), 'sub')} · {site['worked']} of {site['possible']} " \
+              f"day{'' if site['possible'] == 1 else 's'} · " \
               f"avg {site['avg']:g} workers/day"
         if prev["days"]:
             bit += f" (previous {prev['avg']:g})"
@@ -1407,12 +1592,13 @@ def whatsapp_message(rep: Dict[str, Any], *, attached: bool = True, link: Option
         lines.append("- Site: no check-ins this period")
     work = []
     for w in rep["work"][:3]:
-        good = [x for x in w["items"] if not x.get("trade_mismatch")]
+        good = w["items"]
         if good:
             i = good[0]
             work.append(f"{lc_first(i['work'])}{' ' + i['place'] if i['place'] else ''} ({short_name(w['name'], i['work'])})")
     if work:
-        lines.append("- Work: " + ", ".join(work))
+        more = len([w for w in rep["work"] if w["items"]]) - len(work)
+        lines.append("- Work: " + ", ".join(work) + (f", +{more} more in the report" if more > 0 else ""))
     reg = rep["regulatory"]
     if reg["coverage"]["state"] in ("verified", "partial"):
         if reg["swo_active"]:
@@ -1464,10 +1650,11 @@ def snapshot(rep: Dict[str, Any]) -> Dict[str, Any]:
         return v
     keep = ("engine", "kind", "job", "job_full", "address", "gc", "start", "end", "generated", "length",
             "prev_start", "prev_end", "grain", "subs", "work", "site", "prev", "regulatory", "inspections",
-            "schedule", "financials", "photos", "log_set", "recon", "mobilization", "upcoming", "risks",
+            "schedule", "progress", "photos", "log_set", "recon", "mobilization", "upcoming", "risks",
             "status", "changes", "overview", "limitations", "data_notes", "evidence", "floor_matrix")
     snap = {k: clean(rep.get(k)) for k in keep}
-    snap["photos"] = [{k: clean(v) for k, v in p.items() if k in ("key", "date", "sub", "trade", "where", "caption", "log_id")}
+    snap["photos"] = [{k: clean(v) for k, v in p.items()
+                       if k in ("key", "date", "sub", "trade", "where", "caption", "log_id", "family")}
                       for p in rep.get("photos") or []]
     return snap
 
@@ -1487,11 +1674,14 @@ def photo_review(cands: List[Dict[str, Any]], verdicts: Dict[str, Dict[str, Any]
         elif not v.get("ok"):
             why = f"not installed work ({v.get('kind')})"
         elif not _consistent(c, v):
-            why = f"trade mismatch (sub: {c.get('trade') or c.get('sub')}; photo shows: {v.get('work')})"
+            label = f"{c.get('trade') or ''} {c.get('sub') or ''}".lower()
+            why = (f"crew installs nothing ({c.get('trade') or c.get('sub')})"
+                   if any(w in label for w in _NON_INSTALL) else
+                   f"trade mismatch (line: {', '.join(_line_families(c)) or c.get('trade')}; photo shows: {v.get('work')})")
         elif float(v.get("score") or 0) < MIN_SCORE:
             why = f"score {float(v.get('score') or 0):g} below {MIN_SCORE:g}"
         else:
-            why = "not needed (per-sub / per-day limit or page full)"
+            why = "not needed (per-trade / per-day limit or page full)"
         out.append({"sub": c["sub"], "trade": c.get("trade") or "", "date": c["date"], "where": c.get("where") or "",
                     "kind": v.get("kind"), "work": v.get("work"), "score": float(v.get("score") or 0), "why": why})
     seen, unique = set(), []

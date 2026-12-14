@@ -7,6 +7,9 @@ import { useTheme } from '../context/ThemeContext';
 import { withAlpha } from '../styles/semanticColors';
 import { auraShadow, auraRim } from '../styles/aura';
 import CardSheen from './CardSheen';
+import { PanelSurface, usePressAnim, pressShift } from './SoftPanel';
+import { Animated } from 'react-native';
+import { SOFT_PANEL_DIMS } from './softAssets';
 
 /**
  * A card's caller-supplied style, split between the two views a card is now drawn with. The OUTER view places the card
@@ -77,7 +80,7 @@ const LIGHT_GRADIENT = [
 /* ═══════════════════════════════════════════════════════════════════════════════
    GlassCard
    ═══════════════════════════════════════════════════════════════════════════════ */
-export const GlassCard = ({
+const LegacyGlassCard = ({
   children,
   style,
   contentStyle,
@@ -166,10 +169,195 @@ export const GlassCard = ({
   );
 };
 
+
+/* The card surface is now soft silicone (SoftPanel.jsx): a raised, stretchable image behind the content. Dialogs
+   (variant="modal") keep the frosted look: they float over a dimmed page, not on the paper. A caller's tint
+   (backgroundColor / borderColor, e.g. the attention cards) is painted on the content layer, inside the rounded edge. */
+const TINT_KEYS = ['backgroundColor', 'borderColor', 'borderWidth'];
+function splitTint(inner, colors) {
+  const rest = {}; const tint = {}; const inside = {};
+  // `overflow` is dropped: the soft surface draws its shadow outside the card, and a clip would cut it off.
+  // Side borders (a severity stripe down the left edge, a top rule) are kept but move to the CONTENT layer, which is
+  // rounded and clipped: drawn on the outer wrapper they float above or beside the soft surface as a stray straight
+  // line. Radii are dropped (the surface sets its own).
+  Object.keys(inner).forEach((k) => {
+    if (k === 'overflow') return;
+    if (k.startsWith('border') && k.includes('Radius')) return;
+    // `gap` was always meant to space what is INSIDE the card, but a caller's style lands on the wrapper, which holds a
+    // single child, so it never did anything and everything in the card sat touching. It now goes to the content layer.
+    if (k === 'gap' || k === 'rowGap' || k === 'columnGap') { inside[k] = inner[k]; return; }
+    (k.startsWith('border') || k === 'backgroundColor' ? tint : rest)[k] = inner[k];
+  });
+  // The old glass fill and hairline border are what a card used to BE. Callers still pass them (a row's own style
+  // often carries the glass tokens), and on a soft surface they draw as a thin frame around the card. Only a
+  // deliberate tint (attention, warning...) is kept.
+  const g = colors && colors.glass;
+  if (g) {
+    if (tint.backgroundColor === g.background || tint.backgroundColor === g.backgroundHover) delete tint.backgroundColor;
+    ['borderColor', 'borderTopColor', 'borderBottomColor', 'borderLeftColor', 'borderRightColor'].forEach((ck) => {
+      if (tint[ck] === g.border || tint[ck] === g.borderHover) {
+        delete tint[ck];
+        delete tint[ck.replace('Color', 'Width')];
+      }
+    });
+  }
+  return { rest, tint, inside };
+}
+
+export const GlassCard = (props) => {
+  const { themeForced } = useTheme();
+  // dialogs keep the frosted look; so does the site tablet (see below)
+  return (props.variant === 'modal' || themeForced) ? <LegacyGlassCard {...props} /> : <SoftGlassCard {...props} />;
+};
+
+// Props a screen puts on a pressable card that belong to the pressable itself, not the card's look.
+const PASS_THROUGH = [
+  'accessibilityRole', 'accessibilityLabel', 'accessibilityHint', 'accessibilityState', 'accessible',
+  'testID', 'hitSlop', 'onLongPress', 'delayLongPress', 'disabled', 'nativeID',
+];
+function passThrough(props) {
+  const out = {};
+  PASS_THROUGH.forEach((k) => { if (props[k] !== undefined) out[k] = props[k]; });
+  return out;
+}
+
+const SoftGlassCard = (props) => {
+  const { children, style, contentStyle, onPress, hoverEffect = true, selected } = props;
+  const { colors: themeColors } = useTheme();
+  const [isHovered, setIsHovered] = useState(false);
+  const [pressed, setPressed] = useState(false);
+  const { outer, inner } = splitCardStyle(style);
+  const { rest, tint, inside } = splitTint(inner, themeColors);
+  const CardWrapper = onPress ? Pressable : View;
+  const cardProps = onPress
+    ? { onPress, onHoverIn: () => setIsHovered(true), onHoverOut: () => setIsHovered(false), onPressIn: () => setPressed(true), onPressOut: () => setPressed(false) }
+    : { onMouseEnter: () => hoverEffect && setIsHovered(true), onMouseLeave: () => hoverEffect && setIsHovered(false) };
+  const d = SOFT_PANEL_DIMS.card;
+  // A card that cannot be pressed or chosen (a record in a list) is just ONE picture: no pressed or dented copies,
+  // no animation values to drive.
+  const interactive = !!onPress || selected !== undefined;
+  const anim = usePressAnim(pressed, selected, true);
+  return (
+    <CardWrapper
+      {...(onPress ? passThrough(props) : null)}
+      {...cardProps}
+      style={[outer, isHovered && !pressed && hoverEffect && { transform: [{ translateY: -2 }] }]}
+    >
+      <View style={[{ position: 'relative', minHeight: d.min }, rest]}>
+        <PanelSurface kind="card" anim={interactive ? anim : undefined} />
+        <Animated.View style={[softStyles.cardContent, inside, contentStyle, tint, { borderRadius: d.radius }, interactive ? pressShift(anim) : null]}>{children}</Animated.View>
+      </View>
+    </CardWrapper>
+  );
+};
+const softStyles = StyleSheet.create({
+  cardContent: { padding: spacing.md, overflow: 'hidden', position: 'relative' },
+});
+
 /* ═══════════════════════════════════════════════════════════════════════════════
    StatCard
    ═══════════════════════════════════════════════════════════════════════════════ */
-export const StatCard = ({ children, style, onPress }) => {
+const SoftStatCard = ({ children, style, onPress, selected }) => {
+  const [isHovered, setIsHovered] = useState(false);
+  const [pressed, setPressed] = useState(false);
+  const CardWrapper = onPress ? Pressable : View;
+  const cardProps = onPress
+    ? { onPress, onHoverIn: () => setIsHovered(true), onHoverOut: () => setIsHovered(false), onPressIn: () => setPressed(true), onPressOut: () => setPressed(false) }
+    : { onMouseEnter: () => setIsHovered(true), onMouseLeave: () => setIsHovered(false) };
+  const { colors: themeColors } = useTheme();
+  const { outer, inner } = splitCardStyle(style);
+  const { rest, tint, inside } = splitTint(inner, themeColors);
+  const d = SOFT_PANEL_DIMS.card;
+  const interactive = !!onPress || selected !== undefined;
+  const anim = usePressAnim(pressed, selected, true);
+  return (
+    <CardWrapper {...cardProps} style={[outer, isHovered && !pressed && { transform: [{ translateY: -3 }] }]}>
+      <View style={[{ position: 'relative', minHeight: d.min }, rest]}>
+        <PanelSurface kind="card" anim={interactive ? anim : undefined} />
+        <Animated.View style={[{ overflow: 'hidden', position: 'relative', borderRadius: d.radius }, tint, interactive ? pressShift(anim) : null]}>
+          <View style={[softStyles.statPadded, inside]}>{children}</View>
+        </Animated.View>
+      </View>
+    </CardWrapper>
+  );
+};
+softStyles.statPadded = { paddingVertical: spacing.md, paddingHorizontal: spacing.md };
+
+/* ═══════════════════════════════════════════════════════════════════════════════
+   GlassListItem
+   ═══════════════════════════════════════════════════════════════════════════════ */
+const SoftGlassListItem = ({
+  children,
+  title,
+  subtitle,
+  leftIcon,
+  rightIcon,
+  showBorder,
+  style,
+  contentStyle,
+  onPress,
+  disabled,
+  selected,
+}) => {
+  const [isHovered, setIsHovered] = useState(false);
+  const [pressedState, setPressedState] = useState(false);
+  const { colors, isDark } = useTheme();
+  const styles = buildStyles(colors, isDark);
+
+  const defaultContent = (
+    <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+      {leftIcon && <View style={{ marginRight: 12 }}>{leftIcon}</View>}
+      <View style={{ flex: 1 }}>
+        {title && (
+          <Text style={{ color: colors.text.primary, fontSize: 16, fontWeight: '500' }}>
+            {title}
+          </Text>
+        )}
+        {subtitle && (
+          <Text style={{ color: colors.text.muted, fontSize: 13, marginTop: 2 }}>
+            {subtitle}
+          </Text>
+        )}
+      </View>
+      {rightIcon && <View style={{ marginLeft: 12 }}>{rightIcon}</View>}
+    </View>
+  );
+
+  const d = SOFT_PANEL_DIMS.card;
+  const anim = usePressAnim(pressedState, selected, true);
+  const { rest: restStyle, tint: tintStyle, inside: insideStyle } = splitTint(StyleSheet.flatten(style) || {}, colors);
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      onHoverIn={() => setIsHovered(true)}
+      onHoverOut={() => setIsHovered(false)}
+      style={[
+        { position: 'relative', minHeight: d.min },
+        isHovered && !pressedState && { transform: [{ translateY: -2 }] },
+        disabled && styles.listItemDisabled,
+        restStyle,
+      ]}
+      onPressIn={() => setPressedState(true)}
+      onPressOut={() => setPressedState(false)}
+    >
+      <PanelSurface kind="card" anim={anim} />
+      {/* `contentStyle` (optional) overrides the default spacing.lg inset: for
+          dense rows where a 24px inset per side eats the content width. */}
+      <Animated.View style={[styles.listItemContent, insideStyle, contentStyle, tintStyle, { borderRadius: d.radius }, pressShift(anim)]}>
+        {children || defaultContent}
+      </Animated.View>
+    </Pressable>
+  );
+};
+
+/* ═══════════════════════════════════════════════════════════════════════════════
+   THE SITE TABLET KEEPS THE ORIGINAL CARDS.
+   A site device is held to the light theme (the theme's `themeForced`). Its screens were laid out around the original
+   frosted card, and the soft surfaces changed their layout (stretched icon boxes, missing labels), so on a site device
+   every card, stat card and list row is the original one, exactly as before the soft style.
+   ═══════════════════════════════════════════════════════════════════════════════ */
+const LegacyStatCard = ({ children, style, onPress }) => {
   const [isHovered, setIsHovered] = useState(false);
   const { colors, isDark } = useTheme();
   const styles = buildStyles(colors, isDark);
@@ -224,7 +412,7 @@ export const StatCard = ({ children, style, onPress }) => {
 /* ═══════════════════════════════════════════════════════════════════════════════
    GlassListItem
    ═══════════════════════════════════════════════════════════════════════════════ */
-export const GlassListItem = ({
+const LegacyGlassListItem = ({
   children,
   title,
   subtitle,
@@ -295,6 +483,16 @@ export const GlassListItem = ({
       </View>
     </Pressable>
   );
+};
+
+
+export const StatCard = (props) => {
+  const { themeForced } = useTheme();
+  return themeForced ? <LegacyStatCard {...props} /> : <SoftStatCard {...props} />;
+};
+export const GlassListItem = (props) => {
+  const { themeForced } = useTheme();
+  return themeForced ? <LegacyGlassListItem {...props} /> : <SoftGlassListItem {...props} />;
 };
 
 /* ═══════════════════════════════════════════════════════════════════════════════
@@ -382,6 +580,7 @@ function buildStyles(colors, isDark) {
     transition: 'all 0.2s ease',
   },
   listItemContent: {
+    position: 'relative',
     padding: spacing.lg,
     flexDirection: 'row',
     alignItems: 'center',
@@ -389,7 +588,6 @@ function buildStyles(colors, isDark) {
   },
   listItemPressed: {
     opacity: 0.85,
-    transform: [{ scale: 0.99 }],
   },
   listItemDisabled: {
     opacity: 0.5,

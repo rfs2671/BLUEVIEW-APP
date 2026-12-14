@@ -15,7 +15,7 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict, EmailStr, model_validator
-from typing import List, Literal, NamedTuple, Optional, Dict, Any, Tuple
+from typing import List, Literal, NamedTuple, Optional, Dict, Any, Tuple, Union
 from enum import Enum
 import itertools
 import uuid
@@ -108,6 +108,7 @@ from lib import wa_facts  # noqa: E402
 from lib import attendance  # noqa: E402
 from lib import project_report  # noqa: E402
 from lib import progress_report  # noqa: E402
+from lib import photo_search  # noqa: E402
 from lib import report_image  # noqa: E402
 from lib import progress_report_render  # noqa: E402
 from lib import report_regulatory  # noqa: E402
@@ -125,6 +126,7 @@ from lib import dot_summons  # noqa: E402
 from lib import dob_site_bins  # noqa: E402
 from lib import dob_alert_gate  # noqa: E402
 from lib import source_sync  # noqa: E402
+from lib import bis_complaints, bis_violations, complaint_watch  # noqa: E402
 from lib import wa_react  # noqa: E402
 from lib import wa_contact  # noqa: E402
 from lib import wa_welcome  # noqa: E402
@@ -3258,6 +3260,12 @@ class UserCreate(BaseModel):
 class UserLogin(BaseModel):
     email: str
     password: str
+    # THE CLIENT CAN SHOW A COMPANY PICKER. An email may hold one account per
+    # company (Roy, 2026-11-06). When the password matches more than one of
+    # them, a client that sent this gets the picker; one that did not (an app
+    # from before the picker) gets a 409 telling the person to update, never a
+    # token for an account they did not choose.
+    company_picker: bool = False
 
 class UserResponse(BaseModel):
     id: str
@@ -3301,10 +3309,26 @@ class UserResponse(BaseModel):
     # lapsed while nobody opened the screen still reads as expired -- a stored
     # verdict would be the state of the world on the day it was written.
     licence: Optional[Dict[str, Any]] = None
+    # POST /admin/users only: True when the add RESTORED this company's
+    # removed account with the email (same id, history kept) instead of
+    # creating one. Absent everywhere else.
+    restored: Optional[bool] = None
 
 class TokenResponse(BaseModel):
     token: str
     token_type: str = "bearer"
+
+
+class CompanyChoiceResponse(BaseModel):
+    """POST /auth/login when the password matched accounts in several
+    companies. NO SESSION TOKEN: each entry carries a short-lived choice that
+    POST /auth/login/choose exchanges for that account's session."""
+    choose_company: bool = True
+    accounts: List[Dict[str, Any]]
+
+
+class LoginChoiceRequest(BaseModel):
+    choice_token: str
 class UpdateProfileRequest(BaseModel):
     name: Optional[str] = None
     phone: Optional[str] = None
@@ -3865,6 +3889,7 @@ from lib.vision_meter import (  # noqa: E402
     VISION_REFUSAL_CHECK,
     VISION_PUNCH_PHOTO,
     VISION_REPORT_PHOTO,
+    VISION_PHOTO_INDEX,
     VISION_GROUP_PHOTO,
 )
 from lib import plan_extract  # noqa: E402
@@ -7759,8 +7784,8 @@ async def require_operator_404(
     get 404 -- not 403, not 401 -- so the routes do not tell anyone they exist.
 
     THE OPERATOR FLAG IS THE ONLY TEST. `is_platform_operator` (the
-    `is_platform_operator` field no API path can write, or the
-    PLATFORM_OPERATOR_EMAILS bootstrap). Never `role`: "owner" is a retired
+    `is_platform_operator` field no API path can write; since 2026-11-06 never
+    an email match). Never `role`: "owner" is a retired
     role string every self-serve signup used to receive.
 
     THERE IS NO SHADOW MODE. The old `require_platform_operator` logged and let
@@ -8382,44 +8407,94 @@ def assert_role_assignable_by(role, actor) -> str:
 # capability flag on the user document, because a flag is a second place the
 # answer lives and the role string is already the first.
 #
-#   NO SIGNING. A signature is an attestation by a named person in a named
-#   capacity; the PM holds neither a DOB licence nor the competent-person
-#   designation, so there is no capacity for him to sign in. Enforced in
-#   record_signature_event.
-#
-#   DAILY LOGS ARE VIEW-ONLY. He may read a log and append a PHOTOGRAPH to it
-#   -- append_activity_photo already stamps `added_by`, `added_by_name` and
-#   `added_at` on every photo row, which is exactly the record the ruling asks
-#   for -- and he may not create, edit, finalize, amend or delete one.
+#   NO SIGNING, AND DAILY LOGS ARE VIEW-ONLY. Both now follow from the filing
+#   rule below, which names who MAY fill a log in rather than who may not.
 #
 #   NO PROJECT CREATION. POST /projects keeps `get_admin_user`, which does not
 #   admit him. Stated here as well because "cannot create projects" is a rule
 #   about the role and not a property of one route's dependency list.
-ROLES_WITHOUT_SIGNING_AUTHORITY = (ROLE_PM,)
-ROLES_WITH_READ_ONLY_LOGBOOKS = (ROLE_PM,)
+#
+# ── WHO FILLS IN A LOG: THE SUPERINTENDENT AND THE CP, AND NOBODY ELSE ──────
+#
+# OPERATOR RULING, 2026-11-18: "only super should have access [to fill in log
+# books]; sm or pm can only view it and add photos." Confirmed: the
+# superintendent and the CP fill in and sign a log. A Site Manager / PM AT
+# EITHER LEVEL -- "Assigned jobs only" and "Same as admin" -- and a company
+# admin READ a log and ADD PHOTOGRAPHS to it.
+#
+# AN ALLOW-LIST, AND THAT IS THE FIX. The rule used to be a deny-list,
+# `ROLES_WITH_READ_ONLY_LOGBOOKS = (ROLE_PM,)`, which additionally exempted a PM
+# on "Same as admin" (pm_has_full_access). So it held for one population, the
+# assigned-jobs PM, and every other reader the ruling names -- the full PM, the
+# admin -- filed and signed; in production a full-access PM filed a Daily
+# Jobsite Log. A deny-list also files for every role nobody thought to list
+# ("owner", "worker", whatever comes next). This answers yes for two roles.
+#
+# THE SITE DEVICE IS UNCHANGED, deliberately. The ruling is about people. The
+# gate tablet passed this check before and passes it now; what it may actually
+# touch is decided by the gates after this one (project_access_ok on create
+# and signing; user_can_act_on_project, which refuses it, on every by-id
+# write), exactly as before.
+#
+# DELETE IS THE ONE ADMIN EXCEPTION. Removing a log filed in error is an
+# administrative act, not filling one in; a company admin (holds_rank, so not
+# a "Same as admin" PM) keeps it. delete_logbook's own rule -- an admin, or the
+# author -- still decides within the project.
+ROLES_THAT_FILE_LOGBOOKS = (ROLE_SUPERINTENDENT, "cp")
+LOGBOOK_DEVICE_ROLE = "site_device"
 
 
-def refuse_if_logbooks_are_read_only(current_user) -> None:
-    """403 if this role may read a log and not change it.
+def may_file_logbooks(current_user) -> bool:
+    """True for a principal who may fill in, finalize, amend and sign a log."""
+    role = str((current_user or {}).get("role") or "").strip().lower()
+    return role in ROLES_THAT_FILE_LOGBOOKS or role == LOGBOOK_DEVICE_ROLE
 
-    APPLIED AT THE FOUR WRITE GATES, NOT AT THE PROJECT GATE. A Site Manager is
-    assigned to the project precisely so that he CAN see its logs, append a
+
+LOGBOOK_READ_ONLY_DETAIL = (
+    "Logs are filled in and signed by the superintendent or the CP. "
+    "You may read this log and add photographs to it, but may not create, "
+    "edit, sign, finalize or amend one."
+)
+
+
+def refuse_if_logbooks_are_read_only(current_user, *, deleting: bool = False) -> None:
+    """403 unless this principal fills in logs (see ROLES_THAT_FILE_LOGBOOKS).
+
+    APPLIED AT THE WRITE GATES, NOT AT THE PROJECT GATE. A Site Manager or an
+    admin is on the project precisely so that he CAN see its logs, append a
     photograph and receive its alerts; the restriction is on the ACT, so it is
     checked where the act is.
+
+    `deleting=True` is delete_logbook's: a company admin may remove a log
+    filed in error. A PM may not, at either level.
 
     THE PHOTOGRAPH ROUTE MUST NOT CALL THIS. `append_activity_photo` is guarded
     by `_authorize_logbook_view` on a ruling of its own -- anyone who can see
     the log may add a photograph to it -- and it already stamps `added_by`,
     `added_by_name` and `added_at` on the row, which is exactly the record the
-    Site Manager ruling asks for. Adding this refusal there would take away the
-    one write the ruling grants him.
+    ruling asks for. Adding this refusal there would take away the one write
+    the ruling grants a reader.
     """
-    if (str((current_user or {}).get("role") or "").strip().lower() in ROLES_WITH_READ_ONLY_LOGBOOKS
-            and not pm_has_full_access(current_user)):
+    if may_file_logbooks(current_user):
+        return
+    if deleting and holds_rank(current_user, COMPANY_ADMIN_ROLES):
+        return
+    raise HTTPException(status_code=403, detail=LOGBOOK_READ_ONLY_DETAIL)
+
+
+def refuse_if_no_signing_capacity(current_user) -> None:
+    """403 unless this principal may sign a log: the same two roles that file.
+
+    A signature is an attestation by a named person IN A NAMED CAPACITY --
+    "Competent Person", "Construction Superintendent". Neither a Site Manager
+    nor an admin holds one, so `acting_capacity` would have to be invented for
+    him, and an invented capacity on a statutory record is a false statement.
+    """
+    if not may_file_logbooks(current_user):
         raise HTTPException(
             status_code=403,
-            detail="A Site Manager may read a log and add photographs to it, "
-                   "but may not create, edit, finalize, amend or delete one.",
+            detail="Only the superintendent or the CP signs a log. "
+                   "You have no signing capacity on this record.",
         )
 
 
@@ -9133,6 +9208,65 @@ async def run_account_status_startup_migration():
         )
     except Exception as e:
         logger.warning(f"run_account_status_startup_migration failed: {e}")
+
+
+async def run_user_email_index_migration() -> str:
+    """users.email: unique PER COMPANY, no longer unique across companies.
+
+    ROY, 2026-11-06: one email may hold one account in each company. The old
+    rule was the global unique index `email_1`; the new one is
+    USERS_COMPANY_EMAIL_INDEX on (company_id, email), deleted rows included.
+
+    ORDER IS THE SAFETY. The per-company index is built FIRST, and the global
+    one is relaxed only once the per-company one is confirmed present. If the
+    build is refused (E11000: two rows in one company with the same stored
+    email), _ensure_index_resilient flags it in compliance_alerts and
+    FAILED_UNIQUE_INDEX_BUILDS, and `email_1` STAYS UNIQUE: same-email
+    accounts in a second company are then still refused (the writers turn the
+    DuplicateKeyError into a 409), but there is never a moment with no email
+    uniqueness at all.
+
+    That refusal cannot happen while `email_1` is in force: a globally unique
+    email is unique within every company. It can only happen if `email_1`
+    itself was never enforcing.
+
+    `email_1` is recreated NON-unique under the same name, so login's lookup
+    keeps an index and an old container that reboots asks for the same name.
+
+    Returns "per_company", "kept_global" or "error". Never raises: it runs in
+    startup, and a raise there is an outage.
+    """
+    coll = db.users
+    try:
+        await _ensure_index_resilient(
+            coll, keys=[("company_id", 1), ("email", 1)],
+            name=USERS_COMPANY_EMAIL_INDEX, unique=True,
+        )
+        info = await coll.index_information()
+        built = info.get(USERS_COMPANY_EMAIL_INDEX) or {}
+        if not built.get("unique"):
+            logger.error(
+                f"[users-email] {USERS_COMPANY_EMAIL_INDEX} is NOT built; "
+                f"users.email_1 stays globally unique, so one email still "
+                f"cannot hold accounts in two companies.")
+            return "kept_global"
+        legacy = info.get("email_1") or {}
+        if legacy.get("unique"):
+            try:
+                await coll.drop_index("email_1")
+                logger.warning(
+                    "[users-email] dropped the GLOBAL unique users.email_1; "
+                    f"{USERS_COMPANY_EMAIL_INDEX} now enforces one account "
+                    "per email per company.")
+            except Exception as e:
+                # Another container got there first, most likely.
+                logger.info(f"[users-email] drop email_1: {e!r}")
+        await _ensure_index_resilient(coll, keys=[("email", 1)], name="email_1")
+        return "per_company"
+    except Exception as e:
+        logger.warning(f"run_user_email_index_migration failed: {e!r}")
+        return "error"
+
 	
 def get_user_company_id(current_user):
     """Get the company_id from current user"""
@@ -9208,13 +9342,88 @@ PLATFORM_OPERATOR_EMAILS = frozenset(
 )
 
 def is_platform_operator(user: dict) -> bool:
-    """True for the platform operator. Never inferred from `role`."""
+    """True for the platform operator: the DB flag, and nothing else.
+
+    NEVER FROM AN EMAIL MATCH (operator ruling, 2026-11-06). This used to also
+    answer True for any account whose email, lowercased, was in
+    PLATFORM_OPERATOR_EMAILS, while signup's duplicate check was an exact,
+    case-sensitive match. So a public signup as a capitalised copy of the
+    operator's address ("Ops@..." for "ops@...") became a SECOND, distinct
+    account -- and that account was the operator: every require_operator_404
+    route opened for it. A string anyone can type is not a trust anchor.
+
+    The flag is in no field allow-list, so no API path can set it. The one
+    remaining use of PLATFORM_OPERATOR_EMAILS for identity is
+    run_operator_flag_startup_migration, which converts the old bootstrap to
+    the flag exactly once, and only when exactly one account claims the
+    address. Never inferred from `role` either.
+    """
     if not user:
         return False
-    if user.get("is_platform_operator") is True:
-        return True
-    email = (user.get("email") or "").strip().lower()
-    return bool(email) and email in PLATFORM_OPERATOR_EMAILS
+    return user.get("is_platform_operator") is True
+
+
+async def run_operator_flag_startup_migration() -> dict:
+    """THE BOOTSTRAP, CONVERTED TO THE FLAG -- ONCE, AND ONLY WHEN UNAMBIGUOUS.
+
+    Before 2026-11-06 the operator could be recognised by PLATFORM_OPERATOR_EMAILS
+    alone (the seeded operator row carries no flag). is_platform_operator no
+    longer reads the email, so without this the real operator would lose the
+    owner portal on deploy.
+
+    For each address in PLATFORM_OPERATOR_EMAILS: if any live account with that
+    address (any case) already carries the flag, nothing is done. Otherwise, if
+    EXACTLY ONE live account has that address (any case), the flag is set on
+    it. Two or more means a case-variant copy exists -- the signup hole may
+    have been used -- so NOTHING is written and the ids are logged as an
+    error: a human decides which row is the operator. Never raises.
+    """
+    out = {"flagged": [], "ambiguous": {}, "already": []}
+    try:
+        for email in sorted(PLATFORM_OPERATOR_EMAILS):
+            q = {"email": {"$regex": f"(?i)^{re.escape(email)}$"},
+                 "is_deleted": {"$ne": True}}
+            rows = await db.users.find(q, {"_id": 1, "is_platform_operator": 1}).to_list(10)
+            if any(r.get("is_platform_operator") is True for r in rows):
+                out["already"].append(email)
+                continue
+            if len(rows) == 1:
+                await db.users.update_one(
+                    {"_id": rows[0]["_id"]},
+                    {"$set": {"is_platform_operator": True,
+                              "updated_at": datetime.now(timezone.utc)}})
+                out["flagged"].append(str(rows[0]["_id"]))
+                logger.warning(f"[operator] flag set on the one account for a "
+                               f"PLATFORM_OPERATOR_EMAILS address (user {rows[0]['_id']})")
+            elif len(rows) > 1:
+                ids = [str(r["_id"]) for r in rows]
+                out["ambiguous"][email] = ids
+                logger.error(f"[operator] {len(rows)} live accounts share a "
+                             f"PLATFORM_OPERATOR_EMAILS address in different case; "
+                             f"NO flag written. Accounts: {ids}")
+    except Exception as e:
+        logger.error(f"[operator] flag migration failed: {type(e).__name__}: {e!r}")
+    return out
+
+
+async def email_in_use(email, exclude_id=None) -> bool:
+    """Is this address taken by any account, in ANY case, deleted or not?
+
+    Case-insensitive because people treat "Bob@x" and "bob@x" as one address,
+    and deleted rows count because the users.email unique index covers them
+    too (a duplicate there is a 500, not a refusal). `exclude_id` is the
+    account being edited.
+    """
+    e = (email or "").strip()
+    if not e:
+        return False
+    q = {"email": {"$regex": f"(?i)^{re.escape(e)}$"}}
+    if exclude_id is not None:
+        try:
+            q["_id"] = {"$ne": ObjectId(str(exclude_id))}
+        except Exception:
+            q["_id"] = {"$ne": exclude_id}
+    return (await db.users.find_one(q, {"_id": 1})) is not None
 
 
 # ── RANK, WITH THE OPERATOR ALWAYS ADMITTED ─────────────────────────────────
@@ -9278,6 +9487,30 @@ def pm_access_level(user) -> Optional[str]:
 
 def pm_has_full_access(user) -> bool:
     return pm_access_level(user) == PM_ACCESS_FULL
+
+
+def assigned_project_ids(user) -> List[str]:
+    return [str(p) for p in ((user or {}).get("assigned_projects") or [])]
+
+
+def scoped_to_assigned_projects(user) -> bool:
+    """True when this account sees ONLY its assigned projects.
+
+    A PM on "Assigned jobs only", and -- by the operator's ruling of
+    2026-11-12 -- the CP and the superintendent: a super assigned to one job
+    sees that job, not every job his company runs.
+
+    AN UNASSIGNED CP OR SUPERINTENDENT KEEPS THE COMPANY VIEW, deliberately and
+    for now. Scoping an account with an empty list would leave it with no
+    projects at all, mid-shift, and nothing on its screen would say why. The
+    PM is unaffected by this carve-out: his default has always been his list.
+    """
+    role = str((user or {}).get("role") or "").strip().lower()
+    if role == ROLE_PM:
+        return not pm_has_full_access(user)
+    if role in ROLES_SCOPED_TO_ASSIGNED_PROJECTS:
+        return bool(assigned_project_ids(user))
+    return False
 
 
 def pm_scoped_to_assigned(user) -> bool:
@@ -9424,11 +9657,15 @@ def project_access_ok(project: dict, project_id: str, current_user: dict) -> boo
     # write gates that name ROLES_SCOPED_TO_ASSIGNED_PROJECTS. Moving them here
     # would be a real behaviour change on live accounts, and it is a separate
     # decision from creating a role nobody holds.
+    #
+    # THAT DECISION WAS MADE 2026-11-12: the operator ruled that a CP or
+    # superintendent sees his assigned projects only. They now come through
+    # this branch too -- see scoped_to_assigned_projects for the one carve-out
+    # (an account with no assignment at all keeps the company view).
     # A PM on "Assigned jobs only" (the default); one with full access
     # ("Same as admin") takes the company branch below.
-    if (str(current_user.get("role") or "").strip().lower() == ROLE_PM
-            and not pm_has_full_access(current_user)):
-        return str(project_id) in (current_user.get("assigned_projects") or [])
+    if scoped_to_assigned_projects(current_user):
+        return str(project_id) in assigned_project_ids(current_user)
 
     user_company = get_user_company_id(current_user)
     if user_company and str(project.get("company_id") or "") == str(user_company):
@@ -9885,22 +10122,268 @@ async def validate_assignable_projects(actor: dict, project_ids) -> List[str]:
 # =============================================================================
 
 
+# ==================== ONE EMAIL, ONE ACCOUNT PER COMPANY ====================
+#
+# ROY, 2026-11-06: "Same email allowed across companies (one per company).
+# Login with an email that has several accounts shows a company picker. Email
+# stays unique within one company." Accounts belong to a company and each
+# company's admin creates its own, so one person may hold an account at a GC
+# and another at a sub under one address, with nothing shared between them.
+#
+# THE RULE, IN ONE PLACE. Every writer of `users.email` calls
+# `_assert_email_free_in_company` with the company the account will be in
+# AFTER the write. The comparison is trimmed and case-folded, and new writes
+# store the folded form. The database half is USERS_COMPANY_EMAIL_INDEX,
+# built by run_user_email_index_migration; a writer that loses a race to it
+# turns the DuplicateKeyError into the same 409.
+#
+# A SOFT-DELETED ACCOUNT KEEPS ITS EMAIL IN ITS COMPANY. Re-adding a removed
+# person is a restore (owner portal, Deleted items), not a second row. That is
+# what keeps a restore from ever producing two accounts with one email in one
+# company. In any other company a deleted row blocks nothing.
+#
+# NO COMPANY IS ITS OWN BUCKET. A self-serve signup has no company until
+# onboarding makes or joins one: two company-less accounts may not share an
+# email, and joining a company is checked like any other write.
+#
+# NO ADDRESS IS RESERVED FOR THE OPERATOR. The first draft of this change
+# reserved PLATFORM_OPERATOR_EMAILS, because is_platform_operator() admitted
+# by email and one account per company would have let an admin mint the
+# address. Since #962 the operator is the DB flag only, so an account with
+# that address in some company is just an account. `actor` is still taken by
+# the helpers below for callers that pass it; nothing reads it.
+
+USERS_COMPANY_EMAIL_INDEX = "users_company_email_unique"
+
+EMAIL_IN_USE_HERE = (
+    "That email is already used by an account in this company.\n"
+    "Ese correo electrónico ya lo usa una cuenta de esta empresa.")
+EMAIL_HELD_BY_REMOVED_ACCOUNT = (
+    "That email belongs to a removed account in this company. Add the person "
+    "again with that email to restore the account.\n"
+    "Ese correo electrónico pertenece a una cuenta eliminada de esta empresa. "
+    "Agregue a la persona otra vez con ese correo para restaurar la cuenta.")
+EMAIL_IN_USE_NO_COMPANY = (
+    "An account with that email already exists. Sign in instead.\n"
+    "Ya existe una cuenta con ese correo electrónico. Inicie sesión.")
+EMAIL_REQUIRED = "Enter an email address.\nIngrese un correo electrónico."
+
+
+def _email_norm(email) -> str:
+    return str(email or "").strip().lower()
+
+
+def _email_ci(email) -> dict:
+    """A stored email in any case, with stray spaces. Rows written before
+    emails were folded keep the case they were typed in. re.escape: a '+' or
+    '.' in an address is a character, not a pattern."""
+    return {"$regex": f"(?i)^\\s*{re.escape(_email_norm(email))}\\s*$"}
+
+
+def _company_scope(company_id) -> dict:
+    """The rows of one company, or of the no-company bucket."""
+    cid = str(company_id or "").strip()
+    if not cid:
+        return {"$or": [{"company_id": None}, {"company_id": ""}]}
+    ids: list = [cid]
+    if ObjectId.is_valid(cid):
+        ids.append(ObjectId(cid))
+    return {"company_id": {"$in": ids}}
+
+
+async def _email_account_in_company(email, company_id, *, exclude_id=None,
+                                    live_only: bool = False):
+    """The account in `company_id` that already uses this email, or None.
+    Deleted rows count unless `live_only`."""
+    if not _email_norm(email):
+        return None
+    q = {**_company_scope(company_id), "email": _email_ci(email)}
+    if exclude_id is not None:
+        q["_id"] = {"$ne": to_query_id(str(exclude_id))}
+    if live_only:
+        q["is_deleted"] = {"$ne": True}
+    return await db.users.find_one(q, {"_id": 1, "is_deleted": 1})
+
+
+def _email_in_use(company_id, *, removed: bool = False) -> HTTPException:
+    # 400, the status "Email already registered" has always had and the one
+    # email_in_use's callers (#962) answer, so every writer refuses alike.
+    if not str(company_id or "").strip():
+        return HTTPException(status_code=400, detail=EMAIL_IN_USE_NO_COMPANY)
+    return HTTPException(
+        status_code=400,
+        detail=EMAIL_HELD_BY_REMOVED_ACCOUNT if removed else EMAIL_IN_USE_HERE)
+
+
+async def _assert_email_free_in_company(email, company_id, *, actor=None,
+                                        exclude_id=None) -> str:
+    """The folded email, or a 409 when `company_id` (None = no company)
+    already has an account with it, live or deleted. `exclude_id` is the
+    account being edited."""
+    norm = _email_norm(email)
+    if not norm or "@" not in norm:
+        raise HTTPException(status_code=422, detail=EMAIL_REQUIRED)
+    clash = await _email_account_in_company(norm, company_id, exclude_id=exclude_id)
+    if clash:
+        raise _email_in_use(company_id, removed=clash.get("is_deleted") is True)
+    return norm
+
+
+async def _email_free_or_removed(email, company_id, *, actor=None):
+    """For an ADD: (folded email, the removed account to restore or None).
+
+    ROY, 2026-11-06: re-adding a removed person in the same company RESTORES
+    the old account -- same _id, same history, signatures still resolving to
+    it -- rather than refusing. A LIVE account with the email is still a 409.
+    The most recently removed row wins if there is more than one spelling.
+    """
+    norm = _email_norm(email)
+    if not norm or "@" not in norm:
+        raise HTTPException(status_code=422, detail=EMAIL_REQUIRED)
+    if await _email_account_in_company(norm, company_id, live_only=True):
+        raise _email_in_use(company_id)
+    removed = await db.users.find(
+        {**_company_scope(company_id), "email": _email_ci(norm),
+         "is_deleted": True}).to_list(10)
+    if not removed:
+        return norm, None
+    removed.sort(key=lambda u: u.get("deleted_at") or datetime.min.replace(
+        tzinfo=timezone.utc), reverse=True)
+    return norm, removed[0]
+
+
+async def _restore_removed_account(row: dict, fields: dict, by) -> Any:
+    """Un-delete `row` and apply what the add request says.
+
+    KEPT: _id, created_at, registration_source (written once, at creation;
+    test_registration_source holds every other path to that), and every record
+    that points at the id. REPLACED: whatever the add request sets -- role,
+    name, phone, password, projects, status. Fields of a role the account no
+    longer holds (a PM's level, a superintendent's licence, chase escalation)
+    go, as they would on a role change. The deletion stamps go, as on an owner
+    restore. Returns the row's _id.
+    """
+    now = datetime.now(timezone.utc)
+    keep = {"_id", "id", "created_at", "registration_source"}
+    set_ = {k: v for k, v in fields.items() if k not in keep}
+    set_.update(owner_portal.restore_set(now, str(by or "")))
+    unset = {f: "" for f in owner_portal.RESTORE_UNSET["user"]}
+    for f in (*SUPERINTENDENT_LICENCE_FIELDS, "pm_access", CHASE_ESCALATION_FIELD):
+        if f not in set_ and row.get(f) is not None:
+            unset[f] = ""
+    # By _id alone: test_account_deletion reads any users update_one whose
+    # filter or $set carries is_deleted-True as an inline soft-delete, and this
+    # is the opposite act. The caller found the row deleted a moment ago.
+    await db.users.update_one({"_id": row["_id"]},
+                              {"$set": set_, "$unset": unset})
+    await audit_log("user_restored_by_readd", str(by or ""), "user", str(row["_id"]), {
+        "company_id": str(row.get("company_id") or ""),
+        "email": set_.get("email", row.get("email")),
+        "role_before": row.get("role"), "role_after": set_.get("role", row.get("role")),
+    })
+    return row["_id"]
+
+
+# ── Login with an email that has accounts in several companies ─────────────
+#
+# THE PASSWORD IS CHECKED AGAINST EVERY LIVE ACCOUNT WITH THE EMAIL, and only
+# the accounts it matches are ever named. A wrong password, an unknown email
+# and a known email answer the same 401, so the picker tells nobody which
+# companies an address belongs to before the password is proven. One match
+# logs in exactly as before. Two or more return the picker: company names and
+# a signed CHOICE per account, and no session token.
+#
+# A CHOICE IS NOT A SESSION. It is signed with a key derived from JWT_SECRET
+# (so get_current_user refuses it, and a session token is refused as a
+# choice), lives LOGIN_CHOICE_TTL_SECONDS, and is bound to the account id, its
+# email and a fingerprint of its password hash: if the email or password
+# changes before it is used, it is dead.
+#
+# NO GATE IS ADDED OR REMOVED. Login has never read account_status; pending
+# accounts are held at require_approved on the routes that cost money, and a
+# session minted by /auth/login/choose is the same token /auth/login mints.
+
+LOGIN_CHOICE_TTL_SECONDS = 300
+_LOGIN_CHOICE_TYP = "login_choice"
+LOGIN_NEEDS_PICKER = (
+    "This email has accounts in more than one company. Update the Levelog app "
+    "to choose which one to sign in to.\n"
+    "Este correo electrónico tiene cuentas en más de una empresa. Actualice la "
+    "app de Levelog para elegir en cuál iniciar sesión.")
+LOGIN_CHOICE_EXPIRED = (
+    "That sign-in has expired. Sign in again.\n"
+    "Ese inicio de sesión ha caducado. Inicie sesión de nuevo.")
+
+
+def _login_choice_key() -> str:
+    return hashlib.sha256(f"levelog-login-choice|{JWT_SECRET}".encode()).hexdigest()
+
+
+def _password_fingerprint(user) -> str:
+    return hashlib.sha256(
+        str((user or {}).get("password") or "").encode()).hexdigest()[:16]
+
+
+def _mint_login_choice(user, email) -> str:
+    now = datetime.now(timezone.utc)
+    return jwt.encode({
+        "typ": _LOGIN_CHOICE_TYP,
+        "sub": str(user["_id"]),
+        "em": _email_norm(email),
+        "pwf": _password_fingerprint(user),
+        "iat": now,
+        "exp": now + timedelta(seconds=LOGIN_CHOICE_TTL_SECONDS),
+    }, _login_choice_key(), algorithm=JWT_ALGORITHM)
+
+
+async def _accounts_for_login(email) -> list:
+    """Every live account with this email, in any case. Soft-deleted
+    accounts are excluded so a removed person cannot sign back in."""
+    if not _email_norm(email):
+        return []
+    return await db.users.find(
+        {"email": _email_ci(email), "is_deleted": {"$ne": True}}).to_list(20)
+
+
+async def _login_company_choices(accounts, email) -> list:
+    out = []
+    for u in accounts:
+        cid = str(u.get("company_id") or "").strip()
+        name = None
+        if cid:
+            co = await db.companies.find_one({"_id": to_query_id(cid)}, {"name": 1})
+            name = (co or {}).get("name") or u.get("company_name") or None
+        out.append({"company_name": name, "role": u.get("role"),
+                    "choice_token": _mint_login_choice(u, email)})
+    out.sort(key=lambda r: (r["company_name"] is None,
+                            str(r["company_name"] or "").lower()))
+    return out
+
+
 # ==================== AUTH ROUTES ====================
 
-@api_router.post("/auth/login", response_model=TokenResponse)
+@api_router.post("/auth/login",
+                 response_model=Union[TokenResponse, CompanyChoiceResponse])
 async def login(credentials: UserLogin, request: Request = None, _rate=Depends(check_auth_rate_limit)):
-    # First try regular user login. Exclude soft-deleted users so a removed
-    # admin can't re-authenticate with their old credentials.
-    user = await db.users.find_one({"email": credentials.email, "is_deleted": {"$ne": True}})
-    if user and verify_password(credentials.password, user.get("password", "")):
+    # Regular users first: every live account with this email (one per
+    # company), and the ones this password opens. See the block above.
+    matched = [u for u in await _accounts_for_login(credentials.email)
+               if verify_password(credentials.password, u.get("password", ""))]
+    if len(matched) == 1:
+        user = matched[0]
         token = create_token(
-            str(user["_id"]), 
-            user["email"], 
+            str(user["_id"]),
+            user["email"],
             user.get("role", "worker"),
             company_id=user.get("company_id")
         )
         return TokenResponse(token=token)
-    
+    if len(matched) > 1:
+        if not credentials.company_picker:
+            raise HTTPException(status_code=409, detail=LOGIN_NEEDS_PICKER)
+        return CompanyChoiceResponse(
+            accounts=await _login_company_choices(matched, credentials.email))
+
     # Try site device login (username matches email field in login)
     device = await db.site_devices.find_one({"username": credentials.email, "is_active": True})
     if device and verify_password(credentials.password, device.get("password", "")):
@@ -9929,18 +10412,52 @@ async def login(credentials: UserLogin, request: Request = None, _rate=Depends(c
     
     raise HTTPException(status_code=401, detail="Invalid credentials")
 
+
+@api_router.post("/auth/login/choose", response_model=TokenResponse)
+async def choose_login_company(body: LoginChoiceRequest, request: Request = None,
+                               _rate=Depends(check_auth_rate_limit)):
+    """Exchange one company choice from POST /auth/login for its session.
+
+    The account is re-read: deleted since, email changed since, or password
+    changed since -> 401, and the person signs in again."""
+    try:
+        claims = jwt.decode(body.choice_token or "", _login_choice_key(),
+                            algorithms=[JWT_ALGORITHM])
+    except Exception:
+        claims = None
+    if not claims or claims.get("typ") != _LOGIN_CHOICE_TYP or not claims.get("sub"):
+        raise HTTPException(status_code=401, detail=LOGIN_CHOICE_EXPIRED)
+    user = await db.users.find_one(
+        {"_id": to_query_id(str(claims["sub"])), "is_deleted": {"$ne": True}})
+    if (not user
+            or _email_norm(user.get("email")) != claims.get("em")
+            or _password_fingerprint(user) != claims.get("pwf")):
+        raise HTTPException(status_code=401, detail=LOGIN_CHOICE_EXPIRED)
+    token = create_token(
+        str(user["_id"]),
+        user["email"],
+        user.get("role", "worker"),
+        company_id=user.get("company_id")
+    )
+    return TokenResponse(token=token)
+
+
 @api_router.post("/auth/register", response_model=UserResponse)
 async def register(user_data: UserCreate, request: Request = None, _rate=Depends(check_auth_rate_limit)):
     # BEFORE THE EMAIL LOOKUP AND BEFORE THE HASH, so a refused password costs
     # no query and no bcrypt round.
     pwd = assert_password_complexity(user_data.password)
 
-    # Check if email exists
-    existing = await db.users.find_one({"email": user_data.email})
-    if existing:
-        raise HTTPException(status_code=400, detail="Email already registered")
+    # SELF-SIGNUP IS REFUSED FOR AN EMAIL THAT HAS ANY ACCOUNT -- any company,
+    # any case, removed accounts included (email_in_use; Roy, 2026-11-06).
+    # Only a company admin or the owner portal creates a second account under
+    # one email, in another company. A stranger signing up must not mint one.
+    if await email_in_use(user_data.email):
+        raise HTTPException(status_code=400, detail=EMAIL_IN_USE_NO_COMPANY)
+    email = _email_norm(user_data.email)
 
     user_dict = user_data.model_dump()
+    user_dict["email"] = email
     user_dict["password"] = hash_password(user_dict["password"])
     now = datetime.now(timezone.utc)
     user_dict["created_at"] = now
@@ -10025,7 +10542,11 @@ async def register(user_data: UserCreate, request: Request = None, _rate=Depends
     # longer produce a CP or carry a company at all. That rule still applies on
     # the path that CAN create a CP — POST /admin/users — where it remains.
 
-    result = await db.users.insert_one(user_dict)
+    from pymongo.errors import DuplicateKeyError
+    try:
+        result = await db.users.insert_one(user_dict)
+    except DuplicateKeyError:
+        raise _email_in_use(None)
     user_dict["id"] = str(result.inserted_id)
     del user_dict["password"]
 
@@ -10371,6 +10892,12 @@ async def onboarding_create_company(
         # where the second user should land in the same tenant rather
         # than create a duplicate.
         company_id = str(existing["_id"])
+        # ONE ACCOUNT PER EMAIL PER COMPANY: joining is a write of this
+        # account's email into that company.
+        if _email_norm(current_user.get("email")):
+            await _assert_email_free_in_company(
+                current_user.get("email"), company_id, actor=current_user,
+                exclude_id=current_user.get("id"))
     else:
         now = datetime.now(timezone.utc)
         company_doc = {
@@ -10389,14 +10916,18 @@ async def onboarding_create_company(
         company_id = str(result.inserted_id)
 
     # Link the user.
-    await db.users.update_one(
-        {"_id": to_query_id(current_user["id"])},
-        {"$set": {
-            "company_id": company_id,
-            "company_name": name,
-            "updated_at": datetime.now(timezone.utc),
-        }},
-    )
+    from pymongo.errors import DuplicateKeyError
+    try:
+        await db.users.update_one(
+            {"_id": to_query_id(current_user["id"])},
+            {"$set": {
+                "company_id": company_id,
+                "company_name": name,
+                "updated_at": datetime.now(timezone.utc),
+            }},
+        )
+    except DuplicateKeyError:
+        raise _email_in_use(company_id)
 
     return {"company_id": company_id, "name": name}
 
@@ -11914,11 +12445,16 @@ async def create_admin_user(user_data: UserCreate, admin = Depends(get_user_admi
     # person it belongs to may never change it.
     pwd = assert_password_complexity(user_data.password)
 
-    existing = await db.users.find_one({"email": user_data.email})
-    if existing:
-        raise HTTPException(status_code=400, detail="Email already registered")
+    # ONE ACCOUNT PER EMAIL IN THIS ADMIN'S COMPANY, which is the company the
+    # account is created in (below). Another company's account is no bar. A
+    # REMOVED account here with this email is restored, not duplicated or
+    # refused (Roy, 2026-11-06): same _id, the request's role, name, phone,
+    # password and projects.
+    email, _removed = await _email_free_or_removed(
+        user_data.email, admin.get("company_id"), actor=admin)
 
     user_dict = user_data.model_dump()
+    user_dict["email"] = email
 
     # -- THE ROLE ALLOW-LIST -------------------------------------------------
     #
@@ -12026,8 +12562,17 @@ async def create_admin_user(user_data: UserCreate, admin = Depends(get_user_admi
     else:
         user_dict.pop("pm_access", None)
 
-    result = await db.users.insert_one(user_dict)
-    user_dict["id"] = str(result.inserted_id)
+    from pymongo.errors import DuplicateKeyError
+    try:
+        if _removed:
+            _new_id = await _restore_removed_account(_removed, user_dict, actor_id(admin))
+            user_dict["restored"] = True
+        else:
+            result = await db.users.insert_one(user_dict)
+            _new_id = result.inserted_id
+    except DuplicateKeyError:
+        raise _email_in_use(user_dict.get("company_id"))
+    user_dict["id"] = str(_new_id)
 
     # ── THE CARD, AFTER THE DOCUMENT EXISTS ─────────────────────────────────
     #
@@ -12043,7 +12588,7 @@ async def create_admin_user(user_data: UserCreate, admin = Depends(get_user_admi
             user_dict["id"], _card_image)
         if _card_fields:
             await db.users.update_one(
-                {"_id": result.inserted_id}, {"$set": _card_fields})
+                {"_id": _new_id}, {"$set": _card_fields})
             user_dict.update(_card_fields)
 
     if user_dict["role"] == ROLE_SUPERINTENDENT:
@@ -12057,13 +12602,13 @@ async def create_admin_user(user_data: UserCreate, admin = Depends(get_user_admi
                 {"$set": {
                     "company_id": user_dict["company_id"],
                     "phone": user_dict["phone"],
-                    "user_id": str(result.inserted_id),
+                    "user_id": str(_new_id),
                     "display_name": user_dict.get("name", ""),
                 }},
                 upsert=True,
             )
         except Exception as e:
-            logger.warning(f"whatsapp_contacts upsert failed for user {result.inserted_id}: {e}")
+            logger.warning(f"whatsapp_contacts upsert failed for user {_new_id}: {e}")
 
     del user_dict["password"]
 
@@ -12221,6 +12766,10 @@ async def update_admin_user(user_id: str, user_data: dict, admin = Depends(get_u
     update_data = {k: v for k, v in user_data.items() if v is not None and k in ALLOWED_USER_FIELDS and k != "password"}
     if "password" in user_data and user_data["password"]:
         update_data["password"] = hash_password(user_data["password"])
+    # The email is checked further down, against THIS ACCOUNT'S COMPANY only
+    # (one account per email per company, Roy 2026-11-06), case-insensitively:
+    # see "THE EMAIL: ONE ACCOUNT PER EMAIL IN THIS ACCOUNT'S COMPANY". A global
+    # email_in_use here would refuse the ruling's second account elsewhere.
 
     # ── THE ROLE ALLOW-LIST, ON THE EDIT PATH TOO ───────────────────────────
     #
@@ -12291,6 +12840,17 @@ async def update_admin_user(user_id: str, user_data: dict, admin = Depends(get_u
         update_data["assigned_projects"] = await validate_assignable_projects(
             admin, update_data["assigned_projects"],
         )
+
+    # ── THE EMAIL: ONE ACCOUNT PER EMAIL IN THIS ACCOUNT'S COMPANY ──────────
+    # There was no check here, so a duplicate reached the unique index and the
+    # admin got a 500. An unchanged email (any case) is not rewritten.
+    if "email" in update_data:
+        if _email_norm(update_data["email"]) == _email_norm(existing_user.get("email")):
+            update_data.pop("email")
+        else:
+            update_data["email"] = await _assert_email_free_in_company(
+                update_data["email"], existing_user.get("company_id"),
+                actor=admin, exclude_id=user_id)
 
     # ── THE LICENCE FOLLOWS THE ROLE, AND IT FOLLOWS IT DOWNWARD ────────────
     #
@@ -12363,10 +12923,14 @@ async def update_admin_user(user_id: str, user_data: dict, admin = Depends(get_u
     _write = {"$set": update_data}
     if _unset_licence:
         _write["$unset"] = _unset_licence
-    result = await db.users.update_one(
-        {"_id": to_query_id(user_id)},
-        _write,
-    )
+    from pymongo.errors import DuplicateKeyError
+    try:
+        result = await db.users.update_one(
+            {"_id": to_query_id(user_id)},
+            _write,
+        )
+    except DuplicateKeyError:
+        raise _email_in_use(existing_user.get("company_id"))
 
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="User not found")
@@ -15737,18 +16301,27 @@ class CreateAdminRequest(BaseModel):
 @api_router.post("/owner/admins", dependencies=[Depends(require_operator_404)])
 async def create_admin_with_company(admin_data: CreateAdminRequest, current_user = Depends(get_current_user)):
     """Create admin account with company (owner only)"""
-    
-    # Check if email exists
-    existing_user = await db.users.find_one({"email": admin_data.email, "is_deleted": {"$ne": True}})
-    if existing_user:
-        raise HTTPException(status_code=400, detail="Email already registered")
-    
-    # Create company first
+
     company_name = admin_data.company_name
     existing_company = await db.companies.find_one({"name": company_name, "is_deleted": {"$ne": True}})
-    
+
+    # ONE ACCOUNT PER EMAIL PER COMPANY, deleted accounts included. This
+    # checked live accounts in ALL companies, so a deleted row's email passed
+    # and hit the unique index as a 500. A company created below is new and
+    # has no accounts to clash with.
+    _removed = None
+    if existing_company:
+        # A removed account in that company with this email is restored as
+        # its admin (Roy, 2026-11-06), not refused and not duplicated.
+        email, _removed = await _email_free_or_removed(
+            admin_data.email, str(existing_company["_id"]), actor=current_user)
+    else:
+        email = _email_norm(admin_data.email)
+        if "@" not in email:
+            raise HTTPException(status_code=422, detail=EMAIL_REQUIRED)
+
     now = datetime.now(timezone.utc)
-    
+
     if existing_company:
         company_id = str(existing_company["_id"])
     else:
@@ -15779,7 +16352,7 @@ async def create_admin_with_company(admin_data: CreateAdminRequest, current_user
 
     # Create admin user
     user_doc = {
-        "email": admin_data.email,
+        "email": email,
         "password": hash_password(admin_data.password),
         "name": admin_data.name,
         "role": "admin",
@@ -15794,8 +16367,16 @@ async def create_admin_with_company(admin_data: CreateAdminRequest, current_user
     if new_phone:
         user_doc["phone"] = new_phone
 
-    user_result = await db.users.insert_one(user_doc)
-    new_user_id = str(user_result.inserted_id)
+    from pymongo.errors import DuplicateKeyError
+    try:
+        if _removed:
+            new_user_id = str(await _restore_removed_account(
+                _removed, {**user_doc, "account_status": "approved"},
+                actor_id(current_user)))
+        else:
+            new_user_id = str((await db.users.insert_one(user_doc)).inserted_id)
+    except DuplicateKeyError:
+        raise _email_in_use(company_id)
 
     # If company WhatsApp is active, upsert the new admin into whatsapp_contacts.
     # If not active, whatsapp_activate's auto-population sweep will pick them up later.
@@ -15818,13 +16399,15 @@ async def create_admin_with_company(admin_data: CreateAdminRequest, current_user
 
     return {
         "id": new_user_id,
-        "email": admin_data.email,
+        "email": email,
         "name": admin_data.name,
         "phone": new_phone or None,
         "company_id": company_id,
         "company_name": company_name,
         "role": "admin",
-        "message": "Admin account created successfully"
+        "restored": bool(_removed),
+        "message": ("Removed admin account restored" if _removed
+                    else "Admin account created successfully"),
     }
 
 @api_router.get("/owner/admins", dependencies=[Depends(require_operator_404)])
@@ -15851,26 +16434,52 @@ async def delete_admin_account(admin_id: str, current_user = Depends(get_current
 @api_router.put("/owner/admins/{admin_id}", dependencies=[Depends(require_operator_404)])
 async def update_admin_account(admin_id: str, admin_data: dict, current_user = Depends(get_current_user)):
     """Update admin account (owner only)"""
-    
+
     update_fields = {}
     if "name" in admin_data:
         update_fields["name"] = admin_data["name"]
     if "email" in admin_data:
+        # Checked below against the company the account is in AFTER the edit
+        # (one account per email per company), case-insensitively.
         update_fields["email"] = admin_data["email"]
     if "company_id" in admin_data:
         update_fields["company_id"] = admin_data["company_id"]
     if "password" in admin_data and admin_data["password"]:
         update_fields["password"] = hash_password(admin_data["password"])
-    
+
     if not update_fields:
         raise HTTPException(status_code=400, detail="No fields to update")
-    
+
+    # ONE ACCOUNT PER EMAIL PER COMPANY. Both fields move it: a new email in
+    # the same company, or the same email into another company. There was no
+    # check here, so either reached the unique index as a 500.
+    target = await db.users.find_one(
+        {"_id": to_query_id(admin_id), "role": "admin", "is_deleted": {"$ne": True}})
+    if not target:
+        raise HTTPException(status_code=404, detail="Admin not found")
+    _email_after = update_fields.get("email", target.get("email"))
+    _company_after = update_fields.get("company_id", target.get("company_id"))
+    if ("email" in update_fields
+            and _email_norm(_email_after) == _email_norm(target.get("email"))):
+        update_fields.pop("email")
+    if "email" in update_fields or (
+            "company_id" in update_fields
+            and str(_company_after or "") != str(target.get("company_id") or "")):
+        _checked = await _assert_email_free_in_company(
+            _email_after, _company_after, actor=current_user, exclude_id=admin_id)
+        if "email" in update_fields:
+            update_fields["email"] = _checked
+
     update_fields["updated_at"] = datetime.now(timezone.utc)
-    
-    result = await db.users.update_one(
-        {"_id": to_query_id(admin_id), "role": "admin", "is_deleted": {"$ne": True}},
-        {"$set": update_fields}
-    )
+
+    from pymongo.errors import DuplicateKeyError
+    try:
+        result = await db.users.update_one(
+            {"_id": to_query_id(admin_id), "role": "admin", "is_deleted": {"$ne": True}},
+            {"$set": update_fields}
+        )
+    except DuplicateKeyError:
+        raise _email_in_use(_company_after)
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Admin not found")
     
@@ -15970,10 +16579,11 @@ async def owner_add_company_admin(company_id: str, body: OwnerAddAdmin,
                                   operator=Depends(require_operator_404)):
     """Make someone an admin of this company.
 
-    An existing account IN THIS COMPANY is promoted. An account in ANOTHER
-    company is refused -- moving people between tenants is not this button. An
-    email with no account creates a new admin here (name and password
-    required). No invite: the operator hands over the password."""
+    An existing account IN THIS COMPANY is promoted. An email with no account
+    IN THIS COMPANY creates a new admin here (name and password required),
+    even when the email has accounts in other companies: one account per
+    email per company (Roy, 2026-11-06), and those accounts are untouched. No
+    invite: the operator hands over the password."""
     company = await _owner_live_company(company_id)
     email = (body.email or "").strip()
     if "@" not in email:
@@ -15981,32 +16591,37 @@ async def owner_add_company_admin(company_id: str, body: OwnerAddAdmin,
     now = datetime.now(timezone.utc)
     op = actor_id(operator)
 
-    # CASE-INSENSITIVE, AND DELETED ACCOUNTS COUNT. Stored emails are not
-    # all lowercase, and `users.email` is unique across deleted rows too, so
-    # "no account" must mean no account in any spelling and any state.
+    # CASE-INSENSITIVE, AND DELETED ACCOUNTS COUNT -- IN THIS COMPANY. Stored
+    # emails are not all lowercase, and `users.email` is unique per company
+    # across deleted rows too, so "no account" must mean no account here in
+    # any spelling and any state. Other companies' accounts are not looked at.
     matches = await db.users.find(
-        {"email": {"$regex": f"(?i)^{re.escape(email)}$"}},
+        {**_company_scope(company_id), "email": _email_ci(email)},
         {"password": 0},
     ).to_list(10)
     live = [u for u in matches if u.get("is_deleted") is not True]
     if not live and matches:
-        raise HTTPException(status_code=409, detail={
-            "code": "ACCOUNT_DELETED",
-            "message": "That email belongs to a deleted account. Restore it "
-                       "from Deleted items instead.",
+        # A REMOVED ACCOUNT HERE IS RESTORED AS AN ADMIN (Roy, 2026-11-06):
+        # same id and history. A name or password given replaces the old one.
+        row = max(matches, key=lambda u: u.get("deleted_at") or datetime.min.replace(
+            tzinfo=timezone.utc))
+        fields = {"email": email.lower(), "role": "admin",
+                  "account_status": "approved", "company_name": company.get("name")}
+        if (body.name or "").strip():
+            fields["name"] = body.name.strip()
+        if body.password:
+            fields["password"] = hash_password(assert_password_complexity(body.password))
+        uid = str(await _restore_removed_account(row, fields, op))
+        await audit_log("owner_admin_add", op, "user", uid, {
+            "company_id": company_id, "email": fields["email"],
+            "mode": "restored", "from_role": row.get("role"),
         })
+        restored = {**row, **fields, "is_deleted": False}
+        restored.pop("password", None)
+        return {"created": False, "restored": True,
+                "user": owner_portal.user_row(restored)}
     existing = live[0] if live else None
     if existing:
-        if str(existing.get("company_id") or "") != company_id:
-            raise HTTPException(status_code=409, detail={
-                "code": "OTHER_COMPANY" if existing.get("company_id")
-                        else "NO_COMPANY",
-                "message": "That email belongs to an account in another "
-                           "company." if existing.get("company_id") else
-                           "That email belongs to an account with no "
-                           "company (a self-serve signup). It cannot be "
-                           "made an admin here.",
-            })
         if owner_portal.is_admin(existing):
             raise HTTPException(status_code=409, detail={
                 "code": "ALREADY_ADMIN",
@@ -16034,8 +16649,8 @@ async def owner_add_company_admin(company_id: str, body: OwnerAddAdmin,
     if not name:
         raise HTTPException(status_code=422, detail={
             "code": "NEW_ACCOUNT_NEEDS_NAME",
-            "message": "No account has that email. Enter a name and a "
-                       "password to create one.",
+            "message": "No account in this company has that email. Enter a "
+                       "name and a password to create one here.",
         })
     pwd = assert_password_complexity(body.password or "")
     user_doc = {
@@ -16245,15 +16860,19 @@ async def owner_restore_deleted(kind: str, item_id: str,
                 "message": "Its company is deleted or gone. Restore the "
                            "company first.",
             })
+    # ONE ACCOUNT PER EMAIL PER COMPANY: only a live account in the SAME
+    # company blocks the restore, in any spelling. The unique index already
+    # stops an exact twin; a case variant written before emails were folded
+    # is what this catches.
     if kind == "user" and doc.get("email"):
-        clash = await db.users.find_one({
-            "email": doc["email"], "is_deleted": {"$ne": True},
-            "_id": {"$ne": doc["_id"]},
-        })
+        clash = await _email_account_in_company(
+            doc["email"], doc.get("company_id"), exclude_id=doc["_id"],
+            live_only=True)
         if clash:
             raise HTTPException(status_code=409, detail={
                 "code": "EMAIL_IN_USE",
-                "message": "Another live account already uses this email.",
+                "message": "Another live account in this company already "
+                           "uses this email.",
             })
 
     now = datetime.now(timezone.utc)
@@ -16354,17 +16973,31 @@ async def migrate_company_data(data: dict, current_user = Depends(require_operat
         
         if not admin_email or not company_id:
             continue
-        
+
+        # AN EMAIL IS NOT AN ACCOUNT ANY MORE (one per company). This tool
+        # moved "the" account with that email; with several there is no such
+        # thing, so it moves exactly one or says why it did not.
+        _live = await db.users.find(
+            {"email": _email_ci(admin_email), "is_deleted": {"$ne": True}}).to_list(5)
+        if len(_live) != 1:
+            results.append({"admin_email": admin_email, "company_id": company_id,
+                            "status": "skipped",
+                            "reason": "no live account" if not _live else
+                                      "email has accounts in several companies"})
+            continue
+        admin = _live[0]
+        if await _email_account_in_company(admin_email, company_id,
+                                           exclude_id=admin["_id"]):
+            results.append({"admin_email": admin_email, "company_id": company_id,
+                            "status": "skipped",
+                            "reason": "that company already has this email"})
+            continue
+
         # Update admin's company_id
         await db.users.update_one(
-            {"email": admin_email, "is_deleted": {"$ne": True}},
+            {"_id": admin["_id"]},
             {"$set": {"company_id": company_id, "updated_at": datetime.now(timezone.utc)}}
         )
-        
-        # Find admin
-        admin = await db.users.find_one({"email": admin_email})
-        if not admin:
-            continue
         
         admin_id = str(admin["_id"])
         
@@ -16443,6 +17076,12 @@ async def get_projects(
         query["company_id"] = company_id
     elif not is_platform_operator(current_user):
         query["_id"] = None
+    # THE LIST MATCHES THE ACCESS RULE. project_access_ok refuses a scoped
+    # account every project off its list; listing those projects anyway put
+    # jobs on his screen he could not open, and made the first of them --
+    # alphabetically, not his -- the one his Log Books opened on.
+    if company_id and scoped_to_assigned_projects(current_user):
+        query["_id"] = {"$in": [to_query_id(p) for p in assigned_project_ids(current_user)]}
 
     result = await paginated_query(
         db.projects, query, sort_field="name", sort_dir=1,
@@ -17852,8 +18491,14 @@ async def get_suggested_building_levels(
     # keyed by file_id, and an older row may predate the project stamp. A
     # suggestion that silently reads zero pages looks exactly like a building
     # with no levels.
+    # an IGNORED file's pages are not part of the model (IGNORED_TRACK); the
+    # filter is added only when there is one, so every other project's query
+    # is the one it always was
+    _ign = [str(f["_id"]) for f in await db.project_files.find(
+        {"project_id": str(project_id), "drawing_track": IGNORED_TRACK}, {"_id": 1}).to_list(200)]
+    _not_ignored = {"file_id": {"$nin": _ign}} if _ign else {}
     rows = await db.document_page_index.find(
-        {"project_id": str(project_id)},
+        {"project_id": str(project_id), **_not_ignored},
         {"sheet_number": 1, "sheet_title": 1, "floor": 1, "floors": 1,
          "discipline": 1},
     ).to_list(3000)
@@ -17862,6 +18507,7 @@ async def get_suggested_building_levels(
             {"project_id": str(project_id)}, {"_id": 1},
         ).to_list(2000)
         file_ids = [str(f["_id"]) for f in file_docs]
+        file_ids = [i for i in file_ids if i not in _ign]
         if file_ids:
             rows = await db.document_page_index.find(
                 {"file_id": {"$in": file_ids}},
@@ -25155,7 +25801,11 @@ async def record_signature_event(
     """Record a signature event from any frontend signature capture.
     Returns the event_id to be stored as a reference on the parent document."""
 
-    # ── A SITE MANAGER SIGNS NOTHING ────────────────────────────────────────
+    # ── ONLY THE SUPERINTENDENT AND THE CP SIGN ─────────────────────────────
+    #
+    # A Site Manager (either level) and an admin sign nothing: the operator's
+    # ruling of 2026-11-18 -- see ROLES_THAT_FILE_LOGBOOKS. An allow-list now;
+    # the deny-list this replaced let a "Same as admin" PM and an admin sign.
     #
     # OPERATOR RULING, AND IT IS ABOUT CAPACITY RATHER THAN TRUST. Every
     # signature in this system is an attestation by a named person IN A NAMED
@@ -25168,12 +25818,7 @@ async def record_signature_event(
     # ON THE SERVER, NOT ON THE SCREEN. The editors would not offer him the
     # button, but this is the one endpoint that writes the ledger, and a signed
     # record produced by a caller with no capacity is the failure this refuses.
-    if (str(current_user.get("role") or "").strip().lower() in ROLES_WITHOUT_SIGNING_AUTHORITY
-            and not pm_has_full_access(current_user)):
-        raise HTTPException(
-            status_code=403,
-            detail="A Site Manager has no signing capacity on this record.",
-        )
+    refuse_if_no_signing_capacity(current_user)
 
     user_id = current_user.get("id")
     ip_address = request.client.host if request.client else None
@@ -26554,6 +27199,10 @@ async def generate_single_logbook_html(logbook: dict) -> str:
             # on a flag and reads a UTC instant as a New York day; the engine
             # learns none of that for one block on one sheet.
             "appended_photographs": _appended_photo_rows(data),
+            # WORKERS WHO CHECKED IN AFTER THE CP SIGNED, recorded outside
+            # `data` (lib/late_arrivals.py). Resolved nowhere: the rows are the
+            # gate's own and the primitive draws them.
+            "late_arrivals": late_arrivals_lib.recorded_rows(logbook),
             **_ctx_extra,
             # CONTENT, NOT CHROME. Composed above this switch for the reason
             # written there.
@@ -27882,11 +28531,29 @@ def _site_device_may_retrieve(project: dict, current_user: dict,
     """
     if not _is_site_device(current_user):
         return True
+    if (file_path or "").strip().lower() in _site_excluded_paths(project):
+        return False
     return _path_is_under_allowed_subfolder(
         file_path or "",
         project.get("dropbox_folder_path") or "",
         _normalize_subfolder_names(project.get("site_device_subfolders") or []),
     )
+
+
+def _site_excluded_paths(project: dict) -> set:
+    """Single files an admin switched OFF inside a folder that is ticked.
+
+    THE FOLDER IS STILL THE UNIT; THIS IS ITS EXCEPTIONS LIST. A ticked folder
+    shows everything in it except these. Keyed by the file's visibility path
+    (lower-cased) rather than its row id, so a Dropbox file that is replaced by
+    a newer version under the same name stays hidden -- which is what "hide
+    this drawing" means to the person who said it.
+    """
+    return {
+        str(p).strip().lower()
+        for p in ((project or {}).get("site_device_excluded_paths") or [])
+        if str(p or "").strip()
+    }
 
 
 @api_router.get("/projects/{project_id}/dropbox-subfolders")
@@ -27929,10 +28596,12 @@ async def list_dropbox_subfolders(
         # A project that has only ever had direct uploads has no linked folder.
         # That early return used to answer with nothing selectable at all —
         # precisely the project on which every file is invisible.
+        _subs = [APP_UPLOADS_VIRTUAL_FOLDER] if has_app_uploads else []
         return {
-            "subfolders": [APP_UPLOADS_VIRTUAL_FOLDER] if has_app_uploads else [],
+            "subfolders": _subs,
             "selected": selected,
             "folder_path": "",
+            "hidden_counts": _hidden_counts_by_folder(project, _subs),
         }
 
     try:
@@ -27967,7 +28636,22 @@ async def list_dropbox_subfolders(
         "folder_path": folder_path,
         "subfolders": subfolders,
         "selected": selected,
+        "hidden_counts": _hidden_counts_by_folder(project, subfolders),
     }
+
+
+def _hidden_counts_by_folder(project: dict, subfolders: List[str]) -> Dict[str, int]:
+    """How many single files are switched off inside each folder -- what the
+    folder row says ("2 files hidden") before anybody opens it."""
+    folder_path = project.get("dropbox_folder_path") or ""
+    excluded = _site_excluded_paths(project)
+    out: Dict[str, int] = {}
+    for name in subfolders or []:
+        wanted = _normalize_subfolder_names([name])
+        n = sum(1 for p in excluded if _path_is_under_allowed_subfolder(p, folder_path, wanted))
+        if n:
+            out[name] = n
+    return out
 
 
 @api_router.put("/projects/{project_id}/site-device-subfolders", dependencies=[Depends(require_approved), Depends(require_project_access)])
@@ -28005,6 +28689,94 @@ async def set_site_device_subfolders(
         "message": "Site device visibility updated",
         "site_device_subfolders": cleaned,
     }
+
+
+@api_router.get("/projects/{project_id}/site-device-files")
+async def list_site_device_folder_files(
+    project_id: str,
+    folder: str = Query(..., min_length=1, max_length=300),
+    current_user = Depends(get_admin_user),
+):
+    """Admin-only: the files in ONE site-device folder, each with whether the
+    gate tablet shows it. Drives the "tap a folder, switch files on or off"
+    sheet. Reads the synced file list -- no Dropbox call -- so it is the same
+    set of files the tablet itself is offered.
+    """
+    project = await db.projects.find_one({"_id": to_query_id(project_id)})
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if not project_access_ok(project, project_id, current_user):
+        raise HTTPException(status_code=403, detail="Access denied to this project")
+    company_id = get_user_company_id(current_user) or project.get("company_id")
+    folder_path = project.get("dropbox_folder_path") or ""
+    wanted = _normalize_subfolder_names([folder])
+    excluded = _site_excluded_paths(project)
+
+    rows = await db.project_files.find(
+        {"project_id": project_id, "company_id": company_id, "is_deleted": {"$ne": True}},
+        {"name": 1, "dropbox_path": 1, "r2_key": 1, "size": 1, "modified": 1},
+    ).to_list(5000)
+    files = []
+    for rec in rows:
+        vpath = _visibility_path_for_record(rec)
+        if not vpath or not _path_is_under_allowed_subfolder(vpath, folder_path, wanted):
+            continue
+        files.append({
+            "path": vpath,
+            "name": rec.get("name") or vpath.rsplit("/", 1)[-1],
+            "size": rec.get("size", 0) or 0,
+            "hidden": vpath.strip().lower() in excluded,
+        })
+    files.sort(key=lambda f: (f["name"] or "").lower())
+    return {"folder": folder, "files": files}
+
+
+@api_router.put("/projects/{project_id}/site-device-files", dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def set_site_device_folder_files(
+    project_id: str,
+    data: dict,
+    current_user = Depends(get_admin_user),
+):
+    """Admin-only: which files in ONE folder the gate tablet must NOT show.
+
+    Body: {"folder": "<name>", "hidden": ["<path>", ...]}. Replaces the hidden
+    set for that folder only; exceptions in other folders are left alone, so
+    two admins working different folders cannot undo each other.
+    """
+    project = await db.projects.find_one({"_id": to_query_id(project_id)})
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    # THE SHARED RULE, as the GET sibling above uses. This was the conditional
+    # company comparison whose `and` short-circuits for a company-less caller
+    # -- the pattern test_pm_load_project_fails_closed.py counts and only lets
+    # go down.
+    if not project_access_ok(project, project_id, current_user):
+        raise HTTPException(status_code=403, detail="Access denied to this project")
+    folder = data.get("folder")
+    hidden = data.get("hidden")
+    if not isinstance(folder, str) or not folder.strip():
+        raise HTTPException(status_code=400, detail="folder is required")
+    if not isinstance(hidden, list) or not all(isinstance(h, str) for h in hidden):
+        raise HTTPException(status_code=400, detail="hidden must be an array of file paths")
+    folder_path = project.get("dropbox_folder_path") or ""
+    wanted = _normalize_subfolder_names([folder])
+
+    def _in_folder(p: str) -> bool:
+        return _path_is_under_allowed_subfolder(p, folder_path, wanted)
+
+    # Only paths that really are in this folder may be set from it.
+    new_hidden = {h.strip().lower() for h in hidden if h.strip() and _in_folder(h.strip())}
+    kept = [p for p in (project.get("site_device_excluded_paths") or [])
+            if not _in_folder(str(p or ""))]
+    merged = sorted(set(str(p).strip().lower() for p in kept if str(p or "").strip()) | new_hidden)
+    await db.projects.update_one(
+        {"_id": to_query_id(project_id)},
+        {"$set": {
+            "site_device_excluded_paths": merged,
+            "updated_at": datetime.now(timezone.utc),
+        }},
+    )
+    return {"folder": folder, "hidden": sorted(new_hidden)}
 
 
 def _dropbox_api_path(stored: str) -> str:
@@ -28149,7 +28921,11 @@ async def get_project_dropbox_files(project_id: str, current_user = Depends(get_
         project.get("site_device_subfolders") or []
     )
 
+    excluded_paths = _site_excluded_paths(project)
+
     def _visible_to_site(path: str) -> bool:
+        if (path or "").strip().lower() in excluded_paths:
+            return False
         return _path_is_under_allowed_subfolder(
             path, folder_path or "", allowed_subfolders
         )
@@ -28446,7 +29222,11 @@ async def get_project_manifest(
         project.get("site_device_subfolders") or []
     )
 
+    excluded_paths = _site_excluded_paths(project)
+
     def _visible_to_site(path: str) -> bool:
+        if (path or "").strip().lower() in excluded_paths:
+            return False
         return _path_is_under_allowed_subfolder(
             path, folder_path, allowed_subfolders
         )
@@ -29954,6 +30734,18 @@ async def download_signed_file(file_id: str, request: Request,
 #: owner's post-CO set". A file with no track set is the filed track.
 DRAWING_TRACKS = ("filed", "post_co")
 
+#: A FILE THAT IS NOT PART OF THE MODEL OR THE ANSWERS (Roy, 10-31: AR 8.18.26,
+#: an unapproved prep set that was never approved). It is a state of the FILE,
+#: stored in the same field as the tracks but never a track: the pass reads no
+#: page of it, the page index returns none (_live_plan_file_ids), set health
+#: and the questions never see it, and a superseded-by mark that names it is
+#: not applied (a reader applies a mark only while the winning file is live).
+#: The file is NOT deleted: its row, its PDF and its index rows stay, and
+#: setting the track back to filed / post_co brings it back. Default for every
+#: existing file: unchanged (no value stored = filed).
+IGNORED_TRACK = "ignored"
+SETTABLE_TRACKS = DRAWING_TRACKS + (IGNORED_TRACK,)
+
 
 class DrawingTrackUpdate(BaseModel):
     track: str
@@ -29972,9 +30764,9 @@ async def set_file_drawing_track(project_id: str, file_id: str, body: DrawingTra
     company, and every change writes an audit row with the old and new value.
     It takes effect on the next glyph pass (rebuild)."""
     track = str(body.track or "").strip().lower()
-    if track not in DRAWING_TRACKS:
+    if track not in SETTABLE_TRACKS:
         raise HTTPException(status_code=422,
-                            detail=f"track must be one of {list(DRAWING_TRACKS)}")
+                            detail=f"track must be one of {list(SETTABLE_TRACKS)}")
     label = re.sub(r"\s+", " ", str(body.label or "")).strip()[:120] or None
     try:
         rec_oid = ObjectId(file_id)
@@ -29987,16 +30779,64 @@ async def set_file_drawing_track(project_id: str, file_id: str, body: DrawingTra
     _same_company_or_403(rec, admin)
     if track == "post_co" and not label:
         label = f"the owner's post-CO set ({rec.get('name') or 'unnamed file'})"
+    if track == IGNORED_TRACK and not label:
+        label = f"ignored: not part of the model or the answers ({rec.get('name') or 'unnamed file'})"
     before = {"track": rec.get("drawing_track") or "filed",
               "label": rec.get("drawing_track_label")}
     await db.project_files.update_one(
         {"_id": rec_oid},
         {"$set": {"drawing_track": track, "drawing_track_label": label,
                   "drawing_track_set_at": datetime.now(timezone.utc)}})
+    out = {"file_id": file_id, "track": track, "label": label, "previous": before}
+    if IGNORED_TRACK in (track, before["track"]):
+        # the index's superseded-by marks are recomputed without (or again with)
+        # this file, so a page it had hidden is current again and a page it
+        # alone hid is not hidden by it; the read-back says what that did
+        try:
+            out["index_marks"] = await _supersede_plan_pages(project_id)
+        except Exception as e:
+            logger.warning("supersession recompute after ignore failed for %s: %r", file_id, e)
+            out["index_marks"] = {"error": type(e).__name__}
     await audit_log("project_file_drawing_track", actor_id(admin), "project_file", file_id,
                     {"project_id": project_id, "file_name": rec.get("name"),
-                     "from": before, "to": {"track": track, "label": label}})
-    return {"file_id": file_id, "track": track, "label": label, "previous": before}
+                     "from": before, "to": {"track": track, "label": label},
+                     "index_marks": out.get("index_marks")})
+    return out
+
+
+@api_router.get("/projects/{project_id}/files/{file_id}/drawing-track",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_file_drawing_track(project_id: str, file_id: str, admin=Depends(get_admin_user)):
+    """READ-BACK for the track of one file (company admin): the stored track
+    and label, and what the file reaches today - its index pages, how many of
+    them a search may read (current), how many the glyph pass reads. An
+    ignored file reads 0 and 0."""
+    try:
+        rec_oid = ObjectId(file_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid file id")
+    rec = await db.project_files.find_one({"_id": rec_oid, "project_id": project_id,
+                                           "is_deleted": {"$ne": True}})
+    if not rec:
+        raise HTTPException(status_code=404, detail="File not found")
+    _same_company_or_403(rec, admin)
+    fid = str(rec["_id"])
+    pages = await db.document_page_index.find(
+        {"project_id": project_id, "file_id": fid}, {"_id": 1}).to_list(5000)
+    live = await _live_plan_file_ids(project_id)
+    current = await _current_record_page_ids(project_id)
+    mine = {str(p["_id"]) for p in pages}
+    raw, files, live_set = await _glyph_inputs(project_id)
+    read_by_pass = sum(1 for _t, ps in _glyph_track_pages(raw, files, live_set)
+                       for p in ps if str(p.get("file_id")) == fid)
+    return {"file_id": fid, "name": rec.get("name"),
+            "track": rec.get("drawing_track") or "filed",
+            "label": rec.get("drawing_track_label"),
+            "ignored": (rec.get("drawing_track") or "filed") == IGNORED_TRACK,
+            "index_pages": len(pages),
+            "live": (fid in live) if live is not None else None,
+            "searchable_pages": len(mine & set(current)),
+            "pages_the_pass_reads": read_by_pass}
 
 
 @api_router.delete("/projects/{project_id}/files/{file_id}", dependencies=[Depends(require_approved), Depends(require_project_access)])
@@ -31850,8 +32690,9 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
         if data.project_id not in assigned:
             raise HTTPException(status_code=403, detail="Not assigned to this project")
 
-    # DAILY LOGS ARE VIEW-ONLY FOR A SITE MANAGER, and creating one is the
-    # write the other four gates cannot see: `_authorize_logbook_write` takes a
+    # DAILY LOGS ARE VIEW-ONLY FOR A SITE MANAGER AND AN ADMIN (only the
+    # superintendent and the CP file), and creating one is the write the
+    # by-id gates cannot see: `_authorize_logbook_write` takes a
     # logbook id, and this route takes a project id in the body.
     refuse_if_logbooks_are_read_only(current_user)
 
@@ -31886,6 +32727,12 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
     # existence semantics are left exactly as they were.
     if not project_access_ok(project, data.project_id, current_user):
         raise HTTPException(status_code=403, detail="Not authorized for this project")
+
+    # WHICH CATALOG TRADE EACH CREW'S WORK BELONGS TO, derived server-side so a
+    # stale client cannot omit it (see _with_work_trades), before anything
+    # below reads or writes the payload.
+    if data.log_type == "daily_jobsite" and isinstance(data.data, dict):
+        data.data = _with_work_trades(data.data, project)
 
     # ── SUBMIT GATE ─────────────────────────────────────────────────────────
     # For the nine IMMEDIATE types the signature IS the freeze: `is_locked` is
@@ -32268,7 +33115,8 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
     await _remember_other_locations(data.project_id, data.data)
     return serialize_id(created)
 
-async def _authorize_logbook_write(logbook_id: str, current_user: dict) -> dict:
+async def _authorize_logbook_write(logbook_id: str, current_user: dict, *,
+                                   deleting: bool = False) -> dict:
     """Load the logbook, load ITS project, then authorize. Returns the doc.
 
     THE GAP THIS CLOSES. update / finalize / amend each gated `cp` on
@@ -32309,13 +33157,14 @@ async def _authorize_logbook_write(logbook_id: str, current_user: dict) -> dict:
     Reads the ACTIVE doc only, matching every call site's existing find_one —
     a soft-deleted logbook was already a 404 on all four.
     """
-    # THE READ-ONLY ROLE IS REFUSED FIRST, BEFORE THE TWO READS. This guard has
-    # four call sites -- update, finalize, amend, delete -- and every one of
-    # them changes or destroys the statutory content of a compliance record.
-    # A Site Manager passes `user_can_act_on_project` on an assigned project
-    # (its second branch is the assignment list), so without this he would hold
-    # all four.
-    refuse_if_logbooks_are_read_only(current_user)
+    # THE READ-ONLY ROLES ARE REFUSED FIRST, BEFORE THE TWO READS. Every call
+    # site -- update, finalize, amend, withdraw, late arrivals, delete --
+    # changes or destroys the statutory content of a compliance record. A Site
+    # Manager passes `user_can_act_on_project` on an assigned project and an
+    # admin (or a "Same as admin" PM) on every project of his company, so
+    # without this they would hold all of them. `deleting` lets a company admin
+    # through for delete_logbook only.
+    refuse_if_logbooks_are_read_only(current_user, deleting=deleting)
     logbook = await db.logbooks.find_one({
         "_id": to_query_id(logbook_id), "is_deleted": {"$ne": True},
     })
@@ -32506,8 +33355,11 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
     # submitted), so no flow in use reaches this; it closes the shape.
     _cleared_sig = None
     _stored_sig = (existing_lb or {}).get("cp_signature")
+    # WORK_TRADES IS DERIVED, NOT CONTENT. Stamped below on every daily_jobsite
+    # write, so a log saved before the field existed differs from its own
+    # re-save by that field alone -- which must not un-affirm a signature.
     if (data.data is not None
-            and data.data != (existing_lb or {}).get("data")
+            and _without_work_trades(data.data) != _without_work_trades((existing_lb or {}).get("data"))
             and _is_affirmed_signature(_stored_sig)):
         _incoming = data.cp_signature
         _fresh = (_is_affirmed_signature(_incoming)
@@ -32637,6 +33489,15 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
     now = datetime.now(timezone.utc)
     update = {"updated_at": now}
     if data.data is not None:
+        # The same derivation create_logbook stamps (see _with_work_trades):
+        # the stored log type decides, since LogbookUpdate carries none.
+        if (existing_lb or {}).get("log_type") == "daily_jobsite" and isinstance(data.data, dict):
+            try:
+                _wt_project = await db.projects.find_one(
+                    {"_id": to_query_id((existing_lb or {}).get("project_id"))})
+            except Exception:  # pragma: no cover - a save never fails on this
+                _wt_project = None
+            data.data = _with_work_trades(data.data, _wt_project or {})
         update["data"] = data.data
     if _cleared_sig is not None:
         # The stale mark, un-affirmed (see NEW CONTENT ON A SIGNED DRAFT).
@@ -33895,6 +34756,206 @@ async def amend_logbook(logbook_id: str, data: dict, current_user = Depends(get_
     return serialize_id(created_child)
 
 
+# ── LATE ARRIVALS AFTER THE DAILY JOBSITE LOG WAS SIGNED ───────────────────
+#
+# OPERATOR RULING 2026-11-12: workers who check in after the day's Daily Jobsite
+# Log is signed "have to be included in the books", automatically. A signed
+# record is never rewritten -- the CP's signature covers exactly what he saw --
+# so "automatically" means: the correction is OPENED for him, already carrying
+# the reason, and the screen's own roster reconciliation (which runs on any
+# unlocked daily log) adds the new crews the moment it is opened. All that is
+# left for the CP is to review and sign.
+#
+# IDEMPOTENT. An unsigned correction already open on the chain is reused, never
+# a second one -- the forks open_amendment_head exists to prevent.
+#
+# OPERATOR RULING 2026-11-18, which narrows the above: a correction is the right
+# instrument only for a crew the signed log has NO card for. A late man whose sub
+# and trade are already on the log changes one headcount and none of the work the
+# CP described, so he is RECORDED on the signed log (`late_arrivals`, outside
+# `data`, printed as "Arrived after signing") and nobody signs anything. The rule
+# that separates the two lives in lib/late_arrivals.py, with the reasoning.
+from lib import late_arrivals as late_arrivals_lib
+
+
+def _late_arrival_public_rows(rows) -> list:
+    """What the screen is told about workers recorded on the signed log.
+    Plain strings only: the stored row carries a datetime."""
+    return [
+        {"worker_id": r.get("worker_id"), "worker_name": r.get("worker_name") or "",
+         "company": r.get("company") or "", "trade": r.get("trade") or "",
+         "checked_in_at": r.get("checked_in_at") or ""}
+        for r in (rows or []) if isinstance(r, dict)
+    ]
+
+
+def _daily_log_worker_ids(log: dict) -> set:
+    out = set()
+    for a in ((log or {}).get("data") or {}).get("activities") or []:
+        for wid in (a or {}).get("worker_ids") or []:
+            if wid:
+                out.add(str(wid))
+    return out
+
+
+@api_router.post("/logbooks/project/{project_id}/daily-jobsite/late-arrivals")
+async def sync_daily_jobsite_late_arrivals(
+    project_id: str,
+    current_user = Depends(get_current_user),
+    _proj = Depends(require_project_access),
+):
+    """Put workers who checked in after today's Daily Jobsite Log was signed on
+    the books. A man whose crew card is already on the log is RECORDED on it as
+    arrived-after-signing (no signature); a crew the log has no card for opens a
+    correction for the CP to write and sign.
+
+    Returns {late_workers, amendment_id, created, recorded_workers}:
+    `late_workers` are the ones waiting on a correction, `recorded_workers`
+    everyone already recorded on the signed log. Safe to call on every load of
+    the CP's home."""
+    day = eastern_today()
+    logs = await db.logbooks.find({
+        "project_id": project_id,
+        "log_type": "daily_jobsite",
+        "date": day,
+        "is_deleted": {"$ne": True},
+        **WITHDRAWN_EXCLUDED,
+    }).to_list(100)
+    if not logs:
+        return {"late_workers": [], "amendment_id": None, "created": False,
+                "recorded_workers": []}
+
+    def _signed(l):
+        return bool(l.get("is_locked") or l.get("status") == "submitted" or l.get("cp_signature"))
+
+    def _order(l):
+        c = l.get("created_at")
+        return (c if isinstance(c, datetime) else datetime.min.replace(tzinfo=timezone.utc), str(l.get("_id", "")))
+
+    signed = [l for l in logs if _signed(l)]
+    if not signed:
+        # Nothing filed yet: the open log reconciles with the gate by itself.
+        return {"late_workers": [], "amendment_id": None, "created": False,
+                "recorded_workers": []}
+    head = max(signed, key=_order)
+
+    roster = await get_project_checkins_today(
+        project_id=project_id, date=day, envelope=False,
+        current_user=current_user, _proj=None,
+    )
+    if isinstance(roster, dict):
+        roster = roster.get("workers") or []
+    on_log = _daily_log_worker_ids(head)
+    already = late_arrivals_lib.recorded_ids(head)
+    recorded_now = _late_arrival_public_rows(late_arrivals_lib.recorded_rows(head))
+    # EVERYONE the signed log does not show, then the ones not yet recorded.
+    # A man recorded earlier is still not on the log's crew cards, so a
+    # correction opened later has to name him too; but he is not "late" again.
+    behind = [
+        {"worker_id": str(w.get("worker_id")), "worker_name": w.get("worker_name") or "",
+         "company": w.get("company") or "", "trade": w.get("trade") or "",
+         "check_in_time": w.get("check_in_time") or ""}
+        for w in (roster or [])
+        if isinstance(w, dict) and w.get("worker_id") and w.get("blocked") is not True
+        and str(w.get("worker_id")) not in on_log
+    ]
+    late = [w for w in behind if w["worker_id"] not in already]
+    if not late:
+        return {"late_workers": [], "amendment_id": None, "created": False,
+                "recorded_workers": recorded_now}
+
+    # A correction already open anywhere on today's chain is the one to use.
+    # It reconciles with the gate when it opens, so it takes everyone in.
+    open_one = open_amendment_head([l for l in logs if l.get("is_amendment")])
+    if open_one is not None:
+        return {"late_workers": behind, "amendment_id": str(open_one["_id"]),
+                "created": False, "recorded_workers": recorded_now}
+
+    try:
+        await _authorize_logbook_write(str(head["_id"]), current_user)
+    except HTTPException:
+        # Not this user's to correct (e.g. an admin's view of a CP's log):
+        # report, record and open nothing.
+        return {"late_workers": late, "amendment_id": None, "created": False,
+                "recorded_workers": recorded_now}
+
+    now = datetime.now(timezone.utc)
+    joins, needs_card = late_arrivals_lib.split_late(head, late)
+    if not needs_card:
+        # EVERY LATE MAN BELONGS TO A CREW THE CP ALREADY DESCRIBED. Record them
+        # on the signed log, outside `data` and outside what the signature
+        # covers, and ask nobody to sign.
+        #
+        # THE FILTER IS THE IDEMPOTENCY. `$nin` over the array's worker_id makes
+        # a second device that read the same roster a moment ago match nothing,
+        # instead of listing the same man twice on a signed record; it then
+        # reads back what the winner wrote.
+        rows = [late_arrivals_lib.record_row(w, now) for w in joins]
+        result = await db.logbooks.update_one(
+            {"_id": head["_id"],
+             "late_arrivals.worker_id": {"$nin": [r["worker_id"] for r in rows]}},
+            # `updated_at` MOVES, as it does for a photograph added after filing:
+            # it is what the tablet's offline copy and the thumbnail are keyed
+            # on, and the sheet now prints something it did not.
+            {"$push": {"late_arrivals": {"$each": rows}}, "$set": {"updated_at": now}},
+        )
+        if getattr(result, "matched_count", 0):
+            await audit_log("logbook_late_arrivals_recorded",
+                            str(current_user.get("id", "")), "logbook", str(head["_id"]),
+                            {"workers": len(rows), "worker_ids": [r["worker_id"] for r in rows]})
+            recorded_now = recorded_now + _late_arrival_public_rows(rows)
+        else:
+            fresh = await db.logbooks.find_one({"_id": head["_id"]}) or head
+            recorded_now = _late_arrival_public_rows(late_arrivals_lib.recorded_rows(fresh))
+        return {"late_workers": [], "amendment_id": None, "created": False,
+                "recorded_workers": recorded_now}
+
+    # A CREW THE LOG HAS NO CARD FOR. Its work has to be written and signed by a
+    # person, so the correction is opened -- and it takes everyone in, the men
+    # who would have been recorded included, because it reconciles with the gate.
+    names = ", ".join(sorted({w["worker_name"] for w in behind if w["worker_name"]}))[:300]
+    reason = (f"Added automatically: {len(behind)} worker{'s' if len(behind) != 1 else ''} "
+              f"checked in after this log was signed ({names}).")
+    child = {
+        "project_id": head.get("project_id"),
+        "project_name": head.get("project_name", ""),
+        "company_id": head.get("company_id"),
+        "log_type": head.get("log_type"),
+        "date": head.get("date"),
+        "data": head.get("data"),
+        "cp_signature": None,
+        "cp_name": None,
+        "status": "draft",
+        "is_locked": False,
+        "is_amendment": True,
+        "parent_logbook_id": str(head["_id"]),
+        "amendment_reason": reason,
+        "auto_late_arrivals": True,
+        "created_by": current_user.get("id"),
+        "created_by_name": "LeveLog (automatic)",
+        "created_at": now,
+        "updated_at": now,
+        "is_deleted": False,
+    }
+    from pymongo.errors import DuplicateKeyError
+    try:
+        result = await db.logbooks.insert_one(child)
+    except DuplicateKeyError:
+        # Another device opened it a moment ago; use that one.
+        raced = await db.logbooks.find({
+            "parent_logbook_id": str(head["_id"]), "is_deleted": {"$ne": True}, **WITHDRAWN_EXCLUDED,
+        }).to_list(50)
+        winner = open_amendment_head(raced)
+        return {"late_workers": behind, "amendment_id": str(winner["_id"]) if winner else None,
+                "created": False, "recorded_workers": recorded_now}
+    await audit_log("logbook_amend_auto_late_arrivals", str(current_user.get("id", "")), "logbook",
+                    str(result.inserted_id), {"parent_logbook_id": str(head["_id"]), "late": len(behind)})
+    created_child = await db.logbooks.find_one({"_id": result.inserted_id})
+    await ensure_signature_ledger_row(created_child, written_by="auto_late_arrivals")
+    return {"late_workers": behind, "amendment_id": str(result.inserted_id), "created": True,
+            "recorded_workers": recorded_now}
+
+
 @api_router.post("/logbooks/{logbook_id}/withdraw")
 async def withdraw_amendment(logbook_id: str, data: dict = None, current_user = Depends(get_current_user)):
     """Take back an UNSIGNED amendment. A state, not a delete.
@@ -34328,6 +35389,73 @@ async def _remember_other_activities(project_id, data) -> None:
         )
 
 
+def _company_catalog_trades(project, company) -> List[str]:
+    """Catalog trades (trade_taxonomy_v1.TRADES keys) one company is rostered
+    for on this project: every `trade_assignments` row whose company matches by
+    _roster_key, resolved through trades_for_roster, distinct, roster order.
+
+    A company may hold several rows -- one per trade -- while each of its
+    workers holds ONE trade on the project (worker_project_trades is unique on
+    worker + project, and the headcount depends on that). This is how the
+    crew's card reaches the company's other trades without touching either.
+    """
+    from app.scheduling.trade_taxonomy_v1 import trades_for_roster
+    key = _roster_key(company)
+    if not key or not isinstance(project, dict):
+        return []
+    out: List[str] = []
+    for row in project.get("trade_assignments") or []:
+        if not isinstance(row, dict) or _roster_key(row.get("company")) != key:
+            continue
+        for t in trades_for_roster(row.get("trade")):
+            if t not in out:
+                out.append(t)
+    return out
+
+
+def _with_work_trades(data, project):
+    """`data` with `work_trades` on every activity row of a daily_jobsite payload.
+
+    THE CONTRACT THE PROGRESS REPORT READS: the catalog trade(s) the row's
+    selected work belongs to, distinct, in chip order -- derived here from
+    `activity_ids` so a stale client that never heard of the field cannot omit
+    it, and so a hand-built one cannot write a trade outside the catalog. The
+    client's own value is honoured only as the CONTEXT for an activity several
+    trades claim (it saw which group the CP picked it from); the answer is
+    always recomputed. Free text only -> the card's own trade. Nothing selected
+    -> [].
+
+    A NEW dict with new row dicts: the caller's payload is not mutated. A row
+    that is not a dict, and a payload with no activities list, pass through.
+    """
+    from app.scheduling.trade_taxonomy_v1 import (
+        clean_work_trades, derive_work_trades, trades_for_roster,
+    )
+    if not isinstance(data, dict) or not isinstance(data.get("activities"), list):
+        return data
+    rows = []
+    for row in data["activities"]:
+        if not isinstance(row, dict):
+            rows.append(row)
+            continue
+        own = trades_for_roster(row.get("trade"))
+        context = (clean_work_trades(row.get("work_trades")) + own
+                   + _company_catalog_trades(project, row.get("company")))
+        rows.append({**row, "work_trades": derive_work_trades(_row_chip_ids(row), context, own)})
+    return {**data, "activities": rows}
+
+
+def _without_work_trades(data):
+    """`data` with the derived `work_trades` taken off every activity row --
+    for comparing content. It is derived from what the CP selected, so its
+    appearing on a row is not new content and must not un-affirm a signature."""
+    if not isinstance(data, dict) or not isinstance(data.get("activities"), list):
+        return data
+    return {**data, "activities": [
+        ({k: v for k, v in r.items() if k != "work_trades"} if isinstance(r, dict) else r)
+        for r in data["activities"]]}
+
+
 @api_router.get(
     "/projects/{project_id}/activity-chips",
     dependencies=[Depends(require_approved), Depends(require_project_access)],
@@ -34336,9 +35464,18 @@ async def get_activity_chips(
     project_id: str,
     date: Optional[str] = None,
     trade: Optional[str] = None,
+    company: Optional[str] = None,
+    catalog: bool = False,
     current_user = Depends(get_current_user),
 ):
     """Ranked activity chips for one project-day.
+
+    `company` is the crew's company. Its OTHER rostered trades on this project
+    (trade_assignments rows for that company, matched by _roster_key) join the
+    catalog band after the crew's own trade -- one company frames, hangs
+    sheetrock, tapes and paints, and its card is one row with one trade.
+    `catalog=true` adds `trade_catalog`: every catalog trade and its activities,
+    for the card's "More work" picker (work of a trade nobody rostered).
 
     RANKING ONLY. The response orders chips and says why; it never pre-selects
     one (ActivityChip.selected is Literal[False], so a pre-selected chip is
@@ -34381,12 +35518,14 @@ async def get_activity_chips(
     # catalog bands narrow to what that trade actually does — an electrical
     # crew was being offered drywall because the ranking keyed off the
     # PROJECT's prior day and nothing else.
+    _company_trades = _company_catalog_trades(project, company)
     ranking = rank_activities(
         project_id=str(project_id),
         prior_activity_ids=_activity_chip_ids((prior or {}).get("data")),
         structural_system=project.get("structural_system"),
         remembered_other_labels=project.get(PROJECT_OTHER_ACTIVITIES_FIELD) or [],
         trade=trade,
+        company_trades=_company_trades,
     )
     # THE CREW'S OWN HISTORY, ITS TRADE'S SEQUENCE AND THE CONFIRMED SCHEDULE
     # (app/scheduling/crew_history.py, trade_sequence.py, schedule_hints.py).
@@ -34437,6 +35576,15 @@ async def get_activity_chips(
     out["trade"] = trade or None
     _resolved = trades_for_roster(trade)
     out["resolved_trades"] = _resolved
+    # The catalog trades the crew's company is rostered for on this project,
+    # the card's own first. Empty without a `company`.
+    out["company"] = company or None
+    out["company_trades"] = _company_trades
+    if catalog:
+        from app.scheduling.sequence_rules_v1 import build_sequence_rules_v1
+        from app.scheduling.trade_taxonomy_v1 import trade_catalog
+        out["trade_catalog"] = trade_catalog(
+            {n.id: getattr(n, "scope", n.id) for n in build_sequence_rules_v1().nodes})
 
     # LEARN WHAT ADMINS ACTUALLY TYPE, rather than guessing at synonyms.
     #
@@ -34473,7 +35621,10 @@ async def delete_logbook(logbook_id: str, current_user = Depends(get_current_use
     # first and narrows "any" to "any on a project this user can act on"; the
     # created_by rule below is unchanged and still decides who, WITHIN that
     # project, may delete a log they did not write.
-    logbook = await _authorize_logbook_write(logbook_id, current_user)
+    # deleting=True: a company admin removes a log filed in error -- an
+    # administrative act, not filling one in (ruling of 2026-11-18). A PM, at
+    # either level, may not.
+    logbook = await _authorize_logbook_write(logbook_id, current_user, deleting=True)
 
     # Authorization: a company admin deletes any on this project, others only
     # their own.
@@ -35190,6 +36341,9 @@ async def get_scaffold_info(project_id: str, current_user = Depends(get_current_
 @api_router.put("/logbooks/project/{project_id}/scaffold-info", dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def update_scaffold_info(project_id: str, data: Dict[str, Any], current_user = Depends(get_current_user)):
     """Save scaffold info to project so it's remembered"""
+    # PART OF FILLING IN THE SCAFFOLD LOG -- its editor is the only caller --
+    # so the same people who fill the log in save it (ruling of 2026-11-18).
+    refuse_if_logbooks_are_read_only(current_user)
     update = {
         "scaffold_erector": data.get("scaffold_erector"),
         "permit_number": data.get("permit_number"),
@@ -41381,6 +42535,14 @@ async def _query_dob_apis(nyc_bin: str, project_address: str = "",
     # captures SWOs issued under Article 202.6 (a recent law).
     # Pre-Article-202.6 SWOs may not appear here. False-negative
     # risk surfaced in commit body.
+    #
+    # 2026-11-10: this is the COVID Executive Order 202.6 dataset. Its newest
+    # row is 2020-05-28 and NO current stop-work order is in it -- the 546
+    # Saratoga partial SWO of 2026-07-07 is a complaint disposition (L1) on
+    # BIS and an ECB violation, not a row here. It stays only as history. Its
+    # street column is `street`: the address query named `street_name`, 400'd
+    # on every pass, and that one failure kept `dob_violations` from ever
+    # first-syncing (tests/test_dob_query_columns_all_datasets.py).
     if bin_usable:
         endpoints.append({
             "url": "https://data.cityofnewyork.us/resource/3usq-5cid.json",
@@ -41393,7 +42555,7 @@ async def _query_dob_apis(nyc_bin: str, project_address: str = "",
             "url": "https://data.cityofnewyork.us/resource/3usq-5cid.json",
             "params": {
                 "house_number": house_num,
-                "$where": f"upper(street_name) like '%{street_name}%'",
+                "$where": f"upper(street) like '%{street_name}%'",
                 "$limit": "100",
                 "$order": "issue_date DESC",
             },
@@ -41497,7 +42659,7 @@ async def _query_dob_apis(nyc_bin: str, project_address: str = "",
         endpoints.append({
             "url": "https://data.cityofnewyork.us/resource/xubg-57si.json",
             "params": {
-                "house_number": house_num,
+                "house_no": house_num,
                 "$where": f"upper(street_name) like '%{street_name}%'",
                 "$limit": "100",
                 "$order": "filing_date DESC",
@@ -41511,7 +42673,7 @@ async def _query_dob_apis(nyc_bin: str, project_address: str = "",
     if bin_usable:
         endpoints.append({
             "url": "https://data.cityofnewyork.us/resource/52dp-yji6.json",
-            "params": {"bin_number": nyc_bin, "$limit": "100", "$order": "report_filing_date DESC"},
+            "params": {"bin_number": nyc_bin, "$limit": "100", "$order": "inspection_date DESC"},
             "record_type": "boiler",
             "id_field": "tracking_number",
         })
@@ -41524,7 +42686,7 @@ async def _query_dob_apis(nyc_bin: str, project_address: str = "",
     if bin_usable:
         endpoints.append({
             "url": "https://data.cityofnewyork.us/resource/e5aq-a4j2.json",
-            "params": {"bin": nyc_bin, "$limit": "100", "$order": "filing_date DESC"},
+            "params": {"bin": nyc_bin, "$limit": "100", "$order": "status_date DESC"},
             "record_type": "elevator",
             "id_field": "device_number",
         })
@@ -41609,24 +42771,15 @@ async def _query_dob_apis(nyc_bin: str, project_address: str = "",
                             )
                         except Exception:
                             rec["_dataset"] = None
-                        if ep["record_type"] == "violation":
-                            # Check ALL text fields for stop work indicators across all 3 violation datasets
-                            swo_fields = [
-                                rec.get("violation_type", ""),
-                                rec.get("violation_type_code", ""),
-                                rec.get("description", ""),
-                                rec.get("violation_description", ""),
-                                rec.get("infraction_codes", ""),
-                                rec.get("penalty_description", ""),
-                                rec.get("section_of_law", ""),
-                                rec.get("severity", ""),
-                                rec.get("violation_category", ""),
-                                rec.get("certification_status", ""),
-                                rec.get("status", ""),
-                            ]
-                            combined = " ".join(str(f or "").lower() for f in swo_fields)
-                            if "stop work" in combined or "swo" in combined or "partial stop" in combined:
-                                rec["_record_type"] = "swo"
+                        # A violation is never retyped as a stop-work order from
+                        # its WORDING (operator ruling 2026-11-11). This retyped
+                        # every production 'swo' row that was not from the
+                        # stop-work dataset: two ECB summonses (39550534Y,
+                        # 39543624M) citing an SWO. A violation that references
+                        # or alleges stop-work conditions stays a violation, in
+                        # DOB's own classification; an order comes from the
+                        # stop-work dataset (3usq-5cid) or a complaint DOB
+                        # disposed with an order code (lib/complaint_watch).
                         all_records.append(rec)
                 else:
                     logger.warning(f"DOB API {ep['url']} returned {status_code}")
@@ -41636,6 +42789,12 @@ async def _query_dob_apis(nyc_bin: str, project_address: str = "",
             if answered is not None:
                 rt = ep["record_type"]
                 answered[rt] = answered.get(rt, True) and ok
+                # Per dataset too (lib/source_sync.answered_sources_by_dataset):
+                # one dataset failing must not close its whole source.
+                _ds = re.search(r"resource/([a-z0-9]{4}-[a-z0-9]{4})", ep["url"])
+                if _ds:
+                    _k = source_sync.DATASET_KEY + _ds.group(1)
+                    answered[_k] = answered.get(_k, True) and ok
             per_endpoint_stats.append({
                 "url": ep["url"].rsplit("/", 1)[-1].replace(".json", ""),
                 "record_type": ep["record_type"],
@@ -42920,14 +44079,18 @@ def _classify_violation_subtype(rec: dict) -> str:
 
     combined = f"{vtype} {desc}"
 
-    # Stop-work detection keyed on DOB's REAL phrasing, not just the literal
-    # "FULL STOP WORK". A borough-commissioner order reads "…ORDERED ALL WORK
-    # STOPPED…", which the old check missed → it fell through to COMM_ORDER and
-    # ranked below open violations. record_type=='swo' still forces stop-work.
-    stop_work = record_type == "swo" or any(p in combined for p in (
-        "STOP WORK", "WORK STOPPED", "WORK SHALL NOT RESUME",
-        "CEASE ALL WORK", "WORK SHALL STOP",
-    ))
+    if ecb_num and record_type != "swo":
+        # An ECB/OATH summons is a summons, not the order its text may cite
+        # (lib/wa_alerts.is_summons): report_regulatory and wa_alerts read a
+        # SWO_* subtype as a stop-work order.
+        return "ECB"
+
+    # A stop-work subtype only for a stop-work ORDER record (3usq-5cid). A
+    # violation whose words reference one -- "BOROUGH COMMISSIONER HAS ORDERED
+    # ALL WORK STOPPED" (2820774, a "V-DOB VIOLATION - ACTIVE") -- keeps DOB's
+    # own classification below (COMM_ORDER there); wording never makes an
+    # order (operator ruling 2026-11-11).
+    stop_work = record_type == "swo"
     if stop_work:
         return "SWO_PARTIAL" if "PARTIAL" in combined else "SWO_FULL"
     if "FULL VACATE" in combined:
@@ -43416,8 +44579,9 @@ def _generate_next_action(rec: dict, record_type: str, severity: str) -> str:
         return "Permit is active and current. No action needed."
 
     if record_type in ("violation", "swo"):
-        vtype = str(rec.get("violation_type", "") or rec.get("violation_type_code", "")).lower()
-        if "stop work" in vtype or "swo" in vtype:
+        # Only an issued order (the stop-work dataset) gets stop-work advice; a
+        # violation whose words cite one is a violation (ruling 2026-11-11).
+        if record_type == "swo":
             return "STOP ALL WORK. Contact DOB and your attorney immediately to resolve SWO."
         if severity == "Action":
             return "Active violation. Contact your expediter and schedule correction with DOB."
@@ -43710,6 +44874,31 @@ async def _with_site_bins(project_id: str, nyc_bin: str, records: list,
                             f"(shares a job with BIN {nyc_bin}); {len(found)} records")
             else:
                 logger.info(f"[dob-sync] project {project_id}: BIN {cand} shares no job with BIN {nyc_bin}; not fetched")
+        # THE LOT'S OTHER BINS, PER BIS. A building's second BIN need not share
+        # a job with the first: 546 Saratoga's rear BIN 3423445 carries its own
+        # complaints and ECB violations and no job of 3255205's, so the rule
+        # above never reached it. BIS's property profile ("Additional BINs for
+        # Building") is DOB's own statement that it is the same lot; the BIS
+        # watch records it (watch.bis_complaints.lot_bins, also in shadow).
+        # Its own guard: a failed state read or lot-BIN fetch must never throw
+        # away the site-BIN records already found above.
+        try:
+            done = {re.sub(r"\D", "", str(nyc_bin))} | set(fetched_bins or [])
+            done |= {str(r.get("_site_bin")) for r in added if isinstance(r, dict)}
+            state = await db[SOURCE_SYNC_STATE].find_one({"_id": project_id}) or {}
+            lot = ((state.get("watch") or {}).get("bis_complaints") or {}).get("lot_bins") or []
+            for cand in [b for b in lot if re.fullmatch(r"\d{7}", str(b)) and b not in done]:
+                found = await _query_dob_apis(cand, "", answered)
+                for r in found:
+                    if isinstance(r, dict):
+                        r["_site_bin"] = cand
+                added += dob_site_bins.new_records(list(records) + added, found)
+                if fetched_bins is not None:
+                    fetched_bins.append(cand)
+                logger.info(f"[dob-sync] project {project_id}: BIN {cand} is on the same lot per BIS; "
+                            f"{len(found)} records")
+        except Exception as e:
+            logger.warning(f"[dob-sync] lot BINs skipped for project {project_id}: {type(e).__name__}")
         return list(records) + added
     except Exception as e:
         logger.warning(f"[dob-sync] site BINs skipped for project {project_id}: {type(e).__name__}")
@@ -43779,8 +44968,10 @@ async def run_dob_sync_for_project(project: dict) -> list:
     async def _mark_synced():
         await _mark_sources_synced(
             project_id, company_id,
-            source_sync.answered_sources(answered, failed_types)
+            source_sync.answered_sources_by_dataset(answered, failed_types)
             & set(source_sync.DOB_SOURCES))
+        await _mark_datasets_synced(project_id, company_id,
+                                    source_sync.answered_datasets(answered))
 
     raw_records = await _query_dob_apis(nyc_bin, project_address, answered)
     site_bins: list = []
@@ -43914,7 +45105,9 @@ async def run_dob_sync_for_project(project: dict) -> list:
     existing_cursor = db.dob_logs.find({"project_id": project_id}, {"raw_dob_id": 1})
     async for doc in existing_cursor:
         existing_ids.add(doc.get("raw_dob_id"))
- 
+    # Read once per pass: does the live BIS watch own complaint state here?
+    bis_owns_complaints = await _bis_owns_complaints(project_id, datetime.now(timezone.utc))
+
     new_records = []
     for rec in raw_records:
         id_field = rec.get("_id_field", "unique_key")
@@ -44067,6 +45260,15 @@ async def run_dob_sync_for_project(project: dict) -> list:
                 # ── NON-PERMIT, ALREADY KNOWN: refresh in place ──
                 if existing.get("is_deleted") is True:
                     continue   # a deleted row stays deleted (old insert-once rule)
+                bis_owned = (bis_owns_complaints and record_type == "complaint"
+                             and not complaint_watch.is_311(existing) and _bis_saw_recently(existing, now))
+                if bis_owned:
+                    # BIS listed THIS complaint within the hour; Open Data's
+                    # extract is from midnight. Its state and words are what
+                    # BIS printed (the row's `bis` record, which no Open Data
+                    # pass writes -- so a row an older refresh overwrote is
+                    # repaired here, not frozen). Operator ruling 2026-11-11.
+                    dob_log = {**dob_log, **_bis_owned_values(existing)}
                 update, changed, legacy = _plan_in_place_refresh(
                     existing, dob_log, now)
                 if update:
@@ -44091,16 +45293,30 @@ async def run_dob_sync_for_project(project: dict) -> list:
                 # serves an A3 "Full Stop Work Order" as a new DISPOSITION on a
                 # complaint whose status stays ACTIVE. The 24h throttle and the
                 # before/after comparison keep it to one email.
-                if not legacy:
+                # A row BIS owns (above) is alerted by the BIS watch, which saw
+                # the state first: this refresh only re-writes it, never
+                # alerts it again (a repaired row would otherwise look new).
+                if not legacy and not bis_owned:
                     after = {**existing, **dob_log, **(update or {}),
                              "id": str(existing["_id"])}
-                    order = dob_alert_gate.update_issues_order(existing, after)
+                    before = existing
+                    # bis_first_seen_at, not `dataset`: the first refresh
+                    # overwrites `dataset`, and the false order came on the second.
+                    if existing.get("bis_first_seen_at") or existing.get("dataset") in ("bis", "bis-ecb"):
+                        # First stored by the BIS watch (different record_type
+                        # rules and free text). Compare like with like: only a
+                        # change of status or disposition can issue an order.
+                        before = {**existing, **{k: dob_log[k] for k in (
+                            "record_type", "_record_type", "description", "violation_type",
+                            "violation_description", "complaint_type", "category_label",
+                            "violation_category", "disposition_comments") if k in dob_log}}
+                    order = dob_alert_gate.update_issues_order(before, after)
                     if order:
                         await _stamp_order_issued(existing["_id"], order, now)
                         await _send_critical_dob_alert_throttled(
                             project, after, source="dob", event=order)
                     # ...or lifted one in full: the second update exception.
-                    lifted = dob_alert_gate.update_lifts_order(existing, after)
+                    lifted = dob_alert_gate.update_lifts_order(before, after)
                     if lifted:
                         await _stamp_order_lifted(existing["_id"], lifted, now)
                         await _send_critical_dob_alert_throttled(
@@ -44773,6 +45989,582 @@ async def nightly_dob_scan():
     # unparked, deliberately.
     #
     # See docs/audits/permit-expiry-claim-2026-08-27.md.
+
+# ── DOB BIS COMPLAINT WATCH (lib/bis_complaints, lib/complaint_watch) ────────
+#
+# THE GAP (546 Saratoga, 2026-11-10). eabe-havv, the only complaint source the
+# 15-minute scan reads, is a once-a-day extract: complaints DOB received at
+# 11:22 and 11:25 were not in it that day and could not be until the next
+# afternoon. BIS had both within hours. This job reads BIS -- newest-first, one
+# GET per BIN when nothing is new -- for every tracked project's BINs (its own,
+# the lot's other BINs per BIS, the site BINs), and reconciles by complaint
+# number with what the Open Data scan stored, so a complaint is one row and one
+# alert whichever source saw it first.
+#
+# MODES (BIS_COMPLAINT_WATCH_MODE): "off" (default) does nothing. "shadow" reads
+# BIS and records, per complaint, the decision it WOULD take in
+# complaint_watch_ledger -- no dob_logs write, no email, no WhatsApp. "live"
+# stores new complaints in dob_logs (the existing WhatsApp group path then
+# posts them under its own gates) and emails a safety complaint through
+# _send_critical_dob_alert_throttled. Turning on "live" is an operator ruling.
+COMPLAINT_WATCH_LEDGER = "complaint_watch_ledger"
+_BIS_UA = {"User-Agent": "Mozilla/5.0 (LeveLog DOB monitor)"}
+_BIS_KEEP = ("status", "received_at", "received_date", "priority", "assigned_to",
+             "last_inspection_date", "disposition_code", "disposition_date",
+             "disposition_desc", "ecb_violation_numbers", "comments")
+
+
+# lib/complaint_watch events -> lib/dob_alert_gate.EVENTS (the email's vocabulary).
+_BIS_EMAIL_EVENT = {"new_complaint": "new", "stop_work_order": "swo", "vacate_order": "vacate",
+                    "violation_served": "new"}
+
+
+# A DOB complaint's status and disposition, as BIS printed them. While the BIS
+# watch is live, read the project without error within BIS_OWNS_FOR, AND listed
+# this very complaint within BIS_OWNS_FOR (bis_last_seen_at), the Open Data
+# refresh takes these from the row's `bis` record: eabe-havv is a midnight
+# extract published ~17:15 UTC, so it would write yesterday's state (ACTIVE
+# over BIS's CLOSED, no disposition over BIS's L1) and Levelog's own label over
+# DOB's words. A complaint BIS did not list on its latest read (an older page,
+# another BIN) is Open Data's to refresh, as before.
+BIS_OWNS_FOR = timedelta(hours=1)
+
+
+def _bis_saw_recently(row: dict, now: datetime) -> bool:
+    exb = row.get("bis") or {}
+    seen = source_sync.as_utc(row.get("bis_last_seen_at"))
+    return bool(exb.get("status") and seen and now - seen <= BIS_OWNS_FOR)
+
+
+def _bis_owned_values(row: dict) -> dict:
+    """The complaint's state as BIS last printed it, in the row's vocabulary,
+    with the severity and advice that state implies."""
+    exb = row.get("bis") or {}
+    st = _bis_status_key(exb.get("status"))
+    code = exb.get("disposition_code") or None
+    cls = classify_complaint({"status": st, "disposition_code": code,
+                              "complaint_category": row.get("complaint_type") or "",
+                              "complaint_number": row.get("raw_dob_id") or ""})
+    return {"complaint_status": st, "current_status": st, "disposition_code": code,
+            "disposition_date": exb.get("disposition_date") or None,
+            "disposition_label": complaint_watch.disposition_words(exb),
+            "disposition_source": complaint_watch.disposition_source(exb),
+            "severity": cls.get("severity") or row.get("severity"),
+            "next_action": cls.get("action") or row.get("next_action")}
+
+
+async def _bis_owns_complaints(project_id: str, now: datetime) -> bool:
+    """True when the BIS watch is LIVE and read this project's complaints
+    without error within BIS_OWNS_FOR. Shadow never owns anything."""
+    if _bis_watch_mode() != "live":
+        return False
+    try:
+        st = await db[SOURCE_SYNC_STATE].find_one({"_id": project_id}, {"watch": 1}) or {}
+    except Exception:
+        return False
+    w = ((st.get("watch") or {}).get("bis_complaints") or {})
+    ok = source_sync.as_utc(w.get("last_success_at"))
+    return bool(ok and w.get("mode") == "live" and not w.get("last_error")
+                and now - ok <= BIS_OWNS_FOR)
+
+
+def _first_synced_field(mode: str) -> str:
+    """Each mode keeps its OWN first-sync baseline. Shadow marking a BIN synced
+    made live's first pass treat every open complaint and active summons it had
+    not stored as new -- including years-old ones on the rear BIN, which the
+    Open Data scan never read -- and email them all the hour live went on."""
+    return "bins_first_synced" if mode == "live" else f"{mode}_bins_first_synced"
+
+
+async def _shadow_judged_new(pid: str, field: str, number: str) -> bool:
+    """Shadow recorded `would_alert` for this item: it was genuinely new when
+    shadow first saw it (past shadow's own first-sync baseline), and nobody was
+    told. Live tells them now, marked late, if it is still worth an alert."""
+    return bool(await db[COMPLAINT_WATCH_LEDGER].find_one(
+        {"project_id": pid, field: number, "mode": "shadow", "status": "would_alert"}))
+
+
+async def _owed_from_shadow(pid: str, field: str, number: str) -> bool:
+    """Shadow judged this item new, and no path has alerted it since: not the
+    Open Data email (its throttle key) and not live. Open Data may have stored
+    it silently meanwhile (its 2-day rule refuses a summons published late)."""
+    if not await _shadow_judged_new(pid, field, number):
+        return False
+    if await db.system_config.find_one({"key": {"$regex": f"^{re.escape(_dob_alert_key(pid, number))}(:|$)"}}):
+        return False
+    return not await db[COMPLAINT_WATCH_LEDGER].find_one(
+        {"project_id": pid, field: number, "mode": "live", "status": "alerting"})
+
+
+def _cw_prefix(mode: str) -> str:
+    """Ledger keys per mode. A decision shadow recorded must never stop LIVE
+    from storing and alerting the same item when the watch is switched on --
+    the last day's items are exactly what the watch is for."""
+    return "cw" if mode == "live" else f"cw-{mode}"
+
+
+def _bis_status_key(v) -> str:
+    """BIS says RESOLVED where Open Data says CLOSED; both are the same state."""
+    s = str(v or "").strip().upper()
+    return "CLOSED" if s in ("RESOLVED", "RES", "CLOSED", "CLO", "CLS") else s
+
+
+def _bis_watch_mode() -> str:
+    m = (os.environ.get("BIS_COMPLAINT_WATCH_MODE") or "off").strip().lower()
+    return m if m in ("off", "shadow", "live") else "off"
+
+
+def _bis_row_to_dob_log(rec: dict, project: dict, project_bin: str, decision: dict,
+                        first_sync: bool, now: datetime) -> dict:
+    """A dob_logs complaint row in the Open Data path's shape, so the Open Data
+    scan later finds it by raw_dob_id and refreshes it in place (no duplicate)."""
+    cn = rec["complaint_number"]
+    # Open Data's words (eabe-havv: ACTIVE / CLOSED). BIS's "RESOLVED" stored
+    # as-is counted as OPEN in /dob-summary, which looks for "closed".
+    st = _bis_status_key(rec.get("status")) or "ACTIVE"
+    sa = complaint_watch.safety_assessment(rec)
+    b = rec.get("bin") or project_bin
+    return {
+        "project_id": str(project.get("_id") or project.get("id")),
+        "company_id": project.get("company_id"),
+        "nyc_bin": b,
+        "record_type": "complaint",
+        "raw_dob_id": cn,
+        "complaint_number": cn,
+        "complaint_type": rec.get("category"),
+        "complaint_status": st,
+        "current_status": st,
+        "complaint_date": f"{rec.get('received_date') or rec.get('date_entered')}T00:00:00.000",
+        "description": rec.get("description"),
+        "incident_address": rec.get("address"),
+        "complaint_source": "DOB Complaint",
+        "category_label": get_category_label(rec.get("category") or ""),
+        "disposition_code": rec.get("disposition_code"),
+        # DOB's exact disposition words, as BIS printed them, and where from.
+        "disposition_label": complaint_watch.disposition_words(rec),
+        "disposition_source": complaint_watch.disposition_source(rec),
+        "severity": "Action" if sa["tier"] in ("order", "safety") else "Monitor",
+        "signal_kind": "complaint_dob",
+        "dataset": "bis",
+        "dob_link": bis_complaints.detail_url(cn),
+        "site_bin": b if b != project_bin else None,
+        "bin_first_pass": bool(first_sync and not decision.get("alert")),
+        "bis": {k: rec.get(k) for k in _BIS_KEEP},
+        "bis_first_seen_at": now,
+        "bis_last_seen_at": now,
+        "lifecycle": complaint_watch.lifecycle_events(rec),
+        "ai_summary": complaint_watch.card_summary(rec),
+        "next_action": ("Correct the cited conditions before the DOB inspector comes. "
+                        "A complaint is not a violation."),
+        "status_history": status_hist.new_row_history(st, now),
+        "detected_at": now,
+        "created_at": now,
+        "updated_at": now,
+        "is_deleted": False,
+    }
+
+
+async def run_bis_complaint_watch_for_project(project: dict, client, *, mode: str,
+                                              now: Optional[datetime] = None) -> dict:
+    """One BIS pass for one project. Returns a summary; never raises on a BIS
+    failure (the failure is recorded as the source's last_error)."""
+    now = now or datetime.now(timezone.utc)
+    pid = str(project.get("_id") or project.get("id") or "")
+    cid = project.get("company_id")
+    own_bin = re.sub(r"\D", "", str(project.get("nyc_bin") or ""))
+    summary: Dict[str, Any] = {"project_id": pid, "bins": [], "errors": [], "decisions": []}
+    if len(own_bin) != 7 or own_bin.endswith("000000"):
+        summary["errors"].append("no usable BIN")
+        return summary
+    state = await db[SOURCE_SYNC_STATE].find_one({"_id": pid}) or {}
+    watch = (state.get("watch") or {}).get("bis_complaints") or {}
+    first_done = set(watch.get(_first_synced_field(mode)) or [])
+
+    # The lot's other BINs. A failed or wrong page is an ERROR (the source is
+    # not "fresh") and the BINs saved by the last good read stand in for it,
+    # so the rear BIN is never silently dropped for a pass.
+    saved_lot = list(watch.get("lot_bins") or [])
+    lot_bins: list = []
+    try:
+        r = await client.get(bis_complaints.property_url(own_bin), headers=_BIS_UA, timeout=30.0)
+        prof = bis_complaints.parse_property_profile(r.text) if r.status_code == 200 else {}
+        if prof.get("bin") == own_bin:
+            lot_bins = prof.get("additional_bins") or []
+        else:
+            summary["errors"].append(f"property profile: HTTP {r.status_code}" if r.status_code != 200
+                                     else "property profile: unrecognized page")
+            lot_bins = saved_lot
+    except Exception as e:
+        summary["errors"].append(f"property profile: {type(e).__name__}")
+        lot_bins = saved_lot
+    site_bins = [b for b in await db.dob_logs.distinct("site_bin", {"project_id": pid}) if b]
+    pbins = complaint_watch.bins_for_project(project, lot_bins=lot_bins, site_bins=site_bins)
+
+    stored: Dict[str, dict] = {}
+    # Deleted rows count as stored: a complaint someone removed is never
+    # re-inserted and re-alerted by this watch.
+    for row in await db.dob_logs.find({"project_id": pid, "record_type": "complaint"}).to_list(5000):
+        if complaint_watch.is_311(row):
+            continue
+        cn = bis_complaints.normalize_complaint_number(row.get("raw_dob_id") or row.get("complaint_number"))
+        if cn:
+            stored[cn] = row
+    if mode == "live":
+        # lib/complaint_watch.alert_decision owns the first-sync baseline (history
+        # silent, today's open complaints not); the generic initial-scan gate in
+        # _send_critical_dob_alert_throttled would also mute today's on pass one.
+        await _mark_initial_scan_done(pid, "bis")
+    ok_bins = []
+    for b in sorted(pbins):
+        read = await bis_complaints.read_bin(client, b, now=now, known=set(stored))
+        summary["bins"].append({"bin": b, "ok": read.ok, "complete": read.complete,
+                                "rows": len(read.rows), "total": read.total, "error": read.error})
+        if not read.ok:
+            summary["errors"].append(f"BIN {b}: {read.error}")
+            continue
+        ok_bins.append(b)
+        first_sync = b not in first_done
+        if mode == "live":
+            # Stamped only where the row's `bis` record already says what BIS
+            # just listed: a row whose BIS state is behind (its update is about
+            # to run below, or failed last pass) must never be marked current,
+            # or the Open Data refresh would keep the stale state over a newer one.
+            def _bis_matches(r):
+                exb = (stored.get(r["complaint_number"]) or {}).get("bis") or {}
+                return (bool(exb) and not stored[r["complaint_number"]].get("is_deleted")
+                        and _bis_status_key(exb.get("status")) == _bis_status_key(r.get("status"))
+                        and (exb.get("disposition_code") or None) == (r.get("disposition_code") or None))
+            listed = [r["complaint_number"] for r in read.rows if _bis_matches(r)]
+            if listed:
+                try:
+                    await db.dob_logs.update_many(
+                        {"project_id": pid, "raw_dob_id": {"$in": listed}, "bis": {"$exists": True}},
+                        {"$set": {"bis_last_seen_at": now}})
+                except Exception as e:
+                    logger.warning(f"[bis-watch] seen-stamp failed: {type(e).__name__}")
+        for row in read.rows:
+            cn = row["complaint_number"]
+            ex = stored.get(cn)
+            exb = (ex or {}).get("bis") or {}
+            ex_status = _bis_status_key(exb.get("status") or (ex or {}).get("current_status")
+                                        or (ex or {}).get("complaint_status"))
+            ex_disp = exb.get("disposition_code") or (ex or {}).get("disposition_code") or None
+            if ex is not None and ex.get("is_deleted"):
+                continue                      # removed by a person: left alone
+            if ex is not None and mode == "live" and first_sync \
+                    and await _owed_from_shadow(pid, "complaint_number", cn):
+                owed = complaint_watch.alert_decision(
+                    dict(row, bin=b), project_bins=pbins, first_sync=False, already_alerted=False,
+                    now=now, first_seen_at=None)
+                if owed["alert"] and owed["priority"] in ("high", "critical") \
+                        and owed["event"] not in ("stop_work_order", "vacate_order"):
+                    okey = f"cw:{pid}:{cn}:{owed['event']}"
+                    try:
+                        await db[COMPLAINT_WATCH_LEDGER].insert_one({
+                            "_id": okey, "project_id": pid, "company_id": cid, "complaint_number": cn,
+                            "bin": b, "event": owed["event"], "priority": owed["priority"], "late": True,
+                            "reason": "owed: shadow judged it new; stored since without an alert",
+                            "mode": "live", "first_seen_at": now, "status": "alerting"})
+                        await _send_critical_dob_alert_throttled(
+                            project, dict(ex, ai_summary=complaint_watch.render_alert(
+                                dict(row, bin=b), dict(owed, late=True),
+                                project_name=project.get("name") or "your project")),
+                            "bis", event=_BIS_EMAIL_EVENT.get(owed["event"], "new"))
+                    except Exception:
+                        pass                  # decided once
+            if ex is not None and ex_status == _bis_status_key(row.get("status")) \
+                    and ex_disp == (row.get("disposition_code") or None):
+                continue                      # nothing new on this complaint
+            if ex is None and await db[COMPLAINT_WATCH_LEDGER].find_one({
+                    "project_id": pid, "complaint_number": cn, "mode": mode,
+                    "bis_status": _bis_status_key(row.get("status")),
+                    "bis_disposition": row.get("disposition_code") or None}):
+                # This state was already decided and no row holds it (shadow
+                # stores none). A STORED row whose BIS state differs is always
+                # brought up to date below -- a state can come back (A3 -> L2
+                # -> A3, a second order) or last pass's write can have failed;
+                # the order rule and the email throttle keep it to one alert.
+                continue
+            rec = dict(row, bin=b)
+            fs = first_sync
+            if fs and mode == "live" and await _shadow_judged_new(pid, "complaint_number", cn):
+                fs = False
+            try:
+                d = await client.get(bis_complaints.detail_url(cn), headers=_BIS_UA, timeout=30.0)
+                det = bis_complaints.parse_complaint_detail(d.text) if d.status_code == 200 else {}
+            except Exception:
+                det = {}
+            if det.get("found"):
+                rec.update({k: v for k, v in det.items() if v not in (None, [], "") and k != "found"})
+            decision = complaint_watch.alert_decision(
+                rec, project_bins=pbins, first_sync=fs, already_alerted=False, now=now,
+                first_seen_at=(ex or {}).get("detected_at"))
+            if ex is not None and decision["event"] == "new_complaint" and decision["alert"]:
+                decision.update(alert=False, reason="already stored: status change only")
+            key = f"{_cw_prefix(mode)}:{pid}:{cn}:{decision['event']}"
+            if decision["alert"] and (
+                    await db.system_config.find_one(
+                        {"key": {"$regex": f"^{re.escape(_dob_alert_key(pid, cn))}(:|$)"}})
+                    or await db[COMPLAINT_WATCH_LEDGER].find_one({"_id": key})):
+                decision.update(alert=False, reason="duplicate: this complaint was already alerted")
+            status = ("would_alert" if decision["alert"] else "suppressed") if mode == "shadow" \
+                else ("alerting" if decision["alert"] else "suppressed")
+            ledger = {"_id": key, "project_id": pid, "company_id": cid, "complaint_number": cn,
+                      "bin": rec.get("bin"), "event": decision["event"], "priority": decision["priority"],
+                      "late": decision["late"], "reason": decision["reason"], "mode": mode,
+                      "received_at": rec.get("received_at") or rec.get("received_date"),
+                      "first_seen_at": now, "status": status,
+                      "bis_status": _bis_status_key(row.get("status")),
+                      "bis_disposition": row.get("disposition_code") or None}
+            try:
+                await db[COMPLAINT_WATCH_LEDGER].insert_one(ledger)
+            except Exception:
+                pass                              # the row exists: a decision is recorded once
+            summary["decisions"].append({k: ledger[k] for k in ("complaint_number", "event", "status", "reason")})
+            if mode != "live" or decision["reason"].startswith("wrong property"):
+                continue
+            if ex is None:
+                doc = _bis_row_to_dob_log(rec, project, own_bin, decision, fs, now)
+                try:
+                    await db.dob_logs.insert_one(doc)
+                except Exception as e:
+                    # No row, no decision: the next pass tries again.
+                    await db[COMPLAINT_WATCH_LEDGER].delete_one({"_id": key})
+                    logger.warning(f"[bis-watch] store failed for {cn}: {type(e).__name__}")
+                    continue
+                stored[cn] = doc
+            else:
+                # AN UPDATE. The disposition and status go onto the row itself
+                # (so the Open Data refresh a day later finds the order already
+                # in force and does not email it again), and whether it emails
+                # is the Open Data path's own rule: only an update that issued
+                # a stop-work or vacate order (dob_alert_gate, ruling 2026-10-22).
+                top = {"current_status": _bis_status_key(rec.get("status")) or ex.get("current_status"),
+                       "disposition_code": rec.get("disposition_code") or ex.get("disposition_code")}
+                top["complaint_status"] = top["current_status"]      # what /dob-summary counts
+                if rec.get("disposition_date"):
+                    top["disposition_date"] = rec.get("disposition_date")
+                if rec.get("disposition_code"):
+                    top["disposition_label"] = complaint_watch.disposition_words(rec)
+                    top["disposition_source"] = complaint_watch.disposition_source(rec)
+                after = {**ex, **top, "id": str(ex["_id"])}
+                changed = _bis_status_key(ex.get("current_status")) != top["current_status"]
+                hist, _legacy = status_hist.refreshed_history(ex, top["current_status"], now,
+                                                              changed=changed, in_place=True)
+                await db.dob_logs.update_one({"_id": ex["_id"]}, {"$set": {
+                    **top, "status_history": hist,
+                    "bis": {k: rec.get(k) for k in _BIS_KEEP}, "bis_last_seen_at": now,
+                    "lifecycle": complaint_watch.lifecycle_events(rec), "updated_at": now}})
+                order = dob_alert_gate.update_issues_order(ex, after)
+                if order:
+                    await _stamp_order_issued(ex["_id"], order, now)
+                    await _send_critical_dob_alert_throttled(project, after, "bis", event=order)
+                # And the second exception of the same ruling: an order LIFTED
+                # in full. BIS sees it first (10 minutes vs a daily extract), so
+                # if this path did not send it, the Open Data refresh would find
+                # the lift already stored and nobody would ever be told.
+                lifted = dob_alert_gate.update_lifts_order(ex, after)
+                if lifted:
+                    await _stamp_order_lifted(ex["_id"], lifted, now)
+                    await _send_critical_dob_alert_throttled(project, after, "bis", event=f"{lifted}_lifted")
+                continue
+            if decision["alert"] and decision["priority"] in ("high", "critical"):
+                # The email reads ai_summary / next_action off the row: give it
+                # the same words a person would get on WhatsApp.
+                doc = dict(doc, ai_summary=complaint_watch.render_alert(
+                    rec, decision, project_name=project.get("name") or "your project"),
+                    next_action=("Fix the cited conditions before the DOB inspector comes. "
+                                 "A complaint is not a violation."))
+                await _send_critical_dob_alert_throttled(
+                    project, doc, "bis", event=_BIS_EMAIL_EVENT.get(decision["event"], "new"))
+    await _bis_ecb_pass(project, client, pbins, mode=mode, now=now, summary=summary,
+                        first_done=set(((state.get("watch") or {}).get("bis_ecb") or {})
+                                       .get(_first_synced_field(mode)) or []))
+    if lot_bins:
+        summary["lot_bins"] = list(lot_bins)
+    upd: Dict[str, Any] = {"company_id": cid, "watch.bis_complaints.last_attempt_at": now,
+                           "watch.bis_complaints.mode": mode,
+                           "watch.bis_complaints.last_error": "; ".join(summary["errors"]) or None}
+    if ok_bins and not summary["errors"]:
+        upd["watch.bis_complaints.last_success_at"] = now
+    if lot_bins and mode == "live":
+        # Saved only when LIVE: the Open Data scan reads these BINs and stores
+        # (and may post) their records, which shadow must never cause.
+        upd["watch.bis_complaints.lot_bins"] = sorted(set(lot_bins))
+    await db[SOURCE_SYNC_STATE].update_one(
+        {"_id": pid},
+        {"$set": upd, "$addToSet": {f"watch.bis_complaints.{_first_synced_field(mode)}": {"$each": ok_bins}}},
+        upsert=True)
+    return summary
+
+
+async def _bis_ecb_pass(project: dict, client, pbins: set, *, mode: str, now: datetime,
+                        summary: dict, first_done: set) -> None:
+    """ECB/OATH summonses on BIS for every BIN of the project, reconciled by
+    number with what the Open Data scan stored (6bgk-3dad keys rows on the
+    same ECB number, so the next day's row refreshes this one in place).
+    Its own state (watch.bis_ecb), so a complaint-page failure never blocks
+    summons discovery and the other way round."""
+    pid = str(project.get("_id") or project.get("id") or "")
+    cid = project.get("company_id")
+    own_bin = re.sub(r"\D", "", str(project.get("nyc_bin") or ""))
+    stored: Dict[str, dict] = {}
+    for row in await db.dob_logs.find({"project_id": pid,
+                                       "record_type": {"$in": ["violation", "swo"]}}).to_list(5000):
+        n = bis_violations.normalize_violation_number(row.get("raw_dob_id"))
+        if n:
+            stored[n] = row
+    ok_bins, errors = [], []
+    summary.setdefault("ecb", [])
+    for b in sorted(pbins):
+        try:
+            r = await client.get(bis_violations.ecb_list_url(b), headers=_BIS_UA, timeout=30.0)
+        except Exception as e:
+            errors.append(f"BIN {b}: {type(e).__name__}")
+            continue
+        page = bis_violations.parse_ecb_list(r.text) if r.status_code == 200 else None
+        if page is None or page.get("bin") != b or page.get("total_issued") is None:
+            errors.append(f"BIN {b}: HTTP {r.status_code}" if r.status_code != 200
+                          else f"BIN {b}: unrecognized page")
+            continue
+        ok_bins.append(b)
+        summary["ecb"].append({"bin": b, "issued": page["total_issued"], "read": len(page["rows"]),
+                               "complete": page["complete"]})
+        first_sync = b not in first_done
+        for row in page["rows"]:
+            num = row["ecb_number"]
+            if num in stored:
+                if mode == "live" and first_sync and await _owed_from_shadow(pid, "violation_number", num):
+                    owed = complaint_watch.summons_decision(row, bin_=b, project_bins=pbins, first_sync=False,
+                                                            already_alerted=False, now=now)
+                    if owed["alert"] and owed["priority"] in ("high", "critical"):
+                        try:
+                            await db[COMPLAINT_WATCH_LEDGER].insert_one({
+                                "_id": f"cw:{pid}:ecb:{num}:new", "project_id": pid, "company_id": cid,
+                                "violation_number": num, "bin": b, "event": owed["event"],
+                                "priority": owed["priority"], "late": True,
+                                "reason": "owed: shadow judged it new; stored since without an alert",
+                                "mode": "live", "issue_date": row.get("issue_date"),
+                                "first_seen_at": now, "status": "alerting"})
+                            await _send_critical_dob_alert_throttled(
+                                project, dict(stored[num], ai_summary=complaint_watch.render_summons_alert(
+                                    row, owed, project_name=project.get("name") or "your project")),
+                                "bis", event="new")
+                        except Exception:
+                            pass
+                continue
+            key = f"{_cw_prefix(mode)}:{pid}:ecb:{num}:new"
+            seen = await db[COMPLAINT_WATCH_LEDGER].find_one({"_id": key})
+            if seen:
+                continue
+            fs = first_sync
+            if fs and mode == "live" and await _shadow_judged_new(pid, "violation_number", num):
+                fs = False
+            d = complaint_watch.summons_decision(
+                row, bin_=b, project_bins=pbins, first_sync=fs,
+                already_alerted=bool(await db.system_config.find_one(
+                    {"key": {"$regex": f"^{re.escape(_dob_alert_key(pid, num))}(:|$)"}})),
+                now=now)
+            status = (("would_alert" if d["alert"] else "suppressed") if mode == "shadow"
+                      else ("alerting" if d["alert"] else "suppressed"))
+            try:
+                await db[COMPLAINT_WATCH_LEDGER].insert_one({
+                    "_id": key, "project_id": pid, "company_id": cid, "violation_number": num,
+                    "bin": b, "event": d["event"], "priority": d["priority"], "late": d["late"],
+                    "reason": d["reason"], "mode": mode, "issue_date": row.get("issue_date"),
+                    "first_seen_at": now, "status": status})
+            except Exception:
+                continue
+            summary["decisions"].append({"complaint_number": num, "event": d["event"],
+                                         "status": status, "reason": d["reason"]})
+            if mode != "live":
+                continue
+            _cert = str(row.get("certification_status") or "").strip().upper()
+            od_status = None if _cert in ("", "NO COMPLIANCE RECORDED") else _cert
+            ecb_state = "ACTIVE" if row.get("active") else "RESOLVE"
+            doc = {
+                "project_id": pid, "company_id": cid, "nyc_bin": b, "record_type": "violation",
+                "raw_dob_id": num, "ecb_violation_number": num, "violation_number": num,
+                "violation_date": (row.get("issue_date") or "").replace("-", ""),
+                "violation_type": row.get("violation_type"), "severity": "Action" if row.get("active") else "Good",
+                # 6bgk-3dad's own words: its status is the certification status,
+                # absent while nothing is certified (BIS prints "NO COMPLIANCE
+                # RECORDED" there). Same words -> the next-day refresh is no change.
+                "current_status": od_status, "status": od_status,
+                "certification_status": od_status,
+                "ecb_violation_status": ecb_state,
+                "resolution_state": _classify_resolution_state({
+                    "ecb_violation_status": ecb_state, "certification_status": od_status,
+                    "hearing_status": row.get("hearing_status")}),
+                "violation_subtype": "ECB",
+                "status_history": status_hist.new_row_history(od_status, now),
+                "hearing_status": row.get("hearing_status"), "penalty_balance_due": row.get("balance_due"),
+                "infraction_code": row.get("infraction_code"), "severity_class": row.get("severity"),
+                "issuing_unit": row.get("unit"), "respondent_name": row.get("respondent"),
+                "description": f"ECB/OATH summons {num} ({row.get('severity') or ''}), {row.get('unit') or ''}",
+                "ai_summary": complaint_watch.summons_card_summary(row),
+                "next_action": "Correct the condition and file the Certificate of Correction.",
+                "signal_kind": "violation_ecb", "dataset": "bis-ecb",
+                "dob_link": bis_violations.ecb_detail_url(num),
+                "site_bin": b if b != own_bin else None,
+                "bin_first_pass": bool(fs and not d["alert"]),
+                "bis_first_seen_at": now, "detected_at": now, "created_at": now, "updated_at": now,
+                "is_deleted": False,
+            }
+            try:
+                await db.dob_logs.insert_one(doc)
+            except Exception as e:
+                await db[COMPLAINT_WATCH_LEDGER].delete_one({"_id": key})
+                logger.warning(f"[bis-watch] store failed for {num}: {type(e).__name__}")
+                continue
+            stored[num] = doc
+            if d["alert"] and d["priority"] in ("high", "critical"):
+                doc = dict(doc, ai_summary=complaint_watch.render_summons_alert(
+                    row, d, project_name=project.get("name") or "your project"),
+                    next_action="Correct the condition and file the Certificate of Correction.")
+                await _send_critical_dob_alert_throttled(project, doc, "bis", event="new")
+    upd = {"watch.bis_ecb.last_attempt_at": now, "watch.bis_ecb.mode": mode,
+           "watch.bis_ecb.last_error": "; ".join(errors) or None}
+    if ok_bins and not errors:
+        upd["watch.bis_ecb.last_success_at"] = now
+    summary["ecb_errors"] = errors        # its own state: never fails the complaint watch
+    await db[SOURCE_SYNC_STATE].update_one(
+        {"_id": pid}, {"$set": upd, "$addToSet": {f"watch.bis_ecb.{_first_synced_field(mode)}": {"$each": ok_bins}}},
+        upsert=True)
+
+
+async def bis_complaint_watch_tick():
+    """Every 10 minutes when BIS_COMPLAINT_WATCH_MODE is shadow or live."""
+    mode = _bis_watch_mode()
+    if mode == "off":
+        return
+    projects = await db.projects.find(await unattended_project_filter({
+        "track_dob_status": True, "nyc_bin": {"$nin": [None, ""]}, **ACTIVE_PROJECT_FILTER,
+    })).to_list(500)
+    # ServerHttpClient's one narrow BIS allowance (lib/server_http.BIS_WATCH_PATHS):
+    # GETs of the four read-only pages this watch reads, nothing else.
+    async with ServerHttpClient(follow_redirects=True, allow_bis_watch=True) as client:
+        for p in projects:
+            try:
+                # No BIS session carried from one search to the next
+                # (lib/bis_complaints.StatelessBisClient).
+                s = await run_bis_complaint_watch_for_project(
+                    p, bis_complaints.StatelessBisClient(client), mode=mode)
+                logger.info(f"[bis-watch] {mode} project={s['project_id']} bins={s['bins']} "
+                            f"decisions={len(s['decisions'])} errors={s['errors']}")
+            except Exception as e:
+                logger.error(f"[bis-watch] project {p.get('_id')} failed: {type(e).__name__}")
+
+
+@api_router.get("/projects/{project_id}/dob-freshness")
+async def get_dob_freshness(project_id: str, project: dict = Depends(require_project_access)):
+    """What was checked and when, per complaint/violation source -- so a screen
+    never shows an empty list as 'no complaints' when nothing was checked."""
+    state = await db[SOURCE_SYNC_STATE].find_one({"_id": project_id})
+    out = complaint_watch.freshness(state, now=datetime.now(timezone.utc))
+    out["bis_watch_mode"] = _bis_watch_mode()
+    return out
+
 
 async def renewal_digest_daily_cron():
     """Daily 7am-ET digest run.
@@ -46288,6 +48080,9 @@ async def _send_annotation_emails(annotation: dict, project_name: str, recipient
     try:
         # Wait for screenshot to be generated (up to 30s)
         ann_id = annotation.get("id") or str(annotation.get("_id"))
+        # The annotation doc carries its project (set in create_annotation);
+        # this function has no project_id parameter of its own.
+        project_id = annotation.get("project_id")
         screenshot_url = None
         for _ in range(15):
             await asyncio.sleep(2)
@@ -46355,7 +48150,7 @@ async def _send_annotation_emails(annotation: dict, project_name: str, recipient
                     text=text,
                     metadata={
                         "annotation_id": ann_id,
-                        "project_id": str(project_id),
+                        "project_id": str(project_id) if project_id else None,
                         "creator_name": creator_name,
                     },
                 )
@@ -47135,19 +48930,43 @@ async def _consume_reply_window(phone: str) -> bool:
         return False
 
 
-async def _active_optin_for_phone(phone: str) -> Optional[dict]:
-    """The active opt-in for a phone, or for a chat: a person who opted in
+async def _active_optins_for_phone(phone: str, user_id: Any = None) -> List[dict]:
+    """The active opt-ins for a phone, or for a chat: a person who opted in
     from a WhatsApp privacy id (@lid) is keyed by `chat_digits`, because
-    their messages — and so the replies and sends to them — use that id."""
+    their messages — and so the replies and sends to them — use that id.
+
+    ONE ROW PER (phone, account). One person may hold an account in several
+    companies with the same phone (Roy, 2026-11-06), each connected by their
+    own YES, so a phone has as many active rows as connected accounts --
+    most recently connected first. `user_id`: that account's row only."""
     digits = wa_dm.phone_digits(phone)
     if not digits:
-        return None
+        return []
+    query: Dict[str, Any] = {"status": "active",
+                             "$or": [{"phone": digits}, {"chat_digits": digits}]}
+    if user_id is not None:
+        if not str(user_id or "").strip():
+            return []
+        query["user_id"] = str(user_id)
     try:
-        return await db[WA_OPTINS].find_one(
-            {"status": "active",
-             "$or": [{"phone": digits}, {"chat_digits": digits}]})
+        rows = await db[WA_OPTINS].find(query).to_list(20)
     except Exception:
-        return None
+        return []
+    return sorted(rows, key=lambda r: _utc(r.get("opted_in_at")) or _EPOCH, reverse=True)
+
+
+async def _optin_phones_of(user_id: Any) -> set:
+    """{"phone:<digits>"} for each active opt-in of this account: the
+    PERSON behind it, for the callers that must not ask one person two
+    numbered questions at once across their companies."""
+    if not str(user_id or "").strip():
+        return set()
+    try:
+        rows = await db[WA_OPTINS].find(
+            {"user_id": str(user_id), "status": "active"}, {"phone": 1}).to_list(10)
+    except Exception:
+        return set()
+    return {f"phone:{r['phone']}" for r in rows if r.get("phone")}
 
 
 #: A ledger row still "sending" after this is a send that died midway.
@@ -47167,12 +48986,17 @@ async def _dm_send_verdict(chat_id: str, message: str,
     if dm_meta is None and await _consume_reply_window(digits):
         return {"allowed": True, "reason": "reply"}
 
-    optin = await _active_optin_for_phone(digits)
-    if not optin:
-        return {"allowed": False, "reason": "no_active_optin"}
     meta = dm_meta or {}
-    if meta.get("user_id") and str(optin.get("user_id")) != str(meta["user_id"]):
-        return {"allowed": False, "reason": "optin_user_mismatch"}
+    optins = await _active_optins_for_phone(digits)
+    if not optins:
+        return {"allowed": False, "reason": "no_active_optin"}
+    # A send for one account rides THAT account's opt-in: the same phone may
+    # be connected for accounts in several companies, each by its own YES.
+    optin = optins[0]
+    if meta.get("user_id"):
+        optin = next((o for o in optins if str(o.get("user_id")) == str(meta["user_id"])), None)
+        if optin is None:
+            return {"allowed": False, "reason": "optin_user_mismatch"}
 
     now = datetime.now(timezone.utc)
     kind = str(meta.get("kind") or "adhoc")
@@ -47303,7 +49127,8 @@ async def _waapi_send_dm_paced(url: str, payload: dict, headers: dict,
 
 
 async def send_whatsapp_dm(user_id: Any, message: str, *, kind: str,
-                           window: str, project_id: Any = None) -> Optional[dict]:
+                           window: str, project_id: Any = None,
+                           history_company: Optional[str] = None) -> Optional[dict]:
     """The way to send a PROACTIVE direct message. None when refused.
 
     Refused unless: the user is live and DM-eligible (company admin or PM),
@@ -47353,7 +49178,11 @@ async def send_whatsapp_dm(user_id: Any, message: str, *, kind: str,
         optin.get("chat_id") or wa_dm.dm_chat_id(optin["phone"]), message,
         dm_meta={"user_id": uid, "company_id": company_id,
                  "project_id": str(project_id) if project_id else None,
-                 "kind": kind, "window": window},
+                 "kind": kind, "window": window,
+                 # Whose content this is, for the chat's history (a person's
+                 # one brief carries every company's jobs): default the
+                 # account's company.
+                 **({"history_company": str(history_company)} if history_company else {})},
     )
 
 
@@ -47952,6 +49781,10 @@ async def _gc_propose_tick(now: Optional[datetime] = None) -> dict:
             prop = (row.get("whatsapp_project") or {}).get("gc_proposal")
             if _gc_proposal_open(prop, now):
                 busy_admins.add(str(prop.get("admin_user_id")))
+                # ...and the PERSON: the same phone may be the main admin of
+                # another company too, and "1" in that chat would then answer
+                # one of two questions.
+                busy_admins.update(await _optin_phones_of(prop.get("admin_user_id")))
             elif isinstance(prop, dict):
                 await _gc_answer(row, prop, "expired", now)    # only while still pending
     except Exception as e:
@@ -47995,7 +49828,8 @@ async def _gc_propose_tick(now: Optional[datetime] = None) -> dict:
             report["no_admin"] += 1
             continue
         admin_id = str(admin.get("_id"))
-        if admin_id in busy_admins:
+        admin_phones = await _optin_phones_of(admin_id)
+        if admin_id in busy_admins or admin_phones & busy_admins:
             report["busy"] += 1
             continue
         group_name = wa_groups.display_name(pick.get("group_name"))
@@ -48017,6 +49851,7 @@ async def _gc_propose_tick(now: Optional[datetime] = None) -> dict:
                 "sent_at": now,
                 "expires_at": now + timedelta(hours=GC_PROPOSAL_TTL_HOURS)}})
         busy_admins.add(admin_id)
+        busy_admins.update(admin_phones)
         report["asked"] += 1
     logger.info(f"[wa-gc] propose {report}")
     return report
@@ -48051,20 +49886,36 @@ async def _handle_gc_confirm_reply(chat_id: str, answer: str) -> bool:
     """An admin's "1" / "2" to a GC group question. True when it was one
     (and was answered); False sends the message on to normal handling."""
     now = datetime.now(timezone.utc)
-    optin = await _active_optin_for_phone(wa_dm.phone_digits(chat_id))
-    if not optin or not optin.get("user_id"):
+    # Every account this number is connected for: the person may be the main
+    # admin of more than one company.
+    optins = {str(o["user_id"]): o for o in
+              await _active_optins_for_phone(wa_dm.phone_digits(chat_id)) if o.get("user_id")}
+    if not optins:
         return False
-    uid = str(optin["user_id"])
     try:
-        row = await db.notification_preferences.find_one(
+        rows = await db.notification_preferences.find(
             {"user_id": None, "scope": "project",
              "whatsapp_project.gc_proposal.status": "pending",
-             "whatsapp_project.gc_proposal.admin_user_id": uid})
+             "whatsapp_project.gc_proposal.admin_user_id": {"$in": list(optins)}}).to_list(10)
     except Exception:
         return False
-    prop = ((row or {}).get("whatsapp_project") or {}).get("gc_proposal")
-    if not row or not _gc_proposal_open(prop, now):
+    open_rows = [r for r in rows if _gc_proposal_open(
+        ((r or {}).get("whatsapp_project") or {}).get("gc_proposal"), now)]
+    if not open_rows:
         return False
+    if len(open_rows) > 1:
+        # Two questions open at once (two companies): "1" is not guessed.
+        labels = []
+        for r in open_rows:
+            p = await _bot_project_scope(r.get("company_id"), r.get("project_id"))
+            labels.append(wa_groups.project_label(p) if p else "a project")
+        await send_whatsapp_message(chat_id, wa_dm.GC_TWO_OPEN_LINES["en"].format(
+            projects=wa_dm.and_list(labels)))
+        return True
+    row = open_rows[0]
+    prop = ((row or {}).get("whatsapp_project") or {}).get("gc_proposal")
+    uid = str(prop.get("admin_user_id"))
+    optin = optins[uid]
     project_id = str(row.get("project_id") or "")
     company_id = str(row.get("company_id") or "")
     group_id = str(prop.get("group_id") or "")
@@ -48319,6 +50170,30 @@ async def _gc_alerts_tick(now: Optional[datetime] = None) -> dict:
             logger.warning(f"[wa-gc] record read failed: {type(e).__name__}")
             continue
         items = wa_alerts.collect(dob_rows, dot_rows, today)
+        # PER DATASET (lib/source_sync.dataset_gate): a violation row waits
+        # only on ITS dataset's first sync, and one stored by that first sync
+        # is history -- claimed silently, never posted.
+        try:
+            _st = await db[SOURCE_SYNC_STATE].find_one({"_id": project_id})
+            _ds_first = source_sync.dataset_first_synced(_st)
+            _ds_failing = source_sync.dataset_failing(_st)
+        except Exception:
+            _ds_first = None
+        if _ds_first is not None:
+            _kept = []
+            for it in items:
+                g = source_sync.dataset_gate(it.get("rec") or {}, _ds_first, _ds_failing)
+                if g == "wait":
+                    report["kinds_waiting_sync"] += 1
+                    continue
+                if g == "baseline":
+                    await _gc_ledger_claim(
+                        wa_gc.ledger_id(project_id, it["kind"], it["item"]),
+                        kind=f"gc_{it['kind']}", project_id=project_id,
+                        company_id=company_id, status="baseline")
+                    continue
+                _kept.append(it)
+            items = _kept
         # The email's rules, for the group too (lib/dob_alert_gate, ruling
         # 2026-10-22): an update that issued a SWO / vacate order, and ONE
         # summary per newly added BIN. Everything a rule refuses is claimed
@@ -48576,6 +50451,37 @@ async def _mark_sources_synced(project_id: str, company_id: str,
                 {"$set": {f"sources.{s}.first_synced_at": now}})
         except Exception as e:
             logger.warning(f"[source-sync] state write failed: {type(e).__name__}")
+
+
+async def _mark_datasets_synced(project_id: str, company_id: str, datasets: Dict[str, bool],
+                                now: Optional[datetime] = None) -> None:
+    """Per-dataset sync state: synced_at / first_synced_at on a full answer,
+    last_error_at on a failure. A dataset's FIRST sync inherits its source's
+    first_synced_at when the source was already synced (legacy stand-in
+    included), so turning this on re-dates nothing that was already baselined."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        state = await db[SOURCE_SYNC_STATE].find_one({"_id": project_id}) or {}
+        project = await db.projects.find_one({"_id": to_query_id(project_id)}, {"first_poll_completed_at": 1})
+        src_first = source_sync.first_synced(state, project)
+        have = source_sync.dataset_first_synced(state)
+    except Exception as e:
+        logger.warning(f"[source-sync] dataset state read failed: {type(e).__name__}")
+        return
+    for d, ok in sorted(datasets.items()):
+        try:
+            if not ok:
+                await db[SOURCE_SYNC_STATE].update_one(
+                    {"_id": project_id}, {"$set": {"company_id": company_id,
+                                                   f"datasets.{d}.last_error_at": now}}, upsert=True)
+                continue
+            upd = {"company_id": company_id, f"datasets.{d}.synced_at": now}
+            if d not in have:
+                src = source_sync.DATASET_SOURCE.get(d)
+                upd[f"datasets.{d}.first_synced_at"] = src_first.get(src) or now
+            await db[SOURCE_SYNC_STATE].update_one({"_id": project_id}, {"$set": upd}, upsert=True)
+        except Exception as e:
+            logger.warning(f"[source-sync] dataset state write failed: {type(e).__name__}")
 
 
 async def _project_first_synced(project_id: str) -> dict:
@@ -48961,13 +50867,49 @@ async def _dot_read_stipulations(row: dict, fetch, now: datetime,
                            dot_embargo.stipulation_params(permit))
         if cache is not None:
             cache[permit] = recs
+    # Is the permit's street under the embargo at all? DOT's own block and
+    # intersection lists (lib/dot_embargo.on_embargo_list). Read even when the
+    # stipulations fail, so an embargoed permit still shows "waiver not
+    # verified". A failed list read leaves the stored answer alone; none
+    # stored is "not checked", never True.
+    street = await _dot_embargo_street(row.get("segment"), fetch, cache)
     if recs is None:
+        if street is not None:
+            await db.dot_logs.update_one({"_id": row["_id"]},
+                                         {"$set": {"holiday_embargo_street": street}})
         return "failed"
     fields = dot_embargo.stipulation_fields(permit, recs)
+    if street is not None:
+        fields["holiday_embargo_street"] = street
     await db.dot_logs.update_one(
         {"_id": row["_id"]},
         {"$set": {**fields, "stipulations_fetched_at": now}})
     return "read" if fields["holiday_waiver"] is not None else "unknown"
+
+
+async def _dot_embargo_street(segment, fetch, cache: Optional[dict] = None) -> Optional[bool]:
+    """True / False from DOT's embargo lists for the permit's segment; None
+    when the segment is unusable or a list could not be read."""
+    params = dot_embargo.embargo_list_params(segment or {})
+    if params is None:
+        return None
+    got = {}
+    for ds, p in params.items():
+        key = ("embargo", ds, p["$where"])
+        if cache is not None and key in cache:
+            recs = cache[key]
+        else:
+            try:
+                recs = await fetch(ds, p)
+            except Exception:
+                recs = None
+            if cache is not None:
+                cache[key] = recs
+        if recs is None:
+            return None
+        got[ds] = recs
+    return dot_embargo.on_embargo_list(segment or {}, got[dot_embargo.EMBARGO_BLOCK_DATASET],
+                                       got[dot_embargo.EMBARGO_INTERSECTION_DATASET])
 
 
 async def _dot_stipulations_for_new(project_id: str, raw_id: str, fetch,
@@ -52828,21 +54770,24 @@ async def _waapi_contact_phone(jid: str) -> str:
 
 async def _dm_start_hint_due(chat: str, raw: Any = None) -> bool:
     """A DM from someone not using the assistant: True only when the number
-    is ONE eligible Admin / PM's own profile phone (a shared number is
-    refused by START too), the number never opted in or out (STOP stays
-    silent), and today's hint is claimed here -- an insert keyed by number
-    and day, so a redelivered webhook can't send it twice. Everyone else is
-    not answered at all (no "for admins only" line telling a stranger this
-    is a bot). Codex on #838."""
+    is an eligible Admin / PM's own profile phone -- one account, or one per
+    company (START connects them together; two in one company it refuses,
+    so no hint) -- the number never opted in or out (STOP stays silent), and
+    today's hint is claimed here -- an insert keyed by number and day, so a
+    redelivered webhook can't send it twice. Everyone else is not answered
+    at all (no "for admins only" line telling a stranger this is a bot).
+    Codex on #838."""
     phone = await _resolve_dm_phone(chat, raw)
     if not phone:
         return False
-    users = await _find_users_by_phone(phone)
-    if len(users) != 1 or not wa_dm.is_dm_eligible(users[0]):
+    acc = await _phone_accounts(phone)
+    if acc["dup_company"] or not acc["eligible"]:
         return False
+    if await _dm_state_get(ACCOUNTS_STATE, chat):
+        return False                     # "Reply YES to connect" is open: not "send START"
     digits = wa_dm.phone_digits(chat)
     # The same keys STOP writes: the chat, the phone, and the person.
-    keys = [{"phone": phone}, {"user_id": str(users[0].get("_id") or "")}]
+    keys = [{"phone": phone}] + [{"user_id": str(u.get("_id") or "")} for u in acc["eligible"]]
     if digits:
         keys += [{"phone": digits}, {"chat_digits": digits}]
     keys = [k for k in keys if all(k.values())]
@@ -53083,9 +55028,295 @@ async def whatsapp_public_vcard():
                  "Cache-Control": "public, max-age=300"})
 
 
+async def _company_display_name(company_id: Any) -> str:
+    """The company's name as people know it, for a message to the person
+    ("Blueview"); "" when it cannot be read."""
+    if not str(company_id or "").strip():
+        return ""
+    try:
+        co = await db.companies.find_one({"_id": to_query_id(str(company_id))}, {"name": 1})
+    except Exception:
+        co = None
+    return str((co or {}).get("name") or "").strip()
+
+
+async def _phone_accounts(phone: str) -> dict:
+    """Every live account on this number: {"users", "eligible" (the
+    DM-eligible ones, in a stable order), "dup_company" (a company with two
+    live accounts on the number, or "")}.
+
+    One person, one account per company, the same phone in each: that is
+    Roy's design (2026-11-06) and every such account may be connected.
+    Two accounts on the number in ONE company are not one person's to
+    choose between, so START keeps refusing them (PHONE_SHARED_TEXT)."""
+    users = await _find_users_by_phone(phone)
+    by_company: Dict[str, int] = {}
+    for u in users:
+        cid = str(u.get("company_id") or "").strip()
+        if cid:
+            by_company[cid] = by_company.get(cid, 0) + 1
+    dup = next((c for c, n in by_company.items() if n > 1), "")
+    eligible = sorted((u for u in users if wa_dm.is_dm_eligible(u)),
+                      key=lambda u: str(u.get("_id")))
+    return {"users": users, "eligible": eligible, "dup_company": dup}
+
+
+#: START (or a new account on the number) asked "Reply YES to connect …":
+#: {mode: "start" | "later", user_ids, phone, phone_verified, source, lang,
+#: held, asked, asked_at, reminded}. `held`: the message a "later" question
+#: held back, answered once they reply.
+ACCOUNTS_STATE = "dm_accounts"
+
+# ── OUR OPEN QUESTIONS NEVER DROP A MESSAGE (Roy, 2026-11-06) ──────────────
+#
+# A question of ours that holds something -- the message a "later" account
+# question held, an answer waiting for "Which one?" -- stays open while the
+# person writes about something else: their new message is answered as
+# usual, the question is said again ONCE ("Still open from before:"), and a
+# YES / NO / number answers it later. A yes, a no or a number answers the
+# NEWEST question shown in the chat (ours, the assistant's, a menu), never
+# an older one. A second question of the same kind waits its turn (queued)
+# instead of replacing the first.
+
+#: How long a question that holds something stays open: 24 hours (Roy,
+#: 2026-11-06; it was 7 days). When it lapses the person is told what was not
+#: saved ("Your message "..." wasn't saved. Send it again.") -- by the sweep
+#: (_dm_held_sweep_tick), or at once if they write first and the question
+#: would be replaced (_dm_held_lapse). Never dropped in silence.
+HELD_QUESTION_SECONDS = 24 * 3600
+#: The row outlives its question by this much (the TTL index on expires_at
+#: deletes it after), so the sweep can still read what it held -- and a notice
+#: held over Shabbos / Yom Tov is pushed past the quiet the same way.
+HELD_GRACE_SECONDS = 6 * 3600
+#: The questions that hold something (a message, or an answer to a Q-code).
+_DM_HELD_KINDS = ("dm_accounts", "dm_acct_pick", "dm_setq_pick")
+#: How often the sweep looks for lapsed held questions.
+HELD_SWEEP_MINUTES = 5
+#: Every open question a yes / no / number may answer (the newest wins).
+_DM_ANSWERABLE_KINDS = ("dm_action", "dm_menu", "dm_clarify", "upcoming_remind",
+                        "dm_accounts", "dm_setq_pick", "dm_acct_pick")
+#: Sends that go after this message's own answer (_process_whatsapp_message
+#: runs them last): the one reminder of an open question.
+_DM_AFTER: contextvars.ContextVar = contextvars.ContextVar("dm_after", default=None)
+
+
+async def _dm_newest_question(chat: str, kind: str, asked_at: Any) -> bool:
+    """Is this `kind` question the newest one open in the chat?"""
+    mine = _utc(asked_at) or _EPOCH
+    for other in _DM_ANSWERABLE_KINDS:
+        if other == kind:
+            continue
+        st = await _dm_state_get(other, chat)
+        # A tie goes to the other question (the clock ticks coarsely: two
+        # questions can share a stamp); ours is said again after its answer.
+        if st and (_utc(st.get("asked_at") or st.get("updated_at")) or _EPOCH) >= mine:
+            return False
+    return True
+
+
+async def _dm_remind_once(kind: str, chat: str, st: dict, lang: str) -> None:
+    """Say the open question again -- once, after this message's answer --
+    and make it the newest question shown."""
+    if st.get("reminded") or not st.get("asked"):
+        return
+
+    async def go():
+        cur = await _dm_state_get(kind, chat)
+        if not cur or cur.get("reminded"):
+            return                       # answered meanwhile, or said again already
+        await _dm_state_bump(kind, chat, reminded=True, asked_at=datetime.now(timezone.utc))
+        await send_whatsapp_message(chat, wa_dm.still_open_text(lang, str(cur.get("asked") or "")))
+    after = _DM_AFTER.get()
+    if after is None:
+        await go()
+    else:
+        after.append(go)
+
+
+async def _dm_question_open(kind: str, chat: str, entry: dict, lang: str) -> bool:
+    """Open `entry` ({asked, ...}) as this chat's `kind` question, or -- one
+    is open -- queue it behind that one (and say so). True when it is the
+    open question now (the caller asks it)."""
+    st = await _dm_state_get(kind, chat)
+    if st:
+        await _dm_state_bump(kind, chat, queue=list(st.get("queue") or []) + [entry])
+        await send_whatsapp_message(
+            chat, (wa_dm.PENDING_LINES.get(lang) or wa_dm.PENDING_LINES["en"])["queued"])
+        await _dm_remind_once(kind, chat, st, lang)
+        return False
+    await _dm_state_set(kind, chat, HELD_QUESTION_SECONDS, _hold=True, **entry, queue=[],
+                        asked_at=datetime.now(timezone.utc), reminded=False)
+    return True
+
+
+async def _dm_question_close(kind: str, chat: str) -> Optional[dict]:
+    """Close the open `kind` question; the next queued one becomes the open
+    question and is returned (the caller asks it), else None."""
+    st = await _dm_state_get(kind, chat)
+    await _dm_state_clear(kind, chat)
+    queue = list((st or {}).get("queue") or [])
+    if not queue:
+        return None
+    nxt = queue[0]
+    await _dm_state_set(kind, chat, HELD_QUESTION_SECONDS, _hold=True, **nxt,
+                        queue=queue[1:], asked_at=datetime.now(timezone.utc), reminded=False)
+    return nxt
+
+
+async def _dm_held_lapse(kind: str, chat: str, *, now: Optional[datetime] = None) -> bool:
+    """This chat's `kind` question lapsed holding something and nobody was
+    told yet: tell them now, before it is replaced or cleared. Only reached
+    while the person is writing to us (an answer, Shabbos or not)."""
+    if kind not in _DM_HELD_KINDS or _DM_DRY.get():
+        return False
+    now = now or datetime.now(timezone.utc)
+    try:
+        row = await db[_DM_STATE].find_one(
+            {"kind": kind, "group_id": wa_dm.phone_digits(chat), "sender": "",
+             "hold_until": {"$lte": now}, "lapse_sent": {"$ne": True}})
+    except Exception:
+        return False
+    return bool(row) and await _dm_held_lapse_row(row, chat=chat)
+
+
+async def _dm_held_lapse_row(row: dict, *, chat: Optional[str] = None) -> bool:
+    """Claim one lapsed held question (once, across replicas), delete it, and
+    send "Your <item> wasn't saved. Send it again." for each thing it held."""
+    try:
+        claimed = await db[_DM_STATE].find_one_and_update(
+            {"_id": row["_id"], "lapse_sent": {"$ne": True}}, {"$set": {"lapse_sent": True}})
+    except Exception as e:
+        logger.warning(f"[wa-dm] held-question claim failed: {type(e).__name__}")
+        return False
+    if not claimed:
+        return False                     # another replica, or this turn, told them
+    kind = str(row.get("kind") or "")
+    items = wa_dm.held_items(kind, claimed)
+    try:
+        await db[_DM_STATE].delete_one({"_id": row["_id"], "lapse_sent": True})
+    except Exception:
+        pass
+    if not items:
+        return False
+    to = chat or claimed.get("hold_chat") or wa_dm.dm_chat_id(str(claimed.get("group_id") or ""))
+    try:
+        await send_whatsapp_message(to, wa_dm.held_expired_text(items))
+    except Exception as e:
+        logger.warning(f"[wa-dm] held-question notice failed: {type(e).__name__}")
+        return False
+    logger.info(f"[wa-dm] held question lapsed: {kind}, {len(items)} item(s), told")
+    return True
+
+
+async def _dm_held_quiet_until(row: dict, now: datetime) -> Optional[datetime]:
+    """When the Shabbos / Yom Tov quiet ends for this person, if any of their
+    companies keeps it and it is on now; else None. The notice is the bot
+    writing first, so it waits like any other alert."""
+    ids = [str(i) for i in (row.get("user_ids") or []) if i]
+    for q in row.get("queue") or []:
+        if isinstance(q, dict):
+            ids += [str(i) for i in (q.get("user_ids") or []) if i]
+    if row.get("acct"):
+        ids.append(str(row["acct"]))
+    users = []
+    if ids:
+        try:
+            users = await db.users.find(
+                {"_id": {"$in": [to_query_id(i) for i in dict.fromkeys(ids)]}},
+                {"company_id": 1}).to_list(50)
+        except Exception:
+            users = []
+    try:
+        users = users + (await _phone_accounts(str(row.get("group_id") or "")))["users"]
+    except Exception:
+        pass
+    until = None
+    for cid in dict.fromkeys(str(u.get("company_id") or "") for u in users):
+        if not cid:
+            continue
+        u = await _shabbos_quiet(cid, now=now)
+        if u and (until is None or u > until):
+            until = u
+    return until
+
+
+async def _dm_held_sweep_tick(now: Optional[datetime] = None) -> int:
+    """Every HELD_SWEEP_MINUTES: each held question past its 24 hours is
+    told to the person and closed. Over Shabbos / Yom Tov (their company
+    keeps it) the notice waits for the quiet to end. Returns how many were
+    told."""
+    now = now or datetime.now(timezone.utc)
+    held = {"kind": {"$in": list(_DM_HELD_KINDS)}}
+    # A question asked before the 24-hour rule carries a 7-day expiry and no
+    # hold_until: give it its 24 hours from when it was asked.
+    try:
+        old = await db[_DM_STATE].find(
+            dict(held, hold_until={"$exists": False},
+                 expires_at={"$gt": now + timedelta(seconds=HELD_QUESTION_SECONDS
+                                                    + HELD_GRACE_SECONDS)})).to_list(200)
+        for r in old:
+            exp = r.get("expires_at")
+            if not isinstance(exp, datetime):
+                continue
+            exp = exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)
+            hold = exp - timedelta(days=7) + timedelta(seconds=HELD_QUESTION_SECONDS)
+            await db[_DM_STATE].update_one(
+                {"_id": r["_id"]},
+                {"$set": {"hold_until": hold,
+                          "expires_at": hold + timedelta(seconds=HELD_GRACE_SECONDS)}})
+    except Exception as e:
+        logger.warning(f"[wa-dm] held-question conversion failed: {type(e).__name__}")
+    try:
+        rows = await db[_DM_STATE].find(
+            dict(held, hold_until={"$lte": now}, lapse_sent={"$ne": True})).to_list(200)
+    except Exception:
+        return 0
+    n = 0
+    for row in rows:
+        try:
+            until = await _dm_held_quiet_until(row, now)
+            if until:
+                await db[_DM_STATE].update_one(
+                    {"_id": row["_id"], "lapse_sent": {"$ne": True}},
+                    {"$set": {"expires_at": until + timedelta(seconds=HELD_GRACE_SECONDS)}})
+                continue
+            if await _dm_held_lapse_row(row):
+                n += 1
+        except Exception as e:
+            logger.warning(f"[wa-dm] held-question sweep: {type(e).__name__}")
+    return n
+
+
+async def _dm_held_sweep_job() -> None:
+    try:
+        await _dm_held_sweep_tick()
+    except Exception as e:
+        logger.warning(f"[wa-dm] held-question sweep job failed: {type(e).__name__}")
+
+
+async def _ask_accounts(chat: str, users: List[dict], phone: str, *, mode: str,
+                        phone_verified: bool, source: str, lang: str,
+                        held: Optional[str] = None) -> None:
+    """Ask before connecting: the real company names, YES / NO. A "later"
+    question holds a message, so it stays open (HELD_QUESTION_SECONDS)."""
+    names = [await _company_display_name(u.get("company_id")) or "another company"
+             for u in users]
+    asked = wa_dm.accounts_text(lang, "start_confirm" if mode == "start" else "later_confirm",
+                                names)
+    await _dm_state_set(ACCOUNTS_STATE, chat,
+                        HELD_QUESTION_SECONDS if held else dm_actions.PENDING_SECONDS,
+                        _hold=bool(held), mode=mode, user_ids=[str(u.get("_id")) for u in users],
+                        phone=phone, phone_verified=bool(phone_verified), source=source,
+                        lang=lang, held=held, asked=asked,
+                        asked_at=datetime.now(timezone.utc), reminded=False)
+    _security_event("whatsapp_optin_confirm_asked", mode=mode, accounts=len(users),
+                    jid_kind=wa_dm.jid_kind(chat))
+    await _reply_dm(chat, asked, f"{mode}_accounts_asked")
+
+
 async def _handle_dm_start(chat_id: str, body: str = "START",
                            raw: Any = None) -> None:
-    """START, from any chat: opt the right user in, or say plainly why not.
+    """START, from any chat: opt the right accounts in, or say plainly why not.
 
     Two ways to know who is writing:
       * the PHONE the message came from (a @c.us chat, or a @lid whose phone
@@ -53094,12 +55325,23 @@ async def _handle_dm_start(chat_id: str, body: str = "START",
         names the account that showed it. This is what makes a @lid sender
         whose phone WhatsApp withholds connectable at all.
     When both are present they must agree. Every path replies, to the chat
-    the START came from."""
+    the START came from.
+
+    SEVERAL COMPANIES, ONE PERSON (Roy, 2026-11-06). The number may carry an
+    account in more than one company. One eligible account: connected, as
+    before. More: every one is listed by its company's name and the person
+    confirms ONCE ("Reply YES to connect both"); nothing is connected
+    without that YES (_dm_accounts_turn). A connect code from a chat whose
+    number is unproven (a @lid with no phone) connects the coded account
+    only. Two accounts on the number in the SAME company: refused."""
     chat = wa_dm.dm_chat_id(chat_id)
     chat_digits = wa_dm.phone_digits(chat)
     kind = wa_dm.jid_kind(chat)
     phone = await _resolve_dm_phone(chat, raw)
     code = wa_dm.parse_start_code(body)
+    lang = "es" if dm_actions.reply_lang(body) == "es" else "en"
+    # A new START replaces any question an earlier one left open.
+    await _dm_state_clear(ACCOUNTS_STATE, chat)
 
     if code:
         u = await _redeem_connect_code(code, chat)
@@ -53120,14 +55362,21 @@ async def _handle_dm_start(chat_id: str, body: str = "START",
             await _reply_dm(chat, wa_dm.WRONG_PHONE_TEXT, "start_wrong_phone")
             await _review_queue_registration([u], "code_phone_mismatch", chat)
             return
-        others = [x for x in await _find_users_by_phone(profile)
-                  if str(x.get("_id")) != str(u.get("_id"))]
-        if others:
+        acc = await _phone_accounts(profile)
+        same_company = [x for x in acc["users"] if str(x.get("_id")) != str(u.get("_id"))
+                        and wa_security.same_company(x.get("company_id"), u.get("company_id"))]
+        if same_company or acc["dup_company"]:
             await _reply_dm(chat, wa_dm.PHONE_SHARED_TEXT, "start_phone_shared")
-            await _review_queue_registration([u] + others, "phone_shared", chat)
+            await _review_queue_registration([u] + same_company, "phone_shared", chat)
             return
-        await _record_optin(u, profile, chat, chat_digits,
-                            phone_verified=bool(phone), source="start_code")
+        more = [x for x in acc["eligible"] if str(x.get("_id")) != str(u.get("_id"))]
+        if more and phone:
+            # The number is proven: every company account on it, confirmed once.
+            await _ask_accounts(chat, [u] + more, profile, mode="start", phone_verified=True,
+                                source="start_code", lang=lang)
+            return
+        await _record_optins([u], profile, chat, chat_digits,
+                             phone_verified=bool(phone), source="start_code", lang=lang)
         return
 
     if not phone:
@@ -53135,14 +55384,16 @@ async def _handle_dm_start(chat_id: str, body: str = "START",
                         jid_kind=kind)
         await _reply_dm(chat, wa_dm.NEED_APP_TEXT, "start_lid_unresolved")
         return
-    users = await _find_users_by_phone(phone)
-    if len(users) > 1:
+    acc = await _phone_accounts(phone)
+    users = acc["users"]
+    if acc["dup_company"]:
         _security_event("whatsapp_optin_refused", reason="ambiguous",
                         row_count=len(users), jid_kind=kind)
         await _reply_dm(chat, wa_dm.PHONE_SHARED_TEXT, "start_phone_shared")
         await _review_queue_registration(users, "ambiguous", chat)
         return
-    if len(users) != 1 or not wa_dm.is_dm_eligible(users[0]):
+    eligible = acc["eligible"]
+    if not eligible:
         _security_event("whatsapp_optin_refused",
                         reason="no_user" if not users else "role_not_eligible",
                         row_count=len(users), jid_kind=kind)
@@ -53152,43 +55403,193 @@ async def _handle_dm_start(chat_id: str, body: str = "START",
         if users:
             await _review_queue_registration(users, "role_not_eligible", chat)
         return
-    await _record_optin(users[0], phone, chat, chat_digits,
-                        phone_verified=True, source="start")
+    if len(eligible) > 1:
+        await _ask_accounts(chat, eligible, phone, mode="start", phone_verified=True,
+                            source="start", lang=lang)
+        return
+    await _record_optins(eligible, phone, chat, chat_digits,
+                         phone_verified=True, source="start", lang=lang)
 
 
-async def _record_optin(u: dict, phone: str, chat: str, chat_digits: str, *,
-                        phone_verified: bool, source: str) -> None:
-    """Write the opt-in (keyed by the profile phone) and send the intro to
-    the chat it came from. A write that fails is SAID, not swallowed."""
-    uid, cid = str(u.get("_id")), str(u.get("company_id"))
+async def _record_optins(users: List[dict], phone: str, chat: str, chat_digits: str, *,
+                         phone_verified: bool, source: str, lang: str = "en",
+                         later: bool = False) -> bool:
+    """Write one opt-in per account -- keyed by (profile phone, account) --
+    and answer the chat it came from. A write that fails is SAID, not
+    swallowed. One account: the welcome (their first START ever) or the
+    intro, as before. Several: one welcome (or the intro), then which
+    companies are on. `later`: accounts added to a person already
+    connected -- no second welcome, just which companies are on now."""
     now = datetime.now(timezone.utc)
     try:
-        await db[WA_OPTINS].update_many(
-            {"user_id": uid, "phone": {"$ne": phone}, "status": "active"},
-            {"$set": {"status": "superseded", "updated_at": now}},
-        )
-        await db[WA_OPTINS].update_one(
-            {"phone": phone},
-            {"$set": {"phone": phone, "user_id": uid, "company_id": cid,
-                      "chat_id": chat, "chat_digits": chat_digits,
-                      "chat_kind": wa_dm.jid_kind(chat),
-                      "phone_verified": phone_verified,
-                      "status": "active", "opted_in_at": now,
-                      "opted_out_at": None, "updated_at": now,
-                      "source": source}},
-            upsert=True,
-        )
+        for u in users:
+            uid, cid = str(u.get("_id")), str(u.get("company_id"))
+            await db[WA_OPTINS].update_many(
+                {"user_id": uid, "phone": {"$ne": phone}, "status": "active"},
+                {"$set": {"status": "superseded", "updated_at": now}},
+            )
+            await db[WA_OPTINS].update_one(
+                {"phone": phone, "user_id": uid},
+                {"$set": {"phone": phone, "user_id": uid, "company_id": cid,
+                          "chat_id": chat, "chat_digits": chat_digits,
+                          "chat_kind": wa_dm.jid_kind(chat),
+                          "phone_verified": phone_verified,
+                          "status": "active", "opted_in_at": now,
+                          "opted_out_at": None, "updated_at": now,
+                          "source": source}},
+                upsert=True,
+            )
     except Exception as e:
         logger.warning(f"opt-in write failed: {type(e).__name__}")
         await _reply_dm(chat, wa_dm.TRY_AGAIN_TEXT, "start_write_failed")
-        return
-    _security_event("whatsapp_optin", user_id=uid, company_id=cid,
-                    jid_kind=wa_dm.jid_kind(chat), source=source)
-    # Their first START ever: the welcome (and the card) instead of the
-    # intro. Every START after that: the intro, as before.
-    if await _dm_welcome(u, chat, "start_welcomed"):
-        return
-    await _reply_dm(chat, wa_dm.INTRO_TEXT, "start_opted_in")
+        return False
+    for u in users:
+        _security_event("whatsapp_optin", user_id=str(u.get("_id")),
+                        company_id=str(u.get("company_id")),
+                        jid_kind=wa_dm.jid_kind(chat), source=source)
+    if len(users) == 1 and not later:
+        # Their first START ever: the welcome (and the card) instead of the
+        # intro. Every START after that: the intro, as before.
+        if await _dm_welcome(users[0], chat, "start_welcomed"):
+            return True
+        await _reply_dm(chat, wa_dm.INTRO_TEXT, "start_opted_in")
+        return True
+    if later:
+        # Already talking to the assistant: no second hello for the new account.
+        for u in users:
+            await _dm_welcome_claim(u)
+    else:
+        greeted = False
+        for u in users:
+            if not greeted:
+                greeted = await _dm_welcome(u, chat, "start_welcomed")
+            else:
+                await _dm_welcome_claim(u)     # one hello per person, not per account
+        if not greeted:
+            await _reply_dm(chat, wa_dm.INTRO_TEXT, "start_opted_in")
+    names = []
+    rows = sorted(await _active_optins_for_phone(phone),
+                  key=lambda o: (_utc(o.get("opted_in_at")) or _EPOCH, str(o.get("user_id"))))
+    for o in rows:                       # first connected first
+        name = await _company_display_name(o.get("company_id"))
+        if name and name not in names:
+            names.append(name)
+    if names:
+        await _reply_dm(chat, wa_dm.accounts_text(lang, "connected", names),
+                        "start_opted_in_accounts")
+    return True
+
+
+async def _dm_accounts_turn(dm_chat: str, parsed: dict) -> Optional[dict]:
+    """The YES / NO to "Reply YES to connect …", and the question itself for
+    an account that appeared on the number after the person connected.
+    None: nothing here, the message goes on. {"continue_with": text}: the
+    answer was handled and the message it held is answered now. {}: handled.
+
+    NO SILENT SIGN-UP (Roy, 2026-11-06). An account is connected only by
+    this person's YES, re-checked when it arrives: the same proven number,
+    each account still live, eligible and on that number, still not a
+    second account in one company. A new account is asked about once, on
+    the person's next plain-text message (held, then answered); a NO is
+    remembered ("declined") and not asked again -- START lists everything
+    again. Any other message is answered as usual and the question stays
+    open (with the message it holds), said again ONCE; a yes / no answers it
+    only while it is the newest question shown in the chat."""
+    body = str(parsed.get("body") or "")
+    plain = not parsed.get("has_audio") and not parsed.get("has_image") and body.strip()
+    st = await _dm_state_get(ACCOUNTS_STATE, dm_chat)
+    if st:
+        yn = dm_actions.yes_no(body) if plain else None
+        if yn is not None and await _dm_newest_question(
+                dm_chat, ACCOUNTS_STATE, st.get("asked_at") or st.get("updated_at")):
+            await _dm_state_clear(ACCOUNTS_STATE, dm_chat)
+            return await _dm_accounts_answer(dm_chat, parsed, st, yn, body)
+        await _dm_remind_once(ACCOUNTS_STATE, dm_chat, st, str(st.get("lang") or "en"))
+        return None
+    if not plain:
+        return None
+    if dm_actions.yes_no(body) is not None or re.fullmatch(r"\s*#?\d{1,2}\s*[.)]?\s*", body):
+        # An answer to something else ("yes", "2"): never held behind our
+        # own YES / NO question -- asked on their next message instead.
+        return None
+    chat_digits = wa_dm.phone_digits(dm_chat)
+    optins = await _active_optins_for_phone(chat_digits)
+    phones = {str(o.get("phone") or "") for o in optins}
+    if len(phones) != 1 or not any(o.get("phone_verified") for o in optins):
+        return None                       # not connected, or the number is unproven
+    phone = phones.pop()
+    acc = await _phone_accounts(phone)
+    if acc["dup_company"] or not acc["eligible"]:
+        return None
+    try:
+        known = {str(r.get("user_id")) for r in await db[WA_OPTINS].find(
+            {"phone": phone}, {"user_id": 1}).to_list(50)}
+    except Exception:
+        return None
+    new = [u for u in acc["eligible"] if str(u.get("_id")) not in known]
+    if not new:
+        return None
+    await _ask_accounts(dm_chat, new, phone, mode="later", phone_verified=True,
+                        source="later_confirm", lang=dm_actions.reply_lang(body),
+                        held=body[:2000])
+    return {}
+
+
+async def _dm_accounts_answer(dm_chat: str, parsed: dict, st: dict, yes: bool,
+                              body: str) -> dict:
+    lang = "es" if (dm_actions.reply_lang(body) == "es"
+                    or re.match(r"(?i)^\s*s[ií]\b", body)) else (st.get("lang") or "en")
+    phone = str(st.get("phone") or "")
+    ids = [str(x) for x in st.get("user_ids") or []]
+    held = st.get("held") or None
+    done = {"continue_with": held} if held else {}
+    acc = await _phone_accounts(phone)
+    if not yes:
+        names = [await _company_display_name(u.get("company_id")) or "another company"
+                 for u in acc["users"] if str(u.get("_id")) in ids]
+        if st.get("mode") == "later":
+            now = datetime.now(timezone.utc)
+            for uid in ids:
+                try:
+                    await db[WA_OPTINS].update_one(
+                        {"phone": phone, "user_id": uid},
+                        {"$setOnInsert": {"phone": phone, "user_id": uid, "status": "declined",
+                                          "company_id": next((str(u.get("company_id"))
+                                                              for u in acc["users"]
+                                                              if str(u.get("_id")) == uid), None),
+                                          "chat_id": dm_chat,
+                                          "chat_digits": wa_dm.phone_digits(dm_chat),
+                                          "declined_at": now, "updated_at": now,
+                                          "source": "later_confirm"}},
+                        upsert=True)
+                except Exception as e:
+                    logger.warning(f"opt-in decline write failed: {type(e).__name__}")
+            await _reply_dm(dm_chat, wa_dm.accounts_text(lang, "declined_later", names),
+                            "later_accounts_declined")
+        else:
+            await _reply_dm(dm_chat, wa_dm.accounts_text(lang, "declined_start", names),
+                            "start_accounts_declined")
+        _security_event("whatsapp_optin_declined", mode=st.get("mode"), accounts=len(ids))
+        return done
+    now_phone = await _resolve_dm_phone(dm_chat, parsed.get("raw"))
+    if st.get("phone_verified") and now_phone != phone:
+        _security_event("whatsapp_optin_refused", reason="confirm_phone_mismatch",
+                        jid_kind=wa_dm.jid_kind(dm_chat))
+        await _reply_dm(dm_chat, wa_dm.WRONG_PHONE_TEXT, "confirm_wrong_phone")
+        return done
+    if acc["dup_company"]:
+        await _reply_dm(dm_chat, wa_dm.PHONE_SHARED_TEXT, "confirm_phone_shared")
+        await _review_queue_registration(acc["users"], "ambiguous", dm_chat)
+        return done
+    users = [u for u in acc["eligible"] if str(u.get("_id")) in ids]
+    if not users:
+        await _reply_dm(dm_chat, wa_dm.NOT_ELIGIBLE_TEXT, "confirm_not_eligible")
+        return done
+    await _record_optins(users, phone, wa_dm.dm_chat_id(dm_chat), wa_dm.phone_digits(dm_chat),
+                         phone_verified=bool(st.get("phone_verified")),
+                         source=str(st.get("source") or "start"), lang=lang,
+                         later=st.get("mode") == "later")
+    return done
 
 
 # ── THE WELCOME: ONCE PER PERSON (lib/wa_welcome.py) ────────────────────
@@ -53283,6 +55684,9 @@ async def _handle_dm_stop(chat_id: str, raw: Any = None) -> None:
         return
     phone = await _resolve_dm_phone(chat, raw)
     now = datetime.now(timezone.utc)
+    # A "Reply YES to connect …" still open would connect them after STOP.
+    await _dm_state_clear(ACCOUNTS_STATE, chat)
+    # Every account on the number: STOP is the person's, not one account's.
     keys = [{"phone": digits}, {"chat_digits": digits}]
     if phone and phone != digits:
         keys.append({"phone": phone})
@@ -53437,9 +55841,271 @@ DM_VOICE_HEARD_PREFIX = "Heard: "
 
 async def _dm_assistant_identity(chat_id: str) -> Optional[dict]:
     """{user, user_id, company_id, role, projects} for an opted-in Admin/PM
-    writing from this chat, or None. Fail closed on anything unresolved."""
+    writing from this chat, or None. Fail closed on anything unresolved.
+
+    A number connected for accounts in several companies: the one connected
+    FIRST that still checks out. Callers that act for a known company use
+    _dm_identity_for_company; the DM turn itself uses _dm_identities and
+    routes each message to the right account (_dm_route_accounts)."""
+    found = await _dm_identities(chat_id)
+    return found[0] if found else None
+
+
+async def _dm_identities(chat_id: str) -> List[dict]:
+    """Every account this chat's number is connected for that still checks
+    out, one identity each (one company each), first connected first.
+    One person, several companies (Roy, 2026-11-06): each identity stays a
+    one-company identity, so everything that is handed one acts for one
+    company only."""
     digits = wa_dm.phone_digits(chat_id)
-    optin = await _active_optin_for_phone(digits)
+    out, seen = [], set()
+    for optin in reversed(await _active_optins_for_phone(digits)):
+        ident = await _dm_identity_of_optin(optin)
+        if ident and ident["user_id"] not in seen:
+            seen.add(ident["user_id"])
+            out.append(ident)
+    return out
+
+
+async def _dm_identity_for_company(chat_id: str, company_id: Any) -> Optional[dict]:
+    """This chat's identity IN `company_id`, or None: a tool acting for one
+    company's project acts as the person's account in that company, never
+    as their account in another."""
+    for ident in await _dm_identities(chat_id):
+        if wa_security.same_company(ident.get("company_id"), company_id):
+            return ident
+    return None
+
+
+#: The account a DM turn acts as (its user id), once routed: every question
+#: the turn leaves open carries it (`acct` on the state row, _dm_state_set),
+#: so its answer is read as the same account.
+_DM_ACCT: contextvars.ContextVar = contextvars.ContextVar("dm_acct", default=None)
+#: Whose content this DM turn is: a company id, or DM_SCOPE_MULTI (a turn
+#: across all of one person's accounts). Stamped on the turn's rows in
+#: whatsapp_messages (`dm_company`).
+_DM_SCOPE: contextvars.ContextVar = contextvars.ContextVar("dm_scope", default=None)
+#: Set only for a person with accounts in several companies: the history a
+#: turn reads is the rows stamped with ITS scope (or neutral) -- one
+#: company's content never feeds another company's answer.
+_DM_HISTORY_SCOPE: contextvars.ContextVar = contextvars.ContextVar("dm_history_scope",
+                                                                   default=None)
+DM_SCOPE_MULTI = "multi"
+DM_SCOPE_NEUTRAL = "none"
+#: "Which company?" / "Which one?" asked by the router: {user_ids, labels,
+#: project_ids, held}; open HELD_QUESTION_SECONDS (24 hours), then the person
+#: is told the held message was not saved. Another message leaves it open.
+DM_ACCT_PICK_STATE = "dm_acct_pick"
+#: The open questions an answer belongs to the account that asked them.
+_DM_ACCT_FLOW_KINDS = ("dm_action", "dm_menu", "dm_clarify", "upcoming_remind", "dm_more")
+
+
+def _dm_history_narrow(q: dict) -> None:
+    """Narrow a history query, in place, for a person with accounts in
+    several companies: this turn's scope (and neutral rows) only. Rows
+    written before a row carried its scope are not read for such a person."""
+    scope = _DM_HISTORY_SCOPE.get()
+    if scope:
+        q["dm_company"] = {"$in": [str(scope), DM_SCOPE_NEUTRAL]}
+
+
+def _dm_enter(ident: Optional[dict], scope: str, multi: bool) -> list:
+    """Set this turn's account and scope (contextvars); the tokens to reset."""
+    return [(_DM_ACCT, _DM_ACCT.set(str((ident or {}).get("user_id") or "") or None)),
+            (_DM_SCOPE, _DM_SCOPE.set(scope)),
+            (_DM_HISTORY_SCOPE, _DM_HISTORY_SCOPE.set(scope if multi else None))]
+
+
+def _dm_leave(tokens: list) -> None:
+    for var, tok in reversed(tokens):
+        try:
+            var.reset(tok)
+        except Exception:
+            pass
+
+
+async def _dm_person_jobs(person: List[dict]) -> List[dict]:
+    """Every job of every account, each tagged with its account (`acct`)
+    and its company's name (`company`) -- the same street can be a job in
+    two of the person's companies (a GC and a sub on one building)."""
+    out = []
+    for acct in person:
+        name = await _company_display_name(acct.get("company_id"))
+        for j in await _dm_jobs(acct):
+            out.append(dict(j, acct=acct, company=name or "another company"))
+    return out
+
+
+def _dm_job_with_company(j: dict) -> str:
+    return f"{j['label']} ({j['company']})" if j.get("company") else j["label"]
+
+
+async def _dm_ask_account(dm_chat: str, options: List[dict], held: str, lang: str, *,
+                          jobs: Optional[List[dict]] = None, photo: bool = False) -> None:
+    """Ask which of their companies (or which of the same-named jobs) a
+    message is for: numbered, by real names. The message is held and
+    answered once they pick -- never dropped: with a question already open,
+    this one waits its turn behind it (_dm_question_open)."""
+    if jobs:
+        labels = [_dm_job_with_company(j) for j in jobs]
+        uids = [j["acct"]["user_id"] for j in jobs]
+        pids = [j["id"] for j in jobs]
+        head = wa_dm.ACCOUNT_PICK_LINES.get(lang, wa_dm.ACCOUNT_PICK_LINES["en"])["which_job"]
+    else:
+        labels = [await _company_display_name(a.get("company_id")) or "another company"
+                  for a in options]
+        uids = [a["user_id"] for a in options]
+        pids = [None] * len(options)
+        head = wa_dm.ACCOUNT_PICK_LINES.get(lang, wa_dm.ACCOUNT_PICK_LINES["en"])["which_company"]
+    if photo:
+        head += " " + wa_dm.ACCOUNT_PICK_LINES.get(lang, wa_dm.ACCOUNT_PICK_LINES["en"])["send_again"]
+    asked = dm_actions.numbered(head, labels)
+    if await _dm_question_open(DM_ACCT_PICK_STATE, dm_chat, {
+            "user_ids": uids, "labels": labels, "project_ids": pids, "held": held[:2000],
+            "asked": asked, "lang": lang}, lang):
+        await send_whatsapp_message(dm_chat, asked)
+
+
+def _dm_is_short_answer(text: str) -> bool:
+    """yes / no / a number / disregard / undo: an answer to an open question,
+    never a question naming a job."""
+    t = str(text or "").strip()
+    return (dm_actions.yes_no(t) is not None or dm_actions.is_drop(t) or dm_actions.is_undo(t)
+            or bool(re.fullmatch(r"#?\s*\d{1,2}\s*[.)]?", t)))
+
+
+async def _dm_route_accounts(person: List[dict], dm_chat: str, text: str, *,
+                             brain: bool, has_image: bool = False) -> Optional[dict]:
+    """Which of a person's accounts (one per company) a DM is for.
+
+    {"ident": one account, "body", "scope": its company id}, or {"ident":
+    None, "body", "scope": "multi"} for a read across every account (the
+    brain only), or None when a numbered question was asked (and the
+    message is held).
+
+    Roy, 2026-11-06: reads range across all connected accounts' projects,
+    each answer tied to its own project's company; a WRITE whose job is in
+    two of the person's companies asks which one before writing, by number.
+    In order: the number answering our own "Which company?"; an answer
+    (yes / no / a number) to a question one account left open; a job named
+    in the message (one company: that account; the same street in two: asked
+    for a change, read across for a question); a question one account left
+    open; a question about all their jobs (read across); the job used in
+    the last 30 minutes; then a read across all of them -- and anything that
+    would CHANGE something, or a photo, or the old pipeline, is asked
+    "Which company?" first."""
+    by_uid = {a["user_id"]: a for a in person}
+    lang = dm_actions.reply_lang(text)
+
+    def one(acct: dict, body: Optional[str] = None) -> dict:
+        return {"ident": acct, "body": text if body is None else body,
+                "scope": str(acct.get("company_id"))}
+
+    pick = await _dm_state_get(DM_ACCT_PICK_STATE, dm_chat)
+    if pick:
+        labels = list(pick.get("labels") or [])
+        k = dm_actions.pick(text, labels) if labels else None
+        if k is not None and not await _dm_newest_question(
+                dm_chat, DM_ACCT_PICK_STATE, pick.get("asked_at") or pick.get("updated_at")):
+            k = None                     # a newer question (a menu, a change) takes the number
+        if k is None:
+            # Something else: answered as usual below; the question stays
+            # open with the message it holds, said again once after.
+            await _dm_remind_once(DM_ACCT_PICK_STATE, dm_chat, pick,
+                                  str(pick.get("lang") or lang))
+        else:
+            nxt = await _dm_question_close(DM_ACCT_PICK_STATE, dm_chat)
+            if nxt:
+                # The next held message's question, after this one's answer.
+                async def ask_next(q=str(nxt.get("asked") or "")):
+                    await send_whatsapp_message(dm_chat, q)
+                after = _DM_AFTER.get()
+                if after is None:
+                    await ask_next()
+                else:
+                    after.insert(0, ask_next)
+            acct = by_uid.get(str((pick.get("user_ids") or [None] * len(labels))[k]))
+            if acct:
+                pid = (pick.get("project_ids") or [None] * len(labels))[k]
+                if pid:
+                    toks = _dm_enter(acct, str(acct.get("company_id")), True)
+                    try:
+                        await _dm_state_set("dm_job", dm_chat, wa_assistant.JOB_MEMORY_SECONDS,
+                                            project_id=str(pid))
+                    finally:
+                        _dm_leave(toks)
+                return one(acct, str(pick.get("held") or text))
+            # That account is gone: the held message is routed as a new one.
+            text = str(pick.get("held") or text)
+
+    # "remind me ..." (no job), and the YES / NO to one: the PERSON's, not a
+    # company's (Roy, 2026-11-06) -- saved under their phone, and neutral
+    # in the chat's history.
+    remind = await _dm_state_get(UPCOMING_REMIND_STATE, dm_chat)
+    if upcoming.is_remind_request(text) or (
+            remind and (upcoming.is_yes(text) or upcoming.is_no(text))):
+        return {"ident": person[0], "body": text, "scope": DM_SCOPE_NEUTRAL}
+
+    async def open_flow() -> Optional[dict]:
+        for kind in _DM_ACCT_FLOW_KINDS:
+            st = await _dm_state_get(kind, dm_chat)
+            if st:
+                return by_uid.get(str(st.get("acct") or "")) or person[0]
+        walking = []
+        for acct in person:
+            if await _punch_session(acct["user_id"]):
+                walking.append(acct)
+        return walking[0] if len(walking) == 1 else None
+
+    short = _dm_is_short_answer(text)
+    if short and dm_actions.is_undo(text):
+        last = await _dm_state_get(DM_ACTION_LAST, dm_chat)
+        if last and by_uid.get(str(last.get("acct") or "")):
+            return one(by_uid[str(last["acct"])])
+    if short:
+        acct = await open_flow()
+        if acct:
+            return one(acct)
+
+    jobs = await _dm_person_jobs(person)
+    by_id = {j["id"]: j for j in jobs}
+    write = dm_actions.looks_like_request(text)
+    if not short:
+        ids = wa_assistant.find_jobs(text, jobs)
+        if not ids:
+            jid = wa_assistant.job_named(text, jobs, in_sentence=True)
+            ids = [jid] if jid else []
+        named = [by_id[i] for i in ids if i in by_id]
+        accts = {j["acct"]["user_id"] for j in named}
+        if len(accts) == 1:
+            return one(named[0]["acct"])
+        if len(accts) > 1:
+            if brain and not write and not has_image:
+                return {"ident": None, "body": text, "scope": DM_SCOPE_MULTI}
+            await _dm_ask_account(dm_chat, [], text, lang, jobs=named, photo=has_image)
+            return None
+        acct = await open_flow()
+        if acct:
+            return one(acct)
+    all_jobs = wa_assistant.question_scope(text) == wa_assistant.SCOPE_ALL
+    if not all_jobs:
+        cur = await _dm_state_get("dm_job", dm_chat)
+        if cur and str(cur.get("project_id")) in by_id:
+            return one(by_id[str(cur["project_id"])]["acct"])
+    if brain and not write and not has_image:
+        return {"ident": None, "body": text, "scope": DM_SCOPE_MULTI}
+    if not has_image and (short or wa_react.social_reaction(text)):
+        # "thanks", "ok", "never mind" with nothing open: no company's, and
+        # never worth a "Which company?".
+        return {"ident": person[0], "body": text, "scope": DM_SCOPE_NEUTRAL}
+    await _dm_ask_account(dm_chat, person, text, lang, photo=has_image)
+    return None
+
+
+async def _dm_identity_of_optin(optin: dict) -> Optional[dict]:
+    """The DM identity one active opt-in row names, or None when it does
+    not check out (the account gone or ineligible, another company, the
+    phone on the record changed since START)."""
     if not optin or not optin.get("user_id"):
         return None
     try:
@@ -53558,6 +56224,127 @@ async def _brief_since(user_id: str, now: datetime,
     return max(now - timedelta(days=1), floor)
 
 
+#: Permits an admin muted from the brief's daily expired-permit line
+#: ("mute B… <reason>" in a DM; "unmute B…" undoes it). One row per company
+#: and permit number, its history kept; every change audit-logged.
+BRIEF_PERMIT_MUTES = "brief_permit_mutes"
+
+
+async def _permit_mutes(company_id: Any) -> Dict[str, str]:
+    """{permit number: reason} muted in this company; {} when unreadable
+    (a read failing never hides a line)."""
+    try:
+        rows = await db[BRIEF_PERMIT_MUTES].find(
+            {"company_id": str(company_id or ""), "active": True},
+            {"permit": 1, "reason": 1}).to_list(2000)
+    except Exception as e:
+        logger.warning(f"[wa-brief] permit mutes unreadable: {type(e).__name__}")
+        return {}
+    return {str(r.get("permit") or "").upper(): str(r.get("reason") or "") for r in rows
+            if r.get("permit")}
+
+
+_MUTE_SAY = {
+    "en": {
+        "admin_only": "Only an admin can mute or unmute a permit in the brief.",
+        "why": "Say why, so the team can see it: mute {permit} <reason>",
+        "unknown": "I can't find permit {permit} on your jobs.",
+        "muted": "Muted {permit}: its expired line now comes only in Monday's weekly "
+                 "section, with your reason. Say \"unmute {permit}\" to undo.",
+        "unmuted": "Unmuted {permit}: if it is expired on a current job, it is in the "
+                   "brief every morning again.",
+        "not_muted": "{permit} isn't muted.",
+    },
+    "es": {
+        "admin_only": "Solo un administrador puede silenciar o reactivar un permiso en el resumen.",
+        "why": "Diga por qué, para que el equipo lo vea: mute {permit} <motivo>",
+        "unknown": "No encuentro el permiso {permit} en sus obras.",
+        "muted": "Silenciado {permit}: su línea de vencido solo aparece en la sección "
+                 "semanal del lunes, con su motivo. Diga \"unmute {permit}\" para deshacer.",
+        "unmuted": "Reactivado {permit}: si está vencido en una obra actual, vuelve al "
+                   "resumen cada mañana.",
+        "not_muted": "{permit} no está silenciado.",
+    },
+}
+
+
+async def _brief_mute_turn(ident: dict, dm_chat: str, text: str,
+                           now: Optional[datetime] = None) -> bool:
+    """"mute B23173802-S5 <reason>" / "unmute B23173802-S5": an ADMIN's
+    command, answered in code (never the model). True when it was one."""
+    cmd = wa_brief.parse_mute(text)
+    if not cmd:
+        return False
+    action, permit, reason = cmd
+    now = now or datetime.now(timezone.utc)
+    lang = "es" if dm_actions.reply_lang(reason or text) == "es" else "en"
+    say = lambda key: send_whatsapp_message(dm_chat, _MUTE_SAY[lang][key].format(permit=permit))
+    if wa_dm.norm_role(ident.get("role")) != "admin":
+        await say("admin_only")
+        return True
+    company_id = str(ident.get("company_id") or "")
+    uid = str(ident.get("user_id") or "")
+    key = f"{company_id}:{permit}"
+    if action == "mute":
+        if not reason:
+            await say("why")
+            return True
+        pids = [str(p.get("_id")) for p in ident.get("projects") or []]
+        found = await db.dob_logs.find_one({
+            "project_id": {"$in": pids}, "record_type": "permit",
+            "job_number": permit,               # DOB writes it upper-case
+            "is_deleted": {"$ne": True}}, {"_id": 1, "project_id": 1}) if pids else None
+        if not found:
+            await say("unknown")
+            return True
+        entry = {"action": "mute", "at": now, "by": uid, "reason": reason}
+        await db[BRIEF_PERMIT_MUTES].update_one({"_id": key}, {
+            "$set": {"company_id": company_id, "permit": permit, "active": True,
+                     "reason": reason, "muted_by": uid, "muted_at": now,
+                     "project_id": found.get("project_id")},
+            "$push": {"history": entry}}, upsert=True)
+        await audit_log("brief_permit_mute", uid, "permit", permit,
+                        {"company_id": company_id, "reason": reason, "via": "whatsapp_dm",
+                         "project_id": found.get("project_id")})
+        await say("muted")
+        return True
+    row = await db[BRIEF_PERMIT_MUTES].find_one({"_id": key, "active": True}, {"_id": 1})
+    if not row:
+        await say("not_muted")
+        return True
+    await db[BRIEF_PERMIT_MUTES].update_one({"_id": key}, {
+        "$set": {"active": False, "unmuted_by": uid, "unmuted_at": now},
+        "$push": {"history": {"action": "unmute", "at": now, "by": uid}}})
+    await audit_log("brief_permit_unmute", uid, "permit", permit,
+                    {"company_id": company_id, "via": "whatsapp_dm"})
+    await say("unmuted")
+    return True
+
+
+async def _brief_weekly_due(user_id: str, now: datetime) -> bool:
+    """Does today's brief carry the weekly section (open violations, court
+    dates, permit expiry; lib/wa_brief.py)? Yes on the week's first brief
+    that goes out: Monday's, or - when Monday's was not delivered (a Yom Tov
+    hold, an outage, a send that failed for good) - the next one that does
+    that week (Mon-Sun, New York). A brief went out on a day when its whole
+    brief's ledger row (window: the day) is "sent". Today's own row is not
+    counted: a retry or "brief all" later today is the same brief as the
+    morning's. Read failing: Mondays, as before."""
+    today = wa_brief.local_now(now).date()
+    monday = today - timedelta(days=today.weekday())
+    if today == monday:
+        return True
+    try:
+        row = await db[WA_LEDGER].find_one(
+            {"user_id": str(user_id), "kind": MORNING_BRIEF_KIND, "status": "sent",
+             "window": {"$regex": "^[^:]*$", "$gte": monday.isoformat(),
+                        "$lt": today.isoformat()}}, {"_id": 1})
+    except Exception as e:
+        logger.warning(f"[wa-brief] weekly read failed: {type(e).__name__}")
+        return wa_brief.is_review_day(now)
+    return row is None
+
+
 async def _brief_follow_ups(pid: str, company_id: str, now: datetime,
                             me: Optional[dict]) -> dict:
     """The job's You / Waiting on others / Check lines: items due today,
@@ -53605,7 +56392,8 @@ async def _brief_me(user: dict) -> dict:
 
 
 async def _brief_job(project: dict, company_id: str, since: datetime,
-                     now: datetime, me: Optional[dict] = None) -> dict:
+                     now: datetime, me: Optional[dict] = None,
+                     weekly: Optional[bool] = None) -> dict:
     """One job's block: its address, its items, its follow-ups (due today /
     overdue, open punch), its headcount line."""
     pid = str(project.get("_id"))
@@ -53628,13 +56416,17 @@ async def _brief_job(project: dict, company_id: str, since: datetime,
         "project_id": pid,
         "company_id": _company_id_filter(company_id),
     }).to_list(2000))
-    items = wa_brief.job_items(rows, since, now, dot_rows, synced)
-    # Mondays: the job's open violations too, once a week; a record already
-    # a 🔴 New line today is not listed twice.
+    if weekly is None:
+        weekly = wa_brief.is_review_day(now)
+    items = wa_brief.job_items(rows, since, now, dot_rows, synced, weekly=weekly,
+                               muted=await _permit_mutes(company_id))
+    # The weekly section (_brief_weekly_due: Monday's, or the week's first
+    # brief delivered): the job's open violations too; a record already a
+    # 🔴 New line today is not listed twice.
     open_lines = (wa_brief.open_items(rows, dot_rows, wa_gc.today_et(now),
                                       skip={i["record"] for i in items if i.get("record")},
                                       synced=synced)
-                  if wa_brief.is_review_day(now) else [])
+                  if weekly else [])
     return {"id": pid, "label": wa_assistant.street_label(project),
             "items": items, "open": open_lines,
             **await _brief_follow_ups(pid, company_id, now, me),
@@ -53675,33 +56467,118 @@ async def _brief_for_user(user: dict, now: datetime,
     something to say (the 6 most severe; every_job: all of them, as of the
     brief before today's), then their reminders and quiet jobs
     (wa_brief.compose_messages); [] when they have no jobs."""
-    company_id = str(user.get("company_id") or "").strip()
-    if not company_id:
+    return await _brief_for_accounts([user], now, every_job=every_job)
+
+
+async def _brief_for_accounts(users: List[dict], now: datetime, every_job: bool = False,
+                              lead_uid: Optional[str] = None) -> List[Tuple[str, str]]:
+    """The brief for one PERSON across their accounts (one per company, all
+    on one number; Roy, 2026-11-06): ONE brief, not one per account. Each
+    job is read as its own company's (its account's items, punch, check-ins
+    and events) and, with more than one company, named with it. The 6 most
+    severe jobs across every account get their own message; the rest and
+    every account's reminders share the last one. Ledger, since and the
+    parts already sent are the lead account's (`lead_uid`, else users[0])."""
+    if not users:
         return []
-    role = wa_dm.norm_role(user.get("role"))
-    projects = await _dm_assistant_projects(user, company_id, role)
-    if not projects:
-        return []
+    lead_uid = str(lead_uid or users[0].get("_id"))
+    multi = len(users) > 1
     today = wa_brief.local_now(now).date().isoformat()
-    since = await _brief_since(str(user.get("_id")), now,
-                               before_day=today if every_job else None)
-    me = await _brief_me(user)
-    jobs = [await _brief_job(p, company_id, since, now, me) for p in projects]
-    # Upcoming events: today's under each job's Today, the rest of the week
-    # under its Later this week; a reminder of their own (no job) at the end.
-    try:
-        events = await _upcoming_brief_events(user, company_id, role, now)
-    except Exception as e:
-        logger.warning(f"[wa-brief] upcoming failed: {type(e).__name__}")
-        events = []
-    by_job = wa_brief.events_by_job(events, wa_brief.local_now(now).date())
-    for p, job in zip(projects, jobs):
-        job["today"], job["later"] = by_job.get(str(p.get("_id")), ([], []))
-    own_today, own_later = by_job.get(None, ([], []))
+    since = await _brief_since(lead_uid, now, before_day=today if every_job else None)
+    weekly = await _brief_weekly_due(lead_uid, now)
+    jobs: List[dict] = []
+    own_today: list = []
+    own_later: list = []
+    seen_own: set = set()
+    for user in users:
+        company_id = str(user.get("company_id") or "").strip()
+        if not company_id:
+            continue
+        role = wa_dm.norm_role(user.get("role"))
+        projects = await _dm_assistant_projects(user, company_id, role)
+        if not projects:
+            continue
+        co = await _company_display_name(company_id) if multi else ""
+        me = await _brief_me(user)
+        mine = [await _brief_job(p, company_id, since, now, me, weekly) for p in projects]
+        # Upcoming events: today's under each job's Today, the rest of the week
+        # under its Later this week; a reminder of their own (no job) at the end.
+        try:
+            events = await _upcoming_brief_events(user, company_id, role, now, since, weekly)
+        except Exception as e:
+            logger.warning(f"[wa-brief] upcoming failed: {type(e).__name__}")
+            events = []
+        by_job = wa_brief.events_by_job(events, wa_brief.local_now(now).date())
+        for p, job in zip(projects, mine):
+            job["today"], job["later"] = by_job.get(str(p.get("_id")), ([], []))
+            if co:
+                job["label"] = f"{job['label']} ({co})"
+            job["company_id"] = company_id
+        # Their own reminders (no job): each line once, whichever account
+        # it was read through.
+        t, later = by_job.get(None, ([], []))
+        for bucket, lines in ((own_today, t), (own_later, later)):
+            for line in lines:
+                if line not in seen_own:
+                    seen_own.add(line)
+                    bucket.append(line)
+        jobs += mine
+    if not jobs:
+        return []
     return wa_brief.compose_messages(
         now, jobs, {"today": own_today, "later": own_later},
         max_jobs=None if every_job else wa_brief.MAX_JOB_MESSAGES,
-        already=None if every_job else await _brief_sent_parts(str(user.get("_id")), today))
+        already=None if every_job else await _brief_sent_parts(lead_uid, today))
+
+
+async def _brief_accounts(user: dict, optin: Optional[dict] = None) -> List[dict]:
+    """The accounts one person's ONE brief covers: every live, eligible
+    account connected on the same number as `user`'s active opt-in, its
+    phone still the one that opted in, first connected first (the lead).
+    Just [user] when there is no other (or no opt-in to read)."""
+    uid = str(user.get("_id"))
+    mine = optin if optin and optin.get("status") == "active" else None
+    if mine is None:
+        try:
+            mine = await db[WA_OPTINS].find_one({"user_id": uid, "status": "active"})
+        except Exception:
+            mine = None
+    if not mine or not mine.get("phone"):
+        return [user]
+    try:
+        rows = await db[WA_OPTINS].find({"phone": mine["phone"], "status": "active"}).to_list(20)
+    except Exception:
+        return [user]
+    rows.sort(key=lambda o: (_utc(o.get("opted_in_at")) or _EPOCH, str(o.get("user_id"))))
+    out = []
+    for o in rows:
+        if str(o.get("user_id")) == uid:
+            out.append(user)
+            continue
+        ident = await _dm_identity_of_optin(o)
+        if ident:
+            out.append(ident["user"])
+    return out if any(str(u.get("_id")) == uid for u in out) else [user]
+
+
+async def _brief_person_settings(users: List[dict], now: datetime) -> Tuple[dict, List[dict]]:
+    """(settings, accounts in today's brief) for one person's ONE brief.
+    One account: its own settings, as before. Several: the EARLIEST brief
+    time any of them set (an account set to Off is left out of the brief),
+    weekends when any of them has weekends on -- and on a Saturday or
+    Sunday only the accounts with weekends on are in it."""
+    if len(users) == 1:
+        return await _brief_settings(str(users[0].get("_id"))), list(users)
+    each = [(u, await _brief_settings(str(u.get("_id")))) for u in users]
+    on = [(u, s) for u, s in each if s.get("brief_time") not in (None, "off")]
+    if not on:
+        return dict(each[0][1], brief_time="off"), []
+    t = min(s["brief_time"] for _u, s in on)
+    weekend = any(s.get("brief_weekend") for _u, s in on)
+    merged = dict(on[0][1], brief_time=t, brief_weekend=weekend, brief_saturday=weekend)
+    weekday = wa_brief.local_now(now).weekday() < 5
+    included = [u for u, s in on if weekday or s.get("brief_weekend")]
+    return merged, included
 
 
 #: Wed Oct 14: WaAPI's send-message answered HTTP 500 at 8:05, the ledger
@@ -53967,18 +56844,19 @@ async def _brief_pace(uid: str) -> None:
     _BRIEF_LAST_SEND[uid] = _brief_clock()
 
 
-async def _brief_send_parts(uid: str, day: str, messages: List[Tuple[str, str]]) -> dict:
+async def _brief_send_parts(uid: str, day: str, messages: List[Tuple[str, str]],
+                            companies: Optional[Dict[str, str]] = None) -> dict:
     """Send each message of today's brief not already out, at least
     BRIEF_SEND_GAP_SECONDS after the person's previous one (_brief_pace).
     {sent, already, failed (the last WaAPI error, or None), busy (another
     run is sending one), refused (refused before WaAPI; the rest are not
     tried)}."""
     async with _brief_send_lock(uid):
-        return await _brief_send_parts_locked(uid, day, messages)
+        return await _brief_send_parts_locked(uid, day, messages, companies)
 
 
-async def _brief_send_parts_locked(uid: str, day: str,
-                                   messages: List[Tuple[str, str]]) -> dict:
+async def _brief_send_parts_locked(uid: str, day: str, messages: List[Tuple[str, str]],
+                                   companies: Optional[Dict[str, str]] = None) -> dict:
     out: Dict[str, Any] = {"sent": 0, "already": 0, "failed": None, "busy": False,
                            "refused": False}
     for part, text in messages:
@@ -53989,7 +56867,8 @@ async def _brief_send_parts_locked(uid: str, day: str,
             out["already"] += 1
             continue
         await _brief_pace(uid)
-        if await send_whatsapp_dm(uid, text, kind=MORNING_BRIEF_KIND, window=window):
+        if await send_whatsapp_dm(uid, text, kind=MORNING_BRIEF_KIND, window=window,
+                                  history_company=(companies or {}).get(part)):
             out["sent"] += 1
             continue
         row = await db[WA_LEDGER].find_one({"_id": key}, {"status": 1, "error": 1})
@@ -54058,6 +56937,38 @@ async def _brief_mark_sent(uid: str, company_id: Any, day: str, now: datetime,
         logger.warning(f"[wa-brief] ledger write failed: {type(e).__name__}")
 
 
+async def _brief_part_companies(users: List[dict]) -> Dict[str, str]:
+    """{part: company id} for one person's brief: each job message is its
+    company's content (the chat's history keeps it apart, _DM_HISTORY_SCOPE);
+    the shared last message is the person's across companies."""
+    out: Dict[str, str] = {wa_brief.REST: DM_SCOPE_MULTI, wa_brief.MORE: DM_SCOPE_MULTI}
+    for u in users:
+        cid = str(u.get("company_id") or "")
+        for p in await _dm_assistant_projects(u, cid, wa_dm.norm_role(u.get("role"))):
+            out[str(p.get("_id"))] = cid
+    return out
+
+
+async def _brief_mark_others(lead_uid: str, accounts: List[dict], day: str, now: datetime,
+                             status: str) -> None:
+    """The person's other accounts: their brief went out in the lead's (one
+    brief per person), so each says so -- brief_status, "since your brief"
+    and the next brief's "since" read it."""
+    try:
+        row = await db[WA_LEDGER].find_one(
+            {"_id": wa_dm.ledger_key(lead_uid, None, MORNING_BRIEF_KIND, day)})
+    except Exception:
+        row = None
+    at = _utc((row or {}).get("created_at")) or now
+    for a in accounts:
+        other = str(a.get("_id"))
+        if other == lead_uid:
+            continue
+        await _brief_mark_sent(other, a.get("company_id"), day, now, at=at)
+        await _brief_log(other, a.get("company_id"), day, status, now=now,
+                         extra={"in_brief_of": lead_uid})
+
+
 async def _morning_brief_tick(now: Optional[datetime] = None) -> dict:
     now = now or datetime.now(timezone.utc)
     report = {"optins": 0, "due": 0, "sent": 0, "refused": 0, "skipped": 0,
@@ -54101,6 +57012,19 @@ async def _morning_brief_one(optin: dict, now: datetime, today: str, report: dic
             if due:
                 await _brief_log(uid, company_id, today, "skipped", reason="not_eligible", now=now)
             return
+        # ONE PERSON, ONE BRIEF: accounts in several companies on one number
+        # get one brief, sent once, as the first account connected (the
+        # lead); the other accounts' opt-ins are skipped here.
+        accounts = await _brief_accounts(user, optin)
+        multi = len(accounts) > 1
+        if multi:
+            if str(accounts[0].get("_id")) != uid:
+                report["merged"] = report.get("merged", 0) + 1
+                return
+            settings, included = await _brief_person_settings(accounts, now)
+            due = wa_brief.is_due(now, settings["brief_time"], settings["brief_weekend"])
+        else:
+            included = [user]
         if not due:
             return
         report["due"] += 1
@@ -54112,20 +57036,26 @@ async def _morning_brief_one(optin: dict, now: datetime, today: str, report: dic
             return
         if had or (log or {}).get("status") == "failed":
             report["retried"] += 1
-        if await _shabbos_quiet(user.get("company_id"), None, now):
-            # Shabbos / Yom Tov: today's brief is skipped, not queued.
+        # Shabbos / Yom Tov is each company's own setting: a company that
+        # observes it is left out of the brief; when every one does, today's
+        # brief is skipped, not queued.
+        awake = [a for a in included
+                 if not await _shabbos_quiet(a.get("company_id"), None, now)]
+        if not awake:
             await _ledger_hold(key, "skipped_shabbos", user_id=uid,
                                company_id=user.get("company_id"),
                                kind=MORNING_BRIEF_KIND, window=today)
             await _brief_log(uid, company_id, today, "skipped", reason="shabbos", now=now)
             report["shabbos_skipped"] += 1
             return
-        messages = await _brief_for_user(user, now)
+        messages = (await _brief_for_accounts(awake, now, lead_uid=uid) if multi
+                    else await _brief_for_user(user, now))
         if not messages:
             report["skipped"] += 1
             await _brief_log(uid, company_id, today, "skipped", reason="no_jobs", now=now)
             return
-        out = await _brief_send_parts(uid, today, messages)
+        out = await _brief_send_parts(uid, today, messages,
+                                      await _brief_part_companies(awake) if multi else None)
         if out["refused"]:
             # Refused before WaAPI: the person's own gates (the same for
             # every message of the brief).
@@ -54149,6 +57079,8 @@ async def _morning_brief_one(optin: dict, now: datetime, today: str, report: dic
             report["sent"] += 1
             await _brief_mark_sent(uid, company_id, today, now)
             await _brief_log(uid, company_id, today, "sent", attempt=True, now=now)
+            if multi:
+                await _brief_mark_others(uid, accounts, today, now, "sent")
     except Exception as e:
         # The whole error, once per user: "user failed: KeyError" told
         # nobody anything.
@@ -54174,11 +57106,19 @@ async def _brief_resend(user: dict, dm_chat: str, now: datetime,
     every_job ("brief all"): the job messages this morning's brief left out
     (more than wa_brief.MAX_JOB_MESSAGES jobs), under the morning's own
     ledger keys (_brief_send_parts): a job already sent today is not sent
-    again. "nothing" when every job is already out."""
+    again. "nothing" when every job is already out.
+
+    A person with accounts in several companies gets their ONE brief (the
+    lead account's, _brief_accounts), whichever account asked."""
+    accounts = await _brief_accounts(user)
+    multi = len(accounts) > 1
+    user = accounts[0]
     uid = str(user.get("_id"))
     today = wa_brief.local_now(now).date().isoformat()
+    parts_of = await _brief_part_companies(accounts) if multi else {}
     try:
-        messages = await _brief_for_user(user, now, every_job=every_job)
+        messages = (await _brief_for_accounts(accounts, now, every_job=every_job, lead_uid=uid)
+                    if multi else await _brief_for_user(user, now, every_job=every_job))
     except Exception as e:
         logger.exception(f"[wa-brief] resend for {uid[-6:]} failed: {type(e).__name__}: {e}")
         await _brief_log(uid, user.get("company_id"), today, "failed", reason="error",
@@ -54190,7 +57130,7 @@ async def _brief_resend(user: dict, dm_chat: str, now: datetime,
     if every_job:
         jobs = [(part, text) for part, text in messages
                 if part not in (wa_brief.REST, wa_brief.MORE)]
-        out = await _brief_send_parts(uid, today, jobs)
+        out = await _brief_send_parts(uid, today, jobs, parts_of or None)
         if out["refused"] or out["failed"] is not None:
             return "failed"
         if not out["sent"] and not out["busy"]:
@@ -54205,7 +57145,16 @@ async def _brief_resend(user: dict, dm_chat: str, now: datetime,
                 meta = {"user_id": uid, "company_id": str(user.get("company_id") or ""),
                         "kind": MORNING_BRIEF_KIND, "window": f"{today}:resend-{run}:{part}"}
             await _brief_pace(uid)
-            if await send_whatsapp_message(dm_chat, text, dm_meta=meta):
+            if meta and parts_of.get(part):
+                meta["history_company"] = parts_of[part]
+            # Each message is its own company's content in the chat's history.
+            tok = _DM_SCOPE.set(parts_of[part]) if parts_of.get(part) else None
+            try:
+                ok = await send_whatsapp_message(dm_chat, text, dm_meta=meta)
+            finally:
+                if tok is not None:
+                    _DM_SCOPE.reset(tok)
+            if ok:
                 sent += 1
                 # Also under the part's own key ({day}:{part}), as the morning
                 # sends it: "brief all" and the tick then never send it again.
@@ -54216,6 +57165,8 @@ async def _brief_resend(user: dict, dm_chat: str, now: datetime,
         return "failed"
     await _brief_log(uid, user.get("company_id"), today, "resent", now=now)
     await _brief_mark_sent(uid, user.get("company_id"), today, now, at=now)
+    if multi:
+        await _brief_mark_others(uid, accounts, today, now, "resent")
     return "sent"
 
 
@@ -54315,9 +57266,12 @@ def _report_sync(project: dict, state: Optional[dict]) -> dict:
     rolling = source_sync.as_utc(project.get("last_dob_sync_at"))
     per_source = [at(n) for n in dob_names]
     dob = rolling or (min(a for a in per_source if a) if any(per_source) else None)
+    # A source now opens when ANY of its datasets answers; "complete" still
+    # means none of them is failing (lib/source_sync.dataset_failing).
+    failing = {source_sync.DATASET_SOURCE.get(d) for d in source_sync.dataset_failing(state)}
     dot_at = [a for a in (at(source_sync.DOT_OATH), at(source_sync.DOT_PERMITS)) if a]
     return {"tracking": bool(project.get("track_dob_status")), "dob": dob,
-            "dob_complete": all(per_source) if srcs else True,
+            "dob_complete": (all(per_source) and not (failing & set(dob_names))) if srcs else True,
             "dot": min(dot_at) if dot_at else None}
 
 
@@ -54405,6 +57359,20 @@ async def _report_rows(project: dict, company_id: str, start: _Date, end: _Date,
         h["_competing"] = len(chain["competing"])
         h["_amendment_reason"] = head.get("amendment_reason") if head.get("is_amendment") else None
         heads.append(h)
+    # THE PROGRESS BOARD reads the job's whole filed history up to the end of
+    # the period (lib/progress_stages): the stage of each kind of work on each
+    # floor depends on what came before the period. Same chain resolution.
+    hist_rows = await _q(db.logbooks, {"project_id": pid, "log_type": "daily_jobsite",
+                                       "is_deleted": {"$ne": True}, "date": {"$lte": end.isoformat()}},
+                         6000,
+                         projection={"date": 1, "data.activities": 1, "is_amendment": 1, "parent_logbook_id": 1,
+                                     "status": 1, "is_locked": 1, "log_type": 1, "created_at": 1,
+                                     "updated_at": 1, "amendment_reason": 1})
+    history = []
+    for chain in collapse_amendment_chains(hist_rows):
+        head = chain["head"]
+        if logbook_is_filed(head) and not logbook_is_withdrawn(head):
+            history.append({**head, "_chain_length": chain["length"]})
     dob_rows = await _q(db.dob_logs, {"project_id": pid, "is_deleted": {"$ne": True}}, 5000)
     dot_rows = _dot_confirmed_rows(await _q(db.dot_logs, {"project_id": pid}, 5000))
     # City dates only: a date a model read out of a chat message is a guess an
@@ -54414,7 +57382,7 @@ async def _report_rows(project: dict, company_id: str, start: _Date, end: _Date,
     sched = (await _q(db[PROJECT_SCHEDULES], {"company_id": cf, "project_id": pid, "status": "confirmed"}, 1)
              or [None])[0]
     fin = (await _q(db[PROJECT_FINANCIALS], {"_id": pid, "company_id": cf}, 1) or [None])[0]
-    return {"checkins": in_window, "logbooks": heads, "dob_rows": dob_rows, "dot_rows": dot_rows,
+    return {"checkins": in_window, "logbooks": heads, "history": history, "dob_rows": dob_rows, "dot_rows": dot_rows,
             "events": events, "sync": _report_sync(project, state),
             # The building(s) this job is: its own BIN plus any a person added.
             # DOB records for another BIN are left out of the report (and listed
@@ -54440,7 +57408,10 @@ def _report_pdf(html_text: str) -> bytes:
 
 REPORT_PHOTO_VERDICTS = "report_photo_verdicts"
 #: Photos sent to vision per report (each is one call, cached by photo).
-REPORT_JUDGE_MAX = 100
+#: Up to eight photographs per sub and kind of work (ruled 2026-11-18) need more
+#: judged: about $0.0005 each, and the filing-time pipeline has usually judged
+#: them already, so this is the ceiling, not the typical spend.
+REPORT_JUDGE_MAX = 240
 REPORT_JUDGE_AT_ONCE = 8
 
 
@@ -54634,6 +57605,284 @@ async def _photo_pipeline_job() -> None:
         logger.error(f"[photo-pipeline] tick failed: {type(e).__name__}: {e}")
 
 
+# ── EVERY DAILY-LOG PHOTO, SEARCHABLE BY WHAT IT SHOWS (lib/photo_search.py) ──
+#
+# Nov 9, the owner, for an insurance file: "any nice pics from the front of
+# the building". The assistant was handed "4 photo(s)" per crew and no way to
+# look, so it answered that the logs hold only counts. The photos were all in
+# R2; nothing could search them or send one.
+#
+# A sweep, like the filing-time pipeline above: newest logs first, then one
+# older slice per tick until the history is done. Each photo is described
+# once, and a search afterwards calls no model. PHOTO_INDEX_DISABLED=1 stops
+# the spend. Rows: {_id: "v1:<key>", kind: "photo", ...}, "fail:<key>" for a
+# photo the model could not read, and "state:backfill" for how far back the
+# history has been read.
+PHOTO_INDEX = "photo_index"
+PHOTO_INDEX_BUDGET = 100          # photographs described per tick
+PHOTO_INDEX_TICK_MINUTES = 20
+PHOTO_INDEX_TRIES = 3             # ticks a photo the model cannot read is tried
+PHOTO_INDEX_RECENT_DAYS = 7
+PHOTO_INDEX_SLICE_DAYS = 14       # how much history one tick looks at
+PHOTO_INDEX_FLOOR = "2024-01-01"  # nothing filed before this
+PHOTO_SEND_MAX = 4                # a reply window allows wa_dm.REPLY_WINDOW_MAX_SENDS
+PHOTO_FIND_MAX = 12
+
+
+async def _photo_index_call(raw: bytes, project_id: Any) -> Optional[dict]:
+    """One vision call: the photo's description for search, or None."""
+    if not QWEN_API_KEY or not raw:
+        return None
+    data, _err = await asyncio.to_thread(_vision_jpeg, raw)
+    if not data:
+        return None
+    await record_vision_call(db, endpoint=VISION_PHOTO_INDEX,
+                             project_id=str(project_id) if project_id else None)
+    try:
+        async with ServerHttpClient(timeout=45.0) as client:
+            resp = await client.post(
+                f"{QWEN_API_BASE}/chat/completions",
+                headers={"Authorization": f"Bearer {QWEN_API_KEY}", "Content-Type": "application/json"},
+                json={"model": QWEN_MODEL, "max_tokens": 300, "temperature": 0,
+                      "messages": [{"role": "user", "content": [
+                          {"type": "image_url", "image_url": {
+                              "url": "data:image/jpeg;base64," + base64.b64encode(data).decode()}},
+                          {"type": "text", "text": photo_search.INDEX_PROMPT}]}]})
+            if resp.status_code >= 400:
+                logger.warning(f"[photo-index] vision HTTP {resp.status_code}")
+                return None
+            said = resp.json()["choices"][0]["message"]["content"]
+    except Exception as e:
+        logger.warning(f"[photo-index] vision failed: {type(e).__name__}: {e!r}")
+        return None
+    return photo_search.parse_index(said)
+
+
+async def _photo_index_window(since: str, until: Optional[str], budget: int, report: dict) -> int:
+    """Describe the unread photos of the filed daily logs dated since <= date
+    (< until), newest first, at most `budget`. How many are left unread."""
+    dates: Dict[str, str] = {"$gte": since}
+    if until:
+        dates["$lt"] = until
+    logs = await db.logbooks.find(
+        await unattended_project_filter({"log_type": "daily_jobsite", "is_deleted": {"$ne": True},
+                                         "date": dates}),
+        {"date": 1, "project_id": 1, "company_id": 1, "status": 1, "is_locked": 1, "is_amendment": 1,
+         "withdrawn": 1, "withdrawn_at": 1, "data.activities": 1}).to_list(3000)
+    found = []
+    for lg in logs:
+        if logbook_is_filed(lg) and not logbook_is_withdrawn(lg):
+            found += [(lg, ph) for ph in photo_search.log_photo_rows(lg)]
+    keys = list(dict.fromkeys(ph["key"] for _, ph in found))
+    done, tried = set(), {}
+    if keys:
+        ids = [f"v1:{k}" for k in keys] + [f"fail:{k}" for k in keys]
+        for doc in await db[PHOTO_INDEX].find({"_id": {"$in": ids}}, {"attempts": 1}).to_list(len(ids)):
+            kind, _, key = str(doc["_id"]).partition(":")
+            if kind == "v1":
+                done.add(key)
+            else:
+                tried[key] = int(doc.get("attempts") or 0)
+    pending, seen = [], set()
+    for lg, ph in sorted(found, key=lambda x: str(x[1]["date"]), reverse=True):
+        k = ph["key"]
+        if k in done or k in seen or tried.get(k, 0) >= PHOTO_INDEX_TRIES:
+            continue
+        seen.add(k)
+        pending.append((lg, ph))
+    sem = asyncio.Semaphore(REPORT_JUDGE_AT_ONCE)
+
+    async def one(lg: dict, ph: dict) -> None:
+        async with sem:
+            raw = await asyncio.to_thread(_report_photo_bytes, {"photo": ph["photo"], "key": ph["key"]})
+            v = await _photo_index_call(raw, lg.get("project_id")) if raw else None
+            now = datetime.now(timezone.utc)
+            if v is None:
+                report["failed"] += 1
+                await db[PHOTO_INDEX].update_one(
+                    {"_id": f"fail:{ph['key']}"},
+                    {"$inc": {"attempts": 1}, "$set": {"kind": "fail", "at": now}}, upsert=True)
+                return
+            await db[PHOTO_INDEX].update_one({"_id": f"v1:{ph['key']}"}, {"$set": {
+                **v, "kind": "photo", "photo_key": ph["key"], "short": photo_search.short_id(ph["key"]),
+                "project_id": str(lg.get("project_id") or ""), "company_id": str(lg.get("company_id") or ""),
+                "log_id": ph["log_id"], "date": ph["date"], "sub": ph["sub"], "where": ph["where"],
+                "work": ph["work"], "at": now}}, upsert=True)
+            report["indexed"] += 1
+    await asyncio.gather(*(one(lg, ph) for lg, ph in pending[:max(0, budget)]), return_exceptions=True)
+    return max(0, len(pending) - max(0, budget))
+
+
+async def _photo_index_tick(now: Optional[datetime] = None, budget: int = PHOTO_INDEX_BUDGET) -> dict:
+    """The recent logs, then one slice of the history. Never raises."""
+    report = {"indexed": 0, "failed": 0, "backlog": 0, "history_before": None}
+    if not QWEN_API_KEY or os.environ.get("PHOTO_INDEX_DISABLED") == "1":
+        return report
+    now = now or datetime.now(timezone.utc)
+    recent = (now - timedelta(days=PHOTO_INDEX_RECENT_DAYS)).date()
+    try:
+        report["backlog"] = await _photo_index_window(recent.isoformat(), None, budget, report)
+        left = budget - report["indexed"] - report["failed"]
+        state = await db[PHOTO_INDEX].find_one({"_id": "state:backfill"}) or {}
+        before = str(state.get("before") or recent.isoformat())
+        report["history_before"] = before
+        if left > 0 and before > PHOTO_INDEX_FLOOR:
+            start = (_Date.fromisoformat(before) - timedelta(days=PHOTO_INDEX_SLICE_DAYS)).isoformat()
+            if not await _photo_index_window(start, before, left, report):
+                await db[PHOTO_INDEX].update_one(
+                    {"_id": "state:backfill"},
+                    {"$set": {"kind": "state", "before": start, "at": now}}, upsert=True)
+                report["history_before"] = start
+    except Exception as e:
+        logger.error(f"[photo-index] tick failed: {type(e).__name__}: {e!r}")
+    logger.info(f"[photo-index] {report}")
+    return report
+
+
+async def _photo_index_job() -> None:
+    try:
+        await _photo_index_tick()
+    except Exception as e:
+        logger.error(f"[photo-index] job failed: {type(e).__name__}: {e!r}")
+
+
+async def _dm_find_photos(ctx: dict, job: dict, args: dict) -> str:
+    """find_photos: reads the stored descriptions only."""
+    pid = str(job["id"])
+    if not await _bot_project_scope(ctx["ident"]["company_id"], pid):
+        return wa_security.BOT_SCOPE_REFUSAL
+    q: Dict[str, Any] = {"project_id": pid, "kind": "photo"}
+    dates = {}
+    for arg, op in (("since", "$gte"), ("until", "$lte")):
+        v = str(args.get(arg) or "").strip()[:10]
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            dates[op] = v
+    if dates:
+        q["date"] = dates
+    try:
+        rows = await db[PHOTO_INDEX].find(q).to_list(20000)
+    except Exception as e:
+        logger.warning(f"[photo-index] search failed: {type(e).__name__}")
+        return "The photo search didn't answer. Try again."
+    sub = " ".join(str(args.get("sub") or "").lower().split())
+    if sub:
+        rows = [r for r in rows if sub in str(r.get("sub") or "").lower()]
+    hits = photo_search.search(rows, args.get("what"), limit=PHOTO_FIND_MAX)
+    return json.dumps({
+        "job": job["label"], "photos_searched": len(rows),
+        "matches": [{"id": r.get("short"), "date": r.get("date"), "sub": r.get("sub"),
+                     "where": r.get("where"), "view": r.get("view"), "quality": r.get("quality"),
+                     "shows": r.get("description")} for r in hits],
+        "note": ("Send the ones that fit with send_photos. `shows` is what the picture holds: never "
+                 "call a photo more than that. Older photos may still be waiting to be read.")},
+        ensure_ascii=False)
+
+
+def _photo_send_jpeg(raw: bytes) -> Optional[bytes]:
+    """A log photo as a JPEG to send (at most 1600 px), upright."""
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(raw)) as im:
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            im.thumbnail((1600, 1600))
+            out = io.BytesIO()
+            im.save(out, "JPEG", quality=82)
+        return out.getvalue()
+    except Exception:
+        return None
+
+
+async def _dm_send_one_photo(dm_chat: str, short: str, jpeg: bytes, caption: str) -> bool:
+    """One photo to this DM chat, through the DM gate, like _dm_send_sheet."""
+    verdict = await _dm_send_verdict(dm_chat, f"[photo {short}]", None)
+    if not verdict["allowed"]:
+        logger.info(f"[photo-index] photo refused ({verdict['reason']}) to {_log_chat(dm_chat)}")
+        return False
+    ledger_id = verdict.get("ledger_id")
+    media_url = await _temp_jpeg_media_url(dm_chat, jpeg, short)
+    ok, body, err = False, None, "no image"
+    if media_url:
+        ok, body, err = await _waapi_send_dm_paced(
+            f"{WAAPI_BASE_URL}/instances/{WAAPI_INSTANCE_ID}/client/action/send-media",
+            {"chatId": dm_chat, "mediaUrl": media_url, "caption": caption},
+            {"Authorization": f"Bearer {WAAPI_TOKEN}", "Content-Type": "application/json"})
+        inner = body.get("data") if isinstance(body, dict) else None
+        if ok and isinstance(inner, dict) and inner.get("status") == "error":
+            ok, err = False, "data.status error"
+    if ledger_id is not None:
+        await _ledger_finish(ledger_id, ok, err)
+    if not ok:
+        logger.warning(f"[photo-index] photo not sent to {_log_chat(dm_chat)}: {err}")
+        return False
+    try:
+        now = datetime.now(timezone.utc)
+        await db.whatsapp_messages.insert_one({
+            "group_id": dm_chat, "is_dm": True, "sender": "bot", "body": f"[Photo] {caption}",
+            "has_audio": False, "message_id": "", "from_me": True,
+            **({"dm_company": _DM_SCOPE.get()} if _DM_SCOPE.get() else {}),
+            "timestamp": now, "created_at": now})
+    except Exception as e:
+        logger.debug(f"[photo-index] bot-log skipped: {type(e).__name__}")
+    return True
+
+
+async def _dm_send_photos(ctx: dict, job: dict, args: dict) -> str:
+    """send_photos: each photo re-read from its log, so one withdrawn or
+    taken off the log since it was described is not sent."""
+    pid = str(job["id"])
+    if not await _bot_project_scope(ctx["ident"]["company_id"], pid):
+        return wa_security.BOT_SCOPE_REFUSAL
+    asked = list(dict.fromkeys(str(x).strip().lower() for x in (args.get("ids") or []) if x))
+    ids = asked[:PHOTO_SEND_MAX]
+    if not ids:
+        return "No photo ids. Call find_photos first."
+    rows = await db[PHOTO_INDEX].find(
+        {"project_id": pid, "kind": "photo", "short": {"$in": ids}}).to_list(len(ids))
+    by_short = {r.get("short"): r for r in rows}
+    sent, missing = [], []
+    for short in ids:
+        row = by_short.get(short)
+        if not row:
+            missing.append(short)
+            continue
+        try:
+            lg = await db.logbooks.find_one({"_id": to_query_id(str(row.get("log_id")))})
+        except Exception:
+            lg = None
+        photo = None
+        if lg and str(lg.get("project_id")) == pid and not lg.get("is_deleted") \
+                and logbook_is_filed(lg) and not logbook_is_withdrawn(lg):
+            photo = next((p for p in progress_report.log_photos(lg) if p["key"] == row.get("photo_key")), None)
+        if not photo:
+            missing.append(short)
+            continue
+        day = str(row.get("date") or "")
+        try:
+            d = _Date.fromisoformat(day)
+            day = f"{d.strftime('%b')} {d.day}, {d.year}"
+        except ValueError:
+            pass
+        caption = " · ".join(x for x in (job["label"], day, row.get("sub")) if x)
+        if ctx.get("dry_run"):
+            ctx["sent"].append(f"[photo {short}]")
+            sent.append(caption)
+            continue
+        raw = await asyncio.to_thread(_report_photo_bytes, {"photo": photo["photo"], "key": photo["key"]})
+        jpeg = await asyncio.to_thread(_photo_send_jpeg, raw) if raw else None
+        if jpeg and await _dm_send_one_photo(ctx["dm_chat"], short, jpeg, caption):
+            ctx["sent"].append(f"[photo {short}]")
+            sent.append(caption)
+        else:
+            missing.append(short)
+    parts = [f"Sent {len(sent)} photo(s) to them: " + "; ".join(sent) + "." if sent
+             else "No photo was sent."]
+    if missing:
+        parts.append(f"{len(missing)} could not be sent ({', '.join(missing)}).")
+    if len(asked) > len(ids):
+        parts.append(f"Only {PHOTO_SEND_MAX} go at a time; {len(asked) - len(ids)} were not sent.")
+    return " ".join(parts)
+
+
 # ── PHOTOS POSTED IN A JOB GROUP (lib/wa_photos.py) ─────────────────────────
 
 async def _group_photo_company(row: dict, company_id: Any, project_id: Any) -> Tuple[str, str, str]:
@@ -54755,9 +58004,11 @@ def _report_image(c: dict) -> Optional[str]:
         with Image.open(io.BytesIO(raw)) as im:
             im = ImageOps.exif_transpose(im).convert("RGB")
             im = report_image.trim_black_bars(im)       # padding, never picture
-            im.thumbnail((900, 900))
+            # up to ~100 photographs now: 800 px at quality 74 keeps the PDF
+            # near 8 MB, under every mail and WhatsApp attachment limit
+            im.thumbnail((800, 800))
             out = io.BytesIO()
-            im.save(out, "JPEG", quality=78)
+            im.save(out, "JPEG", quality=74)
         return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
     except Exception:
         return None
@@ -56174,11 +59425,54 @@ def _upcoming_view(r: dict, names: Optional[Dict[str, str]] = None) -> dict:
             "can_edit": r.get("source") in ("chat", "dm") and r.get("status") == "open"}
 
 
+def _upcoming_person_keys(phone: Any) -> List[str]:
+    """A phone in every digit spelling a personal reminder may be keyed by
+    (the opt-in's phone: with or without the country code)."""
+    return list(dict.fromkeys(d for d in (wa_dm.phone_digits(v) for v in
+                                          _contact_phone_variants(str(phone or ""))) if d))
+
+
+async def _upcoming_person_key(ident: dict, dm_chat: str) -> str:
+    """The person a personal reminder belongs to: the phone their opt-in
+    for this chat matched (one number, every account on it), else the
+    profile phone's digits."""
+    rows = await _active_optins_for_phone(wa_dm.phone_digits(dm_chat),
+                                          user_id=ident.get("user_id"))
+    if rows and rows[0].get("phone"):
+        return str(rows[0]["phone"])
+    return wa_dm.phone_digits((ident.get("user") or {}).get("phone") or "")
+
+
+async def _upcoming_person_account(person: str) -> Tuple[Optional[dict], List[str]]:
+    """(the account a personal reminder is sent as -- the first connected
+    on that number that still checks out -- and the company of every
+    account connected on it), or (None, [])."""
+    try:
+        rows = await db[WA_OPTINS].find({"phone": str(person), "status": "active"}).to_list(20)
+    except Exception:
+        return None, []
+    rows.sort(key=lambda o: (_utc(o.get("opted_in_at")) or _EPOCH, str(o.get("user_id"))))
+    lead, companies = None, []
+    for o in rows:
+        ident = await _dm_identity_of_optin(o)
+        if not ident:
+            continue
+        lead = lead or ident
+        if ident["company_id"] not in companies:
+            companies.append(ident["company_id"])
+    return lead, companies
+
+
 async def _upcoming_for(user: dict, company_id: str, role: str, start: _Date, end: _Date,
                         include_reminders: bool = True) -> list:
     """Open events on this person's jobs (an admin's every live company job,
     a PM's assigned ones) from `start` to `end`, plus their own reminders,
-    date-sorted, each with its job's street label."""
+    date-sorted, each with its job's street label.
+
+    Their own reminders: the PERSONAL ones (a "remind me" with no job is the
+    person's, keyed by their phone -- `person` -- and no company; Roy,
+    2026-11-06), so each of their accounts on that number sees the same
+    ones; and those saved before that, under this account's company."""
     projects = await _dm_assistant_projects(user, company_id, role)
     names = {str(p["_id"]): wa_assistant.street_label(p) for p in projects}
     rows = await db.upcoming_events.find({
@@ -56195,6 +59489,14 @@ async def _upcoming_for(user: dict, company_id: str, role: str, start: _Date, en
             "status": "open",
             "date": {"$gte": start.isoformat(), "$lte": end.isoformat()},
         }).to_list(500)
+        keys = _upcoming_person_keys(user.get("phone"))
+        if keys:
+            rows += await db.upcoming_events.find({
+                "person": {"$in": keys},
+                "source": "dm",
+                "status": "open",
+                "date": {"$gte": start.isoformat(), "$lte": end.isoformat()},
+            }).to_list(500)
     seen, out = set(), []
     for r in rows:
         if str(r["_id"]) in seen:
@@ -56206,20 +59508,62 @@ async def _upcoming_for(user: dict, company_id: str, role: str, start: _Date, en
 
 
 async def _upcoming_brief_events(user: dict, company_id: str, role: str,
-                                 now: datetime) -> List[dict]:
-    """The brief's events, today through a week out. DOT OATH hearings and
-    permit expirations are already the brief's DOB / DOT lines
-    (lib/wa_brief.py); they are not said twice."""
+                                 now: datetime, since: Optional[datetime] = None,
+                                 weekly: Optional[bool] = None) -> List[dict]:
+    """The brief's events, today through a week out (wa_brief.brief_events):
+    a court date from a city record on Mondays, or when the city added or
+    moved it since the last brief (`since`; default a day ago). DOT OATH
+    hearings and permit expirations on Mondays are already the brief's DOB /
+    DOT lines; they are not said twice."""
     if _upcoming_disabled():
         return []
     today = _upcoming_today(now)
+    # Read past the week: a court date the city moved far ahead since the
+    # last brief is still said the next morning (wa_brief.brief_events).
     rows = await _upcoming_for(user, company_id, role, today,
-                               today + timedelta(days=upcoming.BRIEF_DAYS))
-    return [r for r in rows if not (r["source"] == "city" and (
-        r["kind"] == "permit_expiration" or r["agency"] == "OATH"))]
+                               today + timedelta(days=_BRIEF_CITY_AHEAD_DAYS))
+    return wa_brief.brief_events(rows, since or now - timedelta(days=1),
+                                 wa_brief.is_review_day(now) if weekly is None else weekly,
+                                 today=today)
+
+
+#: How far ahead the brief looks for a court date the city added or moved.
+_BRIEF_CITY_AHEAD_DAYS = 366
 
 
 # ── The day-before DM, and a reminder on its day ──
+
+async def _upcoming_person_day_before(accounts: List[dict], tomorrow: _Date,
+                                      now: datetime) -> Tuple[Optional[list], Optional[datetime]]:
+    """(tomorrow's events across one person's accounts, each named with its
+    company; a Shabbos hold or None) for their ONE 5 PM "Tomorrow" DM.
+    Accounts with "Tomorrow" reminders off are left out (None: all are). A
+    company keeping Shabbos / Yom Tov now is left out; when every one is,
+    all of them are kept and the hold is the latest one's end (the existing
+    hold / skip then applies)."""
+    on = [a for a in accounts
+          if (await get_whatsapp_prefs(str(a.get("_id")), None)).get("upcoming_reminders", True)]
+    if not on:
+        return None, None
+    awake, holds = [], []
+    for a in on:
+        q = await _shabbos_quiet(a.get("company_id"), None, now)
+        if q:
+            holds.append(q)
+        else:
+            awake.append(a)
+    until = max(holds) if holds and not awake else None
+    rows = []
+    for a in (awake or on):
+        cid = str(a.get("company_id") or "")
+        co = await _company_display_name(cid)
+        for r in await _upcoming_for(a, cid, wa_dm.norm_role(a.get("role")), tomorrow, tomorrow,
+                                     include_reminders=False):
+            if co and r.get("project_name"):
+                r = dict(r, project_name=f"{r['project_name']} ({co})")
+            rows.append(r)
+    return sorted(rows, key=upcoming.sort_key), until
+
 
 async def _upcoming_notify_tick(now: Optional[datetime] = None) -> dict:
     """From 5pm New York: one DM per opted-in admin/PM with tomorrow's
@@ -56253,16 +59597,32 @@ async def _upcoming_notify_tick(now: Optional[datetime] = None) -> dict:
                         optin.get("company_id") or user.get("company_id"),
                         user.get("company_id")):
                     continue
-                if not (await get_whatsapp_prefs(uid, None)).get("upcoming_reminders", True):
-                    report["pref_off"] += 1
+                # ONE PERSON, ONE "TOMORROW": accounts in several companies on
+                # one number get one DM, as the first account connected (the
+                # morning brief's rules); the other accounts are skipped here.
+                accounts = await _brief_accounts(user, optin)
+                multi = len(accounts) > 1
+                if multi and str(accounts[0].get("_id")) != uid:
+                    report["merged"] = report.get("merged", 0) + 1
                     continue
-                cid = str(user.get("company_id"))
-                rows = await _upcoming_for(user, cid, wa_dm.norm_role(user.get("role")),
-                                           tomorrow, tomorrow, include_reminders=False)
+                if multi:
+                    rows, until = await _upcoming_person_day_before(accounts, tomorrow, now)
+                    if rows is None:
+                        report["pref_off"] += 1
+                        continue
+                    cid = str(user.get("company_id"))
+                else:
+                    if not (await get_whatsapp_prefs(uid, None)).get("upcoming_reminders", True):
+                        report["pref_off"] += 1
+                        continue
+                    cid = str(user.get("company_id"))
+                    rows = await _upcoming_for(user, cid, wa_dm.norm_role(user.get("role")),
+                                               tomorrow, tomorrow, include_reminders=False)
                 text = upcoming.day_before_dm(rows, tomorrow)
                 if not text:
                     continue
-                until = await _shabbos_quiet(cid, None, now)
+                if not multi:
+                    until = await _shabbos_quiet(cid, None, now)
                 if until:
                     from lib import shabbos as _shabbos
                     if tomorrow <= until.astimezone(_shabbos.NY).date():
@@ -56279,7 +59639,8 @@ async def _upcoming_notify_tick(now: Optional[datetime] = None) -> dict:
                         report["shabbos_queued"] += 1
                     continue
                 sent = await send_whatsapp_dm(uid, text, kind=UPCOMING_DAY_BEFORE_KIND,
-                                              window=tomorrow.isoformat())
+                                              window=tomorrow.isoformat(),
+                                              history_company=DM_SCOPE_MULTI if multi else None)
                 if not sent and await _dm_retry_if_failed(
                         uid, text, kind=UPCOMING_DAY_BEFORE_KIND, window=tomorrow.isoformat(),
                         company_id=cid, deadline=_ny_day_end(now), now=now):
@@ -56297,15 +59658,34 @@ async def _upcoming_notify_tick(now: Optional[datetime] = None) -> dict:
             due = []
         for r in due:
             uid = str(r.get("user_id") or "")
+            person = str(r.get("person") or "")
+            companies: List[str] = []
+            if person and not r.get("company_id"):
+                # A PERSONAL reminder: to the person's number, once, as the
+                # first account still connected on it (any of them).
+                lead, companies = await _upcoming_person_account(person)
+                if lead is None:
+                    report["refused"] += 1
+                    continue
+                uid = str(lead["user_id"])
             if not uid or await db[WA_LEDGER].find_one({"_id": wa_dm.ledger_key(
                     uid, None, UPCOMING_REMINDER_KIND, str(r["_id"]))}, {"_id": 1}):
                 continue
             t = f" ({upcoming.time_label(r.get('time'))})" if r.get("time") else ""
             cid = r.get("company_id")
-            if not cid:
-                owner = await db.users.find_one({"_id": to_query_id(uid)}, {"company_id": 1})
-                cid = (owner or {}).get("company_id")
-            until = await _shabbos_quiet(cid, None, now)
+            if companies:
+                # Held while ANY of the person's companies keeps Shabbos /
+                # Yom Tov now: until the latest of them ends.
+                until, cid = None, companies[0]
+                for c in companies:
+                    q = await _shabbos_quiet(c, None, now)
+                    if q and (until is None or q > until):
+                        until, cid = q, c
+            else:
+                if not cid:
+                    owner = await db.users.find_one({"_id": to_query_id(uid)}, {"company_id": 1})
+                    cid = (owner or {}).get("company_id")
+                until = await _shabbos_quiet(cid, None, now)
             if until:
                 await _quiet_dm(uid, f"Reminder{t}: {r.get('title')}", company_id=cid,
                                 kind=UPCOMING_REMINDER_KIND, window=str(r["_id"]),
@@ -56313,7 +59693,9 @@ async def _upcoming_notify_tick(now: Optional[datetime] = None) -> dict:
                 report["shabbos_queued"] += 1
                 continue
             sent = await send_whatsapp_dm(uid, f"Reminder{t}: {r.get('title')}",
-                                          kind=UPCOMING_REMINDER_KIND, window=str(r["_id"]))
+                                          kind=UPCOMING_REMINDER_KIND, window=str(r["_id"]),
+                                          # The person's own: no company's history.
+                                          history_company=DM_SCOPE_NEUTRAL if companies else None)
             if not sent and await _dm_retry_if_failed(
                     uid, f"Reminder{t}: {r.get('title')}", kind=UPCOMING_REMINDER_KIND,
                     window=str(r["_id"]), company_id=cid, deadline=_ny_day_end(now), now=now):
@@ -56336,10 +59718,16 @@ async def _upcoming_dm_turn(ident: dict, dm_chat: str, text: str, now: datetime)
         if upcoming.is_no(text):
             await send_whatsapp_message(dm_chat, "OK, not saved.")
             return True
+        # PERSONAL (Roy, 2026-11-06): a reminder with no job is the
+        # person's, tied to their phone -- not to a company -- so every
+        # account they have on the number sees it, and it goes out once.
+        # (No phone to key it by: the account's, as before.)
+        person = await _upcoming_person_key(ident, dm_chat)
         row = {
-            "company_id": ident["company_id"],
+            "company_id": None if person else ident["company_id"],
             "project_id": None,
             "user_id": ident["user_id"],
+            "person": person or None,
             "source": "dm",
             "kind": "reminder",
             "agency": None,
@@ -56434,18 +59822,42 @@ async def _dm_state_get(kind: str, chat: str) -> Optional[dict]:
         exp = exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)
         if exp <= datetime.now(timezone.utc):
             return None
+    # A held question past its 24 hours is closed, though its row is kept a
+    # while for the notice (HELD_GRACE_SECONDS).
+    hold = row.get("hold_until")
+    if isinstance(hold, datetime):
+        hold = hold if hold.tzinfo else hold.replace(tzinfo=timezone.utc)
+        if hold <= datetime.now(timezone.utc):
+            return None
     return row
 
 
-async def _dm_state_set(kind: str, chat: str, seconds: int, **fields) -> None:
+async def _dm_state_set(kind: str, chat: str, seconds: int, *, _hold: bool = False,
+                        **fields) -> None:
+    """Open (or replace) this chat's `kind` question for `seconds`. `_hold`:
+    it holds something, so it is closed at `seconds` (hold_until) but the
+    row is kept HELD_GRACE_SECONDS longer, for the "wasn't saved" notice."""
     if _DM_DRY.get():
         return
     now = datetime.now(timezone.utc)
+    # The account this turn acts as: its answer is read as the same account
+    # (_dm_route_accounts), whatever company the next message seems to name.
+    if _DM_ACCT.get() and "acct" not in fields:
+        fields["acct"] = _DM_ACCT.get()
+    # One that lapsed holding something is told before it is replaced.
+    await _dm_held_lapse(kind, chat, now=now)
+    expires = now + timedelta(seconds=seconds)
+    if _hold:
+        fields.update(hold_until=expires, hold_chat=chat)
+        expires += timedelta(seconds=HELD_GRACE_SECONDS)
+        unset = {"lapse_sent": ""}
+    else:
+        unset = {"hold_until": "", "hold_chat": "", "lapse_sent": ""}
     try:
         await db[_DM_STATE].update_one(
             {"kind": kind, "group_id": wa_dm.phone_digits(chat), "sender": ""},
-            {"$set": {**fields, "updated_at": now,
-                      "expires_at": now + timedelta(seconds=seconds)}},
+            {"$set": {**fields, "updated_at": now, "expires_at": expires},
+             "$unset": unset},
             upsert=True)
     except Exception as e:
         logger.warning(f"[wa-assistant] state write failed: {type(e).__name__}")
@@ -56483,6 +59895,8 @@ async def _dm_drop_pending(chat: str) -> bool:
 async def _dm_state_clear(kind: str, chat: str) -> None:
     if _DM_DRY.get():
         return
+    # One that lapsed holding something is told before it is cleared.
+    await _dm_held_lapse(kind, chat)
     try:
         await db[_DM_STATE].delete_one(
             {"kind": kind, "group_id": wa_dm.phone_digits(chat), "sender": ""})
@@ -56567,7 +59981,7 @@ async def _dm_job_facts(company_id: str, project: dict, now: datetime,
         lines.append(f"  open violations: {len(open_v)}; new in the last 7 days: {len(new_v)}")
         for r in new_v[:5]:
             facts = wa_gc.violation_facts(r)
-            if r.get("record_type") == "swo":
+            if r.get("record_type") == "swo" and not wa_alerts.is_summons(r):
                 # A stop-work order keeps its number in its own field (Codex on #841).
                 num = str(r.get("stop_work_order_number") or r.get("violation_number") or "").strip()
                 lines.append(f"    new stop-work order {num or 'number not on record'} "
@@ -58349,10 +61763,11 @@ async def _dm_history(dm_chat: str, now: datetime) -> list:
     guard pairs an answer with the wrong question. An ObjectId grows with
     insertion; tests/test_history_ties.py injects the tie."""
     try:
-        rows = await db.whatsapp_messages.find(
-            {"group_id": {"$in": _dm_chat_ids(dm_chat)}, "is_dm": True,
-             "created_at": {"$gte": now - timedelta(hours=wa_assistant.HISTORY_HOURS)}}
-        ).sort([("created_at", -1), ("_id", -1)]).to_list(wa_assistant.HISTORY_MAX)
+        q: Dict[str, Any] = {"group_id": {"$in": _dm_chat_ids(dm_chat)}, "is_dm": True,
+                             "created_at": {"$gte": now - timedelta(hours=wa_assistant.HISTORY_HOURS)}}
+        _dm_history_narrow(q)
+        rows = await db.whatsapp_messages.find(q).sort(
+            [("created_at", -1), ("_id", -1)]).to_list(wa_assistant.HISTORY_MAX)
     except Exception as e:
         logger.warning(f"[wa-assistant] history read failed: {type(e).__name__}")
         return []
@@ -58362,10 +61777,15 @@ async def _dm_history(dm_chat: str, now: datetime) -> list:
 
 async def _dm_store_inbound(ident: dict, dm_chat: str, text: str,
                             message_id: str) -> None:
-    """Their side of the chat, kept like a group's, so the next turn has it."""
+    """Their side of the chat, kept like a group's, so the next turn has it.
+    Stamped with the turn's scope (`dm_company`: its company, or "multi" for
+    a read across a person's several companies -- then no company_id)."""
+    scope = _DM_SCOPE.get() or str(ident["company_id"])
     try:
         await db.whatsapp_messages.insert_one({
-            "group_id": dm_chat, "is_dm": True, "company_id": ident["company_id"],
+            "group_id": dm_chat, "is_dm": True,
+            "company_id": None if scope == DM_SCOPE_MULTI else ident["company_id"],
+            "dm_company": scope,
             "user_id": ident["user_id"], "sender": wa_dm.phone_digits(dm_chat),
             "body": text, "message_id": message_id, "from_me": False,
             "created_at": datetime.now(timezone.utc)})
@@ -59635,7 +63055,8 @@ async def _dm_user_level_turn(ident: dict, dm_chat: str, text: str, now: datetim
 
 async def _dm_assistant_reply(ident: dict, dm_chat: str, body: str,
                               message_id: str, heard: Optional[str] = None,
-                              quoted: Optional[dict] = None, brain: bool = False) -> None:
+                              quoted: Optional[dict] = None, brain: bool = False,
+                              person: Optional[List[dict]] = None) -> None:
     """Answer one DM from an Admin/PM (see the block comment above).
 
     A conversation, not a string of new chats: the last 20 messages of this
@@ -59655,7 +63076,10 @@ async def _dm_assistant_reply(ident: dict, dm_chat: str, body: str,
     _answer_turn_begin()
     if brain:
         # The DM brain (flag dm_brain_v2): one model, tools, guardrails.
-        await _dm_brain_reply(ident, dm_chat, body, message_id, heard=heard, quoted=quoted)
+        # `person`: a read across all of a person's companies (each job and
+        # each tool call tied to its own company, _dm_brain_exec).
+        await _dm_brain_reply(ident, dm_chat, body, message_id, heard=heard, quoted=quoted,
+                              **({"person": person} if person else {}))
         return
     text = (body or "").strip()
     if not text:
@@ -60303,7 +63727,7 @@ _DM_DEADLINE: contextvars.ContextVar = contextvars.ContextVar("dm_deadline", def
 # says which: "ok" | "slow_notice" | "gave_up".
 DM_SLOW_NOTICE_SECONDS = 45.0
 DM_GIVE_UP_SECONDS = 120.0
-DM_SLOW_NOTICE_TEXT = "Still checking the drawings."
+DM_SLOW_NOTICE_TEXT = "Still working on it."
 DM_GAVE_UP_TEXT = "Couldn't finish that one, try again"
 #: The DM brain client's own per-call timeout (_dm_brain_client) and how
 #: many times a transient failure is tried again -- both inside the deadline.
@@ -60382,7 +63806,7 @@ async def _dm_await_budget(task: "asyncio.Future", dm_chat: str, waited: float,
 
 
 async def _dm_slow_notice(dm_chat: str) -> None:
-    """The one "Still checking the drawings." line, then typing again."""
+    """The one DM_SLOW_NOTICE_TEXT line, then typing again."""
     try:
         await send_whatsapp_message(dm_chat, DM_SLOW_NOTICE_TEXT)
         await _wa_typing(dm_chat, True)                  # and still typing
@@ -60614,6 +64038,23 @@ _DM_BRAIN_EXTRA_TOOLS = [
          "pages": {"type": "string", "description": "PDF page numbers of the file, e.g. '3-5' or '2, 7'."},
          "whole_file": {"type": "boolean", "description": "The whole file the sheet is in."}},
          "required": []}},
+    {"name": "find_photos", "description": (
+        "Search a job's daily-log photos by what they show: 'front of the building', 'roof', "
+        "'scaffold', 'Arkon framing'. Returns each match's id, date, sub and a description of the "
+        "picture. Leave `what` out for the best recent photos. Then send_photos the ones that fit."),
+     "input_schema": {"type": "object", "properties": {
+         "job": _JOB_PROP,
+         "what": {"type": "string", "description": "What should be in the photo, in their words."},
+         "sub": {"type": "string", "description": "Only this sub's photos."},
+         "since": {"type": "string", "description": "From this date, YYYY-MM-DD."},
+         "until": {"type": "string", "description": "Up to and including this date, YYYY-MM-DD."}},
+         "required": []}},
+    {"name": "send_photos", "description": (
+        "Send daily-log photos here (to them), by the ids find_photos gave. At most 4 at a time."),
+     "input_schema": {"type": "object", "properties": {
+         "job": _JOB_PROP,
+         "ids": {"type": "array", "items": {"type": "string"}, "description": "Ids from find_photos."}},
+         "required": ["ids"]}},
     {"name": "sheet_info", "description": (
         "Which file and drawing set a sheet is on (its page), its title, and what the drawing "
         "list says about it and its series (listed but not uploaded). For 'what file is it on'."),
@@ -60751,8 +64192,9 @@ async def _dm_brain_history(dm_chat: str, now: datetime, before: Optional[dateti
     if before:
         q["created_at"]["$lt"] = before
     try:
-        rows = await db.whatsapp_messages.find(q).sort([("created_at", -1), ("_id", -1)]).to_list(
-            dm_brain.HISTORY_TURNS)
+        _dm_history_narrow(q)
+        rows = await db.whatsapp_messages.find(q).sort(
+            [("created_at", -1), ("_id", -1)]).to_list(dm_brain.HISTORY_TURNS)
     except Exception as e:
         logger.warning(f"[dm-brain] history read failed: {type(e).__name__}")
         return []
@@ -60791,7 +64233,9 @@ def _dm_brain_find_job(ctx: dict, said: Any) -> Tuple[Optional[dict], str]:
     """(job, "") for a job reference, or (None, why) to tell the model."""
     jobs, by_id = ctx["jobs"], ctx["by_id"]
     s = str(said or "").strip()
-    names = "; ".join(f"{j['id']}: {j['label']}" for j in jobs)
+    # Several companies: each job named with its company (the same street
+    # can be a job in two of them).
+    names = "; ".join(f"{j['id']}: {_dm_job_with_company(j)}" for j in jobs)
     if not s:
         if ctx.get("active") in by_id:
             return by_id[ctx["active"]], ""
@@ -60808,7 +64252,7 @@ def _dm_brain_find_job(ctx: dict, said: Any) -> Tuple[Optional[dict], str]:
         return by_id[ids[0]], ""
     if len(ids) > 1:
         return None, f"'{s}' matches more than one job: " + "; ".join(
-            f"{i}: {by_id[i]['label']}" for i in ids) + "."
+            f"{i}: {_dm_job_with_company(by_id[i])}" for i in ids) + "."
     return None, f"None of their jobs matches '{s}'. Their jobs: {names}."
 
 
@@ -60998,14 +64442,132 @@ async def _dm_do_set_trade(ident: dict, p: dict):
             f"Saved: {p['company']} — {p['trade']} on {', '.join(jobs)}.")
 
 
+#: Brain tools that read one job: the job names the account they act as.
+_DM_BRAIN_ONE_JOB = _DM_BRAIN_JOB_TOOLS + ("headcount", "dot_status", "send_sheet",
+                                           "send_plan_file", "sheet_info",
+                                           "find_photos", "send_photos")
+
+
 async def _dm_brain_exec(ctx: dict, name: str, args: dict) -> str:
-    """One tool call from the brain. Every result is text for the model."""
+    """One tool call from the brain. Every result is text for the model.
+
+    A read across a person's several companies (ctx["person"]): every call
+    acts as ONE account -- the account whose job it reads; for the subs list
+    and a report, each account in turn, each under its company's name; for
+    a change, the account whose job it names, and when that is not one
+    company (no job, or the same street in two), nothing is written: the
+    numbered "Which company?" / "Which one?" is set up and the model asks
+    it. Their brief and settings are the person's (the first account)."""
+    person = ctx.get("person")
+    if not person:
+        return await _dm_brain_exec_one(ctx, name, args)
+    args = dict(args or {})
+    by_uid = {a["user_id"]: a for a in person}
+    if name in _DM_BRAIN_ONE_JOB or (name in ("list_subs", "find_sub", "set_sub_trade")
+                                     and args.get("job")):
+        job, why = _dm_brain_find_job(ctx, args.get("job"))
+        if not job:
+            return why
+        return await _dm_brain_as(ctx, job["acct"], name, args)
+    if name in ("list_subs", "find_sub"):
+        outs = []
+        for a in person:
+            co = await _company_display_name(a.get("company_id")) or "another company"
+            outs.append(f"{co}:\n{await _dm_brain_as(ctx, a, name, dict(args))}")
+        return "\n\n".join(outs)
+    if name == "send_report":
+        said = [str(x) for x in args.get("jobs") or []]
+        if not said or any(s.lower() == "all" for s in said):
+            picked = list(ctx["jobs"])
+        else:
+            picked = []
+            for s in said:
+                job, why = _dm_brain_find_job(ctx, s)
+                if not job:
+                    return why
+                picked.append(job)
+        outs = []
+        for a in person:
+            mine = [j["id"] for j in picked if j["acct"]["user_id"] == a["user_id"]]
+            if mine:
+                outs.append(await _dm_brain_as(ctx, a, name, dict(args, jobs=mine)))
+        return "\n".join(outs) or "They have no jobs."
+    if name in ("propose_change", "set_sub_trade"):
+        hint = str(args.get("job") or "").strip()
+        named = []
+        if hint:
+            ids = wa_assistant.find_jobs(hint, ctx["jobs"])
+            if not ids:
+                jid = wa_assistant.job_named(hint, ctx["jobs"], in_sentence=True)
+                ids = [jid] if jid else []
+            named = [ctx["by_id"][i] for i in ids if i in ctx["by_id"]]
+        accts = {j["acct"]["user_id"] for j in named}
+        if len(accts) == 1:
+            return await _dm_brain_as(ctx, named[0]["acct"], name, args)
+        # A change with no one company: nothing is written; asked by number.
+        lang = _dm_brain_lang(ctx["text"])
+        lines = wa_dm.ACCOUNT_PICK_LINES.get(lang, wa_dm.ACCOUNT_PICK_LINES["en"])
+        if len(accts) > 1:
+            labels = [_dm_job_with_company(j) for j in named]
+            uids = [j["acct"]["user_id"] for j in named]
+            pids = [j["id"] for j in named]
+            head = lines["which_job"]
+        else:
+            labels = [await _company_display_name(a.get("company_id")) or "another company"
+                      for a in person]
+            uids, pids, head = [a["user_id"] for a in person], [None] * len(person), \
+                lines["which_company"]
+        asked = dm_actions.numbered(head, labels)
+        if not ctx.get("dry_run") and not await _dm_question_open(
+                DM_ACCT_PICK_STATE, ctx["dm_chat"],
+                {"user_ids": uids, "labels": labels, "project_ids": pids,
+                 "held": str(ctx["text"])[:2000], "asked": asked, "lang": lang}, lang):
+            # One is open already: this one waits its turn (they were told).
+            return json.dumps({"status": "queued_behind_an_open_question",
+                               "note": "Nothing has been changed. They were told it will be "
+                                       "asked right after the question already open. Say "
+                                       "nothing more about it."}, ensure_ascii=False)
+        return json.dumps({"status": "dry_run" if ctx.get("dry_run") else "needs_an_answer",
+                           "system_says": [asked],
+                           "options": labels,
+                           "note": "Nothing has been changed. Their jobs are in more than one "
+                                   "company: ask which one, with the numbered options, before "
+                                   "anything is changed."}, ensure_ascii=False)
+    if name in ("answer_pending_change", "undo_last_change"):
+        st = await _dm_state_get(DM_ACTION_STATE if name == "answer_pending_change"
+                                 else DM_ACTION_LAST, ctx["dm_chat"])
+        acct = by_uid.get(str((st or {}).get("acct") or "")) or person[0]
+        return await _dm_brain_as(ctx, acct, name, args)
+    # Their brief, their settings, a reminder, dropping a question: the
+    # person's own -- answered as their first account.
+    return await _dm_brain_as(ctx, person[0], name, args)
+
+
+async def _dm_brain_as(ctx: dict, acct: dict, name: str, args: dict) -> str:
+    """Run one tool call as this account (one company): its identity, its
+    user id on the questions it leaves open, and as the asker of its
+    records. Put back after."""
+    prev = ctx["ident"]
+    ctx["ident"] = acct
+    asker = _DM_ASKER.get() or {}
+    toks = [(_DM_ACCT, _DM_ACCT.set(acct["user_id"])),
+            (_DM_ASKER, _DM_ASKER.set(dict(asker, user_id=str(acct["user_id"]))))]
+    try:
+        return await _dm_brain_exec_one(ctx, name, args)
+    finally:
+        ctx["ident"] = prev
+        _dm_leave(toks)
+
+
+async def _dm_brain_exec_one(ctx: dict, name: str, args: dict) -> str:
+    """One tool call from the brain, as ctx["ident"] (one company)."""
     ident, dm_chat = ctx["ident"], ctx["dm_chat"]
     args = dict(args or {})
     dry = bool(ctx.get("dry_run"))
     now = datetime.now(timezone.utc)
     if name in _DM_BRAIN_JOB_TOOLS or name in ("headcount", "dot_status", "send_sheet",
-                                               "send_plan_file", "sheet_info"):
+                                               "send_plan_file", "sheet_info",
+                                               "find_photos", "send_photos"):
         job, why = _dm_brain_find_job(ctx, args.pop("job", None))
         if not job:
             return why
@@ -61018,7 +64580,9 @@ async def _dm_brain_exec(ctx: dict, name: str, args: dict) -> str:
             pid = str(job["id"])
             if not await _bot_project_scope(ident["company_id"], pid):
                 return wa_security.BOT_SCOPE_REFUSAL
-            rows = await _find_named_sheet(pid, str(args.get("sheet") or ""))
+            rows = await _find_named_sheet(
+                pid, str(args.get("sheet") or ""),
+                owner_set=plan_sources.asks_owner_set(ctx.get("text"), args.get("sheet")))
             page = rows[0] if rows else None
             if not page:
                 return f"{str(args.get('sheet') or '').upper()} isn't in the indexed drawings for {job['label']}."
@@ -61041,6 +64605,10 @@ async def _dm_brain_exec(ctx: dict, name: str, args: dict) -> str:
                 where = plan_sources.sheet_source_text(label, src, page.get("page_number"))
                 return f"Sent the image of {label} {title} to them." + (f" {where}" if where else "")
             return f"Found {label} but the image couldn't be sent (may still be rendering)."
+        if name == "find_photos":
+            return await _dm_find_photos(ctx, job, args)
+        if name == "send_photos":
+            return await _dm_send_photos(ctx, job, args)
         if name == "sheet_info":
             return await _dm_sheet_info(str(job["id"]), str(args.get("sheet") or ""))
         if name == "send_plan_file":
@@ -61176,7 +64744,7 @@ async def _dm_brain_exec(ctx: dict, name: str, args: dict) -> str:
 
 
 #: Tools that send something: one of each (same arguments) per turn.
-_DM_BRAIN_SENDS = ("send_sheet", "send_plan_file", "send_report", "resend_my_brief")
+_DM_BRAIN_SENDS = ("send_sheet", "send_plan_file", "send_report", "resend_my_brief", "send_photos")
 
 
 def _dm_usage(usage: dict, resp: Any, model: str, started: float) -> None:
@@ -61425,13 +64993,26 @@ async def _dm_brain_answer(ident: dict, dm_chat: str, text: str, *, history: lis
                            flows: Optional[List[str]] = None,
                            active: Optional[str] = None,
                            t0: Optional[float] = None,
-                           live: Optional[dict] = None) -> dict:
+                           live: Optional[dict] = None,
+                           person: Optional[List[dict]] = None) -> dict:
     """Build the context and run the brain for one message (the live path
     and the eval). {reply, trace, ...} plus `sent` (what tools sent).
     `t0`: the monotonic clock at the message's receipt (timing offsets).
     `live`: given, live["ctx"] is the turn's context -- what a turn that is
-    given up (_dm_await_budget) had done, and when."""
-    jobs = await _dm_jobs(ident) if ident.get("projects") else []
+    given up (_dm_await_budget) had done, and when.
+
+    `person` (2+ accounts, one per company): a read across all of them. The
+    jobs are every account's, each named with its company; each tool call
+    acts as the account whose job it reads (_dm_brain_exec), so every
+    answer is tied to its own project's company. The history it is given is
+    this scope's only (_dm_history_narrow)."""
+    multi = bool(person) and len(person) > 1
+    if multi:
+        jobs = await _dm_person_jobs(person)
+        # Claims are checked against every account's jobs.
+        ident = dict(ident, projects=[p for a in person for p in a.get("projects") or []])
+    else:
+        jobs = await _dm_jobs(ident) if ident.get("projects") else []
     by_id = {j["id"]: j for j in jobs}
     if active is None and not dry_run:
         cur = await _dm_state_get("dm_job", dm_chat)
@@ -61444,19 +65025,34 @@ async def _dm_brain_answer(ident: dict, dm_chat: str, text: str, *, history: lis
             company = (co or {}).get("name") or ""
         except Exception:
             company = ""
+    role = "admin" if ident.get("role") == "admin" else "project manager"
+    if multi:
+        parts = []
+        for a in person:
+            name = await _company_display_name(a.get("company_id")) or "another company"
+            parts.append(f"{'admin' if a.get('role') == 'admin' else 'project manager'} at {name}")
+        role, company = "; ".join(parts), ""
+    if flows is None:
+        if multi:
+            flows = []
+            for a in person:
+                flows += [f for f in await _dm_brain_flows(a, dm_chat) if f not in flows]
+        else:
+            flows = await _dm_brain_flows(ident, dm_chat)
     context = dm_brain.context_block(
         user={"name": user.get("name") or user.get("full_name") or "",
-              "role": "admin" if ident.get("role") == "admin" else "project manager",
-              "company": company},
-        jobs=[{"id": j["id"], "label": j["label"], "aliases": j.get("aliases") or []} for j in jobs],
-        active_job=by_id.get(active) if active else None,
-        open_flows=flows if flows is not None else await _dm_brain_flows(ident, dm_chat),
+              "role": role, "company": company},
+        jobs=[{"id": j["id"], "label": _dm_job_with_company(j) if multi else j["label"],
+               "aliases": j.get("aliases") or []} for j in jobs],
+        active_job=(dict(by_id[active], label=_dm_job_with_company(by_id[active])) if multi
+                    else by_id.get(active)) if active and active in by_id else None,
+        open_flows=flows,
         now_label=datefmt.strftime(_memory_ny(now), "%a %b %-d %Y, %-I:%M %p"))
     system = dm_brain.SYSTEM_PROMPT + "\n\n" + context
     messages = dm_brain.turn_messages(dm_brain.history_messages(history, now), text)
     ctx = {"ident": ident, "dm_chat": dm_chat, "text": text, "jobs": jobs, "by_id": by_id,
            "active": active if active in by_id else None, "dry_run": dry_run, "sent": [],
-           "used_job": None, "t0": t0}
+           "used_job": None, "t0": t0, "person": person if multi else None}
     if live is not None:
         live["ctx"] = ctx
     _DM_ASKER.set({"user_id": str(ident.get("user_id") or ""), "phones": [
@@ -61487,7 +65083,8 @@ async def _dm_brain_answer(ident: dict, dm_chat: str, text: str, *, history: lis
 
 
 async def _dm_brain_reply(ident: dict, dm_chat: str, text: str, message_id: str,
-                          heard: Optional[str] = None, quoted: Optional[dict] = None) -> None:
+                          heard: Optional[str] = None, quoted: Optional[dict] = None,
+                          person: Optional[List[dict]] = None) -> None:
     """Answer one DM with the brain (flag on). Exact commands to an open
     flow are answered in code first; everything else is the model's."""
     text = (text or "").strip()
@@ -61551,7 +65148,8 @@ async def _dm_brain_reply(ident: dict, dm_chat: str, text: str, message_id: str,
     _DM_DEADLINE.set(t0 + DM_GIVE_UP_SECONDS)
     live: dict = {}
     task = asyncio.ensure_future(_dm_brain_answer(ident, dm_chat, question, history=history,
-                                                  now=now, t0=t0, live=live))
+                                                  now=now, t0=t0, live=live,
+                                                  **({"person": person} if person else {})))
     # "typing…" in their chat while the brain works, sent again every 8 s --
     # the only "working on it" signal (no 👀 reaction: Oct 27). Until the
     # whole answer is ready, or the budget is spent (_dm_await_budget).
@@ -61606,6 +65204,10 @@ async def _dm_brain_reply(ident: dict, dm_chat: str, text: str, message_id: str,
         # Logged AFTER the sends, so the row says when the first one went.
         timing = _dm_turn_timing(inbound, received, t0, t_start, brain_done, out, sends,
                                  budget=budget)
+        if person and out.get("used_job"):
+            # A read across companies is logged under the company whose job it used.
+            ident = next((a for a in person if str(out["used_job"]) in
+                          {str(p.get("_id")) for p in a.get("projects") or []}), ident)
         await _dm_log_answer(
             ident, out.get("used_job"), question,
             DM_GAVE_UP_TEXT if budget == "gave_up"
@@ -61776,6 +65378,12 @@ async def send_whatsapp_message(
         }
         if is_dm:
             row["is_dm"] = True
+            # Whose content it is: a proactive send names its company (the
+            # brief names each job's own), a turn's reply its scope.
+            meta = dm_meta or {}
+            scope = meta.get("history_company") or meta.get("company_id") or _DM_SCOPE.get()
+            if scope:
+                row["dm_company"] = str(scope)
         else:
             binding = await _resolve_group_binding(chat_id)
             if binding.get("status") == wa_security.GROUP_OK:
@@ -62318,7 +65926,8 @@ def _contact_phone_variants(phone: str) -> list:
     return [p for p in out if not (p in seen or seen.add(p))]
 
 
-async def _find_whatsapp_contact(phone: str, *, all_rows: bool = False):
+async def _find_whatsapp_contact(phone: str, *, all_rows: bool = False,
+                                 company_id: Any = None):
     """A contact row for this number in any format a writer here can produce.
 
     `user_id: {$ne: None}` is carried from the original queries and matters:
@@ -62328,11 +65937,19 @@ async def _find_whatsapp_contact(phone: str, *, all_rows: bool = False):
     `all_rows=True` returns every live row (a list) instead of one, for the
     callers that must know whether the number belongs to more than one
     company. It raises on a failed read so that caller can fail closed; the
-    single-row form keeps its old log-and-None behaviour."""
+    single-row form keeps its old log-and-None behaviour.
+
+    `company_id`: only that company's row. One person can hold an account in
+    several companies with the same phone, so a lookup made FOR a company
+    (a group's sender) must not take another company's row first."""
     variants = _contact_phone_variants(phone)
     if not variants:
         return [] if all_rows else None
     query = {"phone": {"$in": variants}, "user_id": {"$ne": None}}
+    if company_id is not None:
+        if not str(company_id or "").strip():
+            return [] if all_rows else None
+        query["company_id"] = _company_id_filter(company_id)
     if all_rows:
         return await db.whatsapp_contacts.find(
             query, {"company_id": 1}).to_list(20)
@@ -63332,6 +66949,51 @@ async def _handle_dob_status(project_id: str, *,
             lines.append(f"  - {desc}")
     else:
         lines.append("\nNo recent violations on file.")
+
+    # Open DOB complaints. This answer used to read violations only, so "any
+    # DOB issues at 546?" was answered "No recent violations on file" while two
+    # safety complaints sat open on BIS (2026-11-10). A complaint is not a
+    # violation; both are listed, under their own names.
+    complaints = await db.dob_logs.find({
+        "project_id": project_id,
+        "company_id": _company_id_filter(company_id),
+        "record_type": "complaint",
+        "is_deleted": {"$ne": True},
+        # 311 service requests are stored as complaints too: 169 of the 237
+        # complaint rows in production on 2026-11-10, up to 73 on one project,
+        # every one with complaint_source "311" (the erm2-nwe9 Open Data path
+        # writes "311 Complaint"). They are excluded HERE, by the database, so
+        # no number of them can push a DOB complaint out of what is read, and
+        # nothing is cut at a row count (tests/test_dob_status_real_mongo.py).
+        "complaint_source": {"$nin": ["311", "311 Complaint"]},
+    }).sort([("detected_at", -1), ("_id", -1)]).to_list(None)
+    # dob_logs keeps a row per status change: judge each complaint by its
+    # NEWEST row (re-sorted here too, so the rule never depends on the cursor).
+    complaints.sort(key=lambda c: source_sync.as_utc(c.get("detected_at"))
+                    or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    latest: Dict[str, dict] = {}
+    for c in complaints:
+        if complaint_watch.is_311(c):
+            continue
+        latest.setdefault(str(c.get("raw_dob_id") or c.get("_id")), c)
+    open_all = [c for c in latest.values() if complaint_watch.is_open(c)]
+    open_c = open_all[:5]
+    if open_c:
+        lines.append(f"\nOpen DOB complaints ({len(open_all)})"
+                     + (", the 5 newest:" if len(open_all) > 5 else ":"))
+        for c in open_c:
+            when = str(c.get("complaint_date") or "")[:10]
+            desc = str(c.get("description") or c.get("category_label") or "")[:80]
+            lines.append(f"  - {c.get('raw_dob_id')} ({when}): {desc}")
+    else:
+        lines.append("\nNo open DOB complaints on file.")
+    fresh = complaint_watch.freshness(
+        await db[SOURCE_SYNC_STATE].find_one({"_id": project_id}),
+        now=datetime.now(timezone.utc))
+    lines.append(fresh["note"])
+    if not fresh.get("can_say_no_new_summonses"):
+        lines.append("ECB/OATH summonses were not checked on DOB BIS recently; NYC Open Data "
+                     "updates once a day, so a summons issued today may not be listed yet.")
     return "\n".join(lines)
 
 
@@ -64364,6 +68026,53 @@ async def ensure_document_page_indexes():
         logger.warning(f"ensure_document_page_indexes: {e}")
 
 
+#: whatsapp_optins' unique key: one row per (phone, account). Replaces
+#: WA_OPTINS_OLD_UNIQUE_INDEX (one row per phone, so a second company's
+#: account on the same number could only take the first one's row over).
+WA_OPTINS_UNIQUE_INDEX = "whatsapp_optins_phone_user_unique"
+WA_OPTINS_OLD_UNIQUE_INDEX = "whatsapp_optins_phone_unique"
+
+
+async def _wa_optins_index_migration() -> dict:
+    """SCHEMA CHANGE, in code, every boot, idempotent; never raises.
+
+    1. Build the unique (phone, user_id) index. Every existing row already
+       satisfies it: the old index allowed one row per phone, so no
+       (phone, user_id) pair can repeat. NO DATA IS REWRITTEN -- an existing
+       opt-in stays exactly as it is and keeps working, with no re-confirm.
+    2. Only once (1) holds, drop the old unique (phone) index -- by name,
+       if it is there. While it stands, a second account's opt-in on the
+       same number fails to write (START says "try again") instead of
+       taking the first account's row over.
+    A failed build leaves the old index in place (and is flagged by
+    _ensure_index_resilient); the next boot tries again."""
+    out = {"built": False, "dropped_old": False}
+    coll = db[WA_OPTINS]
+    # A literal collection and key spec: scripts/find_unserved_sorts.py reads them.
+    await _ensure_index_resilient(
+        db[WA_OPTINS], keys=[("phone", 1), ("user_id", 1)],
+        name=WA_OPTINS_UNIQUE_INDEX, unique=True)
+    try:
+        names = set((await coll.index_information()).keys())
+    except Exception as e:
+        logger.warning(f"[wa-optins] index read failed: {type(e).__name__}")
+        return out
+    out["built"] = WA_OPTINS_UNIQUE_INDEX in names
+    if not out["built"]:
+        logger.error(f"[wa-optins] {WA_OPTINS_UNIQUE_INDEX} not built; "
+                     f"{WA_OPTINS_OLD_UNIQUE_INDEX} kept")
+        return out
+    if WA_OPTINS_OLD_UNIQUE_INDEX in names:
+        try:
+            await coll.drop_index(WA_OPTINS_OLD_UNIQUE_INDEX)
+            out["dropped_old"] = True
+            logger.info(f"[wa-optins] dropped {WA_OPTINS_OLD_UNIQUE_INDEX}")
+        except Exception as e:
+            logger.warning(f"[wa-optins] drop of {WA_OPTINS_OLD_UNIQUE_INDEX} failed: "
+                           f"{type(e).__name__}")
+    return out
+
+
 # Retention, by operator decision 2026-10-07.
 WA_WEBHOOK_LOG_RETENTION_DAYS = 30
 # whatsapp_messages: project-based, see lib/wa_retention.py (24 months only
@@ -64418,9 +68127,10 @@ async def ensure_whatsapp_phase1_indexes():
     await _ensure_index_resilient(
         db[SEND_FAILURES], keys=[("expires_at", 1)],
         name="outbound_failures_ttl", expireAfterSeconds=0)
-    await _ensure_index_resilient(
-        db[WA_OPTINS], keys=[("phone", 1)],
-        name="whatsapp_optins_phone_unique", unique=True)
+    # One opt-in per (phone, account): one person may connect an account in
+    # each company they work for, all on one number (Roy, 2026-11-06). The
+    # old one-row-per-phone index is replaced, not kept beside it.
+    await _wa_optins_index_migration()
     await _ensure_index_resilient(
         db[WA_OPTINS], keys=[("user_id", 1), ("status", 1)],
         name="whatsapp_optins_by_user")
@@ -64430,6 +68140,9 @@ async def ensure_whatsapp_phase1_indexes():
     await _ensure_index_resilient(
         db[WA_CONNECT_CODES], keys=[("expires_at", 1)],
         name="whatsapp_connect_codes_ttl", expireAfterSeconds=0)
+    await _ensure_index_resilient(
+        db[PHOTO_INDEX], keys=[("project_id", 1), ("kind", 1), ("date", -1)],
+        name="photo_index_by_project")
     await _ensure_index_resilient(
         db[WA_CONNECT_CODES], keys=[("user_id", 1)],
         name="whatsapp_connect_codes_by_user")
@@ -65224,12 +68937,11 @@ def _glyph_track_pages(raw: List[dict], files: Dict[str, dict],
     """[(drawing track, its current index rows)], the filed track first.
 
     NEWEST PAGE PER TRACK; SUPERSESSION ONLY WITHIN A TRACK (ruling
-    2026-10-24). The index supersedes across every set by date, so on 588
-    Boyland the Owner's set (6/9/26, the owner's post-CO additions) hid the
-    filed AR set's A-101 to A-104 - and the pass placed floors 2 to the
-    mezzanine against the post-CO set only. Here each track's pages are
-    superseded among themselves (_supersession_winners, the index's own
-    rule), so the filed track keeps its own plans.
+    2026-10-24). The index used to supersede across every set by date, so on
+    588 Boyland the Owner's set (6/9/26, the owner's post-CO additions) hid
+    the filed AR set's A-101 to A-104. Since 2026-10-31 the index is per
+    track too (_supersession_winners partitions by track); the pass still
+    applies the rule track by track so it does not depend on stored marks.
 
     A mechanical sheet belongs to no track - the filed track holds it. A
     non-filed track is its own architectural plans and the filed track's
@@ -65251,7 +68963,7 @@ def _glyph_track_pages(raw: List[dict], files: Dict[str, dict],
     by_track: Dict[str, List[dict]] = {}
     for p in raw:
         fid = str(p.get("file_id"))
-        if fid in live:
+        if fid in live and track_of.get(fid, "filed") != IGNORED_TRACK:
             by_track.setdefault(track_of.get(fid, "filed"), []).append(p)
     current: Dict[str, List[dict]] = {}
     for t, rows in by_track.items():
@@ -65300,15 +69012,19 @@ async def _glyph_inputs(pid: str) -> Tuple[List[dict], Dict[str, dict], set]:
     return raw, files, live
 
 
-async def _set_decisions(pid: str) -> List[dict]:
+async def _set_decisions(pid: str, skip: Optional[str] = None) -> List[dict]:
     """The answered drawing-set questions that shape a track's pages: the
     excluded and the replaced (an include changes no page list). Unreadable:
-    none are applied, and it is logged - every question reads as open."""
+    none are applied, and it is logged - every question reads as open.
+    `skip` leaves one question out (the one being AMENDED: its new answer is
+    checked against the pages as the OTHER answers leave them)."""
     from lib import plan_set_questions as psq
     try:
-        return await db[psq.COLLECTION].find(
-            {"project_id": str(pid), "status": psq.ANSWERED,
-             "answer": {"$in": [psq.EXCLUDE, psq.REPLACES]}}).to_list(500)
+        flt: Dict[str, Any] = {"project_id": str(pid), "status": psq.ANSWERED,
+                               "answer": {"$in": [psq.EXCLUDE, psq.REPLACES]}}
+        if skip is not None:
+            flt["_id"] = {"$ne": str(skip)}
+        return await db[psq.COLLECTION].find(flt).to_list(500)
     except Exception as e:
         logger.warning("plan set decisions unreadable for %s: %r", pid, e)
         return []
@@ -65811,34 +69527,240 @@ async def _record_set_answer(pid: str, qid: str, answer: str, actor: str, *, via
     return doc
 
 
-async def _handle_set_question_reply(chat_id: str, code: str, answer: str) -> bool:
+def _answer_snapshot(q: dict) -> dict:
+    """The answer a question holds now, as the history keeps it."""
+    return {k: q.get(k) for k in ("answer", "replacements", "answered_by", "answered_by_name",
+                                  "answered_at", "answered_via") if q.get(k) is not None}
+
+
+async def _amend_set_answer(pid: str, qid: str, answer: str, actor: str, *, reason: str,
+                            name: Optional[str] = None,
+                            replacements: Optional[List[dict]] = None) -> Optional[dict]:
+    """CHANGE the answer of an ANSWERED question of THIS project - the office
+    only (the admin route), explicit, with the old answer kept.
+
+    Why it exists: an answer is recorded once, to an OPEN question
+    (_record_set_answer), and Q2's was recorded against pages that the office
+    has since ruled out of the model (AR 8.18.26, ignored). An answered
+    question could only be re-opened by writing the database by hand.
+
+    - None when there is no such ANSWERED question (open, withdrawn, another
+      project's);
+    - ValueError (nothing stored) when the reason is empty, the answer is
+      unchanged, or - for a replacement - any page is refused: the new list is
+      validated exactly as _record_set_answer validates one, against the pages
+      as the OTHER answers leave them (this question's old answer is not
+      applied while it is checked), by the same lib.plan_set_questions rules;
+    - the old answer, who gave it and when, goes onto `history` (never
+      overwritten, never dropped), the question stays ANSWERED, and the pass
+      reads the new one only (_set_decisions reads the current fields);
+    - audited as plan_set_question_amended with the old and the new answer.
+    Applied on the next glyph pass; nothing here runs a pass."""
+    from lib import plan_set_questions as psq
+    if answer not in psq.ANSWERS:
+        raise ValueError(f"answer must be one of {psq.ANSWERS}")
+    reason = re.sub(r"\s+", " ", str(reason or "")).strip()[:500]
+    if len(reason) < 3:
+        raise ValueError("an amendment needs a reason, kept with the old answer")
+    pid, qid = str(pid), str(qid)
+    coll = db[psq.COLLECTION]
+    q = await coll.find_one({"_id": qid, "project_id": pid, "status": psq.ANSWERED})
+    if not q:
+        return None
+    fields: Dict[str, Any] = {}
+    unset: Dict[str, Any] = {}
+    if answer == psq.REPLACES:
+        raw, files, live = await _glyph_inputs(pid)
+        tracks = dict(_glyph_track_pages(raw, files, live, await _set_decisions(pid, skip=qid)))
+        resolved, errs = psq.validate_replacements(
+            q, replacements, tracks.get(q.get("track") or "filed", []),
+            [p for p in raw if str(p.get("file_id")) in live])
+        if errs:
+            raise ValueError("; ".join(errs))
+        fields["replacements"] = resolved
+    elif replacements:
+        raise ValueError("replacements belong to the answer 'replaces' only")
+    else:
+        unset["replacements"] = ""
+    same = (q.get("answer") == answer and (
+        answer != psq.REPLACES or [(r.get("page_id"), (r.get("replaces") or {}).get("page_id"))
+                                   for r in q.get("replacements") or []]
+        == [(r.get("page_id"), (r.get("replaces") or {}).get("page_id")) for r in fields["replacements"]]))
+    if same:
+        raise ValueError("the answer is unchanged: nothing to amend")
+    now = datetime.now(timezone.utc)
+    old = _answer_snapshot(q)
+    entry = dict(old, superseded_at=now, superseded_by=str(actor), superseded_by_name=name,
+                 reason=reason)
+    history = list(q.get("history") or []) + [entry]
+    upd: Dict[str, Any] = {"$set": dict(
+        {"answer": answer, "answered_by": str(actor), "answered_by_name": name,
+         "answered_at": now, "answered_via": "admin", "history": history,
+         "amended_at": now, "amended_by": str(actor), "amended_reason": reason}, **fields)}
+    if unset:
+        upd["$unset"] = unset
+    # only the answer that was read: a second amendment or a pass between the read
+    # and the write finds it changed and stores nothing
+    res = await coll.update_one(
+        {"_id": qid, "project_id": pid, "status": psq.ANSWERED, "answered_at": q.get("answered_at")},
+        upd)
+    if not getattr(res, "matched_count", 0):
+        return None
+    doc = await coll.find_one({"_id": qid})
+    await audit_log("plan_set_question_amended", str(actor), "plan_set_question", qid,
+                    {"project_id": pid, "code": (doc or {}).get("code"), "reason": reason,
+                     "from": old, "to": {"answer": answer, **fields},
+                     "label": (doc or {}).get("label")})
+    return doc
+
+
+async def _phone_optin_user_ids(chat_id: str) -> List[str]:
+    """Every account this chat's number is connected for (most recent first)."""
+    return [str(o["user_id"]) for o in
+            await _active_optins_for_phone(wa_dm.phone_digits(chat_id)) if o.get("user_id")]
+
+
+async def _handle_set_question_reply(chat_id: str, code: str, answer: str, *,
+                                     qid: Optional[str] = None) -> bool:
     """A PM's "Q1 YES" / "Q1 NO" to a drawing-set question Levelog asked
     THEM. True when it was one (recorded, and confirmed back); False sends
     the message on to normal handling. Re-checked at the moment of the
     answer: the person is still a PM / Site Manager on record for that
-    project."""
+    project.
+
+    THEM is every account the number is connected for (one person, several
+    companies). Codes are unique per company, so two companies can each
+    have a Q3 open for this person: then `qid` (the pick) names the one,
+    and without it nothing is recorded (_handle_set_question_message asks)."""
     from lib import plan_set_questions as psq
-    optin = await _active_optin_for_phone(wa_dm.phone_digits(chat_id))
-    if not optin or not optin.get("user_id"):
+    uids = await _phone_optin_user_ids(chat_id)
+    if not uids:
         return False
-    uid = str(optin["user_id"])
-    qs = await db[psq.COLLECTION].find({"code": code, "status": psq.OPEN,
-                                        "asked_user_ids": uid}).to_list(5)
+    query: Dict[str, Any] = {"code": code, "status": psq.OPEN, "asked_user_ids": {"$in": uids}}
+    if qid:
+        query["_id"] = qid
+    qs = await db[psq.COLLECTION].find(query).to_list(5)
     if len(qs) != 1:
         return False
     q = qs[0]
+    asked = {str(u) for u in q.get("asked_user_ids") or []}
     _proj, pms = await _set_question_people(str(q.get("project_id")))
-    me = next((u for u in pms if str(u.get("_id")) == uid), None)
+    me = next((u for u in pms if str(u.get("_id")) in uids and str(u.get("_id")) in asked), None)
     if me is None:
-        _security_event("plan_set_answer_refused", user_id=uid,
+        _security_event("plan_set_answer_refused", user_id=next((u for u in uids if u in asked), uids[0]),
                         project_id=str(q.get("project_id")), reason="not_pm_on_record")
         return False
+    uid = str(me.get("_id"))
     doc = await _record_set_answer(str(q["project_id"]), str(q["_id"]), answer, uid,
                                    via="whatsapp", name=me.get("full_name") or me.get("name"))
     if doc is None:
         return False
     await send_whatsapp_message(chat_id, psq.answer_text(q, answer))
     return True
+
+
+#: "Q3 is open on more than one job. Which one?": the numbered pick; holds
+#: the answer, so it stays open HELD_QUESTION_SECONDS (24 hours).
+SET_Q_PICK_STATE = "dm_setq_pick"
+
+
+async def _set_q_pick_labels(qs: List[dict]) -> List[str]:
+    """"588 Thomas S Boyland St (Blueview)" for each question: its job and
+    its company, so the person can tell two Q3s apart."""
+    out = []
+    for q in qs:
+        p = None
+        try:
+            p = await db.projects.find_one({"_id": to_query_id(str(q.get("project_id")))},
+                                           {"name": 1, "address": 1, "company_id": 1})
+        except Exception:
+            p = None
+        co = await _company_display_name((p or {}).get("company_id"))
+        label = wa_assistant.street_label(p) if p else str(q.get("label") or "a job")
+        out.append(f"{label} ({co})" if co else label)
+    return out
+
+
+async def _ask_set_q_pick(chat_id: str, code: str, qs: List[dict], *, answer: Optional[str],
+                          text: Optional[str], lang: str) -> None:
+    """Ask "Which one?" -- or, with one already open, queue it behind that
+    one: an answer waiting for its pick is never replaced (never dropped)."""
+    labels = await _set_q_pick_labels(qs)
+    head = (wa_dm.SET_Q_PICK_LINES.get(lang) or wa_dm.SET_Q_PICK_LINES["en"]).format(code=code)
+    asked = dm_actions.numbered(head, labels)
+    if await _dm_question_open(SET_Q_PICK_STATE, chat_id, {
+            "code": code, "answer": answer, "text": text, "labels": labels,
+            "qids": [str(q["_id"]) for q in qs], "asked": asked, "lang": lang}, lang):
+        await send_whatsapp_message(chat_id, asked)
+
+
+async def _handle_set_question_pick(chat_id: str, body: Any) -> bool:
+    """The number answering "Q3 is open on more than one job. Which one?":
+    the answer (or the words) it held, for the question picked. False when
+    no pick is open or this is not one (the message goes on): the question
+    stays open, said again once after that message's answer."""
+    from lib import plan_set_questions as psq
+    st = await _dm_state_get(SET_Q_PICK_STATE, chat_id)
+    if not st:
+        return False
+    labels = list(st.get("labels") or [])
+    n = dm_actions.pick(str(body or ""), labels)
+    if n is None or not await _dm_newest_question(
+            chat_id, SET_Q_PICK_STATE, st.get("asked_at") or st.get("updated_at")):
+        await _dm_remind_once(SET_Q_PICK_STATE, chat_id, st, str(st.get("lang") or "en"))
+        return False
+    nxt = await _dm_question_close(SET_Q_PICK_STATE, chat_id)
+    try:
+        await _set_q_pick_apply(chat_id, st, n)
+    finally:
+        if nxt:
+            await send_whatsapp_message(chat_id, str(nxt.get("asked") or ""))
+    return True
+
+
+async def _set_q_pick_apply(chat_id: str, st: dict, n: int) -> None:
+    from lib import plan_set_questions as psq
+    labels = list(st.get("labels") or [])
+    qid = (st.get("qids") or [None] * len(labels))[n]
+    code = str(st.get("code") or "")
+    if st.get("answer"):
+        if await _handle_set_question_reply(chat_id, code, str(st["answer"]), qid=qid):
+            return
+        q = await db[psq.COLLECTION].find_one({"_id": qid})
+        if q:
+            await send_whatsapp_message(chat_id, psq.status_text(q))
+        return
+    q = await db[psq.COLLECTION].find_one({"_id": qid})
+    if q is None:
+        return
+    if q.get("status") != psq.OPEN:
+        await send_whatsapp_message(chat_id, psq.status_text(q))
+        return
+    await send_whatsapp_message(chat_id, psq.confirm_text(q))
+    await _set_question_note(q, str(st.get("text") or ""), await _phone_optin_user_ids(chat_id),
+                             datetime.now(timezone.utc))
+
+
+async def _set_question_note(q: dict, words: str, uids: List[str], now: datetime) -> None:
+    """Keep the person's words on the question, from an account that is a PM
+    still on record for its project (never another company's)."""
+    from lib import plan_set_questions as psq
+    if not words:
+        return
+    qid = str(q.get("_id"))
+    _proj, pms = await _set_question_people(str(q.get("project_id")))
+    asked = {str(u) for u in q.get("asked_user_ids") or []}
+    me = next((str(u.get("_id")) for u in pms if str(u.get("_id")) in uids
+               and str(u.get("_id")) in asked), None)
+    if me is None:
+        _security_event("plan_set_note_refused", user_id=(uids or [""])[0],
+                        project_id=str(q.get("project_id")), reason="not_pm_on_record")
+        return
+    await db[psq.COLLECTION].update_one(
+        {"_id": qid}, {"$push": {"notes": {"text": words[:2000], "at": now,
+                                            "user_id": me, "via": "whatsapp"}}})
+    await audit_log("plan_set_question_note", me, "plan_set_question", qid,
+                    {"project_id": str(q.get("project_id")), "code": q.get("code")})
 
 
 async def _handle_set_question_message(chat_id: str, body: Any) -> bool:
@@ -65852,25 +69774,35 @@ async def _handle_set_question_message(chat_id: str, body: Any) -> bool:
       record it (psq.confirm_text) - nothing is recorded from free words.
     - lines with no code ride along as a note on the questions the message
       named.
-    Only questions asked of THIS person, who is still a PM on record. True
-    when any line named one: the message is handled here."""
+    Only questions asked of THIS person (any account their number is
+    connected for), who is still a PM on record. A code open in two of their
+    companies is never guessed: "Which one?" with the jobs numbered
+    (_handle_set_question_pick). True when any line named one: the message
+    is handled here."""
     from lib import plan_set_questions as psq
     answers, free, rest = psq.split_reply(body)
     if not answers and not free:
         return False
-    optin = await _active_optin_for_phone(wa_dm.phone_digits(chat_id))
-    if not optin or not optin.get("user_id"):
+    uids = await _phone_optin_user_ids(chat_id)
+    if not uids:
         return False
-    uid = str(optin["user_id"])
     codes = sorted({c for c, _a in answers} | {c for c, _t in free})
     found: Dict[str, List[dict]] = {}
     for q in await db[psq.COLLECTION].find({"code": {"$in": codes},
-                                             "asked_user_ids": uid}).to_list(20):
+                                             "asked_user_ids": {"$in": uids}}).to_list(20):
         found.setdefault(str(q.get("code")), []).append(q)
     mine = {c: qs[0] for c, qs in found.items() if len(qs) == 1}
+    # The same code in two companies: the open ones are asked about by number.
+    twice = {c: [q for q in qs if q.get("status") == psq.OPEN] or qs
+             for c, qs in found.items() if len(qs) > 1}
+    lang = dm_actions.reply_lang(body)
     now = datetime.now(timezone.utc)
     named: Dict[str, dict] = {}
     for code, answer in answers:
+        if code in twice:
+            await _ask_set_q_pick(chat_id, code, twice.pop(code), answer=answer, text=None,
+                                  lang=lang)
+            return True
         q = mine.get(code)
         if q is None:
             continue
@@ -65880,6 +69812,10 @@ async def _handle_set_question_message(chat_id: str, body: Any) -> bool:
         q = await db[psq.COLLECTION].find_one({"_id": q["_id"]}) or q
         await send_whatsapp_message(chat_id, psq.status_text(q))
     for code, text in free:
+        if code in twice:
+            await _ask_set_q_pick(chat_id, code, twice.pop(code), answer=None,
+                                  text="\n".join([text] + ([rest] if rest else [])), lang=lang)
+            return True
         q = mine.get(code)
         if q is None:
             continue
@@ -65896,16 +69832,7 @@ async def _handle_set_question_message(chat_id: str, body: Any) -> bool:
     for qid, q in named.items():
         if not words:
             break
-        _proj, pms = await _set_question_people(str(q.get("project_id")))
-        if not any(str(u.get("_id")) == uid for u in pms):
-            _security_event("plan_set_note_refused", user_id=uid,
-                            project_id=str(q.get("project_id")), reason="not_pm_on_record")
-            continue
-        await db[psq.COLLECTION].update_one(
-            {"_id": qid}, {"$push": {"notes": {"text": words[:2000], "at": now,
-                                                "user_id": uid, "via": "whatsapp"}}})
-        await audit_log("plan_set_question_note", uid, "plan_set_question", qid,
-                        {"project_id": str(q.get("project_id")), "code": q.get("code")})
+        await _set_question_note(q, words, uids, now)
     return True
 
 
@@ -68040,9 +71967,35 @@ def _supersession_winners(rows: List[dict], files: List[dict],
                           project_id: str = "") -> Dict[Any, str]:
     """{page row _id: the file id that supersedes it}, over `rows` and
     `files` alone - the rule _supersede_plan_pages writes (see there).
-    Pure, so the glyph pass can apply it WITHIN ONE DRAWING TRACK
-    (_glyph_track_pages): the index supersedes across tracks by date.
-    `files` are project_files rows (_id, created_at, name)."""
+    `files` are project_files rows (_id, created_at, name, drawing_track).
+
+    ── SUPERSESSION IS PER TRACK (Roy, 2026-10-31) ──────────────────────────
+    #
+    # The filed original and its filed amendments are ONE track; the post-CO
+    # set is its own. Revisions are compared only WITHIN a track, so a later
+    # post-CO sheet never hides a filed one and a filed sheet never hides a
+    # post-CO one (the hard rule of 10-30: after-CO sheets are separate
+    # records of changes, they replace nothing approved). Before this, the
+    # Owner's set (title-block 6/9/26) beat the gas change (6/8/26) and the
+    # 3.28.25 sheets in the index, and search offered only the owner's
+    # A-100.00 and A-105.00 once AR 8.18.26 was ignored. A file stated
+    # IGNORED takes no part in any track: it neither wins nor loses.
+    """
+    tracks = {str(f["_id"]): (f.get("drawing_track") or "filed") for f in files}
+    live_files = [f for f in files if tracks[str(f["_id"])] != IGNORED_TRACK]
+    out: Dict[Any, str] = {}
+    for t in sorted({tracks[str(f["_id"])] for f in live_files}):
+        mine = {str(f["_id"]) for f in live_files if tracks[str(f["_id"])] == t}
+        out.update(_supersession_winners_in_one_track(
+            [r for r in rows if str(r.get("file_id")) in mine],
+            [f for f in live_files if str(f["_id"]) in mine], project_id))
+    return out
+
+
+def _supersession_winners_in_one_track(rows: List[dict], files: List[dict],
+                                       project_id: str = "") -> Dict[Any, str]:
+    """The supersession rule over ONE track's rows and files (see
+    _supersession_winners, which partitions by track and calls this)."""
     from collections import Counter as _Counter
     from datetime import date as _date
 
@@ -68193,14 +72146,23 @@ async def _supersede_plan_pages(project_id: str) -> dict:
     # EN-001.00 by PL's. T-, EN- and GN- sheets are never superseded across
     # files at all.
     #
+    # ── AND WITHIN A DRAWING TRACK (Roy, 2026-10-31) ───────────────────────
+    #
+    # Filed original + filed amendments are one track, the post-CO set is its
+    # own, and an ignored file takes no part. A post-CO sheet never hides a
+    # filed one and vice versa: both stay searchable and labelled, and
+    # retrieval picks the filed one unless the question is about the owner's
+    # set (_current_record_page_ids, plan_sources.default_track_hidden).
+    #
     # NOTHING IS DELETED. Readers exclude a row only while the file that
     # superseded it is still live, so deleting the newer file brings the older
     # sheet straight back. A sheet that appears twice INSIDE one file is not a
     # duplicate and both pages stay.
     """
     files = await db.project_files.find(
-        {"project_id": project_id, "is_deleted": {"$ne": True}},
-        {"_id": 1, "created_at": 1, "name": 1},
+        {"project_id": project_id, "is_deleted": {"$ne": True},
+         "drawing_track": {"$ne": IGNORED_TRACK}},      # an ignored file supersedes nothing
+        {"_id": 1, "created_at": 1, "name": 1, "drawing_track": 1},
     ).to_list(2000)
     if not files:
         return {"superseded": 0}
@@ -68440,7 +72402,9 @@ async def _live_plan_file_ids(project_id: str) -> list:
     """
     try:
         rows = await db.project_files.find(
-            {"project_id": project_id, "is_deleted": {"$ne": True}, "index_status.state": {"$ne": COMBINED_SET_SKIPPED}},
+            {"project_id": project_id, "is_deleted": {"$ne": True}, "index_status.state": {"$ne": COMBINED_SET_SKIPPED},
+             # an IGNORED file is not part of the model or the answers (IGNORED_TRACK)
+             "drawing_track": {"$ne": IGNORED_TRACK}},
             {"_id": 1},
         ).to_list(2000)
         return [str(r["_id"]) for r in rows]
@@ -68539,13 +72503,19 @@ def _is_bare_show_request(body: Optional[str]) -> bool:
     return not [w for w in s[len(verb):].split() if w not in _SHOW_FILLER]
 
 
-async def _find_named_sheet(project_id: str, sheet_q: str) -> list:
+async def _find_named_sheet(project_id: str, sheet_q: str, *, owner_set: bool = False) -> list:
     """EXACTLY the sheet asked for, or nothing. Spec pages included.
 
     Live test 2026-09-15: "show me s-001" sent S-002 and M-001. The exact match
     skipped S-001.00 because it is a notes (spec) page, and the search then fell
     through to its closest neighbours. A sheet id is not a search: the named
-    sheet is sent, or the reply says it is not there."""
+    sheet is sent, or the reply says it is not there.
+
+    TWO TRACKS CAN PRINT ONE NUMBER (A-100.00 in the filed set and in the
+    owner's post-CO set; the index keeps both current). The FILED sheet is
+    the one returned, unless `owner_set` (the question is about the owner's
+    set, plan_sources.asks_owner_set), which returns the owner's. A number
+    only the other track prints is returned from that track."""
     q_upper = re.sub(r"\s+", "", (sheet_q or "")).upper()
     m = re.match(r"^([A-Z]{1,4})-?(\d{1,4}[A-Z]?)(\.\d+)?$", q_upper)
     if not m:
@@ -68563,8 +72533,62 @@ async def _find_named_sheet(project_id: str, sheet_q: str) -> list:
     except Exception as e:
         logger.warning(f"named sheet lookup failed for {sheet_q}: {e!r}")
         return []
+    rows = await _prefer_track(project_id, rows, owner_set)
     rows.sort(key=lambda r: (len(r.get("sheet_number") or ""), not r.get("page_jpeg_r2_key")))
     return rows[:1]
+
+
+async def _file_tracks(project_id: str, file_ids: Any) -> Dict[str, str]:
+    """{file id: drawing track} for the files that are NOT filed (a file
+    missing from the answer is filed). {} when there are none or it could
+    not look."""
+    ids = sorted({str(f) for f in file_ids or [] if f})
+    if not ids:
+        return {}
+    try:
+        rows = await db.project_files.find(
+            {"project_id": str(project_id), "is_deleted": {"$ne": True},
+             "drawing_track": {"$in": [t for t in DRAWING_TRACKS if t != "filed"]}},
+            {"_id": 1, "drawing_track": 1}).to_list(2000)
+    except Exception as e:
+        logger.warning(f"drawing tracks lookup failed for {project_id}: {type(e).__name__}")
+        return {}
+    return {str(r["_id"]): r.get("drawing_track") for r in rows if str(r["_id"]) in set(ids)}
+
+
+async def _prefer_track(project_id: str, rows: list, owner_set: bool) -> list:
+    """`rows` (pages of ONE requested sheet) narrowed to one track: the
+    filed track's, else the other's; the owner's first when `owner_set`."""
+    if len(rows) < 2:
+        return rows
+    tracks = await _file_tracks(project_id, [r.get("file_id") for r in rows])
+    if not tracks:
+        return rows
+    other = [r for r in rows if str(r.get("file_id")) in tracks]
+    filed = [r for r in rows if str(r.get("file_id")) not in tracks]
+    first, second = (other, filed) if owner_set else (filed, other)
+    return first or second
+
+
+async def _default_track_hidden_ids(project_id: str, live_ids: Optional[list],
+                                    owner_set: bool) -> set:
+    """The current pages default retrieval leaves out: the post-CO page of a
+    sheet number the filed set also prints (plan_sources.default_track_hidden).
+    Nothing when the question concerns the owner's set, when the project has
+    no post-CO file, or when it could not look."""
+    if owner_set or live_ids is None:
+        return set()
+    try:
+        tracks = await _file_tracks(project_id, live_ids)
+        if not tracks:
+            return set()
+        pages = await db.document_page_index.find(
+            {"project_id": str(project_id), **_current_page_filter(live_ids)},
+            {"_id": 1, "sheet_number": 1, "file_id": 1}).to_list(20000)
+    except Exception as e:
+        logger.warning(f"default track hiding failed for {project_id}: {type(e).__name__}")
+        return set()
+    return plan_sources.default_track_hidden(pages, tracks, owner_set)
 
 
 # ── "SHOW ME", IN A DM: THE SHEET ITSELF (Mon 10:21 AM, 588) ───────────────
@@ -68655,6 +72679,7 @@ async def _dm_send_sheet(dm_chat: str, page: dict, *, jpeg: Optional[bytes] = No
         await db.whatsapp_messages.insert_one({
             "group_id": dm_chat, "is_dm": True, "sender": "bot", "body": f"[Sheet] {caption}",
             "has_audio": False, "message_id": "", "from_me": True,
+            **({"dm_company": _DM_SCOPE.get()} if _DM_SCOPE.get() else {}),
             "timestamp": now, "created_at": now})
     except Exception as e:
         logger.debug(f"[wa-assistant] sheet bot-log skipped: {type(e).__name__}")
@@ -68690,7 +72715,53 @@ async def _plan_file_sources(project_id: str, file_ids: Any) -> Dict[str, dict]:
         src = plan_sources.source_of(r)
         if src:
             out[str(r["_id"])] = src
+    # A replacing page that prints no sheet number is cited as the number it
+    # was given, and says so (ruling 136; plan_sources.UNNUMBERED_KEY).
+    marks = await _unnumbered_marks(project_id, rows)
+    for fid, by_page in marks.items():
+        if fid in out:
+            out[fid][plan_sources.UNNUMBERED_KEY] = by_page
     return out
+
+
+def _record_file_ids(records: Any) -> List[str]:
+    """The files a set of records cites: each record's own and, for a
+    mechanical symbol, the architectural page it is placed on (payload.arch) -
+    a sheet that page borrowed is tagged where it is cited (ruling 136)."""
+    ids = []
+    for r in records or []:
+        ids.append(r.get("file_id"))
+        a = (r.get("payload") or {}).get("arch") if isinstance(r.get("payload"), dict) else None
+        if isinstance(a, dict):
+            ids.append(a.get("file_id"))
+    return [i for i in dict.fromkeys(ids) if i]
+
+
+async def _unnumbered_marks(project_id: str, file_rows: Any) -> Dict[str, Dict[int, dict]]:
+    """{file_id: {page_number: mark}} for the replacing pages of these files
+    that print no sheet number (plan_sources.unnumbered_marks), derived from
+    the answered `replaces` questions and each replacing page's own index
+    record. Read-only; nothing stored. {} when there are none or it could not
+    look: a citation then goes out as it did before."""
+    from lib import plan_set_questions as psq
+    try:
+        decisions = await db[psq.COLLECTION].find(
+            {"project_id": str(project_id), "status": psq.ANSWERED,
+             "answer": psq.REPLACES}).to_list(100)
+        if not decisions:
+            return {}
+        files = {str(f["_id"]): f for f in file_rows or []}
+        want = {str(r.get("page_id")): r for d in decisions for r in d.get("replacements") or []
+                if r.get("page_id") and str(r.get("file_id")) in files}
+        if not want:
+            return {}
+        pages = {str(p["_id"]): p async for p in db.document_page_index.find(
+            {"_id": {"$in": [to_query_id(i) for i in want]}},
+            {"file_id": 1, "file_name": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1})}
+        return plan_sources.unnumbered_marks(decisions, pages, files)
+    except Exception as e:
+        logger.warning(f"unnumbered replacing pages lookup failed for {project_id}: {type(e).__name__}")
+        return {}
 
 
 async def _drawing_list_and_sheets(project_id: str) -> Tuple[Dict[str, dict], List[str]]:
@@ -68702,6 +72773,8 @@ async def _drawing_list_and_sheets(project_id: str) -> Tuple[Dict[str, dict], Li
     try:
         pages = await db.document_page_index.find(
             {"project_id": pid, **_current_page_filter(live)}, {"sheet_number": 1}).to_list(5000)
+        hidden = await _default_track_hidden_ids(pid, live, False)
+        pages = [p for p in pages if str(p["_id"]) not in hidden]
         recs = await db[PLAN_RECORDS].find(
             {"project_id": pid, "record_type": "schedule",
              "page_id": {"$in": [str(p["_id"]) for p in pages]}},
@@ -68819,6 +72892,7 @@ async def _dm_send_document(dm_chat: str, media_url: str, media_name: str, capti
         await db.whatsapp_messages.insert_one({
             "group_id": dm_chat, "is_dm": True, "sender": "bot", "body": f"[File] {caption}",
             "has_audio": False, "message_id": "", "from_me": True,
+            **({"dm_company": _DM_SCOPE.get()} if _DM_SCOPE.get() else {}),
             "timestamp": now, "created_at": now})
     except Exception as e:
         logger.debug(f"[dm-brain] file bot-log skipped: {type(e).__name__}")
@@ -68978,7 +73052,9 @@ def _dm_plan_shots(ctx: dict, out: dict) -> list:
     srcs = ctx.get("plan_sources") or {}
     return [{"page": pages[pid], "marks": marks, "total": total,
              "label": plan_sources.cite_with_set(
-                 pages[pid].get("sheet_number") or plan_search.cite(marks[0][1]) or "drawing",
+                 plan_sources.tag_sheet(
+                     pages[pid].get("sheet_number") or plan_search.cite(marks[0][1]) or "drawing",
+                     srcs.get(str(pages[pid].get("file_id") or "")), pages[pid].get("page_number")),
                  srcs.get(str(pages[pid].get("file_id") or ""))),
              "ambiguous": choice["ambiguous"], "unverified": choice["unverified"],
              "pictures": len(groups)}
@@ -69098,7 +73174,7 @@ async def _dm_sheet_turn(ident: dict, dm_chat: str, text: str, history: list,
         await send_whatsapp_message(dm_chat, wa_security.BOT_SCOPE_REFUSAL)
         return True
     short = wa_style.short_job(job["label"])
-    rows = await _find_named_sheet(pid, named)
+    rows = await _find_named_sheet(pid, named, owner_set=plan_sources.asks_owner_set(text))
     page = rows[0] if rows else None
     label = (page or {}).get("sheet_number") or named.upper()
     if not page:
@@ -69465,8 +73541,15 @@ SEARCH_PLANS_CANDIDATES = 3000
 
 
 async def _current_record_page_ids(project_id: str, *, discipline: str = "",
-                                   floor: str = "", sheet_number: str = "") -> list:
-    """The page ids a search may read from: live file, not superseded."""
+                                   floor: str = "", sheet_number: str = "",
+                                   retrieval: bool = False, owner_set: bool = False) -> list:
+    """The page ids a search may read from: live file, not superseded.
+
+    `retrieval` is a SEARCH's read: where the filed set and the owner's
+    post-CO set both print a sheet number, the filed page is returned, and
+    the owner's too only when the question concerns the owner's set
+    (`owner_set`). Every other caller (the census scope, the read-back) gets
+    every current page of every track."""
     live_ids = await _live_plan_file_ids(str(project_id))
     q = {"project_id": str(project_id), **_current_page_filter(live_ids)}
     if sheet_number:
@@ -69477,7 +73560,9 @@ async def _current_record_page_ids(project_id: str, *, discipline: str = "",
     if floor:
         q["floors"] = {"$regex": re.escape(floor), "$options": "i"}
     pages = await db.document_page_index.find(q, {"_id": 1}).to_list(5000)
-    return [str(p["_id"]) for p in pages]
+    hidden = (await _default_track_hidden_ids(str(project_id), live_ids, owner_set)
+              if retrieval else set())
+    return [str(p["_id"]) for p in pages if str(p["_id"]) not in hidden]
 
 
 async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = False) -> List[dict]:
@@ -69784,10 +73869,14 @@ async def _level_rows(project_id: str) -> List[dict]:
     levels (lib.plan_levels). Read only when a question names a level or a
     meaning that lives on one."""
     live_ids = await _live_plan_file_ids(str(project_id))
-    return await db.document_page_index.find(
+    rows = await db.document_page_index.find(
         {"project_id": str(project_id), **_current_page_filter(live_ids)},
         {"_id": 1, "sheet_number": 1, "sheet_title": 1, "floor": 1, "floors": 1},
     ).to_list(5000)
+    # The filed set's levels; the owner's page of a sheet the filed set also
+    # prints is left out (plan_sources.default_track_hidden).
+    hidden = await _default_track_hidden_ids(str(project_id), live_ids, False)
+    return [r for r in rows if str(r["_id"]) not in hidden]
 
 
 async def _interpret_levels(project_id: str, subject: str, floor: str,
@@ -69899,7 +73988,8 @@ async def _interpret_query(project_id: str, subject: str, floor: str, attribute:
     if scoped and (sheet_number or discipline):
         try:
             allowed = set(await _current_record_page_ids(
-                project_id, discipline=discipline, sheet_number=sheet_number))
+                project_id, discipline=discipline, sheet_number=sheet_number,
+                retrieval=True, owner_set=bool(interp.get("owner_set"))))
         except Exception as e:
             logger.warning(f"search_plans scope filter failed for {subject!r}: {e!r}")
             allowed = set()
@@ -69952,7 +74042,8 @@ LEVEL_EVIDENCE_MAX = 5000
 
 
 async def _level_evidence(project_id: str, ceiling_asked: bool,
-                          asked_levels: Tuple[str, ...] = ()) -> List[dict]:
+                          asked_levels: Tuple[str, ...] = (),
+                          owner_set: bool = False) -> List[dict]:
     """The floor-to-floor row (lib.plan_floor_to_floor, ruling 2026-10-27),
     derived at question time from the level marks a SECTION prints, checked
     against every current page that prints a mark of the same name - or []
@@ -69966,7 +74057,7 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
     height where they print a dimension (plan_floor_to_floor.names_a_ceiling_height
     over plan_search.value_parts). None when that count could not be made."""
     pid = str(project_id)
-    page_ids = await _current_record_page_ids(pid)
+    page_ids = await _current_record_page_ids(pid, retrieval=True, owner_set=owner_set)
     if not page_ids:
         return []
     scope = {"project_id": pid, "page_id": {"$in": page_ids}}
@@ -70016,8 +74107,18 @@ async def search_plans(project_id: str, subject: str, *, intent: str = "",
                        sheet_number: str = "", limit: int = 8,
                        also: Optional[List[str]] = None,
                        attribute: str = "",
-                       interp: Optional[dict] = None) -> List[dict]:
+                       interp: Optional[dict] = None,
+                       owner_set: Optional[bool] = None) -> List[dict]:
     """The records on this project's current sheets that speak to `subject`.
+
+    ── TWO DRAWING TRACKS (Roy, 2026-10-31) ─────────────────────────────────
+    #
+    # The filed set (original + amendments) and the owner's post-CO set are
+    # separate tracks and neither hides the other in the index. Where both
+    # print one sheet number the FILED page is searched; the owner's too only
+    # when the question concerns the owner's set (`owner_set`, else read from
+    # the question's own words, plan_sources.asks_owner_set). Both stay cited
+    # with their set, and an answer states them separately, never summed.
 
     Returns RECORDS, not prose. The agent composes; `answer_is_grounded` then
     decides whether what it composed may be sent.
@@ -70049,6 +74150,9 @@ async def search_plans(project_id: str, subject: str, *, intent: str = "",
         return []
     interp = interp if interp is not None else {}
     asked = f"{subject} {attribute}"
+    owner_set = (plan_sources.asks_owner_set(asked, *(also or []))
+                 if owner_set is None else bool(owner_set))
+    interp["owner_set"] = owner_set
     interp["filters"] = {"sheet_number": sheet_number, "discipline": discipline}
     subject, floor, extra = await _interpret_query(
         project_id, subject, floor, attribute, intent, interp,
@@ -70058,7 +74162,8 @@ async def search_plans(project_id: str, subject: str, *, intent: str = "",
     subject, attribute, floor = plan_search.normalize_arguments(subject, attribute, intent, floor)
     names = [subject] + [a for a in (also or []) if (a or "").strip() and a != subject]
     page_ids = await _current_record_page_ids(
-        project_id, discipline=discipline, floor=floor, sheet_number=sheet_number)
+        project_id, discipline=discipline, floor=floor, sheet_number=sheet_number,
+        retrieval=True, owner_set=owner_set)
     # A CEILING HEIGHT OR A FLOOR-TO-FLOOR (lib.plan_floor_to_floor, ruling
     # 2026-10-27): the section's level marks print neither CEILING nor HEIGHT,
     # so no word of the question finds them. The floor-to-floor row derived
@@ -70071,7 +74176,7 @@ async def search_plans(project_id: str, subject: str, *, intent: str = "",
     if plan_floor_to_floor.is_level_subject(said):
         try:
             levels = await _level_evidence(project_id, plan_floor_to_floor.names_ceiling(said),
-                                           interp.get("levels") or ())
+                                           interp.get("levels") or (), owner_set=owner_set)
         except Exception as e:
             logger.warning(f"search_plans level evidence failed for {subject!r}: {e}")
     # Nothing found still says what the question meant (_with_scoped fills
@@ -70265,21 +74370,30 @@ def _render_records_for_model(records: List[dict], subject: str,
             # member. Saying 'two W1 windows' here would be the 41 again.
             line += " (a count of the symbol, not of any one marked type)"
         lines.append(line)
+    # A SHEET A REPLACING PAGE BORROWED IS SAID TO BE (ruling 136): the blocks
+    # below name a sheet with no file or page beside it, so the tagged
+    # citation goes where the bare number was - only for a number every
+    # record of which comes from the marked page (plan_sources.borrowed_labels).
+    borrowed = plan_sources.borrowed_labels(records, sources)
+
+    def named(block: str) -> str:
+        return plan_sources.label_borrowed(block, borrowed) if borrowed else block
+
     located = plan_search.render_glyph_evidence(records)
     if located:
-        lines.append(located)
+        lines.append(named(located))
     openings = plan_search.render_opening_evidence(records)
     if openings:
-        lines.append(openings)
+        lines.append(named(openings))
     areas = plan_areas.render_area_evidence(records)
     if areas:
-        lines.append(areas)
+        lines.append(named(areas))
     health = plan_search.render_set_health(records)
     if health:
-        lines.append(health)
+        lines.append(named(health))
     levels = plan_floor_to_floor.render_level_evidence(records)
     if levels:
-        lines.append(levels)
+        lines.append(named(levels))
     return "\n".join(lines)
 
 
@@ -70439,7 +74553,8 @@ async def _check_one_sheet(project_id: str, user_words: str,
     """
     try:
         page_ids = await _current_record_page_ids(str(project_id),
-                                                  sheet_number=sheet)
+                                                  sheet_number=sheet, retrieval=True,
+                                                  owner_set=plan_sources.asks_owner_set(user_words))
         if not page_ids:
             return None
         page_rec = await db.document_page_index.find_one(
@@ -70550,49 +74665,50 @@ async def plan_count_families(project_id: str) -> Dict[str, List[str]]:
     with no identifier column among them), the door and window schedules'
     (plan_openings.families) and the plan-only ones (plan_only.families).
     The gate routes a plural naming one of them, with a bare integer, to the
-    count rule under every intent (plan_search, ruling 51). READ-ONLY. A
-    failure costs only that routing by project family; the families of the
-    records in hand still route."""
+    count rule under every intent (plan_search, ruling 51). READ-ONLY.
+
+    A FAILED READ RAISES (ruling 83, Roy 2026-10-29: "a failed family read
+    refuses the count"). It returned {} here, and the gate then routed on the
+    families of the records in hand alone - the gap ruling 51 closed, reopened
+    by a database hiccup. The caller (gate_and_warrant) turns the failure into
+    a refusal of every count the families could have decided."""
     out: Dict[str, List[str]] = {}
     if not project_id:
         return out
-    try:
-        from lib.plan_glyph_pass import families as _families
-        from lib import plan_openings as _openings
-        from lib import plan_only as _plan_only
-        pid = str(project_id)
-        page_ids = await _glyph_page_ids(pid)
-        if not page_ids:
-            return out
-        sched = await db[PLAN_RECORDS].find(
-            {"project_id": pid, "record_type": "schedule",
-             "page_id": {"$in": page_ids}, "sheet_number": {"$regex": "^M-"}},
-            {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
-             "payload.rows": 1},
-        ).to_list(2000)
-        found = [_families([{"name": (s.get("payload") or {}).get("name"),
-                             "columns": (s.get("payload") or {}).get("columns"),
-                             "rows": (s.get("payload") or {}).get("rows"),
-                             "tier": s.get("tier"), "sheet_number": s.get("sheet_number")}
-                            for s in sched]),
-                 _openings.families(await _opening_schedules(pid, page_ids)),
-                 _plan_only.families(await db[PLAN_RECORDS].find(
-                     _plan_only.record_query(pid, page_ids), {"embedding": 0}).to_list(2000))]
-        for fams in found:
-            for name, f in (fams or {}).items():
-                tags = (f or {}).get("tags") or []
-                mine = out.setdefault(str(name).strip().upper(), [])
-                mine.extend(str(t).upper() for t in tags if str(t).upper() not in mine)
-    except Exception as e:
-        logger.warning(f"count families unread for {project_id}: {e!r}")
-        return {}
+    from lib.plan_glyph_pass import families as _families
+    from lib import plan_openings as _openings
+    from lib import plan_only as _plan_only
+    pid = str(project_id)
+    page_ids = await _glyph_page_ids(pid)
+    if not page_ids:
+        return out
+    sched = await db[PLAN_RECORDS].find(
+        {"project_id": pid, "record_type": "schedule",
+         "page_id": {"$in": page_ids}, "sheet_number": {"$regex": "^M-"}},
+        {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
+         "payload.rows": 1},
+    ).to_list(2000)
+    found = [_families([{"name": (s.get("payload") or {}).get("name"),
+                         "columns": (s.get("payload") or {}).get("columns"),
+                         "rows": (s.get("payload") or {}).get("rows"),
+                         "tier": s.get("tier"), "sheet_number": s.get("sheet_number")}
+                        for s in sched]),
+             _openings.families(await _opening_schedules(pid, page_ids)),
+             _plan_only.families(await db[PLAN_RECORDS].find(
+                 _plan_only.record_query(pid, page_ids), {"embedding": 0}).to_list(2000))]
+    for fams in found:
+        for name, f in (fams or {}).items():
+            tags = (f or {}).get("tags") or []
+            mine = out.setdefault(str(name).strip().upper(), [])
+            mine.extend(str(t).upper() for t in tags if str(t).upper() not in mine)
     return out
 
 
 def gate_plan_answer(text: str, records: List[dict], subject: str = "",
                      intent: str = "", sources: Any = (),
                      aliases: Optional[Dict[str, Dict[str, List[str]]]] = None,
-                     families: Optional[Dict[str, List[str]]] = None
+                     families: Optional[Dict[str, List[str]]] = None,
+                     families_unread: Optional[str] = None
                      ) -> Tuple[str, str]:
     """(text_to_send, outcome). THE HARD GATE.
 
@@ -70634,14 +74750,15 @@ def gate_plan_answer(text: str, records: List[dict], subject: str = "",
     # `sources` (plan_sources.source_of rows for the records' files): a file
     # name or set label the answer cites is a citation, not a figure.
     grounded, unsupported = plan_search.answer_is_grounded(
-        text, records, intent=intent, aliases=aliases, sources=sources, families=families)
+        text, records, intent=intent, aliases=aliases, sources=sources, families=families,
+        families_unread=families_unread)
     leaked = plan_search.contains_label(text, records)
     if grounded and not leaked:
         return text, "grounded"
     logger.warning(
         "plan answer failed the gate: unsupported=%s labels=%s subject=%r text=%r",
         unsupported[:6], leaked[:3], subject[:40], (text or "")[:200])
-    return plan_search.render_records(records, subject), (
+    return plan_search.render_records(records, subject, sources=sources), (
         "ungrounded" if not grounded else "label_leak")
 
 
@@ -70691,10 +74808,19 @@ async def gate_and_warrant(
     # A FAMILY'S COUNT IS THE COUNT RULE'S UNDER EVERY INTENT (ruling 51):
     # the project's families, so a plural names its family whatever this
     # search returned. Not for a count, which is the count rule already.
-    families = (await plan_count_families(project_id)
-                if project_id and (intent or "").strip().lower() != "count" else None)
+    # A FAILED READ REFUSES THE COUNT (ruling 83): never the families in hand.
+    families: Optional[Dict[str, List[str]]] = None
+    families_unread: Optional[str] = None
+    if project_id and (intent or "").strip().lower() != "count":
+        try:
+            families = await plan_count_families(project_id)
+        except Exception as e:
+            families_unread = f"{type(e).__name__} {e!r}"[:200]
+            logger.warning("count families unread for %s - every count is refused: %r",
+                           project_id, e)
     sent, outcome = gate_plan_answer(text, records, subject, intent=intent, sources=sources,
-                                     aliases=aliases, families=families)
+                                     aliases=aliases, families=families,
+                                     families_unread=families_unread)
     if not project_id:
         return sent, outcome
     # TRIGGERED ON `classify_reply`, THE SAME INSTRUMENT THE BENCHMARK COUNTS
@@ -70826,7 +74952,8 @@ async def _handle_plan_query(project_id: str, group_id: str, query: str,
     candidates: list = []
     if named:
         _stage["named"] = named
-        candidates = await _find_named_sheet(project_id, named)
+        candidates = await _find_named_sheet(
+            project_id, named, owner_set=plan_sources.asks_owner_set(route_text))
         _stage["candidates"] = len(candidates)
         if not candidates:
             await send_whatsapp_message(
@@ -70857,6 +74984,7 @@ async def _handle_plan_query(project_id: str, group_id: str, query: str,
             [str(x) for x in (spec.get("keywords") or [])]
             + [spec.get("floor") or "", spec.get("sheet_type") or ""]).strip()
         found = await search_plans(project_id, subject or route_text,
+                                   owner_set=plan_sources.asks_owner_set(route_text),
                                    discipline=spec.get("discipline") or "",
                                    floor=spec.get("floor") or "")
         _stage["records"] = len(found)
@@ -72280,13 +76408,17 @@ async def _sheet_index_lines(project_id: str) -> list:
             {"project_id": str(project_id), "sheet_number": {"$ne": None},
              "is_document": {"$ne": True},
              **_current_page_filter(live_ids)},
-            {"sheet_number": 1, "sheet_title": 1},
+            {"_id": 1, "sheet_number": 1, "sheet_title": 1},
         ).limit(_SHEET_INDEX_CAP + 1).to_list(_SHEET_INDEX_CAP + 1)
     except Exception as e:
         logger.warning(f"sheet index failed for {project_id}: {e}")
         return []
+    # One title per number: the filed set's, not the owner's (default track).
+    hidden = await _default_track_hidden_ids(str(project_id), live_ids, False)
     seen, out = set(), []
     for r in rows:
+        if str(r.get("_id")) in hidden:
+            continue
         sn = (r.get("sheet_number") or "").strip()
         if not sn or sn in seen:
             continue
@@ -73009,7 +77141,9 @@ async def _facts_tool(name: str, args: dict, *, company_id: str, project_id: str
     if name == "brief_status":
         if not in_dm:
             return "The brief is read in a direct message only."
-        ident = await _dm_assistant_identity(group_id)
+        # The person's account in THIS project's company (they may have one
+        # in several companies, all on this number).
+        ident = await _dm_identity_for_company(group_id, company_id)
         if not ident or str(ident.get("company_id")) != str(company_id):
             return wa_security.BOT_SCOPE_REFUSAL
         return await _brief_status_for(str(ident["user_id"]), args.get("date"), now)
@@ -73040,7 +77174,9 @@ async def _dispatch_agent_tool(
             # DM only, as the person writing: an admin's every job, a PM's own.
             if not group_id or str(group_id).endswith("@g.us"):
                 return "The subs list is read in a direct message only."
-            ident = await _dm_assistant_identity(group_id)
+            # As their account in THIS project's company (one person may
+            # hold one in several companies, all on this number).
+            ident = await _dm_identity_for_company(group_id, company_id)
             if not ident or str(ident.get("company_id")) != str(company_id):
                 return wa_security.BOT_SCOPE_REFUSAL
             # The job agent answers about ITS job: the tools see that job only.
@@ -73101,6 +77237,7 @@ async def _dispatch_agent_tool(
             interp: dict = {}
             found = await search_plans(
                 project_id, subject, also=also, attribute=attribute,
+                owner_set=plan_sources.asks_owner_set(user_body, subject),
                 intent=args.get("intent") or "",
                 discipline=args.get("discipline") or "",
                 floor=args.get("floor") or "",
@@ -73117,7 +77254,7 @@ async def _dispatch_agent_tool(
                 f"search_plans subject={subject[:40]!r} intent={args.get('intent')!r} "
                 f"hits={len(found)} top={[r.get('tier') for r in found[:3]]} "
                 f"levels={interp.get('level_mapping') or []}")
-            sources = await _plan_file_sources(project_id, [r.get("file_id") for r in found])
+            sources = await _plan_file_sources(project_id, _record_file_ids(found))
             return _render_records_for_model(found, subject, sources, interp=interp)
         if name == "who_on_site":
             return await _handle_who_on_site(
@@ -73197,6 +77334,7 @@ async def _dispatch_agent_tool(
                 return f"(Plan search initiated for '{synth[:60]}'. Sending the matching sheet image.)"
             found = await search_plans(
                 project_id, question,
+                owner_set=plan_sources.asks_owner_set(user_body, question),
                 discipline=args.get("discipline") or "",
                 floor=args.get("floor") or "",
                 sheet_number=sheet_number)
@@ -73209,7 +77347,7 @@ async def _dispatch_agent_tool(
             logger.info(
                 f"query_plan answered from records subject={question[:40]!r} "
                 f"hits={len(found)} (sheet image sent separately)")
-            sources = await _plan_file_sources(project_id, [r.get("file_id") for r in found])
+            sources = await _plan_file_sources(project_id, _record_file_ids(found))
             return ("(The sheet image is on its way to the group.)\n"
                     + _render_records_for_model(found, question, sources))
         if name == "start_permit_renewal":
@@ -77894,6 +82032,10 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
     """Background task to process an inbound WhatsApp message.
     `received_at`: wall seconds the webhook got it (the task may start later)."""
     started = _time.time()
+    # Sends that go after this message's own answer (an open question of
+    # ours, said again once: _dm_remind_once).
+    after: list = []
+    after_tok = _DM_AFTER.set(after)
     try:
         parsed = parse_inbound_message(payload, vendor=WHATSAPP_VENDOR)
         try:
@@ -78565,7 +82707,11 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
                     # The retired "owner" is gone from the tuple; the operator
                     # is admitted by `is_company_admin` on the user document,
                     # because his role string is still the retired one.
-                    contact = await _find_whatsapp_contact(sender)
+                    # THIS group's company only: the same phone can be a
+                    # contact in several companies, and the first row found
+                    # (another company's) refused an admin of this one.
+                    contact = await _find_whatsapp_contact(
+                        sender, company_id=msg_company_id)
                     sender_role = None
                     user_doc = None
                     if contact and contact.get("user_id"):
@@ -78726,6 +82872,20 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
                 await _handle_dm_contact(dm_chat,
                                          parsed.get("message_id_serialized"))
                 return
+            # YES / NO to "Reply YES to connect …" (START listed accounts in
+            # several companies), and the same question for an account added
+            # on the number since: asked on the next message, which is held
+            # and answered after the reply.
+            accounts = await _dm_accounts_turn(dm_chat, parsed)
+            if accounts is not None:
+                if not accounts.get("continue_with"):
+                    return
+                parsed = dict(parsed, body=accounts["continue_with"])
+            # The number to "Q3 is open on more than one job. Which one?"
+            # (two of the person's companies each asked a Q3). Before "1" /
+            # "2" is read as a GC answer: it is the question asked last.
+            if await _handle_set_question_pick(dm_chat, parsed.get("body")):
+                return
             # "1" / "2" to an open GC group question from Levelog. Anything
             # else, or no open question for this person, carries on below.
             answer = wa_gc.parse_confirm_reply(parsed.get("body"))
@@ -78746,7 +82906,12 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
         # not opted in — gets the same one line and no data. The old path
         # looked the sender's digits up in whatsapp_contacts, which a @lid
         # sender never matched, checked no role, and picked one project.
-        ident = await _dm_assistant_identity(dm_chat)
+        # ONE PERSON, SEVERAL COMPANIES: every account the number is
+        # connected for, each a one-company identity; which one a message is
+        # for is decided below (_dm_route_accounts), once its words are known.
+        person = await _dm_identities(dm_chat)
+        ident = person[0] if person else None
+        multi = len(person) > 1
         if ident is None:
             # A punch list DM'd to a sub: their "done P-588-1" is answered
             # here, only for an open item sent to THIS number (Codex review
@@ -78763,8 +82928,10 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
         # Opted in but never welcomed (START before the welcome existed):
         # welcomed now, once, and their message is still answered below.
         await _dm_welcome(ident["user"], dm_chat, "dm_welcomed")
-        # The DM brain answers this person (everyone, unless dm_brain_off).
-        dm_brain_on = await _dm_brain_on(ident)
+        # The DM brain answers this person (everyone, unless dm_brain_off) --
+        # with accounts in several companies, only when it is on for each.
+        dm_brain_on = (all([await _dm_brain_on(a) for a in person]) if multi
+                       else await _dm_brain_on(ident))
 
         # Transcribe audio if present.
         # Phase F1: voice notes go through the orchestration module
@@ -78825,7 +82992,7 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
                     try:
                         await db.whatsapp_voice_events.insert_one({
                             "message_id": voice_message_id,
-                            "company_id": str(ident.get("company_id") or "") or None,
+                            "company_id": None if multi else (str(ident.get("company_id") or "") or None),
                             "where":      "dm",
                             "message_id_serialized": parsed.get("message_id_serialized") or "",
                             "user_id":    str((ident.get("user") or {}).get("_id") or "") or None,
@@ -78886,7 +83053,8 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
                         "message_id":         voice_message_id,
                         # The Voice log lists a DM note under its company and,
                         # once answered, the job it was about (project_id).
-                        "company_id":         str(ident.get("company_id") or "") or None,
+                        # Several companies: stamped once the note is routed.
+                        "company_id":         None if multi else (str(ident.get("company_id") or "") or None),
                         "where":              "dm",
                         "message_id_serialized": parsed.get("message_id_serialized") or "",
                         "user_id":            str((ident.get("user") or {}).get("_id") or "") or None,
@@ -78954,32 +83122,75 @@ async def _process_whatsapp_message(payload: dict, voice_attempt: int = 0,
                             "english": body, "lang": vresult.language_detected,
                             "confidence": vresult.confidence}
 
-        # A walkthrough (punch list) turn: photos, their words, the draft,
-        # edits, assigning, the due day, send; and punch questions / "P23 ok".
-        if parsed.get("has_image") or body:
-            try:
-                if await _punch_dm_turn(ident, dm_chat, parsed, body or "", voice=dm_voice,
-                                        brain=dm_brain_on):
-                    return
-            except Exception as e:
-                logger.warning(f"[punch] dm turn failed: {type(e).__name__}")
-
-        if not body:
+        if not (parsed.get("has_image") or body):
             return
+        # Which account this message is for: one company's (everything below
+        # then acts for that company only), or -- the brain only -- a read
+        # across all of the person's companies; or a numbered "Which
+        # company?" was asked and the message is held.
+        cross = False
+        if multi:
+            routed = await _dm_route_accounts(person, dm_chat, body or "", brain=dm_brain_on,
+                                              has_image=bool(parsed.get("has_image")))
+            if routed is None:
+                return
+            body = routed["body"]
+            cross = routed["ident"] is None
+            if not cross:
+                ident = routed["ident"]
+                if parsed.get("has_audio") and parsed.get("message_id"):
+                    try:
+                        await db.whatsapp_voice_events.update_one(
+                            {"message_id": parsed["message_id"], "where": "dm"},
+                            {"$set": {"company_id": str(ident.get("company_id"))}})
+                    except Exception as e:
+                        logger.warning(f"[voice] dm company stamp failed: {type(e).__name__}")
+            turn = _dm_enter(routed["ident"], routed["scope"], True)
+        else:
+            turn = _dm_enter(ident, str(ident.get("company_id")), False)
+        try:
+            # A walkthrough (punch list) turn: photos, their words, the draft,
+            # edits, assigning, the due day, send; and punch questions / "P23 ok".
+            # A walk is one company's: never started from a read across them.
+            if (parsed.get("has_image") or body) and not cross:
+                try:
+                    if await _punch_dm_turn(ident, dm_chat, parsed, body or "", voice=dm_voice,
+                                            brain=dm_brain_on):
+                        return
+                except Exception as e:
+                    logger.warning(f"[punch] dm turn failed: {type(e).__name__}")
 
-        # A voice note's answer starts with what was heard, so a misheard
-        # question is visible (it replaces the old "Reply CORRECT" cue,
-        # which confirmed a write this assistant no longer makes).
-        await _dm_assistant_reply(
-            ident, dm_chat, body, parsed.get("message_id_serialized") or "", brain=dm_brain_on,
-            heard=body if parsed.get("has_audio") else None,
-            quoted={"body": parsed.get("quoted_body") or "",
-                    "type": parsed.get("quoted_type") or "",
-                    "from_bot": bool(parsed.get("quoted_from_me"))}
-            if (parsed.get("quoted_body") or "").strip() or parsed.get("quoted_type") else None)
+            if not body:
+                return
+
+            # A voice note's answer starts with what was heard, so a misheard
+            # question is visible (it replaces the old "Reply CORRECT" cue,
+            # which confirmed a write this assistant no longer makes).
+            # "mute B… <reason>" / "unmute B…": an admin's brief command,
+            # in code - one company's, so never from a read across them.
+            if not cross and await _brief_mute_turn(ident, dm_chat, body):
+                return
+
+            await _dm_assistant_reply(
+                ident, dm_chat, body, parsed.get("message_id_serialized") or "", brain=dm_brain_on,
+                heard=body if parsed.get("has_audio") else None,
+                quoted={"body": parsed.get("quoted_body") or "",
+                        "type": parsed.get("quoted_type") or "",
+                        "from_bot": bool(parsed.get("quoted_from_me"))}
+                if (parsed.get("quoted_body") or "").strip() or parsed.get("quoted_type") else None,
+                person=person if cross else None)
+        finally:
+            _dm_leave(turn)
 
     except Exception as e:
         logger.error(f"WhatsApp message processing error: {e}", exc_info=True)
+    finally:
+        for send in after:
+            try:
+                await send()
+            except Exception as e:
+                logger.warning(f"[wa-dm] after-send failed: {type(e).__name__}")
+        _DM_AFTER.reset(after_tok)
 
 
 # ---------- group link handler ----------
@@ -80391,15 +84602,15 @@ async def whatsapp_me(current_user=Depends(get_current_user)):
     if status == "active" and row and row.get("phone") not in [
             wa_dm.phone_digits(v) for v in _contact_phone_variants(phone)]:
         status = "phone_changed"
-    # START's own rule: any OTHER live account on this number and it opts
-    # nobody in. Asked even when already connected: profile edits enforce
-    # phone uniqueness only within a company, so another company's account
-    # can take the number later, and from then on a STOP/START or a reply
-    # from this phone cannot be attributed to this user.
+    # START's own rule: another live account on this number IN THIS COMPANY
+    # and it opts nobody in. An account in ANOTHER company on the same number
+    # is the same person (Roy, 2026-11-06): START lists both and they confirm
+    # once, so it is not "shared". Asked even when already connected: an
+    # admin can give the number to a second account of the company later.
     phone_shared = False
     if eligible and has_phone:
-        phone_shared = any(str(u.get("_id")) != uid
-                           for u in await _find_users_by_phone(digits))
+        phone_shared = any(str(u.get("_id")) != uid for u in await _find_users_by_phone(
+            digits, company_id=current_user.get("company_id")))
     bot = _wa_bot_digits()
     state = wa_dm.connect_state(
         eligible=eligible, bot_configured=bool(bot), has_phone=has_phone,
@@ -83388,6 +87599,12 @@ class PlanSetAnswer(BaseModel):
         return self
 
 
+class PlanSetAmend(PlanSetAnswer):
+    """An amendment: the new answer (as PlanSetAnswer) and WHY - kept with the
+    old answer on the question's history."""
+    reason: str = Field(min_length=3, max_length=500)
+
+
 @api_router.get("/projects/{project_id}/plan-set-questions",
                 dependencies=[Depends(require_approved), Depends(require_project_admin_access)])
 async def list_plan_set_questions(project_id: str, current_user=Depends(get_admin_user)):
@@ -83418,6 +87635,8 @@ async def list_plan_set_questions(project_id: str, current_user=Depends(get_admi
             "answer": d.get("answer"), "answered_by": d.get("answered_by"),
             "answered_by_name": d.get("answered_by_name"), "answered_at": d.get("answered_at"),
             "answered_via": d.get("answered_via"), "replacements": d.get("replacements"),
+            "history": d.get("history") or [], "amended_at": d.get("amended_at"),
+            "amended_reason": d.get("amended_reason"),
             "created_at": d.get("created_at"), "last_seen_at": d.get("last_seen_at")})
     return {"questions": out}
 
@@ -83465,6 +87684,37 @@ async def answer_plan_set_question(project_id: str, question_id: str, body: Plan
             "replacements": doc.get("replacements"), "applies": "on the next glyph pass"}
 
 
+@api_router.post("/projects/{project_id}/plan-set-questions/{question_id}/amend",
+                 dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def amend_plan_set_question(project_id: str, question_id: str, body: PlanSetAmend,
+                                  current_user=Depends(get_admin_user)):
+    """Change the answer of an ANSWERED drawing-set question (company admin
+    only, never the platform operator, never a WhatsApp reply): the new answer
+    as in .../answer, plus a `reason`. The old answer stays on the question's
+    `history`; 409 when the question is not answered; 422 when the new
+    replacements do not check out (nothing is stored). Audit-logged
+    (plan_set_question_amended); applied on the next glyph pass."""
+    if is_platform_operator(current_user):
+        raise HTTPException(status_code=403,
+                            detail="the platform operator does not answer a project's "
+                                   "drawing-set questions; its PM or company admin does")
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    try:
+        doc = await _amend_set_answer(
+            str(project_id), question_id, body.answer, who, reason=body.reason,
+            name=(current_user or {}).get("full_name") or (current_user or {}).get("name"),
+            replacements=[r.model_dump() for r in body.replacements] if body.replacements else None)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if doc is None:
+        raise HTTPException(status_code=409,
+                            detail="no answered drawing-set question with that id on this project "
+                                   "(an open one is answered, not amended)")
+    return {"id": str(doc.get("_id")), "status": doc.get("status"), "answer": doc.get("answer"),
+            "replacements": doc.get("replacements"), "history": doc.get("history"),
+            "applies": "on the next glyph pass"}
+
+
 @api_router.get("/projects/{project_id}/takeoff.xlsx",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_admin_user)):
@@ -83497,7 +87747,7 @@ async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_adm
                                     item_name=f"{ln.item} {ln.tag}".strip(),
                                     scope=" ".join(x for x in (ln.scope, ln.level) if x),
                                     track=ln.set_label, reason=ln.reason,
-                                    sheets=[s for s in ln.sheets.split(", ") if s])
+                                    sheets=_tx.sheet_numbers(ln.sheets))
     now = datetime.now(timezone.utc)
     name = str((project or {}).get("name") or "project")
     content = await asyncio.to_thread(_tx.write, takeoff, project_name=name,
@@ -85637,9 +89887,11 @@ async def startup_event():
     # SECOND index beside it, or trips an IndexOptionsConflict that makes the
     # helper drop a live uniqueness constraint and rebuild it. Passing the
     # default name makes this a no-op against every existing deployment.
-    await _ensure_index_resilient(
-        db.users, keys=[("email", 1)], name="email_1", unique=True,
-    )
+    # users.email IS UNIQUE PER COMPANY NOW, not globally (Roy, 2026-11-06).
+    # This was `email_1` unique; run_user_email_index_migration builds
+    # (company_id, email) unique first and only then relaxes `email_1` to a
+    # plain index under the same name. Read its docstring before touching it.
+    await run_user_email_index_migration()
     await _ensure_index_resilient(
         db.workers, keys=[("phone", 1)], name="phone_1",
         unique=True, sparse=True,
@@ -86362,6 +90614,16 @@ async def startup_event():
         nightly_dob_scan,
         IntervalTrigger(minutes=15),
         id='dob_nightly_scan',
+        replace_existing=True,
+    )
+
+    # BIS complaint watch: the same-day complaint source (bis_complaint_watch_tick).
+    # Registered always; the tick returns at once unless BIS_COMPLAINT_WATCH_MODE
+    # is "shadow" or "live", so turning it on is an env change, not a deploy.
+    scheduler.add_job(
+        bis_complaint_watch_tick,
+        IntervalTrigger(minutes=10),
+        id='bis_complaint_watch',
         replace_existing=True,
     )
 
@@ -87324,6 +91586,18 @@ async def startup_event():
     logger.info("💬 WhatsApp daily summary scheduled (every 30 min, per-group config)")
     logger.info("✅ WhatsApp checklist extraction scheduled (every 30 min, per-group config)")
 
+    # A "Which company?" (or other held) question unanswered for 24 hours:
+    # the person is told what was not saved (Roy, 2026-11-06).
+    scheduler.add_job(
+        _dm_held_sweep_job,
+        IntervalTrigger(minutes=HELD_SWEEP_MINUTES),
+        id='whatsapp_dm_held_sweep',
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=2),
+    )
+
     # WaAPI disconnect monitor — one reading per 15 min across replicas
     # (leased like every job), operator emailed once per incident.
     scheduler.add_job(
@@ -87505,6 +91779,17 @@ async def startup_event():
     )
     # Filing-time photo pipeline: every unjudged photo of a recent filed daily log
     # is judged once and the verdict stored, so reports are instant. Every 20 min.
+    # Every daily-log photo described once, so it can be searched by what it
+    # shows (WhatsApp find_photos / send_photos).
+    scheduler.add_job(
+        _photo_index_job,
+        IntervalTrigger(minutes=PHOTO_INDEX_TICK_MINUTES),
+        id='photo_index',
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=7),
+    )
     scheduler.add_job(
         _photo_pipeline_job,
         IntervalTrigger(minutes=20),
@@ -87560,6 +91845,9 @@ async def startup_event():
     # new pending-by-default gate never locks out current accounts.
     await run_account_status_startup_migration()
     await run_pm_access_startup_migration()
+    # Operator ruling 2026-11-06: the operator is the DB flag only; convert the
+    # PLATFORM_OPERATOR_EMAILS bootstrap to the flag when unambiguous.
+    await run_operator_flag_startup_migration()
     
     # DOB collection indexes
     await db.dob_logs.create_index([("project_id", 1), ("detected_at", -1)])

@@ -67,6 +67,7 @@ import { chrome } from '../../src/styles/semanticColors';
 
 
 import SectionLabel from '../../src/components/SectionLabel';
+import { SoftBox } from '../../src/components/SoftPanel';
 import CardSheen from '../../src/components/CardSheen';
 // Icon mapping for dynamic logbook types from API
 const ICON_MAP = {
@@ -121,7 +122,9 @@ export default function LogBooksScreen() {
   // read ["admin", "owner"] on both sides; the role is retired and the
   // platform operator now arrives on the flag instead, here and there.
   const isAdminUser = isCompanyAdmin(user);
-  // A PM arrives from his project's Log Books tile with ?projectId= and reads.
+  // A PM arrives from his project's Log Books tile with ?projectId= and reads;
+  // so does an admin (ruling 2026-11-18: only the superintendent and the CP
+  // file). Either may add photographs to a filed log.
   const readOnly = readsLogbooksOnly(user);
   const { projectId: requestedProjectId } = useLocalSearchParams();
   const { isDark, colors } = useTheme();
@@ -130,6 +133,7 @@ export default function LogBooksScreen() {
   // the server names by code. Read here so the tile's explanation and the
   // refusal he would have met after signing are the SAME sentence.
   const tFinalize = useT('finalize');
+  const tLate = useT('lateArrivals');
   const insets = useSafeAreaInsets();
 
   const [loading, setLoading] = useState(true);
@@ -154,6 +158,9 @@ export default function LogBooksScreen() {
   // wrong instead of the generic "expired SST cards or workers with no trade
   // assigned" it used to print whatever the mix was. The reasons come from the
   // flagged endpoint's existing `flag_reasons` array — nothing new is stored.
+  // {late_workers, amendment_id} when workers checked in after today's daily
+  // log was signed; null otherwise.
+  const [lateArrivals, setLateArrivals] = useState(null);
   const [flagged, setFlagged] = useState({
     count: 0, projectId: null, expired: 0, unknown: 0, needsTrade: 0,
   });
@@ -319,6 +326,18 @@ export default function LogBooksScreen() {
 
   const fetchProjectData = async (projectId) => {
     try {
+      // FIRST, so the logs read below already includes the correction it may
+      // open. A failure costs only the card; nothing else waits on it.
+      if (!readOnly) {
+        const late = await logbooksAPI.syncLateArrivals(projectId).catch(() => null);
+        // Either half is worth a card: men waiting on a correction the CP must
+        // sign, or men already RECORDED on the signed log (nothing to sign).
+        const waiting = late && Array.isArray(late.late_workers) ? late.late_workers.length : 0;
+        const recorded = late && Array.isArray(late.recorded_workers) ? late.recorded_workers.length : 0;
+        setLateArrivals(waiting || recorded ? late : null);
+      } else {
+        setLateArrivals(null);
+      }
       const [logs, notifs, scaffoldInfo, reqLogbooks, catalog] = await Promise.all([
         logbooksAPI.getByProject(projectId, null, today).catch(() => []),
         logbooksAPI.getNotifications(projectId).catch(() => ({ missing_toolbox_talk: [], unsigned_orientations: 0, unaffirmed_logbooks: 0, unaffirmed_logbook_refs: [], stale_unsigned_logbooks: 0, stale_unsigned_logbook_refs: [], attestation_gaps: [] })),
@@ -735,8 +754,15 @@ export default function LogBooksScreen() {
         // by acquiring a rule, not by this predicate weakening. A sixth type
         // added as_needed with no rule is still silent, still null, still
         // visible.
+        // ...BUT NEVER WHILE AN ORIENTATION IS WAITING FOR THE CP'S SIGNATURE.
+        // A worker counts as oriented once the orientation happened, signed or
+        // not, so the period row says satisfied while his entry is still a
+        // draft -- and a draft never reaches the site tablet or the filed
+        // record. Hiding the row then left nothing on the CP's home telling
+        // him there was anything to sign.
         .filter((t) => !(t.frequency === 'as_needed'
-          && periodSatisfied(periods, t.key) === true));
+          && periodSatisfied(periods, t.key) === true
+          && !((notifications?.unsigned_orientations || 0) > 0)));
     }
 
     // Nothing from the server yet (first paint, or offline). Local filtering,
@@ -929,8 +955,11 @@ export default function LogBooksScreen() {
                 LOGBOOK_TYPE_REGISTRY, so a fifth conditional type appears here
                 on its own. Was a single hardcoded scaffold row. */}
             {/* The site switches are the CP's and the office's to set; a
-                read-only viewer sees what is on through the tiles below. */}
-            {!readOnly && selectedProject && activations.length > 0 && (
+                read-only viewer sees what is on through the tiles below.
+                AN ADMIN READS LOGS AND STILL SETS THE SWITCHES: turning a log
+                type on is configuring the job, not filling a log in, so
+                `isAdminUser` (admin, or a "Same as admin" PM) keeps them. */}
+            {(!readOnly || isAdminUser) && selectedProject && activations.length > 0 && (
               <>
                 <View style={styles.heroDivider} />
                 <Text style={styles.toggleGroupTitle}>On site today</Text>
@@ -1203,15 +1232,53 @@ export default function LogBooksScreen() {
             </Pressable>
           )}
 
+          {/* LATE ARRIVALS, two cases (backend/lib/late_arrivals.py).
+              A crew the signed Daily Jobsite Log has NO card for opens a
+              correction, and this is the one tap left: open it, check it,
+              sign it. A man whose crew IS on the log is already RECORDED on the
+              signed log as arrived-after-signing, and that card only says so --
+              it has nothing to tap because there is nothing to sign. */}
+          {lateArrivals && (lateArrivals.late_workers || []).length > 0 && (
+            <GlassCard onPress={() => handleOpenLog('daily_jobsite')} style={styles.notifCard}>
+              <View style={styles.notifHeader}>
+                <AlertTriangle size={16} strokeWidth={1.5} color={semantic.attention} />
+                <Text style={styles.notifTitle}>
+                  {lateArrivals.late_workers.length === 1
+                    ? tLate('correctionTitleOne')
+                    : tLate('correctionTitle').replace('{n}', String(lateArrivals.late_workers.length))}
+                </Text>
+              </View>
+              <Text style={styles.notifWorker}>
+                {tLate('correctionBody').replace(
+                  '{crews}',
+                  [...new Set(lateArrivals.late_workers.map((w) => w.company).filter(Boolean))].join(', ') || tLate('newCrews'),
+                )}
+              </Text>
+            </GlassCard>
+          )}
+          {lateArrivals && (lateArrivals.late_workers || []).length === 0
+            && (lateArrivals.recorded_workers || []).length > 0 && (
+            <GlassCard style={styles.notifCard}>
+              <View style={styles.notifHeader}>
+                <Text style={styles.notifTitle}>
+                  {lateArrivals.recorded_workers.length === 1
+                    ? tLate('recordedTitleOne')
+                    : tLate('recordedTitle').replace('{n}', String(lateArrivals.recorded_workers.length))}
+                </Text>
+              </View>
+              <Text style={styles.notifWorker}>{tLate('recordedBody')}</Text>
+            </GlassCard>
+          )}
+
           {/* Check-in review entry point. Lives here because /logbooks/* is
               the only area a CP is allowed on (see the guard in _layout.jsx),
               so this is how a CP reaches the approve / send-home decision
               from their own login. */}
           {flagged.count > 0 && (
-            <Pressable onPress={() => router.push(
+            <GlassCard onPress={() => router.push(
               flagged.projectId ? `/logbooks/review?projectId=${flagged.projectId}` : '/logbooks/review'
-            )}>
-              <GlassCard style={styles.notifCard}>
+            )}
+  style={styles.notifCard}>
                 <View style={styles.notifHeader}>
                   <ShieldAlert size={16} strokeWidth={1.5} color={semantic.attention} />
                   <Text style={styles.notifTitle}>Check-In Review</Text>
@@ -1220,7 +1287,6 @@ export default function LogBooksScreen() {
                   {flagged.count} check-in{flagged.count > 1 ? 's' : ''} to review — {flaggedReasonSummary(flagged)}
                 </Text>
               </GlassCard>
-            </Pressable>
           )}
 
           {/* Log book cards */}
@@ -1290,17 +1356,15 @@ export default function LogBooksScreen() {
                     : (!notHis || status === 'submitted');
                   return (
                     <React.Fragment key={logType.key}>
-                    <Pressable
+                    <SoftBox
+                      kind="card"
                       onPress={() => handleOpenLog(logType.key)}
                       accessibilityRole="button"
                       accessibilityLabel={whoseLine
                         ? `${openable ? 'Open ' : ''}${logType.label} — ${whoseLine}`
                         : `Open ${logType.label}`}
-                      style={({ pressed }) => [styles.logCard, pressed && styles.logCardPressed]}
+                      contentStyle={styles.logCard}
                     >
-{({ hovered, pressed }) => (
-<>
-<CardSheen radius={borderRadius.xl} active={!!(hovered || pressed)} intro />
                       <View style={[styles.logIcon, { backgroundColor: logType.bg || (logType.color + '26') }]}>
                         <Icon size={22} strokeWidth={1.5} color={logType.color} />
                       </View>
@@ -1324,8 +1388,7 @@ export default function LogBooksScreen() {
                           <Lock size={16} strokeWidth={1.5} color={colors.text.muted} />
                         )}
                       </View>
-                    </>)}
-</Pressable>
+                    </SoftBox>
                     {/* A SECOND ROW, NOT A BUTTON INSIDE THE FIRST.
                         Every other route on this screen goes to the editor,
                         and this is the one that does not — so it is its own
@@ -1351,13 +1414,12 @@ export default function LogBooksScreen() {
               )}
 
               {toolboxDoneThisWeek && (
-                <Pressable
+                <SoftBox
+                  kind="card"
                   onPress={() => handleOpenLog('toolbox_talk')}
-                  style={({ pressed }) => [styles.logCard, styles.logCardDone, pressed && styles.logCardPressed]}
+                  style={styles.logCardDone}
+                  contentStyle={styles.logCard}
                 >
-{({ hovered, pressed }) => (
-<>
-<CardSheen radius={borderRadius.xl} active={!!(hovered || pressed)} intro />
                   <View style={[styles.logIcon, { backgroundColor: withAlpha(colors.primary, 0.15) }]}>
                     <BookOpen size={22} strokeWidth={1.5} color={colors.primary} />
                   </View>
@@ -1369,8 +1431,7 @@ export default function LogBooksScreen() {
                     <StatusBadge status="submitted" />
                     <ChevronRight size={16} strokeWidth={1.5} color={colors.text.muted} />
                   </View>
-                </>)}
-</Pressable>
+                </SoftBox>
               )}
             </View>
           )}
@@ -1551,9 +1612,6 @@ function buildStyles(colors, isDark) {
 
     logCard: {
       flexDirection: 'row', alignItems: 'center',
-      backgroundColor: colors.glass.background,
-      borderRadius: borderRadius.xl,
-      borderWidth: 1, borderColor: colors.glass.border,
       padding: spacing.md, gap: spacing.md,
     },
     logCardDone: { opacity: 0.5 },

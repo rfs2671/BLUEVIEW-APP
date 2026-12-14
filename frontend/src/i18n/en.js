@@ -429,7 +429,15 @@ export default {
     chipsSuggested: 'Suggested from yesterday',
     chipsAlwaysAvailable: 'Always available',
     chipsCatalog: 'All activities',
-    chipsSearchPlaceholder: 'Search every activity…',
+    chipsSearchPlaceholder: 'Search all work — sheetrock, taping, paint…',
+    // MORE WORK, ANY TRADE: one company frames, hangs sheetrock, tapes and
+    // paints, and its roster may list only one of those (operator,
+    // 2026-11-18). This namespace is English-only by rule (EN_ONLY_NAMESPACES
+    // in i18n.test.cjs -- a logbook is an English record), so the two
+    // controls a Spanish-speaking CP must find carry both languages in the
+    // one string. The record they write is the English chip label.
+    chipsMoreWork: 'More work / Más trabajos',
+    chipsMoreWorkPick: 'Which trade? / ¿Qué oficio?',
     chipsSearchNone: 'Nothing matches — use Other and type it.',
     // Shown when a crew's four come from its TRADE rather than from the
     // sequence. Most trades' activities carry no edges in the graph, so a
@@ -2050,6 +2058,16 @@ export default {
   // ── Download button (Plans & Files) and the web viewer's open-in-browser ──
   // Keys named by fileDownloadPlan.signedUrlErrorKey and fileDownload.js's
   // error codes are looked up by those names; keep them in step.
+  multiUpload: {
+    uploadingTitle: 'Uploading',
+    uploadingMany: 'Uploading {n} files...',
+    uploadedTitle: 'Uploaded',
+    uploadedAll: '{n} files uploaded',
+    someFailedTitle: 'Some files did not upload',
+    someFailedBody: '{ok} of {n} uploaded. Not uploaded: {names}',
+    photosAddedTitle: 'Photos added',
+    photosAddedBody: '{n} photos added',
+  },
   fileDownload: {
     downloading: 'Downloading',
     progress: '{pct}% of {total} MB',
@@ -2065,6 +2083,17 @@ export default {
     shareUnavailable: 'This device has no share option for files.',
     offlineTitle: 'Not available offline',
     offlineBody: 'This file is not saved on this device. Reconnect and try again.',
+    // Android saves into Downloads; iPhone's button says Save (share sheet).
+    savedTitle: 'Saved to Downloads',
+    savedBody: '{name} is in {folder}.',
+    notSavedTitle: 'Not saved',
+    noFolder: 'Choose a folder in Downloads to save files there.',
+    saveFailed: 'Could not save to Downloads. Use the share options instead.',
+    pickTitle: 'Choose where to save',
+    pickBody: 'Android asks once. Downloads opens next: create or pick a folder (for example "LeveLog") and tap "Use this folder". Files are saved there from now on.',
+    pickGo: 'Continue',
+    saveLabel: 'Save',
+    downloadLabel: 'Download',
   },
 
   // ── app/projects/[id]/schedule.jsx — import and confirm the project schedule ─
@@ -2188,6 +2217,22 @@ export default {
     unverified: 'Waiver not verified: {list}',
   },
 
+  // ── app/project/[id]/dob-logs.jsx — how fresh the complaint list is ──────
+  // 546 Saratoga, 2026-11-10: two DOB safety complaints were on BIS while this
+  // screen's Complaints tab said "No records of this type". NYC Open Data is a
+  // daily extract; the line says what was checked and when.
+  dobFreshness: {
+    live: 'Complaints checked on DOB BIS {ago}.',
+    notLive: 'Not checked on DOB BIS recently. NYC Open Data updates once a day, so a complaint filed today may not show here until tomorrow afternoon.',
+    failed: 'The last DOB BIS check failed ({error}).',
+    // Shadow mode reads BIS but adds nothing to this list yet: never "none".
+    shadow: 'DOB BIS is being checked in a trial mode that does not add records here yet. NYC Open Data updates once a day, so a complaint filed today may not show here until tomorrow afternoon.',
+    openData: 'NYC Open Data read {ago}.',
+    justNow: 'just now',
+    minutes: '{n} min ago',
+    hours: '{n} h ago',
+  },
+
   // ── app/project/[id]/dob-logs.jsx — the DOT tab (DOT Phase 1 B) ──────────
   // src/components/DotCompliancePanel.jsx. Setup (frontages + permittee
   // names), "needs confirmation" (another permittee on the block), and the
@@ -2272,5 +2317,60 @@ export default {
     matchedByPermit: 'Matched by permit {permit}',
     matchedByBlock: 'Matched by your block',
     lag: 'DOT publishes permits within a day, summonses in about 3 days, inspections monthly.',
+  },
+
+  // ── app/login.jsx — the company picker ─────────────────────────────────
+  //
+  // One email may hold one account per company (2026-11-06). When the
+  // password opens more than one, the login screen asks which company.
+  loginPicker: {
+    title: 'Choose a company',
+    hint: 'This email has an account in more than one company. Pick the one to sign in to.',
+    noCompany: 'No company yet (new signup)',
+    back: 'Use a different email',
+    failed: 'Sign-in did not finish. Try again.',
+    failedTitle: 'Sign-in failed',
+    sessionExpired: 'Your session expired. Sign in again: anything you had not sent yet is still on this phone and will send.',
+    role_admin: 'Admin',
+    role_pm: 'Project manager',
+    role_cp: 'Competent person',
+    role_superintendent: 'Superintendent',
+    role_demo: 'Demo account',
+  },
+
+  // ── Log out with writes still on the device (src/hooks/useLogoutConfirm) ──
+  //
+  // Shown only when a logout's drain could not send everything (offline, or
+  // the server refused some). What is left is DELETED at logout, so it never
+  // replays under the next account to sign in on this device; the copy says
+  // so plainly. {n} is the count of queued writes.
+  logout: {
+    unsentTitle: 'Unsent changes',
+    unsentBody: "{n} changes haven't been sent and will be deleted if you log out.",
+    unsentBodyOne: "1 change hasn't been sent and will be deleted if you log out.",
+    logOutAnyway: 'Log out anyway',
+    cancel: 'Cancel',
+  },
+
+  // ── app/admin/users.jsx — Add user found a removed account and restored it ─
+  adminUserReadd: {
+    title: 'Account restored',
+    body: 'This person had a removed account in your company. It is back, with the role and details you entered and its history kept.',
+  },
+
+  // ── Workers who check in after the Daily Jobsite Log is signed ────────────
+  // (backend/lib/late_arrivals.py, ruling 2026-11-18.) A man whose crew is on
+  // the log is RECORDED on it; a crew with no card opens a correction.
+  lateArrivals: {
+    recordedTitle: '{n} arrived after the log was signed',
+    recordedTitleOne: '1 arrived after the log was signed',
+    recordedBody: "They work for crews already on today's Daily Jobsite Log, so nothing needs to be signed again. They are listed on the signed log as arrived after signing.",
+    correctionTitle: '{n} workers arrived after the Daily Jobsite Log was signed',
+    correctionTitleOne: '1 worker arrived after the Daily Jobsite Log was signed',
+    correctionBody: "{crews} added to a correction of today's log. Tap to review and sign it.",
+    newCrews: 'New crews',
+    sectionTitle: 'Arrived after signing',
+    sectionNote: 'Checked in at the gate after this log was signed. Not part of what was attested to at signing.',
+    checkedIn: 'Checked in',
   },
 };

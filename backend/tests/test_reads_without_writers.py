@@ -60,8 +60,26 @@ BASELINE = {
     # is retired.
     ("card_fraud_flags", "acknowledged_at"),
     ("daily_panels", "project_id"),
+    # complaint_source: written by three row BUILDERS whose dicts are returned
+    # and inserted later (_build_311_doc "311", _extract_complaint_fields
+    # "DOB Complaint" / "311 Complaint", _bis_row_to_dob_log "DOB Complaint"),
+    # so the sweep sees no writer. Production 2026-11-10: 169 rows "311", 68
+    # "DOB Complaint", none missing. The assistant filters on it so the
+    # database, not a row limit, drops 311 rows. NOT LEFT AT A NOTE:
+    # test_bis_watch_review3.TheComplaintSourceWriters calls all three builders.
+    ("dob_logs", "complaint_source"),
     ("dob_logs", "complaint_date"),
     ("dob_logs", "expiration_date"),
+    # dob_logs.job_number: written by _extract_permit_fields, which RETURNS a
+    # dict (fields["job_number"] = ...) that the DOB sync merges into each
+    # permit row -- a returned dict, so the sweep sees no writer (the same
+    # writer as expiration_date above). Read by the brief's "mute B<permit>"
+    # command to check the permit is on one of the company's jobs (2026-11-11).
+    # PROVEN, not assumed: tests/test_permit_job_number_is_written.py runs every
+    # permit dataset _query_dob_apis polls through the real sync and asserts
+    # the stored row's job_number; scripts/permit_job_numbers.py counts what
+    # production rows hold.
+    ("dob_logs", "job_number"),
     ("document_page_index", "file_hash"),
     ("document_page_index", "file_id"),
     ("document_page_index", "index_version"),
@@ -116,16 +134,14 @@ BASELINE = {
     ("socrata_permits_historical", "bin"),
     ("socrata_permits_historical", "filing_reason"),
     ("socrata_permits_historical", "issued_date"),
-    # THE ONE CANDIDATE THAT IS UNWRITABLE ON PURPOSE. The two notification
-    # recipient queries select `{"is_platform_operator": True}` (2026-09-17,
-    # with the retirement of role "owner"), and NOTHING in this codebase
-    # writes it -- deliberately. It is the platform-operator trust anchor: it
-    # appears in NO field allow-list (ALLOWED_USER_FIELDS / _SUB_ / _WORKER_ /
-    # _FIELDS all drop it, which test_flag_is_in_no_allowlist asserts), so no
-    # API path can set it. A human sets it on the row, and the sweep is right
-    # that it will never find a writer. The day one appears is the day the
-    # anchor stops being one.
-    ("users", "is_platform_operator"),
+    # users.is_platform_operator LEFT THIS LIST on 2026-11-06 (operator
+    # ruling: the operator is the DB flag ONLY, never an email match). Its one
+    # writer is run_operator_flag_startup_migration, which converts the old
+    # PLATFORM_OPERATOR_EMAILS bootstrap to the flag once, only when exactly
+    # one live account holds the address -- an env var that needs a redeploy,
+    # not a request. It is still in NO field allow-list
+    # (test_flag_is_in_no_allowlist), so no API path can set it; a second
+    # writer is reviewed against test_operator_is_the_flag_only.py.
     # renewal_digest_opt_in LEFT THIS LIST with the roles work. It was the
     # filter on the company digest's opt-in cursor -- `{"role": {"$in": ["pm",
     # "cp"]}, "renewal_digest_opt_in": True}` -- and that cursor is gone: a CP

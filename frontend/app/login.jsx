@@ -1,17 +1,28 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Image, Platform } from 'react-native';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Image, Platform, AccessibilityInfo } from 'react-native';
+import Animated, { useSharedValue, useAnimatedStyle, withTiming, Easing } from 'react-native-reanimated';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Mail, Lock, Eye, EyeOff, ArrowRight } from 'lucide-react-native';
+import { Mail, Lock, ArrowRight, Building2 } from 'lucide-react-native';
 import AnimatedBackground from '../src/components/AnimatedBackground';
-import { GlassCard } from '../src/components/GlassCard';
-import GlassInput from '../src/components/GlassInput';
-import GlassButton from '../src/components/GlassButton';
+import { SoftField, SoftKey, PasswordToggle } from '../src/components/SoftSilicone';
 import { useToast } from '../src/components/Toast';
 import { useAuth } from '../src/context/AuthContext';
 import { spacing, borderRadius, typography } from '../src/styles/theme';
 import { semantic } from '../src/styles/semanticColors';
 import { useTheme } from '../src/context/ThemeContext';
+import { useT } from '../src/i18n';
+import { readLoginAnswer, companyLabel, roleLabel } from '../src/utils/loginChoice';
+import LogoEntrance from '../src/components/LogoEntrance';
+import { logoSource } from '../src/utils/logoSource';
+import { SOFT_LOGO } from '../src/components/softAssets';
+
+// THE ENTRANCE PLAYS ONCE PER APP LAUNCH. Coming back to this screen (signing out,
+// a session ending) shows the finished screen straight away.
+let entrancePlayed = false;
+
+// The logo forms at the middle of the screen at its normal size, then rises into place together with the login card.
+const HERO_SCALE = 1;
 
 // WHERE A ROLE LANDS AFTER LOGIN.
 //
@@ -36,7 +47,7 @@ export default function LoginScreen() {
   const { colors, isDark } = useTheme();
   const s = buildStyles(colors, isDark);
   const router = useRouter();
-  const { login, isAuthenticated, isLoading: authLoading, siteMode, user } = useAuth();
+  const { login, isAuthenticated, isLoading: authLoading, siteMode, user, sessionNotice, clearSessionNotice } = useAuth();
   const toast = useToast();
 
   const [email, setEmail] = useState('');
@@ -44,6 +55,103 @@ export default function LoginScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // ONE EMAIL, SEVERAL COMPANIES. Non-null while the person picks which
+  // company to sign in to: [{ companyName, role, choiceToken }].
+  const [choices, setChoices] = useState(null);
+  const t = useT('loginPicker');
+
+  // ── Login entrance (particles pulled into the logo) ──────────────────────
+  // phase: 'measure' (waiting for the logo's place on screen), 'playing', 'done'.
+  // Anything going wrong, or a tap, or reduced motion, lands on 'done' with the
+  // real screen fully shown. Nothing here can leave the form hidden: a timer
+  // guarantees it.
+  const logoSrc = logoSource(isDark);
+  const [phase, setPhase] = useState(entrancePlayed ? 'done' : 'measure');
+  const [entranceCfg, setEntranceCfg] = useState(null);
+  const overlayRef = useRef(null);
+  const logoBoxRef = useRef(null);
+  const startedRef = useRef(false);
+  const logoOp = useSharedValue(entrancePlayed ? 1 : 0);
+  const uiOp = useSharedValue(entrancePlayed ? 1 : 0);
+  const uiY = useSharedValue(entrancePlayed ? 0 : 150);
+  // The logo is laid out in its final place; during the entrance it is only DRAWN in the middle
+  // of the screen (shifted by dyV and enlarged) and rises into place as riseP goes 0 -> 1.
+  const riseP = useSharedValue(entrancePlayed ? 1 : 0);
+  const dyV = useSharedValue(0);
+  const dxV = useSharedValue(0);
+  const logoStyle = useAnimatedStyle(() => ({
+    opacity: logoOp.value,
+    transform: [
+      { translateX: dxV.value * (1 - riseP.value) },
+      { translateY: dyV.value * (1 - riseP.value) },
+      { scale: 1 + (HERO_SCALE - 1) * (1 - riseP.value) },
+    ],
+  }), [logoOp, riseP, dyV, dxV]);
+  const uiStyle = useAnimatedStyle(() => ({ opacity: uiOp.value, transform: [{ translateY: uiY.value }] }), [uiOp, uiY]);
+
+  const finishEntrance = useCallback(() => {
+    entrancePlayed = true;
+    logoOp.value = withTiming(1, { duration: 90 });
+    riseP.value = withTiming(1, { duration: 90 });
+    uiOp.value = withTiming(1, { duration: 90 });
+    uiY.value = withTiming(0, { duration: 90 });
+    setPhase('done');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const onEntranceEvent = useCallback((name) => {
+    if (name === 'started') { startedRef.current = true; return; }
+    if (name === 'logo') { logoOp.value = withTiming(1, { duration: 340, easing: Easing.out(Easing.quad) }); return; }
+    if (name === 'rise') {
+      // logo and card move up at the same moment, on the same smooth curve; the card fades in as it climbs
+      const ease = Easing.inOut(Easing.cubic);
+      riseP.value = withTiming(1, { duration: 620, easing: ease });
+      uiY.value = withTiming(0, { duration: 620, easing: ease });
+      uiOp.value = withTiming(1, { duration: 340, easing: Easing.out(Easing.quad) });
+      return;
+    }
+    if (name === 'done') finishEntrance();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const beginEntrance = useCallback(() => {
+    if (phase !== 'measure') return;
+    // a beat for the layout to settle (the card is centred and can shift once fonts and insets land)
+    setTimeout(() => {
+    const o = overlayRef.current; const l = logoBoxRef.current;
+    if (!o || !l || typeof o.measureInWindow !== 'function') return;
+    o.measureInWindow((ox, oy, ow, oh) => {
+      l.measureInWindow((lx, ly, lw, lh) => {
+        if (!ow || !oh || !lw || !lh) { finishEntrance(); return; }
+        // the logo is drawn "contain" inside its box: find where the picture itself sits
+        const sc = Math.min(lw / 2103, lh / 1080);
+        const dw = 2103 * sc; const dh = 1080 * sc;
+        // The swarm lands in the MIDDLE of the screen, a little larger than the finished logo.
+        const cw = dw * HERO_SCALE; const ch = dh * HERO_SCALE;
+        dyV.value = (oy + oh / 2) - (ly + lh / 2); // from its final place down to the middle
+        dxV.value = (ox + ow / 2) - (lx + lw / 2);
+        setEntranceCfg({
+          size: { w: ow, h: oh },
+          rect: { x: ow / 2 - cw / 2, y: oh / 2 - ch / 2, w: cw, h: ch },
+        });
+        setPhase('playing');
+      });
+    });
+    }, 90);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
+  useEffect(() => {
+    if (phase === 'done') return undefined;
+    try {
+      AccessibilityInfo.isReduceMotionEnabled().then((r) => { if (r) finishEntrance(); }).catch(() => {});
+    } catch (_e) { /* ignore */ }
+    // never leave the form hidden: not started in time, or not finished in time
+    const t1 = setTimeout(() => { if (!startedRef.current) finishEntrance(); }, 3000);
+    const t2 = setTimeout(finishEntrance, 6000);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase === 'done']);
 
   const pwdRef = useRef(null);
 
@@ -77,16 +185,16 @@ export default function LoginScreen() {
     setError('');
 
     try {
-      const userData = await login(email, password);
-      const dest = getRedirectPath(userData);
-
-      if (userData.site_mode) {
-        toast.success('Site Mode', `Connected to ${userData.project_name || 'project'}`);
-      } else {
-        toast.success('Welcome back!', `Logged in as ${userData.full_name || userData.name || userData.email}`);
+      const result = await login(email, password);
+      // The password opened accounts in more than one company: no session
+      // yet. Show the picker; a choice finishes in handleChoose.
+      if (result && result.choose_company === true) {
+        const answer = readLoginAnswer(result);
+        if (answer.kind !== 'choose') throw new Error(t('failed'));
+        setChoices(answer.accounts);
+        return;
       }
-
-      router.replace(dest);
+      finishLogin(result);
     } catch (err) {
       const errorMessage = err.response?.data?.detail || err.message || 'Invalid credentials';
       setError(errorMessage);
@@ -96,13 +204,50 @@ export default function LoginScreen() {
     }
   };
 
+  const finishLogin = (userData) => {
+    if (clearSessionNotice) clearSessionNotice();
+    const dest = getRedirectPath(userData);
+
+    if (userData.site_mode) {
+      toast.success('Site Mode', `Connected to ${userData.project_name || 'project'}`);
+    } else {
+      toast.success('Welcome back!', `Logged in as ${userData.full_name || userData.name || userData.email}`);
+    }
+
+    router.replace(dest);
+  };
+
+  const handleChoose = async (account) => {
+    if (loading) return;
+    setLoading(true);
+    setError('');
+    try {
+      const userData = await login(email, password, account.choiceToken);
+      finishLogin(userData);
+    } catch (err) {
+      // A choice lives five minutes. Whatever went wrong, the way on is a
+      // fresh sign-in, so the form comes back with the reason under it.
+      const errorMessage = err.response?.data?.detail || err.message || t('failed');
+      setChoices(null);
+      setError(errorMessage);
+      toast.error(t('failedTitle'), errorMessage);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const backToForm = () => {
+    setChoices(null);
+    setError('');
+  };
+
   // FIX: branded splash instead of bare white View
   if (authLoading) {
     return (
       <AnimatedBackground>
         <View style={s.loadingContainer}>
           <Image
-            source={require('../assets/logo-header.png')}
+            source={logoSrc}
             style={{ width: '100%', maxWidth: 440, height: 200, resizeMode: 'contain' }}
           />
           <ActivityIndicator size="large" color={colors.primary} style={{ marginTop: spacing.lg }} />
@@ -135,28 +280,68 @@ export default function LoginScreen() {
         <View style={s.content}>
           {/* Logo */}
           <View style={s.logoContainer}>
-            <Image
-              source={require('../assets/logo-header.png')}
-              style={s.logoImage}
-              resizeMode="contain"
-            />
+            <Animated.View
+              ref={logoBoxRef}
+              collapsable={false}
+              onLayout={beginEntrance}
+              style={[s.logoImage, logoStyle]}
+            >
+              <Image
+                source={isDark ? SOFT_LOGO.dark : SOFT_LOGO.light}
+                style={{ width: '100%', height: '100%' }}
+                resizeMode="contain"
+                accessibilityLabel="LeveLog"
+              />
+            </Animated.View>
           </View>
 
-          <GlassCard style={s.card}>
-            <View style={s.welcomeSection}>
-              <Text style={s.welcomeLabel}>WELCOME TO</Text>
-              <Text style={s.welcomeTitle}>LeveLog</Text>
-            </View>
-
-            {(() => {
+          <Animated.View style={[{ alignSelf: 'stretch' }, uiStyle]}>
+          <View style={s.plate}>
+            {choices ? (
+              <View style={s.form}>
+                <Text style={s.pickerTitle}>{t('title')}</Text>
+                <Text style={s.pickerHint}>{t('hint')}</Text>
+                {choices.map((account) => (
+                  <Pressable
+                    key={account.choiceToken}
+                    onPress={() => handleChoose(account)}
+                    disabled={loading}
+                    style={({ pressed }) => [s.choiceRow, (pressed || loading) && s.choiceRowDim]}
+                    accessibilityRole="button"
+                    accessibilityLabel={companyLabel(account, t)}
+                  >
+                    <Building2 size={20} strokeWidth={1.5} color={colors.text.subtle} />
+                    <View style={s.choiceText}>
+                      <Text style={s.choiceName}>{companyLabel(account, t)}</Text>
+                      {roleLabel(account.role, t) ? (
+                        <Text style={s.choiceRole}>{roleLabel(account.role, t)}</Text>
+                      ) : null}
+                    </View>
+                    <ArrowRight size={18} strokeWidth={1.5} color={colors.text.subtle} />
+                  </Pressable>
+                ))}
+                {loading ? <ActivityIndicator color={colors.primary} /> : null}
+                {error ? (
+                  <Text style={s.errorText}>{error}</Text>
+                ) : null}
+                <Pressable
+                  onPress={backToForm}
+                  disabled={loading}
+                  style={s.backRow}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('back')}
+                >
+                  <Text style={s.backText}>{t('back')}</Text>
+                </Pressable>
+              </View>
+            ) : (() => {
               const formContent = (
                 <View style={s.form}>
                   <View style={s.inputGroup}>
-                    <Text style={s.inputLabel}>EMAIL</Text>
-                    <GlassInput
+                    <SoftField
                       value={email}
                       onChangeText={setEmail}
-                      placeholder="Enter your email"
+                      placeholder="Email" accessibilityLabel="Email"
                       keyboardType="email-address"
                       autoCapitalize="none"
                       returnKeyType="next"
@@ -166,34 +351,28 @@ export default function LoginScreen() {
                   </View>
 
                   <View style={s.inputGroup}>
-                    <Text style={s.inputLabel}>PASSWORD</Text>
-                    <GlassInput
+                    <SoftField
                       ref={pwdRef}
                       value={password}
                       onChangeText={setPassword}
-                      placeholder="Enter password"
+                      placeholder="Password" accessibilityLabel="Password"
                       secureTextEntry={!showPassword}
                       returnKeyType="go"
                       onSubmitEditing={handleSubmit}
                       leftIcon={<Lock size={20} strokeWidth={1.5} color={colors.text.subtle} />}
-                      rightIcon={
-                        <Pressable onPress={() => setShowPassword(!showPassword)}>
-                          {showPassword ? (
-                            <EyeOff size={20} strokeWidth={1.5} color={colors.text.subtle} />
-                          ) : (
-                            <Eye size={20} strokeWidth={1.5} color={colors.text.subtle} />
-                          )}
-                        </Pressable>
-                      }
+                      rightIcon={<PasswordToggle shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />}
                     />
                   </View>
 
+                  {!error && sessionNotice === 'expired' ? (
+                    <Text style={s.errorText} accessibilityLiveRegion="polite">{t('sessionExpired')}</Text>
+                  ) : null}
                   {error ? (
                     <Text style={s.errorText}>{error}</Text>
                   ) : null}
 
-                  <GlassButton
-                    title={loading ? 'Signing in...' : 'Sign In'}
+                  <SoftKey
+                    title={loading ? 'Signing in...' : 'Sign in'}
                     icon={!loading ? <ArrowRight size={18} strokeWidth={1.5} color={colors.text.primary} /> : null}
                     onPress={handleSubmit}
                     loading={loading}
@@ -210,7 +389,7 @@ export default function LoginScreen() {
                 </form>
               ) : formContent;
             })()}
-          </GlassCard>
+          </View>
 
           {/* Signup affordance — a first-time, unauthenticated visitor must be
               able to reach registration on first paint (App Store reviewers
@@ -221,13 +400,39 @@ export default function LoginScreen() {
             accessibilityRole="link"
             accessibilityLabel="Create an account"
           >
-            <Text style={s.signupText}>
-              Don't have an account? <Text style={s.signupLink}>Sign up</Text>
-            </Text>
+            <Text style={s.signupText}>Create account</Text>
           </Pressable>
+          </Animated.View>
         </View>
         </ScrollView>
       </SafeAreaView>
+
+      {/* THE ENTRANCE OVERLAY. Always mounted so it can be measured; it holds the
+          particle animation while playing and a tap anywhere skips it. */}
+      <View
+        ref={overlayRef}
+        collapsable={false}
+        pointerEvents={phase === 'playing' ? 'auto' : 'none'}
+        style={StyleSheet.absoluteFill}
+      >
+        {phase === 'playing' && entranceCfg ? (
+          <>
+            <LogoEntrance
+              size={entranceCfg.size}
+              rect={entranceCfg.rect}
+              dark={isDark}
+              onEvent={onEntranceEvent}
+              onFail={finishEntrance}
+            />
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={finishEntrance}
+              accessibilityRole="button"
+              accessibilityLabel="Skip intro"
+            />
+          </>
+        ) : null}
+      </View>
     </AnimatedBackground>
   );
 }
@@ -268,6 +473,8 @@ function buildStyles(colors, isDark) {
     alignSelf: 'center',
   },
   card: { padding: spacing.xl },
+  // The form sits directly on the screen (no card): the soft fields and key carry the depth.
+  plate: { paddingHorizontal: spacing.sm, paddingTop: spacing.xl, paddingBottom: spacing.sm },
   welcomeSection: { marginBottom: spacing.xl },
   welcomeLabel: {
     ...typography.label,
@@ -293,12 +500,56 @@ function buildStyles(colors, isDark) {
   submitBtn: {
     marginTop: spacing.sm,
   },
+  pickerTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: colors.text.primary,
+  },
+  pickerHint: {
+    fontSize: 14,
+    color: colors.text.muted,
+  },
+  choiceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+    borderRadius: borderRadius.lg,
+    borderWidth: 1,
+    borderColor: colors.glass.border,
+    backgroundColor: colors.glass.background,
+  },
+  choiceRowDim: {
+    opacity: 0.5, // tokens.opacity.o50, the disabled/busy dim
+  },
+  choiceText: { flex: 1 },
+  choiceName: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: colors.text.primary,
+  },
+  choiceRole: {
+    fontSize: 13,
+    color: colors.text.muted,
+    marginTop: 2,
+  },
+  backRow: {
+    alignItems: 'center',
+    paddingVertical: spacing.sm,
+  },
+  backText: {
+    fontSize: 14,
+    color: colors.primary,
+    fontWeight: '600',
+  },
   signupRow: {
     marginTop: spacing.lg,
     alignItems: 'center',
   },
   signupText: {
-    fontSize: 14,
+    fontSize: 15,
+    fontWeight: '600',
     color: colors.text.muted,
   },
   signupLink: {
