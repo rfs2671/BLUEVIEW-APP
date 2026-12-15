@@ -1120,9 +1120,9 @@ async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_cal
     def _read_title_block():
         """Everything downstream of the title block's answer, so the retry
         pass can redo exactly this and nothing else."""
-        number, flag = pt.validate_sheet_number(
+        number, flag = pt.validate_sheet_number_checked(
             tb.get("sheet_number"), title_ids, page_ids, drawing_index, position,
-            title_text)
+            title_text, strict=bool(layout.get("origin")))
         if flag:
             flags["title_block"].append(flag)
         return number
