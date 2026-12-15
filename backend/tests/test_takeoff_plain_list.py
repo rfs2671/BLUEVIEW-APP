@@ -427,7 +427,7 @@ def _red_lines_by_trade(ws):
         elif a and all(c is None for c in r[1:]) and not str(a).startswith(("Not in these totals", "Counts are")):
             cur_trade = str(a).replace(" (typed walls only)", "")
         elif a and str(a).startswith("Not in these totals: "):
-            out[(cur_set, cur_trade)] = sum(int(m) for m in re.findall(r"(?:^|; |: )(\d+) x ", a))
+            out[(cur_set, cur_trade)] = sum(int(m) for m in re.findall(r"(?:^|; |: )(\d+) [a-z]", a))
     return out
 
 
@@ -554,3 +554,13 @@ def test_the_door_header_note_is_its_own_calm_box_on_the_page_and_the_sheet():
     p = PL.plain(_walls_only([_wall_line("First floor", 64.16, meas, "A-101"), _wall_line("Second floor", 270.64, frm, "A-102")]))
     h = PL.html(p, project_name="x", generated="y")
     assert "class='hdrnote'" in h and "Check this line" in h and "framer must add" in h
+
+
+def test_the_red_line_says_what_was_left_out_with_the_item_word():
+    assert PL.left_out_words("Room areas", 2) == "2 rooms" and PL.left_out_words("Equipment", 1) == "1 unit"
+    assert PL.left_out_words("Something new", 3) == "3 items"
+    t = _takeoff()
+    p = PL.plain(t, t.height)
+    lines = [PL.not_in_totals(p, n.set_key, n.trade)[1] for n in p.not_checked if n.kind == "gap"]
+    assert any("3 doors or windows \u2013 no symbol was found on the drawing" in l for l in lines)
+    assert not any(" x " in l for l in lines)

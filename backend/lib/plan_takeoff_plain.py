@@ -354,13 +354,25 @@ def trade_heading(trade: str) -> str:
     return "Walls (typed walls only)" if trade == TRADE_NAME["Walls"] else trade
 
 
+#: what one left-out item IS, by trade: (one, many); anything else is "item(s)"
+_LEFT_OUT = {"Doors and windows": ("door or window", "doors or windows"), "Equipment": ("unit", "units"),
+             "Roof drains": ("roof drain", "roof drains"), "Room areas": ("room", "rooms"),
+             "Walls": ("wall", "walls"), "Plumbing pipes (stacks)": ("pipe stack", "pipe stacks"),
+             "Structure": ("structural item", "structural items")}
+
+
+def left_out_words(trade: str, count: int) -> str:
+    one, many = _LEFT_OUT.get(trade, ("item", "items"))
+    return f"{count} {one if count == 1 else many}"
+
+
 def not_in_totals(p: Plain, k: str, trade: str):
     """(N, the red line) for the not-checked items of one trade in one set, or None. The counts
     are the ones in the Not checked list, grouped the same way."""
     ns = [n for n in p.not_checked if n.set_key == k and n.trade == trade and n.kind == "gap"]
     if not ns:
         return None
-    return sum(n.count for n in ns), "Not in these totals: " + "; ".join(f"{n.count} x {n.what}" for n in ns)
+    return sum(n.count for n in ns), "Not in these totals: " + "; ".join(f"{left_out_words(n.trade, n.count)} \u2013 {n.what}" for n in ns)
 
 
 def _fmt(q) -> str:
