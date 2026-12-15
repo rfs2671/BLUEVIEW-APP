@@ -87844,16 +87844,10 @@ async def _takeoff_settings_inputs(project_id: str) -> dict:
             "schedules": schedules}
 
 
-@api_router.get("/projects/{project_id}/takeoff.xlsx",
-                dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_project_admin_user)):
-    """THE TAKEOFF EXPORT (T5, lib/plan_takeoff_export.py): a per-trade Excel
-    of every figure the plan gate binds, each line with its sheets, file and
-    page, and drawing set; and a "Not verified - refused" sheet with every
-    figure it does not, and why. Read-only on the plans: the same evidence a
-    count question reads (_glyph_evidence, every family; _area_evidence).
-    Each refused line is queued once for the operator (_review_queue_takeoff);
-    the file goes out either way."""
+async def _takeoff_for(project_id: str):
+    """Everything both downloads share: the takeoff built from the stored rows
+    (read only), the project name and the time. Each refused line is queued once
+    for the operator, as before."""
     from lib import plan_takeoff_export as _tx
     pid = str(project_id)
     records = await _glyph_evidence(pid, "", everything=True)
@@ -87889,11 +87883,37 @@ async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_pro
                                     scope=" ".join(x for x in (ln.scope, ln.level) if x),
                                     track=ln.set_label, reason=ln.reason,
                                     sheets=_tx.sheet_numbers(ln.sheets))
-    now = datetime.now(timezone.utc)
-    name = str((project or {}).get("name") or "project")
+    return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
+
+
+def _takeoff_set(which: Optional[str]) -> Optional[str]:
+    """`set` query value -> "filed" | "latest" | None (both sets, each named)."""
+    w = (which or "").strip().lower()
+    if w in ("", "both", "all"):
+        return None
+    if w in ("filed", "city", "city-filed"):
+        return "filed"
+    if w in ("latest", "owner", "owners"):
+        return "latest"
+    raise HTTPException(status_code=422, detail="set must be 'filed', 'latest' or left out for both")
+
+
+@api_router.get("/projects/{project_id}/takeoff.xlsx",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None,
+                                   current_user=Depends(get_project_admin_user)):
+    """THE TAKEOFF EXPORT (T5, lib/plan_takeoff_export.py): a per-trade Excel
+    of every figure the plan gate binds, each line with its sheets, file and
+    page, and drawing set; and a "Not verified - refused" sheet with every
+    figure it does not, and why. Read-only on the plans: the same evidence a
+    count question reads (_glyph_evidence, every family; _area_evidence).
+    Each refused line is queued once for the operator (_review_queue_takeoff);
+    the file goes out either way."""
+    from lib import plan_takeoff_export as _tx
+    only = _takeoff_set(set)
+    takeoff, name, now = await _takeoff_for(project_id)
     content = await asyncio.to_thread(_tx.write, takeoff, project_name=name,
-                                      generated=now.strftime("%Y-%m-%d %H:%M UTC"),
-                                      code_sha=_code_sha())
+                                      generated=now.strftime("%Y-%m-%d"), code_sha=_code_sha(), only=only)
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(
         content=content,
@@ -87901,6 +87921,30 @@ async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_pro
         headers={"Content-Disposition":
                  f'attachment; filename="Levelog_takeoff_{safe}_{now:%Y-%m-%d}.xlsx"'},
     )
+
+
+@api_router.get("/projects/{project_id}/takeoff.pdf",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
+                                  current_user=Depends(get_project_admin_user)):
+    """The "What to order" page of takeoff.xlsx as a PDF: the same rows and numbers,
+    plain words, a table per trade and the short "Not checked" list at the end.
+    Same gate as takeoff.xlsx. `set` cuts it to one drawing set (filed | latest)."""
+    from lib import plan_takeoff_plain as _pl
+    only = _takeoff_set(set)
+    takeoff, name, now = await _takeoff_for(project_id)
+    page = _pl.html(_pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
+                    generated=now.strftime("%Y-%m-%d"), only=only)
+    from weasyprint import HTML  # type: ignore
+
+    def _render_pdf(h: str) -> bytes:          # OFF THE EVENT LOOP, like the logbook PDF routes
+        return HTML(string=h).write_pdf()
+
+    content = await asyncio.to_thread(_render_pdf, page)
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
+    return Response(content=content, media_type="application/pdf",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="Levelog_what_to_order_{safe}_{now:%Y-%m-%d}.pdf"'})
 
 
 # ══════════════════════════════════════════════════════════════════════════

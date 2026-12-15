@@ -37,7 +37,10 @@ lies on it and that symbol lies on no other doorway of the page. An opening
 no doorway holds, and a doorway no symbol holds, are listed - the first is
 not deducted from anything (it is in no run's length), the second is not
 deducted from the net.
-SQUARE FEET ARE NOT GIVEN: no stored row proves a wall's height.
+SQUARE FEET ARE NOT GIVEN: a wall's height comes from the ceiling height on the
+drawings (after the MEP runs in the ceiling; the deck for full-height or rated
+walls), which is not read yet. The floor-to-floor a person may confirm is NEVER
+used for a quantity: every wall SF line is a refused line (SF_REFUSED).
 
 Pure: no database, no network, no PDF.
 """
@@ -54,8 +57,13 @@ STRUCTURE = "Structure"
 TRADE_SHEETS = (WALLS, STACKS, STRUCTURE)
 
 VERIFIED, REFUSED = "Verified", "Refused"
-#: a figure made from a height a person confirmed: never "Verified" (no drawing proves it)
+#: no takeoff line carries this status any more: square feet from a floor-to-floor were removed
+#: (Roy, 2026-12-15). Kept only so old imports do not break.
 CONFIRMED = "Operator-confirmed height"
+#: the one reason every wall square-foot line is refused
+SF_REFUSED = ("Square feet not given: the wall height comes from the ceiling height on the drawings, "
+              "which is not read yet")
+SF_REFUSED_NOTE = SF_REFUSED[0].lower() + SF_REFUSED[1:]
 #: the printed level table and the confirmed height may differ by this (inches)
 LEVEL_TABLE_TOL_IN = 0.12
 FILED_LABEL = "the filed set"
@@ -572,7 +580,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         a["gross_basis"] = gross_basis
         lines.append(TLine(detail="whole runs, doorways bridged inside them included",
                            basis=gross_basis, qty=_r2(a["gross"]),
-                           note="; ".join(note + gnote + ["square feet not given: wall height not proven"]), **common))
+                           note="; ".join(note + gnote + [SF_REFUSED_NOTE]), **common))
         nn = list(note)
         if a["unm_gap"]:
             nn.append(f"{_r2(a['unm_gap'])} LF of bridged doorway has no door or window symbol at its "
@@ -590,7 +598,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                   "not deducted, not listed")
         lines.append(TLine(detail="gross less the openings matched by position",
                            basis="Net LF (sheetrock)", qty=_r2(a["net"]),
-                           note="; ".join(nn + ["square feet not given: wall height not proven"]), **common))
+                           note="; ".join(nn + [SF_REFUSED_NOTE]), **common))
         nm = len(a.get("mtags") or [])
         lines.append(TLine(detail="widths of the doorways a symbol was matched to (header span)",
                            basis="Openings matched (LF)", qty=_r2(a["matched"]),
@@ -599,8 +607,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         if unm:
             track_missing[label][(sheet, f"type {wt}: header span of unmatched opening(s) {unm}")] += 0.0
 
-    if height:
-        _square_feet(agg, lines, refused, height, level_table_in, sizes or {})
+    _square_feet(agg, lines, refused, height, level_table_in, sizes or {})
     totals = _wall_totals(lines, refused, track_missing)
     return Result(lines, refused, totals, openings)
 
@@ -613,54 +620,23 @@ def _tag_counts(items: Sequence[str]) -> str:
 
 
 def _square_feet(agg, lines, refused, height, level_table_in, sizes) -> None:
-    """Gross and net square feet per (track, sheet, level, wall type), from a
-    floor-to-floor a person confirmed. Gross = gross LF x height. Net takes off
-    only the openings matched by position whose width AND height a schedule
-    prints; if any matched opening has no printed size the net line is refused
-    (it would be a gross figure under a net label). If the drawings' own level
-    table gives a different floor-to-floor, every square foot is refused and
-    both figures are said."""
-    h_in = float(height["inches"])
-    h_txt = _fi(h_in)
-    label = (f"floor-to-floor height {h_txt} confirmed by {height.get('by')}, {height.get('at')}; "
-             "not a clear ceiling height")
-    off = sorted({round(float(x), 2) for x in level_table_in or [] if abs(float(x) - h_in) > LEVEL_TABLE_TOL_IN})
+    """Wall square feet are NEVER made here (operator ruling, Roy, 2026-12-15).
+    A wall's square feet need the wall's own height: for sheetrock, the
+    ceiling height after the MEP runs in the ceiling (and, for full-height or
+    rated walls, the underside of the deck), per wall type. The floor-to-floor
+    is none of those, so no quantity is made from it: `height`,
+    `level_table_in` and `sizes` are accepted for the callers' sake and not
+    read. Every (track, sheet, level, wall type) gets a refused gross line and
+    a refused net line that say why. Nothing here can append to `lines`."""
     for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
         _lab, track, sheet, level, wt = k
         common = dict(trade=WALLS, item=f"Wall type {wt}", level=level, sheet=sheet, track=_lab, unit="SF",
                       source=_src(sheet, a["file"], a["page"]),
-                      evidence=f"{a['n']} wall run(s); scale verified; height confirmed by a person, not read from a drawing")
-        meth = f"gross LF x {label}"
-        if off:
-            why = (f"the drawings' printed level table gives floor-to-floor "
-                   + ", ".join(_fi(x) for x in off) + f" but the confirmed height is {h_txt}: "
-                   "square feet refused until they agree")
-            for basis in ("Gross SF (framing, plus headers)", "Net SF (sheetrock)"):
-                refused.append(TLine(detail="", basis=basis, qty=None, method=meth, status=REFUSED, note="",
-                                     reason=why, **common))
-            continue
-        gross_sf = a["gross"] * h_in / 12.0
-        sf_basis = "Gross SF (measured wall runs)" if a.get("unm_tags") else "Gross SF (framing, plus headers)"
-        lines.append(TLine(detail="gross LF (doorways bridged inside) x height", basis=sf_basis,
-                           qty=_r2(gross_sf), method=meth, status=CONFIRMED,
-                           note=label + ("; header span NOT in this figure for: " + a["unm_tags"]
-                                         if a.get("unm_tags") else "") + "; " + ("no level table printed to check it against"
-                                                if not level_table_in else "agrees with the printed level table"),
-                           **common))
-        tags = list(a.get("mtags") or [])
-        miss = sorted({t for t in tags if t not in sizes})
-        if miss:
-            refused.append(TLine(detail="", basis="Net SF (sheetrock)", qty=None, method=meth, status=REFUSED,
-                                 note="", reason=("matched opening(s) " + ", ".join(miss) + " have no width AND "
-                                                  "height printed in a schedule, so their area is not taken off; "
-                                                  "gross SF is given instead"), **common))
-            continue
-        take = sum(sizes[t][0] * sizes[t][1] / 144.0 for t in tags)
-        lines.append(TLine(detail="gross SF less the matched openings' printed width x height",
-                           basis="Net SF (sheetrock)", qty=_r2(gross_sf - take), method=meth, status=CONFIRMED,
-                           note=label + (f"; {len(tags)} matched opening(s) deducted at their printed size ("
-                                         f"{_r2(take)} SF)" if tags else "; no opening matched by position") +
-                           "; unmatched doorways and untagged glazing are not deducted", **common))
+                      evidence=f"{a['n']} wall run(s); scale verified; no wall height is read from a drawing")
+        for basis in ("Gross SF (framing, plus headers)", "Net SF (sheetrock)"):
+            refused.append(TLine(detail="", basis=basis, qty=None,
+                                 method="not made: wall height is not read", status=REFUSED, note="",
+                                 reason=SF_REFUSED, **common))
 
 
 def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[str, Dict[Tuple[str, str], float]]) -> List[Total]:
@@ -672,7 +648,7 @@ def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[s
         parts = []
         for (sheet, what), lf in sorted(track_missing.get(track, {}).items()):
             parts.append(f"{sheet} {what}" + (f" {_r2(lf)}" if lf else ""))
-        out.append(Total(WALLS, item, basis, track, _r2(sum(l.qty or 0 for l in ls)), "LF", len(ls),
+        out.append(Total(WALLS, item, basis, track, _r2(sum(l.qty or 0 for l in ls)), ls[0].unit, len(ls),
                          ("not in it (walls this type's figure cannot say, per sheet): " + "; ".join(parts)) if parts else ""))
     return out
 

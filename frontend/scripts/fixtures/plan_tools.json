@@ -73,7 +73,10 @@
         "b": "Beam B-5",
         "where": "Gridline C/5",
         "status": "flag",
-        "note": ""
+        "note": "",
+        "overlap_in": 3.5,
+        "sheets": ["M-102.00", "S-201.00"],
+        "pair_basis": "both drawn on the same grid line"
       }
     ],
     "not_checked": [
@@ -105,12 +108,6 @@
       "duration_s": 3600,
       "summary": {}
     }
-  },
-  "settings": {
-    "floor_to_floor_in": 120,
-    "confirmed_by": "Pat Manager",
-    "confirmed_at": "2026-12-10T15:00:00Z",
-    "history": []
   },
   "clash_not_ready": {
     "status": "not_ready",
