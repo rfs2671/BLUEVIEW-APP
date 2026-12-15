@@ -300,6 +300,53 @@ def tag_symbols_of(page) -> Dict[str, Any]:
     return got
 
 
+#: LEGION'S OCR TAG LANE (2026-12-14 ruling, item 2): on a plan with no door/
+#: window layers, the label of a tag symbol whose text is not in the PDF is read
+#: from the picture (lib.plan_tag_ocr, fail closed). One flag so it can be
+#: switched off; False restores the text-layer-only behaviour exactly.
+TAG_OCR_ENABLED = True
+
+
+def all_marks(fams: Dict[str, Dict[str, Any]]) -> List[str]:
+    """Every letter-and-digit mark of the families, proven or not (an OCR
+    reading is judged against the whole set, so a look-alike that prove_marks
+    later drops still makes the reading ambiguous)."""
+    out: List[str] = []
+    for f in fams.values():
+        for t in list(f.get("tags") or []) + [u[0] for u in f.get("unproven") or []]:
+            if t not in out:
+                out.append(t)
+    return out
+
+
+def ocr_symbols_of(page, fams: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """{"symbols": [...], "unread": [...], "other": [...]} - the hexagon and
+    rounded-box tag outlines PICTURED on this page that have no word of the PDF
+    inside them, read by lib.plan_tag_ocr and settled against the schedules'
+    marks. The read is cached per page object (the picture is read once); only
+    the matching is redone. Nothing is rendered unless some schedule mark is
+    still to be proven, and a tag whose label is text is never read twice."""
+    none = {"symbols": [], "unread": [], "other": [], "blank": []}
+    if not TAG_OCR_ENABLED:
+        return none
+    marks = all_marks(fams)
+    if not marks:
+        return none
+    from lib import plan_tag_ocr as pto
+    from lib import plan_tag_symbols as pts
+    reads = getattr(page, "_tag_ocr_cache", None)
+    if reads is None:
+        boxes, _note = pts.word_frame(page)
+        if boxes is None:                       # words and drawings not in one frame: nothing is read
+            return none
+        reads = pto.read_page_tags(page, [(b[1], b[2], b[3], b[4]) for b in boxes])
+        try:
+            page._tag_ocr_cache = reads
+        except Exception:
+            pass
+    return pto.ocr_symbols(reads, marks)
+
+
 def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any]
                    ) -> Tuple[List[Dict[str, Any]], List[str]]:
     """(schedule records, notes) from ELEVATION-STYLE schedule sheets: sheets
@@ -310,10 +357,11 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
     prints the mark). A sheet that cannot be read is said in `notes`, and
     writes nothing: the stored schedule records stay what they are."""
     from lib import plan_tag_symbols as pts
-    from lib.plan_extract import TIER_TEXT_LAYER
+    from lib.plan_extract import TIER_OCR_FREEFORM, TIER_TEXT_LAYER
 
     marks: Dict[str, Dict[str, List[str]]] = {}
     shapes: Dict[str, Dict[str, str]] = {"door": {}, "window": {}}
+    by_ocr: set = set()
     sheets: Dict[str, str] = {}
     notes: List[str] = []
     seen: Dict[str, str] = {}
@@ -329,6 +377,17 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
                 notes.append(f"{where}: {note}")
                 continue
             read = psm.read_panels(boxes)
+            if not read["marks"] and TAG_OCR_ENABLED:
+                # a schedule whose type bubbles are a PICTURE (109 Legion's A-402): read
+                # by OCR, fail closed, and proven against the plans' tags like any other
+                from lib import plan_tag_ocr as pto
+                got = pto.read_schedule_bubbles(pg, boxes)
+                if got["marks"]:
+                    read = {"marks": got["marks"], "kinds": got["kinds"], "why_not": None}
+                    by_ocr.add(where)
+                    if got["unread"]:
+                        notes.append(f"{where} ({title}): {len(got['unread'])} type bubble(s) drawn as a "
+                                     f"picture could not be read and are not used")
             if not read["marks"]:
                 notes.append(f"{where} ({title}): {read['why_not']}")
                 continue
@@ -359,8 +418,10 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
         ms = [m for ms_ in by_sheet.values() for m in ms_ if seen.get(m)]
         if ms:
             out.append({"name": f"{kind.upper()} SCHEDULE", "columns": [], "rows": [],
-                        "tier": TIER_TEXT_LAYER, "sheet_number": sheets[kind],
-                        "form": "panels_text", "marks": ms, "qty": {},
+                        "tier": TIER_OCR_FREEFORM if set(by_sheet) <= by_ocr else TIER_TEXT_LAYER,
+                        "sheet_number": sheets[kind],
+                        "form": "panels_ocr" if set(by_sheet) <= by_ocr else "panels_text",
+                        "marks": ms, "qty": {},
                         "shapes": {m: shapes[kind][m] for m in ms if m in shapes[kind]},
                         "read_from": sorted(by_sheet)})
     return out, notes
@@ -399,12 +460,24 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
     allsyms: List[Dict[str, Any]] = []
     why: List[str] = []
     empty = 0
+    ocr_read = ocr_unread = 0
+    ocr_ran = False
     for pg in layerless:
         got = tag_symbols_of(pg)
         if got["why"]:
             why.append(got["why"])
         allsyms += got["symbols"]
         empty += got.get("empty") or 0
+        if not got["why"]:
+            try:
+                o = ocr_symbols_of(pg, fams)
+            except Exception as e:                  # the OCR lane never sinks the proof
+                log.exception("tag OCR failed: %r", e)
+                o = {"symbols": [], "unread": [], "other": []}
+            allsyms += o["symbols"]
+            ocr_read += len(o["symbols"])
+            ocr_unread += len(o["unread"])
+            ocr_ran = ocr_ran or bool(o["symbols"] or o["unread"] or o["other"])
     for name, f in sorted(fams.items()):
         if not f["tags"] and not f.get("numeric"):
             continue
@@ -433,6 +506,8 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
                                  + " symbols, and the schedule shows none of them"))
             else:
                 unproven.append((t, "no plan prints it in a tag symbol" + (
+                    f" (OCR read {ocr_read} tag labels on the plans and left {ocr_unread} unread; "
+                    f"none of them is {t})" if ocr_ran else
                     f" ({empty} tag-shaped outlines on the plans hold no text in the PDF's text "
                     f"layer: their labels are drawn as outlines and cannot be read without OCR)"
                     if empty >= 5 else "")))
@@ -444,6 +519,11 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
             health.append({"kind": "schedule_tag_not_proven", "sheet": f.get("sheet"), "subject": t,
                            "family": name,
                            "detail": f"{t} ({name}): in the schedule, but not counted - {why_}"})
+    if ocr_ran:
+        health.append({"kind": "tag_labels_read_by_ocr", "sheet": None, "subject": "plans",
+                       "detail": f"{ocr_read} tag label(s) drawn as outlines were read by OCR "
+                                 f"(two renders agreeing, spelled as a schedule mark) and "
+                                 f"{ocr_unread} tag outline(s) were left UNREAD, not counted as any type"})
     for w in sorted(set(why)):
         health.append({"kind": "tag_symbols_not_read", "sheet": None, "subject": "plans",
                        "detail": f"tag symbols on a plan could not be read: {w}"})
@@ -474,7 +554,12 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
         m = re.match(r"^([A-Z]+)(-?)\d", t)
         if m and sh:
             prefixes.setdefault((m.group(1), m.group(2), sh), t)
-    for s in sorted(got["symbols"], key=lambda s: (s["y"], s["x"])):
+    try:
+        ocr = ocr_symbols_of(page, fams)
+    except Exception as e:                          # the OCR lane never sinks the floor
+        log.exception("tag OCR failed: %r", e)
+        ocr = {"symbols": [], "unread": [], "other": []}
+    for s in sorted(list(got["symbols"]) + ocr["symbols"], key=lambda s: (s["y"], s["x"])):
         t = s["text"]
         if s.get("table") or s.get("grid"):
             continue
@@ -488,14 +573,17 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
             continue
         how = (f"{COUNT_CONFIRMED_NOTE if LAYERLESS_COUNT_CONFIRMED else 'counted, not confirmed; placement not proven'}: counted from its {s['shape']} tag symbol (this PDF draws "
                f"no door/window layers, so the opening itself is not drawn separately)")
+        if s.get("ocr"):
+            how += (f"; its label is drawn as outlines, not text, and was read by OCR "
+                    f"('{s['ocr_read']}', two renders agreeing)")
         recs[fam].append({"label_at": (s["x"], s["y"]), "label_box": tuple(s["box"]),
                           "label_text": t, "symbol_at": (s["x"], s["y"]),
                           "symbol_bbox": tuple(s["box"]), "at_arch": None, "tag": t, "unit": None,
                           "glyph_status": (ptal.RESOLVED if LAYERLESS_COUNT_CONFIRMED else ptal.UNREAD),
-                          "placement": "refused", "count_confirmed": LAYERLESS_COUNT_CONFIRMED, "count_basis": "tag_symbol",
+                          "placement": "refused", "count_confirmed": LAYERLESS_COUNT_CONFIRMED, "count_basis": "tag_symbol_ocr" if s.get("ocr") else "tag_symbol",
                           "how": how, "reason": f"{why}; {how}"})
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
-            "tag_symbols": True}
+            "tag_symbols": True, "ocr_read": len(ocr["symbols"]), "ocr_unread": ocr["unread"]}
 
 
 # ── one floor ──────────────────────────────────────────────────────────────
@@ -1005,6 +1093,17 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                      f"seen, and no row is placed in an apartment"})
         floor.update(legend=len(got["legend"]), untagged=got["untagged"],
                      orphans=[t["text"] for t in got["orphans"]])
+        if got.get("ocr_read") or got.get("ocr_unread"):
+            floor.update(ocr_read=got.get("ocr_read") or 0, ocr_unread=len(got.get("ocr_unread") or []))
+            if got.get("ocr_unread"):
+                health.append({"kind": "tag_outline_unread", "sheet": a_sheet, "subject": a_sheet,
+                               "track": track,
+                               "detail": f"{a_sheet} ({track} set): {got.get('ocr_read') or 0} tag label(s) "
+                                         f"drawn as outlines were read by OCR; "
+                                         f"{len(got['ocr_unread'])} tag outline(s) could not be read "
+                                         f"({'; '.join(sorted({u['why'] for u in got['ocr_unread']})[:3])}) "
+                                         f"and are counted as no type - the per-type counts on this "
+                                         f"sheet are minimums"})
         if got["unreadable"]:
             # AN OUTLINE WITH NO READABLE TAG is an opening of no known type:
             # the floor's opening figures refuse, every family.
