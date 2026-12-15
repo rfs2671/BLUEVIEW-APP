@@ -139,3 +139,29 @@ export function tappedLine(name, where) {
   const w = where ? String(where) : '';
   return w ? `${name}, ${floorName(w)}` : String(name || '');
 }
+
+// Building order when the model carries no heights: basement, 1st..Nth, mezzanine above the
+// highest numbered floor, roof, bulkhead.
+function buildingRank(level) {
+  const up = String(level == null ? '' : level).toUpperCase();
+  const num = up.match(/(\d+)/);
+  const n = num ? Number(num[1]) : 0;
+  if (/BELOW|BASEMENT|CELLAR/.test(up)) return -1000 + n;
+  if (/BULKHEAD/.test(up)) return 3000;
+  if (/ROOF/.test(up)) return 2000;
+  if (/MEZZ/.test(up)) return 1000 + n;
+  return n;
+}
+
+/**
+ * Floors bottom to top. `elevation` (Map level -> height in feet, from the model) wins when every
+ * floor has one and the heights tell floors apart; otherwise the building-order rank is used.
+ */
+export function orderFloors(levels, elevation) {
+  const list = [...levels];
+  const rank = (a, b) => buildingRank(a) - buildingRank(b) || String(a).localeCompare(String(b));
+  const ys = elevation ? list.map((l) => elevation.get(l)) : [];
+  const usable = elevation && list.length > 1 && ys.every((y) => Number.isFinite(y)) && new Set(ys.map((y) => Math.round(y * 10))).size === list.length;
+  if (!usable) return list.sort(rank);
+  return list.sort((a, b) => elevation.get(a) - elevation.get(b) || rank(a, b));
+}

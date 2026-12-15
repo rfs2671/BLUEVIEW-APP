@@ -40,6 +40,15 @@ ok(/^3 beams \(drawing S-104\): the shape is too complicated to draw yet$/m.test
 ok(!/convex|register|sheet|base plan|element/.test(detail), 'no drawing jargon in the detail');
 ok(W.tappedLine('Beam', 'FLOOR_2') === 'Beam, 2nd floor', 'a tapped part says which floor');
 
+// floor order: by height from the model, never by name (588: the mezzanine is above the 4th floor)
+const lv588 = ['ROOF', 'FLOOR_2', 'MEZZANINE', 'FLOOR_4', 'FLOOR_1', 'FLOOR_3'];
+const elev588 = new Map([['FLOOR_1', 33.37], ['FLOOR_2', 43.37], ['FLOOR_3', 53.37], ['FLOOR_4', 63.37], ['MEZZANINE', 73.37], ['ROOF', 83.37]]);
+const want588 = 'FLOOR_1|FLOOR_2|FLOOR_3|FLOOR_4|MEZZANINE|ROOF';
+ok(W.orderFloors(lv588, elev588).join('|') === want588, 'with heights: 588 floors bottom to top');
+ok(W.orderFloors(lv588, null).join('|') === want588, 'without heights: building order puts the mezzanine after the 4th floor');
+ok(W.orderFloors(['BULKHEAD', 'ROOF', 'FLOOR_2', 'CELLAR', 'FLOOR_1'], new Map()).join('|') === 'CELLAR|FLOOR_1|FLOOR_2|ROOF|BULKHEAD', 'cellar, floors, roof, bulkhead');
+ok(W.orderFloors(['A', 'B'], new Map([['A', 20], ['B', 10]])).join('|') === 'B|A', 'heights beat names');
+
 // the viewers
 const web = read('src/components/ModelViewer.web.jsx');
 for (const w of ['All floors', 'Turn left', 'Turn right', 'Zoom in', 'Zoom out', 'Start over', 'What the colours mean', 'More detail', 'Try again', 'Loading the building']) {

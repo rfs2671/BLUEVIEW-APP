@@ -4,10 +4,10 @@ import React, {
 import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { useTheme } from '../context/ThemeContext';
 import { planToolsAPI } from '../utils/api';
-import { sortLevels, plainPart } from '../utils/planTools';
+import { plainPart } from '../utils/planTools';
 import { spacing, borderRadius } from '../styles/theme';
 import {
-  floorName, legendRows, notShownLine, notShownRows, tappedLine,
+  floorName, legendRows, orderFloors, notShownLine, notShownRows, tappedLine,
 } from './modelViewerWords';
 
 /**
@@ -234,7 +234,18 @@ const ModelViewer = forwardRef(function ModelViewer(
         o.userData.__lvl = x.level == null ? null : String(x.level);
         meshes.push(o);
       });
-      const floors = sortLevels(new Set(meshes.map((m) => m.userData.__lvl).filter((l) => l != null)));
+      // Floors go bottom to top by where they sit in the model (median base height of their parts), not by name.
+      const bases = new Map();
+      for (const m of meshes) {
+        const l = m.userData.__lvl;
+        if (l == null) continue;
+        m.geometry.computeBoundingBox();
+        if (!bases.has(l)) bases.set(l, []);
+        bases.get(l).push(m.geometry.boundingBox.min.y);
+      }
+      const elevation = new Map();
+      for (const [l, ys] of bases) { ys.sort((a, b) => a - b); elevation.set(l, ys[Math.floor(ys.length / 2)]); }
+      const floors = orderFloors([...elevation.keys()], elevation);
       // Which kinds of part sit on which floor, with the colour they are drawn in.
       const kinds = new Map();                          // floor ('' = all) -> Map(kind -> '#rrggbb')
       const noteKind = (key, kind, hex) => {
@@ -268,6 +279,22 @@ const ModelViewer = forwardRef(function ModelViewer(
       const tint = (bg, dark) => ground.material.color.set(bg).lerp(new THREE.Color(dark ? 0xffffff : 0x000000), dark ? 0.02 : 0.035);
       tint(themeRef.current.bg, themeRef.current.dark);
 
+      // In the all-floors view the plain walls are drawn see-through, so the person sees the
+      // floors, posts and pipes inside instead of a grey box. One floor is drawn solid, as before.
+      const wallMats = new Set();
+      for (const m of meshes) {
+        const mat = m.material;
+        if (mat && mat.color && (extrasOf(m).kind === 'wall' || /^wall/.test(mat.name || ''))) wallMats.add(mat);
+      }
+      const ghostWalls = (on) => {
+        for (const mt of wallMats) {
+          mt.transparent = on;
+          mt.opacity = on ? 0.22 : 1;
+          mt.depthWrite = !on;
+          mt.needsUpdate = true;
+        }
+      };
+
       let visible = meshes.slice();
       let frame = 0;
       const requestRender = () => {
@@ -298,7 +325,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       const dir = new THREE.Vector3();
       const off = new THREE.Vector3();
       const UP = new THREE.Vector3(0, 1, 0);
-      const WHOLE_DIR = new THREE.Vector3(0.9, 0.75, 1).normalize();
+      const WHOLE_DIR = new THREE.Vector3(0.8, 1.0, 0.9).normalize();
       const FLOOR_DIR = new THREE.Vector3(0.7, 1.0, 0.9).normalize();   // a single floor is flat: look down on it more
 
       const fit = (isFloor) => {
@@ -310,7 +337,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         const r = Math.max(s.length() / 2, 1e-3);          // a sphere round the whole box: no turn can clip it
         const v = (camera.fov * Math.PI) / 180;
         const hf = 2 * Math.atan(Math.tan(v / 2) * camera.aspect);
-        const dist = (r / Math.sin(Math.min(v, hf) / 2)) * 0.95;
+        const dist = (r / Math.sin(Math.min(v, hf) / 2)) * 1.2;                 // about 10% clear space round the building, on a narrow phone too
         camera.near = Math.max(dist / 500, 1e-3);
         camera.far = dist * 6 + r * 4;
         camera.updateProjectionMatrix();
@@ -404,6 +431,7 @@ const ModelViewer = forwardRef(function ModelViewer(
             if (on) visible.push(m);
           }
           if (picked && !picked.mesh.visible) { unpick(); setTapped(null); if (cbRef.current.onPick) cbRef.current.onPick(null); }
+          ghostWalls(wanted == null);
           fit(wanted != null);
         },
         setTheme: (bg, hi, dark) => {
@@ -506,13 +534,6 @@ const ModelViewer = forwardRef(function ModelViewer(
 
       {ready ? (
         <View style={styles.gap}>
-          <ButtonGrid min={130}>
-            <Btn title="Turn left" colors={colors} onPress={() => ctlRef.current && ctlRef.current.turn(1)} />
-            <Btn title="Turn right" colors={colors} onPress={() => ctlRef.current && ctlRef.current.turn(-1)} />
-            <Btn title="Zoom in" colors={colors} onPress={() => ctlRef.current && ctlRef.current.zoom(0.75)} />
-            <Btn title="Zoom out" colors={colors} onPress={() => ctlRef.current && ctlRef.current.zoom(1.33)} />
-            <Btn title="Start over" colors={colors} onPress={startOver} />
-          </ButtonGrid>
           {tapped ? (
             <View style={[styles.tapCard, { borderColor: colors.primary }]} accessibilityLiveRegion="polite">
               <Text style={[styles.tapText, { color: colors.text.primary }]}>{tapped}</Text>
@@ -522,6 +543,14 @@ const ModelViewer = forwardRef(function ModelViewer(
               You can also drag the picture to turn it, and pinch or scroll to zoom. Tap any part to see what it is.
             </Text>
           )}
+
+          <ButtonGrid min={130}>
+            <Btn title="Turn left" colors={colors} onPress={() => ctlRef.current && ctlRef.current.turn(1)} />
+            <Btn title="Turn right" colors={colors} onPress={() => ctlRef.current && ctlRef.current.turn(-1)} />
+            <Btn title="Zoom in" colors={colors} onPress={() => ctlRef.current && ctlRef.current.zoom(0.75)} />
+            <Btn title="Zoom out" colors={colors} onPress={() => ctlRef.current && ctlRef.current.zoom(1.33)} />
+            <Btn title="Start over" colors={colors} onPress={startOver} />
+          </ButtonGrid>
 
           {legend.length ? (
             <View accessibilityLabel="What the colours mean">
