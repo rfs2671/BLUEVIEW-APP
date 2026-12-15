@@ -1,9 +1,8 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, Pressable, StyleSheet } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { Monitor } from 'lucide-react-native';
-import GlassButton from './GlassButton';
 import apiClient, { getToken } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing, borderRadius } from '../styles/theme';
@@ -18,7 +17,11 @@ import { spacing, borderRadius } from '../styles/theme';
  * The web version (ModelViewer.web.jsx) has the full viewer.
  *
  * Same props as the web component so the screen does not branch; only `url`
- * and `fileName` are used here.
+ * and `fileName` are used here (the rest, such as `refused` and `onLevelChange`, are ignored).
+ *
+ * NEVER A DEAD END: one plain sentence saying what is not available, one
+ * sentence saying where it IS available (the same app in a web browser, on any
+ * phone, tablet or computer), and one big button that sends the file.
  */
 export default function ModelViewer({ url, fileName }) {
   const { colors } = useTheme();
@@ -45,15 +48,21 @@ export default function ModelViewer({ url, fileName }) {
 
   return (
     <View style={[styles.box, { borderColor: colors.glass.border }]}>
-      <Monitor size={28} color={colors.text.secondary} />
-      <Text style={[styles.title, { color: colors.text.primary }]}>See this on a computer</Text>
+      <Monitor size={32} color={colors.text.secondary} />
+      <Text style={[styles.title, { color: colors.text.primary }]}>The 3D building opens in a web browser</Text>
       <Text style={[styles.body, { color: colors.text.secondary }]}>
-        The 3D building opens on a computer. Send yourself the file to open it there.
+        This app cannot show it yet. Open LeveLog in Chrome or Safari to turn the building and look at each floor.
+        Or send yourself the 3D file.
       </Text>
-      <GlassButton title={state === 'busy' ? 'Getting the file...' : 'Send the 3D file'}
-        onPress={share} disabled={state === 'busy'} />
+      <Pressable onPress={share} disabled={state === 'busy'} accessibilityRole="button"
+        accessibilityState={{ disabled: state === 'busy' }}
+        style={[styles.btn, { borderColor: colors.primary, backgroundColor: colors.chip, opacity: state === 'busy' ? 0.6 : 1 }]}>
+        <Text style={[styles.btnText, { color: colors.text.primary }]}>
+          {state === 'busy' ? 'Getting the file...' : 'Send the 3D file'}
+        </Text>
+      </Pressable>
       {state === 'failed' ? (
-        <Text style={[styles.body, { color: colors.status.error }]}>The file could not be sent. Try again.</Text>
+        <Text style={[styles.body, { color: colors.status.error }]}>The file did not send. Check the internet and tap the button again.</Text>
       ) : null}
       {state === 'unavailable' ? (
         <Text style={[styles.body, { color: colors.text.secondary }]}>The 3D building is not ready yet.</Text>
@@ -67,6 +76,11 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderRadius: borderRadius.lg, padding: spacing.lg, alignItems: 'center',
     gap: spacing.sm,
   },
-  title: { fontSize: 16, fontWeight: '700' },
-  body: { fontSize: 14, lineHeight: 20, textAlign: 'center' },
+  title: { fontSize: 18, fontWeight: '700', textAlign: 'center' },
+  body: { fontSize: 16, lineHeight: 23, textAlign: 'center' },
+  btn: {
+    minHeight: 52, minWidth: 220, paddingHorizontal: spacing.lg, borderRadius: 14, borderWidth: 2,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  btnText: { fontSize: 16, fontWeight: '700', textAlign: 'center' },
 });
