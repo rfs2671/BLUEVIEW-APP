@@ -347,7 +347,7 @@ def test_the_route_loads_the_three_collections_and_queues_none_of_their_refusals
                      structure_rows=await_rows["plan_structural"],
                      plan_settings={"floor_to_floor_in": 120.0, "confirmed_by": "Roy",
                                     "confirmed_at": "2026-12-14T00:00:00+00:00"})
-    assert any(str(c.value).startswith("Gross SF") for c in wb["Walls"]["C"])
+    assert not any(str(c.value).startswith("Gross SF") for c in wb["Walls"]["C"])   # a height makes no SF line
     dwb = load_workbook(io.BytesIO(X.write(direct, project_name="x")))
     for n in ("Walls", "Plumbing stacks", "Structure", "Totals by drawing set", "Wall openings"):
         got = [r for r in wb[n].iter_rows(min_row=4, values_only=True)]
@@ -386,42 +386,47 @@ def _door_world():
     return wall("w1", "P2", 27.0, opening=3.0, pieces=pieces), opening("B", [244.0, 100.0, 298.0, 160.0])
 
 
-def test_with_no_height_set_the_lines_are_linear_feet_only_as_before():
+def test_with_no_height_set_the_lines_are_linear_feet_only_and_square_feet_are_refused():
     w, d = _door_world()
     r = T.build(wall_rows=[w], opening_rows=[d])
-    assert {l.unit for l in r.lines} == {"LF"} and not [x for x in r.refused if x.unit == "SF"]
+    assert {l.unit for l in r.lines} == {"LF"}
+    assert {x.reason for x in r.refused if x.unit == "SF"} == {T.SF_REFUSED}
 
 
-def test_a_confirmed_height_adds_gross_and_net_square_feet_labelled_and_never_verified():
+def test_a_confirmed_height_makes_no_square_feet_the_lines_are_refused_with_the_reason():
+    """Roy 2026-12-15: wall SF never comes from the floor-to-floor. Replaces the old test that
+    pinned Gross 300 / Net 279 SF at status CONFIRMED from 10 ft."""
     w, d = _door_world()
     sizes = [{"payload": {"name": "INTERIOR DOOR SCHEDULE", "columns": [], "rows": [["B  3'-0\" X 7'-0\" 20 MIN"]]}}]
     r = T.build(wall_rows=[w], opening_rows=[d], height=HEIGHT, level_table_in=[120.0, 120.0], schedules=sizes)
-    g = by(r.lines, "Gross SF")[0]
-    n = by(r.lines, "Net SF")[0]
-    assert g.qty == 300.0 and g.unit == "SF"                 # 30 LF x 10 ft
-    assert n.qty == 279.0                                     # less 3 x 7 = 21 SF
-    for ln in (g, n):
-        assert ln.status == T.CONFIRMED and ln.status != T.VERIFIED
-        assert LABEL in ln.note and LABEL in ln.method
-    assert "agrees with the printed level table" in g.note
+    assert not [l for l in r.lines if l.unit == "SF" or l.status == T.CONFIRMED]
+    ref = [x for x in r.refused if x.unit == "SF"]
+    assert sorted(x.basis for x in ref) == ["Gross SF (framing, plus headers)", "Net SF (sheetrock)"]
+    for x in ref:
+        assert x.status == T.REFUSED and x.qty is None and x.reason == T.SF_REFUSED
+        assert "ceiling height on the drawings, which is not read yet" in x.reason
     assert by(r.lines, "Gross LF")[0].qty == 30.0 and by(r.lines, "Net LF")[0].qty == 27.0   # LF unchanged
 
 
-def test_net_square_feet_are_refused_when_a_matched_opening_has_no_printed_width_and_height():
+def test_floor_to_floor_120_gives_zero_confirmed_wall_sf_lines_and_the_refusal_reason():
+    """THE CONTROL: floor_to_floor_in = 120 through the real takeoff export. Fails on the old code
+    (it made CONFIRMED Gross/Net SF lines), passes now."""
     w, d = _door_world()
-    r = T.build(wall_rows=[w], opening_rows=[d], height=HEIGHT)          # no schedule sizes
-    assert by(r.lines, "Gross SF")[0].qty == 300.0
-    assert not by(r.lines, "Net SF")
-    ref = [x for x in r.refused if x.basis == "Net SF (sheetrock)"]
-    assert len(ref) == 1 and "B" in ref[0].reason and "no width AND height printed" in ref[0].reason
+    for settings in ({"floor_to_floor_in": 120.0, "confirmed_by": "Roy", "confirmed_at": "2026-12-15T00:00:00+00:00"},
+                     None):
+        tk = X.build([d], wall_rows=[w], plan_settings=settings, level_table_in=[120.0])
+        assert not [l for l in tk.trades.lines if l.unit == "SF"]
+        assert not [l for l in tk.trades.lines if l.status == T.CONFIRMED]
+        sf = [l for l in tk.trades.refused if l.unit == "SF"]
+        assert sf and all(l.reason.startswith("Square feet not given: the wall height comes from the ceiling "
+                                              "height on the drawings, which is not read yet") for l in sf)
 
 
-def test_a_level_table_that_disagrees_refuses_every_square_foot_and_says_both_figures():
+def test_a_disagreeing_level_table_changes_nothing_no_square_feet_either_way():
     w, d = _door_world()
     r = T.build(wall_rows=[w], opening_rows=[d], height=HEIGHT, level_table_in=[120.0, 114.0])
     assert not [l for l in r.lines if l.unit == "SF"]
-    reasons = [x.reason for x in r.refused if x.unit == "SF"]
-    assert len(reasons) == 2 and all("9'-6\"" in x and "10'-0\"" in x for x in reasons)
+    assert {x.reason for x in r.refused if x.unit == "SF"} == {T.SF_REFUSED}
 
 
 def test_an_elevation_style_schedule_gives_no_sizes_the_pair_is_never_guessed():
@@ -431,7 +436,7 @@ def test_an_elevation_style_schedule_gives_no_sizes_the_pair_is_never_guessed():
     assert T.opening_sizes([{"payload": {"columns": [], "rows": [["W2 4'-0\" X 5'-0\" QTY. 2"]]}}]) == {"W2": (48.0, 60.0)}
 
 
-def test_the_workbook_with_a_height_has_no_formula_errors():
+def test_the_workbook_with_a_height_has_no_formula_errors_and_no_square_feet():
     from openpyxl import load_workbook
     w, d = _door_world()
     tk = X.build([], wall_rows=[w], plan_settings={"floor_to_floor_in": 120.0, "confirmed_by": "Roy",
@@ -439,7 +444,9 @@ def test_the_workbook_with_a_height_has_no_formula_errors():
     wb = load_workbook(io.BytesIO(X.write(tk, project_name="x")))
     cells = [c.value for ws in wb for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
     assert not [c for c in cells if c.startswith("=") or c in ("#REF!", "#VALUE!", "#DIV/0!", "#NAME?")]
-    assert any("Gross SF" in c for c in cells) and any(LABEL in c for c in cells)
+    assert not [c for c in wb["Walls"]["C"] if str(c.value).startswith(("Gross SF", "Net SF"))]
+    assert any(T.SF_REFUSED in c for c in cells)
+    assert not any("Operator-confirmed height" in c for c in cells)
 
 
 # ── the setting ───────────────────────────────────────────────────────────
@@ -540,8 +547,7 @@ def test_a_gross_line_with_an_unmatched_door_is_not_called_plus_headers_and_name
     g = [l for l in r.lines if l.basis.startswith("Gross LF")][0]
     assert g.basis == "Gross LF (measured wall runs)" and "plus headers" not in g.basis
     assert "header span NOT in this figure for: A door x2" in g.note
-    sf = [l for l in r.lines if l.basis.startswith("Gross SF")][0]
-    assert sf.basis == "Gross SF (measured wall runs)" and "A door x2" in sf.note
+    assert not [l for l in r.lines if l.unit == "SF"]                # no SF to carry the header wording
     tot = [t for t in r.totals if t.basis.startswith("Gross LF")][0]
     assert "A door x2" in tot.missing and "P1" in tot.missing
 
