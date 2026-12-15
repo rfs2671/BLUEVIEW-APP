@@ -167,15 +167,18 @@ class RegisterOffsetConfidence(unittest.TestCase):
         for k in ("corners_arch", "corners_other", "anchor_fraction"):
             self.assertIn(k, src)
         # READERS of stored registration views are not callers of register_offset:
-        # plan_takeoff_trades imports only the two floor CONSTANTS so the takeoff's
-        # "confident registration" standard is the module's own, never a copy
-        # (it cannot call confidence(): stored v1 rows carry no corner counts).
+        # plan_clash calls confidence() on the stored corner counts to re-check the floors before it
+        # admits a pair; plan_takeoff_trades imports only the two floor CONSTANTS (stored v1 rows carry
+        # no corner counts). Neither registers.
         callers = [p.name for p in LIB.glob("*.py")
                    if p.name not in ("plan_registration_confidence.py", "plan_sheet.py",
-                                     "plan_takeoff_trades.py")
+                                     "plan_clash.py", "plan_takeoff_trades.py")
                    and re.search(r"plan_registration_confidence", p.read_text(encoding="utf-8"))]
         server = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
         self.assertEqual(callers, [], callers)
+        pc = (LIB / "plan_clash.py").read_text(encoding="utf-8")
+        self.assertNotIn("register_offset(", pc)       # a reader of stored views, never a second registrar
+        self.assertEqual(sorted(set(re.findall(r"conf\.(\w+)", pc))), ["confidence"])
         tt = (LIB / "plan_takeoff_trades.py").read_text(encoding="utf-8")
         self.assertIn("from lib.plan_registration_confidence import MIN_ANCHOR_FRACTION, MIN_MARGIN", tt)
         self.assertNotIn("confidence(", tt.replace("lib.plan_registration_confidence", ""))
