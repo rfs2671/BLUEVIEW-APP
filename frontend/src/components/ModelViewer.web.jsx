@@ -11,7 +11,7 @@ import {
 } from './modelViewerWords';
 import {
   FADE_MS, INTRO_FLOOR_MS, INTRO_STAGGER_MS, MOVE_MS, aboveLabel, explodeOffsets, gapOf, initialView,
-  introTotalMs, progressOf, splitLabel, targetsFor, viewReducer,
+  introTotalMs, progressOf, splitLabel, targetsFor, topFitDistance, viewDirection, viewReducer,
 } from './modelViewerMotion';
 
 /**
@@ -384,6 +384,8 @@ const ModelViewer = forwardRef(function ModelViewer(
       const toPos = new THREE.Vector3();
       const toTarget = new THREE.Vector3();
       let az = AZIMUTH0;
+      let azSaved = AZIMUTH0;
+      let wasAbove = false;
       let pulse = false;
       let pickables = meshes;
 
@@ -438,16 +440,22 @@ const ModelViewer = forwardRef(function ModelViewer(
         const vf = (camera.fov * Math.PI) / 180;
         const hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
         const stack = v.split && v.floor == null;                  // a pulled-apart stack: smaller, to the left, side-on, so the floor names fit beside it
-        const dist = (r / Math.sin(Math.min(vf, hf) / 2)) * (stack ? 1.4 : 1.2);   // about 10% clear space round it, on a narrow phone too
+        const top = v.above && v.floor != null;
+        // From above the floor fills about 80% of the picture (a sheet-sized plan); otherwise a sphere round it, with clear space.
+        const dist = top ? topFitDistance(s.x, s.y, s.z, vf, camera.aspect, 0.8) : (r / Math.sin(Math.min(vf, hf) / 2)) * (stack ? 1.4 : 1.2);
         camera.near = Math.max(dist / 500, 1e-3);
         camera.far = dist * 6 + r * 4;
         camera.updateProjectionMatrix();
         controls.minDistance = dist * 0.15;
         controls.maxDistance = dist * 2.5;
-        off.copy(camera.position).sub(controls.target);
-        if (off.x * off.x + off.z * off.z > 1e-6) az = Math.atan2(off.x, off.z);   // keep the way the person is looking
-        const k = v.above ? 0.08 : stack ? 1.8 : v.floor != null ? 1.14 : 1.2;
-        dir.set(k * Math.sin(az), 1, k * Math.cos(az)).normalize();
+        if (top && !wasAbove) { azSaved = az; wasAbove = true; }                 // remember the way they were looking
+        else if (!top && wasAbove) { az = azSaved; wasAbove = false; }           // "Look from the side" goes back to it
+        else if (!top) {
+          off.copy(camera.position).sub(controls.target);
+          if (off.x * off.x + off.z * off.z > 1e-6) az = Math.atan2(off.x, off.z);   // keep the way the person is looking
+        }
+        const vd = viewDirection(v, az, stack);
+        dir.set(vd.x, vd.y, vd.z);
         toTarget.copy(c);
         if (stack) { toTarget.x += Math.cos(az) * r * 0.3; toTarget.z -= Math.sin(az) * r * 0.3; }
         toPos.copy(toTarget).addScaledVector(dir, dist);
@@ -635,7 +643,7 @@ const ModelViewer = forwardRef(function ModelViewer(
           const set = kindSets.get(v.kind);
           for (let k = 0; k < recs.length; k++) recs[k].hl = !!set && set.has(recs[k].kind);
         }
-        if (o.resetAzimuth) { az = AZIMUTH0; camera.position.set(0, 0, 0); controls.target.set(0, 0, 0); }
+        if (o.resetAzimuth) { az = AZIMUTH0; wasAbove = false; camera.position.set(0, 0, 0); controls.target.set(0, 0, 0); }
         const framed = framePose(v);
         pulse = v.kind != null && !instant;
         if (!pulse) clearPulse();

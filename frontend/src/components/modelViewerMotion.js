@@ -127,3 +127,42 @@ export function splitLabel(view) {
 export function aboveLabel(view) {
   return view && view.above ? 'Look from the side' : 'Look from above';
 }
+
+/**
+ * Which way the camera sits from what it looks at, as a unit vector (x, y, z), for a view.
+ * `az` is the yaw: 0 puts the camera due south (+Z) of the target.
+ * Looking from above, yaw is 0 and the camera is almost straight overhead, so the picture is
+ * the paper floor plan: the model's X (east) runs left to right and -Z (north, the sheet's up)
+ * is up the screen. The model's frame is "X east, Y up, Z south" (plan_model3d), with the
+ * sheet's up as north.
+ */
+export function viewDirection(view, az, stack) {
+  const v = view || initialView();
+  const k = v.above && v.floor != null ? 0.08 : stack ? 1.8 : v.floor != null ? 1.14 : 1.2;
+  const a = v.above && v.floor != null ? 0 : az;
+  const x = k * Math.sin(a);
+  const z = k * Math.cos(a);
+  const n = Math.sqrt(x * x + 1 + z * z);
+  return { x: x / n, y: 1 / n, z: z / n };
+}
+
+/** The direction that is "up the screen" for a camera on `dir` looking at its target (world up is +Y). */
+export function screenUp(dir) {
+  const d = dir.x * 0 + dir.y * 1 + dir.z * 0;       // dir . up; the camera looks along -dir
+  const ux = 0 - dir.x * d;
+  const uy = 1 - dir.y * d;
+  const uz = 0 - dir.z * d;
+  const n = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
+  return { x: ux / n, y: uy / n, z: uz / n };
+}
+
+/**
+ * How far above a flat floor the camera must be for the floor to fill `fill` (0.8) of the
+ * picture: half-width sx/2 across, half-depth sz/2 up and down, both measured on the floor's
+ * top, `sy` above its middle.
+ */
+export function topFitDistance(sx, sy, sz, vfov, aspect, fill = 0.8) {
+  const th = Math.tan(vfov / 2);
+  const tw = th * aspect;
+  return Math.max(sz / 2 / (fill * th), sx / 2 / (fill * tw)) + sy / 2;
+}

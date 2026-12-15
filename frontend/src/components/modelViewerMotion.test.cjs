@@ -72,6 +72,19 @@ ok(W.legendRows(new Map([['post', '#111'], ['structural post', '#222']]))[0].kin
 ok(W.legendNote('Posts', 45, 'FLOOR_2') === 'Posts: 45 on the 2nd floor.' && W.legendNote('Pipes going up through floors', 8, null) === 'Pipes going up through floors: 8 in the whole building.'
   && W.legendNote('Shear walls (extra-strong walls)', 0, 'ROOF') === 'Shear walls: none on the roof.', 'the legend note says how many, and where');
 
+// the top view lines up with the paper plan: yaw 0, straight down, X to the right, -Z (north) up the screen
+const topView = A.viewReducer(A.viewReducer(s0, { type: 'floor', level: 'FLOOR_2' }), { type: 'above' });
+const dTop = A.viewDirection(topView, 2.3, false);
+const upTop = A.screenUp(dTop);
+ok(dTop.x === 0 && dTop.z > 0 && dTop.z < 0.1 && dTop.y > 0.99, 'top view: yaw 0 whatever the earlier angle, looking almost straight down');
+ok(Math.abs(upTop.x) < 1e-9 && upTop.z < -0.99, 'top view: the sheet\'s up (-Z, north) is up the screen and X is not rotated');
+const dSide = A.viewDirection(A.viewReducer(topView, { type: 'side' }), 0.72, false);
+ok(Math.abs(dSide.x) > 0.3 && dSide.y < 0.8, 'the side view is the normal slanted angle again, at the angle it had');
+const fitD = A.topFitDistance(70, 10, 110, 40 * Math.PI / 180, 0.9, 0.8);
+const half = (fitD - 5) * Math.tan(20 * Math.PI / 180);
+ok(Math.abs(55 / (half * 0.8) - 1) < 1e-9 || (110 / 2) / half <= 0.8 + 1e-9, 'top view: the floor fills about 80% of the picture');
+ok(A.splitLabel(A.viewReducer(A.viewReducer(s0, { type: 'split' }), { type: 'floor', level: 'FLOOR_2' })) === 'Put floors back together', 'with a floor picked from the stack, "Put floors back together" is still offered');
+
 // the viewer uses them, moves only transforms and opacity, and respects reduced motion
 const web = read('src/components/ModelViewer.web.jsx');
 ok(/prefers-reduced-motion/.test(web) && /instant = !!o\.instant \|\| reducedMotion\(\)/.test(web), 'reduced motion: every move is instant');
