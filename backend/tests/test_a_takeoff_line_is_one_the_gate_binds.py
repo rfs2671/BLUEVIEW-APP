@@ -202,7 +202,7 @@ class TheWorkbook(unittest.TestCase):
     def test_one_sheet_per_trade_then_the_refused(self):
         t = X.build(_world(), AREAS, SOURCES)
         wb = load_workbook(io.BytesIO(X.write(t, project_name="Fixture", code_sha="abc123")))
-        self.assertEqual(wb.sheetnames, [X.PLAIN_SHEET] + [X.details(t) for t in X.TRADES] + [X.details(X.REFUSED_SHEET)])
+        self.assertEqual(wb.sheetnames, [X.PLAIN_SHEET, X.FLOOR_SHEET, X.NOT_CHECKED_SHEET] + [X.details(t) for t in X.TRADES] + [X.details(X.REFUSED_SHEET)])
         eq = wb[X.details(X.EQUIPMENT)]
         self.assertEqual([c.value for c in eq[4]], list(X._COLUMNS))
         rows = [[c.value for c in r] for r in eq.iter_rows(min_row=5)]

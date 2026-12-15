@@ -51,14 +51,24 @@ _STACK_ITEM = {
 }
 
 
-class Row(NamedTuple):
+FLOORS = ("1", "2", "3", "4", "Mezz", "Roof")
+
+
+class Item(NamedTuple):
     set_key: str            # "filed" | "latest"
     trade: str              # plain trade name
-    what: str
-    qty: Optional[float]
+    what: str               # the item, in plain words
+    qty: Optional[float]    # the whole building; None when the item is not checked
     unit: str               # each | LF | SF
     checked: bool
-    why: str                # "" when checked, else the short reason after "No - "
+    why: str                # "" when checked
+    floors: Tuple[Tuple[str, float], ...] = ()   # (floor, qty) the total is the sum of
+
+    @property
+    def checked_text(self) -> str:
+        if self.checked:
+            return "Yes"
+        return self.why if self.why.startswith("Not checked") else f"No - {self.why}"
 
 
 class NotChecked(NamedTuple):
@@ -69,9 +79,13 @@ class NotChecked(NamedTuple):
 
 
 class Plain(NamedTuple):
-    rows: List[Row]
+    rows: List[Item]
     not_checked: List[NotChecked]
     height: Optional[dict]
+
+    def floors_used(self) -> List[str]:
+        used = {f for r in self.rows for f, _q in r.floors}
+        return [f for f in FLOORS if f in used] + sorted(used - set(FLOORS))
 
 
 def which_set(label: str) -> str:
@@ -91,20 +105,6 @@ def _num(q):
     if q is None:
         return None
     return int(q) if float(q).is_integer() else q
-
-
-def _level(s: str) -> str:
-    return _title(s)
-
-
-def _old_what(ln) -> str:
-    item, tag = str(ln.item or "").strip(), str(ln.tag or "").strip()
-    name = _title(item)
-    t = tag if tag.lower() not in name.lower() else ""
-    parts = [x for x in (t, name) if x]
-    what = " - ".join(parts) if len(parts) > 1 and t else (parts[0] if parts else "")
-    lvl = _level(ln.level) if ln.level else ""
-    return f"{what} - {lvl}" if lvl else what
 
 
 def short_reason(trade: str, reason: str) -> str:
@@ -130,13 +130,6 @@ def short_reason(trade: str, reason: str) -> str:
     return "it could not be confirmed from the drawings"
 
 
-def _height_text(height: Optional[dict]) -> str:
-    if not height:
-        return "not given"
-    from lib.plan_project_settings import feet_inches
-    return f"{feet_inches(height['inches'])} (given by {height.get('by')}, {height.get('at')})"
-
-
 def only_set(takeoff, which: Optional[str]):
     """The takeoff cut to one drawing set ("filed" or "latest"); None keeps both."""
     if which not in ("filed", "latest"):
@@ -150,36 +143,117 @@ def only_set(takeoff, which: Optional[str]):
                             refused=[l for l in takeoff.refused if keep(l.set_label)], trades=tr)
 
 
+# ── names ──────────────────────────────────────────────────────────────────
+
+_NOUN = {"ROOMS PTAC UNITS": "room AC unit", "EXHAUST FAN": "exhaust fan", "WALL ELECTRIC UNIT HEATER": "wall electric heater",
+         "WINDOW": "window", "INTERIOR DOOR": "interior door", "EXTERIOR DOOR": "exterior door"}
+
+
+def item_name(item: str, tag: str) -> str:
+    """'INTERIOR DOOR SCHEDULE' + 'type F' -> 'Type F interior door'; 'EXHAUST FAN SCHEDULE' + 'EF-1' -> 'EF-1 exhaust fan'."""
+    item, tag = str(item or "").strip(), str(tag or "").strip()
+    m = re.fullmatch(r"Apartment (NET|GROSS)", item, re.I)
+    if m:
+        return f"Apartment {tag} {m.group(1).lower()} area"
+    key = re.sub(r"\s+SCHEDULE\b", "", item, flags=re.I).strip().upper()
+    if key in _NOUN or item.upper().endswith("SCHEDULE"):
+        noun = _NOUN.get(key, key.lower())
+        t = tag[:1].upper() + tag[1:] if tag else ""
+        return f"{t} {noun}".strip()
+    if tag and tag.lower() != item.lower():
+        return f"{_title(item)} {tag}"
+    return _title(item) or tag
+
+
+_FLOOR_RX = (("1", r"\b(first|1st)\b"), ("2", r"\b(second|2nd)\b"), ("3", r"\b(third|3rd)\b"),
+             ("4", r"\b(fourth|4th)\b"), ("Mezz", r"\bmezz"), ("Roof", r"\b(roof|bulk ?head|bulkead)\b"))
+
+
+def floor_key(level: str) -> str:
+    l = str(level or "").lower()
+    for k, rx in _FLOOR_RX:
+        if re.search(rx, l):
+            return k
+    return "Other"
+
+
+def _r(q):
+    return None if q is None else (int(q) if float(q).is_integer() else round(float(q), 2))
+
+
+WALL_AREA_ITEM = "Wall area, every wall type"
+WALL_HEIGHT_WHY = "Not checked – wall height comes from the ceiling height, not read yet"
+
+_PLURAL = {"Post": "Posts", "Beam": "Beams", "Header": "Headers", "Hold-down": "Hold-downs", "Joist bay": "Joist bays",
+           "Shear wall": "Shear walls", "Bearing wall": "Bearing walls"}
+
+
 def plain(takeoff, height: Optional[dict] = None) -> Plain:
-    rows: List[Row] = []
+    """One row per item for the whole building. An old line set for one item is its floor rows
+    (summed) and, where the source states one, a building total: the two must agree, and
+    only one number is printed."""
+    rows: List[Item] = []
+    groups: "OrderedDict[tuple, list]" = OrderedDict()
     for ln in takeoff.lines:
-        rows.append(Row(which_set(ln.set_label), TRADE_NAME.get(ln.trade, ln.trade), _old_what(ln),
-                        _num(ln.qty), _unit(ln.unit), True, ""))
+        groups.setdefault((which_set(ln.set_label), ln.trade, ln.item, ln.tag, ln.unit), []).append(ln)
+    for (sk, trade, item, tag, unit), lns in groups.items():
+        floors: Dict[str, float] = OrderedDict()
+        building = None
+        other = 0.0
+        for ln in lns:
+            q = float(ln.qty or 0)
+            if ln.scope == "Floor":
+                f = floor_key(ln.level)
+                floors[f] = floors.get(f, 0.0) + q
+            elif ln.scope == "Building":
+                building = (building or 0.0) + q
+            else:
+                other += q
+        name = item_name(item, tag)
+        tname = TRADE_NAME.get(trade, trade)
+        if floors:
+            tot = sum(floors.values())
+            if building is not None and abs(building - tot) > 1e-6:
+                rows.append(Item(sk, tname, name, None, _unit(unit), False, "Not checked – floors and total disagree"))
+                continue
+            rows.append(Item(sk, tname, name, _r(tot), _unit(unit), True, "",
+                             tuple((f, _r(v)) for f, v in floors.items())))
+        else:
+            rows.append(Item(sk, tname, name, _r((building or 0.0) + other), _unit(unit), True, ""))
     tr = takeoff.trades
     if tr is not None:
-        status = defaultdict(set)
+        wall: "OrderedDict[tuple, dict]" = OrderedDict()
         for l in tr.lines:
-            status[(l.track, l.item, l.basis)].add(l.status)
-        confirmed_why = (f"floor height given by {height.get('by')}, not drawn"
-                         if height else "floor height not drawn")
+            if l.trade != "Walls" or not l.basis.startswith("Gross"):
+                continue
+            kind = "area" if l.basis.startswith("Gross SF") else "length"
+            d = wall.setdefault((which_set(l.track), l.item, kind), {"fl": OrderedDict(), "conf": False, "unit": l.unit})
+            f = floor_key(l.level)
+            d["fl"][f] = d["fl"].get(f, 0.0) + float(l.qty or 0)
+            d["conf"] = d["conf"] or l.status != "Verified"
+        for (sk, item, kind), d in wall.items():
+            tot = sum(d["fl"].values())
+            if kind == "area":
+                if not any(r.set_key == sk and r.what == WALL_AREA_ITEM for r in rows):
+                    rows.append(Item(sk, TRADE_NAME["Walls"], WALL_AREA_ITEM, None, _unit(d["unit"]), False, WALL_HEIGHT_WHY))
+                continue
+            what = f"{item} (length)"
+            rows.append(Item(sk, TRADE_NAME["Walls"], what, _r(tot), _unit(d["unit"]), not d["conf"],
+                             "", tuple((f, _r(v)) for f, v in d["fl"].items())))
         for t in tr.totals:
-            sk = which_set(t.track)
             if t.trade == "Walls":
-                what = f"{t.item} - {_WALL_BASIS.get(t.basis, t.basis)}"
-            elif t.trade == "Plumbing stacks":
+                continue
+            sk = which_set(t.track)
+            if t.trade == "Plumbing stacks":
                 what = _STACK_ITEM.get(t.item, t.item)
             else:
-                what = f"{t.item} (count)" if t.basis == "Count" else f"{t.item} - {t.basis}"
+                what = _PLURAL.get(t.item, t.item)
             if t.trade == "Structure" and "structure per the filed set" in t.track:
-                what += " (structure is taken from the city-filed drawings)"
-            unit = _unit(t.unit)
-            conf = any(s != "Verified" for s in status.get((t.track, t.item, t.basis), ()))
-            rows.append(Row(sk, TRADE_NAME.get(t.trade, t.trade), what, _num(t.qty), unit,
-                            not conf, confirmed_why if conf else ""))
-    order = {k: i for i, k in enumerate(TRADE_NAME)}
+                what += " (from the city-filed drawings)"
+            rows.append(Item(sk, TRADE_NAME.get(t.trade, t.trade), what, _r(t.qty), _unit(t.unit), True, ""))
+    order = {v: i for i, v in enumerate(TRADE_NAME.values())}
     rank = {k: i for i, k in enumerate(SET_ORDER)}
-    inv = {v: k for k, v in TRADE_NAME.items()}
-    rows.sort(key=lambda r: (rank[r.set_key], order.get(inv.get(r.trade, r.trade), 99)))
+    rows.sort(key=lambda r: (rank[r.set_key], order.get(r.trade, 99)))
     nc: Dict[Tuple[str, str, str], int] = defaultdict(int)
     refused = [(which_set(l.set_label), l.trade, l.reason) for l in takeoff.refused]
     if tr is not None:
@@ -187,62 +261,97 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     for sk, trade, reason in refused:
         nc[(sk, TRADE_NAME.get(trade, trade), short_reason(trade, reason))] += 1
     notc = [NotChecked(sk, t, w, n) for (sk, t, w), n in sorted(
-        nc.items(), key=lambda kv: (rank[kv[0][0]], list(TRADE_NAME.values()).index(kv[0][1])
-                                    if kv[0][1] in TRADE_NAME.values() else 99, -kv[1]))]
+        nc.items(), key=lambda kv: (rank[kv[0][0]], order.get(kv[0][1], 99), -kv[1]))]
     return Plain(rows, notc, height)
 
 
 # ── the page ───────────────────────────────────────────────────────────────
 
 _CSS = """
-@page { size: A4; margin: 14mm 12mm; @bottom-right { content: counter(page) " / " counter(pages); font-size: 10pt; color: #444; } }
-body { font-family: "DejaVu Sans", Arial, sans-serif; font-size: 11.5pt; color: #111; }
-h1 { font-size: 20pt; margin: 0 0 2mm 0; }
-.meta { font-size: 11pt; margin: 0 0 4mm 0; line-height: 1.5; }
-h2 { font-size: 15pt; margin: 7mm 0 2mm 0; background: #e8eef5; padding: 2mm 3mm; break-after: avoid; }
-h3 { font-size: 13pt; margin: 5mm 0 1.5mm 0; break-after: avoid; }
+@page { size: A4; margin: 10mm 11mm; @bottom-right { content: counter(page) " / " counter(pages); font-size: 9pt; color: #444; } }
+body { font-family: "DejaVu Sans", Arial, sans-serif; font-size: 9.5pt; color: #111; }
+h1 { font-size: 18pt; margin: 0 0 1.5mm 0; }
+.meta { font-size: 10.5pt; margin: 0 0 2mm 0; line-height: 1.4; }
+h2 { font-size: 12.5pt; margin: 2.5mm 0 1mm 0; background: #e8eef5; padding: 1.2mm 2.5mm; break-after: avoid; }
+h3 { font-size: 10.5pt; margin: 1.8mm 0 0.3mm 0; break-after: avoid; }
 table { width: 100%; border-collapse: collapse; }
-th { text-align: left; font-size: 10.5pt; border-bottom: 1.5pt solid #333; padding: 1.5mm 2mm; }
-td { padding: 1.5mm 2mm; border-bottom: 0.5pt solid #bbb; vertical-align: top; }
+td.i { white-space: nowrap; }
+td.g, th.g { border-left: 1.2pt solid #888; }
+th { text-align: left; font-size: 9.5pt; border-bottom: 1.2pt solid #333; padding: 0.8mm 1.6mm; }
+td { padding: 0.2mm 1.6mm; border-bottom: 0.4pt solid #ccc; vertical-align: top; }
 tr { break-inside: avoid; }
 td.n, th.n { text-align: right; white-space: nowrap; }
 .no { color: #8a1c1c; font-weight: bold; }
 .yes { color: #1d5e2a; }
-ul { margin: 1mm 0 0 5mm; padding: 0; } li { margin: 0 0 1.5mm 0; }
+.small { font-size: 8.5pt; color: #444; margin: 1.5mm 0 0 0; }
+.pb { break-before: page; }
+ul { margin: 1mm 0 0 5mm; padding: 0; } li { margin: 0 0 0.4mm 0; }
 """
+
+
+def _fmt(q) -> str:
+    if q is None:
+        return ""
+    return f"{q:,}" if isinstance(q, int) else f"{q:,.2f}"
+
+
+def _sets(p: Plain, only: Optional[str]) -> List[str]:
+    return [k for k in SET_ORDER if any(r.set_key == k for r in p.rows) and only in (None, k)]
+
+
+FOOTNOTE = ("Counts are for the whole building. Wall lengths do not include the header over a door "
+            "that could not be matched on the drawing.")
 
 
 def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optional[str] = None) -> str:
     e = _html.escape
-    sets = [k for k in SET_ORDER if any(r.set_key == k for r in p.rows) and (only in (None, k))]
+    sets = _sets(p, only)
+    floors = p.floors_used()
     out = [f"<!doctype html><html><head><meta charset='utf-8'><style>{_CSS}</style></head><body>",
            "<h1>What to order</h1>",
-           f"<p class='meta'><b>Project:</b> {e(project_name or '-')}<br>"
-           f"<b>Drawings:</b> {e(' and '.join(SET_NAME[k] for k in sets) or '-')}<br>"
-           f"<b>Date:</b> {e(generated or '-')}<br><b>Floor height:</b> {e(_height_text(p.height))}</p>"]
-    for k in sets:
+           f"<p class='meta'><b>Project:</b> {e(project_name or '-')} &nbsp; <b>Date:</b> {e(generated or '-')}<br>"
+           f"<b>Drawings:</b> {e(' and '.join(SET_NAME[k] for k in sets) or '-')}</p>"]
+    for si, k in enumerate(sets):
         out.append(f"<h2>{e(SET_NAME[k])}</h2>")
-        trades = list(OrderedDict.fromkeys(r.trade for r in p.rows if r.set_key == k))
-        for tname in trades:
-            out.append(f"<h3>{e(tname)}</h3><table><tr><th>What</th><th class='n'>How much</th><th>Unit</th>"
-                       "<th>Checked against drawings?</th></tr>")
-            for r in p.rows:
-                if r.set_key != k or r.trade != tname:
-                    continue
-                q = "" if r.qty is None else (f"{r.qty:,}" if isinstance(r.qty, int) else f"{r.qty:,.2f}")
-                chk = "<span class='yes'>Yes</span>" if r.checked else f"<span class='no'>No</span> - {e(r.why)}"
-                out.append(f"<tr><td>{e(r.what)}</td><td class='n'>{q}</td><td>{e(r.unit)}</td><td>{chk}</td></tr>")
+        for tname in OrderedDict.fromkeys(r.trade for r in p.rows if r.set_key == k):
+            trs = [r for r in p.rows if r.set_key == k and r.trade == tname]
+
+            def chk(r):
+                return "<span class='yes'>Yes</span>" if r.checked else f"<span class='no'>{e(r.checked_text)}</span>"
+            if len(trs) > 10:           # long lists go two side by side to keep the page short
+                half = (len(trs) + 1) // 2
+                out.append(f"<h3>{e(tname)}</h3><table><colgroup><col style='width:33%'><col style='width:12%'><col style='width:5%'>"
+                           "<col style='width:33%'><col style='width:12%'><col style='width:5%'></colgroup>"
+                           "<tr><th width='33%'>Item</th><th width='12%' class='n'>How many</th><th width='5%'>Checked?</th>"
+                           "<th width='33%' class='g'>Item</th><th width='12%' class='n'>How many</th><th width='5%'>Checked?</th></tr>")
+                for i in range(half):
+                    cells = ""
+                    for j, r in enumerate((trs[i], trs[i + half] if i + half < len(trs) else None)):
+                        g = " g" if j else ""
+                        cells += (f"<td class='i{g}'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)} {e(r.unit)}</td><td>{chk(r)}</td>"
+                                  if r else f"<td class='{g.strip()}'></td><td></td><td></td>")
+                    out.append(f"<tr>{cells}</tr>")
+            else:
+                out.append(f"<h3>{e(tname)}</h3><table><colgroup><col style='width:52%'><col style='width:11%'><col style='width:7%'>"
+                           "<col style='width:30%'></colgroup><tr><th width='52%'>Item</th><th width='11%' class='n'>How many</th><th width='7%'>Unit</th><th width='30%'>Checked?</th></tr>")
+                for r in trs:
+                    out.append(f"<tr><td class='i'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)}</td><td>{e(r.unit)}</td><td>{chk(r)}</td></tr>")
             out.append("</table>")
+    out.append(f"<p class='small'>{e(FOOTNOTE)}</p>")
+    out.append("<h1 class='pb'>By floor</h1>")
+    for k in sets:
+        out.append((f"<h2>{e(SET_NAME[k])}</h2>" if len(sets) > 1 else "") + "<table><tr><th>Item</th>"
+                   + "".join(f"<th class='n'>{e(f)}</th>" for f in floors) + "<th class='n'>Total</th></tr>")
+        for r in p.rows:
+            if r.set_key == k and r.floors:
+                d = dict(r.floors)
+                out.append(f"<tr><td>{e(r.what)}{'' if r.unit == 'each' or r.what.endswith('(length)') else ' (' + e(r.unit) + ')'}</td>"
+                           + "".join(f"<td class='n'>{_fmt(d.get(f))}</td>" for f in floors)
+                           + f"<td class='n'><b>{_fmt(r.qty)}</b></td></tr>")
+        out.append("</table>")
     nc = [n for n in p.not_checked if only in (None, n.set_key)]
-    total = sum(n.count for n in nc)
-    out.append(f"<h2>Not checked ({total})</h2><ul>")
+    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><ul>")
     for n in nc:
-        out.append(f"<li><b>{e(SET_NAME[n.set_key])} - {e(n.trade)}:</b> {n.count} x {e(n.what)}</li>")
+        out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {n.count} x {e(n.what)}</li>")
     out.append("</ul></body></html>")
     return "".join(out)
-
-
-def sheet_rows(p: Plain, only: Optional[str] = None) -> List[tuple]:
-    """(Trade, What, How much, Unit, Checked, set_key) for the workbook's first sheet."""
-    return [(r.trade, r.what, r.qty, r.unit, "Yes" if r.checked else f"No - {r.why}", r.set_key)
-            for r in p.rows if only in (None, r.set_key)]

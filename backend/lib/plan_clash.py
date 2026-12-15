@@ -1581,14 +1581,35 @@ ACTION_ENGINEER = "Ask the engineer"
 ACTION_SITE = "Probably fine, check on site"
 
 
+def plain_label(label: Any) -> str:
+    """The engineers' label with its plain kind in front, where the kind is known:
+    'SW 3 braced frame' -> 'Braced frame SW 3'; 'P-201.00 sanitary pipe' -> 'Sanitary pipe (drawing P-201.00)'."""
+    t = str(label or "").strip()
+    m = re.fullmatch(r"(?P<sheet>[A-Z]-\d+(?:\.\d+)?(?:, [A-Z]-\d+(?:\.\d+)?)*) (?P<what>.+?) pipe", t)
+    if m:
+        return f"{m.group('what').capitalize()} pipe (drawing {m.group('sheet')})"
+    m = re.fullmatch(r"(?P<sheet>[A-Z]-\d+(?:\.\d+)?) stacks", t)
+    if m:
+        return f"Pipe stacks (drawing {m.group('sheet')})"
+    for kind, rx in (("Braced frame", r"(?P<id>.*?)\s*braced frame(?P<rest>.*)"),
+                     ("Shear wall", r"(?P<id>.*?)\s*shear wall(?P<rest>.*)")):
+        m = re.fullmatch(rx, t, re.I)
+        if m:
+            rest = m.group("rest").strip()
+            rest = rest.replace("hold-down zone (end posts)", "(end posts: hold-down zone)")
+            return " ".join(x for x in (kind, m.group("id").strip(), rest) if x)
+    return t
+
+
 def plain_items(payload: Dict[str, Any]) -> List[tuple]:
     """(set key, Floor, What meets what, Where, What to do) per item: plain words
     only; the numbers stay on the detail sheets."""
     from lib.plan_takeoff_plain import which_set
     out = []
     for it in payload.get("items") or []:
+        where = re.sub(r"\s*\((?:filed|post_co|[^)]*set[^)]*)\)\s*$", "", str(it.get("where") or ""))
         out.append((which_set(it.get("track")), str(it.get("level") or ""),
-                    f"{it.get('a')} meets {it.get('b')}", str(it.get("where") or ""),
+                    f"{plain_label(it.get('a'))} meets {plain_label(it.get('b'))}", where,
                     ACTION_SITE if it.get("status") == STATUS_WITHIN else ACTION_ENGINEER))
     return out
 

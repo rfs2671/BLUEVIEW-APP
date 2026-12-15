@@ -46,71 +46,171 @@ def _wb(t, **kw):
     return load_workbook(io.BytesIO(X.write(t, project_name="588 Boyland", generated="2026-12-15", **kw)))
 
 
-def _plain_numbers(ws):
-    """(trade, what, qty) of every data row of the first sheet."""
-    out = []
+def _by_set(ws):
+    """Rows of a plain sheet grouped under the set heading above them: {set key: [row, ...]}."""
+    names = {v: k for k, v in PL.SET_NAME.items()}
+    out, cur = {}, None
     for r in ws.iter_rows(values_only=True):
-        if isinstance(r[2], (int, float)) and r[0] and r[1]:
-            out.append((r[0], r[1], r[2]))
+        if r[0] in names and all(c is None for c in r[1:]):
+            cur = names[r[0]]
+            out[cur] = []
+        elif cur and any(c is not None for c in r):
+            out[cur].append(r)
+    return out
+
+
+def _page1(wb):
+    """{(set, item): (how many, unit, checked)} from What to order."""
+    out = {}
+    for k, rows in _by_set(wb[X.PLAIN_SHEET]).items():
+        for r in rows:
+            if r[0] and r[3] and r[1] is not None or (r[0] and str(r[3] or "").startswith("Not checked")):
+                out[(k, r[0])] = (r[1], r[2], r[3])
+    return out
+
+
+def _grid(wb):
+    """{(set, item, floor): cell} and {(set, item): total} from By floor."""
+    cells, totals = {}, {}
+    for k, rows in _by_set(wb[X.FLOOR_SHEET]).items():
+        head = [c for c in next(r for r in rows if r[0] == "Item") if c is not None]
+        assert head[-1] == "Total"
+        floors = head[1:-1]
+        rows = [tuple(r[:len(head)]) for r in rows]
+        for r in rows:
+            if r[0] == "Item":
+                continue
+            totals[(k, r[0])] = r[-1]
+            for f, v in zip(floors, r[1:-1]):
+                if v is not None:
+                    cells[(k, r[0], f)] = v
+    return cells, totals
+
+
+def _old_rows(wb):
+    """The old workbook's rows for the counted trades: (set, name, scope, floor, qty)."""
+    out = []
+    for trade in ("Doors & windows", "Equipment", "Roof drains", "Areas"):
+        for r in wb[X.details(trade)].iter_rows(min_row=5, values_only=True):
+            if isinstance(r[4], (int, float)):
+                out.append((PL.which_set(r[6]), PL.item_name(r[0], r[1]), r[2], PL.floor_key(r[3] or ""), float(r[4])))
     return out
 
 
 def compare_with_old(wb):
-    """Every quantity on the plain sheet is one the detailed sheets carry, per trade, and the
-    detailed sheets carry no quantity the plain sheet lacks (the totals' parts aside).
-    Returns the list of differences (empty when identical)."""
-    plain = _plain_numbers(wb[X.PLAIN_SHEET])
-    old = {}
-    for trade, name in PL.TRADE_NAME.items():
-        if trade in ("Walls", "Plumbing stacks", "Structure"):
-            continue
-        ws = wb[X.details(trade)]
-        old[name] = sorted(float(r[4]) for r in ws.iter_rows(min_row=5, values_only=True)
-                           if isinstance(r[4], (int, float)))
-    totals = sorted(float(r[4]) for r in wb[X.details(X.TOTALS_SHEET)].iter_rows(min_row=5, values_only=True)
-                    if isinstance(r[4], (int, float)))
+    """The identity. Page 1: each item's number is the sum of the old floor rows (and equals the
+    old building row where there was one); walls, pipes and structure equal the old totals sheet.
+    Page 2: every cell is the old row for that floor, and every row adds up to page 1.
+    Returns the differences (empty when identical)."""
+    page1 = _page1(wb)
+    cells, totals = _grid(wb)
     diffs = []
-    for name, qs in old.items():
-        got = sorted(float(q) for t, _w, q in plain if t == name)
-        if got != qs:
-            diffs.append((name, got, qs))
-    got = sorted(float(q) for t, _w, q in plain
-                 if t in (PL.TRADE_NAME["Walls"], PL.TRADE_NAME["Plumbing stacks"], PL.TRADE_NAME["Structure"]))
-    if got != totals:
-        diffs.append(("totals", got, totals))
+    old = _old_rows(wb)
+    names = {(k, n) for k, n, *_ in old}
+    for k, n in sorted(names):
+        floors = [(f, q) for kk, nn, sc, f, q in old if (kk, nn) == (k, n) and sc == "Floor"]
+        bldg = [q for kk, nn, sc, f, q in old if (kk, nn) == (k, n) and sc != "Floor"]
+        want = sum(q for _f, q in floors) if floors else sum(bldg)
+        if floors and bldg and abs(sum(bldg) - want) > 1e-9:
+            if "disagree" not in str(page1.get((k, n), (0, 0, ""))[2]):
+                diffs.append(("a disagreement was not shown", k, n))
+            continue
+        got = page1.get((k, n), (None,))[0]
+        if got is None or abs(float(got) - want) > 1e-9:
+            diffs.append(("page 1", k, n, got, want))
+        per_floor = {}
+        for f, q in floors:
+            per_floor[f] = per_floor.get(f, 0.0) + q
+        for f, q in per_floor.items():
+            if cells.get((k, n, f)) is None or abs(float(cells[(k, n, f)]) - q) > 1e-9:
+                diffs.append(("grid cell", k, n, f, cells.get((k, n, f)), q))
+        if floors and abs(float(totals.get((k, n), -1)) - want) > 1e-9:
+            diffs.append(("grid total", k, n, totals.get((k, n)), want))
+    for (k, n, f) in cells:
+        if (k, n) in names and not any(kk == k and nn == n and ff == f and sc == "Floor" for kk, nn, sc, ff, _q in old):
+            diffs.append(("a cell the old rows do not have", k, n, f))
+    old_totals = sorted(float(r[4]) for r in wb[X.details(X.TOTALS_SHEET)].iter_rows(min_row=5, values_only=True)
+                        if isinstance(r[4], (int, float)))
+    heavy = [v[0] for (k, n), v in page1.items()
+             if n.split(" - ")[0].startswith(("Wall type", "Pipe stack", "Posts", "Beams", "Headers", "Hold-down", "Joist", "Shear", "Bearing"))
+             or " - wall " in n or n.startswith(("Pipe stack", "Posts"))]
+    heavy = [h for h in heavy if h is not None]
+    if heavy and not all(any(abs(float(h) - o) < 1e-9 for o in old_totals) for h in heavy):
+        diffs.append(("walls/pipes/structure", sorted(heavy), old_totals))
     return diffs
 
 
-def test_every_quantity_on_the_plain_sheet_equals_the_old_workbook():
+def test_every_number_on_the_plain_pages_equals_the_old_workbook():
     wb = _wb(_takeoff())
-    assert wb.sheetnames[0] == X.PLAIN_SHEET
-    assert len(_plain_numbers(wb[X.PLAIN_SHEET])) > 10
+    assert wb.sheetnames[:3] == [X.PLAIN_SHEET, X.FLOOR_SHEET, X.NOT_CHECKED_SHEET]
+    assert wb.sheetnames[3].startswith(X.DETAILS)
+    assert len(_page1(wb)) > 10 and len(_grid(wb)[0]) > 4
     assert compare_with_old(wb) == []
 
 
 def test_the_identity_check_fails_when_a_number_is_changed_by_hand():
+    """CONTROL: a hand-changed page-1 number, and separately a hand-changed grid cell, are each seen."""
     wb = _wb(_takeoff())
-    ws = wb[X.PLAIN_SHEET]
-    for row in ws.iter_rows():
-        if isinstance(row[2].value, (int, float)) and row[0].value:
-            row[2].value = row[2].value + 1
+    for r in wb[X.PLAIN_SHEET].iter_rows():
+        if isinstance(r[1].value, (int, float)) and r[0].value:
+            r[1].value += 1
             break
-    diffs = compare_with_old(wb)
-    assert diffs, "a hand-changed number must be seen"
+    assert any(d[0] == "page 1" for d in compare_with_old(wb))
+    wb = _wb(_takeoff())
+    for r in wb[X.FLOOR_SHEET].iter_rows(min_row=4):
+        if isinstance(r[1].value, (int, float)):
+            r[1].value += 1
+            break
+    assert any(d[0] == "grid cell" for d in compare_with_old(wb))
 
 
-def test_the_first_sheet_has_the_five_columns_the_set_and_the_floor_height():
-    ws = _wb(_takeoff())[X.PLAIN_SHEET]
-    rows = list(ws.iter_rows(values_only=True))
-    flat = " | ".join(str(c) for r in rows[:6] for c in r if c)
-    assert "588 Boyland" in flat and "2026-12-15" in flat and "10'-0\" (given by Roy, 2026-12-14)" in flat
+def test_one_row_per_item_and_a_total_row_is_never_printed_with_the_floors():
+    t = _takeoff()
+    p = PL.plain(t, t.height)
+    keys = [(r.set_key, r.what) for r in p.rows]
+    assert len(keys) == len(set(keys))
+    for r in p.rows:
+        if r.floors:
+            assert abs(sum(q for _f, q in r.floors) - r.qty) < 1e-9
+    ws = _wb(t)[X.PLAIN_SHEET]
+    assert not any(str(c).lower() in ("building", "total") for r in ws.iter_rows(values_only=True) for c in r)
+
+
+def test_a_building_total_that_disagrees_with_its_floors_is_not_checked_and_prints_no_number():
+    t = _takeoff()
+    bad = [l._replace(qty=l.qty + 5) if (l.scope == "Building" and l.tag == "PTAC-1") else l for l in t.lines]
+    assert bad != list(t.lines)
+    p = PL.plain(t._replace(lines=bad), t.height)
+    ptac = [r for r in p.rows if r.what == "PTAC-1 room AC unit"]
+    assert ptac and all(r.qty is None and not r.checked and r.why == "Not checked – floors and total disagree" for r in ptac)
+    assert not any(r.what == "PTAC-1 room AC unit" for r in [x for x in p.rows if x.floors])
+
+
+def test_the_first_sheet_has_four_columns_the_set_and_no_floor_height_line():
+    wb = _wb(_takeoff())
+    rows = list(wb[X.PLAIN_SHEET].iter_rows(values_only=True))
+    flat = " | ".join(str(c) for r in rows[:5] for c in r if c)
+    assert "588 Boyland" in flat and "2026-12-15" in flat
+    assert "Floor height" not in flat and "given by" not in flat and "passed in" not in flat
     assert "Latest drawings" in flat and "City-filed drawings" in flat
-    assert ["Trade", "What", "How much", "Unit", "Checked against drawings?"] in [list(r[:5]) for r in rows]
-    units = {r[3] for r in rows if isinstance(r[2], (int, float))}
+    assert ["Item", "How many", "Unit", "Checked?"] in [list(r[:4]) for r in rows]
+    units = {r[2] for r in rows if isinstance(r[1], (int, float))}
     assert units <= {"each", "LF", "SF"}
-    checks = {r[4] for r in rows if isinstance(r[2], (int, float))}
-    assert "Yes" in checks and any(str(c).startswith("No - ") for c in checks)
-    assert any(str(r[0]).startswith("Not checked (") for r in rows)
+    checks = {r[3] for r in rows if isinstance(r[1], (int, float))}
+    assert "Yes" in checks
+    assert any(str(r[3]).startswith("Not checked") or str(r[3]).startswith("No - ") for r in rows)
+    assert sum(1 for r in rows if r[0] and str(r[0]).startswith("Counts are for the whole building")) == 1
+    assert not any("floor height" in str(c).lower() for r in rows for c in r if c)
+
+
+def test_the_not_checked_sheet_lists_each_group_once_with_a_short_reason():
+    t = _takeoff()
+    ws = _wb(t)[X.NOT_CHECKED_SHEET]
+    rows = [r for r in ws.iter_rows(values_only=True)]
+    assert rows[0][0].startswith("Not checked (") and rows[1][:4] == ("Drawings", "Trade", "How many", "Why")
+    body = [r for r in rows[2:] if r[0]]
+    assert body and sum(r[2] for r in body) == len(t.refused) + len(t.trades.refused)
+    assert all(len(str(r[3])) < 120 for r in body)
 
 
 def test_no_jargon_on_the_first_sheet_or_in_the_page_the_pdf_is_made_from():
@@ -130,7 +230,7 @@ def test_the_code_that_writes_the_page_and_the_reasons_names_no_jargon():
     print is read. The translation tables name the OLD words as keys, so they are not scanned."""
     import inspect
     from source_text import strip_python
-    for fn in (PL.html, PL._height_text, PL.sheet_rows, X._write_plain, C._plain_sheet):
+    for fn in (PL.html, X._write_plain, C._plain_sheet):
         code = strip_python(inspect.getsource(fn))
         for word in ("Verified", "Refused", "registration", "post_co", "glyph", "framing", "plus headers", "basis"):
             assert word not in code, (fn.__name__, word)
@@ -146,24 +246,26 @@ def test_one_file_per_drawing_set_never_added_together():
             for r in ws.iter_rows(values_only=True):
                 s = " ".join(str(c) for c in r if c)
                 assert ("owner's set" not in s) if which == "filed" else ("the filed set" not in s.replace("structure per the filed set", "")), (ws.title, s)
-    both = _plain_numbers(_wb(t)[X.PLAIN_SHEET])
-    one = _plain_numbers(_wb(t, only="filed")[X.PLAIN_SHEET]) + _plain_numbers(_wb(t, only="latest")[X.PLAIN_SHEET])
-    assert sorted(both) == sorted(one)
+    both = _page1(_wb(t))
+    one = {**_page1(_wb(t, only="filed")), **_page1(_wb(t, only="latest"))}
+    assert both == one
 
 
-def test_floor_area_lines_say_the_height_was_given_not_drawn():
+def test_wall_square_feet_are_never_a_number_and_never_from_the_floor_height():
     t = _takeoff()
-    rows = [r for r in PL.plain(t, t.height).rows if "area" in r.what.lower() and r.trade == "Walls"]
-    assert rows and all(not r.checked and "given by Roy" in r.why and "not drawn" in r.why for r in rows)
-    none = PL.plain(_takeoff(False), None).rows
-    assert not [r for r in none if r.unit == "SF" and r.trade == "Walls"]
+    rows = [r for r in PL.plain(t, t.height).rows if r.unit == "SF" and r.trade == "Walls"]
+    assert rows and all(r.qty is None and not r.checked and r.floors == ()
+                        and r.why == "Not checked – wall height comes from the ceiling height, not read yet" for r in rows)
+    wb = _wb(t)
+    assert not [k for k in _grid(wb)[0] if "Wall area" in k[1]]
+    text = " ".join(str(c) for ws in (wb[X.PLAIN_SHEET], wb[X.FLOOR_SHEET]) for r in ws.iter_rows(values_only=True) for c in r if c)
+    assert "Roy" not in text and len(rows) == len({r.set_key for r in rows})   # one row per set
 
 
 def test_the_not_checked_list_is_short_and_plain():
     t = _takeoff()
     p = PL.plain(t, t.height)
     assert 0 < len(p.not_checked) < 12
-    assert all(n.what and "could not" in n.what or n.what for n in p.not_checked)
     assert sum(n.count for n in p.not_checked) == len(t.refused) + len(t.trades.refused)
 
 
@@ -247,7 +349,7 @@ def test_the_pdf_route_serves_a_pdf_with_the_same_gate_as_the_workbook():
     assert _route("/api/projects/proj1/takeoff.pdf", user_role="cp").status_code == 403
     assert _route("/api/projects/proj1/takeoff.xlsx?set=filed").status_code == 200
     wb = load_workbook(io.BytesIO(_route("/api/projects/proj1/takeoff.xlsx").content))
-    assert wb.sheetnames[0] == X.PLAIN_SHEET
+    assert wb.sheetnames[:3] == [X.PLAIN_SHEET, X.FLOOR_SHEET, X.NOT_CHECKED_SHEET]
 
 
 def test_a_real_pdf_has_the_words_and_the_numbers_when_weasyprint_can_run():
@@ -264,8 +366,10 @@ def test_a_real_pdf_has_the_words_and_the_numbers_when_weasyprint_can_run():
     assert "What to order" in text and "Not checked (" in text and "588 Boyland" in text
     for word in JARGON:
         assert word.lower() not in text.lower(), word
-    for _t, _w, q in _plain_numbers(_wb(t)[X.PLAIN_SHEET]):
-        assert (f"{q:,}" if isinstance(q, int) else f"{q:,.2f}") in text
+    for r in PL.plain(t, t.height).rows:
+        if r.qty is not None:
+            assert (f"{r.qty:,}" if isinstance(r.qty, int) else f"{r.qty:,.2f}") in text
+    assert len(PdfReader(io.BytesIO(pdf)).pages) <= 2
 
 
 # ── the clash workbook ────────────────────────────────────────────────────
@@ -292,3 +396,11 @@ def test_the_clash_workbook_opens_on_the_plain_list_and_keeps_its_details():
         assert word.lower() not in text.lower(), word
     ov = [r for r in wb["Details - Items"].iter_rows(min_row=6, values_only=True) if r[0]]
     assert ov and ov[0][6] == 4.0                                   # the numbers stay on the detail sheet
+
+
+def test_the_engineers_labels_get_the_plain_kind_in_front():
+    assert C.plain_label("SW 3 braced frame") == "Braced frame SW 3"
+    assert C.plain_label("SW 3 braced frame hold-down zone (end posts)") == "Braced frame SW 3 (end posts: hold-down zone)"
+    assert C.plain_label("P-201.00 sanitary pipe") == "Sanitary pipe (drawing P-201.00)"
+    assert C.plain_label("P-204.00 stacks") == "Pipe stacks (drawing P-204.00)"
+    assert C.plain_label("Pipe CW-2") == "Pipe CW-2"          # kind unknown: left as it is

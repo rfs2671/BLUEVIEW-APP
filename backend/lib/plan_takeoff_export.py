@@ -628,8 +628,7 @@ def _num(q):
     return int(q) if q is not None and float(q).is_integer() else q
 
 
-PLAIN_SHEET = "What to order"
-DETAILS = "Details - "
+DETAILS = "Details – "
 
 
 def details(name: str) -> str:
@@ -639,43 +638,82 @@ def details(name: str) -> str:
     return (DETAILS + name)[:31]
 
 
-def _write_plain(ws, takeoff: "Takeoff", project_name: str, generated: str, only: Optional[str]) -> None:
-    from openpyxl.styles import Alignment, Font, PatternFill
+PLAIN_SHEET = "What to order"
+FLOOR_SHEET = "By floor"
+NOT_CHECKED_SHEET = "Not checked"
+
+
+def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only: Optional[str]) -> None:
+    """The three plain sheets, in this order: What to order, By floor, Not checked."""
+    from openpyxl.styles import Font, PatternFill
     from lib import plan_takeoff_plain as _pl
     p = _pl.plain(takeoff, takeoff.height)
-    sets = [k for k in _pl.SET_ORDER if any(r.set_key == k for r in p.rows) and only in (None, k)]
+    sets = _pl._sets(p, only)
+    floors = p.floors_used()
+    fill = PatternFill("solid", fgColor="E8EEF5")
+
+    def banner(ws, text):
+        ws.append([text])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
+        for col in range(1, 9):
+            ws.cell(row=ws.max_row, column=col).fill = fill
+
+    def head(ws, cols):
+        ws.append(cols)
+        for col in range(1, len(cols) + 1):
+            ws.cell(row=ws.max_row, column=col).font = Font(bold=True)
+
+    ws = wb.active
+    ws.title = PLAIN_SHEET
     ws.append(["What to order"])
     ws["A1"].font = Font(bold=True, size=16)
     ws.append(["Project", project_name or "-"])
     ws.append(["Drawings", " and ".join(_pl.SET_NAME[k] for k in sets) or "-"])
     ws.append(["Date", generated or "-"])
-    ws.append(["Floor height", _pl._height_text(p.height)])
     for r in range(2, 6):
         ws.cell(row=r, column=1).font = Font(bold=True)
-    ws.append([])
-    head = ["Trade", "What", "How much", "Unit", "Checked against drawings?"]
     for k in sets:
-        ws.append([_pl.SET_NAME[k]])
-        c = ws.cell(row=ws.max_row, column=1)
-        c.font = Font(bold=True, size=13)
-        for col in range(1, 6):
-            ws.cell(row=ws.max_row, column=col).fill = PatternFill("solid", fgColor="E8EEF5")
-        ws.append(head)
-        for col in range(1, 6):
-            ws.cell(row=ws.max_row, column=col).font = Font(bold=True)
-        for t, what, q, u, chk, sk in _pl.sheet_rows(p, k):
-            ws.append([t, what, q, u, chk])
-            if chk != "Yes":
-                ws.cell(row=ws.max_row, column=5).font = Font(color="8A1C1C", bold=True)
         ws.append([])
-    nc = [n for n in p.not_checked if only in (None, n.set_key)]
-    ws.append([f"Not checked ({sum(n.count for n in nc)})"])
-    ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
-    for n in nc:
-        ws.append([n.trade, f"{_pl.SET_NAME[n.set_key]}: {n.count} x {n.what}"])
-    for col, w in zip("ABCDE", (24, 70, 14, 8, 60)):
+        banner(ws, _pl.SET_NAME[k])
+        for tname in dict.fromkeys(r.trade for r in p.rows if r.set_key == k):
+            ws.append([tname])
+            ws.cell(row=ws.max_row, column=1).font = Font(bold=True, italic=True)
+            head(ws, ["Item", "How many", "Unit", "Checked?"])
+            for r in p.rows:
+                if r.set_key == k and r.trade == tname:
+                    ws.append([r.what, r.qty, r.unit, r.checked_text])
+                    if not r.checked:
+                        ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")
+    ws.append([])
+    ws.append([_pl.FOOTNOTE])
+    ws.cell(row=ws.max_row, column=1).font = Font(size=9, color="444444")
+    for col, w in zip("ABCD", (58, 14, 8, 56)):
         ws.column_dimensions[col].width = w
-    ws.sheet_view.zoomScale = 110
+
+    wf = wb.create_sheet(FLOOR_SHEET)
+    wf.append(["By floor"])
+    wf["A1"].font = Font(bold=True, size=16)
+    for k in sets:
+        wf.append([])
+        banner(wf, _pl.SET_NAME[k])
+        head(wf, ["Item"] + floors + ["Total"])
+        for r in p.rows:
+            if r.set_key == k and r.floors:
+                d = dict(r.floors)
+                wf.append([r.what + ("" if r.unit == "each" or r.what.endswith("(length)") else f" ({r.unit})")] + [d.get(f) for f in floors] + [r.qty])
+    wf.column_dimensions["A"].width = 58
+    for i in range(len(floors) + 1):
+        wf.column_dimensions[chr(66 + i)].width = 10
+
+    wn = wb.create_sheet(NOT_CHECKED_SHEET)
+    nc = [n for n in p.not_checked if only in (None, n.set_key)]
+    wn.append([f"Not checked ({sum(n.count for n in nc)})"])
+    wn["A1"].font = Font(bold=True, size=16)
+    head(wn, ["Drawings", "Trade", "How many", "Why"])
+    for n in nc:
+        wn.append([_pl.SET_NAME[n.set_key], n.trade, n.count, n.what])
+    for col, w in zip("ABCD", (24, 26, 10, 80)):
+        wn.column_dimensions[col].width = w
 
 
 def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
@@ -716,8 +754,7 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
             width = max([len(str(col))] + [len(str(r[i - 1] or "")) for r in rows] or [10])
             ws.column_dimensions[get_column_letter(i)].width = min(max(width + 2, 8), 60)
 
-    wb.active.title = PLAIN_SHEET
-    _write_plain(wb.active, takeoff, project_name, generated, only)
+    _write_plain(wb, takeoff, project_name, generated, only)
     trades = takeoff.by_trade()
     for trade in list(TRADES) + [t for t in trades if t not in TRADES]:
         ws = wb.create_sheet()
