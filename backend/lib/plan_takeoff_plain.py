@@ -294,9 +294,9 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
 # ── the page ───────────────────────────────────────────────────────────────
 
 _CSS = """
-@page { size: A4; margin: 10mm 11mm; @bottom-right { content: counter(page) " / " counter(pages); font-size: 9pt; color: #444; } }
-body { font-family: "DejaVu Sans", Arial, sans-serif; font-size: 9.5pt; color: #111; }
-h1 { font-size: 18pt; margin: 0 0 1.5mm 0; }
+@page { size: A4; margin: 8mm 10mm; @bottom-right { content: counter(page) " / " counter(pages); font-size: 9pt; color: #444; } }
+body { font-family: "DejaVu Sans", Arial, sans-serif; font-size: 9pt; color: #111; }
+h1 { font-size: 16pt; margin: 0 0 1mm 0; }
 .meta { font-size: 10.5pt; margin: 0 0 2mm 0; line-height: 1.4; }
 h2 { font-size: 12.5pt; margin: 2.5mm 0 1mm 0; background: #e8eef5; padding: 1.2mm 2.5mm; break-after: avoid; }
 h3 { font-size: 10.5pt; margin: 1.8mm 0 0.3mm 0; break-after: avoid; }
@@ -367,7 +367,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                 return "<span class='yes'>Yes</span>" if r.checked else f"<span class='no'>{e(r.checked_text)}</span>"
             if not trs:
                 out.append(f"<h3>{e(trade_heading(tname))}</h3>")
-            elif len(trs) > 10:           # long lists go two side by side to keep the page short
+            elif len(trs) > 5:           # long lists go two side by side to keep the page short
                 half = (len(trs) + 1) // 2
                 out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:31%'><col style='width:12%'><col style='width:7%'>"
                            "<col style='width:31%'><col style='width:12%'><col style='width:7%'></colgroup>"

@@ -87936,7 +87936,11 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
     page = _pl.html(_pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
                     generated=now.strftime("%Y-%m-%d"), only=only)
     from weasyprint import HTML  # type: ignore
-    content = await asyncio.to_thread(lambda: HTML(string=page).write_pdf())
+
+    def _render_pdf(h: str) -> bytes:          # OFF THE EVENT LOOP, like the logbook PDF routes
+        return HTML(string=h).write_pdf()
+
+    content = await asyncio.to_thread(_render_pdf, page)
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(content=content, media_type="application/pdf",
                     headers={"Content-Disposition":
