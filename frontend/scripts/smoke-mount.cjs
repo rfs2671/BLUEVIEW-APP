@@ -49,6 +49,7 @@ if (process.argv.includes('--help')) {
 
 const DIST = path.resolve(arg('dist', 'dist'));
 const PORT = Number(arg('port', 5810));
+const ONLY_ROUTE = arg('only', null);   // local debugging: run just the routes containing this text (CI passes nothing)
 const THEMES = arg('theme', 'both') === 'both' ? ['light', 'dark'] : [arg('theme', 'both')];
 
 // ── A GATE THAT CANNOT SEE ITS SUBJECT MUST SAY SO ───────────────────────────
@@ -679,6 +680,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
     }, [JWT, JSON.stringify(USER), theme]);
 
     for (const route of ROUTES) {
+      if (ONLY_ROUTE && !route.includes(ONLY_ROUTE)) continue;
       const page = await ctx.newPage();
       const me = siteRoute(route) ? SITE_USER : USER;
       // Page-level init scripts run after the context one, so this overwrites

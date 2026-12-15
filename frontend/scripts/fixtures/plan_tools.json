@@ -73,7 +73,10 @@
         "b": "Beam B-5",
         "where": "Gridline C/5",
         "status": "flag",
-        "note": ""
+        "note": "",
+        "overlap_in": 3.5,
+        "sheets": ["M-102.00", "S-201.00"],
+        "pair_basis": "both drawn on the same grid line"
       }
     ],
     "not_checked": [
