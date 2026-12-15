@@ -648,7 +648,7 @@ def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[s
         parts = []
         for (sheet, what), lf in sorted(track_missing.get(track, {}).items()):
             parts.append(f"{sheet} {what}" + (f" {_r2(lf)}" if lf else ""))
-        out.append(Total(WALLS, item, basis, track, _r2(sum(l.qty or 0 for l in ls)), "LF", len(ls),
+        out.append(Total(WALLS, item, basis, track, _r2(sum(l.qty or 0 for l in ls)), ls[0].unit, len(ls),
                          ("not in it (walls this type's figure cannot say, per sheet): " + "; ".join(parts)) if parts else ""))
     return out
 

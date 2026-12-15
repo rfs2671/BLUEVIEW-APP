@@ -125,10 +125,10 @@ class TheRoute(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text[:300])
         self.assertIn("spreadsheetml", r.headers["content-type"])
         wb = load_workbook(io.BytesIO(r.content))
-        self.assertEqual(wb.sheetnames, ["Items", "Drawing inconsistencies", "Not checked"])
-        body = [row for row in wb["Items"].iter_rows(min_row=6, values_only=True) if row[0]]
+        self.assertEqual(wb.sheetnames, ["Problems to check", "Details - Items", "Details - Inconsistencies", "Details - Not checked"])
+        body = [row for row in wb["Details - Items"].iter_rows(min_row=6, values_only=True) if row[0]]
         self.assertEqual(len(body), len(res["flags"]) + len(res["within_tolerance"]))
-        self.assertGreaterEqual(wb["Not checked"].max_row, 5)
+        self.assertGreaterEqual(wb["Details - Not checked"].max_row, 5)
 
     def test_a_worker_is_refused(self):
         self.assertEqual(_get("plan-clash", role="worker").status_code, 403)
@@ -243,15 +243,15 @@ class TheListGoesStaleWhenAPassCannotRefreshIt(unittest.TestCase):
     def test_the_workbook_says_so_and_lists_no_items(self):
         out, _ = self._run(["good", "boom"])
         wb = load_workbook(io.BytesIO(C.xlsx_bytes(out[1], project_name="p", generated="2026-12-14")))
-        text = " ".join(str(c) for row in wb["Items"].iter_rows(values_only=True) for c in row if c)
+        text = " ".join(str(c) for row in wb["Details - Items"].iter_rows(values_only=True) for c in row if c)
         self.assertIn("out of date", text)
-        self.assertEqual([r for r in wb["Items"].iter_rows(min_row=6, values_only=True) if r[0]], [])
+        self.assertEqual([r for r in wb["Details - Items"].iter_rows(min_row=6, values_only=True) if r[0]], [])
 
     def test_the_workbook_carries_the_lists_own_date(self):
         out, _ = self._run(["good"])
         ca = out[0]["computed_at"][:10]
         wb = load_workbook(io.BytesIO(C.xlsx_bytes(out[0], project_name="p", generated="2030-01-01 00:00 UTC")))
-        text = " ".join(str(c) for row in wb["Items"].iter_rows(values_only=True) for c in row if c)
+        text = " ".join(str(c) for row in wb["Details - Items"].iter_rows(values_only=True) for c in row if c)
         self.assertIn(f"List computed by the pass of {ca}", text)
 
 

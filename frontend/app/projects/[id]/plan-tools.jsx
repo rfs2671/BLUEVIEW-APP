@@ -90,10 +90,11 @@ async function deliverWorkbook(projectId, name) {
     throw e;
   }
   if (!(await Sharing.isAvailableAsync())) throw new Error('sharing unavailable');
-  await Sharing.shareAsync(uri, {
-    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    UTI: 'org.openxmlformats.spreadsheetml.sheet', dialogTitle: 'Save the Excel list',
-  });
+  const pdf = name.endsWith('.pdf');
+  await Sharing.shareAsync(uri, pdf
+    ? { mimeType: 'application/pdf', UTI: 'com.adobe.pdf', dialogTitle: 'Save the PDF list' }
+    : { mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        UTI: 'org.openxmlformats.spreadsheetml.sheet', dialogTitle: 'Save the Excel list' });
 }
 
 function useWorkbook(projectId, name) {
@@ -367,6 +368,7 @@ export default function ProjectPlanToolsScreen() {
     useCallback(async () => (allowed ? planToolsAPI.planReadingStatus(projectId) : null),
       [projectId, allowed]), isOnline);
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
+  const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf');
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
 
   // A reading in progress is looked at again every half minute.
@@ -515,7 +517,14 @@ export default function ProjectPlanToolsScreen() {
               onPress={tapQuantities}
               colors={colors}
             />
+            <View style={styles.row}>
+              <BigButton title="Download Excel" flex colors={colors} onPress={downloadTakeoff}
+                         busy={takeoff.busy} disabled={!cardQ.canOpen || !isOnline} />
+              <BigButton title="Download PDF" flex colors={colors} onPress={downloadTakeoffPdf}
+                         busy={takeoffPdf.busy} disabled={!cardQ.canOpen || !isOnline} />
+            </View>
             {takeoff.error ? <Text style={[styles.small, styles.errLine, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
+            {takeoffPdf.error ? <Text style={[styles.small, styles.errLine, { color: colors.status.error }]}>{takeoffPdf.error}</Text> : null}
             {/* ── 2. 3D BUILDING ──────────────────────────────────────── */}
             <BigCard
               icon={<Box size={28} color={colors.primary} />}
