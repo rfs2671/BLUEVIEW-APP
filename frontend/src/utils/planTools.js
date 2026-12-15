@@ -33,17 +33,32 @@ import { isOfflineError } from './offlineState';
 
 // ── who ──────────────────────────────────────────────────────────────────────
 
-/** Mirrors AuthContext.isCompanyAdmin (admin, operator, full-access PM). */
+/**
+ * Who sees Takeoff & Model (Roy, 2026-12-14: "admins only, and admin-permission
+ * accounts like PM and SM, not super, CP"). Admin, the operator, and a Site
+ * Manager / PM at EITHER access level; the server's gate is
+ * get_project_admin_user + require_project_access, so a PM on "Assigned jobs
+ * only" reaches only his assigned projects. Superintendent and CP never.
+ */
 export function canUsePlanTools(user) {
+  const u = user || {};
+  if (u.is_platform_operator === true) return true;
+  const role = String(u.role || '').trim().toLowerCase();
+  return role === 'admin' || role === 'pm';
+}
+
+/**
+ * Starting the plan reading is narrower: its route keeps get_admin_user
+ * (admin, operator, full-access PM). A PM on assigned jobs sees the results
+ * but not the button.
+ */
+export function canRunPlanReading(user) {
   const u = user || {};
   if (u.is_platform_operator === true) return true;
   const role = String(u.role || '').trim().toLowerCase();
   if (role === 'admin') return true;
   return role === 'pm' && u.pm_access === 'full';
 }
-
-/** Starting the plan reading carries the same server gate as reading its status. */
-export const canRunPlanReading = canUsePlanTools;
 
 // ── the two drawing sets ─────────────────────────────────────────────────────
 
