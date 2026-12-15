@@ -493,10 +493,11 @@ const DOB_SCREEN_MUST_SHOW = ['3A88489', '3A88492', 'NO ROOF PROTECTION', 'Compl
 
 const PLAN_TOOLS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools.json'), 'utf8'));
 const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model.glb'));
-const PLAN_TOOLS_MUST_SHOW = ['Takeoff & Model', 'Filed set', 'Flag for engineer review',
-  'Within drawing tolerance, verify on site', 'Last plan reading finished on Dec 3, 2026', 'Not modelled - refused',
-  'List made on Dec 3, 2026', 'Moving any wall 1 in', 'Drawing inconsistencies (not clashes)', 'Floor to floor height',
-  'Set to 10\'-0"', 'Confirmed by Pat Manager on Dec 10, 2026', 'Model made on Dec 5, 2026'];
+const PLAN_TOOLS_MUST_SHOW = ['Takeoff & Model', 'Quantities', 'Download the Excel list of what to order.', '3D building',
+  'See the building floor by floor.', 'Problems to check', 'Places where pipes run through a steel brace or wall.',
+  'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 3', '1 to check', 'Duct D-1 meets Beam B-5',
+  'Ask the engineer', 'Details', 'What we could not check (1)', 'Settings', 'Floor height', 'Set by Pat Manager on Dec 10, 2026',
+  'Update from drawings', 'Last updated Dec 3'];
 
 const PENDING_DELETION = {
   count: 4,
@@ -721,23 +722,34 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
           const t = await page.evaluate(() => document.body.innerText || '');
-          if (!t.includes('The last pass could not run the comparison.')) errors.push('stale clash: the server reason was not shown');
+          if (!t.includes('Not ready yet: The last pass could not run the comparison')) errors.push('stale clash: the server reason was not shown on the Problems card');
           if (t.includes('Old A')) errors.push('stale clash: an old item was shown although the status is not_ready');
-          if (t.includes('Floor to floor height')) errors.push('plan-settings 404: the floor to floor height section should be hidden');
+          if (t.includes('Floor height')) errors.push('plan-settings 404: the Settings floor height should be hidden');
         }
         if (route === '/projects/p1/plan-tools') {
-          // The viewer loads three on demand and draws a canvas: wait for it, then ask what is on screen.
-          await page.waitForSelector('[data-testid="model-canvas"]', { timeout: 15000 }).catch(() => null);
+          await page.waitForTimeout(1500);
           const seenText = await page.evaluate((want) => {
             const body = document.body.innerText || '';
-            return {
-              missing: want.filter((s) => !body.includes(s)),
-              canvas: !!document.querySelector('[data-testid="model-canvas"]'),
-              nonBlank: (() => { const c = document.querySelector('[data-testid="model-canvas"]'); return !!(c && c.width > 0 && c.height > 0); })(),
-            };
+            return { missing: want.filter((s) => !body.includes(s)), canvas: !!document.querySelector('[data-testid="model-canvas"]') };
           }, PLAN_TOOLS_MUST_SHOW);
           if (seenText.missing.length) errors.push(`Takeoff & Model did not show: ${seenText.missing.join(', ')}`);
-          if (!seenText.canvas) errors.push('Takeoff & Model: the 3D viewer drew no canvas (is WebGL available to this Chromium?)');
+          // Nothing 3D loads until the person asks: no canvas on the first screen.
+          if (seenText.canvas) errors.push('Takeoff & Model: the 3D viewer loaded before anybody opened it');
+          await page.getByText('Details', { exact: true }).first().click();
+          await page.waitForTimeout(300);
+          const det = await page.evaluate(() => document.body.innerText || '');
+          if (!det.includes('How far they overlap')) errors.push('Takeoff & Model: Details did not open the numbers');
+          await page.getByText('3D building', { exact: true }).click();
+          // The viewer loads three on demand and draws a canvas: wait for it.
+          await page.waitForSelector('[data-testid="model-canvas"]', { timeout: 20000 }).catch(() => null);
+          const after = await page.evaluate(() => {
+            const body = document.body.innerText || '';
+            const c = document.querySelector('[data-testid="model-canvas"]');
+            return { canvas: !!c, nonBlank: !!(c && c.width > 0 && c.height > 0),
+                     buttons: ['Whole building', 'Floor 2', 'Start over', 'Drag to turn. Pinch to zoom.'].filter((s) => !body.includes(s)) };
+          });
+          if (!after.canvas) errors.push('Takeoff & Model: the 3D viewer drew no canvas after the 3D card was tapped (is WebGL available to this Chromium?)');
+          if (after.buttons.length) errors.push(`Takeoff & Model 3D did not show: ${after.buttons.join(', ')}`);
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-${theme}.png`), fullPage: true });
           }

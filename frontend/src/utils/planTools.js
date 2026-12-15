@@ -63,13 +63,32 @@ export function canRunPlanReading(user) {
 // ── the two drawing sets ─────────────────────────────────────────────────────
 
 export const TRACK_LABELS = {
-  filed: 'Filed set',
-  post_co: "Owner's set (after change orders)",
+  filed: 'Drawings filed with the city',
+  post_co: 'Latest drawings (after changes)',
 };
+
+/** The two-option switch: the latest drawings come first and are the default. */
+export const SET_CHOICES = [
+  { track: 'post_co', label: 'Latest drawings' },
+  { track: 'filed', label: 'City-filed drawings' },
+];
 
 export function trackLabel(track, serverLabel) {
   if (TRACK_LABELS[track]) return TRACK_LABELS[track];
-  return String(serverLabel || track || 'Drawing set');
+  return String(serverLabel || track || 'Drawings');
+}
+
+/** The switch's options for the drawing sets that exist, latest first. */
+export function setOptions(tracks) {
+  const have = new Set(tracks || []);
+  return SET_CHOICES.filter((c) => have.has(c.track));
+}
+
+/** Latest drawings when there are any; else the first set there is; else null. */
+export function defaultSet(tracks) {
+  const opts = setOptions(tracks);
+  if (opts.length) return opts[0].track;
+  return (tracks && tracks[0]) || null;
 }
 
 function cleanTracks(list) {
@@ -89,8 +108,8 @@ function cleanTracks(list) {
       heightsBasis: typeof t.heights_basis === 'string' ? t.heights_basis : '',
     });
   }
-  // The filed set first: it is the set on file with the city.
-  out.sort((a, b) => (a.track === 'filed' ? 0 : 1) - (b.track === 'filed' ? 0 : 1));
+  // The latest drawings first: they are the ones shown unless somebody switches.
+  out.sort((a, b) => (a.track === 'post_co' ? 0 : 1) - (b.track === 'post_co' ? 0 : 1));
   return out;
 }
 
@@ -147,6 +166,9 @@ export function normalizeClash(body) {
       where: String(i.where || ''),
       status: i.status === CLASH_STATUS.withinTolerance ? CLASH_STATUS.withinTolerance : CLASH_STATUS.flag,
       note: String(i.note || ''),
+      overlapIn: Number.isFinite(Number(i.overlap_in)) && i.overlap_in !== null && i.overlap_in !== '' ? Number(i.overlap_in) : null,
+      sheets: Array.isArray(i.sheets) ? i.sheets.map(String).filter(Boolean) : (i.sheets ? [String(i.sheets)] : []),
+      basis: String(i.pair_basis || ''),
     }));
   const s = b.summary && typeof b.summary === 'object' ? b.summary : {};
   return {
@@ -172,18 +194,56 @@ export function madeOnIso(o) {
   return v && !Number.isNaN(new Date(v).getTime()) ? String(v) : null;
 }
 
-/** "List made on Dec 3, 2026" / "Model made on ..."; null when the server gave no date. */
-export function madeOnLine(what, iso) {
-  const w = dateWords(iso);
-  return w ? `${what} made on ${w}` : null;
-}
-
 // ── the words ────────────────────────────────────────────────────────────────
 
 export function clashStatusLabel(status) {
-  return status === CLASH_STATUS.withinTolerance
-    ? 'Within drawing tolerance, verify on site'
-    : 'Flag for engineer review';
+  return status === CLASH_STATUS.withinTolerance ? 'Probably fine, check on site' : 'Ask the engineer';
+}
+
+/** Words an app user should never read, swapped for plain ones in text the server wrote. */
+const SCRUBS = [
+  [/\bsheet[- ]pairs?\b/gi, 'pair of drawings'],
+  [/\bpost-CO\b/gi, 'latest'],
+  [/\bresiduals?\b/gi, 'gap'],
+  [/\bsigma\b/gi, 'margin'],
+  [/\bsensitivity\b/gi, 'margin'],
+  [/\bregist(?:ration|ered|er)\b/gi, 'lined up'],
+  [/\btolerances?\b/gi, 'margin'],
+  [/\bun-?verified\b/gi, 'not checked'],
+  [/\bverified\b/gi, 'checked'],
+  [/\brefused\b/gi, 'left out'],
+  [/\bmodell?ed\b/gi, 'drawn'],
+  [/\binconsisten(?:cy|cies|t)\b/gi, 'disagreement'],
+  [/\bglyphs?\b/gi, 'symbol'],
+  [/\btracks?\b/gi, 'set'],
+  [/\bfiled set\b/gi, 'city-filed drawings'],
+];
+
+/** Plain words for text that came from the server. */
+export function plain(text) {
+  let t = String(text == null ? '' : text);
+  for (const [re, to] of SCRUBS) t = t.replace(re, to);
+  return t;
+}
+
+/** The first sentence of a reason, cut short, in plain words. */
+export function shortReason(reason, max = 60) {
+  const t = plain(reason).replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+  const first = t.split(/(?<=[.!?])\s/)[0].replace(/\.$/, '');
+  return first.length > max ? `${first.slice(0, max - 3).trimEnd()}...` : first;
+}
+
+/** 3.5 -> "3 1/2 in", 18 -> "1 ft 6 in", 12 -> "1 ft". Feet and inches, to the nearest half inch. */
+export function lengthWords(inches) {
+  const n = inches == null || inches === '' ? NaN : Number(inches);
+  if (!Number.isFinite(n) || n < 0) return '';
+  const half = Math.round(n * 2) / 2;
+  const ft = Math.floor(half / 12);
+  const inch = half - ft * 12;
+  const frac = (x) => { const w = Math.floor(x); return `${w ? w : ''}${x % 1 ? `${w ? ' ' : ''}1/2` : ''}` || '0'; };
+  if (ft === 0) return `${frac(inch)} in`;
+  return inch === 0 ? `${ft} ft` : `${ft} ft ${frac(inch)} in`;
 }
 
 /** 'FLOOR_2' -> 'Floor 2', 'MEZZANINE' -> 'Mezzanine', '3' -> 'Level 3'. */
@@ -208,13 +268,6 @@ function levelRank(level) {
 /** Levels lowest first (basement ... floors ... mezzanine ... roof). */
 export function sortLevels(levels) {
   return [...levels].sort((a, b) => levelRank(a) - levelRank(b) || String(a).localeCompare(String(b)));
-}
-
-/** Distinct levels of a list of clash items, lowest first. */
-export function levelsOf(items) {
-  const set = new Set();
-  for (const i of items || []) if (i && i.level != null && i.level !== '') set.add(i.level);
-  return sortLevels(set);
 }
 
 /** The drawing sets present in a clash answer, filed first. */
@@ -246,10 +299,70 @@ function plural(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-/** "3 flagged for engineer review, 12 within drawing tolerance". */
-export function clashCountsLine({ flags, withinTolerance }) {
-  return `${plural(flags, 'item', 'items')} flagged for engineer review, `
-    + `${withinTolerance} within drawing tolerance (verify on site)`;
+/** "8 to check" / "Nothing to check". */
+export function toCheckLine(flags) {
+  return flags > 0 ? `${flags} to check` : 'Nothing to check';
+}
+
+/** Where an item is, in words: its floor and the place, without the drawing sheet (that is a detail). */
+export function whereWords(item) {
+  const where = plain(item && item.where)
+    .replace(/,?\s*\bsheets?\s+[A-Z0-9][A-Z0-9.\-]*/gi, '')
+    .replace(/\s+/g, ' ').trim().replace(/^[,;\s]+|[,;\s]+$/g, '');
+  return [levelLabel(item && item.level), where].filter(Boolean).join(', ');
+}
+
+/** "Duct D-1 meets Beam B-4". */
+export function meetsLine(item) {
+  const a = plain(item && item.a).trim();
+  const b = plain(item && item.b).trim();
+  if (a && b) return `${a} meets ${b}`;
+  return a || b || 'Two things on the drawings meet';
+}
+
+/** The lines under an item's "Details" tap. Only what the server sent. */
+export function itemDetails(item) {
+  const rows = [];
+  const i = item || {};
+  if (i.where) rows.push({ label: 'Where', value: plain(i.where) });
+  if (i.overlapIn != null) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
+  if (i.sheets && i.sheets.length) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
+  if (i.basis) rows.push({ label: 'Based on', value: plain(i.basis) });
+  if (i.note) rows.push({ label: 'Note', value: plain(i.note) });
+  return rows;
+}
+
+/**
+ * Items grouped by floor, lowest floor first; inside a floor the ones to check
+ * come first. [{ level, label, items }]
+ */
+export function groupByFloor(items) {
+  const by = new Map();
+  for (const it of items || []) {
+    const key = it.level == null ? '' : it.level;
+    if (!by.has(key)) by.set(key, []);
+    by.get(key).push(it);
+  }
+  const keyed = [...by.keys()].filter((k) => k !== '');
+  const order = sortLevels(keyed);
+  if (by.has('')) order.push('');
+  return order.map((k) => ({
+    level: k === '' ? null : k,
+    label: k === '' ? 'Floor not stated' : levelLabel(k),
+    items: [...by.get(k)].sort((x, y) => (x.status === CLASH_STATUS.flag ? 0 : 1) - (y.status === CLASH_STATUS.flag ? 0 : 1)),
+  }));
+}
+
+/** The whole-number rows of a floor group list, cut to `limit` items for paging. */
+export function pageGroups(groups, limit) {
+  let left = limit;
+  const out = [];
+  for (const g of groups) {
+    if (left <= 0) break;
+    out.push({ ...g, items: g.items.slice(0, left) });
+    left -= g.items.length;
+  }
+  return out;
 }
 
 // ── the 3D model ─────────────────────────────────────────────────────────────
@@ -259,38 +372,26 @@ function humanize(s) {
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
 }
 
+// What a model part is called when somebody taps it.
+const PART_NAMES = {
+  wall: 'Wall', wall_stud_line: 'Wall', struct_post: 'Steel post', post: 'Post', column: 'Column',
+  slab: 'Floor slab', floor: 'Floor', beam: 'Beam', joist: 'Floor joist', duct: 'Duct',
+  plumbing_stack: 'Plumbing stack', sprinkler_pipe: 'Sprinkler pipe', pipe: 'Pipe',
+  opening_frame: 'Opening', gusset_plate: 'Steel plate', door: 'Door', window: 'Window',
+  stair: 'Stairs', roof: 'Roof',
+};
+
 /**
- * What a tapped element says about itself. The GLB nodes carry `extras`
- * ({ class|kind, sheet, level, quantity_status|status }); a field the node does
- * not carry is shown as not recorded rather than guessed.
+ * What a tapped part says about itself, in plain words: { name, where }.
+ * The GLB nodes carry `extras` ({ class|kind, level, tag, ... }). A part this
+ * list does not know is named from its own class, never invented.
  */
-export function elementInfo(extras) {
+export function plainPart(extras) {
   const e = extras && typeof extras === 'object' ? extras : {};
-  const kind = e.kind || e.class || e.layer || '';
-  const status = e.status != null ? e.status : e.quantity_status;
-  return {
-    kind: humanize(kind) || 'Element',
-    sheet: e.sheet ? String(e.sheet) : 'Sheet not recorded',
-    level: levelLabel(e.level),
-    status: elementStatusLabel(status),
-    tag: e.tag ? String(e.tag) : '',
-  };
-}
-
-export function elementStatusLabel(status) {
-  const s = String(status == null ? '' : status).trim().toLowerCase();
-  if (!s) return 'Status not recorded';
-  if (s === 'verified') return 'Confirmed from the drawing';
-  if (/unverified|not printed|unknown|refused/.test(s)) return 'Not verified, verify on site';
-  return 'Provisional, verify on site';
-}
-
-/** Counts by kind, biggest first: [{ kind: 'Joist', n: 1065 }]. */
-export function elementCounts(elements) {
-  return Object.entries(elements || {})
-    .map(([k, n]) => ({ kind: humanize(k), n: Number(n) || 0 }))
-    .filter((r) => r.n > 0)
-    .sort((a, b) => b.n - a.n || a.kind.localeCompare(b.kind));
+  const key = String(e.kind || e.class || e.layer || '').trim().toLowerCase();
+  const base = PART_NAMES[key] || humanize(plain(key)) || 'Part of the building';
+  const tag = e.tag ? ` ${String(e.tag)}` : '';
+  return { name: `${base}${tag}`, where: e.level == null || e.level === '' ? '' : levelLabel(e.level) };
 }
 
 // ── failures ─────────────────────────────────────────────────────────────────
@@ -315,10 +416,10 @@ export function classifyFailure(error) {
 }
 
 export const STATE_WORDS = {
-  unavailable: 'Not available yet. This part has not been switched on for the server this app talks to.',
-  forbidden: 'Your account is not allowed to open this. A company admin, or a project manager set to "Same as admin", can.',
-  offline: 'You are offline. Reconnect to load this.',
-  failed: 'The server could not return this. Try again.',
+  unavailable: 'Not ready yet: coming soon.',
+  forbidden: 'Your account cannot open this. Ask an admin.',
+  offline: 'You are offline. Connect to the internet and try again.',
+  failed: 'Could not load this. Tap to try again.',
 };
 
 // ── the plan reading (plan-glyphs) ───────────────────────────────────────────
@@ -331,57 +432,51 @@ function dateWords(iso) {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+/** "Dec 15" (this year) or "Dec 15, 2025"; null when there is no usable date. `now` is for tests. */
+export function shortDate(iso, now = new Date()) {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return null;
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return d.toLocaleDateString('en-US', sameYear ? { month: 'short', day: 'numeric' }
+    : { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
 /**
- * GET .../plan-glyphs/status -> what the screen shows.
+ * GET .../plan-glyphs/status -> what the screen needs to know:
  *   { running, last_written_at, rows, reindex_in_flight,
  *     progress: { sheets_done, sheets_total, ... } | null,
  *     last_result: { result: 'ok'|'failed'|'aborted'|'unknown'|'running', ended_at, error, why } }
+ * hasData: the drawings have been read at least once. updatedAt: when, as an ISO string.
  */
 export function describePlanReading(status) {
   const s = status && typeof status === 'object' ? status : null;
-  if (!s) return { known: false, running: false, lines: [], busyReindex: false };
+  if (!s) return { known: false, running: false, hasData: false, updatedAt: null, failedLast: false, busyReindex: false, progressLine: '' };
   const lr = s.last_result && typeof s.last_result === 'object' ? s.last_result : {};
-  const result = lr.result;
-  const when = dateWords(lr.ended_at) || dateWords(s.last_written_at);
-  const lines = [];
   const p = s.progress && typeof s.progress === 'object' ? s.progress : null;
-  if (s.running) {
-    const done = Number(p && p.sheets_done);
-    const total = Number(p && p.sheets_total);
-    lines.push(total > 0 ? `Reading now: ${done || 0} of ${total} sheets done.` : 'Reading now.');
-  } else if (result === 'ok') {
-    lines.push(when ? `Last plan reading finished on ${when}.` : 'Last plan reading finished.');
-  } else if (result === 'failed') {
-    lines.push(when ? `Last plan reading did not finish (${when}).` : 'Last plan reading did not finish.');
-  } else if (result === 'aborted') {
-    lines.push(when ? `Last plan reading was stopped early (${when}).` : 'Last plan reading was stopped early.');
-  } else if (when) {
-    lines.push(`The server has plan data written on ${when}, but did not record how that reading ended.`);
-  } else {
-    lines.push('No plan reading is recorded for this project.');
-  }
-  if (!s.running && result === 'failed' && lr.error) lines.push(`Reason: ${String(lr.error).slice(0, 200)}`);
-  if (s.reindex_in_flight && (Array.isArray(s.reindex_in_flight) ? s.reindex_in_flight.length : true)) {
-    lines.push('Drawings are being re-indexed. A reading can start when that is done.');
-  }
+  const done = Number(p && p.sheets_done);
+  const total = Number(p && p.sheets_total);
+  const stamp = lr.result === 'ok' && lr.ended_at ? lr.ended_at : (s.last_written_at || null);
+  const hasData = lr.result === 'ok' || !!s.last_written_at || Number(s.rows) > 0;
+  const busyReindex = !!(s.reindex_in_flight && (!Array.isArray(s.reindex_in_flight) || s.reindex_in_flight.length));
   return {
     known: true,
     running: !!s.running,
-    busyReindex: !!(s.reindex_in_flight && (!Array.isArray(s.reindex_in_flight) || s.reindex_in_flight.length)),
-    lines,
+    hasData,
+    updatedAt: hasData && stamp && !Number.isNaN(new Date(stamp).getTime()) ? String(stamp) : null,
+    failedLast: !s.running && (lr.result === 'failed' || lr.result === 'aborted'),
+    busyReindex,
+    progressLine: s.running ? (total > 0 ? `Updating now: ${done || 0} of ${total} drawings done.` : 'Updating now.') : '',
   };
 }
 
 export const RUN_CONFIRM = {
-  title: 'Read the plans now?',
-  message: `Reading the plans takes ${PLAN_READING_TAKES}. It reads every drawing sheet of this project `
-    + 'again and replaces the readings the takeoff, the model and the clash list are built from.',
+  title: 'Update from the drawings?',
+  message: `This reads all the drawings again. It takes ${PLAN_READING_TAKES}. You can leave this screen.`,
   details: [
-    'You can leave this screen. It keeps running on the server.',
-    'Only one reading can run at a time.',
-    'Anything it cannot prove from the drawing stays listed as not verified - refused.',
+    'Quantities, 3D and problems are made again from the new reading.',
+    'Only one update can run at a time.',
   ],
-  confirmLabel: 'Start reading',
+  confirmLabel: 'Start the update',
   cancelLabel: 'Not now',
 };
 
@@ -390,33 +485,86 @@ export function runOutcome(body, error) {
   if (error) {
     const status = error.response && Number(error.response.status) > 0 ? error.response.status : 0;
     const detail = error.response && error.response.data && error.response.data.detail;
-    if (!status) return { started: false, text: 'You are offline. The reading was not started.' };
+    if (!status) return { started: false, text: 'You are offline. The update did not start.' };
     if (status === 403 || status === 401) {
-      return { started: false, text: 'Your account is not allowed to start a plan reading.' };
+      return { started: false, text: 'Your account cannot start an update.' };
     }
     if (status === 409) {
       const reason = detail && typeof detail === 'object' ? detail.reason : null;
-      return { started: false, text: reason ? String(reason) : 'Drawings are being re-indexed. Try again when that is done.' };
+      return { started: false, text: reason ? plain(reason) : 'The drawings are being sorted. Try again later.' };
     }
-    return { started: false, text: 'The reading was not started. Try again.' };
+    return { started: false, text: 'The update did not start. Try again.' };
   }
-  if (body && body.started === true) return { started: true, text: `Reading started. It takes ${PLAN_READING_TAKES}.` };
-  const why = body && body.reason ? String(body.reason) : null;
-  return { started: false, text: why ? `Not started: ${why}.` : 'Not started.' };
+  if (body && body.started === true) return { started: true, text: `Update started. It takes ${PLAN_READING_TAKES}.` };
+  const why = body && body.reason ? plain(body.reason) : null;
+  return { started: false, text: why ? `Did not start: ${why}.` : 'The update did not start.' };
+}
+
+// ── the three cards ──────────────────────────────────────────────────────────
+
+/**
+ * What each big card says about itself. `load` is a part's load state
+ * ('loading'|'ok'|'unavailable'|'forbidden'|'offline'|'failed'). Returns
+ * { tone: 'wait'|'ready'|'none'|'stop', badge, note } - the badge is one short
+ * sentence, the note is "Updated Dec 15" or ''.
+ */
+function notReady(reason) {
+  const r = shortReason(reason);
+  return r ? `Not ready yet: ${r}` : 'Not ready yet';
+}
+
+function loadBadge(load) {
+  if (load === 'loading') return { tone: 'wait', badge: 'Checking...', note: '' };
+  if (load === 'unavailable') return { tone: 'stop', badge: notReady('coming soon'), note: '' };
+  if (load === 'offline') return { tone: 'stop', badge: 'You are offline', note: '' };
+  if (load === 'forbidden') return { tone: 'stop', badge: 'Your account cannot open this', note: '' };
+  return { tone: 'stop', badge: 'Could not load. Tap to try again.', note: '' };
+}
+
+export function quantitiesCard({ load, reading, height, heightLoad, now }) {
+  if (load !== 'ok') {
+    const b = loadBadge(load);
+    // The status could not be read, but the workbook may still be there: leave the download open.
+    return { ...b, canOpen: load !== 'loading' && load !== 'offline', needsHeight: false };
+  }
+  const r = reading || describePlanReading(null);
+  const needsHeight = heightLoad === 'ok' && (!height || height.inches == null);
+  if (r.running) return { tone: 'wait', badge: notReady('reading the drawings now'), note: '', canOpen: false, needsHeight: false };
+  if (!r.hasData) {
+    return { tone: 'stop', badge: notReady(r.failedLast ? 'the last reading did not finish' : 'drawings not read yet'),
+             note: '', canOpen: false, needsHeight: false };
+  }
+  const when = shortDate(r.updatedAt, now);
+  return { tone: 'ready', badge: 'Ready', note: when ? `Updated ${when}` : '', canOpen: true, needsHeight };
+}
+
+export function modelCard({ load, model, now }) {
+  if (load !== 'ok' || !model) return { ...loadBadge(load), canOpen: load === 'failed' };
+  if (model.status !== 'ready') return { tone: 'stop', badge: notReady(model.reason || 'drawings not read yet'), note: '', canOpen: false };
+  const dates = model.tracks.map((t) => t.madeOn).filter(Boolean).sort();
+  const when = shortDate(model.madeOn || dates[dates.length - 1], now);
+  return { tone: 'ready', badge: 'Ready', note: when ? `Updated ${when}` : '', canOpen: true };
+}
+
+/** `set`: the chosen drawing set; the count is for that set only. */
+export function problemsCard({ load, clash, set, now }) {
+  if (load !== 'ok' || !clash) return { ...loadBadge(load), canOpen: load === 'failed', count: 0 };
+  if (clash.status !== 'ready') {
+    return { tone: 'stop', badge: notReady(clash.reason || 'drawings not read yet'), note: '', canOpen: false, count: 0 };
+  }
+  const mine = filterClash(clash.items, { track: set });
+  const { flags } = countClash(mine);
+  const when = shortDate(clash.computedAt, now);
+  const note = when ? `Updated ${when}` : '';
+  if (mine.length === 0) return { tone: 'none', badge: 'None found', note, canOpen: true, count: 0 };
+  return { tone: flags > 0 ? 'ready' : 'none', badge: toCheckLine(flags), note, canOpen: true, count: flags };
 }
 
 // ── the takeoff ──────────────────────────────────────────────────────────────
 
-export const TAKEOFF_COVERS = [
-  'Every quantity the drawings prove, per trade, with its sheets, file, page and drawing set.',
-  'A "Not verified - refused" sheet lists each line the drawings could not prove, with the reason. '
-    + 'Those lines are left out of the quantities, not estimated.',
-  'The filed set and the owner\'s set are kept apart. They are never added together.',
-];
-
 export function downloadErrorText(error) {
   const c = classifyFailure(error);
-  if (c.state === 'unavailable') return 'The workbook is not available yet.';
+  if (c.state === 'unavailable') return 'The Excel list is not ready yet.';
   return STATE_WORDS[c.state] || STATE_WORDS.failed;
 }
 
@@ -424,7 +572,7 @@ export function downloadErrorText(error) {
 
 export const FLOOR_MIN_IN = 72;
 export const FLOOR_MAX_IN = 240;
-export const FLOOR_HEIGHT_HELP = 'Finished floor to finished floor, not ceiling height. The takeoff uses it for square feet.';
+export const FLOOR_HEIGHT_HELP = 'From one floor to the next floor, not ceiling height. We use it to work out square feet.';
 export const FLOOR_RANGE_WORDS = "6'-0\" to 20'-0\"";
 
 /** 120 -> 10'-0"; 126.5 -> 10'-6 1/2" is not needed: inches keep a decimal. */
@@ -454,7 +602,7 @@ export function parseFeetInches(text) {
     return { error: `Type feet and inches, like 10'-0". Allowed: ${FLOOR_RANGE_WORDS}.` };
   }
   if (inches < FLOOR_MIN_IN || inches > FLOOR_MAX_IN) {
-    return { error: `Floor to floor height must be between ${FLOOR_RANGE_WORDS}.` };
+    return { error: `The floor height must be between ${FLOOR_RANGE_WORDS}.` };
   }
   return { inches };
 }
@@ -464,20 +612,20 @@ export function describeFloorHeight(settings) {
   const s = settings && typeof settings === 'object' ? settings : {};
   const inches = Number.isFinite(Number(s.floor_to_floor_in)) && s.floor_to_floor_in !== null ? Number(s.floor_to_floor_in) : null;
   if (inches == null) {
-    return { inches: null, value: '', line: 'No floor to floor height is set. The takeoff gives linear feet only.' };
+    return { inches: null, value: '', line: 'Not set yet. Without it we can give feet, not square feet.' };
   }
   const who = s.confirmed_by ? String(s.confirmed_by) : null;
   const when = dateWords(s.confirmed_at);
-  const by = who ? `Confirmed by ${who}${when ? ` on ${when}` : ''}.` : 'Who confirmed it was not recorded.';
-  return { inches, value: formatFeetInches(inches), line: `Set to ${formatFeetInches(inches)}. ${by}` };
+  const by = who ? `Set by ${who}${when ? ` on ${when}` : ''}.` : '';
+  return { inches, value: formatFeetInches(inches), line: `${formatFeetInches(inches)}. ${by}`.trim() };
 }
 
 export function floorHeightConfirm(inches) {
   return inches == null
-    ? { title: 'Clear the floor to floor height?', message: 'The takeoff will give linear feet only until a height is set again.', confirmLabel: 'Clear it' }
+    ? { title: 'Clear the floor height?', message: 'We can give feet, not square feet, until you set it again.', confirmLabel: 'Clear it' }
     : { title: `Save ${formatFeetInches(inches)}?`,
-        message: `Floor to floor height ${formatFeetInches(inches)} will be recorded as confirmed by you, today. `
-          + 'The takeoff uses it for square feet. It is a height you are stating, not one read from the drawings.',
+        message: `We will use ${formatFeetInches(inches)} from one floor to the next to work out square feet. `
+          + 'You are telling us this height. We did not read it from the drawings.',
         confirmLabel: 'Save height' };
 }
 
@@ -487,7 +635,7 @@ export function floorSaveError(error) {
   const detail = error && error.response && error.response.data && error.response.data.detail;
   if (status === 422 && typeof detail === 'string' && detail) return detail;
   if (status === 422 && Array.isArray(detail) && detail[0] && typeof detail[0].msg === 'string') return detail[0].msg;
-  if (status === 422) return `Floor to floor height must be between ${FLOOR_RANGE_WORDS}.`;
+  if (status === 422) return `The floor height must be between ${FLOOR_RANGE_WORDS}.`;
   const c = classifyFailure(error);
   return c.state === 'unavailable' ? 'This setting is not available yet.' : STATE_WORDS[c.state] || STATE_WORDS.failed;
 }
