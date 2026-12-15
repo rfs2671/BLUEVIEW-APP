@@ -289,6 +289,17 @@ SCHEDULE_PAGE_TITLE = re.compile(
     r"(?i)(?:DOOR|WINDOW|FENESTRATION|OPENING)S?\b.*\bSCHEDULES?\b|\bSCHEDULES?\b.*(?:DOOR|WINDOW)")
 
 
+def _has_word_boxes(page) -> bool:
+    """True when the page can give its words as boxes (every plan_page.PlanPage
+    can). A page object that cannot has no tag symbols to read: it takes the
+    layer path as before, and never fails the whole sheet's openings."""
+    try:
+        page.directed_word_boxes
+        return True
+    except AttributeError:
+        return False
+
+
 def tag_symbols_of(page) -> Dict[str, Any]:
     """lib.plan_tag_symbols.tag_symbols, read once per page object."""
     from lib import plan_tag_symbols as pts
@@ -550,7 +561,8 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
         # that tag's door. It is removal ink (removal_layer_tags) only.
         if k and o.get("points") and not is_removal_layer(o.get("layer")):
             objs.append(dict(o, kind=k))
-    if not objs and not any(IDEN_LAYER.search(d.get("layer") or "") for d in page.drawings):
+    if not objs and not any(IDEN_LAYER.search(d.get("layer") or "") for d in page.drawings) \
+            and _has_word_boxes(page):
         # A PDF WITH NO DOOR/WINDOW LAYERS (most offices'): the tag symbols
         # are read from the text and outlines (lib.plan_tag_symbols)
         return layerless_records(page, fams, family_of, units, unplaced_reason)

@@ -442,6 +442,15 @@ class Symbols(unittest.TestCase):
         self.assertEqual(got["count_refused"], [{"tag": "D36", "printed_unseated": 1}])
         self.assertEqual([r for r in got["records"]["DOOR SCHEDULE"] if r["tag"]], [])
 
+    def test_a_page_object_with_no_word_boxes_takes_the_layer_path_not_a_crash(self):
+        class Bare:                                     # a fake page: drawings and words only
+            drawings: list = []
+            words: list = []
+        f = {"WINDOW SCHEDULE": {"tags": ["W1"], "kind": "window", "sheet": "A", "form": "panels_text",
+                                 "proof": True, "shapes": {"W1": "hexagon"}}}
+        got = O.floor_records(Bare(), f, None, "refused")
+        self.assertNotIn("tag_symbols", got)
+
     def test_a_family_whose_marks_were_not_proven_counts_nothing_on_a_layerless_plan(self):
         plan = FakePage().tag("W1", 100, 100, "hexagon")
         f = {"WINDOW SCHEDULE": {"tags": ["W1"], "kind": "window", "sheet": "A-402.00", "form": "header_variant",
