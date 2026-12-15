@@ -43,6 +43,7 @@ import {
   ListChecks,
   Activity,
   AlertTriangle,
+  Box,
   BookOpen,
 } from 'lucide-react-native';
 import AnimatedBackground from '../../src/components/AnimatedBackground';
@@ -63,6 +64,7 @@ import GlassButton from '../../src/components/GlassButton';
 import GlassInput from '../../src/components/GlassInput';
 import { canSeePunch } from '../../src/utils/punchList';
 import { canSeeReports } from '../../src/utils/projectReports';
+import { canUsePlanTools } from '../../src/utils/planTools';
 import { canOpenLogBooksTile } from '../../src/utils/pmLogbooks';
 import { useToast, ToastHost } from '../../src/components/Toast';
 import { useAuth, isCompanyAdmin } from '../../src/context/AuthContext';
@@ -653,6 +655,9 @@ export default function ProjectDetailScreen() {
 
   const quickActions = [
     { title: 'Plans & Files', icon: FileText, path: `/projects/${projectId}/files`, color: colors.primary },
+    // Company admins and "Same as admin" PMs (the takeoff workbook's own server rule):
+    // the takeoff, the 3D model and the clash list, beside the plans they are read from.
+    ...(canUsePlanTools(user) ? [{ title: 'Takeoff & Model', icon: Box, path: `/projects/${projectId}/plan-tools`, color: colors.primary }] : []),
     // THE DAILY LOG TILE IS GONE, AND NO CAPABILITY WENT WITH IT.
     // It opened app/daily-log.jsx, which wrote to db.daily_logs -- a
     // collection whose last row is dated 16 April 2026. The daily record

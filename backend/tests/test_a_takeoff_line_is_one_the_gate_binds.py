@@ -273,13 +273,23 @@ def _get(role, company="co_a", legend=(), lights=()):
         # until a pass runs (ruling 78)
         return list(lights)
 
+    async def _settings_in(pid):
+        return {"plan_settings": None, "level_table_in": [], "schedules": []}
+
+    async def _no_pass_rows(pid, collection):
+        # the wall / stack / structure passes' stored rows: none stored here
+        return []
+
     server.app.dependency_overrides[server.get_current_user] = _user
     try:
         with patch.object(server, "db", _Db(PROJECT)), \
                 patch.object(server, "_glyph_evidence", _glyphs), \
                 patch.object(server, "_area_evidence", _areas), \
                 patch.object(server, "_plan_file_sources", _sources), \
-                patch.object(server, "_legend_count_evidence", _legend),                 patch.object(server, "_light_fixture_evidence", _lights),                 patch.object(server, "_review_queue_takeoff", _queue):
+                patch.object(server, "_legend_count_evidence", _legend),                 patch.object(server, "_light_fixture_evidence", _lights), \
+                patch.object(server, "_takeoff_pass_rows", _no_pass_rows), \
+                patch.object(server, "_takeoff_settings_inputs", _settings_in), \
+                patch.object(server, "_review_queue_takeoff", _queue):
             return TestClient(server.app).get("/api/projects/proj1/takeoff.xlsx"), queued
     finally:
         server.app.dependency_overrides.clear()
