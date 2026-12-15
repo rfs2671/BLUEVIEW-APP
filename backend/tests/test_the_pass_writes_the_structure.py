@@ -72,7 +72,14 @@ class ThePassWritesWhatTheStepReturns(G._Route):
         with ExitStack() as st:
             written = self._server_pass(st)
             st.enter_context(patch.object(server, "_write_structural_rows", write))
-            st.enter_context(patch.object(T, "pass_rows", pass_rows))
+            # the pass reads the structure through plan_clash.structure_pass (plan_structural's pass step
+            # plus the rows with their S->A residuals for the clash step); this stands in for it
+            from lib import plan_clash as _clash
+
+            def structure_pass(tracks, open_page, *, project_id, company_id=None):
+                return dict(pass_rows(tracks, open_page, project_id=project_id, company_id=company_id),
+                            clash_input=[])
+            st.enter_context(patch.object(_clash, "structure_pass", structure_pass))
             asyncio.run(go())
         return got, written, server._GLYPH_PASS_PROGRESS[G.PID].last_result()
 
