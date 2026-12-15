@@ -60,9 +60,9 @@ CONFIRMED = "Operator-confirmed height"
 LEVEL_TABLE_TOL_IN = 0.12
 FILED_LABEL = "the filed set"
 
-#: lib.plan_registration_confidence floors (recommended pair)
-MIN_ANCHOR_FRACTION = 0.10
-MIN_MARGIN = 1.30
+#: lib.plan_registration_confidence floors (recommended pair): the module's own
+#: constants, not a copy, so a change there moves this standard too
+from lib.plan_registration_confidence import MIN_ANCHOR_FRACTION, MIN_MARGIN  # noqa: E402
 #: A registration row written before the anchor fraction was recorded:
 #: every verified level of the calibration had margin >= 1.618, every known
 #: wrong peak <= 1.158 (plan_registration_confidence docstring).
