@@ -69266,6 +69266,24 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         except Exception as e:
             logger.exception("plan structure %s failed: %r", pid, e)
             structure = [_structural.unavailable(e, datetime.now(timezone.utc), project_id=pid)]
+        # 3D MODEL, LEVEL REGISTRATIONS (lane MODEL, lib.plan_model3d), while
+        # the PDFs are still here: each level's architectural plan registered
+        # to the track's base plan by the one offset rule, one stored row per
+        # plan. The model itself is built from the stored rows at request time
+        # (GET .../plan-model3d). Own collection; a failure writes one marker
+        # row, never sinks the pass.
+        from lib import plan_model3d as _model3d
+        if progress is not None:
+            progress.server_stage("model3d")
+        try:
+            cid3 = next((p.get("company_id") for _t, ps in by_track for p in ps
+                         if p.get("company_id")), None)
+            model3d = await asyncio.to_thread(
+                _model3d.registration_rows, list(walls) + list(areas) + list(stacks) + list(structure),
+                open_page, project_id=pid, company_id=cid3)
+        except Exception as e:
+            logger.exception("plan model3d %s failed: %r", pid, e)
+            model3d = [_model3d.unavailable(e, datetime.now(timezone.utc), project_id=pid)]
         # CLASH (lane CLASH, lib.plan_clash): plumbing against the frames just read, from the
         # in-memory rows (the S->A residual is on the run's pairs, not on any stored row). Pairs
         # are admitted only by printed title level (check_gated). Own collection; a failure
@@ -69306,6 +69324,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["areas_written"] = await _write_area_records(pid, areas)
     summary["walls_written"] = await _write_wall_records(pid, walls)
     summary["structure_written"] = await _write_structural_rows(pid, structure)
+    summary["model3d_written"] = await _write_model3d_rows(pid, model3d)
     summary["clash_written"] = await _write_clash_rows(pid, clash_rows, failure=clash_failure,
                                                         company_id=clash_company)
     summary["clash_queued"] = await _queue_clash_flags(clash_company, pid, clash_flags)
@@ -69976,6 +69995,20 @@ async def _write_structural_rows(project_id: str, rows: List[dict]) -> int:
     now = datetime.now(timezone.utc)
     await db[COLLECTION].insert_many([dict(r, project_id=pid, ordinal=i, created_at=now)
                                       for i, r in enumerate(rows)])
+    return len(rows)
+
+
+async def _write_model3d_rows(project_id: str, rows: List[dict]) -> int:
+    """Replace the project's 3D-model registration rows with one pass's
+    (lib.plan_model3d.COLLECTION). WHOLE-PROJECT REPLACE, as the pass is. Own
+    collection: no plan record, search never returns them."""
+    from lib.plan_model3d import COLLECTION
+    pid = str(project_id)
+    await db[COLLECTION].delete_many({"project_id": pid})
+    if not rows:
+        return 0
+    now = datetime.now(timezone.utc)
+    await db[COLLECTION].insert_many([dict(r, project_id=pid, created_at=now) for r in rows])
     return len(rows)
 
 
@@ -87868,6 +87901,103 @@ async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_pro
                  f'attachment; filename="Levelog_takeoff_{safe}_{now:%Y-%m-%d}.xlsx"'},
     )
 
+
+# ══════════════════════════════════════════════════════════════════════════
+# THE 3D MODEL (lane MODEL, lib/plan_model3d.py)
+# ══════════════════════════════════════════════════════════════════════════
+#
+# One GLB per drawing track, built from the rows the glyph pass stored
+# (plan_walls, plan_structural, plan_stacks, plan_areas, plan_model3d) and the
+# level marks a section prints. READ-ONLY: nothing is written here and no PDF
+# is opened; the registrations the model stacks its levels with are the
+# glyph pass's model3d step (an operator action). Building is numpy over
+# about two thousand rows - well under a second - so it is built per request.
+
+async def _model3d_inputs(pid: str) -> dict:
+    """Every stored row the model reads, and each track's printed levels and
+    wall-height notes. Level marks are plan_floor_to_floor's, read the way a
+    question reads them (_level_evidence); the post-CO track reads them with
+    the owner's set included."""
+    from lib import plan_model3d as _m3
+    from lib.plan_areas import COLLECTION as AREAS
+    from lib.plan_stacks import COLLECTION as STACKS
+    from lib.plan_structural import COLLECTION as STRUCT
+    from lib.plan_walls import COLLECTION as WALLS
+    q = {"project_id": pid}
+    proj = {"embedding": 0}
+
+    async def rows(col, extra=None):
+        return await db[col].find({**q, **(extra or {})}, proj).to_list(20000)
+    walls, struct, stacks, areas = (await rows(WALLS), await rows(STRUCT), await rows(STACKS), await rows(AREAS))
+    regs = await rows(_m3.COLLECTION, {"record_type": _m3.RECORD_REGISTRATION})
+    for coll in (walls, struct, stacks, areas, regs):
+        for r in coll:
+            r["_id"] = str(r.get("_id"))
+    levels: Dict[str, Optional[dict]] = {}
+    for track in ("filed", "post_co"):
+        got = await _level_evidence(pid, False, (), owner_set=(track == "post_co"))
+        levels[track] = got[0] if got else None
+    heights: Dict[str, dict] = {}
+    try:
+        page_ids = await _current_record_page_ids(pid, retrieval=True, owner_set=True)
+        found = await db[PLAN_RECORDS].find(
+            {"project_id": pid, "page_id": {"$in": page_ids},
+             "quote": {"$regex": r"(WALL|PARTITION)S?\s+(HEIGHT|HT)|(HEIGHT|HT)\.?\s+OF\s+(ALL\s+)?(WALL|PARTITION)",
+                       "$options": "i"}},
+            {"_id": 0, "quote": 1, "sheet_number": 1, "file_name": 1}).to_list(2000)
+        printed = _m3.printed_wall_heights(found)
+        heights = {"filed": printed, "post_co": printed}
+    except Exception as e:
+        logger.warning("model3d wall-height notes unreadable for %s: %r", pid, e)
+    ftf = None
+    try:        # the project's confirmed floor-to-floor, wherever the settings are kept; unset when absent
+        from bson import ObjectId as _Oid
+        ftf = _m3.read_floor_to_floor(await db.projects.find_one({"_id": _Oid(pid)}, {"plan_settings": 1}))
+        if ftf is None:
+            ftf = _m3.read_floor_to_floor(await db["plan_settings"].find_one({"project_id": pid}))
+    except Exception as e:
+        logger.warning("model3d floor-to-floor setting unreadable for %s: %r", pid, e)
+    return {"walls": walls, "structure": struct, "stacks": stacks, "areas": areas,
+            "registrations": regs, "levels": levels, "wall_heights": heights, "floor_to_floor": ftf}
+
+
+async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
+    from lib import plan_model3d as _m3
+    inp = await _model3d_inputs(pid)
+    return await asyncio.to_thread(
+        _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
+        area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],
+        wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"))
+
+
+@api_router.get("/projects/{project_id}/plan-model3d",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_plan_model3d(project_id: str, current_user=Depends(get_project_admin_user)):
+    """The 3D model's contract: {status: ready|not_ready, reason, tracks:
+    [{track, label, url, elements: {kind: n}, refused: [{what, why}],
+    heights_basis}]}. A track the rows cannot support is named with its
+    reason, never drawn broken; not_ready when none can be."""
+    from lib import plan_model3d as _m3
+    pid = str(project_id)
+    models = await _model3d_build(pid)
+    return _m3.summary(models, pid)
+
+
+@api_router.get("/projects/{project_id}/plan-model3d/{track}.glb",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_plan_model3d_glb(project_id: str, track: str, current_user=Depends(get_project_admin_user)):
+    """One track's model file (glTF binary, feet, X east / Y up / Z south).
+    404 when the track has no model, and the reason says why."""
+    if track not in DRAWING_TRACKS:
+        raise HTTPException(status_code=404, detail="no such drawing track")
+    models = await _model3d_build(str(project_id))
+    m = models.get(track)
+    if not m or m["status"] != "ready" or not m.get("glb"):
+        raise HTTPException(status_code=404,
+                            detail=(m or {}).get("reason") or "no plan rows are stored for this track")
+    return Response(content=m["glb"], media_type="model/gltf-binary",
+                    headers={"Content-Disposition": f'inline; filename="model_{track}.glb"',
+                             "Cache-Control": "private, no-store"})
 
 async def _clash_payload(project_id: str) -> dict:
     """The stored clash list as the route contract's JSON. Reads the pass's rows only."""
