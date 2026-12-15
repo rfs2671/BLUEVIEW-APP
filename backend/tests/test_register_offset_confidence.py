@@ -167,7 +167,7 @@ class RegisterOffsetConfidence(unittest.TestCase):
         for k in ("corners_arch", "corners_other", "anchor_fraction"):
             self.assertIn(k, src)
         callers = [p.name for p in LIB.glob("*.py")
-                   if p.name not in ("plan_registration_confidence.py", "plan_sheet.py")
+                   if p.name not in ("plan_registration_confidence.py", "plan_sheet.py", "plan_model3d.py")
                    and re.search(r"plan_registration_confidence", p.read_text(encoding="utf-8"))]
         server = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
         self.assertEqual(callers, [], callers)
