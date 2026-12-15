@@ -1072,8 +1072,15 @@ def title_prompt(title_text: str, heading_text: str, ids: List[str]) -> str:
 async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_call: VlmCall,
                               boilerplate: FrozenSet[str] = frozenset(),
                               tag_vocab: Optional[FrozenSet[str]] = None,
-                              drawing_index: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+                              drawing_index: Optional[Dict[str, int]] = None,
+                              outlined: Optional[Dict[str, Any]] = None,
+                              drawing_titles: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Structure from the text layer; title, type and summary from one call.
+
+    `outlined` is this page's read from lib.plan_outlined_sheet (its title
+    block drawn as shapes, read by OCR). It is consulted ONLY when the title
+    text and the drawing list left the page without a number, and it gives one
+    only with independent support; see that module.
 
     Same return shape as extract_page, so the writer and the harness treat the
     two paths alike."""
@@ -1117,12 +1124,26 @@ async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_cal
 
     await _title_call()
 
+    proof_box: Dict[str, Any] = {"proof": None}
+
     def _read_title_block():
         """Everything downstream of the title block's answer, so the retry
         pass can redo exactly this and nothing else."""
         number, flag = pt.validate_sheet_number_checked(
             tb.get("sheet_number"), title_ids, page_ids, drawing_index, position,
             title_text, strict=bool(layout.get("origin")))
+        proof_box["proof"] = None
+        if number is None and outlined:
+            from lib import plan_outlined_sheet as pos
+            got, proof, refusal = pos.decide(
+                outlined, model_number=tb.get("sheet_number"),
+                model_title=tb.get("sheet_title"),
+                drawing_index=drawing_index, drawing_titles=drawing_titles)
+            if got:
+                number, flag = got, "sheet_number_from_outlined_title_block"
+                proof_box["proof"] = proof
+            elif refusal:
+                flags["title_block"].append(refusal)
         if flag:
             flags["title_block"].append(flag)
         return number
@@ -1144,6 +1165,8 @@ async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_cal
     fields = merge_sections({"title_block": tb})
     fields.update(text_fields)
     fields["sheet_number"] = sheet_number
+    if proof_box["proof"]:
+        fields["sheet_number_proof"] = proof_box["proof"]
     fields["sheet_position"] = list(position) if position else None
     fields["notes_source"] = "text" if fields.get("notes") else None
 
@@ -1237,6 +1260,9 @@ async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_cal
         # redo that decision — the whole point of asking again.
         sheet_number = _read_title_block()
         fields["sheet_number"] = sheet_number
+        fields.pop("sheet_number_proof", None)
+        if proof_box["proof"]:
+            fields["sheet_number_proof"] = proof_box["proof"]
         if tb.get("sheet_title"):
             fields["sheet_title"] = tb.get("sheet_title")
         flags["title_block"] = list(flags.get("title_block") or []) + [

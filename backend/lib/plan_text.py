@@ -633,6 +633,13 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
     text_prefixes: set = set()
     vocab: set = set(SEED_TAGS)
     drawing_index: Dict[str, int] = {}
+    # The two facts lib.plan_outlined_sheet needs from the same pass: each
+    # page's title strip as text (to know which pages the text left without a
+    # number) and the drawing list's titles. Additions only: nothing here
+    # changes what validate_sheet_number is given.
+    title_texts: List[str] = []
+    origin_pages: List[int] = []
+    drawing_titles: Dict[str, str] = {}
     with _open_pdf(pdf_path) as pdf:
         count = len(pdf.pages)
     for i in range(1, count + 1):
@@ -641,6 +648,7 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
             try:
                 L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
                                      height=float(page.height), page_number=i)
+                _note_origin(L, page)
             finally:
                 page.close()
             texts.append(L["text"])
@@ -652,6 +660,12 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
             vocab |= tag_vocabulary([L])
             for sid, n in drawing_list_index([L]).items():
                 drawing_index.setdefault(sid, n)
+            title_texts.append(title_region(L))
+            if L.get("origin"):
+                origin_pages.append(i)
+            from lib import plan_outlined_sheet as _pos
+            for sid, t in _pos.drawing_list_titles([L]).items():
+                drawing_titles.setdefault(sid, t)
             del L
     return {
         "page_count": count,
@@ -660,6 +674,9 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
                     "title_prefixes": sorted(title_prefixes), "text_prefixes": sorted(text_prefixes)},
         "tag_vocab": frozenset(vocab),
         "drawing_index": drawing_index,
+        "title_texts": title_texts,
+        "origin_pages": origin_pages,
+        "drawing_titles": drawing_titles,
     }
 
 
