@@ -227,7 +227,8 @@ def tag_reads(sheet: str, reads: Iterable[Tuple], families: Dict[str, dict]) -> 
 def unreconciled(families: Dict[str, dict]) -> List[dict]:
     """A schedule with no identifier column: never skipped silently."""
     return [{"kind": FAMILY_NOT_RECONCILED, "sheet": f.get("sheet"), "subject": n,
-             "detail": f"{n}: {NOT_RECONCILED}"}
+             "detail": f"{n}: {NOT_RECONCILED}"
+                       + (f" - {f['why_not']}" if f.get("why_not") else "")}
             for n, f in sorted(families.items()) if not f.get("tags")]
 
 

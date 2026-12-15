@@ -77,6 +77,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_emit as emit
+from lib import plan_schedule_marks as psm
 from lib import plan_symbols as psym
 from lib import plan_tally as ptal
 from lib.plan_records import tier_rank
@@ -143,6 +144,32 @@ def panel_tags(columns: Sequence[Any], rows: Sequence[Sequence[Any]]) -> List[st
     return out
 
 
+def _other_forms(name: str, s: Dict[str, Any], tags: List[str]) -> Dict[str, Any]:
+    """{"tags", "form", "proof", "qty", "numeric", "why_not"} - `tags` kept
+    when the original reading found any; else the forms of
+    lib.plan_schedule_marks. `proof` is True when the marks still have to be
+    proven on the plans (prove_marks): every mark of a form the original
+    reading did not take. Letter-and-digit marks only; bare numbers are listed
+    in `numeric`, never counted without their own proof."""
+    if tags:
+        return {"tags": tags, "form": s.get("form") or "header", "proof": bool(s.get("form")),
+                "qty": s.get("qty") or {}, "numeric": [], "why_not": None,
+                **({"shapes": dict(s.get("shapes") or {})} if s.get("shapes") else {})}
+    if s.get("form"):                                   # read off the sheet's own text
+        marks = [m for m in (s.get("marks") or []) if psm.LABEL.match(m) and any(c.isdigit() for c in m)]
+        return {"tags": marks, "form": s["form"], "proof": True, "qty": s.get("qty") or {},
+                "numeric": [], "why_not": None if marks else "no mark on the sheet",
+                "shapes": dict(s.get("shapes") or {})}
+    read = psm.read_table(name, s.get("columns") or [], s.get("rows") or [], numeric_ok=True)
+    if not read["marks"]:
+        return {"tags": [], "form": None, "proof": False, "qty": {}, "numeric": [],
+                "why_not": read["why_not"]}
+    lab = [m for m in read["marks"] if not psm.is_numeric(m) and psm.LABEL.match(m)]
+    return {"tags": lab, "form": read["form"], "proof": True, "qty": read.get("qty") or {},
+            "numeric": [m for m in read["marks"] if psm.is_numeric(m)],
+            "why_not": None if lab or read["marks"] else read["why_not"]}
+
+
 def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """name -> {"tags", "corroborations", "tier", "sheet", "kind"} for every
     door or window schedule, read at its BEST tier (as
@@ -164,9 +191,16 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         if not tags:
             tags = panel_tags(s.get("columns") or [], s.get("rows") or [])
         tags = [t for t in tags if TAG_SHAPE.match(t)]
+        # THE FORMS OTHER OFFICES DRAW (lib.plan_schedule_marks), tried only
+        # when the original reading finds nothing, so no schedule read before
+        # reads differently. A mark read this way is PROVEN against the plans'
+        # tag symbols (prove_marks) before a count uses it.
+        more = _other_forms(name, s, tags)
+        tags = more["tags"]
         out[name] = {"tags": tags, "corroborations": {}, "tier": s.get("tier"),
                      "sheet": s.get("sheet_number") or s.get("sheet"),
                      "kind": schedule_kind(name)}
+        out[name].update({k: v for k, v in more.items() if k != "tags"})
     owners: Dict[str, List[str]] = {}
     for name, f in out.items():
         for t in f["tags"]:
@@ -235,6 +269,223 @@ def _dist_to_box(x, y, b) -> float:
     return (dx * dx + dy * dy) ** 0.5
 
 
+# ── schedules read off a sheet's own text, and marks proven on the plans ─────
+
+#: a sheet title that says the sheet is a door/window schedule
+SCHEDULE_PAGE_TITLE = re.compile(
+    r"(?i)(?:DOOR|WINDOW|FENESTRATION|OPENING)S?\b.*\bSCHEDULES?\b|\bSCHEDULES?\b.*(?:DOOR|WINDOW)")
+
+
+def tag_symbols_of(page) -> Dict[str, Any]:
+    """lib.plan_tag_symbols.tag_symbols, read once per page object."""
+    from lib import plan_tag_symbols as pts
+    got = getattr(page, "_tag_symbols_cache", None)
+    if got is None:
+        got = pts.tag_symbols(page)
+        try:
+            page._tag_symbols_cache = got
+        except Exception:
+            pass
+    return got
+
+
+def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any]
+                   ) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """(schedule records, notes) from ELEVATION-STYLE schedule sheets: sheets
+    titled as a door/window schedule whose text carries one mark per panel
+    (lib.plan_schedule_marks.read_panels). One record per kind, in the shape
+    families() takes (`form` set, `marks` given), each with the shape its own
+    plan tag is drawn in (`shapes`, from the sheet: the non-table bubble that
+    prints the mark). A sheet that cannot be read is said in `notes`, and
+    writes nothing: the stored schedule records stay what they are."""
+    from lib import plan_tag_symbols as pts
+    from lib.plan_extract import TIER_TEXT_LAYER
+
+    marks: Dict[str, Dict[str, List[str]]] = {}
+    shapes: Dict[str, Dict[str, str]] = {"door": {}, "window": {}}
+    sheets: Dict[str, str] = {}
+    notes: List[str] = []
+    seen: Dict[str, str] = {}
+    for p in pages:
+        title = str(p.get("sheet_title") or "")
+        if not SCHEDULE_PAGE_TITLE.search(title):
+            continue
+        where = p.get("sheet_number") or f"{p.get('file_name')} p{p.get('page_number')}"
+        try:
+            pg = open_page(p)
+            boxes, note = pts.word_frame(pg)
+            if boxes is None:
+                notes.append(f"{where}: {note}")
+                continue
+            read = psm.read_panels(boxes)
+            if not read["marks"]:
+                notes.append(f"{where} ({title}): {read['why_not']}")
+                continue
+            syms = pts.tag_symbols(pg, boxes=boxes)["symbols"]
+        except Exception as e:                      # one sheet never sinks the pass
+            log.exception("schedule sheet %s failed: %r", where, e)
+            notes.append(f"{where}: not read ({type(e).__name__})")
+            continue
+        votes = pts.shape_votes(syms, read["marks"])
+        for m in read["marks"]:
+            kind = read["kinds"].get(m)
+            if kind is None:
+                notes.append(f"{where}: {m} is a panel mark but the sheet does not say "
+                             f"whether it is a door or a window: not used")
+                continue
+            if m in seen:
+                notes.append(f"{m} is printed on both {seen[m]} and {where}: not used")
+                seen[m] = None
+                continue
+            seen[m] = where
+            marks.setdefault(kind, {}).setdefault(where, []).append(m)
+            v = votes.get(m) or {}
+            if len(v) == 1:
+                shapes[kind][m] = next(iter(v))
+            sheets.setdefault(kind, p.get("sheet_number") or title)
+    out = []
+    for kind, by_sheet in marks.items():
+        ms = [m for ms_ in by_sheet.values() for m in ms_ if seen.get(m)]
+        if ms:
+            out.append({"name": f"{kind.upper()} SCHEDULE", "columns": [], "rows": [],
+                        "tier": TIER_TEXT_LAYER, "sheet_number": sheets[kind],
+                        "form": "panels_text", "marks": ms, "qty": {},
+                        "shapes": {m: shapes[kind][m] for m in ms if m in shapes[kind]},
+                        "read_from": sorted(by_sheet)})
+    return out, notes
+
+
+def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[Dict[str, Any]]:
+    """Prove each family's marks against the tag symbols the PLANS draw, and
+    settle each mark's symbol shape. Changes `fams` (tags removed, `shapes`
+    set, `unproven` listed) and returns set-health items.
+
+    A mark is proven when its label is printed in a tag symbol on a plan. Its
+    SHAPE is the one the schedule sheet draws it in (`shapes`, from
+    page_schedules) or, when the schedule shows none, the one shape the plans
+    draw it in. Two shapes with no schedule bubble to choose between them
+    refuse the mark (588's W1 is a wall type in a diamond and a window type in
+    a hexagon). A bare-number mark is accepted only when the schedule drew its
+    symbol: a number alone is also a dimension and a room number.
+
+    Only LAYERLESS plans are read for symbols, and only families that need the
+    proof (a form the original reading did not take, or any family on a
+    layerless plan): a plan with door/window layers is read by its layers, as
+    before."""
+    from lib import plan_tag_symbols as pts
+
+    health: List[Dict[str, Any]] = []
+    layerless = []
+    for pg in plans:
+        try:
+            if not any(IDEN_LAYER.search(d.get("layer") or "") or _symbol_kind(d.get("layer") or "")
+                       for d in pg.drawings):
+                layerless.append(pg)
+        except Exception as e:
+            log.exception("plan not read for tag symbols: %r", e)
+    if not layerless:
+        return health
+    allsyms: List[Dict[str, Any]] = []
+    why: List[str] = []
+    empty = 0
+    for pg in layerless:
+        got = tag_symbols_of(pg)
+        if got["why"]:
+            why.append(got["why"])
+        allsyms += got["symbols"]
+        empty += got.get("empty") or 0
+    for name, f in sorted(fams.items()):
+        if not f["tags"] and not f.get("numeric"):
+            continue
+        votes = pts.shape_votes(allsyms, list(f["tags"]) + list(f.get("numeric") or []))
+        have = dict(f.get("shapes") or {})
+        keep, unproven, shapes = [], [], {}
+        for t in list(f["tags"]) + list(f.get("numeric") or []):
+            v = votes.get(t) or {}
+            numeric = t in (f.get("numeric") or [])
+            exp = have.get(t)
+            if exp is not None:
+                if v.get(exp):
+                    keep.append(t)
+                    shapes[t] = exp
+                else:
+                    unproven.append((t, f"the schedule draws it as a {exp} but no plan prints it in one"))
+            elif numeric:
+                unproven.append((t, "a bare number is also a dimension and a room number, and the "
+                                    "schedule does not draw its tag symbol, so a plan tag cannot "
+                                    "be told from either"))
+            elif len(v) == 1:
+                keep.append(t)
+                shapes[t] = next(iter(v))
+            elif len(v) > 1:
+                unproven.append((t, "drawn in " + " and ".join(f"{n} {sh}" for sh, n in sorted(v.items()))
+                                 + " symbols, and the schedule shows none of them"))
+            else:
+                unproven.append((t, "no plan prints it in a tag symbol" + (
+                    f" ({empty} tag-shaped outlines on the plans hold no text in the PDF's text "
+                    f"layer: their labels are drawn as outlines and cannot be read without OCR)"
+                    if empty >= 5 else "")))
+        f["tags"] = keep
+        f["shapes"] = shapes
+        f["unproven"] = unproven
+        f["proof"] = True
+        for t, why_ in unproven:
+            health.append({"kind": "schedule_tag_not_proven", "sheet": f.get("sheet"), "subject": t,
+                           "family": name,
+                           "detail": f"{t} ({name}): in the schedule, but not counted - {why_}"})
+    for w in sorted(set(why)):
+        health.append({"kind": "tag_symbols_not_read", "sheet": None, "subject": "plans",
+                       "detail": f"tag symbols on a plan could not be read: {w}"})
+    return health
+
+
+def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, str], units,
+                      unplaced_reason: Optional[str]) -> Dict[str, Any]:
+    """floor_records for a plan with no door/window layers: one RESOLVED row
+    for each tag symbol that prints a proven mark in the shape the schedule
+    (or the plans) give it - a label in a table row, a gridline bubble and a
+    different shape of the same label are not it. PLACEMENT IS ALWAYS REFUSED:
+    a tag stands beside its opening, not on it, and which apartment a tag
+    belongs to is not proven.
+
+    WHAT THIS DOES NOT PROVE: an opening that has no tag. The row says it
+    counts a tag, and the pass records the limit as set health."""
+    got = tag_symbols_of(page)
+    recs: Dict[str, List[Dict[str, Any]]] = {n: [] for n in fams}
+    orphans: List[Dict[str, Any]] = []
+    if got["why"]:
+        return {"records": recs, "orphans": [], "legend": [], "untagged": [], "unreadable": [],
+                "refused_reason": got["why"]}
+    why = unplaced_reason or "refused: no membership map"
+    mine = {t: f.get("shapes", {}).get(t) for f in fams.values() for t in f["tags"]}
+    prefixes = {}
+    for t, sh in mine.items():
+        m = re.match(r"^([A-Z]+)(-?)\d", t)
+        if m and sh:
+            prefixes.setdefault((m.group(1), m.group(2), sh), t)
+    for s in sorted(got["symbols"], key=lambda s: (s["y"], s["x"])):
+        t = s["text"]
+        if s.get("table") or s.get("grid"):
+            continue
+        fam = family_of.get(t)
+        if fam is None:
+            m = re.match(r"^([A-Z]+)(-?)\d+[A-Z]?$", t)
+            if m and (m.group(1), m.group(2), s["shape"]) in prefixes:
+                orphans.append({"text": t, "x": s["x"], "y": s["y"], "box": s["box"]})
+            continue
+        if mine.get(t) != s["shape"]:
+            continue
+        how = (f"counted from its {s['shape']} tag symbol: this PDF draws no door/window layers, "
+               f"so the opening itself is not drawn separately; placement not proven")
+        recs[fam].append({"label_at": (s["x"], s["y"]), "label_box": tuple(s["box"]),
+                          "label_text": t, "symbol_at": (s["x"], s["y"]),
+                          "symbol_bbox": tuple(s["box"]), "at_arch": None, "tag": t, "unit": None,
+                          "glyph_status": ptal.RESOLVED, "placement": "refused",
+                          "how": how, "reason": f"{why}; {how}"})
+    return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
+            "tag_symbols": True}
+
+
 # ── one floor ──────────────────────────────────────────────────────────────
 
 def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
@@ -257,6 +508,10 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
         # that tag's door. It is removal ink (removal_layer_tags) only.
         if k and o.get("points") and not is_removal_layer(o.get("layer")):
             objs.append(dict(o, kind=k))
+    if not objs and not any(IDEN_LAYER.search(d.get("layer") or "") for d in page.drawings):
+        # A PDF WITH NO DOOR/WINDOW LAYERS (most offices'): the tag symbols
+        # are read from the text and outlines (lib.plan_tag_symbols)
+        return layerless_records(page, fams, family_of, units, unplaced_reason)
     tags = read_tags(page)
     legend = [t for t in tags if t["legend"]]
     tags = [t for t in tags if not t["legend"]]
@@ -652,7 +907,11 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                 out = [emit.sheet_refusal(page, f"doors and windows not read: "
                                                 f"{type(e).__name__}",
                                           pass_key=f"openings|{sheet}", role=KIND)]
-            if got is not None and got["unreadable"]:
+            if got is not None and got.get("refused_reason"):
+                out = [emit.sheet_refusal(
+                    page, f"doors and windows not read: {got['refused_reason']}",
+                    pass_key=f"openings|{sheet}", role=KIND)]
+            elif got is not None and got["unreadable"]:
                 out = [emit.sheet_refusal(
                     page, f"doors and windows not read: {len(got['unreadable'])} tag "
                           f"outline(s) with no readable tag", pass_key=f"openings|{sheet}",
@@ -718,6 +977,20 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                                pass_key=f"openings|{a_sheet}", role=KIND)])
             floor["refused"] = type(e).__name__
             continue
+        if got.get("refused_reason"):
+            rows += tagged([emit.sheet_refusal(
+                arch_p, f"doors and windows not read: {got['refused_reason']}",
+                pass_key=f"openings|{a_sheet}", role=KIND)])
+            floor["refused"] = got["refused_reason"]
+            continue
+        if got.get("tag_symbols"):
+            floor["counted_from"] = "tag symbols"
+            health.append({"kind": "openings_counted_from_tags", "sheet": a_sheet, "subject": a_sheet,
+                           "track": track,
+                           "detail": f"{a_sheet} ({track} set): doors and windows are counted from "
+                                     f"their tag symbols - this PDF draws no door/window layers. "
+                                     f"An opening with no tag is not seen, and no row is placed "
+                                     f"in an apartment"})
         floor.update(legend=len(got["legend"]), untagged=got["untagged"],
                      orphans=[t["text"] for t in got["orphans"]])
         if got["unreadable"]:
@@ -763,6 +1036,23 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                "subject": t, "family": name, "track": track,
                                "detail": f"{t} ({name}): the schedule lists it; no {track} "
                                          f"plan prints its tag"})
+    # THE SCHEDULE'S OWN QTY BESIDE THE PLANS' TAG COUNT: a cross-check only;
+    # a disagreement is reported and neither number replaces the other
+    for name, f in sorted(run.items()):
+        if f.get("qty"):
+            counted: Dict[str, int] = {}
+            for r in rows:
+                p_ = r.get("payload") or {}
+                if p_.get("family") == name and r.get("label") and r.get("glyph_status") == ptal.RESOLVED:
+                    counted[r["label"]] = counted.get(r["label"], 0) + 1
+            chk = psm.qty_crosscheck({m: q for m, q in f["qty"].items() if m in f["tags"]}, counted)
+            summary.setdefault("qty_check", {})[name] = chk
+            for d in chk["disagree"]:
+                health.append({"kind": "schedule_qty_disagrees", "sheet": f.get("sheet"),
+                               "subject": d["mark"], "family": name, "track": track,
+                               "detail": f"{d['mark']} ({name}): the schedule's QTY says "
+                                         f"{d['schedule']}; the plans' tags count {d['plans']} on "
+                                         f"the {track} set. Both are shown; neither is settled"})
     for name, f in sorted(fams.items()):
         for t in f.get("ambiguous") or []:
             health.append({"kind": "tag_in_two_schedules", "sheet": f.get("sheet"),

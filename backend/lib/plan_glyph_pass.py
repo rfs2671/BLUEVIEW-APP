@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from lib import plan_derive as derive
 from lib import plan_emit as emit
+from lib import plan_schedule_marks as psm
 from lib import plan_symbols as psym
 from lib.plan_records import tier_rank
 
@@ -55,8 +56,21 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     for name, s in sorted(best.items()):
         tags, corr = psym.closed_set_from_schedule(s.get("columns") or [],
                                                    s.get("rows") or [])
+        # THE FORMS OTHER OFFICES DRAW (lib.plan_schedule_marks): tried only
+        # where the original reading finds no identifier column, so no
+        # schedule read before reads differently; a cell that LISTS marks
+        # ("TX-1, 2, 3") is expanded into them. A schedule that stays
+        # unreadable says what was found and what is missing (`why_not`).
+        form, why_not, qty = "header", None, {}
+        if tags:
+            tags = psm.expand_tags(tags)
+        else:
+            read = psm.read_table(name, s.get("columns") or [], s.get("rows") or [])
+            tags, form, qty = read["marks"], read["form"], read.get("qty") or {}
+            why_not = None if tags else read["why_not"]
         out[name] = {"tags": tags, "corroborations": corr, "tier": s.get("tier"),
-                     "sheet": s.get("sheet_number") or s.get("sheet")}
+                     "sheet": s.get("sheet_number") or s.get("sheet"),
+                     "form": form, "why_not": why_not, "qty": qty}
     return out
 
 
@@ -159,8 +173,15 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     run_fams = {n: f for n, f in fams.items() if f["tags"]}
     summary["families"] = {n: f["tags"] for n, f in run_fams.items()}
     summary["skipped_families"] = sorted(n for n, f in fams.items() if not f["tags"])
+    # ELEVATION-STYLE SCHEDULE SHEETS read off their own text (Baily's A-402:
+    # one panel and one tag bubble per type), added to the stored schedule
+    # records; the better tier wins a name, as everywhere
+    page_scheds, sched_notes = popen.page_schedules(pages, open_page)
+    if page_scheds:
+        opening_schedules = list(opening_schedules) + page_scheds
+    summary["schedule_sheet_notes"] = sched_notes
     ofams = popen.families(opening_schedules)
-    open_run = any(f["tags"] for f in ofams.values())
+    open_run = any(f["tags"] or f.get("numeric") for f in ofams.values())
 
     def sheet_scope(mech_p, arch_p, why):
         """COUNT WHAT CANNOT BE PLACED (operator ruling 2026-10-07). The
@@ -261,12 +282,17 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
         others=[p for p, _why, role in paired["refused"] if role == derive.ROLE_ARCHITECTURAL])
     tell(progress, "stage", stage="voids")
     summary["voids"] = assign_voids(floors_in)
+    # THE MARKS ARE PROVEN ON THE PLANS' OWN TAG SYMBOLS before any is counted
+    # (plans with door/window layers are read by their layers: nothing here)
+    proof_health = popen.prove_marks(
+        ofams, [open_page(f["arch_p"]) for f in floors_in] if open_run else [])
     opening = popen.run_openings(
         floors_in, open_page, ofams, track=track, widest_door=door,
         refused=[(p, why) for p, why, role in paired["refused"]
                  if role == derive.ROLE_ARCHITECTURAL],
         answers=set_answers, progress=progress)
     summary["openings"] = opening["summary"]
+    opening["health"] = list(opening["health"]) + proof_health
 
     summary["mech_scales"] = []
     for i, f in enumerate(floors_in, 1):

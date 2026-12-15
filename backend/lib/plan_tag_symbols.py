@@ -1,0 +1,433 @@
+"""Tag symbols on a drawing: a label inside a small closed outline.
+
+    word_frame(page)              the page's words in the DRAWINGS' frame
+    tag_symbols(page)             every label inside a small closed outline
+    grid_bubbles(symbols)         the ones that are gridline bubbles
+    shape_votes(symbols, marks)   mark -> {shape: n}
+
+A door, window or equipment tag is drawn as a label in a symbol: a hexagon
+for a window, a rounded box for a door, a diamond for a wall type, a circle
+for a grid line. The label is TEXT (the text layer) and the symbol is an
+OUTLINE (a closed path), so a tag symbol is found where a word lies inside a
+small closed path - nothing is OCR'd and nothing is read from a picture.
+That is what lets a drawing with NO door/window layers (most offices' PDFs)
+prove its tags: lib.plan_openings.floor_records uses the layers when a page
+has them (588 Boyland) and this module when it has none.
+
+THE SHAPE IS PART OF THE TAG. 588 draws W1 twice - a wall type in a diamond
+and a window type in a hexagon. A mark is a (label, shape) pair: the schedule
+sheet's own bubble, or failing that the one shape the plans draw it in, says
+which symbol is the mark's; the other is not counted, and two shapes with no
+schedule bubble to choose between them refuse the mark.
+
+WORD FRAME. lib.plan_page reads words with pdfplumber and drawings with
+pdfium. On a PDF whose page box does not start at (0, 0) (Baily's AR.pdf:
+-1296,-864 .. 1296,864) the two frames differ by that origin, so a word never
+lies inside its own bubble. word_frame returns the words shifted into the
+drawings' frame when that puts every word on the page and leaves them alone
+otherwise; a page it cannot align gets no tag symbols (the reason is
+returned, never a guess).
+"""
+from __future__ import annotations
+
+import math
+from collections import Counter
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+#: a tag bubble is smaller than this in both directions (points)
+MAX_SYMBOL_PT = 60.0
+#: ... and larger than this in its longer direction
+MIN_SYMBOL_PT = 5.0
+#: its text is at most this many characters once joined
+MAX_TEXT = 12
+#: two symbols with the same text whose centres are this close are one drawn twice
+DUP_PT = 2.0
+#: grid bubbles: this many same-size circles in a line
+GRID_MIN = 4
+
+WordBox = Tuple[str, float, float, float, float, str]
+
+
+def word_frame(page) -> Tuple[Optional[List[WordBox]], str]:
+    """(word boxes in the drawings' frame, note). None boxes when the two
+    frames cannot be reconciled."""
+    boxes = list(page.directed_word_boxes)
+    l, b = page._box[0], page._box[1]
+    W, H = page.width, page.height
+
+    def inside(dx, dy):
+        n = 0
+        for w in boxes:
+            cx, cy = (w[1] + w[3]) / 2 + dx, (w[2] + w[4]) / 2 + dy
+            n += (-2 <= cx <= W + 2 and -2 <= cy <= H + 2)
+        return n
+
+    if not boxes:
+        return [], "no words"
+    if inside(0, 0) == len(boxes):
+        return boxes, "aligned"
+    if page.rotation == 0 and (l or b) and inside(-l, b) == len(boxes):
+        return [(t, x0 - l, y0 + b, x1 - l, y1 + b, d) for t, x0, y0, x1, y1, d in boxes], \
+            f"shifted by the page origin ({-l:g}, {b:g})"
+    return None, (f"the words and the drawings are in different frames and no shift of the "
+                  f"page origin reconciles them (page box {page._box}, rotation {page.rotation})")
+
+
+# ── shape ────────────────────────────────────────────────────────────────────
+
+def _polygon(items) -> Optional[List[Tuple[float, float]]]:
+    """The closed path as a polygon (curves flattened), or None when the items
+    are not one closed contiguous path."""
+    pts: List[Tuple[float, float]] = []
+    cur = None
+    for it in items:
+        if it[0] == "l":
+            p, q = it[1], it[2]
+            if cur is not None and math.dist(cur, p) > 0.6:
+                return None
+            if cur is None:
+                pts.append((p[0], p[1]))
+            pts.append((q[0], q[1]))
+            cur = q
+        elif it[0] == "c":
+            p0, c1, c2, p3 = it[1], it[2], it[3], it[4]
+            if cur is not None and math.dist(cur, p0) > 0.6:
+                return None
+            if cur is None:
+                pts.append((p0[0], p0[1]))
+            for k in range(1, 7):
+                t = k / 6
+                u = 1 - t
+                pts.append((u ** 3 * p0[0] + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t ** 3 * p3[0],
+                            u ** 3 * p0[1] + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t ** 3 * p3[1]))
+            cur = p3
+        else:
+            return None
+    if len(pts) < 3 or math.dist(pts[0], pts[-1]) > 0.8:
+        return None
+    return pts
+
+
+def _area(pts) -> float:
+    return abs(sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
+                   for i in range(len(pts)))) / 2
+
+
+def shape_of(items, rect) -> Optional[str]:
+    """A coarse class of a closed outline: "diamond", "rect" (square or
+    rounded corners), "hexagon", "circle", or None (not a tag-like outline).
+    Decided from how much of its bounding box the outline fills and from
+    where its corners are, so rounded corners and curve flattening do not
+    change the class."""
+    pts = _polygon(items)
+    if pts is None:
+        return None
+    w, h = rect[2] - rect[0], rect[3] - rect[1]
+    if w <= 0 or h <= 0:
+        return None
+    ratio = _area(pts) / (w * h)
+    cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+    if ratio < 0.68 and w / h < 1.4 and h / w < 1.4:
+        return "diamond" if 0.35 <= ratio else None
+    if ratio >= 0.9:
+        return "rect"
+    # 0.62 .. 0.9: a hexagon or a circle (or an ellipse). A circle's boundary
+    # is at one radius from its centre; a hexagon's has flats and points.
+    # Normalise by the half-axes so an elongated hexagon is judged on shape.
+    rs = [math.hypot((x - cx) / (w / 2), (y - cy) / (h / 2)) for x, y in pts]
+    mean = sum(rs) / len(rs)
+    spread = (max(rs) - min(rs)) / mean if mean else 1.0
+    return "circle" if spread < 0.085 else "hexagon"
+
+
+# ── outlines with a label ────────────────────────────────────────────────────
+
+def _join(ws: Sequence[WordBox]) -> str:
+    """The words inside one outline as the label reads: left to right for
+    upright text, bottom to top for text turned up, and so on."""
+    d = Counter(w[5] for w in ws).most_common(1)[0][0]
+    if d == "ltr":
+        key = lambda w: ((w[1] + w[3]) / 2, (w[2] + w[4]) / 2)
+        order = sorted(ws, key=key)
+    elif d == "rtl":
+        order = sorted(ws, key=lambda w: -((w[1] + w[3]) / 2))
+    elif d == "ttb":
+        order = sorted(ws, key=lambda w: (w[2] + w[4]) / 2)
+    else:                                       # btt
+        order = sorted(ws, key=lambda w: -((w[2] + w[4]) / 2))
+    return "".join(w[0] for w in order).strip().upper()
+
+
+def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str, Any]:
+    """{"symbols": [{"text", "x", "y", "box", "shape", "table"}], "why": None | str}.
+
+    Every small closed outline with words inside it, de-duplicated (an outline
+    drawn twice is one). `table` is True for a label in a table row (a legend
+    or a schedule listing the tag; not a tag on the plan). `why` is set, and
+    `symbols` empty, when the page's words cannot be put in the drawings'
+    frame."""
+    if boxes is None:
+        boxes, note = word_frame(page)
+        if boxes is None:
+            return {"symbols": [], "why": note, "empty": 0}
+    cands = []
+    for d in page.drawings:
+        r = d.get("rect")
+        if not r:
+            continue
+        w, h = r[2] - r[0], r[3] - r[1]
+        if not (MIN_SYMBOL_PT <= max(w, h) <= MAX_SYMBOL_PT and min(w, h) >= 3.0):
+            continue
+        cands.append(d)
+    if not cands:
+        return {"symbols": [], "why": None, "empty": 0}
+    dark = _dark_segments(page.drawings)
+    cells: Dict[Tuple[int, int], List[WordBox]] = {}
+    for wb in boxes:
+        cells.setdefault((int(((wb[1] + wb[3]) / 2) // 80), int(((wb[2] + wb[4]) / 2) // 80)), []).append(wb)
+    out: List[Dict[str, Any]] = []
+    empty = 0
+    for d in cands:
+        r = d["rect"]
+        shape = shape_of(d["items"], r)
+        if shape is None or not _outlined(d, dark):
+            continue
+        gx, gy = int(((r[0] + r[2]) / 2) // 80), int(((r[1] + r[3]) / 2) // 80)
+        inside = [wb for ix in (gx - 1, gx, gx + 1) for iy in (gy - 1, gy, gy + 1)
+                  for wb in cells.get((ix, iy), ())
+                  if r[0] - 0.5 <= (wb[1] + wb[3]) / 2 <= r[2] + 0.5
+                  and r[1] - 0.5 <= (wb[2] + wb[4]) / 2 <= r[3] + 0.5]
+        if not inside:
+            # a tag-shaped outline with no text in it: its label is drawn as
+            # outlines (or is not there) - counted, so a refusal can say so
+            empty += (shape in ("hexagon", "diamond") or (shape == "rect" and len(d["items"]) > 8)) \
+                and max(r[2] - r[0], r[3] - r[1]) >= 8.0
+            continue
+        text = _join(inside)
+        if not text or len(text) > MAX_TEXT:
+            continue
+        out.append({"text": text, "x": (r[0] + r[2]) / 2, "y": (r[1] + r[3]) / 2,
+                    "box": tuple(r), "shape": shape, "table": False})
+    # an outline drawn as several separate dark pieces (Baily's rounded door
+    # tags: two flat sides and two end caps) is a symbol when the pieces join
+    # into a ring around a word
+    covered = {id(wb) for wb in boxes if any(
+        s_["box"][0] - 0.5 <= (wb[1] + wb[3]) / 2 <= s_["box"][2] + 0.5 and
+        s_["box"][1] - 0.5 <= (wb[2] + wb[4]) / 2 <= s_["box"][3] + 0.5 for s_ in out)}
+    out += _ring_symbols(page.drawings, [wb for wb in boxes if id(wb) not in covered])
+    # one outline drawn twice (fill and stroke as two paths) is one symbol
+    out.sort(key=lambda s: (s["text"], s["x"], s["y"]))
+    dedup: List[Dict[str, Any]] = []
+    for s in out:
+        if dedup and dedup[-1]["text"] == s["text"] and \
+                math.hypot(dedup[-1]["x"] - s["x"], dedup[-1]["y"] - s["y"]) < DUP_PT:
+            continue
+        dedup.append(s)
+    # a label in a table row is not a tag on the plan
+    try:
+        from lib.plan_light_fixtures import _h_rules, in_table_row
+        rules = _h_rules(page.drawings)
+        for s in dedup:
+            b = s["box"]
+            s["table"] = in_table_row((s["text"], b[0], b[1], b[2], b[3], "ltr"), rules)
+    except Exception:                               # no rules read: nothing marked
+        pass
+    for g in grid_bubbles(dedup):
+        g["grid"] = True
+    return {"symbols": dedup, "why": None, "empty": int(empty)}
+
+
+def _hull(pts):
+    pts = sorted(set((round(x, 2), round(y, 2)) for x, y in pts))
+    if len(pts) < 3:
+        return pts
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lo, up = [], []
+    for p in pts:
+        while len(lo) >= 2 and cross(lo[-2], lo[-1], p) <= 0:
+            lo.pop()
+        lo.append(p)
+    for p in reversed(pts):
+        while len(up) >= 2 and cross(up[-2], up[-1], p) <= 0:
+            up.pop()
+        up.append(p)
+    return lo[:-1] + up[:-1]
+
+
+def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
+    """Symbols drawn as several dark pieces whose ends meet: the connected
+    pieces around a label word, when together they enclose the word's whole
+    box with a margin and are tag-sized. The class comes from the convex hull
+    of the pieces. A glyph outline never encloses a word; a dimension line
+    does not close."""
+    allw = list(words)
+    words = [wb for wb in words if wb[0] and len(wb[0]) <= MAX_TEXT and
+             (any(c.isdigit() for c in wb[0]) or (len(wb[0]) <= 2 and wb[0].isalpha()))]
+    if not words:
+        return []
+    seen_boxes: set = set()
+    grid: Dict[Tuple[int, int], List[int]] = {}
+    pieces: List[Dict[str, Any]] = []
+    for d in drawings:
+        r = d.get("rect")
+        if not r or not _is_dark(d.get("colour")):
+            continue
+        w, h = r[2] - r[0], r[3] - r[1]
+        if max(w, h) > MAX_SYMBOL_PT or max(w, h) < 1.5:
+            continue
+        ends, pts = [], []
+        for it in d["items"]:
+            if it[0] == "l":
+                ends += [it[1], it[2]]
+                pts += [it[1], it[2]]
+            elif it[0] == "c":
+                ends += [it[1], it[4]]
+                pts += [it[1], it[4]]
+        if not ends:
+            continue
+        k = len(pieces)
+        pieces.append({"r": r, "ends": ends, "pts": pts})
+        for ix in range(int(r[0] // 20), int(r[2] // 20) + 1):
+            for iy in range(int(r[1] // 20), int(r[3] // 20) + 1):
+                grid.setdefault((ix, iy), []).append(k)
+    out: List[Dict[str, Any]] = []
+    for wb in words:
+        x0, y0, x1, y1 = wb[1], wb[2], wb[3], wb[4]
+        near = set()
+        for ix in range(int((x0 - 16) // 20), int((x1 + 16) // 20) + 1):
+            for iy in range(int((y0 - 16) // 20), int((y1 + 16) // 20) + 1):
+                near.update(grid.get((ix, iy), ()))
+        near = [k for k in near if pieces[k]["r"][0] <= x1 + 16 and pieces[k]["r"][2] >= x0 - 16
+                and pieces[k]["r"][1] <= y1 + 16 and pieces[k]["r"][3] >= y0 - 16]
+        parent = {k: k for k in near}
+
+        def find(a):
+            while parent[a] != a:
+                parent[a] = parent[parent[a]]
+                a = parent[a]
+            return a
+        for i, a in enumerate(near):
+            for b in near[i + 1:]:
+                if find(a) != find(b) and any(math.dist(p, q) <= 0.5 for p in pieces[a]["ends"]
+                                              for q in pieces[b]["ends"]):
+                    parent[find(a)] = find(b)
+        comps: Dict[int, List[int]] = {}
+        for k in near:
+            comps.setdefault(find(k), []).append(k)
+        for ks in comps.values():
+            if len(ks) < 2:
+                continue
+            rs = [pieces[k]["r"] for k in ks]
+            bx = (min(r[0] for r in rs), min(r[1] for r in rs), max(r[2] for r in rs), max(r[3] for r in rs))
+            w, h = bx[2] - bx[0], bx[3] - bx[1]
+            if not (MIN_SYMBOL_PT <= max(w, h) <= MAX_SYMBOL_PT and min(w, h) >= 3.0):
+                continue
+            # a word's box is its font extent: judge the box by its width and its centre
+            if x1 - x0 >= y1 - y0:
+                fits = bx[0] + 1.0 <= x0 and x1 <= bx[2] - 1.0 and bx[1] + 1.0 <= (y0 + y1) / 2 <= bx[3] - 1.0
+            else:                                           # a label turned a quarter
+                fits = bx[1] + 1.0 <= y0 and y1 <= bx[3] - 1.0 and bx[0] + 1.0 <= (x0 + x1) / 2 <= bx[2] - 1.0
+            if not fits:
+                continue
+            hull = _hull([p for k in ks for p in pieces[k]["pts"]])
+            if len(hull) < 4:
+                continue
+            shape = shape_of([("l", hull[i], hull[(i + 1) % len(hull)]) for i in range(len(hull))], bx)
+            if shape is None:
+                continue
+            key = tuple(round(v) for v in bx)
+            if key in seen_boxes:
+                break
+            seen_boxes.add(key)
+            # every word inside the ring is its label ("S" and "36" are one tag)
+            inside = [w2 for w2 in allw if bx[0] - 0.5 <= (w2[1] + w2[3]) / 2 <= bx[2] + 0.5
+                      and bx[1] - 0.5 <= (w2[2] + w2[4]) / 2 <= bx[3] + 0.5]
+            text = _join(inside)
+            if not text or len(text) > MAX_TEXT or not any(c.isdigit() for c in text):
+                break
+            out.append({"text": text, "x": (bx[0] + bx[2]) / 2, "y": (bx[1] + bx[3]) / 2,
+                        "box": tuple(bx), "shape": shape, "table": False})
+            break
+    return out
+
+
+def _is_dark(colour) -> bool:
+    return colour is not None and sum(colour[:3]) < 3 * 200
+
+
+def _dark_segments(drawings) -> Dict[Tuple[int, int], List[Tuple[float, float, float]]]:
+    """Cell -> [(mx, my, length)] of every dark stroked segment of a small
+    drawing: the black outline a tag is drawn with, often as separate lines."""
+    out: Dict[Tuple[int, int], List[Tuple[float, float, float]]] = {}
+    for d in drawings:
+        r = d.get("rect")
+        if not r or not _is_dark(d.get("colour")) or max(r[2] - r[0], r[3] - r[1]) > MAX_SYMBOL_PT:
+            continue
+        for it in d["items"]:
+            p, q = (it[1], it[2]) if it[0] == "l" else (it[1], it[4])
+            m = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+            out.setdefault((int(m[0] // 40), int(m[1] // 40)), []).append(
+                (m[0], m[1], math.dist(p, q)))
+    return out
+
+
+def _outlined(d, dark) -> bool:
+    """True when the closed path has a dark outline: it is itself dark, or
+    dark strokes lie along its boundary for most of its perimeter. A white
+    fill with no outline (the knock-out behind a dimension string) is not a
+    symbol."""
+    if _is_dark(d.get("colour")):
+        return True
+    pts = _polygon(d["items"])
+    if not pts:
+        return False
+    edges = list(zip(pts, pts[1:] + pts[:1]))
+    perim = sum(math.dist(a, b) for a, b in edges)
+    if perim <= 0:
+        return False
+    r = d["rect"]
+    got = 0.0
+    for ix in range(int((r[0] - 2) // 40), int((r[2] + 2) // 40) + 1):
+        for iy in range(int((r[1] - 2) // 40), int((r[3] + 2) // 40) + 1):
+            for mx, my, ln in dark.get((ix, iy), ()):
+                if r[0] - 1.5 <= mx <= r[2] + 1.5 and r[1] - 1.5 <= my <= r[3] + 1.5 and \
+                        min(_dist_seg(mx, my, a, b) for a, b in edges) <= 1.0:
+                    got += ln
+    return got >= 0.6 * perim
+
+
+def _dist_seg(px, py, a, b) -> float:
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L = dx * dx + dy * dy
+    t = 0.0 if L == 0 else max(0.0, min(1.0, ((px - a[0]) * dx + (py - a[1]) * dy) / L))
+    return math.hypot(px - (a[0] + t * dx), py - (a[1] + t * dy))
+
+
+def grid_bubbles(symbols: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The circles that are gridline bubbles: GRID_MIN or more circles of one
+    size standing in a line (the same x or y within 2 pt). A label in one is a
+    grid line's, whatever it reads (A, B, 1, 2)."""
+    circ = [s for s in symbols if s["shape"] == "circle"]
+    out = []
+    for axis in ("x", "y"):
+        by: Dict[Tuple[int, int], List[Dict[str, Any]]] = {}
+        for s in circ:
+            size = round(max(s["box"][2] - s["box"][0], s["box"][3] - s["box"][1]))
+            by.setdefault((round(s[axis] / 3), size), []).append(s)
+        for grp in by.values():
+            if len(grp) >= GRID_MIN:
+                out += grp
+    return out
+
+
+def shape_votes(symbols: Sequence[Dict[str, Any]], marks: Sequence[str]) -> Dict[str, Dict[str, int]]:
+    """mark -> {shape: how many non-table, non-grid symbols print it}."""
+    want = set(marks)
+    out: Dict[str, Dict[str, int]] = {}
+    for s in symbols:
+        if s["text"] in want and not s.get("table") and not s.get("grid"):
+            out.setdefault(s["text"], {})
+            out[s["text"]][s["shape"]] = out[s["text"]].get(s["shape"], 0) + 1
+    return out
