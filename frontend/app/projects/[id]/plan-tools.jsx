@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform, TextInput,
+  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -22,16 +22,16 @@ import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
 import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
 import { spacing, borderRadius, typography } from '../../../src/styles/theme';
 import {
-  canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure, STATE_WORDS,
+  canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
-  runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, describeFloorHeight,
-  parseFeetInches, floorHeightConfirm, floorSaveError, FLOOR_HEIGHT_HELP, setOptions, defaultSet,
+  runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS,
+  setOptions, defaultSet,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, shortDate, marginLine,
 } from '../../../src/utils/planTools';
 
 // Project -> Takeoff & Model. Three big cards (Quantities, 3D building, Problems to
-// check), each with its own plain status; a small Settings part and an
+// check), each with its own plain status; and a small
 // "Update from drawings" button at the bottom. The words and the rules are in
 // src/utils/planTools.js. Each card fills in on its own: nothing waits for the
 // 3D library or the model file, which load only when the 3D card is opened.
@@ -355,8 +355,6 @@ export default function ProjectPlanToolsScreen() {
   const { isOnline } = useNetworkStatus();
   const allowed = canUsePlanTools(user);
   const text = { color: colors.text.primary };
-  const scrollRef = useRef(null);
-  const settingsY = useRef(0);
 
   // ── the parts: each loads and shows by itself ────────────────────────────
   const [modelPart, reloadModel] = usePart(
@@ -368,38 +366,8 @@ export default function ProjectPlanToolsScreen() {
   const [readingPart, reloadReading] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.planReadingStatus(projectId) : null),
       [projectId, allowed]), isOnline);
-  const [heightPart, reloadHeight] = usePart(
-    useCallback(async () => (allowed ? planToolsAPI.planSettings(projectId) : null), [projectId, allowed]), isOnline);
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
-
-  // ── the floor height (Settings) ──────────────────────────────────────────
-  const [heightText, setHeightText] = useState('');
-  const [heightMsg, setHeightMsg] = useState(null);
-  const [heightAsk, setHeightAsk] = useState(undefined);     // inches | null (clear) | undefined (not asking)
-  const [heightSaving, setHeightSaving] = useState(false);
-  const heightNow = describeFloorHeight(heightPart.data);
-  useEffect(() => { setHeightText(heightNow.value); }, [heightNow.value]);
-  const askHeight = () => {
-    const r = parseFeetInches(heightText);
-    if (r.error) { setHeightMsg(r.error); return; }
-    setHeightMsg(null);
-    setHeightAsk(r.inches);
-  };
-  const saveHeight = async () => {
-    const inches = heightAsk;
-    setHeightAsk(undefined);
-    setHeightSaving(true);
-    try {
-      await planToolsAPI.savePlanSettings(projectId, inches);
-      setHeightMsg(null);
-      toast?.success?.('Floor height', inches == null ? 'Cleared.' : 'Saved.');
-      await reloadHeight();
-    } catch (e) {
-      setHeightMsg(floorSaveError(e));
-    }
-    setHeightSaving(false);
-  };
 
   // A reading in progress is looked at again every half minute.
   const running = !!(readingPart.data && readingPart.data.running);
@@ -422,8 +390,7 @@ export default function ProjectPlanToolsScreen() {
 
   // ── the three cards ──────────────────────────────────────────────────────
   const reading = describePlanReading(readingPart.data);
-  const heightKnown = heightPart.loadState === 'ok' ? heightNow : null;
-  const cardQ = quantitiesCard({ load: readingPart.loadState, reading, height: heightKnown, heightLoad: heightPart.loadState });
+  const cardQ = quantitiesCard({ load: readingPart.loadState, reading });
   const cardM = modelCard({ load: modelPart.loadState, model });
   const cardP = problemsCard({ load: clashPart.loadState, clash, set: activeSet });
   const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
@@ -515,7 +482,7 @@ export default function ProjectPlanToolsScreen() {
     <AnimatedBackground>
       <SafeAreaView style={styles.flex} edges={['top']}>
         {header}
-        <ScrollView ref={scrollRef} contentContainerStyle={styles.body}>
+        <ScrollView contentContainerStyle={styles.body}>
           <View style={pageWidth}>
             <Text style={[styles.title, text]}>Takeoff &amp; Model</Text>
             {!isOnline ? (
@@ -549,13 +516,6 @@ export default function ProjectPlanToolsScreen() {
               colors={colors}
             />
             {takeoff.error ? <Text style={[styles.small, styles.errLine, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
-            {cardQ.needsHeight ? (
-              <Pressable onPress={() => scrollRef.current && scrollRef.current.scrollTo({ y: settingsY.current, animated: true })}
-                         accessibilityRole="button" style={[styles.hintTap, { borderColor: colors.state.attention }]}>
-                <Text style={[styles.label, text]}>Set the floor height to get square feet</Text>
-              </Pressable>
-            ) : null}
-
             {/* ── 2. 3D BUILDING ──────────────────────────────────────── */}
             <BigCard
               icon={<Box size={28} color={colors.primary} />}
@@ -603,41 +563,6 @@ export default function ProjectPlanToolsScreen() {
               </View>
             ) : null}
 
-            {/* ── SETTINGS ────────────────────────────────────────────── */}
-            {heightPart.loadState !== 'unavailable' ? (
-              <View style={styles.settings}
-                    onLayout={(e) => { settingsY.current = e.nativeEvent.layout.y + spacing.lg; }}>
-                <Text style={[styles.sectionTitle, text]}>Settings</Text>
-                <GlassCard style={styles.card}>
-                  <Text style={[styles.label, text]}>Floor height</Text>
-                  {heightPart.loadState === 'loading' ? (
-                    <ActivityIndicator color={colors.primary} />
-                  ) : heightPart.loadState !== 'ok' ? (
-                    <BigButton title={STATE_WORDS[heightPart.loadState] || STATE_WORDS.failed} colors={colors}
-                               onPress={reloadHeight} />
-                  ) : (
-                    <View style={styles.gap}>
-                      <Text style={[styles.small, { color: colors.text.secondary }]}>{FLOOR_HEIGHT_HELP}</Text>
-                      <Text style={[styles.body2, text]}>{heightNow.line}</Text>
-                      <TextInput
-                        value={heightText}
-                        onChangeText={(v) => { setHeightText(v); setHeightMsg(null); }}
-                        placeholder={"10'-0\""}
-                        placeholderTextColor={colors.text.muted}
-                        accessibilityLabel="Floor height"
-                        autoCapitalize="none"
-                        style={[styles.input, { color: colors.text.primary, borderColor: colors.glass.border }]}
-                      />
-                      {heightMsg ? <Text style={[styles.small, { color: colors.status.error }]}>{heightMsg}</Text> : null}
-                      <BigButton title={heightText.trim() ? 'Save' : 'Clear'} colors={colors} onPress={askHeight}
-                                 busy={heightSaving}
-                                 disabled={!isOnline || (!heightText.trim() && heightNow.inches == null)} />
-                    </View>
-                  )}
-                </GlassCard>
-              </View>
-            ) : null}
-
             {/* ── UPDATE FROM DRAWINGS ────────────────────────────────── */}
             {readingPart.loadState === 'ok' ? (
               <View style={styles.updateBlock}>
@@ -655,16 +580,6 @@ export default function ProjectPlanToolsScreen() {
           </View>
         </ScrollView>
       </SafeAreaView>
-      <ConfirmDialog
-        visible={heightAsk !== undefined}
-        destructive={false}
-        title={floorHeightConfirm(heightAsk === undefined ? null : heightAsk).title}
-        message={floorHeightConfirm(heightAsk === undefined ? null : heightAsk).message}
-        confirmLabel={floorHeightConfirm(heightAsk === undefined ? null : heightAsk).confirmLabel}
-        cancelLabel="Not now"
-        onConfirm={saveHeight}
-        onCancel={() => setHeightAsk(undefined)}
-      />
       <ConfirmDialog
         visible={confirmRun}
         destructive={false}

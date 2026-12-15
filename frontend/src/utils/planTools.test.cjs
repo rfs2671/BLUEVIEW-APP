@@ -126,13 +126,10 @@ const NOW = new Date('2026-12-20T12:00:00Z');
 const rd = (o) => M.describePlanReading(o);
 const none = { running: false, last_written_at: null, rows: 0, last_result: { result: 'unknown' }, reindex_in_flight: [] };
 const done = { running: false, last_written_at: '2026-12-15T10:00:00Z', rows: 5, last_result: { result: 'ok', ended_at: '2026-12-15T10:40:00Z' }, reindex_in_flight: [] };
-const q1 = M.quantitiesCard({ load: 'ok', reading: rd(none), height: { inches: 120 }, heightLoad: 'ok', now: NOW });
+const q1 = M.quantitiesCard({ load: 'ok', reading: rd(none), now: NOW });
 ok(q1.badge === 'Not ready yet: drawings not read yet' && q1.canOpen === false && q1.tone === 'stop', 'quantities: nothing read yet -> a short sentence');
-const q2 = M.quantitiesCard({ load: 'ok', reading: rd(done), height: { inches: 120 }, heightLoad: 'ok', now: NOW });
-ok(q2.badge === 'Ready' && q2.note === 'Updated Dec 15' && q2.canOpen && !q2.needsHeight, 'quantities: ready, with the date');
-ok(M.quantitiesCard({ load: 'ok', reading: rd(done), height: { inches: null }, heightLoad: 'ok', now: NOW }).needsHeight === true
-  && M.quantitiesCard({ load: 'ok', reading: rd(done), height: null, heightLoad: 'unavailable', now: NOW }).needsHeight === false,
-  'quantities: no floor height -> square feet need it; a server without the setting never asks');
+const q2 = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW });
+ok(q2.badge === 'Ready' && q2.note === 'Updated Dec 15' && q2.canOpen, 'quantities: ready, with the date');
 ok(/reading the drawings now/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: true, progress: { sheets_done: 1, sheets_total: 9 } }), now: NOW }).badge), 'quantities: reading now');
 ok(/did not finish/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: false, last_result: { result: 'failed' } }), now: NOW }).badge), 'quantities: a failed reading says so');
 ok(M.quantitiesCard({ load: 'loading' }).tone === 'wait' && M.quantitiesCard({ load: 'offline' }).badge === 'You are offline'
@@ -241,14 +238,14 @@ const bad = words.split('\n').filter((l) => BANNED.test(l.replace(/width: '100%'
 ok(bad.length === 0, `the screen and the viewers never say a word Roy banned: ${bad.slice(0, 3).join(' | ') || 'clean'}`);
 const helperWords = [
   M.clashStatusLabel('flag'), M.clashStatusLabel('within_tolerance'), M.RUN_CONFIRM.title, M.RUN_CONFIRM.message, ...M.RUN_CONFIRM.details,
-  ...Object.values(M.STATE_WORDS), ...Object.values(M.TRACK_LABELS), ...M.SET_CHOICES.map((c) => c.label), M.FLOOR_HEIGHT_HELP,
+  ...Object.values(M.STATE_WORDS), ...Object.values(M.TRACK_LABELS), ...M.SET_CHOICES.map((c) => c.label),
   M.quantitiesCard({ load: 'ok', reading: rd(none) }).badge, M.quantitiesCard({ load: 'ok', reading: rd({ running: true }) }).badge,
-  M.floorHeightConfirm(120).message, M.floorHeightConfirm(null).message, M.describeFloorHeight(null).line, M.downloadErrorText(http(404)),
+  M.downloadErrorText(http(404)),
 ].join('\n');
 ok(!BANNED.test(helperWords.replace(/did not finish/g, '')), 'the helper wording never says a banned word');
 ok(/Drawings disagree with each other/.test(screen) && /What we could not check/.test(screen) && /What is not shown/.test(screen)
   && /Which drawings\?/.test(screen) && /Start over/.test(screen) && /Drag to turn\. Pinch to zoom\./.test(screen)
-  && /Set the floor height to get square feet/.test(screen) && /Update from drawings/.test(screen), 'the plain words Roy asked for are on the screen');
+  && /Update from drawings/.test(screen), 'the plain words Roy asked for are on the screen');
 ok(/\{seen3d && cardM\.canOpen \?/.test(screen) && /useEffect\(\(\) => \{ if \(openCard === '3d'\) setSeen3d\(true\)/.test(screen),
   'the 3D viewer (and so three and the model file) mounts only after the 3D card is opened');
 ok(/useState\(false\);\s*\n\s*useEffect\(\(\) => \{ if \(openCard/.test(screen) && !/<ModelViewer[\s\S]{0,40}$/.test(screen.split('return (\n    <AnimatedBackground>')[0]),
@@ -257,20 +254,6 @@ ok(/minHeight: 52/.test(screen) && /minHeight: 48/.test(screen) && !/minHeight: 
 ok(!/horizontal/.test(screen), 'no sideways-scrolling rows (floor buttons wrap)');
 
 // ── floor to floor height, made-on dates, inconsistencies (coordinator additions) ─
-ok(M.parseFeetInches("10'-0\"").inches === 120 && M.parseFeetInches("10' 6\"").inches === 126 && M.parseFeetInches('10-6').inches === 126
-  && M.parseFeetInches('10').inches === 120 && M.parseFeetInches('126in').inches === 126 && M.parseFeetInches('10ft 6in').inches === 126, 'feet and inches parse to inches');
-ok(M.parseFeetInches('').inches === null && M.parseFeetInches('  ').inches === null, 'blank clears');
-ok(/between 6'-0" to 20'-0"|between 6'-0" and|6'-0" to 20'-0"/.test(M.parseFeetInches("5'-0\"").error) && M.parseFeetInches("21'-0\"").error && M.parseFeetInches('abc').error,
-  'out of range 72..240 and junk are refused with the range in words');
-ok(M.parseFeetInches("6'-0\"").inches === 72 && M.parseFeetInches("20'-0\"").inches === 240, 'the range ends are allowed');
-ok(M.formatFeetInches(120) === "10'-0\"" && M.formatFeetInches(126) === "10'-6\"", 'inches shown as feet and inches');
-const fh = M.describeFloorHeight({ floor_to_floor_in: 120, confirmed_by: 'Pat Manager', confirmed_at: '2026-12-10T15:00:00Z' });
-ok(fh.line === "10'-0\". Set by Pat Manager on Dec 10, 2026." && fh.inches === 120, 'who set it and when, from the server');
-ok(M.describeFloorHeight({ floor_to_floor_in: null }).inches === null && /square feet/.test(M.describeFloorHeight(null).line), 'unset says linear feet only');
-ok(/not ceiling height/.test(M.FLOOR_HEIGHT_HELP) && /square feet/.test(M.FLOOR_HEIGHT_HELP), 'the help line says what it is and what it is for');
-ok(/10'-0"/.test(M.floorHeightConfirm(120).title) && /10'-0"/.test(M.floorHeightConfirm(120).message) && /Clear/.test(M.floorHeightConfirm(null).title), 'the confirmation states the value');
-ok(M.floorSaveError({ response: { status: 422, data: { detail: "Must be 6'-0\" to 20'-0\"" } } }) === "Must be 6'-0\" to 20'-0\"", 'a 422 shows the server\'s message');
-ok(/6'-0" to 20'-0"/.test(M.floorSaveError({ response: { status: 422, data: { detail: { code: 'x' } } } })), 'a 422 with no plain message still gives the range');
 const made = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00Z', summary: { flags: 1, within_tolerance: 0, sensitivity: 'A 1 in change flips 3 items.' },
   items: [{ id: 'a', track: 'filed', status: 'flag' }], inconsistencies: [{ id: 'i1', level: 'FLOOR_3', track: 'filed', where: 'Stack S-2', note: 'off the other floors' }] });
 ok(M.shortDate(made.computedAt, new Date('2026-12-20')) === 'Dec 3' && made.summary.sensitivity === 'A 1 in change flips 3 items.', 'the date the list was made, and the margin line');
@@ -285,7 +268,11 @@ ok(M.shortDate(mm.tracks[0].madeOn, new Date('2026-12-20')) === 'Dec 4' && M.sho
 const ms = M.normalizeModel({ status: 'not_ready', reason: 'rebuild failed', made_at: '2026-01-01T00:00:00Z', tracks: [{ track: 'filed', url: '/old.glb' }] });
 ok(ms.status === 'not_ready' && ms.tracks.length === 0 && ms.madeOn === undefined && ms.reason === 'rebuild failed', 'a not_ready model never shows an old model');
 const scr = read('app/projects/[id]/plan-tools.jsx');
-ok(/Drawings disagree with each other/.test(scr) && /heightPart\.loadState !== 'unavailable'/.test(scr), 'the screen has the disagreements section, and hides Settings height on 404');
+ok(/Drawings disagree with each other/.test(scr), 'the screen has the disagreements section');
+// Roy 2026-12-15: wall square feet never come from the floor-to-floor height, so nothing on screen offers it.
+const allSrc = scr + read('src/utils/planTools.js');
+ok(!/square feet|floor height|Floor height|plan-settings|planSettings|floor_to_floor/i.test(allSrc.replace(/\/\/[^\n]*/g, '')),
+  'no floor-height setting, line or hint anywhere on the screen or in its helpers');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

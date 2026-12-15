@@ -249,7 +249,7 @@ const ROUTES = [
   // the READY branches mount; PLAN_TOOLS_MUST_SHOW is what the mount checks.
   '/projects/p1/plan-tools',
   // The other states: the clash pass could not run (reason shown, the stale item NOT shown) and the
-  // plan-settings route not deployed yet (404: the floor to floor height section is hidden).
+  // (the plan-settings route is no longer used by this screen)
   '/projects/p1/plan-tools?pt=stale',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
@@ -497,7 +497,7 @@ const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_to
 const PLAN_TOOLS_MUST_SHOW = ['Takeoff & Model', 'Quantities', 'Download the Excel list of what to order.', '3D building',
   'See the building floor by floor.', 'Problems to check', 'Places where pipes run through a steel brace or wall.',
   'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 3', '1 to check', 'Duct D-1 meets Beam B-5',
-  'Ask the engineer', 'Details', 'What we could not check (1)', 'Settings', 'Floor height', 'Set by Pat Manager on Dec 10, 2026',
+  'Ask the engineer', 'Details', 'What we could not check (1)',
   'Update from drawings', 'Last updated Dec 3'];
 
 const PENDING_DELETION = {
@@ -608,10 +608,6 @@ function apiHandler(req, res) {
   else if (/\/plan-model3d(\?|$)/.test(url)) body = PLAN_TOOLS.model;
   else if (/\/plan-clash(\?|$)/.test(url)) body = current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : PLAN_TOOLS.clash;
   else if (/\/plan-glyphs\/status(\?|$)/.test(url)) body = PLAN_TOOLS.reading;
-  else if (/\/plan-settings(\?|$)/.test(url)) {
-    if (current.pt === 'stale') { res.writeHead(404, cors); return res.end(JSON.stringify({ detail: 'Not Found' })); }
-    body = PLAN_TOOLS.settings;
-  }
   else if (url.includes('/dob-freshness')) body = DOB_FRESHNESS;
   else if (url.match(/\/api\/projects\/p1\/dob-logs(\?|$)/)) body = DOB_LOGS;
   else if (url.match(/\/api\/projects\/p1(\?|$)/)) body = PROJECT;
@@ -726,10 +722,10 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const t = await page.evaluate(() => document.body.innerText || '');
           if (!t.includes('Not ready yet: The last pass could not run the comparison')) errors.push('stale clash: the server reason was not shown on the Problems card');
           if (t.includes('Old A')) errors.push('stale clash: an old item was shown although the status is not_ready');
-          if (t.includes('Floor height')) errors.push('plan-settings 404: the Settings floor height should be hidden');
+          if (t.includes('floor height') || t.includes('Floor height') || t.includes('square feet')) errors.push('the screen must not offer a floor height or square feet');
         }
         if (route === '/projects/p1/plan-tools') {
-          await page.waitForTimeout(1500);
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Last updated'), null, { timeout: 20000 }).catch(() => null);
           const seenText = await page.evaluate((want) => {
             const body = document.body.innerText || '';
             return { missing: want.filter((s) => !body.includes(s)), canvas: !!document.querySelector('[data-testid="model-canvas"]') };

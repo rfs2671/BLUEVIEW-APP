@@ -109,12 +109,6 @@
       "summary": {}
     }
   },
-  "settings": {
-    "floor_to_floor_in": 120,
-    "confirmed_by": "Pat Manager",
-    "confirmed_at": "2026-12-10T15:00:00Z",
-    "history": []
-  },
   "clash_not_ready": {
     "status": "not_ready",
     "reason": "The last pass could not run the comparison.",

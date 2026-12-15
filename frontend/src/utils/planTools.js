@@ -542,21 +542,20 @@ function loadBadge(load) {
   return { tone: 'stop', badge: 'Could not load. Tap to try again.', note: '' };
 }
 
-export function quantitiesCard({ load, reading, height, heightLoad, now }) {
+export function quantitiesCard({ load, reading, now }) {
   if (load !== 'ok') {
     const b = loadBadge(load);
     // The status could not be read, but the workbook may still be there: leave the download open.
-    return { ...b, canOpen: load !== 'loading' && load !== 'offline', needsHeight: false };
+    return { ...b, canOpen: load !== 'loading' && load !== 'offline' };
   }
   const r = reading || describePlanReading(null);
-  const needsHeight = heightLoad === 'ok' && (!height || height.inches == null);
-  if (r.running) return { tone: 'wait', badge: notReady('reading the drawings now'), note: '', canOpen: false, needsHeight: false };
+  if (r.running) return { tone: 'wait', badge: notReady('reading the drawings now'), note: '', canOpen: false };
   if (!r.hasData) {
     return { tone: 'stop', badge: notReady(r.failedLast ? 'the last reading did not finish' : 'drawings not read yet'),
-             note: '', canOpen: false, needsHeight: false };
+             note: '', canOpen: false };
   }
   const when = shortDate(r.updatedAt, now);
-  return { tone: 'ready', badge: 'Ready', note: when ? `Updated ${when}` : '', canOpen: true, needsHeight };
+  return { tone: 'ready', badge: 'Ready', note: when ? `Updated ${when}` : '', canOpen: true };
 }
 
 export function modelCard({ load, model, now }) {
@@ -587,76 +586,4 @@ export function downloadErrorText(error) {
   const c = classifyFailure(error);
   if (c.state === 'unavailable') return 'The Excel list is not ready yet.';
   return STATE_WORDS[c.state] || STATE_WORDS.failed;
-}
-
-// ── floor to floor height (plan-settings) ────────────────────────────────────
-
-export const FLOOR_MIN_IN = 72;
-export const FLOOR_MAX_IN = 240;
-export const FLOOR_HEIGHT_HELP = 'From one floor to the next floor, not ceiling height. We use it to work out square feet.';
-export const FLOOR_RANGE_WORDS = "6'-0\" to 20'-0\"";
-
-/** 120 -> 10'-0"; 126.5 -> 10'-6 1/2" is not needed: inches keep a decimal. */
-export function formatFeetInches(inches) {
-  const n = Number(inches);
-  if (!Number.isFinite(n)) return '';
-  const ft = Math.floor(n / 12);
-  const inch = Math.round((n - ft * 12) * 100) / 100;
-  return `${ft}'-${inch}"`;
-}
-
-/**
- * What a person typed -> { inches } or { error }. Accepts 10'-6", 10' 6", 10-6, 10ft 6in,
- * 10 (feet) and 126in. Blank is { inches: null }: the setting is cleared.
- */
-export function parseFeetInches(text) {
-  const t = String(text == null ? '' : text).trim().toLowerCase();
-  if (!t) return { inches: null };
-  let inches = null;
-  let m = t.match(/^(\d+(?:\.\d+)?)\s*(?:in|")$/);
-  if (m) inches = Number(m[1]);
-  else {
-    m = t.match(/^(\d+)\s*(?:'|ft)?\s*-?\s*(?:(\d+(?:\.\d+)?)\s*(?:"|in)?)?$/);
-    if (m) inches = Number(m[1]) * 12 + (m[2] ? Number(m[2]) : 0);
-  }
-  if (inches == null || !Number.isFinite(inches)) {
-    return { error: `Type feet and inches, like 10'-0". Allowed: ${FLOOR_RANGE_WORDS}.` };
-  }
-  if (inches < FLOOR_MIN_IN || inches > FLOOR_MAX_IN) {
-    return { error: `The floor height must be between ${FLOOR_RANGE_WORDS}.` };
-  }
-  return { inches };
-}
-
-/** GET plan-settings -> what the section shows. */
-export function describeFloorHeight(settings) {
-  const s = settings && typeof settings === 'object' ? settings : {};
-  const inches = Number.isFinite(Number(s.floor_to_floor_in)) && s.floor_to_floor_in !== null ? Number(s.floor_to_floor_in) : null;
-  if (inches == null) {
-    return { inches: null, value: '', line: 'Not set yet. Without it we can give feet, not square feet.' };
-  }
-  const who = s.confirmed_by ? String(s.confirmed_by) : null;
-  const when = dateWords(s.confirmed_at);
-  const by = who ? `Set by ${who}${when ? ` on ${when}` : ''}.` : '';
-  return { inches, value: formatFeetInches(inches), line: `${formatFeetInches(inches)}. ${by}`.trim() };
-}
-
-export function floorHeightConfirm(inches) {
-  return inches == null
-    ? { title: 'Clear the floor height?', message: 'We can give feet, not square feet, until you set it again.', confirmLabel: 'Clear it' }
-    : { title: `Save ${formatFeetInches(inches)}?`,
-        message: `We will use ${formatFeetInches(inches)} from one floor to the next to work out square feet. `
-          + 'You are telling us this height. We did not read it from the drawings.',
-        confirmLabel: 'Save height' };
-}
-
-/** The server's own 422 words when it sent a plain string; else a safe line. */
-export function floorSaveError(error) {
-  const status = error && error.response && Number(error.response.status);
-  const detail = error && error.response && error.response.data && error.response.data.detail;
-  if (status === 422 && typeof detail === 'string' && detail) return detail;
-  if (status === 422 && Array.isArray(detail) && detail[0] && typeof detail[0].msg === 'string') return detail[0].msg;
-  if (status === 422) return `The floor height must be between ${FLOOR_RANGE_WORDS}.`;
-  const c = classifyFailure(error);
-  return c.state === 'unavailable' ? 'This setting is not available yet.' : STATE_WORDS[c.state] || STATE_WORDS.failed;
 }
