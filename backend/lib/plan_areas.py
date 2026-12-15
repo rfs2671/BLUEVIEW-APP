@@ -166,7 +166,70 @@ def printed_areas(word_boxes: Sequence[tuple]) -> List[PrintedArea]:
             text = (f"{name} " if name else "") + f"{b[0]} {unit_txt}"
             out.append(PrintedArea("room", float(b[0].replace(",", "")), text,
                                    tuple(b[1:5]), name=name))
+        else:
+            # "LIVING AREA 236 SQ. FT.": the room's name is the alphabetic
+            # words just before the figure ON ITS OWN LINE (a drawing that
+            # prints name and figure on one line). Nothing else may touch the
+            # run: a word with a colon or digit ("STAIR AREAS: 71 SQ. FT.")
+            # makes it a sentence, which is a note and is not read.
+            run = _name_run(ltr, b, h)
+            if run:
+                name = " ".join(c[0].upper() for c in run)
+                text = f"{name} {b[0]} {unit_txt}"
+                out.append(PrintedArea("room", float(b[0].replace(",", "")), text,
+                                       tuple(b[1:5]), name=name))
     return out
+
+
+#: Words that make a "name" a table's heading or a unit, not a room: the
+#: window/door tables print "SF 134", "TOTAL WINDOW 102".
+_NOT_A_ROOM = frozenset("SF SQ FT SQFT TOTAL WINDOW WINDOWS DOOR DOORS GLAZING AREA AREAS NET GROSS "
+                        "LOT COVERAGE ZONING ALLOWED PROPOSED REQUIRED PROVIDED".split())
+
+
+def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None) -> List[Dict[str, Any]]:
+    """The room areas a plan PRINTS, when no room map could be built for it.
+    The drawing states the figure; nothing here measures it, so every row is
+    refused ("not checked") with `why` and carries no computed area. Only a
+    label that names a room is stated: a heading or unit word ("SF 134",
+    "TOTAL WINDOW 102") is a table's cell, and a figure with no name is not
+    a room's."""
+    boxes = page.directed_word_boxes if word_boxes is None else word_boxes
+    out = []
+    for p in printed_areas(boxes):
+        if p.kind != "room" or not p.name:
+            continue
+        if set(p.name.split()) & _NOT_A_ROOM:
+            continue
+        out.append({"scope": ROOM, "unit": None, "name": p.name, "printed": p.value,
+                    "printed_text": p.text, "printed_box": [round(v, 1) for v in p.box],
+                    "gross_printed": None, "gross_text": "", "computed": None,
+                    "viewport": None, "why": why, "status": REFUSED, "diff_pct": None})
+    return out
+
+
+def _name_run(ltr: Sequence[tuple], b: tuple, h: float) -> List[tuple]:
+    """The alphabetic words directly left of figure `b` on its line, nearest
+    first reversed to reading order; [] when the run is not a standalone
+    label (a non-name word beside it, or text a gap before it)."""
+    cy = (b[2] + b[4]) / 2
+    same = sorted((c for c in ltr if abs((c[2] + c[4]) / 2 - cy) <= 0.4 * h and c[3] <= b[1] + 0.2 * h),
+                  key=lambda c: -c[3])
+    run: List[tuple] = []
+    edge = b[1]
+    for c in same:
+        if edge - c[3] > 1.2 * h:
+            break
+        if not _NAME_WORD.match(c[0].upper()) or c[0].upper().rstrip(".") in ("NET", "GROSS", "AND", "OF", "SQ"):
+            return []
+        run.append(c)
+        edge = c[1]
+    if not run:
+        return []
+    beyond = [c for c in same if c not in run and 0 <= edge - c[3] <= 3.5 * h]
+    if beyond:
+        return []                               # part of a longer line: a sentence
+    return list(reversed(run))
 
 
 def _name_above(ltr: Sequence[tuple], b: tuple, h: float) -> str:
