@@ -69275,8 +69275,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                          if p.get("company_id")), None)
             model3d = await asyncio.to_thread(
                 _model3d.registration_rows, list(walls) + list(areas) + list(stacks) + list(structure),
-                open_page, project_id=pid, company_id=cid3,
-                pages={p["page_id"]: p for _t, ps in by_track for p in ps})
+                open_page, project_id=pid, company_id=cid3)
         except Exception as e:
             logger.exception("plan model3d %s failed: %r", pid, e)
             model3d = [_model3d.unavailable(e, datetime.now(timezone.utc), project_id=pid)]
