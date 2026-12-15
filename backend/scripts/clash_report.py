@@ -37,6 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lib import plan_clash as C  # noqa: E402
+from scripts.probe_helpers import require_fields  # noqa: E402
 
 DPI = 216                   # 3x display pt
 PAD_PT = 60.0               # 40 in of context around the flagged geometry
@@ -93,6 +94,7 @@ def _sigma_line(f):
     bs = [C.sigma_bound(e.get("residual", f.get("residual"))) for e in ents]
     if not ents or any(b is None for b in bs):
         return "3-sigma sensitivity: not computed (the rows carry no rms residual); the ruling is the worst case"
+    require_fields(ents, "overlap_in")          # the field is declared before it is counted on
     n = sum(1 for e, b in zip(ents, bs) if e["overlap_in"] >= b)
     return (f"sensitivity only: at 3 sigma ({bs[0]:g} in) {n} of {len(ents)} entries here would be a flag; "
             f"the ruling stays the worst case ({f.get('residual_in')} in)")
