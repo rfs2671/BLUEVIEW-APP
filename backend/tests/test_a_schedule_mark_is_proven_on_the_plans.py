@@ -410,6 +410,24 @@ class Symbols(unittest.TestCase):
         self.assertEqual((r2["glyph_status"], r2["count_confirmed"]), ("unread", False))
         self.assertIn("not confirmed", r2["how"])
 
+    def test_a_tag_printed_but_not_seen_as_a_symbol_refuses_the_count(self):
+        """Baily p15: S36 under a dimension string. 37 symbols read, 43 printed: a
+        short number is never shown as confirmed"""
+        f = {"DOOR SCHEDULE": {"tags": ["F2", "G3"], "kind": "door", "sheet": "A-402.00", "form": "panels_text",
+                               "proof": True, "shapes": {"F2": "rect", "G3": "rect"}}}
+        plan = FakePage().tag("F2", 100, 200, "rect").tag("F2", 200, 200, "rect").tag("G3", 300, 200, "rect")
+        got = O.floor_records(plan, f, None, "refused")
+        self.assertEqual(sorted(r["tag"] for r in got["records"]["DOOR SCHEDULE"] if r["tag"]), ["F2", "F2", "G3"])
+        self.assertEqual(got["count_refused"], [])
+        plan.word("F2", 400, 300)                       # printed, no outline round it
+        got = O.floor_records(plan, f, None, "refused")
+        self.assertEqual(sorted(r["tag"] for r in got["records"]["DOOR SCHEDULE"] if r["tag"]), ["G3"])
+        self.assertEqual(got["count_refused"], [{"tag": "F2", "printed_unseated": 1}])
+        self.assertIn("not counted", O._count_refused_health(got, "A-102.00", "filed")[0]["detail"])
+        plan = FakePage().tag("F2", 100, 200, "rect")
+        plan.word("S", 400, 300).word("36", 408, 300)   # a letter beside a number is not F2
+        self.assertEqual(O.floor_records(plan, f, None, "refused")["count_refused"], [])
+
     def test_a_family_whose_marks_were_not_proven_counts_nothing_on_a_layerless_plan(self):
         plan = FakePage().tag("W1", 100, 100, "hexagon")
         f = {"WINDOW SCHEDULE": {"tags": ["W1"], "kind": "window", "sheet": "A-402.00", "form": "header_variant",

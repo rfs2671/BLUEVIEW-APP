@@ -498,3 +498,53 @@ def shape_votes(symbols: Sequence[Dict[str, Any]], marks: Sequence[str]) -> Dict
             out.setdefault(s["text"], {})
             out[s["text"]][s["shape"]] = out[s["text"]].get(s["shape"], 0) + 1
     return out
+
+
+# ── every printed label is accounted for ─────────────────────────────────────
+
+PAIR_PT = 14.0
+
+
+def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str]
+                    ) -> Dict[str, List[Tuple[float, float]]]:
+    """mark -> where the TEXT LAYER prints the mark (as one word, or a letter
+    word beside a digit word: "S" "36") with NO tag symbol of any kind around
+    it and not in a table row. A tag that stands under a dimension string or
+    half under another symbol is printed but its outline is not read as one;
+    counting the others would put a number on the sheet that is short. The
+    caller refuses the mark on that sheet. A coincidence (a letter beside a
+    "36" in a note) refuses too: the safe side."""
+    boxes, _note = word_frame(page)
+    if not boxes:
+        return {}
+    try:
+        from lib.plan_light_fixtures import _h_rules, in_table_row
+        rules = _h_rules(page.drawings)
+    except Exception:
+        rules, in_table_row = [], None
+
+    def at_symbol(x, y):
+        return any(sym["box"][0] - 3 <= x <= sym["box"][2] + 3 and sym["box"][1] - 3 <= y <= sym["box"][3] + 3
+                   for sym in symbols)
+
+    def in_table(w):
+        return bool(in_table_row and rules and in_table_row((w[0], w[1], w[2], w[3], w[4], "ltr"), rules))
+    out: Dict[str, List[Tuple[float, float]]] = {}
+    for mark in marks:
+        letters = mark.rstrip("0123456789")
+        digits = mark[len(letters):]
+        hits = [w for w in boxes if w[0] == mark]
+        if letters and digits:
+            for a in boxes:
+                if a[0] != letters:
+                    continue
+                ax, ay = (a[1] + a[3]) / 2, (a[2] + a[4]) / 2
+                for b in boxes:
+                    if b is not a and b[0] == digits and abs((b[1] + b[3]) / 2 - ax) < PAIR_PT \
+                            and abs((b[2] + b[4]) / 2 - ay) < PAIR_PT:
+                        hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
+        for w in hits:
+            x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
+            if not at_symbol(x, y) and not in_table(w):
+                out.setdefault(mark, []).append((x, y))
+    return out
