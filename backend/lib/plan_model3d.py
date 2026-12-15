@@ -876,7 +876,7 @@ def _heights_basis(lv: dict, printed_in, wall_h, ftf=None) -> str:
              "that is not a clear wall height and is never a quantity. ")
     else:
         s += ("No sheet prints a wall height: walls are drawn level to level and marked 'height not confirmed'; "
-              "that drawn height is never a quantity. ")
+              "that drawn height is a full floor to floor, not a clear wall height, and is never a quantity. ")
     if not ftf:
         s += ("Posts, shear walls, braced frames, bearing walls and stacks are also drawn level to level, "
               "height not confirmed. ")
