@@ -33,6 +33,8 @@ from fastapi import HTTPException  # noqa: E402
 
 PATHS = {
     ("get", "/projects/{project_id}/takeoff.xlsx"),
+    ("get", "/projects/{project_id}/plan-model3d"),
+    ("get", "/projects/{project_id}/plan-model3d/{track}.glb"),
     ("get", "/projects/{project_id}/plan-settings"),
     ("put", "/projects/{project_id}/plan-settings"),
     ("get", "/projects/{project_id}/plan-clash"),
