@@ -633,6 +633,13 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
     text_prefixes: set = set()
     vocab: set = set(SEED_TAGS)
     drawing_index: Dict[str, int] = {}
+    # The two facts lib.plan_outlined_sheet needs from the same pass: each
+    # page's title strip as text (to know which pages the text left without a
+    # number) and the drawing list's titles. Additions only: nothing here
+    # changes what validate_sheet_number is given.
+    title_texts: List[str] = []
+    origin_pages: List[int] = []
+    drawing_titles: Dict[str, str] = {}
     with _open_pdf(pdf_path) as pdf:
         count = len(pdf.pages)
     for i in range(1, count + 1):
@@ -641,6 +648,7 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
             try:
                 L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
                                      height=float(page.height), page_number=i)
+                _note_origin(L, page)
             finally:
                 page.close()
             texts.append(L["text"])
@@ -652,6 +660,12 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
             vocab |= tag_vocabulary([L])
             for sid, n in drawing_list_index([L]).items():
                 drawing_index.setdefault(sid, n)
+            title_texts.append(title_region(L))
+            if L.get("origin"):
+                origin_pages.append(i)
+            from lib import plan_outlined_sheet as _pos
+            for sid, t in _pos.drawing_list_titles([L]).items():
+                drawing_titles.setdefault(sid, t)
             del L
     return {
         "page_count": count,
@@ -660,6 +674,9 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
                     "title_prefixes": sorted(title_prefixes), "text_prefixes": sorted(text_prefixes)},
         "tag_vocab": frozenset(vocab),
         "drawing_index": drawing_index,
+        "title_texts": title_texts,
+        "origin_pages": origin_pages,
+        "drawing_titles": drawing_titles,
     }
 
 
@@ -758,6 +775,16 @@ def ruled_grids(page, min_rows: int = 2, min_cols: int = 3) -> List[Dict[str, An
     return leaves
 
 
+def _note_origin(L: Dict[str, Any], page) -> None:
+    """Record where the page's box starts when that is not (0, 0)."""
+    try:
+        ox, oy = float(page.bbox[0]), float(page.bbox[1])
+    except Exception:
+        return
+    if abs(ox) > 0.5 or abs(oy) > 0.5:
+        L["origin"] = [ox, oy]
+
+
 def page_layout_at(pdf_path: str, page_number: int, with_tables: bool = True) -> Dict[str, Any]:
     """One page's full layout, tables included, from a PDF on disk.
 
@@ -783,6 +810,7 @@ def page_layout_at(pdf_path: str, page_number: int, with_tables: bool = True) ->
                                  height=float(page.height), page_number=page_number,
                                  tables=tables)
             L["ocr_grids"] = blind
+            _note_origin(L, page)
             # The drawn symbols, described once while the page is open. The
             # LEGEND is not known yet — fields_from_layout pairs these with it
             # — so this carries shapes and boxes and decides nothing.
@@ -882,6 +910,17 @@ def title_region(layout: Dict[str, Any], cap: int = 3000) -> str:
     blocks = layout.get("blocks") or []
     if not (W and H and blocks):
         return ""
+    # A PAGE WHOSE BOX DOES NOT START AT (0, 0) -- Baily's AR.pdf: mediabox
+    # (-1296, 864, 1296, 2592) -- has every character reported that far from
+    # the origin, so its title block sat at x=2445,y=1641 as 1149,2505: below the
+    # bottom of the page, in no edge strip at all, and the strip that "won"
+    # was whatever plan text lay near an edge. 13 of that file's 35 sheets
+    # were left without a number. `origin` is set by page_layout_at only when
+    # it is not (0, 0), so every other page reads exactly as before.
+    ox, oy = layout.get("origin") or (0.0, 0.0)
+    if ox or oy:
+        blocks = [dict(b, bbox=[b["bbox"][0] - ox, b["bbox"][1] - oy,
+                                b["bbox"][2] - ox, b["bbox"][3] - oy]) for b in blocks]
     strips = {
         "right": [b for b in blocks if b["bbox"][0] >= 0.8 * W],
         "left": [b for b in blocks if b["bbox"][2] <= 0.2 * W],
@@ -1078,6 +1117,27 @@ def validate_sheet_number(model_value: Optional[str], title_ids: List[str],
         if len(at) == 1:
             return at[0], "sheet_number_from_drawing_list"
     return None, ("sheet_number_ambiguous" if title_ids else "sheet_number_unresolved")
+
+
+def validate_sheet_number_checked(model_value, title_ids, page_ids, drawing_index=None,
+                                 position=None, title_text="", strict=False):
+    """validate_sheet_number, plus `strict` for a page whose title strip was
+    found only after the box origin was corrected (layout["origin"]). Nothing
+    has ever been checked against such a strip, so a choice between several
+    printed ids must be the model's (never "the first"), and a model answer
+    that is itself a sheet id and names another one refuses the page. With
+    strict off this is validate_sheet_number, untouched."""
+    got, flag = validate_sheet_number(model_value, title_ids, page_ids, drawing_index,
+                                      position, title_text)
+    if not (strict and got):
+        return got, flag
+    mv = re.sub(r"\s+", "", model_value or "").upper()
+    gk = re.sub(r"\s+", "", got).upper()
+    if flag == "sheet_number_ambiguous" and mv != gk:
+        return None, "sheet_number_ambiguous"
+    if looks_like_a_sheet_number(mv) and mv != gk:
+        return None, "sheet_number_disagrees_with_model"
+    return got, flag
 
 
 def headings(layout: Dict[str, Any], limit: int = 40, cap: int = 1500) -> str:

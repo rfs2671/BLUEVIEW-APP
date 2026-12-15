@@ -70430,6 +70430,8 @@ async def _index_single_page(
     drawing_index: Optional[dict] = None,
     pdf_path: Optional[str] = None,
     set_prefixes: Optional[List[str]] = None,
+    outlined: Optional[dict] = None,
+    drawing_titles: Optional[dict] = None,
 ):
     """Index one page: text layer + sectioned Qwen extraction + chunks + R2 JPEG.
 
@@ -70507,10 +70509,22 @@ async def _index_single_page(
             spec_fields.update(plan_text.fields_from_layout(
                 layout, boilerplate, tag_vocab or plan_text.SEED_TAGS))
             _spec_title = plan_text.title_region(layout)
-            spec_fields["sheet_number"], _ = plan_text.validate_sheet_number(
+            spec_fields["sheet_number"], _ = plan_text.validate_sheet_number_checked(
                 None, plan_text.sheet_ids(_spec_title),
                 plan_text.sheet_ids(layout.get("text") or ""),
-                drawing_index, plan_text.sheet_position(_spec_title), _spec_title)
+                drawing_index, plan_text.sheet_position(_spec_title), _spec_title,
+                strict=bool(layout.get("origin")))
+            # A title block drawn as shapes (lib.plan_outlined_sheet). No model
+            # call is made for a spec page, so only the drawing list can back
+            # the OCR reading here.
+            if spec_fields["sheet_number"] is None and outlined:
+                from lib import plan_outlined_sheet as _pos
+                _n, _proof, _why = _pos.decide(
+                    outlined, model_number=None, model_title=None,
+                    drawing_index=drawing_index, drawing_titles=drawing_titles)
+                if _n:
+                    spec_fields["sheet_number"] = _n
+                    spec_fields["sheet_number_proof"] = _proof
             spec_fields["sheet_position"] = list(
                 plan_text.sheet_position(_spec_title) or ()) or None
             heading_text = plan_text.headings(layout)
@@ -70531,6 +70545,8 @@ async def _index_single_page(
                     if page_number == 1 else "")
                 spec_base = await _upload_page_base_to_r2(
                     project_id, file_id, page_number, page_image_bytes)
+            if spec_fields.get("sheet_number_proof"):
+                doc["sheet_number_proof"] = spec_fields["sheet_number_proof"]
             doc.update({
                 "sheet_number":     spec_fields["sheet_number"],
                 "sheet_position":   spec_fields["sheet_position"],
@@ -70752,6 +70768,8 @@ async def _index_single_page(
             boilerplate=boilerplate,
             tag_vocab=tag_vocab,
             drawing_index=drawing_index,
+            outlined=outlined,
+            drawing_titles=drawing_titles,
         )
     else:
         result = await plan_extract.extract_page(
@@ -70812,6 +70830,11 @@ async def _index_single_page(
         # The version 2 string fields, filled from the structure, so the
         # thirteen readers of this collection keep working unchanged.
         "sheet_number":       legacy["sheet_number"],
+        # How a number from a drawn (outlined) title block was proven; the key
+        # is absent on every other row, so a page that already had a number
+        # is stored exactly as before.
+        **({"sheet_number_proof": fields["sheet_number_proof"]}
+           if fields.get("sheet_number_proof") else {}),
         # '16 OF 31' — corroborates two numbers being one sheet. See
         # _supersede_plan_pages.
         "sheet_position":     fields.get("sheet_position"),
@@ -71883,6 +71906,21 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
             boilerplate = plan_extract.boilerplate_lines(texts)
             tag_vocab = ctx["tag_vocab"] if ctx else plan_text.SEED_TAGS
             drawing_index = ctx["drawing_index"] if ctx else {}
+            drawing_titles = ctx.get("drawing_titles") if ctx else None
+            # A title block drawn as shapes gives the text layer no sheet
+            # number. Each such page's strip is read by the local OCR ONCE,
+            # here, so that two pages claiming one number can be settled
+            # before either is indexed (lib.plan_outlined_sheet). Never
+            # allowed to fail the file: {} is today's behaviour.
+            outlined_reads: Dict[int, dict] = {}
+            if ctx:
+                try:
+                    from lib import plan_outlined_sheet as _pos
+                    outlined_reads = await asyncio.to_thread(
+                        _pos.read_file, pdf_path, ctx, todo)
+                except Exception as e:
+                    logger.warning(f"Plan index: outlined title blocks unread for {file_name}: {e!r}")
+                    outlined_reads = {}
             # The prefixes this SET numbers its sheets with, read off the
             # title blocks before any page is extracted. A prefix decides a
             # page's discipline only where the set uses two or more; None (no
@@ -71945,6 +71983,8 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                     drawing_index=drawing_index,
                     pdf_path=pdf_path,
                     set_prefixes=set_prefixes,
+                    outlined=outlined_reads.get(page_num),
+                    drawing_titles=drawing_titles,
                 )
 
             # Three pages at a time, progress written after each batch.
