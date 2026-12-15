@@ -432,6 +432,16 @@ class Symbols(unittest.TestCase):
         plan.word("S", 400, 300).word("36", 408, 300)   # a letter beside a number is not F2
         self.assertEqual(O.floor_records(plan, f, None, "refused")["count_refused"], [])
 
+    def test_an_outline_round_other_text_does_not_account_for_a_printed_label(self):
+        """Baily p15 D36: the 'D' stood outside a closed outline that held only '36'"""
+        f = {"DOOR SCHEDULE": {"tags": ["D36"], "kind": "door", "sheet": "A-402.00", "form": "panels_text",
+                               "proof": True, "shapes": {"D36": "rect"}}}
+        plan = FakePage().tag("D36", 100, 200, "rect").tag("36", 300, 200, "rect")
+        plan.word("D", 288, 200)
+        got = O.floor_records(plan, f, None, "refused")
+        self.assertEqual(got["count_refused"], [{"tag": "D36", "printed_unseated": 1}])
+        self.assertEqual([r for r in got["records"]["DOOR SCHEDULE"] if r["tag"]], [])
+
     def test_a_family_whose_marks_were_not_proven_counts_nothing_on_a_layerless_plan(self):
         plan = FakePage().tag("W1", 100, 100, "hexagon")
         f = {"WINDOW SCHEDULE": {"tags": ["W1"], "kind": "window", "sheet": "A-402.00", "form": "header_variant",

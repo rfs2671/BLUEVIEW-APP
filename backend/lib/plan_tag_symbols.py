@@ -523,9 +523,11 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
     except Exception:
         rules, in_table_row = [], None
 
-    def at_symbol(x, y):
-        return any(sym["box"][0] - 3 <= x <= sym["box"][2] + 3 and sym["box"][1] - 3 <= y <= sym["box"][3] + 3
-                   for sym in symbols)
+    def at_symbol(x, y, mark):
+        # a symbol that reads as THIS mark (any shape, table or grid): a closed
+        # outline round some other text does not account for the printed label
+        return any(sym["text"] == mark and sym["box"][0] - 3 <= x <= sym["box"][2] + 3
+                   and sym["box"][1] - 3 <= y <= sym["box"][3] + 3 for sym in symbols)
 
     def in_table(w):
         return bool(in_table_row and rules and in_table_row((w[0], w[1], w[2], w[3], w[4], "ltr"), rules))
@@ -545,6 +547,6 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
                         hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
         for w in hits:
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
-            if not at_symbol(x, y) and not in_table(w):
+            if not at_symbol(x, y, mark) and not in_table(w):
                 out.setdefault(mark, []).append((x, y))
     return out
