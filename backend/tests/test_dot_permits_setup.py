@@ -547,7 +547,10 @@ class TheNeedsConfirmation(unittest.TestCase):
         env.alerts(_days(date(2026, 10, 23), date(2026, 11, 21)))
         mine = _permits_in(env.emails())
         self.assertNotIn(OTHER["permitnumber"], mine)
-        board = env.permits()
+        # The board reads the real clock (ny_date(datetime.now)) to drop permits whose
+        # work has ended; hold it inside the window this test is about (permit ends 2026-11-20; the board is read as of 2026-11-06).
+        with patch.object(server.dot_embargo, "ny_date", lambda _v: date(2026, 11, 6)):
+            board = env.permits()
         self.assertIn(OTHER["permitnumber"], [p["number"] for p in board["needs_confirmation"]])
         self.assertNotIn(OTHER["permitnumber"], [p["number"] for p in board["permits"]])
         self.assertTrue(board["can_review"])

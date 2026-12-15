@@ -228,7 +228,10 @@ class EveryoneWhoReadsItAddsPhotographs(unittest.TestCase):
         db.logbooks.update_one = update_one
         with patch.object(server, "_r2_client", object()), \
                 patch.object(server, "R2_BUCKET_NAME", "bucket"), \
-                patch.object(server, "_upload_to_r2", lambda *a, **k: None):
+                patch.object(server, "_upload_to_r2", lambda *a, **k: None), \
+                patch.object(server, "logbook_photo_window_day", lambda now=None: DAY):
+            # The handler asks the real clock whether DAY's photo window is still open;
+            # pin the window's day to the log's own day so the test is date-proof.
             for who in ROLES:
                 status, body = _photo(db, users[who], lid)
                 self.assertTrue(200 <= status < 300, f"{who}: {status} {body}")
