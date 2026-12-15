@@ -1,16 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform, TextInput,
+  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-import { ArrowLeft, Download, CloudOff, Info } from 'lucide-react-native';
+import {
+  ArrowLeft, FileSpreadsheet, Box, AlertTriangle, CheckCircle2, Clock, Info, ChevronDown, ChevronUp, CloudOff,
+} from 'lucide-react-native';
 import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
-import GlassButton from '../../../src/components/GlassButton';
-import SectionLabel from '../../../src/components/SectionLabel';
 import ConfirmDialog from '../../../src/components/ConfirmDialog';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
@@ -22,19 +22,21 @@ import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
 import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
 import { spacing, borderRadius, typography } from '../../../src/styles/theme';
 import {
-  canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure, STATE_WORDS,
-  clashStatusLabel, clashCountsLine, countClash, filterClash, levelsOf, clashTracks, levelLabel,
-  sortLevels, elementInfo, elementCounts, describePlanReading, runOutcome, RUN_CONFIRM,
-  TAKEOFF_COVERS, downloadErrorText, trackLabel, CLASH_STATUS, madeOnLine, describeFloorHeight,
-  parseFeetInches, floorHeightConfirm, floorSaveError, FLOOR_HEIGHT_HELP,
+  canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
+  clashStatusLabel, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
+  runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS,
+  setOptions, defaultSet,
+  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
+  plain, shortDate, marginLine,
 } from '../../../src/utils/planTools';
 
-// Project -> Takeoff & Model. Three parts (the takeoff workbook, the 3D model,
-// the clash list) and the plan reading that feeds them. The words and the
-// rules are in src/utils/planTools.js; the model and clash routes come from
-// other lanes, and a 404 from either means "not available yet".
+// Project -> Takeoff & Model. Three big cards (Quantities, 3D building, Problems to
+// check), each with its own plain status; and a small
+// "Update from drawings" button at the bottom. The words and the rules are in
+// src/utils/planTools.js. Each card fills in on its own: nothing waits for the
+// 3D library or the model file, which load only when the 3D card is opened.
 
-const CLASH_PAGE = 40;
+const PAGE = 30;
 
 // ── one part's fetch: loading | ok | unavailable | forbidden | offline | failed ─
 function usePart(load, online) {
@@ -65,81 +67,6 @@ function usePart(load, online) {
   return [part, run];
 }
 
-function Chip({ label, selected, onPress, colors }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityState={{ selected: !!selected }}
-      style={[styles.chip, { borderColor: selected ? colors.primary : colors.glass.border,
-                             backgroundColor: selected ? colors.chip : 'transparent' }]}
-    >
-      <Text style={[styles.chipText, { color: colors.text.primary }]}>{label}</Text>
-    </Pressable>
-  );
-}
-
-function ChipRow({ chips, value, onChange, colors }) {
-  return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips}
-                contentContainerStyle={styles.chipsInner}>
-      {chips.map((c) => (
-        <Chip key={String(c.value)} label={c.label} selected={c.value === value}
-              onPress={() => onChange(c.value)} colors={colors} />
-      ))}
-    </ScrollView>
-  );
-}
-
-// A part that has no content to show, and why, with a retry where one helps.
-function PartNotice({ loadState, reason, onRetry, colors }) {
-  if (loadState === 'loading') {
-    return (
-      <View style={styles.row}>
-        <ActivityIndicator color={colors.primary} />
-        <Text style={[styles.body2, { color: colors.text.secondary }]}>Loading...</Text>
-      </View>
-    );
-  }
-  const text = reason || STATE_WORDS[loadState] || STATE_WORDS.failed;
-  const retry = loadState === 'failed' || loadState === 'offline' || loadState === 'unavailable';
-  return (
-    <View>
-      <View style={styles.row}>
-        {loadState === 'offline' ? <CloudOff size={18} color={colors.text.secondary} />
-          : <Info size={18} color={colors.text.secondary} />}
-        <Text style={[styles.body2, styles.grow, { color: colors.text.primary }]}>{text}</Text>
-      </View>
-      {retry ? (
-        <View style={styles.actions}>
-          <GlassButton title="Try again" onPress={onRetry} />
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
-function ReasonList({ title, rows, colors, limit = 6 }) {
-  const [all, setAll] = useState(false);
-  if (!rows || rows.length === 0) return null;
-  const shown = all ? rows : rows.slice(0, limit);
-  return (
-    <View style={styles.block}>
-      <Text style={[styles.label, { color: colors.text.primary }]}>{title}</Text>
-      {shown.map((r, i) => (
-        <Text key={`${r.what}-${i}`} style={[styles.small, { color: colors.text.secondary }]}>
-          {r.what ? `${r.what}: ` : ''}{r.why}
-        </Text>
-      ))}
-      {rows.length > limit && !all ? (
-        <Pressable onPress={() => setAll(true)} accessibilityRole="button" style={styles.link}>
-          <Text style={[styles.small, { color: colors.primary }]}>{`Show all ${rows.length}`}</Text>
-        </Pressable>
-      ) : null}
-    </View>
-  );
-}
-
 // Saves or hands over a workbook: a download on the web, the share sheet on a phone.
 async function deliverWorkbook(projectId, name) {
   if (Platform.OS === 'web') {
@@ -165,7 +92,7 @@ async function deliverWorkbook(projectId, name) {
   if (!(await Sharing.isAvailableAsync())) throw new Error('sharing unavailable');
   await Sharing.shareAsync(uri, {
     mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    UTI: 'org.openxmlformats.spreadsheetml.sheet', dialogTitle: 'Save the workbook',
+    UTI: 'org.openxmlformats.spreadsheetml.sheet', dialogTitle: 'Save the Excel list',
   });
 }
 
@@ -183,6 +110,241 @@ function useWorkbook(projectId, name) {
   return [state, go];
 }
 
+// ── small parts ──────────────────────────────────────────────────────────────
+
+// A big plain button: 52 points tall, a border you can see in light and dark.
+function BigButton({ title, onPress, colors, selected, disabled, busy, style, flex }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled || busy}
+      accessibilityRole="button"
+      accessibilityState={{ selected: !!selected, disabled: !!(disabled || busy) }}
+      style={[styles.bigButton, flex && styles.flex,
+        { borderColor: selected ? colors.primary : colors.glass.border,
+          backgroundColor: selected ? colors.chip : colors.glass.background,
+          opacity: disabled ? 0.55 : 1 }, style]}
+    >
+      {busy ? <ActivityIndicator color={colors.primary} />
+        : <Text style={[styles.bigButtonText, { color: colors.text.primary }]}>{title}</Text>}
+    </Pressable>
+  );
+}
+
+function BadgeIcon({ tone, colors }) {
+  if (tone === 'ready') return <CheckCircle2 size={20} color={colors.status.success} />;
+  if (tone === 'wait') return <Clock size={20} color={colors.text.secondary} />;
+  if (tone === 'none') return <CheckCircle2 size={20} color={colors.status.success} />;
+  if (tone === 'warn') return <AlertTriangle size={20} color={colors.state.attention} />;
+  return <Info size={20} color={colors.state.attention} />;
+}
+
+// One of the three big cards: a button, one line of what it is, and a status.
+function BigCard({ icon, title, meaning, card, onPress, colors, open, busy }) {
+  const tint = card.tone === 'ready' || card.tone === 'none' ? colors.status.successBg
+    : card.tone === 'stop' || card.tone === 'warn' ? colors.status.warningBg : 'transparent';
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${title}. ${card.badge}${card.note ? `. ${card.note}` : ''}`}
+      accessibilityState={{ expanded: open === undefined ? undefined : !!open }}
+      style={[styles.bigCard, { borderColor: open ? colors.primary : colors.glass.border,
+                                backgroundColor: colors.glass.background }]}
+    >
+      <View style={styles.cardTop}>
+        <View style={styles.cardIcon}>{icon}</View>
+        <View style={styles.grow}>
+          <Text style={[styles.cardTitle, { color: colors.text.primary }]}>{title}</Text>
+          <Text style={[styles.cardMeaning, { color: colors.text.secondary }]}>{meaning}</Text>
+        </View>
+        {open === undefined ? null
+          : (open ? <ChevronUp size={22} color={colors.text.secondary} /> : <ChevronDown size={22} color={colors.text.secondary} />)}
+      </View>
+      <View style={[styles.badge, { backgroundColor: tint, borderColor: colors.glass.border }]}>
+        {card.tone === 'wait' || busy ? <ActivityIndicator size="small" color={colors.primary} />
+          : <BadgeIcon tone={card.tone} colors={colors} />}
+        <Text style={[styles.badgeText, styles.grow, { color: colors.text.primary }]}>
+          {busy ? 'Getting the Excel list...' : card.badge}
+        </Text>
+      </View>
+      {card.note ? <Text style={[styles.note, { color: colors.text.secondary }]}>{card.note}</Text> : null}
+    </Pressable>
+  );
+}
+
+// The full reason behind a short not-ready line, shut until tapped.
+function CardDetails({ text, colors }) {
+  const [open, setOpen] = useState(false);
+  if (!text) return null;
+  return (
+    <View style={styles.cardDetails}>
+      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: open }}
+                 style={styles.detailsTap}>
+        <Text style={[styles.label, { color: colors.primary }]}>{open ? 'Hide details' : 'Details'}</Text>
+      </Pressable>
+      {open ? <Text style={[styles.small, { color: colors.text.secondary }]}>{text}</Text> : null}
+    </View>
+  );
+}
+
+// A section that stays shut until it is tapped.
+function Collapsible({ title, children, colors }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={[styles.collapsible, { borderColor: colors.glass.border }]}>
+      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button"
+                 accessibilityState={{ expanded: open }} style={styles.collapsibleHead}>
+        <Text style={[styles.label, styles.grow, { color: colors.text.primary }]}>{title}</Text>
+        {open ? <ChevronUp size={20} color={colors.text.secondary} /> : <ChevronDown size={20} color={colors.text.secondary} />}
+      </Pressable>
+      {open ? <View style={styles.collapsibleBody}>{children}</View> : null}
+    </View>
+  );
+}
+
+function ReasonRows({ rows, colors }) {
+  return rows.map((r, i) => (
+    <Text key={`${r.what}-${i}`} style={[styles.small, { color: colors.text.secondary }]}>
+      {r.what ? `${plain(r.what)}: ` : ''}{plain(r.why)}
+    </Text>
+  ));
+}
+
+function ProblemRow({ item, colors }) {
+  const [open, setOpen] = useState(false);
+  const flag = item.status !== CLASH_STATUS.withinTolerance;
+  const rows = itemDetails(item);
+  return (
+    <View style={[styles.problem, { borderColor: colors.glass.border }]}>
+      <Text style={[styles.problemLine, { color: colors.text.primary }]}>{meetsLine(item)}</Text>
+      <Text style={[styles.small, { color: colors.text.secondary }]}>{whereWords(item)}</Text>
+      <View style={styles.rowWrap}>
+        <View style={[styles.pill, { borderColor: flag ? colors.state.attention : colors.glass.border }]}>
+          {flag ? <AlertTriangle size={16} color={colors.state.attention} /> : <Info size={16} color={colors.text.secondary} />}
+          <Text style={[styles.pillText, { color: colors.text.primary }]}>{clashStatusLabel(item.status)}</Text>
+        </View>
+        {rows.length ? (
+          <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button"
+                     accessibilityState={{ expanded: open }} style={styles.detailsTap}>
+            <Text style={[styles.label, { color: colors.primary }]}>{open ? 'Hide details' : 'Details'}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {open ? (
+        <View style={styles.detailRows}>
+          {rows.map((r) => (
+            <Text key={r.label} style={[styles.small, { color: colors.text.secondary }]}>
+              <Text style={styles.strong}>{`${r.label}: `}</Text>{r.value}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
+  const [shown, setShown] = useState(PAGE);
+  useEffect(() => { setShown(PAGE); }, [set]);
+  const mine = filterClash(clash.items, { track: set });
+  const groups = pageGroups(groupByFloor(mine), shown);
+  const disagree = filterClash(clash.inconsistencies, { track: set });
+  const sens = clash.summary && clash.summary.sensitivity ? marginLine(clash.summary.sensitivity) : '';
+  return (
+    <View style={styles.panelBody}>
+      {mine.length === 0 ? (
+        <Text style={[styles.body2, { color: colors.text.primary }]}>
+          {`Nothing found for the ${trackLabel(set).toLowerCase()}.`}
+        </Text>
+      ) : null}
+      {groups.map((g) => (
+        <View key={g.label}>
+          <Text style={[styles.floorHead, { color: colors.text.primary }]}>{g.label}</Text>
+          {g.items.map((i) => <ProblemRow key={i.id} item={i} colors={colors} />)}
+        </View>
+      ))}
+      {mine.length > shown ? (
+        <BigButton title={`Show more (${mine.length - shown} left)`} colors={colors}
+                   onPress={() => setShown((n) => n + PAGE)} />
+      ) : null}
+      <BigButton title="Download this list (Excel)" colors={colors} onPress={onDownload}
+                 busy={sheet.busy} disabled={!online} />
+      {sheet.error ? <Text style={[styles.small, { color: colors.status.error }]}>{sheet.error}</Text> : null}
+      {disagree.length ? (
+        <Collapsible title={`Drawings disagree with each other (${disagree.length})`} colors={colors}>
+          {disagree.map((r) => (
+            <View key={r.id} style={styles.gap2}>
+              <Text style={[styles.small, { color: colors.text.primary }]}>{whereWords(r)}</Text>
+              {r.note ? <Text style={[styles.small, { color: colors.text.secondary }]}>{plain(r.note)}</Text> : null}
+            </View>
+          ))}
+        </Collapsible>
+      ) : null}
+      {clash.notChecked.length || sens ? (
+        <Collapsible title={clash.notChecked.length ? `What we could not check (${clash.notChecked.length})` : 'How sure is this?'}
+                     colors={colors}>
+          <ReasonRows rows={clash.notChecked} colors={colors} />
+          {sens ? <Text style={[styles.small, { color: colors.text.primary }]}>{sens}</Text> : null}
+        </Collapsible>
+      ) : null}
+    </View>
+  );
+}
+
+function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
+  const [levels, setLevels] = useState([]);
+  const [level, setLevel] = useState(null);
+  const [picked, setPicked] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const viewerRef = useRef(null);
+  const part = picked ? plainPart(picked) : null;
+  const web = Platform.OS === 'web';
+  const floors = sortLevels(levels);
+  return (
+    <View style={styles.panelBody}>
+      {web && !failed && floors.length > 1 ? (
+        <View style={styles.rowWrap}>
+          <BigButton title="Whole building" selected={level === null} colors={colors} onPress={() => setLevel(null)} />
+          {floors.map((l) => (
+            <BigButton key={l} title={levelLabel(l)} selected={level === l} colors={colors} onPress={() => setLevel(l)} />
+          ))}
+        </View>
+      ) : null}
+      <ModelViewer
+        ref={viewerRef}
+        url={track.url}
+        fileName={`levelog_${track.track}_3d.glb`}
+        level={level}
+        height={isDesktop ? 520 : 380}
+        onLoaded={({ levels: l }) => setLevels(l)}
+        onPick={setPicked}
+        onFail={() => setFailed(true)}
+      />
+      {web && !failed ? (
+        <View style={styles.panelBody}>
+          {part ? (
+            <View style={[styles.partCard, { borderColor: colors.primary }]} accessibilityLiveRegion="polite">
+              <Text style={[styles.cardTitle, { color: colors.text.primary }]}>{part.name}</Text>
+              {part.where ? <Text style={[styles.small, { color: colors.text.secondary }]}>{part.where}</Text> : null}
+            </View>
+          ) : (
+            <Text style={[styles.small, { color: colors.text.secondary }]}>Drag to turn. Pinch to zoom.</Text>
+          )}
+          <BigButton title="Start over" colors={colors}
+                     onPress={() => { setLevel(null); setPicked(null); if (viewerRef.current) viewerRef.current.resetView(); }} />
+        </View>
+      ) : null}
+      {web && failed ? <BigButton title="Try again" colors={colors} disabled={!online} onPress={onRetry} /> : null}
+      {track.refused.length ? (
+        <Collapsible title={`What is not shown (${track.refused.length})`} colors={colors}>
+          <ReasonRows rows={track.refused} colors={colors} />
+        </Collapsible>
+      ) : null}
+    </View>
+  );
+}
+
 export default function ProjectPlanToolsScreen() {
   const router = useRouter();
   const { id: projectId } = useLocalSearchParams();
@@ -192,11 +354,9 @@ export default function ProjectPlanToolsScreen() {
   const isDesktop = useIsDesktop();
   const { isOnline } = useNetworkStatus();
   const allowed = canUsePlanTools(user);
-
   const text = { color: colors.text.primary };
-  const muted = { color: colors.text.secondary };
 
-  // ── the parts ────────────────────────────────────────────────────────────
+  // ── the parts: each loads and shows by itself ────────────────────────────
   const [modelPart, reloadModel] = usePart(
     useCallback(async () => (allowed ? normalizeModel(await planToolsAPI.model(projectId)) : null),
       [projectId, allowed]), isOnline);
@@ -206,34 +366,6 @@ export default function ProjectPlanToolsScreen() {
   const [readingPart, reloadReading] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.planReadingStatus(projectId) : null),
       [projectId, allowed]), isOnline);
-  const [heightPart, reloadHeight] = usePart(
-    useCallback(async () => (allowed ? planToolsAPI.planSettings(projectId) : null), [projectId, allowed]), isOnline);
-  const [heightText, setHeightText] = useState('');
-  const [heightMsg, setHeightMsg] = useState(null);
-  const [heightAsk, setHeightAsk] = useState(undefined);     // inches | null (clear) | undefined (not asking)
-  const [heightSaving, setHeightSaving] = useState(false);
-  const heightNow = describeFloorHeight(heightPart.data);
-  useEffect(() => { setHeightText(heightNow.value); }, [heightNow.value]);
-  const askHeight = () => {
-    const r = parseFeetInches(heightText);
-    if (r.error) { setHeightMsg(r.error); return; }
-    setHeightMsg(null);
-    setHeightAsk(r.inches);
-  };
-  const saveHeight = async () => {
-    const inches = heightAsk;
-    setHeightAsk(undefined);
-    setHeightSaving(true);
-    try {
-      await planToolsAPI.savePlanSettings(projectId, inches);
-      setHeightMsg(null);
-      toast?.success?.('Floor to floor height', inches == null ? 'Cleared.' : 'Saved.');
-      await reloadHeight();
-    } catch (e) {
-      setHeightMsg(floorSaveError(e));
-    }
-    setHeightSaving(false);
-  };
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
 
@@ -245,37 +377,45 @@ export default function ProjectPlanToolsScreen() {
     return () => clearInterval(t);
   }, [running, reloadReading]);
 
-  // ── the model ────────────────────────────────────────────────────────────
+  // ── which drawings: the latest unless somebody switches; one set at a time ─
   const model = modelPart.data;
-  const [trackKey, setTrackKey] = useState(null);
-  const track = model && model.status === 'ready'
-    ? (model.tracks.find((t) => t.track === trackKey) || model.tracks[0]) : null;
-  const [modelLevels, setModelLevels] = useState([]);
-  const [modelLevel, setModelLevel] = useState(null);
-  const [picked, setPicked] = useState(null);
-  const [viewerFailed, setViewerFailed] = useState(false);
-  const viewerRef = useRef(null);
-  useEffect(() => {
-    setModelLevels([]); setModelLevel(null); setPicked(null); setViewerFailed(false);
-  }, [track && track.track]);
-  const levelChips = [{ value: null, label: 'All levels' },
-    ...sortLevels(modelLevels).map((l) => ({ value: l, label: levelLabel(l) }))];
-
-  // ── the clash list ───────────────────────────────────────────────────────
   const clash = clashPart.data;
-  const [clashTrackKey, setClashTrackKey] = useState(null);
-  const [clashLevel, setClashLevel] = useState(null);
-  const [shown, setShown] = useState(CLASH_PAGE);
-  const clashSets = clash && clash.status === 'ready' ? clashTracks(clash.items) : [];
-  const activeSet = clashSets.includes(clashTrackKey) ? clashTrackKey : (clashSets[0] || null);
-  const setItems = clash && clash.status === 'ready' ? filterClash(clash.items, { track: activeSet }) : [];
-  const clashLevels = levelsOf(setItems);
-  const activeLevel = clashLevels.includes(clashLevel) ? clashLevel : null;
-  const clashRows = filterClash(setItems, { level: activeLevel });
-  useEffect(() => { setShown(CLASH_PAGE); }, [activeSet, activeLevel]);
+  const known = new Set();
+  if (model && model.status === 'ready') model.tracks.forEach((t) => known.add(t.track));
+  if (clash && clash.status === 'ready') clashTracks(clash.items).forEach((t) => known.add(t));
+  const sets = [...known];
+  const [setKey, setSetKey] = useState(null);
+  const activeSet = sets.includes(setKey) ? setKey : defaultSet(sets);
+  const choices = setOptions(sets);
 
-  // ── the plan reading ─────────────────────────────────────────────────────
+  // ── the three cards ──────────────────────────────────────────────────────
   const reading = describePlanReading(readingPart.data);
+  const cardQ = quantitiesCard({ load: readingPart.loadState, reading });
+  const cardM = modelCard({ load: modelPart.loadState, model });
+  const cardP = problemsCard({ load: clashPart.loadState, clash, set: activeSet });
+  const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
+
+  // Which card is open. Until somebody taps one, the list of problems opens by itself when there are some.
+  const [picked, setPicked] = useState(undefined);       // undefined = nobody chose yet
+  const openCard = picked !== undefined ? picked : (cardP.canOpen && cardP.count > 0 ? 'problems' : null);
+  const [seen3d, setSeen3d] = useState(false);
+  useEffect(() => { if (openCard === '3d') setSeen3d(true); }, [openCard]);
+  const toggle = (name) => setPicked(openCard === name ? null : name);
+
+  const tapQuantities = () => {
+    if (readingPart.loadState === 'failed' || readingPart.loadState === 'offline') { reloadReading(); return; }
+    if (cardQ.canOpen && isOnline) downloadTakeoff();
+  };
+  const tapModel = () => {
+    if (modelPart.loadState === 'failed' || modelPart.loadState === 'offline') { reloadModel(); return; }
+    if (cardM.canOpen) toggle('3d');
+  };
+  const tapProblems = () => {
+    if (clashPart.loadState === 'failed' || clashPart.loadState === 'offline') { reloadClash(); return; }
+    if (cardP.canOpen) toggle('problems');
+  };
+
+  // ── Update from drawings ─────────────────────────────────────────────────
   const mayRun = canRunPlanReading(user);
   const [confirmRun, setConfirmRun] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -289,19 +429,21 @@ export default function ProjectPlanToolsScreen() {
       outcome = runOutcome(null, e);
     }
     setStarting(false);
-    if (outcome.started) toast?.success?.('Plan reading', outcome.text);
-    else toast?.error?.('Plan reading', outcome.text);
+    if (outcome.started) toast?.success?.('Update', outcome.text);
+    else toast?.error?.('Update', outcome.text);
     reloadReading();
   };
   const canStart = mayRun && readingPart.loadState === 'ok' && reading.known && !reading.running
     && !reading.busyReindex && !starting;
+  const lastUpdated = shortDate(reading.updatedAt);
 
-  const pageWidth = isDesktop ? { maxWidth: 980, alignSelf: 'center', width: '100%' } : null;
+  const pageWidth = isDesktop ? { maxWidth: 760, alignSelf: 'center', width: '100%' } : null;
 
   const header = (
     <View style={styles.header}>
-      <Pressable onPress={() => router.back()} hitSlop={12} accessibilityRole="button" accessibilityLabel="Back">
-        <ArrowLeft size={22} color={text.color} />
+      <Pressable onPress={() => router.back()} hitSlop={12} accessibilityRole="button" accessibilityLabel="Back"
+                 style={styles.backTap}>
+        <ArrowLeft size={24} color={text.color} />
       </Pressable>
       <HeaderBrand />
     </View>
@@ -327,7 +469,7 @@ export default function ProjectPlanToolsScreen() {
             <Text style={[styles.title, text]}>Takeoff &amp; Model</Text>
             <GlassCard style={styles.card}>
               <Text style={[styles.body2, text]}>
-                This is for company admins and for project managers set to &quot;Same as admin&quot;.
+                This is for company admins and project managers.
               </Text>
             </GlassCard>
           </ScrollView>
@@ -343,224 +485,101 @@ export default function ProjectPlanToolsScreen() {
         <ScrollView contentContainerStyle={styles.body}>
           <View style={pageWidth}>
             <Text style={[styles.title, text]}>Takeoff &amp; Model</Text>
-            <Text style={[styles.sub, muted]}>
-              Read from this project&apos;s drawings. The filed set and the owner&apos;s set are
-              kept apart and are never added together. A figure is only shown as confirmed
-              when the drawing proves it; anything else is listed as not verified, with the reason.
-            </Text>
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { borderColor: colors.glass.border }]}>
-                <CloudOff size={16} color={colors.text.secondary} />
-                <Text style={[styles.small, muted]}>You are offline. Nothing here loads until you reconnect.</Text>
+                <CloudOff size={18} color={colors.text.secondary} />
+                <Text style={[styles.body2, { color: colors.text.secondary }]}>You are offline.</Text>
               </View>
             ) : null}
 
-            {/* ── TAKEOFF ─────────────────────────────────────────────── */}
-            <SectionLabel label="TAKEOFF" />
-            <GlassCard style={styles.card}>
-              <Text style={[styles.body2, text]}>A workbook of quantities, per trade. It covers:</Text>
-              {TAKEOFF_COVERS.map((line) => (
-                <View key={line} style={styles.bulletRow}>
-                  <Text style={[styles.body2, muted]}>{'•'}</Text>
-                  <Text style={[styles.body2, styles.grow, muted]}>{line}</Text>
-                </View>
-              ))}
-              <View style={styles.actions}>
-                <GlassButton title="Download takeoff (.xlsx)" onPress={downloadTakeoff}
-                  loading={takeoff.busy} disabled={!isOnline}
-                  icon={<Download size={16} color={colors.text.primary} />} />
-              </View>
-              {takeoff.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
-            </GlassCard>
-
-            {/* ── FLOOR TO FLOOR HEIGHT (hidden until the server has the setting) ── */}
-            {heightPart.loadState !== 'unavailable' ? (
-              <View>
-                <SectionLabel label="FLOOR TO FLOOR HEIGHT" />
-                <GlassCard style={styles.card}>
-                  {heightPart.loadState !== 'ok' ? (
-                    <PartNotice loadState={heightPart.loadState} onRetry={reloadHeight} colors={colors} />
-                  ) : (
-                    <View style={styles.block}>
-                      <Text style={[styles.label, text]}>Floor to floor height</Text>
-                      <Text style={[styles.small, muted]}>{FLOOR_HEIGHT_HELP}</Text>
-                      <Text style={[styles.body2, text]}>{heightNow.line}</Text>
-                      <TextInput
-                        value={heightText}
-                        onChangeText={(v) => { setHeightText(v); setHeightMsg(null); }}
-                        placeholder={"10'-0\""}
-                        placeholderTextColor={colors.text.muted}
-                        accessibilityLabel="Floor to floor height"
-                        autoCapitalize="none"
-                        style={[styles.input, { color: colors.text.primary, borderColor: colors.glass.border }]}
-                      />
-                      {heightMsg ? <Text style={[styles.small, { color: colors.status.error }]}>{heightMsg}</Text> : null}
-                      <View style={styles.actions}>
-                        <GlassButton title={heightText.trim() ? 'Save height' : 'Clear height'} onPress={askHeight}
-                          loading={heightSaving} disabled={!isOnline || (!heightText.trim() && heightNow.inches == null)} />
-                      </View>
-                    </View>
-                  )}
-                </GlassCard>
-              </View>
-            ) : null}
-
-            {/* ── 3D MODEL ────────────────────────────────────────────── */}
-            <SectionLabel label="3D MODEL" />
-            <GlassCard style={styles.card}>
-              {modelPart.loadState !== 'ok' || !model ? (
-                <PartNotice loadState={modelPart.loadState} onRetry={reloadModel} colors={colors} />
-              ) : model.status !== 'ready' ? (
-                <PartNotice loadState="unavailable"
-                  reason={`The 3D model is not ready. ${model.reason || 'No reason was given.'}`}
-                  onRetry={reloadModel} colors={colors} />
-              ) : (
-                <View>
-                  {model.tracks.length > 1 ? (
-                    <ChipRow colors={colors} value={track.track} onChange={setTrackKey}
-                      chips={model.tracks.map((t) => ({ value: t.track, label: t.label }))} />
-                  ) : (
-                    <Text style={[styles.label, text]}>{track.label}</Text>
-                  )}
-                  <Text style={[styles.small, muted]}>
-                    {`Showing the ${trackLabel(track.track, track.label).toLowerCase()} only. `}
-                    {elementCounts(track.elements).slice(0, 6).map((c) => `${c.n} ${c.kind.toLowerCase()}`).join(', ')}
-                  </Text>
-                  {madeOnLine('Model', track.madeOn || model.madeOn) ? (
-                    <Text style={[styles.small, muted]}>{madeOnLine('Model', track.madeOn || model.madeOn)}</Text>
-                  ) : null}
-                  {track.heightsBasis ? (
-                    <Text style={[styles.small, muted]}>{`Heights: ${track.heightsBasis}`}</Text>
-                  ) : null}
-                  {Platform.OS === 'web' && !viewerFailed && modelLevels.length > 1 ? (
-                    <ChipRow colors={colors} value={modelLevel} onChange={setModelLevel} chips={levelChips} />
-                  ) : null}
-                  <View style={styles.viewer}>
-                    <ModelViewer
-                      ref={viewerRef}
-                      key={track.track}
-                      url={track.url}
-                      fileName={`levelog_${track.track}_model.glb`}
-                      level={modelLevel}
-                      height={isDesktop ? 520 : 360}
-                      onLoaded={({ levels }) => setModelLevels(levels)}
-                      onPick={setPicked}
-                      onFail={() => setViewerFailed(true)}
-                    />
-                  </View>
-                  {Platform.OS === 'web' && !viewerFailed ? (
-                    picked ? (
-                      <ElementCard info={elementInfo(picked)} colors={colors} />
-                    ) : (
-                      <Text style={[styles.small, muted]}>
-                        Drag to turn the model, scroll or pinch to zoom, tap an element to see what it is.
-                      </Text>
-                    )
-                  ) : null}
-                  {viewerFailed && Platform.OS === 'web' ? (
-                    <View style={styles.actions}>
-                      <GlassButton title="Try again" onPress={() => { setViewerFailed(false); reloadModel(); }} />
-                    </View>
-                  ) : null}
-                  <ReasonList title="Not modelled - refused" rows={track.refused} colors={colors} />
-                </View>
-              )}
-            </GlassCard>
-
-            {/* ── CLASH ───────────────────────────────────────────────── */}
-            <SectionLabel label="CLASH" />
-            <GlassCard style={styles.card}>
-              {clashPart.loadState !== 'ok' || !clash ? (
-                <PartNotice loadState={clashPart.loadState} onRetry={reloadClash} colors={colors} />
-              ) : clash.status !== 'ready' ? (
-                <View>
-                  <PartNotice loadState="unavailable"
-                    reason={`The clash list is not ready. ${clash.reason || 'No reason was given.'}`}
-                    onRetry={reloadClash} colors={colors} />
-                  <ReasonList title="Not checked" rows={clash.notChecked} colors={colors} />
-                </View>
-              ) : (
-                <View>
-                  <Text style={[styles.body2, text]}>
-                    Places where two things on the drawings meet or overlap. A flagged item is for an engineer
-                    to review. An item within drawing tolerance still has to be verified on site.
-                  </Text>
-                  {madeOnLine('List', clash.computedAt) ? (
-                    <Text style={[styles.label, text]}>{madeOnLine('List', clash.computedAt)}</Text>
-                  ) : null}
-                  {clash.summary && clash.summary.sensitivity ? (
-                    <Text style={[styles.small, muted]}>{clash.summary.sensitivity}</Text>
-                  ) : null}
-                  {clashSets.length > 1 ? (
-                    <ChipRow colors={colors} value={activeSet} onChange={setClashTrackKey}
-                      chips={clashSets.map((t) => ({ value: t, label: trackLabel(t) }))} />
-                  ) : activeSet ? (
-                    <Text style={[styles.label, text]}>{trackLabel(activeSet)}</Text>
-                  ) : null}
-                  {clashLevels.length > 1 ? (
-                    <ChipRow colors={colors} value={activeLevel} onChange={setClashLevel}
-                      chips={[{ value: null, label: 'All levels' },
-                        ...clashLevels.map((l) => ({ value: l, label: levelLabel(l) }))]} />
-                  ) : null}
-                  <Text style={[styles.label, text]}>{clashCountsLine(countClash(clashRows))}</Text>
-                  {clashRows.length === 0 ? (
-                    <Text style={[styles.body2, muted]}>Nothing listed for this selection.</Text>
-                  ) : null}
-                  {clashRows.slice(0, shown).map((i) => (
-                    <ClashRow key={i.id} item={i} colors={colors} />
+            {/* ── which drawings (only when there are two) ─────────────── */}
+            {choices.length > 1 ? (
+              <View style={styles.switchBlock}>
+                <Text style={[styles.label, text]}>Which drawings?</Text>
+                <View style={styles.rowWrap}>
+                  {choices.map((c) => (
+                    <BigButton key={c.track} title={c.label} selected={activeSet === c.track} flex colors={colors}
+                               onPress={() => setSetKey(c.track)} />
                   ))}
-                  {clashRows.length > shown ? (
-                    <View style={styles.actions}>
-                      <GlassButton title={`Show more (${clashRows.length - shown} left)`}
-                        onPress={() => setShown((n) => n + CLASH_PAGE)} />
-                    </View>
-                  ) : null}
-                  <View style={styles.actions}>
-                    <GlassButton title="Download clash list (.xlsx)" onPress={downloadClashSheet}
-                      loading={clashSheet.busy} disabled={!isOnline}
-                      icon={<Download size={16} color={colors.text.primary} />} />
-                  </View>
-                  {clashSheet.error ? <Text style={[styles.small, { color: colors.status.error }]}>{clashSheet.error}</Text> : null}
-                  <Inconsistencies rows={filterClash(clash.inconsistencies, { track: activeSet })} colors={colors} />
-                  <ReasonList title="Not checked" rows={clash.notChecked} colors={colors} />
                 </View>
-              )}
-            </GlassCard>
+              </View>
+            ) : null}
 
-            {/* ── PLAN READING ────────────────────────────────────────── */}
-            <SectionLabel label="PLAN READING" />
-            <GlassCard style={styles.card}>
-              <Text style={[styles.body2, muted]}>
-                The takeoff, the model and the clash list are built from the plan reading. Run it again
-                after new drawings are filed.
-              </Text>
-              {readingPart.loadState !== 'ok' ? (
-                <PartNotice loadState={readingPart.loadState} onRetry={reloadReading} colors={colors} />
-              ) : (
-                reading.lines.map((l) => (
-                  <Text key={l} style={[styles.body2, text]}>{l}</Text>
-                ))
-              )}
-              {mayRun && readingPart.loadState === 'ok' ? (
-                <View style={styles.actions}>
-                  <GlassButton title={reading.running ? 'Reading now' : 'Read the plans'}
-                    onPress={() => setConfirmRun(true)} disabled={!canStart || !isOnline} loading={starting} />
-                </View>
-              ) : null}
-            </GlassCard>
+            {/* ── 1. QUANTITIES ───────────────────────────────────────── */}
+            <BigCard
+              icon={<FileSpreadsheet size={28} color={colors.primary} />}
+              title="Quantities"
+              meaning="Download the Excel list of what to order."
+              card={cardQ}
+              busy={takeoff.busy}
+              onPress={tapQuantities}
+              colors={colors}
+            />
+            {takeoff.error ? <Text style={[styles.small, styles.errLine, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
+            {/* ── 2. 3D BUILDING ──────────────────────────────────────── */}
+            <BigCard
+              icon={<Box size={28} color={colors.primary} />}
+              title="3D building"
+              meaning="See the building floor by floor."
+              card={cardM}
+              open={cardM.canOpen && modelPart.loadState === 'ok' ? openCard === '3d' : undefined}
+              onPress={tapModel}
+              colors={colors}
+            />
+            <CardDetails text={cardM.detail} colors={colors} />
+            {seen3d && cardM.canOpen ? (
+              <View style={openCard === '3d' ? styles.panel : styles.hidden}>
+                {track ? (
+                  <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
+                              online={isOnline} onRetry={reloadModel} />
+                ) : (
+                  <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
+                )}
+              </View>
+            ) : null}
+
+            {/* ── 3. PROBLEMS TO CHECK ────────────────────────────────── */}
+            <BigCard
+              icon={<AlertTriangle size={28} color={colors.state.attention} />}
+              title="Problems to check"
+              meaning="Places where pipes run through a steel brace or wall."
+              card={cardP}
+              open={cardP.canOpen && clashPart.loadState === 'ok' ? openCard === 'problems' : undefined}
+              onPress={tapProblems}
+              colors={colors}
+            />
+            <CardDetails text={cardP.detail} colors={colors} />
+            {openCard === 'problems' && cardP.canOpen && clash ? (
+              <View style={styles.panel}>
+                <ProblemsPanel clash={clash} set={activeSet} colors={colors}
+                               onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} />
+              </View>
+            ) : null}
+            {clashPart.loadState === 'ok' && clash && clash.status !== 'ready' && clash.notChecked.length ? (
+              <View style={styles.panel}>
+                <Collapsible title={`What we could not check (${clash.notChecked.length})`} colors={colors}>
+                  <ReasonRows rows={clash.notChecked} colors={colors} />
+                </Collapsible>
+              </View>
+            ) : null}
+
+            {/* ── UPDATE FROM DRAWINGS ────────────────────────────────── */}
+            {readingPart.loadState === 'ok' ? (
+              <View style={styles.updateBlock}>
+                <Text style={[styles.small, { color: colors.text.secondary }]}>
+                  {reading.running ? reading.progressLine
+                    : (lastUpdated ? `Last updated ${lastUpdated}` : 'Not updated yet')}
+                </Text>
+                {mayRun ? (
+                  <BigButton title={reading.running ? 'Updating now' : 'Update from drawings'} colors={colors}
+                             onPress={() => setConfirmRun(true)} disabled={!canStart || !isOnline} busy={starting}
+                             style={styles.updateButton} />
+                ) : null}
+              </View>
+            ) : null}
           </View>
         </ScrollView>
       </SafeAreaView>
-      <ConfirmDialog
-        visible={heightAsk !== undefined}
-        destructive={false}
-        title={floorHeightConfirm(heightAsk === undefined ? null : heightAsk).title}
-        message={floorHeightConfirm(heightAsk === undefined ? null : heightAsk).message}
-        confirmLabel={floorHeightConfirm(heightAsk === undefined ? null : heightAsk).confirmLabel}
-        cancelLabel="Not now"
-        onConfirm={saveHeight}
-        onCancel={() => setHeightAsk(undefined)}
-      />
       <ConfirmDialog
         visible={confirmRun}
         destructive={false}
@@ -576,81 +595,64 @@ export default function ProjectPlanToolsScreen() {
   );
 }
 
-function ElementCard({ info, colors }) {
-  return (
-    <View style={[styles.element, { borderColor: colors.primary }]} accessibilityLiveRegion="polite">
-      <Text style={[styles.label, { color: colors.text.primary }]}>{info.kind}{info.tag ? ` ${info.tag}` : ''}</Text>
-      <Text style={[styles.small, { color: colors.text.secondary }]}>{`Sheet: ${info.sheet}`}</Text>
-      <Text style={[styles.small, { color: colors.text.secondary }]}>{`Level: ${info.level}`}</Text>
-      <Text style={[styles.small, { color: colors.text.secondary }]}>{`Status: ${info.status}`}</Text>
-    </View>
-  );
-}
-
-function Inconsistencies({ rows, colors }) {
-  if (!rows || rows.length === 0) return null;
-  return (
-    <View style={styles.block}>
-      <Text style={[styles.label, { color: colors.text.primary }]}>Drawing inconsistencies (not clashes)</Text>
-      <Text style={[styles.small, { color: colors.text.secondary }]}>
-        Places where the drawings disagree with each other. For an engineer to review.
-      </Text>
-      {rows.map((r) => (
-        <View key={r.id} style={[styles.clash, { borderColor: colors.glass.border }]}>
-          <Text style={[styles.small, { color: colors.text.primary }]}>
-            {[levelLabel(r.level), r.where].filter(Boolean).join(' - ')}
-          </Text>
-          {r.note ? <Text style={[styles.small, { color: colors.text.secondary }]}>{r.note}</Text> : null}
-        </View>
-      ))}
-    </View>
-  );
-}
-
-function ClashRow({ item, colors }) {
-  const flag = item.status !== CLASH_STATUS.withinTolerance;
-  return (
-    <View style={[styles.clash, { borderColor: colors.glass.border }]}>
-      <Text style={[styles.label, { color: colors.text.primary }]}>
-        {item.a}{item.b ? ` and ${item.b}` : ''}
-      </Text>
-      <Text style={[styles.small, { color: colors.text.secondary }]}>
-        {[levelLabel(item.level), item.where].filter(Boolean).join(' - ')}
-      </Text>
-      <Text style={[styles.small, styles.strong, { color: flag ? colors.state.attention : colors.text.secondary }]}>
-        {clashStatusLabel(item.status)}
-      </Text>
-      {item.note ? <Text style={[styles.small, { color: colors.text.secondary }]}>{item.note}</Text> : null}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  grow: { flex: 1 },
   spinner: { marginTop: spacing.xl },
   header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md,
             paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
+  backTap: { minWidth: 48, minHeight: 48, justifyContent: 'center' },
   body: { padding: spacing.lg, paddingBottom: spacing.xl * 2 },
-  title: { ...(typography?.h2 || { fontSize: 22, fontWeight: '700' }) },
-  sub: { marginTop: spacing.xs, marginBottom: spacing.sm, fontSize: 14, lineHeight: 20 },
+  title: { ...(typography?.h2 || { fontSize: 22, fontWeight: '700' }), marginBottom: spacing.sm },
   card: { padding: spacing.md, marginBottom: spacing.md, borderRadius: borderRadius.lg, gap: spacing.sm },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  grow: { flex: 1 },
-  body2: { fontSize: 15, lineHeight: 21 },
-  small: { fontSize: 13, lineHeight: 18 },
+  rowWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm },
+  body2: { fontSize: 16, lineHeight: 22 },
+  small: { fontSize: 14, lineHeight: 20 },
   strong: { fontWeight: '700' },
-  label: { fontSize: 14, fontWeight: '700' },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.xs },
-  bulletRow: { flexDirection: 'row', gap: spacing.sm },
-  block: { marginTop: spacing.sm, gap: 2 },
-  link: { minHeight: 44, justifyContent: 'center' },
-  chips: { flexGrow: 0, marginVertical: spacing.xs },
-  chipsInner: { gap: spacing.sm, paddingVertical: 2 },
-  chip: { minHeight: 44, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1, justifyContent: 'center' },
-  chipText: { fontSize: 14, fontWeight: '600' },
-  viewer: { marginVertical: spacing.sm },
-  element: { borderWidth: 2, borderRadius: borderRadius.md || 10, padding: spacing.sm, gap: 2 },
-  clash: { borderTopWidth: 1, paddingTop: spacing.sm, gap: 2 },
-  input: { minHeight: 44, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, fontSize: 15, maxWidth: 220 },
-  offlineBar: { borderWidth: 1, borderRadius: 10, padding: spacing.sm, marginBottom: spacing.xs },
+  label: { fontSize: 16, fontWeight: '700' },
+  gap: { gap: spacing.sm },
+  gap2: { gap: 2, marginBottom: spacing.sm },
+  offlineBar: { borderWidth: 1, borderRadius: 12, padding: spacing.sm, marginBottom: spacing.sm, minHeight: 48 },
+  switchBlock: { marginBottom: spacing.md, gap: spacing.xs },
+  bigButton: {
+    minHeight: 52, minWidth: 120, paddingHorizontal: spacing.lg, borderRadius: 14, borderWidth: 2,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  bigButtonText: { fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  bigCard: { borderWidth: 2, borderRadius: 18, padding: spacing.md, gap: spacing.sm, marginBottom: spacing.sm, minHeight: 96 },
+  cardTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  cardIcon: { width: 40, alignItems: 'center' },
+  cardTitle: { fontSize: 20, fontWeight: '800' },
+  cardMeaning: { fontSize: 15, lineHeight: 21, marginTop: 2 },
+  badge: {
+    flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderWidth: 1, borderRadius: 12,
+    paddingHorizontal: spacing.md, paddingVertical: spacing.sm, minHeight: 48,
+  },
+  badgeText: { fontSize: 15, fontWeight: '700', lineHeight: 20 },
+  note: { fontSize: 14, lineHeight: 20 },
+  hintTap: { minHeight: 48, borderWidth: 2, borderRadius: 12, justifyContent: 'center', paddingHorizontal: spacing.md,
+             marginBottom: spacing.sm },
+  errLine: { marginBottom: spacing.sm },
+  panel: { marginBottom: spacing.md, paddingLeft: spacing.xs },
+  hidden: { display: 'none' },
+  panelBody: { gap: spacing.sm },
+  floorHead: { fontSize: 18, fontWeight: '800', marginTop: spacing.md, marginBottom: 2 },
+  problem: { borderTopWidth: 1, paddingTop: spacing.sm, paddingBottom: spacing.xs, gap: 4 },
+  problemLine: { fontSize: 16, fontWeight: '700', lineHeight: 22 },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 2, borderRadius: 999,
+          paddingHorizontal: 12, minHeight: 36 },
+  pillText: { fontSize: 14, fontWeight: '700' },
+  cardDetails: { marginBottom: spacing.sm, paddingLeft: spacing.sm },
+  detailsTap: { minHeight: 48, minWidth: 80, justifyContent: 'center', paddingHorizontal: spacing.sm },
+  detailRows: { gap: 4, paddingBottom: spacing.sm },
+  collapsible: { borderTopWidth: 1, marginTop: spacing.sm },
+  collapsibleHead: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  collapsibleBody: { gap: spacing.xs, paddingBottom: spacing.sm },
+  partCard: { borderWidth: 2, borderRadius: 12, padding: spacing.sm, gap: 2, minHeight: 56, justifyContent: 'center' },
+  settings: { marginTop: spacing.lg },
+  sectionTitle: { fontSize: 20, fontWeight: '800', marginBottom: spacing.sm },
+  input: { minHeight: 52, borderWidth: 2, borderRadius: 12, paddingHorizontal: 12, fontSize: 18, maxWidth: 240 },
+  updateBlock: { marginTop: spacing.md, gap: spacing.sm, alignItems: 'flex-start' },
+  updateButton: { minWidth: 0, alignSelf: 'flex-start' },
 });

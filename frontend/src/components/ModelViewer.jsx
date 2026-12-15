@@ -36,7 +36,7 @@ export default function ModelViewer({ url, fileName }) {
       if (status === 404) { setState('unavailable'); return; }
       if (status !== 200) { setState('failed'); return; }
       if (!(await Sharing.isAvailableAsync())) { setState('failed'); return; }
-      await Sharing.shareAsync(uri, { mimeType: 'model/gltf-binary', dialogTitle: 'Share the 3D model' });
+      await Sharing.shareAsync(uri, { mimeType: 'model/gltf-binary', dialogTitle: 'Send the 3D file' });
       setState('idle');
     } catch (_e) {
       setState('failed');
@@ -46,18 +46,17 @@ export default function ModelViewer({ url, fileName }) {
   return (
     <View style={[styles.box, { borderColor: colors.glass.border }]}>
       <Monitor size={28} color={colors.text.secondary} />
-      <Text style={[styles.title, { color: colors.text.primary }]}>Open on a computer</Text>
+      <Text style={[styles.title, { color: colors.text.primary }]}>See this on a computer</Text>
       <Text style={[styles.body, { color: colors.text.secondary }]}>
-        The 3D model opens in a web browser on a computer, signed in to the same account. This
-        app cannot draw it on a phone. You can share the model file to open it elsewhere.
+        The 3D building opens on a computer. Send yourself the file to open it there.
       </Text>
-      <GlassButton title={state === 'busy' ? 'Preparing the file...' : 'Share the model file'}
+      <GlassButton title={state === 'busy' ? 'Getting the file...' : 'Send the 3D file'}
         onPress={share} disabled={state === 'busy'} />
       {state === 'failed' ? (
-        <Text style={[styles.body, { color: colors.status.error }]}>The file could not be shared. Try again.</Text>
+        <Text style={[styles.body, { color: colors.status.error }]}>The file could not be sent. Try again.</Text>
       ) : null}
       {state === 'unavailable' ? (
-        <Text style={[styles.body, { color: colors.text.secondary }]}>The model file is not available yet.</Text>
+        <Text style={[styles.body, { color: colors.text.secondary }]}>The 3D building is not ready yet.</Text>
       ) : null}
     </View>
   );

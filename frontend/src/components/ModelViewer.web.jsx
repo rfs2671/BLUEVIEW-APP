@@ -1,16 +1,16 @@
 import React, {
-  forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState,
+  forwardRef, useEffect, useImperativeHandle, useRef, useState,
 } from 'react';
-import { View, Text, Pressable, ActivityIndicator, StyleSheet } from 'react-native';
-import { Plus, Minus, Maximize2 } from 'lucide-react-native';
+import { View, Text, StyleSheet } from 'react-native';
 import { useTheme } from '../context/ThemeContext';
 import { planToolsAPI } from '../utils/api';
 import { sortLevels } from '../utils/planTools';
 import { spacing, borderRadius } from '../styles/theme';
 
 /**
- * THE 3D MODEL, ON THE WEB. Orbit (drag), zoom (wheel, pinch or the buttons),
- * a level filter, and a tap on an element to read what it says about itself.
+ * THE 3D MODEL, ON THE WEB. Orbit (drag), zoom (wheel or pinch), a floor
+ * filter, and a tap on a part to read what it is. The buttons (floors, Start
+ * over) are the screen's, outside this box; it draws the model and a progress bar.
  *
  * THE 3D LIBRARY IS LOADED WHEN THIS COMPONENT MOUNTS, NOT WHEN THE APP DOES.
  * `import('three')` below is a dynamic import: the bundler cuts it into its own
@@ -30,7 +30,7 @@ import { spacing, borderRadius } from '../styles/theme';
  *   onPick     (info | null) a tap on an element: { kind, sheet, level, status, ... }
  *   onFail     (error) the file could not be fetched or read
  *
- * Ref: resetView(), zoom(factor)
+ * Ref: resetView() (the screen's "Start over"), zoom(factor)
  */
 
 const TAP_SLOP_PX = 6;
@@ -67,7 +67,7 @@ const ModelViewer = forwardRef(function ModelViewer({ url, level, height = 420, 
   const themeRef = useRef({});
   themeRef.current = { bg: colors.background.start, hi: colors.primary };
   const [phase, setPhase] = useState('loading');     // loading | ready | error
-  const [pct, setPct] = useState(null);
+  const [pct, setPct] = useState(0);
   const [errorText, setErrorText] = useState('');
 
   useImperativeHandle(ref, () => ({
@@ -79,7 +79,7 @@ const ModelViewer = forwardRef(function ModelViewer({ url, level, height = 420, 
     let disposed = false;
     let ctl = null;
     setPhase('loading');
-    setPct(null);
+    setPct(0);
 
     const fail = (text, err) => {
       if (disposed) return;
@@ -90,7 +90,7 @@ const ModelViewer = forwardRef(function ModelViewer({ url, level, height = 420, 
 
     (async () => {
       if (!webglOk()) {
-        fail('This browser cannot draw 3D. Open the model in a current Chrome, Edge, Safari or Firefox.');
+        fail('This browser cannot show 3D. Try Chrome, Edge, Safari or Firefox.');
         return;
       }
       let THREE;
@@ -104,28 +104,31 @@ const ModelViewer = forwardRef(function ModelViewer({ url, level, height = 420, 
           import('three/examples/jsm/controls/OrbitControls.js'),
         ]);
       } catch (e) {
-        fail('The 3D viewer could not be loaded. Check the connection and try again.', e);
+        fail('The 3D viewer could not load. Check the internet and try again.', e);
         return;
       }
       if (disposed) return;
+      setPct(15);
       try {
         bytes = await planToolsAPI.modelFile(url, (ev) => {
-          if (!disposed && ev && ev.total) setPct(Math.round((100 * ev.loaded) / ev.total));
+          // 15..90: the library is in, the file is coming.
+          if (!disposed && ev && ev.total) setPct(15 + Math.round((75 * ev.loaded) / ev.total));
         });
       } catch (e) {
         if (disposed) return;
         const status = e && e.response && e.response.status;
-        fail(status === 404 ? 'The model file is not available yet.' : 'The model file could not be downloaded.', e);
+        fail(status === 404 ? 'The 3D building is not ready yet.' : 'The 3D building could not download.', e);
         return;
       }
       if (disposed) return;
+      setPct(92);
       let gltf;
       try {
         gltf = await new Promise((resolve, reject) => {
           new GLTFLoader().parse(bytes, '', resolve, reject);
         });
       } catch (e) {
-        fail('The model file could not be read.', e);
+        fail('The 3D building could not be opened.', e);
         return;
       }
       if (disposed || !hostRef.current) return;
@@ -296,11 +299,6 @@ const ModelViewer = forwardRef(function ModelViewer({ url, level, height = 420, 
     if (ctlRef.current) ctlRef.current.setTheme(colors.background.start, colors.primary);
   }, [isDark, colors.background.start, colors.primary]);
 
-  const zoomIn = useCallback(() => ctlRef.current && ctlRef.current.zoom(0.75), []);
-  const zoomOut = useCallback(() => ctlRef.current && ctlRef.current.zoom(1.33), []);
-  const reset = useCallback(() => ctlRef.current && ctlRef.current.fit(), []);
-
-  const btn = [styles.btn, { backgroundColor: colors.glass.background, borderColor: colors.glass.border }];
   return (
     <View style={[styles.wrap, { height, backgroundColor: colors.background.start, borderColor: colors.glass.border }]}>
       {React.createElement('div', {
@@ -309,28 +307,16 @@ const ModelViewer = forwardRef(function ModelViewer({ url, level, height = 420, 
       })}
       {phase === 'loading' && (
         <View style={styles.center} pointerEvents="none">
-          <ActivityIndicator color={colors.primary} />
-          <Text style={[styles.msg, { color: colors.text.secondary }]}>
-            {pct == null ? 'Loading the 3D viewer and model...' : `Loading the model... ${pct}%`}
-          </Text>
+          <Text style={[styles.msg, { color: colors.text.primary }]}>{`Opening the 3D building... ${pct}%`}</Text>
+          <View style={[styles.barTrack, { backgroundColor: colors.glass.border }]}
+                accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: pct }}>
+            <View style={[styles.barFill, { width: `${pct}%`, backgroundColor: colors.primary }]} />
+          </View>
         </View>
       )}
       {phase === 'error' && (
         <View style={styles.center}>
           <Text style={[styles.msg, { color: colors.text.primary }]}>{errorText}</Text>
-        </View>
-      )}
-      {phase === 'ready' && (
-        <View style={styles.tools}>
-          <Pressable style={btn} onPress={zoomIn} accessibilityRole="button" accessibilityLabel="Zoom in">
-            <Plus size={20} color={colors.text.primary} />
-          </Pressable>
-          <Pressable style={btn} onPress={zoomOut} accessibilityRole="button" accessibilityLabel="Zoom out">
-            <Minus size={20} color={colors.text.primary} />
-          </Pressable>
-          <Pressable style={btn} onPress={reset} accessibilityRole="button" accessibilityLabel="Reset the view">
-            <Maximize2 size={18} color={colors.text.primary} />
-          </Pressable>
         </View>
       )}
     </View>
@@ -348,10 +334,7 @@ const styles = StyleSheet.create({
     position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center',
     justifyContent: 'center', padding: spacing.lg, gap: spacing.sm,
   },
-  msg: { fontSize: 14, lineHeight: 20, textAlign: 'center' },
-  tools: { position: 'absolute', right: spacing.sm, top: spacing.sm, gap: spacing.xs },
-  btn: {
-    width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center',
-    justifyContent: 'center',
-  },
+  msg: { fontSize: 16, lineHeight: 22, textAlign: 'center' },
+  barTrack: { width: '80%', maxWidth: 360, height: 12, borderRadius: 6, overflow: 'hidden' },
+  barFill: { height: 12, borderRadius: 6 },
 });
