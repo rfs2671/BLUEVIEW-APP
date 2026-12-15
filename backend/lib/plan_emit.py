@@ -165,7 +165,11 @@ def glyph_rows(result: Dict[str, Any], *, mech: Dict[str, Any],
                      "label_at": _pt(r.get("label_at")),
                      "symbol_at": _pt(r.get("symbol_at")),
                      "symbol_bbox": _box(r.get("symbol_bbox")),
-                     "at_arch": _pt(r.get("at_arch"))}))
+                     "at_arch": _pt(r.get("at_arch")),
+                     # a count read from tag symbols on a plan with no layers
+                     # (lib.plan_openings.LAYERLESS_COUNT_CONFIRMED): present on
+                     # those rows only, so no other row changes shape
+                     **{k: r[k] for k in ("count_confirmed", "count_basis") if k in r}}))
     for tag in result.get("refused_tags") or []:
         rows.append(_row(
             mech, len(rows), label=None, quote="", unit=tag,
