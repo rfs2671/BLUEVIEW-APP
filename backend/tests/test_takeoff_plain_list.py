@@ -74,8 +74,8 @@ def _grid(wb):
     cells, totals = {}, {}
     for k, rows in _by_set(wb[X.FLOOR_SHEET]).items():
         head = [c for c in next(r for r in rows if r[0] == "Item") if c is not None]
-        assert head[-1] == "Total"
-        floors = head[1:-1]
+        assert head[-1] == "Whole building"
+        floors = [str(f).removeprefix("Floor ") for f in head[1:-1]]
         rows = [tuple(r[:len(head)]) for r in rows]
         for r in rows:
             if r[0] == "Item":
@@ -195,7 +195,7 @@ def test_the_first_sheet_has_four_columns_the_set_and_no_floor_height_line():
     assert "Latest drawings" in flat and "City-filed drawings" in flat
     assert ["Item", "How many", "Unit", "Each one checked?"] in [list(r[:4]) for r in rows]
     units = {r[2] for r in rows if isinstance(r[1], (int, float))}
-    assert units <= {"each", "LF", "SF"}
+    assert units <= {"each", "feet", "sq ft"}          # written out; the stored unit stays LF / SF
     checks = {r[3] for r in rows if isinstance(r[1], (int, float))}
     assert "Yes" in checks
     assert any(str(r[0]).startswith("Not in these totals") for r in rows)
@@ -207,8 +207,8 @@ def test_the_not_checked_sheet_lists_each_group_once_with_a_short_reason():
     t = _takeoff()
     ws = _wb(t)[X.NOT_CHECKED_SHEET]
     rows = [r for r in ws.iter_rows(values_only=True)]
-    assert rows[0][0].startswith("Not checked (") and rows[1][:4] == ("Drawings", "Trade", "How many", "Why")
-    body = [r for r in rows[2:] if r[0]]
+    assert rows[0][0].startswith("Not checked (") and rows[1][0].startswith("These are NOT in the numbers") and rows[2][:4] == ("Drawings", "Trade", "How many", "Why")
+    body = [r for r in rows[3:] if r[0]]
     sf = [l for l in t.trades.refused if PL.is_sf_refusal(l.reason)]
     assert sf and body and sum(r[2] or 0 for r in body) == len(t.refused) + len(t.trades.refused) - len(sf)
     assert any(str(r[3]).startswith("Wall square feet: not given – the ceiling height is not on the drawings (") for r in body)
@@ -517,3 +517,40 @@ def test_a_wall_length_with_a_measured_basis_part_says_door_headers_are_missing_
     only = _walls_only([_wall_line("Second floor", 270.64, frm, "A-102")])
     r2 = [r for r in PL.plain(only).rows if r.what == "Wall type W1 (length)"][0]
     assert r2.checked and r2.checked_text == "Yes"                         # framing-only rows are unchanged
+
+
+# the plain rows' numbers, captured from the fixture BEFORE the first-time-reader wording pass
+_QTY_BEFORE = [
+    ("latest", "Type A interior door", 2), ("latest", "Type B interior door", 4), ("latest", "Type E interior door", 4),
+    ("latest", "Type F interior door", 1), ("latest", "Type G interior door", 4), ("latest", "PTAC-1 room AC unit", 3),
+    ("latest", "PTAC-2 room AC unit", 3), ("latest", "PTAC-3 room AC unit", 3), ("latest", "Wall type P2 (length)", 12),
+    ("latest", "Wall square feet", None), ("latest", "Pipe stacks found (each numbered stack once)", 1),
+    ("latest", "Pipe stack positions (every floor counted)", 1), ("latest", "Posts", 1),
+    ("filed", "Type A interior door", 2), ("filed", "Type B interior door", 4), ("filed", "Type D interior door", 1),
+    ("filed", "Type E interior door", 4), ("filed", "Type G interior door", 3), ("filed", "PTAC-1 room AC unit", 3),
+    ("filed", "PTAC-2 room AC unit", 3), ("filed", "PTAC-3 room AC unit", 3), ("filed", "Apartment 2A net area", 482),
+    ("filed", "Apartment 2C net area", 467), ("filed", "Bike room", 113), ("filed", "Wall type P2 (length)", 30),
+    ("filed", "Wall square feet", None), ("filed", "Pipe stacks found (each numbered stack once)", 1),
+    ("filed", "Pipe stack positions (every floor counted)", 1), ("filed", "Posts", 1),
+]
+
+
+def test_the_plain_rows_have_the_same_numbers_as_before_the_wording_pass():
+    t = _takeoff()
+    assert [(r.set_key, r.what, r.qty) for r in PL.plain(t, t.height).rows] == _QTY_BEFORE
+    assert {r.unit for r in PL.plain(t, t.height).rows} <= {"each", "LF", "SF"}     # stored units untouched
+
+
+def test_the_page_writes_units_out_marks_floors_and_never_uses_text_under_10_points():
+    t = _takeoff()
+    h = PL.html(PL.plain(t, t.height), project_name="588 Boyland", generated="2026-12-15")
+    assert "<td>feet</td>" in h and "<td>sq ft</td>" in h and "Floor 2" in h and "Whole building" in h
+    assert not re.search(r"<td>(LF|SF)</td>", h)
+    assert not [x for x in re.findall(r"font-size:\s*([\d.]+)pt", h) if float(x) < 10 and float(x) not in (0,)] 
+
+
+def test_the_door_header_note_is_its_own_calm_box_on_the_page_and_the_sheet():
+    meas, frm = "Gross LF (measured wall runs)", "Gross LF (framing, plus headers)"
+    p = PL.plain(_walls_only([_wall_line("First floor", 64.16, meas, "A-101"), _wall_line("Second floor", 270.64, frm, "A-102")]))
+    h = PL.html(p, project_name="x", generated="y")
+    assert "class='hdrnote'" in h and "Check this line" in h and "framer must add" in h
