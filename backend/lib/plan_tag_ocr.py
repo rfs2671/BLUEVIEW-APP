@@ -57,7 +57,7 @@ MIN_ASPECT, MAX_ASPECT = 1.4, 4.0
 #: a hexagon fills this much of its box; a rounded box (a stadium) more
 HEX_FILL = (0.55, 0.79)
 ROUND_FILL = (0.79, 0.97)
-MIN_SOLIDITY = 0.93
+MIN_SOLIDITY = 0.88
 #: a grey stroke is ink
 INK_BELOW = 200
 #: the interior must hold this many dark pixels to be a label at all
@@ -161,12 +161,13 @@ def _ocr(eng, gray) -> Tuple[str, float, int]:
 
 #: the renderings of one symbol that are read: (how, enlargement). The same
 #: symbol is read this many ways; a label is read only when VOTES agree.
-VARIANTS = (("lin", 3), ("lin", 4), ("lin", 5), ("lin", 6), ("lin", 8), ("otsu", 2), ("otsu", 5), ("otsu", 6))
+VARIANTS = (("lin", 3), ("lin", 4), ("lin", 5), ("lin", 6), ("lin", 8), ("lin", 10), ("lin", 12),
+            ("otsu", 5), ("otsu", 6))
 #: a text must come out of this many renderings, and at least RIVAL_SHARE times as many as any other
 VOTES = 4
 #: a symbol with no text in this many renderings is blank
 EARLY = 3
-RIVAL_SHARE = 2   # the winner has at least this many times the votes of any other text
+RIVAL_SHARE = 1.5   # the winner has at least this many times the votes of any other text
 
 
 def _enlarge(gray, how: str, k: int):
@@ -294,7 +295,9 @@ def _interior(gray, c, box):
     y0, x0 = max(y - pad, 0), max(x - pad, 0)
     roi = gray[y0:y + h + pad, x0:x + w + pad]
     mask = np.zeros(roi.shape, np.uint8)
-    cv2.drawContours(mask, [c - np.array([[x0, y0]])], -1, 255, -1)
+    # the HULL: a label that touches its outline makes the hole ragged, and the
+    # ragged hole would cut the label's last letter off (D 40 read as D4)
+    cv2.drawContours(mask, [cv2.convexHull(c) - np.array([[x0, y0]])], -1, 255, -1)
     mask = cv2.erode(mask, np.ones((3, 3), np.uint8), iterations=1)
     out = np.where(mask > 0, roi, 255).astype(np.uint8)
     return out if int((out < 140).sum()) >= MIN_INK_PX else None

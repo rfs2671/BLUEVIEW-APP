@@ -70,7 +70,7 @@ def fake_read(says):
         ink = int((gray < 140).sum())
         reads = says.get(ink)
         if reads is None:
-            return P._settle([("", 0.0, 0)] * 8)
+            return P._settle([("", 0.0, 0)] * 9)
         return P._settle(reads)
     return f
 
@@ -102,12 +102,12 @@ class SettleNeedsAgreeingRenderings(unittest.TestCase):
         self.assertIn("4 renderings", r["why"])
 
     def test_low_confidence_votes_do_not_count(self):
-        r = P._settle([("W3", 0.5, 1)] * 8)
+        r = P._settle([("W3", 0.5, 1)] * 9)
         self.assertIsNone(r["text"])
         self.assertIn("confidence", r["why"])
 
     def test_nothing(self):
-        self.assertEqual(P._settle([("", 0.0, 0)] * 8)["why"], "no label read")
+        self.assertEqual(P._settle([("", 0.0, 0)] * 9)["why"], "no label read")
 
 
 class AReadMustBeAScheduleMark(unittest.TestCase):
@@ -136,7 +136,7 @@ class AReadMustBeAScheduleMark(unittest.TestCase):
 class TagsAreFoundInThePicture(unittest.TestCase):
     def test_a_hexagon_and_a_rounded_box_are_found_with_their_shapes(self):
         pg = PicturePage().pic_tag(100, 50, 30).pic_tag(300, 50, 36, "rect")
-        rows = run(pg, {30: [("W3", 0.9, 1)] * 8, 36: [("D 40", 0.9, 1)] * 8})
+        rows = run(pg, {30: [("W3", 0.9, 1)] * 9, 36: [("D 40", 0.9, 1)] * 9})
         self.assertEqual([(round(r["x"]), round(r["y"]), r["shape"], r["text"]) for r in rows],
                          [(100, 50, "hexagon", "W3"), (300, 50, "rect", "D40")])
 
@@ -146,7 +146,7 @@ class TagsAreFoundInThePicture(unittest.TestCase):
 
     def test_a_tag_whose_label_is_text_in_the_pdf_is_skipped(self):
         pg = PicturePage().pic_tag(100, 50, 30)
-        self.assertEqual(run(pg, {30: [("W3", 0.9, 1)] * 8}, skip=[(90, 45, 110, 55)]), [])
+        self.assertEqual(run(pg, {30: [("W3", 0.9, 1)] * 9}, skip=[(90, 45, 110, 55)]), [])
 
     def test_a_square_box_is_not_a_tag(self):
         pg = PicturePage()
@@ -166,8 +166,8 @@ class TheCountUsesOnlyReadSymbols(unittest.TestCase):
             pg.pic_tag(60 + 100 * i, 50, ink)
         return pg
 
-    says = {24: [("W3", 0.95, 1)] * 8, 27: [("W3", 0.9, 1)] * 8, 30: [("W7", 0.9, 1)] * 8,
-            33: [("MD1", 0.95, 1)] * 8, 36: [("W7", 0.9, 1)] * 4 + [("W2", 0.9, 1)] * 4}
+    says = {24: [("W3", 0.95, 1)] * 9, 27: [("W3", 0.9, 1)] * 9, 30: [("W7", 0.9, 1)] * 9,
+            33: [("MD1", 0.95, 1)] * 9, 36: [("W7", 0.9, 1)] * 4 + [("W2", 0.9, 1)] * 4}
 
     def prove(self, pg, fams):
         with mock.patch("lib.plan_ocr._load", return_value=object()), \
@@ -224,7 +224,7 @@ class OnlyAPictureIsRead(unittest.TestCase):
     def test_a_vector_page_is_never_rendered_for_tags(self):
         pg = PicturePage().pic_tag(100, 50, 30)
         pg.is_picture = False
-        self.assertEqual(run(pg, {30: [("W3", 0.9, 1)] * 8}), [])
+        self.assertEqual(run(pg, {30: [("W3", 0.9, 1)] * 9}), [])
         self.assertEqual(pg.renders, 0)
         self.assertIn("not a picture", P.read_schedule_bubbles(pg, [("WINDOWS", 20.0, 10.0, 28.0, 60.0, "btt"),
                                                                       ("SCHEDULE", 20.0, 62.0, 28.0, 120.0, "btt")])["why_not"])
@@ -251,7 +251,7 @@ class ScheduleBubbles(unittest.TestCase):
         pg.d.rectangle((205 * S_, 46 * S_, 205 * S_ + 8, 50 * S_), fill=(255, 255, 255))
         boxes = [("WINDOWS", 20.0, 10.0, 28.0, 60.0, "btt"), ("SCHEDULE", 20.0, 62.0, 28.0, 120.0, "btt")]
         with mock.patch("lib.plan_ocr._load", return_value=object()), \
-                mock.patch.object(P, "_read_gray", lambda e, g: P._settle([("W 7", 0.9, 1)] * 8)):
+                mock.patch.object(P, "_read_gray", lambda e, g: P._settle([("W 7", 0.9, 1)] * 9)):
             got = P.read_schedule_bubbles(pg, boxes)
         self.assertEqual((got["marks"], got["kinds"]), (["W7"], {"W7": "window"}))
 
