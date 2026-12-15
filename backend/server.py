@@ -87865,7 +87865,7 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
 
 @api_router.get("/projects/{project_id}/plan-model3d",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_plan_model3d(project_id: str, current_user=Depends(get_admin_user)):
+async def get_project_plan_model3d(project_id: str, current_user=Depends(get_project_admin_user)):
     """The 3D model's contract: {status: ready|not_ready, reason, tracks:
     [{track, label, url, elements: {kind: n}, refused: [{what, why}],
     heights_basis}]}. A track the rows cannot support is named with its
@@ -87878,7 +87878,7 @@ async def get_project_plan_model3d(project_id: str, current_user=Depends(get_adm
 
 @api_router.get("/projects/{project_id}/plan-model3d/{track}.glb",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_plan_model3d_glb(project_id: str, track: str, current_user=Depends(get_admin_user)):
+async def get_project_plan_model3d_glb(project_id: str, track: str, current_user=Depends(get_project_admin_user)):
     """One track's model file (glTF binary, feet, X east / Y up / Z south).
     404 when the track has no model, and the reason says why."""
     if track not in DRAWING_TRACKS:
