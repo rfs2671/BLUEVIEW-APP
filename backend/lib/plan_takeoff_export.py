@@ -716,7 +716,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     wn["A1"].font = Font(bold=True, size=16)
     head(wn, ["Drawings", "Trade", "How many", "Why"])
     for n in nc:
-        wn.append([_pl.SET_NAME[n.set_key], n.trade, n.count, n.what])
+        wn.append([_pl.SET_NAME[n.set_key], n.trade, n.count if n.kind == "gap" else None, n.what])
     for col, w in zip("ABCD", (24, 26, 10, 80)):
         wn.column_dimensions[col].width = w
 

@@ -68,7 +68,7 @@ class Item(NamedTuple):
     def checked_text(self) -> str:
         if self.checked:
             return "Yes"
-        return self.why if self.why.startswith("Not checked") else f"No - {self.why}"
+        return self.why if self.why.startswith(("Not checked", "Not given")) else f"No - {self.why}"
 
 
 class NotChecked(NamedTuple):
@@ -76,6 +76,7 @@ class NotChecked(NamedTuple):
     trade: str
     what: str               # a short plain reason
     count: int
+    kind: str = "gap"      # "gap": items left out of a total; "sf": the wall square feet line
 
 
 class Plain(NamedTuple):
@@ -123,6 +124,13 @@ def short_reason(trade: str, reason: str) -> str:
         (r"no located symbols", "no symbol was found on the drawing"),
         (r"legend symbol count", "symbol counts are not yet checked against a benchmark"),
         (r"light fixture", "fixture counts are not yet checked against a benchmark"),
+        (r"no length on the row", "a wall run has no length on the drawing"),
+        (r"sheet refused", "the drawing sheet could not be used"),
+        (r"no wall type", "the wall type is not marked on the drawing"),
+        (r"could not classify", "a wall could not be told apart as braced frame or bearing wall"),
+        (r"no row in the shear wall schedule", "the shear wall is not in the shear wall schedule"),
+        (r"shear wall .* is not verified", "its shear wall is not confirmed"),
+        (r"not placed|no placement|placement", "the item could not be placed on the plan"),
     )
     for rx, txt in rules:
         if re.search(rx, r):
@@ -181,8 +189,12 @@ def _r(q):
     return None if q is None else (int(q) if float(q).is_integer() else round(float(q), 2))
 
 
-WALL_AREA_ITEM = "Wall area, every wall type"
-WALL_HEIGHT_WHY = "Not checked – wall height comes from the ceiling height, not read yet"
+WALL_AREA_ITEM = "Wall square feet"
+WALL_HEIGHT_WHY = "Not given – the ceiling height is not on the drawings"
+
+
+def is_sf_refusal(reason: str) -> bool:
+    return str(reason or "").startswith("Square feet not given")
 
 _PLURAL = {"Post": "Posts", "Beam": "Beams", "Header": "Headers", "Hold-down": "Hold-downs", "Joist bay": "Joist bays",
            "Shear wall": "Shear walls", "Bearing wall": "Bearing walls"}
@@ -258,10 +270,24 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     refused = [(which_set(l.set_label), l.trade, l.reason) for l in takeoff.refused]
     if tr is not None:
         refused += [(which_set(l.track), l.trade, l.reason) for l in tr.refused]
+    sf_types: Dict[str, set] = defaultdict(set)
+    sf_lines = [(which_set(l.track), l.item) for l in (tr.refused if tr is not None else []) if is_sf_refusal(l.reason)]
+    for sk, item in sf_lines:
+        sf_types[sk].add(item)
     for sk, trade, reason in refused:
+        if is_sf_refusal(reason):
+            continue            # square-foot refusals are not walls left out of the length totals
         nc[(sk, TRADE_NAME.get(trade, trade), short_reason(trade, reason))] += 1
+    for sk in sf_types:
+        if not any(r.set_key == sk and r.what == WALL_AREA_ITEM for r in rows):
+            rows.append(Item(sk, TRADE_NAME["Walls"], WALL_AREA_ITEM, None, "SF", False, WALL_HEIGHT_WHY))
+    rows.sort(key=lambda r: (rank[r.set_key], order.get(r.trade, 99)))
     notc = [NotChecked(sk, t, w, n) for (sk, t, w), n in sorted(
         nc.items(), key=lambda kv: (rank[kv[0][0]], order.get(kv[0][1], 99), -kv[1]))]
+    for sk in sorted(sf_types, key=lambda k: rank[k]):
+        n = len(sf_types[sk])
+        notc.append(NotChecked(sk, TRADE_NAME["Walls"], f"Wall square feet: {WALL_HEIGHT_WHY[0].lower() + WALL_HEIGHT_WHY[1:]} ({n} wall type{'s' if n != 1 else ''})", n, "sf"))
+    notc.sort(key=lambda n: (rank[n.set_key], order.get(n.trade, 99), n.kind == "sf"))
     return Plain(rows, notc, height)
 
 
@@ -304,7 +330,7 @@ def trade_heading(trade: str) -> str:
 def not_in_totals(p: Plain, k: str, trade: str):
     """(N, the red line) for the not-checked items of one trade in one set, or None. The counts
     are the ones in the Not checked list, grouped the same way."""
-    ns = [n for n in p.not_checked if n.set_key == k and n.trade == trade]
+    ns = [n for n in p.not_checked if n.set_key == k and n.trade == trade and n.kind == "gap"]
     if not ns:
         return None
     return sum(n.count for n in ns), "Not in these totals: " + "; ".join(f"{n.count} x {n.what}" for n in ns)
@@ -379,6 +405,6 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
     nc = [n for n in p.not_checked if only in (None, n.set_key)]
     out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><ul>")
     for n in nc:
-        out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {n.count} x {e(n.what)}</li>")
+        out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {(str(n.count) + ' x ') if n.kind == 'gap' else ''}{e(n.what)}</li>")
     out.append("</ul></body></html>")
     return "".join(out)

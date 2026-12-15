@@ -209,7 +209,9 @@ def test_the_not_checked_sheet_lists_each_group_once_with_a_short_reason():
     rows = [r for r in ws.iter_rows(values_only=True)]
     assert rows[0][0].startswith("Not checked (") and rows[1][:4] == ("Drawings", "Trade", "How many", "Why")
     body = [r for r in rows[2:] if r[0]]
-    assert body and sum(r[2] for r in body) == len(t.refused) + len(t.trades.refused)
+    sf = [l for l in t.trades.refused if PL.is_sf_refusal(l.reason)]
+    assert sf and body and sum(r[2] or 0 for r in body) == len(t.refused) + len(t.trades.refused) - len(sf)
+    assert any(str(r[3]).startswith("Wall square feet: not given – the ceiling height is not on the drawings (") for r in body)
     assert all(len(str(r[3])) < 120 for r in body)
 
 
@@ -254,13 +256,14 @@ def test_one_file_per_drawing_set_never_added_together():
 def test_wall_square_feet_are_never_a_number_and_never_from_the_floor_height():
     t = _takeoff()
     rows = [r for r in PL.plain(t, t.height).rows if r.unit == "SF" and r.trade == "Walls"]
-    assert not rows                      # the takeoff refuses wall SF now: no wall-area line comes through
+    assert len(rows) == len({r.set_key for r in rows}) and all(
+        r.what == "Wall square feet" and r.qty is None for r in rows) and rows[0].why == "Not given – the ceiling height is not on the drawings"   # one row, no number
     # and if one ever does, it is shown only as not checked, with no number and no floor cells
     bad = t.trades.lines[0]._replace(basis="Gross SF (floor height x run)", unit="SF", qty=99.0)
     t2 = t._replace(trades=t.trades._replace(lines=list(t.trades.lines) + [bad]))
     rows = [r for r in PL.plain(t2, t.height).rows if r.unit == "SF" and r.trade == "Walls"]
     assert rows and all(r.qty is None and not r.checked and r.floors == ()
-                        and r.why == "Not checked – wall height comes from the ceiling height, not read yet" for r in rows)
+                        and r.why == PL.WALL_HEIGHT_WHY for r in rows)
     wb = _wb(t)
     assert not [k for k in _grid(wb)[0] if "Wall area" in k[1]]
     text = " ".join(str(c) for ws in (wb[X.PLAIN_SHEET], wb[X.FLOOR_SHEET]) for r in ws.iter_rows(values_only=True) for c in r if c)
@@ -271,7 +274,8 @@ def test_the_not_checked_list_is_short_and_plain():
     t = _takeoff()
     p = PL.plain(t, t.height)
     assert 0 < len(p.not_checked) < 12
-    assert sum(n.count for n in p.not_checked) == len(t.refused) + len(t.trades.refused)
+    sf = [l for l in t.trades.refused if PL.is_sf_refusal(l.reason)]
+    assert sum(n.count for n in p.not_checked if n.kind == "gap") == len(t.refused) + len(t.trades.refused) - len(sf)
 
 
 # ── the route ─────────────────────────────────────────────────────────────
@@ -432,7 +436,8 @@ def test_every_trade_with_unchecked_items_says_so_under_its_heading_with_the_sam
     p = PL.plain(t, t.height)
     want = {}
     for n in p.not_checked:
-        want[(n.set_key, n.trade)] = want.get((n.set_key, n.trade), 0) + n.count
+        if n.kind == "gap":
+            want[(n.set_key, n.trade)] = want.get((n.set_key, n.trade), 0) + n.count
     assert want and any(tr == "Walls" for _s, tr in want)
     wb = _wb(t)
     assert _red_lines_by_trade(wb[X.PLAIN_SHEET]) == want
@@ -450,7 +455,8 @@ def test_the_red_line_check_fails_when_a_line_is_removed():
     p = PL.plain(t, t.height)
     want = {}
     for n in p.not_checked:
-        want[(n.set_key, n.trade)] = want.get((n.set_key, n.trade), 0) + n.count
+        if n.kind == "gap":
+            want[(n.set_key, n.trade)] = want.get((n.set_key, n.trade), 0) + n.count
     wb = _wb(t)
     ws = wb[X.PLAIN_SHEET]
     for r in ws.iter_rows():
@@ -458,3 +464,28 @@ def test_the_red_line_check_fails_when_a_line_is_removed():
             r[0].value = None
             break
     assert _red_lines_by_trade(ws) != want
+
+
+def test_wall_square_foot_refusals_are_never_counted_as_walls_left_out_of_the_length_totals():
+    t = _takeoff()
+    p = PL.plain(t, t.height)
+    sf = [l for l in t.trades.refused if PL.is_sf_refusal(l.reason)]
+    assert sf
+    gap = sum(n.count for n in p.not_checked if n.kind == "gap" and n.trade == "Walls")
+    others = [l for l in t.trades.refused if l.trade == "Walls" and not PL.is_sf_refusal(l.reason)]
+    assert gap == len(others)                                  # CONTROL: counting the SF refusals makes this fail
+    line = PL.not_in_totals(p, "latest", "Walls")
+    assert line is None or "ceiling" not in line[1] and "could not be confirmed" not in line[1]
+    html = PL.html(p, project_name="x", generated="d")
+    assert "Wall square feet" in html and "Not given – the ceiling height is not on the drawings" in html
+
+
+def test_no_refusal_collapses_into_the_catch_all_reason_except_what_is_unknown():
+    for trade, reason in (("Walls", "no length on the row"), ("Walls", "sheet refused: x"),
+                          ("Walls", "no wall type (ambiguous between two types)"),
+                          ("Structure", "a wall the pass could not classify (no braced-frame or bearing-wall hatch)"),
+                          ("Structure", "its shear wall SW 3 is not verified"),
+                          ("Structure", "SW 3 has no row in the shear wall schedule"),
+                          ("Structure", "not placed: off the sheet"),
+                          ("Plumbing stacks", "no placement on the architectural plan")):
+        assert PL.short_reason(trade, reason) != "it could not be confirmed from the drawings", reason
