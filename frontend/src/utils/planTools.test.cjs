@@ -16,13 +16,16 @@ function ok(cond, label) {
 // ── who: the server's rule on takeoff.xlsx, plan-glyphs/status and /run ─────
 ok(M.canUsePlanTools({ role: 'admin' }), 'a company admin');
 ok(M.canUsePlanTools({ role: 'pm', pm_access: 'full' }), 'a PM set to "Same as admin"');
-ok(!M.canUsePlanTools({ role: 'pm' }) && !M.canUsePlanTools({ role: 'pm', pm_access: 'assigned' }),
-  'a PM on "Assigned jobs only" is refused by the server, so not shown it');
+ok(M.canUsePlanTools({ role: 'pm' }) && M.canUsePlanTools({ role: 'pm', pm_access: 'assigned' }),
+  'a Site Manager / PM on assigned jobs too (Roy 2026-12-14: admins and admin-permission accounts, PM and SM)');
 ok(!M.canUsePlanTools({ role: 'cp' }) && !M.canUsePlanTools({ role: 'superintendent' })
   && !M.canUsePlanTools(null) && !M.canUsePlanTools({ role: 'site_device' }), 'not CP, super, device, nobody');
 ok(M.canUsePlanTools({ role: 'owner', is_platform_operator: true }) && !M.canUsePlanTools({ role: 'owner' }),
   'the operator by the flag, never the retired "owner" role');
-ok(M.canRunPlanReading({ role: 'admin' }) && !M.canRunPlanReading({ role: 'pm' }), 'running the reading: same gate');
+ok(M.canRunPlanReading({ role: 'admin' }) && M.canRunPlanReading({ role: 'pm', pm_access: 'full' })
+  && !M.canRunPlanReading({ role: 'pm' }) && !M.canRunPlanReading({ role: 'pm', pm_access: 'assigned' })
+  && !M.canRunPlanReading({ role: 'superintendent' }) && !M.canRunPlanReading({ role: 'cp' }),
+  'running the reading stays admin / full-access PM: an assigned PM sees results, not the button');
 // The predicate must agree with the app's own isCompanyAdmin for every role.
 const auth = read('src/context/AuthContext.js');
 ok(/export function isCompanyAdmin\(user\) \{\s*return isAccountAdmin\(user\) \|\| isFullAccessPm\(user\);/.test(auth),
@@ -201,7 +204,7 @@ ok(M.madeOnLine('Model', mm.tracks[0].madeOn) === 'Model made on Dec 4, 2026' &&
 const ms = M.normalizeModel({ status: 'not_ready', reason: 'rebuild failed', made_at: '2026-01-01T00:00:00Z', tracks: [{ track: 'filed', url: '/old.glb' }] });
 ok(ms.status === 'not_ready' && ms.tracks.length === 0 && ms.madeOn === undefined && ms.reason === 'rebuild failed', 'a not_ready model never shows an old model');
 const scr = read('app/projects/[id]/plan-tools.jsx');
-ok(/Drawing inconsistencies \(not clashes\)/.test(scr) && /heightPart\.phase !== 'unavailable'/.test(scr), 'the screen has the inconsistencies title, and hides the height section on 404');
+ok(/Drawing inconsistencies \(not clashes\)/.test(scr) && /heightPart\.loadState !== 'unavailable'/.test(scr), 'the screen has the inconsistencies title, and hides the height section on 404');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

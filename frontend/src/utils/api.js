@@ -2123,9 +2123,11 @@ export const planToolsAPI = {
       responseType: 'blob',
       timeout: 120000,
     });
-    const cd = String((response.headers && response.headers['content-disposition']) || '');
-    const m = cd.match(/filename="?([^";]+)"?/i);
-    return { blob: response.data, fileName: m ? m[1] : name };
+    // The file name is made here, not read from the response: a browser hides
+    // that response header from a cross-origin page unless the server exposes it.
+    const stem = name === 'plan-clash.xlsx' ? 'clash' : name.replace(/\.xlsx$/, '');
+    const day = new Date().toISOString().slice(0, 10);
+    return { blob: response.data, fileName: `Levelog_${stem}_${day}.xlsx` };
   },
   // { floor_to_floor_in, confirmed_by, confirmed_at, history }. 404 = not deployed yet.
   planSettings: async (projectId) => {

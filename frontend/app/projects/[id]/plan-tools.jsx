@@ -38,28 +38,28 @@ const CLASH_PAGE = 40;
 
 // ── one part's fetch: loading | ok | unavailable | forbidden | offline | failed ─
 function usePart(load, online) {
-  const [part, setPart] = useState({ phase: 'loading', data: null });
+  const [part, setPart] = useState({ loadState: 'loading', data: null });
   const loadRef = useRef(load);
   loadRef.current = load;
   const seq = useRef(0);
   const run = useCallback(async () => {
     const n = (seq.current += 1);
-    setPart((p) => ({ phase: 'loading', data: p.data }));
+    setPart((p) => ({ loadState: 'loading', data: p.data }));
     try {
       const data = await loadRef.current();
-      if (n === seq.current) setPart({ phase: 'ok', data });
+      if (n === seq.current) setPart({ loadState: 'ok', data });
     } catch (e) {
-      if (n === seq.current) { setPart({ phase: classifyFailure(e).state, data: null }); }
+      if (n === seq.current) { setPart({ loadState: classifyFailure(e).state, data: null }); }
     }
   }, []);
   // `load` changes when the account arrives (a signed-in user is not known on the first render).
   useEffect(() => { run(); }, [run, load]);
   // Back online: whatever failed for want of a connection tries again.
-  const phaseRef = useRef(part.phase);
-  phaseRef.current = part.phase;
+  const loadStateRef = useRef(part.loadState);
+  loadStateRef.current = part.loadState;
   const was = useRef(online);
   useEffect(() => {
-    if (online && !was.current && phaseRef.current === 'offline') run();
+    if (online && !was.current && loadStateRef.current === 'offline') run();
     was.current = online;
   }, [online, run]);
   return [part, run];
@@ -92,8 +92,8 @@ function ChipRow({ chips, value, onChange, colors }) {
 }
 
 // A part that has no content to show, and why, with a retry where one helps.
-function PartNotice({ phase, reason, onRetry, colors }) {
-  if (phase === 'loading') {
+function PartNotice({ loadState, reason, onRetry, colors }) {
+  if (loadState === 'loading') {
     return (
       <View style={styles.row}>
         <ActivityIndicator color={colors.primary} />
@@ -101,12 +101,12 @@ function PartNotice({ phase, reason, onRetry, colors }) {
       </View>
     );
   }
-  const text = reason || STATE_WORDS[phase] || STATE_WORDS.failed;
-  const retry = phase === 'failed' || phase === 'offline' || phase === 'unavailable';
+  const text = reason || STATE_WORDS[loadState] || STATE_WORDS.failed;
+  const retry = loadState === 'failed' || loadState === 'offline' || loadState === 'unavailable';
   return (
     <View>
       <View style={styles.row}>
-        {phase === 'offline' ? <CloudOff size={18} color={colors.text.secondary} />
+        {loadState === 'offline' ? <CloudOff size={18} color={colors.text.secondary} />
           : <Info size={18} color={colors.text.secondary} />}
         <Text style={[styles.body2, styles.grow, { color: colors.text.primary }]}>{text}</Text>
       </View>
@@ -293,7 +293,7 @@ export default function ProjectPlanToolsScreen() {
     else toast?.error?.('Plan reading', outcome.text);
     reloadReading();
   };
-  const canStart = mayRun && readingPart.phase === 'ok' && reading.known && !reading.running
+  const canStart = mayRun && readingPart.loadState === 'ok' && reading.known && !reading.running
     && !reading.busyReindex && !starting;
 
   const pageWidth = isDesktop ? { maxWidth: 980, alignSelf: 'center', width: '100%' } : null;
@@ -374,12 +374,12 @@ export default function ProjectPlanToolsScreen() {
             </GlassCard>
 
             {/* ── FLOOR TO FLOOR HEIGHT (hidden until the server has the setting) ── */}
-            {heightPart.phase !== 'unavailable' ? (
+            {heightPart.loadState !== 'unavailable' ? (
               <View>
                 <SectionLabel label="FLOOR TO FLOOR HEIGHT" />
                 <GlassCard style={styles.card}>
-                  {heightPart.phase !== 'ok' ? (
-                    <PartNotice phase={heightPart.phase} onRetry={reloadHeight} colors={colors} />
+                  {heightPart.loadState !== 'ok' ? (
+                    <PartNotice loadState={heightPart.loadState} onRetry={reloadHeight} colors={colors} />
                   ) : (
                     <View style={styles.block}>
                       <Text style={[styles.label, text]}>Floor to floor height</Text>
@@ -408,10 +408,10 @@ export default function ProjectPlanToolsScreen() {
             {/* ── 3D MODEL ────────────────────────────────────────────── */}
             <SectionLabel label="3D MODEL" />
             <GlassCard style={styles.card}>
-              {modelPart.phase !== 'ok' || !model ? (
-                <PartNotice phase={modelPart.phase} onRetry={reloadModel} colors={colors} />
+              {modelPart.loadState !== 'ok' || !model ? (
+                <PartNotice loadState={modelPart.loadState} onRetry={reloadModel} colors={colors} />
               ) : model.status !== 'ready' ? (
-                <PartNotice phase="unavailable"
+                <PartNotice loadState="unavailable"
                   reason={`The 3D model is not ready. ${model.reason || 'No reason was given.'}`}
                   onRetry={reloadModel} colors={colors} />
               ) : (
@@ -470,11 +470,11 @@ export default function ProjectPlanToolsScreen() {
             {/* ── CLASH ───────────────────────────────────────────────── */}
             <SectionLabel label="CLASH" />
             <GlassCard style={styles.card}>
-              {clashPart.phase !== 'ok' || !clash ? (
-                <PartNotice phase={clashPart.phase} onRetry={reloadClash} colors={colors} />
+              {clashPart.loadState !== 'ok' || !clash ? (
+                <PartNotice loadState={clashPart.loadState} onRetry={reloadClash} colors={colors} />
               ) : clash.status !== 'ready' ? (
                 <View>
-                  <PartNotice phase="unavailable"
+                  <PartNotice loadState="unavailable"
                     reason={`The clash list is not ready. ${clash.reason || 'No reason was given.'}`}
                     onRetry={reloadClash} colors={colors} />
                   <ReasonList title="Not checked" rows={clash.notChecked} colors={colors} />
@@ -534,14 +534,14 @@ export default function ProjectPlanToolsScreen() {
                 The takeoff, the model and the clash list are built from the plan reading. Run it again
                 after new drawings are filed.
               </Text>
-              {readingPart.phase !== 'ok' ? (
-                <PartNotice phase={readingPart.phase} onRetry={reloadReading} colors={colors} />
+              {readingPart.loadState !== 'ok' ? (
+                <PartNotice loadState={readingPart.loadState} onRetry={reloadReading} colors={colors} />
               ) : (
                 reading.lines.map((l) => (
                   <Text key={l} style={[styles.body2, text]}>{l}</Text>
                 ))
               )}
-              {mayRun && readingPart.phase === 'ok' ? (
+              {mayRun && readingPart.loadState === 'ok' ? (
                 <View style={styles.actions}>
                   <GlassButton title={reading.running ? 'Reading now' : 'Read the plans'}
                     onPress={() => setConfirmRun(true)} disabled={!canStart || !isOnline} loading={starting} />

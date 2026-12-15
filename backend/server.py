@@ -87812,7 +87812,7 @@ async def _takeoff_settings_inputs(project_id: str) -> dict:
 
 @api_router.get("/projects/{project_id}/takeoff.xlsx",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_admin_user)):
+async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_project_admin_user)):
     """THE TAKEOFF EXPORT (T5, lib/plan_takeoff_export.py): a per-trade Excel
     of every figure the plan gate binds, each line with its sheets, file and
     page, and drawing set; and a "Not verified - refused" sheet with every
@@ -87879,7 +87879,7 @@ async def _clash_payload(project_id: str) -> dict:
 
 @api_router.get("/projects/{project_id}/plan-clash",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_plan_clash(project_id: str, current_user=Depends(get_admin_user)):
+async def get_plan_clash(project_id: str, current_user=Depends(get_project_admin_user)):
     """Plumbing against the shear walls and braced frames, as a list FOR AN ENGINEER TO REVIEW
     (lib/plan_clash.py; never pass or fail). Read-only on what the glyph pass stored: no drawing is
     opened here. `status` is "not_ready" until a pass has stored the list. Every item names the
@@ -87890,7 +87890,7 @@ async def get_plan_clash(project_id: str, current_user=Depends(get_admin_user)):
 
 @api_router.get("/projects/{project_id}/plan-clash.xlsx",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_admin_user)):
+async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_admin_user)):
     """The same list as a workbook (Items, Drawing inconsistencies, Not checked)."""
     from lib import plan_clash as _clash
     payload = await _clash_payload(project_id)
@@ -87916,7 +87916,7 @@ class PlanSettingsBody(BaseModel):
 
 @api_router.get("/projects/{project_id}/plan-settings",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_plan_settings(project_id: str, current_user=Depends(get_admin_user)):
+async def get_project_plan_settings(project_id: str, current_user=Depends(get_project_admin_user)):
     """The project's confirmed plan settings: {floor_to_floor_in: number|null,
     confirmed_by, confirmed_at, history: [...]}. Read only."""
     from lib import plan_project_settings as _ps
@@ -87927,7 +87927,7 @@ async def get_project_plan_settings(project_id: str, current_user=Depends(get_ad
 @api_router.put("/projects/{project_id}/plan-settings",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def put_project_plan_settings(project_id: str, body: PlanSettingsBody,
-                                    current_user=Depends(get_admin_user)):
+                                    current_user=Depends(get_project_admin_user)):
     """Confirm (or clear, with null) the floor-to-floor height. Same access as
     takeoff.xlsx plus require_approved. 422 outside 6'-0".. 20'-0". The value it
     replaces stays on `history`."""
@@ -87950,7 +87950,7 @@ async def put_project_plan_settings(project_id: str, body: PlanSettingsBody,
 
 @api_router.get("/projects/{project_id}/plan-glyphs/status",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_admin_user)):
+async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_project_admin_user)):
     """Read-only: is a pass running here, when did the last one write, and is
     a re-index in flight that would make a new one refuse to start.
 
