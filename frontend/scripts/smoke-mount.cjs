@@ -505,7 +505,7 @@ const PLAN_TOOLS_MUST_SHOW = ['Smoke Site', 'Takeoff & Model', 'Quantities', 'Do
   'Read the drawings again', 'Drawings read on Dec 3'];
 // The not-read / reading / failed states: the words the first screen must carry, and words it must never carry.
 const PLAN_TOOLS_STATES = {
-  unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It takes about an hour', 'Waiting for the drawings to be read',
+  unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take an hour or two', 'Waiting for the drawings to be read',
     'Ready after the drawings are read'],
   reading: ['Reading the drawings now', '12 of 35 sheets read. About 20 minutes left.', 'leave this screen and come back'],
   failed: ['The last reading did not finish', 'Try again', 'tell the LeveLog office'],

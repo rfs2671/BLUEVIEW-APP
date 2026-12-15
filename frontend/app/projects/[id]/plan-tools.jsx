@@ -564,6 +564,8 @@ export default function ProjectPlanToolsScreen() {
     );
   }
 
+  // Before the drawings have ever been read, only the Start-here box and the three calm cards show.
+  const firstTime = hero.kind === 'unread';
   const downloadsReady = cardQ.canOpen && isOnline;
   const downloadsWhy = !isOnline ? 'You are offline. Connect to the internet to download.'
     : reading.running ? 'Ready after the reading is finished'
@@ -597,6 +599,9 @@ export default function ProjectPlanToolsScreen() {
             {choices.length > 1 ? (
               <View style={styles.switchBlock}>
                 <Text style={[styles.label, text]}>Which drawings?</Text>
+                <Text style={[styles.small, { color: colors.text.secondary }]}>
+                  Latest = the newest drawings. City-filed = the set filed with the city.
+                </Text>
                 <View style={styles.rowWrap}>
                   {choices.map((c) => (
                     <BigButton key={c.track} title={c.label} selected={activeSet === c.track} flex colors={colors}
@@ -641,7 +646,7 @@ export default function ProjectPlanToolsScreen() {
               onPress={tapModel}
               colors={colors}
             />
-            <CardDetails text={cardM.detail} colors={colors} />
+            {firstTime ? null : <CardDetails text={cardM.detail} colors={colors} />}
             {seen3d && cardM.canOpen ? (
               <View style={openCard === '3d' ? styles.panel : styles.hidden}>
                 {track ? (
@@ -664,14 +669,14 @@ export default function ProjectPlanToolsScreen() {
               onPress={tapProblems}
               colors={colors}
             />
-            <CardDetails text={cardP.detail} colors={colors} />
+            {firstTime ? null : <CardDetails text={cardP.detail} colors={colors} />}
             {openCard === 'problems' && cardP.canOpen && clash ? (
               <View style={styles.panel}>
                 <ProblemsPanel clash={clash} set={activeSet} colors={colors}
                                onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} />
               </View>
             ) : null}
-            {clashPart.loadState === 'ok' && clash && clash.status !== 'ready' && clash.notChecked.length ? (
+            {!firstTime && clashPart.loadState === 'ok' && clash && clash.status !== 'ready' && clash.notChecked.length ? (
               <View style={styles.panel}>
                 <Collapsible title={`What we could not check (${clash.notChecked.length})`} colors={colors}>
                   <ReasonRows rows={clash.notChecked} colors={colors} />

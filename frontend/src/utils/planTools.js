@@ -561,7 +561,7 @@ export const STATE_WORDS = {
 
 // ── the plan reading (plan-glyphs) ───────────────────────────────────────────
 
-export const PLAN_READING_TAKES = 'about an hour';
+export const PLAN_READING_TAKES = 'an hour or two';
 
 function dateWords(iso) {
   const d = new Date(iso);
@@ -638,7 +638,7 @@ export function describePlanReading(status) {
 
 export const RUN_CONFIRM = {
   title: 'Read the drawings?',
-  message: `This reads every sheet of the drawings. It takes ${PLAN_READING_TAKES}. You can leave this screen and come back.`,
+  message: `This reads every sheet of the drawings. It can take ${PLAN_READING_TAKES}. You can leave this screen and come back.`,
   details: [
     'Your Excel list, the 3D building and the problem list are made from the new reading.',
     'Only one reading can run at a time.',
@@ -663,7 +663,7 @@ export function runOutcome(body, error) {
     return { started: false, text: 'The reading did not start. Tap the button to try again.' };
   }
   if (body && body.started === true) {
-    return { started: true, text: `Reading started. It takes ${PLAN_READING_TAKES}. You can leave this screen.` };
+    return { started: true, text: `Reading started. It can take ${PLAN_READING_TAKES}. You can leave this screen.` };
   }
   const why = body && body.reason ? plainReason(body.reason) : null;
   return { started: false, text: why ? `Did not start. ${why}` : 'The reading did not start. Tap the button to try again.' };
@@ -722,7 +722,7 @@ export function readingHero({ load, reading, mayRun, online, starting, now }) {
   if (!r.hasData) {
     return {
       kind: 'unread', title: 'Start here: read the drawings',
-      body: `LeveLog reads every sheet of your drawings. Then you get the Excel list, the 3D building and the problem list. It takes ${PLAN_READING_TAKES}. You can leave this screen.`,
+      body: `LeveLog reads every sheet of your drawings. Then you get the Excel list, the 3D building and the problem list. It can take ${PLAN_READING_TAKES}. You can leave this screen.`,
       note: noRun, button: runButton('Read the drawings'),
     };
   }

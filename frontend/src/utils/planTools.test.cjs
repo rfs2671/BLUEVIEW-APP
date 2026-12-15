@@ -195,7 +195,7 @@ ok(rd({ running: false, last_result: { result: 'unknown' } }).hasData === false,
 ok(rd({ running: false, last_written_at: '2026-12-03T15:00:00Z', last_result: { result: 'unknown' } }).hasData === true, 'data written without a recorded end still counts as data');
 ok(rd({ reindex_in_flight: [{ job_id: 1 }] }).busyReindex === true && rd({ reindex_in_flight: [] }).busyReindex === false, 're-index in flight blocks a start');
 ok(rd(null).known === false, 'no status read');
-ok(/about an hour/.test(M.RUN_CONFIRM.message) && !/start reading|read the plans/i.test(M.RUN_CONFIRM.title), 'the confirmation says how long it takes');
+ok(/an hour or two/.test(M.RUN_CONFIRM.message) && !/start reading|read the plans/i.test(M.RUN_CONFIRM.title), 'the confirmation says how long it takes');
 ok(M.runOutcome({ started: true }, null).started === true, 'run: started');
 ok(/already running/.test(M.runOutcome({ started: false, reason: 'a pass is already running' }, null).text), 'run: the server\'s reason');
 ok(/cannot start/.test(M.runOutcome(null, http(403)).text) && /sorted/.test(M.runOutcome(null, { response: { status: 409, data: { detail: {} } } }).text),
@@ -361,7 +361,7 @@ ok(M.etaWords(1200) === 'about 20 minutes left' && M.etaWords(30) === 'less than
 const hc = (o) => M.readingHero({ load: 'ok', mayRun: true, online: true, ...o });
 const hUnread = hc({ reading: rd(none) });
 ok(hUnread.kind === 'unread' && hUnread.button.label === 'Read the drawings' && hUnread.button.action === 'run' && !hUnread.button.disabled
-  && /about an hour/.test(hUnread.body) && /leave this screen/.test(hUnread.body), 'not read: one big button, what it does, how long, and that you can leave');
+  && /an hour or two/.test(hUnread.body) && /leave this screen/.test(hUnread.body), 'not read: one big button, what it does, how long, and that you can leave');
 const hRun = hc({ reading: rd({ running: true, progress: { sheets_done: 12, sheets_total: 35, eta_s: 1200 } }) });
 ok(hRun.kind === 'reading' && hRun.body === '12 of 35 sheets read. About 20 minutes left.' && hRun.button === null && /leave this screen and come back/.test(hRun.note)
   && Math.abs(hRun.fraction - 12 / 35) < 1e-9, 'reading: plain progress, time left, and that you can leave and come back');
