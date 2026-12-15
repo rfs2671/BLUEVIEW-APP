@@ -98,9 +98,9 @@ OPENING_VERSION = 2
 #: proven from the drawing - while PLACEMENT stays refused (which apartment, and
 #: where, is not proven). One flag so a later ruling can flip it: False makes the
 #: rows read "counted, not confirmed" and the takeoff must not total them.
-LAYERLESS_COUNT_CONFIRMED = False
-#: OFF until the Baily 25-count eye check agrees on the final code (coordinator
-#: condition on Roy's ruling); flip to True then.
+LAYERLESS_COUNT_CONFIRMED = True
+#: ON since the Baily 25-count eye check agreed on the final code (schedules_work/eyecheck.tsv,
+#: ship/out/schedules/eyecheck_baily.png).
 COUNT_CONFIRMED_NOTE = "count confirmed; placement not proven"
 
 #: a schedule of doors or windows, by its printed name
