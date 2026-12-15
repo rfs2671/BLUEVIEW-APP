@@ -583,7 +583,8 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
                           "placement": "refused", "count_confirmed": LAYERLESS_COUNT_CONFIRMED, "count_basis": "tag_symbol_ocr" if s.get("ocr") else "tag_symbol",
                           "how": how, "reason": f"{why}; {how}"})
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
-            "tag_symbols": True, "ocr_read": len(ocr["symbols"]), "ocr_unread": ocr["unread"]}
+            "tag_symbols": True, "ocr_read": len(ocr["symbols"]), "ocr_unread": ocr["unread"],
+            "ocr_other": sorted({o["text"] for o in ocr["other"] if o.get("text")})}
 
 
 # ── one floor ──────────────────────────────────────────────────────────────
@@ -1093,8 +1094,18 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                      f"seen, and no row is placed in an apartment"})
         floor.update(legend=len(got["legend"]), untagged=got["untagged"],
                      orphans=[t["text"] for t in got["orphans"]])
-        if got.get("ocr_read") or got.get("ocr_unread"):
-            floor.update(ocr_read=got.get("ocr_read") or 0, ocr_unread=len(got.get("ocr_unread") or []))
+        if got.get("ocr_read") or got.get("ocr_unread") or got.get("ocr_other"):
+            floor.update(ocr_read=got.get("ocr_read") or 0, ocr_unread=len(got.get("ocr_unread") or []),
+                         ocr_other=got.get("ocr_other") or [])
+            health.append({"kind": "tag_labels_read_by_ocr_floor", "sheet": a_sheet, "subject": a_sheet,
+                           "track": track,
+                           "detail": f"{a_sheet} ({track} set): {got.get('ocr_read') or 0} door/window tag "
+                                     f"label(s) drawn as a picture were read by OCR (the same label from "
+                                     f"several renderings, spelled as a schedule mark). A tag whose label "
+                                     f"is too small or too unclear to read is NOT counted, so the per-type "
+                                     f"counts on this sheet are minimums"
+                                     + (f"; tags read but not in the schedule: {', '.join(got['ocr_other'])}"
+                                        if got.get("ocr_other") else "")})
             if got.get("ocr_unread"):
                 health.append({"kind": "tag_outline_unread", "sheet": a_sheet, "subject": a_sheet,
                                "track": track,

@@ -57,7 +57,7 @@ MIN_ASPECT, MAX_ASPECT = 1.4, 4.0
 #: a hexagon fills this much of its box; a rounded box (a stadium) more
 HEX_FILL = (0.55, 0.79)
 ROUND_FILL = (0.79, 0.97)
-MIN_SOLIDITY = 0.88
+MIN_SOLIDITY = 0.80
 #: a grey stroke is ink
 INK_BELOW = 200
 #: the interior must hold this many dark pixels to be a label at all
@@ -270,11 +270,14 @@ def _candidates(gray, y0: int, scale: float, band_h: int, first: bool, last: boo
         if (y <= 1 and not first) or (y + h >= band_h - 1 and not last):
             continue                            # cut by the band: the next band has it whole
         area = cv2.contourArea(c)
-        hull = cv2.contourArea(cv2.convexHull(c))
+        hc = cv2.convexHull(c)
+        hull = cv2.contourArea(hc)
         if hull <= 0 or area / hull < MIN_SOLIDITY:
             continue
-        fill = area / float(w * h)
-        approx = cv2.approxPolyDP(c, 0.05 * cv2.arcLength(c, True), True)
+        # judged on the HULL: a label that touches its outline makes the hole
+        # ragged (solidity 0.86 on 109 Legion's "D 40") but not the symbol
+        fill = hull / float(w * h)
+        approx = cv2.approxPolyDP(hc, 0.05 * cv2.arcLength(hc, True), True)
         if HEX_FILL[0] <= fill < HEX_FILL[1] and 5 <= len(approx) <= 7 and 1.6 <= w / h <= 3.6:
             shape = "hexagon"
         elif ROUND_FILL[0] <= fill <= ROUND_FILL[1] and w / h >= 1.8:
@@ -365,7 +368,10 @@ def ocr_symbols(reads: Sequence[Dict[str, Any]], marks: Sequence[str],
     A symbol carries the SCHEDULE's spelling of the mark."""
     symbols, unread, other, blank = [], [], [], []
     for r in reads:
-        if r["text"] is None and r["why"] == "no label read":
+        if r["text"] is None and not any(_MARK.match(k) and n >= 2 for k, n in (r.get("votes") or {}).items()):
+            # no text, or text that is nowhere near a mark (a dimension, hatching):
+            # a tag-shaped hole that is not a legible tag. UNREAD is kept for a symbol
+            # that reads like a mark in several renderings and is not settled.
             blank.append({"x": r["x"], "y": r["y"], "box": r["box"], "shape": r["shape"]})
             continue
         if r["text"] is None:
@@ -374,9 +380,12 @@ def ocr_symbols(reads: Sequence[Dict[str, Any]], marks: Sequence[str],
         else:
             mark, why = match_mark(r["text"], marks, shapes=shapes, shape=r["shape"])
             bucket = other if (why or "").endswith("which is not a mark of the schedule") else unread
+            if bucket is other and not _MARK.match(squash(r["text"])):
+                blank.append({"x": r["x"], "y": r["y"], "box": r["box"], "shape": r["shape"]})
+                continue
         if mark is None:
             bucket.append({"x": r["x"], "y": r["y"], "box": r["box"], "shape": r["shape"],
-                           "read": r["reads"], "why": why})
+                           "read": r["reads"], "text": r["text"], "why": why})
             continue
         # the OUTLINE's class (hexagon / rounded box) is not trusted to be the same
         # on every sight of a tag (a small rounded box can class as either), so a

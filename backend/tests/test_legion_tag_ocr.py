@@ -220,6 +220,24 @@ class TheCountUsesOnlyReadSymbols(unittest.TestCase):
         self.assertEqual((f["WINDOW SCHEDULE"]["tags"], pg.renders), ([], 0))
 
 
+class WhatIsNotATagIsNotUnread(unittest.TestCase):
+    def test_hatching_and_dimensions_are_blank_not_unread_and_the_floor_says_minimums(self):
+        pg = PicturePage()
+        for i, ink in enumerate((24, 27, 30)):
+            pg.pic_tag(60 + 100 * i, 50, ink)
+        says = {24: [("W3", 0.9, 1)] * 9,                              # a tag
+                27: [("2'-7\"", 0.9, 1)] * 9,                           # a dimension: not a mark's form
+                30: [("S17", 0.9, 1)] * 9}                             # a door tag the schedule lacks
+        f = {"WINDOW SCHEDULE": {"tags": ["W3"], "kind": "window", "sheet": "A-402.00",
+                                 "form": "panels_ocr", "proof": True}}
+        with mock.patch("lib.plan_ocr._load", return_value=object()), \
+                mock.patch.object(P, "_read_gray", fake_read(says)):
+            O.prove_marks(f, [pg])
+            got = O.floor_records(pg, f, None, "refused: test")
+        self.assertEqual((got["ocr_read"], got["ocr_unread"]), (1, []))
+        self.assertEqual(got["ocr_other"], ["S17"])
+
+
 class OnlyAPictureIsRead(unittest.TestCase):
     def test_a_vector_page_is_never_rendered_for_tags(self):
         pg = PicturePage().pic_tag(100, 50, 30)
