@@ -392,6 +392,24 @@ class Symbols(unittest.TestCase):
         self.assertTrue(got.get("tag_symbols"))
         self.assertEqual(got["unreadable"], [])
 
+    def test_the_count_is_confirmed_and_the_placement_is_not_and_one_flag_flips_it(self):
+        """Roy, 2026-12-14: a proven tag count on a plan with no layers shows as
+        confirmed, with the note that positions are not proven"""
+        plan = FakePage().tag("F2", 100, 200, "rect")
+        f = {"DOOR SCHEDULE": {"tags": ["F2"], "kind": "door", "sheet": "A-402.00", "form": "panels_text",
+                               "proof": True, "shapes": {"F2": "rect"}}}
+        got = O.floor_records(plan, f, None, "refused: no membership map")
+        r = [r for r in got["records"]["DOOR SCHEDULE"] if r["tag"]][0]
+        self.assertEqual((r["glyph_status"], r["placement"], r["count_confirmed"]), ("resolved", "refused", True))
+        self.assertTrue(r["how"].startswith("count confirmed; placement not proven"))
+        O.LAYERLESS_COUNT_CONFIRMED = False
+        try:
+            r2 = [r for r in O.floor_records(plan, f, None, "refused")["records"]["DOOR SCHEDULE"] if r["tag"]][0]
+        finally:
+            O.LAYERLESS_COUNT_CONFIRMED = True
+        self.assertEqual((r2["glyph_status"], r2["count_confirmed"]), ("unread", False))
+        self.assertIn("not confirmed", r2["how"])
+
     def test_a_family_whose_marks_were_not_proven_counts_nothing_on_a_layerless_plan(self):
         plan = FakePage().tag("W1", 100, 100, "hexagon")
         f = {"WINDOW SCHEDULE": {"tags": ["W1"], "kind": "window", "sheet": "A-402.00", "form": "header_variant",
