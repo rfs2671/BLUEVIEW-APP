@@ -70027,6 +70027,17 @@ async def _area_evidence(project_id: str) -> List[dict]:
                                      {"_id": 0, "created_at": 0}).to_list(2000)
 
 
+async def _takeoff_pass_rows(project_id: str, collection: str) -> List[dict]:
+    """Every stored row of one operator pass (lib.plan_walls / plan_stacks /
+    plan_structural: each its own collection) for the takeoff export. Read
+    only; rows keep their `_id` as text so a wall row can be told apart."""
+    rows = await db[collection].find({"project_id": str(project_id)},
+                                     {"created_at": 0}).to_list(20000)
+    for r in rows:
+        r["_id"] = str(r.get("_id"))
+    return rows
+
+
 async def _legend_count_evidence(project_id: str) -> List[dict]:
     """Every stored legend symbol count of the project (lib.plan_legend_symbols,
     its own collection). None is stored until a pass runs (ruling 78: not
@@ -87780,6 +87791,25 @@ async def amend_plan_set_question(project_id: str, question_id: str, body: PlanS
             "applies": "on the next glyph pass"}
 
 
+async def _takeoff_settings_inputs(project_id: str) -> dict:
+    """READ ONLY. What the takeoff's square-foot lines need besides the pass
+    rows: the project's confirmed plan settings (lib.plan_project_settings),
+    the floor-to-floor figures the set's own level table prints, and the
+    schedules' stored cells (for printed opening sizes)."""
+    from lib import plan_floor_to_floor as _f2f
+    pid = str(project_id)
+    proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
+    schedules = await db[PLAN_RECORDS].find(
+        {"project_id": pid, "tier": "schedule_cell"}, {"_id": 0, "embedding": 0}).to_list(2000)
+    level_in: list = []
+    try:
+        level_in = [float(x) for x in _f2f.stated_floor_to_floor(await _level_evidence(pid, False))]
+    except Exception:
+        logger.exception("takeoff level table read failed for %s", pid)
+    return {"plan_settings": (proj or {}).get("plan_settings"), "level_table_in": level_in,
+            "schedules": schedules}
+
+
 @api_router.get("/projects/{project_id}/takeoff.xlsx",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_admin_user)):
@@ -87796,7 +87826,15 @@ async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_adm
     areas = await _area_evidence(pid)
     legend = await _legend_count_evidence(pid)
     lights = await _light_fixture_evidence(pid)
-    fids = set()
+    from lib import plan_takeoff_trades as _tt
+    from lib.plan_walls import COLLECTION as _WALLS
+    from lib.plan_stacks import COLLECTION as _STACKS
+    from lib.plan_structural import COLLECTION as _STRUCT
+    wall_rows = await _takeoff_pass_rows(pid, _WALLS)
+    stack_rows = await _takeoff_pass_rows(pid, _STACKS)
+    structure_rows = await _takeoff_pass_rows(pid, _STRUCT)
+    fids = set(_tt.file_ids(wall_rows, stack_rows, structure_rows))
+    settings_in = await _takeoff_settings_inputs(pid)
     for r in list(records) + list(areas) + list(legend) + list(lights):
         fids.add(r.get("file_id"))
         a = (r.get("payload") or {}).get("arch") if isinstance(r.get("payload"), dict) else None
@@ -87804,7 +87842,11 @@ async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_adm
             fids.add(a.get("file_id"))
     sources = await _plan_file_sources(pid, fids)
     takeoff = await asyncio.to_thread(_tx.build, records, areas, sources, legend,
-                                      light_rows=lights)
+                                      light_rows=lights, wall_rows=wall_rows,
+                                      stack_rows=stack_rows, structure_rows=structure_rows,
+                                      plan_settings=settings_in["plan_settings"],
+                                      level_table_in=settings_in["level_table_in"],
+                                      schedules=settings_in["schedules"])
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     company_id = (project or {}).get("company_id") or get_user_company_id(current_user)
     for ln in takeoff.refused:
@@ -87864,6 +87906,46 @@ async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_admin_us
         headers={"Content-Disposition":
                  f'attachment; filename="Levelog_clash_{safe}_{now:%Y-%m-%d}.xlsx"'},
     )
+
+
+class PlanSettingsBody(BaseModel):
+    """floor_to_floor_in: inches, or null to clear. Who and when are the
+    server's (the signed-in person and now), never the client's."""
+    floor_to_floor_in: Optional[float] = None
+
+
+@api_router.get("/projects/{project_id}/plan-settings",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_plan_settings(project_id: str, current_user=Depends(get_admin_user)):
+    """The project's confirmed plan settings: {floor_to_floor_in: number|null,
+    confirmed_by, confirmed_at, history: [...]}. Read only."""
+    from lib import plan_project_settings as _ps
+    proj = await db.projects.find_one({"_id": to_query_id(str(project_id))}, {"plan_settings": 1})
+    return _ps.current((proj or {}).get("plan_settings"))
+
+
+@api_router.put("/projects/{project_id}/plan-settings",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def put_project_plan_settings(project_id: str, body: PlanSettingsBody,
+                                    current_user=Depends(get_admin_user)):
+    """Confirm (or clear, with null) the floor-to-floor height. Same access as
+    takeoff.xlsx plus require_approved. 422 outside 6'-0".. 20'-0". The value it
+    replaces stays on `history`."""
+    from lib import plan_project_settings as _ps
+    pid = str(project_id)
+    who = str((current_user or {}).get("full_name") or (current_user or {}).get("name")
+              or (current_user or {}).get("email") or "")
+    if not who:
+        raise HTTPException(status_code=422, detail="the signed-in account has no name to confirm under")
+    proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
+    try:
+        doc = _ps.apply_floor_to_floor((proj or {}).get("plan_settings"), body.floor_to_floor_in,
+                                       by=who, at=datetime.now(timezone.utc).isoformat())
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await db.projects.update_one({"_id": to_query_id(pid)}, {"$set": {"plan_settings": doc}})
+    return _ps.current(doc)
+
 
 
 @api_router.get("/projects/{project_id}/plan-glyphs/status",
