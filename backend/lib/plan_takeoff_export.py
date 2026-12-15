@@ -80,6 +80,8 @@ class Takeoff(NamedTuple):
     #: lib.plan_takeoff_trades.Result: the wall, plumbing stack and structure
     #: sheets, their totals and the wall openings list (None: not built)
     trades: Any = None
+    #: the confirmed floor-to-floor (lib.plan_project_settings.for_takeoff) or None
+    height: Any = None
 
     def by_trade(self) -> Dict[str, List[Line]]:
         out: Dict[str, List[Line]] = {t: [] for t in TRADES}
@@ -601,7 +603,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
                            structure_rows=structure_rows, sources=sources,
                            height=_pps.for_takeoff(plan_settings), level_table_in=level_table_in,
                            schedules=schedules)
-    return Takeoff(ctx.out, ctx.refused, trades)
+    from lib import plan_project_settings as _pps2
+    return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings))
 
 
 # ── the workbook ───────────────────────────────────────────────────────────
@@ -625,9 +628,63 @@ def _num(q):
     return int(q) if q is not None and float(q).is_integer() else q
 
 
+PLAIN_SHEET = "What to order"
+DETAILS = "Details - "
+
+
+def details(name: str) -> str:
+    """The title of a detailed sheet: nothing is dropped, it moves behind the plain one."""
+    if name == REFUSED_SHEET:
+        name = "Not checked"
+    return (DETAILS + name)[:31]
+
+
+def _write_plain(ws, takeoff: "Takeoff", project_name: str, generated: str, only: Optional[str]) -> None:
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from lib import plan_takeoff_plain as _pl
+    p = _pl.plain(takeoff, takeoff.height)
+    sets = [k for k in _pl.SET_ORDER if any(r.set_key == k for r in p.rows) and only in (None, k)]
+    ws.append(["What to order"])
+    ws["A1"].font = Font(bold=True, size=16)
+    ws.append(["Project", project_name or "-"])
+    ws.append(["Drawings", " and ".join(_pl.SET_NAME[k] for k in sets) or "-"])
+    ws.append(["Date", generated or "-"])
+    ws.append(["Floor height", _pl._height_text(p.height)])
+    for r in range(2, 6):
+        ws.cell(row=r, column=1).font = Font(bold=True)
+    ws.append([])
+    head = ["Trade", "What", "How much", "Unit", "Checked against drawings?"]
+    for k in sets:
+        ws.append([_pl.SET_NAME[k]])
+        c = ws.cell(row=ws.max_row, column=1)
+        c.font = Font(bold=True, size=13)
+        for col in range(1, 6):
+            ws.cell(row=ws.max_row, column=col).fill = PatternFill("solid", fgColor="E8EEF5")
+        ws.append(head)
+        for col in range(1, 6):
+            ws.cell(row=ws.max_row, column=col).font = Font(bold=True)
+        for t, what, q, u, chk, sk in _pl.sheet_rows(p, k):
+            ws.append([t, what, q, u, chk])
+            if chk != "Yes":
+                ws.cell(row=ws.max_row, column=5).font = Font(color="8A1C1C", bold=True)
+        ws.append([])
+    nc = [n for n in p.not_checked if only in (None, n.set_key)]
+    ws.append([f"Not checked ({sum(n.count for n in nc)})"])
+    ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
+    for n in nc:
+        ws.append([n.trade, f"{_pl.SET_NAME[n.set_key]}: {n.count} x {n.what}"])
+    for col, w in zip("ABCDE", (24, 70, 14, 8, 60)):
+        ws.column_dimensions[col].width = w
+    ws.sheet_view.zoomScale = 110
+
+
 def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
-          code_sha: str = "") -> bytes:
-    """The .xlsx: one sheet per trade, then the refused sheet."""
+          code_sha: str = "", only: Optional[str] = None) -> bytes:
+    """The .xlsx: "What to order" first (plain words), then every detailed
+    sheet, "Details - <trade>", with the refused sheet last. `only` cuts the
+    file to one drawing set ("filed" or "latest")."""
+    from lib import plan_takeoff_plain as _pl
+    takeoff = _pl.only_set(takeoff, only)
     from openpyxl import Workbook
     from openpyxl.styles import Font
     from openpyxl.utils import get_column_letter
@@ -659,12 +716,12 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
             width = max([len(str(col))] + [len(str(r[i - 1] or "")) for r in rows] or [10])
             ws.column_dimensions[get_column_letter(i)].width = min(max(width + 2, 8), 60)
 
-    first = True
+    wb.active.title = PLAIN_SHEET
+    _write_plain(wb.active, takeoff, project_name, generated, only)
     trades = takeoff.by_trade()
     for trade in list(TRADES) + [t for t in trades if t not in TRADES]:
-        ws = wb.active if first else wb.create_sheet()
-        first = False
-        ws.title = trade[:31]
+        ws = wb.create_sheet()
+        ws.title = details(trade)
         sheet(ws, _COLUMNS, [
             (ln.item, ln.tag, ln.scope, ln.level,
              int(ln.qty) if ln.qty is not None and float(ln.qty).is_integer() else ln.qty,
@@ -675,21 +732,21 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
     if tr is not None:
         from lib import plan_takeoff_trades as _tt
         for t in _tt.TRADE_SHEETS:
-            ws = wb.create_sheet(t[:31])
+            ws = wb.create_sheet(details(t))
             sheet(ws, _TRADE_COLUMNS, [
                 (l.item, l.detail, l.basis, l.level, l.sheet, l.track, _num(l.qty), l.unit, l.status,
                  l.method, l.source, l.evidence, l.note) for l in tr.lines if l.trade == t])
-        ws = wb.create_sheet(TOTALS_SHEET)
+        ws = wb.create_sheet(details(TOTALS_SHEET))
         sheet(ws, _TOTAL_COLUMNS, [
             (t.trade, t.item, t.basis, t.track, _num(t.qty), t.unit, t.parts, t.missing or "nothing withheld")
             for t in tr.totals])
-        ws = wb.create_sheet(OPENINGS_SHEET)
+        ws = wb.create_sheet(details(OPENINGS_SHEET))
         sheet(ws, _OPENING_COLUMNS, [
             (o.sheet, o.track, o.tag, o.kind, "matched" if o.matched else "not matched", o.wall,
              o.width_ft, o.note) for o in tr.openings])
         extra_refused = [(l.trade, l.item, l.detail, l.basis, l.level, l.track, l.sheet, l.source,
                           l.reason + (f" [{l.evidence}]" if l.evidence else "")) for l in tr.refused]
-    ws = wb.create_sheet(REFUSED_SHEET[:31])
+    ws = wb.create_sheet(details(REFUSED_SHEET))
     sheet(ws, _REFUSED_COLUMNS, [
         (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,
          ln.source, ln.reason) for ln in takeoff.refused] + extra_refused)

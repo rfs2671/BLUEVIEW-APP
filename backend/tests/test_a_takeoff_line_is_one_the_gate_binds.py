@@ -202,18 +202,18 @@ class TheWorkbook(unittest.TestCase):
     def test_one_sheet_per_trade_then_the_refused(self):
         t = X.build(_world(), AREAS, SOURCES)
         wb = load_workbook(io.BytesIO(X.write(t, project_name="Fixture", code_sha="abc123")))
-        self.assertEqual(wb.sheetnames, list(X.TRADES) + [X.REFUSED_SHEET])
-        eq = wb[X.EQUIPMENT]
+        self.assertEqual(wb.sheetnames, [X.PLAIN_SHEET] + [X.details(t) for t in X.TRADES] + [X.details(X.REFUSED_SHEET)])
+        eq = wb[X.details(X.EQUIPMENT)]
         self.assertEqual([c.value for c in eq[4]], list(X._COLUMNS))
         rows = [[c.value for c in r] for r in eq.iter_rows(min_row=5)]
         self.assertIn(["ROOMS PTAC UNITS SCHEDULE", "PTAC-1", "Building", None, 3, "ea"],
                       [r[:6] for r in rows])
-        self.assertEqual([[c.value for c in r] for r in wb[X.ROOF_DRAINS].iter_rows(min_row=5)],
+        self.assertEqual([[c.value for c in r] for r in wb[X.details(X.ROOF_DRAINS)].iter_rows(min_row=5)],
                          [["None found."] + [None] * (len(X._COLUMNS) - 1)])
-        ref = [[c.value for c in r] for r in wb[X.REFUSED_SHEET].iter_rows(min_row=5)]
+        ref = [[c.value for c in r] for r in wb[X.details(X.REFUSED_SHEET)].iter_rows(min_row=5)]
         self.assertTrue(any(r[1] == "WINDOW SCHEDULE" and r[-1] == "no located symbols"
                             for r in ref))
-        self.assertIn("abc123", wb[X.EQUIPMENT]["A3"].value)
+        self.assertIn("abc123", wb[X.details(X.EQUIPMENT)]["A3"].value)
 
 
 # ── the route ──────────────────────────────────────────────────────────────
@@ -303,7 +303,7 @@ class TheRoute(unittest.TestCase):
         self.assertIn("spreadsheetml", r.headers["content-type"])
         self.assertIn('filename="Levelog_takeoff_588_Boyland_', r.headers["content-disposition"])
         wb = load_workbook(io.BytesIO(r.content))
-        self.assertEqual(wb.sheetnames[-1], X.REFUSED_SHEET)
+        self.assertEqual(wb.sheetnames[-1], X.details(X.REFUSED_SHEET))
         self.assertTrue(queued)
         self.assertTrue(all(c == "co_a" and p == "proj1" and line["reason"]
                             for c, p, line in queued))

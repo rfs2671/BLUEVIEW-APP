@@ -254,11 +254,11 @@ def test_the_workbook_has_the_trade_sheets_and_the_refusals_and_no_formula_error
     names = wb.sheetnames
     for n in ("Walls", "Plumbing stacks", "Structure", "Totals by drawing set", "Wall openings",
               "Not verified - refused"):
-        assert n in names, names
-    walls_ws = wb["Walls"]
+        assert X.details(n) in names, names
+    walls_ws = wb[X.details("Walls")]
     basis = [c.value for c in walls_ws["C"]]
     assert any(str(b).startswith("Gross") for b in basis) and any(str(b).startswith("Net") for b in basis)
-    refused = " ".join(str(c.value) for row in wb["Not verified - refused"].iter_rows() for c in row)
+    refused = " ".join(str(c.value) for row in wb[X.details("Not verified - refused")].iter_rows() for c in row)
     assert "no wall-type tag reaches this wall" in refused and "V-1" in refused
     for ws in wb:
         for row in ws.iter_rows():
@@ -272,7 +272,7 @@ def test_build_without_the_new_rows_is_what_it_was():
     assert tk.trades is None
     wb_bytes = X.write(tk, project_name="T")
     from openpyxl import load_workbook
-    assert "Walls" not in load_workbook(io.BytesIO(wb_bytes)).sheetnames
+    assert X.details("Walls") not in load_workbook(io.BytesIO(wb_bytes)).sheetnames
 
 
 # ── the route ─────────────────────────────────────────────────────────────
@@ -339,19 +339,19 @@ def test_the_route_loads_the_three_collections_and_queues_none_of_their_refusals
         server.app.dependency_overrides.pop(server.get_current_user, None)
     assert resp.status_code == 200
     wb = load_workbook(io.BytesIO(resp.content))
-    assert {"Walls", "Plumbing stacks", "Structure"} <= set(wb.sheetnames)
-    assert any(str(c.value).startswith("Gross") for c in wb["Walls"]["C"])
+    assert {X.details("Walls"), X.details("Plumbing stacks"), X.details("Structure")} <= set(wb.sheetnames)
+    assert any(str(c.value).startswith("Gross") for c in wb[X.details("Walls")]["C"])
     assert not [q for q in queued if q.get("trade") in (T.WALLS, T.STACKS, T.STRUCTURE)]
     direct = X.build(T5._world(), T5.AREAS, T5.SOURCES, [], light_rows=[],
                      wall_rows=await_rows["plan_walls"], stack_rows=await_rows["plan_stacks"],
                      structure_rows=await_rows["plan_structural"],
                      plan_settings={"floor_to_floor_in": 120.0, "confirmed_by": "Roy",
                                     "confirmed_at": "2026-12-14T00:00:00+00:00"})
-    assert any(str(c.value).startswith("Gross SF") for c in wb["Walls"]["C"])
+    assert any(str(c.value).startswith("Gross SF") for c in wb[X.details("Walls")]["C"])
     dwb = load_workbook(io.BytesIO(X.write(direct, project_name="x")))
     for n in ("Walls", "Plumbing stacks", "Structure", "Totals by drawing set", "Wall openings"):
-        got = [r for r in wb[n].iter_rows(min_row=4, values_only=True)]
-        want = [r for r in dwb[n].iter_rows(min_row=4, values_only=True)]
+        got = [r for r in wb[X.details(n)].iter_rows(min_row=4, values_only=True)]
+        want = [r for r in dwb[X.details(n)].iter_rows(min_row=4, values_only=True)]
         assert got == want, n
     assert "f1" in set().union(*asked), "the files the new rows cite are looked up for their set names"
 

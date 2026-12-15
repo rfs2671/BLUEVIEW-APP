@@ -2117,7 +2117,7 @@ export const planToolsAPI = {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-clash`);
     return response.data;
   },
-  // 'takeoff.xlsx' | 'plan-clash.xlsx' -> { blob, fileName }
+  // 'takeoff.xlsx' | 'takeoff.pdf' | 'plan-clash.xlsx' -> { blob, fileName }
   workbook: async (projectId, name) => {
     const response = await apiClient.get(`/api/projects/${projectId}/${name}`, {
       responseType: 'blob',
@@ -2125,9 +2125,10 @@ export const planToolsAPI = {
     });
     // The file name is made here, not read from the response: a browser hides
     // that response header from a cross-origin page unless the server exposes it.
-    const stem = name === 'plan-clash.xlsx' ? 'clash' : name.replace(/\.xlsx$/, '');
+    const isPdf = name === 'takeoff.pdf';
+    const stem = name === 'plan-clash.xlsx' ? 'clash' : isPdf ? 'what_to_order' : name.replace(/\.xlsx$/, '');
     const day = new Date().toISOString().slice(0, 10);
-    return { blob: response.data, fileName: `Levelog_${stem}_${day}.xlsx` };
+    return { blob: response.data, fileName: `Levelog_${stem}_${day}.${isPdf ? 'pdf' : 'xlsx'}` };
   },
   // { floor_to_floor_in, confirmed_by, confirmed_at, history }. 404 = not deployed yet.
   planSettings: async (projectId) => {

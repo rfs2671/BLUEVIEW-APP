@@ -126,8 +126,8 @@ class WithNothingStoredTheExportIsUnchanged(unittest.TestCase):
         self.assertFalse([line for _c, _p, line in q0 if line["reason"] == REASON])
         self.assertEqual([line for _c, _p, line in q1 if line["reason"] != REASON],
                          [line for _c, _p, line in q0])
-        ws0 = load_workbook(io.BytesIO(r0.content))[X.REFUSED_SHEET[:31]]
-        ws1 = load_workbook(io.BytesIO(r1.content))[X.REFUSED_SHEET[:31]]
+        ws0 = load_workbook(io.BytesIO(r0.content))[X.details(X.REFUSED_SHEET)]
+        ws1 = load_workbook(io.BytesIO(r1.content))[X.details(X.REFUSED_SHEET)]
         self.assertEqual(ws1.max_row - ws0.max_row, 3)
 
 
