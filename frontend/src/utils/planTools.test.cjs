@@ -151,6 +151,20 @@ ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items
   'problems card: only "probably fine" items is nothing to check');
 const pn = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: 'The last run could not finish. Why.' }), set: 'post_co', now: NOW });
 ok(pn.badge === 'Not ready yet: The last run could not finish' && !pn.canOpen && pn.count === 0, 'problems card: not ready shows only the reason');
+ok(pc.tone === 'warn' && M.problemsCard({ load: 'ok', clash: cl, set: 'filed', now: NOW }).tone === 'warn',
+  'a problem count above 0 is amber (warn), never the green of all-good');
+ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).tone === 'none'
+  && M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [] }), set: 'post_co', now: NOW }).tone === 'none',
+  'green only when there is nothing to check');
+const longWhy = 'The plan reading has not been run for this project yet, so there is nothing to build a model from at all.';
+const sr = M.shortReason(longWhy);
+ok(sr.length <= 70 && sr.endsWith('\u2026') && !/\s\u2026$/.test(sr) && longWhy.startsWith(sr.slice(0, -1)) && /\w\u2026$/.test(sr) && longWhy[sr.length - 1] === ' ',
+  'a long reason is cut at a word, at about 70 characters, ending with an ellipsis');
+ok(M.fullReason(longWhy) === longWhy && M.fullReason('Short one.') === '', 'the full text goes under Details only when the card line is cut');
+const mcLong = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: longWhy }) });
+ok(mcLong.badge.length <= 'Not ready yet: '.length + 70 && mcLong.detail === longWhy, 'the card carries the full reason as its detail');
+ok(M.marginLine('Moving any wall 1 in would change 3 of the 24 items listed.') === '3 of these 24 depend on less than an inch. Check those on site.'
+  && !/sensitivity|tolerance/i.test(M.marginLine('Sensitivity: tolerance 1 in')), 'the margin line, said plainly');
 ok(M.shortDate('2026-12-15T10:00:00Z', NOW) === 'Dec 15' && M.shortDate('2025-03-02T10:00:00Z', NOW) === 'Mar 2, 2025' && M.shortDate('x', NOW) === null, 'short dates');
 
 // ── a tapped part ────────────────────────────────────────────────────────────

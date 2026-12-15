@@ -227,11 +227,28 @@ export function plain(text) {
 }
 
 /** The first sentence of a reason, cut short, in plain words. */
-export function shortReason(reason, max = 60) {
+export function shortReason(reason, max = 70) {
   const t = plain(reason).replace(/\s+/g, ' ').trim();
   if (!t) return '';
   const first = t.split(/(?<=[.!?])\s/)[0].replace(/\.$/, '');
-  return first.length > max ? `${first.slice(0, max - 3).trimEnd()}...` : first;
+  if (first.length <= max) return first;
+  const cut = first.slice(0, max - 1);
+  const atWord = cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut;
+  return `${atWord.replace(/[\s,;:-]+$/, '')}\u2026`;
+}
+
+/** The whole reason, in plain words, for the card's Details; '' when the short line already says it all. */
+export function fullReason(reason) {
+  const t = plain(reason).replace(/\s+/g, ' ').trim();
+  return t && t.replace(/\.$/, '') !== shortReason(reason) ? t : '';
+}
+
+/** "Moving any wall 1 in would change 3 of the 24 items listed." -> "3 of these 24 depend on less than an inch. Check those on site." */
+export function marginLine(sensitivity) {
+  const t = String(sensitivity == null ? '' : sensitivity);
+  const m = t.match(/change\s+(\d+)\s+of\s+(?:the\s+)?(\d+)/i);
+  if (m) return `${m[1]} of these ${m[2]} depend on less than an inch. Check those on site.`;
+  return plain(t).trim();
 }
 
 /** 3.5 -> "3 1/2 in", 18 -> "1 ft 6 in", 12 -> "1 ft". Feet and inches, to the nearest half inch. */
@@ -513,6 +530,10 @@ function notReady(reason) {
   return r ? `Not ready yet: ${r}` : 'Not ready yet';
 }
 
+function detailOf(reason) {
+  return fullReason(reason);
+}
+
 function loadBadge(load) {
   if (load === 'loading') return { tone: 'wait', badge: 'Checking...', note: '' };
   if (load === 'unavailable') return { tone: 'stop', badge: notReady('coming soon'), note: '' };
@@ -540,7 +561,7 @@ export function quantitiesCard({ load, reading, height, heightLoad, now }) {
 
 export function modelCard({ load, model, now }) {
   if (load !== 'ok' || !model) return { ...loadBadge(load), canOpen: load === 'failed' };
-  if (model.status !== 'ready') return { tone: 'stop', badge: notReady(model.reason || 'drawings not read yet'), note: '', canOpen: false };
+  if (model.status !== 'ready') return { tone: 'stop', badge: notReady(model.reason || 'drawings not read yet'), note: '', detail: detailOf(model.reason), canOpen: false };
   const dates = model.tracks.map((t) => t.madeOn).filter(Boolean).sort();
   const when = shortDate(model.madeOn || dates[dates.length - 1], now);
   return { tone: 'ready', badge: 'Ready', note: when ? `Updated ${when}` : '', canOpen: true };
@@ -550,14 +571,14 @@ export function modelCard({ load, model, now }) {
 export function problemsCard({ load, clash, set, now }) {
   if (load !== 'ok' || !clash) return { ...loadBadge(load), canOpen: load === 'failed', count: 0 };
   if (clash.status !== 'ready') {
-    return { tone: 'stop', badge: notReady(clash.reason || 'drawings not read yet'), note: '', canOpen: false, count: 0 };
+    return { tone: 'stop', badge: notReady(clash.reason || 'drawings not read yet'), note: '', detail: detailOf(clash.reason), canOpen: false, count: 0 };
   }
   const mine = filterClash(clash.items, { track: set });
   const { flags } = countClash(mine);
   const when = shortDate(clash.computedAt, now);
   const note = when ? `Updated ${when}` : '';
   if (mine.length === 0) return { tone: 'none', badge: 'None found', note, canOpen: true, count: 0 };
-  return { tone: flags > 0 ? 'ready' : 'none', badge: toCheckLine(flags), note, canOpen: true, count: flags };
+  return { tone: flags > 0 ? 'warn' : 'none', badge: toCheckLine(flags), note, canOpen: true, count: flags };
 }
 
 // ── the takeoff ──────────────────────────────────────────────────────────────

@@ -27,7 +27,7 @@ import {
   runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, describeFloorHeight,
   parseFeetInches, floorHeightConfirm, floorSaveError, FLOOR_HEIGHT_HELP, setOptions, defaultSet,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
-  plain, shortDate,
+  plain, shortDate, marginLine,
 } from '../../../src/utils/planTools';
 
 // Project -> Takeoff & Model. Three big cards (Quantities, 3D building, Problems to
@@ -135,13 +135,14 @@ function BadgeIcon({ tone, colors }) {
   if (tone === 'ready') return <CheckCircle2 size={20} color={colors.status.success} />;
   if (tone === 'wait') return <Clock size={20} color={colors.text.secondary} />;
   if (tone === 'none') return <CheckCircle2 size={20} color={colors.status.success} />;
+  if (tone === 'warn') return <AlertTriangle size={20} color={colors.state.attention} />;
   return <Info size={20} color={colors.state.attention} />;
 }
 
 // One of the three big cards: a button, one line of what it is, and a status.
 function BigCard({ icon, title, meaning, card, onPress, colors, open, busy }) {
   const tint = card.tone === 'ready' || card.tone === 'none' ? colors.status.successBg
-    : card.tone === 'stop' ? colors.status.warningBg : 'transparent';
+    : card.tone === 'stop' || card.tone === 'warn' ? colors.status.warningBg : 'transparent';
   return (
     <Pressable
       onPress={onPress}
@@ -169,6 +170,21 @@ function BigCard({ icon, title, meaning, card, onPress, colors, open, busy }) {
       </View>
       {card.note ? <Text style={[styles.note, { color: colors.text.secondary }]}>{card.note}</Text> : null}
     </Pressable>
+  );
+}
+
+// The full reason behind a short not-ready line, shut until tapped.
+function CardDetails({ text, colors }) {
+  const [open, setOpen] = useState(false);
+  if (!text) return null;
+  return (
+    <View style={styles.cardDetails}>
+      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: open }}
+                 style={styles.detailsTap}>
+        <Text style={[styles.label, { color: colors.primary }]}>{open ? 'Hide details' : 'Details'}</Text>
+      </Pressable>
+      {open ? <Text style={[styles.small, { color: colors.text.secondary }]}>{text}</Text> : null}
+    </View>
   );
 }
 
@@ -234,10 +250,9 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
   const mine = filterClash(clash.items, { track: set });
   const groups = pageGroups(groupByFloor(mine), shown);
   const disagree = filterClash(clash.inconsistencies, { track: set });
-  const sens = clash.summary && clash.summary.sensitivity ? plain(clash.summary.sensitivity) : '';
+  const sens = clash.summary && clash.summary.sensitivity ? marginLine(clash.summary.sensitivity) : '';
   return (
     <View style={styles.panelBody}>
-      {sens ? <Text style={[styles.small, { color: colors.text.secondary }]} numberOfLines={3}>{sens}</Text> : null}
       {mine.length === 0 ? (
         <Text style={[styles.body2, { color: colors.text.primary }]}>
           {`Nothing found for the ${trackLabel(set).toLowerCase()}.`}
@@ -266,9 +281,11 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
           ))}
         </Collapsible>
       ) : null}
-      {clash.notChecked.length ? (
-        <Collapsible title={`What we could not check (${clash.notChecked.length})`} colors={colors}>
+      {clash.notChecked.length || sens ? (
+        <Collapsible title={clash.notChecked.length ? `What we could not check (${clash.notChecked.length})` : 'How sure is this?'}
+                     colors={colors}>
           <ReasonRows rows={clash.notChecked} colors={colors} />
+          {sens ? <Text style={[styles.small, { color: colors.text.primary }]}>{sens}</Text> : null}
         </Collapsible>
       ) : null}
     </View>
@@ -549,6 +566,7 @@ export default function ProjectPlanToolsScreen() {
               onPress={tapModel}
               colors={colors}
             />
+            <CardDetails text={cardM.detail} colors={colors} />
             {seen3d && cardM.canOpen ? (
               <View style={openCard === '3d' ? styles.panel : styles.hidden}>
                 {track ? (
@@ -570,6 +588,7 @@ export default function ProjectPlanToolsScreen() {
               onPress={tapProblems}
               colors={colors}
             />
+            <CardDetails text={cardP.detail} colors={colors} />
             {openCard === 'problems' && cardP.canOpen && clash ? (
               <View style={styles.panel}>
                 <ProblemsPanel clash={clash} set={activeSet} colors={colors}
@@ -709,6 +728,7 @@ const styles = StyleSheet.create({
   pill: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 2, borderRadius: 999,
           paddingHorizontal: 12, minHeight: 36 },
   pillText: { fontSize: 14, fontWeight: '700' },
+  cardDetails: { marginBottom: spacing.sm, paddingLeft: spacing.sm },
   detailsTap: { minHeight: 48, minWidth: 80, justifyContent: 'center', paddingHorizontal: spacing.sm },
   detailRows: { gap: 4, paddingBottom: spacing.sm },
   collapsible: { borderTopWidth: 1, marginTop: spacing.sm },
