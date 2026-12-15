@@ -128,7 +128,8 @@ export function normalizeModel(body) {
   const b = body && typeof body === 'object' ? body : {};
   const tracks = cleanTracks(b.tracks);
   if (b.status === 'ready' && tracks.some((t) => t.url)) {
-    return { status: 'ready', reason: null, madeOn: madeOnIso(b), tracks: tracks.filter((t) => t.url) };
+    // A ready answer can still carry a reason: one set of drawings could not be built. Kept as `note`.
+    return { status: 'ready', reason: null, note: b.reason ? String(b.reason) : null, madeOn: madeOnIso(b), tracks: tracks.filter((t) => t.url) };
   }
   if (b.status === 'ready') {
     return { status: 'not_ready', reason: 'The model has no file yet.', tracks: [] };
@@ -203,7 +204,12 @@ export function clashStatusLabel(status) {
 /** Words an app user should never read, swapped for plain ones in text the server wrote. */
 const SCRUBS = [
   [/\bsheet[- ]pairs?\b/gi, 'pair of drawings'],
-  [/\bpost-CO\b/gi, 'latest'],
+  [/\bpost[-_]CO\b/gi, 'latest'],
+  [/\bglyph pass\b/gi, 'drawing reading'],
+  [/\bclash list\b/gi, 'problem list'],
+  [/\bcomputed\b/gi, 'worked out'],
+  [/\bstored\b/gi, 'saved'],
+  [/\brows\b/gi, 'lines'],
   [/\bresiduals?\b/gi, 'gap'],
   [/\bsigma\b/gi, 'margin'],
   [/\bsensitivity\b/gi, 'margin'],
@@ -243,7 +249,121 @@ export function fullReason(reason) {
   return t && t.replace(/\.$/, '') !== shortReason(reason) ? t : '';
 }
 
-/** "Moving any wall 1 in would change 3 of the 24 items listed." -> "3 of these 24 depend on less than an inch. Check those on site." */
+// ── every reason the server can give, in plain words ─────────────────────────
+//
+// The server's reasons are written for engineers ("no plan rows are stored for
+// this track: the glyph pass has not read it"). NOTHING the person reads is that
+// text. Each reason is matched to a plain sentence here; a reason this list does
+// not know gets FALLBACK_REASON, never the raw words. The raw text stays
+// reachable behind a "More detail" tap for the office (see rawReason).
+//
+// THE CENSUS (git grep on backend/lib/plan_model3d.py, plan_clash.py and the
+// plan-model3d / plan-clash / plan-glyphs routes in server.py): the model's
+// not_ready reasons and per-element refusals, the clash route's not_ready
+// reasons and not_checked reasons, the four standing limits, and the run
+// route's refusals. planTools.test.cjs lists every one and asserts each maps.
+
+export const FALLBACK_REASON = 'This part could not be worked out from the drawings. Read the drawings again, or ask the office.';
+export const NOT_READ_BADGE = 'Waiting for the drawings to be read';
+const NOT_READ_REASON = 'The drawings have not been read yet.';
+
+// [pattern, plain sentence]. A reason can match several: the sentences are joined.
+const REASON_RULES = [
+  [/no plan rows are stored|no clash list is stored|plan reading has not run|has not read it|not read yet|no rows? (?:are )?(?:stored|saved)/i, NOT_READ_REASON],
+  [/older version of the (?:check|list)|must be run again/i, 'These results are from an older version. Read the drawings again to refresh them.'],
+  [/could not compare plumbing with structure/i, 'The last reading could not finish the problem check.'],
+  [/earlier list is out of date/i, 'The earlier list is out of date.'],
+  [/no level marks are printed|fewer than two level marks/i, 'The drawings do not print the floor levels, so the floors cannot be stacked into a 3D building.'],
+  [/level marks do not agree/i, 'The floor levels printed on the drawings do not match each other, so the 3D building was not built.'],
+  [/confirmed floor-to-floor/i, 'The saved height between floors does not match the drawings, so the 3D building was not built. Ask the office.'],
+  [/level-to-level registration|model step/i, 'The floors have not been lined up yet. Read the drawings again.'],
+  [/no single scale|prints no scale|sheet's scale|no length can be stated/i, 'The drawings do not print one clear scale, so lengths could not be worked out.'],
+  [/no element could be placed/i, 'Nothing could be placed in the 3D building yet.'],
+  [/names no level|does not name one level|printed title/i, 'A drawing does not say which floor it is.'],
+  [/no level mark is printed for|no level elevation is printed/i, 'The drawings do not give a height for one of the floors.'],
+  [/no stored registration|does not register|registration to the (?:base|roof)|not placed|no polygon|no footprint|no registered polygon|placed on no plan/i, 'It could not be matched to the floor plan, so it was left out.'],
+  [/no model of this kind/i, 'This kind of item is not drawn in 3D.'],
+  [/a line, not an outline|not convex/i, 'The drawing does not give a clear outline for it.'],
+  [/below the slab/i, 'It sits below the ground floor, and the drawings give no level for that.'],
+  [/no pipe circle/i, 'The pipe could not be found on the drawing.'],
+  [/prints no area|no label position/i, 'The size of the room is not printed on the drawing.'],
+  [/stores no geometry/i, 'The drawing did not give a clear shape for it.'],
+  [/drawn below/i, 'These walls are drawn on the floor below.'],
+  [/stack pass failed/i, 'This plumbing drawing could not be read.'],
+  [/no plumbing sheet is placed|no shear wall or braced frame is placed/i, 'There is no matching drawing to compare it with.'],
+  [/not shown to be one floor|series offset|numbered plan sheet|not in the track's index/i, 'Two drawings could not be shown to be the same floor, so they were not compared.'],
+  [/no sheet prints a wall height|different wall heights/i, 'The drawings do not print one clear wall height.'],
+  [/nothing on the roof is checked/i, 'Nothing on the roof is checked. No flag there does not mean it is clear.'],
+  [/sleeve through a concrete/i, 'Only plumbing against steel walls and braces is checked. Pipe sleeves through concrete are not looked at.'],
+  [/mechanical duct runs are not read/i, 'Ducts are not checked against the steel walls. Only plumbing is.'],
+  [/plan-view comparison|height is proven/i, 'This compares the drawings from above. A pipe drawn through a wall may go above or below it, so every flag is for an engineer to look at.'],
+  [/re-index is in progress|reindex/i, 'The drawings are still being sorted. Try again in a little while.'],
+  [/already running/i, 'A reading is already running.'],
+  [/model has no file/i, 'The 3D building has no file yet.'],
+  [/cannot read|unreadable/i, 'This version of the app cannot show this. Update the app.'],
+];
+
+/** The raw server text for a reason: the engineer's words, kept for "More detail". */
+export function rawReason(reason) {
+  return String(reason == null ? '' : reason).replace(/\s+/g, ' ').trim();
+}
+
+/** The plain sentences for a server reason. Never raw text, never empty. */
+export function plainReasons(reason) {
+  const raw = rawReason(reason);
+  if (!raw) return [];
+  const out = [];
+  for (const [re, text] of REASON_RULES) if (re.test(raw) && !out.includes(text)) out.push(text);
+  return out.length ? out : [FALLBACK_REASON];
+}
+
+/** One plain line for a server reason ('' for no reason). Whole sentences: never cut. */
+export function plainReason(reason) {
+  return plainReasons(reason).join(' ');
+}
+
+/** True when the only thing the reason says is "the drawings have not been read". */
+export function isNotReadReason(reason) {
+  const r = plainReasons(reason);
+  return r.length === 0 || (r.length === 1 && r[0] === NOT_READ_REASON);
+}
+
+/** What a "not checked" / "not shown" line is about, in plain words. */
+export function plainWhat(what) {
+  const raw = rawReason(what);
+  if (!raw) return '';
+  const lower = raw.toLowerCase();
+  const fixed = {
+    'the roof': 'The roof',
+    'sleeves through concrete': 'Pipe sleeves through concrete',
+    'ducts through shear walls': 'Ducts through steel walls',
+    'anything with unproven height': 'Heights that are not proven',
+  };
+  if (fixed[lower]) return fixed[lower];
+  const named = [
+    [/^frame\b\s*/i, 'Steel frame '], [/^hold[_ ]down\b\s*/i, 'Hold-down '], [/^pipes?\b\s*/i, 'Pipes '],
+    [/^stack\b\s*/i, 'Plumbing stack '], [/^plumbing sheet\b\s*/i, 'Plumbing drawing '],
+    [/^structure pair\b\s*/i, 'Steel drawing '], [/^plumbing pair\b\s*/i, 'Plumbing drawing '],
+  ];
+  for (const [re, label] of named) if (re.test(raw)) return `${label}${raw.replace(re, '')}`.trim();
+  const counted = raw.match(/^(\d+)\s+([A-Za-z_ -]+?)(?:\s+on\s+(.+))?$/);
+  if (counted) {
+    const kind = counted[2].trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const name = PART_NAMES[kind] || humanize(plain(counted[2]));
+    return `${counted[1]} ${name.toLowerCase()}${Number(counted[1]) > 1 ? 's' : ''}${counted[3] ? ` on ${counted[3]}` : ''}`;
+  }
+  return humanize(plain(raw));
+}
+
+/** A not-checked / not-shown list, plain: [{ what, why, raw }]. `raw` is the engineer's text. */
+export function plainReasonRows(rows) {
+  return (Array.isArray(rows) ? rows : []).map((r) => ({
+    what: plainWhat(r && r.what), why: plainReason(r && r.why) || FALLBACK_REASON,
+    raw: [rawReason(r && r.what), rawReason(r && r.why)].filter(Boolean).join(': '),
+  }));
+}
+
+/** "Moving any wall 1 in would change 3 of the 24 items listed." ->"3 of these 24 depend on less than an inch. Check those on site." */
 export function marginLine(sensitivity) {
   const t = String(sensitivity == null ? '' : sensitivity);
   const m = t.match(/change\s+(\d+)\s+of\s+(?:the\s+)?(\d+)/i);
@@ -459,41 +579,71 @@ export function shortDate(iso, now = new Date()) {
 }
 
 /**
+ * "about 20 minutes left", from the seconds the status route estimates.
+ * '' when there is no estimate: never a guess.
+ */
+export function etaWords(seconds) {
+  const s = Number(seconds);
+  if (seconds == null || seconds === '' || !Number.isFinite(s) || s < 0) return '';
+  if (s < 60) return 'less than a minute left';
+  const m = Math.round(s / 60);
+  if (m <= 1) return 'about 1 minute left';
+  if (m < 10) return `about ${m} minutes left`;
+  if (m < 60) return `about ${Math.round(m / 5) * 5} minutes left`;
+  const h = Math.round(m / 30) / 2;
+  if (h === 1) return 'about 1 hour left';
+  return `about ${h % 1 ? `${Math.floor(h)} and a half` : h} hours left`;
+}
+
+/**
  * GET .../plan-glyphs/status -> what the screen needs to know:
  *   { running, last_written_at, rows, reindex_in_flight,
- *     progress: { sheets_done, sheets_total, ... } | null,
+ *     progress: { sheets_done, sheets_total, eta_s, ... } | null,
  *     last_result: { result: 'ok'|'failed'|'aborted'|'unknown'|'running', ended_at, error, why } }
  * hasData: the drawings have been read at least once. updatedAt: when, as an ISO string.
  */
 export function describePlanReading(status) {
   const s = status && typeof status === 'object' ? status : null;
-  if (!s) return { known: false, running: false, hasData: false, updatedAt: null, failedLast: false, busyReindex: false, progressLine: '' };
+  if (!s) {
+    return { known: false, running: false, hasData: false, updatedAt: null, failedLast: false, stoppedLast: false,
+             busyReindex: false, progressLine: '', done: 0, total: 0, fraction: null, etaLine: '', technical: '' };
+  }
   const lr = s.last_result && typeof s.last_result === 'object' ? s.last_result : {};
   const p = s.progress && typeof s.progress === 'object' ? s.progress : null;
-  const done = Number(p && p.sheets_done);
-  const total = Number(p && p.sheets_total);
+  const done = Number(p && p.sheets_done) || 0;
+  const total = Number(p && p.sheets_total) || 0;
   const stamp = lr.result === 'ok' && lr.ended_at ? lr.ended_at : (s.last_written_at || null);
   const hasData = lr.result === 'ok' || !!s.last_written_at || Number(s.rows) > 0;
   const busyReindex = !!(s.reindex_in_flight && (!Array.isArray(s.reindex_in_flight) || s.reindex_in_flight.length));
+  const running = !!s.running;
+  const failedLast = !running && (lr.result === 'failed' || lr.result === 'aborted');
+  const err = lr.error && typeof lr.error === 'object' ? JSON.stringify(lr.error) : (lr.error || lr.why || '');
   return {
     known: true,
-    running: !!s.running,
+    running,
     hasData,
     updatedAt: hasData && stamp && !Number.isNaN(new Date(stamp).getTime()) ? String(stamp) : null,
-    failedLast: !s.running && (lr.result === 'failed' || lr.result === 'aborted'),
+    failedLast,
+    stoppedLast: failedLast && lr.result === 'aborted',
     busyReindex,
-    progressLine: s.running ? (total > 0 ? `Updating now: ${done || 0} of ${total} drawings done.` : 'Updating now.') : '',
+    done,
+    total,
+    fraction: running && total > 0 ? Math.max(0, Math.min(1, done / total)) : null,
+    etaLine: running ? etaWords(p && p.eta_s) : '',
+    progressLine: running ? (total > 0 ? `Reading the drawings: ${done} of ${total} sheets done.` : 'Reading the drawings.') : '',
+    // The engineer's text for "More detail": what the server said went wrong, if it said.
+    technical: failedLast ? rawReason(err) : '',
   };
 }
 
 export const RUN_CONFIRM = {
-  title: 'Update from the drawings?',
-  message: `This reads all the drawings again. It takes ${PLAN_READING_TAKES}. You can leave this screen.`,
+  title: 'Read the drawings?',
+  message: `This reads every sheet of the drawings. It takes ${PLAN_READING_TAKES}. You can leave this screen and come back.`,
   details: [
-    'Quantities, 3D and problems are made again from the new reading.',
-    'Only one update can run at a time.',
+    'Your Excel list, the 3D building and the problem list are made from the new reading.',
+    'Only one reading can run at a time.',
   ],
-  confirmLabel: 'Start the update',
+  confirmLabel: 'Yes, read the drawings',
   cancelLabel: 'Not now',
 };
 
@@ -502,19 +652,85 @@ export function runOutcome(body, error) {
   if (error) {
     const status = error.response && Number(error.response.status) > 0 ? error.response.status : 0;
     const detail = error.response && error.response.data && error.response.data.detail;
-    if (!status) return { started: false, text: 'You are offline. The update did not start.' };
+    if (!status) return { started: false, text: 'You are offline. The reading did not start.' };
     if (status === 403 || status === 401) {
-      return { started: false, text: 'Your account cannot start an update.' };
+      return { started: false, text: 'Your account cannot start a reading. Ask a company admin.' };
     }
     if (status === 409) {
       const reason = detail && typeof detail === 'object' ? detail.reason : null;
-      return { started: false, text: reason ? plain(reason) : 'The drawings are being sorted. Try again later.' };
+      return { started: false, text: reason ? plainReason(reason) : 'The drawings are still being sorted. Try again in a little while.' };
     }
-    return { started: false, text: 'The update did not start. Try again.' };
+    return { started: false, text: 'The reading did not start. Tap the button to try again.' };
   }
-  if (body && body.started === true) return { started: true, text: `Update started. It takes ${PLAN_READING_TAKES}.` };
-  const why = body && body.reason ? plain(body.reason) : null;
-  return { started: false, text: why ? `Did not start: ${why}.` : 'The update did not start.' };
+  if (body && body.started === true) {
+    return { started: true, text: `Reading started. It takes ${PLAN_READING_TAKES}. You can leave this screen.` };
+  }
+  const why = body && body.reason ? plainReason(body.reason) : null;
+  return { started: false, text: why ? `Did not start. ${why}` : 'The reading did not start. Tap the button to try again.' };
+}
+
+// ── the one next step (the big box at the top of the screen) ─────────────────
+
+/**
+ * What the top of the screen says and offers, from the plan-reading status.
+ *   kind: 'checking' | 'unread' | 'reading' | 'failed' | 'ready' | 'problem'
+ *   button: { label, action: 'run' | 'retry', disabled, why } or null. `why` is the plain
+ *   reason a button is switched off; it is always printed beside it.
+ * `load` is the status part's load state; `mayRun` is the run gate; `online` the connection.
+ */
+export function readingHero({ load, reading, mayRun, online, starting, now }) {
+  const offlineWhy = 'Connect to the internet first.';
+  if (load === 'loading') return { kind: 'checking', title: 'Checking this job...', body: '', button: null };
+  if (load !== 'ok') {
+    const words = {
+      offline: ['You are offline', 'Connect to the internet to see this job.'],
+      forbidden: ['Your account cannot open this', 'Ask a company admin.'],
+      unavailable: ['This is not ready yet', 'It is coming soon.'],
+      failed: ['Could not check the drawings', 'Tap the button to try again.'],
+    }[load] || ['Could not check the drawings', 'Tap the button to try again.'];
+    const canRetry = load === 'offline' || load === 'failed';
+    return { kind: 'problem', title: words[0], body: words[1],
+             button: canRetry ? { label: 'Try again', action: 'retry', disabled: false, why: '' } : null };
+  }
+  const r = reading || describePlanReading(null);
+  const noRun = mayRun ? '' : 'Ask a company admin to read the drawings.';
+  const runButton = (label) => {
+    if (!mayRun) return null;
+    if (starting) return { label, action: 'run', disabled: true, busy: true, why: '' };
+    if (!online) return { label, action: 'run', disabled: true, why: offlineWhy };
+    if (r.busyReindex) return { label, action: 'run', disabled: true, why: 'The drawings are still being sorted. Try again in a little while.' };
+    return { label, action: 'run', disabled: false, why: '' };
+  };
+  if (r.running) {
+    const left = r.etaLine ? ` ${r.etaLine.charAt(0).toUpperCase()}${r.etaLine.slice(1)}.` : '';
+    return {
+      kind: 'reading', title: 'Reading the drawings now',
+      body: r.total > 0 ? `${r.done} of ${r.total} sheets read.${left}` : 'Getting started. This can take a few minutes to show progress.',
+      note: 'You can leave this screen and come back. The reading keeps going.',
+      fraction: r.fraction, button: null,
+    };
+  }
+  if (r.failedLast) {
+    return {
+      kind: 'failed',
+      title: r.stoppedLast ? 'The last reading was stopped' : 'The last reading did not finish',
+      body: r.hasData ? 'The lists below are from the reading before. Tap the button to read the drawings again.'
+        : 'Nothing was made yet. Tap the button to try again. If it stops again, tell the LeveLog office.',
+      note: noRun, button: runButton('Try again'),
+    };
+  }
+  if (!r.hasData) {
+    return {
+      kind: 'unread', title: 'Start here: read the drawings',
+      body: `LeveLog reads every sheet of your drawings. Then you get the Excel list, the 3D building and the problem list. It takes ${PLAN_READING_TAKES}. You can leave this screen.`,
+      note: noRun, button: runButton('Read the drawings'),
+    };
+  }
+  const when = shortDate(r.updatedAt, now);
+  return {
+    kind: 'ready', title: when ? `Drawings read on ${when}` : 'The drawings have been read',
+    body: '', note: noRun, button: null, again: runButton('Read the drawings again'),
+  };
 }
 
 // ── the three cards ──────────────────────────────────────────────────────────
@@ -522,21 +738,24 @@ export function runOutcome(body, error) {
 /**
  * What each big card says about itself. `load` is a part's load state
  * ('loading'|'ok'|'unavailable'|'forbidden'|'offline'|'failed'). Returns
- * { tone: 'wait'|'ready'|'none'|'stop', badge, note } - the badge is one short
- * sentence, the note is "Updated Dec 15" or ''.
+ * { tone: 'wait'|'idle'|'ready'|'none'|'warn'|'stop', badge, note, detail } - the badge is
+ * a whole plain sentence (never cut: the screen wraps it), the note is "Updated Dec 15" or '',
+ * and `detail` is the server's own words, kept for the "More detail" tap.
  */
 function notReady(reason) {
-  const r = shortReason(reason);
-  return r ? `Not ready yet: ${r}` : 'Not ready yet';
+  const plainLine = plainReason(reason);
+  if (isNotReadReason(reason)) return { tone: 'idle', badge: NOT_READ_BADGE };
+  return { tone: 'stop', badge: `Not ready yet: ${plainLine}` };
 }
 
 function detailOf(reason) {
-  return fullReason(reason);
+  const raw = rawReason(reason);
+  return raw && raw !== plainReason(reason) ? raw : '';
 }
 
 function loadBadge(load) {
   if (load === 'loading') return { tone: 'wait', badge: 'Checking...', note: '' };
-  if (load === 'unavailable') return { tone: 'stop', badge: notReady('coming soon'), note: '' };
+  if (load === 'unavailable') return { tone: 'stop', badge: 'Not ready yet: coming soon', note: '' };
   if (load === 'offline') return { tone: 'stop', badge: 'You are offline', note: '' };
   if (load === 'forbidden') return { tone: 'stop', badge: 'Your account cannot open this', note: '' };
   return { tone: 'stop', badge: 'Could not load. Tap to try again.', note: '' };
@@ -549,10 +768,11 @@ export function quantitiesCard({ load, reading, now }) {
     return { ...b, canOpen: load !== 'loading' && load !== 'offline' };
   }
   const r = reading || describePlanReading(null);
-  if (r.running) return { tone: 'wait', badge: notReady('reading the drawings now'), note: '', canOpen: false };
+  if (r.running) return { tone: 'wait', badge: 'Being made now. It is ready when the reading is done.', note: '', canOpen: false };
   if (!r.hasData) {
-    return { tone: 'stop', badge: notReady(r.failedLast ? 'the last reading did not finish' : 'drawings not read yet'),
-             note: '', canOpen: false };
+    return r.failedLast
+      ? { tone: 'stop', badge: 'Not ready yet: the last reading did not finish', note: '', canOpen: false }
+      : { tone: 'idle', badge: NOT_READ_BADGE, note: '', canOpen: false };
   }
   const when = shortDate(r.updatedAt, now);
   return { tone: 'ready', badge: 'Ready', note: when ? `Updated ${when}` : '', canOpen: true };
@@ -560,17 +780,21 @@ export function quantitiesCard({ load, reading, now }) {
 
 export function modelCard({ load, model, now }) {
   if (load !== 'ok' || !model) return { ...loadBadge(load), canOpen: load === 'failed' };
-  if (model.status !== 'ready') return { tone: 'stop', badge: notReady(model.reason || 'drawings not read yet'), note: '', detail: detailOf(model.reason), canOpen: false };
+  if (model.status !== 'ready') {
+    return { ...notReady(model.reason || NOT_READ_REASON), note: '', detail: detailOf(model.reason), canOpen: false };
+  }
   const dates = model.tracks.map((t) => t.madeOn).filter(Boolean).sort();
   const when = shortDate(model.madeOn || dates[dates.length - 1], now);
-  return { tone: 'ready', badge: 'Ready', note: when ? `Updated ${when}` : '', canOpen: true };
+  const part = model.note ? `One set of drawings could not be built. ${plainReason(model.note)}` : '';
+  return { tone: 'ready', badge: 'Ready', note: [when ? `Updated ${when}` : '', part].filter(Boolean).join(' '),
+           detail: model.note ? rawReason(model.note) : '', canOpen: true };
 }
 
 /** `set`: the chosen drawing set; the count is for that set only. */
 export function problemsCard({ load, clash, set, now }) {
   if (load !== 'ok' || !clash) return { ...loadBadge(load), canOpen: load === 'failed', count: 0 };
   if (clash.status !== 'ready') {
-    return { tone: 'stop', badge: notReady(clash.reason || 'drawings not read yet'), note: '', detail: detailOf(clash.reason), canOpen: false, count: 0 };
+    return { ...notReady(clash.reason || NOT_READ_REASON), note: '', detail: detailOf(clash.reason), canOpen: false, count: 0 };
   }
   const mine = filterClash(clash.items, { track: set });
   const { flags } = countClash(mine);
