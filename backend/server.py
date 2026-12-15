@@ -69251,16 +69251,57 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         # and the count gate never read it. A failure writes one marker row,
         # never sinks the pass.
         from lib import plan_structural as _structural
+        from lib import plan_clash as _clash
+        clash_input, clash_rows, clash_flags, clash_company = [], [], [], None
+        clash_failure = None
         if progress is not None:
             progress.server_stage("structure")
         try:
             cid = next((p.get("company_id") for _t, ps in by_track for p in ps
                         if p.get("company_id")), None)
-            structure = (await asyncio.to_thread(_structural.pass_rows, by_track, open_page,
-                                                 project_id=pid, company_id=cid))["rows"]
+            got_s = await asyncio.to_thread(_clash.structure_pass, by_track, open_page,
+                                            project_id=pid, company_id=cid)
+            structure = got_s["rows"]
+            clash_input = got_s["clash_input"]
         except Exception as e:
             logger.exception("plan structure %s failed: %r", pid, e)
             structure = [_structural.unavailable(e, datetime.now(timezone.utc), project_id=pid)]
+        # 3D MODEL, LEVEL REGISTRATIONS (lane MODEL, lib.plan_model3d), while
+        # the PDFs are still here: each level's architectural plan registered
+        # to the track's base plan by the one offset rule, one stored row per
+        # plan. The model itself is built from the stored rows at request time
+        # (GET .../plan-model3d). Own collection; a failure writes one marker
+        # row, never sinks the pass.
+        from lib import plan_model3d as _model3d
+        if progress is not None:
+            progress.server_stage("model3d")
+        try:
+            cid3 = next((p.get("company_id") for _t, ps in by_track for p in ps
+                         if p.get("company_id")), None)
+            model3d = await asyncio.to_thread(
+                _model3d.registration_rows, list(walls) + list(areas) + list(stacks) + list(structure),
+                open_page, project_id=pid, company_id=cid3)
+        except Exception as e:
+            logger.exception("plan model3d %s failed: %r", pid, e)
+            model3d = [_model3d.unavailable(e, datetime.now(timezone.utc), project_id=pid)]
+        # CLASH (lane CLASH, lib.plan_clash): plumbing against the frames just read, from the
+        # in-memory rows (the S->A residual is on the run's pairs, not on any stored row). Pairs
+        # are admitted only by printed title level (check_gated). Own collection; a failure
+        # writes nothing and never sinks the pass.
+        try:
+            if not clash_input:
+                raise RuntimeError("the structure step produced no rows: nothing to compare plumbing with")
+            clash_company = next((p.get("company_id") for _t, ps in by_track for p in ps
+                                  if p.get("company_id")), None)
+            clash_res = await asyncio.to_thread(
+                _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps])
+            clash_rows = _clash.pass_rows(clash_res, project_id=pid, company_id=clash_company,
+                                          now=datetime.now(timezone.utc))
+            clash_flags = clash_res["flags"]
+        except Exception as e:
+            logger.exception("plan clash %s failed: %r", pid, e)
+            clash_rows, clash_flags, clash_company = [], [], None
+            clash_failure = f"{type(e).__name__}: {str(e)[:200] or 'no detail'}"
     # one numbering across the tracks: a row is (page_id, ordinal), and every
     # track's rows of a mechanical sheet cite that sheet's page
     for i, r in enumerate(rows):
@@ -69283,6 +69324,10 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["areas_written"] = await _write_area_records(pid, areas)
     summary["walls_written"] = await _write_wall_records(pid, walls)
     summary["structure_written"] = await _write_structural_rows(pid, structure)
+    summary["model3d_written"] = await _write_model3d_rows(pid, model3d)
+    summary["clash_written"] = await _write_clash_rows(pid, clash_rows, failure=clash_failure,
+                                                        company_id=clash_company)
+    summary["clash_queued"] = await _queue_clash_flags(clash_company, pid, clash_flags)
     try:
         summary["set_questions"] = await _store_set_questions(
             pid, set_questions, opening_rows, actor or "system:glyph_pass")
@@ -69953,6 +69998,59 @@ async def _write_structural_rows(project_id: str, rows: List[dict]) -> int:
     return len(rows)
 
 
+async def _write_model3d_rows(project_id: str, rows: List[dict]) -> int:
+    """Replace the project's 3D-model registration rows with one pass's
+    (lib.plan_model3d.COLLECTION). WHOLE-PROJECT REPLACE, as the pass is. Own
+    collection: no plan record, search never returns them."""
+    from lib.plan_model3d import COLLECTION
+    pid = str(project_id)
+    await db[COLLECTION].delete_many({"project_id": pid})
+    if not rows:
+        return 0
+    now = datetime.now(timezone.utc)
+    await db[COLLECTION].insert_many([dict(r, project_id=pid, created_at=now) for r in rows])
+    return len(rows)
+
+
+async def _write_clash_rows(project_id: str, rows: List[dict], failure: Optional[str] = None,
+                            company_id: Any = None) -> int:
+    """Replace the project's clash list with one pass's (lib.plan_clash.COLLECTION), WHOLE-PROJECT,
+    which also clears any failure marker. A pass whose clash step failed or had no input passes no
+    rows and a `failure`: the earlier list stays stored, and ONE marker row (clash_failed: when, why)
+    makes the route say the list is out of date instead of "ready"."""
+    from lib import plan_clash as _clash
+    from lib.plan_clash import COLLECTION
+    pid = str(project_id)
+    now = datetime.now(timezone.utc)
+    if not rows:
+        if failure:
+            await db[COLLECTION].delete_many({"project_id": pid, "record_type": "clash_failed"})
+            await db[COLLECTION].insert_one(dict(_clash.failure_row(
+                failure, project_id=pid, company_id=company_id, now=now), created_at=now))
+        return 0
+    await db[COLLECTION].delete_many({"project_id": pid})
+    await db[COLLECTION].insert_many([dict(r, project_id=pid, ordinal=i, created_at=now)
+                                      for i, r in enumerate(rows)])
+    return len(rows)
+
+
+async def _queue_clash_flags(company_id: Any, project_id: str, flags: List[dict]) -> Optional[dict]:
+    """Each flag ("flag for engineer review") to the operator's review queue once. The item key is
+    (project, the pair, where), so a re-run finds the same items and adds none. Within-tolerance
+    items and drawing inconsistencies are not queued."""
+    if not flags or not company_id:
+        return None
+    from lib import plan_clash as _clash
+
+    async def add(doc):
+        return await _review_queue_add(doc)
+    try:
+        return await _clash.enqueue_flags(flags, company_id, project_id, add)
+    except Exception as e:
+        logger.warning("plan clash %s: queue failed: %r", project_id, e)
+        return None
+
+
 async def _area_evidence(project_id: str) -> List[dict]:
     """Every area row of the project's last glyph pass (lib.plan_areas):
     whole project, every track, like the located symbols - a floor filter on
@@ -69960,6 +70058,17 @@ async def _area_evidence(project_id: str) -> List[dict]:
     from lib.plan_areas import COLLECTION
     return await db[COLLECTION].find({"project_id": str(project_id)},
                                      {"_id": 0, "created_at": 0}).to_list(2000)
+
+
+async def _takeoff_pass_rows(project_id: str, collection: str) -> List[dict]:
+    """Every stored row of one operator pass (lib.plan_walls / plan_stacks /
+    plan_structural: each its own collection) for the takeoff export. Read
+    only; rows keep their `_id` as text so a wall row can be told apart."""
+    rows = await db[collection].find({"project_id": str(project_id)},
+                                     {"created_at": 0}).to_list(20000)
+    for r in rows:
+        r["_id"] = str(r.get("_id"))
+    return rows
 
 
 async def _legend_count_evidence(project_id: str) -> List[dict]:
@@ -87755,9 +87864,28 @@ async def amend_plan_set_question(project_id: str, question_id: str, body: PlanS
             "applies": "on the next glyph pass"}
 
 
+async def _takeoff_settings_inputs(project_id: str) -> dict:
+    """READ ONLY. What the takeoff's square-foot lines need besides the pass
+    rows: the project's confirmed plan settings (lib.plan_project_settings),
+    the floor-to-floor figures the set's own level table prints, and the
+    schedules' stored cells (for printed opening sizes)."""
+    from lib import plan_floor_to_floor as _f2f
+    pid = str(project_id)
+    proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
+    schedules = await db[PLAN_RECORDS].find(
+        {"project_id": pid, "tier": "schedule_cell"}, {"_id": 0, "embedding": 0}).to_list(2000)
+    level_in: list = []
+    try:
+        level_in = [float(x) for x in _f2f.stated_floor_to_floor(await _level_evidence(pid, False))]
+    except Exception:
+        logger.exception("takeoff level table read failed for %s", pid)
+    return {"plan_settings": (proj or {}).get("plan_settings"), "level_table_in": level_in,
+            "schedules": schedules}
+
+
 @api_router.get("/projects/{project_id}/takeoff.xlsx",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_admin_user)):
+async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_project_admin_user)):
     """THE TAKEOFF EXPORT (T5, lib/plan_takeoff_export.py): a per-trade Excel
     of every figure the plan gate binds, each line with its sheets, file and
     page, and drawing set; and a "Not verified - refused" sheet with every
@@ -87771,7 +87899,15 @@ async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_adm
     areas = await _area_evidence(pid)
     legend = await _legend_count_evidence(pid)
     lights = await _light_fixture_evidence(pid)
-    fids = set()
+    from lib import plan_takeoff_trades as _tt
+    from lib.plan_walls import COLLECTION as _WALLS
+    from lib.plan_stacks import COLLECTION as _STACKS
+    from lib.plan_structural import COLLECTION as _STRUCT
+    wall_rows = await _takeoff_pass_rows(pid, _WALLS)
+    stack_rows = await _takeoff_pass_rows(pid, _STACKS)
+    structure_rows = await _takeoff_pass_rows(pid, _STRUCT)
+    fids = set(_tt.file_ids(wall_rows, stack_rows, structure_rows))
+    settings_in = await _takeoff_settings_inputs(pid)
     for r in list(records) + list(areas) + list(legend) + list(lights):
         fids.add(r.get("file_id"))
         a = (r.get("payload") or {}).get("arch") if isinstance(r.get("payload"), dict) else None
@@ -87779,7 +87915,11 @@ async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_adm
             fids.add(a.get("file_id"))
     sources = await _plan_file_sources(pid, fids)
     takeoff = await asyncio.to_thread(_tx.build, records, areas, sources, legend,
-                                      light_rows=lights)
+                                      light_rows=lights, wall_rows=wall_rows,
+                                      stack_rows=stack_rows, structure_rows=structure_rows,
+                                      plan_settings=settings_in["plan_settings"],
+                                      level_table_in=settings_in["level_table_in"],
+                                      schedules=settings_in["schedules"])
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     company_id = (project or {}).get("company_id") or get_user_company_id(current_user)
     for ln in takeoff.refused:
@@ -87802,9 +87942,185 @@ async def get_project_takeoff_xlsx(project_id: str, current_user=Depends(get_adm
     )
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# THE 3D MODEL (lane MODEL, lib/plan_model3d.py)
+# ══════════════════════════════════════════════════════════════════════════
+#
+# One GLB per drawing track, built from the rows the glyph pass stored
+# (plan_walls, plan_structural, plan_stacks, plan_areas, plan_model3d) and the
+# level marks a section prints. READ-ONLY: nothing is written here and no PDF
+# is opened; the registrations the model stacks its levels with are the
+# glyph pass's model3d step (an operator action). Building is numpy over
+# about two thousand rows - well under a second - so it is built per request.
+
+async def _model3d_inputs(pid: str) -> dict:
+    """Every stored row the model reads, and each track's printed levels and
+    wall-height notes. Level marks are plan_floor_to_floor's, read the way a
+    question reads them (_level_evidence); the post-CO track reads them with
+    the owner's set included."""
+    from lib import plan_model3d as _m3
+    from lib.plan_areas import COLLECTION as AREAS
+    from lib.plan_stacks import COLLECTION as STACKS
+    from lib.plan_structural import COLLECTION as STRUCT
+    from lib.plan_walls import COLLECTION as WALLS
+    q = {"project_id": pid}
+    proj = {"embedding": 0}
+
+    async def rows(col, extra=None):
+        return await db[col].find({**q, **(extra or {})}, proj).to_list(20000)
+    walls, struct, stacks, areas = (await rows(WALLS), await rows(STRUCT), await rows(STACKS), await rows(AREAS))
+    regs = await rows(_m3.COLLECTION, {"record_type": _m3.RECORD_REGISTRATION})
+    for coll in (walls, struct, stacks, areas, regs):
+        for r in coll:
+            r["_id"] = str(r.get("_id"))
+    levels: Dict[str, Optional[dict]] = {}
+    for track in ("filed", "post_co"):
+        got = await _level_evidence(pid, False, (), owner_set=(track == "post_co"))
+        levels[track] = got[0] if got else None
+    heights: Dict[str, dict] = {}
+    try:
+        page_ids = await _current_record_page_ids(pid, retrieval=True, owner_set=True)
+        found = await db[PLAN_RECORDS].find(
+            {"project_id": pid, "page_id": {"$in": page_ids},
+             "quote": {"$regex": r"(WALL|PARTITION)S?\s+(HEIGHT|HT)|(HEIGHT|HT)\.?\s+OF\s+(ALL\s+)?(WALL|PARTITION)",
+                       "$options": "i"}},
+            {"_id": 0, "quote": 1, "sheet_number": 1, "file_name": 1}).to_list(2000)
+        printed = _m3.printed_wall_heights(found)
+        heights = {"filed": printed, "post_co": printed}
+    except Exception as e:
+        logger.warning("model3d wall-height notes unreadable for %s: %r", pid, e)
+    ftf = None
+    try:        # the project's confirmed floor-to-floor, wherever the settings are kept; unset when absent
+        from bson import ObjectId as _Oid
+        ftf = _m3.read_floor_to_floor(await db.projects.find_one({"_id": _Oid(pid)}, {"plan_settings": 1}))
+        if ftf is None:
+            ftf = _m3.read_floor_to_floor(await db["plan_settings"].find_one({"project_id": pid}))
+    except Exception as e:
+        logger.warning("model3d floor-to-floor setting unreadable for %s: %r", pid, e)
+    return {"walls": walls, "structure": struct, "stacks": stacks, "areas": areas,
+            "registrations": regs, "levels": levels, "wall_heights": heights, "floor_to_floor": ftf}
+
+
+async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
+    from lib import plan_model3d as _m3
+    inp = await _model3d_inputs(pid)
+    return await asyncio.to_thread(
+        _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
+        area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],
+        wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"))
+
+
+@api_router.get("/projects/{project_id}/plan-model3d",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_plan_model3d(project_id: str, current_user=Depends(get_project_admin_user)):
+    """The 3D model's contract: {status: ready|not_ready, reason, tracks:
+    [{track, label, url, elements: {kind: n}, refused: [{what, why}],
+    heights_basis}]}. A track the rows cannot support is named with its
+    reason, never drawn broken; not_ready when none can be."""
+    from lib import plan_model3d as _m3
+    pid = str(project_id)
+    models = await _model3d_build(pid)
+    return _m3.summary(models, pid)
+
+
+@api_router.get("/projects/{project_id}/plan-model3d/{track}.glb",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_plan_model3d_glb(project_id: str, track: str, current_user=Depends(get_project_admin_user)):
+    """One track's model file (glTF binary, feet, X east / Y up / Z south).
+    404 when the track has no model, and the reason says why."""
+    if track not in DRAWING_TRACKS:
+        raise HTTPException(status_code=404, detail="no such drawing track")
+    models = await _model3d_build(str(project_id))
+    m = models.get(track)
+    if not m or m["status"] != "ready" or not m.get("glb"):
+        raise HTTPException(status_code=404,
+                            detail=(m or {}).get("reason") or "no plan rows are stored for this track")
+    return Response(content=m["glb"], media_type="model/gltf-binary",
+                    headers={"Content-Disposition": f'inline; filename="model_{track}.glb"',
+                             "Cache-Control": "private, no-store"})
+
+async def _clash_payload(project_id: str) -> dict:
+    """The stored clash list as the route contract's JSON. Reads the pass's rows only."""
+    from lib import plan_clash as _clash
+    rows = await db[_clash.COLLECTION].find({"project_id": str(project_id)},
+                                            {"_id": 0, "created_at": 0}).to_list(20000)
+    return _clash.route_payload(rows)
+
+
+@api_router.get("/projects/{project_id}/plan-clash",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_plan_clash(project_id: str, current_user=Depends(get_project_admin_user)):
+    """Plumbing against the shear walls and braced frames, as a list FOR AN ENGINEER TO REVIEW
+    (lib/plan_clash.py; never pass or fail). Read-only on what the glyph pass stored: no drawing is
+    opened here. `status` is "not_ready" until a pass has stored the list. Every item names the
+    sheets, the overlap and the registration residual behind it; `not_checked` lists what was
+    refused and the standing limits."""
+    return await _clash_payload(project_id)
+
+
+@api_router.get("/projects/{project_id}/plan-clash.xlsx",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_admin_user)):
+    """The same list as a workbook (Items, Drawing inconsistencies, Not checked)."""
+    from lib import plan_clash as _clash
+    payload = await _clash_payload(project_id)
+    project = await db.projects.find_one({"_id": to_query_id(str(project_id))}, {"name": 1})
+    now = datetime.now(timezone.utc)
+    name = str((project or {}).get("name") or "project")
+    content = await asyncio.to_thread(_clash.xlsx_bytes, payload, project_name=name,
+                                      generated=now.strftime("%Y-%m-%d %H:%M UTC"))
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition":
+                 f'attachment; filename="Levelog_clash_{safe}_{now:%Y-%m-%d}.xlsx"'},
+    )
+
+
+class PlanSettingsBody(BaseModel):
+    """floor_to_floor_in: inches, or null to clear. Who and when are the
+    server's (the signed-in person and now), never the client's."""
+    floor_to_floor_in: Optional[float] = None
+
+
+@api_router.get("/projects/{project_id}/plan-settings",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_plan_settings(project_id: str, current_user=Depends(get_project_admin_user)):
+    """The project's confirmed plan settings: {floor_to_floor_in: number|null,
+    confirmed_by, confirmed_at, history: [...]}. Read only."""
+    from lib import plan_project_settings as _ps
+    proj = await db.projects.find_one({"_id": to_query_id(str(project_id))}, {"plan_settings": 1})
+    return _ps.current((proj or {}).get("plan_settings"))
+
+
+@api_router.put("/projects/{project_id}/plan-settings",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def put_project_plan_settings(project_id: str, body: PlanSettingsBody,
+                                    current_user=Depends(get_project_admin_user)):
+    """Confirm (or clear, with null) the floor-to-floor height. Same access as
+    takeoff.xlsx plus require_approved. 422 outside 6'-0".. 20'-0". The value it
+    replaces stays on `history`."""
+    from lib import plan_project_settings as _ps
+    pid = str(project_id)
+    who = str((current_user or {}).get("full_name") or (current_user or {}).get("name")
+              or (current_user or {}).get("email") or "")
+    if not who:
+        raise HTTPException(status_code=422, detail="the signed-in account has no name to confirm under")
+    proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
+    try:
+        doc = _ps.apply_floor_to_floor((proj or {}).get("plan_settings"), body.floor_to_floor_in,
+                                       by=who, at=datetime.now(timezone.utc).isoformat())
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await db.projects.update_one({"_id": to_query_id(pid)}, {"$set": {"plan_settings": doc}})
+    return _ps.current(doc)
+
+
+
 @api_router.get("/projects/{project_id}/plan-glyphs/status",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_admin_user)):
+async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_project_admin_user)):
     """Read-only: is a pass running here, when did the last one write, and is
     a re-index in flight that would make a new one refuse to start.
 
