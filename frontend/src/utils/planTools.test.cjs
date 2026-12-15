@@ -86,7 +86,7 @@ ok(cnt.flags === 4 && cnt.withinTolerance === 1, 'counts: unknown counted as a f
 ok(M.toCheckLine(8) === '8 to check' && M.toCheckLine(0) === 'Nothing to check', 'the count in plain words');
 
 // ── the words ────────────────────────────────────────────────────────────────
-ok(M.clashStatusLabel('flag') === 'Ask the engineer', 'flag wording');
+ok(M.clashStatusLabel('flag') === 'An engineer should look at this one', 'flag wording');
 ok(M.clashStatusLabel('within_tolerance') === 'Probably fine, check on site', 'within-margin wording');
 ok(M.levelLabel('FLOOR_2') === 'Floor 2' && M.levelLabel('MEZZANINE') === 'Mezzanine' && M.levelLabel('3') === 'Level 3'
   && M.levelLabel(null) === 'No level', 'level labels');

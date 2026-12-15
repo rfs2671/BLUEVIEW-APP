@@ -220,7 +220,7 @@ function BigCard({ icon, title, meaning, card, onPress, colors, open, busy, open
           <Text style={[styles.cardMeaning, { color: colors.text.secondary }]}>{meaning}</Text>
         </View>
       </View>
-      <View style={[styles.badge, { backgroundColor: tint, borderColor: colors.glass.border }]}>
+      <View style={[styles.badge, { backgroundColor: tint }]}>
         {card.tone === 'wait' || busy ? <ActivityIndicator size="small" color={colors.primary} />
           : <BadgeIcon tone={card.tone} colors={colors} />}
         <Text style={[styles.badgeText, styles.grow, { color: colors.text.primary }]}>
@@ -305,9 +305,9 @@ function ProblemRow({ item, colors }) {
       <Text style={[styles.problemLine, { color: colors.text.primary }]}>{meetsLine(item)}</Text>
       <Text style={[styles.small, { color: colors.text.secondary }]}>{whereWords(item)}</Text>
       <View style={styles.rowWrap}>
-        <View style={[styles.pill, { borderColor: flag ? colors.state.attention : colors.glass.border }]}>
-          {flag ? <AlertTriangle size={18} color={colors.state.attention} /> : <Info size={18} color={colors.text.secondary} />}
-          <Text style={[styles.pillText, { color: colors.text.primary }]}>{clashStatusLabel(item.status)}</Text>
+        <View style={styles.statement}>
+          {flag ? <AlertTriangle size={20} color={colors.state.attention} /> : <Info size={20} color={colors.text.secondary} />}
+          <Text style={[styles.statementText, { color: colors.text.primary }]}>{clashStatusLabel(item.status)}</Text>
         </View>
         {rows.length ? (
           <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button"
@@ -584,7 +584,7 @@ export default function ProjectPlanToolsScreen() {
                 : <Text style={[styles.jobName, text]}>This job</Text>}
             <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
             {!isOnline ? (
-              <View style={[styles.row, styles.offlineBar, { borderColor: colors.glass.border }]}>
+              <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
                 <CloudOff size={22} color={colors.text.primary} />
                 <Text style={[styles.body2, styles.grow, { color: colors.text.primary }]}>You are offline. Connect to the internet to see the newest.</Text>
               </View>
@@ -734,7 +734,7 @@ const styles = StyleSheet.create({
   label: { fontSize: 18, fontWeight: '700' },
   gap: { gap: spacing.sm },
   gap2: { gap: 2, marginBottom: spacing.sm },
-  offlineBar: { borderWidth: 2, borderRadius: 12, padding: spacing.sm, marginBottom: spacing.md, minHeight: 48 },
+  offlineBar: { borderRadius: 12, padding: spacing.sm, marginBottom: spacing.md, minHeight: 48 },
   switchBlock: { marginBottom: spacing.md, gap: spacing.xs },
   bigButton: {
     minHeight: 52, minWidth: 120, paddingHorizontal: spacing.lg, borderRadius: 14, borderWidth: 2,
@@ -757,8 +757,8 @@ const styles = StyleSheet.create({
   cardTitle: { fontSize: 22, fontWeight: '800' },
   cardMeaning: { fontSize: 16, lineHeight: 24, marginTop: 2 },
   badge: {
-    flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderWidth: 1, borderRadius: 12,
-    paddingHorizontal: spacing.md, paddingVertical: spacing.sm, minHeight: 52,
+    flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderRadius: 12,
+    paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, minHeight: 48,
   },
   badgeText: { fontSize: 18, fontWeight: '700', lineHeight: 26 },
   note: { fontSize: 16, lineHeight: 24 },
@@ -773,9 +773,9 @@ const styles = StyleSheet.create({
   floorHead: { fontSize: 20, fontWeight: '800', marginTop: spacing.md, marginBottom: 2 },
   problem: { borderTopWidth: 1, paddingTop: spacing.sm, paddingBottom: spacing.xs, gap: 4 },
   problemLine: { fontSize: 18, fontWeight: '700', lineHeight: 26 },
-  pill: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 2, borderRadius: 999,
-          paddingHorizontal: 12, minHeight: 48 },
-  pillText: { fontSize: 16, fontWeight: '700' },
+  // A statement, not a control: no border, no pill shape.
+  statement: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
+  statementText: { fontSize: 18, lineHeight: 26, flexShrink: 1 },
   cardDetails: { marginBottom: spacing.sm, paddingLeft: spacing.sm },
   detailsTap: { minHeight: 48, minWidth: 80, justifyContent: 'center', paddingHorizontal: spacing.sm },
   detailRows: { gap: 4, paddingBottom: spacing.sm },

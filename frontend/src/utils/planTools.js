@@ -198,7 +198,7 @@ export function madeOnIso(o) {
 // ── the words ────────────────────────────────────────────────────────────────
 
 export function clashStatusLabel(status) {
-  return status === CLASH_STATUS.withinTolerance ? 'Probably fine, check on site' : 'Ask the engineer';
+  return status === CLASH_STATUS.withinTolerance ? 'Probably fine, check on site' : 'An engineer should look at this one';
 }
 
 /** Words an app user should never read, swapped for plain ones in text the server wrote. */
