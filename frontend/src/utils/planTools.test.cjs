@@ -204,7 +204,7 @@ ok(M.madeOnLine('Model', mm.tracks[0].madeOn) === 'Model made on Dec 4, 2026' &&
 const ms = M.normalizeModel({ status: 'not_ready', reason: 'rebuild failed', made_at: '2026-01-01T00:00:00Z', tracks: [{ track: 'filed', url: '/old.glb' }] });
 ok(ms.status === 'not_ready' && ms.tracks.length === 0 && ms.madeOn === undefined && ms.reason === 'rebuild failed', 'a not_ready model never shows an old model');
 const scr = read('app/projects/[id]/plan-tools.jsx');
-ok(/Drawing inconsistencies \(not clashes\)/.test(scr) && /heightPart\.phase !== 'unavailable'/.test(scr), 'the screen has the inconsistencies title, and hides the height section on 404');
+ok(/Drawing inconsistencies \(not clashes\)/.test(scr) && /heightPart\.loadState !== 'unavailable'/.test(scr), 'the screen has the inconsistencies title, and hides the height section on 404');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
