@@ -62,16 +62,16 @@ export function legendRows(found) {
     for (const [kind, color] of found) {
       if (legendKey(kind) !== item.key || seen.has(kind)) continue;
       seen.add(kind);
-      if (used.has(item.label)) continue;
+      if (used.has(item.label)) { rows.find((r) => r.label === item.label).kinds.push(kind); continue; }
       used.add(item.label);
-      rows.push({ label: item.label, color });
+      rows.push({ label: item.label, color, kinds: [kind] });
     }
   }
   // A kind this list does not know is shown in its own words, never hidden.
   for (const [kind, color] of found) {
     if (seen.has(kind) || !legendKey(kind)) continue;
     const t = legendKey(kind);
-    rows.push({ label: t.charAt(0).toUpperCase() + t.slice(1), color });
+    rows.push({ label: t.charAt(0).toUpperCase() + t.slice(1), color, kinds: [kind] });
   }
   return rows;
 }
@@ -164,4 +164,11 @@ export function orderFloors(levels, elevation) {
   const usable = elevation && list.length > 1 && ys.every((y) => Number.isFinite(y)) && new Set(ys.map((y) => Math.round(y * 10))).size === list.length;
   if (!usable) return list.sort(rank);
   return list.sort((a, b) => elevation.get(a) - elevation.get(b) || rank(a, b));
+}
+
+/** What a tapped legend row says: "Posts: 45 on the 2nd floor." / "... in the whole building." */
+export function legendNote(label, count, level) {
+  const name = String(label).replace(/\s*\(.*\)\s*$/, '');
+  const where = level == null ? 'in the whole building' : `on the ${floorName(level).toLowerCase() === 'roof' ? 'roof' : floorName(level).replace(/^./, (c) => c.toLowerCase())}`;
+  return count > 0 ? `${name}: ${count} ${where}.` : `${name}: none ${where}.`;
 }
