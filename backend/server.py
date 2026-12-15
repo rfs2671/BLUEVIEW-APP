@@ -70540,10 +70540,11 @@ async def _index_single_page(
             spec_fields.update(plan_text.fields_from_layout(
                 layout, boilerplate, tag_vocab or plan_text.SEED_TAGS))
             _spec_title = plan_text.title_region(layout)
-            spec_fields["sheet_number"], _ = plan_text.validate_sheet_number(
+            spec_fields["sheet_number"], _ = plan_text.validate_sheet_number_checked(
                 None, plan_text.sheet_ids(_spec_title),
                 plan_text.sheet_ids(layout.get("text") or ""),
-                drawing_index, plan_text.sheet_position(_spec_title), _spec_title)
+                drawing_index, plan_text.sheet_position(_spec_title), _spec_title,
+                strict=bool(layout.get("origin")))
             spec_fields["sheet_position"] = list(
                 plan_text.sheet_position(_spec_title) or ()) or None
             heading_text = plan_text.headings(layout)
