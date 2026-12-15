@@ -283,10 +283,31 @@ tr { break-inside: avoid; }
 td.n, th.n { text-align: right; white-space: nowrap; }
 .no { color: #8a1c1c; font-weight: bold; }
 .yes { color: #1d5e2a; }
+.gap { color: #8a1c1c; font-weight: bold; margin: 0.6mm 0 0 0; font-size: 9pt; }
 .small { font-size: 8.5pt; color: #444; margin: 1.5mm 0 0 0; }
 .pb { break-before: page; }
 ul { margin: 1mm 0 0 5mm; padding: 0; } li { margin: 0 0 0.4mm 0; }
 """
+
+
+def trades_for(p: Plain, k: str) -> List[str]:
+    """Every trade that has a row or a not-checked item in set k, in page order."""
+    have = {r.trade for r in p.rows if r.set_key == k} | {n.trade for n in p.not_checked if n.set_key == k}
+    order = list(TRADE_NAME.values())
+    return sorted(have, key=lambda t: order.index(t) if t in order else 99)
+
+
+def trade_heading(trade: str) -> str:
+    return "Walls (typed walls only)" if trade == TRADE_NAME["Walls"] else trade
+
+
+def not_in_totals(p: Plain, k: str, trade: str):
+    """(N, the red line) for the not-checked items of one trade in one set, or None. The counts
+    are the ones in the Not checked list, grouped the same way."""
+    ns = [n for n in p.not_checked if n.set_key == k and n.trade == trade]
+    if not ns:
+        return None
+    return sum(n.count for n in ns), "Not in these totals: " + "; ".join(f"{n.count} x {n.what}" for n in ns)
 
 
 def _fmt(q) -> str:
@@ -313,17 +334,19 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
            f"<b>Drawings:</b> {e(' and '.join(SET_NAME[k] for k in sets) or '-')}</p>"]
     for si, k in enumerate(sets):
         out.append(f"<h2>{e(SET_NAME[k])}</h2>")
-        for tname in OrderedDict.fromkeys(r.trade for r in p.rows if r.set_key == k):
+        for tname in trades_for(p, k):
             trs = [r for r in p.rows if r.set_key == k and r.trade == tname]
 
             def chk(r):
                 return "<span class='yes'>Yes</span>" if r.checked else f"<span class='no'>{e(r.checked_text)}</span>"
-            if len(trs) > 10:           # long lists go two side by side to keep the page short
+            if not trs:
+                out.append(f"<h3>{e(trade_heading(tname))}</h3>")
+            elif len(trs) > 10:           # long lists go two side by side to keep the page short
                 half = (len(trs) + 1) // 2
-                out.append(f"<h3>{e(tname)}</h3><table><colgroup><col style='width:33%'><col style='width:12%'><col style='width:5%'>"
-                           "<col style='width:33%'><col style='width:12%'><col style='width:5%'></colgroup>"
-                           "<tr><th width='33%'>Item</th><th width='12%' class='n'>How many</th><th width='5%'>Checked?</th>"
-                           "<th width='33%' class='g'>Item</th><th width='12%' class='n'>How many</th><th width='5%'>Checked?</th></tr>")
+                out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:31%'><col style='width:12%'><col style='width:7%'>"
+                           "<col style='width:31%'><col style='width:12%'><col style='width:7%'></colgroup>"
+                           "<tr><th width='31%'>Item</th><th width='12%' class='n'>How many</th><th width='7%'>Each one checked?</th>"
+                           "<th width='31%' class='g'>Item</th><th width='12%' class='n'>How many</th><th width='7%'>Each one checked?</th></tr>")
                 for i in range(half):
                     cells = ""
                     for j, r in enumerate((trs[i], trs[i + half] if i + half < len(trs) else None)):
@@ -332,11 +355,15 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                                   if r else f"<td class='{g.strip()}'></td><td></td><td></td>")
                     out.append(f"<tr>{cells}</tr>")
             else:
-                out.append(f"<h3>{e(tname)}</h3><table><colgroup><col style='width:52%'><col style='width:11%'><col style='width:7%'>"
-                           "<col style='width:30%'></colgroup><tr><th width='52%'>Item</th><th width='11%' class='n'>How many</th><th width='7%'>Unit</th><th width='30%'>Checked?</th></tr>")
+                out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:52%'><col style='width:11%'><col style='width:7%'>"
+                           "<col style='width:30%'></colgroup><tr><th width='52%'>Item</th><th width='11%' class='n'>How many</th><th width='7%'>Unit</th><th width='30%'>Each one checked?</th></tr>")
                 for r in trs:
                     out.append(f"<tr><td class='i'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)}</td><td>{e(r.unit)}</td><td>{chk(r)}</td></tr>")
-            out.append("</table>")
+            if trs:
+                out.append("</table>")
+            nit = not_in_totals(p, k, tname)
+            if nit:
+                out.append(f"<p class='gap'>{e(nit[1])}</p>")
     out.append(f"<p class='small'>{e(FOOTNOTE)}</p>")
     out.append("<h1 class='pb'>By floor</h1>")
     for k in sets:

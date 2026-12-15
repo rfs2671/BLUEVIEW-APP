@@ -675,15 +675,20 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     for k in sets:
         ws.append([])
         banner(ws, _pl.SET_NAME[k])
-        for tname in dict.fromkeys(r.trade for r in p.rows if r.set_key == k):
-            ws.append([tname])
+        for tname in _pl.trades_for(p, k):
+            ws.append([_pl.trade_heading(tname)])
             ws.cell(row=ws.max_row, column=1).font = Font(bold=True, italic=True)
-            head(ws, ["Item", "How many", "Unit", "Checked?"])
-            for r in p.rows:
-                if r.set_key == k and r.trade == tname:
-                    ws.append([r.what, r.qty, r.unit, r.checked_text])
-                    if not r.checked:
-                        ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")
+            trs = [r for r in p.rows if r.set_key == k and r.trade == tname]
+            if trs:
+                head(ws, ["Item", "How many", "Unit", "Each one checked?"])
+            for r in trs:
+                ws.append([r.what, r.qty, r.unit, r.checked_text])
+                if not r.checked:
+                    ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")
+            nit = _pl.not_in_totals(p, k, tname)
+            if nit:
+                ws.append([nit[1]])
+                ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="8A1C1C")
     ws.append([])
     ws.append([_pl.FOOTNOTE])
     ws.cell(row=ws.max_row, column=1).font = Font(size=9, color="444444")

@@ -193,7 +193,7 @@ def test_the_first_sheet_has_four_columns_the_set_and_no_floor_height_line():
     assert "588 Boyland" in flat and "2026-12-15" in flat
     assert "Floor height" not in flat and "given by" not in flat and "passed in" not in flat
     assert "Latest drawings" in flat and "City-filed drawings" in flat
-    assert ["Item", "How many", "Unit", "Checked?"] in [list(r[:4]) for r in rows]
+    assert ["Item", "How many", "Unit", "Each one checked?"] in [list(r[:4]) for r in rows]
     units = {r[2] for r in rows if isinstance(r[1], (int, float))}
     assert units <= {"each", "LF", "SF"}
     checks = {r[3] for r in rows if isinstance(r[1], (int, float))}
@@ -404,3 +404,52 @@ def test_the_engineers_labels_get_the_plain_kind_in_front():
     assert C.plain_label("P-201.00 sanitary pipe") == "Sanitary pipe (drawing P-201.00)"
     assert C.plain_label("P-204.00 stacks") == "Pipe stacks (drawing P-204.00)"
     assert C.plain_label("Pipe CW-2") == "Pipe CW-2"          # kind unknown: left as it is
+
+
+def _red_lines_by_trade(ws):
+    """{(set, trade): N} read from the sheet: each line sits under its trade heading."""
+    names = {v: k for k, v in PL.SET_NAME.items()}
+    out, cur_set, cur_trade = {}, None, None
+    for r in ws.iter_rows(values_only=True):
+        a = r[0]
+        if a in names:
+            cur_set = names[a]
+        elif a and all(c is None for c in r[1:]) and not str(a).startswith(("Not in these totals", "Counts are")):
+            cur_trade = str(a).replace(" (typed walls only)", "")
+        elif a and str(a).startswith("Not in these totals: "):
+            out[(cur_set, cur_trade)] = sum(int(m) for m in re.findall(r"(?:^|; |: )(\d+) x ", a))
+    return out
+
+
+def test_every_trade_with_unchecked_items_says_so_under_its_heading_with_the_same_count():
+    """Page 1 must not under-count silently: N not-checked items means N is on the red line."""
+    t = _takeoff()
+    p = PL.plain(t, t.height)
+    want = {}
+    for n in p.not_checked:
+        want[(n.set_key, n.trade)] = want.get((n.set_key, n.trade), 0) + n.count
+    assert want and any(tr == "Walls" for _s, tr in want)
+    wb = _wb(t)
+    assert _red_lines_by_trade(wb[X.PLAIN_SHEET]) == want
+    html = PL.html(p, project_name="x", generated="d")
+    for (k, tr), n in want.items():
+        assert PL.not_in_totals(p, k, tr)[0] == n
+        assert f"Not in these totals: " in html
+    assert html.count("class='gap'") == len(want)
+    assert "Walls (typed walls only)" in html and "Each one checked?" in html
+
+
+def test_the_red_line_check_fails_when_a_line_is_removed():
+    """CONTROL: delete one red line from the sheet and the comparison is seen."""
+    t = _takeoff()
+    p = PL.plain(t, t.height)
+    want = {}
+    for n in p.not_checked:
+        want[(n.set_key, n.trade)] = want.get((n.set_key, n.trade), 0) + n.count
+    wb = _wb(t)
+    ws = wb[X.PLAIN_SHEET]
+    for r in ws.iter_rows():
+        if r[0].value and str(r[0].value).startswith("Not in these totals: "):
+            r[0].value = None
+            break
+    assert _red_lines_by_trade(ws) != want
