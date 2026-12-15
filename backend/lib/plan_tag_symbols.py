@@ -137,7 +137,62 @@ def shape_of(items, rect) -> Optional[str]:
     rs = [math.hypot((x - cx) / (w / 2), (y - cy) / (h / 2)) for x, y in pts]
     mean = sum(rs) / len(rs)
     spread = (max(rs) - min(rs)) / mean if mean else 1.0
-    return "circle" if spread < 0.085 else "hexagon"
+    if spread < 0.085:
+        return "circle"
+    # NOT A HEXAGON UNLESS IT HAS CORNERS. A rounded box (a stadium: two flat
+    # sides and two half-round ends, Baily's door tags) fills 0.85-0.9 of its
+    # box too and used to be called a hexagon. A hexagon turns sharply at
+    # about six points; a rounded box turns gently all the way round. Anything
+    # between those (one to three sharp turns, or a ragged outline) is not
+    # classed at all: a shape in doubt is never counted.
+    corners = _sharp_corners(pts, 0.15 * min(w, h))
+    if corners == 0:
+        return "rect"
+    return "hexagon" if 5 <= corners <= 7 else None
+
+
+def _sharp_corners(pts, window: float) -> int:
+    """How many distinct places the closed outline turns by 35 degrees or more,
+    the direction taken over `window` points of arc length either side so a
+    curve drawn as many short lines does not read as a corner."""
+    n = len(pts)
+    seg = [math.dist(pts[i], pts[(i + 1) % n]) for i in range(n)]
+    per = sum(seg)
+    if per <= 0 or n < 4:
+        return 0
+
+    def walk(i, step):
+        d, j = 0.0, i
+        for _ in range(n):
+            k = (j + step) % n
+            d += seg[j] if step > 0 else seg[k]
+            j = k
+            if d >= window:
+                break
+        return pts[j]
+    flags = []
+    for i in range(n):
+        a, b = walk(i, -1), walk(i, 1)
+        v1 = (pts[i][0] - a[0], pts[i][1] - a[1])
+        v2 = (b[0] - pts[i][0], b[1] - pts[i][1])
+        n1, n2 = math.hypot(*v1), math.hypot(*v2)
+        if n1 == 0 or n2 == 0:
+            flags.append(False)
+            continue
+        c = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)))
+        flags.append(math.degrees(math.acos(c)) >= 35.0)
+    # flagged vertices closer than `window` along the outline are one corner
+    pos, acc = [], 0.0
+    for i in range(n):
+        pos.append(acc)
+        acc += seg[i]
+    hits = [pos[i] for i in range(n) if flags[i]]
+    if not hits:
+        return 0
+    corners = 1 + sum(1 for a, b in zip(hits, hits[1:]) if b - a > window)
+    if len(hits) > 1 and corners > 1 and (hits[0] + per - hits[-1]) <= window:
+        corners -= 1                                    # the last and the first are one
+    return corners
 
 
 # ── outlines with a label ────────────────────────────────────────────────────
@@ -288,7 +343,7 @@ def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
         if not ends:
             continue
         k = len(pieces)
-        pieces.append({"r": r, "ends": ends, "pts": pts})
+        pieces.append({"r": r, "ends": ends, "pts": pts, "n": len(d["items"])})
         for ix in range(int(r[0] // 20), int(r[2] // 20) + 1):
             for iy in range(int(r[1] // 20), int(r[3] // 20) + 1):
                 grid.setdefault((ix, iy), []).append(k)
@@ -317,6 +372,18 @@ def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
         for k in near:
             comps.setdefault(find(k), []).append(k)
         for ks in comps.values():
+            if len(ks) < 2:
+                continue
+            # a lone line with a loose end (a dimension tick, a leader) is not
+            # part of the ring: left in, it stretches the outline and a
+            # rounded box reads as a hexagon
+            def _loose(k):
+                pc = pieces[k]
+                if pc["n"] != 1:
+                    return False
+                return any(not any(math.dist(e, f) <= 0.5 for j in ks if j != k
+                                   for f in pieces[j]["ends"]) for e in pc["ends"])
+            ks = [k for k in ks if not _loose(k)]
             if len(ks) < 2:
                 continue
             rs = [pieces[k]["r"] for k in ks]

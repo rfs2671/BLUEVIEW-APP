@@ -93,6 +93,14 @@ KIND = "opening"
 #: decided is READ, its rows marked with its question (lib.plan_set_questions).
 OPENING_VERSION = 2
 
+#: ROY'S RULING 2026-12-14 ("1 yes"): on plans with no door/window layers, a
+#: count of proven tag symbols is CONFIRMED for the takeoff - the number is
+#: proven from the drawing - while PLACEMENT stays refused (which apartment, and
+#: where, is not proven). One flag so a later ruling can flip it: False makes the
+#: rows read "counted, not confirmed" and the takeoff must not total them.
+LAYERLESS_COUNT_CONFIRMED = True
+COUNT_CONFIRMED_NOTE = "count confirmed; placement not proven"
+
 #: a schedule of doors or windows, by its printed name
 SCHEDULE_NAME = re.compile(r"\b(DOOR|WINDOW)S?\b.*\bSCHEDULE\b", re.I)
 #: the opening-tag layers: NCS A-DOOR-IDEN / A-WINDOW-IDEN, xref-prefixed
@@ -160,6 +168,9 @@ def _other_forms(name: str, s: Dict[str, Any], tags: List[str]) -> Dict[str, Any
         return {"tags": marks, "form": s["form"], "proof": True, "qty": s.get("qty") or {},
                 "numeric": [], "why_not": None if marks else "no mark on the sheet",
                 "shapes": dict(s.get("shapes") or {})}
+    why_no = psm.may_infer(name, s.get("tier"))
+    if why_no:
+        return {"tags": [], "form": None, "proof": False, "qty": {}, "numeric": [], "why_not": why_no}
     read = psm.read_table(name, s.get("columns") or [], s.get("rows") or [], numeric_ok=True)
     if not read["marks"]:
         return {"tags": [], "form": None, "proof": False, "qty": {}, "numeric": [],
@@ -475,12 +486,13 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
             continue
         if mine.get(t) != s["shape"]:
             continue
-        how = (f"counted from its {s['shape']} tag symbol: this PDF draws no door/window layers, "
-               f"so the opening itself is not drawn separately; placement not proven")
+        how = (f"{COUNT_CONFIRMED_NOTE if LAYERLESS_COUNT_CONFIRMED else 'counted, not confirmed; placement not proven'}: counted from its {s['shape']} tag symbol (this PDF draws "
+               f"no door/window layers, so the opening itself is not drawn separately)")
         recs[fam].append({"label_at": (s["x"], s["y"]), "label_box": tuple(s["box"]),
                           "label_text": t, "symbol_at": (s["x"], s["y"]),
                           "symbol_bbox": tuple(s["box"]), "at_arch": None, "tag": t, "unit": None,
-                          "glyph_status": ptal.RESOLVED, "placement": "refused",
+                          "glyph_status": (ptal.RESOLVED if LAYERLESS_COUNT_CONFIRMED else ptal.UNREAD),
+                          "placement": "refused", "count_confirmed": LAYERLESS_COUNT_CONFIRMED, "count_basis": "tag_symbol",
                           "how": how, "reason": f"{why}; {how}"})
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
             "tag_symbols": True}
@@ -989,8 +1001,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                            "track": track,
                            "detail": f"{a_sheet} ({track} set): doors and windows are counted from "
                                      f"their tag symbols - this PDF draws no door/window layers. "
-                                     f"An opening with no tag is not seen, and no row is placed "
-                                     f"in an apartment"})
+                                     f"{COUNT_CONFIRMED_NOTE}. An opening with no tag is not "
+                                     f"seen, and no row is placed in an apartment"})
         floor.update(legend=len(got["legend"]), untagged=got["untagged"],
                      orphans=[t["text"] for t in got["orphans"]])
         if got["unreadable"]:

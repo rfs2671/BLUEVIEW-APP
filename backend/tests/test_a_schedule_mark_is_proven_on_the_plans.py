@@ -105,6 +105,68 @@ class FakePage:
         return self
 
 
+def _stadium_pieces(cx, cy, w=18.8, h=8.1, tick=True):
+    """Baily's door tag as its PDF draws it: two flat sides, two end caps of
+    eight short lines each, and (when `tick`) a dimension tick that touches the
+    ring at one end only"""
+    import math
+    r = h / 2
+    L, R = cx - w / 2 + r, cx + w / 2 - r
+    top, bot = cy - r, cy + r
+
+    def seg(a, b):
+        return {"items": [("l", a, b)], "layer": "", "colour": (0, 0, 0),
+                "rect": (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))}
+
+    def cap(ox, sign):
+        pts = [(ox + sign * r * math.sin(math.pi * k / 8), cy - r * math.cos(math.pi * k / 8)) for k in range(9)]
+        items = [("l", pts[i], pts[i + 1]) for i in range(8)]
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        return {"items": items, "layer": "", "colour": (0, 0, 0), "rect": (min(xs), min(ys), max(xs), max(ys))}
+    out = [seg((L, top), (R, top)), seg((L, bot), (R, bot)), cap(R, 1), cap(L, -1)]
+    if tick:
+        out.append(seg((cx + 3, top), (cx + 3, top - 3.5)))
+    return out
+
+
+class RoundedBoxIsNotAHexagon(unittest.TestCase):
+    """S36 on Baily's 2nd floor plan: a rounded door tag was classed a hexagon,
+    so the schedule's own shape (rect) did not match and the count came up short"""
+
+    def _classed(self, tick):
+        pg = FakePage()
+        pg.drawings += _stadium_pieces(100, 100, tick=tick)
+        pg.word("S36", 100, 100)
+        return [(s["text"], s["shape"]) for s in T.tag_symbols(pg)["symbols"]]
+
+    def test_a_rounded_box_is_a_rect_with_or_without_a_stray_tick(self):
+        self.assertEqual(self._classed(False), [("S36", "rect")])
+        self.assertEqual(self._classed(True), [("S36", "rect")])
+
+
+class InferenceNeedsASchedule(unittest.TestCase):
+    """588's code tables, legend and light-fixture lists have a first column of
+    short labels; read as marks they made families (M, B, R-2; S, EX, D, P)
+    that the old reading never made and the glyph pass would then count"""
+
+    COLS = [{"header": "", "role": None}, {"header": "DESCRIPTION", "role": None}]
+    ROWS = [["M", "x"], ["B", "y"], ["R-2", "z"]]
+
+    def _fams(self, name, tier):
+        from lib import plan_glyph_pass as G
+        return G.families([{"name": name, "columns": self.COLS, "rows": self.ROWS, "tier": tier,
+                            "sheet_number": "GN-001.00"}])[name]
+
+    def test_a_code_table_a_legend_and_an_ocr_grid_are_not_inferred_from(self):
+        for name, tier in (("TABLE 504.3 ALLOWABLE BUILDING HEIGHT", "schedule_cell"), ("LEGEND", "schedule_cell"),
+                           ("DIFFUSER & REGISTER SCHEDULE", "ocr_grid_cell"),
+                           ("SECOND FLOOR COMMON SPACE TYPE & LIGHT FIXTURES", "schedule_cell")):
+            self.assertEqual(self._fams(name, tier)["tags"], [], name)
+
+    def test_an_equipment_schedule_with_an_unheaded_column_is_still_read(self):
+        self.assertEqual(self._fams("PUMP SCHEDULE", "schedule_cell")["tags"], ["M", "B", "R-2"])
+
+
 class Marks(unittest.TestCase):
     def test_a_header_the_original_reading_does_not_know(self):
         """Baily's ERV schedule: TAG NO."""

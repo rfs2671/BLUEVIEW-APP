@@ -194,6 +194,32 @@ def _take_column(rows: Sequence[Sequence[Any]], col: int, *, header_is_blank: bo
 
 # ── forms of a schedule table ────────────────────────────────────────────────
 
+#: A TABLE THAT IS NOT A SCHEDULE OF MARKED THINGS. The forms below INFER
+#: marks from cells (the original reading never did), so they are tried only on
+#: a schedule that could list marked equipment or openings: not a code table
+#: (occupancy classes M, B, R-2 head TABLE 504.3), a legend, an abbreviation
+#: list or a notes block, and not a light-fixture list (lib.plan_light_fixtures
+#: counts those with its own proof - reading them here would count them twice).
+#: A schedule whose cells were OCR'd is not inferred from either: one wrong
+#: letter makes a different mark.
+_NOT_A_MARK_SCHEDULE = re.compile(
+    r"\b(?:table|legend|abbreviations?|notes?|symbols?\s+list|code|calculations?|"
+    r"light(?:ing)?\s+fixtures?|fixtures?\s+schedule|luminaires?)\b", re.I)
+_OCR_TIERS = ("ocr_grid_cell", "ocr")
+
+
+def may_infer(name: str, tier: Optional[str]) -> Optional[str]:
+    """None when the marks of this schedule may be inferred from its cells,
+    else the reason they may not."""
+    if tier and str(tier).startswith(_OCR_TIERS):
+        return f"its cells were OCR'd ({tier}), so marks are not inferred from them"
+    m = _NOT_A_MARK_SCHEDULE.search(_clean(name))
+    if m:
+        return f"{_clean(name)!r} is not a schedule of marked equipment or openings ({m.group(0).lower()})"
+    return None
+
+
+
 def read_table(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]],
                *, numeric_ok: bool = False) -> MarkRead:
     """The marks of one schedule record, in the forms offices draw them.
