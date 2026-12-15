@@ -76,6 +76,7 @@ import logging
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from lib import plan_door_symbols as pds
 from lib import plan_emit as emit
 from lib import plan_symbols as psym
 from lib import plan_tally as ptal
@@ -167,6 +168,10 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         out[name] = {"tags": tags, "corroborations": {}, "tier": s.get("tier"),
                      "sheet": s.get("sheet_number") or s.get("sheet"),
                      "kind": schedule_kind(name)}
+        if out[name]["kind"] == "door":
+            # the widths this schedule PRINTS per type (None where it prints
+            # none): only for reading a door symbol no tag names (ruling 137)
+            out[name]["widths"] = pds.schedule_widths(s, tags)
     owners: Dict[str, List[str]] = {}
     for name, f in out.items():
         for t in f["tags"]:
@@ -324,8 +329,25 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
                               placement=("refused" if not unit else "placed-non-unit"
                                          if unit.startswith("non-unit:") else "placed"),
                               how=how, reason=None if unit else how))
-    # AN UNTAGGED SYMBOL: one unread row in every family of its kind
+    # AN UNTAGGED SYMBOL: one unread row in every family of its kind, unless
+    # what the symbol itself prints names exactly ONE schedule type (ruling
+    # 137): then it is that type's door, read from the drawing, never from a tag
     for u in untagged:
+        if u["kind"] == "door":
+            got = _read_untagged_door(page, objs, u, fams)
+            u["read"] = got
+            if got["type"]:
+                fam = family_of[got["type"]]
+                recs[fam].append({"tag": got["type"], "unit": None, "glyph_status": ptal.RESOLVED,
+                                  "placement": "refused" if units is None else None,
+                                  "how": "type read from the symbol: " + got["why"],
+                                  "reason": None if units is not None else (unplaced_reason or
+                                                                          "refused: no membership map"),
+                                  "label_at": None, "label_box": None, "label_text": "",
+                                  "symbol_at": ((u["box"][0] + u["box"][2]) / 2,
+                                                (u["box"][1] + u["box"][3]) / 2),
+                                  "symbol_bbox": tuple(u["box"]), "at_arch": None})
+                continue
         for n, f in fams.items():
             if f["kind"] == u["kind"] and f["tags"]:
                 recs[n].append({"tag": None, "unit": None, "glyph_status": ptal.UNREAD,
@@ -338,6 +360,33 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
                                 "symbol_bbox": tuple(u["box"]), "at_arch": None})
     return {"records": recs, "orphans": orphans, "legend": legend,
             "untagged": untagged, "unreadable": unreadable}
+
+
+def _read_untagged_door(page, objs, u, fams) -> Dict[str, Any]:
+    """What a door symbol no tag names prints, and the one type it names
+    (None unless exactly one candidate is left): {"type", "candidates",
+    "why", "leaf"}. The scale is the symbol's own viewport's, VERIFIED and
+    printed (lib.plan_scale), else none."""
+    from lib import plan_scale
+    widths: Dict[str, Optional[float]] = {}
+    for f in fams.values():
+        if f["kind"] == "door":
+            widths.update(f.get("widths") or {t: None for t in f["tags"]})
+    box = u["box"]
+    leaf = pds.read_symbol([o for o in objs if o["kind"] == "door"], box)
+    ppi = None
+    try:
+        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        for v in plan_scale.read_sheet(page).viewports:
+            b = getattr(v, "bbox", None)
+            if (v.verified and v.pt_per_in and not v.borrowed and not getattr(v, "recorded", None)
+                    and b and b[0] <= cx <= b[2] and b[1] <= cy <= b[3]):
+                ppi = v.pt_per_in
+                break
+    except Exception as e:  # a scale that cannot be read is no scale
+        log.warning("door symbol scale unreadable: %r", e)
+    typ, keep, why = pds.unique_type(leaf, ppi, widths)
+    return {"type": typ, "candidates": keep, "why": why, "leaf": leaf}
 
 
 def removal_layer_tags(page, fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
