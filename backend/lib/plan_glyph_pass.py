@@ -65,9 +65,12 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         if tags:
             tags = psm.expand_tags(tags)
         else:
-            read = psm.read_table(name, s.get("columns") or [], s.get("rows") or [])
-            tags, form, qty = read["marks"], read["form"], read.get("qty") or {}
-            why_not = None if tags else read["why_not"]
+            if psm.may_infer(name, s.get("tier")):
+                pass                    # not a schedule to infer marks from: read as before
+            else:
+                read = psm.read_table(name, s.get("columns") or [], s.get("rows") or [])
+                tags, form, qty = read["marks"], read["form"], read.get("qty") or {}
+                why_not = None if tags else read["why_not"]
         out[name] = {"tags": tags, "corroborations": corr, "tier": s.get("tier"),
                      "sheet": s.get("sheet_number") or s.get("sheet"),
                      "form": form, "why_not": why_not, "qty": qty}
