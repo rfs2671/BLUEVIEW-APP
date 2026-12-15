@@ -3,7 +3,9 @@
 Today one: `floor_to_floor_in`, the height from one finished floor to the next,
 in inches, confirmed by a named person on a date. It is NOT a clear ceiling
 height (the slab and the ceiling build-up lie between them) and no drawing
-proves it; the takeoff labels every square foot it makes from it that way.
+proves it. The takeoff NEVER makes a quantity from it (Roy, 2026-12-15: wall square
+feet come from the ceiling height on the drawings, not the floor-to-floor); it is
+kept for the record and for placing floors in the 3D model.
 
 The stored shape (a `plan_settings` field on the project document):
 

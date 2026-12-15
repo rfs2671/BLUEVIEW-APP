@@ -1577,14 +1577,85 @@ def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
             "not_checked": out_nc}
 
 
+ACTION_ENGINEER = "Ask the engineer"
+ACTION_SITE = "Probably fine, check on site"
+
+
+def plain_label(label: Any) -> str:
+    """The engineers' label with its plain kind in front, where the kind is known:
+    'SW 3 braced frame' -> 'Braced frame SW 3'; 'P-201.00 sanitary pipe' -> 'Sanitary pipe (drawing P-201.00)'."""
+    t = str(label or "").strip()
+    m = re.fullmatch(r"(?P<sheet>[A-Z]-\d+(?:\.\d+)?(?:, [A-Z]-\d+(?:\.\d+)?)*) (?P<what>.+?) pipe", t)
+    if m:
+        return f"{m.group('what').capitalize()} pipe (drawing {m.group('sheet')})"
+    m = re.fullmatch(r"(?P<sheet>[A-Z]-\d+(?:\.\d+)?) stacks", t)
+    if m:
+        return f"Pipe stacks (drawing {m.group('sheet')})"
+    for kind, rx in (("Braced frame", r"(?P<id>.*?)\s*braced frame(?P<rest>.*)"),
+                     ("Shear wall", r"(?P<id>.*?)\s*shear wall(?P<rest>.*)")):
+        m = re.fullmatch(rx, t, re.I)
+        if m:
+            rest = m.group("rest").strip()
+            rest = rest.replace("hold-down zone (end posts)", "(end posts: hold-down zone)")
+            return " ".join(x for x in (kind, m.group("id").strip(), rest) if x)
+    return t
+
+
+def plain_items(payload: Dict[str, Any]) -> List[tuple]:
+    """(set key, Floor, What meets what, Where, What to do) per item: plain words
+    only; the numbers stay on the detail sheets."""
+    from lib.plan_takeoff_plain import which_set
+    out = []
+    for it in payload.get("items") or []:
+        where = re.sub(r"\s*\((?:filed|post_co|[^)]*set[^)]*)\)\s*$", "", str(it.get("where") or ""))
+        out.append((which_set(it.get("track")), str(it.get("level") or ""),
+                    f"{plain_label(it.get('a'))} meets {plain_label(it.get('b'))}", where,
+                    ACTION_SITE if it.get("status") == STATUS_WITHIN else ACTION_ENGINEER))
+    return out
+
+
+def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str) -> None:
+    from openpyxl.styles import Font, PatternFill
+    from lib.plan_takeoff_plain import SET_NAME, SET_ORDER
+    ws.title = "Problems to check"
+    items = plain_items(payload)
+    sets = [k for k in SET_ORDER if any(i[0] == k for i in items)]
+    ws.append(["Problems to check"])
+    ws["A1"].font = Font(bold=True, size=16)
+    ws.append(["Project", project_name or "-"])
+    ws.append(["Drawings", " and ".join(SET_NAME[k] for k in sets) or "-"])
+    ws.append(["Date", generated or "-"])
+    ws.append(["Note", "Pipes that run through walls that hold the building up. An engineer decides; this list only points."])
+    for r in range(2, 6):
+        ws.cell(row=r, column=1).font = Font(bold=True)
+    ws.append([])
+    if payload.get("status") != "ready":
+        ws.append([payload.get("reason") or "Nothing has been checked yet."])
+    for k in sets:
+        ws.append([SET_NAME[k]])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
+        for col in range(1, 5):
+            ws.cell(row=ws.max_row, column=col).fill = PatternFill("solid", fgColor="E8EEF5")
+        ws.append(["Floor", "What meets what", "Where", "What to do"])
+        for col in range(1, 5):
+            ws.cell(row=ws.max_row, column=col).font = Font(bold=True)
+        for _k, fl, what, where, act in [i for i in items if i[0] == k]:
+            ws.append([fl, what, where, act])
+            if act == ACTION_ENGINEER:
+                ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")
+        ws.append([])
+    for col, w in zip("ABCD", (26, 46, 46, 32)):
+        ws.column_dimensions[col].width = w
+
+
 def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: str = "") -> bytes:
     """The same list as a workbook: Items (flags and within tolerance), Drawing inconsistencies, Not checked."""
     import io
     from openpyxl import Workbook
     from openpyxl.styles import Font
     wb = Workbook()
-    ws = wb.active
-    ws.title = "Items"
+    _plain_sheet(wb.active, payload, project_name, generated)
+    ws = wb.create_sheet("Details - Items")
     ws.append([f"Clash list for {project_name}".strip(), "", "", "", "", "", "", ""])
     ws.append([f"{FLAG_LABEL}; never a pass or fail. File made {generated}".strip()])
     ca = payload.get("computed_at")
@@ -1599,11 +1670,11 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     for it in payload.get("items") or []:
         ws.append([TOLERANCE_LABEL if it["status"] == STATUS_WITHIN else FLAG_LABEL, it["track"], it["level"],
                    it["where"], it["a"], it["b"], it.get("overlap_in"), it.get("residual_in"), it["note"]])
-    w2 = wb.create_sheet("Drawing inconsistencies")
+    w2 = wb.create_sheet("Details - Inconsistencies")
     w2.append(["Track", "Level", "Where", "Note"])
     for it in payload.get("inconsistencies") or []:
         w2.append([it["track"], it["level"], it["where"], it["note"]])
-    w3 = wb.create_sheet("Not checked")
+    w3 = wb.create_sheet("Details - Not checked")
     w3.append(["What", "Why", "Track", "Level"])
     for n in payload.get("not_checked") or []:
         w3.append([n["what"], n["why"], n.get("track"), n.get("level")])
