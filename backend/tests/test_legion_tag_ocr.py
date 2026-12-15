@@ -42,6 +42,7 @@ class PicturePage(FakePage):
         self.img = Image.new("RGB", (int(600 * S), int(200 * S)), (255, 255, 255))
         self.d = ImageDraw.Draw(self.img)
         self.renders = 0
+        self.is_picture = True
 
     def pic_tag(self, cx, cy, ink, shape="hexagon"):
         w, h = 18.0 * S, 8.2 * S
@@ -217,6 +218,28 @@ class TheCountUsesOnlyReadSymbols(unittest.TestCase):
         with mock.patch.object(O, "TAG_OCR_ENABLED", False):
             self.prove(pg, f)
         self.assertEqual((f["WINDOW SCHEDULE"]["tags"], pg.renders), ([], 0))
+
+
+class OnlyAPictureIsRead(unittest.TestCase):
+    def test_a_vector_page_is_never_rendered_for_tags(self):
+        pg = PicturePage().pic_tag(100, 50, 30)
+        pg.is_picture = False
+        self.assertEqual(run(pg, {30: [("W3", 0.9, 1)] * 8}), [])
+        self.assertEqual(pg.renders, 0)
+        self.assertIn("not a picture", P.read_schedule_bubbles(pg, [("WINDOWS", 20.0, 10.0, 28.0, 60.0, "btt"),
+                                                                      ("SCHEDULE", 20.0, 62.0, 28.0, 120.0, "btt")])["why_not"])
+
+    def test_a_page_covered_by_images_is_a_picture(self):
+        class Obj:
+            def __init__(self, b): self.b = b
+            def get_bounds(self): return self.b
+        class Pdfium:
+            def get_objects(self, filter=None, max_depth=15): return [Obj((0, 0, 600, 150))]
+        pg = FakePage(width=600.0, height=200.0)
+        pg._pg = Pdfium()
+        self.assertTrue(P.page_is_picture(pg))
+        pg.width = 2000.0
+        self.assertFalse(P.page_is_picture(pg))
 
 
 class ScheduleBubbles(unittest.TestCase):

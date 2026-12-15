@@ -115,6 +115,27 @@ def match_mark(read: Optional[str], marks: Sequence[str], *, shapes: Optional[Di
     return mark, None
 
 
+#: a page is a PICTURE when raster images cover this share of it
+PICTURE_SHARE = 0.5
+
+
+def page_is_picture(page) -> bool:
+    """True when the page's drawing is mostly raster images (109 Legion's
+    sheets: 24 tiles of 900 x 900 px). A vector or text-tag sheet is never
+    read here. A page object may say so itself (`is_picture`)."""
+    flag = getattr(page, "is_picture", None)
+    if flag is not None:
+        return bool(flag)
+    try:
+        area = 0.0
+        for o in page._pg.get_objects(filter=[3], max_depth=1):
+            l, b, r, t = o.get_bounds()
+            area += max(r - l, 0.0) * max(t - b, 0.0)
+        return area >= PICTURE_SHARE * float(page.width) * float(page.height)
+    except Exception:
+        return False
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # Reading one crop
 # ══════════════════════════════════════════════════════════════════════════
@@ -292,6 +313,8 @@ def read_page_tags(page, skip: Sequence[Sequence[float]] = ()) -> List[Dict[str,
     H = int(round(page.height * S))
     out: List[Dict[str, Any]] = []
     seen: List[Tuple[float, float]] = []
+    if not page_is_picture(page):
+        return out
     with pos._READ_LOCK:
         eng = plan_ocr._load()
         bands = _bands(H)
@@ -434,6 +457,9 @@ def read_schedule_bubbles(page, boxes: Sequence[Tuple]) -> Dict[str, Any]:
     from lib import plan_outlined_sheet as pos
     titles = _side_titles(boxes)
     res: Dict[str, Any] = {"marks": [], "kinds": {}, "unread": [], "why_not": None}
+    if not page_is_picture(page):
+        res["why_not"] = "the sheet is not a picture"
+        return res
     if not titles:
         res["why_not"] = "no vertical DOORS / WINDOWS SCHEDULE title on the sheet"
         return res
