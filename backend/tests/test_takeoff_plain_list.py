@@ -198,7 +198,7 @@ def test_the_first_sheet_has_four_columns_the_set_and_no_floor_height_line():
     assert units <= {"each", "LF", "SF"}
     checks = {r[3] for r in rows if isinstance(r[1], (int, float))}
     assert "Yes" in checks
-    assert any(str(r[3]).startswith("Not checked") or str(r[3]).startswith("No - ") for r in rows)
+    assert any(str(r[0]).startswith("Not in these totals") for r in rows)
     assert sum(1 for r in rows if r[0] and str(r[0]).startswith("Counts are for the whole building")) == 1
     assert not any("floor height" in str(c).lower() for r in rows for c in r if c)
 
@@ -254,12 +254,17 @@ def test_one_file_per_drawing_set_never_added_together():
 def test_wall_square_feet_are_never_a_number_and_never_from_the_floor_height():
     t = _takeoff()
     rows = [r for r in PL.plain(t, t.height).rows if r.unit == "SF" and r.trade == "Walls"]
+    assert not rows                      # the takeoff refuses wall SF now: no wall-area line comes through
+    # and if one ever does, it is shown only as not checked, with no number and no floor cells
+    bad = t.trades.lines[0]._replace(basis="Gross SF (floor height x run)", unit="SF", qty=99.0)
+    t2 = t._replace(trades=t.trades._replace(lines=list(t.trades.lines) + [bad]))
+    rows = [r for r in PL.plain(t2, t.height).rows if r.unit == "SF" and r.trade == "Walls"]
     assert rows and all(r.qty is None and not r.checked and r.floors == ()
                         and r.why == "Not checked – wall height comes from the ceiling height, not read yet" for r in rows)
     wb = _wb(t)
     assert not [k for k in _grid(wb)[0] if "Wall area" in k[1]]
     text = " ".join(str(c) for ws in (wb[X.PLAIN_SHEET], wb[X.FLOOR_SHEET]) for r in ws.iter_rows(values_only=True) for c in r if c)
-    assert "Roy" not in text and len(rows) == len({r.set_key for r in rows})   # one row per set
+    assert "Roy" not in text and "99" not in text
 
 
 def test_the_not_checked_list_is_short_and_plain():
