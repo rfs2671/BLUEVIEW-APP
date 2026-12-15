@@ -774,7 +774,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const body = document.body.innerText || '';
             const c = document.querySelector('[data-testid="model-canvas"]');
             return { canvas: !!c, nonBlank: !!(c && c.width > 0 && c.height > 0),
-                     buttons: ['Whole building', 'Floor 2', 'Start over', 'Drag to turn. Pinch to zoom.'].filter((s) => !body.includes(s)) };
+                     buttons: ['All floors', 'Start over'].filter((s) => !body.includes(s)) };
           });
           if (!after.canvas) errors.push('Takeoff & Model: the 3D viewer drew no canvas after the 3D card was tapped (is WebGL available to this Chromium?)');
           if (after.buttons.length) errors.push(`Takeoff & Model 3D did not show: ${after.buttons.join(', ')}`);

@@ -379,54 +379,19 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
 }
 
 function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
-  const [levels, setLevels] = useState([]);
-  const [level, setLevel] = useState(null);
-  const [picked, setPicked] = useState(null);
   const [failed, setFailed] = useState(false);
-  const viewerRef = useRef(null);
-  const part = picked ? plainPart(picked) : null;
-  const web = Platform.OS === 'web';
-  const floors = sortLevels(levels);
+  // The viewer draws its own floor picker, turn / zoom / start-over buttons, hint and
+  // "not shown" line; this panel only gives it the file, the size and what the server left out.
   return (
     <View style={styles.panelBody}>
-      {web && !failed && floors.length > 1 ? (
-        <View style={styles.rowWrap}>
-          <BigButton title="Whole building" selected={level === null} colors={colors} onPress={() => setLevel(null)} />
-          {floors.map((l) => (
-            <BigButton key={l} title={levelLabel(l)} selected={level === l} colors={colors} onPress={() => setLevel(l)} />
-          ))}
-        </View>
-      ) : null}
       <ModelViewer
-        ref={viewerRef}
         url={track.url}
         fileName={`levelog_${track.track}_3d.glb`}
-        level={level}
         height={isDesktop ? 520 : 380}
-        onLoaded={({ levels: l }) => setLevels(l)}
-        onPick={setPicked}
+        refused={track.refused}
         onFail={() => setFailed(true)}
       />
-      {web && !failed ? (
-        <View style={styles.panelBody}>
-          {part ? (
-            <View style={[styles.partCard, { borderColor: colors.primary }]} accessibilityLiveRegion="polite">
-              <Text style={[styles.cardTitle, { color: colors.text.primary }]}>{part.name}</Text>
-              {part.where ? <Text style={[styles.small, { color: colors.text.secondary }]}>{part.where}</Text> : null}
-            </View>
-          ) : (
-            <Text style={[styles.small, { color: colors.text.secondary }]}>Drag to turn. Pinch to zoom.</Text>
-          )}
-          <BigButton title="Start over" colors={colors}
-                     onPress={() => { setLevel(null); setPicked(null); if (viewerRef.current) viewerRef.current.resetView(); }} />
-        </View>
-      ) : null}
-      {web && failed ? <BigButton title="Try again" colors={colors} disabled={!online} onPress={onRetry} /> : null}
-      {track.refused.length ? (
-        <Collapsible title={`What is not shown (${track.refused.length})`} colors={colors}>
-          <ReasonRows rows={track.refused} colors={colors} />
-        </Collapsible>
-      ) : null}
+      {Platform.OS === 'web' && failed ? <BigButton title="Try again" colors={colors} disabled={!online} onPress={onRetry} /> : null}
     </View>
   );
 }

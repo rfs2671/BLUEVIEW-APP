@@ -247,8 +247,8 @@ const helperWords = [
   M.downloadErrorText(http(404)),
 ].join('\n');
 ok(!BANNED.test(helperWords.replace(/did not finish/g, '')), 'the helper wording never says a banned word');
-ok(/Drawings disagree with each other/.test(screen) && /What we could not check/.test(screen) && /What is not shown/.test(screen)
-  && /Which drawings\?/.test(screen) && /Start over/.test(screen) && /Drag to turn\. Pinch to zoom\./.test(screen)
+ok(/Drawings disagree with each other/.test(screen) && /What we could not check/.test(screen) 
+  && /Which drawings\?/.test(screen) && /refused=\{track\.refused\}/.test(screen)
   && /More detail/.test(screen) && /Takeoff &amp; Model/.test(screen), 'the plain words Roy asked for are on the screen');
 ok(/\{seen3d && cardM\.canOpen \?/.test(screen) && /useEffect\(\(\) => \{ if \(openCard === '3d'\) setSeen3d\(true\)/.test(screen),
   'the 3D viewer (and so three and the model file) mounts only after the 3D card is opened');
