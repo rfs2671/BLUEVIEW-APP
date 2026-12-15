@@ -166,11 +166,17 @@ class RegisterOffsetConfidence(unittest.TestCase):
         self.assertIn("confidence", src)
         for k in ("corners_arch", "corners_other", "anchor_fraction"):
             self.assertIn(k, src)
+        # plan_clash READS stored registration views (P->A, S->A) and calls confidence() on their
+        # stored corner counts to re-check the floors before it admits a pair; it does not register.
         callers = [p.name for p in LIB.glob("*.py")
-                   if p.name not in ("plan_registration_confidence.py", "plan_sheet.py")
+                   if p.name not in ("plan_registration_confidence.py", "plan_sheet.py",
+                                     "plan_clash.py")
                    and re.search(r"plan_registration_confidence", p.read_text(encoding="utf-8"))]
         server = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
         self.assertEqual(callers, [], callers)
+        pc = (LIB / "plan_clash.py").read_text(encoding="utf-8")
+        self.assertNotIn("register_offset(", pc)       # a reader of stored views, never a second registrar
+        self.assertEqual(sorted(set(re.findall(r"conf\.(\w+)", pc))), ["confidence"])
         self.assertIsNone(re.search(r"plan_registration_confidence", server))
 
     def test_register_offset_records_counts_and_too_few_corners_is_refused(self):
