@@ -157,6 +157,14 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
         return n
 
     paired = derive.pair_plan_sheets(pages)
+    # SHEETS READ BY NUMBER AND TITLE (plan_sheet_roles): the architectural
+    # plans of a set not numbered A-1xx.yy, each read alone; a sheet naming
+    # several floors becomes one floor per proven viewport or is refused.
+    open_page = masked(open_page)
+    arch_only, paired, framed = resolve_arch_only(paired, open_page)
+    summary["sheet_readings"] = [
+        {"sheet": p.get("sheet_number"), "printed": p.get("printed_sheet_number"),
+         "title": p.get("sheet_title"), **(p.get("sheet_reading") or {})} for p in arch_only]
     if progress is not None:
         tell(progress, "plan", steps=sheet_steps(pages, schedules, plan_only, opening_schedules,
                                                  paired=paired))
@@ -235,23 +243,37 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     # carry its unit to another (rule (b), plan_derive.stair_target), so no
     # floor is placed before every floor has been read.
     floors_in: List[Dict[str, Any]] = []
-    for i, (arch_p, mech_p) in enumerate(paired["pairs"], 1):
-        f: Dict[str, Any] = {"arch_p": arch_p, "mech_p": mech_p,
+    summary["arch_only"] = [a.get("sheet_number") for a in arch_only]
+    todo = list(paired["pairs"]) + [(a, None) for a in arch_only]
+    for i, (arch_p, mech_p) in enumerate(todo, 1):
+        only = mech_p is None
+        f: Dict[str, Any] = {"arch_p": arch_p, "mech_p": mech_p, "arch_only": only,
                              "a_sheet": arch_p.get("sheet_number"),
-                             "m_sheet": mech_p.get("sheet_number")}
-        tell(progress, "sheet", stage="floors", sheet=f["a_sheet"], i=i,
-             n=len(paired["pairs"]))
+                             "m_sheet": None if only else mech_p.get("sheet_number")}
+        tell(progress, "sheet", stage="floors", sheet=f["a_sheet"], i=i, n=len(todo))
         floors_in.append(f)
-        summary["pairs"].append([f["a_sheet"], f["m_sheet"]])
-        if not run_fams and not open_run:
-            continue
+        if not only:
+            summary["pairs"].append([f["a_sheet"], f["m_sheet"]])
+            if not run_fams and not open_run:
+                continue
         arch_pg = open_page(arch_p)
         f["data"] = load_sheet(arch_pg)
         f["units"] = derive.unit_tags(f["data"]["words"], f["data"]["corners"])
         if f["units"]["tags"] is None:
+            if only:
+                _rooms_only(f, arch_pg, door["inches"], build_space)
             continue
         # one membership map per floor, whatever the family
-        f["space"] = build_space(arch_pg, f["units"]["tags"], door["inches"], f["data"])
+        if only:
+            try:
+                f["space"] = build_space(arch_pg, f["units"]["tags"], door["inches"], f["data"])
+            except Exception as e:              # one plan never sinks the pass
+                log.info("room map %s not built: %r", f["a_sheet"], e)
+                f["units"] = dict(f["units"], tags=None,
+                                  why=f"no room map could be built ({type(e).__name__}: {str(e)[:120]})")
+                continue
+        else:
+            f["space"] = build_space(arch_pg, f["units"]["tags"], door["inches"], f["data"])
         # WHICH UNITS CONTINUE ON ANOTHER SHEET, read by the membership map
         # the placements use (plan_derive.multi_level_units). Written on
         # every row so the gate can refuse a whole-apartment count it cannot
@@ -271,8 +293,18 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     # (only where the equipment pass prepared the floors, as before doors and
     # windows: a set with door schedules and no equipment one writes no areas)
     tell(progress, "stage", stage="areas")
-    areas, summary["areas"] = floor_area_rows(floors_in if run_fams else [], open_page,
-                                              track=track)
+    areas, summary["areas"] = floor_area_rows(
+        [f for f in floors_in if run_fams or f.get("arch_only")], open_page, track=track)
+    # a plan whose words and ink are in different frames states its room areas
+    # (words alone) and is read no further
+    for p in framed:
+        try:
+            got = plan_areas_stated(p, open_page, track)
+        except Exception as e:                      # one plan never sinks the pass
+            log.exception("stated areas %s failed: %r", p.get("sheet_number"), e)
+            continue
+        areas += got
+        summary["areas"].append(f"{p.get('sheet_number')}: {len(got)} stated, not checked (frame offset)")
     # WALLS (lib.plan_walls, ruling 62, 2026-10-28): every architectural plan
     # of this track - each paired floor, and each plan the pairing refused for
     # want of a mechanical partner - its walls by type, refused where the scale
@@ -282,7 +314,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     tell(progress, "stage", stage="walls")
     walls, summary["walls"] = floor_wall_rows(
         floors_in, open_page, track=track, widest_door_in=door["inches"],
-        others=[p for p, _why, role in paired["refused"] if role == derive.ROLE_ARCHITECTURAL])
+        others=[p for p, _why, role in paired["refused"]
+                if role == derive.ROLE_ARCHITECTURAL and not p.get("sheet_reading")])
     tell(progress, "stage", stage="voids")
     summary["voids"] = assign_voids(floors_in)
     # THE MARKS ARE PROVEN ON THE PLANS' OWN TAG SYMBOLS before any is counted
@@ -299,6 +332,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
 
     summary["mech_scales"] = []
     for i, f in enumerate(floors_in, 1):
+        if f.get("arch_only"):                      # doors, windows, walls, areas only
+            continue
         arch_p, mech_p, a_sheet, m_sheet = f["arch_p"], f["mech_p"], f["a_sheet"], f["m_sheet"]
         tell(progress, "sheet", stage="takeoff", sheet=f"{a_sheet}|{m_sheet}", i=i,
              n=len(floors_in), sweep=_sweep_state(mech_p, sweeps) if run_fams else None)
@@ -366,6 +401,106 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
             "set_questions": opening.get("questions") or []}
 
 
+def masked(open_page: Callable[[Dict[str, Any]], Any]) -> Callable[[Dict[str, Any]], Any]:
+    """open_page, but a floor that is one viewport of a multi-floor sheet
+    (page["viewport_bbox"]) opens with the sheet's OTHER viewports masked
+    out (plan_sheet_roles.MaskedPage)."""
+    from lib.plan_sheet_roles import MaskedPage
+
+    def op(page):
+        pg = open_page(page)
+        if page.get("viewport_bbox"):
+            return MaskedPage(pg, page["viewport_bbox"], page.get("viewport_others") or [])
+        return pg
+    return op
+
+
+def plan_areas_stated(p: Dict[str, Any], open_page, track: str) -> List[Dict[str, Any]]:
+    from lib import plan_areas
+    return plan_areas.area_rows(plan_areas.stated_only(open_page(p), p["frame_refusal"]), p, track=track)
+
+
+def _frame_why(pg) -> Optional[str]:
+    """Why a page's words and ink cannot be read in one frame: its page box
+    does not start at (0, 0) (PlanPage reads words with pdfplumber and ink
+    with pdfium, which place such a page differently - found 2026-12-14 on
+    the Baily AR set, box (-1296, -864); every 588 page starts at 0, 0)."""
+    box = getattr(pg, "_box", None)
+    if box is None or (abs(box[0]) < 1e-6 and abs(box[1]) < 1e-6):
+        return None
+    return (f"the page box starts at ({box[0]:g}, {box[1]:g}), not (0, 0): its words and its drawing "
+            "are read in different frames, so nothing that puts one against the other is run")
+
+
+def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str, Any]], Dict[str, Any], List[Dict[str, Any]]]":
+    """(the architectural plans to read alone, paired with the multi-floor
+    sheets resolved). A sheet naming several floors is read for its
+    viewports (plan_scale): one floor per titled drawing when each level has
+    a drawing of its own (plan_sheet_roles.separate_viewports), else it is
+    REFUSED BY NAME with the reason."""
+    from lib import plan_scale as ps
+    from lib import plan_sheet_roles as roles
+
+    out: List[Dict[str, Any]] = []
+    framed: List[Dict[str, Any]] = []
+    refused = list(paired["refused"])
+
+    def frame_ok(p, pg=None):
+        try:
+            why = _frame_why(pg if pg is not None else open_page(p))
+        except Exception:
+            why = None
+        if why:
+            refused.append((p, f"{p.get('sheet_number')} ({p.get('sheet_title')}): walls, doors and "
+                               f"windows not read: {why}", derive.ROLE_ARCHITECTURAL))
+            framed.append(dict(p, frame_refusal=why))
+        return not why
+
+    for p in paired.get("arch_only") or []:
+        if frame_ok(p):
+            out.append(p)
+    for p in paired.get("multi_level") or []:
+        info = p["sheet_reading"]
+        label = p.get("sheet_number")
+        try:
+            pg = open_page(p)
+            if not frame_ok(p, pg):
+                continue
+            vps, why = roles.separate_viewports(info, ps.read_sheet(pg).viewports, pg.width, pg.height)
+        except Exception as e:                      # one sheet never sinks the pass
+            log.exception("viewports %s failed: %r", label, e)
+            vps, why = None, f"its drawings could not be read ({type(e).__name__})"
+        if vps is None:
+            refused.append((p, f"{label} ({p.get('printed_sheet_title') or p.get('sheet_title')}) "
+                               f"names {len(info['levels'])} levels ({', '.join(info['levels'])}) and "
+                               f"its drawings are not separated with proof: {why}",
+                            derive.ROLE_ARCHITECTURAL))
+            continue
+        for v in vps:
+            q = dict(p)
+            q["sheet_number"] = f"{label} [level {v['level']}]"
+            q["printed_sheet_title"] = p.get("sheet_title")
+            q["sheet_title"] = v["title"]
+            q["viewport_bbox"] = [float(x) for x in v["bbox"]]
+            q["viewport_others"] = [list(w["bbox"]) for w in vps if w is not v]
+            q["sheet_reading"] = dict(info, level=v["level"],
+                                      why=info["why"] + f"; viewport {v['title']!r} for level {v['level']}")
+            out.append(q)
+    return out, dict(paired, refused=refused), framed
+
+
+def _rooms_only(f: Dict[str, Any], arch_pg, door_in, build_space) -> None:
+    """A plan that names no apartments still has rooms, and a room prints its
+    area. Its closed-room map is built with no unit tags and kept apart
+    (f["rooms_space"]): no placement reads it, only the area check. A map
+    that cannot be built is no map: the plan writes no area rows."""
+    try:
+        f["rooms_space"] = build_space(arch_pg, [], door_in, f["data"])
+    except Exception as e:
+        log.info("rooms-only map %s not built: %r", f.get("a_sheet"), e)
+        f["rooms_why"] = f"no room map could be built ({type(e).__name__}: {str(e)[:100]})"
+
+
 def sheet_steps(pages: Sequence[Dict[str, Any]], schedules: Sequence[Dict[str, Any]] = (),
                 plan_only: Optional[Dict[str, Dict[str, Any]]] = None,
                 opening_schedules: Sequence[Dict[str, Any]] = (), *,
@@ -383,9 +518,12 @@ def sheet_steps(pages: Sequence[Dict[str, Any]], schedules: Sequence[Dict[str, A
     steps: List[tuple] = [("sheet_scope", m.get("sheet_number"))
                           for m in paired.get("unpaired_mech") or []]
     steps += [("floors", a.get("sheet_number")) for a, _m in pairs]
+    steps += [("floors", a.get("sheet_number")) for a in paired.get("arch_only") or []]
     if any(f["tags"] for f in popen.families(opening_schedules).values()):
         steps += [("openings", a.get("sheet_number")) for a, _m in pairs]
     steps += [("takeoff", f"{a.get('sheet_number')}|{m.get('sheet_number')}") for a, m in pairs]
+    if any(f["tags"] for f in popen.families(opening_schedules).values()):
+        steps += [("openings", a.get("sheet_number")) for a in paired.get("arch_only") or []]
     for name in sorted(plan_only or {}):
         steps += [(ROLE_PLAN_ONLY, f"{p.get('sheet_number')} ({name})")
                   for p in pages if _is_family_plan(p, name)]
@@ -414,8 +552,24 @@ def floor_area_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
     rows: List[Dict[str, Any]] = []
     notes: List[str] = []
     for f in floors:
-        sp = f.get("space")
-        if not sp or (f.get("units") or {}).get("tags") is None:
+        sp = f.get("space") or f.get("rooms_space")
+        if f.get("arch_only") and (not sp or (
+                (f.get("units") or {}).get("tags") is None and not f.get("rooms_space"))):
+            # THE DRAWING STATES ITS ROOM AREAS whether or not a room map can be
+            # built: each printed figure is a row, "not checked" with the reason
+            try:
+                got = plan_areas.area_rows(plan_areas.stated_only(
+                    open_page(f["arch_p"]),
+                    f.get("rooms_why") or (f.get("units") or {}).get("why")
+                    or "no room map could be built for this plan"), f["arch_p"], track=track)
+            except Exception as e:
+                log.exception("stated areas %s failed: %r", f.get("a_sheet"), e)
+                notes.append(f"{f.get('a_sheet')}: stated areas failed ({type(e).__name__}) - no area rows")
+                continue
+            rows += got
+            notes.append(f"{f.get('a_sheet')}: " + (f"{len(got)} stated, not checked" if got else "no printed room area"))
+            continue
+        if not sp or ((f.get("units") or {}).get("tags") is None and not f.get("rooms_space")):
             continue
         try:
             res = plan_areas.floor_areas(open_page(f["arch_p"]), sp)
