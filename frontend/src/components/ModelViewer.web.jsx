@@ -1,11 +1,16 @@
 import React, {
   forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState,
 } from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { View, Text, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
+import {
+  Play, Pause, SkipForward, Square, RotateCcw, RotateCw, ZoomIn, ZoomOut, Layers, Eye, Home, X,
+} from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { planToolsAPI } from '../utils/api';
 import { plainPart } from '../utils/planTools';
-import { spacing, borderRadius } from '../styles/theme';
+import { spacing } from '../styles/theme';
+import { withAlpha } from '../styles/semanticColors';
+import { PlanButton, Segmented, useWash } from './PlanUI';
 import {
   floorName, legendNote, legendRows, orderFloors, notShownLine, notShownRows, tappedLine,
 } from './modelViewerWords';
@@ -13,6 +18,7 @@ import {
   FADE_MS, INTRO_FLOOR_MS, INTRO_STAGGER_MS, MOVE_MS, aboveLabel, explodeOffsets, gapOf, initialView,
   introTotalMs, progressOf, splitLabel, targetsFor, topFitDistance, viewDirection, viewReducer,
 } from './modelViewerMotion';
+import { buildTour, lengthWords, nextFloorStart, stairCaption, stairTag, stepAt, tagsToShow, timeline } from './modelViewerTour';
 
 /**
  * THE 3D BUILDING, ON THE WEB. Everything a first-time person needs is here, in
@@ -47,6 +53,12 @@ import {
  * while it moves, no geometry is rebuilt and nothing is allocated per frame. Each floor has its
  * own copy of each material (about 70 in all) so it can fade alone. The state machine and the
  * numbers are in modelViewerMotion.js. With "reduce motion" on, every move is instant.
+ *
+ * THE TOUR ("Take the tour"). A guided walk from the lowest floor to the top: each floor alone with a
+ * one-line caption from its real counts, a stair step only where the model carries a proven stair
+ * between the two floors, an eased lift otherwise, and the whole building at the end. The steps and
+ * their timing are pure (modelViewerTour.js); this file only plays them with the same setView the
+ * buttons use (a tour move is a view change with its own length, and a camera aimed at a stair).
  */
 
 const TAP_SLOP_PX = 6;
@@ -73,29 +85,6 @@ function webglOk() {
   }
 }
 
-// A tidy grid of buttons: the last row never stretches one lonely button across the screen.
-function ButtonGrid({ min, children }) {
-  return React.createElement('div', {
-    style: { display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(${min}px, 1fr))`, gap: 8 },
-  }, children);
-}
-
-function Btn({ title, onPress, colors, selected, hint }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={hint || title}
-      accessibilityState={{ selected: !!selected }}
-      style={[styles.btn,
-        { borderColor: selected ? colors.primary : colors.glass.border,
-          backgroundColor: selected ? colors.chip : colors.glass.background }]}
-    >
-      <Text style={[styles.btnText, { color: colors.text.primary }]}>{title}</Text>
-    </Pressable>
-  );
-}
-
 // The intro plays once per visit, and again on "Start over".
 let introSeen = false;
 const reducedMotion = () => {
@@ -115,15 +104,21 @@ const ModelViewer = forwardRef(function ModelViewer(
   const viewRef = useRef(view);
   viewRef.current = view;
   const themeRef = useRef({});
-  themeRef.current = { bg: colors.background.start, hi: colors.primary, dark: !!isDark, fg: colors.text.primary, line: colors.text.secondary };
+  // The viewing stage is the app's bar colour (navy) with the brass highlight, in both themes.
+  const stage = { bg: colors.bar, hi: colors.barActive, ink: '#ECEDE9' };
+  const { width: winW } = useWindowDimensions();
+  const wide = winW >= 1000;
+  themeRef.current = { bg: stage.bg, hi: stage.hi, dark: true, fg: stage.ink, line: 'rgba(236, 237, 233, 0.45)' };
   const [phase, setPhase] = useState('loading');     // loading | ready | error
   const [pct, setPct] = useState(0);
   const [errorText, setErrorText] = useState('');
   const [canRetry, setCanRetry] = useState(true);
   const [attempt, setAttempt] = useState(0);
-  const [info, setInfo] = useState({ floors: [], kinds: new Map(), counts: new Map() });
+  const [info, setInfo] = useState({ floors: [], kinds: new Map(), counts: new Map(), stairs: [] });
   const [tapped, setTapped] = useState(null);
   const [more, setMore] = useState(false);
+  const [tour, setTour] = useState(null);              // null | { state: playing | paused | done, caption, floorNo, floorCount }
+  const tourRef = useRef(null);
 
   // One way to change what is shown: the state machine says what the view becomes, the scene eases there.
   const act = useCallback((action, opts = {}) => {
@@ -145,8 +140,88 @@ const ModelViewer = forwardRef(function ModelViewer(
   }, [level, act]);
 
   const startOver = useCallback(() => {
+    if (tourRef.current) { if (tourRef.current.timer) clearInterval(tourRef.current.timer); tourRef.current = null; setTour(null); }
     act({ type: 'reset' }, { intro: true, resetAzimuth: true, force: true });
   }, [act]);
+
+  // ── the tour ───────────────────────────────────────────────────────────
+  const killTimer = () => {
+    const T = tourRef.current;
+    if (T && T.timer) { clearInterval(T.timer); T.timer = 0; }
+  };
+  // Playing one step: the same view changes the buttons make, with the tour's own move length.
+  const enterStep = (step) => {
+    const clearLit = () => { if (viewRef.current.kind) act({ type: 'kind', kind: null }); };
+    const dur = step.move > 0 ? step.move : undefined;
+    if (step.type === 'floor') { clearLit(); act({ type: 'floor', level: step.level }, { dur }); }
+    else if (step.type === 'lift') { clearLit(); act({ type: 'floor', level: step.to }, { dur }); }
+    else if (step.type === 'glide') {
+      // The floor stays solid and the camera stays where the floor is framed: the tag and the caption name the stair.
+      clearLit();
+      if (viewRef.current.floor !== step.level) act({ type: 'floor', level: step.level }, { dur });
+    } else if (step.type === 'rise') { clearLit(); act({ type: 'floor', level: step.to }, { dur }); }
+    else if (step.type === 'whole') { clearLit(); act({ type: 'floor', level: null }, { dur }); }
+    const T = tourRef.current;
+    const floorNo = T ? T.tl.steps.slice(0, T.tl.steps.indexOf(step) + 1).filter((q) => q.type === 'floor').length : 0;
+    setTour((t) => ({ ...(t || {}), caption: step.caption, floorNo, floorCount: T ? T.floorCount : 0 }));
+  };
+  const tourTick = () => {
+    const T = tourRef.current;
+    if (!T || T.state !== 'playing') return;
+    const now = performance.now();
+    T.elapsed += (now - T.last) / T.slow;
+    T.last = now;
+    const r = stepAt(T.tl, T.elapsed);
+    while (T.fired < r.index) { T.fired += 1; enterStep(T.tl.steps[T.fired]); }
+    if (r.done) {
+      killTimer();
+      T.state = 'done';
+      setTour((t) => ({ ...(t || {}), state: 'done' }));
+    }
+  };
+  const startTour = () => {
+    if (!info.floors || info.floors.length < 2) return;
+    killTimer();
+    const steps = buildTour(info.floors, info.counts, info.stairs, reducedMotion());
+    const T = { tl: timeline(steps), elapsed: 0, fired: 0, last: performance.now(), state: 'playing', timer: 0,
+      slow: window.__mvSlow || 1, floorCount: info.floors.length };
+    tourRef.current = T;
+    act({ type: 'join' });
+    act({ type: 'side' });
+    if (viewRef.current.kind) act({ type: 'kind', kind: null });
+    setTour({ state: 'playing', caption: '', floorNo: 0, floorCount: T.floorCount });
+    enterStep(T.tl.steps[0]);
+    T.timer = setInterval(tourTick, 100);
+  };
+  const toggleTour = () => {
+    const T = tourRef.current;
+    if (!T || T.state === 'done') return;
+    if (T.state === 'playing') T.state = 'paused';
+    else { T.state = 'playing'; T.last = performance.now(); }
+    setTour((t) => ({ ...(t || {}), state: T.state }));
+  };
+  const nextTourFloor = () => {
+    const T = tourRef.current;
+    if (!T || T.state === 'done') return;
+    const cur = stepAt(T.tl, T.elapsed).index;
+    const nx = nextFloorStart(T.tl, cur);
+    if (!nx) return;
+    T.elapsed = nx.at;
+    T.fired = nx.index;
+    T.last = performance.now();
+    enterStep(nx.step);
+  };
+  const endTour = (restore) => {
+    killTimer();
+    tourRef.current = null;
+    setTour(null);
+    if (restore) {
+      if (viewRef.current.kind) act({ type: 'kind', kind: null });
+      act({ type: 'floor', level: null });
+    }
+  };
+  // Any button of the ordinary viewer ends the tour first, then does what it says.
+  const userAct = (action, opts) => { if (tourRef.current) endTour(false); act(action, opts); };
 
   useImperativeHandle(ref, () => ({
     resetView: startOver,
@@ -159,6 +234,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     setPhase('loading');
     setPct(0);
     setTapped(null);
+    setTour(null);
 
     const fail = (text, err, retry = true) => {
       if (disposed) return;
@@ -331,6 +407,14 @@ const ModelViewer = forwardRef(function ModelViewer(
         noteKind('', kind, hex);
         if (m.userData.__lvl != null) noteKind(m.userData.__lvl, kind, hex);
       }
+      // The proven stairs the model carries (a shaft from one floor's mark to the next), by number.
+      const stairList = [];
+      for (const m of meshes) {
+        if (m.userData.__kind !== 'stair') continue;
+        const x = extrasOf(m);
+        if (x.stair_no == null || x.level == null || x.level_to == null) continue;
+        stairList.push({ no: Number(x.stair_no), level: String(x.level), to: String(x.level_to), mesh: m });
+      }
       const kindSets = new Map(legendRows(kinds.get('') || new Map()).map((r) => [r.label, new Set(r.kinds)]));
 
       // The base under the building.
@@ -366,6 +450,19 @@ const ModelViewer = forwardRef(function ModelViewer(
         host.appendChild(el);
         labels.push(el);
       }
+
+      // ── a "Stair 1" tag beside each stair marker ───────────────────────
+      const stairTags = stairList.map((q) => {
+        const el = document.createElement('div');
+        el.textContent = stairTag(q.no);
+        el.setAttribute('data-testid', 'stair-tag');
+        el.style.cssText = 'position:absolute;left:0;top:0;display:none;pointer-events:none;white-space:nowrap;'
+          + 'font:700 16px/20px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:3px 10px;border-radius:10px;'
+          + 'border:2px solid;will-change:transform,opacity;';
+        host.appendChild(el);
+        const b = new THREE.Box3().setFromObject(q.mesh);
+        return { el, q, x: (b.min.x + b.max.x) / 2, y: (b.min.y + b.max.y) / 2, z: (b.min.z + b.max.z) / 2, on: false, slot: slotOf.get(q.level) };
+      });
 
       // ── current values (what is on screen now), and where they are going ─
       const cAlpha = new Float32Array(NF + 1).fill(1);
@@ -565,6 +662,24 @@ const ModelViewer = forwardRef(function ModelViewer(
         }
       };
 
+      const tagItems = stairTags.map((g) => ({ no: g.q.no, slot: g.slot, alpha: 0 }));
+      const placeStairTags = () => {
+        const t = themeRef.current;
+        for (let k = 0; k < stairTags.length; k++) tagItems[k].alpha = cAlpha[stairTags[k].slot] * (stairTags[k].q.mesh.material.opacity > 0.5 ? 1 : 0.25);
+        const show = tagsToShow(tagItems);                  // one tag for each stair, however many floors it climbs
+        for (let k = 0; k < stairTags.length; k++) {
+          const g = stairTags[k];
+          const a = tagItems[k].alpha;
+          if (!show[k]) { if (g.on) { g.el.style.display = 'none'; g.on = false; } continue; }
+          if (!g.on) { g.el.style.display = 'block'; g.on = true; g.el.style.background = t.bg; g.el.style.color = t.fg; g.el.style.borderColor = t.line; }
+          proj.set(g.x, g.y + cOff[g.slot], g.z).project(camera);
+          const x = Math.min(Math.max((proj.x * 0.5 + 0.5) * W.w + 12, 4), W.w - 90);
+          const y = Math.min(Math.max((-proj.y * 0.5 + 0.5) * W.h, 16), W.h - 16);
+          g.el.style.opacity = a.toFixed(2);
+          g.el.style.transform = `translate(${Math.round(x)}px,${Math.round(y - 12)}px)`;
+        }
+      };
+
       // ── the one frame loop ─────────────────────────────────────────────
       const stats = window.__mvStats;
       const SLOW = window.__mvSlow || 1;               // test hook only: stretches every move so it can be photographed frame by frame
@@ -579,10 +694,11 @@ const ModelViewer = forwardRef(function ModelViewer(
         if (stepTurn(now)) more = true;
         if (pulse) { stepPulse(now); more = true; }
         placeLabels();
+        placeStairTags();
         const tStep = stats ? performance.now() - t0 : 0;
         renderer.render(scene, camera);
         busy = false;
-        if (stats) { stats.push({ dt: lastNow ? now - lastNow : 0, js: performance.now() - t0, step: tStep }); lastNow = more ? now : 0; }
+        if (stats) { stats.push({ dt: lastNow ? now - lastNow : 0, js: performance.now() - t0, step: tStep, t: now, cam: [camera.position.x, camera.position.y, camera.position.z, controls.target.x, controls.target.y, controls.target.z] }); lastNow = more ? now : 0; }
         if (more) wake();
       };
 
@@ -620,7 +736,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         wake();
         const ex = { ...extrasOf(hit.object) };
         const part = plainPart(ex);
-        setTapped(tappedLine(part.name, ex.level));
+        setTapped(ex.kind === 'stair' && ex.stair_no != null && ex.level_to != null ? stairCaption(ex.stair_no, ex.level_to) : tappedLine(part.name, ex.level));
         if (cbRef.current.onPick) cbRef.current.onPick(ex);
       };
       dom.addEventListener('pointerdown', onDown);
@@ -653,8 +769,8 @@ const ModelViewer = forwardRef(function ModelViewer(
 
         for (let i = 0; i <= NF; i++) { fAlpha[i] = cAlpha[i]; fOff[i] = cOff[i]; delay[i] = 0; }
         fGhost = cGhost; fDim = cDim; fLab = cLab; labDelay = 0;
-        let dur = MOVE_MS;
-        let end = MOVE_MS;
+        let dur = o.dur > 0 ? o.dur : MOVE_MS;
+        let end = dur;
         if (framed) { fromPos.copy(camera.position); fromTarget.copy(controls.target); }
         const intro = !!o.intro && !instant && NF > 1;
         if (intro) {
@@ -719,6 +835,7 @@ const ModelViewer = forwardRef(function ModelViewer(
           ground.geometry.dispose();
           ground.material.dispose();
           for (const el of labels) if (el.parentNode) el.parentNode.removeChild(el);
+          for (const g of stairTags) if (g.el.parentNode) g.el.parentNode.removeChild(g.el);
           renderer.dispose();
           renderer.forceContextLoss();                 // hand the GPU memory back now, not when the page is collected
           if (dom.parentNode) dom.parentNode.removeChild(dom);
@@ -729,21 +846,23 @@ const ModelViewer = forwardRef(function ModelViewer(
       const playIntro = !introSeen && first.floor == null && NF > 1;
       introSeen = true;
       ctl.setView(first, { instant: !playIntro, intro: playIntro, resetAzimuth: true });
-      setInfo({ floors, kinds, counts });
+      setInfo({ floors, kinds, counts, stairs: stairList.map(({ no, level: lv, to }) => ({ no, level: lv, to })) });
       setPhase('ready');
       if (cbRef.current.onLoaded) cbRef.current.onLoaded({ levels: floors, meshes: meshes.length });
     })();
 
     return () => {
       disposed = true;
+      if (tourRef.current && tourRef.current.timer) clearInterval(tourRef.current.timer);
+      tourRef.current = null;
       if (ctl) ctl.dispose();
       ctlRef.current = null;
     };
   }, [url, attempt]);
 
   useEffect(() => {
-    if (ctlRef.current) ctlRef.current.setTheme(colors.background.start, colors.primary, !!isDark);
-  }, [isDark, colors.background.start, colors.primary]);
+    if (ctlRef.current) ctlRef.current.setTheme(colors.bar, colors.barActive, true);
+  }, [colors.bar, colors.barActive]);
 
   const ready = phase === 'ready';
   const lvl = view.floor;
@@ -758,109 +877,195 @@ const ModelViewer = forwardRef(function ModelViewer(
   const notShown = notShownLine(refused);
   const notShownList = notShownRows(refused);
   const hasFloors = info.floors.length > 1;
+  const touring = !!tour;
+  const tourLength = useMemo(
+    () => (hasFloors ? lengthWords(timeline(buildTour(info.floors, info.counts, info.stairs, false)).total) : ''),
+    [hasFloors, info],
+  );
 
+  // The picture sits on its own dark stage in both themes, as a viewport does: the building reads the same
+  // in daylight and at night, and the brass highlight stays visible. The rest of the viewer wears the app's theme.
+  const wash = useWash();
+  const ink = stage.ink;
+  const ALL = '__all';
+  const pickFloor = (f) => (f === ALL ? userAct({ type: 'floor', level: null }) : userAct({ type: 'floor', level: f }));
+  const doTurn = (d) => () => ctlRef.current && ctlRef.current.turn(d);
+  const doZoom = (k) => () => ctlRef.current && ctlRef.current.zoom(k);
+
+  const tourStart = ready && hasFloors && !touring ? (
+    <View style={styles.tourCard}>
+      <PlanButton
+        big
+        variant="primary"
+        title="Take the tour"
+        hint={`Take the tour. A guided look at each floor, ${tourLength}.`}
+        onPress={startTour}
+        icon={(c) => <Play size={22} color={c} />}
+      />
+      <Text style={[styles.small, { color: colors.text.secondary }]}>{`A guided look at each floor, ${tourLength}.`}</Text>
+    </View>
+  ) : null;
+
+  const tourLive = ready && touring ? (
+    <View style={styles.gap}>
+      <View style={[styles.tapCard, { backgroundColor: wash, minHeight: 124 }]} accessibilityLiveRegion="polite">
+        <View style={[styles.bar, { backgroundColor: colors.primary }]} />
+        <View style={styles.grow}>
+          <Text style={[styles.tourCaption, { color: colors.text.primary }]}>{tour.caption}</Text>
+          {tour.floorCount ? (
+            <Text style={[styles.small, { color: colors.text.secondary }]}>
+              {tour.state === 'done' ? 'The tour is over.' : tour.state === 'paused' ? 'Paused.' : `Floor ${Math.max(tour.floorNo, 1)} of ${tour.floorCount}`}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+      {tour.state === 'done' ? (
+        <View style={styles.btnRow}>
+          <PlanButton grow variant="primary" title="Take the tour again" onPress={startTour} icon={(c) => <RotateCcw size={20} color={c} />} />
+          <PlanButton grow title="Close the tour" onPress={() => endTour(false)} icon={(c) => <X size={20} color={c} />} />
+        </View>
+      ) : (
+        <View style={styles.btnRow}>
+          <PlanButton grow variant={tour.state === 'paused' ? 'primary' : 'tonal'} title={tour.state === 'paused' ? 'Play' : 'Pause'}
+                      selected={tour.state === 'paused'} onPress={toggleTour}
+                      icon={(c) => (tour.state === 'paused' ? <Play size={20} color={c} /> : <Pause size={20} color={c} />)} />
+          <PlanButton grow title="Next floor" onPress={nextTourFloor} icon={(c) => <SkipForward size={20} color={c} />} />
+          <PlanButton grow title="Stop tour" onPress={() => endTour(true)} icon={(c) => <Square size={18} color={c} />} />
+        </View>
+      )}
+    </View>
+  ) : null;
+
+  const floorPicker = ready && hasFloors && !touring ? (
+    <View style={styles.gap}>
+      <View style={styles.pickBlock}>
+        <Text style={[styles.label, { color: colors.text.primary }]}>Which floor do you want to see?</Text>
+        <Segmented
+          label="Which floor do you want to see?"
+          value={lvl == null ? ALL : lvl}
+          onChange={pickFloor}
+          minWidth={92}
+          options={[{ key: ALL, label: 'All floors' }, ...info.floors.map((f) => ({ key: f, label: floorName(f) }))]}
+        />
+      </View>
+      <View style={styles.btnRow}>
+        <PlanButton grow title={splitLabel(view)} selected={view.split} icon={(c) => <Layers size={20} color={c} />}
+                    onPress={() => userAct({ type: view.split ? 'join' : 'split' })} />
+        {lvl != null ? (
+          <PlanButton grow title={aboveLabel(view)} selected={view.above} icon={(c) => <Eye size={20} color={c} />}
+                      onPress={() => userAct({ type: view.above ? 'side' : 'above' })} />
+        ) : null}
+      </View>
+    </View>
+  ) : null;
+
+  const stageView = (
+    <View style={[styles.wrap, { height, backgroundColor: stage.bg }]}>
+      {React.createElement('div', {
+        ref: hostRef,
+        style: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, touchAction: 'none', overflow: 'hidden' },
+      })}
+      {phase === 'loading' && (
+        <View style={styles.center} pointerEvents="none">
+          <Text style={[styles.msg, { color: ink }]}>{`Loading the building… ${pct}%`}</Text>
+          <View style={[styles.barTrack, { backgroundColor: 'rgba(236, 237, 233, 0.22)' }]}
+                accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: pct }}>
+            <View style={[styles.barFill, { width: `${pct}%`, backgroundColor: stage.hi }]} />
+          </View>
+          <Text style={[styles.small, { color: ink }]}>This can take a few seconds.</Text>
+        </View>
+      )}
+      {phase === 'error' && (
+        <View style={styles.center}>
+          <Text style={[styles.msg, { color: ink }]}>{errorText}</Text>
+          {canRetry ? <PlanButton variant="primary" title="Try again" onPress={() => setAttempt((a) => a + 1)} /> : null}
+        </View>
+      )}
+    </View>
+  );
+
+  const tools = ready && !touring ? (
+    <View style={styles.gap}>
+      <View style={styles.toolGrid}>
+        <PlanButton grow title="Turn left" onPress={doTurn(1)} icon={(c) => <RotateCcw size={20} color={c} />} />
+        <PlanButton grow title="Turn right" onPress={doTurn(-1)} icon={(c) => <RotateCw size={20} color={c} />} />
+        <PlanButton grow title="Zoom in" onPress={doZoom(0.75)} icon={(c) => <ZoomIn size={20} color={c} />} />
+        <PlanButton grow title="Zoom out" onPress={doZoom(1.33)} icon={(c) => <ZoomOut size={20} color={c} />} />
+        <PlanButton grow title="Start over" onPress={startOver} icon={(c) => <Home size={20} color={c} />} />
+      </View>
+      {tapped || note ? (
+        <View style={[styles.tapCard, { backgroundColor: wash }]} accessibilityLiveRegion="polite">
+          <View style={[styles.bar, { backgroundColor: colors.primary }]} />
+          <Text style={[styles.tapText, styles.grow, { color: colors.text.primary }]}>{tapped || note}</Text>
+        </View>
+      ) : (
+        <Text style={[styles.small, { color: colors.text.secondary }]}>
+          You can also drag the picture to turn it, and pinch or scroll to zoom. Tap any part to see what it is.
+        </Text>
+      )}
+    </View>
+  ) : null;
+
+  const legendView = ready && !touring && legend.length ? (
+    <View accessibilityLabel="What the colours mean" style={styles.gap}>
+      <View>
+        <Text style={[styles.label, { color: colors.text.primary }]}>What the colours mean</Text>
+        <Text style={[styles.small, { color: colors.text.secondary }]}>Tap a colour to light those parts up.</Text>
+      </View>
+      <View style={styles.legendGrid}>
+        {legend.map((row) => {
+          const on = view.kind === row.label;
+          return (
+            <Pressable key={row.label} onPress={() => userAct({ type: 'kind', kind: row.label })}
+                       accessibilityRole="button" accessibilityState={{ selected: on }}
+                       style={[styles.legendRow, { backgroundColor: on ? withAlpha(colors.primary, 0.18) : wash }]}>
+              <View style={[styles.swatch, { backgroundColor: row.color }]} />
+              <Text style={[styles.legendText, { color: colors.text.primary, fontWeight: on ? '800' : '600' }]}>{row.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  ) : null;
+
+  const notShownView = ready && !touring && notShown ? (
+    <View>
+      <Text style={[styles.small, { color: colors.text.secondary }]}>{notShown}</Text>
+      <PlanButton variant="plain" title={more ? 'Hide detail' : 'More detail'} onPress={() => setMore((m) => !m)}
+                  style={styles.moreBtn} />
+      {more ? notShownList.map((r, i) => (
+        <Text key={`${r.text}-${i}`} style={[styles.small, { color: colors.text.secondary }]}>
+          {`${r.text}: ${r.why}.`}
+        </Text>
+      )) : null}
+    </View>
+  ) : null;
+
+  // A wide window puts the picture big on the left and every control in one column beside it; a phone stacks them.
+  if (wide) {
+    return (
+      <View style={styles.rootWide}>
+        <View style={styles.stageCol}>{stageView}</View>
+        <View style={styles.sideCol}>
+          {tourStart}
+          {tourLive}
+          {floorPicker}
+          {tools}
+          {legendView}
+          {notShownView}
+        </View>
+      </View>
+    );
+  }
   return (
     <View style={styles.root}>
-      {ready && hasFloors ? (
-        <View style={styles.gap}>
-          <View>
-            <Text style={[styles.label, { color: colors.text.primary }]}>Which floor do you want to see?</Text>
-            <ButtonGrid min={96}>
-              <Btn title="All floors" selected={lvl == null} colors={colors} onPress={() => act({ type: 'floor', level: null })} />
-              {info.floors.map((f) => (
-                <Btn key={f} title={floorName(f)} selected={lvl === f} colors={colors} onPress={() => act({ type: 'floor', level: f })} />
-              ))}
-            </ButtonGrid>
-          </View>
-          <ButtonGrid min={200}>
-            <Btn title={splitLabel(view)} selected={view.split} colors={colors}
-                 onPress={() => act({ type: view.split ? 'join' : 'split' })} />
-            {lvl != null ? (
-              <Btn title={aboveLabel(view)} selected={view.above} colors={colors}
-                   onPress={() => act({ type: view.above ? 'side' : 'above' })} />
-            ) : null}
-          </ButtonGrid>
-        </View>
-      ) : null}
-
-      <View style={[styles.wrap, { height, backgroundColor: colors.background.start, borderColor: colors.glass.border }]}>
-        {React.createElement('div', {
-          ref: hostRef,
-          style: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, touchAction: 'none', overflow: 'hidden' },
-        })}
-        {phase === 'loading' && (
-          <View style={styles.center} pointerEvents="none">
-            <Text style={[styles.msg, { color: colors.text.primary }]}>{`Loading the building… ${pct}%`}</Text>
-            <View style={[styles.barTrack, { backgroundColor: colors.glass.border }]}
-                  accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: pct }}>
-              <View style={[styles.barFill, { width: `${pct}%`, backgroundColor: colors.primary }]} />
-            </View>
-            <Text style={[styles.small, { color: colors.text.secondary }]}>This can take a few seconds.</Text>
-          </View>
-        )}
-        {phase === 'error' && (
-          <View style={styles.center}>
-            <Text style={[styles.msg, { color: colors.text.primary }]}>{errorText}</Text>
-            {canRetry ? <Btn title="Try again" colors={colors} onPress={() => setAttempt((a) => a + 1)} /> : null}
-          </View>
-        )}
-      </View>
-
-      {ready ? (
-        <View style={styles.gap}>
-          {tapped ? (
-            <View style={[styles.tapCard, { borderColor: colors.primary }]} accessibilityLiveRegion="polite">
-              <Text style={[styles.tapText, { color: colors.text.primary }]}>{tapped}</Text>
-            </View>
-          ) : note ? (
-            <View style={[styles.tapCard, { borderColor: colors.primary }]} accessibilityLiveRegion="polite">
-              <Text style={[styles.tapText, { color: colors.text.primary }]}>{note}</Text>
-            </View>
-          ) : (
-            <Text style={[styles.small, { color: colors.text.secondary }]}>
-              You can also drag the picture to turn it, and pinch or scroll to zoom. Tap any part to see what it is.
-            </Text>
-          )}
-
-          <ButtonGrid min={130}>
-            <Btn title="Turn left" colors={colors} onPress={() => ctlRef.current && ctlRef.current.turn(1)} />
-            <Btn title="Turn right" colors={colors} onPress={() => ctlRef.current && ctlRef.current.turn(-1)} />
-            <Btn title="Zoom in" colors={colors} onPress={() => ctlRef.current && ctlRef.current.zoom(0.75)} />
-            <Btn title="Zoom out" colors={colors} onPress={() => ctlRef.current && ctlRef.current.zoom(1.33)} />
-            <Btn title="Start over" colors={colors} onPress={startOver} />
-          </ButtonGrid>
-
-          {legend.length ? (
-            <View accessibilityLabel="What the colours mean">
-              <Text style={[styles.label, { color: colors.text.primary }]}>What the colours mean</Text>
-              <Text style={[styles.small, { color: colors.text.secondary, marginBottom: spacing.xs }]}>Tap a colour to light those parts up.</Text>
-              {legend.map((row) => (
-                <Pressable key={row.label} onPress={() => act({ type: 'kind', kind: row.label })}
-                           accessibilityRole="button" accessibilityState={{ selected: view.kind === row.label }}
-                           style={[styles.legendRow, { borderColor: view.kind === row.label ? colors.primary : 'transparent' }]}>
-                  <View style={[styles.swatch, { backgroundColor: row.color, borderColor: colors.text.secondary }]} />
-                  <Text style={[styles.legendText, { color: colors.text.primary }]}>{row.label}</Text>
-                </Pressable>
-              ))}
-            </View>
-          ) : null}
-
-          {notShown ? (
-            <View>
-              <Text style={[styles.small, { color: colors.text.secondary }]}>{notShown}</Text>
-              <Pressable onPress={() => setMore((m) => !m)} accessibilityRole="button" accessibilityState={{ expanded: more }}
-                         style={styles.moreBtn}>
-                <Text style={[styles.moreText, { color: colors.primary }]}>{more ? 'Hide detail' : 'More detail'}</Text>
-              </Pressable>
-              {more ? notShownList.map((r, i) => (
-                <Text key={`${r.text}-${i}`} style={[styles.small, { color: colors.text.secondary }]}>
-                  {`${r.text}: ${r.why}.`}
-                </Text>
-              )) : null}
-            </View>
-          ) : null}
-        </View>
-      ) : null}
+      {tourStart}
+      {tourLive}
+      {floorPicker}
+      {stageView}
+      {tools}
+      {legendView}
+      {notShownView}
     </View>
   );
 });
@@ -868,32 +1073,33 @@ const ModelViewer = forwardRef(function ModelViewer(
 export default ModelViewer;
 
 const styles = StyleSheet.create({
-  root: { width: '100%', gap: spacing.sm },
+  root: { width: '100%', gap: spacing.md },
+  rootWide: { width: '100%', flexDirection: 'row', alignItems: 'flex-start', gap: spacing.lg },
+  stageCol: { flex: 1, minWidth: 0 },
+  sideCol: { width: 360, gap: spacing.lg },
   gap: { gap: spacing.md },
-  wrap: {
-    width: '100%', borderRadius: borderRadius.lg, borderWidth: 1, overflow: 'hidden',
-    position: 'relative',
-  },
+  grow: { flex: 1 },
+  pickBlock: { gap: spacing.sm },
+  tourCard: { gap: spacing.sm },
+  wrap: { width: '100%', borderRadius: 18, overflow: 'hidden', position: 'relative' },
   center: {
     position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center',
     justifyContent: 'center', padding: spacing.lg, gap: spacing.sm,
   },
   msg: { fontSize: 18, lineHeight: 26, textAlign: 'center', fontWeight: '600' },
   small: { fontSize: 16, lineHeight: 23 },
-  label: { fontSize: 17, fontWeight: '700', marginBottom: spacing.xs },
+  label: { fontSize: 17, fontWeight: '800' },
   barTrack: { width: '80%', maxWidth: 360, height: 12, borderRadius: 6, overflow: 'hidden' },
   barFill: { height: 12, borderRadius: 6 },
-  rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  btn: {
-    minHeight: 52, paddingHorizontal: spacing.sm, borderRadius: 14, borderWidth: 2,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  btnText: { fontSize: 16, fontWeight: '700', textAlign: 'center' },
-  tapCard: { borderWidth: 2, borderRadius: 14, padding: spacing.md, minHeight: 52, justifyContent: 'center' },
+  btnRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  toolGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  tourCaption: { fontSize: 20, lineHeight: 28, fontWeight: '800' },
+  bar: { width: 4, borderRadius: 2, alignSelf: 'stretch' },
+  tapCard: { flexDirection: 'row', gap: spacing.md, borderRadius: 14, padding: spacing.md, minHeight: 52, alignItems: 'center' },
   tapText: { fontSize: 18, fontWeight: '700' },
-  legendRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 48, borderWidth: 2, borderRadius: 12, paddingHorizontal: spacing.xs },
-  swatch: { width: 24, height: 24, borderRadius: 6, borderWidth: 1 },
+  legendGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  legendRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 48, borderRadius: 12, paddingHorizontal: spacing.sm, flexGrow: 1, flexBasis: 150 },
+  swatch: { width: 22, height: 22, borderRadius: 7 },
   legendText: { fontSize: 16, lineHeight: 22, flex: 1 },
-  moreBtn: { minHeight: 48, justifyContent: 'center', alignSelf: 'flex-start' },
-  moreText: { fontSize: 16, fontWeight: '700', textDecorationLine: 'underline' },
+  moreBtn: { minHeight: 48, alignSelf: 'flex-start' },
 });
