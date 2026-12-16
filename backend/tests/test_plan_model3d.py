@@ -347,7 +347,19 @@ class Stairs(unittest.TestCase):
         lo, hi = M.node_bounds(js, n)
         self.assertAlmostEqual(float(lo[1]), 100.0, places=3)
         self.assertAlmostEqual(float(hi[1]), 112.5, places=3)
-        self.assertIn("not the stair's outline", n["extras"]["height_status"] + n["extras"]["footprint_basis"])
+        self.assertIn("size is not read", n["extras"]["footprint_basis"])
+
+    def test_the_marker_is_a_thin_pole_and_two_discs_whose_size_says_nothing_about_the_stair(self):
+        # a big label box and a small one give the same marker: its size is not read from the drawing
+        big = stair_label(1, "FLOOR_1", (500, 500, 700, 600))
+        big2 = stair_label(1, "FLOOR_2", (518, 491, 718, 591))
+        m = build(mutate=with_stairs(big, big2))
+        js, _b = M.read_glb(m["glb"])
+        (n,) = [x for x in M.element_nodes(js) if x["extras"]["kind"] == "stair"]
+        lo, hi = M.node_bounds(js, n)
+        self.assertAlmostEqual(float(hi[0] - lo[0]), 2 * M.STAIR_DISC_R_FT, places=2)
+        self.assertAlmostEqual(float(hi[2] - lo[2]), 2 * M.STAIR_DISC_R_FT, places=2)
+        self.assertAlmostEqual(M.STAIR_POLE_R_FT, 0.2)
 
     def test_the_label_box_is_not_called_the_stairs_outline(self):
         m = build(mutate=with_stairs(stair_label(1, "FLOOR_1", F1_BOX), stair_label(1, "FLOOR_2", f2_box())))

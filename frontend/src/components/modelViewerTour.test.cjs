@@ -47,9 +47,11 @@ ok(T.buildTour([], C3, []).length === 0, 'a model with no floors has no tour');
 // the stair step exists only when the model carries a stair between the two floors
 const withStair = T.buildTour(F3, C3, [{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2' }]);
 ok(types(withStair) === 'floor glide rise floor lift floor whole', `a proven stair from the 1st to the 2nd floor: glide to it, rise through it, and only there (${types(withStair)})`);
-ok(withStair[1].caption === 'Stair 1 \u2013 goes up to the 2nd floor' && withStair[2].caption === withStair[1].caption, 'the stair is named: "Stair 1 \u2013 goes up to the 2nd floor"');
+ok(withStair[1].caption === 'Stair 1 \u2013 goes up to the 2nd floor. Where the drawings name it; its size isn\'t read yet.' && withStair[2].caption === withStair[1].caption, 'the stair is named, and says its size is not read: "Stair 1 \u2013 goes up to the 2nd floor. Where the drawings name it; its size isn\'t read yet."');
+ok(T.stairTag(1) === 'Stair 1', 'the tag beside the marker is "Stair 1"');
+ok(withStair.filter((q) => q.type === 'floor').map((q) => !!q.recentre).join() === 'false,true,false', 'the floor after a rise is centred again; the others are not');
 ok(withStair[1].stair === 1 && withStair[2].to === 'FLOOR_2', 'the glide knows which stair and the rise which floor it reaches');
-ok(T.stairCaption(2, 'ROOF') === 'Stair 2 \u2013 goes up to the roof', 'a stair to the roof says "the roof"');
+ok(/^Stair 2 \u2013 goes up to the roof\./.test(T.stairCaption(2, 'ROOF')), 'a stair to the roof says "the roof"');
 ok(types(T.buildTour(F3, C3, [{ no: 1, level: 'FLOOR_1', to: 'FLOOR_3' }])) === 'floor lift floor lift floor whole', 'a stair that skips a floor is not a step: the floors are not next to each other');
 ok(types(T.buildTour(F3, C3, [{ no: 1, level: 'FLOOR_3', to: 'FLOOR_2' }])) === 'floor lift floor lift floor whole', 'a stair on the wrong way round is not a step');
 ok(types(T.buildTour(F3, C3, [{ no: 1, level: 'FLOOR_2', to: 'FLOOR_1' }, { level: 'FLOOR_1', to: 'FLOOR_2' }])) === 'floor lift floor lift floor whole', 'a stair with no number is not named, so it is not a step');
@@ -106,6 +108,12 @@ ok(/userAct\(\{ type: 'floor', level: f \}\)/.test(web) && /const userAct = \(ac
 ok(/clearInterval\(tourRef\.current\.timer\)/.test(web), 'the tour clock is stopped when the viewer goes away');
 const native = read('src/components/ModelViewer.jsx');
 ok(/take the tour/.test(native) && /web browser/.test(native), 'the phone-app version says the tour is in the web browser');
+
+// the camera: the marker is centred and the whole floor stays in frame; no close-up; the rise goes straight up
+ok(/pan to the marker/.test(web) && /const d = \(d0 \* \(r0 \+ pan\)\) \/ r0/.test(web) && !/Math\.max\(s\.y \* 2\.3/.test(web), 'a stair step pans to the marker and keeps the floor in frame (no close-up)');
+ok(/type === 'rise'\) \{ clearLit\(\); act\(\{ type: 'floor', level: step\.to \}, \{ dur, focus: \{ level: step\.level, no: step\.stair \} \}\)/.test(web), 'the rise keeps the marker centred while it goes up to the next floor');
+ok(/data-testid', 'stair-tag'/.test(web) && /stairTag\(q\.no\)/.test(web), 'each stair marker has a "Stair N" tag');
+ok(/ex\.kind === 'stair' && ex\.stair_no != null && ex\.level_to != null \? stairCaption\(/.test(web), 'tapping the marker says where it goes and that its size is not read');
 
 // the legend and the reasons say stairs in plain words
 ok(W.legendRows(new Map([['stair', '#804d1f']])).map((r) => r.label).join() === W.STAIR_LABEL && /Stairs/.test(W.STAIR_LABEL), 'a stair in the model has its own legend row');

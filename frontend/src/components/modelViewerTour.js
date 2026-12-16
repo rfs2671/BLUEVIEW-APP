@@ -22,10 +22,10 @@ import { floorName } from './modelViewerWords';
 export const HOLD_MS = 3000;          // a floor stays on screen this long once it has arrived (3 to 4 s)
 export const LIFT_MS = 1000;          // an eased lift to the next floor
 export const GLIDE_MS = 700;          // the camera goes to the stair
-export const STAIR_HOLD_MS = 800;     // the stair caption is read
+export const STAIR_HOLD_MS = 1500;    // the stair caption is read
 export const RISE_MS = 1300;          // the climb up the shaft to the next floor
 export const WHOLE_MS = 2500;         // the closing view of the whole building
-export const READ_MS = 1500;          // with motion reduced, a stair is shown this long before the cut to the next floor
+export const READ_MS = 2500;          // with motion reduced, a stair is shown this long before the cut to the next floor
 
 // The parts a floor caption names, in the order they are named; at most this many are said.
 const CAPTION_KINDS = [
@@ -71,7 +71,12 @@ export function thePhrase(level) {
 
 /** "Stair 1 – goes up to the 2nd floor". */
 export function stairCaption(no, toLevel) {
-  return `Stair ${no} – goes up to ${thePhrase(toLevel)}`;
+  return `Stair ${no} – goes up to ${thePhrase(toLevel)}. Where the drawings name it; its size isn't read yet.`;
+}
+
+/** "Stair 1": the tag beside the marker. */
+export function stairTag(no) {
+  return `Stair ${no}`;
 }
 
 export function liftCaption(toLevel) {
@@ -125,7 +130,10 @@ export function buildTour(floors, counts, stairs, reduced = false) {
   // The first floor arrives with a move; every later floor has already been reached by the lift or the rise,
   // so it only has to be held.
   out.forEach((s, i) => {
-    if (s.type === 'floor' && i > 0) { s.ms = HOLD_MS; s.move = 0; }
+    if (s.type === 'floor' && i > 0) {
+      s.ms = HOLD_MS; s.move = 0;
+      s.recentre = out[i - 1].type === 'rise';       // the rise lands panned over the marker: the floor is centred again
+    }
   });
   return out;
 }

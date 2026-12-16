@@ -158,10 +158,14 @@ FLAT_OUTLINE = "flat outline at the level line - no depth printed"
 #: tolerance plan_clash uses for "two floors agree where one stack stands" (AGREE_IN), itself
 #: plan_registration.TOL_WALL_SIDE_IN. Not a new number.
 STAIR_NAME = re.compile(r"^\s*(?:STAIRS?|STAIRWAYS?|STAIRCASES?)\s*[A-Z0-9]{0,3}\s*$", re.I)
-STAIR_FOOTPRINT = ("the printed stair label's box - the stair's own outline is not stored, so the shaft "
-                   "is a marker the size of the label, not the stair's outline")
-STAIR_HEIGHT = ("drawn from this floor's printed level mark to the next floor's - not a stair run, "
+STAIR_FOOTPRINT = ("a position marker at the printed stair label - where the drawings name the stair; "
+                   "its size is not read, so the marker is a thin pole and a small disc at each floor, not the stair's outline")
+STAIR_HEIGHT = ("a pole from this floor's printed level mark to the next floor's - not a stair run, "
                 "no steps or landings are drawn")
+#: the marker's own sizes, feet. Fixed on purpose: they say nothing about the stair.
+STAIR_POLE_R_FT = 0.2
+STAIR_DISC_R_FT = 1.0
+STAIR_DISC_T_FT = 0.08
 
 
 def _stair_agree_in() -> float:
@@ -833,7 +837,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         x0, y0, x1, y1 = lo_c["rect"]
         no = cols.index(sh["col"]) + 1
         elements.append({
-            "row": lo_c["row"], "kind": "stair", "shapes": [("rect", x0, y0, x1, y1)], "z0": lo_l["bottom"],
+            "row": lo_c["row"], "kind": "stair", "shapes": [("marker", (x0 + x1) / 2.0, (y0 + y1) / 2.0, STAIR_DISC_R_FT * base_ppf)], "z0": lo_l["bottom"],
             "z1": hi_l["bottom"], "level": lo_c["level"], "sheet": lo_c["sheet"], "status": "proven",
             "height_status": STAIR_HEIGHT, "label": f"stair {no}", "ppf": base_ppf, "derived": True,
             "rid": f"stair:{_rid(lo_c['row'])}+{_rid(hi_c['row'])}",
@@ -856,6 +860,11 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             elif sh[0] == "circle":
                 _, cx, cy, r = sh
                 m.cylinder(fx(cx), fz(cy), r / ppf, y0, y1)
+            elif sh[0] == "marker":
+                _, cx, cy, _r = sh        # a pole floor mark to floor mark, a small disc at each floor
+                m.cylinder(fx(cx), fz(cy), STAIR_POLE_R_FT, y0, y1, sides=12)
+                m.cylinder(fx(cx), fz(cy), STAIR_DISC_R_FT, y0, y0 + STAIR_DISC_T_FT, sides=20)
+                m.cylinder(fx(cx), fz(cy), STAIR_DISC_R_FT, y1 - STAIR_DISC_T_FT, y1, sides=20)
             elif sh[0] == "prism":
                 pts = [(fx(x), fz(y)) for x, y in sh[1]]
                 m.flat(pts, y0)
@@ -1055,7 +1064,7 @@ def _bbox(poly):
 def _xs(sh):
     if sh[0] == "rect":
         return (sh[1], sh[3])
-    if sh[0] == "circle":
+    if sh[0] in ("circle", "marker"):
         return (sh[1] - sh[3], sh[1] + sh[3])
     return tuple(p[0] for p in sh[1])
 
@@ -1063,7 +1072,7 @@ def _xs(sh):
 def _ys(sh):
     if sh[0] == "rect":
         return (sh[2], sh[4])
-    if sh[0] == "circle":
+    if sh[0] in ("circle", "marker"):
         return (sh[2] - sh[3], sh[2] + sh[3])
     return tuple(p[1] for p in sh[1])
 

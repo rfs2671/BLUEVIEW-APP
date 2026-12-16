@@ -13,7 +13,7 @@ import {
   FADE_MS, INTRO_FLOOR_MS, INTRO_STAGGER_MS, MOVE_MS, aboveLabel, explodeOffsets, gapOf, initialView,
   introTotalMs, progressOf, splitLabel, targetsFor, topFitDistance, viewDirection, viewReducer,
 } from './modelViewerMotion';
-import { buildTour, lengthWords, nextFloorStart, stepAt, timeline } from './modelViewerTour';
+import { buildTour, lengthWords, nextFloorStart, stairCaption, stairTag, stepAt, timeline } from './modelViewerTour';
 
 /**
  * THE 3D BUILDING, ON THE WEB. Everything a first-time person needs is here, in
@@ -167,12 +167,12 @@ const ModelViewer = forwardRef(function ModelViewer(
   const enterStep = (step) => {
     const clearLit = () => { if (viewRef.current.kind) act({ type: 'kind', kind: null }); };
     const dur = step.move > 0 ? step.move : undefined;
-    if (step.type === 'floor') { clearLit(); act({ type: 'floor', level: step.level }, { dur }); }
+    if (step.type === 'floor') { clearLit(); act({ type: 'floor', level: step.level }, { dur: step.recentre ? MOVE_MS : dur, force: !!step.recentre }); }
     else if (step.type === 'lift') { clearLit(); act({ type: 'floor', level: step.to }, { dur }); }
     else if (step.type === 'glide') {
       if (viewRef.current.floor !== step.level) act({ type: 'floor', level: step.level }, { dur });
       act({ type: 'kind', kind: STAIR_LABEL }, { dur, focus: { level: step.level, no: step.stair }, force: true });
-    } else if (step.type === 'rise') { clearLit(); act({ type: 'floor', level: step.to }, { dur }); }
+    } else if (step.type === 'rise') { clearLit(); act({ type: 'floor', level: step.to }, { dur, focus: { level: step.level, no: step.stair } }); }
     else if (step.type === 'whole') { clearLit(); act({ type: 'floor', level: null }, { dur }); }
     const T = tourRef.current;
     const floorNo = T ? T.tl.steps.slice(0, T.tl.steps.indexOf(step) + 1).filter((q) => q.type === 'floor').length : 0;
@@ -464,6 +464,19 @@ const ModelViewer = forwardRef(function ModelViewer(
         labels.push(el);
       }
 
+      // ── a "Stair 1" tag beside each stair marker ───────────────────────
+      const stairTags = stairList.map((q) => {
+        const el = document.createElement('div');
+        el.textContent = stairTag(q.no);
+        el.setAttribute('data-testid', 'stair-tag');
+        el.style.cssText = 'position:absolute;left:0;top:0;display:none;pointer-events:none;white-space:nowrap;'
+          + 'font:700 16px/20px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:3px 10px;border-radius:10px;'
+          + 'border:2px solid;will-change:transform,opacity;';
+        host.appendChild(el);
+        const b = new THREE.Box3().setFromObject(q.mesh);
+        return { el, q, x: (b.min.x + b.max.x) / 2, y: (b.min.y + b.max.y) / 2, z: (b.min.z + b.max.z) / 2, on: false, slot: slotOf.get(q.level) };
+      });
+
       // ── current values (what is on screen now), and where they are going ─
       const cAlpha = new Float32Array(NF + 1).fill(1);
       const cOff = new Float32Array(NF + 1);
@@ -662,6 +675,21 @@ const ModelViewer = forwardRef(function ModelViewer(
         }
       };
 
+      const placeStairTags = () => {
+        const t = themeRef.current;
+        for (let k = 0; k < stairTags.length; k++) {
+          const g = stairTags[k];
+          const a = cAlpha[g.slot] * (g.q.mesh.material.opacity > 0.5 ? 1 : 0.25);
+          if (a < 0.2) { if (g.on) { g.el.style.display = 'none'; g.on = false; } continue; }
+          if (!g.on) { g.el.style.display = 'block'; g.on = true; g.el.style.background = t.bg; g.el.style.color = t.fg; g.el.style.borderColor = t.line; }
+          proj.set(g.x, g.y + cOff[g.slot], g.z).project(camera);
+          const x = Math.min(Math.max((proj.x * 0.5 + 0.5) * W.w + 12, 4), W.w - 90);
+          const y = Math.min(Math.max((-proj.y * 0.5 + 0.5) * W.h, 16), W.h - 16);
+          g.el.style.opacity = a.toFixed(2);
+          g.el.style.transform = `translate(${Math.round(x)}px,${Math.round(y - 12)}px)`;
+        }
+      };
+
       // ── the one frame loop ─────────────────────────────────────────────
       const stats = window.__mvStats;
       const SLOW = window.__mvSlow || 1;               // test hook only: stretches every move so it can be photographed frame by frame
@@ -676,6 +704,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         if (stepTurn(now)) more = true;
         if (pulse) { stepPulse(now); more = true; }
         placeLabels();
+        placeStairTags();
         const tStep = stats ? performance.now() - t0 : 0;
         renderer.render(scene, camera);
         busy = false;
@@ -717,7 +746,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         wake();
         const ex = { ...extrasOf(hit.object) };
         const part = plainPart(ex);
-        setTapped(tappedLine(part.name, ex.level));
+        setTapped(ex.kind === 'stair' && ex.stair_no != null && ex.level_to != null ? stairCaption(ex.stair_no, ex.level_to) : tappedLine(part.name, ex.level));
         if (cbRef.current.onPick) cbRef.current.onPick(ex);
       };
       dom.addEventListener('pointerdown', onDown);
@@ -742,16 +771,21 @@ const ModelViewer = forwardRef(function ModelViewer(
         }
         if (o.resetAzimuth) { az = AZIMUTH0; wasAbove = false; camera.position.set(0, 0, 0); controls.target.set(0, 0, 0); }
         const framed = framePose(v);
-        if (framed && o.focus) {                            // the tour: aim at a stair shaft, close enough to see it rise
+        if (framed && o.focus) {                            // the tour: centre the stair marker, keep the whole floor in frame
+          const r0 = Math.max(s.length() / 2, 1e-3);        // the floor's own radius, from framePose
+          const d0 = toPos.distanceTo(toTarget);
           tb.makeEmpty();
           for (const q of stairList) if (q.level === o.focus.level && q.no === o.focus.no) tb.union(box.setFromObject(q.mesh));
           if (!tb.isEmpty()) {
             tb.getCenter(c);
-            tb.getSize(s);
-            const d = Math.max(s.y * 2.3, 14);
-            toTarget.copy(c);
+            const pan = Math.hypot(c.x - toTarget.x, c.z - toTarget.z);
+            toTarget.x = c.x;                               // pan to the marker; the height stays the floor's
+            toTarget.z = c.z;
+            const d = (d0 * (r0 + pan)) / r0;               // the same view, a little further back so the panned floor still fits
             toPos.copy(toTarget).addScaledVector(dir, d);
-            controls.minDistance = Math.min(controls.minDistance, d * 0.5);
+            controls.maxDistance = Math.max(controls.maxDistance, d * 1.2);
+            camera.far = Math.max(camera.far, d * 6);
+            camera.updateProjectionMatrix();
           }
         }
         pulse = v.kind != null && !instant;
@@ -828,6 +862,7 @@ const ModelViewer = forwardRef(function ModelViewer(
           ground.geometry.dispose();
           ground.material.dispose();
           for (const el of labels) if (el.parentNode) el.parentNode.removeChild(el);
+          for (const g of stairTags) if (g.el.parentNode) g.el.parentNode.removeChild(g.el);
           renderer.dispose();
           renderer.forceContextLoss();                 // hand the GPU memory back now, not when the page is collected
           if (dom.parentNode) dom.parentNode.removeChild(dom);
@@ -891,7 +926,7 @@ const ModelViewer = forwardRef(function ModelViewer(
 
       {ready && touring ? (
         <View style={styles.gap}>
-          <View style={[styles.tapCard, { borderColor: colors.primary, backgroundColor: colors.chip }]} accessibilityLiveRegion="polite">
+          <View style={[styles.tapCard, { borderColor: colors.primary, backgroundColor: colors.chip, minHeight: 124 }]} accessibilityLiveRegion="polite">
             <Text style={[styles.tourCaption, { color: colors.text.primary }]}>{tour.caption}</Text>
             {tour.floorCount ? (
               <Text style={[styles.small, { color: colors.text.secondary }]}>
