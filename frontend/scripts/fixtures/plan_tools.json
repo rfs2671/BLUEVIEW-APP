@@ -111,7 +111,7 @@
   },
   "clash_not_ready": {
     "status": "not_ready",
-    "reason": "The last pass could not run the comparison.",
+    "reason": "the last pass on 2026-12-10 could not compare plumbing with structure: the stack pass failed on this sheet: boom; the earlier list is out of date",
     "summary": null,
     "items": [
       {
@@ -128,9 +128,14 @@
     "inconsistencies": [],
     "not_checked": [
       {
-        "what": "Roof",
-        "why": "standing limit: no roof framing section"
+        "what": "the roof",
+        "why": "roof stacks and pipes (P-105, P-206) are placed on no plan where the registration to the roof plan is refused, and a roof's walls are drawn below; nothing on the roof is checked, and no absence of a flag there means clear"
       }
     ]
-  }
+  },
+  "model_unread": {"status": "not_ready", "reason": "no plan rows are stored for this project", "tracks": []},
+  "clash_unread": {"status": "not_ready", "reason": "no clash list is stored for this project: it is computed by the glyph pass, which an administrator runs after the drawings are indexed", "summary": {"flags": 0, "within_tolerance": 0}, "items": [], "not_checked": [{"what": "the roof", "why": "roof stacks and pipes (P-105, P-206) are placed on no plan where the registration to the roof plan is refused, and a roof's walls are drawn below; nothing on the roof is checked, and no absence of a flag there means clear"}, {"what": "sleeves through concrete", "why": "only plumbing against cold-formed steel shear walls and braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for"}], "inconsistencies": []},
+  "reading_unread": {"running": false, "last_written_at": null, "rows": 0, "reindex_in_flight": [], "progress": null, "last_result": {"result": "unknown", "source": null, "why": "no pass has recorded a result here"}},
+  "reading_running": {"running": true, "last_written_at": null, "rows": 0, "reindex_in_flight": [], "progress": {"running": true, "sheets_done": 12, "sheets_total": 35, "eta_s": 1200, "stage": "walls", "current_sheet": "A-112.00"}, "last_result": {"result": "running"}},
+  "reading_failed": {"running": false, "last_written_at": null, "rows": 0, "reindex_in_flight": [], "progress": null, "last_result": {"result": "failed", "ended_at": "2026-12-10T10:00:00Z", "error": "ReadTimeout: qwen vision call timed out on A-112.00"}}
 }
