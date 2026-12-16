@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from lib import plan_derive as derive
 from lib import plan_emit as emit
+from lib import plan_stairs
 from lib import plan_schedule_marks as psm
 from lib import plan_symbols as psym
 from lib.plan_records import tier_rank
@@ -316,6 +317,18 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
         floors_in, open_page, track=track, widest_door_in=door["inches"],
         others=[p for p, _why, role in paired["refused"]
                 if role == derive.ROLE_ARCHITECTURAL and not p.get("sheet_reading")])
+    # STAIRS (lib.plan_stairs, 2026-12-16): each plan's stairs read from the drawing itself - outline, tread
+    # lines, label. Read-only of every structure above and below (it adds rows, it moves none), its own
+    # collection, and off entirely under STAIRS_ENABLED=0.
+    stairs: List[Dict[str, Any]] = []
+    if plan_stairs.enabled():
+        tell(progress, "stage", stage="stairs")
+        stairs, summary["stairs"] = plan_stairs.floor_stair_rows(
+            floors_in, open_page, track=track,
+            others=[p for p, _why, role in paired["refused"]
+                    if role == derive.ROLE_ARCHITECTURAL and not p.get("sheet_reading")])
+    else:
+        summary["stairs"] = ["STAIRS_ENABLED is off: no stair was read"]
     tell(progress, "stage", stage="voids")
     summary["voids"] = assign_voids(floors_in)
     # THE MARKS ARE PROVEN ON THE PLANS' OWN TAG SYMBOLS before any is counted
@@ -396,7 +409,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
         r.setdefault("payload", {})["track"] = track
     summary["rows"] = len(rows)
     tell(progress, "done")
-    return {"rows": rows, "summary": summary, "areas": areas, "walls": walls,
+    return {"rows": rows, "summary": summary, "areas": areas, "walls": walls, "stairs": stairs,
             "opening_rows": opening["rows"], "opening_health": opening["health"],
             "set_questions": opening.get("questions") or []}
 
