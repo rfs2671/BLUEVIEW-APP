@@ -29,7 +29,7 @@ export function floorName(level) {
 }
 
 /** The legend row for stairs: the tour lights it while it shows a stair. */
-export const STAIR_LABEL = 'Stairs (a marker from floor to floor)';
+export const STAIR_LABEL = 'Stairs (as the drawings show them)';
 
 // What each kind of part is called on screen, in the order the legend lists
 // them. `key` is the model's own plain name for the kind (lower case).
@@ -46,6 +46,7 @@ const LEGEND = [
   { key: 'hold-down zone', label: 'Anchor spots (where walls are tied down)' },
   { key: 'plumbing stack', label: 'Pipes going up through floors' },
   { key: 'stair', label: STAIR_LABEL },
+  { key: 'stair treads', label: STAIR_LABEL },
   { key: 'area label', label: 'Room areas' },
 ];
 
@@ -110,7 +111,13 @@ export function whyText(why) {
   const t = String(why == null ? '' : why).toLowerCase();
   if (/only one floor/.test(t)) return 'the drawings show this stair on only one floor';
   if (/more than one stair/.test(t)) return 'the drawings show more than one stair close together on the next floor';
+  if (/overlaps the nearest stair|lies outside the nearest read outline/.test(t)) return 'the stair does not line up with the one on the floor above or below';
   if (/nearest stair on/.test(t)) return 'the stair is not in the same place on the floor above or below';
+  if (/two different stairs/.test(t)) return 'the drawings name this stair differently on the floor above or below';
+  if (/no drawn flight|nothing proves a stair/.test(t)) return 'the drawing names a stair here but does not draw its steps';
+  if (/no tread line can be read|a picture/.test(t)) return 'the drawing is a picture, so its steps cannot be read';
+  if (/names disagree/.test(t)) return 'the drawing names this stair two ways';
+  if (/as near one stair as another/.test(t)) return 'the drawing does not say which stair this name belongs to';
   if (/no model of this kind/.test(t)) return 'we do not draw this kind of part yet';
   if (/names no level/.test(t)) return 'the drawing does not say which floor it is';
   if (/not placed on the architectural plan|does not register|no registered polygon/.test(t)) return 'we could not tell where it sits on the floor plan';

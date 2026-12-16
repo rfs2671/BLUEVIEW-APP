@@ -70,7 +70,9 @@ RECORD_UNAVAILABLE = "model3d_unavailable"
 #: 2 (2026-12-15): the file can hold STAIR shafts (kind "stair"), drawn only where two floors' stored
 #: rows prove one stair at one registered position (stair_shafts). The model is built per request and
 #: served no-store, so nothing cached has to rebuild; a file made before this simply has no stairs.
-MODEL_VERSION = 2
+#: 3 (2026-12-16): a stair read from the drawing (lib.plan_stairs) is drawn as its real footprint, with its
+#: tread lines as a second node of kind "stair treads"; a label-only stair keeps the thin marker.
+MODEL_VERSION = 3
 
 TRACK_LABELS = {"filed": "Filed set", "post_co": "Owner's set after the CO"}
 
@@ -89,7 +91,8 @@ COLOURS: Dict[str, Tuple[float, float, float, float]] = {
     "hold_down": (0.75, 0.10, 0.50, 1.0),
     "stack": (0.15, 0.65, 0.25, 1.0),
     "area": (0.55, 0.80, 0.95, 0.45),
-    "stair": (0.50, 0.30, 0.12, 0.80),
+    "stair": (0.50, 0.30, 0.12, 0.45),
+    "stair_treads": (0.18, 0.10, 0.04, 1.0),
 }
 #: A wall is coloured by its type, one plain hue per type (walls are grey,
 #: untyped walls a lighter grey); the node keeps the type as text.
@@ -104,7 +107,8 @@ FLAT_STRUCTURE = ("beam", "header", "joist_bay", "hold_down")
 PLAIN = {"wall": "wall", "shear_wall": "shear wall", "braced_frame": "braced frame",
          "bearing_wall": "bearing wall", "post": "structural post", "beam": "beam", "header": "header",
          "joist_bay": "joist bay", "hold_down": "hold-down zone", "stack": "plumbing stack",
-         "area": "area label", "stack_tag": "stack tag", "stair": "stair"}
+         "area": "area label", "stack_tag": "stack tag", "stair": "stair",
+         "stair_treads": "stair treads"}
 
 
 def plain(kind: str) -> str:
@@ -157,7 +161,21 @@ FLAT_OUTLINE = "flat outline at the level line - no depth printed"
 #: one stair agree when they sit within this many inches of each other on the registered plans: the
 #: tolerance plan_clash uses for "two floors agree where one stack stands" (AGREE_IN), itself
 #: plan_registration.TOL_WALL_SIDE_IN. Not a new number.
-STAIR_NAME = re.compile(r"^\s*(?:STAIRS?|STAIRWAYS?|STAIRCASES?)\s*[A-Z0-9]{0,3}\s*$", re.I)
+STAIR_NAME = re.compile(r"^\s*(?:STAIRS?|STAIRWAYS?|STAIRCASES?)\s*(?P<id>[A-Z0-9]{0,3})\s*$", re.I)
+#: Two floors' OUTLINES of one stair agree when at least this fraction of the SMALLER one lies inside the other.
+#: Not a centroid test: a floor that shows only part of a flight (the first floor's plan cuts a stair above it
+#: short) has a centroid feet away from its neighbour's and is still the same stair, its outline lying wholly in
+#: the other's; and a stair shifted by more than half its own size overlaps by less than this and is refused. The
+#: registration tolerance above stays the rule for a stair that is only a position (a label, a point).
+STAIR_OVERLAP_MIN = 0.5
+STAIR_OUTLINE_BASIS = ("the footprint of the stair's drawn flights as read from the plan (first tread line to last, "
+                       "across the tread length) - not the enclosure, and no landing or stair wall is read")
+STAIR_OUTLINE_HEIGHT = ("a translucent shaft over the read outline from this floor's printed level mark to the next "
+                        "floor's - no risers, landings or steps are drawn that the drawing does not show")
+STAIR_TREADS_HEIGHT = "the tread lines as the plan draws them, at the lower floor line - no riser heights are drawn"
+#: a drawn tread line, as a thin strip: half its width and its height, feet. Fixed: they say nothing about the stair.
+STAIR_TREAD_HALF_FT = 0.04
+STAIR_TREAD_H0_FT, STAIR_TREAD_H1_FT = 0.02, 0.08
 STAIR_FOOTPRINT = ("a position marker at the printed stair label - where the drawings name the stair; "
                    "its size is not read, so the marker is a thin pole and a small disc at each floor, not the stair's outline")
 STAIR_HEIGHT = ("a pole from this floor's printed level mark to the next floor's - not a stair run, "
@@ -525,7 +543,7 @@ def _level_of(row: dict) -> Optional[str]:
 
 
 _COLLECTION_OF = {"wall": "plan_walls", "structure": "plan_structural", "stack": "plan_stacks",
-                  "area": "plan_areas"}
+                  "area": "plan_areas", "stair": "plan_stairs"}
 
 
 def _rid(row: dict) -> str:
@@ -581,7 +599,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 stack_rows: Sequence[dict], area_rows: Sequence[dict],
                 level_record: Optional[dict], registrations: Sequence[dict],
                 wall_height: Optional[dict] = None, label: Optional[str] = None,
-                floor_to_floor: Optional[dict] = None) -> Dict[str, Any]:
+                floor_to_floor: Optional[dict] = None, stair_rows: Sequence[dict] = ()) -> Dict[str, Any]:
     """One track's model: {"track", "label", "status": "ready"|"refused",
     "reason", "elements": [...], "refused": [...] (grouped), "refused_detail":
     [...], "counts": {kind: n}, "rows": {...}, "heights_basis", "glb": bytes}.
@@ -592,7 +610,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     res: Dict[str, Any] = {"track": track, "label": label, "status": "refused", "reason": None,
                            "elements": [], "refused": [], "refused_detail": [], "counts": {},
                            "rows": {}, "heights_basis": "", "glb": None, "levels": {},
-                           "registrations": [], "stairs": {"candidates": 0, "shafts": 0, "refused": 0}}
+                           "registrations": [],
+                           "stairs": {"candidates": 0, "shafts": 0, "refused": 0, "tread_nodes": 0}}
     walls = [r for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall"]
     structure = [r for r in structure_rows if r.get("record_type") == "structure"]
     stacks = [r for r in stack_rows if r.get("record_type") == "stack"]
@@ -800,18 +819,88 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         return res
 
     # stairs: a shaft only where two floors' rows prove one stair (stair_shafts) --------------
-    def stair_cands():
+    stair_rs = [r for r in stair_rows if r.get("record_type") == "stair"]
+    cands: List[Dict[str, Any]] = []
+    stair_row_used: set = set()
+
+    def read_stair_cands():
+        """The stairs plan_stairs read off the drawing (outline and tread lines, or a printed name alone)."""
+        for r in stair_rs:
+            p = r.get("payload") or {}
+            kind = p.get("kind")
+            if kind in ("stair_refused", "stair_refused_sheet"):
+                refused.add("stair", _rid(r), _sheet_of(r), _level_of(r), str(p.get("why") or "refused"), "stair")
+                continue
+            if kind != "stair":
+                continue
+            if p.get("id_conflict"):
+                refused.add("stair", _rid(r), _sheet_of(r), _level_of(r), str(p["id_conflict"]) +
+                            ": which stair this is is not read, so it is not joined to any other floor", "stair")
+                continue
+            outline = p.get("outline")
+            ppf_row = None
+            if outline and not p.get("scale_verified"):
+                refused.add("stair", _rid(r), _sheet_of(r), _level_of(r),
+                            "the stair's size rests on the printed scale note alone - the drawing's own dimensions do not "
+                            "verify it - so its outline is not placed in feet", "stair")
+                continue
+            if outline:
+                ppf_row = points_per_foot(p.get("scale_text"))
+                if ppf_row is None:
+                    refused.add("stair", _rid(r), _sheet_of(r), _level_of(r),
+                                "the stair's drawing prints no scale, so its outline has no size in feet", "stair")
+                    continue
+            got = place(r, "stair", ppf_override=ppf_row)
+            if not got:
+                continue
+            dx, dy, ppf, li, level = got
+            ident = p.get("stair_id")
+            base_c = {"level": level, "row": r, "sheet": _sheet_of(r), "name": p.get("id_text") or "stair",
+                      "id": ident, "ppf": ppf, "source": "plan_stairs"}
+            if outline:
+                rects = []
+                for poly in outline:
+                    xs_ = [q[0] - dx for q in poly]
+                    ys_ = [q[1] - dy for q in poly]
+                    rects.append((min(xs_), min(ys_), max(xs_), max(ys_)))
+                treads = [(t[0] - dx, t[1] - dy, t[2] - dx, t[3] - dy) for t in p.get("treads") or []]
+                cands.append(dict(base_c, rect=(min(q[0] for q in rects), min(q[1] for q in rects),
+                                                max(q[2] for q in rects), max(q[3] for q in rects)),
+                                  outline=rects, treads=treads, n_lines=len(treads),
+                                  spacing_in=[f.get("spacing_in") for f in p.get("flights") or []],
+                                  direction=p.get("direction"), labels=p.get("labels") or []))
+            else:
+                at = p.get("at") or [0.0, 0.0]
+                x, y = at[0] - dx, at[1] - dy
+                cands.append(dict(base_c, rect=(x, y, x, y), outline=None, treads=[], n_lines=0))
+
+    def area_stair_cands():
         out = []
         for e in elements:
             nm = str(((e["row"].get("payload") or {}).get("name")) or "")
-            if e["kind"] != "area" or not STAIR_NAME.match(nm):
+            m_ = STAIR_NAME.match(nm)
+            if e["kind"] != "area" or not m_:
                 continue
             pts = [p for sh in e["shapes"] for p in sh[1]]
             xs_, ys_ = [p[0] for p in pts], [p[1] for p in pts]
             out.append({"level": e["level"], "rect": (min(xs_), min(ys_), max(xs_), max(ys_)),
-                        "row": e["row"], "sheet": e["sheet"], "name": nm, "ppf": e["ppf"]})
+                        "row": e["row"], "sheet": e["sheet"], "name": nm, "ppf": e["ppf"], "outline": None,
+                        "treads": [], "n_lines": 0, "id": (m_.group("id") or "").upper() or None,
+                        "source": "plan_areas"})
         return out
-    cands = stair_cands()
+    read_stair_cands()
+    # the areas path is the secondary source, under the same rule: a stair named by an area row where the drawing
+    # reader found no stair there (a label box inside a read outline is the same stair, not a second one)
+    for ac in area_stair_cands():
+        cx, cy = (ac["rect"][0] + ac["rect"][2]) / 2.0, (ac["rect"][1] + ac["rect"][3]) / 2.0
+        slack = 3.0 * (ac["ppf"] or base_ppf)
+        inside = [c for c in cands if c["level"] == ac["level"] and c.get("outline")
+                  and any(q[0] - slack <= cx <= q[2] + slack and q[1] - slack <= cy <= q[3] + slack for q in c["outline"])]
+        if inside:
+            if not inside[0].get("id") and ac.get("id"):
+                inside[0]["id"] = ac["id"]
+            continue
+        cands.append(ac)
     stair_made, stair_no = stair_shafts(cands, lv["levels"], base_ppf)
     for c, why in stair_no:
         refused.add("stair", _rid(c["row"]), c["sheet"], c["level"], why, "stair")
@@ -831,20 +920,64 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 key=lambda c: lv["levels"][c["level"]]["bottom"])
         return (lv["levels"][c["level"]]["bottom"], (c["rect"][0] + c["rect"][2]) / 2, (c["rect"][1] + c["rect"][3]) / 2)
     cols = sorted({sh["col"] for sh in stair_made}, key=_col_key)
+    tread_nodes = 0
+    col_members: Dict[int, set] = defaultdict(set)
+    col_levels: Dict[int, set] = defaultdict(set)
+    for sh in stair_made:
+        col_members[sh["col"]] |= {sh["lo"], sh["hi"]}
+        col_levels[sh["col"]] |= {cands[sh["lo"]]["level"], cands[sh["hi"]]["level"]}
     for sh in sorted(stair_made, key=lambda q: (cols.index(q["col"]), lv["levels"][cands[q["lo"]]["level"]]["bottom"])):
         lo_c, hi_c = cands[sh["lo"]], cands[sh["hi"]]
         lo_l, hi_l = lv["levels"][lo_c["level"]], lv["levels"][hi_c["level"]]
         x0, y0, x1, y1 = lo_c["rect"]
         no = cols.index(sh["col"]) + 1
-        elements.append({
-            "row": lo_c["row"], "kind": "stair", "shapes": [("marker", (x0 + x1) / 2.0, (y0 + y1) / 2.0, STAIR_DISC_R_FT * base_ppf)], "z0": lo_l["bottom"],
-            "z1": hi_l["bottom"], "level": lo_c["level"], "sheet": lo_c["sheet"], "status": "proven",
-            "height_status": STAIR_HEIGHT, "label": f"stair {no}", "ppf": base_ppf, "derived": True,
-            "rid": f"stair:{_rid(lo_c['row'])}+{_rid(hi_c['row'])}",
-            "extra": {"level_to": hi_c["level"], "stair_no": no, "footprint_basis": STAIR_FOOTPRINT,
-                      "proven_by": (f"a stair is named on {lo_c['sheet']} and on {hi_c['sheet']} at the same registered "
-                                    f"position, within {_stair_agree_in():g} in"),
-                      "printed_name": lo_c["name"]}})
+        with_outline = [c for c in (lo_c, hi_c) if c.get("outline")]
+        src = max(with_outline, key=lambda c: _union_area(c["outline"])) if with_outline else None
+        order = sorted(col_levels[sh["col"]], key=lambda k: lv["levels"][k]["bottom"])
+        run_sheets = sorted({cands[i]["sheet"] for i in col_members[sh["col"]]})
+        ident = next((c["id"] for c in (lo_c, hi_c) if c.get("id")), None)
+        shaft_rid = f"stair:{_rid(lo_c['row'])}+{_rid(hi_c['row'])}"
+        extra = {"level_to": hi_c["level"], "stair_no": no, "printed_name": lo_c["name"], "stair_id": ident,
+                 "run_from": order[0], "run_to": order[-1], "run_sheets": run_sheets, "proven_by": sh["basis"]}
+        if src is not None:
+            other = hi_c if src is lo_c else lo_c
+            n_ln = src["n_lines"]
+            extra.update(
+                footprint_basis=STAIR_OUTLINE_BASIS, outline_read=True, outline_sheet=src["sheet"],
+                tread_lines=n_ln, read_text=(
+                    f"outline" + (f" and {n_ln} tread lines" if n_ln else "") + f" read on {src['sheet']}"
+                    + (f"; same stair on {other['sheet']}" if other["sheet"] != src["sheet"] else "")))
+            elements.append({
+                "row": lo_c["row"], "kind": "stair",
+                "shapes": [("prism", [(q[0], q[1]), (q[2], q[1]), (q[2], q[3]), (q[0], q[3])]) for q in src["outline"]],
+                "z0": lo_l["bottom"], "z1": hi_l["bottom"], "level": lo_c["level"], "sheet": lo_c["sheet"],
+                "status": "proven", "height_status": STAIR_OUTLINE_HEIGHT, "label": f"stair {no}",
+                "ppf": base_ppf, "derived": True, "rid": shaft_rid, "extra": extra, "rows_used": [lo_c["row"], hi_c["row"]]})
+            if src["treads"]:
+                t = STAIR_TREAD_HALF_FT * base_ppf
+                strips = []
+                for (ax, ay, bx, by) in src["treads"]:
+                    if abs(by - ay) <= abs(bx - ax):
+                        strips.append(("rect", min(ax, bx), (ay + by) / 2 - t, max(ax, bx), (ay + by) / 2 + t))
+                    else:
+                        strips.append(("rect", (ax + bx) / 2 - t, min(ay, by), (ax + bx) / 2 + t, max(ay, by)))
+                elements.append({
+                    "row": src["row"], "kind": "stair_treads", "shapes": strips,
+                    "z0": lo_l["bottom"] + STAIR_TREAD_H0_FT, "z1": lo_l["bottom"] + STAIR_TREAD_H1_FT,
+                    "level": lo_c["level"], "sheet": src["sheet"], "status": "proven",
+                    "height_status": STAIR_TREADS_HEIGHT, "label": f"stair {no} treads", "ppf": base_ppf,
+                    "derived": True, "rid": f"stair_treads:{shaft_rid}",
+                    "extra": {"level_to": hi_c["level"], "stair_no": no, "stair_id": ident, "tread_lines": n_ln,
+                              "outline_sheet": src["sheet"], "footprint_basis": STAIR_TREADS_HEIGHT}})
+                tread_nodes += 1
+        else:
+            extra.update(footprint_basis=STAIR_FOOTPRINT, outline_read=False,
+                         read_text=f"named on {lo_c['sheet']} and on {hi_c['sheet']}; its outline is not read")
+            elements.append({
+                "row": lo_c["row"], "kind": "stair", "shapes": [("marker", (x0 + x1) / 2.0, (y0 + y1) / 2.0, STAIR_DISC_R_FT * base_ppf)],
+                "z0": lo_l["bottom"], "z1": hi_l["bottom"], "level": lo_c["level"], "sheet": lo_c["sheet"], "status": "proven",
+                "height_status": STAIR_HEIGHT, "label": f"stair {no}", "ppf": base_ppf, "derived": True,
+                "rid": shaft_rid, "extra": extra, "rows_used": [lo_c["row"], hi_c["row"]]})
 
     meshes: List[Mesh] = []
     outs: List[Dict[str, Any]] = []
@@ -898,7 +1031,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     for e in outs:
         manifest.append({k: e["extras"][k] for k in ("id", "kind", "sheet", "level", "status", "height_status",
                                                       "label", "tag", "z_bottom_ft", "z_top_ft", "height_confirmed",
-                                                      "level_to", "stair_no") if k in e["extras"]})
+                                                      "level_to", "stair_no", "stair_id", "tread_lines", "run_from", "run_to",
+                                                      "run_sheets", "outline_read", "read_text", "proven_by") if k in e["extras"]})
     gmeta = {"track": track, "track_label": label, "units": "feet (1 scene unit = 1 ft)",
              "axes": "glTF X=east, Y=up (printed elevation, ft), Z=south; origin at the base level's south-west corner",
              "tracks_never_summed": True, "model_version": MODEL_VERSION,
@@ -907,8 +1041,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     glb = write_glb(outs, meshes, name=f"model_{track}", extras=gmeta)
     res.update({"status": "ready", "reason": None, "elements": manifest, "counts": dict(counts),
                 "refused": refused.grouped(), "refused_detail": refused.items,
-                "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items),
-                "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no)},
+                "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
+                "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no),
+                           "tread_nodes": tread_nodes, "columns": len(cols)},
                 "heights_basis": gmeta["heights_basis"], "glb": glb, "outline_ft": outline,
                 "origin_pt": {"x": x_min, "y": y_max, "pt_per_ft": ppf, "frame": f"{base.get('sheet_number')} display points"},
                 "registrations": [{k: r.get(k) for k in ("sheet_number", "level", "is_base", "usable", "dx", "dy",
@@ -921,20 +1056,59 @@ def _floor_words(level: str) -> str:
     return str(level).replace("_", " ").lower()
 
 
+def _union_area(rects: Sequence[Tuple[float, float, float, float]]) -> float:
+    """Area of a union of axis-aligned rectangles (x0, y0, x1, y1)."""
+    rs = [r for r in rects if r[2] > r[0] and r[3] > r[1]]
+    if not rs:
+        return 0.0
+    xs = sorted({v for r in rs for v in (r[0], r[2])})
+    total = 0.0
+    for xa, xb in zip(xs, xs[1:]):
+        spans = sorted((r[1], r[3]) for r in rs if r[0] <= xa and r[2] >= xb)
+        cur, end = 0.0, None
+        for lo, hi in spans:
+            if end is None or lo > end:
+                cur += hi - lo
+                end = hi
+            elif hi > end:
+                cur += hi - end
+                end = hi
+        total += cur * (xb - xa)
+    return total
+
+
+def outline_overlap(a: Sequence[tuple], b: Sequence[tuple]) -> float:
+    """The fraction of the SMALLER of two outlines (lists of rectangles) that lies inside the other."""
+    ua, ub = _union_area(a), _union_area(b)
+    small = min(ua, ub)
+    if small <= 0:
+        return 0.0
+    inter = ua + ub - _union_area(list(a) + list(b))
+    return max(0.0, min(1.0, inter / small))
+
+
+def _point_in_outline(x: float, y: float, rects: Sequence[tuple], slack: float) -> bool:
+    return any(r[0] - slack <= x <= r[2] + slack and r[1] - slack <= y <= r[3] + slack for r in rects)
+
+
 def stair_shafts(cands: Sequence[dict], levels: Dict[str, dict], ppf: float,
-                 agree_in: Optional[float] = None) -> Tuple[List[dict], List[Tuple[dict, str]]]:
-    """THE STAIR RULE. A shaft between two floors is drawn only when the stored rows PROVE both:
-      (a) the stair exists on both floors - a row on each of two ADJACENT levels names a stair;
-      (b) it sits at the same REGISTERED plan position on both, within `agree_in` inches
-          (STAIR_AGREE_IN = plan_registration.TOL_WALL_SIDE_IN, the tolerance two floors' readings of
-          one stack must agree within).
-    `cands`: {"level", "rect": (x0, y0, x1, y1) in the base plan's frame, points, "row", "sheet"}, already
-    placed by the model's own registration. Returns (shafts, refusals): a shaft is {"lo", "hi", "col"}
-    (candidates, lower and upper) and a refusal is (candidate, plain reason). Two stairs on one floor both
-    within tolerance of one on the next are not picked between. A stair that proves a shaft with a
-    neighbouring floor is never refused for lacking the other neighbour (the top and the bottom of a
-    run). Nothing here invents geometry: the footprint is the lower floor's printed label box."""
+                 agree_in: Optional[float] = None,
+                 min_overlap: Optional[float] = None) -> Tuple[List[dict], List[Tuple[dict, str]]]:
+    """THE STAIR RULE. A shaft between two floors is drawn only when the stored rows PROVE all of:
+      (a) the stair exists on both floors - a candidate on each of two ADJACENT levels;
+      (b) it is the same stair at the same REGISTERED place: two read OUTLINES overlap by at least
+          `min_overlap` (STAIR_OVERLAP_MIN, half) of the smaller; a stair that is only a position (a printed
+          name, an area label) sits within `agree_in` inches (STAIR_AGREE_IN = plan_registration.TOL_WALL_SIDE_IN,
+          the tolerance two floors' readings of one stack must agree within) of the other, or inside its outline;
+      (c) where BOTH floors print an id ("STAIR A" ...) the ids are the same: a different id is a refusal.
+    `cands`: {"level", "rect": (x0, y0, x1, y1) in the base plan's frame, points, "row", "sheet", "id",
+    "outline": [rect, ...] | None}, already placed by the model's own registration. Returns (shafts, refusals):
+    a shaft is {"lo", "hi", "col", "basis"} (candidates, lower and upper) and a refusal is (candidate, plain
+    reason). Two stairs on one floor both agreeing with one on the next are not picked between. A stair that
+    proves a shaft with a neighbouring floor is never refused for lacking the other neighbour (the top and the
+    bottom of a run). Nothing here invents geometry."""
     tol_in = _stair_agree_in() if agree_in is None else float(agree_in)
+    need = STAIR_OVERLAP_MIN if min_overlap is None else float(min_overlap)
     tol_pt = tol_in / 12.0 * ppf
     order = sorted(levels, key=lambda k: levels[k]["bottom"])
     up_of: Dict[str, str] = {}
@@ -950,28 +1124,65 @@ def stair_shafts(cands: Sequence[dict], levels: Dict[str, dict], ppf: float,
         x0, y0, x1, y1 = cands[i]["rect"]
         return ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
 
-    def dist_pt(i, j):
-        (ax, ay), (bx, by) = centre(i), centre(j)
-        return math.hypot(ax - bx, ay - by)
+    def relate(i, j) -> dict:
+        """{"ok", "why", "score", "basis"}: do candidates i and j show one stair?"""
+        ci, cj = cands[i], cands[j]
+        ia, ib = ci.get("id"), cj.get("id")
+        oi, oj = ci.get("outline"), cj.get("outline")
+        if oi and oj:
+            frac = outline_overlap(oi, oj)
+            geo, score = frac >= need, frac
+            basis = f"the two read outlines overlap by {frac:.0%} of the smaller one (at least {need:.0%} is needed)"
+            if frac < 0.05:
+                gwhy = ("the drawings show this stair on only one floor: {lv} shows no stair where this one stands (the "
+                        "nearest outline read there does not overlap it once the plans are registered): no shaft is drawn")
+            else:
+                gwhy = (f"its outline overlaps the nearest stair on {{lv}} by only {frac:.0%} of the smaller one once the "
+                        f"plans are registered; at least {need:.0%} must coincide")
+        elif oi or oj:
+            outl, pt = (oi, centre(j)) if oi else (oj, centre(i))
+            inside = _point_in_outline(pt[0], pt[1], outl, tol_pt)
+            geo = inside
+            d = min(math.hypot(pt[0] - (r[0] + r[2]) / 2.0, pt[1] - (r[1] + r[3]) / 2.0) for r in outl)
+            score = 1.0 if inside else 0.0 - d / ppf
+            basis = "the printed name on one floor lies inside the other floor's read outline"
+            gwhy = ("its printed name lies outside the nearest read outline on {lv} once the plans are registered: "
+                    "the drawings do not show it is the same stair")
+        else:
+            (ax, ay), (bx, by) = centre(i), centre(j)
+            d = math.hypot(ax - bx, ay - by)
+            geo, score = d <= tol_pt, -d
+            basis = (f"a stair is named on {ci['sheet']} and on {cj['sheet']} at the same registered position, "
+                     f"within {tol_in:g} in")
+            gwhy = (f"the nearest stair on {{lv}} is {d / ppf * 12.0:.1f} in away; the same stair must sit within "
+                    f"{tol_in:g} in once the plans are registered: no shaft is drawn")
+        if ia and ib and ia != ib:
+            return {"ok": False, "id_clash": True, "score": score if geo else score - 100.0, "basis": basis,
+                    "why": (f"it is named {ci['name']!r} here and {cj['name']!r} on {{lv}}: two different stairs, "
+                            "so no shaft joins them")}
+        if geo:
+            if ia and ib:
+                basis += f"; both print the id {ia}"
+            return {"ok": True, "score": score, "basis": basis, "why": ""}
+        return {"ok": False, "score": score, "basis": basis, "why": gwhy}
 
     matched = [False] * len(cands)
     ambiguous: Dict[int, str] = {}
-    nearest: Dict[int, Tuple[float, str]] = {}
-    pairs: List[Tuple[int, int]] = []
+    nearest: Dict[int, Tuple[float, str, dict]] = {}
+    pairs: List[Tuple[int, int, str]] = []
     for lo_lv, hi_lv in up_of.items():
         A, B = by_level.get(lo_lv, []), by_level.get(hi_lv, [])
-        near_a = {a: [b for b in B if dist_pt(a, b) <= tol_pt] for a in A}
-        near_b = {b: [a for a in A if dist_pt(a, b) <= tol_pt] for b in B}
-        for a in A:
-            for b in B:
-                d = dist_pt(a, b) / ppf * 12.0
-                for me, other, lv_o in ((a, b, hi_lv), (b, a, lo_lv)):
-                    if me not in nearest or d < nearest[me][0]:
-                        nearest[me] = (d, lv_o)
+        rel = {(a, b): relate(a, b) for a in A for b in B}
+        near_a = {a: [b for b in B if rel[(a, b)]["ok"]] for a in A}
+        near_b = {b: [a for a in A if rel[(a, b)]["ok"]] for b in B}
+        for (a, b), r in rel.items():
+            for me, other, lv_o in ((a, b, hi_lv), (b, a, lo_lv)):
+                if me not in nearest or r["score"] > nearest[me][0]:
+                    nearest[me] = (r["score"], lv_o, r)
         for a in A:
             if len(near_a[a]) == 1 and len(near_b[near_a[a][0]]) == 1:
                 b = near_a[a][0]
-                pairs.append((a, b))
+                pairs.append((a, b, rel[(a, b)]["basis"]))
                 matched[a] = matched[b] = True
             elif len(near_a[a]) > 1 or any(len(near_b[b]) > 1 for b in near_a[a]):
                 ambiguous[a] = hi_lv
@@ -985,30 +1196,30 @@ def stair_shafts(cands: Sequence[dict], levels: Dict[str, dict], ppf: float,
             parent[i] = parent[parent[i]]
             i = parent[i]
         return i
-    for a, b in pairs:
+    for a, b, _basis in pairs:
         parent[find(a)] = find(b)
-    shafts = [{"lo": a, "hi": b, "col": find(a)} for a, b in pairs]
+    shafts = [{"lo": a, "hi": b, "col": find(a), "basis": basis} for a, b, basis in pairs]
     refusals: List[Tuple[dict, str]] = []
     for i, c in enumerate(cands):
         if matched[i]:
             continue
         if i in ambiguous:
-            why = (f"more than one stair on {_floor_words(ambiguous[i])} sits within {tol_in:g} in of it once the "
-                   "plans are registered, and the drawing does not say which is the same stair: none is drawn")
+            why = (f"more than one stair on {_floor_words(ambiguous[i])} agrees with it once the plans are "
+                   "registered, and the drawing does not say which is the same stair: none is drawn")
         elif i in nearest:
-            d, lv_o = nearest[i]
-            why = (f"the nearest stair on {_floor_words(lv_o)} is {d:.1f} in away; the same stair must sit within "
-                   f"{tol_in:g} in once the plans are registered: no shaft is drawn")
+            _score, lv_o, r = nearest[i]
+            why = r["why"].replace("{lv}", _floor_words(lv_o))
         else:
             nb = [x for x in (up_of.get(c["level"]), down_of.get(c["level"])) if x]
-            why = ("the stored rows name this stair on only one floor"
-                   + (f" ({_floor_words(' or '.join(nb))} has none)" if nb else " (no floor next to it is modelled)")
+            where = c["sheet"]
+            why = (f"the drawings show this stair on only one floor, {_floor_words(c['level'])} (read on {where})"
+                   + (f"; {_floor_words(' or '.join(nb))} shows none" if nb else "; no floor next to it is modelled")
                    + ": no shaft is drawn")
         refusals.append((c, why))
     return shafts, refusals
 
 
-def _row_counts(walls, structure, stacks, areas, drawn, refusals) -> Dict[str, Dict[str, int]]:
+def _row_counts(walls, structure, stacks, areas, drawn, refusals, stairs=()) -> Dict[str, Dict[str, int]]:
     out = {}
     drawn_by = defaultdict(int)
     for e in drawn:
@@ -1021,6 +1232,10 @@ def _row_counts(walls, structure, stacks, areas, drawn, refusals) -> Dict[str, D
     for name, rt, rows in (("walls", "wall", walls), ("structure", "structure", structure),
                            ("stacks", "stack", stacks), ("areas", "area", areas)):
         out[name] = {"rows": len(rows), "drawn": drawn_by.get(rt, 0), "refused": len(rows) - drawn_by.get(rt, 0)}
+    if stairs:      # only a project that has stair rows says so: the other counts are what they were
+        used = {id(r) for e in drawn if e.get("derived") and e["kind"] == "stair" for r in e.get("rows_used", [])}
+        n_drawn = sum(1 for r in stairs if id(r) in used)
+        out["stairs"] = {"rows": len(stairs), "drawn": n_drawn, "refused": len(stairs) - n_drawn}
     return out
 
 
@@ -1080,7 +1295,8 @@ def _ys(sh):
 def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stack_rows: Sequence[dict],
               area_rows: Sequence[dict], level_records: Dict[str, Optional[dict]],
               registrations: Sequence[dict], wall_heights: Optional[Dict[str, dict]] = None,
-              labels: Optional[Dict[str, str]] = None, floor_to_floor: Optional[dict] = None) -> Dict[str, Dict[str, Any]]:
+              labels: Optional[Dict[str, str]] = None, floor_to_floor: Optional[dict] = None,
+              stair_rows: Sequence[dict] = ()) -> Dict[str, Dict[str, Any]]:
     """{track: build_track(...)} for every track that has a stored row. The
     tracks are built from their own rows only: a row is never read for a
     track that does not carry it. `level_records` / `wall_heights`: by track."""
@@ -1098,7 +1314,7 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
             area_rows=[r for r in area_rows if track_of(r) == t],
             level_record=(level_records or {}).get(t), registrations=registrations,
             wall_height=(wall_heights or {}).get(t), label=(labels or {}).get(t),
-            floor_to_floor=floor_to_floor)
+            floor_to_floor=floor_to_floor, stair_rows=[r for r in stair_rows if track_of(r) == t])
     return out
 
 
