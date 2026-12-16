@@ -7,12 +7,13 @@ import { planToolsAPI } from '../utils/api';
 import { plainPart } from '../utils/planTools';
 import { spacing, borderRadius } from '../styles/theme';
 import {
-  floorName, legendNote, legendRows, orderFloors, notShownLine, notShownRows, tappedLine,
+  STAIR_LABEL, floorName, legendNote, legendRows, orderFloors, notShownLine, notShownRows, tappedLine,
 } from './modelViewerWords';
 import {
   FADE_MS, INTRO_FLOOR_MS, INTRO_STAGGER_MS, MOVE_MS, aboveLabel, explodeOffsets, gapOf, initialView,
   introTotalMs, progressOf, splitLabel, targetsFor, topFitDistance, viewDirection, viewReducer,
 } from './modelViewerMotion';
+import { buildTour, lengthWords, nextFloorStart, stepAt, timeline } from './modelViewerTour';
 
 /**
  * THE 3D BUILDING, ON THE WEB. Everything a first-time person needs is here, in
@@ -47,6 +48,12 @@ import {
  * while it moves, no geometry is rebuilt and nothing is allocated per frame. Each floor has its
  * own copy of each material (about 70 in all) so it can fade alone. The state machine and the
  * numbers are in modelViewerMotion.js. With "reduce motion" on, every move is instant.
+ *
+ * THE TOUR ("Take the tour"). A guided walk from the lowest floor to the top: each floor alone with a
+ * one-line caption from its real counts, a stair step only where the model carries a proven stair
+ * between the two floors, an eased lift otherwise, and the whole building at the end. The steps and
+ * their timing are pure (modelViewerTour.js); this file only plays them with the same setView the
+ * buttons use (a tour move is a view change with its own length, and a camera aimed at a stair).
  */
 
 const TAP_SLOP_PX = 6;
@@ -80,14 +87,14 @@ function ButtonGrid({ min, children }) {
   }, children);
 }
 
-function Btn({ title, onPress, colors, selected, hint }) {
+function Btn({ title, onPress, colors, selected, hint, tall }) {
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={hint || title}
       accessibilityState={{ selected: !!selected }}
-      style={[styles.btn,
+      style={[styles.btn, tall ? styles.btnTall : null,
         { borderColor: selected ? colors.primary : colors.glass.border,
           backgroundColor: selected ? colors.chip : colors.glass.background }]}
     >
@@ -121,9 +128,11 @@ const ModelViewer = forwardRef(function ModelViewer(
   const [errorText, setErrorText] = useState('');
   const [canRetry, setCanRetry] = useState(true);
   const [attempt, setAttempt] = useState(0);
-  const [info, setInfo] = useState({ floors: [], kinds: new Map(), counts: new Map() });
+  const [info, setInfo] = useState({ floors: [], kinds: new Map(), counts: new Map(), stairs: [] });
   const [tapped, setTapped] = useState(null);
   const [more, setMore] = useState(false);
+  const [tour, setTour] = useState(null);              // null | { state: playing | paused | done, caption, floorNo, floorCount }
+  const tourRef = useRef(null);
 
   // One way to change what is shown: the state machine says what the view becomes, the scene eases there.
   const act = useCallback((action, opts = {}) => {
@@ -145,8 +154,87 @@ const ModelViewer = forwardRef(function ModelViewer(
   }, [level, act]);
 
   const startOver = useCallback(() => {
+    if (tourRef.current) { if (tourRef.current.timer) clearInterval(tourRef.current.timer); tourRef.current = null; setTour(null); }
     act({ type: 'reset' }, { intro: true, resetAzimuth: true, force: true });
   }, [act]);
+
+  // ── the tour ───────────────────────────────────────────────────────────
+  const killTimer = () => {
+    const T = tourRef.current;
+    if (T && T.timer) { clearInterval(T.timer); T.timer = 0; }
+  };
+  // Playing one step: the same view changes the buttons make, with the tour's own move length.
+  const enterStep = (step) => {
+    const clearLit = () => { if (viewRef.current.kind) act({ type: 'kind', kind: null }); };
+    const dur = step.move > 0 ? step.move : undefined;
+    if (step.type === 'floor') { clearLit(); act({ type: 'floor', level: step.level }, { dur }); }
+    else if (step.type === 'lift') { clearLit(); act({ type: 'floor', level: step.to }, { dur }); }
+    else if (step.type === 'glide') {
+      if (viewRef.current.floor !== step.level) act({ type: 'floor', level: step.level }, { dur });
+      act({ type: 'kind', kind: STAIR_LABEL }, { dur, focus: { level: step.level, no: step.stair }, force: true });
+    } else if (step.type === 'rise') { clearLit(); act({ type: 'floor', level: step.to }, { dur }); }
+    else if (step.type === 'whole') { clearLit(); act({ type: 'floor', level: null }, { dur }); }
+    const T = tourRef.current;
+    const floorNo = T ? T.tl.steps.slice(0, T.tl.steps.indexOf(step) + 1).filter((q) => q.type === 'floor').length : 0;
+    setTour((t) => ({ ...(t || {}), caption: step.caption, floorNo, floorCount: T ? T.floorCount : 0 }));
+  };
+  const tourTick = () => {
+    const T = tourRef.current;
+    if (!T || T.state !== 'playing') return;
+    const now = performance.now();
+    T.elapsed += (now - T.last) / T.slow;
+    T.last = now;
+    const r = stepAt(T.tl, T.elapsed);
+    while (T.fired < r.index) { T.fired += 1; enterStep(T.tl.steps[T.fired]); }
+    if (r.done) {
+      killTimer();
+      T.state = 'done';
+      setTour((t) => ({ ...(t || {}), state: 'done' }));
+    }
+  };
+  const startTour = () => {
+    if (!info.floors || info.floors.length < 2) return;
+    killTimer();
+    const steps = buildTour(info.floors, info.counts, info.stairs, reducedMotion());
+    const T = { tl: timeline(steps), elapsed: 0, fired: 0, last: performance.now(), state: 'playing', timer: 0,
+      slow: window.__mvSlow || 1, floorCount: info.floors.length };
+    tourRef.current = T;
+    act({ type: 'join' });
+    act({ type: 'side' });
+    if (viewRef.current.kind) act({ type: 'kind', kind: null });
+    setTour({ state: 'playing', caption: '', floorNo: 0, floorCount: T.floorCount });
+    enterStep(T.tl.steps[0]);
+    T.timer = setInterval(tourTick, 100);
+  };
+  const toggleTour = () => {
+    const T = tourRef.current;
+    if (!T || T.state === 'done') return;
+    if (T.state === 'playing') T.state = 'paused';
+    else { T.state = 'playing'; T.last = performance.now(); }
+    setTour((t) => ({ ...(t || {}), state: T.state }));
+  };
+  const nextTourFloor = () => {
+    const T = tourRef.current;
+    if (!T || T.state === 'done') return;
+    const cur = stepAt(T.tl, T.elapsed).index;
+    const nx = nextFloorStart(T.tl, cur);
+    if (!nx) return;
+    T.elapsed = nx.at;
+    T.fired = nx.index;
+    T.last = performance.now();
+    enterStep(nx.step);
+  };
+  const endTour = (restore) => {
+    killTimer();
+    tourRef.current = null;
+    setTour(null);
+    if (restore) {
+      if (viewRef.current.kind) act({ type: 'kind', kind: null });
+      act({ type: 'floor', level: null });
+    }
+  };
+  // Any button of the ordinary viewer ends the tour first, then does what it says.
+  const userAct = (action, opts) => { if (tourRef.current) endTour(false); act(action, opts); };
 
   useImperativeHandle(ref, () => ({
     resetView: startOver,
@@ -159,6 +247,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     setPhase('loading');
     setPct(0);
     setTapped(null);
+    setTour(null);
 
     const fail = (text, err, retry = true) => {
       if (disposed) return;
@@ -330,6 +419,14 @@ const ModelViewer = forwardRef(function ModelViewer(
         const hex = `#${mat.color.getHexString()}`;
         noteKind('', kind, hex);
         if (m.userData.__lvl != null) noteKind(m.userData.__lvl, kind, hex);
+      }
+      // The proven stairs the model carries (a shaft from one floor's mark to the next), by number.
+      const stairList = [];
+      for (const m of meshes) {
+        if (m.userData.__kind !== 'stair') continue;
+        const x = extrasOf(m);
+        if (x.stair_no == null || x.level == null || x.level_to == null) continue;
+        stairList.push({ no: Number(x.stair_no), level: String(x.level), to: String(x.level_to), mesh: m });
       }
       const kindSets = new Map(legendRows(kinds.get('') || new Map()).map((r) => [r.label, new Set(r.kinds)]));
 
@@ -645,6 +742,18 @@ const ModelViewer = forwardRef(function ModelViewer(
         }
         if (o.resetAzimuth) { az = AZIMUTH0; wasAbove = false; camera.position.set(0, 0, 0); controls.target.set(0, 0, 0); }
         const framed = framePose(v);
+        if (framed && o.focus) {                            // the tour: aim at a stair shaft, close enough to see it rise
+          tb.makeEmpty();
+          for (const q of stairList) if (q.level === o.focus.level && q.no === o.focus.no) tb.union(box.setFromObject(q.mesh));
+          if (!tb.isEmpty()) {
+            tb.getCenter(c);
+            tb.getSize(s);
+            const d = Math.max(s.y * 2.3, 14);
+            toTarget.copy(c);
+            toPos.copy(toTarget).addScaledVector(dir, d);
+            controls.minDistance = Math.min(controls.minDistance, d * 0.5);
+          }
+        }
         pulse = v.kind != null && !instant;
         if (!pulse) clearPulse();
         unpick();
@@ -653,8 +762,8 @@ const ModelViewer = forwardRef(function ModelViewer(
 
         for (let i = 0; i <= NF; i++) { fAlpha[i] = cAlpha[i]; fOff[i] = cOff[i]; delay[i] = 0; }
         fGhost = cGhost; fDim = cDim; fLab = cLab; labDelay = 0;
-        let dur = MOVE_MS;
-        let end = MOVE_MS;
+        let dur = o.dur > 0 ? o.dur : MOVE_MS;
+        let end = dur;
         if (framed) { fromPos.copy(camera.position); fromTarget.copy(controls.target); }
         const intro = !!o.intro && !instant && NF > 1;
         if (intro) {
@@ -729,13 +838,15 @@ const ModelViewer = forwardRef(function ModelViewer(
       const playIntro = !introSeen && first.floor == null && NF > 1;
       introSeen = true;
       ctl.setView(first, { instant: !playIntro, intro: playIntro, resetAzimuth: true });
-      setInfo({ floors, kinds, counts });
+      setInfo({ floors, kinds, counts, stairs: stairList.map(({ no, level: lv, to }) => ({ no, level: lv, to })) });
       setPhase('ready');
       if (cbRef.current.onLoaded) cbRef.current.onLoaded({ levels: floors, meshes: meshes.length });
     })();
 
     return () => {
       disposed = true;
+      if (tourRef.current && tourRef.current.timer) clearInterval(tourRef.current.timer);
+      tourRef.current = null;
       if (ctl) ctl.dispose();
       ctlRef.current = null;
     };
@@ -758,26 +869,68 @@ const ModelViewer = forwardRef(function ModelViewer(
   const notShown = notShownLine(refused);
   const notShownList = notShownRows(refused);
   const hasFloors = info.floors.length > 1;
+  const touring = !!tour;
+  const tourLength = useMemo(
+    () => (hasFloors ? lengthWords(timeline(buildTour(info.floors, info.counts, info.stairs, false)).total) : ''),
+    [hasFloors, info],
+  );
 
   return (
     <View style={styles.root}>
-      {ready && hasFloors ? (
+      {ready && hasFloors && !touring ? (
+        <Pressable
+          onPress={startTour}
+          accessibilityRole="button"
+          accessibilityLabel={`Take the tour. A guided look at each floor, ${tourLength}.`}
+          style={[styles.tourBtn, { borderColor: colors.primary, backgroundColor: colors.glass.background }]}
+        >
+          <Text style={[styles.tourBtnText, { color: colors.text.primary }]}>Take the tour</Text>
+          <Text style={[styles.small, { color: colors.text.secondary, textAlign: 'center' }]}>{`A guided look at each floor, ${tourLength}.`}</Text>
+        </Pressable>
+      ) : null}
+
+      {ready && touring ? (
+        <View style={styles.gap}>
+          <View style={[styles.tapCard, { borderColor: colors.primary, backgroundColor: colors.chip }]} accessibilityLiveRegion="polite">
+            <Text style={[styles.tourCaption, { color: colors.text.primary }]}>{tour.caption}</Text>
+            {tour.floorCount ? (
+              <Text style={[styles.small, { color: colors.text.secondary }]}>
+                {tour.state === 'done' ? 'The tour is over.' : tour.state === 'paused' ? 'Paused.' : `Floor ${Math.max(tour.floorNo, 1)} of ${tour.floorCount}`}
+              </Text>
+            ) : null}
+          </View>
+          {tour.state === 'done' ? (
+            <ButtonGrid min={150}>
+              <Btn tall title="Take the tour again" colors={colors} onPress={startTour} />
+              <Btn tall title="Close the tour" colors={colors} onPress={() => endTour(false)} />
+            </ButtonGrid>
+          ) : (
+            <ButtonGrid min={104}>
+              <Btn tall title={tour.state === 'paused' ? 'Play' : 'Pause'} selected={tour.state === 'paused'} colors={colors} onPress={toggleTour} />
+              <Btn tall title="Next floor" colors={colors} onPress={nextTourFloor} />
+              <Btn tall title="Stop tour" colors={colors} onPress={() => endTour(true)} />
+            </ButtonGrid>
+          )}
+        </View>
+      ) : null}
+
+      {ready && hasFloors && !touring ? (
         <View style={styles.gap}>
           <View>
             <Text style={[styles.label, { color: colors.text.primary }]}>Which floor do you want to see?</Text>
             <ButtonGrid min={96}>
-              <Btn title="All floors" selected={lvl == null} colors={colors} onPress={() => act({ type: 'floor', level: null })} />
+              <Btn title="All floors" selected={lvl == null} colors={colors} onPress={() => userAct({ type: 'floor', level: null })} />
               {info.floors.map((f) => (
-                <Btn key={f} title={floorName(f)} selected={lvl === f} colors={colors} onPress={() => act({ type: 'floor', level: f })} />
+                <Btn key={f} title={floorName(f)} selected={lvl === f} colors={colors} onPress={() => userAct({ type: 'floor', level: f })} />
               ))}
             </ButtonGrid>
           </View>
           <ButtonGrid min={200}>
             <Btn title={splitLabel(view)} selected={view.split} colors={colors}
-                 onPress={() => act({ type: view.split ? 'join' : 'split' })} />
+                 onPress={() => userAct({ type: view.split ? 'join' : 'split' })} />
             {lvl != null ? (
               <Btn title={aboveLabel(view)} selected={view.above} colors={colors}
-                   onPress={() => act({ type: view.above ? 'side' : 'above' })} />
+                   onPress={() => userAct({ type: view.above ? 'side' : 'above' })} />
             ) : null}
           </ButtonGrid>
         </View>
@@ -806,7 +959,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         )}
       </View>
 
-      {ready ? (
+      {ready && !touring ? (
         <View style={styles.gap}>
           {tapped ? (
             <View style={[styles.tapCard, { borderColor: colors.primary }]} accessibilityLiveRegion="polite">
@@ -835,7 +988,7 @@ const ModelViewer = forwardRef(function ModelViewer(
               <Text style={[styles.label, { color: colors.text.primary }]}>What the colours mean</Text>
               <Text style={[styles.small, { color: colors.text.secondary, marginBottom: spacing.xs }]}>Tap a colour to light those parts up.</Text>
               {legend.map((row) => (
-                <Pressable key={row.label} onPress={() => act({ type: 'kind', kind: row.label })}
+                <Pressable key={row.label} onPress={() => userAct({ type: 'kind', kind: row.label })}
                            accessibilityRole="button" accessibilityState={{ selected: view.kind === row.label }}
                            style={[styles.legendRow, { borderColor: view.kind === row.label ? colors.primary : 'transparent' }]}>
                   <View style={[styles.swatch, { backgroundColor: row.color, borderColor: colors.text.secondary }]} />
@@ -884,6 +1037,13 @@ const styles = StyleSheet.create({
   barTrack: { width: '80%', maxWidth: 360, height: 12, borderRadius: 6, overflow: 'hidden' },
   barFill: { height: 12, borderRadius: 6 },
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  tourBtn: {
+    minHeight: 72, borderRadius: 16, borderWidth: 2, alignItems: 'center', justifyContent: 'center',
+    paddingVertical: spacing.sm, paddingHorizontal: spacing.md, gap: 2,
+  },
+  tourBtnText: { fontSize: 22, fontWeight: '800', textAlign: 'center' },
+  tourCaption: { fontSize: 20, lineHeight: 28, fontWeight: '800' },
+  btnTall: { minHeight: 60 },
   btn: {
     minHeight: 52, paddingHorizontal: spacing.sm, borderRadius: 14, borderWidth: 2,
     alignItems: 'center', justifyContent: 'center',

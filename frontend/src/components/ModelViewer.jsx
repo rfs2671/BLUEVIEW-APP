@@ -16,6 +16,8 @@ import { spacing, borderRadius } from '../styles/theme';
  * somewhere that can (the share sheet: mail it, AirDrop it, save it to Files).
  * The web version (ModelViewer.web.jsx) has the full viewer.
  *
+ * The web version has the "Take the tour" button (a guided look at each floor); this one says where to find it.
+ *
  * Same props as the web component so the screen does not branch; only `url`
  * and `fileName` are used here (the rest, such as `refused` and `onLevelChange`, are ignored).
  *
@@ -51,7 +53,7 @@ export default function ModelViewer({ url, fileName }) {
       <Monitor size={32} color={colors.text.secondary} />
       <Text style={[styles.title, { color: colors.text.primary }]}>The 3D building opens in a web browser</Text>
       <Text style={[styles.body, { color: colors.text.secondary }]}>
-        This app cannot show it yet. Open LeveLog in Chrome or Safari to turn the building and look at each floor.
+        This app cannot show it yet. Open LeveLog in Chrome or Safari to take the tour, turn the building and look at each floor.
         Or send yourself the 3D file.
       </Text>
       <Pressable onPress={share} disabled={state === 'busy'} accessibilityRole="button"

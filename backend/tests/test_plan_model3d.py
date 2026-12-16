@@ -207,7 +207,7 @@ class Build(unittest.TestCase):
             self.assertEqual(c["drawn"] + c["refused"], c["rows"])
         js, _b = M.read_glb(m["glb"])
         self.assertEqual(len(M.element_nodes(js)), len(m["elements"]))
-        self.assertEqual(len(m["elements"]), sum(c["drawn"] for c in m["rows"].values()))
+        self.assertEqual(len(m["elements"]), sum(c["drawn"] for c in m["rows"].values()) + m["stairs"]["shafts"])
         self.assertEqual(len({e["id"] for e in m["elements"]}), len(m["elements"]))
 
     def test_nodes_carry_kind_sheet_level_status(self):
@@ -284,6 +284,139 @@ class Build(unittest.TestCase):
         js, _b = M.read_glb(self.m["glb"])
         self.assertEqual(js["asset"]["extras"]["track"], "filed")
         self.assertTrue(js["asset"]["extras"]["tracks_never_summed"])
+
+
+def stair_label(i, level, box, name="STAIR", track="filed"):
+    """An area row that names a stair: the printed label and its box (the only stair data a row stores)."""
+    r = area(i, level, box, track)
+    r["_id"] = f"st{i}{level}{track}"
+    r["unit"] = None
+    r["payload"]["scope"] = "room"
+    r["payload"]["name"] = name
+    return r
+
+
+#: FLOOR_2's plan is offset (18, -9) pt from the base plan (REGS), so the same registered position
+#: is the base box moved by that much on FLOOR_2.
+F1_BOX = (500, 500, 560, 520)
+
+
+def f2_box(dx_pt=0.0, dy_pt=0.0):
+    return (F1_BOX[0] + 18 + dx_pt, F1_BOX[1] - 9 + dy_pt, F1_BOX[2] + 18 + dx_pt, F1_BOX[3] - 9 + dy_pt)
+
+
+def with_stairs(*labels):
+    def mutate(_W, _S, _K, A):
+        A.extend(labels)
+    return mutate
+
+
+def stairs_of(m):
+    return [e for e in m["elements"] if e["kind"] == "stair"]
+
+
+def stair_refusals(m):
+    return [r for r in m["refused_detail"] if r["kind"] == "stair"]
+
+
+class Stairs(unittest.TestCase):
+    """A stair shaft is drawn only where the stored rows PROVE the stair on both floors at one
+    registered position (within plan_registration.TOL_WALL_SIDE_IN, the tolerance two floors' readings
+    of one stack must agree within). Otherwise nothing is drawn and the stair is named in the refused list."""
+
+    def test_the_version_says_the_file_can_now_hold_stairs(self):
+        self.assertEqual(M.MODEL_VERSION, 2)
+
+    def test_the_tolerance_is_the_registration_one_not_a_new_number(self):
+        from lib import plan_registration as R
+        self.assertEqual(M.STAIR_AGREE_IN, R.TOL_WALL_SIDE_IN)
+
+    def test_a_stair_on_both_floors_at_one_position_is_a_shaft_floor_to_floor(self):
+        m = build(mutate=with_stairs(stair_label(1, "FLOOR_1", F1_BOX), stair_label(1, "FLOOR_2", f2_box())))
+        self.assertEqual(m["status"], "ready", m["reason"])
+        (e,) = stairs_of(m)
+        self.assertEqual((e["level"], e["level_to"]), ("FLOOR_1", "FLOOR_2"))
+        self.assertAlmostEqual(e["z_bottom_ft"], 100.0)
+        self.assertAlmostEqual(e["z_top_ft"], 112.5)
+        self.assertEqual(stair_refusals(m), [])
+        self.assertEqual(m["counts"]["stair"], 1)
+        self.assertIn("stair", M.COLOURS)
+        self.assertNotIn(M.COLOURS["stair"], [v for k, v in M.COLOURS.items() if k != "stair"])
+        js, _b = M.read_glb(m["glb"])
+        (n,) = [x for x in M.element_nodes(js) if x["extras"]["kind"] == "stair"]
+        lo, hi = M.node_bounds(js, n)
+        self.assertAlmostEqual(float(lo[1]), 100.0, places=3)
+        self.assertAlmostEqual(float(hi[1]), 112.5, places=3)
+        self.assertIn("not the stair's outline", n["extras"]["height_status"] + n["extras"]["footprint_basis"])
+
+    def test_the_label_box_is_not_called_the_stairs_outline(self):
+        m = build(mutate=with_stairs(stair_label(1, "FLOOR_1", F1_BOX), stair_label(1, "FLOOR_2", f2_box())))
+        js, _b = M.read_glb(m["glb"])
+        (n,) = [x for x in M.element_nodes(js) if x["extras"]["kind"] == "stair"]
+        self.assertIn("label", n["extras"]["footprint_basis"])
+        self.assertIn("no steps or landings", n["extras"]["height_status"])
+        self.assertIsNone(n["extras"]["wall_type"])
+
+    def test_a_stair_two_floors_up_the_same_column_makes_a_shaft_per_floor(self):
+        f3 = (F1_BOX[0], F1_BOX[1], F1_BOX[2], F1_BOX[3])        # FLOOR_3 is registered at (0, 0)
+        m = build(mutate=with_stairs(stair_label(1, "FLOOR_1", F1_BOX), stair_label(1, "FLOOR_2", f2_box()),
+                                     stair_label(1, "FLOOR_3", f3)))
+        self.assertEqual(sorted((e["level"], e["level_to"]) for e in stairs_of(m)),
+                         [("FLOOR_1", "FLOOR_2"), ("FLOOR_2", "FLOOR_3")])
+        self.assertEqual({e["label"] for e in stairs_of(m)}, {"stair 1"})
+        self.assertEqual(len({e["id"] for e in stairs_of(m)}), 2)
+
+    def test_a_position_within_the_tolerance_still_counts(self):
+        # 2 pt at 18 pt/ft = 1.33 in, under the 2 in tolerance
+        m = build(mutate=with_stairs(stair_label(1, "FLOOR_1", F1_BOX), stair_label(1, "FLOOR_2", f2_box(2.0, 0.0))))
+        self.assertEqual(len(stairs_of(m)), 1)
+
+    def test_the_wrong_position_draws_nothing_and_is_refused_with_the_distance(self):
+        # 6 pt = 4 in, over the 2 in tolerance
+        m = build(mutate=with_stairs(stair_label(1, "FLOOR_1", F1_BOX), stair_label(1, "FLOOR_2", f2_box(6.0, 0.0))))
+        self.assertEqual(stairs_of(m), [])
+        rs = stair_refusals(m)
+        self.assertEqual(len(rs), 2)                             # each floor's label is named
+        self.assertTrue(all("4.0 in" in r["why"] and "2 in" in r["why"] for r in rs), rs)
+        grouped = [g for g in m["refused"] if "stair" in g["what"]]
+        self.assertTrue(grouped)
+
+    def test_a_stair_on_one_floor_only_draws_nothing_and_is_refused(self):
+        m = build(mutate=with_stairs(stair_label(1, "FLOOR_1", F1_BOX)))
+        self.assertEqual(stairs_of(m), [])
+        (r,) = stair_refusals(m)
+        self.assertIn("only one floor", r["why"])
+
+    def test_the_top_floor_stair_of_a_proven_run_is_not_refused(self):
+        m = build(mutate=with_stairs(stair_label(1, "FLOOR_2", f2_box()),
+                                     stair_label(1, "FLOOR_3", F1_BOX)))
+        self.assertEqual(len(stairs_of(m)), 1)
+        self.assertEqual(stair_refusals(m), [])
+
+    def test_a_word_that_only_starts_like_stair_is_no_stair(self):
+        m = build(mutate=with_stairs(stair_label(1, "FLOOR_1", F1_BOX, name="STAIRWELL LOBBY"),
+                                     stair_label(2, "FLOOR_1", F1_BOX, name="MAIN STAIR HALL")))
+        self.assertEqual(stairs_of(m), [])
+        self.assertEqual(stair_refusals(m), [])
+
+    def test_the_area_label_is_still_drawn_and_every_row_still_counts_once(self):
+        m = build(mutate=with_stairs(stair_label(1, "FLOOR_1", F1_BOX), stair_label(1, "FLOOR_2", f2_box())))
+        self.assertEqual(m["rows"]["areas"]["rows"], 3)
+        self.assertEqual(m["rows"]["areas"]["drawn"], 3)
+        self.assertEqual(m["stairs"], {"candidates": 2, "shafts": 1, "refused": 0})
+        self.assertEqual(len(m["elements"]), sum(c["drawn"] for c in m["rows"].values()) + m["stairs"]["shafts"])
+        self.assertEqual(len({e["id"] for e in m["elements"]}), len(m["elements"]))
+
+    def test_a_stair_on_a_sheet_that_does_not_register_is_never_placed_approximately(self):
+        regs = [r for r in REGS if r["level"] != "FLOOR_2"] + [reg("FLOOR_2", usable=False, refused="no")]
+        m = build(regs=regs, mutate=with_stairs(stair_label(1, "FLOOR_1", F1_BOX), stair_label(1, "FLOOR_2", f2_box())))
+        self.assertEqual(stairs_of(m), [])
+
+    def test_two_stairs_close_enough_to_be_either_are_not_picked_between(self):
+        m = build(mutate=with_stairs(stair_label(1, "FLOOR_1", F1_BOX), stair_label(1, "FLOOR_2", f2_box()),
+                                     stair_label(2, "FLOOR_2", f2_box(1.0, 0.0))))
+        self.assertEqual(stairs_of(m), [])
+        self.assertTrue(any("more than one" in r["why"] for r in stair_refusals(m)))
 
 
 class Refusals(unittest.TestCase):
