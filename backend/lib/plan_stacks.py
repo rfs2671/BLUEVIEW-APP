@@ -486,6 +486,78 @@ def arrowhead_at(sheet: Sheet, e: Tuple[float, float], layer: str
     return best
 
 
+#: The most path extensions trace_leaders makes for ONE tag. The walk follows
+#: every simple path through the strokes that touch the leader's, so on a
+#: dense drawing it is exponential; the layer filter is what keeps it small,
+#: and on a drawing whose strokes carry no layer names (every layer "") that
+#: filter separates nothing and the walk never ends (the production hang,
+#: 2026-12: a layerless set's PLAN sheet held a worker at one core for hours).
+#: A count, not a clock, so the same sheet always gives the same answer.
+#: Measured on the 588 Boyland set: the busiest of its 117 tags uses 48
+#: extensions (most use 29). The cap is over 20x that: a tag the search finishes on
+#: today is never cut, and a runaway one is cut in milliseconds.
+LEADER_MAX_EXPANSIONS = 1_000
+
+_LEADER_TOO_BUSY = "the leader line runs into too many other lines to follow"
+
+#: grid cell for the segment-endpoint index: twice the join tolerance, so every
+#: endpoint within JOIN_PT of a point lies in the point's cell or a neighbour
+_GRID_CELL = 2 * JOIN_PT
+
+
+def _seg_grid(sheet) -> Dict[Tuple[int, int], List[int]]:
+    """Cell -> ascending indices of the segments with an endpoint in it, built
+    once per sheet. Lets trace_leaders ask for the segments near a point
+    instead of scanning every segment of the sheet at every step."""
+    grid = getattr(sheet, "_seg_grid_cache", None)
+    if grid is not None and getattr(sheet, "_seg_grid_n", -1) == len(sheet.segs):
+        return grid
+    grid = defaultdict(list)
+    for j, (p, q, _l) in enumerate(sheet.segs):
+        cells = {(math.floor(p[0] / _GRID_CELL), math.floor(p[1] / _GRID_CELL)),
+                 (math.floor(q[0] / _GRID_CELL), math.floor(q[1] / _GRID_CELL))}
+        for c in cells:
+            grid[c].append(j)
+    try:
+        sheet._seg_grid_cache, sheet._seg_grid_n = grid, len(sheet.segs)
+    except AttributeError:
+        pass
+    return grid
+
+
+def _segs_near(grid, e) -> List[int]:
+    """Ascending indices of every segment with an endpoint in the 3x3 cells
+    around e - a superset of those within JOIN_PT, in scan order."""
+    cx, cy = math.floor(e[0] / _GRID_CELL), math.floor(e[1] / _GRID_CELL)
+    found = set()
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            found.update(grid.get((cx + dx, cy + dy), ()))
+    return sorted(found)
+
+
+
+def _lettering_segs(sheet, t) -> set:
+    """Indices of the segments lying wholly inside the tag's circle (its
+    lettering and diameter). Cached per circle on the sheet: every tag's walk
+    needs every tag's, and the scan is the sheet's whole segment list."""
+    cache = getattr(sheet, "_lettering_cache", None)
+    if cache is None or getattr(sheet, "_lettering_n", -1) != len(sheet.segs):
+        cache = {}
+        try:
+            sheet._lettering_cache, sheet._lettering_n = cache, len(sheet.segs)
+        except AttributeError:
+            pass
+    key = (t["x"], t["y"], t["r"])
+    got = cache.get(key)
+    if got is None:
+        got = {i for i, (p, q, _l) in enumerate(sheet.segs)
+               if math.dist(p, (t["x"], t["y"])) < t["r"] + JOIN_PT
+               and math.dist(q, (t["x"], t["y"])) < t["r"] + JOIN_PT}
+        cache[key] = got
+    return got
+
+
 def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
                   ) -> List[Dict[str, Any]]:
     """[{"path": [points], "end", "tip", "dir", "arrow_len", "layer"}]: every
@@ -500,10 +572,7 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
     gap = LEADER_GAP_FRAC * r
     lettering = set()
     for t in list(tags) + [tag]:
-        for i, (p, q, _l) in enumerate(sheet.segs):
-            if math.dist(p, (t["x"], t["y"])) < t["r"] + JOIN_PT \
-                    and math.dist(q, (t["x"], t["y"])) < t["r"] + JOIN_PT:
-                lettering.add(i)
+        lettering |= _lettering_segs(sheet, t)
     skip = lettering | sheet.arrow_segs | {tag.get("diameter_seg")}
     starts = []
     for i, (p, q, layer) in enumerate(sheet.segs):
@@ -514,14 +583,19 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
                     and math.dist(b, (cx, cy)) > r + JOIN_PT \
                     and math.dist(b, (cx, cy)) > math.dist(a, (cx, cy)):
                 starts.append((i, a, b, layer))
-    out, dead = [], 0
+    out, dead, spent = [], 0, 0
+    grid = _seg_grid(sheet)
     for i0, a0, b0, layer in starts:
         stack = [([a0, b0], {i0})]
         while stack:
+            spent += 1
+            if spent > LEADER_MAX_EXPANSIONS:
+                break
             path, used = stack.pop()
             e = path[-1]
             fwd = []
-            for j, (p, q, l2) in enumerate(sheet.segs):
+            for j in _segs_near(grid, e):
+                p, q, l2 = sheet.segs[j]
                 if j in used or j in skip or l2 != layer:
                     continue
                 f = q if _near(p, e) else p if _near(q, e) else None
@@ -540,6 +614,19 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
                 continue
             out.append({"path": path, "end": e, "tip": arrow["tip"], "dir": arrow["dir"],
                         "arrow_len": arrow["length"], "layer": layer})
+        if spent > LEADER_MAX_EXPANSIONS:
+            break
+    tag["leader_expansions"] = min(spent, LEADER_MAX_EXPANSIONS)
+    if spent > LEADER_MAX_EXPANSIONS:
+        # refuse the tag whole: a search cut short has seen only the part of
+        # the drawing its order reached, and a leader picked from that part
+        # would be a guess
+        tag["unterminated"] = dead
+        tag["leader_refused"] = _LEADER_TOO_BUSY + (
+            " (the strokes on this sheet carry no layer names, so a leader "
+            "cannot be told from the other linework)"
+            if not any(sg[2] for sg in sheet.segs) else "")
+        return []
     tag["unterminated"] = dead
     uniq: List[Dict[str, Any]] = []
     for lead in out:
@@ -894,9 +981,12 @@ def note_strokes(sheet: Sheet, tag: dict, leaders: Sequence[dict], tags: Sequenc
     for pl, layer, _pid in sheet.strokes:
         if PIPE_LAYER.search(layer):
             continue
-        if any(_inside(pl, t["x"], t["y"], t["r"] + JOIN_PT) for t in tags):
-            continue
+        # the cheap band test first: every test here is a plain `continue`, so
+        # their order cannot change what is kept, and the inside-any-tag scan
+        # (strokes x tags) now runs only on the few strokes in this tag's band
         if not all(cy - r <= p[1] <= cy + r for p in pl):
+            continue
+        if any(_inside(pl, t["x"], t["y"], t["r"] + JOIN_PT) for t in tags):
             continue
         if len(pl) == 2 and any(_near(p, q) for p in pl for q in lead_pts):
             continue
@@ -1316,7 +1406,8 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
                      findings=tag_system_check(t) or None)
         if not t.get("leaders"):
             rows.append(dict(tbase, stack_at=None, footprint_arch=None, at_arch=None,
-                             status="no_leader", reason="the tag has no leader leaving its rim"))
+                             status="no_leader",
+                             reason=t.get("leader_refused") or "the tag has no leader leaving its rim"))
             continue
         for ld in t["leaders"]:
             st = ld.get("stack")
