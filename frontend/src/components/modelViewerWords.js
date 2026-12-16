@@ -1,0 +1,174 @@
+/**
+ * THE WORDS OF THE 3D VIEWER. Pure functions, no 3D library, no React: the
+ * viewer (ModelViewer.web.jsx) imports them and the suite runs them directly.
+ *
+ * The model file names what each part IS in the contractor's drawing words
+ * ("shear wall", "structural post", "hold-down zone", "FLOOR_3"). Here those
+ * become the words a person who has never opened a drawing would use.
+ */
+
+function ordinal(n) {
+  const k = n % 100;
+  if (k >= 11 && k <= 13) return `${n}th`;
+  return `${n}${({ 1: 'st', 2: 'nd', 3: 'rd' })[n % 10] || 'th'}`;
+}
+
+/** "FLOOR_3" -> "3rd floor", "ROOF" -> "Roof", "MEZZANINE" -> "Mezzanine". */
+export function floorName(level) {
+  if (level == null || String(level).trim() === '') return 'Floor not stated';
+  const s = String(level).trim();
+  const up = s.toUpperCase();
+  const num = up.match(/(\d+)/);
+  if (/ROOF/.test(up)) return 'Roof';
+  if (/BULKHEAD/.test(up)) return 'Bulkhead';
+  if (/BELOW|BASEMENT|CELLAR/.test(up)) return 'Basement';
+  if (/MEZZ/.test(up)) return num && Number(num[1]) > 1 ? `Mezzanine ${num[1]}` : 'Mezzanine';
+  if (num && /^(FLOOR|LEVEL|LVL|FL|STORY|STOREY)?[\s_-]*\d+$/.test(up)) return `${ordinal(Number(num[1]))} floor`;
+  const t = s.replace(/[_-]+/g, ' ').toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+// What each kind of part is called on screen, in the order the legend lists
+// them. `key` is the model's own plain name for the kind (lower case).
+const LEGEND = [
+  { key: 'wall', label: 'Walls' },
+  { key: 'shear wall', label: 'Shear walls (extra-strong walls)' },
+  { key: 'braced frame', label: 'Steel braces' },
+  { key: 'bearing wall', label: 'Walls that hold up the floors above' },
+  { key: 'structural post', label: 'Posts' },
+  { key: 'post', label: 'Posts' },
+  { key: 'beam', label: 'Beams' },
+  { key: 'header', label: 'Headers (beams over doors and windows)' },
+  { key: 'joist bay', label: 'Floor framing' },
+  { key: 'hold-down zone', label: 'Anchor spots (where walls are tied down)' },
+  { key: 'plumbing stack', label: 'Pipes going up through floors' },
+  { key: 'area label', label: 'Room areas' },
+];
+
+function legendKey(kind) {
+  return String(kind == null ? '' : kind).replace(/_/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * The legend rows for the kinds that are really in the model.
+ * `found` is a Map of kind -> a colour string ('#aabbcc'). Two kinds that
+ * share a label ('post' and 'structural post') become one row.
+ */
+export function legendRows(found) {
+  const rows = [];
+  const used = new Set();
+  const seen = new Set();
+  for (const item of LEGEND) {
+    for (const [kind, color] of found) {
+      if (legendKey(kind) !== item.key || seen.has(kind)) continue;
+      seen.add(kind);
+      if (used.has(item.label)) { rows.find((r) => r.label === item.label).kinds.push(kind); continue; }
+      used.add(item.label);
+      rows.push({ label: item.label, color, kinds: [kind] });
+    }
+  }
+  // A kind this list does not know is shown in its own words, never hidden.
+  for (const [kind, color] of found) {
+    if (seen.has(kind) || !legendKey(kind)) continue;
+    const t = legendKey(kind);
+    rows.push({ label: t.charAt(0).toUpperCase() + t.slice(1), color, kinds: [kind] });
+  }
+  return rows;
+}
+
+const NOUNS = [
+  [/shear walls?/, 'shear wall'], [/braced frames?/, 'steel brace'], [/bearing walls?/, 'load-bearing wall'],
+  [/structural posts?|posts?/, 'post'], [/beams?/, 'beam'], [/headers?/, 'header'],
+  [/joist bays?/, 'floor-framing area'], [/hold-down zones?/, 'anchor spot'],
+  [/plumbing stacks?/, 'pipe run'], [/area labels?/, 'room label'], [/stack tags?/, 'pipe tag'],
+  [/walls?/, 'wall'],
+];
+
+function plural(noun, n) {
+  if (n === 1) return noun;
+  if (/(ss|ch|sh|x)$/.test(noun)) return `${noun}es`;
+  return `${noun}s`;
+}
+
+/** "3 shear wall on S-104" -> "3 shear walls on S-104". */
+export function partsText(what) {
+  const m = String(what == null ? '' : what).trim().match(/^(\d+)\s+(.*?)(\s+on\s+.+)?$/i);
+  if (!m) return String(what == null ? '' : what).trim();
+  const n = Number(m[1]);
+  const rest = m[2].toLowerCase();
+  const hit = NOUNS.find(([re]) => new RegExp(`^${re.source}$`).test(rest));
+  const noun = hit ? hit[1] : rest;
+  return `${n} ${plural(noun, n)}${m[3] ? m[3].replace(/^\s+on\s+/i, ' (drawing ') + ')' : ''}`;
+}
+
+/** The server's reason for leaving a part out, said plainly. */
+export function whyText(why) {
+  const t = String(why == null ? '' : why).toLowerCase();
+  if (/no model of this kind/.test(t)) return 'we do not draw this kind of part yet';
+  if (/names no level/.test(t)) return 'the drawing does not say which floor it is';
+  if (/not placed on the architectural plan|does not register|no registered polygon/.test(t)) return 'we could not tell where it sits on the floor plan';
+  if (/scale/.test(t)) return 'the drawing does not say its size clearly';
+  if (/not convex/.test(t)) return 'the shape is too complicated to draw yet';
+  if (/a line, not an outline/.test(t)) return 'the drawing shows only a line';
+  if (/no geometry/.test(t)) return 'the drawing has no shape for it';
+  if (/no footprint/.test(t)) return 'the drawing does not show where it stands';
+  return 'the drawing does not give enough yet';
+}
+
+/** One calm line: "Some parts are not shown yet (3 beams, 2 posts)." or '' when nothing is left out. */
+export function notShownLine(refused) {
+  const rows = Array.isArray(refused) ? refused.filter((r) => r && (r.what || r.why)) : [];
+  if (!rows.length) return '';
+  const names = [];
+  for (const r of rows) {
+    const t = partsText(r.what).replace(/\s*\(drawing [^)]*\)/, '');
+    if (t && !names.includes(t)) names.push(t);
+  }
+  const shown = names.slice(0, 3).join(', ');
+  return `Some parts are not shown yet${shown ? ` (${shown}${names.length > 3 ? ', and more' : ''})` : ''}.`;
+}
+
+/** The rows under "More detail": [{ text, why }]. */
+export function notShownRows(refused) {
+  return (Array.isArray(refused) ? refused : []).filter((r) => r && (r.what || r.why))
+    .map((r) => ({ text: partsText(r.what), why: whyText(r.why) }));
+}
+
+/** The 3D words for the view-the-parts tap: "Beam, 2nd floor". */
+export function tappedLine(name, where) {
+  const w = where ? String(where) : '';
+  return w ? `${name}, ${floorName(w)}` : String(name || '');
+}
+
+// Building order when the model carries no heights: basement, 1st..Nth, mezzanine above the
+// highest numbered floor, roof, bulkhead.
+function buildingRank(level) {
+  const up = String(level == null ? '' : level).toUpperCase();
+  const num = up.match(/(\d+)/);
+  const n = num ? Number(num[1]) : 0;
+  if (/BELOW|BASEMENT|CELLAR/.test(up)) return -1000 + n;
+  if (/BULKHEAD/.test(up)) return 3000;
+  if (/ROOF/.test(up)) return 2000;
+  if (/MEZZ/.test(up)) return 1000 + n;
+  return n;
+}
+
+/**
+ * Floors bottom to top. `elevation` (Map level -> height in feet, from the model) wins when every
+ * floor has one and the heights tell floors apart; otherwise the building-order rank is used.
+ */
+export function orderFloors(levels, elevation) {
+  const list = [...levels];
+  const rank = (a, b) => buildingRank(a) - buildingRank(b) || String(a).localeCompare(String(b));
+  const ys = elevation ? list.map((l) => elevation.get(l)) : [];
+  const usable = elevation && list.length > 1 && ys.every((y) => Number.isFinite(y)) && new Set(ys.map((y) => Math.round(y * 10))).size === list.length;
+  if (!usable) return list.sort(rank);
+  return list.sort((a, b) => elevation.get(a) - elevation.get(b) || rank(a, b));
+}
+
+/** What a tapped legend row says: "Posts: 45 on the 2nd floor." / "... in the whole building." */
+export function legendNote(label, count, level) {
+  const name = String(label).replace(/\s*\(.*\)\s*$/, '');
+  const where = level == null ? 'in the whole building' : `on the ${floorName(level).toLowerCase() === 'roof' ? 'roof' : floorName(level).replace(/^./, (c) => c.toLowerCase())}`;
+  return count > 0 ? `${name}: ${count} ${where}.` : `${name}: none ${where}.`;
+}

@@ -693,6 +693,10 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     ws.append(["Date", generated or "-"])
     for r in range(2, 6):
         ws.cell(row=r, column=1).font = Font(bold=True)
+    ws.append([_pl.INTRO])
+    ws.cell(row=ws.max_row, column=1).font = Font(size=11)
+    red_fill = PatternFill("solid", fgColor="FBECEC")
+    amber_fill = PatternFill("solid", fgColor="FDF3DC")
     for k in sets:
         ws.append([])
         banner(ws, _pl.SET_NAME[k])
@@ -703,18 +707,30 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
             if trs:
                 head(ws, ["Item", "How many", "Unit", "Each one checked?"])
             for r in trs:
-                ws.append([r.what, r.qty, r.unit, r.checked_text])
+                ws.append([r.what, r.qty, _pl.shown_unit(r.unit), "Yes, see the yellow line below" if (r.caveat and r.checked) else r.checked_text])
                 if not r.checked:
                     ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")
+                elif r.caveat:
+                    ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="7A4A00")
+                    ws.append([f"{_pl.CAVEAT_TITLE}: {r.what} - {r.caveat}."])
+                    for col in range(1, 5):
+                        ws.cell(row=ws.max_row, column=col).fill = amber_fill
+                    ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="5C3900")
             nit = _pl.not_in_totals(p, k, tname)
             if nit:
                 ws.append([nit[1]])
-                ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="8A1C1C")
+                ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="7A1818")
+                for col in range(1, 5):
+                    ws.cell(row=ws.max_row, column=col).fill = red_fill
     ws.append([])
     ws.append([_pl.FOOTNOTE])
     ws.cell(row=ws.max_row, column=1).font = Font(size=9, color="444444")
-    for col, w in zip("ABCD", (58, 14, 8, 56)):
+    for col, w in zip("ABCD", (58, 14, 8, 40)):
         ws.column_dimensions[col].width = w
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
 
     wf = wb.create_sheet(FLOOR_SHEET)
     wf.append(["By floor"])
@@ -722,19 +738,21 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     for k in sets:
         wf.append([])
         banner(wf, _pl.SET_NAME[k])
-        head(wf, ["Item"] + floors + ["Total"])
+        head(wf, ["Item"] + [_pl.floor_label(f) for f in floors] + ["Whole building"])
         for r in p.rows:
             if r.set_key == k and r.floors:
                 d = dict(r.floors)
-                wf.append([r.what + ("" if r.unit == "each" or r.what.endswith("(length)") else f" ({r.unit})")] + [d.get(f) for f in floors] + [r.qty])
+                wf.append([r.what + ("" if r.unit == "each" or r.what.endswith("(length)") else f" ({_pl.shown_unit(r.unit)})")] + [d.get(f) for f in floors] + [r.qty])
     wf.column_dimensions["A"].width = 58
     for i in range(len(floors) + 1):
-        wf.column_dimensions[chr(66 + i)].width = 10
+        wf.column_dimensions[chr(66 + i)].width = 16
 
     wn = wb.create_sheet(NOT_CHECKED_SHEET)
     nc = [n for n in p.not_checked if only in (None, n.set_key)]
     wn.append([f"Not checked ({sum(n.count for n in nc)})"])
     wn["A1"].font = Font(bold=True, size=16)
+    wn.append(["These are NOT in the numbers on the first sheet. Please check them by hand on the drawings."])
+    wn.cell(row=wn.max_row, column=1).font = Font(bold=True, color="7A1818")
     head(wn, ["Drawings", "Trade", "How many", "Why"])
     for n in nc:
         wn.append([_pl.SET_NAME[n.set_key], n.trade, n.count if n.kind == "gap" else None, n.what])
