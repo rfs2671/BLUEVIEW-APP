@@ -228,6 +228,111 @@ def _match_counts(tree, A, offsets, r):
     return np.isfinite(d).reshape(len(offsets), len(A)).sum(1)
 
 
+def _coarse_scan(tree, A, seed, grid, r):
+    """(count, (x, y)) of the offset on the grid that holds the most anchors:
+    the first one in column order (x outer, y inner) when several tie. One
+    batched KD query per column - the whole grid, every anchor, every time."""
+    best, bxy = -1, (seed[0], seed[1])
+    for gx in grid:
+        offs = np.stack([np.full(len(grid), seed[0] + gx), seed[1] + grid], 1)
+        c = _match_counts(tree, A, offs, r)
+        k = int(np.argmax(c))
+        if c[k] > best:
+            best, bxy = int(c[k]), (float(offs[k, 0]), float(offs[k, 1]))
+    return best, bxy
+
+
+#: how far past the match radius the pair enumeration looks (pt): float noise
+#: between two ways of writing one distance, nothing the drawing means
+_COARSE_SLOP_PT = 1e-6
+
+
+def _coarse_peak(tree, A, B, seed, grid, r, step, pairs: int = 250_000, batch: int = 256):
+    """_coarse_scan's answer, found without querying the whole grid.
+
+    ON GRAIN: the grid search asks, of every one of its (2k+1)^2 offsets
+    (231,361 on a +/-360pt span), how many of the A corners land within r of
+    a corner of B - one KD query per corner per offset, 1.1e9 queries, 820 s
+    of Baily's 2337 s stacks stage on 5 plan pairs. An offset can only match
+    an A corner a to a B corner b if it lies within r of b - a, and the grid
+    is r apart: each pair (a, b) names at most a handful of offsets. Counting
+    those pairs, per offset, with each A corner counted once, gives an UPPER
+    BOUND on that offset's match count (a pair the KD query would find is
+    always among them: the radius is widened by a float-noise slop and every
+    lattice point within it is tried). The bound is then spent as ordering:
+    offsets are asked EXACTLY (_match_counts, the same function, the same r)
+    from the highest bound down, and the search stops when the next bound is
+    below the best exact count - nothing it skipped can tie it. The answer
+    is the first, in column order, of the offsets holding that best count:
+    what _coarse_scan returns, to the last bit, because the offset
+    coordinates are written the same way (seed + grid[i])."""
+    nA, nB, G = len(A), len(B), len(grid)
+    if nA == 0 or nB == 0 or G * G < 4096 or not step > 0:
+        return _coarse_scan(tree, A, seed, grid, r)
+    centre = (G - 1) // 2                                       # grid[centre] == 0
+    reach = r + _COARSE_SLOP_PT
+    width = int(math.floor(2 * reach / step)) + 1               # lattice points within reach, per axis
+    span = float(max(abs(grid[0]), abs(grid[-1]))) + reach
+    # A drawing so dense that every corner has more neighbours in the window
+    # than the grid has offsets to share them among gains nothing from
+    # counting pairs: the scan it replaces is then the cheaper one.
+    probe = A[::max(1, nA // 8)][:8]
+    near_b = (np.abs(B[None, :, :] - probe[:, None, :] - seed) <= span).all(-1).sum(1).mean()
+    if near_b * width * width > G * G / 3:
+        return _coarse_scan(tree, A, seed, grid, r)
+    bound = np.zeros(G * G, dtype=np.int64)
+    chunk = max(1, pairs // nB)
+    for s0 in range(0, nA, chunk):
+        a = A[s0:s0 + chunk]
+        d = B[None, :, :] - a[:, None, :] - seed                # b - a, from the seed
+        near = (np.abs(d) <= span).all(-1)
+        who = np.broadcast_to(np.arange(len(a))[:, None], near.shape)[near]
+        d = d[near]
+        if not len(d):
+            continue
+        lo = np.ceil((d - reach) / step).astype(np.int64)       # first lattice index within reach
+        hi = np.floor((d + reach) / step).astype(np.int64)
+        k = np.arange(width)
+        gx = lo[:, 0, None, None] + k[None, :, None] + centre   # (n, width, width) grid indices
+        gy = lo[:, 1, None, None] + k[None, None, :] + centre
+        gx, gy = np.broadcast_arrays(gx, gy)
+        ok = ((gx - centre <= hi[:, 0, None, None]) & (gy - centre <= hi[:, 1, None, None])
+              & (gx >= 0) & (gx < G) & (gy >= 0) & (gy < G))
+        vx = grid[np.clip(gx, 0, G - 1)] - d[:, 0, None, None]
+        vy = grid[np.clip(gy, 0, G - 1)] - d[:, 1, None, None]
+        ok &= np.hypot(vx, vy) <= reach
+        # each A corner counts once per offset: sort the (corner, offset) keys
+        key = (np.broadcast_to(who[:, None, None], ok.shape)[ok] * (G * G) + (gx * G + gy)[ok]).astype(
+            np.int32 if chunk * G * G < 2 ** 31 else np.int64)
+        if len(key):
+            key.sort()
+            first = np.empty(len(key), dtype=bool)
+            first[0] = True
+            np.not_equal(key[1:], key[:-1], out=first[1:])
+            bound += np.bincount(key[first] % (G * G), minlength=G * G)
+    if int(bound.max()) == 0:
+        return _coarse_scan(tree, A, seed, grid, r)
+    order = np.argsort(-bound, kind="stable")
+    best, first = -1, None
+    for s0 in range(0, len(order), batch):
+        idx = order[s0:s0 + batch]
+        idx = idx[bound[idx] >= best]
+        if not len(idx):
+            break
+        offs = np.stack([seed[0] + grid[idx // G], seed[1] + grid[idx % G]], 1)
+        c = _match_counts(tree, A, offs, r)
+        top = int(c.max())
+        here = int(idx[c == top].min())
+        if top > best:
+            best, first = top, here
+        elif top == best:
+            first = min(first, here)
+        if s0 + batch >= len(order) or bound[order[s0 + batch]] < best:
+            break
+    gx, gy = divmod(first, G)
+    return best, (float(seed[0] + grid[gx]), float(seed[1] + grid[gy]))
+
+
 def best_translation(A, B, coarse_pt=None, span_pt=360.0, radius_in=1.0):
     """Exhaustive (dx, dy) by match count. Coarse pass, then 1pt refine.
 
@@ -248,13 +353,7 @@ def best_translation(A, B, coarse_pt=None, span_pt=360.0, radius_in=1.0):
     seed = _seed(A, B)
     steps = int(span_pt / step)
     grid = np.arange(-steps, steps + 1) * step
-    best, bxy = -1, (seed[0], seed[1])
-    for gx in grid:
-        offs = np.stack([np.full(len(grid), seed[0] + gx), seed[1] + grid], 1)
-        c = _match_counts(tree, A, offs, r)
-        k = int(np.argmax(c))
-        if c[k] > best:
-            best, bxy = int(c[k]), (float(offs[k, 0]), float(offs[k, 1]))
+    best, bxy = _coarse_peak(tree, A, B, seed, grid, r, step)
     # THE REFINE STEP IS THE RESIDUAL FLOOR. A 0.75pt grid is 0.5 real
     # inches, so a coarse refine makes the reported RMS a measurement of the
     # SEARCH rather than of the drawings. Two passes: 0.75pt to place it,
@@ -502,8 +601,18 @@ def peak_census(A, B, span_pt: float = 360.0, radius_in: float = 1.0,
         ok = (np.hypot(*(cells - d[:, None, :]).transpose(2, 0, 1)) <= r) \
             & (np.abs(cells) <= S).all(-1)
         cell = (cells[..., 0] + S) * n + (cells[..., 1] + S)
-        key = np.unique(np.broadcast_to(who[:, None], ok.shape)[ok] * (n * n) + cell[ok])
-        votes += np.bincount(key % (n * n), minlength=n * n)
+        # one vote per (corner, cell): the distinct (corner, cell) pairs, found
+        # by sorting the keys once in the narrowest integer that holds them
+        # (np.unique sorts 64-bit keys and returns more than is asked: 86 s of
+        # Baily's stacks stage was that call)
+        key = (np.broadcast_to(who[:, None], ok.shape)[ok] * (n * n) + cell[ok]).astype(
+            np.int32 if chunk * n * n < 2 ** 31 else np.int64)
+        if len(key):
+            key.sort()
+            first = np.empty(len(key), dtype=bool)
+            first[0] = True
+            np.not_equal(key[1:], key[:-1], out=first[1:])
+            votes += np.bincount(key[first] % (n * n), minlength=n * n)
     g = votes.reshape(n, n)
     bi, bj = np.unravel_index(int(np.argmax(g)), g.shape)
     ii, jj = np.ogrid[:n, :n]
