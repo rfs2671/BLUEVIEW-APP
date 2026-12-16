@@ -96,10 +96,15 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     pages = list(pages)
     # A SET NUMBERED ANOTHER WAY (plan_sheet_roles): when no sheet of the set is
     # in the A-1xx.yy / M-1xx.yy plan series, sheets are read by number and
-    # title together. A set that HAS the series keeps this function's reading,
+    # title together. So is a set that has A-1xx.yy plans and mechanical plans
+    # but NO M-1xx.yy sheet at all: no A plan can ever be paired by number
+    # (Baily: A-101.00..A-106.00; its mechanical plans are numbered another
+    # way). A set that has an M-1xx.yy sheet keeps this function's reading,
     # unchanged - 588 Boyland's two consultants' sets among them.
-    if not any((PLAN_SHEET.match((p.get("sheet_number") or "").strip().upper()) or [None, ""])[1]
-               in ("A", "M") for p in pages):
+    series = [(PLAN_SHEET.match((p.get("sheet_number") or "").strip().upper()) or [None, ""])[1]
+              for p in pages]
+    if not any(k in ("A", "M") for k in series) or (
+            "M" not in series and any(looks_like_a_mechanical_plan(p) for p in pages)):
         from lib import plan_sheet_roles as _roles
         return _roles.pair_generic(pages, ROLE_ARCHITECTURAL, ROLE_MECHANICAL)
     by_key: Dict[Tuple[str, str], List[dict]] = {}

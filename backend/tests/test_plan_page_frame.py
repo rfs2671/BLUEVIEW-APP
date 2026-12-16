@@ -96,5 +96,29 @@ class OneFrameForWordsAndInk(unittest.TestCase):
         self.assertIn("proven", note)
 
 
+class ASeriesWithNoMechanicalSeries(unittest.TestCase):
+    """Baily: A-101.00..A-106.00 and mechanical plans numbered another way - no A plan can be paired by number."""
+
+    def _pages(self, mech_number):
+        def pg(num, title, disc, page, f):
+            return {"sheet_number": num, "sheet_title": title, "discipline": disc, "page_number": page,
+                    "file_name": f, "page_id": f"{f}{page}", "file_id": f}
+        return [pg("A-101.00", "PROPOSED 1ST FLOOR PLAN", "AR", 14, "AR.pdf"),
+                pg("A-102.00", "PROPOSED 2ND FLOOR PLAN", "AR", 15, "AR.pdf"),
+                pg(mech_number, "MECHANICAL 1ST FLOOR PLAN", "ME", 3, "MH.pdf")]
+
+    def test_a_plans_run_alone_when_no_mechanical_plan_is_in_the_series(self):
+        from lib import plan_derive as D
+        got = D.pair_plan_sheets(self._pages("M-1.01"))
+        self.assertEqual(sorted(p["sheet_number"] for p in got["arch_only"]), ["A-101.00", "A-102.00"])
+
+    def test_a_set_with_a_mechanical_series_sheet_keeps_the_old_pairing(self):
+        from lib import plan_derive as D
+        got = D.pair_plan_sheets(self._pages("M-101.00"))
+        self.assertEqual([a["sheet_number"] for a, _m in got["pairs"]], ["A-101.00"])
+        self.assertTrue(any("no mechanical partner" in why for _p, why, _r in got["refused"]))
+        self.assertFalse(got.get("arch_only"))
+
+
 if __name__ == "__main__":
     unittest.main()
