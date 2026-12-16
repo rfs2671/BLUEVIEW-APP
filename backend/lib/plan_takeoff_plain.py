@@ -63,11 +63,12 @@ class Item(NamedTuple):
     checked: bool
     why: str                # "" when checked
     floors: Tuple[Tuple[str, float], ...] = ()   # (floor, qty) the total is the sum of
+    caveat: str = ""        # a checked number that still carries a plain warning
 
     @property
     def checked_text(self) -> str:
         if self.checked:
-            return "Yes"
+            return f"Yes - {self.caveat}" if self.caveat else "Yes"
         return self.why if self.why.startswith(("Not checked", "Not given")) else f"No - {self.why}"
 
 
@@ -239,10 +240,12 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             if l.trade != "Walls" or not l.basis.startswith("Gross"):
                 continue
             kind = "area" if l.basis.startswith("Gross SF") else "length"
-            d = wall.setdefault((which_set(l.track), l.item, kind), {"fl": OrderedDict(), "conf": False, "unit": l.unit})
+            d = wall.setdefault((which_set(l.track), l.item, kind), {"fl": OrderedDict(), "conf": False, "unit": l.unit, "meas": []})
             f = floor_key(l.level)
             d["fl"][f] = d["fl"].get(f, 0.0) + float(l.qty or 0)
             d["conf"] = d["conf"] or l.status != "Verified"
+            if "measured wall runs" in l.basis and f not in d["meas"]:
+                d["meas"].append(f)
         for (sk, item, kind), d in wall.items():
             tot = sum(d["fl"].values())
             if kind == "area":
@@ -250,8 +253,13 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                     rows.append(Item(sk, TRADE_NAME["Walls"], WALL_AREA_ITEM, None, _unit(d["unit"]), False, WALL_HEIGHT_WHY))
                 continue
             what = f"{item} (length)"
+            cav = ""
+            if d["meas"] and not d["conf"]:
+                where = ", ".join(d["meas"])
+                cav = (f"some door headers are not counted (floor{'s' if len(d['meas']) > 1 else ''} {where}); "
+                       "a framer must add those headers")
             rows.append(Item(sk, TRADE_NAME["Walls"], what, _r(tot), _unit(d["unit"]), not d["conf"],
-                             "", tuple((f, _r(v)) for f, v in d["fl"].items())))
+                             "", tuple((f, _r(v)) for f, v in d["fl"].items()), cav))
         for t in tr.totals:
             if t.trade == "Walls":
                 continue
@@ -364,7 +372,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
             trs = [r for r in p.rows if r.set_key == k and r.trade == tname]
 
             def chk(r):
-                return "<span class='yes'>Yes</span>" if r.checked else f"<span class='no'>{e(r.checked_text)}</span>"
+                return (f"<span class='yes'>{e(r.checked_text)}</span>" if r.caveat else "<span class='yes'>Yes</span>") if r.checked else f"<span class='no'>{e(r.checked_text)}</span>"
             if not trs:
                 out.append(f"<h3>{e(trade_heading(tname))}</h3>")
             elif len(trs) > 5:           # long lists go two side by side to keep the page short
