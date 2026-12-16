@@ -69,9 +69,47 @@ export function thePhrase(level) {
   return `the ${n === 'Roof' ? 'roof' : n.charAt(0).toLowerCase() + n.slice(1)}`;
 }
 
-/** "Stair 1 – goes up to the 2nd floor". */
-export function stairCaption(no, toLevel) {
-  return `Stair ${no} – goes up to ${thePhrase(toLevel)}. Where the drawings name it; its size isn't read yet.`;
+/**
+ * "Stair 1 – goes up to the 2nd floor. Outline and 13 tread lines read on A-102; same stair on A-103."
+ * `st` (optional) is the stair's entry in the model: when the drawing's own outline was read it says what was read
+ * (the server's words); a stair that is only named says so, as before.
+ */
+export function stairCaption(no, toLevel, st) {
+  const lead = `Stair ${no} – goes up to ${thePhrase(toLevel)}.`;
+  if (st && st.outline && st.readText) {
+    const t = String(st.readText).trim().replace(/\.$/, '');
+    return `${lead} ${t.charAt(0).toUpperCase()}${t.slice(1)}.`;
+  }
+  return `${lead} Where the drawings name it; its size isn't read yet.`;
+}
+
+/**
+ * What tapping a stair says: the whole run it makes, floor to floor, and how many sheets show it.
+ * "Stair 1: from the 1st floor to the roof, read on 6 sheets". A stair named but not outlined says so.
+ */
+export function stairRunLine(no, fromLevel, toLevel, sheets, outline = true) {
+  const n = Math.max(0, Number(sheets) || 0);
+  const on = n > 0 ? `${outline ? 'read' : 'named'} on ${n} ${n === 1 ? 'sheet' : 'sheets'}` : '';
+  const span = fromLevel != null && toLevel != null ? `from ${thePhrase(fromLevel)} to ${thePhrase(toLevel)}` : 'between floors';
+  return `Stair ${no}: ${span}${on ? `, ${on}` : ''}${outline ? '' : '; its size is not read'}`;
+}
+
+/**
+ * The floors' stair counts: how many different stairs each floor has - the ones that start on it and the ones that
+ * arrive at it. `stairs` [{ no, level, to }]; returns a Map level -> n. A stair that climbs three floors is on all
+ * four, once each: it is counted once on a floor however many shafts touch it.
+ */
+export function stairsPerFloor(stairs) {
+  const by = new Map();
+  for (const s of stairs || []) {
+    if (!s || s.no == null) continue;
+    for (const l of [s.level, s.to]) {
+      if (l == null) continue;
+      if (!by.has(l)) by.set(l, new Set());
+      by.get(l).add(Number(s.no));
+    }
+  }
+  return new Map([...by].map(([l, set]) => [l, set.size]));
 }
 
 /** "Stair 1": the tag beside the marker. */
@@ -119,7 +157,7 @@ export function buildTour(floors, counts, stairs, reduced = false) {
     if (to == null) return;
     const st = stairBetween(stairs, level, to);
     if (st) {
-      const cap = stairCaption(st.no, to);
+      const cap = stairCaption(st.no, to, st);
       out.push({ type: 'glide', level, to, stair: st.no, caption: cap, move: mv(GLIDE_MS), ms: mv(GLIDE_MS) + (reduced ? READ_MS : STAIR_HOLD_MS) });
       out.push({ type: 'rise', level, to, stair: st.no, caption: cap, move: mv(RISE_MS), ms: mv(RISE_MS) });
     } else {

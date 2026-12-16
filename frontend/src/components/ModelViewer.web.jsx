@@ -18,7 +18,9 @@ import {
   FADE_MS, INTRO_FLOOR_MS, INTRO_STAGGER_MS, MOVE_MS, aboveLabel, explodeOffsets, gapOf, initialView,
   introTotalMs, progressOf, splitLabel, targetsFor, topFitDistance, viewDirection, viewReducer,
 } from './modelViewerMotion';
-import { buildTour, lengthWords, nextFloorStart, stairCaption, stairTag, stepAt, tagsToShow, timeline } from './modelViewerTour';
+import {
+  buildTour, lengthWords, nextFloorStart, stairCaption, stairRunLine, stairsPerFloor, stairTag, stepAt, tagsToShow, timeline,
+} from './modelViewerTour';
 
 /**
  * THE 3D BUILDING, ON THE WEB. Everything a first-time person needs is here, in
@@ -140,6 +142,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   }, [level, act]);
 
   const startOver = useCallback(() => {
+    if (ctlRef.current) ctlRef.current.glowStair(null);
     if (tourRef.current) { if (tourRef.current.timer) clearInterval(tourRef.current.timer); tourRef.current = null; setTour(null); }
     act({ type: 'reset' }, { intro: true, resetAzimuth: true, force: true });
   }, [act]);
@@ -159,8 +162,11 @@ const ModelViewer = forwardRef(function ModelViewer(
       // The floor stays solid and the camera stays where the floor is framed: the tag and the caption name the stair.
       clearLit();
       if (viewRef.current.floor !== step.level) act({ type: 'floor', level: step.level }, { dur });
+      // The stair's real outline glows and its tread lines show: only colour changes, nothing moves.
+      if (ctlRef.current && step.stair != null) ctlRef.current.glowStair(step.stair);
     } else if (step.type === 'rise') { clearLit(); act({ type: 'floor', level: step.to }, { dur }); }
     else if (step.type === 'whole') { clearLit(); act({ type: 'floor', level: null }, { dur }); }
+    if ((step.type === 'floor' || step.type === 'lift' || step.type === 'whole') && ctlRef.current) ctlRef.current.glowStair(null);
     const T = tourRef.current;
     const floorNo = T ? T.tl.steps.slice(0, T.tl.steps.indexOf(step) + 1).filter((q) => q.type === 'floor').length : 0;
     setTour((t) => ({ ...(t || {}), caption: step.caption, floorNo, floorCount: T ? T.floorCount : 0 }));
@@ -213,6 +219,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   };
   const endTour = (restore) => {
     killTimer();
+    if (ctlRef.current) ctlRef.current.glowStair(null);
     tourRef.current = null;
     setTour(null);
     if (restore) {
@@ -358,6 +365,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       meshes.forEach((m, k) => {
         const slot = m.userData.__lvl == null ? NF : slotOf.get(m.userData.__lvl);
         floorOfMesh[k] = slot;
+        m.userData.__slot = slot;
         groups[slot].attach(m);
       });
       scene.remove(gltf.scene);
@@ -409,12 +417,25 @@ const ModelViewer = forwardRef(function ModelViewer(
       }
       // The proven stairs the model carries (a shaft from one floor's mark to the next), by number.
       const stairList = [];
+      const stairMeshes = new Map();                    // stair number -> every part of it, on every floor (shaft and tread lines)
       for (const m of meshes) {
-        if (m.userData.__kind !== 'stair') continue;
+        if (m.userData.__kind !== 'stair' && m.userData.__kind !== 'stair treads') continue;
         const x = extrasOf(m);
-        if (x.stair_no == null || x.level == null || x.level_to == null) continue;
-        stairList.push({ no: Number(x.stair_no), level: String(x.level), to: String(x.level_to), mesh: m });
+        if (x.stair_no == null) continue;
+        const no = Number(x.stair_no);
+        if (!stairMeshes.has(no)) stairMeshes.set(no, []);
+        stairMeshes.get(no).push(m);
+        if (m.userData.__kind !== 'stair' || x.level == null || x.level_to == null) continue;
+        stairList.push({
+          no, level: String(x.level), to: String(x.level_to), mesh: m, outline: x.outline_read === true,
+          readText: x.read_text == null ? '' : String(x.read_text),
+          runFrom: x.run_from == null ? null : String(x.run_from), runTo: x.run_to == null ? null : String(x.run_to),
+          runSheets: Array.isArray(x.run_sheets) ? x.run_sheets.length : 0,
+        });
       }
+      // A floor's caption counts the real stairs on it: the ones that start there and the ones that arrive.
+      for (const [lv, n] of stairsPerFloor(stairList)) { const cm = counts.get(lv); if (cm) cm.set('stair', n); }
+      if (counts.has('') && stairList.length) counts.get('').set('stair', new Set(stairList.map((q) => q.no)).size);
       const kindSets = new Map(legendRows(kinds.get('') || new Map()).map((r) => [r.label, new Set(r.kinds)]));
 
       // The base under the building.
@@ -665,7 +686,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       const tagItems = stairTags.map((g) => ({ no: g.q.no, slot: g.slot, alpha: 0 }));
       const placeStairTags = () => {
         const t = themeRef.current;
-        for (let k = 0; k < stairTags.length; k++) tagItems[k].alpha = cAlpha[stairTags[k].slot] * (stairTags[k].q.mesh.material.opacity > 0.5 ? 1 : 0.25);
+        for (let k = 0; k < stairTags.length; k++) tagItems[k].alpha = cAlpha[stairTags[k].slot];
         const show = tagsToShow(tagItems);                  // one tag for each stair, however many floors it climbs
         for (let k = 0; k < stairTags.length; k++) {
           const g = stairTags[k];
@@ -678,6 +699,45 @@ const ModelViewer = forwardRef(function ModelViewer(
           g.el.style.opacity = a.toFixed(2);
           g.el.style.transform = `translate(${Math.round(x)}px,${Math.round(y - 12)}px)`;
         }
+      };
+
+      // ── a stair glowing: its real outline and its tread lines, on every floor it connects ──
+      // Each floor has its own glow material (like every other part) so a floor can fade alone. The stair's parts
+      // are SWAPPED onto it while it glows and back after; nothing is rebuilt and the camera is not touched.
+      const glowRecs = new Map();                        // `${slot}|${line}` -> rec
+      const glowSwapped = [];                            // [{ mesh, material }]
+      let glowNo = null;
+      const glowRecFor = (slot, line) => {
+        const key = `${slot}|${line ? 1 : 0}`;
+        if (!glowRecs.has(key)) {
+          const hex = line ? 0xfff0b0 : 0xffb020;
+          const mt = new THREE.MeshStandardMaterial({
+            color: hex, emissive: hex, emissiveIntensity: 0.3, transparent: !line, opacity: line ? 1 : 0.62, depthWrite: !!line, side: THREE.DoubleSide,
+          });
+          const r = { mt, slot, kind: 'stair glow', base: mt.opacity, baseT: !line, baseDW: !!line, wall: false, hl: true, isT: !line };
+          recs.push(r);
+          glowRecs.set(key, r);
+        }
+        return glowRecs.get(key);
+      };
+      const glowStair = (no, fromTap = false) => {
+        for (const g of glowSwapped) g.mesh.material = g.material;
+        glowSwapped.length = 0;
+        for (const r of glowRecs.values()) r.hl = false;
+        glowNo = no;
+        if (no != null) {
+          for (const m of stairMeshes.get(no) || []) {
+            const r = glowRecFor(m.userData.__slot, m.userData.__kind === 'stair treads');
+            r.hl = true;
+            glowSwapped.push({ mesh: m, material: m.material });
+            m.material = r.mt;
+          }
+        }
+        if (no != null) pulse = true;
+        else if (!(viewRef.current.kind != null)) { pulse = false; clearPulse(); }
+        applyLook();
+        wake();
+        return fromTap;
       };
 
       // ── the one frame loop ─────────────────────────────────────────────
@@ -723,6 +783,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         // Raycaster does not skip hidden objects: only the shown ones are asked.
         const hit = ray.intersectObjects(pickables, false)[0];
         unpick();
+        glowStair(null);
         const v = viewRef.current;
         if (!hit) { wake(); setTapped(null); if (cbRef.current.onPick) cbRef.current.onPick(null); return; }
         const lvl = hit.object.userData.__lvl;
@@ -730,13 +791,19 @@ const ModelViewer = forwardRef(function ModelViewer(
           actRef.current({ type: 'floor', level: lvl });
           return;
         }
-        picked = { mesh: hit.object, material: hit.object.material };
-        hit.object.material = hiMat;
-        hit.object.renderOrder = 999;
-        wake();
         const ex = { ...extrasOf(hit.object) };
         const part = plainPart(ex);
-        setTapped(ex.kind === 'stair' && ex.stair_no != null && ex.level_to != null ? stairCaption(ex.stair_no, ex.level_to) : tappedLine(part.name, ex.level));
+        const isStair = (ex.kind === 'stair' || ex.kind === 'stair treads') && ex.stair_no != null;
+        if (isStair) {
+          // The WHOLE stair lights, on every floor it connects, not just the part that was touched.
+          glowStair(Number(ex.stair_no), true);
+        } else {
+          picked = { mesh: hit.object, material: hit.object.material };
+          hit.object.material = hiMat;
+          hit.object.renderOrder = 999;
+        }
+        wake();
+        setTapped(isStair ? stairRunLine(ex.stair_no, ex.run_from, ex.run_to, Array.isArray(ex.run_sheets) ? ex.run_sheets.length : 0, ex.outline_read !== false) : tappedLine(part.name, ex.level));
         if (cbRef.current.onPick) cbRef.current.onPick(ex);
       };
       dom.addEventListener('pointerdown', onDown);
@@ -761,8 +828,9 @@ const ModelViewer = forwardRef(function ModelViewer(
         }
         if (o.resetAzimuth) { az = AZIMUTH0; wasAbove = false; camera.position.set(0, 0, 0); controls.target.set(0, 0, 0); }
         const framed = framePose(v);
-        pulse = v.kind != null && !instant;
+        pulse = (v.kind != null && !instant) || glowNo != null;
         if (!pulse) clearPulse();
+        for (const r of glowRecs.values()) r.hl = glowNo != null && glowSwapped.some((g) => g.material === r.mt || g.mesh.material === r.mt);
         unpick();
         pickables = [];
         meshes.forEach((m, k) => { if (tAlpha[floorOfMesh[k]] > 0.5) pickables.push(m); });
@@ -797,6 +865,7 @@ const ModelViewer = forwardRef(function ModelViewer(
 
       ctl = {
         setView,
+        glowStair: (no) => glowStair(no),
         turn: (sign) => {
           anim.cam = false;
           turnLeft += sign * TURN_STEP;
@@ -842,11 +911,24 @@ const ModelViewer = forwardRef(function ModelViewer(
         },
       };
       ctlRef.current = ctl;
+      // TEST HOOK ONLY (set when the suite's frame counter is installed): where on screen a stair's shaft is, so a tap can be photographed.
+      if (stats) {
+        window.__mvStairAt = (no) => {
+          const g = stairList.find((q) => q.no === Number(no));
+          if (!g) return null;
+          const b = new THREE.Box3().setFromObject(g.mesh);
+          b.getCenter(proj);
+          g.mesh.updateWorldMatrix(true, false);
+          proj.project(camera);
+          const r = dom.getBoundingClientRect();
+          return { x: r.left + ((proj.x * 0.5 + 0.5) * r.width), y: r.top + ((-proj.y * 0.5 + 0.5) * r.height) };
+        };
+      }
       const first = viewRef.current;
       const playIntro = !introSeen && first.floor == null && NF > 1;
       introSeen = true;
       ctl.setView(first, { instant: !playIntro, intro: playIntro, resetAzimuth: true });
-      setInfo({ floors, kinds, counts, stairs: stairList.map(({ no, level: lv, to }) => ({ no, level: lv, to })) });
+      setInfo({ floors, kinds, counts, stairs: stairList.map(({ no, level: lv, to, outline, readText, runFrom, runTo, runSheets }) => ({ no, level: lv, to, outline, readText, runFrom, runTo, runSheets })) });
       setPhase('ready');
       if (cbRef.current.onLoaded) cbRef.current.onLoaded({ levels: floors, meshes: meshes.length });
     })();
@@ -872,7 +954,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   );
   const noteRow = view.kind ? legend.find((r) => r.label === view.kind) : null;
   const note = view.kind
-    ? legendNote(view.kind, noteRow ? noteRow.kinds.reduce((n, k) => n + ((info.counts.get(lvl == null ? '' : lvl) || new Map()).get(k) || 0), 0) : 0, lvl)
+    ? legendNote(view.kind, noteRow ? noteRow.kinds.filter((k) => k !== 'stair treads').reduce((n, k) => n + ((info.counts.get(lvl == null ? '' : lvl) || new Map()).get(k) || 0), 0) : 0, lvl)
     : '';
   const notShown = notShownLine(refused);
   const notShownList = notShownRows(refused);

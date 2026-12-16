@@ -123,7 +123,7 @@ ok(tgt.alpha[0] === 1 && tgt.dim === 0 && tgt.ghost === 0, 'a floor shown for it
 const rise = M.targetsFor(M.viewReducer(v, { type: 'floor', level: 'FLOOR_2' }), ['FLOOR_1', 'FLOOR_2'], [0, 13]);
 ok(rise.alpha[0] === 0 && rise.alpha[1] === 1, 'only at the rise does the floor being left fade, and the next one appear');
 ok(/placeStairTags/.test(web) && /tagsToShow\(tagItems\)/.test(web) && /stairTag\(q\.no\)/.test(web), 'each stair marker has a "Stair N" tag, chosen by tagsToShow');
-ok(/ex\.kind === 'stair' && ex\.stair_no != null && ex\.level_to != null \? stairCaption\(/.test(web), 'tapping the marker says where it goes and that its size is not read');
+ok(/isStair \? stairRunLine\(ex\.stair_no, ex\.run_from, ex\.run_to/.test(web) && /glowStair\(Number\(ex\.stair_no\), true\)/.test(web), 'tapping a stair lights the whole stair on every floor and says the whole run');
 
 // ONE TAG FOR EACH STAIR, however many floors its column climbs
 const items = [{ no: 1, slot: 0, alpha: 1 }, { no: 1, slot: 1, alpha: 1 }, { no: 2, slot: 2, alpha: 1 }, { no: 1, slot: 3, alpha: 1 }];
@@ -160,6 +160,18 @@ ok(W.partsText('1 stair on A-100') === '1 stair (drawing A-100)' && W.partsText(
 ok(W.whyText('the stored rows name this stair on only one floor (floor 2 has none): no shaft is drawn') === 'the drawings show this stair on only one floor', 'stair left out: only on one floor, said plainly');
 ok(W.whyText('the nearest stair on floor 2 is 4.0 in away; the same stair must sit within 2 in once the plans are registered: no shaft is drawn') === 'the stair is not in the same place on the floor above or below', 'stair left out: not in the same place, said plainly');
 ok(!/registered|shaft|tolerance|plans are/.test(W.whyText('the nearest stair on floor 2 is 4.0 in away; registered shaft')), 'and the plain reason has no drawing jargon');
+
+// STAIRS READ FROM THE DRAWINGS: the run line, the caption that says what was read, the floor counts
+ok(T.stairRunLine(1, 'FLOOR_1', 'ROOF', 6) === 'Stair 1: from the 1st floor to the roof, read on 6 sheets', 'tapping a stair says the whole run and how many sheets show it');
+ok(T.stairRunLine(2, 'FLOOR_1', 'FLOOR_2', 1) === 'Stair 2: from the 1st floor to the 2nd floor, read on 1 sheet', 'one sheet is "1 sheet"');
+ok(/its size is not read/.test(T.stairRunLine(3, 'FLOOR_2', 'FLOOR_3', 2, false)) && /named on 2 sheets/.test(T.stairRunLine(3, 'FLOOR_2', 'FLOOR_3', 2, false)), 'a stair that is only named says so');
+ok(T.stairCaption(1, 'FLOOR_2', { outline: true, readText: 'outline and 14 treads read on A-102; same stair on A-103' }) === 'Stair 1 – goes up to the 2nd floor. Outline and 14 treads read on A-102; same stair on A-103.', 'an outlined stair says what was read');
+ok(/size isn't read yet/.test(T.stairCaption(1, 'FLOOR_2', { outline: false, readText: 'x' })) && /size isn't read yet/.test(T.stairCaption(1, 'FLOOR_2')), 'a stair only named keeps the honest old words');
+const spf = T.stairsPerFloor([{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2' }, { no: 1, level: 'FLOOR_2', to: 'ROOF' }, { no: 2, level: 'FLOOR_1', to: 'FLOOR_2' }]);
+ok(spf.get('FLOOR_1') === 2 && spf.get('FLOOR_2') === 2 && spf.get('ROOF') === 1, 'a floor counts each real stair once, however many shafts touch it');
+const stairTour = T.buildTour(['FLOOR_1', 'FLOOR_2'], new Map(), [{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2', outline: true, readText: 'outline and 13 treads read on A-101; same stair on A-102' }]);
+ok(stairTour.some((s) => s.type === 'glide' && /Outline and 13 treads read on A-101/.test(s.caption)), 'the tour stair step carries the real reading');
+ok(W.whyText('the outline overlaps the nearest stair on floor 2 by 20%') === 'the stair does not line up with the one on the floor above or below' && W.whyText('two different stairs: STAIR 1 and STAIR 2') === 'the drawings name this stair differently on the floor above or below', 'new refusal reasons are said plainly');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

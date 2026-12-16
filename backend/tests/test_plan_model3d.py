@@ -325,7 +325,7 @@ class Stairs(unittest.TestCase):
     of one stack must agree within). Otherwise nothing is drawn and the stair is named in the refused list."""
 
     def test_the_version_says_the_file_can_now_hold_stairs(self):
-        self.assertEqual(M.MODEL_VERSION, 2)
+        self.assertEqual(M.MODEL_VERSION, 3)
 
     def test_the_tolerance_is_the_registration_one_not_a_new_number(self):
         from lib import plan_registration as R
@@ -415,7 +415,7 @@ class Stairs(unittest.TestCase):
         m = build(mutate=with_stairs(stair_label(1, "FLOOR_1", F1_BOX), stair_label(1, "FLOOR_2", f2_box())))
         self.assertEqual(m["rows"]["areas"]["rows"], 3)
         self.assertEqual(m["rows"]["areas"]["drawn"], 3)
-        self.assertEqual(m["stairs"], {"candidates": 2, "shafts": 1, "refused": 0})
+        self.assertEqual(m["stairs"], {"candidates": 2, "shafts": 1, "refused": 0, "tread_nodes": 0, "columns": 1})
         self.assertEqual(len(m["elements"]), sum(c["drawn"] for c in m["rows"].values()) + m["stairs"]["shafts"])
         self.assertEqual(len({e["id"] for e in m["elements"]}), len(m["elements"]))
 
