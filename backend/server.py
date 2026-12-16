@@ -87706,6 +87706,7 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
         tracker = PassProgress(pid)
         _GLYPH_PASS_PROGRESS[pid] = tracker
         await _record_glyph_pass_result(pid, tracker)
+        finished_ok = False
         try:
             summary = await _plan_glyph_pass(pid, actor=who or None, progress=tracker)
             counts = {k: summary[k] for k in ("written", "set_health", "areas_written",
@@ -87715,6 +87716,7 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
                 tracker.finish(ABORTED, summary=dict(counts, reindex=summary.get("reindex")))
             else:
                 tracker.finish("ok", summary=counts)
+                finished_ok = True
         except asyncio.CancelledError as e:     # the server shutting down
             tracker.finish("failed", error=e)
             raise
@@ -87724,6 +87726,8 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
         finally:
             _GLYPH_PASS_RUNNING.discard(pid)
             await _record_glyph_pass_result(pid, tracker)
+            if finished_ok:             # the run record is final now, so the warmed answer is the one a page open finds
+                await _warm_takeoff_summary(pid)
 
     asyncio.create_task(_go())
     return {"started": True}
@@ -87960,6 +87964,81 @@ def _takeoff_set(which: Optional[str]) -> Optional[str]:
     raise HTTPException(status_code=422, detail="set must be 'filed', 'latest' or left out for both")
 
 
+async def _coll_mark(collection: str, flt: dict) -> list:
+    """[how many, the newest created_at] of a collection's rows for one project: both change when a pass
+    (or a re-index) replaces rows, because every writer deletes and inserts with a fresh created_at."""
+    n = await db[collection].count_documents(flt)
+    newest = await db[collection].find_one(flt, {"_id": 0, "created_at": 1}, sort=[("created_at", -1)])
+    return [n, str((newest or {}).get("created_at"))]
+
+
+async def _takeoff_summary_fingerprint(project_id: str) -> str:
+    """A hash of EVERY stored input _takeoff_for reads, from cheap reads only. Input -> what changes it:
+
+    plan_records (glyph rows, schedules, level marks)  count + newest created_at (rows are only deleted + inserted)
+    plan_walls / plan_stacks / plan_structural          count + newest created_at (whole-project replace)
+    plan_areas / plan_legend_symbols / plan_light_fixtures / plan_set_health   same
+    document_page_index (live pages, superseded_by)     hash of each page's id, file, page, sheet, discipline,
+                                                        floors, superseded_by, page_complete (updated in place)
+    project_files (live files, tracks, names)           hash of every file row of the project (updated in place)
+    plan_set_questions (answers shape the pages)        hash of every question row of the project
+    projects.plan_settings                              hash of the value
+    plan_glyph_pass_runs                                the last pass's result and times
+    the code that builds it                             _code_sha()
+    """
+    from lib import plan_takeoff_cache as _tc
+    from lib.plan_areas import COLLECTION as AREAS
+    from lib.plan_legend_symbols import COLLECTION as LEGEND
+    from lib.plan_light_fixtures import COLLECTION as LIGHTS
+    from lib.plan_set_health import COLLECTION as HEALTH
+    from lib.plan_stacks import COLLECTION as STACKS
+    from lib.plan_structural import COLLECTION as STRUCT
+    from lib.plan_walls import COLLECTION as WALLS
+    from lib import plan_set_questions as _psq
+    pid = str(project_id)
+    by_project = {"project_id": pid}
+    marks = {c: await _coll_mark(c, by_project)
+             for c in (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, HEALTH)}
+    pages = await db.document_page_index.find(by_project, {
+        "file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "floors": 1,
+        "superseded_by": 1, "page_complete": 1}).to_list(50000)
+    files = await db.project_files.find(by_project).to_list(5000)
+    questions = await db[_psq.COLLECTION].find(by_project).to_list(2000)
+    project = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
+    run = await db[GLYPH_PASS_RUNS].find_one(by_project, {"_id": 0})
+    return _tc.digest(
+        marks,
+        sorted(_tc.digest(p) for p in pages),
+        sorted(_tc.digest(f) for f in files),
+        sorted(_tc.digest(q) for q in questions),
+        (project or {}).get("plan_settings"),
+        {k: (run or {}).get(k) for k in ("result", "ended_at", "started_at")},
+        _code_sha())
+
+
+async def _takeoff_summary_build(project_id: str) -> dict:
+    from lib import plan_takeoff_plain as _pl
+    takeoff, _name, _now = await _takeoff_for(project_id, queue=False)
+    return _pl.summary(_pl.plain(takeoff, takeoff.height))
+
+
+async def _takeoff_summary_for(project_id: str) -> dict:
+    """The summary, from memory when no input changed since it was built (lib/plan_takeoff_cache.py)."""
+    from lib import plan_takeoff_cache as _tc
+    pid = str(project_id)
+    value, _hit = await _tc.get_or_build(
+        pid, lambda: _takeoff_summary_fingerprint(pid), lambda: _takeoff_summary_build(pid))
+    return dict(value)
+
+
+async def _warm_takeoff_summary(project_id: str) -> None:
+    """Called when a glyph pass ends: the first open after a reading is already fast. Never raises."""
+    try:
+        await _takeoff_summary_for(project_id)
+    except Exception as e:
+        logger.warning("takeoff summary warm-up for %s failed: %r", project_id, e)
+
+
 @api_router.get("/projects/{project_id}/takeoff-summary",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_project_takeoff_summary(project_id: str, current_user=Depends(get_project_admin_user)):
@@ -87968,9 +88047,7 @@ async def get_project_takeoff_summary(project_id: str, current_user=Depends(get_
     (_takeoff_for with queue=False: no review-queue write). `checked`: items whose number is shown as
     checked (the PDF's "Yes" rows). `not_checked`: the PDF's "Not checked (N)" count, the lines left
     out of the totals. Same gate as the downloads: admin or PM/SM."""
-    from lib import plan_takeoff_plain as _pl
-    takeoff, _name, _now = await _takeoff_for(project_id, queue=False)
-    return _pl.summary(_pl.plain(takeoff, takeoff.height))
+    return await _takeoff_summary_for(project_id)
 
 
 @api_router.get("/projects/{project_id}/takeoff.xlsx",
