@@ -421,15 +421,19 @@ def plan_areas_stated(p: Dict[str, Any], open_page, track: str) -> List[Dict[str
 
 
 def _frame_why(pg) -> Optional[str]:
-    """Why a page's words and ink cannot be read in one frame: its page box
-    does not start at (0, 0) (PlanPage reads words with pdfplumber and ink
-    with pdfium, which place such a page differently - found 2026-12-14 on
-    the Baily AR set, box (-1296, -864); every 588 page starts at 0, 0)."""
+    """Why a page's words and ink cannot be read in one frame, or None. PlanPage
+    moves the words onto the ink's frame itself when the shift is proven
+    (PlanPage.frame_refusal); what it could not prove is refused here by name
+    (found 2026-12-14 on the Baily AR set, box (-1296, -864); every 588 page
+    starts at 0, 0)."""
     box = getattr(pg, "_box", None)
     if box is None or (abs(box[0]) < 1e-6 and abs(box[1]) < 1e-6):
         return None
-    return (f"the page box starts at ({box[0]:g}, {box[1]:g}), not (0, 0): its words and its drawing "
-            "are read in different frames, so nothing that puts one against the other is run")
+    why = getattr(pg, "frame_refusal", False)
+    if why is False:                          # a page object that cannot prove a shift
+        return (f"the page box starts at ({box[0]:g}, {box[1]:g}), not (0, 0): its words and its drawing "
+                "are read in different frames, so nothing that puts one against the other is run")
+    return why
 
 
 def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str, Any]], Dict[str, Any], List[Dict[str, Any]]]":

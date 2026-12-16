@@ -326,6 +326,7 @@ class MaskedPage:
         self.keep_bbox = tuple(keep_bbox)
         self.width, self.height, self.rotation = page.width, page.height, page.rotation
         self.path, self.page_number = page.path, page.page_number
+        self._box = getattr(page, "_box", None)
 
     def _inside_other(self, x: float, y: float) -> bool:
         return any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in self._others)
@@ -344,6 +345,14 @@ class MaskedPage:
             self._b = [w for w in self._pg.directed_word_boxes
                        if not self._inside_other((w[1] + w[3]) / 2, (w[2] + w[4]) / 2)]
         return self._b
+
+    @property
+    def frame_shift(self):
+        return self._pg.frame_shift
+
+    @property
+    def frame_refusal(self):
+        return self._pg.frame_refusal
 
     @property
     def directed_words(self):

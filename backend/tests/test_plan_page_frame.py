@@ -1,0 +1,100 @@
+"""A page whose box does not start at (0, 0) (Baily AR.pdf: -1296,-864 .. 1296,864)
+has its words (pdfplumber) and its ink (pdfium) a whole sheet apart. PlanPage
+puts them in ONE frame when - and only when - the shift is proven."""
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+WORDS = [(f"ROOM{i}", -250 + 90 * (i % 6), -260 - 60 * (i // 6)) for i in range(12)]
+
+
+def make_pdf(path, box, rotate=0, words=WORDS):
+    """One page, MediaBox = CropBox = box; each word in Helvetica 12 with a box drawn round it."""
+    ops = []
+    for t, x, y in words:
+        ops.append(f"{x - 3} {y - 4} 50 18 re S")
+        ops.append(f"BT /F1 12 Tf {x} {y} Td ({t}) Tj ET")
+    stream = "\n".join(ops).encode()
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            (f"<< /Type /Page /Parent 2 0 R /MediaBox [{box[0]} {box[1]} {box[2]} {box[3]}] "
+             f"/CropBox [{box[0]} {box[1]} {box[2]} {box[3]}] /Rotate {rotate} /Contents 4 0 R "
+             f"/Resources << /Font << /F1 5 0 R >> >> >>").encode(),
+            b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out = b"%PDF-1.4\n"
+    offs = []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    for o in offs:
+        out += b"%010d 00000 n \n" % o
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    Path(path).write_bytes(out)
+
+
+class OneFrameForWordsAndInk(unittest.TestCase):
+    def _page(self, box, **kw):
+        from lib.plan_page import PlanPage
+        d = tempfile.mkdtemp()
+        p = Path(d) / "t.pdf"
+        make_pdf(p, box, **kw)
+        return PlanPage(str(p), 1)
+
+    def test_words_land_on_their_own_ink_when_the_box_is_offset(self):
+        pg = self._page((-300, -600, 300, -200))
+        got = {t: (x, y) for t, x, y, _d in pg.directed_words}
+        self.assertEqual(len(got), 12)
+        for t, x, y in WORDS:
+            ex, ey = x + 300 + 3, -200 - y - 5     # display space: x - left, top - y (centre of a 12pt word)
+            gx, gy = got[t]
+            self.assertLess(abs(gx - ex), 25, t)       # the word is somewhere over its own box ...
+            self.assertLess(abs(gy - ey), 8, t)
+            inside = [d for d in pg.drawings if d["rect"][0] - 2 <= gx <= d["rect"][2] + 2
+                      and d["rect"][1] - 2 <= gy <= d["rect"][3] + 2]
+            self.assertTrue(inside, f"{t} is not over its own box")      # ... and over drawn ink
+        self.assertEqual(pg.frame_shift, (300.0, -600.0))
+        self.assertIsNone(pg.frame_refusal)
+
+    def test_a_page_at_the_origin_is_untouched(self):
+        pg = self._page((0, 0, 600, 400))
+        self.assertIsNone(pg.frame_shift)
+        self.assertIsNone(pg.frame_refusal)
+        self.assertEqual(len(pg.directed_words), 12)
+
+    def test_a_rotated_offset_page_is_refused_by_name_and_words_are_not_moved(self):
+        pg = self._page((-300, -600, 300, -200), rotate=90)
+        pg.directed_words
+        self.assertIsNone(pg.frame_shift)
+        self.assertIn("rotated 90", pg.frame_refusal)
+
+    def test_a_shift_the_text_layer_does_not_confirm_is_not_applied(self):
+        pg = self._page((-300, -600, 300, -200))
+        pg._words_agree_with_pdfium = lambda raw, dx, dy: (12, 3)
+        raw_x = min(x for _t, x, _y, _d in pg.directed_words)
+        self.assertIsNone(pg.frame_shift)
+        self.assertIn("not proven", pg.frame_refusal)
+        self.assertLess(raw_x, 0)                      # still in the text layer's own frame
+
+    def test_the_glyph_pass_refuses_only_what_was_not_proven(self):
+        from lib import plan_glyph_pass as G
+        self.assertIsNone(G._frame_why(self._page((-300, -600, 300, -200))))
+        bad = self._page((-300, -600, 300, -200), rotate=90)
+        self.assertIn("different frames", G._frame_why(bad))
+
+    def test_tag_symbols_word_frame_takes_the_shift_from_the_page(self):
+        from lib import plan_tag_symbols as pts
+        boxes, note = pts.word_frame(self._page((-300, -600, 300, -200)))
+        self.assertEqual(len(boxes), 12)
+        self.assertIn("proven", note)
+
+
+if __name__ == "__main__":
+    unittest.main()
