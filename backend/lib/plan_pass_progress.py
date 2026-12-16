@@ -21,7 +21,7 @@ STEPS. A SHEET STEP is one sheet's work in one stage, in run_pass's order:
                later track (each timing says which)
   plan_only    a plan-only family's plan (roof drains)
 Every other stage is ONE step with no sheet - door (the door schedule
-widths), seeding (stair seeding), areas, voids, and, in the server,
+widths), seeding (stair seeding), areas, stairs (the stair reader), voids, and, in the server,
 set_health and writing - and is timed, never counted in sheets_done/total.
 
 ETA (seconds) = for each stage, the sheets remaining in it x the mean time
@@ -59,7 +59,7 @@ ABORTED = "aborted: re-index during the pass"
 ETA_BASIS = ("sum over stages of (sheets remaining x mean seconds of that stage's finished "
              "sheets: this track's, else any track's, else its kind's - sweep: sheet_scope/"
              "takeoff/plan_only, read: floors/openings - else every sheet's), less the current "
-             "sheet's elapsed; the non-sheet stages (door, seeding, areas, voids, set_health, "
+             "sheet's elapsed; the non-sheet stages (door, seeding, areas, stairs, voids, set_health, "
              "writing) are not in it")
 
 

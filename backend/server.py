@@ -69186,6 +69186,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         set_questions: List[dict] = []
         areas: List[dict] = []
         walls: List[dict] = []
+        stairs_read: List[dict] = []
         summary: Dict[str, Any] = {"tracks": {}, "set_answers": answers_applied}
         for track, pages in by_track:
             # (passed only when there is one: a set with no door or window
@@ -69201,6 +69202,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             rows += out["rows"]
             areas += out.get("areas") or []
             walls += out.get("walls") or []
+            stairs_read += out.get("stairs") or []
             opening_rows += out.get("opening_rows") or []
             opening_health += out.get("opening_health") or []
             set_questions += out.get("set_questions") or []
@@ -69323,6 +69325,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["stacks_written"] = await _write_stack_rows(pid, stacks)
     summary["areas_written"] = await _write_area_records(pid, areas)
     summary["walls_written"] = await _write_wall_records(pid, walls)
+    summary["stairs_written"] = await _write_stair_records(pid, stairs_read)
     summary["structure_written"] = await _write_structural_rows(pid, structure)
     summary["model3d_written"] = await _write_model3d_rows(pid, model3d)
     summary["clash_written"] = await _write_clash_rows(pid, clash_rows, failure=clash_failure,
@@ -69979,6 +69982,23 @@ async def _write_wall_records(project_id: str, rows: List[dict]) -> int:
         docs.append(dict(r, project_id=pid, ordinal=i, created_at=now))
     await db[COLLECTION].insert_many(docs)
     return len(docs)
+
+
+async def _write_stair_records(project_id: str, rows: List[dict]) -> int:
+    """Replace the project's stair rows with one pass's (lib.plan_stairs, the glyph pass's `stairs` step). Own
+    collection, as walls: only the 3D model reads it. Under STAIRS_ENABLED=0 the pass read none and this writes
+    nothing - the rows already stored stay, and the model route ignores them (the switch is read there too)."""
+    from lib import plan_stairs as _ps
+    if not _ps.enabled():
+        return 0
+    pid = str(project_id)
+    await db[_ps.COLLECTION].delete_many({"project_id": pid})
+    if not rows:
+        return 0
+    now = datetime.now(timezone.utc)
+    await db[_ps.COLLECTION].insert_many([dict(r, project_id=pid, ordinal=i, created_at=now)
+                                          for i, r in enumerate(rows)])
+    return len(rows)
 
 
 async def _write_structural_rows(project_id: str, rows: List[dict]) -> int:
@@ -88007,14 +88027,16 @@ async def _model3d_inputs(pid: str) -> dict:
     from lib.plan_stacks import COLLECTION as STACKS
     from lib.plan_structural import COLLECTION as STRUCT
     from lib.plan_walls import COLLECTION as WALLS
+    from lib import plan_stairs as _ps
     q = {"project_id": pid}
     proj = {"embedding": 0}
 
     async def rows(col, extra=None):
         return await db[col].find({**q, **(extra or {})}, proj).to_list(20000)
     walls, struct, stacks, areas = (await rows(WALLS), await rows(STRUCT), await rows(STACKS), await rows(AREAS))
+    stairs = await rows(_ps.COLLECTION) if _ps.enabled() else []
     regs = await rows(_m3.COLLECTION, {"record_type": _m3.RECORD_REGISTRATION})
-    for coll in (walls, struct, stacks, areas, regs):
+    for coll in (walls, struct, stacks, areas, stairs, regs):
         for r in coll:
             r["_id"] = str(r.get("_id"))
     levels: Dict[str, Optional[dict]] = {}
@@ -88041,7 +88063,7 @@ async def _model3d_inputs(pid: str) -> dict:
             ftf = _m3.read_floor_to_floor(await db["plan_settings"].find_one({"project_id": pid}))
     except Exception as e:
         logger.warning("model3d floor-to-floor setting unreadable for %s: %r", pid, e)
-    return {"walls": walls, "structure": struct, "stacks": stacks, "areas": areas,
+    return {"walls": walls, "structure": struct, "stacks": stacks, "areas": areas, "stairs": stairs,
             "registrations": regs, "levels": levels, "wall_heights": heights, "floor_to_floor": ftf}
 
 
@@ -88051,7 +88073,8 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
     return await asyncio.to_thread(
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],
-        wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"))
+        wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"),
+        stair_rows=inp.get("stairs") or [])
 
 
 @api_router.get("/projects/{project_id}/plan-model3d",
