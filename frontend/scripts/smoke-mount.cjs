@@ -500,7 +500,7 @@ const PLAN_TOOLS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', '
 const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model.glb'));
 const PLAN_TOOLS_MUST_SHOW = ['Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what to order.', '3D building',
   'See the building floor by floor.', 'Problems to check', 'Places where pipes run through a steel brace or wall.',
-  'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 3', '1 to check', 'Duct D-1 meets Beam B-5',
+  'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
   'Read the drawings again', 'Drawings read on Dec 3'];
 // The not-read / reading / failed states: the words the first screen must carry, and words it must never carry.

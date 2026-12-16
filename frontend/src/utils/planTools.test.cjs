@@ -254,7 +254,9 @@ ok(/\{seen3d && cardM\.canOpen \?/.test(screen) && /useEffect\(\(\) => \{ if \(o
   'the 3D viewer (and so three and the model file) mounts only after the 3D card is opened');
 ok(/useState\(false\);\s*\n\s*useEffect\(\(\) => \{ if \(openCard/.test(screen) && !/<ModelViewer[\s\S]{0,40}$/.test(screen.split('return (\n    <AnimatedBackground>')[0]),
   'nothing mounts the viewer before the screen has chosen what to show');
-ok(/minHeight: 52/.test(screen) && /minHeight: 48/.test(screen) && !/minHeight: 4[0-7]\b|height: 4[0-7]\b/.test(screen.replace(/ActivityIndicator/g, '')), 'touch targets are 48 points or more');
+// The buttons are PlanButton parts (src/components/PlanUI.jsx, 52 tall, 60 for the big ones), so the floor is read from both files.
+const planUi = read('src/components/PlanUI.jsx');
+ok(/minHeight: 52/.test(planUi) && /minHeight: 48/.test(screen) && !/minHeight: 4[0-7]\b|height: 4[0-7]\b/.test((screen + planUi).replace(/ActivityIndicator/g, '').replace(/minHeight: 40/, '')), 'touch targets are 48 points or more (the status pill, 40, is a label and not a control)');
 ok(!/horizontal/.test(screen), 'no sideways-scrolling rows (floor buttons wrap)');
 
 // ── floor to floor height, made-on dates, inconsistencies (coordinator additions) ─
@@ -389,7 +391,8 @@ ok(!BANNED.test(heroWords.replace(/did not finish/g, '')) && !/\b(rows?|glyph|ba
 const sizes = [...screen.matchAll(/fontSize: (\d+)/g)].map((m) => Number(m[1]));
 ok(sizes.length > 10 && Math.min(...sizes) >= 16, `no text on the screen is under 16 points (smallest: ${Math.min(...sizes)})`);
 ok(/projectsAPI\.getById\(projectId\)/.test(screen) && /styles\.jobName/.test(screen) && /projectName/.test(screen), 'the job\'s name is at the top');
-ok(/Ready after the drawings are read/.test(screen) && /dashed/.test(screen) && /accessibilityLabel=\{off \? `\$\{title\}\. \$\{why\}`/.test(screen), 'the downloads look off and say why until there is a file');
+// Without a file the buttons are flat and tinted (no longer dashed), and the reason is printed and read out with each.
+ok(/Ready after the drawings are read/.test(screen) && /disabled=\{!downloadsReady\}/.test(screen) && /`Download Excel\. \$\{downloadsWhy\}`/.test(screen), 'the downloads look off and say why until there is a file');
 ok(/accessibilityLabel="Back"[\s\S]{0,200}>Back</.test(screen), 'the back button has a word beside its arrow');
 ok(!/hitSlop=\{\d+\}[^>]*>\s*<[A-Z][A-Za-z]+ size=\{\d+\} color=\{[^}]*\} \/>\s*<\/Pressable>/.test(screen), 'no icon-only button');
 ok(!/\bphase:/.test(screen + read('src/utils/planTools.js')), 'no `phase:` key (a backend ratchet reads it)');

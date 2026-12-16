@@ -7,11 +7,15 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import {
-  ArrowLeft, FileSpreadsheet, Box, AlertTriangle, CheckCircle2, Clock, Info, ChevronDown, ChevronUp, CloudOff,
+  ArrowLeft, FileSpreadsheet, FileText, Box, AlertTriangle, ChevronDown, ChevronUp, CloudOff, Download, RefreshCw, X,
 } from 'lucide-react-native';
 import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
 import ConfirmDialog from '../../../src/components/ConfirmDialog';
+import { SoftBox, SoftPebble } from '../../../src/components/SoftPanel';
+import {
+  PlanButton, StatusPill, Segmented, SectionHeading, IconTile, useWash,
+} from '../../../src/components/PlanUI';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
 import { useToast } from '../../../src/components/Toast';
@@ -20,14 +24,14 @@ import { useAuth } from '../../../src/context/AuthContext';
 import { useTheme } from '../../../src/context/ThemeContext';
 import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
 import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
-import { spacing, borderRadius, typography } from '../../../src/styles/theme';
+import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
-  plain, marginLine,
+  plain, marginLine, shortDate,
 } from '../../../src/utils/planTools';
 
 // Project -> Takeoff & Model, for somebody who has never used an app. The job's name
@@ -118,123 +122,117 @@ function useWorkbook(projectId, name) {
 
 // ── small parts ──────────────────────────────────────────────────────────────
 
-// A big plain button: 52 points tall, a border you can see in light and dark.
-function BigButton({ title, onPress, colors, selected, disabled, busy, style, flex }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled || busy}
-      accessibilityRole="button"
-      accessibilityState={{ selected: !!selected, disabled: !!(disabled || busy) }}
-      style={[styles.bigButton, flex && styles.flex,
-        { borderColor: selected ? colors.primary : colors.glass.border,
-          backgroundColor: selected ? colors.chip : colors.glass.background,
-          opacity: disabled ? 0.55 : 1 }, style]}
-    >
-      {busy ? <ActivityIndicator color={colors.primary} />
-        : <Text style={[styles.bigButtonText, { color: colors.text.primary }]}>{title}</Text>}
-    </Pressable>
-  );
+// A faint rule between rows inside a surface.
+function Rule({ colors, style }) {
+  return <View style={[styles.rule, { backgroundColor: colors.border.subtle }, style]} />;
 }
 
-// THE ONE BUTTON: the colour of the app's main action, 64 points tall, words only.
-// When it cannot be used it is drawn dashed and flat, and the reason is printed under it.
-function MainButton({ button, onPress, colors }) {
-  if (!button) return null;
-  const off = !!button.disabled;
-  return (
-    <View style={styles.mainWrap}>
-      <Pressable
-        onPress={onPress}
-        disabled={off}
-        accessibilityRole="button"
-        accessibilityLabel={off && button.why ? `${button.label}. ${button.why}` : button.label}
-        accessibilityState={{ disabled: off, busy: !!button.busy }}
-        style={[styles.mainButton, off
-          ? { backgroundColor: 'transparent', borderColor: colors.glass.border, borderStyle: 'dashed' }
-          : { backgroundColor: colors.primary, borderColor: colors.primary }]}
-      >
-        {button.busy ? <ActivityIndicator color={colors.primary} />
-          : <Text style={[styles.mainButtonText, { color: off ? colors.text.secondary : colors.onPrimary }]}>{button.label}</Text>}
-      </Pressable>
-      {off && button.why ? <Text style={[styles.body2, { color: colors.text.primary }]}>{button.why}</Text> : null}
-    </View>
-  );
-}
-
-// The big box at the top: the one thing to do next, in plain words.
-function Hero({ hero, onAction, colors }) {
-  const calm = hero.kind === 'ready';
-  const tint = hero.kind === 'failed' || hero.kind === 'problem' ? colors.status.warningBg
-    : calm ? colors.status.successBg : 'transparent';
+// The big box under the job's name: the one thing to do next, in plain words. Shown only until the drawings have
+// been read (then the answer is one quiet pill in the header, and this is gone).
+function Hero({ hero, onAction, colors, isDesktop }) {
   const pct = hero.fraction == null ? null : Math.round(hero.fraction * 100);
+  const bad = hero.kind === 'failed' || hero.kind === 'problem';
+  const busy = hero.kind === 'checking' || hero.kind === 'reading';
+  const button = hero.button;
+  const off = !!(button && button.disabled);
   return (
-    <View style={[styles.hero, { borderColor: calm ? colors.glass.border : colors.primary, backgroundColor: colors.glass.background }]}
-          accessibilityLiveRegion="polite">
-      <View style={[styles.heroTop, { backgroundColor: tint }]}>
-        {hero.kind === 'checking' || hero.kind === 'reading' ? <ActivityIndicator color={colors.primary} />
-          : calm ? <CheckCircle2 size={26} color={colors.status.success} />
-            : hero.kind === 'unread' ? <FileSpreadsheet size={26} color={colors.primary} />
-              : <AlertTriangle size={26} color={colors.state.attention} />}
-        <Text style={[styles.heroTitle, styles.grow, { color: colors.text.primary }]}>{hero.title}</Text>
+    <GlassCard style={styles.cardGap} contentStyle={styles.hero} hoverEffect={false}>
+      <View style={styles.heroTop}>
+        <IconTile size={56} tone={bad ? 'warn' : undefined}>
+          {(c) => (busy ? <ActivityIndicator color={c} />
+            : bad ? <AlertTriangle size={28} color={c} />
+              : <FileSpreadsheet size={28} color={c} />)}
+        </IconTile>
+        <View style={styles.grow} accessibilityLiveRegion="polite">
+          <Text style={[styles.heroTitle, { color: colors.text.primary }]}>{hero.title}</Text>
+          {hero.body ? <Text style={[styles.heroBody, { color: colors.text.secondary }]}>{hero.body}</Text> : null}
+        </View>
       </View>
-      {hero.body ? <Text style={[styles.body2, { color: colors.text.primary }]}>{hero.body}</Text> : null}
       {pct != null ? (
-        <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: pct }}
-              style={[styles.barTrack, { backgroundColor: colors.glass.border }]}>
-          <View style={[styles.barFill, { width: `${Math.max(pct, 3)}%`, backgroundColor: colors.primary }]} />
+        <View style={styles.progressRow}>
+          <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: pct }}
+                style={[styles.barTrack, { backgroundColor: colors.border.medium }]}>
+            <View style={[styles.barFill, { width: `${Math.max(pct, 3)}%`, backgroundColor: colors.primary }]} />
+          </View>
+          <Text style={[styles.pct, { color: colors.text.primary }]}>{`${pct}%`}</Text>
         </View>
       ) : null}
-      {hero.note && hero.kind !== 'ready' ? <Text style={[styles.body2, { color: colors.text.secondary }]}>{hero.note}</Text> : null}
-      <MainButton button={hero.button} onPress={() => onAction(hero.button.action)} colors={colors} />
-    </View>
+      {hero.note && hero.kind !== 'ready' ? <Text style={[styles.heroBody, { color: colors.text.secondary }]}>{hero.note}</Text> : null}
+      {button ? (
+        <View style={styles.heroAction}>
+          <PlanButton
+            big
+            variant="primary"
+            title={button.label}
+            busy={!!button.busy}
+            disabled={off && !button.busy}
+            hint={off && button.why ? `${button.label}. ${button.why}` : button.label}
+            onPress={() => onAction(button.action)}
+            style={isDesktop ? styles.heroButtonDesktop : styles.heroButtonPhone}
+          />
+          {off && button.why ? <Text style={[styles.heroBody, { color: colors.text.primary }]}>{button.why}</Text> : null}
+        </View>
+      ) : null}
+    </GlassCard>
   );
 }
 
-function BadgeIcon({ tone, colors }) {
-  if (tone === 'ready') return <CheckCircle2 size={22} color={colors.status.success} />;
-  if (tone === 'wait' || tone === 'idle') return <Clock size={22} color={colors.text.secondary} />;
-  if (tone === 'none') return <CheckCircle2 size={22} color={colors.status.success} />;
-  if (tone === 'warn') return <AlertTriangle size={22} color={colors.state.attention} />;
-  return <Info size={22} color={colors.state.attention} />;
+// One of the three results: what it is, its status in one pill, and (for the two that open) a plain "open" row.
+// The whole tile is the button for the two that open; Quantities carries its own two download buttons instead.
+function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, busyText, openWord, closeWord, children, colors }) {
+  const opens = open !== undefined;
+  const body = (
+    <>
+      <View style={styles.tileHead}>
+        <IconTile tone={card.tone === 'warn' || card.tone === 'stop' ? 'warn' : undefined}>{icon}</IconTile>
+        <View style={styles.grow}>
+          <Text style={[styles.tileTitle, { color: colors.text.primary }]}>{title}</Text>
+          <Text style={[styles.tileMeaning, { color: colors.text.secondary }]}>{meaning}</Text>
+        </View>
+      </View>
+      <View style={styles.statusLine}>
+        <StatusPill tone={card.tone} busy={busy}>{busy ? busyText : card.badge}</StatusPill>
+        {note ? <Text style={[styles.tileNote, { color: colors.text.secondary }]}>{note}</Text> : null}
+      </View>
+      {children}
+      {opens ? (
+        <View style={[styles.openRow, { borderTopColor: colors.border.subtle }]}>
+          <Text style={[styles.openText, { color: colors.primary }]}>{open ? closeWord : openWord}</Text>
+          {open ? <ChevronUp size={24} color={colors.primary} /> : <ChevronDown size={24} color={colors.primary} />}
+        </View>
+      ) : null}
+    </>
+  );
+  if (onPress) {
+    return (
+      <SoftBox
+        kind="card"
+        onPress={onPress}
+        style={styles.tileSlot}
+        contentStyle={styles.tileBody}
+        accessibilityRole="button"
+        accessibilityLabel={`${title}. ${card.badge}${card.note ? `. ${card.note}` : ''}`}
+        accessibilityState={{ expanded: opens ? !!open : undefined }}
+      >
+        {body}
+      </SoftBox>
+    );
+  }
+  return <SoftBox kind="card" style={styles.tileSlot} contentStyle={styles.tileBody}>{body}</SoftBox>;
 }
 
-// One of the three big cards: a button, one line of what it is, and a status.
-// The status is a whole sentence and wraps; nothing on it is cut.
-function BigCard({ icon, title, meaning, card, onPress, colors, open, busy, openHint }) {
-  const tint = card.tone === 'ready' || card.tone === 'none' ? colors.status.successBg
-    : card.tone === 'stop' || card.tone === 'warn' ? colors.status.warningBg : 'transparent';
+// An opened result: one wide surface under the tiles, with its own title and a Close button.
+function OpenPanel({ title, icon, onClose, right, children, colors, wide }) {
   return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={`${title}. ${card.badge}${card.note ? `. ${card.note}` : ''}`}
-      accessibilityState={{ expanded: open === undefined ? undefined : !!open }}
-      style={[styles.bigCard, { borderColor: open ? colors.primary : colors.glass.border,
-                                backgroundColor: colors.glass.background }]}
-    >
-      <View style={styles.cardTop}>
-        <View style={styles.cardIcon}>{icon}</View>
-        <View style={styles.grow}>
-          <Text style={[styles.cardTitle, { color: colors.text.primary }]}>{title}</Text>
-          <Text style={[styles.cardMeaning, { color: colors.text.secondary }]}>{meaning}</Text>
-        </View>
+    <GlassCard style={styles.panelGap} contentStyle={styles.panel} hoverEffect={false}>
+      <View style={styles.panelHead}>
+        {icon}
+        <Text style={[styles.panelTitle, styles.grow, { color: colors.text.primary }]}>{title}</Text>
+        {right || null}
+        {wide ? <PlanButton title="Close" variant="plain" onPress={onClose} icon={(c) => <X size={20} color={c} />} /> : null}
       </View>
-      <View style={[styles.badge, { backgroundColor: tint }]}>
-        {card.tone === 'wait' || busy ? <ActivityIndicator size="small" color={colors.primary} />
-          : <BadgeIcon tone={card.tone} colors={colors} />}
-        <Text style={[styles.badgeText, styles.grow, { color: colors.text.primary }]}>
-          {busy ? 'Getting the Excel list...' : card.badge}
-        </Text>
-      </View>
-      {card.note ? <Text style={[styles.note, { color: colors.text.secondary }]}>{card.note}</Text> : null}
-      {open === undefined ? null : (
-        <View style={styles.openRow}>
-          <Text style={[styles.label, { color: colors.primary }]}>{open ? 'Close' : openHint}</Text>
-          {open ? <ChevronUp size={22} color={colors.primary} /> : <ChevronDown size={22} color={colors.primary} />}
-        </View>
-      )}
-    </Pressable>
+      {children}
+    </GlassCard>
   );
 }
 
@@ -244,10 +242,8 @@ function CardDetails({ text, colors }) {
   if (!text) return null;
   return (
     <View style={styles.cardDetails}>
-      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: open }}
-                 style={styles.detailsTap}>
-        <Text style={[styles.label, { color: colors.primary }]}>{open ? 'Hide detail' : 'More detail'}</Text>
-      </Pressable>
+      <PlanButton title={open ? 'Hide detail' : 'More detail'} variant="plain" onPress={() => setOpen((o) => !o)}
+                  style={styles.detailsTap} />
       {open ? (
         <Text selectable style={[styles.small, { color: colors.text.secondary }]}>{`For the office: ${text}`}</Text>
       ) : null}
@@ -258,8 +254,9 @@ function CardDetails({ text, colors }) {
 // A section that stays shut until it is tapped.
 function Collapsible({ title, children, colors }) {
   const [open, setOpen] = useState(false);
+  const wash = useWash();
   return (
-    <View style={[styles.collapsible, { borderColor: colors.glass.border }]}>
+    <View style={[styles.collapsible, { backgroundColor: wash }]}>
       <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button"
                  accessibilityState={{ expanded: open }} style={styles.collapsibleHead}>
         <Text style={[styles.label, styles.grow, { color: colors.text.primary }]}>{title}</Text>
@@ -283,10 +280,8 @@ function ReasonRows({ rows, colors }) {
       ))}
       {plainRows.length ? (
         <>
-          <Pressable onPress={() => setMore((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: more }}
-                     style={styles.detailsTap}>
-            <Text style={[styles.label, { color: colors.primary }]}>{more ? 'Hide detail' : 'More detail'}</Text>
-          </Pressable>
+          <PlanButton title={more ? 'Hide detail' : 'More detail'} variant="plain" onPress={() => setMore((o) => !o)}
+                      style={styles.detailsTap} />
           {more ? plainRows.map((r, i) => (
             <Text key={`raw-${i}`} selectable style={[styles.small, { color: colors.text.secondary }]}>{`For the office: ${r.raw}`}</Text>
           )) : null}
@@ -296,35 +291,36 @@ function ReasonRows({ rows, colors }) {
   );
 }
 
+// One place two things meet. A flag has an amber bar down its left edge and a pill that says what to do; a
+// within-tolerance line is the same row, quiet.
 function ProblemRow({ item, colors }) {
   const [open, setOpen] = useState(false);
+  const wash = useWash();
   const flag = item.status !== CLASH_STATUS.withinTolerance;
   const rows = itemDetails(item);
   return (
-    <View style={[styles.problem, { borderColor: colors.glass.border }]}>
-      <Text style={[styles.problemLine, { color: colors.text.primary }]}>{meetsLine(item)}</Text>
-      <Text style={[styles.small, { color: colors.text.secondary }]}>{whereWords(item)}</Text>
-      <View style={styles.rowWrap}>
-        <View style={styles.statement}>
-          {flag ? <AlertTriangle size={20} color={colors.state.attention} /> : <Info size={20} color={colors.text.secondary} />}
-          <Text style={[styles.statementText, { color: colors.text.primary }]}>{clashStatusLabel(item.status)}</Text>
+    <View style={styles.problem}>
+      <View style={[styles.sev, { backgroundColor: flag ? colors.state.attention : colors.border.medium }]} />
+      <View style={[styles.grow, styles.problemBody]}>
+        <Text style={[styles.problemLine, { color: colors.text.primary }]}>{meetsLine(item)}</Text>
+        <Text style={[styles.small, { color: colors.text.secondary }]}>{whereWords(item)}</Text>
+        <View style={styles.rowWrap}>
+          <StatusPill tone={flag ? 'warn' : 'info'}>{clashStatusLabel(item.status)}</StatusPill>
+          {rows.length ? (
+            <PlanButton title={open ? 'Hide detail' : 'More detail'} variant="plain" onPress={() => setOpen((o) => !o)}
+                        style={styles.detailsTap} />
+          ) : null}
         </View>
-        {rows.length ? (
-          <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button"
-                     accessibilityState={{ expanded: open }} style={styles.detailsTap}>
-            <Text style={[styles.label, { color: colors.primary }]}>{open ? 'Hide detail' : 'More detail'}</Text>
-          </Pressable>
+        {open ? (
+          <View style={[styles.detailRows, { backgroundColor: wash }]}>
+            {rows.map((r) => (
+              <Text key={r.label} style={[styles.small, { color: colors.text.primary }]}>
+                <Text style={styles.strong}>{`${r.label}: `}</Text>{r.value}
+              </Text>
+            ))}
+          </View>
         ) : null}
       </View>
-      {open ? (
-        <View style={styles.detailRows}>
-          {rows.map((r) => (
-            <Text key={r.label} style={[styles.small, { color: colors.text.secondary }]}>
-              <Text style={styles.strong}>{`${r.label}: `}</Text>{r.value}
-            </Text>
-          ))}
-        </View>
-      ) : null}
     </View>
   );
 }
@@ -346,15 +342,21 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
       {groups.map((g) => (
         <View key={g.label}>
           <Text style={[styles.floorHead, { color: colors.text.primary }]}>{g.label}</Text>
-          {g.items.map((i) => <ProblemRow key={i.id} item={i} colors={colors} />)}
+          {g.items.map((i, n) => (
+            <View key={i.id}>
+              {n > 0 ? <Rule colors={colors} /> : null}
+              <ProblemRow item={i} colors={colors} />
+            </View>
+          ))}
         </View>
       ))}
       {mine.length > shown ? (
-        <BigButton title={`Show more (${mine.length - shown} left)`} colors={colors}
-                   onPress={() => setShown((n) => n + PAGE)} />
+        <PlanButton title={`Show more (${mine.length - shown} left)`} onPress={() => setShown((n) => n + PAGE)} />
       ) : null}
-      <BigButton title="Download this list (Excel)" colors={colors} onPress={onDownload}
-                 busy={sheet.busy} disabled={!online} />
+      <View style={styles.panelFoot}>
+        <PlanButton title="Download this list (Excel)" onPress={onDownload} busy={sheet.busy} disabled={!online}
+                    icon={(c) => <Download size={20} color={c} />} />
+      </View>
       {sheet.error ? <Text style={[styles.small, { color: colors.status.error }]}>{sheet.error}</Text> : null}
       {disagree.length ? (
         <Collapsible title={`Drawings disagree with each other (${disagree.length})`} colors={colors}>
@@ -387,33 +389,12 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
       <ModelViewer
         url={track.url}
         fileName={`levelog_${track.track}_3d.glb`}
-        height={isDesktop ? 520 : 380}
+        height={isDesktop ? 600 : 380}
         refused={track.refused}
         onFail={() => setFailed(true)}
       />
-      {Platform.OS === 'web' && failed ? <BigButton title="Try again" colors={colors} disabled={!online} onPress={onRetry} /> : null}
+      {Platform.OS === 'web' && failed ? <PlanButton title="Try again" disabled={!online} onPress={onRetry} /> : null}
     </View>
-  );
-}
-
-// A download: the colour of the main action when there is a file, dashed and flat when there is not.
-// The reason it is off is printed once under the pair (and read out with each button).
-function DownloadButton({ title, onPress, busy, ready, why, colors }) {
-  const off = !ready;
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={off || busy}
-      accessibilityRole="button"
-      accessibilityLabel={off ? `${title}. ${why}` : title}
-      accessibilityState={{ disabled: off || !!busy, busy: !!busy }}
-      style={[styles.dlButton, off
-        ? { borderColor: colors.glass.border, borderStyle: 'dashed', backgroundColor: 'transparent' }
-        : { borderColor: colors.primary, backgroundColor: colors.primary }]}
-    >
-      {busy ? <ActivityIndicator color={off ? colors.primary : colors.onPrimary} />
-        : <Text style={[styles.bigButtonText, { color: off ? colors.text.secondary : colors.onPrimary }]}>{title}</Text>}
-    </Pressable>
   );
 }
 
@@ -475,6 +456,10 @@ export default function ProjectPlanToolsScreen() {
   const cardM = modelCard({ load: modelPart.loadState, model });
   const cardP = problemsCard({ load: clashPart.loadState, clash, set: activeSet });
   const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
+  // The date a result was made is said once: the header says when the drawings were read, so a result made the same
+  // day does not repeat it.
+  const readOn = reading && reading.updatedAt ? shortDate(reading.updatedAt) : null;
+  const dateNote = (card) => (card.note && readOn && card.note === `Updated ${readOn}` ? '' : card.note);
 
   // Which card is open. Until somebody taps one, the list of problems opens by itself when there are some.
   const [picked, setPicked] = useState(undefined);       // undefined = nobody chose yet
@@ -483,10 +468,6 @@ export default function ProjectPlanToolsScreen() {
   useEffect(() => { if (openCard === '3d') setSeen3d(true); }, [openCard]);
   const toggle = (name) => setPicked(openCard === name ? null : name);
 
-  const tapQuantities = () => {
-    if (readingPart.loadState === 'failed' || readingPart.loadState === 'offline') { reloadReading(); return; }
-    if (cardQ.canOpen && isOnline) downloadTakeoff();
-  };
   const tapModel = () => {
     if (modelPart.loadState === 'failed' || modelPart.loadState === 'offline') { reloadModel(); return; }
     if (cardM.canOpen) toggle('3d');
@@ -522,13 +503,14 @@ export default function ProjectPlanToolsScreen() {
     setConfirmRun(true);
   };
 
-  const pageWidth = isDesktop ? { maxWidth: 760, alignSelf: 'center', width: '100%' } : null;
+  const pageWidth = { maxWidth: 1180, alignSelf: 'center', width: '100%' };
 
   const header = (
     <View style={styles.header}>
-      <Pressable onPress={() => router.back()} hitSlop={12} accessibilityRole="button" accessibilityLabel="Back"
-                 style={styles.backTap}>
-        <ArrowLeft size={24} color={text.color} />
+      <SoftPebble onPress={() => router.back()} accessibilityLabel="Back" hitSlop={10}>
+        <ArrowLeft size={20} strokeWidth={1.5} color={text.color} />
+      </SoftPebble>
+      <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
         <Text style={[styles.label, text]}>Back</Text>
       </Pressable>
       <HeaderBrand />
@@ -552,12 +534,14 @@ export default function ProjectPlanToolsScreen() {
         <SafeAreaView style={styles.flex} edges={['top']}>
           {header}
           <ScrollView contentContainerStyle={styles.body}>
-            <Text style={[styles.title, text]}>Takeoff &amp; Model</Text>
-            <GlassCard style={styles.card}>
-              <Text style={[styles.body2, text]}>
-                This is for company admins and project managers.
-              </Text>
-            </GlassCard>
+            <View style={pageWidth}>
+              <Text style={[styles.jobName, text]}>Takeoff &amp; Model</Text>
+              <GlassCard style={styles.cardGap} contentStyle={styles.hero} hoverEffect={false}>
+                <Text style={[styles.heroBody, text]}>
+                  This is for company admins and project managers.
+                </Text>
+              </GlassCard>
+            </View>
           </ScrollView>
         </SafeAreaView>
       </AnimatedBackground>
@@ -570,6 +554,7 @@ export default function ProjectPlanToolsScreen() {
   const downloadsWhy = !isOnline ? 'You are offline. Connect to the internet to download.'
     : reading.running ? 'Ready after the reading is finished'
       : 'Ready after the drawings are read';
+  const readyLine = hero.kind === 'ready' ? hero.title : null;
 
   return (
     <AnimatedBackground>
@@ -577,12 +562,20 @@ export default function ProjectPlanToolsScreen() {
         {header}
         <ScrollView contentContainerStyle={styles.body}>
           <View style={pageWidth}>
-            {/* ── WHICH JOB ───────────────────────────────────────────── */}
-            {projectName ? <Text style={[styles.jobName, text]}>{projectName}</Text>
-              : projectPart.loadState === 'loading'
-                ? <View style={[styles.jobNameWait, { backgroundColor: colors.glass.border }]} />
-                : <Text style={[styles.jobName, text]}>This job</Text>}
-            <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
+            {/* ── WHICH JOB, and (once read) when the drawings were read ───── */}
+            <GlassCard style={styles.cardGap} contentStyle={styles.band} hoverEffect={false}>
+              <View style={styles.bandRow}>
+                <IconTile size={52}>{(c) => <Box size={26} color={c} />}</IconTile>
+                <View style={styles.grow}>
+                  {projectName ? <Text style={[styles.jobName, text]}>{projectName}</Text>
+                    : projectPart.loadState === 'loading'
+                      ? <View style={[styles.jobNameWait, { backgroundColor: colors.border.medium }]} />
+                      : <Text style={[styles.jobName, text]}>This job</Text>}
+                  <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
+                </View>
+                {readyLine ? <StatusPill tone="ready">{readyLine}</StatusPill> : null}
+              </View>
+            </GlassCard>
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
                 <CloudOff size={22} color={colors.text.primary} />
@@ -590,111 +583,128 @@ export default function ProjectPlanToolsScreen() {
               </View>
             ) : null}
 
-            {/* ── THE ONE NEXT STEP ───────────────────────────────────── */}
-            <Hero hero={hero} onAction={onHeroAction} colors={colors} />
+            {/* ── THE ONE NEXT STEP (until the drawings have been read) ───── */}
+            {hero.kind !== 'ready' ? <Hero hero={hero} onAction={onHeroAction} colors={colors} isDesktop={isDesktop} /> : null}
             {runMessage ? <Text style={[styles.body2, styles.errLine, { color: colors.status.error }]}>{runMessage}</Text> : null}
             {readingPart.loadState === 'ok' && reading.technical ? <CardDetails text={reading.technical} colors={colors} /> : null}
 
-            {/* ── which drawings (only when there are two) ─────────────── */}
+            {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
               <View style={styles.switchBlock}>
-                <Text style={[styles.label, text]}>Which drawings?</Text>
-                <Text style={[styles.small, { color: colors.text.secondary }]}>
-                  Latest = the newest drawings. City-filed = the set filed with the city.
-                </Text>
-                <View style={styles.rowWrap}>
-                  {choices.map((c) => (
-                    <BigButton key={c.track} title={c.label} selected={activeSet === c.track} flex colors={colors}
-                               onPress={() => setSetKey(c.track)} />
-                  ))}
+                <View style={styles.grow}>
+                  <Text style={[styles.label, text]}>Which drawings?</Text>
+                  <Text style={[styles.small, { color: colors.text.secondary }]}>
+                    Latest = the newest drawings. City-filed = the set filed with the city.
+                  </Text>
                 </View>
+                <Segmented
+                  label="Which drawings?"
+                  value={activeSet}
+                  onChange={setSetKey}
+                  options={choices.map((c) => ({ key: c.track, label: c.label }))}
+                  minWidth={150}
+                  style={styles.switchTrack}
+                />
               </View>
             ) : null}
 
-            <Text style={[styles.sectionTitle, text]}>
-              {hero.kind === 'unread' ? 'What you get after the reading' : 'Your results'}
-            </Text>
+            <SectionHeading label={hero.kind === 'unread' ? 'What you get after the reading' : 'Your results'} />
 
-            {/* ── 1. QUANTITIES ───────────────────────────────────────── */}
-            <BigCard
-              icon={<FileSpreadsheet size={30} color={colors.primary} />}
-              title="Quantities"
-              meaning="Download the Excel list of what to order."
-              card={cardQ}
-              busy={takeoff.busy}
-              onPress={tapQuantities}
-              colors={colors}
-            />
-            <View style={[styles.rowWrap, styles.dlRow]}>
-              <DownloadButton title="Download Excel" ready={downloadsReady} why={downloadsWhy} colors={colors}
-                              onPress={downloadTakeoff} busy={takeoff.busy} />
-              <DownloadButton title="Download PDF" ready={downloadsReady} why={downloadsWhy} colors={colors}
-                              onPress={downloadTakeoffPdf} busy={takeoffPdf.busy} />
+            {/* ── THE THREE RESULTS ────────────────────────────────────────── */}
+            <View style={styles.tiles}>
+              <ResultTile
+                icon={(c) => <FileSpreadsheet size={26} color={c} />}
+                title="Quantities"
+                meaning="Download the Excel list of what to order."
+                card={cardQ}
+                note={dateNote(cardQ)}
+                busy={takeoff.busy}
+                busyText="Getting the Excel list..."
+                colors={colors}
+              >
+                <View style={styles.dlRow}>
+                  <PlanButton variant="primary" title="Download Excel" disabled={!downloadsReady} busy={takeoff.busy}
+                              hint={downloadsReady ? 'Download Excel' : `Download Excel. ${downloadsWhy}`}
+                              onPress={downloadTakeoff} icon={(c) => <Download size={20} color={c} />} />
+                  <PlanButton title="Download PDF" disabled={!downloadsReady} busy={takeoffPdf.busy}
+                              hint={downloadsReady ? 'Download PDF' : `Download PDF. ${downloadsWhy}`}
+                              onPress={downloadTakeoffPdf} icon={(c) => <FileText size={20} color={c} />} />
+                </View>
+                {!downloadsReady ? <Text style={[styles.small, { color: colors.text.secondary }]}>{downloadsWhy}</Text> : null}
+                {takeoff.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
+                {takeoffPdf.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoffPdf.error}</Text> : null}
+              </ResultTile>
+
+              <ResultTile
+                icon={(c) => <Box size={26} color={c} />}
+                title="3D building"
+                meaning="See the building floor by floor."
+                card={cardM}
+                note={dateNote(cardM)}
+                open={cardM.canOpen && modelPart.loadState === 'ok' ? openCard === '3d' : undefined}
+                openWord="Open the 3D building"
+                closeWord="Close the 3D building"
+                onPress={tapModel}
+                colors={colors}
+              />
+
+              <ResultTile
+                icon={(c) => <AlertTriangle size={26} color={c} />}
+                title="Problems to check"
+                meaning="Places where pipes run through a steel brace or wall."
+                card={cardP}
+                note={dateNote(cardP)}
+                open={cardP.canOpen && clashPart.loadState === 'ok' ? openCard === 'problems' : undefined}
+                openWord="See the list"
+                closeWord="Hide the list"
+                onPress={tapProblems}
+                colors={colors}
+              />
             </View>
-            {!downloadsReady ? <Text style={[styles.body2, styles.errLine, { color: colors.text.primary }]}>{downloadsWhy}</Text> : null}
-            {takeoff.error ? <Text style={[styles.small, styles.errLine, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
-            {takeoffPdf.error ? <Text style={[styles.small, styles.errLine, { color: colors.status.error }]}>{takeoffPdf.error}</Text> : null}
-
-            {/* ── 2. 3D BUILDING ──────────────────────────────────────── */}
-            <BigCard
-              icon={<Box size={30} color={colors.primary} />}
-              title="3D building"
-              meaning="See the building floor by floor."
-              card={cardM}
-              open={cardM.canOpen && modelPart.loadState === 'ok' ? openCard === '3d' : undefined}
-              openHint="Tap to open the 3D building"
-              onPress={tapModel}
-              colors={colors}
-            />
             {firstTime ? null : <CardDetails text={cardM.detail} colors={colors} />}
+            {firstTime ? null : <CardDetails text={cardP.detail} colors={colors} />}
+
+            {/* ── the opened results ──────────────────────────────────────── */}
             {seen3d && cardM.canOpen ? (
-              <View style={openCard === '3d' ? styles.panel : styles.hidden}>
-                {track ? (
-                  <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
-                              online={isOnline} onRetry={reloadModel} />
-                ) : (
-                  <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
-                )}
+              <View style={openCard === '3d' ? null : styles.hidden}>
+                <OpenPanel title="The building" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
+                           icon={<Box size={26} color={colors.primary} />}>
+                  {track ? (
+                    <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
+                                online={isOnline} onRetry={reloadModel} />
+                  ) : (
+                    <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
+                  )}
+                </OpenPanel>
               </View>
             ) : null}
-
-            {/* ── 3. PROBLEMS TO CHECK ────────────────────────────────── */}
-            <BigCard
-              icon={<AlertTriangle size={30} color={colors.state.attention} />}
-              title="Problems to check"
-              meaning="Places where pipes run through a steel brace or wall."
-              card={cardP}
-              open={cardP.canOpen && clashPart.loadState === 'ok' ? openCard === 'problems' : undefined}
-              openHint="Tap to see the list"
-              onPress={tapProblems}
-              colors={colors}
-            />
-            {firstTime ? null : <CardDetails text={cardP.detail} colors={colors} />}
             {openCard === 'problems' && cardP.canOpen && clash ? (
-              <View style={styles.panel}>
+              <OpenPanel title="Problems to check" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
+                         icon={<AlertTriangle size={26} color={colors.state.attention} />}>
                 <ProblemsPanel clash={clash} set={activeSet} colors={colors}
                                onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} />
-              </View>
+              </OpenPanel>
             ) : null}
             {!firstTime && clashPart.loadState === 'ok' && clash && clash.status !== 'ready' && clash.notChecked.length ? (
-              <View style={styles.panel}>
+              <View style={styles.afterTiles}>
                 <Collapsible title={`What we could not check (${clash.notChecked.length})`} colors={colors}>
                   <ReasonRows rows={clash.notChecked} colors={colors} />
                 </Collapsible>
               </View>
             ) : null}
 
-            {/* ── READ AGAIN: small, at the bottom, once there is something to refresh ── */}
+            {/* ── READ AGAIN: quiet, at the bottom, once there is something to refresh ── */}
             {hero.kind === 'ready' && hero.again ? (
-              <View style={[styles.againBlock, { borderColor: colors.glass.border }]}>
-                <Text style={[styles.body2, text]}>
+              <View style={[styles.againBlock, { borderTopColor: colors.border.subtle }]}>
+                <Text style={[styles.small, styles.grow, { color: colors.text.secondary }]}>
                   Added or changed drawings? Read them again to bring these lists up to date.
                 </Text>
-                <BigButton title={hero.again.label} colors={colors} onPress={() => setConfirmRun(true)}
-                           disabled={hero.again.disabled} busy={hero.again.busy} style={styles.updateButton} />
-                {hero.again.disabled && hero.again.why ? <Text style={[styles.small, text]}>{hero.again.why}</Text> : null}
+                <PlanButton title={hero.again.label} onPress={() => setConfirmRun(true)}
+                            disabled={hero.again.disabled} busy={hero.again.busy}
+                            icon={(c) => <RefreshCw size={20} color={c} />} />
               </View>
             ) : null}
+            {hero.kind === 'ready' && hero.again && hero.again.disabled && hero.again.why ? <Text style={[styles.small, { color: colors.text.secondary }]}>{hero.again.why}</Text> : null}
             {hero.kind === 'ready' && hero.note ? <Text style={[styles.body2, { color: colors.text.secondary }]}>{hero.note}</Text> : null}
           </View>
         </ScrollView>
@@ -720,69 +730,68 @@ const styles = StyleSheet.create({
   spinner: { marginTop: spacing.xl },
   header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md,
             paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
-  backTap: { minWidth: 48, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  backWord: { minHeight: 48, justifyContent: 'center' },
   body: { padding: spacing.lg, paddingBottom: spacing.xl * 2 },
-  jobName: { fontSize: 28, lineHeight: 34, fontWeight: '800' },
+  cardGap: { marginBottom: spacing.md },
+  panelGap: { marginTop: spacing.md, marginBottom: spacing.md },
+  band: { padding: spacing.md },
+  bandRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.md },
+  jobName: { fontSize: 28, lineHeight: 34, fontWeight: '800', letterSpacing: -0.6 },
   jobNameWait: { height: 30, width: '60%', borderRadius: 8, opacity: 0.5, marginBottom: 4 },
-  title: { fontSize: 18, fontWeight: '700', marginBottom: spacing.md },
-  card: { padding: spacing.md, marginBottom: spacing.md, borderRadius: borderRadius.lg, gap: spacing.sm },
+  title: { fontSize: 18, lineHeight: 24, fontWeight: '600' },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm },
   body2: { fontSize: 18, lineHeight: 26 },
   small: { fontSize: 16, lineHeight: 24 },
   strong: { fontWeight: '700' },
   label: { fontSize: 18, fontWeight: '700' },
-  gap: { gap: spacing.sm },
   gap2: { gap: 2, marginBottom: spacing.sm },
-  offlineBar: { borderRadius: 12, padding: spacing.sm, marginBottom: spacing.md, minHeight: 48 },
-  switchBlock: { marginBottom: spacing.md, gap: spacing.xs },
-  bigButton: {
-    minHeight: 52, minWidth: 120, paddingHorizontal: spacing.lg, borderRadius: 14, borderWidth: 2,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  bigButtonText: { fontSize: 18, fontWeight: '700', textAlign: 'center' },
-  hero: { borderWidth: 2, borderRadius: 20, padding: spacing.md, gap: spacing.md, marginBottom: spacing.lg },
-  heroTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderRadius: 12, padding: spacing.xs },
-  heroTitle: { fontSize: 20, lineHeight: 26, fontWeight: '800' },
-  barTrack: { height: 16, borderRadius: 8, overflow: 'hidden' },
-  barFill: { height: 16, borderRadius: 8 },
-  mainWrap: { gap: spacing.sm },
-  mainButton: { minHeight: 64, borderRadius: 16, borderWidth: 2, paddingHorizontal: spacing.lg,
-                alignItems: 'center', justifyContent: 'center' },
-  mainButtonText: { fontSize: 22, fontWeight: '800', textAlign: 'center' },
-  sectionTitle: { fontSize: 20, fontWeight: '800', marginBottom: spacing.sm, marginTop: spacing.xs },
-  bigCard: { borderWidth: 2, borderRadius: 18, padding: spacing.md, gap: spacing.sm, marginBottom: spacing.sm, minHeight: 96 },
-  cardTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  cardIcon: { width: 40, alignItems: 'center' },
-  cardTitle: { fontSize: 22, fontWeight: '800' },
-  cardMeaning: { fontSize: 16, lineHeight: 24, marginTop: 2 },
-  badge: {
-    flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderRadius: 12,
-    paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, minHeight: 48,
-  },
-  badgeText: { fontSize: 18, fontWeight: '700', lineHeight: 26 },
-  note: { fontSize: 16, lineHeight: 24 },
-  openRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: 32 },
-  dlButton: { flexGrow: 1, flexBasis: 200, minHeight: 52, borderRadius: 14, borderWidth: 2, paddingHorizontal: spacing.md,
-              alignItems: 'center', justifyContent: 'center' },
-  dlRow: { marginTop: spacing.xs, marginBottom: spacing.md },
+  offlineBar: { borderRadius: 14, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, marginBottom: spacing.md, minHeight: 48 },
+  switchBlock: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md, marginTop: spacing.sm },
+  switchTrack: { flexGrow: 1, maxWidth: 520 },
+  hero: { padding: spacing.lg, gap: spacing.md },
+  heroTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  heroTitle: { fontSize: 24, lineHeight: 30, fontWeight: '800', letterSpacing: -0.3 },
+  heroBody: { fontSize: 18, lineHeight: 27, marginTop: 4, maxWidth: 680 },
+  heroAction: { gap: spacing.sm, alignItems: 'flex-start' },
+  heroButtonDesktop: { minWidth: 320 },
+  heroButtonPhone: { alignSelf: 'stretch' },
+  progressRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  barTrack: { flex: 1, height: 14, borderRadius: 7, overflow: 'hidden' },
+  barFill: { height: 14, borderRadius: 7 },
+  pct: { fontSize: 20, fontWeight: '800', minWidth: 52, textAlign: 'right' },
+  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.lg, alignItems: 'stretch', marginBottom: spacing.md },
+  tileSlot: { flexGrow: 1, flexBasis: 300, minWidth: 260 },
+  tileBody: { flexGrow: 1, padding: spacing.lg, gap: spacing.md },
+  tileHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  tileTitle: { fontSize: 22, lineHeight: 28, fontWeight: '800', letterSpacing: -0.3 },
+  tileMeaning: { fontSize: 16, lineHeight: 24, marginTop: 2 },
+  statusLine: { gap: spacing.xs },
+  tileNote: { fontSize: 16, lineHeight: 24 },
+  dlRow: { gap: spacing.sm, marginTop: spacing.xs },
+  openRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48,
+             borderTopWidth: 1, paddingTop: spacing.sm, marginTop: 'auto' },
+  openText: { fontSize: 18, fontWeight: '700' },
   errLine: { marginBottom: spacing.sm, marginTop: spacing.xs },
-  panel: { marginBottom: spacing.md, paddingLeft: spacing.xs },
+  panel: { padding: spacing.md },
+  panelHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.md },
+  panelTitle: { fontSize: 21, fontWeight: '800', letterSpacing: -0.3 },
+  panelBody: { gap: spacing.md },
+  panelFoot: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  afterTiles: { marginTop: spacing.md },
   hidden: { display: 'none' },
-  panelBody: { gap: spacing.sm },
-  floorHead: { fontSize: 20, fontWeight: '800', marginTop: spacing.md, marginBottom: 2 },
-  problem: { borderTopWidth: 1, paddingTop: spacing.sm, paddingBottom: spacing.xs, gap: 4 },
+  floorHead: { fontSize: 20, fontWeight: '800', marginTop: spacing.md, marginBottom: spacing.xs },
+  rule: { height: 1 },
+  problem: { flexDirection: 'row', gap: spacing.md, paddingVertical: spacing.md },
+  sev: { width: 4, borderRadius: 2 },
+  problemBody: { gap: 6 },
   problemLine: { fontSize: 18, fontWeight: '700', lineHeight: 26 },
-  // A statement, not a control: no border, no pill shape.
-  statement: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
-  statementText: { fontSize: 18, lineHeight: 26, flexShrink: 1 },
-  cardDetails: { marginBottom: spacing.sm, paddingLeft: spacing.sm },
-  detailsTap: { minHeight: 48, minWidth: 80, justifyContent: 'center', paddingHorizontal: spacing.sm },
-  detailRows: { gap: 4, paddingBottom: spacing.sm },
-  collapsible: { borderTopWidth: 1, marginTop: spacing.sm },
-  collapsibleHead: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  collapsibleBody: { gap: spacing.xs, paddingBottom: spacing.sm },
-  partCard: { borderWidth: 2, borderRadius: 12, padding: spacing.sm, gap: 2, minHeight: 56, justifyContent: 'center' },
-  againBlock: { marginTop: spacing.lg, paddingTop: spacing.md, borderTopWidth: 1, gap: spacing.sm, alignItems: 'flex-start' },
-  updateButton: { minWidth: 0, alignSelf: 'flex-start' },
+  cardDetails: { marginTop: spacing.xs },
+  detailsTap: { minHeight: 48, paddingHorizontal: spacing.sm, alignSelf: 'flex-start' },
+  detailRows: { gap: 6, padding: spacing.md, borderRadius: 12 },
+  collapsible: { borderRadius: 14 },
+  collapsibleHead: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.md },
+  collapsibleBody: { gap: spacing.sm, paddingHorizontal: spacing.md, paddingBottom: spacing.md },
+  againBlock: { marginTop: spacing.xl, paddingTop: spacing.lg, borderTopWidth: 1, gap: spacing.md,
+                flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' },
 });
