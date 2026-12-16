@@ -410,7 +410,7 @@ export default function ProjectPlanToolsScreen() {
   const text = { color: colors.text.primary };
 
   // ── the parts: each loads and shows by itself ────────────────────────────
-  const [projectPart] = usePart(
+  const [projectRes] = usePart(
     useCallback(async () => (allowed ? projectsAPI.getById(projectId) : null), [projectId, allowed]), isOnline);
   const [modelPart, reloadModel] = usePart(
     useCallback(async () => (allowed ? normalizeModel(await planToolsAPI.model(projectId)) : null),
@@ -424,7 +424,7 @@ export default function ProjectPlanToolsScreen() {
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
   const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf');
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
-  const projectName = projectPart.data && projectPart.data.name ? String(projectPart.data.name) : '';
+  const projectName = projectRes.data && projectRes.data.name ? String(projectRes.data.name) : '';
 
   // A reading in progress is looked at again every 20 seconds; when it ends, the lists are fetched again.
   const running = !!(readingPart.data && readingPart.data.running);
@@ -568,7 +568,7 @@ export default function ProjectPlanToolsScreen() {
                 <IconTile size={52}>{(c) => <Box size={26} color={c} />}</IconTile>
                 <View style={styles.grow}>
                   {projectName ? <Text style={[styles.jobName, text]}>{projectName}</Text>
-                    : projectPart.loadState === 'loading'
+                    : projectRes.loadState === 'loading'
                       ? <View style={[styles.jobNameWait, { backgroundColor: colors.border.medium }]} />
                       : <Text style={[styles.jobName, text]}>This job</Text>}
                   <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
