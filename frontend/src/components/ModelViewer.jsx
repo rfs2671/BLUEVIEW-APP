@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { Monitor } from 'lucide-react-native';
 import apiClient, { getToken } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
-import { spacing, borderRadius } from '../styles/theme';
+import { spacing } from '../styles/theme';
+import { PlanButton, IconTile, useWash } from './PlanUI';
 
 /**
  * THE 3D MODEL, ON A PHONE OR TABLET APP: NOT DRAWN HERE.
@@ -27,6 +28,7 @@ import { spacing, borderRadius } from '../styles/theme';
  */
 export default function ModelViewer({ url, fileName }) {
   const { colors } = useTheme();
+  const wash = useWash();
   const [state, setState] = useState('idle');     // idle | busy | failed | unavailable
 
   const share = async () => {
@@ -49,20 +51,15 @@ export default function ModelViewer({ url, fileName }) {
   };
 
   return (
-    <View style={[styles.box, { borderColor: colors.glass.border }]}>
-      <Monitor size={32} color={colors.text.secondary} />
+    <View style={[styles.box, { backgroundColor: wash }]}>
+      <IconTile size={56}>{(c) => <Monitor size={28} color={c} />}</IconTile>
       <Text style={[styles.title, { color: colors.text.primary }]}>The 3D building opens in a web browser</Text>
       <Text style={[styles.body, { color: colors.text.secondary }]}>
         This app cannot show it yet. Open LeveLog in Chrome or Safari to take the tour, turn the building and look at each floor.
         Or send yourself the 3D file.
       </Text>
-      <Pressable onPress={share} disabled={state === 'busy'} accessibilityRole="button"
-        accessibilityState={{ disabled: state === 'busy' }}
-        style={[styles.btn, { borderColor: colors.primary, backgroundColor: colors.chip, opacity: state === 'busy' ? 0.6 : 1 }]}>
-        <Text style={[styles.btnText, { color: colors.text.primary }]}>
-          {state === 'busy' ? 'Getting the file...' : 'Send the 3D file'}
-        </Text>
-      </Pressable>
+      <PlanButton variant="primary" big title={state === 'busy' ? 'Getting the file...' : 'Send the 3D file'}
+                  onPress={share} disabled={state === 'busy'} style={styles.btn} />
       {state === 'failed' ? (
         <Text style={[styles.body, { color: colors.status.error }]}>The file did not send. Check the internet and tap the button again.</Text>
       ) : null}
@@ -74,15 +71,8 @@ export default function ModelViewer({ url, fileName }) {
 }
 
 const styles = StyleSheet.create({
-  box: {
-    borderWidth: 1, borderRadius: borderRadius.lg, padding: spacing.lg, alignItems: 'center',
-    gap: spacing.sm,
-  },
-  title: { fontSize: 18, fontWeight: '700', textAlign: 'center' },
+  box: { borderRadius: 18, padding: spacing.lg, alignItems: 'center', gap: spacing.md },
+  title: { fontSize: 20, fontWeight: '800', textAlign: 'center' },
   body: { fontSize: 16, lineHeight: 23, textAlign: 'center' },
-  btn: {
-    minHeight: 52, minWidth: 220, paddingHorizontal: spacing.lg, borderRadius: 14, borderWidth: 2,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  btnText: { fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  btn: { minHeight: 52, minWidth: 220 },
 });

@@ -1,11 +1,16 @@
 import React, {
   forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState,
 } from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { View, Text, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
+import {
+  Play, Pause, SkipForward, Square, RotateCcw, RotateCw, ZoomIn, ZoomOut, Layers, Eye, Home, X,
+} from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { planToolsAPI } from '../utils/api';
 import { plainPart } from '../utils/planTools';
-import { spacing, borderRadius } from '../styles/theme';
+import { spacing } from '../styles/theme';
+import { withAlpha } from '../styles/semanticColors';
+import { PlanButton, Segmented, useWash } from './PlanUI';
 import {
   floorName, legendNote, legendRows, orderFloors, notShownLine, notShownRows, tappedLine,
 } from './modelViewerWords';
@@ -82,29 +87,6 @@ function webglOk() {
   }
 }
 
-// A tidy grid of buttons: the last row never stretches one lonely button across the screen.
-function ButtonGrid({ min, children }) {
-  return React.createElement('div', {
-    style: { display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(${min}px, 1fr))`, gap: 8 },
-  }, children);
-}
-
-function Btn({ title, onPress, colors, selected, hint, tall }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={hint || title}
-      accessibilityState={{ selected: !!selected }}
-      style={[styles.btn, tall ? styles.btnTall : null,
-        { borderColor: selected ? colors.primary : colors.glass.border,
-          backgroundColor: selected ? colors.chip : colors.glass.background }]}
-    >
-      <Text style={[styles.btnText, { color: colors.text.primary }]}>{title}</Text>
-    </Pressable>
-  );
-}
-
 // The intro plays once per visit, and again on "Start over".
 let introSeen = false;
 const reducedMotion = () => {
@@ -124,7 +106,11 @@ const ModelViewer = forwardRef(function ModelViewer(
   const viewRef = useRef(view);
   viewRef.current = view;
   const themeRef = useRef({});
-  themeRef.current = { bg: colors.background.start, hi: colors.primary, dark: !!isDark, fg: colors.text.primary, line: colors.text.secondary };
+  // The viewing stage is the app's bar colour (navy) with the brass highlight, in both themes.
+  const stage = { bg: colors.bar, hi: colors.barActive, ink: '#ECEDE9' };
+  const { width: winW } = useWindowDimensions();
+  const wide = winW >= 1000;
+  themeRef.current = { bg: stage.bg, hi: stage.hi, dark: true, fg: stage.ink, line: 'rgba(236, 237, 233, 0.45)' };
   const [phase, setPhase] = useState('loading');     // loading | ready | error
   const [pct, setPct] = useState(0);
   const [errorText, setErrorText] = useState('');
@@ -957,8 +943,8 @@ const ModelViewer = forwardRef(function ModelViewer(
   }, [url, attempt]);
 
   useEffect(() => {
-    if (ctlRef.current) ctlRef.current.setTheme(colors.background.start, colors.primary, !!isDark);
-  }, [isDark, colors.background.start, colors.primary]);
+    if (ctlRef.current) ctlRef.current.setTheme(colors.bar, colors.barActive, true);
+  }, [colors.bar, colors.barActive]);
 
   const ready = phase === 'ready';
   const lvl = view.floor;
@@ -979,145 +965,189 @@ const ModelViewer = forwardRef(function ModelViewer(
     [hasFloors, info],
   );
 
+  // The picture sits on its own dark stage in both themes, as a viewport does: the building reads the same
+  // in daylight and at night, and the brass highlight stays visible. The rest of the viewer wears the app's theme.
+  const wash = useWash();
+  const ink = stage.ink;
+  const ALL = '__all';
+  const pickFloor = (f) => (f === ALL ? userAct({ type: 'floor', level: null }) : userAct({ type: 'floor', level: f }));
+  const doTurn = (d) => () => ctlRef.current && ctlRef.current.turn(d);
+  const doZoom = (k) => () => ctlRef.current && ctlRef.current.zoom(k);
+
+  const tourStart = ready && hasFloors && !touring ? (
+    <View style={styles.tourCard}>
+      <PlanButton
+        big
+        variant="primary"
+        title="Take the tour"
+        hint={`Take the tour. A guided look at each floor, ${tourLength}.`}
+        onPress={startTour}
+        icon={(c) => <Play size={22} color={c} />}
+      />
+      <Text style={[styles.small, { color: colors.text.secondary }]}>{`A guided look at each floor, ${tourLength}.`}</Text>
+    </View>
+  ) : null;
+
+  const tourLive = ready && touring ? (
+    <View style={styles.gap}>
+      <View style={[styles.tapCard, { backgroundColor: wash, minHeight: 124 }]} accessibilityLiveRegion="polite">
+        <View style={[styles.bar, { backgroundColor: colors.primary }]} />
+        <View style={styles.grow}>
+          <Text style={[styles.tourCaption, { color: colors.text.primary }]}>{tour.caption}</Text>
+          {tour.floorCount ? (
+            <Text style={[styles.small, { color: colors.text.secondary }]}>
+              {tour.state === 'done' ? 'The tour is over.' : tour.state === 'paused' ? 'Paused.' : `Floor ${Math.max(tour.floorNo, 1)} of ${tour.floorCount}`}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+      {tour.state === 'done' ? (
+        <View style={styles.btnRow}>
+          <PlanButton grow variant="primary" title="Take the tour again" onPress={startTour} icon={(c) => <RotateCcw size={20} color={c} />} />
+          <PlanButton grow title="Close the tour" onPress={() => endTour(false)} icon={(c) => <X size={20} color={c} />} />
+        </View>
+      ) : (
+        <View style={styles.btnRow}>
+          <PlanButton grow variant={tour.state === 'paused' ? 'primary' : 'tonal'} title={tour.state === 'paused' ? 'Play' : 'Pause'}
+                      selected={tour.state === 'paused'} onPress={toggleTour}
+                      icon={(c) => (tour.state === 'paused' ? <Play size={20} color={c} /> : <Pause size={20} color={c} />)} />
+          <PlanButton grow title="Next floor" onPress={nextTourFloor} icon={(c) => <SkipForward size={20} color={c} />} />
+          <PlanButton grow title="Stop tour" onPress={() => endTour(true)} icon={(c) => <Square size={18} color={c} />} />
+        </View>
+      )}
+    </View>
+  ) : null;
+
+  const floorPicker = ready && hasFloors && !touring ? (
+    <View style={styles.gap}>
+      <View style={styles.pickBlock}>
+        <Text style={[styles.label, { color: colors.text.primary }]}>Which floor do you want to see?</Text>
+        <Segmented
+          label="Which floor do you want to see?"
+          value={lvl == null ? ALL : lvl}
+          onChange={pickFloor}
+          minWidth={92}
+          options={[{ key: ALL, label: 'All floors' }, ...info.floors.map((f) => ({ key: f, label: floorName(f) }))]}
+        />
+      </View>
+      <View style={styles.btnRow}>
+        <PlanButton grow title={splitLabel(view)} selected={view.split} icon={(c) => <Layers size={20} color={c} />}
+                    onPress={() => userAct({ type: view.split ? 'join' : 'split' })} />
+        {lvl != null ? (
+          <PlanButton grow title={aboveLabel(view)} selected={view.above} icon={(c) => <Eye size={20} color={c} />}
+                      onPress={() => userAct({ type: view.above ? 'side' : 'above' })} />
+        ) : null}
+      </View>
+    </View>
+  ) : null;
+
+  const stageView = (
+    <View style={[styles.wrap, { height, backgroundColor: stage.bg }]}>
+      {React.createElement('div', {
+        ref: hostRef,
+        style: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, touchAction: 'none', overflow: 'hidden' },
+      })}
+      {phase === 'loading' && (
+        <View style={styles.center} pointerEvents="none">
+          <Text style={[styles.msg, { color: ink }]}>{`Loading the building… ${pct}%`}</Text>
+          <View style={[styles.barTrack, { backgroundColor: 'rgba(236, 237, 233, 0.22)' }]}
+                accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: pct }}>
+            <View style={[styles.barFill, { width: `${pct}%`, backgroundColor: stage.hi }]} />
+          </View>
+          <Text style={[styles.small, { color: ink }]}>This can take a few seconds.</Text>
+        </View>
+      )}
+      {phase === 'error' && (
+        <View style={styles.center}>
+          <Text style={[styles.msg, { color: ink }]}>{errorText}</Text>
+          {canRetry ? <PlanButton variant="primary" title="Try again" onPress={() => setAttempt((a) => a + 1)} /> : null}
+        </View>
+      )}
+    </View>
+  );
+
+  const tools = ready && !touring ? (
+    <View style={styles.gap}>
+      <View style={styles.toolGrid}>
+        <PlanButton grow title="Turn left" onPress={doTurn(1)} icon={(c) => <RotateCcw size={20} color={c} />} />
+        <PlanButton grow title="Turn right" onPress={doTurn(-1)} icon={(c) => <RotateCw size={20} color={c} />} />
+        <PlanButton grow title="Zoom in" onPress={doZoom(0.75)} icon={(c) => <ZoomIn size={20} color={c} />} />
+        <PlanButton grow title="Zoom out" onPress={doZoom(1.33)} icon={(c) => <ZoomOut size={20} color={c} />} />
+        <PlanButton grow title="Start over" onPress={startOver} icon={(c) => <Home size={20} color={c} />} />
+      </View>
+      {tapped || note ? (
+        <View style={[styles.tapCard, { backgroundColor: wash }]} accessibilityLiveRegion="polite">
+          <View style={[styles.bar, { backgroundColor: colors.primary }]} />
+          <Text style={[styles.tapText, styles.grow, { color: colors.text.primary }]}>{tapped || note}</Text>
+        </View>
+      ) : (
+        <Text style={[styles.small, { color: colors.text.secondary }]}>
+          You can also drag the picture to turn it, and pinch or scroll to zoom. Tap any part to see what it is.
+        </Text>
+      )}
+    </View>
+  ) : null;
+
+  const legendView = ready && !touring && legend.length ? (
+    <View accessibilityLabel="What the colours mean" style={styles.gap}>
+      <View>
+        <Text style={[styles.label, { color: colors.text.primary }]}>What the colours mean</Text>
+        <Text style={[styles.small, { color: colors.text.secondary }]}>Tap a colour to light those parts up.</Text>
+      </View>
+      <View style={styles.legendGrid}>
+        {legend.map((row) => {
+          const on = view.kind === row.label;
+          return (
+            <Pressable key={row.label} onPress={() => userAct({ type: 'kind', kind: row.label })}
+                       accessibilityRole="button" accessibilityState={{ selected: on }}
+                       style={[styles.legendRow, { backgroundColor: on ? withAlpha(colors.primary, 0.18) : wash }]}>
+              <View style={[styles.swatch, { backgroundColor: row.color }]} />
+              <Text style={[styles.legendText, { color: colors.text.primary, fontWeight: on ? '800' : '600' }]}>{row.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  ) : null;
+
+  const notShownView = ready && !touring && notShown ? (
+    <View>
+      <Text style={[styles.small, { color: colors.text.secondary }]}>{notShown}</Text>
+      <PlanButton variant="plain" title={more ? 'Hide detail' : 'More detail'} onPress={() => setMore((m) => !m)}
+                  style={styles.moreBtn} />
+      {more ? notShownList.map((r, i) => (
+        <Text key={`${r.text}-${i}`} style={[styles.small, { color: colors.text.secondary }]}>
+          {`${r.text}: ${r.why}.`}
+        </Text>
+      )) : null}
+    </View>
+  ) : null;
+
+  // A wide window puts the picture big on the left and every control in one column beside it; a phone stacks them.
+  if (wide) {
+    return (
+      <View style={styles.rootWide}>
+        <View style={styles.stageCol}>{stageView}</View>
+        <View style={styles.sideCol}>
+          {tourStart}
+          {tourLive}
+          {floorPicker}
+          {tools}
+          {legendView}
+          {notShownView}
+        </View>
+      </View>
+    );
+  }
   return (
     <View style={styles.root}>
-      {ready && hasFloors && !touring ? (
-        <Pressable
-          onPress={startTour}
-          accessibilityRole="button"
-          accessibilityLabel={`Take the tour. A guided look at each floor, ${tourLength}.`}
-          style={[styles.tourBtn, { borderColor: colors.primary, backgroundColor: colors.glass.background }]}
-        >
-          <Text style={[styles.tourBtnText, { color: colors.text.primary }]}>Take the tour</Text>
-          <Text style={[styles.small, { color: colors.text.secondary, textAlign: 'center' }]}>{`A guided look at each floor, ${tourLength}.`}</Text>
-        </Pressable>
-      ) : null}
-
-      {ready && touring ? (
-        <View style={styles.gap}>
-          <View style={[styles.tapCard, { borderColor: colors.primary, backgroundColor: colors.chip, minHeight: 124 }]} accessibilityLiveRegion="polite">
-            <Text style={[styles.tourCaption, { color: colors.text.primary }]}>{tour.caption}</Text>
-            {tour.floorCount ? (
-              <Text style={[styles.small, { color: colors.text.secondary }]}>
-                {tour.state === 'done' ? 'The tour is over.' : tour.state === 'paused' ? 'Paused.' : `Floor ${Math.max(tour.floorNo, 1)} of ${tour.floorCount}`}
-              </Text>
-            ) : null}
-          </View>
-          {tour.state === 'done' ? (
-            <ButtonGrid min={150}>
-              <Btn tall title="Take the tour again" colors={colors} onPress={startTour} />
-              <Btn tall title="Close the tour" colors={colors} onPress={() => endTour(false)} />
-            </ButtonGrid>
-          ) : (
-            <ButtonGrid min={104}>
-              <Btn tall title={tour.state === 'paused' ? 'Play' : 'Pause'} selected={tour.state === 'paused'} colors={colors} onPress={toggleTour} />
-              <Btn tall title="Next floor" colors={colors} onPress={nextTourFloor} />
-              <Btn tall title="Stop tour" colors={colors} onPress={() => endTour(true)} />
-            </ButtonGrid>
-          )}
-        </View>
-      ) : null}
-
-      {ready && hasFloors && !touring ? (
-        <View style={styles.gap}>
-          <View>
-            <Text style={[styles.label, { color: colors.text.primary }]}>Which floor do you want to see?</Text>
-            <ButtonGrid min={96}>
-              <Btn title="All floors" selected={lvl == null} colors={colors} onPress={() => userAct({ type: 'floor', level: null })} />
-              {info.floors.map((f) => (
-                <Btn key={f} title={floorName(f)} selected={lvl === f} colors={colors} onPress={() => userAct({ type: 'floor', level: f })} />
-              ))}
-            </ButtonGrid>
-          </View>
-          <ButtonGrid min={200}>
-            <Btn title={splitLabel(view)} selected={view.split} colors={colors}
-                 onPress={() => userAct({ type: view.split ? 'join' : 'split' })} />
-            {lvl != null ? (
-              <Btn title={aboveLabel(view)} selected={view.above} colors={colors}
-                   onPress={() => userAct({ type: view.above ? 'side' : 'above' })} />
-            ) : null}
-          </ButtonGrid>
-        </View>
-      ) : null}
-
-      <View style={[styles.wrap, { height, backgroundColor: colors.background.start, borderColor: colors.glass.border }]}>
-        {React.createElement('div', {
-          ref: hostRef,
-          style: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, touchAction: 'none', overflow: 'hidden' },
-        })}
-        {phase === 'loading' && (
-          <View style={styles.center} pointerEvents="none">
-            <Text style={[styles.msg, { color: colors.text.primary }]}>{`Loading the building… ${pct}%`}</Text>
-            <View style={[styles.barTrack, { backgroundColor: colors.glass.border }]}
-                  accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: pct }}>
-              <View style={[styles.barFill, { width: `${pct}%`, backgroundColor: colors.primary }]} />
-            </View>
-            <Text style={[styles.small, { color: colors.text.secondary }]}>This can take a few seconds.</Text>
-          </View>
-        )}
-        {phase === 'error' && (
-          <View style={styles.center}>
-            <Text style={[styles.msg, { color: colors.text.primary }]}>{errorText}</Text>
-            {canRetry ? <Btn title="Try again" colors={colors} onPress={() => setAttempt((a) => a + 1)} /> : null}
-          </View>
-        )}
-      </View>
-
-      {ready && !touring ? (
-        <View style={styles.gap}>
-          {tapped ? (
-            <View style={[styles.tapCard, { borderColor: colors.primary }]} accessibilityLiveRegion="polite">
-              <Text style={[styles.tapText, { color: colors.text.primary }]}>{tapped}</Text>
-            </View>
-          ) : note ? (
-            <View style={[styles.tapCard, { borderColor: colors.primary }]} accessibilityLiveRegion="polite">
-              <Text style={[styles.tapText, { color: colors.text.primary }]}>{note}</Text>
-            </View>
-          ) : (
-            <Text style={[styles.small, { color: colors.text.secondary }]}>
-              You can also drag the picture to turn it, and pinch or scroll to zoom. Tap any part to see what it is.
-            </Text>
-          )}
-
-          <ButtonGrid min={130}>
-            <Btn title="Turn left" colors={colors} onPress={() => ctlRef.current && ctlRef.current.turn(1)} />
-            <Btn title="Turn right" colors={colors} onPress={() => ctlRef.current && ctlRef.current.turn(-1)} />
-            <Btn title="Zoom in" colors={colors} onPress={() => ctlRef.current && ctlRef.current.zoom(0.75)} />
-            <Btn title="Zoom out" colors={colors} onPress={() => ctlRef.current && ctlRef.current.zoom(1.33)} />
-            <Btn title="Start over" colors={colors} onPress={startOver} />
-          </ButtonGrid>
-
-          {legend.length ? (
-            <View accessibilityLabel="What the colours mean">
-              <Text style={[styles.label, { color: colors.text.primary }]}>What the colours mean</Text>
-              <Text style={[styles.small, { color: colors.text.secondary, marginBottom: spacing.xs }]}>Tap a colour to light those parts up.</Text>
-              {legend.map((row) => (
-                <Pressable key={row.label} onPress={() => userAct({ type: 'kind', kind: row.label })}
-                           accessibilityRole="button" accessibilityState={{ selected: view.kind === row.label }}
-                           style={[styles.legendRow, { borderColor: view.kind === row.label ? colors.primary : 'transparent' }]}>
-                  <View style={[styles.swatch, { backgroundColor: row.color, borderColor: colors.text.secondary }]} />
-                  <Text style={[styles.legendText, { color: colors.text.primary }]}>{row.label}</Text>
-                </Pressable>
-              ))}
-            </View>
-          ) : null}
-
-          {notShown ? (
-            <View>
-              <Text style={[styles.small, { color: colors.text.secondary }]}>{notShown}</Text>
-              <Pressable onPress={() => setMore((m) => !m)} accessibilityRole="button" accessibilityState={{ expanded: more }}
-                         style={styles.moreBtn}>
-                <Text style={[styles.moreText, { color: colors.primary }]}>{more ? 'Hide detail' : 'More detail'}</Text>
-              </Pressable>
-              {more ? notShownList.map((r, i) => (
-                <Text key={`${r.text}-${i}`} style={[styles.small, { color: colors.text.secondary }]}>
-                  {`${r.text}: ${r.why}.`}
-                </Text>
-              )) : null}
-            </View>
-          ) : null}
-        </View>
-      ) : null}
+      {tourStart}
+      {tourLive}
+      {floorPicker}
+      {stageView}
+      {tools}
+      {legendView}
+      {notShownView}
     </View>
   );
 });
@@ -1125,39 +1155,33 @@ const ModelViewer = forwardRef(function ModelViewer(
 export default ModelViewer;
 
 const styles = StyleSheet.create({
-  root: { width: '100%', gap: spacing.sm },
+  root: { width: '100%', gap: spacing.md },
+  rootWide: { width: '100%', flexDirection: 'row', alignItems: 'flex-start', gap: spacing.lg },
+  stageCol: { flex: 1, minWidth: 0 },
+  sideCol: { width: 360, gap: spacing.lg },
   gap: { gap: spacing.md },
-  wrap: {
-    width: '100%', borderRadius: borderRadius.lg, borderWidth: 1, overflow: 'hidden',
-    position: 'relative',
-  },
+  grow: { flex: 1 },
+  pickBlock: { gap: spacing.sm },
+  tourCard: { gap: spacing.sm },
+  wrap: { width: '100%', borderRadius: 18, overflow: 'hidden', position: 'relative' },
   center: {
     position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center',
     justifyContent: 'center', padding: spacing.lg, gap: spacing.sm,
   },
   msg: { fontSize: 18, lineHeight: 26, textAlign: 'center', fontWeight: '600' },
   small: { fontSize: 16, lineHeight: 23 },
-  label: { fontSize: 17, fontWeight: '700', marginBottom: spacing.xs },
+  label: { fontSize: 17, fontWeight: '800' },
   barTrack: { width: '80%', maxWidth: 360, height: 12, borderRadius: 6, overflow: 'hidden' },
   barFill: { height: 12, borderRadius: 6 },
-  rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  tourBtn: {
-    minHeight: 72, borderRadius: 16, borderWidth: 2, alignItems: 'center', justifyContent: 'center',
-    paddingVertical: spacing.sm, paddingHorizontal: spacing.md, gap: 2,
-  },
-  tourBtnText: { fontSize: 22, fontWeight: '800', textAlign: 'center' },
+  btnRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  toolGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   tourCaption: { fontSize: 20, lineHeight: 28, fontWeight: '800' },
-  btnTall: { minHeight: 60 },
-  btn: {
-    minHeight: 52, paddingHorizontal: spacing.sm, borderRadius: 14, borderWidth: 2,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  btnText: { fontSize: 16, fontWeight: '700', textAlign: 'center' },
-  tapCard: { borderWidth: 2, borderRadius: 14, padding: spacing.md, minHeight: 52, justifyContent: 'center' },
+  bar: { width: 4, borderRadius: 2, alignSelf: 'stretch' },
+  tapCard: { flexDirection: 'row', gap: spacing.md, borderRadius: 14, padding: spacing.md, minHeight: 52, alignItems: 'center' },
   tapText: { fontSize: 18, fontWeight: '700' },
-  legendRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 48, borderWidth: 2, borderRadius: 12, paddingHorizontal: spacing.xs },
-  swatch: { width: 24, height: 24, borderRadius: 6, borderWidth: 1 },
+  legendGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  legendRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 48, borderRadius: 12, paddingHorizontal: spacing.sm, flexGrow: 1, flexBasis: 150 },
+  swatch: { width: 22, height: 22, borderRadius: 7 },
   legendText: { fontSize: 16, lineHeight: 22, flex: 1 },
-  moreBtn: { minHeight: 48, justifyContent: 'center', alignSelf: 'flex-start' },
-  moreText: { fontSize: 16, fontWeight: '700', textDecorationLine: 'underline' },
+  moreBtn: { minHeight: 48, alignSelf: 'flex-start' },
 });

@@ -36,6 +36,18 @@ TRADE_NAME = OrderedDict([
 
 UNIT_NAME = {"ea": "each", "sq ft": "SF", "SF": "SF", "LF": "LF", "ids": "each", "Floor locations": "each"}
 
+#: how a unit is WRITTEN on the page and the sheets; the stored unit stays LF / SF
+SHOWN_UNIT = {"LF": "feet", "SF": "sq ft"}
+
+
+def shown_unit(u: str) -> str:
+    return SHOWN_UNIT.get(u, u)
+
+
+INTRO = ("How many of each thing the drawings show, for the whole building. "
+         "A red or yellow box means something needs your attention.")
+CAVEAT_TITLE = "Check this line"
+
 _WALL_BASIS = {
     "Gross LF (framing, plus headers)": "Wall length (doors included)",
     "Gross LF (measured wall runs)": "Wall length (doors included; some door headers not counted)",
@@ -63,11 +75,12 @@ class Item(NamedTuple):
     checked: bool
     why: str                # "" when checked
     floors: Tuple[Tuple[str, float], ...] = ()   # (floor, qty) the total is the sum of
+    caveat: str = ""        # a checked number that still carries a plain warning
 
     @property
     def checked_text(self) -> str:
         if self.checked:
-            return "Yes"
+            return f"Yes - {self.caveat}" if self.caveat else "Yes"
         return self.why if self.why.startswith(("Not checked", "Not given")) else f"No - {self.why}"
 
 
@@ -239,10 +252,12 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             if l.trade != "Walls" or not l.basis.startswith("Gross"):
                 continue
             kind = "area" if l.basis.startswith("Gross SF") else "length"
-            d = wall.setdefault((which_set(l.track), l.item, kind), {"fl": OrderedDict(), "conf": False, "unit": l.unit})
+            d = wall.setdefault((which_set(l.track), l.item, kind), {"fl": OrderedDict(), "conf": False, "unit": l.unit, "meas": []})
             f = floor_key(l.level)
             d["fl"][f] = d["fl"].get(f, 0.0) + float(l.qty or 0)
             d["conf"] = d["conf"] or l.status != "Verified"
+            if "measured wall runs" in l.basis and f not in d["meas"]:
+                d["meas"].append(f)
         for (sk, item, kind), d in wall.items():
             tot = sum(d["fl"].values())
             if kind == "area":
@@ -250,8 +265,13 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                     rows.append(Item(sk, TRADE_NAME["Walls"], WALL_AREA_ITEM, None, _unit(d["unit"]), False, WALL_HEIGHT_WHY))
                 continue
             what = f"{item} (length)"
+            cav = ""
+            if d["meas"] and not d["conf"]:
+                where = ", ".join(d["meas"])
+                cav = (f"some door headers are not counted (floor{'s' if len(d['meas']) > 1 else ''} {where}); "
+                       "a framer must add those headers")
             rows.append(Item(sk, TRADE_NAME["Walls"], what, _r(tot), _unit(d["unit"]), not d["conf"],
-                             "", tuple((f, _r(v)) for f, v in d["fl"].items())))
+                             "", tuple((f, _r(v)) for f, v in d["fl"].items()), cav))
         for t in tr.totals:
             if t.trade == "Walls":
                 continue
@@ -294,26 +314,33 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
 # ── the page ───────────────────────────────────────────────────────────────
 
 _CSS = """
-@page { size: A4; margin: 8mm 10mm; @bottom-right { content: counter(page) " / " counter(pages); font-size: 9pt; color: #444; } }
-body { font-family: "DejaVu Sans", Arial, sans-serif; font-size: 9pt; color: #111; }
-h1 { font-size: 16pt; margin: 0 0 1mm 0; }
-.meta { font-size: 10.5pt; margin: 0 0 2mm 0; line-height: 1.4; }
+@page { size: A4; margin: 8mm 10mm; @bottom-right { content: counter(page) " / " counter(pages); font-size: 10pt; color: #444; } }
+body { font-family: "DejaVu Sans", Arial, sans-serif; font-size: 10pt; color: #111; }
+h1 { font-size: 18pt; margin: 0 0 1mm 0; }
+.meta { font-size: 11pt; margin: 0 0 1.5mm 0; line-height: 1.45; }
+.intro { font-size: 10pt; margin: 0 0 2mm 0; color: #333; }
 h2 { font-size: 12.5pt; margin: 2.5mm 0 1mm 0; background: #e8eef5; padding: 1.2mm 2.5mm; break-after: avoid; }
-h3 { font-size: 10.5pt; margin: 1.8mm 0 0.3mm 0; break-after: avoid; }
+h3 { font-size: 11.5pt; margin: 2.2mm 0 0.3mm 0; break-after: avoid; }
 table { width: 100%; border-collapse: collapse; }
 td.i { white-space: nowrap; }
 td.g, th.g { border-left: 1.2pt solid #888; }
-th { text-align: left; font-size: 9.5pt; border-bottom: 1.2pt solid #333; padding: 0.8mm 1.6mm; }
-td { padding: 0.2mm 1.6mm; border-bottom: 0.4pt solid #ccc; vertical-align: top; }
+th { text-align: left; font-size: 10pt; border-bottom: 1.2pt solid #333; padding: 0.8mm 1.6mm; }
+td { padding: 0.5mm 1.6mm; border-bottom: 0.4pt solid #ccc; vertical-align: top; }
 tr { break-inside: avoid; }
 td.n, th.n { text-align: right; white-space: nowrap; }
 .no { color: #8a1c1c; font-weight: bold; }
 .yes { color: #1d5e2a; }
-.gap { color: #8a1c1c; font-weight: bold; margin: 0.6mm 0 0 0; font-size: 9pt; }
-.small { font-size: 8.5pt; color: #444; margin: 1.5mm 0 0 0; }
+.warn { color: #7a4a00; font-weight: bold; }
+.gap { color: #7a1818; background: #fbecec; border-left: 1.6mm solid #b03030; font-weight: bold; margin: 0.8mm 0 0 0; padding: 1mm 2.5mm; font-size: 10pt; }
+.hdrnote { color: #5c3900; background: #fdf3dc; border-left: 1.6mm solid #c98a00; margin: 0.8mm 0 0 0; padding: 1mm 2.5mm; font-size: 10pt; }
+.small { font-size: 10pt; color: #333; margin: 1.5mm 0 0 0; }
 .pb { break-before: page; }
 ul { margin: 1mm 0 0 5mm; padding: 0; } li { margin: 0 0 0.4mm 0; }
 """
+
+
+def floor_label(f: str) -> str:
+    return f"Floor {f}" if f.isdigit() else f
 
 
 def trades_for(p: Plain, k: str) -> List[str]:
@@ -327,13 +354,25 @@ def trade_heading(trade: str) -> str:
     return "Walls (typed walls only)" if trade == TRADE_NAME["Walls"] else trade
 
 
+#: what one left-out item IS, by trade: (one, many); anything else is "item(s)"
+_LEFT_OUT = {"Doors and windows": ("door or window", "doors or windows"), "Equipment": ("unit", "units"),
+             "Roof drains": ("roof drain", "roof drains"), "Room areas": ("room", "rooms"),
+             "Walls": ("wall", "walls"), "Plumbing pipes (stacks)": ("pipe stack", "pipe stacks"),
+             "Structure": ("structural item", "structural items")}
+
+
+def left_out_words(trade: str, count: int) -> str:
+    one, many = _LEFT_OUT.get(trade, ("item", "items"))
+    return f"{count} {one if count == 1 else many}"
+
+
 def not_in_totals(p: Plain, k: str, trade: str):
     """(N, the red line) for the not-checked items of one trade in one set, or None. The counts
     are the ones in the Not checked list, grouped the same way."""
     ns = [n for n in p.not_checked if n.set_key == k and n.trade == trade and n.kind == "gap"]
     if not ns:
         return None
-    return sum(n.count for n in ns), "Not in these totals: " + "; ".join(f"{n.count} x {n.what}" for n in ns)
+    return sum(n.count for n in ns), "Not in these totals: " + "; ".join(f"{left_out_words(n.trade, n.count)} \u2013 {n.what}" for n in ns)
 
 
 def _fmt(q) -> str:
@@ -356,18 +395,19 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
     floors = p.floors_used()
     out = [f"<!doctype html><html><head><meta charset='utf-8'><style>{_CSS}</style></head><body>",
            "<h1>What to order</h1>",
-           f"<p class='meta'><b>Project:</b> {e(project_name or '-')} &nbsp; <b>Date:</b> {e(generated or '-')}<br>"
-           f"<b>Drawings:</b> {e(' and '.join(SET_NAME[k] for k in sets) or '-')}</p>"]
+           f"<p class='meta'><b>Project:</b> {e(project_name or '-')} &nbsp;&nbsp; <b>Date:</b> {e(generated or '-')}<br>"
+           f"<b>Drawings:</b> {e(' and '.join(SET_NAME[k] for k in sets) or '-')}</p>"
+           f"<p class='intro'>{e(INTRO)}</p>"]
     for si, k in enumerate(sets):
         out.append(f"<h2>{e(SET_NAME[k])}</h2>")
         for tname in trades_for(p, k):
             trs = [r for r in p.rows if r.set_key == k and r.trade == tname]
 
             def chk(r):
-                return "<span class='yes'>Yes</span>" if r.checked else f"<span class='no'>{e(r.checked_text)}</span>"
+                return (f"<span class='warn'>Yes, see note below</span>" if r.caveat else "<span class='yes'>Yes</span>") if r.checked else f"<span class='no'>{e(r.checked_text)}</span>"
             if not trs:
                 out.append(f"<h3>{e(trade_heading(tname))}</h3>")
-            elif len(trs) > 5:           # long lists go two side by side to keep the page short
+            elif len(trs) > 5 and not any(r.caveat for r in trs):           # long lists go two side by side to keep the page short
                 half = (len(trs) + 1) // 2
                 out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:31%'><col style='width:12%'><col style='width:7%'>"
                            "<col style='width:31%'><col style='width:12%'><col style='width:7%'></colgroup>"
@@ -377,33 +417,35 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                     cells = ""
                     for j, r in enumerate((trs[i], trs[i + half] if i + half < len(trs) else None)):
                         g = " g" if j else ""
-                        cells += (f"<td class='i{g}'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)} {e(r.unit)}</td><td>{chk(r)}</td>"
+                        cells += (f"<td class='i{g}'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)} {e(shown_unit(r.unit))}</td><td>{chk(r)}</td>"
                                   if r else f"<td class='{g.strip()}'></td><td></td><td></td>")
                     out.append(f"<tr>{cells}</tr>")
             else:
                 out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:52%'><col style='width:11%'><col style='width:7%'>"
                            "<col style='width:30%'></colgroup><tr><th width='52%'>Item</th><th width='11%' class='n'>How many</th><th width='7%'>Unit</th><th width='30%'>Each one checked?</th></tr>")
                 for r in trs:
-                    out.append(f"<tr><td class='i'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)}</td><td>{e(r.unit)}</td><td>{chk(r)}</td></tr>")
+                    out.append(f"<tr><td class='i'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)}</td><td>{e(shown_unit(r.unit))}</td><td>{chk(r)}</td></tr>")
+                    if r.caveat and r.checked:
+                        out.append(f"<tr><td colspan='4'><div class='hdrnote'><b>{CAVEAT_TITLE}:</b> {e(r.what)} - {e(r.caveat)}.</div></td></tr>")
             if trs:
                 out.append("</table>")
             nit = not_in_totals(p, k, tname)
             if nit:
                 out.append(f"<p class='gap'>{e(nit[1])}</p>")
     out.append(f"<p class='small'>{e(FOOTNOTE)}</p>")
-    out.append("<h1 class='pb'>By floor</h1>")
+    out.append("<h1 class='pb'>By floor</h1><p class='intro'>The same numbers, split by floor. The last column is the whole building.</p>")
     for k in sets:
         out.append((f"<h2>{e(SET_NAME[k])}</h2>" if len(sets) > 1 else "") + "<table><tr><th>Item</th>"
-                   + "".join(f"<th class='n'>{e(f)}</th>" for f in floors) + "<th class='n'>Total</th></tr>")
+                   + "".join(f"<th class='n'>{e(floor_label(f))}</th>" for f in floors) + "<th class='n'>Whole building</th></tr>")
         for r in p.rows:
             if r.set_key == k and r.floors:
                 d = dict(r.floors)
-                out.append(f"<tr><td>{e(r.what)}{'' if r.unit == 'each' or r.what.endswith('(length)') else ' (' + e(r.unit) + ')'}</td>"
+                out.append(f"<tr><td>{e(r.what)}{'' if r.unit == 'each' or r.what.endswith('(length)') else ' (' + e(shown_unit(r.unit)) + ')'}</td>"
                            + "".join(f"<td class='n'>{_fmt(d.get(f))}</td>" for f in floors)
                            + f"<td class='n'><b>{_fmt(r.qty)}</b></td></tr>")
         out.append("</table>")
     nc = [n for n in p.not_checked if only in (None, n.set_key)]
-    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><ul>")
+    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>These are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
     for n in nc:
         out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {(str(n.count) + ' x ') if n.kind == 'gap' else ''}{e(n.what)}</li>")
     out.append("</ul></body></html>")

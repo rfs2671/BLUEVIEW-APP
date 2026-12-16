@@ -100,9 +100,13 @@ const web = read('src/components/ModelViewer.web.jsx');
 for (const w of ['Take the tour', 'Pause', 'Play', 'Next floor', 'Stop tour', 'Take the tour again']) ok(web.includes(`'${w}'`) || web.includes(`"${w}"`) || web.includes(`>${w}<`) || new RegExp(`title="${w}"`).test(web) || new RegExp(`'${w}'`).test(web), `the viewer says "${w}"`);
 ok(/prefers-reduced-motion/.test(web) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\)\)/.test(web), 'the tour is built with the reduced-motion setting');
 ok(/instant = !!o\.instant \|\| reducedMotion\(\)/.test(web), 'and every move under it is a cut');
-ok(/tourBtn: \{\s*minHeight: 72/.test(web) && /btnTall: \{ minHeight: 60 \}/.test(web) && /tourBtnText: \{ fontSize: 22/.test(web) && /tourCaption: \{ fontSize: 20/.test(web), 'the tour button is big (72), its buttons 60, its words 20 and up');
+// The controls are PlanButton parts now (src/components/PlanUI.jsx): filled / tinted / plain, not outlined boxes. The tour button is
+// 'big' (60 tall, 20 point words), the caption stays 20.
+const ui = read('src/components/PlanUI.jsx');
+ok(/btnBig: \{ minHeight: 60/.test(ui) && /btnTextBig: \{ fontSize: 20/.test(ui) && /tourCaption: \{ fontSize: 20/.test(web) && /<PlanButton\s+big\s+variant="primary"\s+title="Take the tour"/.test(web), 'the tour button is big (60), filled, its words 20 and up');
 ok(/ready && hasFloors && !touring/.test(web) && /info\.floors\.length > 1/.test(web) && /if \(!info\.floors \|\| info\.floors\.length < 2\) return/.test(web), 'a one-floor building has no tour button');
-ok(/borderColor: colors\.primary, backgroundColor: colors\.glass\.background/.test(web) && /selected=\{tour\.state === 'paused'\}/.test(web), 'bordered means tappable; the paused state is shown by tint');
+// Roy 2026-12-16 dropped the old "bordered = tappable" rule: a real button is filled or tinted, the paused state is a filled Play.
+ok(/selected=\{tour\.state === 'paused'\}/.test(web) && /variant=\{tour\.state === 'paused' \? 'primary' : 'tonal'\}/.test(web), 'buttons are filled or tinted; the paused state shows as a filled Play');
 ok(/userAct\(\{ type: 'floor', level: f \}\)/.test(web) && /const userAct = \(action, opts\) => \{ if \(tourRef\.current\) endTour\(false\)/.test(web), 'any ordinary button ends the tour first');
 ok(/clearInterval\(tourRef\.current\.timer\)/.test(web), 'the tour clock is stopped when the viewer goes away');
 const native = read('src/components/ModelViewer.jsx');
