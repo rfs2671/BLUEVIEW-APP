@@ -490,3 +490,30 @@ def test_no_refusal_collapses_into_the_catch_all_reason_except_what_is_unknown()
                           ("Structure", "not placed: off the sheet"),
                           ("Plumbing stacks", "no placement on the architectural plan")):
         assert PL.short_reason(trade, reason) != "it could not be confirmed from the drawings", reason
+
+
+# ── a wall length built partly from measured-basis lines keeps the header warning ──
+
+def _wall_line(level, qty, basis, sheet):
+    from types import SimpleNamespace as NS
+    return NS(trade="Walls", basis=basis, track="Filed set (filed)", item="Wall type W1", unit="LF",
+              level=level, qty=qty, status="Verified", sheet=sheet)
+
+
+def _walls_only(lines):
+    from types import SimpleNamespace as NS
+    return NS(lines=[], refused=[], trades=NS(lines=lines, totals=[], refused=[]))
+
+
+def test_a_wall_length_with_a_measured_basis_part_says_door_headers_are_missing_in_both_outputs():
+    meas, frm = "Gross LF (measured wall runs)", "Gross LF (framing, plus headers)"
+    t = _walls_only([_wall_line("First floor", 64.16, meas, "A-101"),
+                     _wall_line("Second floor", 270.64, frm, "A-102")])
+    row = [r for r in PL.plain(t).rows if r.what == "Wall type W1 (length)"][0]
+    assert row.qty == 334.8 and row.checked and row.floors                 # same number, still a confirmed length
+    assert "door headers are not counted" in row.checked_text and "framer must add" in row.checked_text
+    assert "(floor 1)" in row.checked_text                                 # names only the measured floor
+    assert "framer must add" in PL.html(PL.plain(t), project_name="x", generated="y")   # the PDF page
+    only = _walls_only([_wall_line("Second floor", 270.64, frm, "A-102")])
+    r2 = [r for r in PL.plain(only).rows if r.what == "Wall type W1 (length)"][0]
+    assert r2.checked and r2.checked_text == "Yes"                         # framing-only rows are unchanged
