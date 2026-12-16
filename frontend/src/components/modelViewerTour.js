@@ -130,10 +130,7 @@ export function buildTour(floors, counts, stairs, reduced = false) {
   // The first floor arrives with a move; every later floor has already been reached by the lift or the rise,
   // so it only has to be held.
   out.forEach((s, i) => {
-    if (s.type === 'floor' && i > 0) {
-      s.ms = HOLD_MS; s.move = 0;
-      s.recentre = out[i - 1].type === 'rise';       // the rise lands panned over the marker: the floor is centred again
-    }
+    if (s.type === 'floor' && i > 0) { s.ms = HOLD_MS; s.move = 0; }
   });
   return out;
 }
@@ -179,4 +176,51 @@ export function floorNumber(steps, index) {
 export function lengthWords(totalMs) {
   const s = Math.max(5, Math.round(totalMs / 5000) * 5);
   return `about ${s} seconds`;
+}
+
+/**
+ * ONE TAG FOR EACH STAIR. A column that climbs several floors is several shafts with one number; when more than one is
+ * visible only the lowest visible one is tagged. `items` [{ no, slot, alpha }] (slot = the floor's place, bottom first);
+ * returns a boolean per item, in the same order.
+ */
+export function tagsToShow(items, minAlpha = 0.2) {
+  const list = items || [];
+  const best = new Map();
+  list.forEach((it, i) => {
+    if (!(it.alpha >= minAlpha)) return;
+    const cur = best.get(it.no);
+    if (cur === undefined || it.slot < list[cur].slot) best.set(it.no, i);
+  });
+  return list.map((_, i) => best.get(list[i].no) === i);
+}
+
+/**
+ * THE CAMERA MUST NOT DRIFT. Between two floors the camera goes straight from one floor's framing to the next. A framing is
+ * { target: {x,y,z}, dist } (what the camera looks at, how far back it is). `samples` are the framings seen on the way.
+ * Returns the problems (empty when none): every sample's target within `tol` x the framing distance of the straight line
+ * between the two floors' targets (the building stays centred), and its distance within +-tol of the two floors' distances
+ * (the building stays the same size).
+ */
+export function pathProblems(samples, a, b, tol = 0.15) {
+  const out = [];
+  const ab = { x: b.target.x - a.target.x, y: b.target.y - a.target.y, z: b.target.z - a.target.z };
+  const len2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+  const lo = Math.min(a.dist, b.dist) * (1 - tol);
+  const hi = Math.max(a.dist, b.dist) * (1 + tol);
+  const ref = Math.max(a.dist, b.dist);
+  (samples || []).forEach((s, i) => {
+    const w = { x: s.target.x - a.target.x, y: s.target.y - a.target.y, z: s.target.z - a.target.z };
+    const k = len2 > 0 ? Math.min(1, Math.max(0, (w.x * ab.x + w.y * ab.y + w.z * ab.z) / len2)) : 0;
+    const dx = w.x - ab.x * k; const dy = w.y - ab.y * k; const dz = w.z - ab.z * k;
+    const off = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (off > tol * ref) out.push(`sample ${i}: the target is ${(off / ref * 100).toFixed(0)}% of the distance off the straight line between the floors`);
+    if (s.dist < lo || s.dist > hi) out.push(`sample ${i}: the distance is ${s.dist.toFixed(1)}, outside ${lo.toFixed(1)} to ${hi.toFixed(1)}`);
+  });
+  return out;
+}
+
+/** The framing a camera shows: target and the distance back from it. `cam` = [px,py,pz,tx,ty,tz]. */
+export function framingOf(cam) {
+  const [px, py, pz, tx, ty, tz] = cam;
+  return { target: { x: tx, y: ty, z: tz }, dist: Math.sqrt((px - tx) ** 2 + (py - ty) ** 2 + (pz - tz) ** 2) };
 }

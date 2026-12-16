@@ -49,7 +49,6 @@ const withStair = T.buildTour(F3, C3, [{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2' 
 ok(types(withStair) === 'floor glide rise floor lift floor whole', `a proven stair from the 1st to the 2nd floor: glide to it, rise through it, and only there (${types(withStair)})`);
 ok(withStair[1].caption === 'Stair 1 \u2013 goes up to the 2nd floor. Where the drawings name it; its size isn\'t read yet.' && withStair[2].caption === withStair[1].caption, 'the stair is named, and says its size is not read: "Stair 1 \u2013 goes up to the 2nd floor. Where the drawings name it; its size isn\'t read yet."');
 ok(T.stairTag(1) === 'Stair 1', 'the tag beside the marker is "Stair 1"');
-ok(withStair.filter((q) => q.type === 'floor').map((q) => !!q.recentre).join() === 'false,true,false', 'the floor after a rise is centred again; the others are not');
 ok(withStair[1].stair === 1 && withStair[2].to === 'FLOOR_2', 'the glide knows which stair and the rise which floor it reaches');
 ok(/^Stair 2 \u2013 goes up to the roof\./.test(T.stairCaption(2, 'ROOF')), 'a stair to the roof says "the roof"');
 ok(types(T.buildTour(F3, C3, [{ no: 1, level: 'FLOOR_1', to: 'FLOOR_3' }])) === 'floor lift floor lift floor whole', 'a stair that skips a floor is not a step: the floors are not next to each other');
@@ -109,11 +108,47 @@ ok(/clearInterval\(tourRef\.current\.timer\)/.test(web), 'the tour clock is stop
 const native = read('src/components/ModelViewer.jsx');
 ok(/take the tour/.test(native) && /web browser/.test(native), 'the phone-app version says the tour is in the web browser');
 
-// the camera: the marker is centred and the whole floor stays in frame; no close-up; the rise goes straight up
-ok(/pan to the marker/.test(web) && /const d = \(d0 \* \(r0 \+ pan\)\) \/ r0/.test(web) && !/Math\.max\(s\.y \* 2\.3/.test(web), 'a stair step pans to the marker and keeps the floor in frame (no close-up)');
-ok(/type === 'rise'\) \{ clearLit\(\); act\(\{ type: 'floor', level: step\.to \}, \{ dur, focus: \{ level: step\.level, no: step\.stair \} \}\)/.test(web), 'the rise keeps the marker centred while it goes up to the next floor');
-ok(/data-testid', 'stair-tag'/.test(web) && /stairTag\(q\.no\)/.test(web), 'each stair marker has a "Stair N" tag');
+// the camera does not drift: no pan to the marker, no close-up; the floor stays solid during its stair step
+ok(!/focus/.test(web) && !/\bpan\b/.test(web.replace(/\/\/[^\n]*/g, '')) && !/recentre/.test(web), 'the viewer has no camera aimed at the marker: the building stays where the floor is framed');
+const glideBlock = web.slice(web.indexOf("step.type === 'glide'"), web.indexOf("step.type === 'rise'"));
+ok(!/type: 'kind'/.test(glideBlock) && !/STAIR_LABEL/.test(web), 'during a stair step nothing is lit and nothing else is dimmed: the current floor stays solid');
+const M = loadEsm('src/components/modelViewerMotion.js');
+let v = M.viewReducer(M.initialView(), { type: 'floor', level: 'FLOOR_1' });
+const tgt = M.targetsFor(v, ['FLOOR_1', 'FLOOR_2'], [0, 13]);
+ok(tgt.alpha[0] === 1 && tgt.dim === 0 && tgt.ghost === 0, 'a floor shown for its stair step is fully solid (alpha 1, no dimming, no see-through walls)');
+const rise = M.targetsFor(M.viewReducer(v, { type: 'floor', level: 'FLOOR_2' }), ['FLOOR_1', 'FLOOR_2'], [0, 13]);
+ok(rise.alpha[0] === 0 && rise.alpha[1] === 1, 'only at the rise does the floor being left fade, and the next one appear');
+ok(/placeStairTags/.test(web) && /tagsToShow\(tagItems\)/.test(web) && /stairTag\(q\.no\)/.test(web), 'each stair marker has a "Stair N" tag, chosen by tagsToShow');
 ok(/ex\.kind === 'stair' && ex\.stair_no != null && ex\.level_to != null \? stairCaption\(/.test(web), 'tapping the marker says where it goes and that its size is not read');
+
+// ONE TAG FOR EACH STAIR, however many floors its column climbs
+const items = [{ no: 1, slot: 0, alpha: 1 }, { no: 1, slot: 1, alpha: 1 }, { no: 2, slot: 2, alpha: 1 }, { no: 1, slot: 3, alpha: 1 }];
+const shown = T.tagsToShow(items);
+ok(shown.join() === 'true,false,true,false', 'a column of three shafts and one other stair: two tags, the lowest shaft of each');
+ok(T.tagsToShow([{ no: 1, slot: 0, alpha: 0 }, { no: 1, slot: 1, alpha: 0.9 }]).join() === 'false,true', 'when the lowest shaft is hidden the next visible one carries the tag');
+ok(T.tagsToShow([{ no: 1, slot: 0, alpha: 0.1 }]).join() === 'false' && T.tagsToShow([]).length === 0, 'a hidden stair has no tag');
+let oneEach = true;
+for (let mask = 0; mask < 64; mask++) {
+  const its = [0, 1, 2, 3, 4, 5].map((k) => ({ no: 1 + (k % 2), slot: k, alpha: mask & (1 << k) ? 1 : 0 }));
+  const sh = T.tagsToShow(its);
+  for (const n of [1, 2]) if (sh.filter((x, i) => x && its[i].no === n).length > 1) oneEach = false;
+  for (const n of [1, 2]) if (its.some((i) => i.no === n && i.alpha) && sh.filter((x, i) => x && its[i].no === n).length !== 1) oneEach = false;
+}
+ok(oneEach, 'for every mix of visible floors: exactly one tag for each visible stair id, never two');
+
+// THE CAMERA PATH: centred and the same size across a lift (a stair step does not move the camera at all)
+const A = { target: { x: 30, y: 105, z: -18 }, dist: 120 };
+const B = { target: { x: 30, y: 115, z: -18 }, dist: 120 };
+const along = (a, b, n = 40) => Array.from({ length: n + 1 }, (_, i) => { const p = M.easeInOut(i / n); return { target: { x: a.target.x + (b.target.x - a.target.x) * p, y: a.target.y + (b.target.y - a.target.y) * p, z: a.target.z + (b.target.z - a.target.z) * p }, dist: a.dist + (b.dist - a.dist) * p }; });
+ok(T.pathProblems(along(A, B), A, B).length === 0, 'the lift: every frame has the target on the line between the two floors, the same distance back');
+ok(T.pathProblems(along(A, { target: { x: 30, y: 115, z: -18 }, dist: 130 }), A, { target: { x: 30, y: 115, z: -18 }, dist: 130 }).length === 0, 'floors of slightly different size still pass (within 15%)');
+const panned = along(A, B).map((s) => ({ ...s, target: { ...s.target, x: s.target.x - 40, z: s.target.z + 20 } }));
+ok(T.pathProblems(panned, A, B).length > 0, 'CONTROL: the old pan to the marker (target 45 off a distance of 120) is caught');
+const shrunk = along(A, B).map((s) => ({ ...s, dist: s.dist * 1.5 }));
+ok(T.pathProblems(shrunk, A, B).length > 0, 'CONTROL: a camera that backs off 50% (the building shrinks) is caught');
+const still = Array.from({ length: 30 }, () => ({ target: A.target, dist: A.dist }));
+ok(T.pathProblems(still, A, A).length === 0, 'a stair step: the camera does not move, so the building stays exactly where the floor is framed');
+ok(T.framingOf([0, 10, 120, 0, 10, 0]).dist === 120 && T.framingOf([3, 4, 0, 0, 0, 0]).dist === 5, 'a camera reading becomes a framing');
 
 // the legend and the reasons say stairs in plain words
 ok(W.legendRows(new Map([['stair', '#804d1f']])).map((r) => r.label).join() === W.STAIR_LABEL && /Stairs/.test(W.STAIR_LABEL), 'a stair in the model has its own legend row');
