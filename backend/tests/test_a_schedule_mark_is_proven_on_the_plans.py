@@ -398,7 +398,11 @@ class Symbols(unittest.TestCase):
         plan = FakePage().tag("F2", 100, 200, "rect")
         f = {"DOOR SCHEDULE": {"tags": ["F2"], "kind": "door", "sheet": "A-402.00", "form": "panels_text",
                                "proof": True, "shapes": {"F2": "rect"}}}
-        got = O.floor_records(plan, f, None, "refused: no membership map")
+        O.LAYERLESS_COUNT_CONFIRMED = True              # the shipped default is on after the Baily eye check
+        try:
+            got = O.floor_records(plan, f, None, "refused: no membership map")
+        finally:
+            O.LAYERLESS_COUNT_CONFIRMED = True
         r = [r for r in got["records"]["DOOR SCHEDULE"] if r["tag"]][0]
         self.assertEqual((r["glyph_status"], r["placement"], r["count_confirmed"]), ("resolved", "refused", True))
         self.assertTrue(r["how"].startswith("count confirmed; placement not proven"))
@@ -409,6 +413,43 @@ class Symbols(unittest.TestCase):
             O.LAYERLESS_COUNT_CONFIRMED = True
         self.assertEqual((r2["glyph_status"], r2["count_confirmed"]), ("unread", False))
         self.assertIn("not confirmed", r2["how"])
+
+    def test_a_tag_printed_but_not_seen_as_a_symbol_refuses_the_count(self):
+        """Baily p15: S36 under a dimension string. 37 symbols read, 43 printed: a
+        short number is never shown as confirmed"""
+        f = {"DOOR SCHEDULE": {"tags": ["F2", "G3"], "kind": "door", "sheet": "A-402.00", "form": "panels_text",
+                               "proof": True, "shapes": {"F2": "rect", "G3": "rect"}}}
+        plan = FakePage().tag("F2", 100, 200, "rect").tag("F2", 200, 200, "rect").tag("G3", 300, 200, "rect")
+        got = O.floor_records(plan, f, None, "refused")
+        self.assertEqual(sorted(r["tag"] for r in got["records"]["DOOR SCHEDULE"] if r["tag"]), ["F2", "F2", "G3"])
+        self.assertEqual(got["count_refused"], [])
+        plan.word("F2", 400, 300)                       # printed, no outline round it
+        got = O.floor_records(plan, f, None, "refused")
+        self.assertEqual(sorted(r["tag"] for r in got["records"]["DOOR SCHEDULE"] if r["tag"]), ["G3"])
+        self.assertEqual(got["count_refused"], [{"tag": "F2", "printed_unseated": 1}])
+        self.assertIn("not counted", O._count_refused_health(got, "A-102.00", "filed")[0]["detail"])
+        plan = FakePage().tag("F2", 100, 200, "rect")
+        plan.word("S", 400, 300).word("36", 408, 300)   # a letter beside a number is not F2
+        self.assertEqual(O.floor_records(plan, f, None, "refused")["count_refused"], [])
+
+    def test_an_outline_round_other_text_does_not_account_for_a_printed_label(self):
+        """Baily p15 D36: the 'D' stood outside a closed outline that held only '36'"""
+        f = {"DOOR SCHEDULE": {"tags": ["D36"], "kind": "door", "sheet": "A-402.00", "form": "panels_text",
+                               "proof": True, "shapes": {"D36": "rect"}}}
+        plan = FakePage().tag("D36", 100, 200, "rect").tag("36", 300, 200, "rect")
+        plan.word("D", 288, 200)
+        got = O.floor_records(plan, f, None, "refused")
+        self.assertEqual(got["count_refused"], [{"tag": "D36", "printed_unseated": 1}])
+        self.assertEqual([r for r in got["records"]["DOOR SCHEDULE"] if r["tag"]], [])
+
+    def test_a_page_object_with_no_word_boxes_takes_the_layer_path_not_a_crash(self):
+        class Bare:                                     # a fake page: drawings and words only
+            drawings: list = []
+            words: list = []
+        f = {"WINDOW SCHEDULE": {"tags": ["W1"], "kind": "window", "sheet": "A", "form": "panels_text",
+                                 "proof": True, "shapes": {"W1": "hexagon"}}}
+        got = O.floor_records(Bare(), f, None, "refused")
+        self.assertNotIn("tag_symbols", got)
 
     def test_a_family_whose_marks_were_not_proven_counts_nothing_on_a_layerless_plan(self):
         plan = FakePage().tag("W1", 100, 100, "hexagon")

@@ -49,6 +49,7 @@ if (process.argv.includes('--help')) {
 
 const DIST = path.resolve(arg('dist', 'dist'));
 const PORT = Number(arg('port', 5810));
+const ONLY_ROUTE = arg('only', null);   // local debugging: run just the routes containing this text (CI passes nothing)
 const THEMES = arg('theme', 'both') === 'both' ? ['light', 'dark'] : [arg('theme', 'both')];
 
 // ── A GATE THAT CANNOT SEE ITS SUBJECT MUST SAY SO ───────────────────────────
@@ -209,7 +210,7 @@ const seen = { preflights: 0, refused: [] };
 // What the API answers depends on which route is mounting (the gate tablet
 // sees a different /auth/me; a filed route needs the filed by-project read).
 // Pages are driven strictly one at a time, so a single mutable cell is enough.
-const current = { me: null, filed: null };
+const current = { me: null, filed: null, pt: null };
 
 if (!fs.existsSync(path.join(DIST, 'index.html'))) {
   console.error(`✗ no index.html in ${DIST} — run: npx expo export --platform web --output-dir ${DIST}`);
@@ -241,6 +242,15 @@ const ROUTES = [
   // <Image> per plan — a thumbnail component that throws takes the whole list
   // with it, and every static gate here would still be green.
   '/projects/p1/files',
+  // TAKEOFF & MODEL: nothing else executes it, and its 3D viewer is the one
+  // screen that loads a library on demand (a dynamic import of three) and
+  // draws a canvas. The stub below answers the model, clash and plan-reading
+  // routes with scripts/fixtures/plan_tools.json (the SHIP contract shapes) so
+  // the READY branches mount; PLAN_TOOLS_MUST_SHOW is what the mount checks.
+  '/projects/p1/plan-tools',
+  // The other states: the clash pass could not run (reason shown, the stale item NOT shown) and the
+  // (the plan-settings route is no longer used by this screen)
+  '/projects/p1/plan-tools?pt=stale',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -482,6 +492,14 @@ const DOB_LOGS = DOB_546.dob_logs;
 const DOB_FRESHNESS = DOB_546.freshness;
 const DOB_SCREEN_MUST_SHOW = ['3A88489', '3A88492', 'NO ROOF PROTECTION', 'Complaints checked on DOB BIS'];
 
+const PLAN_TOOLS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools.json'), 'utf8'));
+const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model.glb'));
+const PLAN_TOOLS_MUST_SHOW = ['Takeoff & Model', 'Quantities', 'Download the Excel list of what to order.', '3D building',
+  'See the building floor by floor.', 'Problems to check', 'Places where pipes run through a steel brace or wall.',
+  'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 3', '1 to check', 'Duct D-1 meets Beam B-5',
+  'Ask the engineer', 'Details', 'What we could not check (1)',
+  'Update from drawings', 'Last updated Dec 3'];
+
 const PENDING_DELETION = {
   count: 4,
   items: [
@@ -582,6 +600,14 @@ function apiHandler(req, res) {
   // `.items` off it, gets undefined, and renders "Nothing pending deletion".
   // That mounts green while executing none of the retention branches.
   else if (url.includes('/api/projects/pending-deletion')) body = PENDING_DELETION;
+  // The Takeoff & Model reads, BEFORE the generic /api/projects match below.
+  else if (/\/plan-model3d\/(filed|post_co)\.glb(\?|$)/.test(url)) {
+    res.writeHead(200, { ...cors, 'Content-Type': 'model/gltf-binary' });
+    return res.end(PLAN_TOOLS_GLB);
+  }
+  else if (/\/plan-model3d(\?|$)/.test(url)) body = PLAN_TOOLS.model;
+  else if (/\/plan-clash(\?|$)/.test(url)) body = current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : PLAN_TOOLS.clash;
+  else if (/\/plan-glyphs\/status(\?|$)/.test(url)) body = PLAN_TOOLS.reading;
   else if (url.includes('/dob-freshness')) body = DOB_FRESHNESS;
   else if (url.match(/\/api\/projects\/p1\/dob-logs(\?|$)/)) body = DOB_LOGS;
   else if (url.match(/\/api\/projects\/p1(\?|$)/)) body = PROJECT;
@@ -629,6 +655,10 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       '--no-sandbox',
       `--host-resolver-rules=MAP ${API_HOST} 127.0.0.1:${API_PORT}`,
       '--ignore-certificate-errors',
+      // Takeoff & Model draws a WebGL canvas; a headless Chromium with no GPU needs the software rasteriser.
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+      '--ignore-gpu-blocklist',
     ],
   };
   if (process.env.CHROME) launch.executablePath = process.env.CHROME;
@@ -646,6 +676,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
     }, [JWT, JSON.stringify(USER), theme]);
 
     for (const route of ROUTES) {
+      if (ONLY_ROUTE && !route.includes(ONLY_ROUTE)) continue;
       const page = await ctx.newPage();
       const me = siteRoute(route) ? SITE_USER : USER;
       // Page-level init scripts run after the context one, so this overwrites
@@ -656,6 +687,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       // an empty editable day and the filed view is never executed.
       current.filed = (route.match(/[?&]filed=([a-z_]+)/) || [])[1] || null;
       current.me = me;
+      current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
       const errors = [];
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
       page.on('console', (m) => {
@@ -683,6 +715,41 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `compliance-546-${theme}.png`),
                                     fullPage: true });
+          }
+        }
+        if (route === '/projects/p1/plan-tools?pt=stale') {
+          await page.waitForTimeout(1200);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          if (!t.includes('Not ready yet: The last pass could not run the comparison')) errors.push('stale clash: the server reason was not shown on the Problems card');
+          if (t.includes('Old A')) errors.push('stale clash: an old item was shown although the status is not_ready');
+          if (t.includes('floor height') || t.includes('Floor height') || t.includes('square feet')) errors.push('the screen must not offer a floor height or square feet');
+        }
+        if (route === '/projects/p1/plan-tools') {
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Last updated'), null, { timeout: 20000 }).catch(() => null);
+          const seenText = await page.evaluate((want) => {
+            const body = document.body.innerText || '';
+            return { missing: want.filter((s) => !body.includes(s)), canvas: !!document.querySelector('[data-testid="model-canvas"]') };
+          }, PLAN_TOOLS_MUST_SHOW);
+          if (seenText.missing.length) errors.push(`Takeoff & Model did not show: ${seenText.missing.join(', ')}`);
+          // Nothing 3D loads until the person asks: no canvas on the first screen.
+          if (seenText.canvas) errors.push('Takeoff & Model: the 3D viewer loaded before anybody opened it');
+          await page.getByText('Details', { exact: true }).first().click();
+          await page.waitForTimeout(300);
+          const det = await page.evaluate(() => document.body.innerText || '');
+          if (!det.includes('How far they overlap')) errors.push('Takeoff & Model: Details did not open the numbers');
+          await page.getByText('3D building', { exact: true }).click();
+          // The viewer loads three on demand and draws a canvas: wait for it.
+          await page.waitForSelector('[data-testid="model-canvas"]', { timeout: 20000 }).catch(() => null);
+          const after = await page.evaluate(() => {
+            const body = document.body.innerText || '';
+            const c = document.querySelector('[data-testid="model-canvas"]');
+            return { canvas: !!c, nonBlank: !!(c && c.width > 0 && c.height > 0),
+                     buttons: ['Whole building', 'Floor 2', 'Start over', 'Drag to turn. Pinch to zoom.'].filter((s) => !body.includes(s)) };
+          });
+          if (!after.canvas) errors.push('Takeoff & Model: the 3D viewer drew no canvas after the 3D card was tapped (is WebGL available to this Chromium?)');
+          if (after.buttons.length) errors.push(`Takeoff & Model 3D did not show: ${after.buttons.join(', ')}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-${theme}.png`), fullPage: true });
           }
         }
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.

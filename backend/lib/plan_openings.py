@@ -99,6 +99,8 @@ OPENING_VERSION = 2
 #: where, is not proven). One flag so a later ruling can flip it: False makes the
 #: rows read "counted, not confirmed" and the takeoff must not total them.
 LAYERLESS_COUNT_CONFIRMED = True
+#: ON since the Baily 25-count eye check agreed on the final code (schedules_work/eyecheck.tsv,
+#: ship/out/schedules/eyecheck_baily.png).
 COUNT_CONFIRMED_NOTE = "count confirmed; placement not proven"
 
 #: a schedule of doors or windows, by its printed name
@@ -285,6 +287,17 @@ def _dist_to_box(x, y, b) -> float:
 #: a sheet title that says the sheet is a door/window schedule
 SCHEDULE_PAGE_TITLE = re.compile(
     r"(?i)(?:DOOR|WINDOW|FENESTRATION|OPENING)S?\b.*\bSCHEDULES?\b|\bSCHEDULES?\b.*(?:DOOR|WINDOW)")
+
+
+def _has_word_boxes(page) -> bool:
+    """True when the page can give its words as boxes (every plan_page.PlanPage
+    can). A page object that cannot has no tag symbols to read: it takes the
+    layer path as before, and never fails the whole sheet's openings."""
+    try:
+        page.directed_word_boxes
+        return True
+    except AttributeError:
+        return False
 
 
 def tag_symbols_of(page) -> Dict[str, Any]:
@@ -582,9 +595,38 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
                           "glyph_status": (ptal.RESOLVED if LAYERLESS_COUNT_CONFIRMED else ptal.UNREAD),
                           "placement": "refused", "count_confirmed": LAYERLESS_COUNT_CONFIRMED, "count_basis": "tag_symbol_ocr" if s.get("ocr") else "tag_symbol",
                           "how": how, "reason": f"{why}; {how}"})
+    # EVERY PRINTED LABEL IS ACCOUNTED FOR, or the count is refused: a tag drawn
+    # under a dimension string or half under another symbol is in the text layer
+    # but its outline is not read as one (Baily p15: S36 37 read, 43 printed;
+    # D36 9 read, 14 printed). Counting the ones that were read would put a
+    # short number on the sheet.
+    short: Dict[str, int] = {}
+    try:
+        from lib import plan_tag_symbols as pts
+        miss = pts.unseated_labels(page, got["symbols"], sorted(family_of))
+        for t, where in miss.items():
+            if any(recs_t.get("tag") == t for rs in recs.values() for recs_t in rs):
+                short[t] = len(where)
+    except Exception as e:                              # never silently count without the check
+        log.exception("layerless label cross-check failed: %r", e)
+        short = {t: -1 for rs in recs.values() for r_ in rs for t in [r_.get("tag")] if t}
+    refused: List[Dict[str, Any]] = []
+    if short:
+        for name in recs:
+            recs[name] = [r for r in recs[name] if r.get("tag") not in short]
+        refused = [{"tag": t, "printed_unseated": n} for t, n in sorted(short.items())]
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
-            "tag_symbols": True, "ocr_read": len(ocr["symbols"]), "ocr_unread": ocr["unread"],
+            "tag_symbols": True, "count_refused": refused,
+            "ocr_read": len(ocr["symbols"]), "ocr_unread": ocr["unread"],
             "ocr_other": sorted({o["text"] for o in ocr["other"] if o.get("text")})}
+
+
+def _count_refused_health(got, sheet, track) -> List[Dict[str, Any]]:
+    return [{"kind": "tag_count_refused", "sheet": sheet, "subject": c_["tag"], "track": track,
+             "detail": f"{c_['tag']} on {sheet} ({track} set): not counted - the text layer prints it "
+                       f"{c_['printed_unseated']} more time(s) than a tag symbol was read for (a tag "
+                       f"under a dimension or another symbol); a short count is not shown as confirmed"}
+            for c_ in got.get("count_refused") or []]
 
 
 # ── one floor ──────────────────────────────────────────────────────────────
@@ -609,7 +651,8 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
         # that tag's door. It is removal ink (removal_layer_tags) only.
         if k and o.get("points") and not is_removal_layer(o.get("layer")):
             objs.append(dict(o, kind=k))
-    if not objs and not any(IDEN_LAYER.search(d.get("layer") or "") for d in page.drawings):
+    if not objs and not any(IDEN_LAYER.search(d.get("layer") or "") for d in page.drawings) \
+            and _has_word_boxes(page):
         # A PDF WITH NO DOOR/WINDOW LAYERS (most offices'): the tag symbols
         # are read from the text and outlines (lib.plan_tag_symbols)
         return layerless_records(page, fams, family_of, units, unplaced_reason)
@@ -1026,6 +1069,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                         records=got["records"], question=None if mark == {} else q)
                 except Exception as e:
                     log.exception("openings %s removal layer not read: %r", sheet, e)
+                health += _count_refused_health(got, sheet, track)
                 for t in got["orphans"]:
                     health.append({"kind": "plan_tag_not_in_schedule", "sheet": sheet,
                                    "subject": t["text"], "track": track,
@@ -1092,6 +1136,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                      f"their tag symbols - this PDF draws no door/window layers. "
                                      f"{COUNT_CONFIRMED_NOTE}. An opening with no tag is not "
                                      f"seen, and no row is placed in an apartment"})
+        health += _count_refused_health(got, a_sheet, track)
         floor.update(legend=len(got["legend"]), untagged=got["untagged"],
                      orphans=[t["text"] for t in got["orphans"]])
         if got.get("ocr_read") or got.get("ocr_unread") or got.get("ocr_other"):

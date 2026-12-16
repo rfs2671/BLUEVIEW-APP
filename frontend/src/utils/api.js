@@ -2094,6 +2094,67 @@ export const upcomingAPI = {
 };
 
 /**
+ * Takeoff & Model (src/utils/planTools.js has the contract and the words).
+ * The model and clash routes are built by other lanes: a 404 from them means
+ * "not available yet", not a failure. The workbooks come back as blobs.
+ */
+export const planToolsAPI = {
+  model: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-model3d`);
+    return response.data;
+  },
+  // The model file, as bytes for the web viewer. `url` is the track's own
+  // (relative) address from the model answer.
+  modelFile: async (url, onProgress) => {
+    const response = await apiClient.get(url, {
+      responseType: 'arraybuffer',
+      timeout: 120000,
+      onDownloadProgress: onProgress,
+    });
+    return response.data;
+  },
+  clash: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-clash`);
+    return response.data;
+  },
+  // 'takeoff.xlsx' | 'takeoff.pdf' | 'plan-clash.xlsx' -> { blob, fileName }
+  workbook: async (projectId, name) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/${name}`, {
+      responseType: 'blob',
+      timeout: 120000,
+    });
+    // The file name is made here, not read from the response: a browser hides
+    // that response header from a cross-origin page unless the server exposes it.
+    const isPdf = name === 'takeoff.pdf';
+    const stem = name === 'plan-clash.xlsx' ? 'clash' : isPdf ? 'what_to_order' : name.replace(/\.xlsx$/, '');
+    const day = new Date().toISOString().slice(0, 10);
+    return { blob: response.data, fileName: `Levelog_${stem}_${day}.${isPdf ? 'pdf' : 'xlsx'}` };
+  },
+  // { floor_to_floor_in, confirmed_by, confirmed_at, history }. 404 = not deployed yet.
+  planSettings: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-settings`);
+    return response.data;
+  },
+  // inches (72..240) or null to clear; the server records who and when.
+  savePlanSettings: async (projectId, floorToFloorIn) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/plan-settings`,
+      { floor_to_floor_in: floorToFloorIn });
+    return response.data;
+  },
+  // Admins and "Same as admin" PMs: { running, last_written_at, rows, reindex_in_flight,
+  //   progress, last_result }
+  planReadingStatus: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-glyphs/status`);
+    return response.data;
+  },
+  // Starts the plan reading (about an hour). { started, reason? }
+  runPlanReading: async (projectId) => {
+    const response = await apiClient.post(`/api/projects/${projectId}/plan-glyphs/run`);
+    return response.data;
+  },
+};
+
+/**
  * Punch list: Project → Punch list (items from walkthroughs in WhatsApp).
  */
 export const punchAPI = {
