@@ -196,15 +196,332 @@ def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None) ->
     a room's."""
     boxes = page.directed_word_boxes if word_boxes is None else word_boxes
     out = []
+    seen = []
+    table = light_air_rows(boxes)
     for p in printed_areas(boxes):
         if p.kind != "room" or not p.name:
             continue
         if set(p.name.split()) & _NOT_A_ROOM:
             continue
+        cx, cy = p.at
+        if any(t.box[0] <= cx <= t.box[2] and t.box[1] <= cy <= t.box[3] for t in table):
+            continue                    # a row of the Light & Air table: read as one, below
+        seen.append(p)
         out.append({"scope": ROOM, "unit": None, "name": p.name, "printed": p.value,
                     "printed_text": p.text, "printed_box": [round(v, 1) for v in p.box],
                     "gross_printed": None, "gross_text": "", "computed": None,
                     "viewport": None, "why": why, "status": REFUSED, "diff_pct": None})
+    return out + stated_rooms(boxes, why, skip=seen, table=table)
+
+
+# ── the figures a plan prints as "126SF" and the Light & Air table ─────────
+#
+# MEASURED ON BAILY (852 E 176th), AR.pdf p14-19, 2026-12-16 (out/areas_baily/
+# measure.txt). Two shapes the readers above never saw, both architect's
+# statements and neither measured:
+#   a plan label   "BEDROOM #1" over "126SF" - the figure is ONE word, the
+#                  name has a "#1" in it;
+#   the table      "LIGHT & AIR CALCULATIONS": "APT 2B" heading, then one row
+#                  per room "BEDROOM #1 | 126 SF | 12.57 SF | ..." - the room's
+#                  area is the first figure after its name.
+# A layerless set has no room map, so a label cannot be placed in an
+# apartment; the table can name one (its heading). So a label is never
+# given an apartment: the table's row is, and the label is counted against it.
+
+_ATTACHED_SF = re.compile(r"^(\d[\d,]*)SF\.?$", re.I)
+#: a word of a room's name: "BEDROOM", "RM", "#1", "/"
+_LABEL_WORD = re.compile(r"^(?:[A-Z][A-Z.\-]+|#\d{1,2}|[/&])$")
+_APT_ID = re.compile(r"^[0-9]{0,2}[A-Z]{1,2}$|^[0-9]{1,3}$")
+#: words that sit in a name's line and are no part of the name
+_NOT_NAME_WORD = frozenset({"APT", "APARTMENT", "UNIT", "TYP", "TYP.", "SIM", "SIM.", "SQ", "FT", "SF", "AND", "OF"})
+#: A name is a room's only when one of its words is a room word. MEASURED:
+#: Legion's "OCCUPANCY LOAD FACTOR: 300SF x PERSON" box prints a figure in
+#: the same shape under a name that is no room - 17 false areas on one sheet
+#: before this. A name with none of these words is not read (never stated).
+_ROOM_WORDS = frozenset("""ROOM RM BEDROOM BATHROOM BATH KITCHEN KITCHENETTE LIVING LIVINGROOM DINING STUDIO
+OFFICE CORRIDOR HALL HALLWAY LOBBY VESTIBULE FOYER STAIR STAIRS STAIRWAY ELEVATOR ELEV LANDING CLOSET STORAGE
+LAUNDRY MECH MECHANICAL UTILITY REFUSE TRASH COMPACTOR BICYCLE BIKE PACKAGE MAILROOM SUPER GYM LOUNGE DEN
+PANTRY TOILET RESTROOM WC LIBRARY TERRACE BALCONY PORCH ENTRY ENTRANCE GARAGE""".split())
+_NOT_ROOM_WORDS = frozenset("OCCUPANCY OCCUPANT LOAD FACTOR PERSON TABLE TOTAL ALLOWED REQUIRED PROVIDED".split())
+
+
+def _is_room_name(name: str) -> bool:
+    words = {w.strip(".") for w in name.upper().split()}
+    return bool(words & _ROOM_WORDS) and not (words & _NOT_ROOM_WORDS)
+
+
+@dataclass
+class TableRow:
+    unit: Optional[str]         # "2B", from the "APT 2B" heading above the row
+    name: str                   # "BEDROOM #1"
+    value: float                # square feet
+    text: str                   # as printed: "BEDROOM #1 126 SF"
+    box: Tuple[float, float, float, float]      # the row's name .. figure
+    units: Tuple[str, ...] = ()  # every apartment the heading names ("APT 5A,6A,7A")
+
+
+def _heading_ids(word: str) -> List[str]:
+    """The apartments an "APT ..." heading names: "2B" -> [2B]; "5A,6A,7A" ->
+    [5A, 6A, 7A] (a typical floor's table; the set prints "5K,6K.7K" once).
+    [] when the word is not a list of apartment ids."""
+    parts = [x.lstrip("#") for x in re.split(r"[,.;/&]", word.upper()) if x.lstrip("#")]
+    return parts if parts and all(_APT_ID.match(x) for x in parts) else []
+
+
+def _lines(boxes: Sequence[tuple], h_tol: float = 0.4) -> List[List[tuple]]:
+    """Left-to-right words grouped into lines (a word joins the line whose
+    centre is within h_tol of its height), top to bottom."""
+    out: List[List[Any]] = []
+    for b in sorted((c for c in boxes if c[5] == "ltr"), key=lambda c: (c[2] + c[4]) / 2):
+        cy, hh = (b[2] + b[4]) / 2, b[4] - b[2]
+        for L in out:
+            if abs(L[0] - cy) <= h_tol * max(hh, 1e-6):
+                L[1].append(b)
+                break
+        else:
+            out.append([cy, [b]])
+    return [sorted(L[1], key=lambda c: c[1]) for L in out]
+
+
+def _label_name(ltr: Sequence[tuple], b: tuple, h: float) -> str:
+    """The room name over an attached "126SF" label: the run of name words on
+    the nearest line above, centred over the figure. "" when there is none
+    (a figure inside a sentence or a table cell has no such line)."""
+    cx = (b[1] + b[3]) / 2
+    cands = [c for c in ltr if b[2] - 1.8 * h <= c[4] <= b[2] + 0.2 * h
+             and c[3] > b[1] - 6 * h and c[1] < b[3] + 6 * h and c is not b]
+    if not cands:
+        return ""
+    yb = max(c[4] for c in cands)
+    line = sorted([c for c in cands if abs(c[4] - yb) < 0.5 * h], key=lambda c: c[1])
+    # the word the figure sits under, then outward while a space apart
+    anchor = [c for c in line if c[1] - 0.5 * h <= cx <= c[3] + 0.5 * h and _LABEL_WORD.match(c[0].upper())]
+    if not anchor:
+        return ""
+    i = line.index(anchor[0])
+    lo = hi = i
+    while lo > 0 and line[lo][1] - line[lo - 1][3] <= 0.8 * h and _LABEL_WORD.match(line[lo - 1][0].upper()):
+        lo -= 1
+    while hi + 1 < len(line) and line[hi + 1][1] - line[hi][3] <= 0.8 * h and _LABEL_WORD.match(line[hi + 1][0].upper()):
+        hi += 1
+    run = line[lo:hi + 1]
+    words = [c[0].upper() for c in run]
+    if not all(_LABEL_WORD.match(w) for w in words) or set(words) & _NOT_NAME_WORD:
+        return ""
+    if not any(re.match(r"^[A-Z]{2,}", w) for w in words):
+        return ""
+    return " ".join(words)
+
+
+def printed_room_labels(word_boxes: Sequence[tuple]) -> List[PrintedArea]:
+    """The room labels a plan prints with the figure as ONE word: "BEDROOM #1"
+    over "126SF". Nothing else: a figure with a word before it on its own
+    line is a note, and a name must stand on the line above, centred."""
+    ltr = [b for b in word_boxes if b[5] == "ltr"]
+    out: List[PrintedArea] = []
+    for b in ltr:
+        m = _ATTACHED_SF.match(b[0])
+        h = b[4] - b[2]
+        if not m or h <= 0:
+            continue
+        cy = (b[2] + b[4]) / 2
+        if any(abs((c[2] + c[4]) / 2 - cy) <= 0.4 * h and 0 <= b[1] - c[3] <= 1.2 * h
+               and _LABEL_WORD.match(c[0].upper()) for c in ltr if c is not b):
+            continue                                   # a word of a sentence right before it
+            # (a tag beside the label - "P2", "S 36" - is no word of a sentence)
+        name = _label_name(ltr, b, h)
+        if not name or set(name.split()) & _NOT_A_ROOM or not _is_room_name(name):
+            continue
+        out.append(PrintedArea("room", float(m.group(1).replace(",", "")),
+                               f"{name} {m.group(1)} SF", tuple(b[1:5]), name=name))
+    return out
+
+
+def light_air_rows(word_boxes: Sequence[tuple]) -> List[TableRow]:
+    """The rows of the Light & Air table: under a header line that reads
+    "Room ... Area ... Required ... Provided", an "APT <id>" heading, then a
+    row per room - its name, then its area "<n> SF" first. Only the words in
+    the header's column span are read (the plan's words sit beside the table),
+    and the table ends at a gap of 40 points."""
+    ltr = [b for b in word_boxes if b[5] == "ltr"]
+    out: List[TableRow] = []
+    for hl in _lines(ltr):
+        txt = [c[0] for c in hl]
+        if not ("Room" in txt and "Area" in txt and ("Required" in txt or "Provided" in txt)):
+            continue
+        hroom = next(c for c in hl if c[0] == "Room")[1]
+        x0 = hroom - 70
+        x1 = max(c[3] for c in hl) + 4
+        hy = max(c[4] for c in hl)
+        # only the table TITLED "LIGHT & AIR ...": Legion's sheet has a second table
+        # under the same column heads ("RECREATION WINDOW COMPLIANCE") whose rows
+        # are another room list
+        if not any({"LIGHT", "AIR", "&"} <= {c[0].upper() for c in tl} and hy - 70 <= max(c[4] for c in tl) < hy
+                   and tl[0][1] < x1 and tl[-1][3] > x0 for tl in _lines(ltr)):
+            continue
+        col = [c for c in ltr if c[1] >= x0 and c[3] <= x1 and c[2] > hy - 1]
+        unit: List[str] = []
+        last = hy
+        for ln in _lines(col):
+            y = max(c[4] for c in ln)
+            if y - last > 40:
+                break
+            words = [c[0] for c in ln]
+            if ("Room" in words and "Area" in words) or {"COMPLIANCE", "CALCULATIONS"} & {w.upper() for w in words}:
+                break                                   # the next table's header or title
+            # the heading starts the line at the table's left edge; plan words
+            # that share its band (the plan runs behind the table's columns)
+            # sit a gap away
+            ids = _heading_ids(words[1]) if len(words) >= 2 else []
+            if (ids and words[0].upper().rstrip(".") == "APT"
+                    and ln[0][1] < hroom - 8
+                    and (len(ln) == 2 or ln[2][1] - ln[1][3] > 2 * (ln[1][4] - ln[1][2]))):
+                unit, last = ids, y
+                continue
+            k = next((i for i in range(1, len(ln) - 1)
+                      if _NUM.match(words[i]) and words[i + 1].upper() == "SF"), None)
+            if k is None:
+                continue
+            name_w = [w.upper() for w in words[:k]]
+            if not all(_LABEL_WORD.match(w) for w in name_w) or not any(re.match(r"^[A-Z]{2,}", w) for w in name_w):
+                continue
+            name = " ".join(name_w)
+            if not _is_room_name(name):
+                continue
+            val = float(words[k].replace(",", ""))
+            out.append(TableRow(unit[0] if len(unit) == 1 else None, name, val, f"{name} {words[k]} SF",
+                                (ln[0][1], min(c[2] for c in ln), ln[k + 1][3], y), tuple(unit)))
+            last = y
+    return out
+
+
+def _stated_row(name, value, text, box, unit, why, status=REFUSED, stated_by=(), room_map="", **extra):
+    r = {"scope": ROOM, "unit": unit, "name": name, "printed": value,
+         "printed_text": text, "printed_box": [round(v, 1) for v in box],
+         "gross_printed": None, "gross_text": "", "computed": None,
+         "viewport": None, "why": why, "status": status, "diff_pct": None,
+         "stated_by": list(stated_by)}
+    r["why"] = f"{why} ({room_map})" if room_map else why
+    r.update(extra)
+    return r
+
+
+def _fmt(v: float) -> str:
+    return f"{v:g}"
+
+
+def stated_rooms(word_boxes: Sequence[tuple], why: str, skip: Sequence[PrintedArea] = (),
+                 table: Optional[Sequence[TableRow]] = None) -> List[Dict[str, Any]]:
+    """Room areas the drawing PRINTS as "126SF" labels and in its Light & Air
+    table, each one a row that is "stated, not checked" - never measured.
+    Pairing is by room name and figure, counted: a label is never placed in an
+    apartment (no room map here); the table's heading names the apartment.
+
+      table row + as many plan labels of its name and figure
+                  -> "stated twice, agree", one row per apartment the heading
+                     names (the architect's statement twice; not measured)
+      table row + fewer labels   -> stated once (the table): which apartment's
+                  label it is cannot be told
+      table row, no label of its figure
+                  -> stated once (the table), unless a label of the SAME NAME
+                  with another figure is unmatched: then REFUSED, both said
+      label, the table has no row of its name   -> stated once, floor level
+      label, the table has the name but not the figure -> REFUSED by name,
+                  both figures said and neither stated
+    `skip`: labels printed_areas already read."""
+    skip_boxes = [p.box for p in skip]
+    labels = [p for p in printed_room_labels(word_boxes)
+              if not any(abs(p.box[0] - s[0]) < 1 and abs(p.box[1] - s[1]) < 1 for s in skip_boxes)]
+    table = light_air_rows(word_boxes) if table is None else list(table)
+    if not labels and not table:
+        return []
+    TBL, PLAN = "Light & Air table", "plan label"
+    by_lab: Dict[tuple, List[PrintedArea]] = {}
+    for p in labels:
+        by_lab.setdefault((p.name, p.value), []).append(p)
+    by_tab: Dict[tuple, List[TableRow]] = {}
+    for t in table:
+        by_tab.setdefault((t.name, t.value), []).append(t)
+    tab_vals: Dict[str, List[TableRow]] = {}
+    for t in table:
+        tab_vals.setdefault(t.name, []).append(t)
+
+    def apts(t: TableRow) -> List[Optional[str]]:
+        return list(t.units) or [None]
+
+    def who(t: TableRow) -> str:
+        return "APT " + (",".join(t.units) if t.units else "?")
+
+    out: List[Dict[str, Any]] = []
+    lab_left: List[PrintedArea] = []         # labels whose figure no table row of the name has
+    tab_left: List[TableRow] = []            # table rows with no label of their figure
+    for k in sorted(set(by_lab) | set(by_tab)):
+        ls, ts = by_lab.get(k, []), by_tab.get(k, [])
+        name, val = k
+        if ls and ts:
+            if len(ls) >= len(ts):
+                for t in ts:
+                    for u in apts(t):
+                        out.append(_stated_row(
+                            name, val, t.text, t.box, u,
+                            "stated twice, agree: the plan's label and the Light & Air table print the "
+                            "same figure for this room. Both are the architect's statement; "
+                            "nothing here measures it",
+                            stated_by=(TBL, PLAN), plan_labels=len(ls)))
+                for p in ls[len(ts):]:
+                    out.append(_stated_row(
+                        name, val, p.text, p.box, None,
+                        "stated once, on the plan, for the floor: the table lists this room and "
+                        f"figure {len(ts)} time(s) and the plan prints it {len(ls)} times; "
+                        "no label is given an apartment. Not checked", stated_by=(PLAN,)))
+            else:
+                for t in ts:
+                    for u in apts(t):
+                        out.append(_stated_row(
+                            name, val, t.text, t.box, u,
+                            f"stated once, in the Light & Air table: {len(ls)} plan label(s) of this room "
+                            f"and figure read for {len(ts)} table rows, so none can be tied to this one. "
+                            "Not checked", stated_by=(TBL,), plan_labels=len(ls)))
+        else:
+            lab_left += ls
+            tab_left += ts
+    for name in sorted({p.name for p in lab_left} | {t.name for t in tab_left}):
+        L = [p for p in lab_left if p.name == name]
+        R = [t for t in tab_left if t.name == name]
+        in_table = name in tab_vals
+        tfigs = sorted({t.value for t in tab_vals.get(name, [])})
+        for p in L:
+            if not in_table:
+                out.append(_stated_row(
+                    name, p.value, p.text, p.box, None,
+                    "stated once, on the plan, for the floor: the Light & Air table has no row for "
+                    "this room name; no apartment is named. Not checked", stated_by=(PLAN,)))
+                continue
+            out.append(_stated_row(
+                name, None, f"{name}: plan label {_fmt(p.value)} SF", p.box, None,
+                f"REFUSED: the plan labels this {name} {_fmt(p.value)} SF but no row of the Light & Air "
+                f"table for {name} has that figure (the table has {', '.join(_fmt(v) for v in tfigs)}); "
+                "the plan cannot say whose it is. Neither figure is stated",
+                stated_by=(PLAN, TBL), stated_values={"plan_label": p.value, "table": tfigs}))
+        for t in R:
+            for u in apts(t):
+                if L:
+                    out.append(_stated_row(
+                        name, None, f"{name}: table {_fmt(t.value)} SF", t.box, u,
+                        f"REFUSED: the Light & Air table lists {name} in {who(t)} at {_fmt(t.value)} SF "
+                        f"but the plan's labels for it include "
+                        f"{', '.join(sorted({_fmt(p.value) for p in L}, key=float))} SF, matching no row; "
+                        "neither figure is stated",
+                        stated_by=(TBL, PLAN), stated_values={"table": t.value,
+                                                             "plan_label": sorted({p.value for p in L})}))
+                else:
+                    out.append(_stated_row(
+                        name, t.value, t.text, t.box, u,
+                        "stated once, in the Light & Air table: no plan label of this name and figure "
+                        "(a name over a one-word \"NNNSF\") was read. Not checked", stated_by=(TBL,), plan_labels=0))
+    if why:
+        for r in out:
+            r["why"] += f" [{why}]"
     return out
 
 
@@ -530,6 +847,11 @@ def area_rows(results: Iterable[Dict[str, Any]], page: Dict[str, Any], *,
                 "area_version": AREA_VERSION,
             },
         })
+        # a stated row (stated_rooms) says which statements it rests on: only
+        # those rows carry the keys, so every other row is what it was
+        for k in ("stated_by", "stated_values", "plan_labels"):
+            if k in r:
+                rows[-1]["payload"][k] = r[k]
     return rows
 
 
@@ -724,7 +1046,7 @@ def withheld_note(quote: str, records: Sequence[Dict[str, Any]]) -> str:
 
 __all__ = ["AREA_TOL", "RECORD_TYPE", "COLLECTION", "AREA_VERSION",
            "AGREES", "DISAGREES", "NO_PRINTED", "REFUSED", "APARTMENT", "ROOM",
-           "PrintedArea", "printed_areas", "wall_cells", "with_interior_walls",
+           "PrintedArea", "printed_areas", "printed_room_labels", "light_air_rows", "stated_rooms", "wall_cells", "with_interior_walls",
            "region_area_sf", "region_viewport", "verdict", "floor_areas", "area_rows",
            "is_area_subject", "is_area_record", "is_area_clause", "figures_in_clause",
            "render_area_evidence", "withheld_note", "join_thousands"]
