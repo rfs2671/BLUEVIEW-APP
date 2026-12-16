@@ -87903,10 +87903,11 @@ async def _takeoff_settings_inputs(project_id: str) -> dict:
             "schedules": schedules}
 
 
-async def _takeoff_for(project_id: str):
+async def _takeoff_for(project_id: str, queue: bool = True):
     """Everything both downloads share: the takeoff built from the stored rows
     (read only), the project name and the time. Each refused line is queued once
-    for the operator, as before."""
+    for the operator, as before. `queue=False` (the counts route) builds the same
+    takeoff and writes nothing."""
     from lib import plan_takeoff_export as _tx
     pid = str(project_id)
     records = await _glyph_evidence(pid, "", everything=True)
@@ -87935,6 +87936,8 @@ async def _takeoff_for(project_id: str):
                                       level_table_in=settings_in["level_table_in"],
                                       schedules=settings_in["schedules"])
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
+    if not queue:
+        return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
     company_id = (project or {}).get("company_id") or get_user_company_id(current_user)
     for ln in takeoff.refused:
         await _review_queue_takeoff(company_id, pid, trade=ln.trade,
@@ -87955,6 +87958,19 @@ def _takeoff_set(which: Optional[str]) -> Optional[str]:
     if w in ("latest", "owner", "owners"):
         return "latest"
     raise HTTPException(status_code=422, detail="set must be 'filed', 'latest' or left out for both")
+
+
+@api_router.get("/projects/{project_id}/takeoff-summary",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_takeoff_summary(project_id: str, current_user=Depends(get_project_admin_user)):
+    """What the takeoff downloads HOLD, as two numbers, so the screen never says "Ready" over a list
+    where nothing was checked. READ ONLY and derived from the same build as takeoff.xlsx / takeoff.pdf
+    (_takeoff_for with queue=False: no review-queue write). `checked`: items whose number is shown as
+    checked (the PDF's "Yes" rows). `not_checked`: the PDF's "Not checked (N)" count, the lines left
+    out of the totals. Same gate as the downloads: admin or PM/SM."""
+    from lib import plan_takeoff_plain as _pl
+    takeoff, _name, _now = await _takeoff_for(project_id, queue=False)
+    return _pl.summary(_pl.plain(takeoff, takeoff.height))
 
 
 @api_router.get("/projects/{project_id}/takeoff.xlsx",

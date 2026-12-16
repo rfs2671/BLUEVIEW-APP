@@ -348,6 +348,13 @@ ul { margin: 1mm 0 0 5mm; padding: 0; } li { margin: 0 0 0.4mm 0; }
 """
 
 
+def summary(p: Plain) -> dict:
+    """The two numbers the screen's Quantities card says, counted from the SAME Plain the PDF and the workbook's first
+    sheet are printed from: `checked` = rows whose number is shown as checked ("Yes"), `not_checked` = the PDF's
+    "Not checked (N)" total. Read only; nothing here is a new measurement."""
+    return {"checked": sum(1 for r in p.rows if r.checked), "not_checked": sum(n.count for n in p.not_checked)}
+
+
 def floor_label(f: str) -> str:
     return f"Floor {f}" if f.isdigit() else f
 

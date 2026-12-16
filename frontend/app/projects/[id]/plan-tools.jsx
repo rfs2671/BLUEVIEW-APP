@@ -27,7 +27,7 @@ import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
 import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
-  clashStatusLabel, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
+  clashStatusLabel, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
@@ -179,7 +179,7 @@ function Hero({ hero, onAction, colors, isDesktop }) {
 
 // One of the three results: what it is, its status in one pill, and (for the two that open) a plain "open" row.
 // The whole tile is the button for the two that open; Quantities carries its own two download buttons instead.
-function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, busyText, openWord, closeWord, children, colors }) {
+function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, busyText, openWord, closeWord, children, colors, detail }) {
   const opens = open !== undefined;
   const body = (
     <>
@@ -194,6 +194,7 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
         <StatusPill tone={card.tone} busy={busy}>{busy ? busyText : card.badge}</StatusPill>
         {note ? <Text style={[styles.tileNote, { color: colors.text.secondary }]}>{note}</Text> : null}
       </View>
+      {detail ? <CardDetails text={detail} colors={colors} about={title} /> : null}
       {children}
       {opens ? (
         <View style={[styles.openRow, { borderTopColor: colors.border.subtle }]}>
@@ -237,13 +238,16 @@ function OpenPanel({ title, icon, onClose, right, children, colors, wide }) {
 }
 
 // The server's own words behind a not-ready line, for the office. Shut until tapped.
-function CardDetails({ text, colors }) {
+// `about` says what the words belong to (it is read out with the button), and `label` is the visible words when the
+// toggle sits outside a card.
+function CardDetails({ text, colors, about, label }) {
   const [open, setOpen] = useState(false);
   if (!text) return null;
+  const shut = label || 'More detail';
   return (
     <View style={styles.cardDetails}>
-      <PlanButton title={open ? 'Hide detail' : 'More detail'} variant="plain" onPress={() => setOpen((o) => !o)}
-                  style={styles.detailsTap} />
+      <PlanButton title={open ? 'Hide detail' : shut} variant="plain" onPress={() => setOpen((o) => !o)}
+                  hint={`${open ? 'Hide' : 'More'} detail about ${about}`} style={styles.detailsTap} />
       {open ? (
         <Text selectable style={[styles.small, { color: colors.text.secondary }]}>{`For the office: ${text}`}</Text>
       ) : null}
@@ -421,6 +425,8 @@ export default function ProjectPlanToolsScreen() {
   const [readingPart, reloadReading] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.planReadingStatus(projectId) : null),
       [projectId, allowed]), isOnline);
+  const [summaryPart, reloadSummary] = usePart(
+    useCallback(async () => (allowed ? planToolsAPI.takeoffSummary(projectId) : null), [projectId, allowed]), isOnline);
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
   const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf');
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
@@ -435,9 +441,9 @@ export default function ProjectPlanToolsScreen() {
   }, [running, reloadReading]);
   const wasRunning = useRef(running);
   useEffect(() => {
-    if (wasRunning.current && !running) { reloadModel(); reloadClash(); }
+    if (wasRunning.current && !running) { reloadModel(); reloadClash(); reloadSummary(); }
     wasRunning.current = running;
-  }, [running, reloadModel, reloadClash]);
+  }, [running, reloadModel, reloadClash, reloadSummary]);
 
   // ── which drawings: the latest unless somebody switches; one set at a time ─
   const model = modelPart.data;
@@ -452,7 +458,8 @@ export default function ProjectPlanToolsScreen() {
 
   // ── the three cards ──────────────────────────────────────────────────────
   const reading = describePlanReading(readingPart.data);
-  const cardQ = quantitiesCard({ load: readingPart.loadState, reading });
+  const cardQ = quantitiesCard({ load: readingPart.loadState, reading,
+                                takeoff: { load: summaryPart.loadState, data: summaryPart.data } });
   const cardM = modelCard({ load: modelPart.loadState, model });
   const cardP = problemsCard({ load: clashPart.loadState, clash, set: activeSet });
   const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
@@ -555,6 +562,8 @@ export default function ProjectPlanToolsScreen() {
     : reading.running ? 'Ready after the reading is finished'
       : 'Ready after the drawings are read';
   const readyLine = hero.kind === 'ready' ? hero.title : null;
+  // The date is true either way; the green check is for a reading that gave something usable.
+  const readTone = readingTone({ quantities: cardQ, model: cardM, problems: cardP });
 
   return (
     <AnimatedBackground>
@@ -573,7 +582,7 @@ export default function ProjectPlanToolsScreen() {
                       : <Text style={[styles.jobName, text]}>This job</Text>}
                   <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
                 </View>
-                {readyLine ? <StatusPill tone="ready">{readyLine}</StatusPill> : null}
+                {readyLine ? <StatusPill tone={readTone}>{readyLine}</StatusPill> : null}
               </View>
             </GlassCard>
             {!isOnline ? (
@@ -586,7 +595,8 @@ export default function ProjectPlanToolsScreen() {
             {/* ── THE ONE NEXT STEP (until the drawings have been read) ───── */}
             {hero.kind !== 'ready' ? <Hero hero={hero} onAction={onHeroAction} colors={colors} isDesktop={isDesktop} /> : null}
             {runMessage ? <Text style={[styles.body2, styles.errLine, { color: colors.status.error }]}>{runMessage}</Text> : null}
-            {readingPart.loadState === 'ok' && reading.technical ? <CardDetails text={reading.technical} colors={colors} /> : null}
+            {readingPart.loadState === 'ok' && reading.technical
+              ? <CardDetails text={reading.technical} colors={colors} about="the last reading" label="More detail about the last reading" /> : null}
 
             {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
@@ -640,6 +650,7 @@ export default function ProjectPlanToolsScreen() {
                 title="3D building"
                 meaning="See the building floor by floor."
                 card={cardM}
+                detail={firstTime ? '' : cardM.detail}
                 note={dateNote(cardM)}
                 open={cardM.canOpen && modelPart.loadState === 'ok' ? openCard === '3d' : undefined}
                 openWord="Open the 3D building"
@@ -653,6 +664,7 @@ export default function ProjectPlanToolsScreen() {
                 title="Problems to check"
                 meaning="Places where pipes run through a steel brace or wall."
                 card={cardP}
+                detail={firstTime ? '' : cardP.detail}
                 note={dateNote(cardP)}
                 open={cardP.canOpen && clashPart.loadState === 'ok' ? openCard === 'problems' : undefined}
                 openWord="See the list"
@@ -661,8 +673,6 @@ export default function ProjectPlanToolsScreen() {
                 colors={colors}
               />
             </View>
-            {firstTime ? null : <CardDetails text={cardM.detail} colors={colors} />}
-            {firstTime ? null : <CardDetails text={cardP.detail} colors={colors} />}
 
             {/* ── the opened results ──────────────────────────────────────── */}
             {seen3d && cardM.canOpen ? (
@@ -760,7 +770,7 @@ const styles = StyleSheet.create({
   barTrack: { flex: 1, height: 14, borderRadius: 7, overflow: 'hidden' },
   barFill: { height: 14, borderRadius: 7 },
   pct: { fontSize: 20, fontWeight: '800', minWidth: 52, textAlign: 'right' },
-  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.lg, alignItems: 'stretch', marginBottom: spacing.md },
+  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.lg, alignItems: 'flex-start', marginBottom: spacing.md },
   tileSlot: { flexGrow: 1, flexBasis: 300, minWidth: 260 },
   tileBody: { flexGrow: 1, padding: spacing.lg, gap: spacing.md },
   tileHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
