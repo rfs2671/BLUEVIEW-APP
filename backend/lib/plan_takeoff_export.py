@@ -72,6 +72,9 @@ class Line(NamedTuple):
     check: str                  # the schedule's QTY cross-check, or the area check
     sentence: str               # what the gate was asked to bind
     reason: str = ""            # why it is not verified ("" on a verified line)
+    #: the figure is a floor of the true count: some tag symbols on its sheet were
+    #: not read (a layerless set read by OCR, count_basis "tag_symbol_ocr")
+    minimum: bool = False
 
 
 class Takeoff(NamedTuple):
@@ -140,7 +143,21 @@ def _set_phrase(label: str, sets: int) -> str:
     return f" per {label}" if sets > 1 and label else ""
 
 
-def _sentence(subject: str, n: int, thing: str, set_phrase: str) -> str:
+MINIMUM_CHECK = "at least this many: some tags on this floor could not be read"
+
+
+def _is_minimum(rows: Sequence[Dict[str, Any]]) -> bool:
+    """A count that rests on tag symbols read by OCR is a minimum: an unread
+    symbol is never counted, so the true number may be higher."""
+    return any(isinstance(r.get("payload"), dict)
+               and r["payload"].get("count_basis") == "tag_symbol_ocr" for r in rows)
+
+
+def _sentence(subject: str, n: int, thing: str, set_phrase: str, minimum: bool = False) -> str:
+    if minimum:
+        if not subject:
+            return f"There {'is' if n == 1 else 'are'} at least {n} {thing}{set_phrase}."
+        return f"{subject[0].upper()}{subject[1:]} has at least {n} {thing}{set_phrase}."
     if not subject:
         return f"There {'is' if n == 1 else 'are'} {n} {thing}{set_phrase}."
     return f"{subject[0].upper()}{subject[1:]} has {n} {thing}{set_phrase}."
@@ -336,12 +353,15 @@ class _Ctx(NamedTuple):
 def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
          check, sentence, why, intent="count") -> None:
     sheets, src = _source(rows, ctx.sources)
+    minimum = bool(n) and _is_minimum(rows)
+    if minimum:
+        check = f"{check}; {MINIMUM_CHECK}" if check else MINIMUM_CHECK
     if why is None:
         ok, bad = S.answer_is_grounded(sentence, ctx.records, intent=intent,
                                        sources=ctx.src_list)
         if ok:
             ctx.out.append(Line(trade, item, tag, scope, level, n, unit, set_label,
-                                sheets, src, check, sentence))
+                                sheets, src, check, sentence, "", minimum))
             return
         why = f"the plan check did not bind {', '.join(bad) or 'this figure'}"
     ctx.refused.append(Line(trade, item, tag, scope, level, None, unit, set_label,
@@ -398,8 +418,8 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                      scope=FLOOR, level=book.titles.get(k) or k, n=n, unit="ea",
                      set_label=label_of(on_k), rows=on_k,
                      check=_placement_note(on_k) if mech else "",
-                     sentence=_sentence(subject, n, _thing(fam, tag, n, opening), phrase)
-                     if n else "", why=why)
+                     sentence=_sentence(subject, n, _thing(fam, tag, n, opening), phrase,
+                                        _is_minimum(on_k)) if n else "", why=why)
             n = S._building_count(book, fam, [tag])
             located = len(S._resolved(fam, [tag]))
             if not n and not located and not fam.qty.get(tag) and not fam.why \
@@ -410,7 +430,8 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                  scope=BUILDING, level="", n=n, unit="ea", set_label=label_of(rows_t),
                  rows=rows_t,
                  check=_check_text(fam, [tag], located, ctx.readings.get(name)) if located else "",
-                 sentence=_sentence("", n, _thing(fam, tag, n, opening), phrase) if n else "",
+                 sentence=_sentence("", n, _thing(fam, tag, n, opening), phrase,
+                                    _is_minimum(rows_t)) if n else "",
                  why=why)
 
 

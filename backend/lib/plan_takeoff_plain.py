@@ -54,6 +54,10 @@ _STACK_ITEM = {
 FLOORS = ("1", "2", "3", "4", "Mezz", "Roof")
 
 
+AT_LEAST_WHY = "At least this many - some tags on the drawing could not be read"
+AT_LEAST_NAME = " (at least)"
+
+
 class Item(NamedTuple):
     set_key: str            # "filed" | "latest"
     trade: str              # plain trade name
@@ -63,9 +67,12 @@ class Item(NamedTuple):
     checked: bool
     why: str                # "" when checked
     floors: Tuple[Tuple[str, float], ...] = ()   # (floor, qty) the total is the sum of
+    minimum: bool = False   # "at least": some tags on the drawing could not be read
 
     @property
     def checked_text(self) -> str:
+        if self.minimum:
+            return AT_LEAST_WHY
         if self.checked:
             return "Yes"
         return self.why if self.why.startswith(("Not checked", "Not given")) else f"No - {self.why}"
@@ -223,15 +230,17 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 other += q
         name = item_name(item, tag)
         tname = TRADE_NAME.get(trade, trade)
+        mn = any(getattr(ln, "minimum", False) for ln in lns)
         if floors:
             tot = sum(floors.values())
             if building is not None and abs(building - tot) > 1e-6:
                 rows.append(Item(sk, tname, name, None, _unit(unit), False, "Not checked – floors and total disagree"))
                 continue
-            rows.append(Item(sk, tname, name, _r(tot), _unit(unit), True, "",
-                             tuple((f, _r(v)) for f, v in floors.items())))
+            rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r(tot), _unit(unit), not mn, "",
+                             tuple((f, _r(v)) for f, v in floors.items()), mn))
         else:
-            rows.append(Item(sk, tname, name, _r((building or 0.0) + other), _unit(unit), True, ""))
+            rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r((building or 0.0) + other),
+                             _unit(unit), not mn, "", (), mn))
     tr = takeoff.trades
     if tr is not None:
         wall: "OrderedDict[tuple, dict]" = OrderedDict()

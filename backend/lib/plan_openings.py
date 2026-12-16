@@ -588,7 +588,7 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
                f"no door/window layers, so the opening itself is not drawn separately)")
         if s.get("ocr"):
             how += (f"; its label is drawn as outlines, not text, and was read by OCR "
-                    f"('{s['ocr_read']}', two renders agreeing)")
+                    f"('{s['ocr_read']}', several renderings agreeing); some tags on the sheet may be unread, so this is a minimum")
         recs[fam].append({"label_at": (s["x"], s["y"]), "label_box": tuple(s["box"]),
                           "label_text": t, "symbol_at": (s["x"], s["y"]),
                           "symbol_bbox": tuple(s["box"]), "at_arch": None, "tag": t, "unit": None,
