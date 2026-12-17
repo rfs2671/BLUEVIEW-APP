@@ -72,6 +72,11 @@ class Line(NamedTuple):
     check: str                  # the schedule's QTY cross-check, or the area check
     sentence: str               # what the gate was asked to bind
     reason: str = ""            # why it is not verified ("" on a verified line)
+    #: a room area the drawing PRINTS that nothing measured (lib.plan_areas.stated_text):
+    #: how it is stated ("twice" | "plan" | "table" | "refused") and the figure, if one
+    #: is stated. Never in a total and never "checked".
+    stated: str = ""
+    stated_sf: Optional[float] = None
 
 
 class Takeoff(NamedTuple):
@@ -488,11 +493,18 @@ def _area_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
             why = "no area is printed for it on this sheet"
         else:
             why = f"not checked: {p.get('why') or 'no area can be measured'}"
+        stated = _areas.stated_text(r)
+        if stated is not None:
+            # the contractor's sentence leads; the engineer's reason is the detail
+            why = stated["sentence"] + (f" Detail: {stated['detail']}" if stated["detail"] else "")
         _put(ctx, trade=AREAS, item=name if not apt else "Apartment NET",
              tag=str(unit or name), scope="Apartment" if apt else "Room", level="",
              n=float(printed) if st == _areas.AGREES and printed else None, unit="sq ft",
              set_label=label, rows=[r], check=check, sentence=sentence, why=why,
              intent="attribute")
+        if stated is not None:
+            ctx.refused[-1] = ctx.refused[-1]._replace(
+                stated=stated["kind"], stated_sf=stated["figure"] if stated["kind"] != "refused" else None)
 
 
 def _legend_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
@@ -704,6 +716,16 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     ws.append([])
     ws.append([_pl.FOOTNOTE])
     ws.cell(row=ws.max_row, column=1).font = Font(size=9, color="444444")
+    for k in [k for k in _pl.SET_ORDER if any(q.set_key == k for q in p.printed) and only in (None, k)]:
+        ws.append([])
+        banner(ws, _pl.PRINTED_TITLE + (f" - {_pl.SET_NAME[k]}" if len(sets) > 1 else ""))
+        ws.append([_pl.PRINTED_INTRO])
+        head(ws, ["Room, and what the drawing prints", "Sheet"])
+        for q in p.printed:
+            if q.set_key == k:
+                ws.append([f"{_pl.printed_who(q)}, {q.name.title()}: {q.sentence}", q.sheets])
+                if q.kind == "refused":
+                    ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="8A1C1C")
     for col, w in zip("ABCD", (58, 14, 8, 40)):
         ws.column_dimensions[col].width = w
     ws.page_setup.orientation = "landscape"

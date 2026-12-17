@@ -92,10 +92,24 @@ class NotChecked(NamedTuple):
     kind: str = "gap"      # "gap": items left out of a total; "sf": the wall square feet line
 
 
+class PrintedRoom(NamedTuple):
+    """A room area the drawing PRINTS that nothing measured: never in a total,
+    never "checked" (lib.plan_areas.stated_text says how it is stated)."""
+    set_key: str
+    unit: str               # the apartment its table heading names, "" at floor level
+    name: str
+    kind: str               # twice | plan | table | refused
+    sentence: str           # what a contractor reads, with the printed figure
+    sheets: str
+    detail: str             # the engineer's reason; never leads a line
+    figure: Optional[float] = None
+
+
 class Plain(NamedTuple):
     rows: List[Item]
     not_checked: List[NotChecked]
     height: Optional[dict]
+    printed: Tuple[PrintedRoom, ...] = ()
 
     def floors_used(self) -> List[str]:
         used = {f for r in self.rows for f, _q in r.floors}
@@ -124,6 +138,8 @@ def _num(q):
 def short_reason(trade: str, reason: str) -> str:
     r = str(reason or "").lower()
     rules = (
+        (r"^not stated: the (plan|apartment table)", "the plan's labels and the apartment table print different areas for the same room"),
+        (r"^printed (on|in) the", "the printed room area was not measured"),
         (r"no wall-type tag|tag names no wall|leader reaches no wall", "the wall type is not marked on the drawing"),
         (r"scale was assumed|scale not verified|no verified scale|scale not recorded", "the drawing scale is not confirmed"),
         (r"registration|offset .* holds|best peak|margin", "the drawing sheets could not be lined up with each other"),
@@ -294,9 +310,19 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     sf_lines = [(which_set(l.track), l.item) for l in (tr.refused if tr is not None else []) if is_sf_refusal(l.reason)]
     for sk, item in sf_lines:
         sf_types[sk].add(item)
+    printed: List[PrintedRoom] = []
+    for l in takeoff.refused:
+        if getattr(l, "stated", ""):
+            sent, _, det = l.reason.partition(" Detail: ")
+            who = str(l.tag or "")
+            unit = who if who and who != l.item else ""
+            printed.append(PrintedRoom(which_set(l.set_label), unit, str(l.item or ""), l.stated, sent, l.sheets,
+                                       det, l.stated_sf))
     for sk, trade, reason in refused:
         if is_sf_refusal(reason):
             continue            # square-foot refusals are not walls left out of the length totals
+        if reason.startswith("Printed "):
+            continue            # a printed figure nothing measured: listed on its own, in no total
         nc[(sk, TRADE_NAME.get(trade, trade), short_reason(trade, reason))] += 1
     for sk in sf_types:
         if not any(r.set_key == sk and r.what == WALL_AREA_ITEM for r in rows):
@@ -308,7 +334,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         n = len(sf_types[sk])
         notc.append(NotChecked(sk, TRADE_NAME["Walls"], f"Wall square feet: {WALL_HEIGHT_WHY[0].lower() + WALL_HEIGHT_WHY[1:]} ({n} wall type{'s' if n != 1 else ''})", n, "sf"))
     notc.sort(key=lambda n: (rank[n.set_key], order.get(n.trade, 99), n.kind == "sf"))
-    return Plain(rows, notc, height)
+    printed.sort(key=lambda q: (rank[q.set_key], q.unit == "", q.unit, q.name, q.figure or 0.0))
+    return Plain(rows, notc, height, tuple(printed))
 
 
 # ── the page ───────────────────────────────────────────────────────────────
@@ -337,6 +364,15 @@ td.n, th.n { text-align: right; white-space: nowrap; }
 .pb { break-before: page; }
 ul { margin: 1mm 0 0 5mm; padding: 0; } li { margin: 0 0 0.4mm 0; }
 """
+
+
+PRINTED_TITLE = "Room areas printed on the drawings (not measured)"
+PRINTED_INTRO = ("These areas are printed on the drawings. Nobody measured them, and they are NOT in any "
+                 "total above. Where a plan label and the apartment table print the same figure it says so.")
+
+
+def printed_who(q: "PrintedRoom") -> str:
+    return f"Apartment {q.unit}" if q.unit else "Floor level"
 
 
 def floor_label(f: str) -> str:
@@ -433,6 +469,18 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
             if nit:
                 out.append(f"<p class='gap'>{e(nit[1])}</p>")
     out.append(f"<p class='small'>{e(FOOTNOTE)}</p>")
+    pk = [k for k in SET_ORDER if any(q.set_key == k for q in p.printed) and only in (None, k)]
+    if pk:
+        out.append(f"<h2>{e(PRINTED_TITLE)}</h2><p class='intro'>{e(PRINTED_INTRO)}</p>")
+        for k in pk:
+            out.append((f"<h3>{e(SET_NAME[k])}</h3>" if len(pk) > 1 else "")
+                       + "<table><tr><th>Apartment</th><th>Room</th><th>What the drawing prints</th><th>Sheet</th></tr>")
+            for q in p.printed:
+                if q.set_key == k:
+                    cls = "no" if q.kind == "refused" else ""
+                    out.append(f"<tr><td>{e(printed_who(q))}</td><td>{e(q.name.title())}</td>"
+                               f"<td class='{cls}'>{e(q.sentence)}</td><td>{e(q.sheets)}</td></tr>")
+            out.append("</table>")
     out.append("<h1 class='pb'>By floor</h1><p class='intro'>The same numbers, split by floor. The last column is the whole building.</p>")
     for k in sets:
         out.append((f"<h2>{e(SET_NAME[k])}</h2>" if len(sets) > 1 else "") + "<table><tr><th>Item</th>"

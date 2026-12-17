@@ -852,6 +852,9 @@ def area_rows(results: Iterable[Dict[str, Any]], page: Dict[str, Any], *,
         for k in ("stated_by", "stated_values", "plan_labels"):
             if k in r:
                 rows[-1]["payload"][k] = r[k]
+        if "stated_by" in r:
+            # the apartment its table heading names, beside the row's own unit
+            rows[-1]["payload"]["apartment"] = r.get("unit")
     return rows
 
 
@@ -981,6 +984,64 @@ def figures_in_clause(clause: str, records: Sequence[Dict[str, Any]],
     return allow - drop, drop
 
 
+def stated_kind(r: Dict[str, Any]) -> Optional[str]:
+    """How a stored area row is stated, when it is a printed figure nothing
+    measured: "twice" (plan label and apartment table agree), "plan", "table",
+    "refused" (label and table disagree), else None - a measured row, or one
+    refused for a reason of its own (its region, scale or room map)."""
+    p = _payload(r)
+    why, sb = str(p.get("why") or ""), list(p.get("stated_by") or [])
+    if p.get("scope") != ROOM or r.get("status") != REFUSED:
+        return None
+    if why.startswith("REFUSED"):
+        return "refused"
+    if sb == ["Light & Air table", "plan label"] and why.startswith("stated twice"):
+        return "twice"
+    if sb == ["plan label"]:
+        return "plan"
+    if sb == ["Light & Air table"]:
+        return "table"
+    if (not sb and p.get("computed_sf") is None and _figure(p.get("printed_sf"))
+            and re.search(r"room map|different frames", why)):
+        return "plan"            # the earlier reader's stated rows: a label with no room map to check it
+    return None
+
+
+def _figs(v) -> str:
+    vals = v if isinstance(v, (list, tuple)) else [v]
+    return ", ".join(f"{x:g}" for x in sorted({float(a) for a in vals if a is not None}))
+
+
+def stated_text(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What a contractor reads for a stated row: {"kind", "figure", "sentence",
+    "detail"} - the sentence says what is printed and where and that it is not
+    measured; `detail` is the engineer's reason, which never leads a line."""
+    kind = stated_kind(r)
+    if kind is None:
+        return None
+    p = _payload(r)
+    fig = _figure(p.get("printed_sf"))
+    sv = p.get("stated_values") or {}
+    if kind == "twice":
+        s = f"Printed on the drawing: {fig} SF (plan label and apartment table agree). Not measured."
+    elif kind == "plan":
+        s = f"Printed on the plan: {fig} SF. Not measured."
+    elif kind == "table":
+        s = f"Printed in the apartment table: {fig} SF. Not measured."
+    else:
+        sb = list(p.get("stated_by") or [])
+        if sb[:1] == ["plan label"]:
+            s = (f"Not stated: the plan labels this room {_figs(sv.get('plan_label'))} SF, but the apartment "
+                 f"table gives {_figs(sv.get('table'))} SF for a room of this name. Neither figure is used.")
+        else:
+            u = r.get("unit")
+            s = (f"Not stated: the apartment table gives {('APT ' + str(u) + ' ') if u else ''}"
+                 f"{_figs(sv.get('table'))} SF, but the plan's labels for this room say "
+                 f"{_figs(sv.get('plan_label'))} SF. Neither figure is used.")
+    return {"kind": kind, "figure": float(fig.replace(",", "")) if fig else None,
+            "sentence": s, "detail": str(p.get("why") or "")}
+
+
 def render_area_evidence(records: Sequence[Dict[str, Any]]) -> str:
     """The area rows as the model is shown them: per apartment and room, what
     is printed, what the region measures, and which figure may be stated."""
@@ -1049,4 +1110,4 @@ __all__ = ["AREA_TOL", "RECORD_TYPE", "COLLECTION", "AREA_VERSION",
            "PrintedArea", "printed_areas", "printed_room_labels", "light_air_rows", "stated_rooms", "wall_cells", "with_interior_walls",
            "region_area_sf", "region_viewport", "verdict", "floor_areas", "area_rows",
            "is_area_subject", "is_area_record", "is_area_clause", "figures_in_clause",
-           "render_area_evidence", "withheld_note", "join_thousands"]
+           "render_area_evidence", "withheld_note", "stated_kind", "stated_text", "join_thousands"]
