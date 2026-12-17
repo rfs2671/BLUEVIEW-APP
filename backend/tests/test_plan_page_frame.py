@@ -175,3 +175,71 @@ class TheFrameShiftSitsOnTopOfTheWordsCache(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AScheduledTagWithNoSymbolReadIsRefusedNotCountedAsZero(unittest.TestCase):
+    """Baily p16/p17 print four pill-shaped G2 door tags; no symbol was read, so G2 had no record and was
+    never checked: the floor said "count confirmed" with G2 at 0."""
+
+    def _plan(self):
+        from tests.test_a_schedule_mark_is_proven_on_the_plans import FakePage
+        plan = FakePage().tag("F2", 100, 200, "rect")
+        for i in range(4):
+            plan.word("G2", 100 + 90 * i, 300)            # printed 4 times, no outline read round any
+        return plan
+
+    def test_zero_symbols_for_a_printed_scheduled_tag_is_refused_with_both_numbers(self):
+        from lib import plan_openings as O
+        f = {"DOOR SCHEDULE": {"tags": ["F2", "G2"], "kind": "door", "sheet": "A-402.00", "form": "panels_text",
+                               "proof": True, "shapes": {"F2": "rect", "G2": "rect"}}}
+        got = O.floor_records(self._plan(), f, None, "refused")
+        self.assertEqual(got["count_refused"], [{"tag": "G2", "printed_unseated": 4}])
+        self.assertEqual([r["tag"] for r in got["records"]["DOOR SCHEDULE"]], ["F2"])
+        text = O._count_refused_health(got, "A-103.00", "filed")[0]["detail"]
+        self.assertIn("0 tag symbol(s) read", text)
+        self.assertIn("4 printed outside tables", text)
+
+    def test_the_floors_confirmed_wording_is_withheld_for_the_refused_tag(self):
+        from lib import plan_openings as O
+        src = open(O.__file__, encoding="utf-8").read()
+        self.assertIn("Count confirmed ONLY for the tags not refused", src)
+
+
+class ARoomNameAboveItsAreaIsTheWholePrintedLabel(unittest.TestCase):
+    """Legion A-100/A-101 print the name on the line above the figure: it is stored whole or the row is
+    refused by name, never cut ("ROOM 19.88" for "REFUSE ROOM (SEE DET.B A-101)")."""
+
+    @staticmethod
+    def _label(name, fig, cx=300.0, y=100.0, h=8.0):
+        out, words = [], name.split()
+        w = [4.6 * len(t) for t in words]
+        total = sum(w) + 3.0 * (len(words) - 1)
+        x = cx - total / 2
+        for t, wd in zip(words, w):
+            out.append((t, x, y, x + wd, y + h, "ltr"))
+            x += wd + 3.0
+        fy = y + h + 3.0
+        out.append((fig, cx - 10, fy, cx + 6, fy + h, "ltr"))
+        out.append(("SF", cx + 9, fy, cx + 17, fy + h, "ltr"))
+        return out
+
+    def _names(self, name, fig="19.88"):
+        from lib import plan_areas as A
+        return [(p.name, p.value, p.unread) for p in A.printed_areas(self._label(name, fig)) if p.kind == "room"]
+
+    def test_the_legion_labels_are_stored_whole(self):
+        for printed in ["REFUSE ROOM (SEE DET.B A-101)", "INDOOR RECREATION AREA#1", "PARKING ATTENDANT BOOTH",
+                        "ELECTRIC METERS ROOM", "EL. HWH ROOM", "BEDROOM #1", "BEDROOM #3", "STAIRCASE A"]:
+            got = self._names(printed)
+            self.assertEqual(got, [(printed, 19.88, "")], printed)
+
+    def test_a_label_that_runs_into_a_dimension_is_refused_by_name_not_cut(self):
+        from lib import plan_areas as A
+        words = self._label("REFUSE ROOM", "19.88")
+        words.append(("5'-8\"", 300 + 24, 100.0, 300 + 44, 108.0, "ltr"))     # a dimension a word space after the label
+        (p,) = [p for p in A.printed_areas(words) if p.kind == "room"]
+        self.assertEqual(p.name, "")
+        self.assertIn("not read whole", p.unread)
+        rows = A.stated_only(type("P", (), {"directed_word_boxes": words})(), "no room map")
+        self.assertEqual([(r["name"], r["status"]) for r in rows], [("(label not read whole)", "refused")])
+        self.assertIn("not read whole", rows[0]["why"])
