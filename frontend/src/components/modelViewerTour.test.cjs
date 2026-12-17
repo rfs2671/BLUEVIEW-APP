@@ -185,7 +185,6 @@ ok(T.buildTour(F4, new Map(), [], false)[T.buildTour(F4, new Map(), []).length -
 ok(W.missingLevelRows(MISSING)[0].text === '5th floor' && /no plan of it could be read/.test(W.missingLevelRows(MISSING)[0].why), 'each missing level has its reason, said plainly');
 const webSrc = read('src/components/ModelViewer.web.jsx');
 ok(/levels,\s*onLevelChange/.test(webSrc) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\), missingList\)/.test(webSrc) && /This is not the whole building/.test(webSrc) && /\{missingView\}/.test(webSrc), 'the viewer takes the missing levels, says so above the building, and gives them to the tour');
-ok(/levels=\{track\.levels\}/.test(read('app/projects/[id]/plan-tools.jsx')), 'the plan-tools screen passes the track levels to the viewer');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

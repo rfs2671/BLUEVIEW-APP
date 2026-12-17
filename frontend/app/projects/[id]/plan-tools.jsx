@@ -395,7 +395,6 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
         fileName={`levelog_${track.track}_3d.glb`}
         height={isDesktop ? 600 : 380}
         refused={track.refused}
-        levels={track.levels}
         onFail={() => setFailed(true)}
       />
       {Platform.OS === 'web' && failed ? <PlanButton title="Try again" disabled={!online} onPress={onRetry} /> : null}
