@@ -564,3 +564,19 @@ def test_the_red_line_says_what_was_left_out_with_the_item_word():
     lines = [PL.not_in_totals(p, n.set_key, n.trade)[1] for n in p.not_checked if n.kind == "gap"]
     assert any("3 doors or windows \u2013 no symbol was found on the drawing" in l for l in lines)
     assert not any(" x " in l for l in lines)
+
+
+def test_the_summary_counts_are_the_pdfs_own_numbers():
+    """GET .../takeoff-summary (the Quantities card's "Ready: N items checked, M could not be checked") is counted from
+    the same Plain as the PDF: its "checked" rows and its "Not checked (N)" total."""
+    p = PL.plain(_takeoff(), HEIGHT)
+    s = PL.summary(p)
+    assert s["checked"] == sum(1 for r in p.rows if r.checked) and s["checked"] > 0
+    page = PL.html(p, project_name="588 Boyland", generated="2026-12-15")
+    assert f"Not checked ({s['not_checked']})" in page
+
+
+def test_a_takeoff_where_everything_was_refused_says_nothing_checked():
+    """Nothing placed, nothing checked: the card must not be able to say Ready."""
+    empty = X.build([], [], {}, [], light_rows=[], wall_rows=[], stack_rows=[], structure_rows=[])
+    assert PL.summary(PL.plain(empty, None))["checked"] == 0

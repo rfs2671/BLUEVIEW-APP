@@ -2117,6 +2117,11 @@ export const planToolsAPI = {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-clash`);
     return response.data;
   },
+  // { checked, not_checked }: what the takeoff list holds (items checked / lines that could not be).
+  takeoffSummary: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/takeoff-summary`);
+    return response.data;
+  },
   // 'takeoff.xlsx' | 'takeoff.pdf' | 'plan-clash.xlsx' -> { blob, fileName }
   workbook: async (projectId, name) => {
     const response = await apiClient.get(`/api/projects/${projectId}/${name}`, {

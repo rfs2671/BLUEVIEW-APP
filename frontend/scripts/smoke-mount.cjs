@@ -255,6 +255,9 @@ const ROUTES = [
   '/projects/p1/plan-tools?pt=unread',
   '/projects/p1/plan-tools?pt=reading',
   '/projects/p1/plan-tools?pt=failed',
+  // A reading that finished and found nothing usable (the 3846 Bailey shape): every takeoff line refused, no level marks,
+  // no steel walls. Every sentence on the screen must be TRUE of that: nothing says Ready, nothing blames the drawings.
+  '/projects/p1/plan-tools?pt=baily',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -502,7 +505,7 @@ const PLAN_TOOLS_MUST_SHOW = ['Smoke Site', 'Takeoff & Model', 'Quantities', 'Do
   'See the building floor by floor.', 'Problems to check', 'Places where pipes run through a steel brace or wall.',
   'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
-  'Read the drawings again', 'Drawings read on Dec 3'];
+  'Read the drawings again', 'Drawings read on Dec 3', 'Ready: 12 items checked, 40 could not be checked'];
 // The not-read / reading / failed states: the words the first screen must carry, and words it must never carry.
 const PLAN_TOOLS_STATES = {
   unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take an hour or two', 'Waiting for the drawings to be read',
@@ -510,6 +513,12 @@ const PLAN_TOOLS_STATES = {
   reading: ['Reading the drawings now', '12 of 35 sheets read. About 20 minutes left.', 'leave this screen and come back'],
   failed: ['The last reading did not finish', 'Try again', 'tell the LeveLog office'],
 };
+// The Bailey state: said, and never said.
+const PLAN_TOOLS_BAILY = ['Nothing could be checked yet. The list shows each item and why.',
+  'Not ready yet: The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.',
+  'Not ready yet: No steel walls or braces were found on the drawings, so there is nothing to check the pipes against yet.',
+  'Drawings read on Dec 3'];
+const PLAN_TOOLS_BAILY_NEVER = /Ready: |The drawings do not print|could not finish the problem check/;
 const PLAN_TOOLS_NEVER = /\b(rows?|stored|clash list|computed|glyph|registration|track|post_co|basis)\b/i;
 
 const PENDING_DELETION = {
@@ -617,9 +626,10 @@ function apiHandler(req, res) {
     res.writeHead(200, { ...cors, 'Content-Type': 'model/gltf-binary' });
     return res.end(PLAN_TOOLS_GLB);
   }
-  else if (/\/plan-model3d(\?|$)/.test(url)) body = ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
+  else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
+  else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
   else if (/\/plan-clash(\?|$)/.test(url)) {
-    body = ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.clash_unread
+    body = current.pt === 'baily' ? PLAN_TOOLS.clash_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.clash_unread
       : current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : PLAN_TOOLS.clash;
   }
   else if (/\/plan-glyphs\/status(\?|$)/.test(url)) {
@@ -737,10 +747,25 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
           const t = await page.evaluate(() => document.body.innerText || '');
-          if (!t.includes('Not ready yet: The last reading could not finish the problem check.')) errors.push('stale clash: the plain reason was not shown on the Problems card');
+          if (!t.includes('Not ready yet: The problem check could not be run on the last reading, although the drawings were read.')) errors.push('stale clash: the plain reason was not shown on the Problems card');
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`stale clash: jargon on the screen: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (t.includes('Old A')) errors.push('stale clash: an old item was shown although the status is not_ready');
           if (t.includes('floor height') || t.includes('Floor height') || t.includes('square feet')) errors.push('the screen must not offer a floor height or square feet');
+        }
+        if (route === '/projects/p1/plan-tools?pt=baily') {
+          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), PLAN_TOOLS_BAILY[1], { timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(800);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          const lacking = PLAN_TOOLS_BAILY.filter((w) => !t.includes(w));
+          if (lacking.length) errors.push(`Takeoff & Model (baily) did not show: ${lacking.join(' | ')}`);
+          if (PLAN_TOOLS_BAILY_NEVER.test(t)) errors.push(`Takeoff & Model (baily) says something untrue: ${(t.match(PLAN_TOOLS_BAILY_NEVER) || [])[0]}`);
+          if (PLAN_TOOLS_NEVER.test(t)) errors.push(`Takeoff & Model (baily) shows jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          // Each card owns its toggle: none of the "More detail" links is a loose sibling of the card row.
+          const loose = await page.evaluate(() => [...document.querySelectorAll('[role="button"]')].filter((b) => /More detail/.test(b.getAttribute('aria-label') || '') && !/about /.test(b.getAttribute('aria-label') || '')).length);
+          if (loose) errors.push(`Takeoff & Model (baily): ${loose} detail link(s) say nothing about what they open`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-baily-${theme}.png`), fullPage: true });
+          }
         }
         const ptState = (route.match(/plan-tools\?pt=(unread|reading|failed)$/) || [])[1];
         if (ptState) {
