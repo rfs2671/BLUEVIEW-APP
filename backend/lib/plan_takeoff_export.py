@@ -525,7 +525,7 @@ def _area_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
              intent="attribute")
         if stated is not None:
             ctx.refused[-1] = ctx.refused[-1]._replace(
-                stated=stated["kind"], stated_sf=stated["figure"] if stated["kind"] != "refused" else None)
+                stated=stated["kind"], stated_sf=stated["figure"] if stated["kind"] not in ("refused", "unread") else None)
 
 
 def _legend_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
@@ -745,7 +745,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
         for q in p.printed:
             if q.set_key == k:
                 ws.append([f"{_pl.printed_who(q)}, {q.name.title()}: {q.sentence}", q.sheets])
-                if q.kind == "refused":
+                if q.kind in ("refused", "unread"):
                     ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="8A1C1C")
     for col, w in zip("ABCD", (58, 14, 8, 40)):
         ws.column_dimensions[col].width = w

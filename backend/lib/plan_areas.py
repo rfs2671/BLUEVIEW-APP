@@ -203,6 +203,9 @@ def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None) ->
     seen = []
     table = light_air_rows(boxes)
     for p in printed_areas(boxes):
+        cx0, cy0 = p.at
+        if any(t.box[0] <= cx0 <= t.box[2] and t.box[1] <= cy0 <= t.box[3] for t in table):
+            continue                    # a row of the Light & Air table: read as one, below
         if p.kind == "room" and p.unread:
             out.append({"scope": ROOM, "unit": None, "name": "(label not read whole)", "printed": p.value,
                         "printed_text": p.text, "printed_box": [round(v, 1) for v in p.box],
@@ -293,7 +296,7 @@ def _lines(boxes: Sequence[tuple], h_tol: float = 0.4) -> List[List[tuple]]:
     return [sorted(L[1], key=lambda c: c[1]) for L in out]
 
 
-def _label_name(ltr: Sequence[tuple], b: tuple, h: float) -> str:
+def _label_name(ltr: Sequence[tuple], b: tuple, h: float):
     """The room name over an attached "126SF" label: the run of name words on
     the nearest line above, centred over the figure. "" when there is none
     (a figure inside a sentence or a table cell has no such line)."""
@@ -320,6 +323,14 @@ def _label_name(ltr: Sequence[tuple], b: tuple, h: float) -> str:
         return ""
     if not any(re.match(r"^[A-Z]{2,}", w) for w in words):
         return ""
+    # THE SAME RULE AS _name_above: a printed dimension joined to the name's line
+    # means the label is not told apart from the drawing round it - refused by
+    # name, never stored under a name cut short
+    near = [c for c in ltr if abs(c[4] - yb) < 0.5 * h and c not in run and c is not b
+            and (0 <= c[1] - run[-1][3] <= h or 0 <= run[0][1] - c[3] <= h
+                 or (c[1] < run[-1][3] and c[3] > run[0][1]))]
+    if any(_DIM_WORD.match(c[0]) for c in near):
+        return ("", "the label above the figure runs into a printed dimension, so its name is not read whole")
     return " ".join(words)
 
 
@@ -340,6 +351,10 @@ def printed_room_labels(word_boxes: Sequence[tuple]) -> List[PrintedArea]:
             continue                                   # a word of a sentence right before it
             # (a tag beside the label - "P2", "S 36" - is no word of a sentence)
         name = _label_name(ltr, b, h)
+        if isinstance(name, tuple):
+            out.append(PrintedArea("room", float(m.group(1).replace(",", "")), f"{m.group(1)} SF",
+                                   tuple(b[1:5]), name="", unread=name[1]))
+            continue
         if not name or set(name.split()) & _NOT_A_ROOM or not _is_room_name(name):
             continue
         out.append(PrintedArea("room", float(m.group(1).replace(",", "")),
@@ -440,10 +455,12 @@ def stated_rooms(word_boxes: Sequence[tuple], why: str, skip: Sequence[PrintedAr
                   both figures said and neither stated
     `skip`: labels printed_areas already read."""
     skip_boxes = [p.box for p in skip]
-    labels = [p for p in printed_room_labels(word_boxes)
-              if not any(abs(p.box[0] - s[0]) < 1 and abs(p.box[1] - s[1]) < 1 for s in skip_boxes)]
+    allab = [p for p in printed_room_labels(word_boxes)
+             if not any(abs(p.box[0] - s[0]) < 1 and abs(p.box[1] - s[1]) < 1 for s in skip_boxes)]
+    labels = [p for p in allab if not p.unread]
+    unread = [p for p in allab if p.unread]
     table = light_air_rows(word_boxes) if table is None else list(table)
-    if not labels and not table:
+    if not labels and not table and not unread:
         return []
     TBL, PLAN = "Light & Air table", "plan label"
     by_lab: Dict[tuple, List[PrintedArea]] = {}
@@ -529,6 +546,9 @@ def stated_rooms(word_boxes: Sequence[tuple], why: str, skip: Sequence[PrintedAr
                         name, t.value, t.text, t.box, u,
                         "stated once, in the Light & Air table: no plan label of this name and figure "
                         "(a name over a one-word \"NNNSF\") was read. Not checked", stated_by=(TBL,), plan_labels=0))
+    for p in unread:
+        out.append(_stated_row("(label not read whole)", p.value, p.text, p.box, None,
+                               f"{p.unread}. Not checked", stated_by=(PLAN,)))
     if why:
         for r in out:
             r["why"] += f" [{why}]"
@@ -1030,6 +1050,8 @@ def stated_kind(r: Dict[str, Any]) -> Optional[str]:
     why, sb = str(p.get("why") or ""), list(p.get("stated_by") or [])
     if p.get("scope") != ROOM or r.get("status") != REFUSED:
         return None
+    if p.get("name") == "(label not read whole)":
+        return "unread"
     if why.startswith("REFUSED"):
         return "refused"
     if sb == ["Light & Air table", "plan label"] and why.startswith("stated twice"):
@@ -1059,7 +1081,10 @@ def stated_text(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     p = _payload(r)
     fig = _figure(p.get("printed_sf"))
     sv = p.get("stated_values") or {}
-    if kind == "twice":
+    if kind == "unread":
+        s = (f"Not stated: a figure of {fig} SF is printed here, but the room name above it could not be "
+             "read whole. Not measured.")
+    elif kind == "twice":
         s = f"Printed on the drawing: {fig} SF (plan label and apartment table agree). Not measured."
     elif kind == "plan":
         s = f"Printed on the plan: {fig} SF. Not measured."

@@ -167,3 +167,12 @@ def test_a_second_table_under_the_same_column_heads_is_not_the_light_and_air_tab
 def test_a_name_that_is_no_room_is_never_a_room_area():
     """Legion: "OCCUPANCY LOAD FACTOR: 300SF x PERSON" is a figure in the label's shape."""
     assert _rows(_label("OCCUPANCY LOAD", "300SF", 300, 300)) == []
+
+
+def test_a_label_whose_name_line_runs_into_a_dimension_is_refused_by_name_not_cut_short():
+    """Same rule as _name_above (#1088): never a shortened name."""
+    boxes = _label("STAIRS", "53SF", 300, 300) + _words("17'-4\"", 262, 300)
+    got = _rows(boxes)
+    assert [(r["name"], r["printed"], r["status"]) for r in got] == [("(label not read whole)", 53.0, "refused")]
+    assert "not read whole" in got[0]["why"]
+    assert [r["name"] for r in _rows(_label("STAIRS", "53SF", 300, 300))] == ["STAIRS"]

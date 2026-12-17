@@ -146,6 +146,7 @@ def short_reason(trade: str, reason: str) -> str:
     r = str(reason or "").lower()
     rules = (
         (r"^not stated: the (plan|apartment table)", "the plan's labels and the apartment table print different areas for the same room"),
+        (r"^not stated: a figure", "the room name printed with the figure could not be read whole"),
         (r"^printed (on|in) the", "the area is printed on the drawing and was not measured (listed under the printed room areas)"),
         (r"no wall-type tag|tag names no wall|leader reaches no wall", "the wall type is not marked on the drawing"),
         (r"scale was assumed|scale not verified|no verified scale|scale not recorded", "the drawing scale is not confirmed"),
@@ -490,7 +491,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                        + "<table><tr><th>Apartment</th><th>Room</th><th>What the drawing prints</th><th>Sheet</th></tr>")
             for q in p.printed:
                 if q.set_key == k:
-                    cls = "no" if q.kind == "refused" else ""
+                    cls = "no" if q.kind in ("refused", "unread") else ""
                     out.append(f"<tr><td>{e(printed_who(q))}</td><td>{e(q.name.title())}</td>"
                                f"<td class='{cls}'>{e(q.sentence)}</td><td>{e(q.sheets)}</td></tr>")
             out.append("</table>")
