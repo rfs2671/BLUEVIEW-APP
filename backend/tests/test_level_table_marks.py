@@ -204,3 +204,79 @@ class LevelCoverage(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ── a level printed between two read levels: never close the gap ───────────
+# Shaped like a section whose PENTHOUSE label has a height but whose name was
+# not a known level word, with its decimal elevation printed bare.
+def penthouse_pieces(drop_name=False, page="pgP"):
+    lab = [("1ST FLOOR", "0' - 0\""), ("2ND FLOOR", "10' - 4\""), ("3RD FLOOR", "20' - 8\""),
+           ("4TH FLOOR", "31' - 0\""), ("PENTHOUSE", "41' - 4\""), ("PENTHOUSE ROOF", "51' - 8\"")]
+    out = []
+    for i, (n, r) in enumerate(lab):
+        out.append(row(f"{n} (+{r})", i, source="text_layer", rtype="text", page=page, sheet="A-300.00",
+                       title="SECTION"))
+    elev = ["+30.000'", "+40.333'", "+50.667'", "+61.000'", "+71.333'", "+81.667'", "+91.000'"]
+    for i, e in enumerate(elev):
+        out.append(row(e, 20 + i, source="text_layer", rtype="text", page=page, sheet="A-300.00", title="SECTION"))
+    if drop_name:
+        out = [r for r in out if not r["quote"].startswith("PENTHOUSE (")]
+    return out
+
+
+class AGapIsNeverClosed(unittest.TestCase):
+    def test_a_named_unknown_level_between_is_read_and_the_intervals_are_true(self):
+        d = L.derive(L.page_marks(penthouse_pieces()))
+        self.assertIsNone(d["why"])
+        names = [m["name"] for m in d["levels"]]
+        self.assertEqual(names, ["1ST FLOOR", "2ND FLOOR", "3RD FLOOR", "4TH FLOOR", "PENTHOUSE", "PENTHOUSE ROOF"])
+        self.assertNotIn(("4TH FLOOR", "PENTHOUSE ROOF"), [(i["from"], i["to"]) for i in d["intervals"]])
+        self.assertEqual([(i["from"], i["to"], i["text"]) for i in d["intervals"]][-2:],
+                         [("4TH FLOOR", "PENTHOUSE", "10'-4\""), ("PENTHOUSE", "PENTHOUSE ROOF", "10'-4\"")])
+
+    def test_an_unread_level_between_refuses_that_pair_by_name(self):
+        pcs = penthouse_pieces(drop_name=True)          # +71.333 is printed, its label is not readable
+        rows = pcs
+        d = L.derive(L.page_marks(rows), L.page_gaps(rows))
+        self.assertIsNone(d["why"])
+        pairs = [(i["from"], i["to"]) for i in d["intervals"]]
+        self.assertNotIn(("4TH FLOOR", "PENTHOUSE ROOF"), pairs)
+        self.assertEqual([(u["from"], u["to"]) for u in d["unread"]], [("4TH FLOOR", "PENTHOUSE ROOF")])
+        self.assertIn("a level between them", d["unread"][0]["why"])
+        self.assertIn("71.333", d["unread"][0]["why"])
+
+    def test_the_model_never_gives_the_lower_level_a_top_across_the_gap(self):
+        rows = penthouse_pieces(drop_name=True)
+        d = L.derive(L.page_marks(rows), L.page_gaps(rows))
+        rec = L.level_record(rows[0], d, [], [], False, None)
+        lv = M3.resolve_levels(rec)
+        self.assertTrue(lv["ok"])
+        self.assertNotIn("FLOOR_4", lv["levels"])           # its top would be two storeys up
+        self.assertIn("FLOOR_4", lv["gapped"])
+        self.assertEqual(lv["levels"]["FLOOR_3"]["top"], 61.0)
+        cov = M3.level_coverage(lv, [{"level": "FLOOR_1"}], [], [])
+        self.assertIn("FLOOR_4", [m["level"] for m in cov["missing"]])
+        self.assertIn("could not be read", [m for m in cov["missing"] if m["level"] == "FLOOR_4"][0]["why"])
+
+    def test_a_named_level_without_a_token_is_named_by_the_model(self):
+        rows = penthouse_pieces()
+        d = L.derive(L.page_marks(rows), L.page_gaps(rows))
+        lv = M3.resolve_levels(L.level_record(rows[0], d, [], [], False, None))
+        self.assertIn("FLOOR_4", lv["levels"])
+        self.assertEqual(lv["levels"]["FLOOR_4"]["top"], 71.333)
+        cov = M3.level_coverage(lv, [{"level": "FLOOR_1"}, {"level": "FLOOR_2"}, {"level": "FLOOR_3"},
+                                     {"level": "FLOOR_4"}], [], [])
+        self.assertIn("PENTHOUSE", [m["level"] for m in cov["missing"]])
+
+    def test_a_level_read_on_the_same_page_in_a_table_row_is_not_a_gap(self):
+        rows = penthouse_pieces(drop_name=True) + [row("TABLE PENTHOUSE | +71.333 | '(+41' - 4\")", 40, page="pgP")]
+        d = L.derive(L.page_marks(rows), L.page_gaps(rows))
+        self.assertEqual(d["unread"], [])
+        self.assertIn(("4TH FLOOR", "PENTHOUSE"), [(i["from"], i["to"]) for i in d["intervals"]])
+
+    def test_extra_elevations_outside_the_levels_are_not_gaps(self):
+        pcs = split_pieces() + [row("+90.500'", 50, source="text_layer", rtype="text"),
+                                row("+139.900'", 51, source="text_layer", rtype="text")]
+        d = L.derive(L.page_marks(pcs), L.page_gaps(pcs))
+        self.assertEqual(d["unread"], [])
+        self.assertEqual(len(d["intervals"]), 3)

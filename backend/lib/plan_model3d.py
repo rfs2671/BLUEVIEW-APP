@@ -247,11 +247,24 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
     marks = sorted(marks, key=lambda m: float(m["elevation_ft"]))
     sheet = str(level_record.get("sheet_number") or level_record.get("file_name") or "a section")
     out: Dict[str, Dict[str, Any]] = {}
+    # a pair the section could not state (a printed level between them was not read): the lower level's
+    # top is NOT the next mark we read, so it is not drawn, and it is named as missing
+    cut = {u.get("from"): str(u.get("why") or "a level between could not be read") for u in p.get("unread_between") or []}
+    gapped: Dict[str, Dict[str, Any]] = {}
+    unplaced: List[Dict[str, Any]] = []
     for i, m in enumerate(marks):
         tok = m.get("token")
-        if not tok or i + 1 >= len(marks):
+        if i + 1 >= len(marks):
             continue
         nxt = marks[i + 1]
+        if not tok:
+            if str(m.get("name") or "") not in NOT_A_STOREY:
+                unplaced.append({"name": m.get("name"), "bottom": float(m["elevation_ft"]),
+                                 "top": float(nxt["elevation_ft"])})
+            continue
+        if m.get("name") in cut:
+            gapped[tok] = {"bottom": float(m["elevation_ft"]), "why": cut[m.get("name")]}
+            continue
         out[tok] = {"bottom": float(m["elevation_ft"]), "top": float(nxt["elevation_ft"]),
                     "bottom_mark": _mark_text(m), "top_mark": _mark_text(nxt),
                     "first_storey_from_datum": False}
@@ -265,7 +278,10 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
     basis = ("levels as printed on " + sheet + ": "
              + ", ".join(_mark_text(m) for m in marks))
     return {"ok": True, "levels": out, "marks": [_mark_text(m) for m in marks],
-            "sheet": sheet, "basis": basis}
+            "sheet": sheet, "basis": basis, "gapped": gapped, "unplaced": unplaced}
+
+
+from lib.plan_floor_to_floor import NOT_A_STOREY  # noqa: E402
 
 
 def _mark_text(m: dict) -> str:
@@ -1072,14 +1088,21 @@ def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: 
     from lib.plan_floor_to_floor import level_label
     from lib.plans.level_suggestion import LABELS
     drawn = {e.get("level") for e in elements if e.get("level")}
-    ordered = sorted(lv["levels"].items(), key=lambda kv: kv[1]["bottom"])
-
     def label(tok: str) -> str:
         return level_label(tok) or LABELS.get(tok, tok)
+    items = [(tok, info["bottom"], None, label(tok)) for tok, info in lv["levels"].items()]
+    items += [(tok, g["bottom"], g["why"], label(tok)) for tok, g in (lv.get("gapped") or {}).items()]
+    items += [(u["name"], u["bottom"], "no plan of this level was read: the drawings print its height, "
+                                       "but no sheet for it has been read into the model",
+               str(u["name"]).title()) for u in lv.get("unplaced") or []]
+    ordered = sorted(items, key=lambda it: it[1])
     shown, missing = [], []
-    for tok, _info in ordered:
-        if tok in drawn:
-            shown.append({"level": tok, "label": label(tok)})
+    for tok, _bottom, fixed_why, lab in ordered:
+        if fixed_why is None and tok in drawn:
+            shown.append({"level": tok, "label": lab})
+            continue
+        if fixed_why is not None:
+            missing.append({"level": tok, "label": lab, "why": fixed_why})
             continue
         whys = sorted({str(i["why"]) for i in refused_items if i.get("level") == tok and i.get("why")})
         bad = [r for r in regs if r.get("level") == tok and not r.get("usable") and not r.get("is_base")]
@@ -1090,7 +1113,7 @@ def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: 
         else:
             why = ("no plan of this level was read: the drawings print its height, but no sheet for it "
                    "has been read into the model")
-        missing.append({"level": tok, "label": label(tok), "why": why})
+        missing.append({"level": tok, "label": lab, "why": why})
     note = None
     if missing:
         names = [m["label"] for m in missing]

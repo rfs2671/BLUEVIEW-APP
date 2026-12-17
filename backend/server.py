@@ -74327,11 +74327,11 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
     for k, prs in by_page.items():
         ms = plan_floor_to_floor.page_marks(prs)
         if ms:
-            pages[k] = dict(prs[0], marks=ms)
+            pages[k] = dict(prs[0], marks=ms, gaps=plan_floor_to_floor.page_gaps(prs))
     section = plan_floor_to_floor.choose_section(list(pages.values()))
     if not section:
         return []
-    derived = plan_floor_to_floor.derive(section["marks"])
+    derived = plan_floor_to_floor.derive(section["marks"], section.get("gaps") or ())
     where = lambda p: str(p.get("sheet_number") or p.get("file_name") or "?")  # noqa: E731
     conflicting, agreeing = [], set()
     for k, p in pages.items():
