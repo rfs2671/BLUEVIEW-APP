@@ -315,6 +315,37 @@ def separate_viewports(info: Dict[str, Any], sheet_viewports: Sequence[Any],
              for lv, v in sorted(got.items(), key=lambda kv: (not kv[0].isdigit(), kv[0]))], "")
 
 
+def typical_label(levels: Sequence[str]) -> str:
+    """The words every figure read from a typical-floor sheet carries."""
+    return "typical floor - drawn once, counted for floors " + ", ".join(str(l) for l in levels)
+
+
+def typical_floors(info: Dict[str, Any], sheet_viewports: Sequence[Any]) -> Tuple[Optional[List[str]], str]:
+    """(the floors, "") when the sheet is ONE drawing that its own title names
+    for several numbered floors, or (None, why not).
+
+    OPERATOR RULING 2026-12-17 ("count once per floor"): when one drawing is
+    titled for floors 5, 6 and 7 it is read once and counted for each floor
+    it names. PROOF REQUIRED: the sheet's title names two or more numbered
+    floors; the sheet has exactly one titled drawing (plan_scale viewport with
+    a scale note); and that drawing's OWN title names exactly the floors the
+    sheet's title does. Never inferred from similarity: a sheet with two or
+    more titled drawings goes to separate_viewports (a drawing per floor), and
+    a sheet whose drawing's title names other floors, or none, is refused."""
+    levels = list(info.get("levels") or [])
+    if len(levels) < 2 or not all(str(l).isdigit() for l in levels):
+        return None, "the sheet's title does not name two or more numbered floors"
+    titled = [v for v in sheet_viewports if (getattr(v, "title", "") or "").strip()
+              and getattr(v, "note", None) is not None]
+    if len(titled) != 1:
+        return None, f"the sheet names {len(levels)} levels but {len(titled)} titled drawing(s) were found"
+    got = title_levels(titled[0].title)
+    if sorted(got) != sorted(levels):
+        return None, (f"the drawing's own title {titled[0].title!r} names levels {got}, "
+                      f"the sheet's title names {levels}")
+    return levels, ""
+
+
 class MaskedPage:
     """A page with the OTHER viewports' ink and words removed, so a step
     reads one floor of a multi-floor sheet. Coordinates are the page's own:

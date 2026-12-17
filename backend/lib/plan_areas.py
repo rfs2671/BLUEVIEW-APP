@@ -191,20 +191,66 @@ _NOT_A_ROOM = frozenset("SF SQ FT SQFT TOTAL WINDOW WINDOWS DOOR DOORS GLAZING A
                         "LOT COVERAGE ZONING ALLOWED PROPOSED REQUIRED PROVIDED".split())
 
 
-def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None) -> List[Dict[str, Any]]:
+def table_for_floors(table: Sequence[TableRow], sheet_levels: Sequence[str],
+                     set_levels: Sequence[str]) -> Tuple[List[TableRow], List[Dict[str, Any]]]:
+    """(the table rows that are this plan's, the lines left out).
+
+    A Light & Air table can end with a line headed for apartments of ANOTHER
+    floor of the set: Baily's A-104 table ends with "APT 5K,6K.7K  BEDROOM #2
+    214 SF", the line for floors 5 to 7 (the printed "6K.7K" is the drawing's
+    own typo), which A-105's own table prints again. Read as A-104's it made
+    three rows from one printed line and refused the real 4K row (two table
+    lines against one plan label).
+
+    An apartment id's leading number is its floor ("4K" is on floor 4). A unit
+    is left out ONLY when this plan's title names numbered floors, the unit's
+    floor is none of them, and the unit's floor is one that ANOTHER plan of the
+    set names (`set_levels`): a unit whose number is no floor of the set
+    ("A1", "12B") stays. A row with units left in keeps them."""
+    mine = {str(l) for l in sheet_levels if str(l).isdigit()}
+    theirs = {str(l) for l in set_levels if str(l).isdigit()} - mine
+    if not mine or not theirs:
+        return list(table), []
+    kept: List[TableRow] = []
+    left: List[Dict[str, Any]] = []
+    for t in table:
+        units = list(t.units) or ([t.unit] if t.unit else [])
+        gone = [u for u in units if re.match(r"\d+", u) and re.match(r"\d+", u).group(0) in theirs]
+        if not gone:
+            kept.append(t)
+            continue
+        left.append({"units": gone, "text": t.text, "name": t.name, "value": t.value,
+                     "floors": sorted({re.match(r"\d+", u).group(0) for u in gone}, key=int)})
+        rest = tuple(u for u in units if u not in gone)
+        if rest:
+            kept.append(TableRow(rest[0] if len(rest) == 1 else None, t.name, t.value, t.text,
+                                 t.box, rest))
+    return kept, left
+
+
+def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None, *,
+                sheet_levels: Sequence[str] = (), set_levels: Sequence[str] = (),
+                left_out: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """The room areas a plan PRINTS, when no room map could be built for it.
     The drawing states the figure; nothing here measures it, so every row is
     refused ("not checked") with `why` and carries no computed area. Only a
     label that names a room is stated: a heading or unit word ("SF 134",
     "TOTAL WINDOW 102") is a table's cell, and a figure with no name is not
-    a room's."""
+    a room's.
+
+    `sheet_levels` / `set_levels` / `left_out`: table_for_floors."""
     boxes = page.directed_word_boxes if word_boxes is None else word_boxes
     out = []
     seen = []
-    table = light_air_rows(boxes)
+    table = cells = light_air_rows(boxes)
+    if sheet_levels and set_levels:
+        # a line left out is still a TABLE's cell (never a plan label below)
+        table, left = table_for_floors(cells, sheet_levels, set_levels)
+        if left_out is not None:
+            left_out += left
     for p in printed_areas(boxes):
         cx0, cy0 = p.at
-        if any(t.box[0] <= cx0 <= t.box[2] and t.box[1] <= cy0 <= t.box[3] for t in table):
+        if any(t.box[0] <= cx0 <= t.box[2] and t.box[1] <= cy0 <= t.box[3] for t in cells):
             continue                    # a row of the Light & Air table: read as one, below
         if p.kind == "room" and p.unread:
             out.append({"scope": ROOM, "unit": None, "name": "(label not read whole)", "printed": p.value,
@@ -217,7 +263,7 @@ def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None) ->
         if set(p.name.split()) & _NOT_A_ROOM:
             continue
         cx, cy = p.at
-        if any(t.box[0] <= cx <= t.box[2] and t.box[1] <= cy <= t.box[3] for t in table):
+        if any(t.box[0] <= cx <= t.box[2] and t.box[1] <= cy <= t.box[3] for t in cells):
             continue                    # a row of the Light & Air table: read as one, below
         seen.append(p)
         out.append({"scope": ROOM, "unit": None, "name": p.name, "printed": p.value,

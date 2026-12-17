@@ -153,6 +153,11 @@ def glyph_rows(result: Dict[str, Any], *, mech: Dict[str, Any],
                                             "multi_level", "seeded", "voids") if k in units},
         "widest_door_in": widest_door.get("inches"),
         "mech_count": mech_count,
+        # a TYPICAL-FLOOR sheet (plan_glyph_pass.resolve_arch_only): read once,
+        # counted for each floor its drawing's title names - on those rows only,
+        # so no other row changes shape
+        **({"typical_levels": list(arch["typical_levels"])}
+           if arch and arch.get("typical_levels") else {}),
     }
     rows: List[Dict[str, Any]] = []
     for r in result.get("records") or []:

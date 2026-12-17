@@ -1237,7 +1237,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
             for r in rows:
                 p_ = r.get("payload") or {}
                 if p_.get("family") == name and r.get("label") and r.get("glyph_status") == ptal.RESOLVED:
-                    counted[r["label"]] = counted.get(r["label"], 0) + 1
+                    # a typical-floor sheet's tag is counted once per floor its title names
+                    counted[r["label"]] = counted.get(r["label"], 0) + len(p_.get("typical_levels") or [None])
             chk = psm.qty_crosscheck({m: q for m, q in f["qty"].items() if m in f["tags"]}, counted)
             summary.setdefault("qty_check", {})[name] = chk
             for d in chk["disagree"]:

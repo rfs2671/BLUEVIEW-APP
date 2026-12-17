@@ -1244,7 +1244,11 @@ def title_level(title: Optional[str]) -> Tuple[Optional[str], str]:
     tok = toks[0]
     n = floor_number(tok)
     if n is not None and title_ordinal(title) != n:
-        return None, f"title {title!r} does not name one floor"
+        from lib.plan_sheet_roles import title_levels
+        nums = [l for l in title_levels(title) if l.isdigit()]
+        more = (f": it is one plan drawn for floors {', '.join(nums)} (a typical floor), and riser "
+                "stacks are not placed from a typical-floor plan yet") if len(nums) > 1 else ""
+        return None, f"title {title!r} does not name one floor{more}"
     return tok, "parsed"
 
 

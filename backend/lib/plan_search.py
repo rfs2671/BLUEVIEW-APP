@@ -2084,6 +2084,8 @@ def glyph_book(records: Sequence[Dict[str, Any]]) -> GlyphBook:
         if lvl is not None:
             names.add(lvl)
             titles.setdefault(k, str(r.get("sheet_title") or ""))
+        # a TYPICAL-FLOOR sheet is each floor its drawing's title names
+        names.update(int(x) for x in typical_levels(r) if x.isdigit())
         payload = r.get("payload") if isinstance(r.get("payload"), dict) else {}
         arch = payload.get("arch") if isinstance(payload.get("arch"), dict) else {}
         for s in (r.get("sheet_number"), arch.get("sheet_number")):
@@ -2426,6 +2428,28 @@ def _resolved(fam: GlyphFamily, tags: Sequence[str]) -> List[Dict[str, Any]]:
             if r.get("glyph_status") == _tally.RESOLVED and r.get("label") in tags]
 
 
+def typical_levels(r: Dict[str, Any]) -> List[str]:
+    """The floors a row read off a TYPICAL-FLOOR sheet is counted for (payload.
+    typical_levels, plan_glyph_pass.mark_typical), else []: one drawing whose
+    own title names floors 5, 6 and 7, read once (operator ruling 2026-12-17)."""
+    payload = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+    lv = payload.get("typical_levels")
+    return [str(x) for x in lv] if isinstance(lv, list) and len(lv) > 1 else []
+
+
+def _weight(r: Dict[str, Any]) -> int:
+    """How many floors one row stands for: 1, or the floors of its typical
+    sheet. A floor's own count is never weighted (the sheet IS that floor
+    N times over); a BUILDING count is the sum over floors."""
+    return len(typical_levels(r)) or 1
+
+
+def _resolved_n(fam: GlyphFamily, tags: Sequence[str]) -> int:
+    """The building count of `tags`: each resolved row once per floor it
+    stands for."""
+    return sum(_weight(r) for r in _resolved(fam, tags))
+
+
 def _floor_count(book: GlyphBook, fam: GlyphFamily, tags: Sequence[str],
                  k: str) -> Optional[int]:
     if fam.why or k in _refused_floors(book):
@@ -2504,7 +2528,7 @@ def _qty_in_clause(clause: str, book: GlyphBook) -> Tuple[set, set]:
             q = fam.qty.get(t) or ""
             if not re.fullmatch(r"\d+", q):
                 continue
-            n_t = len(_resolved(fam, [t]))
+            n_t = _resolved_n(fam, [t])
             if n_t == 0:
                 if building and own_noun:
                     add.add(q)
@@ -2523,7 +2547,7 @@ def _building_count(book: GlyphBook, fam: GlyphFamily,
         return None
     if book.opening and any(_unread(r) for r in fam.rows):
         return None
-    n = len(_resolved(fam, tags))
+    n = _resolved_n(fam, tags)
     if not n:
         return None
     if _qty_check(fam, tags, n)[0] == "disagrees":
@@ -3282,7 +3306,7 @@ def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
             continue
         parts, disagree = [], False
         for t in fam.tags:
-            n_t = len(_resolved(fam, [t]))
+            n_t = _resolved_n(fam, [t])
             st, q = _qty_check(fam, [t], n_t)
             if st == "disagrees" and n_t == 0:
                 # ruling (a): none located - the schedule's figure stands
@@ -3609,7 +3633,7 @@ def _reading_count(b: GlyphBook, fam: GlyphFamily, tags: Sequence[str]) -> Optio
     be counted (a page it counts was not read)."""
     if fam.why or _building_refused(b) or any(_unread(r) for r in fam.rows):
         return None
-    return len(_resolved(fam, tags))
+    return _resolved_n(fam, tags)
 
 
 def _reading_name(book: GlyphBook, inc: frozenset, among: Sequence[str]) -> str:
