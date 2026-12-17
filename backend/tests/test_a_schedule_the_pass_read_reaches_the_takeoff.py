@@ -165,6 +165,33 @@ class TheRulesTheTakeoffFollows(unittest.TestCase):
         self.assertTrue([ln for ln in _dw(t.refused) if ln.tag == "G2" and ln.scope == "Floor"])
 
 
+class ATagTwoSchedulesListIsRefusedNotAbsent(unittest.TestCase):
+
+    def test_it_is_a_refused_line_in_each_family_that_lists_it(self):
+        read = [dict(READ[0], marks=["D1", "F2", "G9"]),
+                {"name": "INTERIOR DOORS SCHEDULE", "columns": [], "rows": [], "tier": "text_layer",
+                 "sheet_number": "A-402.00", "form": "panels_text", "marks": ["G9", "F7"], "qty": {},
+                 "shapes": {}, "read_from": ["A-402.00"]}]
+        db = AsyncFakeDB()
+        rows = _world_rows(False)
+        for r in rows:
+            db.plan_records.docs.append(dict(r, project_id=PID))
+        for sc in read:
+            db[COLLECTION].docs.append(dict(sc, project_id=PID))
+        db.plan_set_health.docs.append({"project_id": PID, "kind": "tag_in_two_schedules", "subject": "G9",
+                                        "sheet": "A-402.00", "detail": "G9 is listed by more than one "
+                                        "door/window schedule; it is counted in none"})
+        pages = sorted({r["page_id"] for r in rows})
+
+        async def page_ids(_pid):
+            return pages
+        with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids):
+            ev = asyncio.run(server._glyph_evidence(PID, "", everything=True))
+        g9 = [(ln.item, ln.reason) for ln in _dw(TX.build(ev, [], {}).refused) if ln.tag == "G9"]
+        self.assertEqual(sorted(i for i, _r in g9), [DOOR, "INTERIOR DOORS SCHEDULE"])
+        self.assertTrue(all("counted in none" in r for _i, r in g9))
+
+
 class TheQuestionTimeFamiliesIncludeIt(unittest.TestCase):
 
     def test_the_count_gate_knows_the_family(self):

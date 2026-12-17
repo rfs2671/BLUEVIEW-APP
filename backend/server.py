@@ -73945,6 +73945,11 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                                                reads=(reads.get(track) if kind == "family"
                                                       and scope is None else None),
                                                qty_readings=qty_readings))
+        # THE TAGS TWO SCHEDULES BOTH LIST belong to neither family
+        # (plan_openings.families): the takeoff names them refused, so they
+        # are not simply absent from it.
+        if kind == "family" and scope is not None and (ofams_all.get(name) or {}).get("ambiguous"):
+            census[-1]["ambiguous"] = list(ofams_all[name]["ambiguous"])
     return rows + census + health
 
 

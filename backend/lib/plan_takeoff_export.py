@@ -491,6 +491,28 @@ _TAG_COUNT_REFUSED = "tag_count_refused"
 _TAG_NOT_PROVEN = "schedule_tag_not_proven"
 
 
+def _ambiguous_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """A tag two door or window schedules both list is counted in neither
+    (plan_openings.families, set health tag_in_two_schedules): one refused line
+    per schedule that lists it, with the pass's reason, never an absence."""
+    said = {str(h.get("subject")): str(h.get("detail") or "") for h in records
+            if h.get("record_type") == "set_health" and h.get("kind") == "tag_in_two_schedules"}
+    for c in records:
+        if c.get("record_type") != S.GLYPH_CENSUS or c.get("scope") != S.OPENING \
+                or c.get("kind") != "family":
+            continue
+        label = ob.labels.get(c.get("track")) or S._FILED_LABEL
+        for tag in c.get("ambiguous") or []:
+            shown = S._type_name(str(tag))
+            if any(ln.item == c.get("family") and ln.tag == shown and ln.scope == BUILDING
+                   and ln.set_label == label for ln in ctx.refused + ctx.out):
+                continue
+            ctx.refused.append(Line(
+                DOORS_WINDOWS, str(c.get("family")), shown, BUILDING, "", None, "ea", label, "", "", "",
+                "", said.get(str(tag)) or f"{tag} is listed by more than one door/window schedule; "
+                                          "it is counted in none"))
+
+
 def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
     """THE TAGS A LAYERLESS COUNT REFUSES, NAMED (operator ruling 2026-12-14:
     "any tag not proven is refused by name with the reason").
@@ -712,6 +734,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         _book_lines(ctx, book, set_label=ob.labels.get(t) or S._FILED_LABEL,
                     sets=len(ob.tracks), trade_of=lambda f: DOORS_WINDOWS)
     _opening_health_lines(ctx, records, ob)
+    _ambiguous_lines(ctx, records, ob)
     _unreconciled_lines(ctx, records)
     if area_rows:
         actx = _Ctx(list(area_rows), sources, ctx.src_list, ctx.out, ctx.refused)
