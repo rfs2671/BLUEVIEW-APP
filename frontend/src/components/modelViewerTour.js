@@ -121,7 +121,9 @@ export function liftCaption(toLevel) {
   return `Going up to ${thePhrase(toLevel)}`;
 }
 
-export function wholeCaption(n) {
+export function wholeCaption(n, missingList = '') {
+  // A building the drawings print more levels for than were read is NOT "the whole building".
+  if (missingList) return `That's what could be read: ${n} ${n === 1 ? 'floor' : 'floors'}. Not in this model: ${missingList}`;
   return `That's the whole building: ${n} ${n === 1 ? 'floor' : 'floors'}`;
 }
 
@@ -139,13 +141,14 @@ export function stairBetween(stairs, level, to) {
 /**
  * The steps of the tour. `floors` bottom to top (the viewer's own order); `counts` Map level -> Map kind -> n;
  * `stairs` the shafts; `reduced` true when the person asked for less motion (every move becomes a cut, the
- * captions stay long enough to read).
+ * captions stay long enough to read). `missingList` is the plain list of levels the drawings print but the
+ * model lacks ("5th floor, 6th floor and roof"): the closing caption then does not claim the whole building.
  *
  * Every step: { type, ms, move, caption, level, to?, stair? }
  *   ms    how long the step lasts before the next begins
  *   move  how long of that the camera or floors spend moving (0 for a cut)
  */
-export function buildTour(floors, counts, stairs, reduced = false) {
+export function buildTour(floors, counts, stairs, reduced = false, missingList = '') {
   const list = floors || [];
   const out = [];
   if (!list.length) return out;
@@ -164,7 +167,7 @@ export function buildTour(floors, counts, stairs, reduced = false) {
       out.push({ type: 'lift', level, to, caption: liftCaption(to), move: mv(LIFT_MS), ms: mv(LIFT_MS) });
     }
   });
-  out.push({ type: 'whole', level: null, caption: wholeCaption(list.length), move: mv(MOVE_MS), ms: mv(MOVE_MS) + WHOLE_MS });
+  out.push({ type: 'whole', level: null, caption: wholeCaption(list.length, missingList), move: mv(MOVE_MS), ms: mv(MOVE_MS) + WHOLE_MS });
   // The first floor arrives with a move; every later floor has already been reached by the lift or the rise,
   // so it only has to be held.
   out.forEach((s, i) => {

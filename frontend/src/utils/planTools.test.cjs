@@ -447,5 +447,10 @@ ok(tn({ quantities: qNone, model: { canOpen: false }, problems: { canOpen: false
   && tn({ quantities: qNone, model: { canOpen: true, tone: 'ready' }, problems: { canOpen: false } }) === 'ready',
   'truth 6: "Drawings read on" is green only when a list, a model or a problem check is usable');
 
+
+const lv = M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/x.glb', levels: { missing: [{ level: 'ROOF', label: 'Roof', why: 'w' }, { nope: 1 }] } }, ] });
+ok(lv.tracks[0].levels.missing.length === 1 && lv.tracks[0].levels.missing[0].level === 'ROOF', 'the levels the model lacks come through, junk dropped');
+ok(M.normalizeModel(MODEL).tracks[0].levels.missing.length === 0, 'an older answer with no levels says nothing is missing');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

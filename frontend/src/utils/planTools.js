@@ -106,11 +106,22 @@ function cleanTracks(list) {
       elements: t.elements && typeof t.elements === 'object' ? t.elements : {},
       refused: cleanReasons(t.refused),
       heightsBasis: typeof t.heights_basis === 'string' ? t.heights_basis : '',
+      levels: cleanLevels(t.levels),
     });
   }
   // The latest drawings first: they are the ones shown unless somebody switches.
   out.sort((a, b) => (a.track === 'post_co' ? 0 : 1) - (b.track === 'post_co' ? 0 : 1));
   return out;
+}
+
+/** The levels the drawings print a height for that are not in the model: [{ level, label, why }]. */
+function cleanLevels(l) {
+  const o = l && typeof l === 'object' ? l : {};
+  return {
+    missing: (Array.isArray(o.missing) ? o.missing : [])
+      .filter((m) => m && m.level)
+      .map((m) => ({ level: String(m.level), label: String(m.label || ''), why: String(m.why || '') })),
+  };
 }
 
 function cleanReasons(list) {

@@ -1046,6 +1046,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     glb = write_glb(outs, meshes, name=f"model_{track}", extras=gmeta)
     res.update({"status": "ready", "reason": None, "elements": manifest, "counts": dict(counts),
                 "refused": refused.grouped(), "refused_detail": refused.items,
+                "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
                 "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
                 "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no),
                            "tread_nodes": tread_nodes, "columns": len(cols)},
@@ -1055,6 +1056,48 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                                                          "anchors", "margin", "anchor_fraction", "refused")}
                                   for r in regs.values()]})
     return res
+
+
+def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: Sequence[dict],
+                   regs: Sequence[dict]) -> Dict[str, Any]:
+    """Which of the levels the drawings print a mark for are IN the model, and
+    for each that is not, why - in plain words. A building the marks say has
+    seven floors and a roof must never be shown as "the whole building" when
+    only four floors were read.
+
+    {"shown": [{"level", "label"}], "missing": [{"level", "label", "why"}],
+     "note": str | None}. Levels bottom to top, as the marks print them. A
+    level with no element and no row that names it is missing because no plan
+    of it was read; one whose rows were all refused says that refusal."""
+    from lib.plan_floor_to_floor import level_label
+    from lib.plans.level_suggestion import LABELS
+    drawn = {e.get("level") for e in elements if e.get("level")}
+    ordered = sorted(lv["levels"].items(), key=lambda kv: kv[1]["bottom"])
+
+    def label(tok: str) -> str:
+        return level_label(tok) or LABELS.get(tok, tok)
+    shown, missing = [], []
+    for tok, _info in ordered:
+        if tok in drawn:
+            shown.append({"level": tok, "label": label(tok)})
+            continue
+        whys = sorted({str(i["why"]) for i in refused_items if i.get("level") == tok and i.get("why")})
+        bad = [r for r in regs if r.get("level") == tok and not r.get("usable") and not r.get("is_base")]
+        if whys:
+            why = whys[0] if len(whys) == 1 else "; ".join(whys[:2])
+        elif bad:
+            why = "the sheet does not register to the base plan: " + str(bad[0].get("refused") or "refused")
+        else:
+            why = ("no plan of this level was read: the drawings print its height, but no sheet for it "
+                   "has been read into the model")
+        missing.append({"level": tok, "label": label(tok), "why": why})
+    note = None
+    if missing:
+        names = [m["label"] for m in missing]
+        lst = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        note = (f"The drawings print these levels, but they are not in this model: {lst}. "
+                "Only the levels shown were read from the plans.")
+    return {"shown": shown, "missing": missing, "note": note}
 
 
 def _floor_words(level: str) -> str:
@@ -1338,7 +1381,8 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
         tracks.append({"track": t, "label": m["label"],
                        "url": f"/api/projects/{project_id}/plan-model3d/{t}.glb",
                        "elements": m["counts"], "refused": m["refused"],
-                       "heights_basis": m["heights_basis"]})
+                       "heights_basis": m["heights_basis"],
+                       "levels": m.get("level_coverage") or {"shown": [], "missing": [], "note": None}})
     if not tracks:
         return {"status": "not_ready", "reason": "; ".join(why) or "no plan rows are stored for this project",
                 "tracks": []}

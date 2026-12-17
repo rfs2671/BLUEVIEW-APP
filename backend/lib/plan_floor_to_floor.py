@@ -122,6 +122,155 @@ def marks(text: str) -> List[Dict[str, Any]]:
     return out
 
 
+# ── the other two ways a drawing prints the same mark ─────────────────────
+#
+# A level schedule / section legend is read by the table finder as ROWS, one
+# cell per column, in any column order ("TABLE 2ND FLOOR | +114.893 |
+# '(+10' - 4")", or "TABLE | | 2ND FLOOR | (+ | 10' - 4") | | +114.893'"), and
+# a section's own labels are separate pieces of text ("3RD FLOOR (+20' - 8")"
+# beside a bare "+125.227'"). Neither is the one-string form above. Both are
+# read here under the SAME proof: a mark is a name, an elevation and a height
+# above the datum, and the two numbers must agree (`derive` checks every
+# interval; the split form checks it before it pairs anything).
+
+_ELEV_TOKEN = r"[+\-]?\s*\d{2,4}\.\d{3}\s*'?"
+_ELEV_FIND = re.compile(r"(?<![\d.])[+\-]?\s*(?P<e>\d{2,4}\.\d{3})\s*'?(?![\d.])")
+_ELEV_ONLY = re.compile(r"\s*(?P<sg>[+\-]?)\s*(?P<e>\d{2,4}\.\d{3})\s*'?\s*")
+_REL_BODY = r"\d{1,3}\s*'\s*-\s*\d{1,2}(?:\s+\d{1,2}/\d{1,2})?\s*\""
+_REL_PAREN = re.compile(r"\(\s*(?P<sign>[+\-±])\s*(?P<rel>" + _REL_BODY + r")\s*\)")
+_NAME_ONLY = re.compile(r"[A-Z0-9][A-Z0-9.&/\-]*(?:\s+[A-Z0-9][A-Z0-9.&/\-]*)*")
+#: Query text (Mongo) for the rows these forms live in.
+LEVEL_FORM_QUERY = (r"\(\s*[+\-]\s*(\|\s*)?\d+\s*'\s*-\s*\d+|"
+                    r"^\s*[+\-]?\s*\d{2,4}\.\d{3}\s*'?\s*$")
+#: A name that is not a level of the set (a title, a note) is not a mark; the
+#: datums and the pit a section prints between levels are named here.
+_DATUM_NAMES = {"BASE PLANE", "BASEPLANE", "ELEVATOR PIT", "PIT", "SUB-CELLAR", "SUBCELLAR"}
+
+
+def _is_level_name(name: str) -> bool:
+    return bool(name) and _NAME_ONLY.fullmatch(name) is not None and (
+        level_token(name) is not None or name in _DATUM_NAMES)
+
+
+def _rel_inches(sign: str, rel: str) -> Optional[Fraction]:
+    f = _dims.find(rel)
+    if not f or not f[0].dims or f[0].dims[0].unit != "in":
+        return None
+    return Fraction(f[0].dims[0].value) * (-1 if sign == "-" else 1)
+
+
+def _mark(name: str, elev: Fraction, sign: str, rel: str) -> Optional[Dict[str, Any]]:
+    h = _rel_inches(sign, rel)
+    if h is None:
+        return None
+    rel_txt = re.sub(r"\s+", " ", rel).strip()
+    return {"name": name, "token": level_token(name), "elevation_ft": elev, "height_in": h,
+            "text": f"{name} {float(elev):.3f}' ({sign or '+'}{rel_txt})"}
+
+
+def table_marks(text: str) -> List[Dict[str, Any]]:
+    """The mark a level-schedule ROW prints (the table finder's `TABLE a | b
+    | c` text): one name, one decimal-feet elevation and one parenthesised
+    feet-inches height, in any column order. A row with two of anything is
+    not read (it is two marks run together, and which goes with which is not
+    printed)."""
+    t = str(text or "")
+    if not t.startswith("TABLE"):
+        return []
+    t = re.sub(r"\s+", " ", t[5:].replace("|", " "))
+    es = list(_ELEV_FIND.finditer(t))
+    rs = list(_REL_PAREN.finditer(t))
+    if len(es) != 1 or len(rs) != 1:
+        return []
+    spans = sorted([(es[0].start(), es[0].end()), (rs[0].start(), rs[0].end())])
+    if spans[0][1] > spans[1][0]:
+        return []
+    rest = t[:spans[0][0]] + " " + t[spans[0][1]:spans[1][0]] + " " + t[spans[1][1]:]
+    name = re.sub(r"\s+", " ", re.sub(r"['\"]", " ", rest)).strip().upper()
+    if not _is_level_name(name):
+        return []
+    m = _mark(name, Fraction(es[0].group("e")), rs[0].group("sign"), rs[0].group("rel"))
+    return [m] if m else []
+
+
+def split_marks(pieces: Sequence[Tuple[int, str]]) -> List[Dict[str, Any]]:
+    """The marks a section prints as SEPARATE pieces of text: each level's
+    label with its height ("3RD FLOOR (+20' - 8")", or the name and the
+    "(+72' - 4")" as neighbours) and the elevations as bare numbers
+    ("+125.227'"). `pieces`: (ordinal, text) of one page.
+
+    Nothing is paired by position. The labels and the elevations are matched
+    by the arithmetic the two columns must obey: ONE datum elevation B such
+    that every label's height above B lands on a printed elevation (within
+    the 0.01 ft the elevation is printed to) and on one only. No such B, or
+    two, and nothing is read: a section whose labels and numbers do not
+    reconcile is not guessed at."""
+    labels: List[Tuple[str, str, str]] = []                     # name, sign, rel
+    ps = sorted(pieces, key=lambda p: p[0])
+    by_ord = {o: str(t or "").strip() for o, t in ps}
+    for o, t in ps:
+        t = str(t or "").strip()
+        m = re.fullmatch(r"(?P<n>.+?)\s*" + _REL_PAREN.pattern, t)
+        if m and _is_level_name(m.group("n").strip().upper()):
+            labels.append((m.group("n").strip().upper(), m.group("sign"), m.group("rel")))
+            continue
+        m = _REL_PAREN.fullmatch(t)
+        prev = by_ord.get(o - 1)
+        if m and prev and _is_level_name(prev.upper()) and _NAME_ONLY.fullmatch(prev.upper()) \
+                and not _ELEV_ONLY.fullmatch(prev):
+            labels.append((prev.upper(), m.group("sign"), m.group("rel")))
+    elevs = sorted({Fraction(m.group("e")) * (-1 if m.group("sg") == "-" else 1)
+                    for o, t in ps for m in [_ELEV_ONLY.fullmatch(str(t or ""))] if m})
+    labels = list(dict.fromkeys(labels))
+    if len(labels) < 2 or not elevs:
+        return []
+    heights = [(n, s, r, _rel_inches(s, r)) for n, s, r in labels]
+    if any(h[3] is None for h in heights):
+        return []
+
+    def landed(base: Fraction) -> Optional[List[Fraction]]:
+        out = []
+        for _n, _s, _r, h in heights:
+            hit = [e for e in elevs if abs((e - base) * 12 - h) < _TOL_IN]
+            if len(hit) != 1:
+                return None
+            out.append(hit[0])
+        return out
+
+    bases = {e - heights[0][3] / 12 for e in elevs}
+    good = [(b, got) for b in sorted(bases) for got in [landed(b)] if got is not None]
+    if len(good) != 1:
+        return []
+    out = []
+    for (n, s, r, _h), e in zip(heights, good[0][1]):
+        m = _mark(n, e, s, r)
+        if m:
+            out.append(m)
+    return out
+
+
+def is_bare_height(text: str) -> bool:
+    """A piece of text that is only a height in parentheses, "(+72' - 4")":
+    its level's name is the piece before it."""
+    return _REL_PAREN.fullmatch(str(text or "").strip()) is not None
+
+
+def page_marks(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Every mark ONE page's records print, in any of the three forms: the
+    one-string mark (`marks`), the schedule row (`table_marks`) and the
+    section's separate pieces (`split_marks`). `rows`: that page's records
+    (quote, ordinal)."""
+    out: List[Dict[str, Any]] = []
+    pieces = []
+    for r in rows or []:
+        q = str(r.get("quote") or "")
+        out += marks(q)
+        out += table_marks(q)
+        if r.get("ordinal") is not None and not q.startswith("TABLE"):
+            pieces.append((int(r["ordinal"]), q))
+    return out + split_marks(pieces)
+
+
 def level_token(name: str) -> Optional[str]:
     """The set's level token for a mark's name (#891's vocabulary,
     lib.plans.level_suggestion): SECOND FLOOR -> FLOOR_2. None when the name
@@ -441,7 +590,7 @@ def render_level_evidence(records: Sequence[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["RECORD_TYPE", "LEVEL_MARK", "LEVEL_MARK_QUERY", "marks", "derive", "conflicts",
+__all__ = ["RECORD_TYPE", "LEVEL_MARK", "LEVEL_MARK_QUERY", "marks", "table_marks", "split_marks", "page_marks", "is_bare_height", "LEVEL_FORM_QUERY", "derive", "conflicts",
            "level_token", "level_label",
            "choose_section", "is_level_record", "is_level_mark_record", "is_level_evidence",
            "names_ceiling", "names_floor_to_floor", "is_level_subject",

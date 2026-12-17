@@ -74302,17 +74302,32 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
         return []
     scope = {"project_id": pid, "page_id": {"$in": page_ids}}
     rows = await db[PLAN_RECORDS].find(
-        {**scope, "quote": {"$regex": plan_floor_to_floor.LEVEL_MARK_QUERY}},
+        {**scope, "$or": [{"quote": {"$regex": plan_floor_to_floor.LEVEL_MARK_QUERY}},
+                          {"quote": {"$regex": plan_floor_to_floor.LEVEL_FORM_QUERY}}]},
         {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
     if len(rows) >= LEVEL_EVIDENCE_MAX:
         logger.warning(f"level evidence cap {LEVEL_EVIDENCE_MAX} reached for {pid}; "
                        f"no floor-to-floor derived")
         return []
-    pages: Dict[str, dict] = {}
+    # A section's label can be two pieces of text, the name and then its
+    # "(+72' - 4")": fetch the piece before each bare height.
+    lone = [r for r in rows if plan_floor_to_floor.is_bare_height(r.get("quote") or "")
+            and r.get("ordinal") is not None][:400]
+    if lone:
+        have = {(str(r.get("page_id")), r.get("ordinal"), r.get("source")) for r in rows}
+        want = [{"page_id": r.get("page_id"), "source": r.get("source"), "ordinal": r["ordinal"] - 1}
+                for r in lone if (str(r.get("page_id")), r["ordinal"] - 1, r.get("source")) not in have]
+        if want:
+            rows += await db[PLAN_RECORDS].find(
+                {"project_id": pid, "$or": want}, {"_id": 0, "embedding": 0}).to_list(len(want) + 1)
+    by_page: Dict[str, List[dict]] = {}
     for r in sorted(rows, key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0)):
-        ms = plan_floor_to_floor.marks(r.get("quote") or "")
+        by_page.setdefault(str(r.get("page_id")), []).append(r)
+    pages: Dict[str, dict] = {}
+    for k, prs in by_page.items():
+        ms = plan_floor_to_floor.page_marks(prs)
         if ms:
-            pages.setdefault(str(r.get("page_id")), dict(r, marks=[]))["marks"].extend(ms)
+            pages[k] = dict(prs[0], marks=ms)
     section = plan_floor_to_floor.choose_section(list(pages.values()))
     if not section:
         return []
