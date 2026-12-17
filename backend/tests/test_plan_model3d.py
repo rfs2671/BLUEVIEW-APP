@@ -853,6 +853,22 @@ class LayerlessScale(unittest.TestCase):
         self.assertIn("agree", t["scale"])
         self.assertNotIn("1/4", t["scale"])
 
+    def test_the_top_of_a_run_is_named_when_the_floor_above_has_no_plan(self):
+        st, ar = self.good()              # stairs on FLOOR_1 and FLOOR_2; FLOOR_3 is printed but has no plan row
+        m = layerless(st, ar)
+        top = [r for r in m["refused_detail"] if r["kind"] == "stair"]
+        self.assertEqual(len(top), 1)
+        self.assertEqual(top[0]["level"], "FLOOR_2")
+        self.assertIn("which has no plan in the model", top[0]["why"])
+        self.assertIn("no flight above floor 2 is drawn", top[0]["why"])
+
+    def test_nothing_is_said_when_the_floor_above_is_drawn(self):
+        st, ar = self.good()
+        st.append(stair_row("FLOOR_3", (300, 300, 340.5, 340.5)))          # a plan with a verified scale on FLOOR_3
+        ar.append(area(3, "FLOOR_3", (500, 500, 560, 520)))
+        m = layerless(st, ar)
+        self.assertEqual([r for r in m["refused_detail"] if r["kind"] == "stair" and r["level"] == "FLOOR_2"], [])
+
 
 async def _ok():
     return {"_id": "p1"}

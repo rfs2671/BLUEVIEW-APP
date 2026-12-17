@@ -957,6 +957,23 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     stair_made, stair_no = stair_shafts(cands, lv["levels"], base_ppf)
     for c, why in stair_no:
         refused.add("stair", _rid(c["row"]), c["sheet"], c["level"], why, "stair")
+    # the top of a run: a stair proved up to a floor that is the last one with a plan has a flight above it that
+    # the model cannot draw when the next printed level has no plan in the model. Said, never silent.
+    drawn_levels = {e["level"] for e in elements if e.get("level")}
+    order_lv = sorted(lv["levels"], key=lambda k: lv["levels"][k]["bottom"])
+    above = {x: y for x, y in zip(order_lv, order_lv[1:]) if abs(lv["levels"][x]["top"] - lv["levels"][y]["bottom"]) < 1e-6}
+    top_of: Dict[int, int] = {}
+    for q in stair_made:
+        cur = top_of.get(q["col"])
+        if cur is None or lv["levels"][cands[q["hi"]]["level"]]["bottom"] > lv["levels"][cands[cur]["level"]]["bottom"]:
+            top_of[q["col"]] = q["hi"]
+    for col, i in sorted(top_of.items()):
+        c = cands[i]
+        nxt = above.get(c["level"])
+        if nxt and nxt not in drawn_levels:
+            refused.add("stair", _rid(c["row"]), c["sheet"], c["level"],
+                        f"the stair goes on up to {_floor_words(nxt)}, which has no plan in the model, so no flight above "
+                        f"{_floor_words(c['level'])} is drawn", "stair")
 
     # ── the origin: the base level's wall outline, SW corner ──────────────
     bw = [e for e in elements if e["kind"] == "wall" and _page_of(e["row"]) == str(base.get("page_id"))]

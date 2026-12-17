@@ -1132,18 +1132,18 @@ const ModelViewer = forwardRef(function ModelViewer(
         ))}
         {missingLine ? <Text style={[styles.small, { color: colors.text.primary }]}>{missingLine}</Text> : null}
         {hereLine ? <Text style={[styles.small, { color: colors.text.secondary }]}>{hereLine}</Text> : null}
-        {missingRows.map((r) => (
-          <Text key={r.text} style={[styles.small, { color: colors.text.secondary }]}>{`${r.text}: ${r.why}.`}</Text>
-        ))}
       </View>
     </View>
   ) : null;
 
-  const notShownView = ready && !touring && notShown ? (
+  const notShownView = ready && !touring && (notShown || missingRows.length) ? (
     <View>
-      <Text style={[styles.small, { color: colors.text.secondary }]}>{notShown}</Text>
+      {notShown ? <Text style={[styles.small, { color: colors.text.secondary }]}>{notShown}</Text> : null}
       <PlanButton variant="plain" title={more ? 'Hide detail' : 'More detail'} onPress={() => setMore((m) => !m)}
                   style={styles.moreBtn} />
+      {more ? missingRows.map((r) => (
+        <Text key={`m-${r.text}`} style={[styles.small, { color: colors.text.secondary }]}>{`Not in this model, ${r.text}: ${r.why}.`}</Text>
+      )) : null}
       {more ? notShownList.map((r, i) => (
         <Text key={`${r.text}-${i}`} style={[styles.small, { color: colors.text.secondary }]}>
           {`${r.text}: ${r.why}.`}
