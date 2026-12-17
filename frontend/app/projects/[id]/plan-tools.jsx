@@ -427,6 +427,8 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
         height={isDesktop ? 600 : 380}
         refused={track.refused}
         levels={track.levels}
+        notDrawn={track.notDrawn}
+        scaleNote={track.scaleNote}
         onFail={() => setFailed(true)}
       />
       {Platform.OS === 'web' && failed ? <PlanButton title="Try again" disabled={!online} onPress={onRetry} /> : null}

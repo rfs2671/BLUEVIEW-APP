@@ -219,6 +219,23 @@ def points_per_foot(scale_text: Optional[str]) -> Optional[float]:
     return 72.0 * paper_in / real_ft
 
 
+def verified_stair_scales(stair_rows: Sequence[dict]) -> Dict[str, set]:
+    """{page_id: {points per foot}} from the stair rows whose scale plan_stairs VERIFIED against the drawing's
+    own printed dimensions (scale_verified). A printed note alone is never taken, and a page whose verified
+    stairs print two different scales gets two values (so it has no single scale and is refused)."""
+    out: Dict[str, set] = defaultdict(set)
+    for r in stair_rows:
+        if r.get("record_type") != "stair":
+            continue
+        p = r.get("payload") or {}
+        if p.get("kind") != "stair" or not p.get("scale_verified"):
+            continue
+        ppf = points_per_foot(p.get("scale_text"))
+        if ppf:
+            out[str(r.get("page_id"))].add(round(ppf, 6))
+    return dict(out)
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # levels: printed marks only
 # ══════════════════════════════════════════════════════════════════════════
@@ -669,12 +686,27 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         ppf = points_per_foot((w.get("payload") or {}).get("scale_text"))
         if ppf:
             page_ppf[str(w.get("page_id"))].add(round(ppf, 6))
+    # a page with no wall row (a layerless set) takes the scale its stairs were MEASURED at: plan_stairs sets
+    # scale_verified only when the viewport's printed note agrees with the drawing's own dimension strings
+    stair_ppf = verified_stair_scales(stair_rows)
+    scale_from: Dict[str, str] = {}
+    for pid_, ppfs in stair_ppf.items():
+        if pid_ not in page_ppf:
+            page_ppf[pid_] = ppfs
+            scale_from[pid_] = "stairs"
     base_ppf_set = page_ppf.get(str(base.get("page_id")), set())
     base_ppf = next(iter(base_ppf_set)) if len(base_ppf_set) == 1 else None
     if base_ppf is None:
-        res["reason"] = (f"the base plan {base.get('sheet_number')} prints no single scale in the wall rows, "
-                         "so no length can be stated in feet")
+        res["reason"] = (f"the base plan {base.get('sheet_number')} has no single scale proven against the drawing: "
+                         "no wall is read on it, and no stair read on it was checked against the drawing's own "
+                         "dimensions at one printed scale, so no length can be stated in feet")
         return res
+    scale_src = scale_from.get(str(base.get("page_id"))) or "walls"
+    scale_text = next((str((r.get("payload") or {}).get("scale_text")) for r in stair_rows
+                       if str(r.get("page_id")) == str(base.get("page_id")) and (r.get("payload") or {}).get("scale_verified")), None) \
+        if scale_src == "stairs" else next((str((w.get("payload") or {}).get("scale_text")) for w in walls
+                                           if str(w.get("page_id")) == str(base.get("page_id"))), None)
+    res["scale"] = {"sheet": base.get("sheet_number"), "pt_per_ft": base_ppf, "source": scale_src, "text": scale_text}
 
     wall_h = wall_height or {}
     printed_h_in = wall_h.get("inches")
@@ -1063,6 +1095,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     res.update({"status": "ready", "reason": None, "elements": manifest, "counts": dict(counts),
                 "refused": refused.grouped(), "refused_detail": refused.items,
                 "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
+                "not_drawn": not_drawn(counts, wall_rows, structure_rows),
                 "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
                 "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no),
                            "tread_nodes": tread_nodes, "columns": len(cols)},
@@ -1072,6 +1105,39 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                                                          "anchors", "margin", "anchor_fraction", "refused")}
                                   for r in regs.values()]})
     return res
+
+
+def scale_sentence(scale: Optional[dict]) -> str:
+    """One plain sentence on what every length in the model rests on ('' when it is not known)."""
+    sc = scale or {}
+    if not sc.get("text"):
+        return ""
+    how = ("the drawing's own dimensions agree with it" if sc.get("source") == "stairs"
+           else "it is the scale printed with the walls")
+    return f"Sizes follow the {sc['text']} scale printed on {sc.get('sheet')}: {how}."
+
+
+def not_drawn(counts: Dict[str, int], wall_rows: Sequence[dict], structure_rows: Sequence[dict]) -> List[Dict[str, str]]:
+    """The kinds of part the model holds NONE of, each with the plain reason, so a model of stairs and room
+    labels alone is never taken for a whole building: [{"kind", "what", "why"}]. Said only for walls and the
+    structure (the two a person expects first); the reason is the one the stored rows give, never a guess."""
+    out: List[Dict[str, str]] = []
+    if not any(k in counts for k in ("wall", "shear wall", "bearing wall", "braced frame")):
+        whys = sorted({str((r.get("payload") or {}).get("why") or "") for r in wall_rows
+                       if (r.get("payload") or {}).get("kind") != "wall"} - {""})
+        if not any((r.get("payload") or {}).get("kind") == "wall" for r in wall_rows) and whys \
+                and all("no wall layer" in w for w in whys):
+            why = "these drawings have no wall layers, so no wall is read from them"
+        elif whys:
+            why = "no wall could be read: " + "; ".join(whys)
+        else:
+            why = "no wall was read from these drawings"
+        out.append({"kind": "wall", "what": "Walls", "why": why})
+    if not any(k in counts for k in ("structural post", "post", "beam", "header", "joist bay", "hold-down zone")) \
+            and not structure_rows:
+        out.append({"kind": "structure", "what": "Posts, beams and braces",
+                    "why": "no structural drawing was read into this model"})
+    return out
 
 
 def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: Sequence[dict],
@@ -1405,7 +1471,8 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
                        "url": f"/api/projects/{project_id}/plan-model3d/{t}.glb",
                        "elements": m["counts"], "refused": m["refused"],
                        "heights_basis": m["heights_basis"],
-                       "levels": m.get("level_coverage") or {"shown": [], "missing": [], "note": None}})
+                       "levels": m.get("level_coverage") or {"shown": [], "missing": [], "note": None},
+                       "not_drawn": m.get("not_drawn") or [], "scale": scale_sentence(m.get("scale"))})
     if not tracks:
         return {"status": "not_ready", "reason": "; ".join(why) or "no plan rows are stored for this project",
                 "tracks": []}

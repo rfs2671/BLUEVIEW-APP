@@ -13,7 +13,7 @@ import { withAlpha } from '../styles/semanticColors';
 import { PlanButton, Segmented, useWash } from './PlanUI';
 import {
   floorName, legendNote, legendRows, orderFloors, notShownLine, notShownRows, tappedLine,
-  missingLevelsList, missingLevelsLine, missingLevelRows,
+  missingLevelsList, missingLevelsLine, missingLevelRows, notDrawnLines, whatIsHere,
 } from './modelViewerWords';
 import {
   FADE_MS, INTRO_FLOOR_MS, INTRO_STAGGER_MS, MOVE_MS, aboveLabel, explodeOffsets, gapOf, initialView,
@@ -49,6 +49,9 @@ import {
  *   refused       NEW: the server's "what is not drawn" rows [{ what, why }]; said as one calm line
  *   levels        NEW: the server's { missing: [{ level, label, why }] } - levels the drawings print a height for
  *                 that are not in this model; said above the building and at the end of the tour
+ *   notDrawn      NEW: the server's [{ kind, what, why }] for the kinds of part the model holds none of ("Walls are not
+ *                 drawn: these drawings have no wall layers"); said above the building and at the end of the tour
+ *   scaleNote     NEW: one sentence on what the sizes rest on, under "More detail"
  *   onLevelChange NEW: (level | null) when the person taps a floor button here
  *
  * Ref: resetView() ("Start over"), zoom(factor)
@@ -98,7 +101,7 @@ const reducedMotion = () => {
 const AZIMUTH0 = Math.atan2(0.8, 0.9);
 
 const ModelViewer = forwardRef(function ModelViewer(
-  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, onLevelChange }, ref,
+  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, onLevelChange }, ref,
 ) {
   const { colors, isDark } = useTheme();
   const hostRef = useRef(null);
@@ -191,7 +194,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   const startTour = () => {
     if (!info.floors || info.floors.length < 2) return;
     killTimer();
-    const steps = buildTour(info.floors, info.counts, info.stairs, reducedMotion(), missingList);
+    const steps = buildTour(info.floors, info.counts, info.stairs, reducedMotion(), missingList, notDrawnText);
     const T = { tl: timeline(steps), elapsed: 0, fired: 0, last: performance.now(), state: 'playing', timer: 0,
       slow: window.__mvSlow || 1, floorCount: info.floors.length };
     tourRef.current = T;
@@ -963,12 +966,15 @@ const ModelViewer = forwardRef(function ModelViewer(
   const missingLine = missingLevelsLine(levels && levels.missing);
   const missingList = missingLevelsList(levels && levels.missing);
   const missingRows = missingLevelRows(levels && levels.missing);
+  const notDrawnList = notDrawnLines(notDrawn);
+  const notDrawnText = notDrawnList.join(' ');
+  const hereLine = whatIsHere([...(info.kinds.get('') || new Map()).keys()]);
   const notShownList = notShownRows(refused);
   const hasFloors = info.floors.length > 1;
   const touring = !!tour;
   const tourLength = useMemo(
-    () => (hasFloors ? lengthWords(timeline(buildTour(info.floors, info.counts, info.stairs, false, missingList)).total) : ''),
-    [hasFloors, info, missingList],
+    () => (hasFloors ? lengthWords(timeline(buildTour(info.floors, info.counts, info.stairs, false, missingList, notDrawnText)).total) : ''),
+    [hasFloors, info, missingList, notDrawnText],
   );
 
   // The picture sits on its own dark stage in both themes, as a viewport does: the building reads the same
@@ -1116,12 +1122,16 @@ const ModelViewer = forwardRef(function ModelViewer(
     </View>
   ) : null;
 
-  const missingView = ready && missingLine ? (
+  const missingView = ready && (missingLine || notDrawnList.length) ? (
     <View style={[styles.tapCard, { backgroundColor: wash }]} accessibilityLiveRegion="polite">
       <View style={[styles.bar, { backgroundColor: colors.primary }]} />
       <View style={styles.grow}>
         <Text style={[styles.label, { color: colors.text.primary }]}>This is not the whole building</Text>
-        <Text style={[styles.small, { color: colors.text.primary }]}>{missingLine}</Text>
+        {notDrawnList.map((t) => (
+          <Text key={t} style={[styles.small, { color: colors.text.primary }]}>{t}</Text>
+        ))}
+        {missingLine ? <Text style={[styles.small, { color: colors.text.primary }]}>{missingLine}</Text> : null}
+        {hereLine ? <Text style={[styles.small, { color: colors.text.secondary }]}>{hereLine}</Text> : null}
         {missingRows.map((r) => (
           <Text key={r.text} style={[styles.small, { color: colors.text.secondary }]}>{`${r.text}: ${r.why}.`}</Text>
         ))}
@@ -1139,6 +1149,7 @@ const ModelViewer = forwardRef(function ModelViewer(
           {`${r.text}: ${r.why}.`}
         </Text>
       )) : null}
+      {more && scaleNote ? <Text style={[styles.small, { color: colors.text.secondary }]}>{scaleNote}</Text> : null}
     </View>
   ) : null;
 

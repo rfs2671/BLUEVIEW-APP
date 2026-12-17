@@ -47,7 +47,7 @@ const LEGEND = [
   { key: 'plumbing stack', label: 'Pipes going up through floors' },
   { key: 'stair', label: STAIR_LABEL },
   { key: 'stair treads', label: STAIR_LABEL },
-  { key: 'area label', label: 'Room areas' },
+  { key: 'area label', label: 'Where a room\'s area is printed' },
 ];
 
 function legendKey(kind) {
@@ -119,6 +119,8 @@ export function whyText(why) {
   if (/no tread line can be read|a picture/.test(t)) return 'the drawing is a picture, so its steps cannot be read';
   if (/names disagree/.test(t)) return 'the drawing names this stair two ways';
   if (/as near one stair as another/.test(t)) return 'the drawing does not say which stair this name belongs to';
+  if (/apartment table|no position in the room/.test(t)) return 'its size is printed in a table, not on the room itself, so it has no place to draw';
+  if (/no pipe circle/.test(t)) return 'we could not follow the pipe from its tag to the pipe itself';
   if (/no model of this kind/.test(t)) return 'we do not draw this kind of part yet';
   if (/names no level/.test(t)) return 'the drawing does not say which floor it is';
   if (/not placed on the architectural plan|does not register|no registered polygon/.test(t)) return 'we could not tell where it sits on the floor plan';
@@ -163,6 +165,32 @@ export function missingLevelsLine(missing) {
 export function missingLevelRows(missing) {
   return (Array.isArray(missing) ? missing : []).filter((m) => m && m.level)
     .map((m) => ({ text: floorName(m.level), why: whyText(m.why) }));
+}
+
+/**
+ * What the model leaves out ON PURPOSE, said plainly: the server's [{ kind, what, why }] for the kinds of part it holds
+ * none of. "Walls are not drawn: these drawings have no wall layers, so no wall is read from them."
+ */
+export function notDrawnLines(notDrawn) {
+  return (Array.isArray(notDrawn) ? notDrawn : []).filter((n) => n && n.what && n.why).map((n) => {
+    const why = String(n.why).trim().replace(/\.$/, '');
+    const verb = /s$/i.test(String(n.what).trim()) ? 'are' : 'is';
+    return `${String(n.what).trim()} ${verb} not drawn: ${why}.`;
+  });
+}
+
+/** What IS in the model, from the kinds it holds (the server's own plain names): "the stairs and the printed room areas". */
+export function whatIsHere(kinds) {
+  const have = new Set([...(kinds || [])].map((k) => legendKey(k)));
+  const parts = [];
+  if (have.has('stair') || have.has('stair treads')) parts.push('the stairs');
+  if (have.has('area label')) parts.push("the places where the plans print a room's area");
+  if (have.has('wall') || have.has('shear wall') || have.has('bearing wall') || have.has('braced frame')) parts.push('walls');
+  if (have.has('structural post') || have.has('post') || have.has('beam') || have.has('header')) parts.push('posts and beams');
+  if (have.has('plumbing stack')) parts.push('pipes');
+  if (!parts.length) return '';
+  const said = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+  return `What you can see: ${said}.`;
 }
 
 /** The rows under "More detail": [{ text, why }]. */
