@@ -170,7 +170,7 @@ def test_one_row_per_item_and_a_total_row_is_never_printed_with_the_floors():
     keys = [(r.set_key, r.what) for r in p.rows]
     assert len(keys) == len(set(keys))
     for r in p.rows:
-        if r.floors:
+        if r.floors and r.qty is not None:        # a row with a refused floor has no building number at all
             assert abs(sum(q for _f, q in r.floors) - r.qty) < 1e-9
     ws = _wb(t)[X.PLAIN_SHEET]
     assert not any(str(c).lower() in ("building", "total") for r in ws.iter_rows(values_only=True) for c in r)
@@ -557,12 +557,12 @@ def test_the_door_header_note_is_its_own_calm_box_on_the_page_and_the_sheet():
 
 
 def test_the_red_line_says_what_was_left_out_with_the_item_word():
-    assert PL.left_out_words("Room areas", 2) == "2 rooms" and PL.left_out_words("Equipment", 1) == "1 unit"
-    assert PL.left_out_words("Something new", 3) == "3 items"
+    assert PL.left_out_words("Room areas", 2) == "2 rooms" and PL.left_out_words("Equipment", 1) == "1 line"
+    assert PL.left_out_words("Something new", 3) == "3 lines"      # a left-out entry is a takeoff line, never "doors"
     t = _takeoff()
     p = PL.plain(t, t.height)
     lines = [PL.not_in_totals(p, n.set_key, n.trade)[1] for n in p.not_checked if n.kind == "gap"]
-    assert any("3 doors or windows \u2013 no symbol was found on the drawing" in l for l in lines)
+    assert any("3 lines \u2013 no symbol was found on the drawing" in l for l in lines)
     assert not any(" x " in l for l in lines)
 
 
