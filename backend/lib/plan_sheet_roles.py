@@ -210,10 +210,12 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
     {"pairs": [], "refused": [(page, reason, role)], "unpaired_mech": [],
      "arch_only": [page ...], "multi_level": [page ...], "readings": [...]}.
 
-    EQUIPMENT IS NOT PAIRED HERE. Placing a symbol in an apartment assumes
-    1/4" = 1'-0" (lib.plan_sheet.PT_PER_INCH) and nothing in the pass checks
-    it, so a mechanical plan of such a set is refused by name, as before,
-    with a reason that says what is missing. What this answers is which
+    EQUIPMENT IS NOT PLACED HERE. A mechanical plan of such a set that names
+    a floor in its title is returned in `unpaired_mech`: its tag symbols are
+    counted at building scope (count confirmed, placement not proven), the
+    way M-106.00 is. Placing a symbol in an apartment needs a proven scale and
+    registration, which this pairing never assumes. A mechanical plan whose
+    title names no floor is refused by name. What this also answers is which
     ARCHITECTURAL plans can be read alone, and for which level.
 
     `multi_level` are architectural plans naming more than one level: the
@@ -256,18 +258,38 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
             continue
         q = _with(p, label, i, level=i["levels"][0] if len(i["levels"]) == 1 else None)
         (multi if len(i["levels"]) > 1 else arch_only).append(q)
+    unpaired: List[dict] = []
     for p, i in mech:
         label = str(p.get("sheet_number") or "").strip() or f"{p.get('file_name')} p{p.get('page_number')}"
-        refused.append((p, f"{label} ({p.get('sheet_title') or 'untitled'}) looks like a mechanical plan "
-                           f"(level(s) {', '.join(i['levels']) or 'none named'}), but its number is not in the "
-                           "plan series M-1xx.yy: it cannot be paired or counted - placing its symbols "
-                           "into a floor assumes 1/4\" = 1'-0\" and is not run on a set whose pairing is "
-                           f"unproven [{i['why']}]", role_m))
+        if not i["levels"]:
+            # No floor named: nothing says which floor its symbols are on, or
+            # that they are on one - refused by name, as before.
+            refused.append((p, f"{label} ({p.get('sheet_title') or 'untitled'}) looks like a mechanical plan "
+                               "but its title names no floor: it cannot be told from another floor "
+                               f"[{i['why']}]", role_m))
+            continue
+        # A MECHANICAL PLAN OF A SET NUMBERED ANOTHER WAY IS PAIRED BY ITS
+        # PRINTED FLOOR TITLE (Baily M-300.00 .. M-305.00, "MECHANICAL 1ST
+        # FLOOR"; the set's own drawing list names them as its floor plans).
+        # It has no architectural partner by number, so it is counted at
+        # BUILDING scope exactly as M-106.00 is: its tag symbols are located
+        # and named on the sheet, the count is confirmed, and placement is
+        # NOT proven - placing a symbol in an apartment needs this sheet's
+        # verified scale and a proven registration, neither of which is
+        # assumed here (the old reason assumed 1/4" = 1'-0", and counting a
+        # tag needs no scale at all). Every proof gate downstream is unchanged.
+        q = _with(p, label, i, level=i["levels"][0] if len(i["levels"]) == 1 else None)
+        q["generic_numbering"] = True
+        q["sheet_scope_why"] = (f"{label} is numbered outside the M-1xx.yy plan series, so it is read by its "
+                                "printed floor title and has no architectural partner by number; placing its "
+                                "symbols in an apartment needs this sheet's verified scale and a proven "
+                                "registration, which are not assumed")
+        unpaired.append(q)
     for p, i in unknown:
         label = str(p.get("sheet_number") or "").strip() or f"{p.get('file_name')} p{p.get('page_number')}"
         refused.append((p, f"{label} ({p.get('sheet_title')}) is titled as a plan but its discipline "
                            f"cannot be read [{i['why']}]", role_m))
-    return {"pairs": [], "refused": refused, "unpaired_mech": [], "arch_only": arch_only,
+    return {"pairs": [], "refused": refused, "unpaired_mech": unpaired, "arch_only": arch_only,
             "multi_level": multi}
 
 

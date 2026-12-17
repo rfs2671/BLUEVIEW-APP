@@ -239,7 +239,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
         tell(progress, "sheet", stage="sheet_scope", sheet=m_sheet, i=i, n=len(unpaired),
              sweep=_sweep_state(mech_p, sweeps) if run_fams else None)
         seq = (derive.PLAN_SHEET.match(str(m_sheet or "").upper()) or [None, None, "?"])[2]
-        sheet_scope(mech_p, None, f"{m_sheet} has no architectural partner A-{seq}")
+        sheet_scope(mech_p, None, mech_p.get("sheet_scope_why")
+                    or f"{m_sheet} has no architectural partner A-{seq}")
 
     # EVERY FLOOR'S UNITS AND MEMBERSHIP MAP FIRST: a stair on one floor may
     # carry its unit to another (rule (b), plan_derive.stair_target), so no
@@ -584,7 +585,36 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             q["sheet_reading"] = dict(info, level=v["level"],
                                       why=info["why"] + f"; viewport {v['title']!r} for level {v['level']}")
             out.append(q)
-    return out, dict(paired, refused=refused), framed
+    # A MECHANICAL PLAN READ BY ITS FLOOR TITLE (plan_sheet_roles.pair_generic)
+    # that names several floors is counted for each floor only when ONE
+    # drawing carries that title (typical_floors, the same proof as the
+    # architectural twin); otherwise it is refused BY NAME, blocking every
+    # building total it could have carried symbols for.
+    unpaired: List[Dict[str, Any]] = []
+    for p in paired.get("unpaired_mech") or []:
+        info = p.get("sheet_reading")
+        if not (p.get("generic_numbering") and info and len(info.get("levels") or []) > 1):
+            unpaired.append(p)
+            continue
+        label = p.get("sheet_number")
+        try:
+            sheet_vps = ps.read_sheet(open_page(p)).viewports
+            typical, tw = roles.typical_floors(info, sheet_vps)
+        except Exception as e:                      # one sheet never sinks the pass
+            log.exception("viewports %s failed: %r", label, e)
+            typical, tw = None, f"its drawings could not be read ({type(e).__name__})"
+        if typical:
+            q = dict(p)
+            q["typical_levels"] = list(typical)
+            q["sheet_reading"] = dict(info, level=None, typical_levels=list(typical),
+                                      why=info["why"] + "; " + roles.typical_label(typical)
+                                      + " (the one drawing's own title names them)")
+            unpaired.append(q)
+        else:
+            refused.append((p, f"{label} ({p.get('sheet_title')}) names {len(info['levels'])} floors "
+                               f"({', '.join(info['levels'])}) and is not counted for each with proof: {tw}",
+                            derive.ROLE_MECHANICAL))
+    return out, dict(paired, refused=refused, unpaired_mech=unpaired), framed
 
 
 def room_map_why(e: BaseException) -> str:

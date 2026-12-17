@@ -324,6 +324,19 @@ SYMBOL_COUNT_NOTE = ("count confirmed from tag symbols; placement not proven "
                      "(this PDF draws no door/window layers)")
 
 
+#: A mechanical count on a plan of a set numbered outside M-1xx.yy, read by its
+#: printed floor title (plan_sheet_roles.pair_generic): the tag symbols are
+#: counted, where each one is has not been proven.
+MECH_COUNT_NOTE = ("count confirmed from tag symbols; placement not proven "
+                   "(no verified scale and registration for this sheet)")
+
+
+def _mech_count_note(rows: Sequence[Dict[str, Any]]) -> str:
+    return MECH_COUNT_NOTE if rows and all(
+        isinstance(r.get("payload"), dict) and r["payload"].get("generic_numbering") is True
+        for r in rows) else ""
+
+
 def _symbol_count_note(rows: Sequence[Dict[str, Any]]) -> str:
     return SYMBOL_COUNT_NOTE if rows and all(
         isinstance(r.get("payload"), dict) and r["payload"].get("count_confirmed") is True
@@ -512,6 +525,7 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                  check="; ".join(x for x in (
                      _check_text(fam, [tag], located, ctx.readings.get(name)) if located else "",
                      _symbol_count_note(rows_t) if opening and n else "",
+                     _mech_count_note(rows_t) if n else "",
                      _building_typical_note(rows_t)) if x),
                  sentence=_sentence("", n, _thing(fam, tag, n, opening), phrase,
                                     _is_minimum(rows_t)) if n else "",
