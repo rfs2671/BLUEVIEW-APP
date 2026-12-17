@@ -431,6 +431,15 @@ class Stairs(unittest.TestCase):
         self.assertTrue(any("more than one" in r["why"] for r in stair_refusals(m)))
 
 
+class StatedTableRows(unittest.TestCase):
+    def test_a_figure_read_from_the_apartment_table_is_not_drawn_at_the_table(self):
+        def mark(W, S, K, A):
+            A[0]["payload"]["stated_by"] = ["Light & Air table", "plan label"]
+        base, m = build(), build(mutate=mark)
+        self.assertEqual(m["rows"]["areas"]["drawn"], base["rows"]["areas"]["drawn"] - 1)
+        self.assertTrue(any("apartment table" in r["why"] for r in m["refused_detail"]))
+
+
 class Refusals(unittest.TestCase):
     def test_a_project_with_no_levels_gets_no_model_and_the_reason(self):
         m = build(level=None)
