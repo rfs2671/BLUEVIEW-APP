@@ -65,6 +65,7 @@ anything with `.drawings`), page dicts as the index rows.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import math
 import re
@@ -400,6 +401,67 @@ class Sheet:
                         self.pipe_segs.append((tuple(it[1]), tuple(it[2]), layer))
         self.pipes = [dict(c, system=layer_system(c["layer"])) for c in pipe_rounds(arcs)]
 
+    # ── numpy prefilters ────────────────────────────────────────────────────
+    # Every scan below asks, of EVERY segment or stroke of the sheet, a yes/no
+    # that a coordinate comparison can rule out for nearly all of them (is it
+    # within a tag's circle? level with its diameter?). These arrays answer
+    # the coordinate half for the whole sheet at once and hand back the
+    # indices that remain, ascending; the original exact test then runs on
+    # those only. Each prefilter is a NECESSARY condition of the exact test,
+    # widened by PREFILTER_SLOP_PT, so no index the exact test would keep is
+    # ever dropped, and the exact test stays the only judge: same rows, same
+    # order. Built once per sheet, keyed on the list length as the sheet's
+    # other caches are.
+
+    def seg_arrays(self):
+        """(n, 4) float64: p.x, p.y, q.x, q.y of every segment."""
+        import numpy as np
+        got = getattr(self, "_seg_arr", None)
+        if got is None or got[0] != len(self.segs):
+            a = np.array([(p[0], p[1], q[0], q[1]) for p, q, _l in self.segs],
+                         dtype=float).reshape(len(self.segs), 4)
+            got = self._seg_arr = (len(self.segs), a)
+        return got[1]
+
+    def stroke_arrays(self):
+        """dict of float64/bool arrays over self.strokes: x0 x1 y0 y1 (the
+        bounding box), "open" (no points: the exact tests pass it vacuously)
+        and "own" (the stroke's layer is not a pipe layer)."""
+        import numpy as np
+        got = getattr(self, "_stroke_arr", None)
+        if got is None or got[0] != len(self.strokes):
+            n = len(self.strokes)
+            box = np.zeros((n, 4), dtype=float)
+            empty = np.zeros(n, dtype=bool)
+            own = np.zeros(n, dtype=bool)
+            for k, (pl, layer, _pid) in enumerate(self.strokes):
+                if pl:
+                    xs = [q[0] for q in pl]
+                    ys = [q[1] for q in pl]
+                    box[k] = (min(xs), max(xs), min(ys), max(ys))
+                else:
+                    empty[k] = True
+                own[k] = not PIPE_LAYER.search(layer)
+            got = self._stroke_arr = (n, {"x0": box[:, 0], "x1": box[:, 1], "y0": box[:, 2],
+                                          "y1": box[:, 3], "empty": empty, "own": own})
+        return got[1]
+
+    def strokes_within(self, cx: float, cy: float, reach: float):
+        """Ascending indices of every stroke whose bounding box lies inside the
+        square of half-side `reach` about (cx, cy): the strokes that can be
+        wholly inside a circle of that radius."""
+        import numpy as np
+        a = self.stroke_arrays()
+        R = reach + PREFILTER_SLOP_PT
+        m = ((a["x0"] >= cx - R) & (a["x1"] <= cx + R) & (a["y0"] >= cy - R)
+             & (a["y1"] <= cy + R)) | a["empty"]
+        return np.nonzero(m)[0].tolist()
+
+
+#: how far a numpy prefilter is widened past the exact test's own bound: far
+#: more than float rounding, far less than any distance the drawing means
+PREFILTER_SLOP_PT = 1e-6
+
 
 # ── split-circle tags ──────────────────────────────────────────────────────
 
@@ -407,7 +469,12 @@ def _diameter_line(sheet: Sheet, c: dict) -> Optional[int]:
     """Index of the own-layer horizontal segment that IS the circle's
     diameter (both ends on the rim, through the centre), or None."""
     cx, cy, r = c["x"], c["y"], c["r"]
-    for i, (p, q, _l) in enumerate(sheet.segs):
+    import numpy as np
+    seg = sheet.seg_arrays()
+    level = (np.abs(seg[:, 1] - cy) <= JOIN_PT + PREFILTER_SLOP_PT) \
+        & (np.abs(seg[:, 3] - cy) <= JOIN_PT + PREFILTER_SLOP_PT)
+    for i in np.nonzero(level)[0].tolist():
+        p, q, _l = sheet.segs[i]
         if abs(p[1] - cy) > JOIN_PT or abs(q[1] - cy) > JOIN_PT:
             continue
         a, b = sorted((p[0], q[0]))
@@ -436,7 +503,8 @@ def split_circle_tags(sheet: Sheet) -> List[Dict[str, Any]]:
             continue
         cx, cy, r = c["x"], c["y"], c["r"]
         halves = {"top": [], "bottom": []}
-        for pl, _layer, pid in sheet.strokes:
+        for k in sheet.strokes_within(cx, cy, r + JOIN_PT):
+            pl, _layer, pid = sheet.strokes[k]
             if pid == c.get("pid") or not _inside(pl, cx, cy, r):
                 continue
             if all(p[1] < cy - 0.3 for p in pl):
@@ -551,9 +619,17 @@ def _lettering_segs(sheet, t) -> set:
     key = (t["x"], t["y"], t["r"])
     got = cache.get(key)
     if got is None:
-        got = {i for i, (p, q, _l) in enumerate(sheet.segs)
-               if math.dist(p, (t["x"], t["y"])) < t["r"] + JOIN_PT
-               and math.dist(q, (t["x"], t["y"])) < t["r"] + JOIN_PT}
+        import numpy as np
+        seg = sheet.seg_arrays()
+        R = t["r"] + JOIN_PT + PREFILTER_SLOP_PT
+        near = ((np.abs(seg[:, 0] - t["x"]) <= R) & (np.abs(seg[:, 1] - t["y"]) <= R)
+                & (np.abs(seg[:, 2] - t["x"]) <= R) & (np.abs(seg[:, 3] - t["y"]) <= R))
+        got = set()
+        for i in np.nonzero(near)[0].tolist():
+            p, q, _l = sheet.segs[i]
+            if (math.dist(p, (t["x"], t["y"])) < t["r"] + JOIN_PT
+                    and math.dist(q, (t["x"], t["y"])) < t["r"] + JOIN_PT):
+                got.add(i)
         cache[key] = got
     return got
 
@@ -575,7 +651,14 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
         lettering |= _lettering_segs(sheet, t)
     skip = lettering | sheet.arrow_segs | {tag.get("diameter_seg")}
     starts = []
-    for i, (p, q, layer) in enumerate(sheet.segs):
+    import numpy as np
+    seg = sheet.seg_arrays()
+    J, W = JOIN_PT + PREFILTER_SLOP_PT, r + gap + PREFILTER_SLOP_PT
+    # an end can start a leader only level with the diameter and near the rim
+    ends = ((np.abs(seg[:, 1] - cy) <= J) & (np.abs(seg[:, 0] - cx) <= W)) \
+        | ((np.abs(seg[:, 3] - cy) <= J) & (np.abs(seg[:, 2] - cx) <= W))
+    for i in np.nonzero(ends)[0].tolist():
+        p, q, layer = sheet.segs[i]
         if i in skip:
             continue
         for a, b in ((p, q), (q, p)):
@@ -891,6 +974,33 @@ def glyph_groups(examples: Dict[Any, Sequence]) -> Dict[Any, Any]:
     return {k: find(k) for k in keys}
 
 
+def memo_reader(reader: Callable[[bytes], list]) -> Callable[[bytes], list]:
+    """`reader` that reads each distinct image once.
+
+    The OCR is a function of the PNG's bytes, and the pass sends it the SAME
+    bytes over and over: every tag with the same strokes composes to the same
+    line in each of the RENDERINGS, and every note with the same strokes to
+    the same image. Measured on Baily's plumbing set: 1416 tag renderings,
+    472 notes, one OCR call each (0.4 s on this PC, 1-2 s on the server) for
+    the answers a handful of distinct images give. The votes still count
+    every tag - only the read is shared. A fresh list per call, so no caller
+    can change another's answer. Idempotent: a memoized reader is returned
+    as it is."""
+    if getattr(reader, "is_memo", False):
+        return reader
+    seen: Dict[bytes, list] = {}
+
+    def read(png: bytes) -> list:
+        key = hashlib.sha256(png).digest()
+        got = seen.get(key)
+        if got is None:
+            got = seen[key] = list(reader(png))
+        return list(got)
+    read.is_memo = True                              # type: ignore[attr-defined]
+    read.distinct = lambda: len(seen)                # type: ignore[attr-defined]
+    return read
+
+
 def read_tags(tags: Sequence[dict], reader: Optional[Callable[[bytes], list]] = None
               ) -> None:
     """Fill each tag's "id", "letter", "number", "read_why" in place.
@@ -906,6 +1016,7 @@ def read_tags(tags: Sequence[dict], reader: Optional[Callable[[bytes], list]] = 
     if reader is None:
         from lib import plan_ocr
         reader = plan_ocr._boxes
+    reader = memo_reader(reader)
     votes: Dict[Tuple[str, frozenset], List[Optional[str]]] = defaultdict(list)
     tries: Counter = Counter()
     examples: Dict[Any, Sequence] = {}
@@ -970,6 +1081,23 @@ def read_tags(tags: Sequence[dict], reader: Optional[Callable[[bytes], list]] = 
 NOTE_REACH_PT = 140.0
 
 
+def _strokes_in_a_tag(sheet: Sheet, tags: Sequence[dict]) -> List[bool]:
+    """[bool] per stroke of the sheet: is it inside any of `tags` (the circle
+    widened by JOIN_PT, as `_inside` is asked below)? The answer is the same
+    for every tag's note, so it is read once per sheet and tag list."""
+    key = tuple((t["x"], t["y"], t["r"]) for t in tags)
+    got = getattr(sheet, "_in_a_tag", None)
+    if got is not None and got[0] == key and got[1] == len(sheet.strokes):
+        return got[2]
+    flags = [False] * len(sheet.strokes)
+    for t in tags:
+        for k in sheet.strokes_within(t["x"], t["y"], t["r"] + 2 * JOIN_PT):
+            if not flags[k] and _inside(sheet.strokes[k][0], t["x"], t["y"], t["r"] + JOIN_PT):
+                flags[k] = True
+    sheet._in_a_tag = (key, len(sheet.strokes), flags)
+    return flags
+
+
 def note_strokes(sheet: Sheet, tag: dict, leaders: Sequence[dict], tags: Sequence[dict]
                  ) -> Dict[str, List[List[Tuple[float, float]]]]:
     """{"left": polys, "right": polys}: own-layer, non-pipe strokes inside the
@@ -978,15 +1106,23 @@ def note_strokes(sheet: Sheet, tag: dict, leaders: Sequence[dict], tags: Sequenc
     cx, cy, r = tag["x"], tag["y"], tag["r"]
     lead_pts = [p for ld in leaders for p in ld["path"]]
     out = {"left": [], "right": []}
-    for pl, layer, _pid in sheet.strokes:
+    import numpy as np
+    a = sheet.stroke_arrays()
+    # the band, for the whole sheet at once (Sheet.stroke_arrays: a necessary
+    # condition, the exact test below still decides); then the strokes inside
+    # some tag, worked out once per sheet and not once per tag
+    band = a["own"] & (((a["y0"] >= cy - r - PREFILTER_SLOP_PT)
+                        & (a["y1"] <= cy + r + PREFILTER_SLOP_PT)) | a["empty"])
+    inside_a_tag = _strokes_in_a_tag(sheet, tags)
+    for k in np.nonzero(band)[0].tolist():
+        pl, layer, _pid = sheet.strokes[k]
         if PIPE_LAYER.search(layer):
             continue
-        # the cheap band test first: every test here is a plain `continue`, so
-        # their order cannot change what is kept, and the inside-any-tag scan
-        # (strokes x tags) now runs only on the few strokes in this tag's band
+        # every test here is a plain `continue`, so their order cannot change
+        # what is kept
         if not all(cy - r <= p[1] <= cy + r for p in pl):
             continue
-        if any(_inside(pl, t["x"], t["y"], t["r"] + JOIN_PT) for t in tags):
+        if inside_a_tag[k]:
             continue
         if len(pl) == 2 and any(_near(p, q) for p in pl for q in lead_pts):
             continue
@@ -1004,6 +1140,7 @@ def read_note(polys, reader=None, scale: float = 10, width: int = 3) -> str:
     if reader is None:
         from lib import plan_ocr
         reader = plan_ocr._boxes
+    reader = memo_reader(reader)
     from PIL import Image, ImageDraw
     pts = [p for pl in polys for p in pl]
     x0, y0 = min(p[0] for p in pts) - 4, min(p[1] for p in pts) - 4
@@ -1559,6 +1696,11 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
         got.pop("sheet", None)
         located[key] = got
     every = [t for g in located.values() for t in g["tags"]]
+    if reader is None:
+        def reader(png):                   # the engine loads on the first read, as it did
+            from lib import plan_ocr
+            return plan_ocr._boxes(png)
+    reader = memo_reader(reader)           # one read per distinct image, tags and notes together
     if every:
         read_tags(every, reader)
     for t in every:
@@ -1594,11 +1736,16 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 rows.append(sheet_row(track, p, "no_tags", "the sheet prints no split-circle tag"))
             try:
                 arch_pg = open_page(a)
-                A, O = load_sheet(arch_pg), load_sheet(open_page(p))
+                # register_offset reads the two sheets' corners and nothing
+                # else: the text of a page is its own 30 s parse, so it is
+                # read only for the sheet that is placed on (below)
+                A = load_sheet(_DrawingOnly(arch_pg))
+                O = load_sheet(_DrawingOnly(open_page(p)))
                 reg, ok, why = register_pair(A, O)
                 placed = None
                 # a below-slab plan is in no apartment: no membership map
                 if ok and place and tags and not lv:
+                    A["words"] = list(arch_pg.words)
                     placed = _membership(arch_pg, A, door_inches)
                 rows += stack_rows(track, p, a, tags, reg, ok, why, placed, level=lv)
                 rows.append(pipe_segment_row(track, p, a, segs, reg, ok, why, curves=curves,
@@ -1621,6 +1768,21 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
             "riser_tags": [{"sheet": p["sheet_number"],
                             "ids": [t.get("id") for t in located[str(p["page_id"])]["tags"]]}
                            for p in risers]}
+
+
+class _DrawingOnly:
+    """A page as load_sheet sees it with no text: everything of the page's
+    own, and "words" empty. The text of a page is its own parse (pdfplumber
+    over the whole content stream, 31 s of a Baily sheet's 37 s load), and
+    register_offset - the only reader of these sheets before placement -
+    reads their corners and nothing else."""
+    words = ()
+
+    def __init__(self, page):
+        self._page = page
+
+    def __getattr__(self, name):
+        return getattr(self._page, name)
 
 
 def _membership(arch_pg, sheet: dict, door_inches: Optional[float]):
