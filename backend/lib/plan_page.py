@@ -127,6 +127,7 @@ class PlanPage:
             d = self._path_items(obj, m)
             if d:
                 d["layer"] = layer or ""
+                d["filled"] = bool(fill.value)
                 d["colour"] = self._colour(obj, stroke.value)
                 out.append(d)
 

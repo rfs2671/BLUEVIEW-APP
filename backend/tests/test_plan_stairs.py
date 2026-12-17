@@ -627,5 +627,109 @@ class PrintedWidth(unittest.TestCase):
         self.assertEqual((r["status"], r["payload"]["kind"]), ("refused", "stair_refused"))
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# filled treads, and a tread edge drawn in pieces
+# ══════════════════════════════════════════════════════════════════════════
+
+class FilledTreadsAndPieces(unittest.TestCase):
+    P = 1.125
+    SP = 10.7
+
+    def lines(self, n=15, width_pt=36.6, skip=None, split=None, gap=0.0):
+        """Vertical-run flight like Baily p15 (tread lines run along y 700..700+width_pt, x steps by SP).
+        `split` is the index of one line drawn as five pieces with `gap` pt between them."""
+        out = []
+        for i in range(n):
+            x = 1771.0 + i * self.SP
+            if i == skip:
+                continue
+            if i == split:
+                step = width_pt / 5.0
+                for k in range(5):
+                    out.append((x, 700.0 + k * step, x, 700.0 + (k + 1) * step - gap))
+            else:
+                out.append((x, 700.0, x, 700.0 + width_pt))
+        return out
+
+    def fills(self, n=15, y0=698.0, y1=738.5):
+        return [(1771.0 + i * self.SP, y0, 1771.0 + (i + 1) * self.SP, y1) for i in range(n - 1)]
+
+    def read(self, segs, fills=(), dims=()):
+        words = [word("UP", 1760, 718, w=14.0, h=10.0)] + list(dims)
+        return S.read_stairs(segs, words, self.P, None, None, fills)
+
+    def test_filled_treads_size_a_flight_that_prints_no_width(self):
+        got = self.read(self.lines(), self.fills())
+        (f,) = got["stairs"][0]["flights"]
+        self.assertAlmostEqual(f["drawn_len_in"], 32.5, places=1)
+        self.assertAlmostEqual(f["len_in"], 36.0, places=1)
+        self.assertEqual(f["width_basis"], "drawn_treads_filled")
+        self.assertAlmostEqual(f["rect"][1], 698.0)
+        self.assertAlmostEqual(f["rect"][3], 738.5)
+
+    def test_fills_that_disagree_with_the_lines_refuse_the_stair_with_both_numbers(self):
+        got = self.read(self.lines(), self.fills(y1=780.0))
+        self.assertEqual(got["stairs"], [])
+        (r,) = got["refused"]
+        self.assertEqual(r["kind"], "width")
+        self.assertIn("32.5 in", r["why"])
+        self.assertIn("filled treads", r["why"])
+
+    def test_fills_and_a_printed_width_that_disagree_refuse_the_stair(self):
+        segs = self.lines(width_pt=38.25)                      # 34 in
+        dim = word("3'-1 1/2\"", 1850, 719, w=13.0, h=19.0, d="ttb")
+        got = self.read(segs, self.fills(), [dim])
+        self.assertEqual(got["stairs"], [])
+        self.assertIn("37.5 in", got["refused"][0]["why"])
+
+    def test_fills_and_a_printed_width_that_agree_say_so(self):
+        dim = word("3'-0\"", 1850, 719, w=13.0, h=19.0, d="ttb")
+        got = self.read(self.lines(), self.fills(), [dim])
+        (f,) = got["stairs"][0]["flights"]
+        self.assertEqual(f["width_basis"], "printed, agrees with the filled treads")
+        self.assertAlmostEqual(f["len_in"], 36.0, places=1)
+
+    def test_a_big_background_fill_is_not_a_tread(self):
+        got = self.read(self.lines(), [(0.0, 0.0, 3000.0, 3000.0)])
+        (f,) = got["stairs"][0]["flights"]
+        self.assertAlmostEqual(f["len_in"], 32.5, places=1)
+        self.assertEqual(f.get("width_basis"), None)
+
+    def test_a_fill_on_only_a_few_cells_is_not_a_width(self):
+        got = self.read(self.lines(), self.fills()[:2])
+        (f,) = got["stairs"][0]["flights"]
+        self.assertAlmostEqual(f["len_in"], 32.5, places=1)
+
+    def test_page_fills_keeps_small_filled_shapes_only(self):
+        ds = [{"filled": True, "rect": (0, 0, 10, 40)},
+              {"filled": False, "rect": (0, 0, 10, 40)},
+              {"filled": True, "rect": (0, 0, 900, 40)}]
+        self.assertEqual(S.page_fills(ds), [(0.0, 0.0, 10.0, 40.0)])
+
+    def test_a_tread_edge_drawn_in_touching_pieces_is_one_line(self):
+        got = self.read(self.lines(n=16, split=8))
+        (f,) = got["stairs"][0]["flights"]
+        self.assertEqual(f["n"], 16)
+
+    def test_pieces_with_a_real_gap_are_not_joined(self):
+        got = self.read(self.lines(n=16, split=8, gap=2.0))
+        (f,) = got["stairs"][0]["flights"]
+        self.assertEqual(f["n"], 15)
+
+    def test_near_equal_lines_chained_together_are_not_one_line(self):
+        # twenty short strokes 0.1 pt apart across (a hatch) would chain into one cluster under single-link grouping
+        items = [(100.0 + 0.1 * k, 0.0, 20.0, "") for k in range(20)] + [(100.0 + 0.1 * k, 20.0, 40.0, "") for k in range(20)]
+        got = S._join_pieces(items, 50.0)
+        self.assertTrue(all(it[2] - it[1] <= 40.0 for it in got))
+
+    def test_a_tread_line_is_never_joined_to_a_wall_on_its_row(self):
+        items = [(100.0, 0.0, 54.0, ""), (100.0, 54.0, 400.0, "")]      # a full tread line, then a long wall line
+        self.assertEqual(len(S._join_pieces(items, 50.0)), 2)
+
+    def test_two_edges_on_different_lines_are_never_joined(self):
+        items = [(100.0, 0.0, 20.0, ""), (101.0, 20.0, 40.0, "")]      # 1 pt apart across: two lines
+        self.assertEqual(len(S._join_pieces(items, 50.0)), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
