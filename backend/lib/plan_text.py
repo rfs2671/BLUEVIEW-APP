@@ -607,9 +607,12 @@ def extend_open_bottom_rows(page, table, rows: List[List[Any]], bbox: List[float
     and is returned as it was."""
     try:
         trs = list(table.rows)
-        body_ids = [_first_cell_id(r[0]) for r in rows if r]
+        firsts = [str(r[0] or "").strip() for r in rows if r]
+        body_ids = [_first_cell_id(f) for f in firsts]
         body_ids = [i for i in body_ids if i]
-        if len(body_ids) < 2 or not trs:
+        # a schedule of identifiers: most of what its first column prints IS one
+        # (a title row, a header and a few blanks are allowed, a prose table is not)
+        if len(body_ids) < 2 or not trs or len(body_ids) < 0.6 * len([f for f in firsts if f]):
             return rows, bbox, []
         last = trs[-1]
         cells = list(last.cells)
@@ -686,7 +689,8 @@ def tables_of(page) -> List[Dict[str, Any]]:
     "missing_ids" when an identifier printed in its region is in no row."""
     out: List[Dict[str, Any]] = []
     words: Optional[List[Dict[str, Any]]] = None
-    for t in page.find_tables():
+    found = list(page.find_tables())
+    for t in found:
         rows, bbox = t.extract(), [float(x) for x in t.bbox]
         if words is None:
             try:
@@ -698,6 +702,14 @@ def tables_of(page) -> List[Dict[str, Any]]:
         if missing:
             d["missing_ids"] = missing
         out.append(d)
+    # an identifier another table of the page holds is that table's row, not a
+    # row this one lost (two schedules stacked in one column)
+    held = {_first_cell_id(r[0]) for d in out for r in d["rows"] if r}
+    for d in out:
+        if d.get("missing_ids"):
+            d["missing_ids"] = [i for i in d["missing_ids"] if i not in held]
+            if not d["missing_ids"]:
+                del d["missing_ids"]
     return out
 
 
