@@ -243,3 +243,9 @@ class ARoomNameAboveItsAreaIsTheWholePrintedLabel(unittest.TestCase):
         rows = A.stated_only(type("P", (), {"directed_word_boxes": words})(), "no room map")
         self.assertEqual([(r["name"], r["status"]) for r in rows], [("(label not read whole)", "refused")])
         self.assertIn("not read whole", rows[0]["why"])
+
+    def test_a_net_or_gross_qualifier_is_never_part_of_the_name(self):
+        """588 unit 4D: 'KITCHENETTE NET:' was stored as the name; NET:/GROSS: are the figure's syntax."""
+        for printed, want in [("KITCHENETTE NET:", "KITCHENETTE"), ("KITCHENETTE NET", "KITCHENETTE"),
+                              ("LIVING ROOM GROSS:", "LIVING ROOM"), ("living room gross", "LIVING ROOM")]:
+            self.assertEqual(self._names(printed, "19"), [(want, 19.0, "")], printed)

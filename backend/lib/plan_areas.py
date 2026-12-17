@@ -242,6 +242,7 @@ def _name_run(ltr: Sequence[tuple], b: tuple, h: float) -> List[tuple]:
     return list(reversed(run))
 
 
+_QUALIFIER = re.compile(r"^(?:NET|GROSS):?$", re.I)
 _DIM_WORD = re.compile(r"^[+-]?\d+['\u2019\"\u201d\u2033\u2032]")
 
 
@@ -268,6 +269,13 @@ def _name_above(ltr: Sequence[tuple], b: tuple, h: float):
     while hi < len(row) - 1 and row[hi + 1][1] - row[hi][3] <= h:
         hi += 1
     line = row[lo:hi + 1]
+    # NET: / GROSS: belong to the area figure's own syntax (printed_areas), not to the room's name
+    while line and _QUALIFIER.match(line[-1][0]):
+        line = line[:-1]
+    while line and _QUALIFIER.match(line[0][0]):
+        line = line[1:]
+    if not line:
+        return ""
     if any(_DIM_WORD.match(c[0]) for c in line):
         return ("", "the label above the figure runs into a printed dimension, so its name is not read whole")
     return " ".join(c[0].upper() for c in line)
