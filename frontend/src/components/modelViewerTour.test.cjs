@@ -98,7 +98,7 @@ ok(withStair.some((s) => s.move > 0) && withStair.find((s) => s.type === 'floor'
 // the viewer plays it with the buttons the brief names, in words, big enough
 const web = read('src/components/ModelViewer.web.jsx');
 for (const w of ['Take the tour', 'Pause', 'Play', 'Next floor', 'Stop tour', 'Take the tour again']) ok(web.includes(`'${w}'`) || web.includes(`"${w}"`) || web.includes(`>${w}<`) || new RegExp(`title="${w}"`).test(web) || new RegExp(`'${w}'`).test(web), `the viewer says "${w}"`);
-ok(/prefers-reduced-motion/.test(web) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\)\)/.test(web), 'the tour is built with the reduced-motion setting');
+ok(/prefers-reduced-motion/.test(web) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\)(?:, missingList)?\)/.test(web), 'the tour is built with the reduced-motion setting');
 ok(/instant = !!o\.instant \|\| reducedMotion\(\)/.test(web), 'and every move under it is a cut');
 // The controls are PlanButton parts now (src/components/PlanUI.jsx): filled / tinted / plain, not outlined boxes. The tour button is
 // 'big' (60 tall, 20 point words), the caption stays 20.
@@ -172,6 +172,21 @@ ok(spf.get('FLOOR_1') === 2 && spf.get('FLOOR_2') === 2 && spf.get('ROOF') === 1
 const stairTour = T.buildTour(['FLOOR_1', 'FLOOR_2'], new Map(), [{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2', outline: true, readText: 'outline and 13 treads read on A-101; same stair on A-102' }]);
 ok(stairTour.some((s) => s.type === 'glide' && /Outline and 13 treads read on A-101/.test(s.caption)), 'the tour stair step carries the real reading');
 ok(W.whyText('the outline overlaps the nearest stair on floor 2 by 20%') === 'the stair does not line up with the one on the floor above or below' && W.whyText('two different stairs: STAIR 1 and STAIR 2') === 'the drawings name this stair differently on the floor above or below', 'new refusal reasons are said plainly');
+
+// LEVELS THE DRAWINGS PRINT BUT THE MODEL LACKS: the tour must not close on "the whole building"
+const MISSING = [{ level: 'FLOOR_5', label: '5th Floor', why: 'no plan of this level was read' }, { level: 'FLOOR_6' }, { level: 'FLOOR_7' }, { level: 'ROOF' }];
+ok(W.missingLevelsList(MISSING) === '5th floor, 6th floor, 7th floor and roof' && W.missingLevelsList([]) === '' && W.missingLevelsList(undefined) === '', 'the missing levels are named in plain words, bottom to top');
+ok(/^Not in this model: 5th floor, 6th floor, 7th floor and roof\./.test(W.missingLevelsLine(MISSING)) && W.missingLevelsLine([]) === '', 'one sentence says what is not in the model, and nothing when nothing is missing');
+const F4 = ['FLOOR_1', 'FLOOR_2', 'FLOOR_3', 'FLOOR_4'];
+const partial = T.buildTour(F4, new Map(), [], false, W.missingLevelsList(MISSING));
+const closing = partial[partial.length - 1];
+ok(closing.type === 'whole' && !/whole building/.test(closing.caption) && /4 floors/.test(closing.caption) && /Not in this model: 5th floor, 6th floor, 7th floor and roof/.test(closing.caption), `a 4-floor model of a 7-storey building does not end "the whole building": "${closing.caption}"`);
+ok(T.buildTour(F4, new Map(), [], false)[T.buildTour(F4, new Map(), []).length - 1].caption === "That's the whole building: 4 floors", 'a complete model still ends on the whole building');
+ok(W.missingLevelRows(MISSING)[0].text === '5th floor' && /no plan of it could be read/.test(W.missingLevelRows(MISSING)[0].why), 'each missing level has its reason, said plainly');
+const webSrc = read('src/components/ModelViewer.web.jsx');
+ok(/levels,\s*onLevelChange/.test(webSrc) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\), missingList\)/.test(webSrc) && /This is not the whole building/.test(webSrc) && /\{missingView\}/.test(webSrc), 'the viewer takes the missing levels, says so above the building, and gives them to the tour');
+
+ok(/levels=\{track\.levels\}/.test(read('app/projects/[id]/plan-tools.jsx')), 'the plan-tools screen passes the track levels to the viewer');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

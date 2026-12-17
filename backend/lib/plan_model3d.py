@@ -247,11 +247,24 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
     marks = sorted(marks, key=lambda m: float(m["elevation_ft"]))
     sheet = str(level_record.get("sheet_number") or level_record.get("file_name") or "a section")
     out: Dict[str, Dict[str, Any]] = {}
+    # a pair the section could not state (a printed level between them was not read): the lower level's
+    # top is NOT the next mark we read, so it is not drawn, and it is named as missing
+    cut = {u.get("from"): str(u.get("why") or "a level between could not be read") for u in p.get("unread_between") or []}
+    gapped: Dict[str, Dict[str, Any]] = {}
+    unplaced: List[Dict[str, Any]] = []
     for i, m in enumerate(marks):
         tok = m.get("token")
-        if not tok or i + 1 >= len(marks):
+        if i + 1 >= len(marks):
             continue
         nxt = marks[i + 1]
+        if not tok:
+            if str(m.get("name") or "") not in NOT_A_STOREY:
+                unplaced.append({"name": m.get("name"), "bottom": float(m["elevation_ft"]),
+                                 "top": float(nxt["elevation_ft"])})
+            continue
+        if m.get("name") in cut:
+            gapped[tok] = {"bottom": float(m["elevation_ft"]), "why": cut[m.get("name")]}
+            continue
         out[tok] = {"bottom": float(m["elevation_ft"]), "top": float(nxt["elevation_ft"]),
                     "bottom_mark": _mark_text(m), "top_mark": _mark_text(nxt),
                     "first_storey_from_datum": False}
@@ -265,7 +278,10 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
     basis = ("levels as printed on " + sheet + ": "
              + ", ".join(_mark_text(m) for m in marks))
     return {"ok": True, "levels": out, "marks": [_mark_text(m) for m in marks],
-            "sheet": sheet, "basis": basis}
+            "sheet": sheet, "basis": basis, "gapped": gapped, "unplaced": unplaced}
+
+
+from lib.plan_floor_to_floor import NOT_A_STOREY  # noqa: E402
 
 
 def _mark_text(m: dict) -> str:
@@ -1046,6 +1062,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     glb = write_glb(outs, meshes, name=f"model_{track}", extras=gmeta)
     res.update({"status": "ready", "reason": None, "elements": manifest, "counts": dict(counts),
                 "refused": refused.grouped(), "refused_detail": refused.items,
+                "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
                 "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
                 "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no),
                            "tread_nodes": tread_nodes, "columns": len(cols)},
@@ -1055,6 +1072,55 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                                                          "anchors", "margin", "anchor_fraction", "refused")}
                                   for r in regs.values()]})
     return res
+
+
+def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: Sequence[dict],
+                   regs: Sequence[dict]) -> Dict[str, Any]:
+    """Which of the levels the drawings print a mark for are IN the model, and
+    for each that is not, why - in plain words. A building the marks say has
+    seven floors and a roof must never be shown as "the whole building" when
+    only four floors were read.
+
+    {"shown": [{"level", "label"}], "missing": [{"level", "label", "why"}],
+     "note": str | None}. Levels bottom to top, as the marks print them. A
+    level with no element and no row that names it is missing because no plan
+    of it was read; one whose rows were all refused says that refusal."""
+    from lib.plan_floor_to_floor import level_label
+    from lib.plans.level_suggestion import LABELS
+    drawn = {e.get("level") for e in elements if e.get("level")}
+    def label(tok: str) -> str:
+        return level_label(tok) or LABELS.get(tok, tok)
+    items = [(tok, info["bottom"], None, label(tok)) for tok, info in lv["levels"].items()]
+    items += [(tok, g["bottom"], g["why"], label(tok)) for tok, g in (lv.get("gapped") or {}).items()]
+    items += [(u["name"], u["bottom"], "no plan of this level was read: the drawings print its height, "
+                                       "but no sheet for it has been read into the model",
+               str(u["name"]).title()) for u in lv.get("unplaced") or []]
+    ordered = sorted(items, key=lambda it: it[1])
+    shown, missing = [], []
+    for tok, _bottom, fixed_why, lab in ordered:
+        if fixed_why is None and tok in drawn:
+            shown.append({"level": tok, "label": lab})
+            continue
+        if fixed_why is not None:
+            missing.append({"level": tok, "label": lab, "why": fixed_why})
+            continue
+        whys = sorted({str(i["why"]) for i in refused_items if i.get("level") == tok and i.get("why")})
+        bad = [r for r in regs if r.get("level") == tok and not r.get("usable") and not r.get("is_base")]
+        if whys:
+            why = whys[0] if len(whys) == 1 else "; ".join(whys[:2])
+        elif bad:
+            why = "the sheet does not register to the base plan: " + str(bad[0].get("refused") or "refused")
+        else:
+            why = ("no plan of this level was read: the drawings print its height, but no sheet for it "
+                   "has been read into the model")
+        missing.append({"level": tok, "label": lab, "why": why})
+    note = None
+    if missing:
+        names = [m["label"] for m in missing]
+        lst = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        note = (f"The drawings print these levels, but they are not in this model: {lst}. "
+                "Only the levels shown were read from the plans.")
+    return {"shown": shown, "missing": missing, "note": note}
 
 
 def _floor_words(level: str) -> str:
@@ -1338,7 +1404,8 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
         tracks.append({"track": t, "label": m["label"],
                        "url": f"/api/projects/{project_id}/plan-model3d/{t}.glb",
                        "elements": m["counts"], "refused": m["refused"],
-                       "heights_basis": m["heights_basis"]})
+                       "heights_basis": m["heights_basis"],
+                       "levels": m.get("level_coverage") or {"shown": [], "missing": [], "note": None}})
     if not tracks:
         return {"status": "not_ready", "reason": "; ".join(why) or "no plan rows are stored for this project",
                 "tracks": []}

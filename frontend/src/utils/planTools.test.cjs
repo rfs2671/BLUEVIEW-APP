@@ -516,5 +516,10 @@ ok(/backWord: \{[^}]*minWidth: 56/.test(scrU) && /backWord: \{[^}]*minHeight: 48
 ok(/could not be checked/.test(M.downloadsWhy({ online: true, load: 'failed' })) && !/Ready after/.test(M.downloadsWhy({ online: true, load: 'failed' }))
   && !/Ready after/.test(M.downloadsWhy({ online: false, load: 'ok' })) && !/Ready after/.test(M.downloadsWhy({ online: true, load: 'loading' })), 'ux 5: when the check failed or you are offline, downloads do not say "Ready after the drawings are read"');
 
+
+const lvm = M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/x.glb', levels: { missing: [{ level: 'ROOF', label: 'Roof', why: 'w' }, { nope: 1 }] } }, ] });
+ok(lvm.tracks[0].levels.missing.length === 1 && lvm.tracks[0].levels.missing[0].level === 'ROOF', 'the levels the model lacks come through, junk dropped');
+ok(M.normalizeModel(MODEL).tracks[0].levels.missing.length === 0, 'an older answer with no levels says nothing is missing');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

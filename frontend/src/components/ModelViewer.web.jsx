@@ -13,6 +13,7 @@ import { withAlpha } from '../styles/semanticColors';
 import { PlanButton, Segmented, useWash } from './PlanUI';
 import {
   floorName, legendNote, legendRows, orderFloors, notShownLine, notShownRows, tappedLine,
+  missingLevelsList, missingLevelsLine, missingLevelRows,
 } from './modelViewerWords';
 import {
   FADE_MS, INTRO_FLOOR_MS, INTRO_STAGGER_MS, MOVE_MS, aboveLabel, explodeOffsets, gapOf, initialView,
@@ -46,6 +47,8 @@ import {
  *   onPick        (info | null) a tap on a part: { kind, sheet, level, status, ... }
  *   onFail        (error) the file could not be fetched or read
  *   refused       NEW: the server's "what is not drawn" rows [{ what, why }]; said as one calm line
+ *   levels        NEW: the server's { missing: [{ level, label, why }] } - levels the drawings print a height for
+ *                 that are not in this model; said above the building and at the end of the tour
  *   onLevelChange NEW: (level | null) when the person taps a floor button here
  *
  * Ref: resetView() ("Start over"), zoom(factor)
@@ -95,7 +98,7 @@ const reducedMotion = () => {
 const AZIMUTH0 = Math.atan2(0.8, 0.9);
 
 const ModelViewer = forwardRef(function ModelViewer(
-  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, onLevelChange }, ref,
+  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, onLevelChange }, ref,
 ) {
   const { colors, isDark } = useTheme();
   const hostRef = useRef(null);
@@ -188,7 +191,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   const startTour = () => {
     if (!info.floors || info.floors.length < 2) return;
     killTimer();
-    const steps = buildTour(info.floors, info.counts, info.stairs, reducedMotion());
+    const steps = buildTour(info.floors, info.counts, info.stairs, reducedMotion(), missingList);
     const T = { tl: timeline(steps), elapsed: 0, fired: 0, last: performance.now(), state: 'playing', timer: 0,
       slow: window.__mvSlow || 1, floorCount: info.floors.length };
     tourRef.current = T;
@@ -957,12 +960,15 @@ const ModelViewer = forwardRef(function ModelViewer(
     ? legendNote(view.kind, noteRow ? noteRow.kinds.filter((k) => k !== 'stair treads').reduce((n, k) => n + ((info.counts.get(lvl == null ? '' : lvl) || new Map()).get(k) || 0), 0) : 0, lvl)
     : '';
   const notShown = notShownLine(refused);
+  const missingLine = missingLevelsLine(levels && levels.missing);
+  const missingList = missingLevelsList(levels && levels.missing);
+  const missingRows = missingLevelRows(levels && levels.missing);
   const notShownList = notShownRows(refused);
   const hasFloors = info.floors.length > 1;
   const touring = !!tour;
   const tourLength = useMemo(
-    () => (hasFloors ? lengthWords(timeline(buildTour(info.floors, info.counts, info.stairs, false)).total) : ''),
-    [hasFloors, info],
+    () => (hasFloors ? lengthWords(timeline(buildTour(info.floors, info.counts, info.stairs, false, missingList)).total) : ''),
+    [hasFloors, info, missingList],
   );
 
   // The picture sits on its own dark stage in both themes, as a viewport does: the building reads the same
@@ -1110,6 +1116,19 @@ const ModelViewer = forwardRef(function ModelViewer(
     </View>
   ) : null;
 
+  const missingView = ready && missingLine ? (
+    <View style={[styles.tapCard, { backgroundColor: wash }]} accessibilityLiveRegion="polite">
+      <View style={[styles.bar, { backgroundColor: colors.primary }]} />
+      <View style={styles.grow}>
+        <Text style={[styles.label, { color: colors.text.primary }]}>This is not the whole building</Text>
+        <Text style={[styles.small, { color: colors.text.primary }]}>{missingLine}</Text>
+        {missingRows.map((r) => (
+          <Text key={r.text} style={[styles.small, { color: colors.text.secondary }]}>{`${r.text}: ${r.why}.`}</Text>
+        ))}
+      </View>
+    </View>
+  ) : null;
+
   const notShownView = ready && !touring && notShown ? (
     <View>
       <Text style={[styles.small, { color: colors.text.secondary }]}>{notShown}</Text>
@@ -1129,6 +1148,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       <View style={styles.rootWide}>
         <View style={styles.stageCol}>{stageView}</View>
         <View style={styles.sideCol}>
+          {missingView}
           {tourStart}
           {tourLive}
           {floorPicker}
@@ -1141,6 +1161,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   }
   return (
     <View style={styles.root}>
+      {missingView}
       {tourStart}
       {tourLive}
       {floorPicker}
