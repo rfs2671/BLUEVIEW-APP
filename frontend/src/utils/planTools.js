@@ -109,6 +109,7 @@ function cleanTracks(list) {
       levels: cleanLevels(t.levels),
       notDrawn: (Array.isArray(t.not_drawn) ? t.not_drawn : []).filter((n) => n && n.what && n.why)
         .map((n) => ({ kind: String(n.kind || ''), what: String(n.what), why: String(n.why) })),
+      typical: (Array.isArray(t.typical) ? t.typical : []).filter((x) => typeof x === 'string' && x).map(String),
       scaleNote: typeof t.scale === 'string' ? t.scale : '',
     });
   }

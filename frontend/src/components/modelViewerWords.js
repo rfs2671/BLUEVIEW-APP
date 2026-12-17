@@ -201,9 +201,10 @@ export function notShownRows(refused) {
 }
 
 /** The 3D words for the view-the-parts tap: "Beam, 2nd floor". */
-export function tappedLine(name, where) {
+export function tappedLine(name, where, note) {
   const w = where ? String(where) : '';
-  return w ? `${name}, ${floorName(w)}` : String(name || '');
+  const line = w ? `${name}, ${floorName(w)}` : String(name || '');
+  return note ? `${line}. ${String(note).replace(/^./, (c) => c.toUpperCase())}.` : line;
 }
 
 // Building order when the model carries no heights: basement, 1st..Nth, mezzanine above the

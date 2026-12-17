@@ -51,6 +51,7 @@ import {
  *                 that are not in this model; said above the building and at the end of the tour
  *   notDrawn      NEW: the server's [{ kind, what, why }] for the kinds of part the model holds none of ("Walls are not
  *                 drawn: these drawings have no wall layers"); said above the building and at the end of the tour
+ *   typical       NEW: plain sentences for floors that share one typical plan ("Floors 5, 6, 7 share one plan…")
  *   scaleNote     NEW: one sentence on what the sizes rest on, under "More detail"
  *   onLevelChange NEW: (level | null) when the person taps a floor button here
  *
@@ -101,7 +102,7 @@ const reducedMotion = () => {
 const AZIMUTH0 = Math.atan2(0.8, 0.9);
 
 const ModelViewer = forwardRef(function ModelViewer(
-  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, onLevelChange }, ref,
+  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange }, ref,
 ) {
   const { colors, isDark } = useTheme();
   const hostRef = useRef(null);
@@ -809,7 +810,7 @@ const ModelViewer = forwardRef(function ModelViewer(
           hit.object.renderOrder = 999;
         }
         wake();
-        setTapped(isStair ? stairRunLine(ex.stair_no, ex.run_from, ex.run_to, Array.isArray(ex.run_sheets) ? ex.run_sheets.length : 0, ex.outline_read !== false) : tappedLine(part.name, ex.level));
+        setTapped(isStair ? stairRunLine(ex.stair_no, ex.run_from, ex.run_to, Array.isArray(ex.run_sheets) ? ex.run_sheets.length : 0, ex.outline_read !== false) + (ex.typical_note ? `. ${String(ex.typical_note).replace(/^./, (c) => c.toUpperCase())}` : '') : tappedLine(part.name, ex.level, ex.typical_note));
         if (cbRef.current.onPick) cbRef.current.onPick(ex);
       };
       dom.addEventListener('pointerdown', onDown);
@@ -1122,7 +1123,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     </View>
   ) : null;
 
-  const missingView = ready && (missingLine || notDrawnList.length) ? (
+  const missingView = ready && (missingLine || notDrawnList.length || (typical && typical.length)) ? (
     <View style={[styles.tapCard, { backgroundColor: wash }]} accessibilityLiveRegion="polite">
       <View style={[styles.bar, { backgroundColor: colors.primary }]} />
       <View style={styles.grow}>
@@ -1132,6 +1133,9 @@ const ModelViewer = forwardRef(function ModelViewer(
         ))}
         {missingLine ? <Text style={[styles.small, { color: colors.text.primary }]}>{missingLine}</Text> : null}
         {hereLine ? <Text style={[styles.small, { color: colors.text.secondary }]}>{hereLine}</Text> : null}
+        {(Array.isArray(typical) ? typical : []).map((t) => (
+          <Text key={t} style={[styles.small, { color: colors.text.secondary }]}>{t}</Text>
+        ))}
       </View>
     </View>
   ) : null;

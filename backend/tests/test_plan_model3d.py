@@ -513,7 +513,7 @@ class Refusals(unittest.TestCase):
         s = M.summary(out, "p1")
         self.assertEqual(s["status"], "ready")
         self.assertEqual({t["track"] for t in s["tracks"]}, {"filed", "post_co"})
-        self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels", "not_drawn", "scale"})
+        self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels", "not_drawn", "scale", "typical"})
         self.assertTrue(s["tracks"][0]["url"].endswith("/plan-model3d/filed.glb"))
 
     def test_summary_is_not_ready_with_the_reasons_when_no_track_can_be_built(self):
@@ -869,6 +869,71 @@ class LayerlessScale(unittest.TestCase):
         ar.append(area(3, "FLOOR_3", (500, 500, 560, 520)))
         m = layerless(st, ar)
         self.assertEqual([r for r in m["refused_detail"] if r["kind"] == "stair" and r["level"] == "FLOOR_2"], [])
+
+
+class TypicalFloorSheet(unittest.TestCase):
+    """One plan titled for several floors (payload.typical_levels) is stood on EACH floor it names, once per floor,
+    and says so; it must register to the base plan like any other floor, or it is refused by name."""
+
+    TREG = {"record_type": M.RECORD_REGISTRATION, "track": "filed", "page_id": "pT", "sheet_number": "A-T",
+            "level": "FLOOR_2", "is_base": False, "usable": True, "dx": 18.0, "dy": -9.0, "refused": None}
+
+    def rows(self, reg=None):
+        pid, sn = "pT", "A-T"
+        base = {"sheet_number": sn, "sheet_title": "TYPICAL 2ND, 3RD FLOOR PLAN", "page_id": pid}
+        ar = dict(base, _id="aT", record_type="area", status="agrees", unit="9A",
+                  payload={"track": "filed", "printed_box": [518, 491, 578, 511], "scope": "apartment",
+                           "typical_levels": ["2", "3"]})
+        st = dict(base, _id="sT", record_type="stair", track="filed", status="read",
+                  payload={"kind": "stair", "track": "filed", "stair_id": None, "id_text": "STAIRS", "id_conflict": None,
+                           "outline": [[[318, 291], [358.5, 291], [358.5, 331.5], [318, 331.5]]], "treads": [],
+                           "labels": [], "flights": [], "scale_text": SCALE_316, "ppi": 1.125, "scale_verified": True,
+                           "typical_levels": ["2", "3"]})
+        return ar, st, [r for r in REGS] + [reg or dict(self.TREG)]
+
+    def build(self, reg=None):
+        ar, st, regs = self.rows(reg)
+        f1 = [stair_row("FLOOR_1", L_STAIR_F1)]
+        return M.build_track("filed", wall_rows=[], structure_rows=[], stack_rows=[],
+                             area_rows=[area(1, "FLOOR_1", (500, 500, 560, 520)), ar], level_record=LEVELS,
+                             registrations=regs, stair_rows=f1 + [st])
+
+    def test_the_typical_rows_stand_on_every_floor_the_title_names(self):
+        m = self.build()
+        self.assertEqual(m["status"], "ready", m["reason"])
+        a = [e for e in m["elements"] if e["kind"] == "area label" and e["sheet"] == "A-T"]
+        self.assertEqual(sorted(e["level"] for e in a), ["FLOOR_2", "FLOOR_3"])
+        self.assertEqual(len({e["id"] for e in m["elements"]}), len(m["elements"]), "every element id is unique")
+        for e in a:
+            self.assertEqual(e["typical_note"], "typical floor - drawn once, shown on floors 2, 3")
+
+    def test_the_typical_stair_makes_a_shaft_per_floor_and_carries_the_note(self):
+        m = self.build()
+        sh = sorted((e["level"], e["level_to"]) for e in m["elements"] if e["kind"] == "stair")
+        self.assertEqual(sh, [("FLOOR_1", "FLOOR_2"), ("FLOOR_2", "FLOOR_3")])
+        self.assertTrue(all("typical floor - drawn once" in e.get("typical_note", "")
+                            for e in m["elements"] if e["kind"] == "stair" and e["level"] == "FLOOR_2"))
+
+    def test_a_typical_sheet_that_does_not_register_is_refused_by_name_on_every_floor_it_names(self):
+        m = self.build(dict(self.TREG, usable=False, refused="registration not confident: anchor fraction 0.05"))
+        self.assertEqual([e for e in m["elements"] if e["sheet"] == "A-T"], [])
+        whys = [r["why"] for r in m["refused_detail"] if r["sheet"] == "A-T"]
+        self.assertTrue(whys and all("does not register to the base plan" in w for w in whys), whys)
+
+    def test_the_model_says_in_one_sentence_that_the_floors_share_one_plan(self):
+        m = self.build()
+        self.assertEqual(m["typical"], ["Floors 2, 3 share one plan, A-T: it is drawn once and shown on each of them."])
+        self.assertEqual(M.summary({"filed": m}, "p1")["tracks"][0]["typical"], m["typical"])
+
+    def test_the_rows_are_counted_once_however_many_floors_they_stand_on(self):
+        m = self.build()
+        self.assertEqual(m["rows"]["areas"]["rows"], 2)
+        self.assertEqual(m["rows"]["areas"]["drawn"], 2)
+        self.assertEqual(m["rows"]["areas"]["refused"], 0)
+
+    def test_a_list_that_is_not_plain_floor_numbers_is_not_expanded(self):
+        self.assertEqual(M._levels_of({"record_type": "area", "sheet_title": "PROPOSED 1ST FLOOR PLAN",
+                                       "payload": {"typical_levels": ["B", "3"]}}), ["FLOOR_1"])
 
 
 async def _ok():

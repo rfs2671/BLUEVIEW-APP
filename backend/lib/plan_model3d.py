@@ -575,6 +575,27 @@ def _level_of(row: dict) -> Optional[str]:
     return plan_walls.floor_of(row.get("sheet_title"))
 
 
+TYPICAL_NOTE = "typical floor - drawn once, shown on floors {names}"
+
+
+def _levels_of(row: dict) -> List[Optional[str]]:
+    """The model levels a row stands on. A row read off a typical-floor sheet (payload.typical_levels, one plan
+    titled for several floors) stands on EVERY floor the title names - one tag per floor, in the file's own
+    level words; every other row stands on the one level its sheet names. A typical list that is not all plain
+    floor numbers is not expanded (the title's own level is kept)."""
+    tl = (row.get("payload") or {}).get("typical_levels")
+    if tl and all(str(n).strip().isdigit() for n in tl):
+        return [f"FLOOR_{int(str(n).strip())}" for n in tl]
+    return [_level_of(row)]
+
+
+def _typical_note(row: dict) -> Optional[str]:
+    tl = (row.get("payload") or {}).get("typical_levels")
+    if tl and all(str(n).strip().isdigit() for n in tl):
+        return TYPICAL_NOTE.format(names=", ".join(str(int(str(n).strip())) for n in tl))
+    return None
+
+
 _COLLECTION_OF = {"wall": "plan_walls", "structure": "plan_structural", "stack": "plan_stacks",
                   "area": "plan_areas", "stair": "plan_stairs"}
 
@@ -713,9 +734,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
 
     elements: List[Dict[str, Any]] = []     # in BASE-frame points, before the origin shift
 
-    def place(row, kind, ppf_override=None):
+    def place(row, kind, ppf_override=None, level=None):
         """(dx, dy, ppf, level_info) for a row, or None after recording why."""
-        pid, sheet, level = _page_of(row), _sheet_of(row), _level_of(row)
+        pid, sheet, level = _page_of(row), _sheet_of(row), level or _level_of(row)
         what = kind
         if level is None:
             refused.add(kind, _rid(row), sheet, None, "the sheet's title names no level", what)
@@ -845,24 +866,26 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         box = (a.get("payload") or {}).get("printed_box")
         if "Light & Air table" in ((a.get("payload") or {}).get("stated_by") or ()):
             # a figure read from the apartment table: its box is the table row, not the room - never drawn there
-            refused.add("area", _rid(a), _sheet_of(a), _level_of(a),
+            refused.add("area", _rid(a), _sheet_of(a), _levels_of(a)[0],
                         "the figure is printed in the apartment table, which has no position in the room: not drawn", "area")
             continue
         if not box:
-            refused.add("area", _rid(a), _sheet_of(a), _level_of(a),
+            refused.add("area", _rid(a), _sheet_of(a), _levels_of(a)[0],
                         "the sheet prints no area for it: there is no label position", "area")
             continue
-        got = place(a, "area")
-        if not got:
-            continue
-        dx, dy, ppf, li, level = got
-        x0, y0, x1, y1 = rect_pts(*box, dx, dy)
-        elements.append({"row": a, "kind": "area", "shapes": [("flat", [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])],
-                         "z0": li["bottom"], "z1": None, "level": level, "sheet": _sheet_of(a),
-                         "status": a.get("status"),
-                         "height_status": "the printed label's box at the floor line - not the room's outline",
-                         "tag": a.get("unit"), "label": f"area {a.get('unit') or (a.get('payload') or {}).get('name') or ''}".strip(),
-                         "ppf": ppf})
+        for lvl in _levels_of(a):
+            got = place(a, "area", level=lvl)
+            if not got:
+                continue
+            dx, dy, ppf, li, level = got
+            x0, y0, x1, y1 = rect_pts(*box, dx, dy)
+            note = _typical_note(a)
+            elements.append({"row": a, "kind": "area", "shapes": [("flat", [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])],
+                             "z0": li["bottom"], "z1": None, "level": level, "sheet": _sheet_of(a),
+                             "status": a.get("status"),
+                             "height_status": "the printed label's box at the floor line - not the room's outline",
+                             "tag": a.get("unit"), "label": f"area {a.get('unit') or (a.get('payload') or {}).get('name') or ''}".strip(),
+                             "ppf": ppf, **({"rid": f"{_rid(a)}@{level}", "extra": {"typical_note": note}} if note else {})})
 
     if not elements:
         res.update(reason="no element could be placed: " + "; ".join(
@@ -882,50 +905,53 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             p = r.get("payload") or {}
             kind = p.get("kind")
             if kind in ("stair_refused", "stair_refused_sheet"):
-                refused.add("stair", _rid(r), _sheet_of(r), _level_of(r), str(p.get("why") or "refused"), "stair")
+                refused.add("stair", _rid(r), _sheet_of(r), _levels_of(r)[0], str(p.get("why") or "refused"), "stair")
                 continue
             if kind != "stair":
                 continue
             if p.get("id_conflict"):
-                refused.add("stair", _rid(r), _sheet_of(r), _level_of(r), str(p["id_conflict"]) +
+                refused.add("stair", _rid(r), _sheet_of(r), _levels_of(r)[0], str(p["id_conflict"]) +
                             ": which stair this is is not read, so it is not joined to any other floor", "stair")
                 continue
             outline = p.get("outline")
             ppf_row = None
             if outline and not p.get("scale_verified"):
-                refused.add("stair", _rid(r), _sheet_of(r), _level_of(r),
+                refused.add("stair", _rid(r), _sheet_of(r), _levels_of(r)[0],
                             "the stair's size rests on the printed scale note alone - the drawing's own dimensions do not "
                             "verify it - so its outline is not placed in feet", "stair")
                 continue
             if outline:
                 ppf_row = points_per_foot(p.get("scale_text"))
                 if ppf_row is None:
-                    refused.add("stair", _rid(r), _sheet_of(r), _level_of(r),
+                    refused.add("stair", _rid(r), _sheet_of(r), _levels_of(r)[0],
                                 "the stair's drawing prints no scale, so its outline has no size in feet", "stair")
                     continue
-            got = place(r, "stair", ppf_override=ppf_row)
-            if not got:
-                continue
-            dx, dy, ppf, li, level = got
-            ident = p.get("stair_id")
-            base_c = {"level": level, "row": r, "sheet": _sheet_of(r), "name": p.get("id_text") or "stair",
-                      "id": ident, "ppf": ppf, "source": "plan_stairs"}
-            if outline:
-                rects = []
-                for poly in outline:
-                    xs_ = [q[0] - dx for q in poly]
-                    ys_ = [q[1] - dy for q in poly]
-                    rects.append((min(xs_), min(ys_), max(xs_), max(ys_)))
-                treads = [(t[0] - dx, t[1] - dy, t[2] - dx, t[3] - dy) for t in p.get("treads") or []]
-                cands.append(dict(base_c, rect=(min(q[0] for q in rects), min(q[1] for q in rects),
-                                                max(q[2] for q in rects), max(q[3] for q in rects)),
-                                  outline=rects, treads=treads, n_lines=len(treads),
-                                  spacing_in=[f.get("spacing_in") for f in p.get("flights") or []],
-                                  direction=p.get("direction"), labels=p.get("labels") or []))
-            else:
-                at = p.get("at") or [0.0, 0.0]
-                x, y = at[0] - dx, at[1] - dy
-                cands.append(dict(base_c, rect=(x, y, x, y), outline=None, treads=[], n_lines=0))
+            for lvl in _levels_of(r):
+                got = place(r, "stair", ppf_override=ppf_row, level=lvl)
+                if not got:
+                    continue
+                dx, dy, ppf, li, level = got
+                ident = p.get("stair_id")
+                tnote = _typical_note(r)
+                base_c = {"level": level, "row": r, "sheet": _sheet_of(r), "name": p.get("id_text") or "stair",
+                          "id": ident, "ppf": ppf, "source": "plan_stairs",
+                          "rkey": f"{_rid(r)}@{level}" if tnote else _rid(r), "typical_note": tnote}
+                if outline:
+                    rects = []
+                    for poly in outline:
+                        xs_ = [q[0] - dx for q in poly]
+                        ys_ = [q[1] - dy for q in poly]
+                        rects.append((min(xs_), min(ys_), max(xs_), max(ys_)))
+                    treads = [(t[0] - dx, t[1] - dy, t[2] - dx, t[3] - dy) for t in p.get("treads") or []]
+                    cands.append(dict(base_c, rect=(min(q[0] for q in rects), min(q[1] for q in rects),
+                                                    max(q[2] for q in rects), max(q[3] for q in rects)),
+                                      outline=rects, treads=treads, n_lines=len(treads),
+                                      spacing_in=[f.get("spacing_in") for f in p.get("flights") or []],
+                                      direction=p.get("direction"), labels=p.get("labels") or []))
+                else:
+                    at = p.get("at") or [0.0, 0.0]
+                    x, y = at[0] - dx, at[1] - dy
+                    cands.append(dict(base_c, rect=(x, y, x, y), outline=None, treads=[], n_lines=0))
 
     def area_stair_cands():
         out = []
@@ -939,7 +965,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             out.append({"level": e["level"], "rect": (min(xs_), min(ys_), max(xs_), max(ys_)),
                         "row": e["row"], "sheet": e["sheet"], "name": nm, "ppf": e["ppf"], "outline": None,
                         "treads": [], "n_lines": 0, "id": (m_.group("id") or "").upper() or None,
-                        "source": "plan_areas"})
+                        "source": "plan_areas", "rkey": e.get("rid"),
+                        "typical_note": (e.get("extra") or {}).get("typical_note")})
         return out
     read_stair_cands()
     # the areas path is the secondary source, under the same rule: a stair named by an area row where the drawing
@@ -1006,9 +1033,12 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         order = sorted(col_levels[sh["col"]], key=lambda k: lv["levels"][k]["bottom"])
         run_sheets = sorted({cands[i]["sheet"] for i in col_members[sh["col"]]})
         ident = next((c["id"] for c in (lo_c, hi_c) if c.get("id")), None)
-        shaft_rid = f"stair:{_rid(lo_c['row'])}+{_rid(hi_c['row'])}"
+        shaft_rid = f"stair:{lo_c.get('rkey') or _rid(lo_c['row'])}+{hi_c.get('rkey') or _rid(hi_c['row'])}"
         extra = {"level_to": hi_c["level"], "stair_no": no, "printed_name": lo_c["name"], "stair_id": ident,
                  "run_from": order[0], "run_to": order[-1], "run_sheets": run_sheets, "proven_by": sh["basis"]}
+        tn = next((c["typical_note"] for c in (lo_c, hi_c) if c.get("typical_note")), None)
+        if tn:
+            extra["typical_note"] = tn
         if src is not None:
             other = hi_c if src is lo_c else lo_c
             n_ln = src["n_lines"]
@@ -1102,7 +1132,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         manifest.append({k: e["extras"][k] for k in ("id", "kind", "sheet", "level", "status", "height_status",
                                                       "label", "tag", "z_bottom_ft", "z_top_ft", "height_confirmed",
                                                       "level_to", "stair_no", "stair_id", "tread_lines", "run_from", "run_to",
-                                                      "run_sheets", "outline_read", "read_text", "proven_by") if k in e["extras"]})
+                                                      "run_sheets", "outline_read", "read_text", "proven_by", "typical_note") if k in e["extras"]})
     gmeta = {"track": track, "track_label": label, "units": "feet (1 scene unit = 1 ft)",
              "axes": "glTF X=east, Y=up (printed elevation, ft), Z=south; origin at the base level's south-west corner",
              "tracks_never_summed": True, "model_version": MODEL_VERSION,
@@ -1113,6 +1143,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 "refused": refused.grouped(), "refused_detail": refused.items,
                 "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
                 "not_drawn": not_drawn(counts, wall_rows, structure_rows),
+                "typical": typical_sentences(outs),
                 "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
                 "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no),
                            "tread_nodes": tread_nodes, "columns": len(cols)},
@@ -1122,6 +1153,16 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                                                          "anchors", "margin", "anchor_fraction", "refused")}
                                   for r in regs.values()]})
     return res
+
+
+def typical_sentences(drawn: Sequence[dict]) -> List[str]:
+    """One plain sentence per typical-floor sheet that is in the model: it is one drawing, shown on each floor it names."""
+    seen: Dict[str, List[str]] = {}
+    for e in drawn:
+        note = (e.get("extra") or {}).get("typical_note") or (e.get("extras") or {}).get("typical_note")
+        if note and e.get("sheet") and e["sheet"] not in seen:
+            seen[e["sheet"]] = [str(n) for n in (e["row"].get("payload") or {}).get("typical_levels") or []]
+    return [f"Floors {', '.join(lv)} share one plan, {sh}: it is drawn once and shown on each of them." for sh, lv in seen.items() if lv]
 
 
 def scale_sentence(scale: Optional[dict]) -> str:
@@ -1376,9 +1417,13 @@ def stair_shafts(cands: Sequence[dict], levels: Dict[str, dict], ppf: float,
 def _row_counts(walls, structure, stacks, areas, drawn, refusals, stairs=()) -> Dict[str, Dict[str, int]]:
     out = {}
     drawn_by = defaultdict(int)
+    seen_rows: set = set()
     for e in drawn:
         if e.get("derived"):            # a stair shaft stands on an area row that is already counted as a label
             continue
+        if id(e["row"]) in seen_rows:   # a typical-floor row is drawn once per floor it names: it is still one row
+            continue
+        seen_rows.add(id(e["row"]))
         drawn_by[e["row"].get("record_type")] += 1
     ref_by = defaultdict(int)
     for r in refusals:
@@ -1489,7 +1534,8 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
                        "elements": m["counts"], "refused": m["refused"],
                        "heights_basis": m["heights_basis"],
                        "levels": m.get("level_coverage") or {"shown": [], "missing": [], "note": None},
-                       "not_drawn": m.get("not_drawn") or [], "scale": scale_sentence(m.get("scale"))})
+                       "not_drawn": m.get("not_drawn") or [], "scale": scale_sentence(m.get("scale")),
+                       "typical": m.get("typical") or []})
     if not tracks:
         return {"status": "not_ready", "reason": "; ".join(why) or "no plan rows are stored for this project",
                 "tracks": []}
@@ -1531,7 +1577,7 @@ def level_pages(rows: Iterable[dict]) -> Dict[Tuple[str, str], dict]:
             continue
         if not (track and pg.get("page_id") and pg.get("file_id") and pg.get("page_number")):
             continue
-        pg["level"] = _level_of(r)
+        pg["level"] = _levels_of(r)[0]
         pg["track"] = track
         out.setdefault((track, str(pg["page_id"])), pg)
     return out

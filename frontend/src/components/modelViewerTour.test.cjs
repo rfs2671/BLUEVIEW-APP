@@ -184,7 +184,7 @@ ok(closing.type === 'whole' && !/whole building/.test(closing.caption) && /4 flo
 ok(T.buildTour(F4, new Map(), [], false)[T.buildTour(F4, new Map(), []).length - 1].caption === "That's the whole building: 4 floors", 'a complete model still ends on the whole building');
 ok(W.missingLevelRows(MISSING)[0].text === '5th floor' && /no plan of it could be read/.test(W.missingLevelRows(MISSING)[0].why), 'each missing level has its reason, said plainly');
 const webSrc = read('src/components/ModelViewer.web.jsx');
-ok(/levels,\s*notDrawn,\s*scaleNote,\s*onLevelChange/.test(webSrc) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\), missingList, notDrawnText\)/.test(webSrc) && /This is not the whole building/.test(webSrc) && /\{missingView\}/.test(webSrc), 'the viewer takes the missing levels, says so above the building, and gives them to the tour');
+ok(/levels,\s*notDrawn,\s*scaleNote,\s*typical,\s*onLevelChange/.test(webSrc) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\), missingList, notDrawnText\)/.test(webSrc) && /This is not the whole building/.test(webSrc) && /\{missingView\}/.test(webSrc), 'the viewer takes the missing levels, says so above the building, and gives them to the tour');
 
 ok(/levels=\{track\.levels\}/.test(read('app/projects/[id]/plan-tools.jsx')), 'the plan-tools screen passes the track levels to the viewer');
 
@@ -205,5 +205,7 @@ ok(/notDrawn=\{track\.notDrawn\}/.test(read('app/projects/[id]/plan-tools.jsx'))
 ok(!/Not in this model[^\n]*per level/.test(webSrc) && !/\{missingRows\.map\(\(r\) => \(\s*<Text key=\{r\.text\}/.test(webSrc) && /Not in this model, \$\{r\.text\}/.test(webSrc), 'the card says the missing levels once; each level\'s reason is under More detail');
 ok(/^Not in this model: 5th floor, 6th floor, 7th floor and roof\. The drawings show these levels\./.test(W.missingLevelsLine(MISSING)) && !/could not be read in/.test(W.missingLevelsLine(MISSING)), 'the one line does not claim a reason that is not true of every level');
 
+ok(W.tappedLine('Room area', 'FLOOR_5', 'typical floor - drawn once, shown on floors 5, 6, 7') === 'Room area, 5th floor. Typical floor - drawn once, shown on floors 5, 6, 7.' && W.tappedLine('Room area', 'FLOOR_2') === 'Room area, 2nd floor', 'a part on a typical floor says it is drawn once and shown on each');
+ok(/typical=\{track\.typical\}/.test(read('app/projects/[id]/plan-tools.jsx')) && /tappedLine\(part\.name, ex\.level, ex\.typical_note\)/.test(webSrc) && /share one plan|typical\.map|Array\.isArray\(typical\)/.test(webSrc), 'the viewer says which floors share one plan and says so on a tap');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
