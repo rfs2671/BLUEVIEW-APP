@@ -29,7 +29,7 @@ import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
-  setOptions, defaultSet,
+  setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
 } from '../../../src/utils/planTools';
@@ -54,11 +54,13 @@ function usePart(load, online) {
   const seq = useRef(0);
   const run = useCallback(async () => {
     const n = (seq.current += 1);
-    // A refresh of something already showing keeps showing it (no flicker every poll).
-    setPart((p) => (p.loadState === 'ok' ? p : { loadState: 'loading', data: p.data }));
+    // A refresh of a REAL answer already showing keeps showing it (no flicker every poll). An "ok" with nothing in it
+    // is not an answer: it goes back to loading.
+    setPart(startPart);
     try {
       const data = await loadRef.current();
-      if (n === seq.current) setPart({ loadState: 'ok', data });
+      // NOT_YET (the account is not known yet) is still loading, never "loaded with nothing".
+      if (n === seq.current) setPart(settlePart(data));
     } catch (e) {
       if (n === seq.current) { setPart({ loadState: classifyFailure(e).state, data: null }); }
     }
@@ -282,16 +284,45 @@ function ReasonRows({ rows, colors }) {
           {r.what ? <Text style={styles.strong}>{`${r.what}: `}</Text> : null}{r.why}
         </Text>
       ))}
-      {plainRows.length ? (
+      {plainRows.some((r) => r.office) ? (
         <>
           <PlanButton title={more ? 'Hide detail' : 'More detail'} variant="plain" onPress={() => setMore((o) => !o)}
                       style={styles.detailsTap} />
-          {more ? plainRows.map((r, i) => (
-            <Text key={`raw-${i}`} selectable style={[styles.small, { color: colors.text.secondary }]}>{`For the office: ${r.raw}`}</Text>
+          {more ? plainRows.filter((r) => r.office).map((r, i) => (
+            <Text key={`raw-${i}`} selectable style={[styles.small, { color: colors.text.secondary }]}>{`For the office: ${r.office}`}</Text>
           )) : null}
         </>
       ) : null}
     </View>
+  );
+}
+
+// What the takeoff left out, by plain reason. The list comes from the takeoff summary; when the server has not sent
+// it, the PDF's last part ("Not checked") is the place to look, and this says so.
+function LeftOut({ info, colors }) {
+  return (
+    <Collapsible title={`What was left out (${info.total})`} colors={colors}>
+      {info.available ? (
+        <View style={styles.panelBody}>
+          {info.groups.map((g) => (
+            <View key={g.reason} style={styles.gap2}>
+              <Text style={[styles.small, { color: colors.text.primary }]}>
+                <Text style={styles.strong}>{`${g.count} left out: `}</Text>{g.reason}
+              </Text>
+              {g.parts.length ? (
+                <Text style={[styles.small, { color: colors.text.secondary }]}>
+                  {g.parts.map((p) => `${p.trade} ${p.count}`).join(', ')}
+                </Text>
+              ) : null}
+            </View>
+          ))}
+        </View>
+      ) : (
+        <Text style={[styles.small, { color: colors.text.primary }]}>
+          {`${info.total} ${info.total === 1 ? 'item was' : 'items were'} left out because they could not be proven from the drawings. The PDF list ends with a part called "Not checked" that says what was left out and why.`}
+        </Text>
+      )}
+    </Collapsible>
   );
 }
 
@@ -415,18 +446,18 @@ export default function ProjectPlanToolsScreen() {
 
   // ── the parts: each loads and shows by itself ────────────────────────────
   const [projectRes] = usePart(
-    useCallback(async () => (allowed ? projectsAPI.getById(projectId) : null), [projectId, allowed]), isOnline);
+    useCallback(async () => (allowed ? projectsAPI.getById(projectId) : NOT_YET), [projectId, allowed]), isOnline);
   const [modelPart, reloadModel] = usePart(
-    useCallback(async () => (allowed ? normalizeModel(await planToolsAPI.model(projectId)) : null),
+    useCallback(async () => (allowed ? normalizeModel(await planToolsAPI.model(projectId)) : NOT_YET),
       [projectId, allowed]), isOnline);
   const [clashPart, reloadClash] = usePart(
-    useCallback(async () => (allowed ? normalizeClash(await planToolsAPI.clash(projectId)) : null),
+    useCallback(async () => (allowed ? normalizeClash(await planToolsAPI.clash(projectId)) : NOT_YET),
       [projectId, allowed]), isOnline);
   const [readingPart, reloadReading] = usePart(
-    useCallback(async () => (allowed ? planToolsAPI.planReadingStatus(projectId) : null),
+    useCallback(async () => (allowed ? planToolsAPI.planReadingStatus(projectId) : NOT_YET),
       [projectId, allowed]), isOnline);
   const [summaryPart, reloadSummary] = usePart(
-    useCallback(async () => (allowed ? planToolsAPI.takeoffSummary(projectId) : null), [projectId, allowed]), isOnline);
+    useCallback(async () => (allowed ? planToolsAPI.takeoffSummary(projectId) : NOT_YET), [projectId, allowed]), isOnline);
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
   const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf');
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
@@ -460,8 +491,10 @@ export default function ProjectPlanToolsScreen() {
   const reading = describePlanReading(readingPart.data);
   const cardQ = quantitiesCard({ load: readingPart.loadState, reading,
                                 takeoff: { load: summaryPart.loadState, data: summaryPart.data } });
-  const cardM = modelCard({ load: modelPart.loadState, model });
-  const cardP = problemsCard({ load: clashPart.loadState, clash, set: activeSet });
+  // The reading is FINISHED (it ran, and is not running now): a reason that came out of it will not change by waiting.
+  const finished = readingPart.loadState === 'ok' && !!reading.hasData && !reading.running;
+  const cardM = modelCard({ load: modelPart.loadState, model, finished });
+  const cardP = problemsCard({ load: clashPart.loadState, clash, set: activeSet, finished });
   const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
   // The date a result was made is said once: the header says when the drawings were read, so a result made the same
   // day does not repeat it.
@@ -504,7 +537,9 @@ export default function ProjectPlanToolsScreen() {
     else { toast?.error?.('Reading the drawings', outcome.text); setRunMessage(outcome.text); }
     reloadReading();
   };
-  const hero = readingHero({ load: readingPart.loadState, reading, mayRun, online: isOnline, starting });
+  // No read button before the job's real reading state is known (readingPart.data is null until the answer comes).
+  const hero = readingHero({ load: readingPart.loadState, reading, mayRun, online: isOnline, starting,
+                             known: readingPart.data != null });
   const onHeroAction = (action) => {
     if (action === 'retry') { reloadReading(); reloadModel(); reloadClash(); return; }
     setConfirmRun(true);
@@ -558,9 +593,7 @@ export default function ProjectPlanToolsScreen() {
   // Before the drawings have ever been read, only the Start-here box and the three calm cards show.
   const firstTime = hero.kind === 'unread';
   const downloadsReady = cardQ.canOpen && isOnline;
-  const downloadsWhy = !isOnline ? 'You are offline. Connect to the internet to download.'
-    : reading.running ? 'Ready after the reading is finished'
-      : 'Ready after the drawings are read';
+  const downloadsWhy = downloadsWhyWords({ online: isOnline, load: readingPart.loadState, running: reading.running });
   const readyLine = hero.kind === 'ready' ? hero.title : null;
   // The date is true either way; the green check is for a reading that gave something usable.
   const readTone = readingTone({ quantities: cardQ, model: cardM, problems: cardP });
@@ -595,8 +628,8 @@ export default function ProjectPlanToolsScreen() {
             {/* ── THE ONE NEXT STEP (until the drawings have been read) ───── */}
             {hero.kind !== 'ready' ? <Hero hero={hero} onAction={onHeroAction} colors={colors} isDesktop={isDesktop} /> : null}
             {runMessage ? <Text style={[styles.body2, styles.errLine, { color: colors.status.error }]}>{runMessage}</Text> : null}
-            {readingPart.loadState === 'ok' && reading.technical
-              ? <CardDetails text={reading.technical} colors={colors} about="the last reading" label="More detail about the last reading" /> : null}
+            {readingPart.loadState === 'ok' && officeText(reading.technical)
+              ? <CardDetails text={officeText(reading.technical)} colors={colors} about="the last reading" label="More detail about the last reading" /> : null}
 
             {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
@@ -643,6 +676,7 @@ export default function ProjectPlanToolsScreen() {
                 {!downloadsReady ? <Text style={[styles.small, { color: colors.text.secondary }]}>{downloadsWhy}</Text> : null}
                 {takeoff.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
                 {takeoffPdf.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoffPdf.error}</Text> : null}
+                {cardQ.leftOut && cardQ.leftOut.total > 0 ? <LeftOut info={cardQ.leftOut} colors={colors} /> : null}
               </ResultTile>
 
               <ResultTile
@@ -655,7 +689,7 @@ export default function ProjectPlanToolsScreen() {
                 open={cardM.canOpen && modelPart.loadState === 'ok' ? openCard === '3d' : undefined}
                 openWord="Open the 3D building"
                 closeWord="Close the 3D building"
-                onPress={tapModel}
+                onPress={cardM.canOpen || ['failed', 'offline'].includes(modelPart.loadState) ? tapModel : undefined}
                 colors={colors}
               />
 
@@ -669,9 +703,16 @@ export default function ProjectPlanToolsScreen() {
                 open={cardP.canOpen && clashPart.loadState === 'ok' ? openCard === 'problems' : undefined}
                 openWord="See the list"
                 closeWord="Hide the list"
-                onPress={tapProblems}
+                onPress={cardP.canOpen || ['failed', 'offline'].includes(clashPart.loadState) ? tapProblems : undefined}
                 colors={colors}
-              />
+              >
+                {/* What was not checked belongs to THIS card, so it sits inside it. */}
+                {!firstTime && clashPart.loadState === 'ok' && clash && clash.status !== 'ready' && clash.notChecked.length ? (
+                  <Collapsible title={`What we could not check (${clash.notChecked.length})`} colors={colors}>
+                    <ReasonRows rows={clash.notChecked} colors={colors} />
+                  </Collapsible>
+                ) : null}
+              </ResultTile>
             </View>
 
             {/* ── the opened results ──────────────────────────────────────── */}
@@ -694,13 +735,6 @@ export default function ProjectPlanToolsScreen() {
                 <ProblemsPanel clash={clash} set={activeSet} colors={colors}
                                onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} />
               </OpenPanel>
-            ) : null}
-            {!firstTime && clashPart.loadState === 'ok' && clash && clash.status !== 'ready' && clash.notChecked.length ? (
-              <View style={styles.afterTiles}>
-                <Collapsible title={`What we could not check (${clash.notChecked.length})`} colors={colors}>
-                  <ReasonRows rows={clash.notChecked} colors={colors} />
-                </Collapsible>
-              </View>
             ) : null}
 
             {/* ── READ AGAIN: quiet, at the bottom, once there is something to refresh ── */}
@@ -740,7 +774,7 @@ const styles = StyleSheet.create({
   spinner: { marginTop: spacing.xl },
   header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md,
             paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
-  backWord: { minHeight: 48, justifyContent: 'center' },
+  backWord: { minHeight: 48, minWidth: 56, paddingHorizontal: spacing.sm, justifyContent: 'center' },
   body: { padding: spacing.lg, paddingBottom: spacing.xl * 2 },
   cardGap: { marginBottom: spacing.md },
   panelGap: { marginTop: spacing.md, marginBottom: spacing.md },
