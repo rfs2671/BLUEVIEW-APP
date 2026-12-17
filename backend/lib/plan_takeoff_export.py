@@ -888,7 +888,7 @@ NOT_CHECKED_SHEET = "Not checked"
 
 def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only: Optional[str]) -> None:
     """The three plain sheets, in this order: What to order, By floor, Not checked."""
-    from openpyxl.styles import Font, PatternFill
+    from openpyxl.styles import Alignment, Font, PatternFill
     from lib import plan_takeoff_plain as _pl
     p = _pl.plain(takeoff, takeoff.height)
     sets = _pl._sets(p, only)
@@ -932,6 +932,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
                 ws.append([r.what, r.qty, _pl.shown_unit(r.unit), "Yes, see the yellow line below" if (r.caveat and r.checked) else r.checked_text])
                 if not r.checked:
                     ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")
+                    ws.cell(row=ws.max_row, column=4).alignment = Alignment(wrap_text=True, vertical="top")
                 elif r.caveat:
                     ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="7A4A00")
                     ws.append([f"{_pl.CAVEAT_TITLE}: {r.what} - {r.caveat}."])
@@ -967,14 +968,22 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     wf = wb.create_sheet(FLOOR_SHEET)
     wf.append(["By floor"])
     wf["A1"].font = Font(bold=True, size=16)
+    wf.append([_pl.BY_FLOOR_INTRO])
     for k in sets:
         wf.append([])
         banner(wf, _pl.SET_NAME[k])
         head(wf, ["Item"] + [_pl.floor_label(f) for f in floors] + ["Whole building"])
         for r in p.rows:
-            if r.set_key == k and r.floors:
-                d = dict(r.floors)
-                wf.append([r.what + ("" if r.unit == "each" or r.what.endswith("(length)") else f" ({_pl.shown_unit(r.unit)})")] + [d.get(f) for f in floors] + [r.qty])
+            if r.set_key == k and (r.floors or r.not_counted):
+                wf.append([r.what + ("" if r.unit == "each" or r.what.endswith("(length)") else f" ({_pl.shown_unit(r.unit)})")] + _pl.floor_cells(r, floors))
+                for col in range(2, len(floors) + 3):
+                    if wf.cell(row=wf.max_row, column=col).value == _pl.NOT_COUNTED_CELL:
+                        wf.cell(row=wf.max_row, column=col).font = Font(bold=True, color="8A1C1C")
+        for note in _pl.floor_notes(p, k):
+            wf.append([note])
+            for col in range(1, len(floors) + 3):
+                wf.cell(row=wf.max_row, column=col).fill = amber_fill
+            wf.cell(row=wf.max_row, column=1).font = Font(bold=True, color="5C3900")
     wf.column_dimensions["A"].width = 58
     for i in range(len(floors) + 1):
         wf.column_dimensions[chr(66 + i)].width = 16

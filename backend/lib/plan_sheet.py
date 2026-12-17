@@ -108,14 +108,86 @@ def corners(segs, min_len_pt=1.5, snap=0.25):
             out.append((kx * snap, ky * snap))
     return np.array(out, dtype=float)
 
+#: a fire rating printed straight after a thickness: 2HR, 3HRS, 1-1/2HR
+_RATING = re.compile(r"(?:\d+(?:[-/.]\d+)*)-?HRS?\.?", re.I)
+#: a legend line's words sit this far apart vertically (pt) and still share a line
+_LINE_DY = 2.5
+#: how far right (pt) a legend entry's description runs: two legend columns
+#: sit about 145pt apart on a sheet that prints "12" 2HR F.R. MTL FRAME ..."
+_ENTRY_W = 125.0
+#: how far below (pt) the continuation lines of one entry run
+_ENTRY_H = 30.0
+#: a word in an entry's text that says what the line is: a wall
+_WALL_EVIDENCE = frozenset("""WALL WALLS PARTITION PARTITIONS STUD STUDS CMU CONCRETE MASONRY BRICK BLOCK
+FURRING GYP GYPSUM DRYWALL CHASE SHAFT""".split())
+#: a word that says the line is NOT a wall (a rated door, a sleeve, a penetration)
+_NOT_WALL = frozenset("""DOOR DOORS WINDOW WINDOWS DAMPER DAMPERS SLEEVE SLEEVES PENETRATION PENETRATIONS
+FIRESTOP FIRESTOPPING GLAZING PIPE PIPES DUCT DUCTS CABLE CABLES CONDUIT""".split())
+
+
+def _bare(t):
+    return re.sub(r"[^A-Z0-9\-]", "", t.upper())
+
+
+def _rated_wall_thicknesses(words):
+    """[(inches, rating word)] for legend lines printed `NN" 2HR ...`,
+    `PROPOSED 6" 2HRS` - a thickness followed by a fire rating, whose entry
+    (that line and the lines under it, in its own column, down to the next
+    thickness) names a wall. Measured on Baily A-101 (AR.pdf p14): `12" 2HR
+    F.R. MTL FRAME / W/ STUCCO EXT. WALL`, `10" 3HRS FIRE RATED - CONCRETE W/
+    STUCCO EXT. WALL`, `PROPOSED 6" 2HRS / FIRE RATED / INTERIOR WALL`: no
+    wall material word follows the thickness, a rating does.
+
+    A number is taken only when ALL hold: the token is exactly NN" (a door
+    size 3'-0" or a note's 2"x4" is not); a rating is the next word on the
+    same line; the entry carries a wall word and no word of a rated door,
+    sleeve, damper, penetration or pipe. A rating alone is no wall."""
+    out = []
+    heads = []                       # (index, inches) of every NN" token
+    for i, (t, _x, _y) in enumerate(words):
+        m = re.fullmatch(r'(\d+(?:\.\d+)?)"', t)
+        if m:
+            heads.append((i, float(m.group(1))))
+    for k, (i, inches) in enumerate(heads):
+        _t, x, y = words[i]
+        same = [w for w in words if abs(w[2] - y) <= _LINE_DY]
+        right = sorted((w for w in same if w[1] > x), key=lambda w: w[1])
+        if not right or not _RATING.fullmatch(right[0][0]) or right[0][1] - x > 45.0:
+            continue
+        left = [w for w in same if w[1] < x and x - w[1] <= 70.0]
+        col0 = min([w[1] for w in left] + [x]) - 60.0 if left else x - 8.0
+        col1 = x + _ENTRY_W
+        # the entry stops above the next thickness that starts in this column
+        stop = y + _ENTRY_H
+        for _j, _in in heads[k + 1:]:
+            _tj, xj, yj = words[_j]
+            if yj > y + _LINE_DY and col0 <= xj <= col1:
+                stop = min(stop, yj - _LINE_DY)
+        entry = [w[0] for w in words
+                 if col0 <= w[1] <= col1 and (
+                     (abs(w[2] - y) <= _LINE_DY and w[1] > right[0][1])
+                     or (y + _LINE_DY < w[2] <= stop))]
+        bare = {_bare(t) for t in entry}
+        if bare & _NOT_WALL or not bare & _WALL_EVIDENCE:
+            continue
+        out.append((inches, right[0][0]))
+    return out
+
+
 def legend_wall_thicknesses(words):
-    """[(inches, 'next word')] for tokens like 12" followed by a wall material."""
+    """[(inches, 'next word')] for a wall type the sheet's legend prints:
+    a thickness like 12" followed by a wall material (6" STUD), or by a fire
+    rating on a line that names a wall (12" 2HR F.R. MTL FRAME ... EXT. WALL)."""
     toks = [t for t, _x, _y in words]
     out = []
     for i, t in enumerate(toks[:-1]):
         m = re.fullmatch(r'(\d+(?:\.\d+)?)"', t)
         if m and toks[i + 1].upper() in WALL_WORDS:
             out.append((float(m.group(1)), toks[i + 1]))
+    seen = set(out)
+    for r in _rated_wall_thicknesses(words):
+        if r not in seen:
+            out.append(r)
     return out
 
 def thickest_legend_wall_in(words):

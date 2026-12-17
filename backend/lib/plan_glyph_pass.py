@@ -272,7 +272,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
             except Exception as e:              # one plan never sinks the pass
                 log.info("room map %s not built: %r", f["a_sheet"], e)
                 f["units"] = dict(f["units"], tags=None,
-                                  why=f"no room map could be built ({type(e).__name__}: {str(e)[:120]})")
+                                  why=room_map_why(e))
                 continue
         else:
             f["space"] = build_space(arch_pg, f["units"]["tags"], door["inches"], f["data"])
@@ -587,6 +587,19 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
     return out, dict(paired, refused=refused), framed
 
 
+def room_map_why(e: BaseException) -> str:
+    """The reason a plan has no room map, in plain words. It is stored on every
+    printed-area row and shown to a contractor, so it never carries a Python
+    class name or an error string ("ValueError: ..."): that went to the logs.
+    Baily's 249 rows all read "(ValueError: no wall types found in the sheet
+    legend)" - false once the legend's `12" 2HR` wall types were read, and
+    unreadable before."""
+    if isinstance(e, ValueError) and "no wall types found" in str(e):
+        return ("the rooms on this plan were not outlined: its legend lists no wall "
+                "thickness the program can read")
+    return "the rooms on this plan could not be outlined by the program"
+
+
 def _rooms_only(f: Dict[str, Any], arch_pg, door_in, build_space) -> None:
     """A plan that names no apartments still has rooms, and a room prints its
     area. Its closed-room map is built with no unit tags and kept apart
@@ -596,7 +609,7 @@ def _rooms_only(f: Dict[str, Any], arch_pg, door_in, build_space) -> None:
         f["rooms_space"] = build_space(arch_pg, [], door_in, f["data"])
     except Exception as e:
         log.info("rooms-only map %s not built: %r", f.get("a_sheet"), e)
-        f["rooms_why"] = f"no room map could be built ({type(e).__name__}: {str(e)[:100]})"
+        f["rooms_why"] = room_map_why(e)
 
 
 def sheet_steps(pages: Sequence[Dict[str, Any]], schedules: Sequence[Dict[str, Any]] = (),
@@ -656,6 +669,25 @@ def floor_area_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
 
     rows: List[Dict[str, Any]] = []
     notes: List[str] = []
+
+    def stated(f, pg, why):
+        """plan_areas.stated_only on one floor's plan, a Light & Air table line headed
+        for another floor of the set left out and said (table_for_floors)."""
+        left_out: List[Dict[str, Any]] = []
+        out = plan_areas.stated_only(pg, why, sheet_levels=_own_levels(f["arch_p"]),
+                                     set_levels=set_levels, left_out=left_out)
+        for d in left_out:
+            notes.append(f"{f.get('a_sheet')}: table line left out - {d['text']} is for floor(s) "
+                         f"{', '.join(d['floors'])}")
+            if health is not None:
+                health.append({
+                    "kind": "table_line_for_other_floors", "sheet": f.get("a_sheet"),
+                    "subject": f"APT {','.join(d['units'])}", "track": track,
+                    "detail": f"{f.get('a_sheet')}: the Light & Air table's line \"APT "
+                              f"{','.join(d['units'])}  {d['text']}\" is for floor(s) "
+                              f"{', '.join(d['floors'])}, not this plan's floor: it is not read as "
+                              f"{f.get('a_sheet')}'s room area (the plan for those floors prints it too)"})
+        return out
     for f in floors:
         sp = f.get("space") or f.get("rooms_space")
         if f.get("arch_only") and (not sp or (
@@ -663,24 +695,10 @@ def floor_area_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
             # THE DRAWING STATES ITS ROOM AREAS whether or not a room map can be
             # built: each printed figure is a row, "not checked" with the reason
             try:
-                left_out: List[Dict[str, Any]] = []
-                got = plan_areas.area_rows(plan_areas.stated_only(
-                    open_page(f["arch_p"]),
+                got = plan_areas.area_rows(stated(
+                    f, open_page(f["arch_p"]),
                     f.get("rooms_why") or (f.get("units") or {}).get("why")
-                    or "no room map could be built for this plan",
-                    sheet_levels=_own_levels(f["arch_p"]), set_levels=set_levels,
-                    left_out=left_out), f["arch_p"], track=track)
-                for d in left_out:
-                    notes.append(f"{f.get('a_sheet')}: table line left out - {d['text']} is for floor(s) "
-                                 f"{', '.join(d['floors'])}")
-                    if health is not None:
-                        health.append({
-                            "kind": "table_line_for_other_floors", "sheet": f.get("a_sheet"),
-                            "subject": f"APT {','.join(d['units'])}", "track": track,
-                            "detail": f"{f.get('a_sheet')}: the Light & Air table's line \"APT "
-                                      f"{','.join(d['units'])}  {d['text']}\" is for floor(s) "
-                                      f"{', '.join(d['floors'])}, not this plan's floor: it is not read as "
-                                      f"{f.get('a_sheet')}'s room area (the plan for those floors prints it too)"})
+                    or "no room map could be built for this plan"), f["arch_p"], track=track)
             except Exception as e:
                 log.exception("stated areas %s failed: %r", f.get("a_sheet"), e)
                 notes.append(f"{f.get('a_sheet')}: stated areas failed ({type(e).__name__}) - no area rows")
@@ -691,7 +709,12 @@ def floor_area_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
         if not sp or ((f.get("units") or {}).get("tags") is None and not f.get("rooms_space")):
             continue
         try:
-            res = plan_areas.floor_areas(open_page(f["arch_p"]), sp)
+            pg_ = open_page(f["arch_p"])
+            res = plan_areas.floor_areas(pg_, sp)
+            if plan_areas.no_room_closed(res):
+                # a room map that closes no room around any printed figure measures nothing:
+                # the drawing's own statements are kept, with the true reason
+                res = stated(f, pg_, plan_areas.NO_ROOM_CLOSES_WHY)
         except Exception as e:                      # one floor never sinks the pass
             log.exception("area check %s failed: %r", f.get("a_sheet"), e)
             notes.append(f"{f.get('a_sheet')}: area check failed ({type(e).__name__}) - no area rows")

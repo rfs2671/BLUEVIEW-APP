@@ -228,6 +228,28 @@ def table_for_floors(table: Sequence[TableRow], sheet_levels: Sequence[str],
     return kept, left
 
 
+#: floor_areas' reason for a printed room figure that sits in no closed room
+SITS_ON_NO_CLOSED_ROOM = "the figure sits on no closed room"
+
+#: what a plan is told when NOT ONE printed figure sat in a closed room
+NO_ROOM_CLOSES_WHY = ("the walls on this plan do not close into rooms the program can measure, "
+                      "so no room area was measured")
+
+
+def no_room_closed(results: Sequence[Dict[str, Any]]) -> bool:
+    """True when a floor's area check found NOT ONE printed figure inside a
+    closed room: every row is a room row refused for sitting on no closed
+    room. Measured on Baily (A-102, a plan with no wall layer): once its
+    legend was read the room map was built, but its walls enclosed nothing
+    around a label - 105 rows, every one "sits on no closed room", half of
+    them cells of the Light & Air table named "97 SF" - and the stated rows
+    (plan label and table agreeing) were lost. Such a floor is read as the
+    drawing STATES its areas, with this reason."""
+    return bool(results) and all(
+        r.get("scope") == ROOM and r.get("computed") is None
+        and r.get("why") == SITS_ON_NO_CLOSED_ROOM for r in results)
+
+
 def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None, *,
                 sheet_levels: Sequence[str] = (), set_levels: Sequence[str] = (),
                 left_out: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
@@ -895,7 +917,7 @@ def floor_areas(page, space: Dict[str, Any], *, scale_sheet=None,
                    "gross_printed": None, "gross_text": "", "computed": None,
                    "viewport": None, "why": ""}
             if not L:
-                row["why"] = "the figure sits on no closed room"
+                row["why"] = SITS_ON_NO_CLOSED_ROOM
             else:
                 R = lab == L
                 unit = next((u for u, m in units.items() if (m & R).any()), None)
