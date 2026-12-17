@@ -360,6 +360,14 @@ def ocr_symbols_of(page, fams: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     return pto.ocr_symbols(reads, marks)
 
 
+#: Where the pass keeps the schedules it READ OFF A SHEET (page_schedules): an
+#: elevation-style schedule has no stored schedule record, so without this the
+#: takeoff and the count gate - which build the families from stored records
+#: at question time - would never see the door and window families the pass
+#: counted. One set a project, replaced whole by each pass (like set health).
+SCHEDULE_COLLECTION = "plan_opening_schedules"
+
+
 def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any]
                    ) -> Tuple[List[Dict[str, Any]], List[str]]:
     """(schedule records, notes) from ELEVATION-STYLE schedule sheets: sheets
