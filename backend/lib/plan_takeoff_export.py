@@ -72,14 +72,14 @@ class Line(NamedTuple):
     check: str                  # the schedule's QTY cross-check, or the area check
     sentence: str               # what the gate was asked to bind
     reason: str = ""            # why it is not verified ("" on a verified line)
+    #: the figure is a floor of the true count: some tag symbols on its sheet were
+    #: not read (a layerless set read by OCR, count_basis "tag_symbol_ocr")
+    minimum: bool = False
     #: a room area the drawing PRINTS that nothing measured (lib.plan_areas.stated_text):
     #: how it is stated ("twice" | "plan" | "table" | "refused") and the figure, if one
     #: is stated. Never in a total and never "checked".
     stated: str = ""
     stated_sf: Optional[float] = None
-    #: the figure is a floor of the true count: some tag symbols on its sheet were
-    #: not read (a layerless set read by OCR, count_basis "tag_symbol_ocr")
-    minimum: bool = False
 
 
 class Takeoff(NamedTuple):
