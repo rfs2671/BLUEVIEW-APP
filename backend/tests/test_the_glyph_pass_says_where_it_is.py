@@ -549,7 +549,7 @@ class TheExistingStatusKeysAreUnchanged(unittest.TestCase):
         self.assertEqual({k: st[k] for k in OLD_KEYS},
                          {"running": False, "last_written_at": when, "rows": 3,
                           "set_health_items": 1, "reindex_in_flight": []})
-        self.assertEqual(set(st) - set(OLD_KEYS), {"progress", "last_result"})
+        self.assertEqual(set(st) - set(OLD_KEYS), {"progress", "last_result", "estimate"})
 
 
 if __name__ == "__main__":

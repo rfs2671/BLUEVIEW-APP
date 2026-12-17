@@ -69213,6 +69213,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         _plan_only.record_query(pid, sorted(current_ids)), {"embedding": 0}).to_list(2000))
     if progress is not None:
         progress.plan_tracks(by_track, schedules, plan_only, opening_schedules)
+        from lib import plan_eta as _eta
+        progress.set_units(_eta.units_from_pages(by_track))
 
     import tempfile as _tf
     with _tf.TemporaryDirectory(prefix="glyphpass-") as tmp:
@@ -69273,7 +69275,9 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             progress.server_stage("set_health")
         try:
             health = await asyncio.to_thread(_glyph_set_health, tracks, rows, schedules,
-                                             sweeps, open_page)
+                                             sweeps, open_page,
+                                             **({"tick": progress.substep("set_health")}
+                                                if progress is not None else {}))
             from lib import plan_openings as _openings
             health = _health.dedupe(health + _health.unreconciled(
                 _openings.families(opening_schedules)) + opening_health)
@@ -69292,7 +69296,9 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             progress.server_stage("stacks")
         try:
             door_in = ((summary["tracks"].get("filed") or {}).get("door") or {}).get("inches")
-            got = await asyncio.to_thread(_stacks.run_stacks, by_track, open_page, None, door_in)
+            got = await asyncio.to_thread(_stacks.run_stacks, by_track, open_page, None, door_in,
+                                          **({"tick": progress.substep("stacks")}
+                                             if progress is not None else {}))
             stacks = got["rows"] + [_stacks.crosscheck_row(got)]
         except Exception as e:
             logger.exception("plan stacks %s failed: %r", pid, e)
@@ -69972,7 +69978,7 @@ async def _dm_set_answer_claims(reply: Any, ident: Optional[dict] = None) -> Any
 
 def _glyph_set_health(tracks: List[Tuple[str, List[dict]]], rows: List[dict],
                       schedules: List[dict], sweeps: Dict[Any, Any],
-                      open_page=None) -> List[dict]:
+                      open_page=None, tick=None) -> List[dict]:
     """Every set-health item of one pass (lib.plan_set_health): the tags the
     mechanical sweeps read (unlisted tags, prose mentions), the schedule tags
     never located, the schedules with no identifier column, and per track the
@@ -69997,7 +70003,7 @@ def _glyph_set_health(tracks: List[Tuple[str, List[dict]]], rows: List[dict],
         for p in pages:
             current.setdefault(str(p["_id"]), p)
     present = {H.sheet_stem(p.get("sheet_number")) for p in current.values()} - {None}
-    items += H.missing_references(list(current.values()), present, open_page)
+    items += H.missing_references(list(current.values()), present, open_page, tick=tick)
     return H.dedupe(items)
 
 
@@ -87791,7 +87797,11 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
         from lib.plan_pass_progress import ABORTED, PassProgress
         tracker = PassProgress(pid)
         _GLYPH_PASS_PROGRESS[pid] = tracker
+        # THE TIME LEFT (lib.plan_eta) is made from this project's earlier finished runs, which the
+        # one run document keeps (2026-12-17): carried forward here, before this run replaces it.
+        tracker.set_history(await _glyph_pass_history(pid))
         await _record_glyph_pass_result(pid, tracker)
+        beat = asyncio.create_task(_glyph_pass_heartbeat(pid, tracker))
         finished_ok = False
         try:
             summary = await _plan_glyph_pass(pid, actor=who or None, progress=tracker)
@@ -87810,6 +87820,7 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
             logger.exception("plan glyph pass %s failed: %r", pid, e)
             tracker.finish("failed", error=e)
         finally:
+            beat.cancel()
             _GLYPH_PASS_RUNNING.discard(pid)
             await _record_glyph_pass_result(pid, tracker)
             if finished_ok:             # the run record is final now, so the warmed answer is the one a page open finds
@@ -87829,6 +87840,45 @@ async def _record_glyph_pass_result(pid: str, tracker) -> None:
         await db[GLYPH_PASS_RUNS].insert_one(doc)
     except Exception as e:
         logger.warning("plan glyph pass %s: result not recorded: %r", pid, e)
+
+
+#: How often a running pass writes that it is alive (and where it is): a status read after a
+#: redeploy then says when it was last seen, not when it began.
+GLYPH_PASS_HEARTBEAT_S = 30
+
+
+async def _glyph_pass_history(pid: str) -> List[dict]:
+    """This project's earlier finished runs' stage seconds (newest last, five kept): the
+    previous run document's own history plus that run, when it finished ok. Never raises."""
+    try:
+        from lib import plan_eta
+        prev = await db[GLYPH_PASS_RUNS].find_one({"project_id": pid})
+        if not prev:
+            return []
+        hist = [h for h in (prev.get("history") or []) if isinstance(h, dict)]
+        if plan_eta.usable(prev):
+            hist.append(plan_eta.run_summary(prev))
+        return hist[-plan_eta.KEEP_RUNS:]
+    except Exception as e:
+        logger.warning("plan glyph pass %s: earlier runs unreadable: %r", pid, e)
+        return []
+
+
+async def _glyph_pass_heartbeat(pid: str, tracker) -> None:
+    """While a pass runs: every GLYPH_PASS_HEARTBEAT_S seconds, say so in its run document (the
+    stage it is in, the seconds of the stages done). A process that dies leaves the last of
+    these behind. Never raises; ends when cancelled."""
+    while True:
+        try:
+            await asyncio.sleep(GLYPH_PASS_HEARTBEAT_S)
+            doc = tracker.last_result() or {}
+            await db[GLYPH_PASS_RUNS].update_one(
+                {"project_id": pid, "result": "running"},
+                {"$set": {k: doc.get(k) for k in ("heartbeat_at", "stage", "stage_seconds", "stage_units")}})
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning("plan glyph pass %s: heartbeat not written: %r", pid, e)
 
 
 class PlanSetReplaced(BaseModel):
@@ -88368,6 +88418,27 @@ async def put_project_plan_settings(project_id: str, body: PlanSettingsBody,
 
 
 
+async def _glyph_pass_estimate(pid: str, tracker) -> Optional[dict]:
+    """The time left of this process's running pass (lib.plan_eta), or None. Made from this
+    project's earlier runs, else other projects' finished runs, else the measured baseline.
+    Never raises: an estimate that fails is no estimate, and the bar still moves."""
+    try:
+        if tracker is None or tracker.finished:
+            return None
+        from lib import plan_eta
+        state = tracker.estimate_state()
+        if not state:
+            return None
+        others = []
+        for d in await db[GLYPH_PASS_RUNS].find({"result": "ok"}).to_list(200):
+            if str(d.get("project_id")) != pid and plan_eta.usable(d):
+                others.append(plan_eta.run_summary(d))
+        return plan_eta.estimate(state, list(tracker.history), others)
+    except Exception as e:
+        logger.warning("plan glyph pass %s: no estimate: %r", pid, e)
+        return None
+
+
 @api_router.get("/projects/{project_id}/plan-glyphs/status",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_project_admin_user)):
@@ -88399,6 +88470,7 @@ async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_proje
             "set_health_items": await db[SET_HEALTH].count_documents({"project_id": pid}),
             "reindex_in_flight": await _reindex_in_flight(pid),
             "progress": tracker.snapshot() if tracker is not None else None,
+            "estimate": await _glyph_pass_estimate(pid, tracker),
             "last_result": reported_result(tracker, recorded)}
 
 

@@ -161,12 +161,18 @@ def bubble_references(words: Iterable[Tuple], drawings: Iterable[dict]) -> Set[s
 
 
 def missing_references(pages: Sequence[dict], present: Set[str],
-                       open_page: Optional[Callable[[dict], Any]] = None) -> List[dict]:
+                       open_page: Optional[Callable[[dict], Any]] = None,
+                       tick: Optional[Callable[[int, int], Any]] = None) -> List[dict]:
     """A warning per (referencing sheet, missing sheet). `pages` carry
     raw_text; `open_page` (when given) lets callout bubbles be read from the
     page's geometry - a page that cannot be opened is read by its text alone."""
     found: Dict[Tuple[str, str], str] = {}
-    for p in pages:
+    for n, p in enumerate(pages, 1):
+        if tick is not None:                     # pages read of the total: the stage's progress bar
+            try:
+                tick(n - 1, len(pages))
+            except Exception:
+                pass
         src = p.get("sheet_number") or f"{p.get('file_name')} p{p.get('page_number')}"
         own = sheet_stem(p.get("sheet_number"))
         refs = dict(text_references(p.get("raw_text") or ""))
