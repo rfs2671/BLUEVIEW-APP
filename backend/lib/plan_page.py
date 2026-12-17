@@ -241,14 +241,20 @@ class PlanPage:
         its dimension line, and which edge of the box faces the line depends
         on the direction (lib.plan_scale)."""
         if self._word_boxes is None:
-            import pdfplumber
-            with pdfplumber.open(self.path) as pdf:
-                page = pdf.pages[self.page_number - 1]
-                try:
-                    raw = _word_boxes_by_direction(page)
-                finally:
-                    page.close()
-            self._word_boxes = self._reconcile_frame(raw)
+            key = _words_key(self.path, self.page_number)
+            got = _WORDS.get(key)
+            if got is None:
+                import pdfplumber
+                with pdfplumber.open(self.path) as pdf:
+                    page = pdf.pages[self.page_number - 1]
+                    try:
+                        got = _word_boxes_by_direction(page)
+                    finally:
+                        page.close()
+                _WORDS.put(key, got)
+            # the cache holds the RAW words; the frame shift is made here, per page, into a new list
+            # (never into the cached list or its tuples), so a hit can neither return shifted words nor shift twice
+            self._word_boxes = self._reconcile_frame(list(got))
         return self._word_boxes
 
     # -- one frame for words and ink ---------------------------------------
@@ -360,6 +366,68 @@ class PlanPage:
                 self._pg.close()
             finally:
                 self._doc.close()
+
+
+class _WordsCache:
+    """The words of pages already read, kept for the process's next reader.
+
+    The text of a page is a pdfplumber parse of its whole content stream -
+    31 s of a Baily plan sheet's 37 s load - and the glyph pass reads the
+    same sheet again in every stage (the floors, the stacks, the structure,
+    the model) through a new PlanPage each time. Keyed by the file's own
+    identity (path, size, modification time) and page, so a file that is
+    written again is read again; bounded by the number of words held, the
+    least recently used page going first. A page's words are plain tuples
+    and each PlanPage copies the list it is handed."""
+
+    def __init__(self, max_words: int = 400_000):
+        import threading
+        from collections import OrderedDict
+        self._max = max_words
+        self._held = 0
+        self._d = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        if key is None:
+            return None
+        with self._lock:
+            got = self._d.get(key)
+            if got is not None:
+                self._d.move_to_end(key)
+            return got
+
+    def put(self, key, boxes) -> None:
+        if key is None or len(boxes) > self._max:
+            return
+        with self._lock:
+            old = self._d.pop(key, None)
+            if old is not None:
+                self._held -= len(old)
+            self._d[key] = list(boxes)
+            self._held += len(boxes)
+            while self._held > self._max and self._d:
+                _k, dropped = self._d.popitem(last=False)
+                self._held -= len(dropped)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._d.clear()
+            self._held = 0
+
+
+_WORDS = _WordsCache()
+
+
+def _words_key(path: str, page_number: int):
+    """The cache key of one page of one file as it is on disk now, or None
+    when the file cannot be statted (then nothing is cached)."""
+    import os
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (os.path.abspath(path), int(page_number), st.st_size, st.st_mtime_ns)
 
 
 #: reading direction -> (char_dir, line_dir) for pdfplumber

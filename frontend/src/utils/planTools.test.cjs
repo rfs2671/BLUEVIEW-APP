@@ -128,8 +128,8 @@ const none = { running: false, last_written_at: null, rows: 0, last_result: { re
 const done = { running: false, last_written_at: '2026-12-15T10:00:00Z', rows: 5, last_result: { result: 'ok', ended_at: '2026-12-15T10:40:00Z' }, reindex_in_flight: [] };
 const q1 = M.quantitiesCard({ load: 'ok', reading: rd(none), now: NOW });
 ok(q1.badge === 'Waiting for the drawings to be read' && q1.canOpen === false && q1.tone === 'idle', 'quantities: nothing read yet -> calm "waiting" line, not an error');
-const q2 = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW });
-ok(q2.badge === 'Ready' && q2.note === 'Updated Dec 15' && q2.canOpen, 'quantities: ready, with the date');
+const q2 = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'ok', data: { checked: 3, not_checked: 0 } } });
+ok(q2.badge === 'Ready: 3 items checked' && q2.note === 'Updated Dec 15' && q2.canOpen, 'quantities: ready, with the date');
 ok(/Being made now/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: true, progress: { sheets_done: 1, sheets_total: 9 } }), now: NOW }).badge), 'quantities: reading now');
 ok(/did not finish/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: false, last_result: { result: 'failed' } }), now: NOW }).badge), 'quantities: a failed reading says so');
 ok(M.quantitiesCard({ load: 'loading' }).tone === 'wait' && M.quantitiesCard({ load: 'offline' }).badge === 'You are offline'
@@ -138,7 +138,7 @@ const mc = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'ready', 
 ok(mc.badge === 'Ready' && mc.note === 'Updated Dec 5' && mc.canOpen, '3D card: ready and its date');
 ok(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'no plan rows are stored for this project' }) }).badge === 'Waiting for the drawings to be read'
   && M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'no level marks are printed in the project\'s drawings' }) }).badge
-    === 'Not ready yet: The drawings do not print the floor levels, so the floors cannot be stacked into a 3D building.'
+    === 'Not ready yet: The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.'
   && !M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'x' }) }).canOpen, '3D card: not ready is one plain sentence and does not open');
 const cl = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00Z', items: [
   { id: 'a', track: 'post_co', status: 'flag' }, { id: 'b', track: 'post_co', status: 'flag' }, { id: 'c', track: 'post_co', status: 'within_tolerance' }, { id: 'd', track: 'filed', status: 'flag' }] });
@@ -162,7 +162,7 @@ ok(sr.length <= 70 && sr.endsWith('\u2026') && !/\s\u2026$/.test(sr) && longWhy.
   'a long reason is cut at a word, at about 70 characters, ending with an ellipsis');
 ok(M.fullReason(longWhy) === longWhy && M.fullReason('Short one.') === '', 'the full text goes under Details only when the card line is cut');
 const mcLong = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)' }) });
-ok(!/\u2026|\.\.\./.test(mcLong.badge) && mcLong.badge.endsWith('3D building.') && /no section prints two named levels/.test(mcLong.detail),
+ok(!/\u2026|\.\.\./.test(mcLong.badge) && mcLong.badge.endsWith('3D building yet.') && /no section prints two named levels/.test(mcLong.detail),
   'a card line is a whole sentence, never cut, and the server\'s own words are its detail');
 ok(M.marginLine('Moving any wall 1 in would change 3 of the 24 items listed.') === '3 of these 24 depend on less than an inch. Check those on site.'
   && !/sensitivity|tolerance/i.test(M.marginLine('Sensitivity: tolerance 1 in')), 'the margin line, said plainly');
@@ -293,6 +293,7 @@ const CENSUS = [
   'the stored clash list is from an older version of the check: the glyph pass must be run again',
   'the last pass on 2026-12-10 could not compare plumbing with structure: the stack pass failed on this sheet: boom; the earlier list is out of date',
   'no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)',
+  'the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with',
   'the printed level marks do not agree: S-301 and S-302 differ',
   'fewer than two level marks are printed',
   'the confirmed floor-to-floor height is 120 in, but the printed level marks (printed sections) give FLOOR_2 132 in: which is right is not decided here',
@@ -355,7 +356,7 @@ ok(M.plain('post_co glyph pass stored 3 rows; clash list computed') === 'latest 
 ok(M.normalizeModel({ status: 'ready', reason: 'Owner\'s: no level marks are printed', tracks: [{ track: 'filed', url: '/a' }] }).note === 'Owner\'s: no level marks are printed',
   'a ready model keeps the "one set could not be built" reason');
 const mp = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'ready', made_at: '2026-12-05T10:00:00Z', reason: 'Owner\'s: no level marks are printed', tracks: [{ track: 'filed', url: '/a' }] }), now: NOW });
-ok(mp.canOpen && /^Updated Dec 5 One set of drawings could not be built\. The drawings do not print the floor levels/.test(mp.note) && /Owner/.test(mp.detail), 'a part-built model says so, plainly');
+ok(mp.canOpen && /^Updated Dec 5 One set of drawings could not be built\. The floor levels could not be found on the drawings/.test(mp.note) && /Owner/.test(mp.detail), 'a part-built model says so, plainly');
 
 // ── the one next step ────────────────────────────────────────────────────────
 ok(M.etaWords(1200) === 'about 20 minutes left' && M.etaWords(30) === 'less than a minute left' && M.etaWords(5400) === 'about 1 and a half hours left'
@@ -396,6 +397,55 @@ ok(/Ready after the drawings are read/.test(screen) && /disabled=\{!downloadsRea
 ok(/accessibilityLabel="Back"[\s\S]{0,200}>Back</.test(screen), 'the back button has a word beside its arrow');
 ok(!/hitSlop=\{\d+\}[^>]*>\s*<[A-Z][A-Za-z]+ size=\{\d+\} color=\{[^}]*\} \/>\s*<\/Pressable>/.test(screen), 'no icon-only button');
 ok(!/\bphase:/.test(screen + read('src/utils/planTools.js')), 'no `phase:` key (a backend ratchet reads it)');
+
+// ── Truth pass (2026-12-16): every word on the screen must be TRUE ───────────
+// 1. A card says "Ready" only for what was checked. On Baily every takeoff line was refused.
+const sumOf = (o) => ({ load: 'ok', data: o });
+const qNone = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 0, not_checked: 236 }) });
+ok(/^Nothing could be checked yet\. The list shows each item and why\.$/.test(qNone.badge || '') && qNone.tone !== 'ready' && qNone.tone !== 'none' && qNone.canOpen === true,
+  'truth 1: nothing checked -> says so, not the green tone, and the downloads stay open');
+const qSome = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 12, not_checked: 40 }) });
+ok(qSome.badge === 'Ready: 12 items checked, 40 could not be checked' && qSome.canOpen === true, 'truth 1: some checked -> the counts, as numbers');
+const qAll = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 1, not_checked: 0 }) });
+ok(qAll.badge === 'Ready: 1 item checked' && qAll.tone === 'ready', 'truth 1: everything checked -> plain ready, singular');
+const qLoad = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'loading', data: null } });
+ok(qLoad.tone === 'wait' && !/Ready/.test(qLoad.badge), 'truth 1: counts still loading -> never "Ready"');
+const qUnk = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'unavailable', data: null } });
+ok(!/^Ready/.test(qUnk.badge) && qUnk.tone !== 'ready' && qUnk.canOpen === true, 'truth 1: counts not available -> promises nothing, keeps the downloads');
+const wb = read('../backend/server.py');
+const routeAt = wb.indexOf('/takeoff-summary"');
+ok(routeAt > 0 && /dependencies=\[Depends\(require_approved\), Depends\(require_project_access\)\]\)\s*\nasync def [a-z_]+\(project_id: str, current_user=Depends\(get_project_admin_user\)\)/.test(wb.slice(routeAt - 40, routeAt + 400)),
+  'truth 1: the counts come from a route with the same gate as its neighbours (approved, project access, admin / PM)');
+// 2. Do not blame the drawings for what the reader did not find.
+const BAILY_MODEL = 'Filed set: no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)';
+ok(M.plainReason(BAILY_MODEL) === 'The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.',
+  'truth 2: Baily\'s 3D reason says the levels were not FOUND');
+const BLAME = /\b(do(es)? not (print|give|say|state)|not printed|prints? no)\b/i;
+const blamed = CENSUS.filter((r) => BLAME.test(M.plainReason(r)));
+ok(blamed.length === 0, `truth 2: no plain sentence blames the drawings for a gap the server did not prove (${blamed.length ? M.plainReason(blamed[0]) : 'none'})`);
+// 3. The clash step that had nothing to compare.
+const BAILY_CLASH = 'the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with';
+const bc = M.plainReason(BAILY_CLASH);
+ok(/steel walls/.test(bc) && /nothing to check/.test(bc) && !/could not finish/.test(bc), 'truth 3: Baily\'s problem-check reason says what was missing');
+const OTHER_CLASH = 'the last pass on 2026-12-10 could not compare plumbing with structure: ValueError: boom';
+ok(/could not be run/.test(M.plainReason(OTHER_CLASH)) && !/steel walls/.test(M.plainReason(OTHER_CLASH)), 'truth 3: any other failure of the check keeps a general sentence');
+ok(M.plainReasons(BAILY_CLASH).length === 1, 'truth 3: one sentence for it, not two');
+// 4. Each card owns its detail toggle.
+const scrT = read('app/projects/[id]/plan-tools.jsx');
+ok(!/<CardDetails text=\{cardM\.detail\}/.test(scrT) && !/<CardDetails text=\{cardP\.detail\}/.test(scrT) && /detail=\{[^}]*cardM\.detail\}/.test(scrT) && /detail=\{[^}]*cardP\.detail\}/.test(scrT),
+  'truth 4: the 3D and Problems detail toggles are given to their own card, not stacked below all three');
+ok([...scrT.matchAll(/<CardDetails\b[^>]*>/g)].every((m) => /\babout=/.test(m[0])), 'truth 4: every detail toggle names what it is about');
+// 5. Look.
+const uiT = read('src/components/PlanUI.jsx');
+ok(!/borderRadius: 999/.test(uiT) && /alignItems: 'flex-start'/.test(uiT.slice(uiT.indexOf('  pill:'), uiT.indexOf('  pillText'))), 'truth 5: the status pill is a rounded rectangle with its icon on the first line');
+ok(!/withAlpha\(colors\.primary, off \? 0\.06 : \(isDark \? 0\.2 : 0\.14\)\)/.test(uiT) && /colors\.glass\./.test(uiT.slice(uiT.indexOf('export function PlanButton'), uiT.indexOf('export function StatusPill'))),
+  'truth 5: the secondary button is the app\'s own glass fill, not gold at 20 percent');
+// 6. The header badge is green only when something is usable.
+const tn = typeof M.readingTone === 'function' ? M.readingTone : () => 'missing';
+ok(tn({ quantities: qNone, model: { canOpen: false }, problems: { canOpen: false } }) === 'info'
+  && tn({ quantities: qSome, model: { canOpen: false }, problems: { canOpen: false } }) === 'ready'
+  && tn({ quantities: qNone, model: { canOpen: true, tone: 'ready' }, problems: { canOpen: false } }) === 'ready',
+  'truth 6: "Drawings read on" is green only when a list, a model or a problem check is usable');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

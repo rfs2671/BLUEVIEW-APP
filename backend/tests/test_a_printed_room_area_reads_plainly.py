@@ -105,8 +105,9 @@ def test_the_plain_page_prints_the_figure_and_never_the_wall_type_reason():
     assert "Apartment 2B" in page and "Floor level" in page
     assert "wall type is not marked" not in page and "ValueError" not in page
     assert [q.sentence for q in p.printed if q.kind == "twice"] == [TWICE]
-    for n in p.not_checked:                                  # what is left in "Not checked" is only the disagreement
-        assert n.what == "the plan's labels and the apartment table print different areas for the same room"
+    whats = {n.what for n in p.not_checked}                  # still counted as not checked, in true words
+    assert whats == {"the plan's labels and the apartment table print different areas for the same room",
+                     "the area is printed on the drawing and was not measured (listed under the printed room areas)"}
     assert PL.short_reason("Areas", "Printed on the plan: 46 SF. Not measured.") != "the wall type is not marked on the drawing"
 
 
