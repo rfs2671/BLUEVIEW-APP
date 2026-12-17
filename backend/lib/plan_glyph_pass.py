@@ -411,6 +411,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     tell(progress, "done")
     return {"rows": rows, "summary": summary, "areas": areas, "walls": walls, "stairs": stairs,
             "opening_rows": opening["rows"], "opening_health": opening["health"],
+            "opening_schedules_read": page_scheds,
             "set_questions": opening.get("questions") or []}
 
 

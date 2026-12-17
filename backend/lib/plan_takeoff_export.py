@@ -224,11 +224,17 @@ def _row_set(r: Dict[str, Any], sources: Dict[str, dict]) -> str:
 
 # ── why a figure is not verified ───────────────────────────────────────────
 
-def _refusal_text(rows: Sequence[Dict[str, Any]]) -> str:
+def _refusal_text(rows: Sequence[Dict[str, Any]], opening: bool = False) -> str:
     parts = []
     for r in rows:
         p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
         why = p.get("reason") or p.get("how") or ""
+        if not why and opening and p.get("refusal"):
+            # a door and window sheet refusal says why, and names the sheet, in
+            # `refusal` ("doors and windows not read: A-105.00 (...) names 3
+            # levels (5, 6, 7) and its drawings are not separated with proof")
+            parts.append(str(p["refusal"]))
+            continue
         s = str(r.get("sheet_number") or (p.get("arch") or {}).get("sheet_number") or "a sheet")
         parts.append(f"{s}" + (f" ({why})" if why else ""))
     return ", ".join(dict.fromkeys(parts))
@@ -241,7 +247,7 @@ def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str) -> str:
         return book.invariant[k]
     ref = [r for r in S._blocking_refusals(book) if S._row_floor(r) == k]
     if ref:
-        return "a sheet on this floor could not be read: " + _refusal_text(ref)
+        return "a sheet on this floor could not be read: " + _refusal_text(ref, book.opening)
     if book.opening and any(S._unread(r) and S._row_floor(r) == k for r in fam.rows):
         return "a tag or symbol on this floor could not be read"
     return "nothing located"
@@ -253,7 +259,7 @@ def _building_why(book: S.GlyphBook, fam: S.GlyphFamily, tags: Sequence[str],
         return fam.why
     ref = S._blocking_refusals(book)
     if ref:
-        return "sheets that could carry these symbols could not be read: " + _refusal_text(ref)
+        return "sheets that could carry these symbols could not be read: " + _refusal_text(ref, book.opening)
     if not book.refusals_complete:
         return "the refused sheets in hand do not match their census"
     if book.invariant:
@@ -271,6 +277,19 @@ def _building_why(book: S.GlyphBook, fam: S.GlyphFamily, tags: Sequence[str],
         return (f"{n} located against the schedule's QTY {q}: they disagree, "
                 "so neither is stated")
     return "nothing located"
+
+
+#: A door or window count read from tag symbols on a plan that draws no door or
+#: window layers (lib.plan_openings.LAYERLESS_COUNT_CONFIRMED; operator ruling
+#: 2026-12-14): the number is confirmed, where each opening is is not.
+SYMBOL_COUNT_NOTE = ("count confirmed from tag symbols; placement not proven "
+                     "(this PDF draws no door/window layers)")
+
+
+def _symbol_count_note(rows: Sequence[Dict[str, Any]]) -> str:
+    return SYMBOL_COUNT_NOTE if rows and all(
+        isinstance(r.get("payload"), dict) and r["payload"].get("count_confirmed") is True
+        for r in rows) else ""
 
 
 def _check_text(fam: S.GlyphFamily, tags: Sequence[str], n: int,
@@ -422,7 +441,8 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                 _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
                      scope=FLOOR, level=book.titles.get(k) or k, n=n, unit="ea",
                      set_label=label_of(on_k), rows=on_k,
-                     check=_placement_note(on_k) if mech else "",
+                     check=_placement_note(on_k) if mech else (
+                         _symbol_count_note(on_k) if opening else ""),
                      sentence=_sentence(subject, n, _thing(fam, tag, n, opening), phrase,
                                         _is_minimum(on_k)) if n else "", why=why)
             n = S._building_count(book, fam, [tag])
@@ -434,7 +454,9 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
             _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
                  scope=BUILDING, level="", n=n, unit="ea", set_label=label_of(rows_t),
                  rows=rows_t,
-                 check=_check_text(fam, [tag], located, ctx.readings.get(name)) if located else "",
+                 check="; ".join(x for x in (
+                     _check_text(fam, [tag], located, ctx.readings.get(name)) if located else "",
+                     _symbol_count_note(rows_t) if opening and n else "") if x),
                  sentence=_sentence("", n, _thing(fam, tag, n, opening), phrase,
                                     _is_minimum(rows_t)) if n else "",
                  why=why)
@@ -463,6 +485,110 @@ def _not_read_by(records: Sequence[Dict[str, Any]], fam: S.GlyphFamily, t: Any,
 
 
 _UNRECONCILED = "the schedule has no identifier column: its items cannot be counted"
+
+
+_TAG_COUNT_REFUSED = "tag_count_refused"
+_TAG_NOT_PROVEN = "schedule_tag_not_proven"
+
+
+def _unread_schedule_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
+    """The pass's own reading of a door and window schedule could not be read
+    (server._glyph_evidence): one refused Doors & windows line, never silence."""
+    for h in records:
+        if h.get("record_type") == "set_health" and h.get("kind") == "opening_schedules_unread":
+            ctx.refused.append(Line(DOORS_WINDOWS, "Door and window schedules", "(all)", BUILDING,
+                                    "", None, "ea", S._FILED_LABEL, "", "", "", "",
+                                    str(h.get("detail") or "")))
+            return
+
+
+def _ambiguous_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """A tag two door or window schedules both list is counted in neither
+    (plan_openings.families, set health tag_in_two_schedules): one refused line
+    per schedule that lists it, with the pass's reason, never an absence."""
+    said = {str(h.get("subject")): str(h.get("detail") or "") for h in records
+            if h.get("record_type") == "set_health" and h.get("kind") == "tag_in_two_schedules"}
+    for c in records:
+        if c.get("record_type") != S.GLYPH_CENSUS or c.get("scope") != S.OPENING \
+                or c.get("kind") != "family":
+            continue
+        label = ob.labels.get(c.get("track")) or S._FILED_LABEL
+        for tag in c.get("ambiguous") or []:
+            shown = S._type_name(str(tag))
+            if any(ln.item == c.get("family") and ln.tag == shown and ln.scope == BUILDING
+                   and ln.set_label == label for ln in ctx.refused + ctx.out):
+                continue
+            ctx.refused.append(Line(
+                DOORS_WINDOWS, str(c.get("family")), shown, BUILDING, "", None, "ea", label, "", "", "",
+                "", said.get(str(tag)) or f"{tag} is listed by more than one door/window schedule; "
+                                          "it is counted in none"))
+
+
+def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """THE TAGS A LAYERLESS COUNT REFUSES, NAMED (operator ruling 2026-12-14:
+    "any tag not proven is refused by name with the reason").
+
+    The pass drops a tag's rows where its count is short (a tag printed more
+    often than a symbol was read for: set health `tag_count_refused`) and never
+    writes rows for a schedule mark no plan prints in a tag symbol
+    (`schedule_tag_not_proven`), so neither can show as a located figure. Each
+    is a refused line here with the pass's own words; a tag refused on a floor
+    is never stated for the whole building."""
+    health = [h for h in records if h.get("record_type") == "set_health"
+              and h.get("kind") in (_TAG_COUNT_REFUSED, _TAG_NOT_PROVEN)]
+    if not health:
+        return
+    for t, book in ob.tracks.items():
+        label = ob.labels.get(t) or S._FILED_LABEL
+        mine = [h for h in health if str(h.get("track") or S._FILED) == str(t or S._FILED)]
+        by_sheet: Dict[str, List[Dict[str, Any]]] = {}
+        for r in book_rows(book):
+            by_sheet.setdefault(str(r.get("sheet_number") or ""), []).append(r)
+
+        def family_of(h):
+            if h.get("family") and h["family"] in book.families:
+                return h["family"]
+            return next((n for n, f in sorted(book.families.items())
+                         if str(h.get("subject")) in f.tags), None)
+        for h in mine:
+            name, tag = family_of(h), str(h.get("subject") or "")
+            if not name or not tag:
+                continue
+            shown = S._type_name(tag)
+            detail = str(h.get("detail") or "")
+            if h["kind"] == _TAG_COUNT_REFUSED:
+                sheet = str(h.get("sheet") or "")
+                rows = by_sheet.get(sheet) or []
+                level = next((str(r.get("sheet_title")) for r in rows if r.get("sheet_title")), sheet)
+                sheets, src = _source(rows[:1], ctx.sources) if rows else (sheet, "")
+                if not any(ln.item == name and ln.tag == shown and ln.level == level
+                           and ln.set_label == label for ln in ctx.refused):
+                    ctx.refused.append(Line(DOORS_WINDOWS, name, shown, FLOOR, level, None, "ea",
+                                            label, sheets, src, "", "", detail))
+                # the building total of a tag refused on any floor is not stated
+                for ln in list(ctx.out):
+                    if (ln.trade == DOORS_WINDOWS and ln.item == name and ln.tag == shown
+                            and ln.scope == BUILDING and ln.set_label == label):
+                        ctx.out.remove(ln)
+                        ctx.refused.append(ln._replace(
+                            qty=None, sentence="", minimum=False,
+                            reason=f"{shown} was not counted on every floor ({detail}); "
+                                   "a building total would be short"))
+            else:
+                hit = next((i for i, ln in enumerate(ctx.refused)
+                            if ln.trade == DOORS_WINDOWS and ln.item == name and ln.tag == shown
+                            and ln.scope == BUILDING and ln.set_label == label), None)
+                if hit is None:
+                    ctx.refused.append(Line(DOORS_WINDOWS, name, shown, BUILDING, "", None, "ea",
+                                            label, str(h.get("sheet") or ""), "", "", "", detail))
+                else:
+                    old = ctx.refused[hit]
+                    ctx.refused[hit] = old._replace(
+                        reason=detail + (f"; also: {old.reason}" if old.reason else ""))
+
+
+def book_rows(book: S.GlyphBook) -> List[Dict[str, Any]]:
+    return [r for f in book.families.values() for r in f.rows] + list(book.refused)
 
 
 def _unreconciled_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
@@ -618,6 +744,9 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     for t, book in ob.tracks.items():
         _book_lines(ctx, book, set_label=ob.labels.get(t) or S._FILED_LABEL,
                     sets=len(ob.tracks), trade_of=lambda f: DOORS_WINDOWS)
+    _opening_health_lines(ctx, records, ob)
+    _ambiguous_lines(ctx, records, ob)
+    _unread_schedule_lines(ctx, records)
     _unreconciled_lines(ctx, records)
     if area_rows:
         actx = _Ctx(list(area_rows), sources, ctx.src_list, ctx.out, ctx.refused)

@@ -211,8 +211,13 @@ class _Coll:
 class _Db:
     def __init__(self, rows):
         self.plan_records = _Coll(rows)
+        self.opening_schedules = _Coll([])
 
     def __getitem__(self, name):
+        # plan_records, and the pass's own door/window schedules (empty here: these
+        # tests are about equipment); any other collection is still a failure
+        if name == "plan_opening_schedules":
+            return self.opening_schedules
         assert name == server.PLAN_RECORDS, name
         return self.plan_records
 

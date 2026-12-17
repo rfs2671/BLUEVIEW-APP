@@ -68931,6 +68931,58 @@ async def _opening_schedules(pid: str, page_ids: List[str]) -> List[dict]:
              "tier": r.get("tier"), "sheet_number": r.get("sheet_number")} for r in sched]
 
 
+async def _write_opening_schedules(project_id: str, schedules: List[dict]) -> int:
+    """Replace the project's page-read door and window schedules
+    (lib.plan_openings.SCHEDULE_COLLECTION) with the ones this pass read:
+    WHOLE-PROJECT REPLACE, because the pass is - the rows it wrote were counted
+    against exactly these."""
+    from lib import plan_openings as _openings
+    pid = str(project_id)
+    await db[_openings.SCHEDULE_COLLECTION].delete_many({"project_id": pid})
+    seen, keep = set(), []
+    for s in schedules or []:               # one per track read the same sheet: once
+        key = json.dumps([s.get("name"), s.get("sheet_number"), s.get("marks"), s.get("form")],
+                         sort_keys=True, default=str)
+        if key not in seen:
+            seen.add(key)
+            keep.append(s)
+    if not keep:
+        return 0
+    now = datetime.now(timezone.utc)
+    await db[_openings.SCHEDULE_COLLECTION].insert_many(
+        [dict(s, project_id=pid, created_at=now) for s in keep])
+    return len(keep)
+
+
+async def _opening_schedules_for_questions(pid: str, page_ids: List[str],
+                                           failures: Optional[List[str]] = None) -> List[dict]:
+    """_opening_schedules, plus the schedules the last pass read off their
+    sheets (_write_opening_schedules): what the count gate and the takeoff
+    build the door and window families from, so they are the families the
+    pass counted against. The pass itself reads them afresh and does not use
+    this.
+
+    A FAILED READ OF THE PASS'S SCHEDULES never costs the caller its other
+    evidence. With `failures` given, the failure is logged (repr, never str
+    alone: a ReadTimeout stringifies to nothing), appended to it, and the
+    stored schedules alone are returned - the caller says so
+    (_glyph_evidence: set health opening_schedules_unread, which the takeoff
+    lists as a refused Doors & windows line). Without it the failure raises,
+    as plan_count_families' failed reads do (ruling 83)."""
+    from lib import plan_openings as _openings
+    stored = await _opening_schedules(pid, page_ids)
+    try:
+        read = await db[_openings.SCHEDULE_COLLECTION].find(
+            {"project_id": pid}, {"_id": 0, "project_id": 0, "created_at": 0}).to_list(50)
+    except Exception as e:
+        logger.warning("pass-read door and window schedules unreadable for %s: %r", pid, e)
+        if failures is None:
+            raise
+        failures.append(repr(e))
+        read = []
+    return stored + read
+
+
 def _glyph_track_pages(raw: List[dict], files: Dict[str, dict],
                        live: set, decisions: Optional[List[dict]] = None,
                        notes: Optional[List[dict]] = None) -> List[Tuple[str, List[dict]]]:
@@ -69183,6 +69235,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         rows: List[dict] = []
         opening_rows: List[dict] = []
         opening_health: List[dict] = []
+        schedules_read: List[dict] = []
         set_questions: List[dict] = []
         areas: List[dict] = []
         walls: List[dict] = []
@@ -69205,6 +69258,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             stairs_read += out.get("stairs") or []
             opening_rows += out.get("opening_rows") or []
             opening_health += out.get("opening_health") or []
+            schedules_read += out.get("opening_schedules_read") or []
             set_questions += out.get("set_questions") or []
             summary["tracks"][track] = out["summary"]
         rows += opening_rows
@@ -69322,6 +69376,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         return summary
     summary["written"] = await _write_glyph_records(pid, rows)
     summary["set_health"] = await _write_set_health(pid, health)
+    summary["opening_schedules_read"] = await _write_opening_schedules(pid, schedules_read)
     summary["stacks_written"] = await _write_stack_rows(pid, stacks)
     summary["areas_written"] = await _write_area_records(pid, areas)
     summary["walls_written"] = await _write_wall_records(pid, walls)
@@ -73776,7 +73831,9 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     # DOORS AND WINDOWS (lib.plan_openings): their schedules' families, wanted
     # the same way; censused apart (scope OPENING), never mixed with the above.
     from lib import plan_openings as _openings
-    ofams_all = _openings.families(await _opening_schedules(pid, page_ids))
+    opening_read_failed: List[str] = []
+    ofams_all = _openings.families(
+        await _opening_schedules_for_questions(pid, page_ids, opening_read_failed))
     owant = ({n: f.get("tags") or [] for n, f in ofams_all.items()} if everything else
              plan_search.opening_families_for(
                  subject, {n: f.get("tags") or [] for n, f in ofams_all.items()}))
@@ -73800,6 +73857,14 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     from lib import plan_set_health as _health
     health = [dict(h, record_type="set_health") for h in
               _health.unreconciled(fams) + _health.unreconciled(ofams_all)]
+    if opening_read_failed:
+        # NEVER SILENT: the doors and windows the pass counted against a schedule it read
+        # off a sheet cannot be named without it - they are refused, with the reason
+        health.append({"kind": "opening_schedules_unread", "subject": "door and window schedules",
+                       "sheet": "", "record_type": "set_health",
+                       "detail": "the pass's schedule reading could not be read "
+                                 f"({opening_read_failed[0]}): doors and windows counted against a "
+                                 "schedule read off its sheet are not stated"})
     try:
         stored = await db[_health.COLLECTION].find({"project_id": pid}, {"_id": 0}).to_list(2000)
         # no item at all: no pass has assessed the set - said, never read as clean
@@ -73824,8 +73889,9 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     if not want and not owant:
         unrec = plan_search.unreconciled_families_for(
             subject, [h["subject"] for h in health if h["kind"] == _health.FAMILY_NOT_RECONCILED])
-        return [h for h in health if h["kind"] == _health.FAMILY_NOT_RECONCILED
-                and h["subject"] in unrec]
+        return [h for h in health if (h["kind"] == _health.FAMILY_NOT_RECONCILED
+                                      and h["subject"] in unrec)
+                or h["kind"] == "opening_schedules_unread"]
     proj = {"_id": 0, "embedding": 0}
     # A CENSUS PER DRAWING TRACK (ruling 2026-10-24): each track's rows are
     # checked against the database on their own. Rows written before
@@ -73906,6 +73972,11 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                                                reads=(reads.get(track) if kind == "family"
                                                       and scope is None else None),
                                                qty_readings=qty_readings))
+        # THE TAGS TWO SCHEDULES BOTH LIST belong to neither family
+        # (plan_openings.families): the takeoff names them refused, so they
+        # are not simply absent from it.
+        if kind == "family" and scope is not None and (ofams_all.get(name) or {}).get("ambiguous"):
+            census[-1]["ambiguous"] = list(ofams_all[name]["ambiguous"])
     return rows + census + health
 
 
@@ -74862,7 +74933,7 @@ async def plan_count_families(project_id: str) -> Dict[str, List[str]]:
                          "rows": (s.get("payload") or {}).get("rows"),
                          "tier": s.get("tier"), "sheet_number": s.get("sheet_number")}
                         for s in sched]),
-             _openings.families(await _opening_schedules(pid, page_ids)),
+             _openings.families(await _opening_schedules_for_questions(pid, page_ids)),
              _plan_only.families(await db[PLAN_RECORDS].find(
                  _plan_only.record_query(pid, page_ids), {"embedding": 0}).to_list(2000))]
     for fams in found:
@@ -87978,6 +88049,7 @@ async def _takeoff_summary_fingerprint(project_id: str) -> str:
     plan_records (glyph rows, schedules, level marks)  count + newest created_at (rows are only deleted + inserted)
     plan_walls / plan_stacks / plan_structural          count + newest created_at (whole-project replace)
     plan_areas / plan_legend_symbols / plan_light_fixtures / plan_set_health   same
+    plan_opening_schedules (the schedules the pass read off sheets)            same
     document_page_index (live pages, superseded_by)     hash of each page's id, file, page, sheet, discipline,
                                                         floors, superseded_by, page_complete (updated in place)
     project_files (live files, tracks, names)           hash of every file row of the project (updated in place)
@@ -87997,8 +88069,10 @@ async def _takeoff_summary_fingerprint(project_id: str) -> str:
     from lib import plan_set_questions as _psq
     pid = str(project_id)
     by_project = {"project_id": pid}
+    from lib.plan_openings import SCHEDULE_COLLECTION as OPENING_SCHEDULES
     marks = {c: await _coll_mark(c, by_project)
-             for c in (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, HEALTH)}
+             for c in (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, HEALTH,
+                       OPENING_SCHEDULES)}
     pages = await db.document_page_index.find(by_project, {
         "file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "floors": 1,
         "superseded_by": 1, "page_complete": 1}).to_list(50000)
