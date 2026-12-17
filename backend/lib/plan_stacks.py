@@ -1864,6 +1864,17 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 A = load_sheet(_DrawingOnly(arch_pg))
                 O = load_sheet(_DrawingOnly(open_page(p)))
                 reg, ok, why = register_pair(A, O)
+                # WHY A LEGEND FIX SURFACES REGISTRATIONS (Baily, PR #1101): `reg` above
+                # reads only the two sheets' CORNERS - it never touched the wall legend and
+                # was always computable. `_membership` below does (build_space ->
+                # thickest_legend_wall_in); when the legend had no readable wall type it
+                # raised ValueError, and the except below threw the already-computed `reg`
+                # away ("placement failed: ValueError ..."), so every row said registration
+                # None. Reading `12" 2HR ...` lets `_membership` return, so the unchanged
+                # register_offset result is stored with its own usable verdict. The offsets
+                # were checked on the drawing (overlay of the P sheet shifted by (dx, dy)
+                # on its A sheet, 8 features per sheet, 0.1 to 0.76 in against the 1 in
+                # match radius): see the PR.
                 placed = None
                 # a below-slab plan is in no apartment: no membership map
                 if ok and place and tags and not lv:
