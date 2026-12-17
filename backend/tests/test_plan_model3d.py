@@ -513,7 +513,7 @@ class Refusals(unittest.TestCase):
         s = M.summary(out, "p1")
         self.assertEqual(s["status"], "ready")
         self.assertEqual({t["track"] for t in s["tracks"]}, {"filed", "post_co"})
-        self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis"})
+        self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels"})
         self.assertTrue(s["tracks"][0]["url"].endswith("/plan-model3d/filed.glb"))
 
     def test_summary_is_not_ready_with_the_reasons_when_no_track_can_be_built(self):

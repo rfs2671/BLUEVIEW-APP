@@ -109,6 +109,7 @@ export function partsText(what) {
 /** The server's reason for leaving a part out, said plainly. */
 export function whyText(why) {
   const t = String(why == null ? '' : why).toLowerCase();
+  if (/no plan of this level was read/.test(t)) return 'no plan of it could be read in, so nothing of it can be drawn';
   if (/only one floor/.test(t)) return 'the drawings show this stair on only one floor';
   if (/more than one stair/.test(t)) return 'the drawings show more than one stair close together on the next floor';
   if (/overlaps the nearest stair|lies outside the nearest read outline/.test(t)) return 'the stair does not line up with the one on the floor above or below';
@@ -140,6 +141,28 @@ export function notShownLine(refused) {
   }
   const shown = names.slice(0, 3).join(', ');
   return `Some parts are not shown yet${shown ? ` (${shown}${names.length > 3 ? ', and more' : ''})` : ''}.`;
+}
+
+/**
+ * The levels the drawings print a height for that are NOT in the model, in plain words, bottom to top.
+ * `missing` is the server's [{ level, label, why }]. "5th floor, 6th floor, 7th floor and roof".
+ */
+export function missingLevelsList(missing) {
+  const names = (Array.isArray(missing) ? missing : []).filter((m) => m && m.level).map((m) => floorName(m.level).toLowerCase());
+  if (!names.length) return '';
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** The one sentence above the building: it says the building shown is not the whole building. */
+export function missingLevelsLine(missing) {
+  const list = missingLevelsList(missing);
+  return list ? `Not in this model: ${list}. The drawings show these levels, but no plan of them could be read in.` : '';
+}
+
+/** The rows under "More detail" for the missing levels: [{ text, why }]. */
+export function missingLevelRows(missing) {
+  return (Array.isArray(missing) ? missing : []).filter((m) => m && m.level)
+    .map((m) => ({ text: floorName(m.level), why: whyText(m.why) }));
 }
 
 /** The rows under "More detail": [{ text, why }]. */
