@@ -69186,6 +69186,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         set_questions: List[dict] = []
         areas: List[dict] = []
         walls: List[dict] = []
+        stairs_read: List[dict] = []
         summary: Dict[str, Any] = {"tracks": {}, "set_answers": answers_applied}
         for track, pages in by_track:
             # (passed only when there is one: a set with no door or window
@@ -69201,6 +69202,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             rows += out["rows"]
             areas += out.get("areas") or []
             walls += out.get("walls") or []
+            stairs_read += out.get("stairs") or []
             opening_rows += out.get("opening_rows") or []
             opening_health += out.get("opening_health") or []
             set_questions += out.get("set_questions") or []
@@ -69323,6 +69325,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["stacks_written"] = await _write_stack_rows(pid, stacks)
     summary["areas_written"] = await _write_area_records(pid, areas)
     summary["walls_written"] = await _write_wall_records(pid, walls)
+    summary["stairs_written"] = await _write_stair_records(pid, stairs_read)
     summary["structure_written"] = await _write_structural_rows(pid, structure)
     summary["model3d_written"] = await _write_model3d_rows(pid, model3d)
     summary["clash_written"] = await _write_clash_rows(pid, clash_rows, failure=clash_failure,
@@ -69979,6 +69982,23 @@ async def _write_wall_records(project_id: str, rows: List[dict]) -> int:
         docs.append(dict(r, project_id=pid, ordinal=i, created_at=now))
     await db[COLLECTION].insert_many(docs)
     return len(docs)
+
+
+async def _write_stair_records(project_id: str, rows: List[dict]) -> int:
+    """Replace the project's stair rows with one pass's (lib.plan_stairs, the glyph pass's `stairs` step). Own
+    collection, as walls: only the 3D model reads it. Under STAIRS_ENABLED=0 the pass read none and this writes
+    nothing - the rows already stored stay, and the model route ignores them (the switch is read there too)."""
+    from lib import plan_stairs as _ps
+    if not _ps.enabled():
+        return 0
+    pid = str(project_id)
+    await db[_ps.COLLECTION].delete_many({"project_id": pid})
+    if not rows:
+        return 0
+    now = datetime.now(timezone.utc)
+    await db[_ps.COLLECTION].insert_many([dict(r, project_id=pid, ordinal=i, created_at=now)
+                                          for i, r in enumerate(rows)])
+    return len(rows)
 
 
 async def _write_structural_rows(project_id: str, rows: List[dict]) -> int:
@@ -87686,6 +87706,7 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
         tracker = PassProgress(pid)
         _GLYPH_PASS_PROGRESS[pid] = tracker
         await _record_glyph_pass_result(pid, tracker)
+        finished_ok = False
         try:
             summary = await _plan_glyph_pass(pid, actor=who or None, progress=tracker)
             counts = {k: summary[k] for k in ("written", "set_health", "areas_written",
@@ -87695,6 +87716,7 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
                 tracker.finish(ABORTED, summary=dict(counts, reindex=summary.get("reindex")))
             else:
                 tracker.finish("ok", summary=counts)
+                finished_ok = True
         except asyncio.CancelledError as e:     # the server shutting down
             tracker.finish("failed", error=e)
             raise
@@ -87704,6 +87726,8 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
         finally:
             _GLYPH_PASS_RUNNING.discard(pid)
             await _record_glyph_pass_result(pid, tracker)
+            if finished_ok:             # the run record is final now, so the warmed answer is the one a page open finds
+                await _warm_takeoff_summary(pid)
 
     asyncio.create_task(_go())
     return {"started": True}
@@ -87883,10 +87907,11 @@ async def _takeoff_settings_inputs(project_id: str) -> dict:
             "schedules": schedules}
 
 
-async def _takeoff_for(project_id: str):
+async def _takeoff_for(project_id: str, queue: bool = True):
     """Everything both downloads share: the takeoff built from the stored rows
     (read only), the project name and the time. Each refused line is queued once
-    for the operator, as before."""
+    for the operator, as before. `queue=False` (the counts route) builds the same
+    takeoff and writes nothing."""
     from lib import plan_takeoff_export as _tx
     pid = str(project_id)
     records = await _glyph_evidence(pid, "", everything=True)
@@ -87915,6 +87940,8 @@ async def _takeoff_for(project_id: str):
                                       level_table_in=settings_in["level_table_in"],
                                       schedules=settings_in["schedules"])
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
+    if not queue:
+        return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
     company_id = (project or {}).get("company_id") or get_user_company_id(current_user)
     for ln in takeoff.refused:
         await _review_queue_takeoff(company_id, pid, trade=ln.trade,
@@ -87935,6 +87962,92 @@ def _takeoff_set(which: Optional[str]) -> Optional[str]:
     if w in ("latest", "owner", "owners"):
         return "latest"
     raise HTTPException(status_code=422, detail="set must be 'filed', 'latest' or left out for both")
+
+
+async def _coll_mark(collection: str, flt: dict) -> list:
+    """[how many, the newest created_at] of a collection's rows for one project: both change when a pass
+    (or a re-index) replaces rows, because every writer deletes and inserts with a fresh created_at."""
+    n = await db[collection].count_documents(flt)
+    newest = await db[collection].find_one(flt, {"_id": 0, "created_at": 1}, sort=[("created_at", -1)])
+    return [n, str((newest or {}).get("created_at"))]
+
+
+async def _takeoff_summary_fingerprint(project_id: str) -> str:
+    """A hash of EVERY stored input _takeoff_for reads, from cheap reads only. Input -> what changes it:
+
+    plan_records (glyph rows, schedules, level marks)  count + newest created_at (rows are only deleted + inserted)
+    plan_walls / plan_stacks / plan_structural          count + newest created_at (whole-project replace)
+    plan_areas / plan_legend_symbols / plan_light_fixtures / plan_set_health   same
+    document_page_index (live pages, superseded_by)     hash of each page's id, file, page, sheet, discipline,
+                                                        floors, superseded_by, page_complete (updated in place)
+    project_files (live files, tracks, names)           hash of every file row of the project (updated in place)
+    plan_set_questions (answers shape the pages)        hash of every question row of the project
+    projects.plan_settings                              hash of the value
+    plan_glyph_pass_runs                                the last pass's result and times
+    the code that builds it                             _code_sha()
+    """
+    from lib import plan_takeoff_cache as _tc
+    from lib.plan_areas import COLLECTION as AREAS
+    from lib.plan_legend_symbols import COLLECTION as LEGEND
+    from lib.plan_light_fixtures import COLLECTION as LIGHTS
+    from lib.plan_set_health import COLLECTION as HEALTH
+    from lib.plan_stacks import COLLECTION as STACKS
+    from lib.plan_structural import COLLECTION as STRUCT
+    from lib.plan_walls import COLLECTION as WALLS
+    from lib import plan_set_questions as _psq
+    pid = str(project_id)
+    by_project = {"project_id": pid}
+    marks = {c: await _coll_mark(c, by_project)
+             for c in (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, HEALTH)}
+    pages = await db.document_page_index.find(by_project, {
+        "file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "floors": 1,
+        "superseded_by": 1, "page_complete": 1}).to_list(50000)
+    files = await db.project_files.find(by_project).to_list(5000)
+    questions = await db[_psq.COLLECTION].find(by_project).to_list(2000)
+    project = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
+    run = await db[GLYPH_PASS_RUNS].find_one(by_project, {"_id": 0})
+    return _tc.digest(
+        marks,
+        sorted(_tc.digest(p) for p in pages),
+        sorted(_tc.digest(f) for f in files),
+        sorted(_tc.digest(q) for q in questions),
+        (project or {}).get("plan_settings"),
+        {k: (run or {}).get(k) for k in ("result", "ended_at", "started_at")},
+        _code_sha())
+
+
+async def _takeoff_summary_build(project_id: str) -> dict:
+    from lib import plan_takeoff_plain as _pl
+    takeoff, _name, _now = await _takeoff_for(project_id, queue=False)
+    return _pl.summary(_pl.plain(takeoff, takeoff.height))
+
+
+async def _takeoff_summary_for(project_id: str) -> dict:
+    """The summary, from memory when no input changed since it was built (lib/plan_takeoff_cache.py)."""
+    from lib import plan_takeoff_cache as _tc
+    pid = str(project_id)
+    value, _hit = await _tc.get_or_build(
+        pid, lambda: _takeoff_summary_fingerprint(pid), lambda: _takeoff_summary_build(pid))
+    return dict(value)
+
+
+async def _warm_takeoff_summary(project_id: str) -> None:
+    """Called when a glyph pass ends: the first open after a reading is already fast. Never raises."""
+    try:
+        await _takeoff_summary_for(project_id)
+    except Exception as e:
+        logger.warning("takeoff summary warm-up for %s failed: %r", project_id, e)
+
+
+@api_router.get("/projects/{project_id}/takeoff-summary",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_takeoff_summary(project_id: str, current_user=Depends(get_project_admin_user)):
+    """What the takeoff downloads HOLD, as two numbers, so the screen never says "Ready" over a list
+    where nothing was checked. READ ONLY and derived from the same build as takeoff.xlsx / takeoff.pdf
+    (_takeoff_for with queue=False: no review-queue write). `checked`: items whose number is shown as
+    checked (the PDF's "Yes" rows). `not_checked`: the PDF's "Not checked (N)" count, the lines left
+    out of the totals. Same gate as the downloads: admin or PM/SM."""
+    return await _takeoff_summary_for(project_id)
 
 
 @api_router.get("/projects/{project_id}/takeoff.xlsx",
@@ -88007,14 +88120,16 @@ async def _model3d_inputs(pid: str) -> dict:
     from lib.plan_stacks import COLLECTION as STACKS
     from lib.plan_structural import COLLECTION as STRUCT
     from lib.plan_walls import COLLECTION as WALLS
+    from lib import plan_stairs as _ps
     q = {"project_id": pid}
     proj = {"embedding": 0}
 
     async def rows(col, extra=None):
         return await db[col].find({**q, **(extra or {})}, proj).to_list(20000)
     walls, struct, stacks, areas = (await rows(WALLS), await rows(STRUCT), await rows(STACKS), await rows(AREAS))
+    stairs = await rows(_ps.COLLECTION) if _ps.enabled() else []
     regs = await rows(_m3.COLLECTION, {"record_type": _m3.RECORD_REGISTRATION})
-    for coll in (walls, struct, stacks, areas, regs):
+    for coll in (walls, struct, stacks, areas, stairs, regs):
         for r in coll:
             r["_id"] = str(r.get("_id"))
     levels: Dict[str, Optional[dict]] = {}
@@ -88041,7 +88156,7 @@ async def _model3d_inputs(pid: str) -> dict:
             ftf = _m3.read_floor_to_floor(await db["plan_settings"].find_one({"project_id": pid}))
     except Exception as e:
         logger.warning("model3d floor-to-floor setting unreadable for %s: %r", pid, e)
-    return {"walls": walls, "structure": struct, "stacks": stacks, "areas": areas,
+    return {"walls": walls, "structure": struct, "stacks": stacks, "areas": areas, "stairs": stairs,
             "registrations": regs, "levels": levels, "wall_heights": heights, "floor_to_floor": ftf}
 
 
@@ -88051,7 +88166,8 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
     return await asyncio.to_thread(
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],
-        wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"))
+        wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"),
+        stair_rows=inp.get("stairs") or [])
 
 
 @api_router.get("/projects/{project_id}/plan-model3d",

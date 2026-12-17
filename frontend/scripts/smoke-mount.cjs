@@ -251,6 +251,13 @@ const ROUTES = [
   // The other states: the clash pass could not run (reason shown, the stale item NOT shown) and the
   // (the plan-settings route is no longer used by this screen)
   '/projects/p1/plan-tools?pt=stale',
+  // The other three states of the one next step: not read yet, reading now, the last reading failed.
+  '/projects/p1/plan-tools?pt=unread',
+  '/projects/p1/plan-tools?pt=reading',
+  '/projects/p1/plan-tools?pt=failed',
+  // A reading that finished and found nothing usable (the 3846 Bailey shape): every takeoff line refused, no level marks,
+  // no steel walls. Every sentence on the screen must be TRUE of that: nothing says Ready, nothing blames the drawings.
+  '/projects/p1/plan-tools?pt=baily',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -494,11 +501,25 @@ const DOB_SCREEN_MUST_SHOW = ['3A88489', '3A88492', 'NO ROOF PROTECTION', 'Compl
 
 const PLAN_TOOLS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools.json'), 'utf8'));
 const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model.glb'));
-const PLAN_TOOLS_MUST_SHOW = ['Takeoff & Model', 'Quantities', 'Download the Excel list of what to order.', '3D building',
+const PLAN_TOOLS_MUST_SHOW = ['Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what to order.', '3D building',
   'See the building floor by floor.', 'Problems to check', 'Places where pipes run through a steel brace or wall.',
-  'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 3', '1 to check', 'Duct D-1 meets Beam B-5',
-  'Ask the engineer', 'Details', 'What we could not check (1)',
-  'Update from drawings', 'Last updated Dec 3'];
+  'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
+  'An engineer should look at this one', 'More detail', 'What we could not check (1)',
+  'Read the drawings again', 'Drawings read on Dec 3', 'Ready: 12 items checked, 40 could not be checked'];
+// The not-read / reading / failed states: the words the first screen must carry, and words it must never carry.
+const PLAN_TOOLS_STATES = {
+  unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take an hour or two', 'Waiting for the drawings to be read',
+    'Ready after the drawings are read'],
+  reading: ['Reading the drawings now', '12 of 35 sheets read. About 20 minutes left.', 'leave this screen and come back'],
+  failed: ['The last reading did not finish', 'Try again', 'tell the LeveLog office'],
+};
+// The Bailey state: said, and never said.
+const PLAN_TOOLS_BAILY = ['Nothing could be checked yet. The list shows each item and why.',
+  'Not ready yet: The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.',
+  'Not ready yet: No steel walls or braces were found on the drawings, so there is nothing to check the pipes against yet.',
+  'Drawings read on Dec 3'];
+const PLAN_TOOLS_BAILY_NEVER = /Ready: |The drawings do not print|could not finish the problem check/;
+const PLAN_TOOLS_NEVER = /\b(rows?|stored|clash list|computed|glyph|registration|track|post_co|basis)\b/i;
 
 const PENDING_DELETION = {
   count: 4,
@@ -605,9 +626,15 @@ function apiHandler(req, res) {
     res.writeHead(200, { ...cors, 'Content-Type': 'model/gltf-binary' });
     return res.end(PLAN_TOOLS_GLB);
   }
-  else if (/\/plan-model3d(\?|$)/.test(url)) body = PLAN_TOOLS.model;
-  else if (/\/plan-clash(\?|$)/.test(url)) body = current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : PLAN_TOOLS.clash;
-  else if (/\/plan-glyphs\/status(\?|$)/.test(url)) body = PLAN_TOOLS.reading;
+  else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
+  else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
+  else if (/\/plan-clash(\?|$)/.test(url)) {
+    body = current.pt === 'baily' ? PLAN_TOOLS.clash_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.clash_unread
+      : current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : PLAN_TOOLS.clash;
+  }
+  else if (/\/plan-glyphs\/status(\?|$)/.test(url)) {
+    body = { unread: PLAN_TOOLS.reading_unread, reading: PLAN_TOOLS.reading_running, failed: PLAN_TOOLS.reading_failed }[current.pt] || PLAN_TOOLS.reading;
+  }
   else if (url.includes('/dob-freshness')) body = DOB_FRESHNESS;
   else if (url.match(/\/api\/projects\/p1\/dob-logs(\?|$)/)) body = DOB_LOGS;
   else if (url.match(/\/api\/projects\/p1(\?|$)/)) body = PROJECT;
@@ -720,12 +747,39 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
           const t = await page.evaluate(() => document.body.innerText || '');
-          if (!t.includes('Not ready yet: The last pass could not run the comparison')) errors.push('stale clash: the server reason was not shown on the Problems card');
+          if (!t.includes('Not ready yet: The problem check could not be run on the last reading, although the drawings were read.')) errors.push('stale clash: the plain reason was not shown on the Problems card');
+          if (PLAN_TOOLS_NEVER.test(t)) errors.push(`stale clash: jargon on the screen: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (t.includes('Old A')) errors.push('stale clash: an old item was shown although the status is not_ready');
           if (t.includes('floor height') || t.includes('Floor height') || t.includes('square feet')) errors.push('the screen must not offer a floor height or square feet');
         }
+        if (route === '/projects/p1/plan-tools?pt=baily') {
+          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), PLAN_TOOLS_BAILY[1], { timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(800);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          const lacking = PLAN_TOOLS_BAILY.filter((w) => !t.includes(w));
+          if (lacking.length) errors.push(`Takeoff & Model (baily) did not show: ${lacking.join(' | ')}`);
+          if (PLAN_TOOLS_BAILY_NEVER.test(t)) errors.push(`Takeoff & Model (baily) says something untrue: ${(t.match(PLAN_TOOLS_BAILY_NEVER) || [])[0]}`);
+          if (PLAN_TOOLS_NEVER.test(t)) errors.push(`Takeoff & Model (baily) shows jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          // Each card owns its toggle: none of the "More detail" links is a loose sibling of the card row.
+          const loose = await page.evaluate(() => [...document.querySelectorAll('[role="button"]')].filter((b) => /More detail/.test(b.getAttribute('aria-label') || '') && !/about /.test(b.getAttribute('aria-label') || '')).length);
+          if (loose) errors.push(`Takeoff & Model (baily): ${loose} detail link(s) say nothing about what they open`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-baily-${theme}.png`), fullPage: true });
+          }
+        }
+        const ptState = (route.match(/plan-tools\?pt=(unread|reading|failed)$/) || [])[1];
+        if (ptState) {
+          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), PLAN_TOOLS_STATES[ptState][1], { timeout: 20000 }).catch(() => null);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          const lacking = PLAN_TOOLS_STATES[ptState].filter((w) => !t.includes(w));
+          if (lacking.length) errors.push(`Takeoff & Model (${ptState}) did not show: ${lacking.join(', ')}`);
+          if (PLAN_TOOLS_NEVER.test(t)) errors.push(`Takeoff & Model (${ptState}) shows jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-${ptState}-${theme}.png`), fullPage: true });
+          }
+        }
         if (route === '/projects/p1/plan-tools') {
-          await page.waitForFunction(() => (document.body.innerText || '').includes('Last updated'), null, { timeout: 20000 }).catch(() => null);
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Drawings read on'), null, { timeout: 20000 }).catch(() => null);
           const seenText = await page.evaluate((want) => {
             const body = document.body.innerText || '';
             return { missing: want.filter((s) => !body.includes(s)), canvas: !!document.querySelector('[data-testid="model-canvas"]') };
@@ -733,7 +787,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (seenText.missing.length) errors.push(`Takeoff & Model did not show: ${seenText.missing.join(', ')}`);
           // Nothing 3D loads until the person asks: no canvas on the first screen.
           if (seenText.canvas) errors.push('Takeoff & Model: the 3D viewer loaded before anybody opened it');
-          await page.getByText('Details', { exact: true }).first().click();
+          if (PLAN_TOOLS_NEVER.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('Takeoff & Model (ready) shows jargon on the first screen');
+          await page.getByText('More detail', { exact: true }).first().click();
           await page.waitForTimeout(300);
           const det = await page.evaluate(() => document.body.innerText || '');
           if (!det.includes('How far they overlap')) errors.push('Takeoff & Model: Details did not open the numbers');
@@ -744,7 +799,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const body = document.body.innerText || '';
             const c = document.querySelector('[data-testid="model-canvas"]');
             return { canvas: !!c, nonBlank: !!(c && c.width > 0 && c.height > 0),
-                     buttons: ['Whole building', 'Floor 2', 'Start over', 'Drag to turn. Pinch to zoom.'].filter((s) => !body.includes(s)) };
+                     buttons: ['All floors', 'Start over'].filter((s) => !body.includes(s)) };
           });
           if (!after.canvas) errors.push('Takeoff & Model: the 3D viewer drew no canvas after the 3D card was tapped (is WebGL available to this Chromium?)');
           if (after.buttons.length) errors.push(`Takeoff & Model 3D did not show: ${after.buttons.join(', ')}`);

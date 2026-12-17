@@ -141,7 +141,7 @@ class ProgressAdvancesPerSheetOnBothTracks(unittest.TestCase):
         self.assertEqual(plans, {"filed": FILED_STEPS, "post_co": OWNER_STEPS})
         self.assertEqual([t for t, k, _ in seen if k == "done"], ["filed", "post_co"])
         stages = [i["stage"] for t, k, i in seen if k == "stage" and t == "post_co"]
-        self.assertEqual(stages, ["door", "seeding", "areas", "walls", "voids"])
+        self.assertEqual(stages, ["door", "seeding", "areas", "walls", "stairs", "voids"])
 
     def test_the_owners_takeoff_says_its_sweep_is_reused(self):
         """Why the owner's track logged nothing: its mechanical sheet was

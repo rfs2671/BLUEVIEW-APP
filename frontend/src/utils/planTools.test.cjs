@@ -86,7 +86,7 @@ ok(cnt.flags === 4 && cnt.withinTolerance === 1, 'counts: unknown counted as a f
 ok(M.toCheckLine(8) === '8 to check' && M.toCheckLine(0) === 'Nothing to check', 'the count in plain words');
 
 // ── the words ────────────────────────────────────────────────────────────────
-ok(M.clashStatusLabel('flag') === 'Ask the engineer', 'flag wording');
+ok(M.clashStatusLabel('flag') === 'An engineer should look at this one', 'flag wording');
 ok(M.clashStatusLabel('within_tolerance') === 'Probably fine, check on site', 'within-margin wording');
 ok(M.levelLabel('FLOOR_2') === 'Floor 2' && M.levelLabel('MEZZANINE') === 'Mezzanine' && M.levelLabel('3') === 'Level 3'
   && M.levelLabel(null) === 'No level', 'level labels');
@@ -127,17 +127,19 @@ const rd = (o) => M.describePlanReading(o);
 const none = { running: false, last_written_at: null, rows: 0, last_result: { result: 'unknown' }, reindex_in_flight: [] };
 const done = { running: false, last_written_at: '2026-12-15T10:00:00Z', rows: 5, last_result: { result: 'ok', ended_at: '2026-12-15T10:40:00Z' }, reindex_in_flight: [] };
 const q1 = M.quantitiesCard({ load: 'ok', reading: rd(none), now: NOW });
-ok(q1.badge === 'Not ready yet: drawings not read yet' && q1.canOpen === false && q1.tone === 'stop', 'quantities: nothing read yet -> a short sentence');
-const q2 = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW });
-ok(q2.badge === 'Ready' && q2.note === 'Updated Dec 15' && q2.canOpen, 'quantities: ready, with the date');
-ok(/reading the drawings now/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: true, progress: { sheets_done: 1, sheets_total: 9 } }), now: NOW }).badge), 'quantities: reading now');
+ok(q1.badge === 'Waiting for the drawings to be read' && q1.canOpen === false && q1.tone === 'idle', 'quantities: nothing read yet -> calm "waiting" line, not an error');
+const q2 = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'ok', data: { checked: 3, not_checked: 0 } } });
+ok(q2.badge === 'Ready: 3 items checked' && q2.note === 'Updated Dec 15' && q2.canOpen, 'quantities: ready, with the date');
+ok(/Being made now/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: true, progress: { sheets_done: 1, sheets_total: 9 } }), now: NOW }).badge), 'quantities: reading now');
 ok(/did not finish/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: false, last_result: { result: 'failed' } }), now: NOW }).badge), 'quantities: a failed reading says so');
 ok(M.quantitiesCard({ load: 'loading' }).tone === 'wait' && M.quantitiesCard({ load: 'offline' }).badge === 'You are offline'
   && /Tap to try again/.test(M.quantitiesCard({ load: 'failed' }).badge) && /coming soon/.test(M.quantitiesCard({ load: 'unavailable' }).badge), 'quantities: loading, offline, failed, not deployed');
 const mc = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'ready', made_at: '2026-12-05T10:00:00Z', tracks: [{ track: 'filed', url: '/a' }] }), now: NOW });
 ok(mc.badge === 'Ready' && mc.note === 'Updated Dec 5' && mc.canOpen, '3D card: ready and its date');
-ok(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'The plan reading has not run. More.' }) }).badge === 'Not ready yet: The plan reading has not run'
-  && !M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'x' }) }).canOpen, '3D card: not ready is one short sentence and does not open');
+ok(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'no plan rows are stored for this project' }) }).badge === 'Waiting for the drawings to be read'
+  && M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'no level marks are printed in the project\'s drawings' }) }).badge
+    === 'Not ready yet: The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.'
+  && !M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'x' }) }).canOpen, '3D card: not ready is one plain sentence and does not open');
 const cl = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00Z', items: [
   { id: 'a', track: 'post_co', status: 'flag' }, { id: 'b', track: 'post_co', status: 'flag' }, { id: 'c', track: 'post_co', status: 'within_tolerance' }, { id: 'd', track: 'filed', status: 'flag' }] });
 const pc = M.problemsCard({ load: 'ok', clash: cl, set: 'post_co', now: NOW });
@@ -147,19 +149,21 @@ ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items
 ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).badge === 'Nothing to check',
   'problems card: only "probably fine" items is nothing to check');
 const pn = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: 'The last run could not finish. Why.' }), set: 'post_co', now: NOW });
-ok(pn.badge === 'Not ready yet: The last run could not finish' && !pn.canOpen && pn.count === 0, 'problems card: not ready shows only the reason');
+ok(pn.badge === 'Not ready yet: ' + M.FALLBACK_REASON && !pn.canOpen && pn.count === 0 && pn.detail === 'The last run could not finish. Why.',
+  'problems card: not ready shows only a plain sentence (an unknown reason gets the safe one); the server\'s words are the detail');
 ok(pc.tone === 'warn' && M.problemsCard({ load: 'ok', clash: cl, set: 'filed', now: NOW }).tone === 'warn',
   'a problem count above 0 is amber (warn), never the green of all-good');
 ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).tone === 'none'
   && M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [] }), set: 'post_co', now: NOW }).tone === 'none',
   'green only when there is nothing to check');
 const longWhy = 'The plan reading has not been run for this project yet, so there is nothing to build a model from at all.';
-const sr = M.shortReason(longWhy);
+const sr = M.shortReason(longWhy);   // still exported; the cards no longer cut anything
 ok(sr.length <= 70 && sr.endsWith('\u2026') && !/\s\u2026$/.test(sr) && longWhy.startsWith(sr.slice(0, -1)) && /\w\u2026$/.test(sr) && longWhy[sr.length - 1] === ' ',
   'a long reason is cut at a word, at about 70 characters, ending with an ellipsis');
 ok(M.fullReason(longWhy) === longWhy && M.fullReason('Short one.') === '', 'the full text goes under Details only when the card line is cut');
-const mcLong = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: longWhy }) });
-ok(mcLong.badge.length <= 'Not ready yet: '.length + 70 && mcLong.detail === longWhy, 'the card carries the full reason as its detail');
+const mcLong = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)' }) });
+ok(!/\u2026|\.\.\./.test(mcLong.badge) && mcLong.badge.endsWith('3D building yet.') && /no section prints two named levels/.test(mcLong.detail),
+  'a card line is a whole sentence, never cut, and the server\'s own words are its detail');
 ok(M.marginLine('Moving any wall 1 in would change 3 of the 24 items listed.') === '3 of these 24 depend on less than an inch. Check those on site.'
   && !/sensitivity|tolerance/i.test(M.marginLine('Sensitivity: tolerance 1 in')), 'the margin line, said plainly');
 ok(M.shortDate('2026-12-15T10:00:00Z', NOW) === 'Dec 15' && M.shortDate('2025-03-02T10:00:00Z', NOW) === 'Mar 2, 2025' && M.shortDate('x', NOW) === null, 'short dates');
@@ -185,13 +189,13 @@ ok(/Not ready yet/.test(M.STATE_WORDS.unavailable) && !/error/i.test(M.STATE_WOR
 const d1 = rd(done);
 ok(d1.hasData && d1.updatedAt === '2026-12-15T10:40:00Z' && !d1.running && !d1.busyReindex && !d1.failedLast, 'last reading: has data, and when');
 const d2 = rd({ running: true, progress: { sheets_done: 12, sheets_total: 40 }, last_result: { result: 'running' } });
-ok(d2.running && d2.progressLine === 'Updating now: 12 of 40 drawings done.', 'progress while running');
+ok(d2.running && d2.progressLine === 'Reading the drawings: 12 of 40 sheets done.', 'progress while running');
 ok(rd({ running: false, last_result: { result: 'failed', ended_at: '2026-12-01T00:00:00Z' } }).failedLast === true, 'failed is remembered');
 ok(rd({ running: false, last_result: { result: 'unknown' } }).hasData === false, 'no record means no data');
 ok(rd({ running: false, last_written_at: '2026-12-03T15:00:00Z', last_result: { result: 'unknown' } }).hasData === true, 'data written without a recorded end still counts as data');
 ok(rd({ reindex_in_flight: [{ job_id: 1 }] }).busyReindex === true && rd({ reindex_in_flight: [] }).busyReindex === false, 're-index in flight blocks a start');
 ok(rd(null).known === false, 'no status read');
-ok(/about an hour/.test(M.RUN_CONFIRM.message) && !/start reading|read the plans/i.test(M.RUN_CONFIRM.title), 'the confirmation says how long it takes');
+ok(/an hour or two/.test(M.RUN_CONFIRM.message) && !/start reading|read the plans/i.test(M.RUN_CONFIRM.title), 'the confirmation says how long it takes');
 ok(M.runOutcome({ started: true }, null).started === true, 'run: started');
 ok(/already running/.test(M.runOutcome({ started: false, reason: 'a pass is already running' }, null).text), 'run: the server\'s reason');
 ok(/cannot start/.test(M.runOutcome(null, http(403)).text) && /sorted/.test(M.runOutcome(null, { response: { status: 409, data: { detail: {} } } }).text),
@@ -205,7 +209,7 @@ ok(/canUsePlanTools\(user\) \? \[\{ title: 'Takeoff & Model'[^\n]*\/plan-tools`/
   && project.indexOf("title: 'Plans & Files'") < project.indexOf("title: 'Takeoff & Model'"),
   'the project screen opens it, from the tile after Plans & Files, for the allowed roles only');
 ok(/canUsePlanTools\(user\)/.test(screen) && /canRunPlanReading\(user\)/.test(screen), 'the screen holds the same gates');
-ok(/disabled=\{!canStart \|\| !isOnline\}/.test(screen) && /const canStart = mayRun\b/.test(screen), 'the update button is behind the run gate');
+ok(/readingHero\(\{[^}]*mayRun[^}]*online: isOnline/.test(screen) && /const mayRun = canRunPlanReading\(user\)/.test(screen), 'the read button is behind the run gate and the connection');
 const web = read('src/components/ModelViewer.web.jsx');
 ok(/import\('three'\)/.test(web) && /import\('three\/examples\/jsm\/loaders\/GLTFLoader\.js'\)/.test(web), 'the 3D library is a dynamic import');
 const stat = /^\s*import[^;]*from\s+['"]three(\/[^'"]*)?['"]/m;
@@ -243,14 +247,16 @@ const helperWords = [
   M.downloadErrorText(http(404)),
 ].join('\n');
 ok(!BANNED.test(helperWords.replace(/did not finish/g, '')), 'the helper wording never says a banned word');
-ok(/Drawings disagree with each other/.test(screen) && /What we could not check/.test(screen) && /What is not shown/.test(screen)
-  && /Which drawings\?/.test(screen) && /Start over/.test(screen) && /Drag to turn\. Pinch to zoom\./.test(screen)
-  && /Update from drawings/.test(screen), 'the plain words Roy asked for are on the screen');
+ok(/Drawings disagree with each other/.test(screen) && /What we could not check/.test(screen) 
+  && /Which drawings\?/.test(screen) && /refused=\{track\.refused\}/.test(screen)
+  && /More detail/.test(screen) && /Takeoff &amp; Model/.test(screen), 'the plain words Roy asked for are on the screen');
 ok(/\{seen3d && cardM\.canOpen \?/.test(screen) && /useEffect\(\(\) => \{ if \(openCard === '3d'\) setSeen3d\(true\)/.test(screen),
   'the 3D viewer (and so three and the model file) mounts only after the 3D card is opened');
 ok(/useState\(false\);\s*\n\s*useEffect\(\(\) => \{ if \(openCard/.test(screen) && !/<ModelViewer[\s\S]{0,40}$/.test(screen.split('return (\n    <AnimatedBackground>')[0]),
   'nothing mounts the viewer before the screen has chosen what to show');
-ok(/minHeight: 52/.test(screen) && /minHeight: 48/.test(screen) && !/minHeight: 4[0-7]\b|height: 4[0-7]\b/.test(screen.replace(/ActivityIndicator/g, '')), 'touch targets are 48 points or more');
+// The buttons are PlanButton parts (src/components/PlanUI.jsx, 52 tall, 60 for the big ones), so the floor is read from both files.
+const planUi = read('src/components/PlanUI.jsx');
+ok(/minHeight: 52/.test(planUi) && /minHeight: 48/.test(screen) && !/minHeight: 4[0-7]\b|height: 4[0-7]\b/.test((screen + planUi).replace(/ActivityIndicator/g, '').replace(/minHeight: 40/, '')), 'touch targets are 48 points or more (the status pill, 40, is a label and not a control)');
 ok(!/horizontal/.test(screen), 'no sideways-scrolling rows (floor buttons wrap)');
 
 // ── floor to floor height, made-on dates, inconsistencies (coordinator additions) ─
@@ -273,6 +279,173 @@ ok(/Drawings disagree with each other/.test(scr), 'the screen has the disagreeme
 const allSrc = scr + read('src/utils/planTools.js');
 ok(!/square feet|floor height|Floor height|plan-settings|planSettings|floor_to_floor/i.test(allSrc.replace(/\/\/[^\n]*/g, '')),
   'no floor-height setting, line or hint anywhere on the screen or in its helpers');
+
+// ── UX for somebody who has never used an app (2026-12-15) ───────────────────
+// THE CENSUS: every reason string the server can put in front of the screen, copied from
+// backend/lib/plan_model3d.py (build, summary), plan_clash.py (route_payload, STANDING_LIMITS,
+// _not_checked) and server.py (plan-glyphs/run). Each must map to plain words; none may leak
+// the engineer's vocabulary; an unknown one gets the safe sentence, never its own text.
+const CENSUS = [
+  'no plan rows are stored for this track: the glyph pass has not read it',
+  'no plan rows are stored for this project',
+  'Filed: no plan rows are stored for this track: the glyph pass has not read it; Owner\'s: no plan rows are stored for this track: the glyph pass has not read it',
+  'no clash list is stored for this project: it is computed by the glyph pass, which an administrator runs after the drawings are indexed',
+  'the stored clash list is from an older version of the check: the glyph pass must be run again',
+  'the last pass on 2026-12-10 could not compare plumbing with structure: the stack pass failed on this sheet: boom; the earlier list is out of date',
+  'no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)',
+  'the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with',
+  'the printed level marks do not agree: S-301 and S-302 differ',
+  'fewer than two level marks are printed',
+  'the confirmed floor-to-floor height is 120 in, but the printed level marks (printed sections) give FLOOR_2 132 in: which is right is not decided here',
+  'no level-to-level registration is stored for this track: the model step of the glyph pass has not run (it registers each level\'s plan to the base plan)',
+  'the base plan A-101 prints no single scale in the wall rows, so no length can be stated in feet',
+  'no element could be placed: 3 wall on A-101: the sheet\'s title names no level',
+  'the sheet\'s title names no level',
+  'no level mark is printed for FLOOR_9 (or none above it)',
+  'this sheet has no stored registration to the base plan',
+  'the sheet does not register to the base plan: refused',
+  'the sheet prints no single scale',
+  'the sheet\'s scale (24 pt/ft) is not the base plan\'s (48)',
+  'the wall\'s viewport prints no scale',
+  'the row stores no geometry',
+  'no model of this kind of element exists',
+  'not placed on the architectural plan: no registered polygon',
+  'a line, not an outline',
+  'the outline is not convex',
+  'no pipe circle was found for the tag: no circle',
+  'below the slab: no level elevation is printed for it',
+  'the sheet prints no area for it: there is no label position',
+  'no sheet prints a wall height',
+  'the sheets print different wall heights: 96 in on A-101; 108 in on A-102',
+  'the frame is not placed on the architectural plan: no polygon in the A frame',
+  'the hold-down zone is not placed: no polygon',
+  'the plumbing sheet\'s pipes are not placed on an architectural plan: no placement',
+  'the stack has no footprint on an architectural plan: no footprint',
+  'the stack pass failed on this sheet: boom',
+  'no plumbing sheet is placed on this architectural plan',
+  'no shear wall or braced frame is placed on this architectural plan (no structural sheet paired, every frame refused, or every frame drawn below)',
+  'drawn below: the walls of the storey under this plan',
+  'the pair is not shown to be one floor: S-101\'s printed title \'X\' does not name one level',
+  'the track\'s S/A pairs state no one series offset',
+  'roof stacks and pipes (P-105, P-206) are placed on no plan where the registration to the roof plan is refused, and a roof\'s walls are drawn below; nothing on the roof is checked, and no absence of a flag there means clear',
+  'only plumbing against cold-formed steel shear walls and braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for',
+  'mechanical duct runs are not read: only plumbing stacks and pipes are compared with the frames',
+  'this is a plan-view comparison: no pipe\'s or frame\'s height is proven from the drawings, so a pipe drawn through a wall in plan may pass above or below it. Every flag is for an engineer to look at, none is a finding',
+  'a re-index is in progress for this project; run the pass when it is done (GET .../plan-index/jobs/{job_id})',
+  'a pass is already running',
+  'The model has no file yet.',
+  'The server sent an answer this version of the app cannot read.',
+];
+const JARGON = /\b(rows?|stored?|clash list|computed?|glyphs?|registration|registers?|registered|tracks?|post_co|post-co|basis|residual|sigma|polygon|slab|shear|convex|geometry|viewport|index(?:ed)?|plan-view|pt\/ft|refused|verified|tolerance|sheet-pairs?)\b/i;
+const leaks = CENSUS.filter((r) => {
+  const out = M.plainReason(r);
+  return !out || JARGON.test(out) || /\.\.\./.test(out) || /\u2026/.test(out);
+});
+ok(CENSUS.length >= 45 && leaks.length === 0, `every one of the ${CENSUS.length} backend reasons maps to plain words with none of the engineer's vocabulary${leaks.length ? `: ${leaks[0]}` : ''}`);
+ok(CENSUS.every((r) => M.plainReason(r) !== M.FALLBACK_REASON || /^The server sent|^The model has no file/.test(r) === false),
+  'no known backend reason falls through to the safe sentence');
+ok(M.plainReason('zork the quux: frobnicated 3 rows of glyph track') === M.FALLBACK_REASON
+  && !/zork|frobnic|glyph|rows/.test(M.plainReason('zork the quux: frobnicated 3 rows of glyph track')), 'an unknown reason gets the safe plain sentence, never its own words');
+ok(M.plainReason('') === '' && M.plainReason(null) === '', 'no reason, no sentence');
+ok(M.isNotReadReason('no plan rows are stored for this project') && !M.isNotReadReason('the printed level marks do not agree: x'), 'which reasons only mean "not read yet"');
+ok(M.plainWhat('3 wall on A-101, A-102') === '3 walls on A-101, A-102' && M.plainWhat('the roof') === 'The roof' && M.plainWhat('frame F-1') === 'Steel frame F-1'
+  && M.plainWhat('plumbing pair') === 'Plumbing drawing' && !JARGON.test(M.plainWhat('hold_down H-2') + M.plainWhat('structure pair S-1 on A-1')), 'what a line is about, in plain words');
+const prr = M.plainReasonRows([{ what: 'stack P-1', why: 'no footprint' }]);
+ok(prr[0].what === 'Plumbing stack P-1' && prr[0].raw === 'stack P-1: no footprint' && !JARGON.test(prr[0].why), 'a list row keeps the engineer\'s text as `raw` for More detail');
+ok(M.plain('post_co glyph pass stored 3 rows; clash list computed') === 'latest drawing reading saved 3 lines; problem list worked out', 'the scrubber knows the new jargon');
+ok(M.normalizeModel({ status: 'ready', reason: 'Owner\'s: no level marks are printed', tracks: [{ track: 'filed', url: '/a' }] }).note === 'Owner\'s: no level marks are printed',
+  'a ready model keeps the "one set could not be built" reason');
+const mp = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'ready', made_at: '2026-12-05T10:00:00Z', reason: 'Owner\'s: no level marks are printed', tracks: [{ track: 'filed', url: '/a' }] }), now: NOW });
+ok(mp.canOpen && /^Updated Dec 5 One set of drawings could not be built\. The floor levels could not be found on the drawings/.test(mp.note) && /Owner/.test(mp.detail), 'a part-built model says so, plainly');
+
+// ── the one next step ────────────────────────────────────────────────────────
+ok(M.etaWords(1200) === 'about 20 minutes left' && M.etaWords(30) === 'less than a minute left' && M.etaWords(5400) === 'about 1 and a half hours left'
+  && M.etaWords(3600) === 'about 1 hour left' && M.etaWords(null) === '' && M.etaWords(-5) === '' && M.etaWords(400) === 'about 7 minutes left', 'time left, in words');
+const hc = (o) => M.readingHero({ load: 'ok', mayRun: true, online: true, ...o });
+const hUnread = hc({ reading: rd(none) });
+ok(hUnread.kind === 'unread' && hUnread.button.label === 'Read the drawings' && hUnread.button.action === 'run' && !hUnread.button.disabled
+  && /an hour or two/.test(hUnread.body) && /leave this screen/.test(hUnread.body), 'not read: one big button, what it does, how long, and that you can leave');
+const hRun = hc({ reading: rd({ running: true, progress: { sheets_done: 12, sheets_total: 35, eta_s: 1200 } }) });
+ok(hRun.kind === 'reading' && hRun.body === '12 of 35 sheets read. About 20 minutes left.' && hRun.button === null && /leave this screen and come back/.test(hRun.note)
+  && Math.abs(hRun.fraction - 12 / 35) < 1e-9, 'reading: plain progress, time left, and that you can leave and come back');
+ok(hc({ reading: rd({ running: true }) }).body.startsWith('Getting started'), 'reading with no numbers yet says so');
+const hFail = hc({ reading: rd({ running: false, last_result: { result: 'failed', error: 'boom' } }) });
+ok(hFail.kind === 'failed' && hFail.title === 'The last reading did not finish' && hFail.button.label === 'Try again' && /tell the LeveLog office/.test(hFail.body), 'failed: a plain sentence and what to do');
+ok(M.describePlanReading({ running: false, last_result: { result: 'failed', error: 'boom' } }).technical === 'boom', 'the engineer\'s error text is kept for More detail');
+ok(hc({ reading: rd({ running: false, last_result: { result: 'aborted' }, last_written_at: '2026-12-01T00:00:00Z' }) }).title === 'The last reading was stopped'
+  && /from the reading before/.test(hc({ reading: rd({ running: false, last_result: { result: 'failed' }, last_written_at: '2026-12-01T00:00:00Z' }) }).body), 'a stopped reading with old results says the lists are the old ones');
+const hDone = hc({ reading: rd(done), now: NOW });
+ok(hDone.kind === 'ready' && hDone.title === 'Drawings read on Dec 15' && hDone.button === null && hDone.again.label === 'Read the drawings again', 'done: the results lead; re-reading is the small secondary action');
+ok(hc({ reading: rd(none), mayRun: false }).button === null && /company admin/.test(hc({ reading: rd(none), mayRun: false }).note), 'no run permission: no button, and who to ask');
+ok(hc({ reading: rd(none), online: false }).button.disabled && /internet/.test(hc({ reading: rd(none), online: false }).button.why), 'offline: the button is off and says why');
+ok(hc({ reading: rd({ reindex_in_flight: [{ job_id: 1 }] }) }).button.disabled && /still being sorted/.test(hc({ reading: rd({ reindex_in_flight: [{ job_id: 1 }] }) }).button.why), 'a re-index blocks the button, and says why');
+ok(hc({ reading: rd(none), starting: true }).button.busy === true, 'starting shows busy');
+ok(M.readingHero({ load: 'loading' }).kind === 'checking' && M.readingHero({ load: 'offline', online: false }).button.action === 'retry'
+  && M.readingHero({ load: 'failed', online: true }).button.label === 'Try again' && M.readingHero({ load: 'forbidden' }).button === null, 'the status itself loading, offline, failed, refused');
+const heroWords = [hUnread, hRun, hFail, hDone, M.readingHero({ load: 'failed', online: true }), M.readingHero({ load: 'offline' })]
+  .map((h) => [h.title, h.body, h.note, h.button && h.button.label, h.again && h.again.label].filter(Boolean).join('\n')).join('\n')
+  + '\n' + [M.RUN_CONFIRM.message, ...M.RUN_CONFIRM.details, M.RUN_CONFIRM.confirmLabel].join('\n')
+  + '\n' + CENSUS.map(M.plainReason).join('\n');
+ok(!BANNED.test(heroWords.replace(/did not finish/g, '')) && !/\b(rows?|glyph|basis|computed|stored)\b/i.test(heroWords), 'none of the new words is a banned word');
+
+// ── the screen: size, name, downloads ────────────────────────────────────────
+const sizes = [...screen.matchAll(/fontSize: (\d+)/g)].map((m) => Number(m[1]));
+ok(sizes.length > 10 && Math.min(...sizes) >= 16, `no text on the screen is under 16 points (smallest: ${Math.min(...sizes)})`);
+ok(/projectsAPI\.getById\(projectId\)/.test(screen) && /styles\.jobName/.test(screen) && /projectName/.test(screen), 'the job\'s name is at the top');
+// Without a file the buttons are flat and tinted (no longer dashed), and the reason is printed and read out with each.
+ok(/Ready after the drawings are read/.test(screen) && /disabled=\{!downloadsReady\}/.test(screen) && /`Download Excel\. \$\{downloadsWhy\}`/.test(screen), 'the downloads look off and say why until there is a file');
+ok(/accessibilityLabel="Back"[\s\S]{0,200}>Back</.test(screen), 'the back button has a word beside its arrow');
+ok(!/hitSlop=\{\d+\}[^>]*>\s*<[A-Z][A-Za-z]+ size=\{\d+\} color=\{[^}]*\} \/>\s*<\/Pressable>/.test(screen), 'no icon-only button');
+ok(!/\bphase:/.test(screen + read('src/utils/planTools.js')), 'no `phase:` key (a backend ratchet reads it)');
+
+// ── Truth pass (2026-12-16): every word on the screen must be TRUE ───────────
+// 1. A card says "Ready" only for what was checked. On Baily every takeoff line was refused.
+const sumOf = (o) => ({ load: 'ok', data: o });
+const qNone = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 0, not_checked: 236 }) });
+ok(/^Nothing could be checked yet\. The list shows each item and why\.$/.test(qNone.badge || '') && qNone.tone !== 'ready' && qNone.tone !== 'none' && qNone.canOpen === true,
+  'truth 1: nothing checked -> says so, not the green tone, and the downloads stay open');
+const qSome = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 12, not_checked: 40 }) });
+ok(qSome.badge === 'Ready: 12 items checked, 40 could not be checked' && qSome.canOpen === true, 'truth 1: some checked -> the counts, as numbers');
+const qAll = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 1, not_checked: 0 }) });
+ok(qAll.badge === 'Ready: 1 item checked' && qAll.tone === 'ready', 'truth 1: everything checked -> plain ready, singular');
+const qLoad = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'loading', data: null } });
+ok(qLoad.tone === 'wait' && !/Ready/.test(qLoad.badge), 'truth 1: counts still loading -> never "Ready"');
+const qUnk = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'unavailable', data: null } });
+ok(!/^Ready/.test(qUnk.badge) && qUnk.tone !== 'ready' && qUnk.canOpen === true, 'truth 1: counts not available -> promises nothing, keeps the downloads');
+const wb = read('../backend/server.py');
+const routeAt = wb.indexOf('/takeoff-summary"');
+ok(routeAt > 0 && /dependencies=\[Depends\(require_approved\), Depends\(require_project_access\)\]\)\s*\nasync def [a-z_]+\(project_id: str, current_user=Depends\(get_project_admin_user\)\)/.test(wb.slice(routeAt - 40, routeAt + 400)),
+  'truth 1: the counts come from a route with the same gate as its neighbours (approved, project access, admin / PM)');
+// 2. Do not blame the drawings for what the reader did not find.
+const BAILY_MODEL = 'Filed set: no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)';
+ok(M.plainReason(BAILY_MODEL) === 'The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.',
+  'truth 2: Baily\'s 3D reason says the levels were not FOUND');
+const BLAME = /\b(do(es)? not (print|give|say|state)|not printed|prints? no)\b/i;
+const blamed = CENSUS.filter((r) => BLAME.test(M.plainReason(r)));
+ok(blamed.length === 0, `truth 2: no plain sentence blames the drawings for a gap the server did not prove (${blamed.length ? M.plainReason(blamed[0]) : 'none'})`);
+// 3. The clash step that had nothing to compare.
+const BAILY_CLASH = 'the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with';
+const bc = M.plainReason(BAILY_CLASH);
+ok(/steel walls/.test(bc) && /nothing to check/.test(bc) && !/could not finish/.test(bc), 'truth 3: Baily\'s problem-check reason says what was missing');
+const OTHER_CLASH = 'the last pass on 2026-12-10 could not compare plumbing with structure: ValueError: boom';
+ok(/could not be run/.test(M.plainReason(OTHER_CLASH)) && !/steel walls/.test(M.plainReason(OTHER_CLASH)), 'truth 3: any other failure of the check keeps a general sentence');
+ok(M.plainReasons(BAILY_CLASH).length === 1, 'truth 3: one sentence for it, not two');
+// 4. Each card owns its detail toggle.
+const scrT = read('app/projects/[id]/plan-tools.jsx');
+ok(!/<CardDetails text=\{cardM\.detail\}/.test(scrT) && !/<CardDetails text=\{cardP\.detail\}/.test(scrT) && /detail=\{[^}]*cardM\.detail\}/.test(scrT) && /detail=\{[^}]*cardP\.detail\}/.test(scrT),
+  'truth 4: the 3D and Problems detail toggles are given to their own card, not stacked below all three');
+ok([...scrT.matchAll(/<CardDetails\b[^>]*>/g)].every((m) => /\babout=/.test(m[0])), 'truth 4: every detail toggle names what it is about');
+// 5. Look.
+const uiT = read('src/components/PlanUI.jsx');
+ok(!/borderRadius: 999/.test(uiT) && /alignItems: 'flex-start'/.test(uiT.slice(uiT.indexOf('  pill:'), uiT.indexOf('  pillText'))), 'truth 5: the status pill is a rounded rectangle with its icon on the first line');
+ok(!/withAlpha\(colors\.primary, off \? 0\.06 : \(isDark \? 0\.2 : 0\.14\)\)/.test(uiT) && /colors\.glass\./.test(uiT.slice(uiT.indexOf('export function PlanButton'), uiT.indexOf('export function StatusPill'))),
+  'truth 5: the secondary button is the app\'s own glass fill, not gold at 20 percent');
+// 6. The header badge is green only when something is usable.
+const tn = typeof M.readingTone === 'function' ? M.readingTone : () => 'missing';
+ok(tn({ quantities: qNone, model: { canOpen: false }, problems: { canOpen: false } }) === 'info'
+  && tn({ quantities: qSome, model: { canOpen: false }, problems: { canOpen: false } }) === 'ready'
+  && tn({ quantities: qNone, model: { canOpen: true, tone: 'ready' }, problems: { canOpen: false } }) === 'ready',
+  'truth 6: "Drawings read on" is green only when a list, a model or a problem check is usable');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
