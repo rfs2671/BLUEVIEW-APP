@@ -38,6 +38,7 @@ import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from lib import plan_areas as _areas
+from lib import plan_schedule_marks as _psm
 from lib import plan_search as S
 from lib import plan_sources as _PSRC
 
@@ -278,8 +279,16 @@ def _refusal_text(rows: Sequence[Dict[str, Any]], opening: bool = False) -> str:
     return ", ".join(dict.fromkeys(parts))
 
 
+def _own_why(book: S.GlyphBook, fam: S.GlyphFamily) -> Optional[str]:
+    """The family's own reason, except "no located symbols" while sheets the family could be on were refused:
+    then nothing was located BECAUSE those sheets were not read, and the sheets are the true reason."""
+    if fam.why == S._NO_LOCATED and S._blocking_refusals(book):
+        return None
+    return fam.why
+
+
 def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str) -> str:
-    if fam.why:
+    if _own_why(book, fam):
         return fam.why
     if k in book.invariant:
         return book.invariant[k]
@@ -293,7 +302,7 @@ def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str) -> str:
 
 def _building_why(book: S.GlyphBook, fam: S.GlyphFamily, tags: Sequence[str],
                   n: int) -> str:
-    if fam.why:
+    if _own_why(book, fam):
         return fam.why
     ref = S._blocking_refusals(book)
     if ref:
@@ -656,6 +665,36 @@ def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Gl
                         reason=detail + (f"; also: {old.reason}" if old.reason else ""))
 
 
+def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """A door or window tag the plans print that no schedule lists (set health `plan_tag_not_in_schedule`,
+    Baily S18, the closet doors): one refused Doors & windows line per tag, never silence. It carries no count
+    of its own: nothing proves what it is."""
+    by_tag: Dict[Tuple[str, str], List[str]] = {}
+    for h in records:
+        if h.get("record_type") != "set_health" or h.get("kind") != "plan_tag_not_in_schedule":
+            continue
+        sheet, tag = str(h.get("sheet") or ""), str(h.get("subject") or "")
+        if not tag or not sheet.upper().startswith("A"):
+            continue                   # a mechanical plan's unlisted tag is not a door or a window
+        by_tag.setdefault((str(h.get("track") or S._FILED), tag), []).append(sheet)
+    for (t, tag), sheets in sorted(by_tag.items()):
+        book = ob.tracks.get(t)
+        label = ob.labels.get(t) or S._FILED_LABEL
+        letters = tag.rstrip("0123456789")
+        sib = [n for n, f in sorted(book.families.items())
+               if any(x.rstrip("0123456789") == letters for x in f.tags)] if book else []
+        kinds = {("door" if "DOOR" in n.upper() else "window" if "WINDOW" in n.upper() else "") for n in sib}
+        kind = kinds.pop() if len(kinds) == 1 and "" not in kinds else "door or window"
+        item = sib[0] if len(sib) == 1 else "DOOR SCHEDULE" if kind == "door" else "Door and window tags"
+        shown = S._type_name(tag)
+        if any(ln.item == item and ln.tag == shown and ln.set_label == label for ln in ctx.refused):
+            continue
+        sh = ", ".join(dict.fromkeys(sorted(sheets)))
+        ctx.refused.append(Line(
+            DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
+            f"{shown} is drawn on the plans (sheets {sh}) but is not in the {kind} schedule, so it is not counted"))
+
+
 def book_rows(book: S.GlyphBook) -> List[Dict[str, Any]]:
     return [r for f in book.families.values() for r in f.rows] + list(book.refused)
 
@@ -671,6 +710,8 @@ def _unreconciled_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
         name = str(h.get("subject") or "").strip()
         if not name or name in done:
             continue
+        if _psm.is_title_block_table(name):
+            continue                    # the sheet's own title block or revision table, never equipment
         done.add(name)
         trade = (DOORS_WINDOWS if re.search(r"DOOR|WINDOW", name, re.I)
                  else _trade(S.GlyphFamily(name, [], [], None)))
@@ -826,6 +867,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         _book_lines(ctx, book, set_label=ob.labels.get(t) or S._FILED_LABEL,
                     sets=len(ob.tracks), trade_of=lambda f: DOORS_WINDOWS)
     _opening_health_lines(ctx, records, ob)
+    _unscheduled_tag_lines(ctx, records, ob)
     _ambiguous_lines(ctx, records, ob)
     _unread_schedule_lines(ctx, records)
     _unreconciled_lines(ctx, records)
@@ -927,7 +969,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
             ws.cell(row=ws.max_row, column=1).font = Font(bold=True, italic=True)
             trs = [r for r in p.rows if r.set_key == k and r.trade == tname]
             if trs:
-                head(ws, ["Item", "How many", "Unit", "Each one checked?"])
+                head(ws, ["Item", "How many", "Unit", "Count sure?"])
             for r in trs:
                 ws.append([r.what, r.qty, _pl.shown_unit(r.unit), "Yes, see the yellow line below" if (r.caveat and r.checked) else r.checked_text])
                 if not r.checked:

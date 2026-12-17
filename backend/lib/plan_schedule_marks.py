@@ -208,6 +208,26 @@ _NOT_A_MARK_SCHEDULE = re.compile(
 _OCR_TIERS = ("ocr_grid_cell", "ocr")
 
 
+#: The names a SHEET'S OWN FRAME is read as a "schedule" under: a title-block field (ADDRESS, DRAWN BY, DRAWING NO,
+#: a DOB/DOE job number, SCALE), a revision table (REV, REVISION, DESCRIPTION, DATE), the drawing list and a
+#: list of abbreviations. None of them lists equipment or openings, whatever its cells hold.
+_TITLE_BLOCK_NAME = re.compile(
+    r"^(?:address|drawn by|design(?:ed)? by|checked by|approved by|drawing (?:no|number|title|list)|sheet (?:no|number|title)|"
+    r"project (?:no|number|name)|(?:[a-z.]+ )?job (?:no|number)|d\.?o\.?b\.? ?bscan|scale|date|rev|revisions?|description|"
+    r"table|(?:general )?abbreviations?)\.?$", re.I)
+#: a table whose every column heading is one of these is a revision block
+_REVISION_HEADERS = {"REV", "REV.", "REVISION", "REVISIONS", "DESCRIPTION", "DATE", "BY", "NO", "NO.", "#", "DRAWN BY",
+                     "DESIGN BY", "CHECKED BY", "APPROVED"}
+
+
+def is_title_block_table(name: str, columns: Sequence[Any] = ()) -> bool:
+    """True for a table that is a sheet's title block, revision block or drawing list, not a schedule."""
+    if _TITLE_BLOCK_NAME.match(_clean(name)):
+        return True
+    heads = [h.upper() for h in _headers(columns) if h]
+    return len(heads) >= 2 and all(h in _REVISION_HEADERS for h in heads)
+
+
 def may_infer(name: str, tier: Optional[str]) -> Optional[str]:
     """None when the marks of this schedule may be inferred from its cells,
     else the reason they may not."""

@@ -105,6 +105,7 @@ class NotChecked(NamedTuple):
     what: str               # a short plain reason
     count: int
     kind: str = "gap"      # "gap": items left out of a total; "sf": the wall square feet line
+    noun: Tuple[str, str] = ()   # what one counted entry IS when it is not a "line" (a sheet, a riser tag)
 
 
 class PrintedRoom(NamedTuple):
@@ -180,8 +181,15 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     m = re.search(r"prints it \d+ more time\(s\) than a tag symbol was read for \((\d+) tag symbol\(s\) read, (\d+) printed", raw)
     if m:
         who = re.match(r"(\S+) on (\S+)", raw)
-        n = floor_keys(level)[0] if level else "Other"
-        where = (f"the {_ordinal(int(n))} floor" if n.isdigit() else f"sheet {who.group(2)}") if who else "this floor"
+        fk = floor_keys(level) if level else ["Other"]
+        n = fk[0]
+        if len(fk) > 1 and all(k.isdigit() for k in fk):
+            # one sheet drawn once for several floors: the refusal is for each of them
+            nm = [_ordinal(int(k)) for k in fk]
+            where = f"each of the {', '.join(nm[:-1])} and {nm[-1]} floors (drawn once)"
+            where = "on " + where if not who else where
+        else:
+            where = (f"the {_ordinal(int(n))} floor" if n.isdigit() else f"sheet {who.group(2)}") if who else "this floor"
         return (f"{who.group(1) + ' on ' if who else ''}{where}: the plan shows {m.group(2)} tags but we could only read "
                 f"{m.group(1)} of them, so no number is given. Count them by hand.")
     if re.search(r"one plan drawn for|not separated with proof", raw) and raw.startswith("a sheet on this floor could not be read"):
@@ -192,6 +200,18 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
             words = {3: "three", 2: "two", 4: "four"}.get(len(nums), str(len(nums)))
             return (f"Sheet {sheet.group(1)} is one plan drawn for floors {lst} together. We cannot tell the {words} floors "
                     f"apart on it, so doors and windows on floors {nums[0]} to {nums[-1]} are not counted.")
+    m = re.match(r"(\S+) is drawn on the plans \(sheets [^)]*\) but is not in the (door|window|door or window) schedule", raw)
+    if m:
+        return f"{m.group(1)}: drawn on the plans but not in the {m.group(2)} schedule, so it is not counted"
+    if raw.startswith("sheets that could carry these symbols could not be read") and trade != "Doors & windows":
+        sheets = list(dict.fromkeys(re.findall(r"(?:^|: |, )([A-Z]{1,3}-\d{3})\.\d+", raw)))
+        if sheets:
+            kind = {"M": "mechanical ", "P": "plumbing ", "E": "electrical "}.get(sheets[0][0], "") if len({x[0] for x in sheets}) == 1 else ""
+            nums = [int(x.split("-")[1]) for x in sheets]
+            seq = len(sheets) > 3 and sorted(nums) == list(range(min(nums), max(nums) + 1))
+            names = f"{sheets[0]} to {sheets[-1]}" if seq else (", ".join(sheets[:-1]) + f" and {sheets[-1]}" if len(sheets) > 1 else sheets[0])
+            return (f"the {kind}floor plans ({names}) could not be read, so these were not counted" if len(sheets) > 1
+                    else f"the {kind}plan {names} could not be read, so these were not counted")
     if raw.startswith("sheets that could carry these symbols could not be read") or "a building total would be short" in raw:
         nums = _named_levels(raw)
         return ("not totalled for the building because floors " + _range(nums) + " could not be counted") if nums else \
@@ -210,7 +230,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         (r"tag or symbol .* could not be read", "a tag on the drawing could not be read"),
         (r"on no riser|cross-check", "the pipe is not on the riser drawing"),
         (r"tag and the pipe disagree|points at a", "the pipe tag and the pipe drawing disagree"),
-        (r"not located|no pipe circle", "the pipe could not be found on the drawing"),
+        (r"leader line runs into too many", "pipe riser tags were found but the line to the pipe could not be followed, so no riser is placed"),
+        (r"not located|no pipe circle", "pipe riser tags were found but none could be matched to a pipe, so no riser is placed"),
         (r"printed room areas|printed .* sq ft|no area is printed", "the printed room area and the drawn room do not agree"),
         (r"no identifier column|cannot be counted", "the schedule has no item numbers, so items cannot be counted"),
         (r"no located symbols", "no symbol was found on the drawing"),
@@ -218,6 +239,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         (r"light fixture", "fixture counts are not yet checked against a benchmark"),
         (r"no length on the row", "a wall run has no length on the drawing"),
         (r"sheet refused", "the drawing sheet could not be used"),
+        (r"no wall layer", "these drawings have no wall layers, so walls are not measured"),
         (r"no wall type", "the wall type is not marked on the drawing"),
         (r"could not classify", "a wall could not be told apart as braced frame or bearing wall"),
         (r"no row in the shear wall schedule", "the shear wall is not in the shear wall schedule"),
@@ -417,7 +439,13 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     rank = {k: i for i, k in enumerate(SET_ORDER)}
     rows.sort(key=lambda r: (rank[r.set_key], order.get(r.trade, 99)))
     nc: Dict[Tuple[str, str, str], int] = defaultdict(int)
-    refused = [(which_set(l.set_label), l.trade, l.reason, l.level) for l in takeoff.refused]
+    nouns: Dict[Tuple[str, str, str], Tuple[str, str]] = {}
+    # A BUILDING LINE THAT ONLY SAYS "a floor was left out" IS THAT FLOOR'S OWN LINE AGAIN: one entry per refused
+    # floor, naming the tag and the floor (the row above already says the building total is not given)
+    floor_refused = {(which_set(l.set_label), l.trade, l.item, l.tag) for l in takeoff.refused if l.scope == "Floor"}
+    refused = [(which_set(l.set_label), l.trade, l.reason, l.level) for l in takeoff.refused
+               if not (l.scope == "Building" and "a building total would be short" in str(l.reason)
+                       and (which_set(l.set_label), l.trade, l.item, l.tag) in floor_refused)]
     if tr is not None:
         refused += [(which_set(l.track), l.trade, l.reason, l.level) for l in tr.refused]
     sf_types: Dict[str, set] = defaultdict(set)
@@ -436,11 +464,15 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         if is_sf_refusal(reason):
             continue            # square-foot refusals are not walls left out of the length totals
         nc[(sk, TRADE_NAME.get(trade, trade), short_reason(trade, reason, level))] += 1
+        if reason is not None and ("no wall layer" in str(reason).lower()):
+            nouns[(sk, TRADE_NAME.get(trade, trade), short_reason(trade, reason, level))] = ("sheet", "sheets")
+        elif "leader line runs into too many" in str(reason) or re.search(r"not located|no pipe circle", str(reason).lower()) and trade == "Plumbing stacks":
+            nouns[(sk, TRADE_NAME.get(trade, trade), short_reason(trade, reason, level))] = ("riser tag", "riser tags")
     for sk in sf_types:
         if not any(r.set_key == sk and r.what == WALL_AREA_ITEM for r in rows):
             rows.append(Item(sk, TRADE_NAME["Walls"], WALL_AREA_ITEM, None, "SF", False, WALL_HEIGHT_WHY))
     rows.sort(key=lambda r: (rank[r.set_key], order.get(r.trade, 99)))
-    notc = [NotChecked(sk, t, w, n) for (sk, t, w), n in sorted(
+    notc = [NotChecked(sk, t, w, n, "gap", nouns.get((sk, t, w), ())) for (sk, t, w), n in sorted(
         nc.items(), key=lambda kv: (rank[kv[0][0]], order.get(kv[0][1], 99), -kv[1]))]
     for sk in sorted(sf_types, key=lambda k: rank[k]):
         n = len(sf_types[sk])
@@ -516,8 +548,8 @@ def trade_heading(trade: str) -> str:
 _LEFT_OUT = {"Room areas": ("room", "rooms")}
 
 
-def left_out_words(trade: str, count: int) -> str:
-    one, many = _LEFT_OUT.get(trade, ("line", "lines"))
+def left_out_words(trade: str, count: int, noun: Sequence[str] = ()) -> str:
+    one, many = tuple(noun) if noun else _LEFT_OUT.get(trade, ("line", "lines"))
     return f"{count} {one if count == 1 else many}"
 
 
@@ -527,7 +559,7 @@ def not_in_totals(p: Plain, k: str, trade: str):
     ns = [n for n in p.not_checked if n.set_key == k and n.trade == trade and n.kind == "gap"]
     if not ns:
         return None
-    return sum(n.count for n in ns), "Not in these totals: " + "; ".join(f"{left_out_words(n.trade, n.count)} \u2013 {n.what.rstrip('.')}" for n in ns)
+    return sum(n.count for n in ns), "Not in these totals: " + "; ".join(f"{left_out_words(n.trade, n.count, n.noun)} \u2013 {n.what.rstrip('.')}" for n in ns)
 
 
 def _fmt(q) -> str:
@@ -587,8 +619,8 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                 half = (len(trs) + 1) // 2
                 out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:31%'><col style='width:12%'><col style='width:7%'>"
                            "<col style='width:31%'><col style='width:12%'><col style='width:7%'></colgroup>"
-                           "<tr><th width='31%'>Item</th><th width='12%' class='n'>How many</th><th width='7%'>Each one checked?</th>"
-                           "<th width='31%' class='g'>Item</th><th width='12%' class='n'>How many</th><th width='7%'>Each one checked?</th></tr>")
+                           "<tr><th width='31%'>Item</th><th width='12%' class='n'>How many</th><th width='7%'>Count sure?</th>"
+                           "<th width='31%' class='g'>Item</th><th width='12%' class='n'>How many</th><th width='7%'>Count sure?</th></tr>")
                 for i in range(half):
                     cells = ""
                     for j, r in enumerate((trs[i], trs[i + half] if i + half < len(trs) else None)):
@@ -598,7 +630,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                     out.append(f"<tr>{cells}</tr>")
             else:
                 out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:52%'><col style='width:11%'><col style='width:7%'>"
-                           "<col style='width:30%'></colgroup><tr><th width='52%'>Item</th><th width='11%' class='n'>How many</th><th width='7%'>Unit</th><th width='30%'>Each one checked?</th></tr>")
+                           "<col style='width:30%'></colgroup><tr><th width='52%'>Item</th><th width='11%' class='n'>How many</th><th width='7%'>Unit</th><th width='30%'>Count sure?</th></tr>")
                 for r in trs:
                     out.append(f"<tr><td class='i'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)}</td><td>{e(shown_unit(r.unit))}</td><td>{chk(r)}</td></tr>")
                     if r.caveat and r.checked:
@@ -638,8 +670,8 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
         for note in floor_notes(p, k):
             out.append(f"<div class='hdrnote'>{e(note)}</div>")
     nc = [n for n in p.not_checked if only in (None, n.set_key)]
-    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>These are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
+    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{sum(1 for r in p.rows if r.checked)} items above are counted. The entries below (rooms, tags and sheets, listed one by one) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
     for n in nc:
-        out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {(str(n.count) + ' x ') if n.kind == 'gap' else ''}{e(n.what)}</li>")
+        out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {(((left_out_words(n.trade, n.count, n.noun) + ' - ') if n.noun else (str(n.count) + ' x ')) if n.kind == 'gap' else '')}{e(n.what)}</li>")
     out.append("</ul></body></html>")
     return "".join(out)

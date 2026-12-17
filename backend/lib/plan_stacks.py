@@ -495,6 +495,10 @@ def _inside(pl, cx, cy, r) -> bool:
     return all(math.dist(p, (cx, cy)) <= r + JOIN_PT for p in pl)
 
 
+#: two tag circles this close (centre and radius) are one circle drawn twice
+SAME_CIRCLE_PT = 0.5
+
+
 def split_circle_tags(sheet: Sheet) -> List[Dict[str, Any]]:
     """Every split-circle tag: an own-layer circle TAG_MIN..TAG_MAX across,
     cut by its horizontal diameter, with strokes in BOTH halves."""
@@ -516,6 +520,11 @@ def split_circle_tags(sheet: Sheet) -> List[Dict[str, Any]]:
             elif all(p[1] > cy + 0.3 for p in pl):
                 halves["bottom"].append(pl)
         if halves["top"] and halves["bottom"]:
+            # ONE CIRCLE DRAWN TWICE IS ONE TAG: Baily's plumbing plans draw each tag circle as two identical
+            # paths on top of each other (P-305: 46 circles, 23 tags), which stored every stack twice
+            if any(abs(o["x"] - cx) <= SAME_CIRCLE_PT and abs(o["y"] - cy) <= SAME_CIRCLE_PT
+                   and abs(o["r"] - r) <= SAME_CIRCLE_PT for o in out):
+                continue
             out.append({"x": cx, "y": cy, "r": r, "layer": c["layer"],
                         "diameter_seg": dl, "top": halves["top"],
                         "bottom": halves["bottom"]})
