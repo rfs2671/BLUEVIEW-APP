@@ -859,8 +859,9 @@ class LayerlessScale(unittest.TestCase):
         top = [r for r in m["refused_detail"] if r["kind"] == "stair"]
         self.assertEqual(len(top), 1)
         self.assertEqual(top[0]["level"], "FLOOR_2")
-        self.assertIn("which has no plan in the model", top[0]["why"])
-        self.assertIn("no flight above floor 2 is drawn", top[0]["why"])
+        self.assertIn("floor 3 has no plan in the model", top[0]["why"])
+        self.assertIn("nothing above floor 2 is drawn", top[0]["why"])
+        self.assertNotIn("goes on up", top[0]["why"])
 
     def test_nothing_is_said_when_the_floor_above_is_drawn(self):
         st, ar = self.good()

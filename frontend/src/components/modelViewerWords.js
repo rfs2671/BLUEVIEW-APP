@@ -119,7 +119,7 @@ export function whyText(why) {
   if (/no tread line can be read|a picture/.test(t)) return 'the drawing is a picture, so its steps cannot be read';
   if (/names disagree/.test(t)) return 'the drawing names this stair two ways';
   if (/as near one stair as another/.test(t)) return 'the drawing does not say which stair this name belongs to';
-  if (/no plan in the model/.test(t)) return 'the stair goes on up to a floor that has no plan in the model, so nothing above this floor is drawn';
+  if (/no plan in the model/.test(t)) return 'this is the highest floor of the stair that has a plan in the model; the floor above has none, so nothing above it is drawn';
   if (/apartment table|no position in the room/.test(t)) return 'its size is printed in a table, not on the room itself, so it has no place to draw';
   if (/no pipe circle/.test(t)) return 'we could not follow the pipe from its tag to the pipe itself';
   if (/no model of this kind/.test(t)) return 'we do not draw this kind of part yet';

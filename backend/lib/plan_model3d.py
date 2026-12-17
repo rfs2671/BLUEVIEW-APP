@@ -972,8 +972,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         nxt = above.get(c["level"])
         if nxt and nxt not in drawn_levels:
             refused.add("stair", _rid(c["row"]), c["sheet"], c["level"],
-                        f"the stair goes on up to {_floor_words(nxt)}, which has no plan in the model, so no flight above "
-                        f"{_floor_words(c['level'])} is drawn", "stair")
+                        f"{_floor_words(c['level'])} is the highest floor of this stair that has a plan in the model; "
+                        f"{_floor_words(nxt)} has no plan in the model, so nothing above {_floor_words(c['level'])} is drawn", "stair")
 
     # ── the origin: the base level's wall outline, SW corner ──────────────
     bw = [e for e in elements if e["kind"] == "wall" and _page_of(e["row"]) == str(base.get("page_id"))]
