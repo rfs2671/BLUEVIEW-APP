@@ -72,6 +72,20 @@ def looks_like_a_mechanical_plan(page: dict) -> bool:
                 and (_LEVEL_WORD.search(title) or _MECH_WORDS.search(title)))
 
 
+def _reads_as_a_mechanical_plan(page: dict) -> bool:
+    """The ROUTING question only: is this a mechanical plan of a level the way
+    plan_sheet_roles reads one - a bare level title ("MECHANICAL 1ST FLOOR")
+    counts, where looks_like_a_mechanical_plan wants the word PLAN. Baily's
+    mechanical plans carry no such word (M-300.00 .. M-305.00); with the
+    narrower test the set took the strict number path and every A-1xx.yy
+    plan was refused "no mechanical partner"."""
+    if looks_like_a_mechanical_plan(page):
+        return True
+    from lib import plan_sheet_roles as _roles
+    info = _roles.classify_sheet(page)
+    return bool(info["plan"] and info["discipline"] == "M")
+
+
 def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     """{"pairs": [(arch, mech)], "refused": [(page, reason, role)],
     "unpaired_mech": [mech]}.
@@ -104,7 +118,7 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     series = [(PLAN_SHEET.match((p.get("sheet_number") or "").strip().upper()) or [None, ""])[1]
               for p in pages]
     if not any(k in ("A", "M") for k in series) or (
-            "M" not in series and any(looks_like_a_mechanical_plan(p) for p in pages)):
+            "M" not in series and any(_reads_as_a_mechanical_plan(p) for p in pages)):
         from lib import plan_sheet_roles as _roles
         return _roles.pair_generic(pages, ROLE_ARCHITECTURAL, ROLE_MECHANICAL)
     by_key: Dict[Tuple[str, str], List[dict]] = {}
