@@ -163,6 +163,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     # several floors becomes one floor per proven viewport or is refused.
     open_page = masked(open_page)
     arch_only, paired, framed = resolve_arch_only(paired, open_page)
+    typical = typical_pages(arch_only)
     summary["sheet_readings"] = [
         {"sheet": p.get("sheet_number"), "printed": p.get("printed_sheet_number"),
          "title": p.get("sheet_title"), **(p.get("sheet_reading") or {})} for p in arch_only]
@@ -294,8 +295,10 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     # (only where the equipment pass prepared the floors, as before doors and
     # windows: a set with door schedules and no equipment one writes no areas)
     tell(progress, "stage", stage="areas")
+    area_health: List[Dict[str, Any]] = []
     areas, summary["areas"] = floor_area_rows(
-        [f for f in floors_in if run_fams or f.get("arch_only")], open_page, track=track)
+        [f for f in floors_in if run_fams or f.get("arch_only")], open_page, track=track,
+        health=area_health, set_levels=_set_levels(arch_only, paired))
     # a plan whose words and ink are in different frames states its room areas
     # (words alone) and is read no further
     for p in framed:
@@ -341,7 +344,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                  if role == derive.ROLE_ARCHITECTURAL],
         answers=set_answers, progress=progress)
     summary["openings"] = opening["summary"]
-    opening["health"] = list(opening["health"]) + proof_health
+    opening["health"] = (list(opening["health"]) + proof_health + area_health
+                         + typical_health(arch_only, track))
 
     summary["mech_scales"] = []
     for i, f in enumerate(floors_in, 1):
@@ -404,6 +408,9 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                                   steps=n_plan_only)
         rows += got
         summary["plan_only"][name] = note
+    if typical:
+        for group in (rows, areas, walls, stairs, opening["rows"]):
+            mark_typical(group, typical)
     for i, r in enumerate(rows):
         r["ordinal"] = i
         r.setdefault("payload", {})["track"] = track
@@ -429,9 +436,66 @@ def masked(open_page: Callable[[Dict[str, Any]], Any]) -> Callable[[Dict[str, An
     return op
 
 
+def _page_key(p: Dict[str, Any]):
+    return p.get("page_id") or (p.get("file_id"), p.get("page_number"))
+
+
+def typical_pages(arch_only: Sequence[Dict[str, Any]]) -> Dict[Any, List[str]]:
+    """{page key: floors} of the typical-floor sheets (resolve_arch_only)."""
+    return {_page_key(p): list(p["typical_levels"]) for p in arch_only if p.get("typical_levels")}
+
+
+def mark_typical(rows: Sequence[Dict[str, Any]], typical: Dict[Any, List[str]]) -> None:
+    """Every row read off a typical-floor sheet says which floors it is
+    counted for (payload.typical_levels). A figure is read ONCE; the takeoff
+    (lib.plan_takeoff_export) writes it per floor, and a building total counts
+    the sheet once per floor it names - never once more."""
+    for r in rows:
+        levels = typical.get(r.get("page_id") or (r.get("file_id"), r.get("page_number")))
+        if levels and isinstance(r.get("payload"), dict):
+            r["payload"]["typical_levels"] = list(levels)
+
+
+def typical_health(arch_only: Sequence[Dict[str, Any]], track: str) -> List[Dict[str, Any]]:
+    """One set-health item per typical-floor sheet, in the plain words every
+    line read from it carries."""
+    from lib.plan_sheet_roles import typical_label
+    out = []
+    for p in arch_only:
+        if not p.get("typical_levels"):
+            continue
+        sheet = p.get("sheet_number")
+        out.append({"kind": "typical_floor_sheet", "sheet": sheet, "subject": sheet, "track": track,
+                    "detail": f"{sheet} ({p.get('sheet_title')}) is one drawing titled for floors "
+                              f"{', '.join(p['typical_levels'])}: {typical_label(p['typical_levels'])}. "
+                              "Its door and window tags, printed room areas and stairs are read once and "
+                              "counted for each of those floors; a building total counts them once per floor"})
+    return out
+
+
+def _set_levels(arch_only: Sequence[Dict[str, Any]], paired: Dict[str, Any]) -> set:
+    """Every numbered floor any architectural plan of the track names."""
+    from lib.plan_sheet_roles import title_levels
+    out: set = set()
+    for p in list(arch_only) + [a for a, _m in paired.get("pairs") or []]:
+        r = p.get("sheet_reading") or {}
+        names = r.get("typical_levels") or r.get("levels") or title_levels(
+            p.get("printed_sheet_title") or p.get("sheet_title"))
+        out |= {str(l) for l in names if str(l).isdigit()}
+    return out
+
+
 def plan_areas_stated(p: Dict[str, Any], open_page, track: str) -> List[Dict[str, Any]]:
     from lib import plan_areas
     return plan_areas.area_rows(plan_areas.stated_only(open_page(p), p["frame_refusal"]), p, track=track)
+
+
+def _own_levels(page: Dict[str, Any]) -> List[str]:
+    """The floors a plan page is for: its reading's, else its title's."""
+    from lib.plan_sheet_roles import title_levels
+    r = page.get("sheet_reading") or {}
+    return list(r.get("typical_levels") or r.get("levels")
+                or title_levels(page.get("printed_sheet_title") or page.get("sheet_title")))
 
 
 def _frame_why(pg) -> Optional[str]:
@@ -484,10 +548,26 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             pg = open_page(p)
             if not frame_ok(p, pg):
                 continue
-            vps, why = roles.separate_viewports(info, ps.read_sheet(pg).viewports, pg.width, pg.height)
+            sheet_vps = ps.read_sheet(pg).viewports
+            vps, why = roles.separate_viewports(info, sheet_vps, pg.width, pg.height)
+            typical = None
+            if vps is None:
+                typical, _tw = roles.typical_floors(info, sheet_vps)
         except Exception as e:                      # one sheet never sinks the pass
             log.exception("viewports %s failed: %r", label, e)
-            vps, why = None, f"its drawings could not be read ({type(e).__name__})"
+            vps, why, typical = None, f"its drawings could not be read ({type(e).__name__})", None
+        if vps is None and typical:
+            # A TYPICAL-FLOOR SHEET (operator ruling 2026-12-17, "count once
+            # per floor"): one drawing whose own title names several floors is
+            # read ONCE, whole, and every row it writes says it is counted for
+            # each floor the title names (mark_typical).
+            q = dict(p)
+            q["typical_levels"] = list(typical)
+            q["sheet_reading"] = dict(info, level=None, typical_levels=list(typical),
+                                      why=info["why"] + "; " + roles.typical_label(typical)
+                                      + " (the one drawing's own title names them)")
+            out.append(q)
+            continue
         if vps is None:
             refused.append((p, f"{label} ({p.get('printed_sheet_title') or p.get('sheet_title')}) "
                                f"names {len(info['levels'])} levels ({', '.join(info['levels'])}) and "
@@ -574,14 +654,40 @@ def _sweep_state(mech_p: Dict[str, Any], sweeps: Dict[Any, Any]) -> str:
 
 
 def floor_area_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any], *,
-                    track: str = "filed") -> "tuple[List[Dict[str, Any]], List[str]]":
+                    track: str = "filed", health: Optional[List[Dict[str, Any]]] = None,
+                    set_levels: Sequence[str] = ()) -> "tuple[List[Dict[str, Any]], List[str]]":
     """(area rows, a line per floor) - lib.plan_areas on every floor whose
     membership map was built. One floor that fails never sinks the pass: it
-    is said, and writes no row."""
+    is said, and writes no row.
+
+    `set_levels`: the numbered floors the track's plans name. A Light & Air
+    table line headed for apartments of ANOTHER floor of the set (Baily's
+    A-104 table ends with the line "APT 5K,6K.7K  BEDROOM #2", the floors 5 to
+    7 line, which A-105's own table prints too) is not this plan's: it is
+    left out of its rows and said in `health`."""
     from lib import plan_areas
 
     rows: List[Dict[str, Any]] = []
     notes: List[str] = []
+
+    def stated(f, pg, why):
+        """plan_areas.stated_only on one floor's plan, a Light & Air table line headed
+        for another floor of the set left out and said (table_for_floors)."""
+        left_out: List[Dict[str, Any]] = []
+        out = plan_areas.stated_only(pg, why, sheet_levels=_own_levels(f["arch_p"]),
+                                     set_levels=set_levels, left_out=left_out)
+        for d in left_out:
+            notes.append(f"{f.get('a_sheet')}: table line left out - {d['text']} is for floor(s) "
+                         f"{', '.join(d['floors'])}")
+            if health is not None:
+                health.append({
+                    "kind": "table_line_for_other_floors", "sheet": f.get("a_sheet"),
+                    "subject": f"APT {','.join(d['units'])}", "track": track,
+                    "detail": f"{f.get('a_sheet')}: the Light & Air table's line \"APT "
+                              f"{','.join(d['units'])}  {d['text']}\" is for floor(s) "
+                              f"{', '.join(d['floors'])}, not this plan's floor: it is not read as "
+                              f"{f.get('a_sheet')}'s room area (the plan for those floors prints it too)"})
+        return out
     for f in floors:
         sp = f.get("space") or f.get("rooms_space")
         if f.get("arch_only") and (not sp or (
@@ -589,8 +695,8 @@ def floor_area_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
             # THE DRAWING STATES ITS ROOM AREAS whether or not a room map can be
             # built: each printed figure is a row, "not checked" with the reason
             try:
-                got = plan_areas.area_rows(plan_areas.stated_only(
-                    open_page(f["arch_p"]),
+                got = plan_areas.area_rows(stated(
+                    f, open_page(f["arch_p"]),
                     f.get("rooms_why") or (f.get("units") or {}).get("why")
                     or "no room map could be built for this plan"), f["arch_p"], track=track)
             except Exception as e:
@@ -608,7 +714,7 @@ def floor_area_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
             if plan_areas.no_room_closed(res):
                 # a room map that closes no room around any printed figure measures nothing:
                 # the drawing's own statements are kept, with the true reason
-                res = plan_areas.stated_only(pg_, plan_areas.NO_ROOM_CLOSES_WHY)
+                res = stated(f, pg_, plan_areas.NO_ROOM_CLOSES_WHY)
         except Exception as e:                      # one floor never sinks the pass
             log.exception("area check %s failed: %r", f.get("a_sheet"), e)
             notes.append(f"{f.get('a_sheet')}: area check failed ({type(e).__name__}) - no area rows")

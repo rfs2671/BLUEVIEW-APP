@@ -168,6 +168,44 @@ def _sentence(subject: str, n: int, thing: str, set_phrase: str, minimum: bool =
     return f"{subject[0].upper()}{subject[1:]} has {n} {thing}{set_phrase}."
 
 
+# ── a typical-floor sheet ─────────────────────────────────────────────────
+#
+# OPERATOR RULING 2026-12-17 ("count once per floor"): ONE drawing whose own
+# title names several floors (Baily A-105.00, "PROPOSED 5TH, 6TH, 7TH FLOOR
+# PLAN") is read once and counted for EACH floor it names. Its rows carry
+# payload.typical_levels (plan_glyph_pass.mark_typical); a floor line is written
+# per named floor, every line says so, and a building total is the sum over
+# floors (plan_search._building_count weights the sheet by its floors).
+
+def typical_check(levels: Sequence[str]) -> str:
+    from lib.plan_sheet_roles import typical_label
+    return typical_label(levels)
+
+
+def _typical_of(rows: Sequence[Dict[str, Any]]) -> List[str]:
+    """The floors the rows are a typical sheet's for, when every row agrees,
+    else []."""
+    got = [tuple(S.typical_levels(r)) for r in rows]
+    return list(got[0]) if got and got[0] and all(g == got[0] for g in got) else []
+
+
+def _join_check(*parts: str) -> str:
+    return "; ".join(p for p in parts if p)
+
+
+def _floor_word(lv: str) -> str:
+    return f"{_ordinal(int(lv))} floor"
+
+
+def _typical_subject(book: S.GlyphBook, k: str, lv: str) -> str:
+    """How a sentence names typical floor `lv` of sheet k so the gate reads
+    it as k: the floor, where no other sheet also names it, else the sheet."""
+    if {kk for kk, ns in book.levels.items() if int(lv) in ns} == {k}:
+        return f"the {_floor_word(lv)}"
+    sheets = book.sheets.get(k) or []
+    return f"sheet {sheets[0]}" if sheets else ""
+
+
 # ── sources ────────────────────────────────────────────────────────────────
 
 def _places(r: Dict[str, Any]) -> Iterable[Tuple[str, str, Any, Optional[str]]]:
@@ -419,9 +457,11 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
         fam_floors = {S._row_floor(r) for r in fam.rows if S._row_floor(r)}
         for k in sorted(refused_k & (fam_floors | set(book.titles))):
             why = _floor_why(book, fam, k)
+            ref_k = [r for r in book.refused if S._row_floor(r) == k]
+            typ_k = _typical_of(ref_k)
             _put(ctx, trade=trade, item=name, tag="(all)", scope=FLOOR,
                  level=book.titles.get(k) or k, n=None, unit="ea", set_label=set_label,
-                 rows=[r for r in book.refused if S._row_floor(r) == k], check="",
+                 rows=ref_k, check=typical_check(typ_k) if typ_k else "",
                  sentence="", why=why)
         if not fam.tags:
             # A SCHEDULE WITH NO IDENTIFIER COLUMN counts nothing - and is
@@ -435,6 +475,21 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
             for k in sorted({S._row_floor(r) for r in rows_t if S._row_floor(r)} - refused_k):
                 on_k = [r for r in rows_t if S._row_floor(r) == k]
                 n = S._floor_count(book, fam, [tag], k)
+                typ = _typical_of(on_k)
+                if typ:
+                    # ONE SHEET, EACH OF ITS FLOORS: the same figure on a line per
+                    # floor, each sentence about its own floor and bound by the gate
+                    for lv in typ:
+                        subject = _typical_subject(book, k, lv)
+                        why = None if n and subject else (
+                            _floor_why(book, fam, k) if not n else "the floor has no name a check can read")
+                        _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
+                             scope=FLOOR, level=_floor_word(lv), n=n, unit="ea",
+                             set_label=label_of(on_k), rows=on_k,
+                             check=_join_check(typical_check(typ), _symbol_count_note(on_k) if opening else ""),
+                             sentence=_sentence(subject, n, _thing(fam, tag, n, opening), phrase,
+                                                _is_minimum(on_k)) if n else "", why=why)
+                    continue
                 subject = _floor_subject(book, k)
                 why = None if n and subject else (
                     _floor_why(book, fam, k) if not n else "the floor has no name a check can read")
@@ -446,7 +501,7 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                      sentence=_sentence(subject, n, _thing(fam, tag, n, opening), phrase,
                                         _is_minimum(on_k)) if n else "", why=why)
             n = S._building_count(book, fam, [tag])
-            located = len(S._resolved(fam, [tag]))
+            located = S._resolved_n(fam, [tag])
             if not n and not located and not fam.qty.get(tag) and not fam.why \
                     and not S._building_refused(book):
                 continue                # a schedule type nothing names: no line at all
@@ -456,10 +511,22 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                  rows=rows_t,
                  check="; ".join(x for x in (
                      _check_text(fam, [tag], located, ctx.readings.get(name)) if located else "",
-                     _symbol_count_note(rows_t) if opening and n else "") if x),
+                     _symbol_count_note(rows_t) if opening and n else "",
+                     _building_typical_note(rows_t)) if x),
                  sentence=_sentence("", n, _thing(fam, tag, n, opening), phrase,
                                     _is_minimum(rows_t)) if n else "",
                  why=why)
+
+
+def _building_typical_note(rows: Sequence[Dict[str, Any]]) -> str:
+    """What a building line says when part of it is a typical-floor sheet:
+    which sheet, and the floors it stands for."""
+    seen: Dict[str, List[str]] = {}
+    for r in rows:
+        lv = S.typical_levels(r)
+        if lv:
+            seen.setdefault(str(r.get("sheet_number") or ""), lv)
+    return "; ".join(f"{s}: {typical_check(lv)}" if s else typical_check(lv) for s, lv in seen.items())
 
 
 def _not_read_by(records: Sequence[Dict[str, Any]], fam: S.GlyphFamily, t: Any,
@@ -563,8 +630,10 @@ def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Gl
                 sheets, src = _source(rows[:1], ctx.sources) if rows else (sheet, "")
                 if not any(ln.item == name and ln.tag == shown and ln.level == level
                            and ln.set_label == label for ln in ctx.refused):
+                    typ = _typical_of(rows)
                     ctx.refused.append(Line(DOORS_WINDOWS, name, shown, FLOOR, level, None, "ea",
-                                            label, sheets, src, "", "", detail))
+                                            label, sheets, src, typical_check(typ) if typ else "",
+                                            "", detail))
                 # the building total of a tag refused on any floor is not stated
                 for ln in list(ctx.out):
                     if (ln.trade == DOORS_WINDOWS and ln.item == name and ln.tag == shown
@@ -644,6 +713,10 @@ def _area_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
         if stated is not None:
             # the contractor's sentence leads; the engineer's reason is the detail
             why = stated["sentence"] + (f" Detail: {stated['detail']}" if stated["detail"] else "")
+        typ = S.typical_levels(r)
+        if typ:
+            check = _join_check(typical_check(typ), check)
+        n_before = (len(ctx.out), len(ctx.refused))
         _put(ctx, trade=AREAS, item=name if not apt else "Apartment NET",
              tag=str(unit or name), scope="Apartment" if apt else "Room", level="",
              n=float(printed) if st == _areas.AGREES and printed else None, unit="sq ft",
@@ -652,6 +725,14 @@ def _area_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
         if stated is not None:
             ctx.refused[-1] = ctx.refused[-1]._replace(
                 stated=stated["kind"], stated_sf=stated["figure"] if stated["kind"] not in ("refused", "unread") else None)
+        if typ and not unit:
+            # A ROOM OF A TYPICAL FLOOR belongs to no apartment, so its one printed figure
+            # is each named floor's: the line is written once per floor (an apartment of
+            # a typical floor is named per floor already: "5A,6A,7A")
+            made = ctx.out if len(ctx.out) > n_before[0] else ctx.refused
+            one = made.pop()
+            for lv in typ:
+                made.append(one._replace(level=_floor_word(lv)))
 
 
 def _legend_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
