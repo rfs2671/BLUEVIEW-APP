@@ -551,5 +551,81 @@ class Rows(unittest.TestCase):
         self.assertIn("nothing proves a stair here", r["payload"]["why"])
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# the printed width (Baily AR p15, 3/16" scale: lines measure 32.5 in, the plan prints 3'-0")
+# ══════════════════════════════════════════════════════════════════════════
+
+class PrintedWidth(unittest.TestCase):
+    P = 1.125                       # 3/16" = 1'-0": 13.5 pt a foot
+    SPACING = 10.7                  # 9.51 in
+    SHORT = 36.6                    # a tread LINE that stops 1.75 in short of each wall: 32.5 in
+
+    def read(self, dims=(), width_pt=None, label_x=None):
+        width_pt = self.SHORT if width_pt is None else width_pt
+        segs = flight_segs(x0=700.0, y0=1771.0, n=15, spacing=self.SPACING, width=width_pt, vertical=True)
+        # the flight runs along x 1771..1921, its lines 700..700+width_pt along y
+        words = [word("UP", 1760, 718, w=14.0, h=10.0)] + list(dims)
+        got = S.read_stairs(segs, words, self.P)
+        return got
+
+    def dim(self, text, d="ttb"):
+        # inside the flight: x within the lines' run, y within their length
+        return word(text, 1850, 718, w=13.0, h=19.0, d=d)
+
+    def test_lines_that_stop_short_are_sized_by_the_printed_width(self):
+        got = self.read(dims=[self.dim("3'-0\"")])
+        (s,) = got["stairs"]
+        (f,) = s["flights"]
+        self.assertAlmostEqual(f["drawn_len_in"], 32.5, places=1)
+        self.assertEqual(f["printed_len_in"], 36.0)
+        self.assertAlmostEqual(f["len_in"], 36.0, places=1)
+        r = f["rect"]
+        self.assertAlmostEqual((r[3] - r[1]) / self.P, 36.0, places=1)
+        # symmetric about the lines, which are left as drawn
+        self.assertAlmostEqual(r[1] - 700.0, (700.0 + self.SHORT) - r[3], places=1)
+        self.assertTrue(any("stop short of the sides" in e for e in S.evidence_of(dict(s, scale_basis="verified"))))
+
+    def test_a_dimension_that_agrees_changes_nothing(self):
+        got = self.read(dims=[self.dim("3'-0\"")], width_pt=40.5)
+        (f,) = got["stairs"][0]["flights"]
+        self.assertAlmostEqual(f["len_in"], 36.0, places=1)
+        self.assertEqual(f["width_basis"], "drawn, agrees with the printed width")
+
+    def test_a_printed_width_far_from_the_lines_refuses_the_stair(self):
+        got = self.read(dims=[self.dim("5'-0\"")])
+        self.assertEqual(got["stairs"], [])
+        (r,) = got["refused"]
+        self.assertEqual(r["kind"], "width")
+        self.assertIn("32.5 in", r["why"])
+        self.assertIn("60 in", r["why"])
+
+    def test_no_printed_width_keeps_the_drawn_length_said_as_drawn(self):
+        got = self.read()
+        (f,) = got["stairs"][0]["flights"]
+        self.assertAlmostEqual(f["len_in"], 32.5, places=1)
+        self.assertNotIn("printed_len_in", f)
+
+    def test_text_not_running_along_the_treads_is_not_a_width(self):
+        got = self.read(dims=[self.dim("3'-0\"", d="ltr")])      # a landing run, not a tread length
+        (f,) = got["stairs"][0]["flights"]
+        self.assertAlmostEqual(f["len_in"], 32.5, places=1)
+
+    def test_the_row_carries_drawn_and_printed_widths(self):
+        got = self.read(dims=[self.dim("3'-0\"")])
+        res = {"refusal": None, "stairs": got["stairs"], "refused": got["refused"], "patterns": 0}
+        (r,) = S.stair_rows(res, {"sheet_title": "SECOND FLOOR PLAN", "page_id": "pg"}, track="filed")
+        fl = r["payload"]["flights"][0]
+        self.assertEqual((fl["drawn_len_in"], fl["printed_len_in"], fl["width_basis"]), (32.5, 36.0, "printed"))
+        poly = r["payload"]["outline"][0]
+        ys = [q[1] for q in poly]
+        self.assertAlmostEqual((max(ys) - min(ys)) / self.P, 36.0, places=1)
+
+    def test_a_refused_width_is_a_refused_row_with_the_reason(self):
+        got = self.read(dims=[self.dim("5'-0\"")])
+        res = {"refusal": None, "stairs": got["stairs"], "refused": got["refused"], "patterns": 0}
+        (r,) = S.stair_rows(res, {"sheet_title": "SECOND FLOOR PLAN", "page_id": "pg"}, track="filed")
+        self.assertEqual((r["status"], r["payload"]["kind"]), ("refused", "stair_refused"))
+
+
 if __name__ == "__main__":
     unittest.main()
