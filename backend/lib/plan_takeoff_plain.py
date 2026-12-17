@@ -490,7 +490,9 @@ def summary(p: Plain) -> dict:
     """The two numbers the screen's Quantities card says, counted from the SAME Plain the PDF and the workbook's first
     sheet are printed from: `checked` = rows whose number is shown as checked ("Yes"), `not_checked` = the PDF's
     "Not checked (N)" total. Read only; nothing here is a new measurement."""
-    return {"checked": sum(1 for r in p.rows if r.checked), "not_checked": sum(n.count for n in p.not_checked)}
+    return {"checked": sum(1 for r in p.rows if r.checked), "not_checked": sum(n.count for n in p.not_checked),
+            # one entry per Not-checked entry, in the page's own plain words (the counts add up to `not_checked`)
+            "left_out": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.not_checked]}
 
 
 def floor_label(f: str) -> str:
