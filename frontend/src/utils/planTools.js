@@ -271,28 +271,32 @@ const NOT_READ_REASON = 'The drawings have not been read yet.';
 const REASON_RULES = [
   [/no plan rows are stored|no clash list is stored|plan reading has not run|has not read it|not read yet|no rows? (?:are )?(?:stored|saved)/i, NOT_READ_REASON],
   [/older version of the (?:check|list)|must be run again/i, 'These results are from an older version. Read the drawings again to refresh them.'],
-  [/could not compare plumbing with structure/i, 'The last reading could not finish the problem check.'],
+  // The pass's clash step had no steel walls or braces to work from (server.py: "the structure step produced no rows:
+  // nothing to compare plumbing with"). That is a statement about what the reading FOUND, so it says that.
+  [/structure step produced no rows|nothing to compare plumbing with/i, 'No steel walls or braces were found on the drawings, so there is nothing to check the pipes against yet.'],
+  // Any other way the check stopped: the drawings were read, the problem check itself did not run.
+  [/could not compare plumbing with structure(?!.*(?:structure step produced no rows|nothing to compare plumbing with))/i, 'The problem check could not be run on the last reading, although the drawings were read.'],
   [/earlier list is out of date/i, 'The earlier list is out of date.'],
-  [/no level marks are printed|fewer than two level marks/i, 'The drawings do not print the floor levels, so the floors cannot be stacked into a 3D building.'],
-  [/level marks do not agree/i, 'The floor levels printed on the drawings do not match each other, so the 3D building was not built.'],
-  [/confirmed floor-to-floor/i, 'The saved height between floors does not match the drawings, so the 3D building was not built. Ask the office.'],
+  [/no level marks are printed|fewer than two level marks/i, 'The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.'],
+  [/level marks do not agree/i, 'The floor levels found on the drawings do not match each other, so the 3D building was not built.'],
+  [/confirmed floor-to-floor/i, 'The saved height between floors does not match the floor levels found on the drawings, so the 3D building was not built. Ask the office.'],
   [/level-to-level registration|model step/i, 'The floors have not been lined up yet. Read the drawings again.'],
-  [/no single scale|prints no scale|sheet's scale|no length can be stated/i, 'The drawings do not print one clear scale, so lengths could not be worked out.'],
+  [/no single scale|prints no scale|sheet's scale|no length can be stated/i, 'One clear scale could not be found on the drawings, so lengths could not be worked out.'],
   [/no element could be placed/i, 'Nothing could be placed in the 3D building yet.'],
-  [/names no level|does not name one level|printed title/i, 'A drawing does not say which floor it is.'],
-  [/no level mark is printed for|no level elevation is printed/i, 'The drawings do not give a height for one of the floors.'],
+  [/names no level|does not name one level|printed title/i, 'It could not be worked out which floor a drawing is.'],
+  [/no level mark is printed for|no level elevation is printed/i, 'A height for one of the floors could not be found on the drawings.'],
   [/no stored registration|does not register|registration to the (?:base|roof)|not placed|no polygon|no footprint|no registered polygon|placed on no plan/i, 'It could not be matched to the floor plan, so it was left out.'],
   [/no model of this kind/i, 'This kind of item is not drawn in 3D.'],
-  [/a line, not an outline|not convex/i, 'The drawing does not give a clear outline for it.'],
-  [/below the slab/i, 'It sits below the ground floor, and the drawings give no level for that.'],
+  [/a line, not an outline|not convex/i, 'A clear outline for it could not be found on the drawing.'],
+  [/below the slab/i, 'It sits below the ground floor, and no level for that could be found on the drawings.'],
   [/no pipe circle/i, 'The pipe could not be found on the drawing.'],
-  [/prints no area|no label position/i, 'The size of the room is not printed on the drawing.'],
-  [/stores no geometry/i, 'The drawing did not give a clear shape for it.'],
+  [/prints no area|no label position/i, 'The size of the room could not be found on the drawing.'],
+  [/stores no geometry/i, 'A clear shape for it could not be found on the drawing.'],
   [/drawn below/i, 'These walls are drawn on the floor below.'],
   [/stack pass failed/i, 'This plumbing drawing could not be read.'],
-  [/no plumbing sheet is placed|no shear wall or braced frame is placed/i, 'There is no matching drawing to compare it with.'],
+  [/no plumbing sheet is placed|no shear wall or braced frame is placed/i, 'No matching drawing could be found to compare it with.'],
   [/not shown to be one floor|series offset|numbered plan sheet|not in the track's index/i, 'Two drawings could not be shown to be the same floor, so they were not compared.'],
-  [/no sheet prints a wall height|different wall heights/i, 'The drawings do not print one clear wall height.'],
+  [/no sheet prints a wall height|different wall heights/i, 'One clear wall height could not be found on the drawings.'],
   [/nothing on the roof is checked/i, 'Nothing on the roof is checked. No flag there does not mean it is clear.'],
   [/sleeve through a concrete/i, 'Only plumbing against steel walls and braces is checked. Pipe sleeves through concrete are not looked at.'],
   [/mechanical duct runs are not read/i, 'Ducts are not checked against the steel walls. Only plumbing is.'],
@@ -761,7 +765,17 @@ function loadBadge(load) {
   return { tone: 'stop', badge: 'Could not load. Tap to try again.', note: '' };
 }
 
-export function quantitiesCard({ load, reading, now }) {
+/**
+ * `takeoff`: the counts behind the workbook, { load, data: { checked, not_checked } } from
+ * GET .../takeoff-summary. The badge says what the list HOLDS: the green "Ready" is for
+ * checked items only. The downloads stay open either way, because the list of what could not
+ * be checked is itself useful.
+ */
+function itemWords(n) {
+  return `${n} ${n === 1 ? 'item' : 'items'}`;
+}
+
+export function quantitiesCard({ load, reading, now, takeoff }) {
   if (load !== 'ok') {
     const b = loadBadge(load);
     // The status could not be read, but the workbook may still be there: leave the download open.
@@ -775,7 +789,34 @@ export function quantitiesCard({ load, reading, now }) {
       : { tone: 'idle', badge: NOT_READ_BADGE, note: '', canOpen: false };
   }
   const when = shortDate(r.updatedAt, now);
-  return { tone: 'ready', badge: 'Ready', note: when ? `Updated ${when}` : '', canOpen: true };
+  const note = when ? `Updated ${when}` : '';
+  const t = takeoff || { load: 'unavailable', data: null };
+  if (t.load === 'loading') return { tone: 'wait', badge: 'Counting what was checked...', note, canOpen: true };
+  const d = t.load === 'ok' && t.data && typeof t.data === 'object' ? t.data : null;
+  const checked = d ? Math.max(0, Math.floor(Number(d.checked) || 0)) : null;
+  const left = d ? Math.max(0, Math.floor(Number(d.not_checked) || 0)) : null;
+  if (checked === null) {
+    // The counts could not be had: say only what is known. Nothing here is promised as checked.
+    return { tone: 'idle', badge: 'The list can be downloaded. It shows each item and whether it was checked.', note, canOpen: true };
+  }
+  if (checked === 0) {
+    return { tone: 'warn', canOpen: true, note,
+             badge: left === 0 ? 'Nothing could be counted from the drawings yet.'
+               : 'Nothing could be checked yet. The list shows each item and why.' };
+  }
+  if (left === 0) return { tone: 'ready', badge: `Ready: ${itemWords(checked)} checked`, note, canOpen: true };
+  return { tone: 'warn', badge: `Ready: ${itemWords(checked)} checked, ${left} could not be checked`, note, canOpen: true };
+}
+
+/**
+ * The tone of the "Drawings read on ..." pill in the header: the green check is for a reading that gave
+ * something usable (a checked list, a 3D building or a finished problem check). The date is true either
+ * way; a reading that gave nothing usable is a neutral note, never the success green.
+ */
+export function readingTone({ quantities, model, problems }) {
+  const usable = (c) => !!(c && c.canOpen && (c.tone === 'ready' || c.tone === 'none' || c.tone === 'warn')
+    && !/^Nothing could be/.test(c.badge || '') && !/^The list can be downloaded/.test(c.badge || ''));
+  return usable(quantities) || usable(model) || usable(problems) ? 'ready' : 'info';
 }
 
 export function modelCard({ load, model, now }) {

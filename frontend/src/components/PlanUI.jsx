@@ -29,11 +29,14 @@ export function PlanButton({
   const { colors, isDark } = useTheme();
   const off = !!disabled;
   const filled = variant === 'primary' && !off;
+  // A secondary button is the app's own glass button (the GlassButton secondary): the raised navy fill and its rim,
+  // not the gold at 20 percent, which on navy is a muddy olive.
   const bg = filled ? colors.primary
     : variant === 'plain' ? 'transparent'
       : selected ? withAlpha(colors.primary, isDark ? 0.30 : 0.18)
-        : withAlpha(colors.primary, off ? 0.06 : (isDark ? 0.2 : 0.14));
-  const fg = filled ? colors.onPrimary : off ? colors.text.muted : colors.primary;
+        : off ? colors.glass.background : colors.glass.backgroundHover;
+  const rim = filled || variant === 'plain' ? null : { borderWidth: 1, borderColor: off ? colors.border.subtle : colors.glass.border };
+  const fg = filled ? colors.onPrimary : off ? colors.text.muted : (variant === 'plain' ? colors.primary : colors.text.primary);
   const lift = filled ? (isDark ? { boxShadow: '0 4px 14px rgba(0, 0, 0, 0.35)' } : { boxShadow: '0 4px 14px rgba(36, 55, 70, 0.28)' }) : null;
   return (
     <Pressable
@@ -44,8 +47,8 @@ export function PlanButton({
       accessibilityLabel={hint || title}
       accessibilityState={{ disabled: off || !!busy, busy: !!busy, selected: !!selected }}
       style={({ pressed, hovered }) => [
-        styles.btn, big && styles.btnBig, grow && styles.grow, { backgroundColor: bg }, lift,
-        hovered && !off && !filled ? { backgroundColor: withAlpha(colors.primary, isDark ? 0.24 : 0.16) } : null,
+        styles.btn, big && styles.btnBig, grow && styles.grow, { backgroundColor: bg }, rim, lift,
+        hovered && !off && !filled ? (variant === 'plain' ? { backgroundColor: withAlpha(colors.primary, isDark ? 0.16 : 0.1) } : { borderColor: colors.glass.borderHover }) : null,
         pressed && !off ? { opacity: 0.82, transform: [{ scale: 0.985 }] } : null,
         style,
       ]}
@@ -68,15 +71,19 @@ export function StatusPill({ tone, children, busy, style }) {
   const wash = useWash();
   const good = tone === 'ready' || tone === 'none';
   const caution = tone === 'warn' || tone === 'stop';
-  const bg = good ? colors.status.successBg : caution ? colors.status.warningBg : wash;
+  // The app's own notice look (SiteReadinessNotice): a tinted rim and a light tint of the same hue, so it reads on the navy
+  // card instead of going olive. A rounded rectangle, with the icon on the first line of the words.
+  const tint = good ? colors.status.success : caution ? colors.state.attention : null;
+  const frame = tint ? { backgroundColor: withAlpha(tint, 0.12), borderColor: withAlpha(tint, 0.45) }
+    : { backgroundColor: wash, borderColor: colors.border.subtle };
   const icon = busy || tone === 'wait' ? <ActivityIndicator size="small" color={colors.text.secondary} />
-    : good ? <CheckCircle2 size={20} color={colors.status.success} />
-      : caution ? <AlertTriangle size={20} color={colors.state.attention} />
-        : tone === 'idle' ? <Clock size={20} color={colors.text.secondary} />
-          : <Info size={20} color={colors.text.secondary} />;
+    : good ? <CheckCircle2 size={22} color={colors.status.success} />
+      : caution ? <AlertTriangle size={22} color={colors.state.attention} />
+        : tone === 'idle' ? <Clock size={22} color={colors.text.secondary} />
+          : <Info size={22} color={colors.text.secondary} />;
   return (
-    <View style={[styles.pill, { backgroundColor: bg }, style]}>
-      {icon}
+    <View style={[styles.pill, frame, style]}>
+      <View style={styles.pillIcon}>{icon}</View>
       <Text style={[styles.pillText, { color: colors.text.primary }]}>{children}</Text>
     </View>
   );
@@ -148,10 +155,11 @@ const styles = StyleSheet.create({
   btnText: { fontSize: 17, fontWeight: '700', textAlign: 'center' },
   btnTextBig: { fontSize: 20, fontWeight: '800' },
   pill: {
-    flexDirection: 'row', alignItems: 'center', gap: spacing.sm, alignSelf: 'flex-start', flexShrink: 1,
-    minHeight: 40, paddingHorizontal: spacing.md - 2, paddingVertical: spacing.xs + 2, borderRadius: 999,
+    flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, alignSelf: 'flex-start', flexShrink: 1,
+    minHeight: 40, paddingHorizontal: spacing.md - 2, paddingVertical: spacing.sm, borderRadius: 12, borderWidth: 1,
   },
-  pillText: { fontSize: 16, lineHeight: 22, fontWeight: '700', flexShrink: 1 },
+  pillIcon: { height: 24, justifyContent: 'center' },
+  pillText: { fontSize: 16, lineHeight: 24, fontWeight: '700', flexShrink: 1 },
   segTrack: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, padding: 5, borderRadius: 18 },
   seg: { minHeight: 48, paddingHorizontal: spacing.md, borderRadius: 13, alignItems: 'center', justifyContent: 'center', flexGrow: 1 },
   segText: { fontSize: 16, fontWeight: '700', textAlign: 'center' },

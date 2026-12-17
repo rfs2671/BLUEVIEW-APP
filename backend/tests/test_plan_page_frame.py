@@ -120,5 +120,58 @@ class ASeriesWithNoMechanicalSeries(unittest.TestCase):
         self.assertFalse(got.get("arch_only"))
 
 
+class TheFrameShiftSitsOnTopOfTheWordsCache(unittest.TestCase):
+    """The process-wide words cache holds the RAW pdfplumber words; each PlanPage shifts its own copy."""
+
+    def setUp(self):
+        from lib import plan_page as pp
+        self.pp = pp
+        pp._WORDS.clear()
+        self.calls = 0
+        real = pp._word_boxes_by_direction
+
+        def counted(page):
+            self.calls += 1
+            return real(page)
+        pp._word_boxes_by_direction = counted
+        self.addCleanup(lambda: setattr(pp, "_word_boxes_by_direction", real))
+        self.addCleanup(pp._WORDS.clear)
+        d = tempfile.mkdtemp()
+        self.off, self.flat = str(Path(d) / "off.pdf"), str(Path(d) / "flat.pdf")
+        make_pdf(self.off, (-300, -600, 300, -200))
+        make_pdf(self.flat, (0, 0, 600, 400), words=[(t, x + 300, y + 400) for t, x, y in WORDS])
+
+    def test_a_second_read_is_a_cache_hit_and_gives_the_same_shifted_words(self):
+        a, b = self.pp.PlanPage(self.off, 1), self.pp.PlanPage(self.off, 1)
+        wa, wb = a.directed_word_boxes, b.directed_word_boxes
+        self.assertEqual(self.calls, 1)                       # the second page never parsed the file
+        self.assertEqual(wa, wb)
+        self.assertEqual(a.frame_shift, (300.0, -600.0))
+        self.assertEqual(b.frame_shift, (300.0, -600.0))      # shifted once, not twice
+        self.assertTrue(all(0 <= w[1] <= 600 for w in wb))
+
+    def test_the_cache_keeps_the_raw_words_and_is_never_mutated(self):
+        pg = self.pp.PlanPage(self.off, 1)
+        pg.directed_word_boxes
+        held = self.pp._WORDS.get(self.pp._words_key(self.off, 1))
+        self.assertLess(min(w[1] for w in held), 0)           # text-layer frame, not shifted
+        snapshot = list(held)
+        self.pp.PlanPage(self.off, 1).directed_word_boxes
+        self.assertEqual(held, snapshot)
+        self.assertIsNot(pg.directed_word_boxes, held)
+
+    def test_an_unshifted_page_then_an_offset_page_each_get_their_own_frame(self):
+        flat = self.pp.PlanPage(self.flat, 1)
+        flat.directed_word_boxes
+        off = self.pp.PlanPage(self.off, 1)
+        off.directed_word_boxes
+        flat2 = self.pp.PlanPage(self.flat, 1)
+        flat2.directed_word_boxes
+        self.assertIsNone(flat.frame_shift)
+        self.assertEqual(off.frame_shift, (300.0, -600.0))
+        self.assertIsNone(flat2.frame_shift)                  # a hit on the unshifted page stays unshifted
+        self.assertEqual(self.calls, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
