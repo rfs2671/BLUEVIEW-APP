@@ -145,6 +145,41 @@ def _runs(cs: Sequence[float], lo: float, hi: float) -> List[List[float]]:
     return out
 
 
+#: one drawn edge can be stored as several strokes end to end (Baily AR p15: a tread edge cut where the "STAIRS 69SF"
+#: label sits, five pieces that touch). Strokes on one line (within 0.3 pt) that touch or overlap (gap at most this
+#: many points - a drawn gap wider than that is a real gap) are ONE edge. Two edges on different lines never join.
+PIECE_GAP_PT = 0.6
+PIECE_ACROSS_PT = 0.15
+
+
+def _join_pieces(items: Sequence[tuple], min_len: float) -> List[tuple]:
+    """(c, a, b, layer) strokes -> the same with the SHORT ones (under `min_len`, a tread's shortest length) that lie on
+    one line and touch joined into one stroke. A stroke already a tread long is never joined to anything: a tread
+    line that meets a wall or a landing line on the same row of ink stays the tread line it was."""
+    out: List[tuple] = [it for it in items if it[2] - it[1] >= min_len]
+    short = [it for it in items if it[2] - it[1] < min_len]
+    # strokes of one line share their cross coordinate: a cluster is anchored on its first member (no chaining of
+    # near-equal coordinates into a long cluster of different lines)
+    order = sorted(short, key=lambda it: it[0])
+    clusters: List[List[tuple]] = []
+    for it in order:
+        if clusters and it[0] - clusters[-1][0][0] <= PIECE_ACROSS_PT:
+            clusters[-1].append(it)
+        else:
+            clusters.append([it])
+    for grp in clusters:
+        pieces = sorted(grp, key=lambda it: it[1])
+        cur = pieces[0]
+        for it in pieces[1:]:
+            if it[1] <= cur[2] + PIECE_GAP_PT:
+                cur = (cur[0], cur[1], max(cur[2], it[2]), cur[3] or it[3])
+            else:
+                out.append(cur)
+                cur = it
+        out.append(cur)
+    return out
+
+
 def find_flights(segs: Sequence[Seg], ppi: float, layers: Optional[Sequence[str]] = None) -> List[dict]:
     """Every flight in `segs` (line segments, display points) at `ppi` points per real inch.
 
@@ -163,10 +198,11 @@ def find_flights(segs: Sequence[Seg], ppi: float, layers: Optional[Sequence[str]
             lay = layers[k] if layers is not None else ""
             if lay and PATTERN_LAYER.search(lay):
                 continue
-            if axis == "h" and abs(y1 - y0) <= STRAIGHT_PT and lo_l <= abs(x1 - x0) <= hi_l:
+            if axis == "h" and abs(y1 - y0) <= STRAIGHT_PT:
                 items.append(((y0 + y1) / 2.0, min(x0, x1), max(x0, x1), lay))
-            elif axis == "v" and abs(x1 - x0) <= STRAIGHT_PT and lo_l <= abs(y1 - y0) <= hi_l:
+            elif axis == "v" and abs(x1 - x0) <= STRAIGHT_PT:
                 items.append(((x0 + x1) / 2.0, min(y0, y1), max(y0, y1), lay))
+        items = [it for it in _join_pieces(items, lo_l) if lo_l <= it[2] - it[1] <= hi_l]
         if len(items) < MIN_LINES:
             continue
         # the tread lines of a flight end on two common lines: one cluster per (start, end)
@@ -358,8 +394,138 @@ def _rect_gap(a: Rect, b: Rect) -> float:
     return math.hypot(dx, dy)
 
 
+#: THE PRINTED WIDTH. A drawn tread LINE stops short of the walls or rails on each side (Baily AR p15, 3/16" scale: the
+#: lines measure 32.5 in where the plan prints 3'-0" between the wall faces, and a filled tread polygon behind them runs
+#: the full 36.0 in). So the measured length of the lines is the length of the INK, not the width of the stair. Where a
+#: dimension string printed beside the flight, running along its tread lines, states the width, it is compared:
+#:   the printed width is 0.97 to 1.15 times the drawn lines  -> the lines stop short of the sides; the outline is the
+#:                                                              printed width, centred on the lines, and the row says so
+#:   no printed width within that window                       -> the stair is REFUSED (which number is its width is
+#:                                                              not read); nothing is drawn or counted for it
+#: A flight with no tread-parallel dimension printed inside it keeps the drawn length, said as drawn.
+PRINTED_WIDTH_WINDOW = (0.97, 1.15)
+PRINTED_WIDTH_REACH_FT = 1.0
+
+
+def printed_widths(flight: dict, boxes: Sequence[tuple], ppi: float) -> List[float]:
+    """Inches of every dimension string inside the flight's rectangle (and PRINTED_WIDTH_REACH_FT beyond it) that
+    runs ALONG the tread lines - the strings that state how long a tread is - and is a plausible stair width."""
+    from lib import plan_scale
+    r = flight["rect"]
+    reach = PRINTED_WIDTH_REACH_FT * 12.0 * ppi
+    along = ("ttb", "btt") if flight["axis"] == "v" else ("ltr", "rtl")
+    out: List[float] = []
+    for i, _txt, inches in plan_scale.dimension_words(boxes):
+        t, x0, y0, x1, y1, d = boxes[i][:6]
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        if d not in along:
+            continue
+        if not (r[0] - reach <= cx <= r[2] + reach and r[1] - reach <= cy <= r[3] + reach):
+            continue
+        if TREAD_LEN_IN[0] <= inches <= TREAD_LEN_IN[1]:
+            out.append(float(inches))
+    return sorted(set(out))
+
+
+#: FILLED TREADS. A plan that fills each tread (Revit's tread polygons) draws the polygon the full clear width, wall face
+#: to wall face, behind a tread line that stops short. A flight's filled width is read only where at least half its tread
+#: cells (and three) each hold ONE filled rectangle that is one pitch wide (within 0.8 pt + 5%), covers the tread line's
+#: ends, and agrees with the others on both ends within FILL_AGREE_PT.
+FILL_AGREE_PT = 0.5
+FILL_MIN_CELLS = 3
+
+
+def filled_extent(flight: dict, fills: Sequence[Rect], ppi: float) -> Optional[Tuple[float, float]]:
+    """(start, end) along the tread lines of the filled treads behind `flight`, or None when they are not there or do
+    not agree. `fills` are the page's filled rectangles (x0, y0, x1, y1)."""
+    lines = flight.get("lines") or []
+    if len(lines) < 2 or not fills:
+        return None
+    v = flight["axis"] == "v"
+    cs = [ln[0] if v else ln[1] for ln in lines]
+    a0, b0 = (lines[0][1], lines[0][3]) if v else (lines[0][0], lines[0][2])
+    pitch = float(np.median(np.diff(cs)))
+    ext: List[Tuple[float, float]] = []
+    for c0, c1 in zip(cs, cs[1:]):
+        hits = []
+        for f in fills:
+            f_lo, f_hi = (f[0], f[2]) if v else (f[1], f[3])          # across the lines
+            t_lo, t_hi = (f[1], f[3]) if v else (f[0], f[2])          # along the lines
+            if f_lo < c0 - 0.8 or f_hi > c1 + 0.8 or (f_hi - f_lo) < 0.8 * pitch:
+                continue
+            if t_lo <= a0 + 0.3 and t_hi >= b0 - 0.3:
+                hits.append((t_lo, t_hi))
+        if len(hits) == 1:
+            ext.append(hits[0])
+    if len(ext) < max(FILL_MIN_CELLS, (len(cs) - 1 + 1) // 2):
+        return None
+    lo, hi = float(np.median([e[0] for e in ext])), float(np.median([e[1] for e in ext]))
+    if sum(1 for e in ext if abs(e[0] - lo) <= FILL_AGREE_PT and abs(e[1] - hi) <= FILL_AGREE_PT) < len(ext) * 0.8:
+        return None
+    return lo, hi
+
+
+def _set_extent(flight: dict, lo: float, hi: float, ppi: float, basis: str) -> None:
+    r = list(flight["rect"])
+    if flight["axis"] == "v":
+        r[1], r[3] = lo, hi
+    else:
+        r[0], r[2] = lo, hi
+    flight["rect"] = tuple(float(x) for x in r)
+    flight["len_in"] = round((hi - lo) / ppi, 1)
+    flight["width_basis"] = basis
+
+
+def apply_printed_width(flight: dict, boxes: Sequence[tuple], ppi: float,
+                        fills: Sequence[Rect] = ()) -> Optional[str]:
+    """Size `flight` by the clear width the plan shows, in place: the filled treads behind its lines, or the dimension
+    string printed along them, each only inside the window of the drawn lines. None when it is fine (or nothing shows
+    a width); else the reason the stair is refused. Adds drawn_len_in always, and printed_len_in / filled_len_in when
+    found. Where both exist they must agree within 3%, or the stair is refused with both numbers."""
+    flight["drawn_len_in"] = flight["len_in"]
+    drawn = float(flight["len_in"])
+    lo_w, hi_w = PRINTED_WIDTH_WINDOW
+    cands = printed_widths(flight, boxes, ppi)
+    fe = filled_extent(flight, fills, ppi)
+    fill_in = None
+    if fe is not None:
+        fill_in = (fe[1] - fe[0]) / ppi
+        flight["filled_len_in"] = round(fill_in, 1)
+        if not lo_w <= fill_in / drawn <= hi_w:
+            return (f"the tread lines measure {drawn:g} in long but the filled treads behind them measure "
+                    f"{fill_in:.1f} in: which is the stair's width is not read, so the stair is not drawn")
+    printed = None
+    if cands:
+        fits = [c for c in cands if lo_w <= c / drawn <= hi_w]
+        if not fits:
+            said = ", ".join(f"{c:g} in" for c in cands)
+            return (f"the tread lines measure {drawn:g} in long but the plan prints {said} along them: which is the "
+                    f"stair's width is not read, so the stair is not drawn")
+        printed = min(fits, key=lambda c: abs(c - drawn))
+        flight["printed_len_in"] = printed
+    if printed is not None and fill_in is not None and abs(printed - fill_in) > 0.03 * printed:
+        return (f"the plan prints {printed:g} in along the tread lines but the filled treads measure {fill_in:.1f} in: "
+                f"which is the stair's width is not read, so the stair is not drawn")
+    if fe is not None:
+        if fe[1] - fe[0] > (drawn * ppi) * 1.01:
+            _set_extent(flight, fe[0], fe[1], ppi, "printed, agrees with the filled treads" if printed is not None
+                        else "drawn_treads_filled")
+        else:
+            flight["width_basis"] = "drawn, agrees with the filled treads"
+    elif printed is not None:
+        if printed > drawn * 1.01:
+            a0, a1 = (flight["rect"][1], flight["rect"][3]) if flight["axis"] == "v" else (flight["rect"][0], flight["rect"][2])
+            grow = (printed * ppi - (a1 - a0)) / 2.0
+            _set_extent(flight, a0 - grow, a1 + grow, ppi, "printed")
+            flight["len_in"] = round(printed, 1)
+        else:
+            flight["width_basis"] = "drawn, agrees with the printed width"
+    return None
+
+
 def read_stairs(segs: Sequence[Seg], boxes: Sequence[tuple], ppi: float,
-                layers: Optional[Sequence[str]] = None, arrows: Optional[Sequence[tuple]] = None) -> Dict[str, Any]:
+                layers: Optional[Sequence[str]] = None, arrows: Optional[Sequence[tuple]] = None,
+                fills: Sequence[Rect] = ()) -> Dict[str, Any]:
     """The stairs on one viewport's ink: {"stairs": [...], "refused": [...], "patterns": n}.
 
     `segs` line segments (display points), `boxes` word boxes, `ppi` points per real inch (the viewport's verified
@@ -408,6 +574,14 @@ def read_stairs(segs: Sequence[Seg], boxes: Sequence[tuple], ppi: float,
             out["patterns"] += 1
             continue
         fl = [flights[i] for i in ids]
+        bad = [w for w in (apply_printed_width(f, boxes, ppi, fills) for f in fl) if w]
+        if bad:
+            for _i, kind, lb in owned:
+                claimed_labels.add((kind, lb["text"], round(lb["x"]), round(lb["y"])))
+            lb0 = owned[0][2]
+            out["refused"].append({"kind": "width", "label": lb0["text"], "at": [round(lb0["x"], 1), round(lb0["y"], 1)],
+                                   "why": bad[0]})
+            continue
         xs = [v for f in fl for v in (f["rect"][0], f["rect"][2])]
         ys = [v for f in fl for v in (f["rect"][1], f["rect"][3])]
         stair = {"flights": fl, "bbox": [min(xs), min(ys), max(xs), max(ys)],
@@ -495,6 +669,21 @@ def page_segments(drawings: Iterable[dict], box: Optional[Rect] = None) -> Tuple
     return segs, lays
 
 
+def page_fills(drawings: Iterable[dict], box: Optional[Rect] = None) -> List[Rect]:
+    """(Needs a drawing's `filled` flag, which lib.plan_page sets.) The bounding rectangle of every FILLED drawing inside `box` that is small enough to be a tread (no side over
+    12 ft at any scale a plan is drawn: 400 pt) - floors, hatches and backgrounds are far larger or not filled."""
+    out: List[Rect] = []
+    for d in drawings:
+        if not d.get("filled"):
+            continue
+        x0, y0, x1, y1 = d["rect"]
+        if box is not None and (x1 < box[0] or x0 > box[2] or y1 < box[1] or y0 > box[3]):
+            continue
+        if x1 - x0 <= 400.0 and y1 - y0 <= 400.0:
+            out.append((float(x0), float(y0), float(x1), float(y1)))
+    return out
+
+
 class _FramedPage:
     """A page whose WORD boxes are moved into the frame its DRAWINGS are in.
 
@@ -576,7 +765,9 @@ def read_page(page, scale_sheet=None) -> Dict[str, Any]:
                                           " - a stair's tread spacing is a length, so none is read"})
             continue
         segs, lays = page_segments(drawings, bx)
-        got = read_stairs(segs, in_vp_words, ppi, lays, [a for a in arrows if bx[0] <= a[0] <= bx[2] and bx[1] <= a[1] <= bx[3]])
+        fills = page_fills(drawings, bx)
+        got = read_stairs(segs, in_vp_words, ppi, lays, [a for a in arrows if bx[0] <= a[0] <= bx[2] and bx[1] <= a[1] <= bx[3]],
+                          fills)
         for s in got["stairs"]:
             s["viewport"] = v.title
             s["scale_text"] = v.scale_text
@@ -611,6 +802,13 @@ def evidence_of(s: dict) -> List[str]:
     for f in s["flights"]:
         ev.append(f"{f['n']} tread lines, {f['spacing_in']:g} in apart, {f['len_in']:g} in long, in one run "
                   f"({'horizontal' if f['axis'] == 'h' else 'vertical'} lines)")
+        if f.get("width_basis") == "printed":
+            ev.append(f"the tread lines are {f['drawn_len_in']:g} in long and stop short of the sides; the plan prints "
+                      f"{f['printed_len_in']:g} in along them, which is the width used")
+        elif f.get("width_basis") in ("drawn_treads_filled", "printed, agrees with the filled treads"):
+            ev.append(f"the tread lines are {f['drawn_len_in']:g} in long and stop short of the sides; the filled treads "
+                      f"behind them measure {f['filled_len_in']:g} in, which is the width used"
+                      + (f" (the plan prints {f['printed_len_in']:g} in)" if f.get("printed_len_in") else ""))
     for lb in s["directions"]:
         ev.append(f"label {lb['text']}" + (f" {lb['risers']}" if lb.get("risers") else "")
                   + (" with an arrowhead beside it" if lb.get("arrow") else ""))
@@ -661,7 +859,11 @@ def stair_rows(result: Dict[str, Any], page: Dict[str, Any], *, track: Optional[
                        outline=[rect_polygon(tuple(f["rect"])) for f in s["flights"]],
                        bbox=[round(v, 2) for v in s["bbox"]],
                        flights=[{"axis": f["axis"], "rect": [round(v, 2) for v in f["rect"]], "n_lines": f["n"],
-                                 "spacing_in": f["spacing_in"], "len_in": f["len_in"]} for f in s["flights"]],
+                                 "spacing_in": f["spacing_in"], "len_in": f["len_in"],
+                                 "drawn_len_in": f.get("drawn_len_in", f["len_in"]),
+                                 "printed_len_in": f.get("printed_len_in"),
+                                 "filled_len_in": f.get("filled_len_in"),
+                                 "width_basis": f.get("width_basis", "drawn")} for f in s["flights"]],
                        tread_lines=len(tread_lines), treads=tread_lines,
                        labels=[{k: lb.get(k) for k in ("text", "direction", "risers", "arrow", "x", "y", "distance_ft")}
                                for lb in s.get("directions") or []] + [
