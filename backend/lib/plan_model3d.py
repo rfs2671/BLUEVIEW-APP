@@ -795,6 +795,11 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # areas ----------------------------------------------------------------
     for a in areas:
         box = (a.get("payload") or {}).get("printed_box")
+        if "Light & Air table" in ((a.get("payload") or {}).get("stated_by") or ()):
+            # a figure read from the apartment table: its box is the table row, not the room - never drawn there
+            refused.add("area", _rid(a), _sheet_of(a), _level_of(a),
+                        "the figure is printed in the apartment table, which has no position in the room: not drawn", "area")
+            continue
         if not box:
             refused.add("area", _rid(a), _sheet_of(a), _level_of(a),
                         "the sheet prints no area for it: there is no label position", "area")
