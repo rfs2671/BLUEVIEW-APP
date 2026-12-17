@@ -68954,16 +68954,32 @@ async def _write_opening_schedules(project_id: str, schedules: List[dict]) -> in
     return len(keep)
 
 
-async def _opening_schedules_for_questions(pid: str, page_ids: List[str]) -> List[dict]:
+async def _opening_schedules_for_questions(pid: str, page_ids: List[str],
+                                           failures: Optional[List[str]] = None) -> List[dict]:
     """_opening_schedules, plus the schedules the last pass read off their
     sheets (_write_opening_schedules): what the count gate and the takeoff
     build the door and window families from, so they are the families the
     pass counted against. The pass itself reads them afresh and does not use
-    this."""
+    this.
+
+    A FAILED READ OF THE PASS'S SCHEDULES never costs the caller its other
+    evidence. With `failures` given, the failure is logged (repr, never str
+    alone: a ReadTimeout stringifies to nothing), appended to it, and the
+    stored schedules alone are returned - the caller says so
+    (_glyph_evidence: set health opening_schedules_unread, which the takeoff
+    lists as a refused Doors & windows line). Without it the failure raises,
+    as plan_count_families' failed reads do (ruling 83)."""
     from lib import plan_openings as _openings
     stored = await _opening_schedules(pid, page_ids)
-    read = await db[_openings.SCHEDULE_COLLECTION].find(
-        {"project_id": pid}, {"_id": 0, "project_id": 0, "created_at": 0}).to_list(50)
+    try:
+        read = await db[_openings.SCHEDULE_COLLECTION].find(
+            {"project_id": pid}, {"_id": 0, "project_id": 0, "created_at": 0}).to_list(50)
+    except Exception as e:
+        logger.warning("pass-read door and window schedules unreadable for %s: %r", pid, e)
+        if failures is None:
+            raise
+        failures.append(repr(e))
+        read = []
     return stored + read
 
 
@@ -73815,7 +73831,9 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     # DOORS AND WINDOWS (lib.plan_openings): their schedules' families, wanted
     # the same way; censused apart (scope OPENING), never mixed with the above.
     from lib import plan_openings as _openings
-    ofams_all = _openings.families(await _opening_schedules_for_questions(pid, page_ids))
+    opening_read_failed: List[str] = []
+    ofams_all = _openings.families(
+        await _opening_schedules_for_questions(pid, page_ids, opening_read_failed))
     owant = ({n: f.get("tags") or [] for n, f in ofams_all.items()} if everything else
              plan_search.opening_families_for(
                  subject, {n: f.get("tags") or [] for n, f in ofams_all.items()}))
@@ -73839,6 +73857,14 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     from lib import plan_set_health as _health
     health = [dict(h, record_type="set_health") for h in
               _health.unreconciled(fams) + _health.unreconciled(ofams_all)]
+    if opening_read_failed:
+        # NEVER SILENT: the doors and windows the pass counted against a schedule it read
+        # off a sheet cannot be named without it - they are refused, with the reason
+        health.append({"kind": "opening_schedules_unread", "subject": "door and window schedules",
+                       "sheet": "", "record_type": "set_health",
+                       "detail": "the pass's schedule reading could not be read "
+                                 f"({opening_read_failed[0]}): doors and windows counted against a "
+                                 "schedule read off its sheet are not stated"})
     try:
         stored = await db[_health.COLLECTION].find({"project_id": pid}, {"_id": 0}).to_list(2000)
         # no item at all: no pass has assessed the set - said, never read as clean
@@ -73863,8 +73889,9 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     if not want and not owant:
         unrec = plan_search.unreconciled_families_for(
             subject, [h["subject"] for h in health if h["kind"] == _health.FAMILY_NOT_RECONCILED])
-        return [h for h in health if h["kind"] == _health.FAMILY_NOT_RECONCILED
-                and h["subject"] in unrec]
+        return [h for h in health if (h["kind"] == _health.FAMILY_NOT_RECONCILED
+                                      and h["subject"] in unrec)
+                or h["kind"] == "opening_schedules_unread"]
     proj = {"_id": 0, "embedding": 0}
     # A CENSUS PER DRAWING TRACK (ruling 2026-10-24): each track's rows are
     # checked against the database on their own. Rows written before

@@ -491,6 +491,17 @@ _TAG_COUNT_REFUSED = "tag_count_refused"
 _TAG_NOT_PROVEN = "schedule_tag_not_proven"
 
 
+def _unread_schedule_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
+    """The pass's own reading of a door and window schedule could not be read
+    (server._glyph_evidence): one refused Doors & windows line, never silence."""
+    for h in records:
+        if h.get("record_type") == "set_health" and h.get("kind") == "opening_schedules_unread":
+            ctx.refused.append(Line(DOORS_WINDOWS, "Door and window schedules", "(all)", BUILDING,
+                                    "", None, "ea", S._FILED_LABEL, "", "", "", "",
+                                    str(h.get("detail") or "")))
+            return
+
+
 def _ambiguous_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
     """A tag two door or window schedules both list is counted in neither
     (plan_openings.families, set health tag_in_two_schedules): one refused line
@@ -735,6 +746,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
                     sets=len(ob.tracks), trade_of=lambda f: DOORS_WINDOWS)
     _opening_health_lines(ctx, records, ob)
     _ambiguous_lines(ctx, records, ob)
+    _unread_schedule_lines(ctx, records)
     _unreconciled_lines(ctx, records)
     if area_rows:
         actx = _Ctx(list(area_rows), sources, ctx.src_list, ctx.out, ctx.refused)

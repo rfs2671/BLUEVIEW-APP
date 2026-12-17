@@ -46,8 +46,6 @@ READ = [
     {"name": WINDOW, "columns": [], "rows": [], "tier": "text_layer", "sheet_number": "A-402.00",
      "form": "panels_text", "marks": ["W1"], "qty": {}, "shapes": {}, "read_from": ["A-402.00"]},
 ]
-D.TAGS[DOOR] = ["D1", "F2", "G2", "F4"]
-D.TAGS[WINDOW] = ["W1"]
 
 
 def _world_rows(refused_sheet=True):
@@ -190,6 +188,59 @@ class ATagTwoSchedulesListIsRefusedNotAbsent(unittest.TestCase):
         g9 = [(ln.item, ln.reason) for ln in _dw(TX.build(ev, [], {}).refused) if ln.tag == "G9"]
         self.assertEqual(sorted(i for i, _r in g9), [DOOR, "INTERIOR DOORS SCHEDULE"])
         self.assertTrue(all("counted in none" in r for _i, r in g9))
+
+
+class AFailedReadOfThePassSchedulesLosesNothingElse(unittest.TestCase):
+    """The new collection is unreadable: the other evidence stands, the failure
+    is logged with its repr, and the doors and windows are refused by name."""
+
+    def _broken(self):
+        db = AsyncFakeDB()
+        rows = _world_rows(False)
+        for r in rows:
+            db.plan_records.docs.append(dict(r, project_id=PID))
+        # the equipment's own evidence, so a lost-everything failure would show
+        db.plan_records.docs.append({"project_id": PID, "record_type": "schedule", "page_id": "pg-m",
+                                     "sheet_number": "M-101.00", "tier": "schedule_cell",
+                                     "payload": {"name": "FAN SCHEDULE",
+                                                 "columns": [{"header": "TAG", "role": "identifier"}],
+                                                 "rows": [["EF-1"]]}})
+        pages = sorted({r["page_id"] for r in rows} | {"pg-m"})
+        real = db[COLLECTION]
+
+        class Boom:
+            def find(self, *a, **k):
+                raise TimeoutError()
+        orig = type(db).__getitem__
+
+        def getitem(self, name):
+            return Boom() if name == COLLECTION else orig(self, name)
+
+        async def page_ids(_pid):
+            return pages
+        return db, real, getitem, page_ids
+
+    def test_the_other_evidence_stands_and_the_doors_are_refused_by_name(self):
+        db, _real, getitem, page_ids = self._broken()
+        with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids), \
+                patch.object(type(db), "__getitem__", getitem), \
+                self.assertLogs(server.logger, "WARNING") as logs:
+            ev = asyncio.run(server._glyph_evidence(PID, "", everything=True))
+        self.assertTrue(any("TimeoutError()" in m for m in logs.output), logs.output)
+        self.assertTrue([r for r in ev if r.get("record_type") == S.GLYPH_CENSUS
+                         and r.get("family") == "FAN SCHEDULE"], "the equipment evidence was lost")
+        t = TX.build(ev, [], {})
+        said = [ln for ln in _dw(t.refused) if ln.item == "Door and window schedules"]
+        self.assertEqual(len(said), 1)
+        self.assertIn("the pass's schedule reading could not be read", said[0].reason)
+        self.assertIn("TimeoutError()", said[0].reason)
+
+    def test_the_count_families_read_still_raises(self):
+        db, _real, getitem, page_ids = self._broken()
+        with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids), \
+                patch.object(type(db), "__getitem__", getitem):
+            with self.assertRaises(TimeoutError):
+                asyncio.run(server.plan_count_families(PID))
 
 
 class TheQuestionTimeFamiliesIncludeIt(unittest.TestCase):
