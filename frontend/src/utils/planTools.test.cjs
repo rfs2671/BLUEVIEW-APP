@@ -162,8 +162,8 @@ ok(sr.length <= 70 && sr.endsWith('\u2026') && !/\s\u2026$/.test(sr) && longWhy.
   'a long reason is cut at a word, at about 70 characters, ending with an ellipsis');
 ok(M.fullReason(longWhy) === longWhy && M.fullReason('Short one.') === '', 'the full text goes under Details only when the card line is cut');
 const mcLong = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)' }) });
-ok(!/\u2026|\.\.\./.test(mcLong.badge) && mcLong.badge.endsWith('3D building yet.') && /no section prints two named levels/.test(mcLong.detail),
-  'a card line is a whole sentence, never cut, and the server\'s own words are its detail');
+ok(!/\u2026|\.\.\./.test(mcLong.badge) && mcLong.badge.endsWith('3D building yet.') && mcLong.detail === '',
+  'a card line is a whole sentence, never cut; a reason it understands needs no engineer text behind it');
 ok(M.marginLine('Moving any wall 1 in would change 3 of the 24 items listed.') === '3 of these 24 depend on less than an inch. Check those on site.'
   && !/sensitivity|tolerance/i.test(M.marginLine('Sensitivity: tolerance 1 in')), 'the margin line, said plainly');
 ok(M.shortDate('2026-12-15T10:00:00Z', NOW) === 'Dec 15' && M.shortDate('2025-03-02T10:00:00Z', NOW) === 'Mar 2, 2025' && M.shortDate('x', NOW) === null, 'short dates');
@@ -356,7 +356,7 @@ ok(M.plain('post_co glyph pass stored 3 rows; clash list computed') === 'latest 
 ok(M.normalizeModel({ status: 'ready', reason: 'Owner\'s: no level marks are printed', tracks: [{ track: 'filed', url: '/a' }] }).note === 'Owner\'s: no level marks are printed',
   'a ready model keeps the "one set could not be built" reason');
 const mp = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'ready', made_at: '2026-12-05T10:00:00Z', reason: 'Owner\'s: no level marks are printed', tracks: [{ track: 'filed', url: '/a' }] }), now: NOW });
-ok(mp.canOpen && /^Updated Dec 5 One set of drawings could not be built\. The floor levels could not be found on the drawings/.test(mp.note) && /Owner/.test(mp.detail), 'a part-built model says so, plainly');
+ok(mp.canOpen && /^Updated Dec 5 One set of drawings could not be built\. The floor levels could not be found on the drawings/.test(mp.note) && mp.detail === '', 'a part-built model says so, plainly (no engineer text for a reason it understands)');
 
 // ── the one next step ────────────────────────────────────────────────────────
 ok(M.etaWords(1200) === 'about 20 minutes left' && M.etaWords(30) === 'less than a minute left' && M.etaWords(5400) === 'about 1 and a half hours left'
@@ -393,7 +393,7 @@ const sizes = [...screen.matchAll(/fontSize: (\d+)/g)].map((m) => Number(m[1]));
 ok(sizes.length > 10 && Math.min(...sizes) >= 16, `no text on the screen is under 16 points (smallest: ${Math.min(...sizes)})`);
 ok(/projectsAPI\.getById\(projectId\)/.test(screen) && /styles\.jobName/.test(screen) && /projectName/.test(screen), 'the job\'s name is at the top');
 // Without a file the buttons are flat and tinted (no longer dashed), and the reason is printed and read out with each.
-ok(/Ready after the drawings are read/.test(screen) && /disabled=\{!downloadsReady\}/.test(screen) && /`Download Excel\. \$\{downloadsWhy\}`/.test(screen), 'the downloads look off and say why until there is a file');
+ok(/Ready after the drawings are read/.test(read('src/utils/planTools.js')) && /downloadsWhyWords\(/.test(screen) && /disabled=\{!downloadsReady\}/.test(screen) && /`Download Excel\. \$\{downloadsWhy\}`/.test(screen), 'the downloads look off and say why until there is a file');
 ok(/accessibilityLabel="Back"[\s\S]{0,200}>Back</.test(screen), 'the back button has a word beside its arrow');
 ok(!/hitSlop=\{\d+\}[^>]*>\s*<[A-Z][A-Za-z]+ size=\{\d+\} color=\{[^}]*\} \/>\s*<\/Pressable>/.test(screen), 'no icon-only button');
 ok(!/\bphase:/.test(screen + read('src/utils/planTools.js')), 'no `phase:` key (a backend ratchet reads it)');
@@ -402,10 +402,10 @@ ok(!/\bphase:/.test(screen + read('src/utils/planTools.js')), 'no `phase:` key (
 // 1. A card says "Ready" only for what was checked. On Baily every takeoff line was refused.
 const sumOf = (o) => ({ load: 'ok', data: o });
 const qNone = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 0, not_checked: 236 }) });
-ok(/^Nothing could be checked yet\. The list shows each item and why\.$/.test(qNone.badge || '') && qNone.tone !== 'ready' && qNone.tone !== 'none' && qNone.canOpen === true,
+ok(/^Nothing could be counted from these drawings yet\./.test(qNone.badge || '') && qNone.tone !== 'ready' && qNone.tone !== 'none' && qNone.canOpen === true,
   'truth 1: nothing checked -> says so, not the green tone, and the downloads stay open');
 const qSome = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 12, not_checked: 40 }) });
-ok(qSome.badge === 'Ready: 12 items checked, 40 could not be checked' && qSome.canOpen === true, 'truth 1: some checked -> the counts, as numbers');
+ok(/^Only some items could be counted: 12 of 52\./.test(qSome.badge) && !/Ready/.test(qSome.badge) && qSome.canOpen === true, 'truth 1: some checked -> the counts, as numbers');
 const qAll = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 1, not_checked: 0 }) });
 ok(qAll.badge === 'Ready: 1 item checked' && qAll.tone === 'ready', 'truth 1: everything checked -> plain ready, singular');
 const qLoad = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'loading', data: null } });
@@ -426,7 +426,7 @@ ok(blamed.length === 0, `truth 2: no plain sentence blames the drawings for a ga
 // 3. The clash step that had nothing to compare.
 const BAILY_CLASH = 'the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with';
 const bc = M.plainReason(BAILY_CLASH);
-ok(/steel walls/.test(bc) && /nothing to check/.test(bc) && !/could not finish/.test(bc), 'truth 3: Baily\'s problem-check reason says what was missing');
+ok(/walls and braces/.test(bc) && !/no steel|steel walls/.test(bc) && /nothing to check/.test(bc) && !/could not finish/.test(bc), 'truth 3: Baily\'s problem-check reason says what was missing');
 const OTHER_CLASH = 'the last pass on 2026-12-10 could not compare plumbing with structure: ValueError: boom';
 ok(/could not be run/.test(M.plainReason(OTHER_CLASH)) && !/steel walls/.test(M.plainReason(OTHER_CLASH)), 'truth 3: any other failure of the check keeps a general sentence');
 ok(M.plainReasons(BAILY_CLASH).length === 1, 'truth 3: one sentence for it, not two');
@@ -446,6 +446,75 @@ ok(tn({ quantities: qNone, model: { canOpen: false }, problems: { canOpen: false
   && tn({ quantities: qSome, model: { canOpen: false }, problems: { canOpen: false } }) === 'ready'
   && tn({ quantities: qNone, model: { canOpen: true, tone: 'ready' }, problems: { canOpen: false } }) === 'ready',
   'truth 6: "Drawings read on" is green only when a list, a model or a problem check is usable');
+
+
+// ── UX pass (2026-12-17, Baily visual audit) ─────────────────────────────────
+// 1. First paint: nothing is "loaded" until the account and the real answers are known.
+ok(M.NOT_YET && M.settlePart(M.NOT_YET).loadState === 'loading' && M.settlePart(M.NOT_YET).data === null,
+  'ux 1: a loader that says NOT_YET (account not known) leaves the part LOADING, not "ok" with nothing');
+ok(M.settlePart({ a: 1 }).loadState === 'ok' && M.settlePart(null).loadState === 'ok', 'ux 1: a real answer settles the part');
+ok(M.startPart({ loadState: 'ok', data: null }).loadState === 'loading', 'ux 1: an "ok" with no data goes back to loading when a load starts');
+ok(M.startPart({ loadState: 'ok', data: { x: 1 } }).loadState === 'ok', 'ux 1: a real answer already showing is kept during a refresh');
+const hWait = M.readingHero({ load: 'ok', reading: M.describePlanReading(null), mayRun: true, online: true, known: false });
+ok(hWait.kind === 'checking' && hWait.button === null, 'ux 1: the read button never shows before the real reading state is known');
+ok(M.readingHero({ load: 'loading', reading: M.describePlanReading(null), mayRun: true, online: true }).button === null, 'ux 1: loading shows no button');
+ok(M.readingHero({ load: 'ok', reading: M.describePlanReading(null), mayRun: true, online: true, known: true }).button.label === 'Read the drawings',
+  'ux 1: once the state is known and nothing was read, the button is there');
+ok(M.modelCard({ load: 'ok', model: null }).tone === 'wait' && M.problemsCard({ load: 'ok', clash: null, set: null }).tone === 'wait'
+  && !/Could not load/.test(M.modelCard({ load: 'ok', model: null }).badge), 'ux 1: an "ok" with no answer is "Checking...", never "Could not load"');
+const scrU = read('app/projects/[id]/plan-tools.jsx');
+ok(!/allowed \? [^:]+ : null\)/.test(scrU) && (scrU.match(/: NOT_YET\)/g) || []).length === 5 && /known: readingPart\.data != null/.test(scrU),
+  'ux 1: the five loaders say NOT_YET before the account is known, and the hero is told whether the reading state is known');
+ok(/setPart\(startPart\)/.test(scrU) && /setPart\(settlePart\(data\)\)/.test(scrU), 'ux 1: usePart uses the pure start/settle rules');
+
+// 2. ConfirmDialog: both buttons shrink to fit and stay 44 high.
+const cd = read('src/components/ConfirmDialog.jsx');
+const btnStyle = cd.slice(cd.indexOf('  btn: {'), cd.indexOf('  btnCancel:'));
+ok(/flexBasis: 0/.test(btnStyle) && /minWidth: 0/.test(btnStyle) && !/minWidth: 100/.test(btnStyle) && /minHeight: 44/.test(btnStyle),
+  'ux 2: both dialog buttons share the row (flex, minWidth 0) and are at least 44 high');
+ok(/useWindowDimensions\(\)\.width < STACK_BELOW/.test(cd) && /column-reverse/.test(cd) && /STACK_BELOW = 5\d\d/.test(cd) && /btnStacked: \{[^}]*width: '100%'/.test(cd),
+  'ux 2: on a phone the dialog\'s buttons stack, full width, the main one on top');
+
+// 3. Quantities: plain words first, never "Ready" over a mostly-uncounted list, and the left-out list on screen.
+const bailyNow = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 15, not_checked: 556 }) });
+ok(/^Only some items could be counted: 15 of 571\./.test(bailyNow.badge) && !/Ready/.test(bailyNow.badge) && bailyNow.tone === 'warn',
+  'ux 3: 15 of 571 counted -> "Only some items could be counted", not "Ready"');
+const lo = M.leftOutList({ left_out: [
+  { trade: 'Doors and windows', what: 'no schedule line for the tag', count: 100 },
+  { trade: 'Room areas', what: 'no schedule line for the tag', count: 20 },
+  { trade: 'Walls', what: 'one clear wall height was not found', count: 5 }] }, 125);
+ok(lo.available && lo.groups.length === 2 && lo.groups[0].count === 120 && lo.groups[0].parts.length === 2 && lo.total === 125,
+  'ux 3: left-out lines are grouped by reason, biggest first, with the trades beside them');
+ok(!M.leftOutList({ checked: 1, not_checked: 3 }, 3).available && M.leftOutList({}, 3).total === 3, 'ux 3: without the list from the server the screen still knows how many');
+ok(qSome.leftOut && qSome.leftOut.total === 40 && /<LeftOut /.test(scrU) && /What was left out \(/.test(scrU),
+  'ux 3: the Quantities card carries the left-out list and the screen draws it');
+
+// 4. 3D / Problems after a finished reading.
+const BAILY_3D = 'no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)';
+const m4 = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: BAILY_3D }), finished: true });
+ok(/^Cannot be made from these drawings\./.test(m4.badge) && !/Not ready yet|yet\b/.test(m4.badge) && /add the drawing/.test(m4.badge) && m4.canOpen === false,
+  'ux 4: a finished reading with no level marks says it CANNOT be made from these drawings, and the one next step');
+ok(/^Not ready yet/.test(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: BAILY_3D }), finished: false }).badge),
+  'ux 4: before the reading finishes it stays "Not ready yet"');
+const BAILY_CLASH2 = 'the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with';
+const p4 = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: BAILY_CLASH2 }), set: null, finished: true });
+ok(/^Cannot be made from these drawings\. The structural drawings could not be read for walls and braces, so pipes cannot be checked against them\./.test(p4.badge)
+  && !/steel/i.test(p4.badge), 'ux 4: the clash card is true in general (no "no steel" claim) and says what to do');
+ok(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'a re-index is in progress' }), finished: true }).badge.startsWith('Not ready yet'),
+  'ux 4: a reason that waiting can fix stays "Not ready yet" even after a reading');
+ok(/finished/.test(scrU) && /modelCard\(\{[^}]*finished/.test(scrU) && /problemsCard\(\{[^}]*finished/.test(scrU), 'ux 4: the screen tells the cards the reading is finished');
+ok(/onPress=\{cardM\.canOpen \|\|/.test(scrU) && /onPress=\{cardP\.canOpen \|\|/.test(scrU), 'ux 4: a card that opens nothing is not tappable');
+
+// 5. Low items.
+ok(M.officeText(BAILY_CLASH2) === '' && M.officeText('RuntimeError: odd thing broke') === 'odd thing broke',
+  'ux 5: no exception name or step phrase behind "More detail" (understood reasons add nothing; others lose the exception name)');
+ok(!/RuntimeError|ValueError|step produced/.test(M.plainReasonRows([{ what: 'x', why: BAILY_CLASH2 }])[0].office), 'ux 5: a list row has no raw exception');
+ok(/officeText\(reading\.technical\)/.test(scrU), 'ux 5: the last-reading detail is cleaned too');
+ok(/Collapsible title=\{`What we could not check[\s\S]{0,200}<\/ResultTile>/.test(scrU) && !/afterTiles\}>/.test(scrU),
+  'ux 5: "What we could not check" sits inside the Problems card');
+ok(/backWord: \{[^}]*minWidth: 56/.test(scrU) && /backWord: \{[^}]*minHeight: 48/.test(scrU), 'ux 5: the Back word is at least 44 wide and high');
+ok(/could not be checked/.test(M.downloadsWhy({ online: true, load: 'failed' })) && !/Ready after/.test(M.downloadsWhy({ online: true, load: 'failed' }))
+  && !/Ready after/.test(M.downloadsWhy({ online: false, load: 'ok' })) && !/Ready after/.test(M.downloadsWhy({ online: true, load: 'loading' })), 'ux 5: when the check failed or you are offline, downloads do not say "Ready after the drawings are read"');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
