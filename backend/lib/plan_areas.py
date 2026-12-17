@@ -1129,7 +1129,7 @@ def stated_kind(r: Dict[str, Any]) -> Optional[str]:
     if sb == ["Light & Air table"]:
         return "table"
     if (not sb and p.get("computed_sf") is None and _figure(p.get("printed_sf"))
-            and re.search(r"room map|different frames", why)):
+            and re.search(r"room map|different frames|do not close into rooms|rooms on this plan were not outlined", why)):
         return "plan"            # the earlier reader's stated rows: a label with no room map to check it
     return None
 
