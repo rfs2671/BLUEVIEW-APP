@@ -603,20 +603,29 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
     short: Dict[str, int] = {}
     try:
         from lib import plan_tag_symbols as pts
+        # EVERY SCHEDULED TAG, counted or not: a tag with NO symbol read at all (Baily p16/p17 print
+        # four pill-shaped G2 tags, no symbol read) has no record, so only a check that starts from the
+        # scheduled marks - not from the records - can see it is short.
         miss = pts.unseated_labels(page, got["symbols"], sorted(family_of))
         for t, where in miss.items():
-            if any(recs_t.get("tag") == t for rs in recs.values() for recs_t in rs):
-                short[t] = len(where)
+            short[t] = len(where)
     except Exception as e:                              # never silently count without the check
         log.exception("layerless label cross-check failed: %r", e)
         short = {t: -1 for rs in recs.values() for r_ in rs for t in [r_.get("tag")] if t}
     refused: List[Dict[str, Any]] = []
+    numbers: Dict[str, Dict[str, Any]] = {}
     if short:
         for name in recs:
             recs[name] = [r for r in recs[name] if r.get("tag") not in short]
+        read = {}
+        for sym in list(got["symbols"]) + ocr["symbols"]:
+            if not sym.get("table") and not sym.get("grid"):
+                read[sym["text"]] = read.get(sym["text"], 0) + 1
         refused = [{"tag": t, "printed_unseated": n} for t, n in sorted(short.items())]
+        numbers = {t: {"symbols_read": read.get(t, 0), "printed": (read.get(t, 0) + n) if n >= 0 else None}
+                   for t, n in short.items()}
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
-            "tag_symbols": True, "count_refused": refused,
+            "tag_symbols": True, "count_refused": refused, "count_numbers": numbers,
             "ocr_read": len(ocr["symbols"]), "ocr_unread": ocr["unread"],
             "ocr_other": sorted({o["text"] for o in ocr["other"] if o.get("text")})}
 
@@ -624,8 +633,12 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
 def _count_refused_health(got, sheet, track) -> List[Dict[str, Any]]:
     return [{"kind": "tag_count_refused", "sheet": sheet, "subject": c_["tag"], "track": track,
              "detail": f"{c_['tag']} on {sheet} ({track} set): not counted - the text layer prints it "
-                       f"{c_['printed_unseated']} more time(s) than a tag symbol was read for (a tag "
-                       f"under a dimension or another symbol); a short count is not shown as confirmed"}
+                       f"{c_['printed_unseated']} more time(s) than a tag symbol was read for "
+                       f"({(got.get('count_numbers') or {}).get(c_['tag'], {}).get('symbols_read', 0)} tag "
+                       f"symbol(s) read, "
+                       f"{(got.get('count_numbers') or {}).get(c_['tag'], {}).get('printed')} printed "
+                       f"outside tables; a tag under a dimension, under "
+                       f"another symbol, or in a shape not read); a short count is not shown as confirmed"}
             for c_ in got.get("count_refused") or []]
 
 
@@ -1134,7 +1147,12 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                            "track": track,
                            "detail": f"{a_sheet} ({track} set): doors and windows are counted from "
                                      f"their tag symbols - this PDF draws no door/window layers. "
-                                     f"{COUNT_CONFIRMED_NOTE}. An opening with no tag is not "
+                                     + (f"{COUNT_CONFIRMED_NOTE}. " if not got.get("count_refused") else
+                                        "Count confirmed ONLY for the tags not refused on this sheet "
+                                        f"({', '.join(c_['tag'] for c_ in got['count_refused'])} "
+                                        "refused: printed more often than symbols were read); "
+                                        "placement not proven. ")
+                                     + "An opening with no tag is not "
                                      f"seen, and no row is placed in an apartment"})
         health += _count_refused_health(got, a_sheet, track)
         floor.update(legend=len(got["legend"]), untagged=got["untagged"],
