@@ -195,6 +195,23 @@ export function madeOnIso(o) {
   return v && !Number.isNaN(new Date(v).getTime()) ? String(v) : null;
 }
 
+// ── a part's fetch state ─────────────────────────────────────────────────────
+//
+// A part's loader returns NOT_YET while the signed-in account is not known yet (nothing may be asked
+// of the server before then). That is "still loading", never "loaded with nothing": a screen that
+// treated it as loaded showed "Start here: read the drawings" over a job that had been read.
+export const NOT_YET = Object.freeze({ notYet: true });
+
+/** What a part holds once its loader has answered (or said NOT_YET). */
+export function settlePart(result) {
+  return result === NOT_YET ? { loadState: 'loading', data: null } : { loadState: 'ok', data: result };
+}
+
+/** What a part holds when a (re)load starts: only a REAL answer already showing is kept (no flicker on a refresh). */
+export function startPart(prev) {
+  return prev && prev.loadState === 'ok' && prev.data != null ? prev : { loadState: 'loading', data: prev ? prev.data : null };
+}
+
 // ── the words ────────────────────────────────────────────────────────────────
 
 export function clashStatusLabel(status) {
@@ -263,6 +280,31 @@ export function fullReason(reason) {
 // reasons and not_checked reasons, the four standing limits, and the run
 // route's refusals. planTools.test.cjs lists every one and asserts each maps.
 
+// Once the drawings HAVE been read, some reasons cannot change by waiting: the reading looked and the
+// drawings do not give it. Those are said as "cannot be made from these drawings", with the one next step.
+// The rules are generic (what the reading did not get), never a claim about what the drawings contain.
+const FINISHED_RULES = [
+  [/no level marks are printed|fewer than two level marks/i,
+    'The floor levels could not be read from them, so the floors cannot be stacked into a building.',
+    'To get one, add the drawing that shows the floor levels (a building section), then read the drawings again.'],
+  [/level marks do not agree/i,
+    'The floor levels found on them do not match each other.',
+    'Ask the office to check the floor levels.'],
+  [/confirmed floor-to-floor/i,
+    'The saved distance between floors does not match the floor levels found on them.',
+    'Ask the office.'],
+  [/structure step produced no rows|nothing to compare plumbing with/i,
+    'The structural drawings could not be read for walls and braces, so pipes cannot be checked against them.',
+    'If the structural drawings are not in this job, add them and read the drawings again. Otherwise ask the office.'],
+];
+
+/** { why, next } when a finished reading gave this reason and waiting will not change it; otherwise null. */
+export function permanentReason(reason) {
+  const raw = rawReason(reason);
+  const hit = FINISHED_RULES.find(([re]) => re.test(raw));
+  return hit ? { why: hit[1], next: hit[2] } : null;
+}
+
 export const FALLBACK_REASON = 'This part could not be worked out from the drawings. Read the drawings again, or ask the office.';
 export const NOT_READ_BADGE = 'Waiting for the drawings to be read';
 const NOT_READ_REASON = 'The drawings have not been read yet.';
@@ -271,9 +313,10 @@ const NOT_READ_REASON = 'The drawings have not been read yet.';
 const REASON_RULES = [
   [/no plan rows are stored|no clash list is stored|plan reading has not run|has not read it|not read yet|no rows? (?:are )?(?:stored|saved)/i, NOT_READ_REASON],
   [/older version of the (?:check|list)|must be run again/i, 'These results are from an older version. Read the drawings again to refresh them.'],
-  // The pass's clash step had no steel walls or braces to work from (server.py: "the structure step produced no rows:
-  // nothing to compare plumbing with"). That is a statement about what the reading FOUND, so it says that.
-  [/structure step produced no rows|nothing to compare plumbing with/i, 'No steel walls or braces were found on the drawings, so there is nothing to check the pipes against yet.'],
+  // The pass's clash step had no walls or braces to work from (server.py: "the structure step produced no rows:
+  // nothing to compare plumbing with"). That is about what the reading got, not about what the drawings hold
+  // (a concrete building has shear walls, not steel), so it does not say "no steel".
+  [/structure step produced no rows|nothing to compare plumbing with/i, 'The structural drawings could not be read for walls and braces, so there is nothing to check the pipes against yet.'],
   // Any other way the check stopped: the drawings were read, the problem check itself did not run.
   [/could not compare plumbing with structure(?!.*(?:structure step produced no rows|nothing to compare plumbing with))/i, 'The problem check could not be run on the last reading, although the drawings were read.'],
   [/earlier list is out of date/i, 'The earlier list is out of date.'],
@@ -306,6 +349,23 @@ const REASON_RULES = [
   [/model has no file/i, 'The 3D building has no file yet.'],
   [/cannot read|unreadable/i, 'This version of the app cannot show this. Update the app.'],
 ];
+
+/** True when some rule above turns this reason into a plain sentence (the sentence then says everything). */
+export function isRecognizedReason(reason) {
+  const raw = rawReason(reason);
+  return !!raw && REASON_RULES.some(([re]) => re.test(raw));
+}
+
+/**
+ * What goes behind "More detail", for the office. A reason this file understands is already said in plain
+ * words, so nothing is added (no "RuntimeError: ..." and no step names). Only a reason it does not understand
+ * is kept, with any exception name taken off the front.
+ */
+export function officeText(reason) {
+  const raw = rawReason(reason);
+  if (!raw || isRecognizedReason(raw)) return '';
+  return plain(raw).replace(/\b[A-Za-z_]*(?:Error|Exception)\b:?\s*/g, '').replace(/\s+/g, ' ').trim();
+}
 
 /** The raw server text for a reason: the engineer's words, kept for "More detail". */
 export function rawReason(reason) {
@@ -364,6 +424,7 @@ export function plainReasonRows(rows) {
   return (Array.isArray(rows) ? rows : []).map((r) => ({
     what: plainWhat(r && r.what), why: plainReason(r && r.why) || FALLBACK_REASON,
     raw: [rawReason(r && r.what), rawReason(r && r.why)].filter(Boolean).join(': '),
+    office: officeText(r && r.why),
   }));
 }
 
@@ -682,9 +743,10 @@ export function runOutcome(body, error) {
  *   reason a button is switched off; it is always printed beside it.
  * `load` is the status part's load state; `mayRun` is the run gate; `online` the connection.
  */
-export function readingHero({ load, reading, mayRun, online, starting, now }) {
+export function readingHero({ load, reading, mayRun, online, starting, now, known }) {
   const offlineWhy = 'Connect to the internet first.';
-  if (load === 'loading') return { kind: 'checking', title: 'Checking this job...', body: '', button: null };
+  // `known` false = the real answer has not come yet: no read button may show before it does.
+  if (load === 'loading' || known === false) return { kind: 'checking', title: 'Checking this job...', body: '', button: null };
   if (load !== 'ok') {
     const words = {
       offline: ['You are offline', 'Connect to the internet to see this job.'],
@@ -746,21 +808,23 @@ export function readingHero({ load, reading, mayRun, online, starting, now }) {
  * a whole plain sentence (never cut: the screen wraps it), the note is "Updated Dec 15" or '',
  * and `detail` is the server's own words, kept for the "More detail" tap.
  */
-function notReady(reason) {
+function notReady(reason, finished) {
   const plainLine = plainReason(reason);
   if (isNotReadReason(reason)) return { tone: 'idle', badge: NOT_READ_BADGE };
+  const perm = finished ? permanentReason(reason) : null;
+  if (perm) return { tone: 'stop', permanent: true, badge: `Cannot be made from these drawings. ${perm.why} ${perm.next}` };
   return { tone: 'stop', badge: `Not ready yet: ${plainLine}` };
 }
 
 function detailOf(reason) {
-  const raw = rawReason(reason);
-  return raw && raw !== plainReason(reason) ? raw : '';
+  return officeText(reason);
 }
 
 function loadBadge(load) {
   if (load === 'loading') return { tone: 'wait', badge: 'Checking...', note: '' };
   if (load === 'unavailable') return { tone: 'stop', badge: 'Not ready yet: coming soon', note: '' };
   if (load === 'offline') return { tone: 'stop', badge: 'You are offline', note: '' };
+  if (load === 'ok') return { tone: 'wait', badge: 'Checking...', note: '' };
   if (load === 'forbidden') return { tone: 'stop', badge: 'Your account cannot open this', note: '' };
   return { tone: 'stop', badge: 'Could not load. Tap to try again.', note: '' };
 }
@@ -799,13 +863,53 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
     // The counts could not be had: say only what is known. Nothing here is promised as checked.
     return { tone: 'idle', badge: 'The list can be downloaded. It shows each item and whether it was checked.', note, canOpen: true };
   }
+  const leftOut = leftOutList(d, left);
   if (checked === 0) {
-    return { tone: 'warn', canOpen: true, note,
+    return { tone: 'warn', canOpen: true, note, leftOut,
              badge: left === 0 ? 'Nothing could be counted from the drawings yet.'
-               : 'Nothing could be checked yet. The list shows each item and why.' };
+               : 'Nothing could be counted from these drawings yet. Open "What was left out" below to see what and why.' };
   }
-  if (left === 0) return { tone: 'ready', badge: `Ready: ${itemWords(checked)} checked`, note, canOpen: true };
-  return { tone: 'warn', badge: `Ready: ${itemWords(checked)} checked, ${left} could not be checked`, note, canOpen: true };
+  if (left === 0) return { tone: 'ready', badge: `Ready: ${itemWords(checked)} checked`, note, canOpen: true, leftOut };
+  const total = checked + left;
+  // "Ready" is only for a list that is whole. Most of it left out is said first, in plain words.
+  const badge = checked * 2 < total
+    ? `Only some items could be counted: ${checked} of ${total}. Open "What was left out" below to see what is missing and why.`
+    : `${checked} of ${total} items were counted. ${left} were left out. Open "What was left out" below to see which and why.`;
+  return { tone: 'warn', badge, note, canOpen: true, leftOut };
+}
+
+/**
+ * The lines the takeoff left out, grouped by plain reason, for the screen.
+ * `left_out` is an optional list on the takeoff-summary answer: [{ trade, what, count }], one row per
+ * (trade, reason). The summary route does not send it yet; without it `available` is false and the screen
+ * points to the PDF, which ends with the "Not checked" list.
+ * Returns { total, available, groups: [{ reason, count, parts: [{ trade, count }] }] }.
+ */
+export function leftOutList(data, total) {
+  const rows = data && Array.isArray(data.left_out) ? data.left_out : null;
+  if (!rows || !rows.length) return { total: total || 0, available: false, groups: [] };
+  const by = new Map();
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const n = Math.max(0, Math.floor(Number(r.count) || 0)) || 1;
+    const reason = humanize(plain(rawReason(r.what))) || 'No reason was given';
+    const g = by.get(reason) || { reason, count: 0, parts: [] };
+    g.count += n;
+    const trade = plain(rawReason(r.trade));
+    if (trade) g.parts.push({ trade, count: n });
+    by.set(reason, g);
+  }
+  const groups = [...by.values()].sort((a, b) => b.count - a.count);
+  return { total: total || groups.reduce((s, g) => s + g.count, 0), available: groups.length > 0, groups };
+}
+
+/** Why the downloads are off, in plain words. */
+export function downloadsWhy({ online, load, running }) {
+  if (load === 'loading') return 'Checking this job...';
+  if (!online) return 'You are offline. Connect to the internet to download.';
+  if (load === 'offline' || load === 'failed') return 'The drawings could not be checked just now, so the downloads are off. Tap "Try again" at the top.';
+  if (load === 'forbidden') return 'Your account cannot open this. Ask a company admin.';
+  return running ? 'Ready after the reading is finished' : 'Ready after the drawings are read';
 }
 
 /**
@@ -819,23 +923,23 @@ export function readingTone({ quantities, model, problems }) {
   return usable(quantities) || usable(model) || usable(problems) ? 'ready' : 'info';
 }
 
-export function modelCard({ load, model, now }) {
+export function modelCard({ load, model, now, finished }) {
   if (load !== 'ok' || !model) return { ...loadBadge(load), canOpen: load === 'failed' };
   if (model.status !== 'ready') {
-    return { ...notReady(model.reason || NOT_READ_REASON), note: '', detail: detailOf(model.reason), canOpen: false };
+    return { ...notReady(model.reason || NOT_READ_REASON, finished), note: '', detail: detailOf(model.reason), canOpen: false };
   }
   const dates = model.tracks.map((t) => t.madeOn).filter(Boolean).sort();
   const when = shortDate(model.madeOn || dates[dates.length - 1], now);
   const part = model.note ? `One set of drawings could not be built. ${plainReason(model.note)}` : '';
   return { tone: 'ready', badge: 'Ready', note: [when ? `Updated ${when}` : '', part].filter(Boolean).join(' '),
-           detail: model.note ? rawReason(model.note) : '', canOpen: true };
+           detail: model.note ? officeText(model.note) : '', canOpen: true };
 }
 
 /** `set`: the chosen drawing set; the count is for that set only. */
-export function problemsCard({ load, clash, set, now }) {
+export function problemsCard({ load, clash, set, now, finished }) {
   if (load !== 'ok' || !clash) return { ...loadBadge(load), canOpen: load === 'failed', count: 0 };
   if (clash.status !== 'ready') {
-    return { ...notReady(clash.reason || NOT_READ_REASON), note: '', detail: detailOf(clash.reason), canOpen: false, count: 0 };
+    return { ...notReady(clash.reason || NOT_READ_REASON, finished), note: '', detail: detailOf(clash.reason), canOpen: false, count: 0 };
   }
   const mine = filterClash(clash.items, { track: set });
   const { flags } = countClash(mine);

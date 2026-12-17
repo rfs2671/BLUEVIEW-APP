@@ -67,10 +67,14 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import math
+import queue
 import re
 from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+logger = logging.getLogger(__name__)
 
 #: the collection C1 reads (design: one document per stack, per track; see
 #: `stack_rows`). Nothing in this module writes it.
@@ -996,13 +1000,51 @@ def memo_reader(reader: Callable[[bytes], list]) -> Callable[[bytes], list]:
         if got is None:
             got = seen[key] = list(reader(png))
         return list(got)
+
+    def prefill(pngs: Iterable[bytes], workers: int = 1) -> None:
+        """Read every distinct image not yet read, `workers` at a time.
+
+        Each read is a function of its image's bytes alone, so the answers
+        are the ones `read` would have given one by one, in any order; a
+        failed read is not stored (read() then raises it as before)."""
+        todo: Dict[bytes, bytes] = {}
+        for png in pngs:
+            k = hashlib.sha256(png).digest()
+            if k not in seen and k not in todo:
+                todo[k] = png
+        if not todo:
+            return
+
+        def one(item):
+            try:
+                return item[0], list(reader(item[1]))
+            except Exception:                        # left unread: read() raises it, as ever
+                return item[0], None
+        if workers > 1 and len(todo) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                done = list(pool.map(one, todo.items()))
+        else:
+            done = [one(i) for i in todo.items()]
+        for k, got in done:
+            if got is not None:
+                seen[k] = got
     read.is_memo = True                              # type: ignore[attr-defined]
+    read.prefill = prefill                           # type: ignore[attr-defined]
     read.distinct = lambda: len(seen)                # type: ignore[attr-defined]
     return read
 
 
-def read_tags(tags: Sequence[dict], reader: Optional[Callable[[bytes], list]] = None
-              ) -> None:
+def tag_renderings(t: dict) -> List[Tuple[Any, Tuple[bytes, list]]]:
+    """[(rendering, (png, ranges))] for one tag, as read_tags composes them."""
+    h = max(_box(t["top"])[3] - _box(t["top"])[1], _box(t["bottom"])[3] - _box(t["bottom"])[1], 1.0)
+    digits = [c for c in characters(t["bottom"]) if not is_dash(c, h)]
+    return [((scale, width), compose(t["top"], digits, scale, width, h))
+            for scale, width in RENDERINGS]
+
+
+def read_tags(tags: Sequence[dict], reader: Optional[Callable[[bytes], list]] = None,
+              composed: Optional[Dict[int, list]] = None) -> None:
     """Fill each tag's "id", "letter", "number", "read_why" in place.
 
     THE LETTER is voted per top half, THE NUMBER per CHARACTER: each digit
@@ -1032,7 +1074,8 @@ def read_tags(tags: Sequence[dict], reader: Optional[Callable[[bytes], list]] = 
             if key[0] == "char":
                 examples.setdefault(key, c)
         for scale, width in RENDERINGS:
-            png, ranges = compose(t["top"], digits, scale, width, h)
+            png, ranges = (composed[id(t)][RENDERINGS.index((scale, width))][1]
+                           if composed else compose(t["top"], digits, scale, width, h))
             got = _assign(reader(png), ranges)
             top = got.get("top")
             votes[t["_keys"]["top"]].append(top if top and _TOP.fullmatch(top) else None)
@@ -1141,6 +1184,14 @@ def read_note(polys, reader=None, scale: float = 10, width: int = 3) -> str:
         from lib import plan_ocr
         reader = plan_ocr._boxes
     reader = memo_reader(reader)
+    png, mid = note_image(polys, scale, width)
+    # line by line: the note beside a split circle prints a line by each half
+    return " ".join(str(t) for _x, _y, t, _s in sorted(reader(png),
+                                                       key=lambda r: (r[1] > mid, r[0])))
+
+
+def note_image(polys, scale: float = 10, width: int = 3) -> Tuple[bytes, float]:
+    """(PNG, vertical middle in px) of a note's strokes, as read_note shows them to the reader."""
     from PIL import Image, ImageDraw
     pts = [p for pl in polys for p in pl]
     x0, y0 = min(p[0] for p in pts) - 4, min(p[1] for p in pts) - 4
@@ -1151,10 +1202,7 @@ def read_note(polys, reader=None, scale: float = 10, width: int = 3) -> str:
         dr.line([((x - x0) * scale, (y - y0) * scale) for x, y in pl], fill=0, width=width)
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="PNG")
-    mid = img.height / 2.0
-    # line by line: the note beside a split circle prints a line by each half
-    return " ".join(str(t) for _x, _y, t, _s in sorted(reader(buf.getvalue()),
-                                                       key=lambda r: (r[1] > mid, r[0])))
+    return buf.getvalue(), img.height / 2.0
 
 
 def printed_size(note: str) -> Optional[str]:
@@ -1664,6 +1712,74 @@ def sheet_row(track: str, p_page: dict, status: str, reason: str) -> Dict[str, A
             "status": status, "reason": reason}
 
 
+#: how many images the stack pass reads at once, each on its own one-thread engine
+OCR_WORKERS = 4
+_ocr_engines: "queue.LifoQueue" = queue.LifoQueue()
+_ocr_failed: List[str] = []
+
+
+def ocr_boxes(png: bytes) -> List[Tuple[float, float, str, float]]:
+    """lib.plan_ocr._boxes on an engine of this module's own: ONE onnxruntime
+    thread per session (intra and inter op), a session per concurrent read.
+
+    The shared engine runs one thread per core. Measured on Baily's 634
+    distinct tag and note images: 217 s of onnxruntime, 1870 s of CPU - the
+    threads spin and wait for each other on every layer, and on a loaded host
+    (2026-12-17: load 120, uvicorn on 32 cores) that wait is what the stage
+    took, 2080 s for 440 s of work. One thread a session does the same reads
+    in a quarter of the CPU, and the images are read OCR_WORKERS at a time.
+    The thread count changes no answer (the same 245 rows at 1, 4 and all
+    threads). Returns [] when the engine is not installed, as _boxes does."""
+    if _ocr_failed or not png:
+        return []
+    try:
+        eng = _ocr_engines.get_nowait()
+    except queue.Empty:
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            eng = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)
+        except Exception as e:                       # pragma: no cover - environment
+            _ocr_failed.append(f"{type(e).__name__}: {e}")
+            logger.warning("stack OCR unavailable: %s", _ocr_failed[0])
+            return []
+    try:
+        import numpy as np
+        from PIL import Image
+        res, _elapsed = eng(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")))
+    except Exception as e:
+        logger.warning("OCR read failed: %r", e)
+        return []
+    finally:
+        _ocr_engines.put(eng)
+    out = []
+    for item in (res or []):                         # lib.plan_ocr._boxes, as it is
+        try:
+            box, text = item[0], item[1]
+            score = float(item[2]) if len(item) > 2 and item[2] is not None else -1.0
+            xs = [float(p[0]) for p in box]
+            ys = [float(p[1]) for p in box]
+            if text and text.strip():
+                out.append((sum(xs) / len(xs), sum(ys) / len(ys), text.strip(), score))
+        except Exception:
+            continue
+    return out
+
+
+def _page_opened_once(open_page: Callable) -> Callable:
+    """open_page, except a plumbing sheet is opened ONCE: locate() reads its
+    drawings and placement reads them again through a new PlanPage per pair."""
+    opened: Dict[str, Any] = {}
+
+    def open_(page):
+        if not _is_p(page):
+            return open_page(page)
+        key = str(page.get("page_id"))
+        if key not in opened:
+            opened[key] = open_page(page)
+        return opened[key]
+    return open_
+
+
 def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                reader: Optional[Callable[[bytes], list]] = None,
                door_inches: Optional[float] = None, place: bool = True) -> Dict[str, Any]:
@@ -1682,6 +1798,7 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
     from lib import plan_derive as derive
     from lib.plan_sheet import load_sheet
     tracks = list(tracks)
+    open_page = _page_opened_once(open_page)
     filed = next((pp for t, pp in tracks if t == "filed"), [])
     p_pages = [p for p in filed if _is_p(p) and (is_plan(p) or is_riser_diagram(p))]
     located: Dict[str, Dict[str, Any]] = {}
@@ -1696,13 +1813,18 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
         got.pop("sheet", None)
         located[key] = got
     every = [t for g in located.values() for t in g["tags"]]
+    workers = 1
     if reader is None:
-        def reader(png):                   # the engine loads on the first read, as it did
-            from lib import plan_ocr
-            return plan_ocr._boxes(png)
+        reader, workers = ocr_boxes, OCR_WORKERS
     reader = memo_reader(reader)           # one read per distinct image, tags and notes together
     if every:
-        read_tags(every, reader)
+        composed = None
+        if workers > 1:                    # every distinct image, read OCR_WORKERS at a time
+            composed = {id(t): tag_renderings(t) for t in every}
+            reader.prefill([png for c in composed.values() for _r, (png, _g) in c]
+                           + [note_image(pl)[0] for t in every
+                              for pl in (t.get("note_polys") or {}).values() if pl], workers)
+        read_tags(every, reader, composed)
     for t in every:
         polys = t.pop("note_polys", None) or {}
         note = {side: read_note(pl, reader) for side, pl in polys.items() if pl}

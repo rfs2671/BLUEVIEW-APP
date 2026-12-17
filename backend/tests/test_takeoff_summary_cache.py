@@ -62,7 +62,7 @@ class TheSummaryIsNotRebuiltForNothing(_Harness):
         a, b = self.run_async(go())
         self.assertEqual(self.builds, 1)
         self.assertEqual(a, b)
-        self.assertEqual(set(a), {"checked", "not_checked"})
+        self.assertEqual(set(a), {"checked", "not_checked", "left_out"})
 
     def test_the_warm_up_at_the_end_of_a_pass_makes_the_first_open_a_hit(self):
         async def go():

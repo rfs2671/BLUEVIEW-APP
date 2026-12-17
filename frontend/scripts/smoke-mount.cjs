@@ -505,7 +505,7 @@ const PLAN_TOOLS_MUST_SHOW = ['Smoke Site', 'Takeoff & Model', 'Quantities', 'Do
   'See the building floor by floor.', 'Problems to check', 'Places where pipes run through a steel brace or wall.',
   'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
-  'Read the drawings again', 'Drawings read on Dec 3', 'Ready: 12 items checked, 40 could not be checked'];
+  'Read the drawings again', 'Drawings read on Dec 3', 'Only some items could be counted: 12 of 52', 'What was left out (40)'];
 // The not-read / reading / failed states: the words the first screen must carry, and words it must never carry.
 const PLAN_TOOLS_STATES = {
   unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take an hour or two', 'Waiting for the drawings to be read',
@@ -514,9 +514,9 @@ const PLAN_TOOLS_STATES = {
   failed: ['The last reading did not finish', 'Try again', 'tell the LeveLog office'],
 };
 // The Bailey state: said, and never said.
-const PLAN_TOOLS_BAILY = ['Nothing could be checked yet. The list shows each item and why.',
-  'Not ready yet: The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.',
-  'Not ready yet: No steel walls or braces were found on the drawings, so there is nothing to check the pipes against yet.',
+const PLAN_TOOLS_BAILY = ['Nothing could be counted from these drawings yet.',
+  'Cannot be made from these drawings. The floor levels could not be read from them, so the floors cannot be stacked into a building.',
+  'Cannot be made from these drawings. The structural drawings could not be read for walls and braces, so pipes cannot be checked against them.',
   'Drawings read on Dec 3'];
 const PLAN_TOOLS_BAILY_NEVER = /Ready: |The drawings do not print|could not finish the problem check/;
 const PLAN_TOOLS_NEVER = /\b(rows?|stored|clash list|computed|glyph|registration|track|post_co|basis)\b/i;
