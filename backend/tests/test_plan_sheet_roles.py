@@ -134,3 +134,36 @@ def test_stated_only_names_rooms_and_skips_table_cells():
     got = plan_areas.stated_only(P(), "no room map")
     assert [(r["name"], r["printed"], r["status"], r["computed"]) for r in got] == \
         [("LIVING ROOM", 178.53, "refused", None)]
+
+
+# Baily's live index: A-1xx.yy plans, mechanical plans numbered M-3xx.yy whose
+# titles carry NO word PLAN ("MECHANICAL 1ST FLOOR"), and mechanical sheets
+# that are not plans of a level.
+BAILY_LIVE = (
+    [pg(f"A-10{k}.00", t, page=13 + k) for k, t in
+     ((1, "PROPOSED 1ST FLOOR PLAN"), (2, "PROPOSED 2ND FLOOR PLAN"), (3, "PROPOSED 3RD FLOOR PLAN"),
+      (4, "PROPOSED 4TH FLOOR PLAN"), (5, "PROPOSED 5TH, 6TH, 7TH FLOOR PLAN"),
+      (6, "PROPOSED ROOF PLAN"))]
+    + [pg(n, t, "ME", 3 + k, "MH.pdf") for k, (n, t) in enumerate(
+        (("M-300.00", "MECHANICAL 1ST FLOOR"), ("M-301.00", "MECHANICAL 2ND FLOOR"),
+         ("M-302.00", "MECHANICAL 3RD FLOOR"), ("M-303.00", "MECHANICAL 4TH FLOOR"),
+         ("M-304.00", "MECHANICAL 5TH, 6TH, 7TH FLOOR"), ("M-305.00", "MECHANICAL ROOF")))]
+    + [pg("M-200.00", "NOTES AND LIST", "ME", 1, "MH.pdf"), pg("M-400.00", "DETAIL", "ME", 9, "MH.pdf"),
+       pg("M-500.00", "RISER DIAGRAM", "ME", 10, "MH.pdf"), pg("M-600.00", "SCHEDULE", "ME", 11, "MH.pdf")])
+
+
+def test_a_set_whose_mechanical_plans_have_bare_level_titles_reads_its_architectural_plans():
+    got = D.pair_plan_sheets(BAILY_LIVE)
+    assert not any("no mechanical partner" in r[1] for r in got["refused"])
+    assert "arch_only" in got                                  # the generic route, not the strict one
+    assert [p["sheet_number"] for p in got["arch_only"]] == [f"A-10{k}.00" for k in (1, 2, 3, 4, 6)]
+    assert [p["sheet_number"] for p in got["multi_level"]] == ["A-105.00"]
+    mech = [r for r in got["refused"] if r[2] == "mechanical"]
+    assert len(mech) == 6                                      # plans of a level only: not notes, details, risers, schedules
+
+
+def test_one_m1xx_sheet_keeps_the_strict_reading_even_with_bare_level_mechanical_titles():
+    pages = BAILY_LIVE + [pg("M-101.00", "FIRST FLOOR PLAN", "ME", 12, "MH.pdf")]
+    got = D.pair_plan_sheets(pages)
+    assert "arch_only" not in got
+    assert any("A-102.00 has no mechanical partner" in r[1] for r in got["refused"])
