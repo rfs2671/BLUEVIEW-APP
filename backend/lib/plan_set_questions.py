@@ -91,6 +91,10 @@ def is_membership_ambiguous(page: Dict[str, Any]) -> bool:
     """A plan the pairing refused because its number is not in the plan
     series - or it has none. (Two current A-1xx sheets of one number, or an
     A-1xx with no mechanical partner, are plans of the set: not this.)"""
+    # a sheet the generic reader read (plan_sheet_roles) is a plan of this set,
+    # read by its number and title: its refusal is a refusal, not a question
+    if page.get("sheet_reading"):
+        return False
     num = str(page.get("sheet_number") or "").strip().upper()
     return not _PLAN_SERIES.match(num)
 

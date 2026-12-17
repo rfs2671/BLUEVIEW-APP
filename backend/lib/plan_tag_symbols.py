@@ -64,6 +64,8 @@ def word_frame(page) -> Tuple[Optional[List[WordBox]], str]:
 
     if not boxes:
         return [], "no words"
+    if getattr(page, "frame_shift", None):
+        return boxes, f"shifted by the page origin {page.frame_shift} (PlanPage, proven)"
     if inside(0, 0) == len(boxes):
         return boxes, "aligned"
     if page.rotation == 0 and (l or b) and inside(-l, b) == len(boxes):

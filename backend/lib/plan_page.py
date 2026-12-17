@@ -64,6 +64,8 @@ class PlanPage:
         self._drawings = None
         self._words = None
         self._word_boxes = None
+        self._frame_shift = None
+        self._frame_refusal = None
 
     # ── frames ────────────────────────────────────────────────────────────
     def _to_display(self, x: float, y: float) -> Tuple[float, float]:
@@ -250,8 +252,98 @@ class PlanPage:
                     finally:
                         page.close()
                 _WORDS.put(key, got)
-            self._word_boxes = list(got)      # this page's own list, as it always was
+            # the cache holds the RAW words; the frame shift is made here, per page, into a new list
+            # (never into the cached list or its tuples), so a hit can neither return shifted words nor shift twice
+            self._word_boxes = self._reconcile_frame(list(got))
         return self._word_boxes
+
+    # -- one frame for words and ink ---------------------------------------
+    @property
+    def frame_shift(self) -> Optional[Tuple[float, float]]:
+        """(dx, dy) that `directed_word_boxes` were moved by to share the ink's
+        frame, or None when none was needed or none was proven."""
+        self.directed_word_boxes
+        return self._frame_shift
+
+    @property
+    def frame_refusal(self) -> Optional[str]:
+        """Why this page's words and ink are NOT in one frame (a plain reason),
+        or None when they are (page box at (0, 0), or the shift was proven)."""
+        self.directed_word_boxes
+        return self._frame_refusal
+
+    def _words_agree_with_pdfium(self, raw, dx, dy):
+        """(tested, agreeing) left-to-right words: the characters pdfium reports
+        inside the shifted word's box spell the word."""
+        with PDFIUM_LOCK:
+            tp = self._pg.get_textpage()
+            try:
+                chars = []
+                for i in range(tp.count_chars()):
+                    ch = tp.get_text_range(i, 1)
+                    if not ch or ch.isspace():
+                        continue
+                    l, b, r, t = tp.get_charbox(i)
+                    cx, cy = self._to_display((l + r) / 2, (b + t) / 2)
+                    chars.append((cx, cy, ch))
+            finally:
+                tp.close()
+        grid = {}
+        for c in chars:
+            grid.setdefault((int(c[0] // 24), int(c[1] // 24)), []).append(c)
+        tested = agree = 0
+        for t, x0, y0, x1, y1, d in raw:
+            if d != "ltr" or not t.strip():
+                continue
+            x0, x1, y0, y1 = x0 + dx - 1.5, x1 + dx + 1.5, y0 + dy - 1.5, y1 + dy + 1.5
+            got = []
+            for gx in range(int(x0 // 24), int(x1 // 24) + 1):
+                for gy in range(int(y0 // 24), int(y1 // 24) + 1):
+                    got += [c for c in grid.get((gx, gy), ()) if x0 <= c[0] <= x1 and y0 <= c[1] <= y1]
+            tested += 1
+            if "".join(c[2] for c in sorted(got, key=lambda c: c[0])) == "".join(t.split()):
+                agree += 1
+        return tested, agree
+
+    def _reconcile_frame(self, raw):
+        """Words (pdfplumber) and ink (pdfium, display space) agree on a page
+        whose box starts at (0, 0) and are a whole sheet apart on one that does
+        not (Baily AR.pdf: box -1296,-864 .. 1296,864; words at x = -948 beside
+        ink at x = 348). The shift (-left, +bottom) is applied ONLY when all of
+        this holds, else the words stay as read and `frame_refusal` says why:
+          1. the page is not rotated;
+          2. the page has words;
+          3. unshifted, fewer than half the words lie on the page;
+          4. shifted, at least 98% of the words lie on the page;
+          5. shifted, at least 90% of the left-to-right words (at least 10) are found, letter for letter,
+             at the same place in pdfium's own text layer - the engine that reads the ink."""
+        self._frame_shift = None
+        self._frame_refusal = None
+        l, b = self._box[0], self._box[1]
+        if abs(l) < 1e-6 and abs(b) < 1e-6:
+            return raw
+        head = f"the page box starts at ({l:g}, {b:g}), not (0, 0): its words and its drawing are in different frames"
+        if self.rotation != 0:
+            self._frame_refusal = f"{head}, and the page is rotated {self.rotation} degrees, so no shift is proven"
+            return raw
+        if not raw:
+            self._frame_refusal = f"{head}, and the page has no words to prove a shift on"
+            return raw
+        dx, dy = -l, b
+        W, H, n = self.width, self.height, len(raw)
+
+        def on_page(ox, oy):
+            return sum(1 for w in raw if -2 <= w[1] + ox and w[3] + ox <= W + 2 and -2 <= w[2] + oy and w[4] + oy <= H + 2)
+        if on_page(0.0, 0.0) >= 0.5 * n or on_page(dx, dy) < 0.98 * n:
+            self._frame_refusal = f"{head}, and shifting the words by the page origin does not put them on the page"
+            return raw
+        tested, agree = self._words_agree_with_pdfium(raw, dx, dy)
+        if tested < 10 or agree < 0.9 * tested:
+            self._frame_refusal = (f"{head}; the shift puts the words on the page but the page's own text layer agrees "
+                                   f"with only {agree} of {tested} words tested, so it is not proven")
+            return raw
+        self._frame_shift = (dx, dy)
+        return [(t, x0 + dx, y0 + dy, x1 + dx, y1 + dy, d) for t, x0, y0, x1, y1, d in raw]
 
     # ── rendering ─────────────────────────────────────────────────────────
     def render(self, clip: Tuple[float, float, float, float], dpi: int):
