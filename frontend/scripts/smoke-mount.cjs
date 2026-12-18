@@ -634,6 +634,10 @@ function apiHandler(req, res) {
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
   else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) body = { state: 'open', answer: 'yes' };
   else if (/\/spot-questions(\?|$)/.test(url)) body = PLAN_TOOLS.spot_questions;
+  // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings' own heights.
+  else if (/\/deck-height-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
+  else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
+  else if (/\/deck-height-questions(\?|$)/.test(url)) body = PLAN_TOOLS.deck_height;
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
   else if (/\/plan-clash(\?|$)/.test(url)) {
@@ -755,7 +759,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if (route === '/projects/p1/plan-questions') {
           await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a D36 door?'), null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Question 1 of 3', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
+          for (const w of ['Question 1 of 4', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
             if (!t.includes(w)) errors.push(`quick questions did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`quick questions show jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);

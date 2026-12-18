@@ -1,0 +1,666 @@
+"""HOW TALL ARE THE FULL-HEIGHT WALLS? A PERSON PICKS FROM WHAT THE DRAWINGS IMPLY
+(Roy, 2026-12-18: "Show the 2 options and receive an answer. Maybe different floors have
+different heights...").
+
+THE RULINGS THIS STANDS ON (2026-12-15, still binding)
+  * Wall SF is NEVER computed from floor-to-floor alone.
+  * Sheetrock height is the ceiling height per wall type; full-height and rated types go to the
+    underside of the deck per the wall-type legend.
+  * No free-typed height. The person PICKS one of the drawings' own options.
+So: no set prints a ceiling height, and a ceiling-height wall stays refused ("the drawings print no
+ceiling height"). ONLY a wall type whose printed assembly says SLAB TO UNDERSIDE OF DECK (a full-height
+type) is asked about, because the drawings themselves bound that wall: the slab below, the deck above.
+
+WHAT IS ASKED, PER FLOOR. The printed floor-to-floor of the floor (the level marks of the section,
+lib.plan_floor_to_floor) less each DISTINCT thickness the set prints for the slab ABOVE that floor:
+
+        deck height  =  floor to floor  -  slab thickness
+
+Each candidate cites its figures and sheets: 9'-8" (10'-4" floor to floor, 8" slab per S-202.00).
+One candidate is still asked - nobody is auto-accepted. A floor with no printed thickness for its slab
+above is NOT asked (nothing to offer); it says why, and its wall SF stays refused.
+
+WHICH FLOORS. Every storey interval the section prints (1st to 2nd, ..., the roof up to the bulkhead),
+never a pit or datum. Floors are asked ONE PER NAMED FLOOR: the question never says "same for 5, 6, 7"
+unless somebody tells the app so, because the drawings do not (a typical-floor sheet counts floors, it
+does not equate their heights).
+
+THE ANSWER. A pick (one of the offered heights) or "not sure" (the floor stays refused). Each answer keeps
+who gave it, their role and the date, and the exact offered options: when the drawings change the options
+change, the answer is kept but no longer applied, and the floor is asked again.
+
+THE SQUARE FEET (only after a pick; never before; never a default):
+    framing wall area  = wall LF x the picked height
+    sheetrock          = wall LF x the picked height x the board layers PER SIDE the assembly prints
+                         (and, where it prints EACH SIDE, the same figure for both sides, as its own line)
+labelled "height picked by <name> from the drawings' options". A wall with no measured length says
+"waiting for wall lengths" - the question can still be answered.
+
+Pure: no database, no network, no PDF.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from fractions import Fraction
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from lib import plan_floor_to_floor as f2f
+
+COLLECTION = "plan_deck_height_answers"
+
+PICK, NOT_SURE = "pick", "not_sure"
+ANSWERS = (PICK, NOT_SURE)
+
+#: the reason a ceiling-height wall stays refused (ruling 2026-12-15)
+NO_CEILING_HEIGHT = "the drawings print no ceiling height"
+#: the line a measured-LF-less floor says
+WAITING = "waiting for wall lengths"
+
+ROLE_NAMES = {"admin": "Admin", "owner": "Owner", "pm": "Project Manager", "sm": "Site Manager"}
+
+# ── the wall types that run slab to deck ────────────────────────────────────
+
+#: "SLAB TO UNDERSIDE OF DECK", "FLOOR TO UNDERSIDE OF DECK", "... TO DECK ABOVE": a wall the drawing itself runs to the
+#: structure above. A ceiling board (a layer "UNDERSIDE OF DECK" with no "slab to") is a ceiling, not a wall.
+FULL_HEIGHT = re.compile(
+    r"(?:SLAB|FLOOR)\s+TO\s+(?:THE\s+)?(?:UNDERSIDE\s+OF\s+(?:THE\s+)?(?:DECK|SLAB|STRUCTURE|FLOOR|ROOF)"
+    r"|(?:DECK|STRUCTURE)\s+ABOVE)", re.I)
+_LAYERS = re.compile(r"\b(\d+|ONE|TWO|THREE|FOUR)\s+LAYERS?\s+OF\s+(\d+/\d+|\d+)\s*[\"”]", re.I)
+_WORDS = {"ONE": 1, "TWO": 2, "THREE": 3, "FOUR": 4}
+_EACH_SIDE = re.compile(r"\bEACH\s+SIDE\b|\bBOTH\s+SIDES\b", re.I)
+_TAG = re.compile(r"^(?:P|W|WT|PT|S|F)\d{1,2}[A-Z]?$")
+_HEADER = re.compile(r"\b(?:ASSEMBLY|WALL)\b", re.I)
+_WALLISH_SHEET = re.compile(r"WALL|PARTITION", re.I)
+
+
+def _box(r: Dict[str, Any]) -> Optional[Tuple[float, float, float, float]]:
+    b = r.get("bbox")
+    try:
+        return (float(b[0]), float(b[1]), float(b[2]), float(b[3])) if b and len(b) == 4 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _q(r: Dict[str, Any]) -> str:
+    return re.sub(r"\s+", " ", str(r.get("quote") or "")).strip()
+
+
+def full_height_types(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The wall types whose printed assembly runs SLAB TO UNDERSIDE OF DECK, read from the text-layer rows
+    of the wall-type legend sheets (a sheet titled for walls or partitions). One entry per printed
+    assembly:  {sheet, title, tags, layers_per_side, each_side, quote, page_id, page_number, file_id}.
+    `tags` are the type tags the legend draws beside it (P1A, P1B ...) - found by position, and [] where
+    the legend draws none (the entry is then named by its title). Never a type read off a wall plan."""
+    rows = [r for r in records if r.get("source") in (None, "text_layer") or r.get("tier") == "text_layer"]
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    by_page: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        if _WALLISH_SHEET.search(str(r.get("sheet_title") or "")):
+            by_page.setdefault(str(r.get("page_id")), []).append(r)
+    for pid, rs in by_page.items():
+        headers = [r for r in rs if r.get("record_type") == "text" and _box(r) and _HEADER.search(_q(r))
+                   and _q(r).upper() == _q(r) and len(_q(r)) < 90 and FULL_HEIGHT.search(_q(r)) is None
+                   and not re.search(r"\d\s*\"", _q(r)[:6])]
+        tags = [r for r in rs if r.get("record_type") == "text" and _box(r) and _TAG.match(_q(r))]
+        for r in rs:
+            q, bx = _q(r), _box(r)
+            if r.get("record_type") != "text" or bx is None or not FULL_HEIGHT.search(q):
+                continue
+            key = (pid, round(bx[0]), round(bx[1]))
+            if key in seen:
+                continue
+            seen.add(key)
+            m = _LAYERS.search(q)
+            n = None
+            if m:
+                n = int(m.group(1)) if m.group(1).isdigit() else _WORDS[m.group(1).upper()]
+            title = ""
+            above = [h for h in headers if _box(h)[1] < bx[1] and bx[1] - _box(h)[1] < 420]
+            if above:
+                top = max(_box(h)[1] for h in above)
+                band = [h for h in above if abs(_box(h)[1] - top) < 30]
+                cx = bx[0] + 58.0
+                h = min(band, key=lambda h: abs((_box(h)[0] + _box(h)[2]) / 2 - cx))
+                title = _q(h)
+            near = sorted({_q(t) for t in tags
+                           if bx[0] - 95 <= _box(t)[0] <= bx[0] - 45 and 0 < _box(t)[1] - bx[1] < 420})
+            out.append({"sheet": r.get("sheet_number"), "title": title, "tags": near, "layers_per_side": n,
+                        "each_side": bool(_EACH_SIDE.search(q)), "quote": q,
+                        "page_id": r.get("page_id"), "page_number": r.get("page_number"),
+                        "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
+                        "sheet_title": r.get("sheet_title")})
+    return sorted(out, key=lambda t: (str(t["sheet"]), t["title"], t["tags"]))
+
+
+# ── the slab above a floor ──────────────────────────────────────────────────
+
+_NUM = r"(\d+(?:\.\d+)?)"
+_NOTE = re.compile(r"SLAB\s+THICKNE[A-Z]*\.?\s*(?:AT\s+FLOOR)?\s*,?\s*(?:U\.?O\.?N\.?)?\s*:?\s*" + _NUM + r"\s*[\"”]", re.I)
+_FLOOR_TYPE = re.compile(r"FLOOR\s+TYPE:\s*(.*?)\s*(?:\||DESCRIPTION:|$)", re.I)
+_DESC = re.compile(r"DESCRIPTION:\s*(.*?)(?:\||$)", re.I)
+_SLAB_IN = re.compile(_NUM + r"\s*[\"”]\s*(?:IN-?CAST\s+)?(?:MONOLITHIC\s+)?(?:CONCRETE\s+)?SLAB(?!\s+(?:SAND|EDGE))", re.I)
+_JOIST_IN = re.compile(_NUM + r"\s*[\"”]\s*(?:C-?\s*JOISTS?|JOISTS?)", re.I)
+_DETAIL_SLAB = re.compile(_NUM + r"\s*[\"”]\s*(?:IN-?CAST\s+MONOLITHIC\s+SLAB|THICK\s+ON\s+SITE-?POURED\s+CONCRETE(?:\s+SLAB)?)", re.I)
+_SL_TAG = re.compile(r"\bSL-?(\d)\b", re.I)
+
+
+def _kind_of_type(text: str) -> str:
+    t = text.upper()
+    if re.search(r"ON[\s-]*GRADE|BELOW\s+GRADE|\bSOG\b", t):
+        return "grade"
+    if "ROOF" in t:
+        return "roof"
+    if "FLOOR" in t:
+        return "floor"
+    return ""
+
+
+def _kind_of_sheet(title: str) -> str:
+    t = (title or "").upper()
+    if "BULKHEAD" in t:
+        return "bulkhead"
+    if "ROOF" in t:
+        return "roof"
+    if "FLOOR" in t or "FRAMING" in t:
+        return "floor"
+    return ""
+
+
+def _inch(text: str) -> Fraction:
+    return Fraction(text).limit_denominator(16)
+
+
+def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Every thickness the set prints for a floor's slab (or, where a set has no slab, the floor's own
+    structure - "10" C-JOISTS"), as {inches, kind: floor|roof|bulkhead, what: slab|joists, sheet, tier, tag,
+    quote}. Three printed forms, each read where it is printed and nowhere else:
+      1. a structural plan's general note: "SLAB THICKNESS AT FLOOR, U.O.N.: 8"" (kind from the plan's title);
+      2. a floor/roof assembly: "FLOOR TYPE: ROOF WITH TERRACE TILES | DESCRIPTION: 8.5" IN-CAST MONOLITHIC
+         SLAB" (kind from the FLOOR TYPE it names);
+      3. a detail's own callout ("10" IN-CAST MONOLITHIC SLAB ... FLOOR FINISH"): kind from the words it prints
+         with it, else the nearest "SL-n" tag whose assembly the set's schedule defined; a callout that none of
+         these places is NOT used (it is listed in `unplaced`, never turned into an option).
+    `tier` is how the line was read: "text_layer" or something else (a picture read) - the option says so.
+    Slab-on-grade and below-grade slabs are never a floor's slab above."""
+    rows = [r for r in records if r.get("quote")]
+    facts: List[Dict[str, Any]] = []
+    sl_kind: Dict[str, str] = {}
+
+    def add(inches, kind, what, r, tag="", needle=""):
+        if kind in ("floor", "roof", "bulkhead"):
+            facts.append({"inches": inches, "kind": kind, "what": what, "sheet": r.get("sheet_number"), "needle": needle,
+                          "context": [w for w in re.findall(r"[A-Z]{4,}", _q(r).upper())][:30],
+                          "tier": r.get("tier") or r.get("source") or "", "tag": tag, "quote": _q(r)[:400],
+                          "page_id": r.get("page_id"), "page_number": r.get("page_number"),
+                          "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
+                          "record_type": r.get("record_type")})
+
+    for r in rows:
+        q = _q(r)
+        m = _NOTE.search(q)
+        if m:
+            add(_inch(m.group(1)), _kind_of_sheet(r.get("sheet_title")), "slab", r, needle=m.group(0))
+            continue
+        ft = _FLOOR_TYPE.search(q)
+        ds = _DESC.search(q)
+        if ft and ds:
+            kind = _kind_of_type(ft.group(1))
+            tag = (_SL_TAG.search(q) or [None, ""])[1] if _SL_TAG.search(q) else ""
+            if tag and kind:
+                sl_kind[tag] = kind
+            s = _SLAB_IN.search(ds.group(1))
+            j = _JOIST_IN.search(ds.group(1))
+            if s:
+                add(_inch(s.group(1)), kind, "slab", r, "SL-" + tag if tag else "", needle=s.group(0))
+            elif j:
+                add(_inch(j.group(1)), kind, "joists", r, "SL-" + tag if tag else "", needle=j.group(0))
+    seen_assembly = {(f["sheet"], f["inches"], f["kind"]) for f in facts}
+    #: a sheet that DEFINES the assemblies (its FLOOR TYPE rows) is read from those rows: its own callouts are the same
+    #: drawing, and a callout under the slab-on-grade panel must never become a floor's slab
+    schedule_sheets = {f["sheet"] for f in facts if f["tag"] or f["record_type"] in ("schedule", "note")}
+    schedule_sheets |= {r.get("sheet_number") for r in rows if _FLOOR_TYPE.search(_q(r)) and _DESC.search(_q(r))}
+    labels = [(r, _SL_TAG.search(_q(r))) for r in rows if r.get("record_type") == "text" and _box(r)
+              and re.search(r"\bSLAB:\s*SL-?\d|\(\s*SL-?\d\s*\)|^SL-?\d$", _q(r), re.I)]
+    for r in rows:
+        q = _q(r)
+        if r.get("record_type") not in ("text", "dimension", "note") or not _DETAIL_SLAB.search(q):
+            continue
+        if r.get("sheet_number") in schedule_sheets:
+            continue
+        if _NOTE.search(q) or (_FLOOR_TYPE.search(q) and _DESC.search(q)):
+            continue
+        t = _inch(_DETAIL_SLAB.search(q).group(1))
+        if re.search(r"BELOW\s+GRADE|ON[\s-]*GRADE|CELLAR|EXISTING", q, re.I):
+            continue
+        kind = ""
+        if re.search(r"ROOF", q, re.I):
+            kind = "roof"
+        elif re.search(r"FLOOR\s+FINISH|UNDERLAY|SOUND\s+BLANKET|APT\.?\s+FLOOR|\bAPARTMENT\b", q, re.I):
+            kind = "floor"
+        tag = ""
+        bx = _box(r)
+        if not kind and bx and labels:
+            cx, cy = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
+            best = None
+            for lr, lm in labels:
+                lb = _box(lr)
+                if lb is None or lm is None:
+                    continue
+                d = ((cx - (lb[0] + lb[2]) / 2) ** 2 + (cy - (lb[1] + lb[3]) / 2) ** 2) ** 0.5
+                if best is None or d < best[0]:
+                    best = (d, lm.group(1))
+            if best and best[0] < 450 and best[1] in sl_kind:
+                kind, tag = sl_kind[best[1]], "SL-" + best[1]
+        if kind and (r.get("sheet_number"), t, kind) not in seen_assembly:
+            add(t, kind, "slab", r, tag, needle=_DETAIL_SLAB.search(q).group(0))
+    # one fact per (inches, kind, sheet, what): the same printed number twice on a sheet is one
+    uniq: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+    for f in facts:
+        uniq.setdefault((f["inches"], f["kind"], f["sheet"], f["what"]), f)
+    return sorted(uniq.values(), key=lambda f: (f["kind"], f["inches"], str(f["sheet"])))
+
+
+# ── the floors and their options ────────────────────────────────────────────
+
+def derive_levels(rows: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The floor-to-floor the set's section prints, from plan_records (the same steps as server._level_evidence,
+    which production uses; this is for tools that hold the rows): {"sheet", "title", "levels", "intervals"}
+    or None when no section prints two level marks."""
+    cand = [r for r in rows if re.search(f2f.LEVEL_MARK_QUERY, r.get("quote") or "")
+            or re.search(f2f.LEVEL_FORM_QUERY, r.get("quote") or "")]
+    by: Dict[str, List[Dict[str, Any]]] = {}
+    for r in sorted(cand, key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0)):
+        by.setdefault(str(r.get("page_id")), []).append(r)
+    pages = {}
+    for k, prs in by.items():
+        ms = f2f.page_marks(prs)
+        if ms:
+            pages[k] = dict(prs[0], marks=ms, gaps=f2f.page_gaps(prs))
+    sec = f2f.choose_section(list(pages.values()))
+    if not sec:
+        return None
+    d = f2f.derive(sec["marks"], sec.get("gaps") or ())
+    if d.get("why"):
+        return None
+    return {"sheet": sec.get("sheet_number"), "title": sec.get("sheet_title"),
+            "levels": [{"name": m["name"], "token": m.get("token")} for m in d["levels"]],
+            "intervals": [{"from": i["from"], "to": i["to"], "from_token": i.get("from_token"),
+                           "to_token": i.get("to_token"), "inches": Fraction(i["inches"]), "text": i["text"]}
+                          for i in d["intervals"]]}
+
+
+def levels_from_record(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The same shape from the derived row server._level_evidence returns."""
+    p = rec.get("payload") or {}
+    if p.get("why") or not p.get("floor_to_floor"):
+        return None
+    return {"sheet": rec.get("sheet_number"), "title": rec.get("sheet_title"),
+            "levels": [{"name": l["name"], "token": l.get("token")} for l in p.get("levels") or []],
+            "intervals": [{"from": i["from"], "to": i["to"], "from_token": i.get("from_token"),
+                           "to_token": i.get("to_token"), "inches": Fraction(i["inches"]).limit_denominator(64),
+                           "text": i["text"]} for i in p["floor_to_floor"]]}
+
+
+def _above_kind(iv: Dict[str, Any]) -> str:
+    """What the slab ABOVE a floor is: the roof, the bulkhead roof, or another floor."""
+    to, name = str(iv.get("to_token") or ""), str(iv.get("to") or "").upper()
+    if "BULKHEAD" in name or to == "BULKHEAD":
+        return "bulkhead"
+    if to == "ROOF" or "ROOF" in name:
+        return "roof"
+    return "floor"
+
+
+def floor_label(iv: Dict[str, Any]) -> str:
+    tok, name = iv.get("from_token"), str(iv.get("from") or "")
+    lab = f2f.level_label(tok) if tok else ""
+    if lab and tok == "ROOF":
+        return "roof level (walls up to the bulkhead)" if "BULKHEAD" in str(iv.get("to") or "").upper() else "roof"
+    if lab:
+        return lab.lower()
+    if "BULKHEAD" in name.upper():
+        return f"{name.lower()} (walls up to the {str(iv.get('to') or '').lower()})"
+    return name.title().lower() if name else "this floor"
+
+
+def _cite_sheets(fs: Sequence[Dict[str, Any]]) -> str:
+    out = []
+    for f in fs:
+        s = str(f["sheet"])
+        if s not in out:
+            out.append(s)
+    return ", ".join(out)
+
+
+#: how a line was read: these tiers are a picture read by a model or OCR, the rest come from the sheet's own text
+PICTURE_TIERS = ("vision_read", "ocr_grid_cell", "ocr")
+
+
+def _tier_note(fs: Sequence[Dict[str, Any]]) -> str:
+    pic = sorted({str(f["sheet"]) for f in fs if f.get("tier") in PICTURE_TIERS})
+    return (" (read from the picture of " + ", ".join(pic) + ", not its text layer)") if pic else ""
+
+
+def options_for(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The candidate deck heights of one floor, tallest first: the printed floor-to-floor less each distinct
+    thickness printed for the slab above, each with its figures and sheets. []: nothing printed to subtract."""
+    kind = _above_kind(iv)
+    use = [f for f in facts if f["kind"] == kind or (kind == "bulkhead" and f["kind"] == "roof")]
+    if kind == "bulkhead" and any(f["kind"] == "bulkhead" for f in use):
+        use = [f for f in use if f["kind"] == "bulkhead"]
+    by: Dict[Fraction, List[Dict[str, Any]]] = {}
+    for f in use:
+        by.setdefault(f["inches"], []).append(f)
+    out = []
+    for t in sorted(by):
+        deck = Fraction(iv["inches"]) - t
+        if deck <= 0:
+            continue
+        fs = by[t]
+        what = "slab" if all(f["what"] == "slab" for f in fs) else "floor structure"
+        t_text = f2f.feet_inches(t)
+        out.append({
+            "inches": float(deck), "text": f2f.feet_inches(deck),
+            "figures": f"{iv['text']} floor to floor less {_trim(t)}\" {what}",
+            "cite": (f"{f2f.feet_inches(deck)} ({iv['text']} floor to floor, "
+                     f"{_trim(t)}\" {what} per {_cite_sheets(fs)}){_tier_note(fs)}"),
+            "sheets": [str(f["sheet"]) for f in fs],
+            "slab_in": float(t), "what": what, "facts": [{k: f[k] for k in ("sheet", "page_id", "page_number", "file_id", "file_hash", "quote", "tier", "needle", "context")} for f in fs]})
+    return sorted(out, key=lambda o: -o["inches"])
+
+
+def _trim(x: Fraction) -> str:
+    f = float(x)
+    return str(int(f)) if f == int(f) else (f"{f:g}")
+
+
+def input_hash(iv: Dict[str, Any], options: Sequence[Dict[str, Any]], types: Sequence[Dict[str, Any]]) -> str:
+    """The identity of what a person was shown: the floor, its printed floor-to-floor, every option's figures
+    and the full-height types. A change in any of them is a different question (the old answer is kept, not applied)."""
+    key = "|".join([str(iv.get("from")), str(iv.get("to")), str(float(iv["inches"]))]
+                   + [f"{o['inches']}:{o['slab_in']}:{','.join(o['sheets'])}" for o in options]
+                   + sorted(f"{t.get('sheet')}:{t.get('title')}:{','.join(t.get('tags') or [])}:{t.get('layers_per_side')}"
+                            for t in types))
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+
+
+def question_id(project_id: Any, iv: Dict[str, Any], phash: str) -> str:
+    return hashlib.sha1(f"{project_id}|deck_height|{iv.get('from')}|{phash}".encode("utf-8")).hexdigest()[:20]
+
+
+def type_names(types: Sequence[Dict[str, Any]]) -> str:
+    names = []
+    for t in types:
+        n = "/".join(t.get("tags") or []) or t.get("title") or "an unnamed type"
+        if t.get("title") and t.get("tags"):
+            n += f" ({t['title'].lower()})"
+        if n not in names:
+            names.append(n)
+    return "; ".join(names)
+
+
+def build_questions(project_id: Any, levels: Optional[Dict[str, Any]], facts: Sequence[Dict[str, Any]],
+                    types: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """{"questions": [...], "not_asked": [{floor, why}], "why_none": str|None}. A question per storey interval, for a
+    set that prints a full-height wall type; each floor's options come from options_for."""
+    if not types:
+        return {"questions": [], "not_asked": [],
+                "why_none": "no wall type prints a full-height assembly (slab to underside of deck), so every wall "
+                            "square foot stays refused: " + NO_CEILING_HEIGHT}
+    if not levels or not levels.get("intervals"):
+        return {"questions": [], "not_asked": [],
+                "why_none": "the set prints no floor-to-floor the app can read"}
+    qs, skipped = [], []
+    has_first = any(i.get("from_token") == "FLOOR_1" for i in levels["intervals"])
+    for iv in levels["intervals"]:
+        if str(iv.get("from") or "").upper() in f2f.NOT_A_STOREY:
+            # the base plane IS the ground floor when the section marks no 1st floor of its own (588); a pit is never a floor
+            if str(iv["from"]).upper() in ("BASE PLANE", "BASEPLANE") and not has_first:
+                iv = dict(iv, from_token="FLOOR_1")
+                has_first = True
+            else:
+                continue
+        opts = options_for(iv, facts)
+        label = floor_label(iv)
+        if not opts:
+            skipped.append({"floor": label, "why": f"no slab thickness is printed for the slab above the {label} "
+                                                   f"({iv['text']} floor to floor)"})
+            continue
+        for i, o in enumerate(opts, 1):
+            o["id"] = f"o{i}"
+        h = input_hash(iv, opts, types)
+        qs.append({
+            "kind": "deck_height", "id": question_id(project_id, iv, h), "input_hash": h,
+            "floor": label, "level": iv.get("from"), "level_token": iv.get("from_token"),
+            "up_to": iv.get("to"), "floor_to_floor_in": float(iv["inches"]), "floor_to_floor": iv["text"],
+            "section_sheet": levels.get("sheet"), "options": opts,
+            "types": [{k: t.get(k) for k in ("sheet", "title", "tags", "layers_per_side", "each_side")} for t in types],
+        })
+    return {"questions": qs, "not_asked": skipped, "why_none": None if qs else
+            "no floor has a slab thickness printed to subtract from its floor-to-floor"}
+
+
+# ── the answer ──────────────────────────────────────────────────────────────
+
+def role_name(role: Any) -> str:
+    return ROLE_NAMES.get(str(role or "").lower(), str(role or "").title() or "Team member")
+
+
+def make_answer(project_id: Any, company_id: Any, q: Dict[str, Any], choice: str, *, user_id: str, name: str,
+                role: str, now) -> Dict[str, Any]:
+    """The stored answer document for `choice`: an option id ("o1"..) or "not_sure". Raises ValueError for any
+    other value - a height is only ever one of the offered options."""
+    pick = None
+    if choice != NOT_SURE:
+        pick = next((o for o in q["options"] if o["id"] == choice), None)
+        if pick is None:
+            raise ValueError("not one of the options the drawings offer")
+    return {"_id": q["id"], "project_id": str(project_id), "company_id": company_id, "kind": "deck_height",
+            "floor": q["floor"], "level": q.get("level"), "level_token": q.get("level_token"),
+            "input_hash": q["input_hash"], "floor_to_floor_in": q["floor_to_floor_in"],
+            "options": [{k: o[k] for k in ("id", "inches", "text", "cite")} for o in q["options"]],
+            "answer": NOT_SURE if pick is None else PICK, "picked_option": None if pick is None else pick["id"],
+            "picked_inches": None if pick is None else pick["inches"],
+            "picked_text": None if pick is None else pick["text"],
+            "picked_cite": None if pick is None else pick["cite"],
+            "answered_by": str(user_id), "answered_by_name": name or "a team member",
+            "answered_by_role": role_name(role), "answered_at": now, "updated_at": now}
+
+
+def when(d: Any) -> str:
+    try:
+        return d.strftime("%b %d, %Y").replace(" 0", " ")
+    except Exception:
+        return str(d or "")[:10]
+
+
+def provenance(ans: Dict[str, Any]) -> str:
+    return (f"height picked by {ans.get('answered_by_name')}, {ans.get('answered_by_role')}, "
+            f"{when(ans.get('answered_at'))}, from the drawings' options")
+
+
+def applied(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The answer to apply to this question: a pick whose input hash is the one now offered, else None."""
+    a = answers.get(q["id"])
+    if a and a.get("answer") == PICK and a.get("input_hash") == q["input_hash"] and a.get("picked_inches"):
+        return a
+    return None
+
+
+# ── the questions as a person sees them ─────────────────────────────────────
+
+def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int = 0, of: int = 0) -> Dict[str, Any]:
+    """The plain question: one per floor, the drawings' options as big buttons, "Not sure", the sheets it comes from."""
+    a = answers.get(q["id"])
+    cur = a if a and a.get("input_hash") == q["input_hash"] else None
+    t = q["types"]
+    each = " on each side" if any(x.get("each_side") for x in t) else ""
+    layers = sorted({x["layers_per_side"] for x in t if x.get("layers_per_side")})
+    sheets = sorted({str(x["sheet"]) for x in t if x.get("sheet")})
+    return {
+        "kind": "deck_height", "group_id": "deck", "spot_id": q["id"], "id": q["id"],
+        "tag": "", "sheet": ", ".join(sheets), "floor": q["floor"],
+        "question": f"How tall are the full-height walls on the {q['floor']}?",
+        "where": (f"The drawings print the floor-to-floor ({q['floor_to_floor']}) but no ceiling height. "
+                  f"These walls run from the slab up to the underside of the deck."),
+        "help": ("Pick the height the drawings support. The {n} below are the drawings' own figures: the floor-to-floor "
+                 "less the slab thickness printed for the slab above. Walls with a drop ceiling are not part of this question."
+                 ).format(n="choice" if len(q["options"]) == 1 else f"{len(q['options'])} choices"),
+        "types": type_names(t),
+        "layers": (f"{', '.join(str(n) for n in layers)} layer(s) of board{each}" if layers else ""),
+        "options": [{"id": o["id"], "label": o["text"], "detail": o["cite"], "sheets": o["sheets"]}
+                    for o in q["options"]],
+        "buttons": {"not_sure": "Not sure"},
+        "answer": "yes" if (cur and cur.get("answer") == PICK) else ("not_sure" if cur else None),
+        "picked_option": cur.get("picked_option") if cur else None,
+        "provenance": provenance(cur) if cur and cur.get("answer") == PICK else "",
+        "finishes": (f"This lets the wall square feet for the {q['floor']} be worked out. Until somebody picks, "
+                     f"they are not shown."),
+        "number": number, "of": of,
+    }
+
+
+# ── the square feet, after a pick ───────────────────────────────────────────
+
+def floor_token_of(level_title: Any) -> Optional[str]:
+    """The level token a wall row's floor title ("THIRD FLOOR PLAN") names, or None when it names none or several."""
+    from lib.plans.level_suggestion import tokens_in
+    toks = tokens_in(str(level_title or ""), field_is_a_level=False)[0]
+    return toks[0] if len(toks) == 1 else None
+
+
+def wall_square_feet(wall_lines: Sequence[Dict[str, Any]], questions: Sequence[Dict[str, Any]],
+                     answers: Dict[str, Dict[str, Any]], types: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The wall SF lines a pick makes possible. `wall_lines`: one dict per (set, sheet, floor title, wall type):
+    {"item": "Wall type P1A", "wall_type": "P1A", "level": "THIRD FLOOR PLAN", "track": ..., "sheet": ...,
+     "gross_lf": float|None, "net_lf": float|None}.
+    A line is made ONLY for a wall type a full-height assembly names AND a floor with an applied pick:
+        framing   = gross LF x height
+        sheetrock = net LF x height x layers per side   (+ a both-sides line where the assembly prints EACH SIDE)
+    where LF is None the line says "waiting for wall lengths" with no number. Everything else: no line (the caller's
+    refused line stands)."""
+    by_tok = {q.get("level_token"): q for q in questions if q.get("level_token")}
+    by_name = {str(q.get("level")): q for q in questions}
+    tmap: Dict[str, Dict[str, Any]] = {}
+    for t in types:
+        for tag in t.get("tags") or []:
+            tmap.setdefault(tag, t)
+    out = []
+    for w in wall_lines:
+        t = tmap.get(str(w.get("wall_type") or ""))
+        if t is None:
+            continue
+        q = by_tok.get(floor_token_of(w.get("level")))
+        a = applied(q, answers) if q else None
+        if a is None:
+            continue
+        h_in = Fraction(a["picked_inches"]).limit_denominator(64)
+        h_ft = float(h_in / 12)
+        note = provenance(a)
+        base = {"item": w.get("item"), "level": w.get("level"), "floor": q["floor"], "track": w.get("track"),
+                "sheet": w.get("sheet"), "height_in": float(h_in), "height_text": a["picked_text"],
+                "provenance": note, "unit": "SF", "answered_by_name": a.get("answered_by_name")}
+        layers = t.get("layers_per_side")
+        for basis, lf, mult, label in (
+                ("Framing wall area (full height)", w.get("gross_lf"), 1, "wall length x picked height"),
+                ("Sheetrock, one side (full height)", w.get("net_lf"), layers, "net wall length x picked height x board layers per side")):
+            if basis.startswith("Sheetrock") and not layers:
+                out.append({**base, "basis": basis, "qty": None, "arithmetic": "",
+                            "state": "layers not printed", "note": "the assembly prints no number of board layers"})
+                continue
+            if lf is None:
+                out.append({**base, "basis": basis, "qty": None, "arithmetic": "", "state": WAITING, "note": WAITING})
+                continue
+            qty = round(float(lf) * h_ft * (mult or 1), 2)
+            ar = f"{_r2(lf)} LF x {a['picked_text']} ({_r2(h_ft)} ft)" + (f" x {mult} layer(s)" if basis.startswith("Sheetrock") else "") + f" = {qty:,.2f} SF"
+            out.append({**base, "basis": basis, "qty": qty, "arithmetic": ar, "state": "figure",
+                        "note": f"{label}; {note}"})
+        if layers and t.get("each_side") and w.get("net_lf") is not None:
+            qty = round(float(w["net_lf"]) * h_ft * layers * 2, 2)
+            out.append({**base, "basis": "Sheetrock, both sides (full height)", "qty": qty, "state": "figure",
+                        "arithmetic": f"{_r2(w['net_lf'])} LF x {a['picked_text']} ({_r2(h_ft)} ft) x {layers} layer(s) x 2 sides = {qty:,.2f} SF",
+                        "note": f"the assembly prints the board EACH SIDE; {note}"})
+    return out
+
+
+def _r2(x: Any) -> str:
+    return f"{float(x):,.2f}".rstrip("0").rstrip(".")
+
+
+# ── the picture ─────────────────────────────────────────────────────────────
+
+def _norm(t: str) -> str:
+    return re.sub(r"[^A-Z0-9./]", "", str(t).upper())
+
+
+def find_words(boxes: Sequence[Sequence[Any]], needle: str, context: Sequence[str] = ()
+               ) -> Optional[Tuple[float, float, float, float]]:
+    """The box round the first place the page's words print `needle` (words in order, each within 90 pt of the one
+    before: a phrase that wraps onto the next line is still found). `boxes`: (text, x0, y0, x1, y1, ...) as
+    PlanPage.directed_word_boxes gives. None when it is not printed."""
+    toks = [_norm(t) for t in needle.split() if _norm(t)]
+    if not toks:
+        return None
+    ws = [(_norm(b[0]), float(b[1]), float(b[2]), float(b[3]), float(b[4])) for b in boxes]
+    found = []
+    for first in [w for w in ws if w[0] == toks[0]]:
+        chain = [first]
+        for t in toks[1:]:
+            last = chain[-1]
+            near = [w for w in ws if w[0] == t and w not in chain
+                    and abs((w[1] + w[3]) / 2 - (last[1] + last[3]) / 2) < 90
+                    and abs((w[2] + w[4]) / 2 - (last[2] + last[4]) / 2) < 90]
+            if not near:
+                chain = []
+                break
+            chain.append(min(near, key=lambda w: abs(w[1] - last[3]) + abs(w[2] - last[2])))
+        if chain:
+            found.append((min(w[1] for w in chain), min(w[2] for w in chain),
+                          max(w[3] for w in chain), max(w[4] for w in chain)))
+    if not found:
+        return None
+    if len(found) == 1 or not context:
+        return found[0]
+    want = {_norm(c) for c in context} - set(toks)
+
+    def score(b):
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        return len({w[0] for w in ws if w[0] in want and abs((w[1] + w[3]) / 2 - cx) < 330 and abs((w[2] + w[4]) / 2 - cy) < 70})
+    return max(found, key=score)
+
+
+def render_crop(page: Any, needle: str, wall: bool, context: Sequence[str] = (), *, width_px: int = 1100) -> bytes:
+    """A PNG of the part of the drawing the question is made from, the printed words boxed in yellow. `page`: a
+    lib.plan_page.PlanPage. `wall`: the wall-type detail (its header, section and tag round the words); else the slab
+    thickness' own callout. When the words are not found the whole sheet is drawn, so a picture is always shown."""
+    from io import BytesIO
+    from PIL import ImageDraw
+    boxes = page.directed_word_boxes
+    words = needle.split()
+    hit = None
+    for tries in (needle, " ".join(words[:3]), " ".join(words[:2])):
+        hit = find_words(boxes, tries, context) if tries else None
+        if hit:
+            break
+    if hit is None:
+        clip = (0.0, 0.0, float(page.width), float(page.height))
+    elif wall:
+        clip = (hit[0] - 110, hit[1] - 90, hit[0] + 300, hit[1] + 300)
+    else:
+        clip = (hit[0] - 260, hit[1] - 130, hit[2] + 260, hit[3] + 160)
+    clip = (max(0.0, clip[0]), max(0.0, clip[1]), min(float(page.width), clip[2]), min(float(page.height), clip[3]))
+    dpi = max(72, int(72 * width_px / max(1.0, clip[2] - clip[0])))
+    img = page.render(clip, dpi)
+    if hit is not None:
+        k = img.width / (clip[2] - clip[0])
+        d = ImageDraw.Draw(img)
+        x0, y0, x1, y1 = ((hit[0] - 4 - clip[0]) * k, (hit[1] - 4 - clip[1]) * k,
+                          (hit[2] + 4 - clip[0]) * k, (hit[3] + 4 - clip[1]) * k)
+        for i in range(6):
+            d.rectangle((x0 - i, y0 - i, x1 + i, y1 + i), outline=(250, 204, 21))
+        d.rectangle((x0 - 7, y0 - 7, x1 + 7, y1 + 7), outline=(120, 53, 15))
+    buf = BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    return buf.getvalue()

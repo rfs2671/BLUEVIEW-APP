@@ -19,7 +19,7 @@ import { spacing } from '../../../src/styles/theme';
 import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
-  NOTHING_TO_ASK, SAVE_NOTE, failWords,
+  NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck,
 } from '../../../src/utils/planQuestions';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
@@ -55,12 +55,16 @@ export default function PlanQuestionsScreen() {
   const [index, setIndex] = useState(0);
   const [image, setImage] = useState({ key: '', uri: '', state: 'idle', width: 0, height: 0 });
   const [saving, setSaving] = useState(false);
+  const [slab, setSlab] = useState({ key: '', uri: '', state: 'idle', option: '' });   // a deck question: the drawing of one choice
   const [note, setNote] = useState('');
   const seq = useRef(0);
 
   const load = useCallback(async () => {
     try {
-      const d = await planToolsAPI.spotQuestions(projectId);
+      const spot = await planToolsAPI.spotQuestions(projectId);
+      let deck = null;
+      try { deck = await planToolsAPI.deckQuestions(projectId); } catch (e) { deck = null; }
+      const d = mergeDeck(spot, deck);
       setData(d);
       setLoadState('ok');
       return d;
@@ -105,7 +109,10 @@ export default function PlanQuestionsScreen() {
     const key = `${q.group_id}/${q.spot_id}`;
     const n = (seq.current += 1);
     setImage({ key, uri: '', state: 'loading', width: 0, height: 0 });
-    planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id)
+    setSlab({ key: '', uri: '', state: 'idle', option: '' });
+    const fetchPic = isDeckQuestion(q) ? planToolsAPI.deckCrop(projectId, q.id, 'wall', 0)
+      : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
+    fetchPic
       .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
       .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
     return undefined;
@@ -116,7 +123,9 @@ export default function PlanQuestionsScreen() {
     setSaving(true);
     setNote('');
     try {
-      const res = await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
+      const res = isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value)
+        : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
+      if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
       const next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
       const to = nextToAnswer(next, index + 1);
       if (to < 0) {
@@ -135,6 +144,17 @@ export default function PlanQuestionsScreen() {
       setSaving(false);
     }
   }, [q, saving, questions, index, projectId, load]);
+
+  const showSlab = useCallback(async (optIndex, optId) => {
+    const n = (seq.current += 1);
+    setSlab({ key: optId, uri: '', state: 'loading', option: optId });
+    try {
+      const r = await planToolsAPI.deckCrop(projectId, q.id, 'slab', optIndex);
+      if (n === seq.current) setSlab({ key: optId, uri: r.image, state: 'ok', option: optId, width: r.width, height: r.height });
+    } catch (e) {
+      if (n === seq.current) setSlab({ key: optId, uri: '', state: 'failed', option: optId });
+    }
+  }, [projectId, q]);
 
   const header = (
     <View style={styles.header}>
@@ -209,8 +229,10 @@ export default function PlanQuestionsScreen() {
       </GlassCard>);
   }
 
+
   // ── ONE QUESTION ───────────────────────────────────────────────────────────
   const unsure = unsureCount(questions);
+  const deck = isDeckQuestion(q);
   return wrap(
     <View>
       <Text style={[styles.step, text]}>{progressWords(index, questions.length)}</Text>
@@ -222,18 +244,40 @@ export default function PlanQuestionsScreen() {
           width={image.width} height={image.height}
           startZoom={isFloorQuestion(q) ? 2 : 1}
           bigName={isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger'}
-          label={isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`}
+          label={deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.' : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`}
         />
       </GlassCard>
       <Text style={[styles.question, text]}>{q.question}</Text>
       <Text style={[styles.where, sub]}>{q.where}</Text>
       {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
       <Text style={[styles.body2, sub]}>{q.help}</Text>
+      {deck ? (
+        <View style={styles.buttons}>
+          {q.types ? <Text style={[styles.small, sub]}>Walls this is about: {q.types}.{q.layers ? ` Board: ${q.layers}.` : ''}</Text> : null}
+          {q.options.map((o, oi) => (
+            <View key={o.id} style={styles.optionBox}>
+              <PlanButton big variant={q.picked_option === o.id ? 'primary' : 'primary'} title={o.label} busy={saving}
+                          onPress={() => answer(o.id)} />
+              <Text style={[styles.small, sub]}>{o.detail}</Text>
+              <PlanButton variant="plain" title="See this on the drawing" disabled={saving} onPress={() => showSlab(oi, o.id)} />
+              {slab.option === o.id ? (
+                <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
+                  <ZoomPicture uri={slab.uri} state={slab.state} width={slab.width || 0} height={slab.height || 0}
+                               startZoom={1} bigName="Make the picture bigger"
+                               label={`The drawing that prints this choice (${o.label}). The yellow box is the printed thickness.`} />
+                </GlassCard>) : null}
+            </View>
+          ))}
+          <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />
+          {q.provenance ? <Text style={[styles.small, sub]}>Answered: {q.provenance}.</Text> : null}
+        </View>
+      ) : (
       <View style={styles.buttons}>
         <PlanButton big variant="primary" title={q.buttons.yes} busy={saving} onPress={() => answer('yes')} />
         <PlanButton big title={q.buttons.no} disabled={saving} onPress={() => answer('no')} />
         <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />
       </View>
+      )}
       {note ? <Text style={[styles.body2, { color: colors.status.error }]}>{note}</Text> : null}
       <Text style={[styles.small, sub]}>{q.finishes} {SAVE_NOTE}</Text>
       {unsure ? <Text style={[styles.small, sub]}>"Not sure" leaves that count unconfirmed. It is asked again later.</Text> : null}
@@ -267,4 +311,5 @@ const styles = StyleSheet.create({
   small: { fontSize: 16, lineHeight: 24 },
   label: { fontSize: 18, fontWeight: '700' },
   buttons: { gap: spacing.sm, marginVertical: spacing.md },
+  optionBox: { gap: spacing.xs, marginBottom: spacing.sm },
 });

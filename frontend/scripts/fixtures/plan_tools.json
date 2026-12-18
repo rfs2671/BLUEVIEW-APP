@@ -142,5 +142,55 @@
   "takeoff_summary_baily": {"checked": 0, "not_checked": 236},
   "model_baily": {"status": "not_ready", "reason": "Filed set: no level marks are printed in the project's drawings (no section prints two named levels with elevations)", "tracks": []},
   "clash_baily": {"status": "not_ready", "reason": "the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with", "failed_at": "2026-12-16T19:48:00+00:00", "computed_at": null, "summary": {"flags": 0, "within_tolerance": 0}, "items": [], "inconsistencies": [], "not_checked": [{"what": "the roof", "why": "nothing on the roof is checked, and no absence of a flag there means clear"}]},
-  "spot_questions": {"state": "ready", "questions": [{"group_id": "g1", "spot_id": "s1", "tag": "D36", "sheet": "A-102.00", "floor": "2nd floor", "question": "Is this a D36 door?", "where": "2nd floor (sheet A-102.00)", "help": "The yellow box marks the printed word D36. Any green box is a D36 mark that is already counted. Is the yellow one a D36 door on the drawing?", "buttons": {"yes": "Yes, it is a D36 door", "no": "No, it is not", "not_sure": "Not sure"}, "answer": null, "finishes": "Answering these finishes the 2nd floor count of D36.", "building_blocked_by": [], "number": 1, "of": 3, "kind": "spot"}, {"group_id": "g1", "spot_id": "s2", "tag": "D36", "sheet": "A-102.00", "floor": "2nd floor", "question": "Is this a D36 door?", "where": "2nd floor (sheet A-102.00)", "help": "The yellow box marks the printed word D36. Any green box is a D36 mark that is already counted. Is the yellow one a D36 door on the drawing?", "buttons": {"yes": "Yes, it is a D36 door", "no": "No, it is not", "not_sure": "Not sure"}, "answer": null, "finishes": "Answering these finishes the 2nd floor count of D36.", "building_blocked_by": [], "number": 2, "of": 3, "kind": "spot"}, {"kind": "complete", "group_id": "g1", "spot_id": "complete", "tag": "D36", "sheet": "A-102.00", "floor": "2nd floor", "question": "Is every D36 tag on this floor boxed?", "where": "2nd floor (sheet A-102.00)", "help": "Every D36 that is counted has a green box. Make the picture bigger and look over the whole floor. If you can find a D36 with no box, answer \"No\".", "buttons": {"yes": "Yes, all boxed", "no": "No, some are missing", "not_sure": "Not sure"}, "answer": null, "finishes": "This last look is what lets the 2nd floor count of D36 count.", "building_blocked_by": [], "number": 3, "of": 3}], "progress": null, "summary": {"open": 3, "banner": "3 quick questions would finish the D36 counts for the whole building", "groups": 1, "more_to_prepare": false, "not_asked": [], "would_finish": {"building": ["D36"], "floors_only": []}}}
+  "spot_questions": {"state": "ready", "questions": [{"group_id": "g1", "spot_id": "s1", "tag": "D36", "sheet": "A-102.00", "floor": "2nd floor", "question": "Is this a D36 door?", "where": "2nd floor (sheet A-102.00)", "help": "The yellow box marks the printed word D36. Any green box is a D36 mark that is already counted. Is the yellow one a D36 door on the drawing?", "buttons": {"yes": "Yes, it is a D36 door", "no": "No, it is not", "not_sure": "Not sure"}, "answer": null, "finishes": "Answering these finishes the 2nd floor count of D36.", "building_blocked_by": [], "number": 1, "of": 3, "kind": "spot"}, {"group_id": "g1", "spot_id": "s2", "tag": "D36", "sheet": "A-102.00", "floor": "2nd floor", "question": "Is this a D36 door?", "where": "2nd floor (sheet A-102.00)", "help": "The yellow box marks the printed word D36. Any green box is a D36 mark that is already counted. Is the yellow one a D36 door on the drawing?", "buttons": {"yes": "Yes, it is a D36 door", "no": "No, it is not", "not_sure": "Not sure"}, "answer": null, "finishes": "Answering these finishes the 2nd floor count of D36.", "building_blocked_by": [], "number": 2, "of": 3, "kind": "spot"}, {"kind": "complete", "group_id": "g1", "spot_id": "complete", "tag": "D36", "sheet": "A-102.00", "floor": "2nd floor", "question": "Is every D36 tag on this floor boxed?", "where": "2nd floor (sheet A-102.00)", "help": "Every D36 that is counted has a green box. Make the picture bigger and look over the whole floor. If you can find a D36 with no box, answer \"No\".", "buttons": {"yes": "Yes, all boxed", "no": "No, some are missing", "not_sure": "Not sure"}, "answer": null, "finishes": "This last look is what lets the 2nd floor count of D36 count.", "building_blocked_by": [], "number": 3, "of": 3}], "progress": null, "summary": {"open": 3, "banner": "3 quick questions would finish the D36 counts for the whole building", "groups": 1, "more_to_prepare": false, "not_asked": [], "would_finish": {"building": ["D36"], "floors_only": []}}},
+  "deck_height": {
+    "state": "ready",
+    "why_none": null,
+    "not_asked": [],
+    "types": "P1A (2hr fire rated drywall assembly)",
+    "ceiling_height_note": "the drawings print no ceiling height",
+    "questions": [
+      {
+        "kind": "deck_height",
+        "group_id": "deck",
+        "spot_id": "dk1",
+        "id": "dk1",
+        "tag": "",
+        "sheet": "A-401.00",
+        "floor": "3rd floor",
+        "question": "How tall are the full-height walls on the 3rd floor?",
+        "where": "The drawings print the floor-to-floor (10'-4\") but no ceiling height. These walls run from the slab up to the underside of the deck.",
+        "help": "Pick the height the drawings support. The 2 choices below are the drawings' own figures: the floor-to-floor less the slab thickness printed for the slab above. Walls with a drop ceiling are not part of this question.",
+        "types": "P1A (2hr fire rated drywall assembly)",
+        "layers": "2 layer(s) of board on each side",
+        "options": [
+          {
+            "id": "o1",
+            "label": "9'-8\"",
+            "detail": "9'-8\" (10'-4\" floor to floor, 8\" slab per S-202.00)",
+            "sheets": [
+              "S-202.00"
+            ]
+          },
+          {
+            "id": "o2",
+            "label": "9'-7 1/2\"",
+            "detail": "9'-7 1/2\" (10'-4\" floor to floor, 8.5\" slab per A-401.00)",
+            "sheets": [
+              "A-401.00"
+            ]
+          }
+        ],
+        "buttons": {
+          "not_sure": "Not sure"
+        },
+        "answer": null,
+        "picked_option": null,
+        "provenance": "",
+        "finishes": "This lets the wall square feet for the 3rd floor be worked out. Until somebody picks, they are not shown.",
+        "number": 4,
+        "of": 4
+      }
+    ]
+  }
 }

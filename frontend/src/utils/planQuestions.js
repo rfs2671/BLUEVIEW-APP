@@ -70,6 +70,21 @@ export function withAnswer(questions, index, value, resetCompleteness) {
   });
 }
 
+export const isDeckQuestion = (q) => !!q && q.kind === 'deck_height';
+
+/** The server's spot list with the deck-height questions (one per floor) after it. A deck list that failed or is
+ * empty changes nothing. The state turns 'ready' when only deck questions are open. */
+export function mergeDeck(spot, deck) {
+  const d = deck && Array.isArray(deck.questions) ? deck.questions : [];
+  if (!d.length) return spot;
+  const base = spot || { state: 'none', questions: [], summary: {} };
+  const qs = [...(base.questions || []), ...d];
+  const total = qs.length;
+  const numbered = qs.map((q, i) => ({ ...q, number: i + 1, of: total }));
+  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
+  return { ...base, state, questions: numbered };
+}
+
 export const isFloorQuestion = (q) => !!q && q.kind === 'complete';
 
 /** Zoom steps for the big picture: times the width of the screen. */

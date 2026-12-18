@@ -88471,6 +88471,170 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
     raise HTTPException(status_code=409, detail="that question is no longer open")
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# HOW TALL ARE THE FULL-HEIGHT WALLS? (lib.plan_deck_height; Roy, 2026-12-18)
+# One plain question per floor, the drawings' own deck heights as the choices. READ-ONLY on the plans: the
+# floor-to-floor is the section's level marks (_level_evidence), the slab thicknesses and the wall-type legend
+# are stored text rows. An answer is the only write (plan_deck_height_answers), with who and when.
+# ══════════════════════════════════════════════════════════════════════════
+
+class DeckHeightAnswer(BaseModel):
+    choice: str          # "o1".."oN" (an offered height) or "not_sure"
+
+
+async def _deck_inputs(pid: str) -> dict:
+    """Everything a deck-height question is made from, read only: the questions, the full-height wall types, and
+    the stored answers (keyed by question id)."""
+    from lib import plan_deck_height as dh
+    pid = str(pid)
+    page_ids = await _current_record_page_ids(pid, retrieval=True)
+    rows: List[dict] = []
+    if page_ids:
+        rx = r"SLAB\s+THICKNE|UNDERSIDE\s+OF|JOIST|FLOOR\s+TYPE|\bSL-?\d\b"
+        hit = await db[PLAN_RECORDS].find(
+            {"project_id": pid, "page_id": {"$in": page_ids}, "quote": {"$regex": rx, "$options": "i"}},
+            {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
+        pages = sorted({str(r.get("page_id")) for r in hit
+                        if re.search(r"UNDERSIDE\s+OF|\bSL-?\d\b", str(r.get("quote") or ""), re.I)})
+        rows = list(hit)
+        if pages:
+            # the legend's headers and tags, and the "SL-n" labels beside a detail, are other words on the same pages
+            have = {(str(r.get("page_id")), r.get("ordinal"), r.get("source")) for r in rows}
+            more = await db[PLAN_RECORDS].find(
+                {"project_id": pid, "page_id": {"$in": pages}, "record_type": "text"},
+                {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
+            rows += [r for r in more if (str(r.get("page_id")), r.get("ordinal"), r.get("source")) not in have]
+    levels = None
+    try:
+        lv = await _level_evidence(pid, False)
+        levels = dh.levels_from_record(lv[0]) if lv else None
+    except Exception:
+        logger.exception("deck height: level read failed for %s", pid)
+    types = dh.full_height_types(rows)
+    facts = dh.slab_facts(rows)
+    built = dh.build_questions(pid, levels, facts, types)
+    answers = {str(a["_id"]): a for a in await db[dh.COLLECTION].find({"project_id": pid}).to_list(2000)}
+    return {"built": built, "types": types, "facts": facts, "answers": answers}
+
+
+@api_router.get("/projects/{project_id}/deck-height-questions",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def list_deck_height_questions(project_id: str, current_user=Depends(get_project_admin_user)):
+    """One question per floor: how tall are the full-height walls (the walls the drawings run slab to underside
+    of deck)? The choices are the drawings' own: the floor-to-floor less each printed slab thickness. Read only.
+    `square_feet` is empty until somebody picks (lib.plan_deck_height)."""
+    from lib import plan_deck_height as dh
+    inp = await _deck_inputs(str(project_id))
+    qs = inp["built"]["questions"]
+    out = [dh.person_question(q, inp["answers"], i, len(qs)) for i, q in enumerate(qs, 1)]
+    return {"state": "ready" if out else ("none" if inp["built"].get("why_none") else "done"),
+            "questions": out, "not_asked": inp["built"]["not_asked"], "why_none": inp["built"]["why_none"],
+            "types": dh.type_names(inp["types"]),
+            "ceiling_height_note": dh.NO_CEILING_HEIGHT}
+
+
+@api_router.get("/projects/{project_id}/deck-height-questions/{question_id}/crop",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def deck_height_crop(project_id: str, question_id: str, part: str = "wall", n: int = 0,
+                           current_user=Depends(get_project_admin_user)):
+    """The picture a deck-height question is made from: `part=wall` the wall-type detail that prints "slab to
+    underside of deck" (yellow box on those words); `part=slab` the drawing that prints the slab thickness of
+    option `n` (0-based; a box on the figure). Base64 in JSON like the spot-question crops."""
+    from lib import plan_deck_height as dh
+    pid = str(project_id)
+    inp = await _deck_inputs(pid)
+    q = next((x for x in inp["built"]["questions"] if x["id"] == question_id), None)
+    if q is None:
+        raise HTTPException(status_code=404, detail="no such question on this project")
+    if part == "slab":
+        if not 0 <= n < len(q["options"]):
+            raise HTTPException(status_code=404, detail="no such choice")
+        src = q["options"][n]["facts"][0]
+        needle = src.get("needle") or _deck_needle(src["quote"])
+        context = src.get("context") or []
+    else:
+        t = next((x for x in inp["types"] if x.get("page_id")), None)
+        if t is None:
+            raise HTTPException(status_code=404, detail="no wall-type drawing")
+        src = {"file_id": t["file_id"], "file_hash": t["file_hash"], "page_number": t["page_number"]}
+        needle, context = "SLAB TO UNDERSIDE OF DECK", []
+    _items, _page_of, files = await _spot_current_items(pid)
+    try:
+        path = await _spot_pdf(files, src["file_id"], src.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    from lib.plan_page import open_page as _open_page
+
+    def _render():
+        pg = _open_page(path, int(src["page_number"]))
+        try:
+            return dh.render_crop(pg, needle, part == "wall", context)
+        finally:
+            pg.close()
+    png = await asyncio.to_thread(_render)
+    from PIL import Image as _Image
+    import io as _io
+    w, h = _Image.open(_io.BytesIO(png)).size
+    return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h}
+
+
+def _deck_needle(quote: str) -> str:
+    """The words to find on the page to box: the thickness as printed ('8.5" IN-CAST', 'SLAB THICKNESS AT FLOOR')."""
+    m = re.search(r"SLAB\s+THICKNE[A-Z]*\.?", quote, re.I)
+    if m:
+        return m.group(0)
+    m = re.search(r"\d+(?:\.\d+)?\s*[\"\u201d]\s*(?:IN-?CAST|CONCRETE|THICK|C-?JOIST)[A-Z -]{0,12}", quote, re.I)
+    return (m.group(0) if m else quote[:30]).strip()
+
+
+@api_router.post("/projects/{project_id}/deck-height-questions/{question_id}/answer",
+                 dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def answer_deck_height_question(project_id: str, question_id: str, body: DeckHeightAnswer,
+                                      current_user=Depends(get_project_admin_user)):
+    """Record a pick (one of the drawings' options) or "not sure", with who gave it, their role and the time.
+    409 when the question is no longer the one the drawings pose (the options changed). 422 for anything that is
+    not an offered option: there is no typed height. Never the platform operator. Audit-logged."""
+    from lib import plan_deck_height as dh
+    if is_platform_operator(current_user):
+        raise HTTPException(status_code=403,
+                            detail="the platform operator does not answer a project's drawing questions")
+    pid = str(project_id)
+    inp = await _deck_inputs(pid)
+    q = next((x for x in inp["built"]["questions"] if x["id"] == question_id), None)
+    if q is None:
+        raise HTTPException(status_code=409, detail="that question is no longer open")
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    try:
+        doc = dh.make_answer(pid, await _project_company_id(pid), q, body.choice, user_id=who, name=name,
+                             role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await db[dh.COLLECTION].update_one({"_id": doc["_id"], "project_id": pid}, {"$set": {
+        k: v for k, v in doc.items() if k != "_id"}}, upsert=True)
+    await audit_log("plan_deck_height_answered", who, "plan_deck_height", question_id,
+                    {"project_id": pid, "floor": q["floor"], "answer": doc["answer"],
+                     "picked_inches": doc["picked_inches"], "input_hash": q["input_hash"]})
+    return {"id": question_id, "answer": "yes" if doc["answer"] == dh.PICK else "not_sure",
+            "picked": doc["picked_text"], "provenance": dh.provenance(doc) if doc["answer"] == dh.PICK else ""}
+
+
+async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
+    """What lib.plan_takeoff_trades needs to turn a person's pick into wall SF, or None when nothing was picked
+    (then the takeoff is exactly what it was). READ ONLY."""
+    from lib import plan_deck_height as dh
+    try:
+        inp = await _deck_inputs(str(project_id))
+    except Exception:
+        # the takeoff must never fail for want of a question: without the inputs it is exactly what it was
+        logger.exception("deck height inputs failed for %s; takeoff built without them", project_id)
+        return None
+    qs = inp["built"]["questions"]
+    if not qs or not any(dh.applied(q, inp["answers"]) for q in qs):
+        return None
+    return {"questions": qs, "answers": inp["answers"], "types": inp["types"]}
+
+
 async def _takeoff_settings_inputs(project_id: str) -> dict:
     """READ ONLY. What the takeoff's square-foot lines need besides the pass
     rows: the project's confirmed plan settings (lib.plan_project_settings),
@@ -88510,6 +88674,7 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     structure_rows = await _takeoff_pass_rows(pid, _STRUCT)
     fids = set(_tt.file_ids(wall_rows, stack_rows, structure_rows))
     settings_in = await _takeoff_settings_inputs(pid)
+    deck_in = await _deck_height_for_takeoff(pid)
     for r in list(records) + list(areas) + list(legend) + list(lights):
         fids.add(r.get("file_id"))
         a = (r.get("payload") or {}).get("arch") if isinstance(r.get("payload"), dict) else None
@@ -88521,7 +88686,7 @@ async def _takeoff_for(project_id: str, queue: bool = True):
                                       stack_rows=stack_rows, structure_rows=structure_rows,
                                       plan_settings=settings_in["plan_settings"],
                                       level_table_in=settings_in["level_table_in"],
-                                      schedules=settings_in["schedules"])
+                                      schedules=settings_in["schedules"], deck_height=deck_in)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
@@ -88595,6 +88760,10 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     from lib import plan_spot_questions as _spq
     spots = (await db[_spq.COLLECTION].find(by_project, {"status": 1, "spots": 1, "page_hash": 1}).to_list(5000)
              if with_answers else [])
+    # A PERSON'S PICKED WALL HEIGHT makes wall square feet (lib.plan_deck_height): every pick is an input
+    from lib import plan_deck_height as _dhh
+    spots += (await db[_dhh.COLLECTION].find(by_project, {"input_hash": 1, "answer": 1, "picked_inches": 1})
+              .to_list(2000)) if with_answers else []
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
     run = await db[GLYPH_PASS_RUNS].find_one(by_project, {"_id": 0})
     return _tc.digest(

@@ -2174,6 +2174,24 @@ export const planToolsAPI = {
       `/api/projects/${projectId}/spot-questions/${groupId}/${spotId}/crop`, { timeout: 60000 });
     return response.data;
   },
+  // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings'
+  // own heights as the choices. { state, questions: [{ kind: 'deck_height', options: [{id,label,detail}] }] }
+  deckQuestions: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/deck-height-questions`);
+    return response.data;
+  },
+  // part: 'wall' (the wall-type detail) | 'slab' (the drawing of choice n, 0-based)
+  deckCrop: async (projectId, id, part = 'wall', n = 0) => {
+    const response = await apiClient.get(
+      `/api/projects/${projectId}/deck-height-questions/${id}/crop?part=${part}&n=${n}`, { timeout: 60000 });
+    return response.data;
+  },
+  // choice: an option id ('o1'...) or 'not_sure'
+  deckAnswer: async (projectId, id, choice) => {
+    const response = await apiClient.post(
+      `/api/projects/${projectId}/deck-height-questions/${id}/answer`, { choice });
+    return response.data;
+  },
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.
   spotAnswer: async (projectId, groupId, spotId, answer) => {
     const response = await apiClient.post(

@@ -74,5 +74,16 @@ ok(M.withAnswer(L, 0, 'no', true)[2].answer === null, 'a changed spot takes the 
 ok(M.isFloorQuestion(L[2]) && !M.isFloorQuestion(L[0]), 'the last question of a group is the whole-floor one');
 ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(4, 1) === 4 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
 
+// ── the deck-height questions (backend lib/plan_deck_height.py): one per floor, after the tag questions ──
+const deckQ = [{ kind: 'deck_height', id: 'a', group_id: 'deck', spot_id: 'a', options: [{ id: 'o1' }], answer: null }];
+const merged = M.mergeDeck({ state: 'done', questions: [], summary: {} }, { questions: deckQ });
+ok(merged.state === 'ready' && merged.questions.length === 1 && merged.questions[0].number === 1 && merged.questions[0].of === 1,
+  'a deck question opens the list even when no tag question is left');
+ok(M.mergeDeck({ state: 'ready', questions: [{ spot_id: 's' }] }, { questions: deckQ }).questions[1].of === 2, 'it comes after the tag questions and the count includes it');
+ok(M.mergeDeck({ state: 'none' }, null).state === 'none' && M.mergeDeck({ state: 'none' }, { questions: [] }).state === 'none', 'no deck list changes nothing');
+ok(M.isDeckQuestion(deckQ[0]) && !M.isDeckQuestion({ kind: 'spot' }), 'a deck question is told by its kind');
+ok(/deckAnswer\(projectId, q\.id, value\)/.test(read('app/projects/[id]/plan-questions.jsx')) && /deck-height-questions/.test(read('src/utils/api.js')),
+  'the screen answers a deck question through its own endpoint');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
