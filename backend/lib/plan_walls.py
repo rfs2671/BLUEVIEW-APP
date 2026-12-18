@@ -928,7 +928,7 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        tags=w["tags"], apartments=w.get("apartments"),
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),
                        why=w.get("why") or "",
-                       **({"source": result["source"], "proof_share": w.get("proof_share"),
+                       **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),
                            "measured_type": w.get("measured_type"), "type_note": w.get("type_note")}
                           if result.get("source") else {})))
     for o in result.get("oracle") or []:
@@ -938,9 +938,11 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
         out.append(row("oracle_proof", "proof", viewport=o.get("viewport"), oracle_rooms=len(rs),
                        matched=by.get("matched", 0), shared=by.get("shared", 0),
                        disagrees=by.get("disagrees", 0), open=by.get("open", 0) + by.get("off_plan", 0),
-                       tolerance_pct=2.0,
+                       tolerance_pct=2.0, dimension_strings=(o.get("dimensions") or {}).get("strings"),
+                       dimension_strings_agreeing=(o.get("dimensions") or {}).get("agree"),
                        why=(f"{by.get('matched', 0)} of {len(rs)} rooms printed twice on the sheet close and "
-                            "match their printed area within 2%; a wall length is kept only beside those rooms")))
+                            "match their printed area within 2%; a wall length is kept only beside such a room, or where a "
+                            "chain of printed dimensions that agree with the drawing spans it end to end")))
     refused = result.get("refused_viewports") or []
     in_refused: Dict[int, List[str]] = defaultdict(list)
     for u in result.get("unattached") or []:

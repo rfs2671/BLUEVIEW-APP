@@ -177,6 +177,35 @@ class ProofGatingTests(unittest.TestCase):
         self.assertLess(U._proof_share(wall, PPI, g, m["matched_mask"]), U.PROOF_SHARE)
 
 
+def _dim(a, b, inches, line=500.0, axis="h"):
+    r = (b - a) / (inches * PPI)
+    return {"axis": axis, "line": line, "a": a, "b": b, "inches": inches, "ratio": r,
+            "agrees": abs(r - 1) <= 0.015, "text": f"{inches:g}"}
+
+
+class DimensionOracleTests(unittest.TestCase):
+    def test_a_chain_of_agreeing_strings_spans_a_run_end_to_end(self):
+        from lib import plan_walls_dims as D
+        dims = [_dim(100, 280, 120), _dim(280, 460, 120)]            # 10' + 10' at 1.5 pt/in
+        self.assertEqual(len(D.chain_proves(dims, "h", 480.0, 100.0, 460.0, PPI)), 2)
+
+    def test_a_string_that_disagrees_with_the_drawing_proves_nothing(self):
+        from lib import plan_walls_dims as D
+        dims = [_dim(100, 460, 120)]                                 # 360 pt printed as 10'
+        self.assertFalse(dims[0]["agrees"])
+        self.assertIsNone(D.chain_proves(dims, "h", 480.0, 100.0, 460.0, PPI))
+
+    def test_a_chain_that_stops_short_proves_nothing(self):
+        from lib import plan_walls_dims as D
+        dims = [_dim(100, 280, 120)]
+        self.assertIsNone(D.chain_proves(dims, "h", 480.0, 100.0, 460.0, PPI))
+
+    def test_a_string_on_the_other_axis_proves_nothing(self):
+        from lib import plan_walls_dims as D
+        dims = [_dim(100, 280, 120, axis="v")]
+        self.assertIsNone(D.chain_proves(dims, "h", 480.0, 100.0, 280.0, PPI))
+
+
 class DispatchTests(unittest.TestCase):
     def test_a_page_with_a_layer_is_not_unlayered(self):
         page = SimpleNamespace(drawings=[{"layer": "A-Wall"}, {"layer": None}])

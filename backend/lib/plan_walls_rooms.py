@@ -226,6 +226,7 @@ def measure(boxes: Sequence[tuple], grid: "Grid", br: Sequence[tuple], ppi: floa
             held.setdefault(L, []).append((kind, p))
     rooms: List[Dict[str, Any]] = []
     mask = np.zeros_like(closed0)
+    once = np.zeros_like(closed0)
     done: Dict[int, Tuple[float, Any]] = {}
     for kind, p, L, rc in seeds:
         row = {"name": p.name, "value": p.value, "at": [round(v, 1) for v in p.at], "oracle": kind == "oracle",
@@ -266,8 +267,11 @@ def measure(boxes: Sequence[tuple], grid: "Grid", br: Sequence[tuple], ppi: floa
                                           if len(members) == 1 else
                                           f"its closed room holds {len(members)} printed areas and measures "
                                           f"{area:.1f} SF against {what} ({diff:+.1f}%)"))
-            if ok and any(m[0] == "oracle" for m in members):
+            if ok:
+                # a 2% match proves the closure whether the figure is printed once or twice; a wrong
+                # label can only cause a refusal, never a false accept
                 r0, r1, c0, c1, sub = R2
-                mask[r0:r1, c0:c1] |= sub
+                tgt = mask if any(m[0] == "oracle" for m in members) else once
+                tgt[r0:r1, c0:c1] |= sub
         rooms.append(row)
-    return {"rooms": rooms, "matched_mask": mask, "closed": closed0}
+    return {"rooms": rooms, "matched_mask": mask, "once_mask": once, "closed": closed0}

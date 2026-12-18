@@ -35,6 +35,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from lib import plan_walls_dims as pwd
+
 #: A drawn wall thickness is a legend thickness when within this many inches
 #: (Baily draws the 4" partition 4.0", the 6" 6.0", the 12" 12.0": measured
 #: spread under a quarter inch).
@@ -90,14 +92,44 @@ class Evidence:
         out[ok] = m[r[ok], c[ok]]
         return out
 
+    def _sat(self, name: str) -> np.ndarray:
+        """The mask's summed-area table: a rectangle's share is then four lookups."""
+        cache = self.__dict__.setdefault("_sats", {})
+        if name not in cache:
+            m = getattr(self, name).astype(np.int32)
+            t = np.zeros((m.shape[0] + 1, m.shape[1] + 1), np.int64)
+            t[1:, 1:] = m.cumsum(0).cumsum(1)
+            cache[name] = t
+        return cache[name]
+
     def rect_share(self, name: str, rect) -> float:
         m = getattr(self, name)
         x0, y0, x1, y1 = rect
         r0, c0 = int((y0 - self.y0) * PPP), int((x0 - self.x0) * PPP)
         r1, c1 = int(math.ceil((y1 - self.y0) * PPP)), int(math.ceil((x1 - self.x0) * PPP))
         r0, c0 = max(r0, 0), max(c0, 0)
-        sub = m[r0:max(r1, r0 + 1), c0:max(c1, c0 + 1)]
-        return float(sub.mean()) if sub.size else 0.0
+        r1, c1 = max(r1, r0 + 1), max(c1, c0 + 1)
+        r1, c1 = min(r1, m.shape[0]), min(c1, m.shape[1])
+        if r1 <= r0 or c1 <= c0:
+            return 0.0
+        t = self._sat(name)
+        return float(t[r1, c1] - t[r0, c1] - t[r1, c0] + t[r0, c0]) / ((r1 - r0) * (c1 - c0))
+
+
+    def rect_share_many(self, name: str, rects: np.ndarray) -> np.ndarray:
+        """rect_share for an (N, 4) array of rectangles, in one pass."""
+        m = getattr(self, name)
+        R = np.asarray(rects, dtype=float).reshape(-1, 4)
+        r0 = np.maximum(((R[:, 1] - self.y0) * PPP).astype(int), 0)
+        c0 = np.maximum(((R[:, 0] - self.x0) * PPP).astype(int), 0)
+        r1 = np.ceil((R[:, 3] - self.y0) * PPP).astype(int)
+        c1 = np.ceil((R[:, 2] - self.x0) * PPP).astype(int)
+        r1 = np.minimum(np.maximum(r1, r0 + 1), m.shape[0])
+        c1 = np.minimum(np.maximum(c1, c0 + 1), m.shape[1])
+        t = self._sat(name)
+        area = np.maximum((r1 - r0) * (c1 - c0), 1)
+        got = (t[r1, c1] - t[r0, c1] - t[r1, c0] + t[r0, c0]) / area
+        return np.where((r1 > r0) & (c1 > c0), got, 0.0)
 
 
 INSET_PT = 0.8
@@ -254,49 +286,70 @@ def bands_legend(lines: Sequence[Tuple[float, float, float]], ppi: float, legend
     if not L or not legend_in:
         return []
     arr = np.array(L, dtype=float)
+    arr = arr[np.argsort(arr[:, 1], kind="stable")]
+    starts = arr[:, 1]
     bps = np.unique(np.round(np.concatenate([arr[:, 1], arr[:, 2]]), 3))
     gap = gap_in * ppi
+    tmax = max(legend_in) + THICK_SNAP_IN
     raw = []
+    stretches: List[Tuple[float, float, list]] = []
+    pairs_of: Dict[bytes, list] = {}       # the covering set -> its candidate face pairs (stretch-independent)
     for u, v in zip(bps[:-1], bps[1:]):
         if v - u < 0.05:
             continue
-        m = (arr[:, 1] <= u + 0.05) & (arr[:, 2] >= v - 0.05)
-        cs = np.unique(np.round(arr[m, 0], 2))
+        k = int(np.searchsorted(starts, u + 0.05, side="right"))
+        sub = arr[:k]
+        m = sub[:, 2] >= v - 0.05
+        cs = np.unique(np.round(sub[m, 0], 2))
         if len(cs) < 2:
             continue
-        groups: List[List[float]] = []
-        for c in cs:
-            if groups and c - groups[-1][1] < gap:
-                groups[-1][1] = float(c)
-            else:
-                groups.append([float(c), float(c)])
-        cand = []
-        for i in range(len(groups)):
-            for j in range(i + 1, len(groups)):
-                t = (groups[j][1] - groups[i][0]) / ppi
-                if t > max(legend_in) + THICK_SNAP_IN:
-                    break
-                dl = min((abs(t - x), x) for x in legend_in)
-                if dl[0] > THICK_SNAP_IN or t < 2.0:
-                    continue
-                s, e = groups[i][0], groups[j][1]
-                ci, cj = groups[i][1], groups[j][0]       # the core: between the faces' own skins
-                if cj - ci < 0.6:
-                    continue
-                if share is None:
-                    rc = (u, ci, v, cj) if axis == "h" else (ci, u, cj, v)
-                    got = ev.rect_share("fill", inner(rc, axis, 0.2))
+        key = cs.tobytes()
+        pairs = pairs_of.get(key)
+        if pairs is None:
+            groups: List[List[float]] = []
+            for c in cs:
+                if groups and c - groups[-1][1] < gap:
+                    groups[-1][1] = float(c)
                 else:
-                    got = share(float(u), float(v), ci, cj)
-                if got < BAND_FILL_SHARE:
-                    continue
-                cand.append((dl[0], i, j, s, e, dl[1]))
+                    groups.append([float(c), float(c)])
+            lo = np.array([g[0] for g in groups])
+            hi = np.array([g[1] for g in groups])
+            leg = np.asarray(legend_in, dtype=float)
+            T = (hi[None, :] - lo[:, None]) / ppi                    # T[i, j]: group i's outer edge to j's
+            dev = np.abs(T[..., None] - leg).min(axis=2)
+            ok = (np.triu(np.ones_like(T, bool), 1) & (T <= tmax) & (T >= 2.0) & (dev <= THICK_SNAP_IN)
+                  & ((lo[None, :] - hi[:, None]) >= 0.6))
+            pairs = []
+            for i, j in zip(*np.nonzero(ok)):
+                lt = float(leg[np.abs(T[i, j] - leg).argmin()])
+                pairs.append((float(dev[i, j]), int(i), int(j), float(lo[i]), float(hi[j]), lt,
+                              float(hi[i]), float(lo[j])))
+            pairs_of[key] = pairs
+        if not pairs:
+            continue
+        stretches.append((float(u), float(v), pairs))
+    # the fill share of every (stretch, pair) core
+    if share is None:
+        rects, owner = [], []
+        for si, (u, v, pairs) in enumerate(stretches):
+            for pi, (dev, i, j, s_, e_, lt, ci, cj) in enumerate(pairs):
+                rc = (u, ci, v, cj) if axis == "h" else (ci, u, cj, v)
+                rects.append(inner(rc, axis, 0.2))
+                owner.append((si, pi))
+        got_all = ev.rect_share_many("fill", np.array(rects)) if rects else np.zeros(0)
+        got_of = {o: g for o, g in zip(owner, got_all)}
+    for si, (u, v, pairs) in enumerate(stretches):
+        cand = []
+        for pi, (dev, i, j, s_, e_, lt, ci, cj) in enumerate(pairs):
+            g = got_of[(si, pi)] if share is None else share(u, v, ci, cj)
+            if g >= BAND_FILL_SHARE:
+                cand.append((dev, i, j, s_, e_, lt))
         used = set()
-        for dev, i, j, s, e, lt in sorted(cand):
+        for dev, i, j, s_, e_, lt in sorted(cand):
             if i in used or j in used:
                 continue
             used.update((i, j))
-            raw.append((s, e, float(u), float(v), lt))
+            raw.append((s_, e_, u, v, lt))
     raw.sort(key=lambda r: (round(r[0], 1), round(r[1], 1), r[2]))
     out: List[List[float]] = []
     for s, e, u, v, lt in raw:
@@ -350,8 +403,8 @@ def skew_bands(skew: Sequence[Tuple[float, float, float, float]], ppi: float, le
             lines.append(((n1 + n2) / 2, min(u1, u2), max(u1, u2)))
 
         def share(u0, u1, n0, n1):
-            us = np.linspace(u0 + 0.5, u1 - 0.5, max(2, int((u1 - u0) / 1.5)))
-            ns = np.linspace(n0 + 0.3, n1 - 0.3, 3)
+            us = np.linspace(u0 + 0.5, u1 - 0.5, max(2, int((u1 - u0) / 3.0)))
+            ns = np.linspace(n0 + 0.3, n1 - 0.3, 2)
             uu, nn = np.meshgrid(us, ns)
             x, y = uu * co - nn * si, uu * si + nn * co
             return float(ev.share("fill", x, y).mean())
@@ -422,6 +475,7 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
     words = [b for b in boxes if b[5] == "ltr" and is_wall_tag(b[0])]
     if not words:
         return []
+    from scipy.spatial import cKDTree
     diag, axial = [], []
     for d in page.drawings:
         c = d.get("colour")
@@ -438,11 +492,20 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
                 diag.append((x1, y1, x2, y2, 0))        # a rounded corner's arc piece: joins the diagonals
             elif (dx < 0.1) != (dy < 0.1) and max(dx, dy) > 1:
                 axial.append((x1, y1, x2, y2))
+    if not diag:
+        return []
+    D = np.array(diag, dtype=float)
+    mid = np.c_[(D[:, 0] + D[:, 2]) / 2, (D[:, 1] + D[:, 3]) / 2]
+    dtree = cKDTree(mid)
+    A = np.array(axial, dtype=float).reshape(-1, 4)
+    ends = np.vstack([A[:, :2], A[:, 2:]]) if len(A) else np.zeros((0, 2))
+    etree = cKDTree(ends) if len(ends) else None
     out = []
     for b in words:
         cx, cy = (b[1] + b[3]) / 2, (b[2] + b[4]) / 2
-        near = [s for s in diag if abs((s[0] + s[2]) / 2 - cx) <= 16 and abs((s[1] + s[3]) / 2 - cy) <= 16]
-        if sum(s[4] for s in near) < 4:
+        idx = dtree.query_ball_point([cx, cy], 16.0, p=np.inf)
+        near = [diag[i] for i in idx]
+        if sum(q[4] for q in near) < 4:
             continue
         parent = list(range(len(near)))
 
@@ -451,24 +514,24 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
                 parent[i] = parent[parent[i]]
                 i = parent[i]
             return i
-        ends = defaultdict(list)
-        for i, s in enumerate(near):
-            for p in ((s[0], s[1]), (s[2], s[3])):
-                ends[(round(p[0]), round(p[1]))].append(i)
-        for (kx, ky), ids in ends.items():
+        ends_ix = defaultdict(list)
+        for i, q in enumerate(near):
+            for pt in ((q[0], q[1]), (q[2], q[3])):
+                ends_ix[(round(pt[0]), round(pt[1]))].append(i)
+        for (kx, ky), ids in ends_ix.items():
             for ddx in (-1, 0, 1):
                 for ddy in (-1, 0, 1):
-                    for j in ends.get((kx + ddx, ky + ddy), ()):
+                    for j in ends_ix.get((kx + ddx, ky + ddy), ()):
                         parent[find(j)] = find(ids[0])
         groups = defaultdict(list)
         for i in range(len(near)):
             groups[find(i)].append(near[i])
         best = None
         for g in groups.values():
-            xs = [v for s in g for v in (s[0], s[2])]
-            ys = [v for s in g for v in (s[1], s[3])]
+            xs = [v for q in g for v in (q[0], q[2])]
+            ys = [v for q in g for v in (q[1], q[3])]
             box = (min(xs), min(ys), max(xs), max(ys))
-            if sum(s[4] for s in g) >= 4 and box[2] - box[0] >= 8 and box[3] - box[1] >= 8 \
+            if sum(q[4] for q in g) >= 4 and box[2] - box[0] >= 8 and box[3] - box[1] >= 8 \
                     and box[0] - 1 <= cx <= box[2] + 1 and box[1] - 1 <= cy <= box[3] + 1:
                 if best is None or (box[2] - box[0]) < (best[2] - best[0]):
                     best = box
@@ -479,13 +542,21 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
         corners = [(mx, box[1]), (mx, box[3]), (box[0], my), (box[2], my)]
         leader = end = None
         top = 0.0
-        for x1, y1, x2, y2 in axial:
-            for (px, py), (qx, qy) in (((x1, y1), (x2, y2)), ((x2, y2), (x1, y1))):
-                outside = not (box[0] - 1 <= qx <= box[2] + 1 and box[1] - 1 <= qy <= box[3] + 1)
-                if outside and any(abs(px - vx) < 1.0 and abs(py - vy) < 1.0 for vx, vy in corners):
-                    ln = abs(qx - px) + abs(qy - py)
-                    if ln > top:
-                        top, leader, end = ln, (px, py, qx, qy), (qx, qy)
+        if etree is not None:
+            hit = set()
+            for vx, vy in corners:
+                for k in etree.query_ball_point([vx, vy], 1.0, p=np.inf):
+                    hit.add(k)
+            n = len(A)
+            for k in hit:
+                i, first = (k, True) if k < n else (k - n, False)
+                x1, y1, x2, y2 = A[i]
+                (px, py), (qx, qy) = ((x1, y1), (x2, y2)) if first else ((x2, y2), (x1, y1))
+                if box[0] - 1 <= qx <= box[2] + 1 and box[1] - 1 <= qy <= box[3] + 1:
+                    continue
+                ln = abs(qx - px) + abs(qy - py)
+                if ln > top:
+                    top, leader, end = ln, (px, py, qx, qy), (qx, qy)
         out.append({"text": norm_tag(b[0]), "x": mx, "y": my, "box": box, "leader": leader, "end": end})
     out.sort(key=lambda t: (round(t["y"], 1), round(t["x"], 1)))
     return out
@@ -506,6 +577,18 @@ def is_unlayered(page) -> bool:
     printed without layers. A page with layers - 588 Boyland's roof plan has
     layers and no wall layer - is the layered reader's, never this one's."""
     return all(not d.get("layer") for d in page.drawings)
+
+
+def _dimension_proof(w: Dict[str, Any], dims, ppi: float):
+    """The agreeing dimension strings, chained tick to tick, that span this wall
+    run end to end (lib.plan_walls_dims), or None."""
+    xs = [r[0] for r in w["pieces"]] + [r[2] for r in w["pieces"]]
+    ys = [r[1] for r in w["pieces"]] + [r[3] for r in w["pieces"]]
+    if w["axis"] == "h":
+        s, e, c = min(xs), max(xs), (min(ys) + max(ys)) / 2
+    else:
+        s, e, c = min(ys), max(ys), (min(xs) + max(xs)) / 2
+    return pwd.chain_proves(dims, w["axis"], c, s, e, ppi)
 
 
 def _proof_share(w: Dict[str, Any], ppi: float, grid, mask) -> float:
@@ -664,11 +747,27 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         meas["pen_pt"] = pen
         if _debug is not None:
             _debug.update(grid=grid, br=br, meas=meas, pieces=pieces, ppi=ppi, bbox=bbox, faces=faces, ev=ev, sk=sk, boxes=boxes)
-        out["oracle"].append({"viewport": v.title, "rooms": meas["rooms"]})
+        dimset = pwd.read_dimensions(page, boxes, ppi, bbox)
+        out["oracle"].append({"viewport": v.title, "rooms": meas["rooms"],
+                              "dimensions": {"strings": len(dimset["dims"]),
+                                             "agree": sum(1 for d in dimset["dims"] if d["agrees"])}})
         for w in walls:
             share = _proof_share(w, ppi, grid, meas["matched_mask"])
+            w["proof_by"] = "rooms printed twice" if share >= PROOF_SHARE else None
+            if share < PROOF_SHARE:
+                share1 = _proof_share(w, ppi, grid, meas["matched_mask"] | meas["once_mask"])
+                if share1 >= PROOF_SHARE:
+                    share, w["proof_by"] = share1, "rooms printed once"
+                else:
+                    share = max(share, share1)
             w["proof_share"] = round(share, 3)
             w["viewport"] = v.title
+            if share < PROOF_SHARE:
+                texts = _dimension_proof(w, dimset["dims"], ppi)
+                if texts:
+                    w["proof_by"] = "printed dimensions: " + " + ".join(texts)
+                    w["proof_share"] = 1.0
+                    continue
             if share < PROOF_SHARE:
                 w["measured_status"], w["measured_type"] = w["status"], w.get("type")
                 w["status"] = UNPROVEN
