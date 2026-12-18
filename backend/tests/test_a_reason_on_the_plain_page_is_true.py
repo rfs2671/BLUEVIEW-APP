@@ -157,3 +157,11 @@ def test_stack_rows_an_old_pass_stored_twice_are_one_line():
            "tag_letter": "P", "tag_number": None, "arch_sheet": None}
     res = TT.stack_lines([dict(row, _id=1), dict(row, _id=2), dict(row, tag_at=[350.33, 401.33], _id=3)], {})
     assert len(res.refused) == 2, len(res.refused)
+
+
+def test_an_equipment_count_that_disagrees_with_its_schedule_says_both_numbers():
+    assert PL.short_reason(
+        "Equipment", "118 located against the schedule's QTY 134: they disagree, so neither is stated") == \
+        "we found 118 on the plans but the schedule says 134, so no number is given"
+    assert PL.short_reason("Equipment", "nothing located; the schedule prints QTY SEE PLAN") == \
+        "the schedule only says the quantity is on the plans, and none was found there, so no number is given"

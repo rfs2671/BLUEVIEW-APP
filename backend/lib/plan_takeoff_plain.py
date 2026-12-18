@@ -220,6 +220,12 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
                "not totalled for the building because some floors could not be counted"
     if raw.startswith("a sheet on this floor could not be read"):
         return "a sheet for this floor could not be read, so nothing on it is counted"
+    m = re.match(r"(\d+) located against the schedule's qty (\d+): they disagree", raw, re.I)
+    if m:
+        return (f"we found {m.group(1)} on the plans but the schedule says {m.group(2)}, "
+                f"so no number is given")
+    if re.search(r"nothing located; the schedule prints qty see plan", raw, re.I):
+        return "the schedule only says the quantity is on the plans, and none was found there, so no number is given"
     r = raw.lower()
     rules = (
         (r"^not stated: the (plan|apartment table)", "the plan's labels and the apartment table print different areas for the same room"),
