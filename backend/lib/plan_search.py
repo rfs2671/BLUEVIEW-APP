@@ -3239,6 +3239,16 @@ def _tracks_apartment_text(books: GlyphBooks, name: str, k: str) -> str:
     return out or "; per-unit split not available"
 
 
+def _person_text(rows) -> str:
+    """A count a person made from the drawing is shown to the model as theirs
+    (lib.plan_spot_questions): the sentence it must carry, never the app's own
+    reading. '' when no row of these was counted by a person."""
+    from lib import plan_spot_questions as _Q
+    n = _Q.person_note(rows)
+    return (f" ({n}. Say this count is confirmed by a person from the drawing, "
+            f"not the app's own reading)") if n else ""
+
+
 def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
     """What the agent is shown of the located symbols: per family, per floor,
     only the figures glyph_values would bind, and why the rest are not."""
@@ -3586,6 +3596,7 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
         text = f"{label}: " + ", ".join(f"{_type_name(t)} {n}" for t, n in per_tag)
         if len(per_tag) > 1:
             text += f"; {sum(n for _t, n in per_tag)} in all"
+        text += _person_text([r for r in fam.rows if _row_floor(r) == k])
         out.append((f"floor {k}", text))
     units: List[str] = []
     for k in sorted(book.units):
@@ -3624,6 +3635,7 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
             n = _building_count(book, fam, fam.tags)
             if n and len(parts) > 1:
                 text += f"; {n} in all"
+            text += _person_text(fam.rows)
             out.append(("building", text))
     return out
 

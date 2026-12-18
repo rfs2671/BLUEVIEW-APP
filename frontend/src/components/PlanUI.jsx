@@ -50,6 +50,7 @@ export function PlanButton({
         styles.btn, big && styles.btnBig, grow && styles.grow, { backgroundColor: bg }, rim, lift,
         hovered && !off && !filled ? (variant === 'plain' ? { backgroundColor: withAlpha(colors.primary, isDark ? 0.16 : 0.1) } : { borderColor: colors.glass.borderHover }) : null,
         pressed && !off ? { opacity: 0.82, transform: [{ scale: 0.985 }] } : null,
+        off && !busy ? { opacity: 0.5 } : null,                // a button that cannot be pressed must LOOK so, in light mode too
         style,
       ]}
     >

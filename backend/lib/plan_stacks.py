@@ -66,6 +66,7 @@ anything with `.drawings`), page dicts as the index rows.
 from __future__ import annotations
 
 import hashlib
+import threading
 import io
 import logging
 import math
@@ -1001,7 +1002,8 @@ def memo_reader(reader: Callable[[bytes], list]) -> Callable[[bytes], list]:
             got = seen[key] = list(reader(png))
         return list(got)
 
-    def prefill(pngs: Iterable[bytes], workers: int = 1) -> None:
+    def prefill(pngs: Iterable[bytes], workers: int = 1,
+                tick: Optional[Callable[[int, int], Any]] = None) -> None:
         """Read every distinct image not yet read, `workers` at a time.
 
         Each read is a function of its image's bytes alone, so the answers
@@ -1014,12 +1016,27 @@ def memo_reader(reader: Callable[[bytes], list]) -> Callable[[bytes], list]:
                 todo[k] = png
         if not todo:
             return
+        counted = {"n": 0}
+        lock = threading.Lock()
+
+        def said(n: int) -> None:                    # images read of the total: the stage's progress
+            if tick is not None:
+                try:
+                    tick(n, len(todo))
+                except Exception:
+                    pass
+        said(0)
 
         def one(item):
             try:
                 return item[0], list(reader(item[1]))
             except Exception:                        # left unread: read() raises it, as ever
                 return item[0], None
+            finally:
+                with lock:
+                    counted["n"] += 1
+                    n = counted["n"]
+                said(n)
         if workers > 1 and len(todo) > 1:
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1786,7 +1803,8 @@ def _page_opened_once(open_page: Callable) -> Callable:
 
 def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                reader: Optional[Callable[[bytes], list]] = None,
-               door_inches: Optional[float] = None, place: bool = True) -> Dict[str, Any]:
+               door_inches: Optional[float] = None, place: bool = True,
+               tick: Optional[Callable[[int, int], Any]] = None) -> Dict[str, Any]:
     """Every stack of the set, per drawing track, in architectural points.
 
     `tracks`: [(track, page dicts)] as the glyph pass builds them (sheet_number,
@@ -1827,7 +1845,7 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
             composed = {id(t): tag_renderings(t) for t in every}
             reader.prefill([png for c in composed.values() for _r, (png, _g) in c]
                            + [note_image(pl)[0] for t in every
-                              for pl in (t.get("note_polys") or {}).values() if pl], workers)
+                              for pl in (t.get("note_polys") or {}).values() if pl], workers, tick)
         read_tags(every, reader, composed)
     for t in every:
         polys = t.pop("note_polys", None) or {}
