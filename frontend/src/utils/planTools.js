@@ -30,6 +30,7 @@
  */
 
 import { isOfflineError } from './offlineState';
+import { stoppedWords } from './readingProgress';
 
 // ── who ──────────────────────────────────────────────────────────────────────
 
@@ -681,7 +682,7 @@ export function etaWords(seconds) {
 export function describePlanReading(status) {
   const s = status && typeof status === 'object' ? status : null;
   if (!s) {
-    return { known: false, running: false, hasData: false, updatedAt: null, failedLast: false, stoppedLast: false,
+    return { known: false, running: false, hasData: false, updatedAt: null, failedLast: false, stoppedLast: false, interrupted: false, stoppedWords: null,
              busyReindex: false, progressLine: '', done: 0, total: 0, fraction: null, etaLine: '', technical: '' };
   }
   const lr = s.last_result && typeof s.last_result === 'object' ? s.last_result : {};
@@ -692,7 +693,9 @@ export function describePlanReading(status) {
   const hasData = lr.result === 'ok' || !!s.last_written_at || Number(s.rows) > 0;
   const busyReindex = !!(s.reindex_in_flight && (!Array.isArray(s.reindex_in_flight) || s.reindex_in_flight.length));
   const running = !!s.running;
-  const failedLast = !running && (lr.result === 'failed' || lr.result === 'aborted');
+  // The server that ran the reading ended (a restart or a crash): the reading STOPPED. It is said so, with a button to start again.
+  const interrupted = !running && lr.interrupted === true;
+  const failedLast = !running && (lr.result === 'failed' || lr.result === 'aborted' || interrupted);
   const err = lr.error && typeof lr.error === 'object' ? JSON.stringify(lr.error) : (lr.error || lr.why || '');
   return {
     known: true,
@@ -701,6 +704,8 @@ export function describePlanReading(status) {
     updatedAt: hasData && stamp && !Number.isNaN(new Date(stamp).getTime()) ? String(stamp) : null,
     failedLast,
     stoppedLast: failedLast && lr.result === 'aborted',
+    interrupted,
+    stoppedWords: interrupted ? stoppedWords(lr, hasData) : null,
     busyReindex,
     done,
     total,
@@ -786,6 +791,10 @@ export function readingHero({ load, reading, mayRun, online, starting, now, know
       note: 'You can leave this screen and come back. The reading keeps going.',
       fraction: r.fraction, button: null,
     };
+  }
+  if (r.interrupted) {
+    const w = r.stoppedWords;
+    return { kind: 'failed', title: w.title, body: w.body, note: noRun, button: runButton(w.startLabel) };
   }
   if (r.failedLast) {
     return {

@@ -514,7 +514,7 @@ const PLAN_TOOLS_MUST_SHOW = ['3 quick questions would finish the D36 counts for
 const PLAN_TOOLS_STATES = {
   unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take an hour or two', 'Waiting for the drawings to be read',
     'Ready after the drawings are read'],
-  reading: ['Reading the drawings now', '12 of 35 sheets read. About 20 minutes left.', 'leave this screen and come back'],
+  reading: ['Reading your drawings', 'Reading the floor plans', '12 of 35 sheets done', 'You can leave this screen. We will keep going.'],
   failed: ['The last reading did not finish', 'Try again', 'tell the LeveLog office'],
 };
 // The Bailey state: said, and never said.
