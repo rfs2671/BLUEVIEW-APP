@@ -25,6 +25,11 @@ ok(R.rangeWords(600, 600) === 'about 10 minutes', 'a range that rounds to one nu
 ok(R.rangeWords(3600, 5400) === 'about 1 to 1 and a half hours', 'hours, in halves');
 ok(R.rangeWords(5400, 9000) === 'about 1 and a half to 2 and a half hours', 'hours, both ends in halves');
 ok(R.rangeWords(7200, 7200) === 'about 2 hours' && R.rangeWords(1800, 3700) === 'about 30 to 65 minutes', 'two hours; an hour and a bit stays in minutes');
+ok(R.rangeWords(878, 4572) === 'about 10 minutes to 1 and a half hours', 'a low end under an hour stays in minutes, never "1 minutes"');
+ok(R.rangeWords(1200, 5400) === 'about 20 minutes to 1 and a half hours', 'minutes to hours reads naturally');
+ok(R.rangeWords(1200, 4600) !== '' && !/\b1 minutes\b/.test(R.rangeWords(60, 7200)) && R.rangeWords(60, 7200) === 'about 1 minute to 2 hours' && R.rangeWords(150, 7200) === 'about 2 minutes to 2 hours', 'plural unit, and a 1 minute low end is never shown as hours of nothing');
+ok(R.rangeWords(1800, 3600 * 4.4) === 'about 30 minutes to 4 and a half hours' && R.rangeWords(3700, 9000) === 'about 1 to 2 and a half hours', 'low end at an hour or more is in hours');
+ok(R.rangeWords(5400, 5400) === 'about 1 and a half hours' && R.rangeWords(3000, 3900) === 'about 50 to 65 minutes', 'collapsed and minute boundaries');
 ok(R.rangeWords(null, 100) === '' && R.rangeWords(100, 50) === '' && R.rangeWords(NaN, NaN) === '' && R.rangeWords(-1, 5) === '', 'no range, no words');
 const t0 = R.timeLeftWords({ low_s: 1200, high_s: 1800, basis: 'this_project', overrun: false });
 ok(t0.line === 'About 20 to 30 minutes left' && t0.overrunLine === '' && /last time this job was read/.test(t0.caveat), 'with history: the range and where it comes from');
