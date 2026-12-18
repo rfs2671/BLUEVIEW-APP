@@ -218,7 +218,15 @@ def tag_reads(sheet: str, reads: Iterable[Tuple], families: Dict[str, dict]) -> 
                             "at": [round(float(r[1]), 1), round(float(r[2]), 1)],
                             "detail": f"{t} is mentioned in a note on {sheet} "
                                       f"({str(r[0]).strip()!r}); a mention, never counted"})
+    joined = {part: tag for n, f in families.items() for tag in f.get("tags") or []
+              if "/" in tag for part in tag.split("/")}
     for t, n in sorted(orphans.items()):
+        if t in joined:
+            # the schedule prints it, joined to another mark: that is not "no schedule lists it"
+            out.append({"kind": PLAN_TAG_NOT_IN_SCHEDULE, "sheet": sheet, "subject": t,
+                        "detail": f"{t} is printed {n} time(s) on {sheet}; the schedule lists it only joined "
+                                  f"as {joined[t]!r}, so it is not counted on its own"})
+            continue
         out.append({"kind": PLAN_TAG_NOT_IN_SCHEDULE, "sheet": sheet, "subject": t,
                     "detail": f"{t} is printed {n} time(s) on {sheet} but no schedule lists it"})
     return out

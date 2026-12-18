@@ -347,5 +347,16 @@ class ACountTheScheduleDoesNotConfirmIsAMinimum(unittest.TestCase):
         self.assertNotIn("at least", b.check)
 
 
+class AJoinedMarkIsNotReportedAsUnlisted(unittest.TestCase):
+    def test_ed_1_of_ed_1_slash_rg_1(self):
+        from lib import plan_set_health as H
+        fams = {"GRILLE SCHEDULE": {"tags": ["CD-1", "ED-1/RG-1"], "sheet": "M-600.00"}}
+        got = H.tag_reads("M-301.00", [("ED-1", 1.0, 1.0), ("ZZ-9", 2.0, 2.0)], fams)
+        by = {g["subject"]: g["detail"] for g in got}
+        self.assertNotIn("no schedule lists it", by["ED-1"])
+        self.assertIn("only joined", by["ED-1"])
+        self.assertIn("no schedule lists it", by["ZZ-9"])
+
+
 if __name__ == "__main__":
     unittest.main()
