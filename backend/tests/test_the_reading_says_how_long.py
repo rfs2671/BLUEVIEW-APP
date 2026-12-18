@@ -124,6 +124,33 @@ class TheEstimateIsMeasuredSecondsAsARange(unittest.TestCase):
         self.assertTrue(e["partial"], "the early stages have nothing under them: say so")
         self.assertGreater(e["high_s"], e["low_s"] * 2)
 
+    def test_the_baseline_is_the_production_run_and_adds_up(self):
+        eta = _eta()
+        b = eta.BASELINE[0]
+        self.assertEqual(round(sum(b["stage_seconds"].values())), 1466)       # prod 2026-12-17 22:16-22:40
+        self.assertEqual(b["stage_seconds"]["stacks"], 240.0)                 # after #1100, not 2080
+        self.assertEqual(b["stage_seconds"]["set_health"], 657.0)
+        # the same set read first time: the truth (1466 s) is in the range at the start
+        e = eta.estimate(_state(), [], [])
+        self.assertLessEqual(e["low_s"], 1466)
+        self.assertGreaterEqual(e["high_s"], 1466)
+
+    def test_a_much_bigger_set_first_time_has_its_slow_old_run_inside_the_range(self):
+        eta = _eta()
+        # 588 Boyland: about 193 pages (57 A, 11 M, 21 P, 31 S), two tracks, 38 sheet steps; it took ~100 min
+        big = {"a": 57, "m": 11, "p": 21, "s": 31, "all": 193, "tracks": 2}
+        e = eta.estimate(_state(units=big, tracks_total=2, planned={"sheet_scope": 1, "floors": 12, "openings": 12,
+                                                                     "takeoff": 12, "plan_only": 1}), [], [])
+        self.assertGreaterEqual(e["high_s"], 6000)
+
+    def test_units_count_pages_by_the_letter_of_their_sheet_number(self):
+        eta = _eta()
+        pages = [{"page_id": "1", "sheet_number": "A-101.00"}, {"page_id": "2", "sheet_number": "M-300.00"},
+                 {"page_id": "3", "sheet_number": "P-201.00"}, {"page_id": "4", "sheet_number": "P-202.00"},
+                 {"page_id": "5", "sheet_number": "S-100.00"}, {"page_id": "6", "sheet_number": "G-001"}]
+        u = eta.units_from_pages([("filed", pages), ("post_co", pages[:2])])
+        self.assertEqual((u["a"], u["m"], u["p"], u["s"], u["all"], u["tracks"]), (1, 1, 2, 1, 6, 2))
+
     def test_many_runs_behind_it_narrow_the_range(self):
         eta = _eta()
         one = eta.estimate(_state(), [LAST], [])
@@ -465,6 +492,31 @@ class ARestartMidPassIsReportedAsInterrupted(_Route):
     def test_no_pass_ever_is_not_interrupted(self):
         _eta()
         self.assertFalse(self._status()["last_result"]["interrupted"])
+
+    def test_a_fresh_heartbeat_from_another_process_is_not_stopped(self):
+        """A redeploy overlap: the old container is still working. It is judged by the heartbeat."""
+        _eta()
+        now = datetime.now(timezone.utc)
+        self.db["plan_glyph_pass_runs"].docs.append(
+            {"project_id": PID, "result": "running", "started_at": (now - timedelta(minutes=30)).isoformat(),
+             "heartbeat_at": (now - timedelta(seconds=20)).isoformat(), "stage": "stacks"})
+        st = self._status()
+        self.assertTrue(st["running"])
+        self.assertFalse(st["last_result"]["interrupted"])
+        self.assertEqual(st["last_result"]["result"], "running")
+        self.assertEqual(st["progress"]["stage"], "stacks")
+
+    def test_after_three_missed_beats_it_is_stopped(self):
+        _eta()
+        now = datetime.now(timezone.utc)
+        self.db["plan_glyph_pass_runs"].docs.append(
+            {"project_id": PID, "result": "running", "started_at": (now - timedelta(minutes=30)).isoformat(),
+             "heartbeat_at": (now - timedelta(seconds=3 * server.GLYPH_PASS_HEARTBEAT_S + 30)).isoformat()})
+        st = self._status()
+        self.assertFalse(st["running"])
+        self.assertTrue(st["last_result"]["interrupted"])
+        with patch.object(server, "GLYPH_PASS_HEARTBEAT_S", 600):     # a longer beat makes the same age fresh
+            self.assertTrue(self._status()["running"])
 
     def test_after_a_restart_the_run_can_be_started_again(self):
         _eta()

@@ -63,7 +63,7 @@ ALL_STAGES = ("door", "sheet_scope", "floors", "openings", "takeoff", "plan_only
 
 HISTORY_ONE = (0.8, 1.35)
 HISTORY_MANY = (0.9, 1.1)          # applied around min / max
-OTHER_ONE = (0.6, 1.8)
+OTHER_ONE = (0.6, 2.5)             # widened 2026-12-17: 588 (about 100 min on older code) must be inside a first-run range
 OTHER_MANY = (0.85, 1.2)
 SHEET_FEW = (0.8, 1.3)
 SHEET_MANY = (0.9, 1.15)
@@ -75,19 +75,22 @@ TAIL_SHARE = 0.1                   # of a stage's expected high: what follows it
 MIN_SUB_S = 20.0                   # sub-progress older than this is trusted for a rate
 KEEP_RUNS = 5
 
-#: The measured runs the first run anywhere is estimated from. Baily (3846
-#: Bailey: 110 current pages, of them 20 A, 12 M, 16 P, 27 S), a
-#: full glyph pass replayed locally on 2026-12-17 06:52 UTC: 1230 s in all, of
-#: which set_health 588, stacks 391, structure 0, model3d 98, writing 1 (the
-#: stage lines of that run's log; the 152 s before set_health were not logged
-#: stage by stage, so the early stages are measured live and are not here).
-#: Replace these rows by the stored runs as they accumulate - they are only
-#: used while no other project has a finished run recorded.
+#: The measured run the first run anywhere is estimated from: PRODUCTION, Baily (3846 Bailey: 110
+#: current pages, of them 20 A, 12 M, 16 P, 27 S), 2026-12-17 22:16-22:40 UTC, 1466 s in all, after
+#: #1100's stacks speed-up (the stage lines of that run's log). The 221 s the log does not name (the
+#: start-up before `door` and the sheet steps between the named stages) are the sheet work: they are
+#: put on `floors` (5 sheets), so a set of any size is scaled by its own sheet count. Older runs
+#: (stacks 2080 s before #1100) are not used: they are obsolete for stacks. Replaced, stage by
+#: stage, by the stored runs as they accumulate.
 BASELINE: List[Dict[str, Any]] = [{
     "builtin": True,
-    "source": "Baily full pass replayed locally 2026-12-17 06:52 UTC (1230 s)",
-    "stage_seconds": {"set_health": 588.0, "stacks": 391.0, "structure": 0.0, "model3d": 98.0, "writing": 1.0},
-    "stage_units": {"set_health": 110, "stacks": 16, "structure": 27, "model3d": 20, "writing": 110},
+    "source": "Baily production pass 2026-12-17 22:16-22:40 UTC (1466 s)",
+    "stage_seconds": {"door": 3.0, "seeding": 0.0, "areas": 35.0, "walls": 30.0, "stairs": 46.0,
+                      "voids": 125.0, "set_health": 657.0, "stacks": 240.0, "structure": 0.0,
+                      "model3d": 107.0, "writing": 2.0, "floors": 221.0},
+    "stage_units": {"door": 1, "seeding": 20, "areas": 20, "walls": 20, "stairs": 20, "voids": 20,
+                    "set_health": 110, "stacks": 16, "structure": 27, "model3d": 20, "writing": 110,
+                    "floors": 5},
 }]
 
 
@@ -98,7 +101,7 @@ def units_from_pages(by_track: Sequence[Tuple[str, Sequence[dict]]]) -> Dict[str
     for _t, pages in by_track:
         for p in pages:
             key = str(p.get("page_id") or p.get("_id") or id(p))
-            seen.setdefault(key, str(p.get("sheet_number") or "").strip().upper()[:1])
+            seen.setdefault(key, str(p.get("sheet_number") or "").strip().lower()[:1])
     out = {"a": 0, "m": 0, "p": 0, "s": 0, "all": len(seen), "tracks": max(1, len(list(by_track)))}
     for letter in seen.values():
         if letter in out:

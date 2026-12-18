@@ -420,15 +420,39 @@ class PassProgress:
             return out
 
 
+def _age_s(iso: Any, now: datetime) -> Optional[float]:
+    try:
+        d = datetime.fromisoformat(str(iso))
+    except (TypeError, ValueError):
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return (now - d).total_seconds()
+
+
+def still_alive_elsewhere(recorded: Optional[Dict[str, Any]], stale_after_s: float,
+                          now: Optional[datetime] = None) -> bool:
+    """A run recorded as running, whose last heartbeat (else its start) is no older than
+    `stale_after_s`: another server process is still working on it (a redeploy overlap), so it is
+    NOT reported as stopped. Judged by the heartbeat, never by this process not knowing it."""
+    if not recorded or recorded.get("result") not in (None, "running"):
+        return False
+    age = _age_s(recorded.get("heartbeat_at") or recorded.get("started_at"), now or datetime.now(timezone.utc))
+    return age is not None and age <= stale_after_s
+
+
 def reported_result(tracker: Optional[PassProgress],
-                    recorded: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+                    recorded: Optional[Dict[str, Any]], *, stale_after_s: float = 90.0,
+                    now: Optional[datetime] = None) -> Dict[str, Any]:
     """The last pass's result as the status route says it: this process's
     own pass when it ran one, else the one the database kept
     (server._record_glyph_pass_result). A pass recorded as running that this
     process is not running ended with its process - a redeploy or a crash -
     so its result is "unknown", never ok, and `interrupted` is true: the
     screen says the reading STOPPED and offers to start it again, it never
-    shows a bar that will not move (2026-12-17). `stopped_at` is the last
+    shows a bar that will not move (2026-12-17). "Ended" is judged by the HEARTBEAT: a run whose
+    last heartbeat is newer than `stale_after_s` (three beats) is still being worked on by another
+    process and is reported as running. `stopped_at` is the last
     time the pass said it was alive (its heartbeat), else when it started."""
     if tracker is not None:
         out = dict(tracker.last_result() or {"result": "unknown"}, source="this process")
@@ -441,6 +465,10 @@ def reported_result(tracker: Optional[PassProgress],
     out = {k: v for k, v in recorded.items() if k not in ("_id", "project_id", "history")}
     out["source"] = "database"
     out["interrupted"] = out.get("error_class") == "CancelledError"
+    if still_alive_elsewhere(recorded, stale_after_s, now):
+        out["result"] = "running"
+        out["interrupted"] = False
+        return out
     if out.get("result") in (None, "running"):
         out["result"] = "unknown"
         out["interrupted"] = True

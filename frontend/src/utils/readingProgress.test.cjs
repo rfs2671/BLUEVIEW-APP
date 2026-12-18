@@ -28,8 +28,8 @@ ok(R.rangeWords(7200, 7200) === 'about 2 hours' && R.rangeWords(1800, 3700) === 
 ok(R.rangeWords(null, 100) === '' && R.rangeWords(100, 50) === '' && R.rangeWords(NaN, NaN) === '' && R.rangeWords(-1, 5) === '', 'no range, no words');
 const t0 = R.timeLeftWords({ low_s: 1200, high_s: 1800, basis: 'this_project', overrun: false });
 ok(t0.line === 'About 20 to 30 minutes left' && t0.overrunLine === '' && /last time this job was read/.test(t0.caveat), 'with history: the range and where it comes from');
-ok(/rough guess, from other jobs/.test(R.timeLeftWords({ low_s: 600, high_s: 2400, basis: 'other_projects' }).caveat)
-  && /not timed many readings/.test(R.timeLeftWords({ low_s: 600, high_s: 2400, basis: 'built_in' }).caveat),
+ok(/First time for this job, so this is a rough guess/.test(R.timeLeftWords({ low_s: 600, high_s: 2400, basis: 'other_projects' }).caveat)
+  && /First time for this job, so this is a rough guess/.test(R.timeLeftWords({ low_s: 600, high_s: 2400, basis: 'built_in' }).caveat),
   'with no history of this job the guess says it is a guess');
 const tOver = R.timeLeftWords({ low_s: 300, high_s: 900, basis: 'this_project', overrun: true });
 ok(/taking longer than usual/.test(tOver.overrunLine) && /maybe more/.test(tOver.line) && !/^About/.test(tOver.line),

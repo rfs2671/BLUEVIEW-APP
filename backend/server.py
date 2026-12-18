@@ -88464,14 +88464,23 @@ async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_proje
     newest = await db[PLAN_RECORDS].find_one(
         {"project_id": pid, "record_type": "glyph"}, {"created_at": 1},
         sort=[("created_at", -1)])
-    return {"running": pid in _GLYPH_PASS_RUNNING,
+    from lib.plan_pass_progress import still_alive_elsewhere
+    stale_s = 3 * GLYPH_PASS_HEARTBEAT_S
+    # A pass this process does not know, whose heartbeat is fresh, is another process still working
+    # (a redeploy overlap): running, never "stopped". Stale for three beats: it ended.
+    elsewhere = tracker is None and still_alive_elsewhere(recorded, stale_s)
+    return {"running": pid in _GLYPH_PASS_RUNNING or elsewhere,
             "last_written_at": (newest or {}).get("created_at"),
             "rows": await db[PLAN_RECORDS].count_documents({"project_id": pid, "record_type": "glyph"}),
             "set_health_items": await db[SET_HEALTH].count_documents({"project_id": pid}),
             "reindex_in_flight": await _reindex_in_flight(pid),
-            "progress": tracker.snapshot() if tracker is not None else None,
+            "progress": (tracker.snapshot() if tracker is not None
+                         else ({"running": True, "stage": recorded.get("stage"),
+                                "started_at": recorded.get("started_at"), "sheets_done": 0,
+                                "sheets_total": 0, "sub": None, "eta_s": None}
+                               if elsewhere else None)),
             "estimate": await _glyph_pass_estimate(pid, tracker),
-            "last_result": reported_result(tracker, recorded)}
+            "last_result": reported_result(tracker, recorded, stale_after_s=stale_s)}
 
 
 @api_router.get("/projects/{project_id}/plan-index/jobs/{job_id}",

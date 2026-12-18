@@ -91,8 +91,8 @@ export function rangeWords(lowS, highS) {
 
 const CAVEAT = {
   this_project: 'Worked out from the last time this job was read.',
-  other_projects: 'A rough guess, from other jobs. It gets better as we go.',
-  built_in: 'A rough guess: we have not timed many readings yet. It gets better as we go.',
+  other_projects: 'First time for this job, so this is a rough guess. It gets better as we go.',
+  built_in: 'First time for this job, so this is a rough guess. It gets better as we go.',
 };
 
 /**
