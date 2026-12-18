@@ -569,7 +569,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         if said:
             cav = "; ".join(x for x in [cav] + said if x)
         if trade == "Plumbing":      # the basis and the cross-check, in the line's own words (lib.plan_plumbing_fixtures)
-            cav = "; ".join(dict.fromkeys(str(ln.check) for ln in lns if ln.check)) or cav
+            cav = "; ".join(dict.fromkeys(seg for ln in lns if ln.check for seg in str(ln.check).split("; ") if seg)) or cav
         if rl:
             # A TOTAL OVER A REFUSED PART IS A PARTIAL SUM: no number, and the floors named
             gone = sorted({k for r in rl for k in (floor_keys(r.level) if r.scope == "Floor" else [])}, key=_floor_order)
