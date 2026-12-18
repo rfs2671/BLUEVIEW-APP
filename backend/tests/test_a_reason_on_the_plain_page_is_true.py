@@ -133,7 +133,7 @@ def test_the_by_floor_header_says_count_sure():
                        "the filed set", "A-102.00", "", "", "s", "")])
     html = PL.html(p, project_name="t", generated="2026-12-17")
     assert "Count sure?" in html and "Each one checked?" not in html
-    assert "items above are counted" in html
+    assert "counted above." in html
 
 
 def test_one_circle_drawn_twice_is_one_stack_tag():

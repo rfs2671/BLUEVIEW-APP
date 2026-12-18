@@ -518,6 +518,10 @@ PRINTED_INTRO = ("These areas are printed on the drawings. Nobody measured them,
 def printed_who(q: "PrintedRoom") -> str:
     return f"Apartment {q.unit}" if q.unit else "Floor level"
 
+def _counted_words(n: int) -> str:
+    return "No items are counted" if n == 0 else f"{n} item{'s are' if n != 1 else ' is'} counted"
+
+
 def summary(p: Plain) -> dict:
     """The two numbers the screen's Quantities card says, counted from the SAME Plain the PDF and the workbook's first
     sheet are printed from: `checked` = rows whose number is shown as checked ("Yes"), `not_checked` = the PDF's
@@ -670,7 +674,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
         for note in floor_notes(p, k):
             out.append(f"<div class='hdrnote'>{e(note)}</div>")
     nc = [n for n in p.not_checked if only in (None, n.set_key)]
-    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{sum(1 for r in p.rows if r.checked)} items above are counted. The entries below (rooms, tags and sheets, listed one by one) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
+    out.append(f"<h2>Not checked ({sum(n.count for n in nc)})</h2><p class='intro'>{_counted_words(sum(1 for r in p.rows if r.checked))} above. The entries below (rooms, tags and sheets, listed one by one) are NOT in the numbers above. Please check them by hand on the drawings.</p><ul>")
     for n in nc:
         out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {(((left_out_words(n.trade, n.count, n.noun) + ' - ') if n.noun else (str(n.count) + ' x ')) if n.kind == 'gap' else '')}{e(n.what)}</li>")
     out.append("</ul></body></html>")
