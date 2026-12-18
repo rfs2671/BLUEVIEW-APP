@@ -113,7 +113,7 @@ class ARowUnderTheLastLineIsRead(unittest.TestCase):
 
     def test_notes_under_the_table_is_no_row(self):
         _L, got = _schedule(_pdf(ROWS, ruled_rows=3))
-        self.assertNotIn("NOTES", " ".join(c for r in got[0]["rows"] for c in r))
+        self.assertEqual([r[0] for r in got[0]["rows"]], ["PTAC-7", "PTAC-9", "PTAC-12", "PTAC-15"])
 
     def test_a_fully_ruled_table_is_read_as_before(self):
         _L, got = _schedule(_pdf(ROWS, ruled_rows=4))
