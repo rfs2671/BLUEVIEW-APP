@@ -354,6 +354,14 @@ def _symbol_count_note(rows: Sequence[Dict[str, Any]]) -> str:
         for r in rows) else ""
 
 
+def _person_note(rows: Sequence[Dict[str, Any]]) -> str:
+    """A count a person made from the drawing (lib.plan_spot_questions): floor
+    by floor what the app read and what a person added, and who - on the line,
+    never as the app's own reading."""
+    from lib import plan_spot_questions as _Q
+    return _Q.person_note(rows)
+
+
 def _check_text(fam: S.GlyphFamily, tags: Sequence[str], n: int,
                 readings: Optional[Dict[str, List[str]]] = None) -> str:
     st, q = S._qty_check(fam, tags, n)
@@ -512,7 +520,8 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                         _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
                              scope=FLOOR, level=_floor_word(lv), n=n, unit="ea",
                              set_label=label_of(on_k), rows=on_k,
-                             check=_join_check(typical_check(typ), _symbol_count_note(on_k) if opening else ""),
+                             check=_join_check(typical_check(typ), _symbol_count_note(on_k) if opening else "",
+                                               _person_note(on_k)),
                              sentence=_sentence(subject, n, _thing(fam, tag, n, opening), phrase,
                                                 _is_minimum(on_k)) if n else "", why=why)
                     continue
@@ -522,8 +531,8 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                 _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
                      scope=FLOOR, level=book.titles.get(k) or k, n=n, unit="ea",
                      set_label=label_of(on_k), rows=on_k,
-                     check=_placement_note(on_k) if mech else (
-                         _symbol_count_note(on_k) if opening else ""),
+                     check=_placement_note(on_k) if mech else _join_check(
+                         _symbol_count_note(on_k) if opening else "", _person_note(on_k)),
                      sentence=_sentence(subject, n, _thing(fam, tag, n, opening), phrase,
                                         _is_minimum(on_k)) if n else "", why=why)
             n = S._building_count(book, fam, [tag])
@@ -539,7 +548,7 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                      _check_text(fam, [tag], located, ctx.readings.get(name)) if located else "",
                      _symbol_count_note(rows_t) if opening and n else "",
                      _mech_count_note(rows_t) if n else "",
-                     _building_typical_note(rows_t)) if x),
+                     _building_typical_note(rows_t), _person_note(rows_t)) if x),
                  sentence=_sentence("", n, _thing(fam, tag, n, opening), phrase,
                                     _is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n)) if n else "",
                  why=why, minimum=(bool(n) and (_is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n))))

@@ -1,0 +1,50 @@
+import React, { useEffect, useState } from 'react';
+import { View, Text, StyleSheet } from 'react-native';
+import { useRouter } from 'expo-router';
+import { HelpCircle } from 'lucide-react-native';
+import { GlassCard } from './GlassCard';
+import { PlanButton, IconTile } from './PlanUI';
+import { planToolsAPI } from '../utils/api';
+import { useTheme } from '../context/ThemeContext';
+import { spacing } from '../styles/theme';
+import { bannerWords } from '../utils/planQuestions';
+
+// The one line on Takeoff & Model that says "a few questions would finish your counts" and opens them.
+// It reads the server's list by itself and says nothing when there is nothing to ask, or when it cannot read it.
+export default function PlanQuestionsBanner({ projectId, allowed }) {
+  const router = useRouter();
+  const { colors } = useTheme();
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    if (!allowed || !projectId) return undefined;
+    let live = true;
+    planToolsAPI.spotQuestions(projectId).then((d) => { if (live) setData(d); }).catch(() => {});
+    return () => { live = false; };
+  }, [projectId, allowed]);
+  const words = bannerWords(data);
+  if (!words) return null;
+  return (
+    <GlassCard style={styles.gap} contentStyle={styles.pad} hoverEffect={false}>
+      <View style={styles.row}>
+        <IconTile size={52}>{(c) => <HelpCircle size={26} color={c} />}</IconTile>
+        <View style={styles.grow}>
+          <Text style={[styles.title, { color: colors.text.primary }]}>{words}</Text>
+          <Text style={[styles.small, { color: colors.text.secondary }]}>
+            Each one is a picture and a yes or no. It takes a few seconds.
+          </Text>
+        </View>
+      </View>
+      <PlanButton big variant="primary" title="Answer the questions"
+                  onPress={() => router.push(`/projects/${projectId}/plan-questions`)} />
+    </GlassCard>
+  );
+}
+
+const styles = StyleSheet.create({
+  gap: { marginBottom: spacing.md },
+  pad: { padding: spacing.md, gap: spacing.md },
+  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  grow: { flex: 1 },
+  title: { fontSize: 20, lineHeight: 26, fontWeight: '800' },
+  small: { fontSize: 16, lineHeight: 24 },
+});

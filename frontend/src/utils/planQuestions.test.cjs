@@ -1,0 +1,78 @@
+// Run: node src/utils/planQuestions.test.cjs
+// The few questions a person is asked about the drawings: the words, the order they are walked in, and that the
+// screen, the banner on Takeoff & Model and the four API calls are wired. (Backend: backend/lib/plan_spot_questions.py.)
+const fs = require('fs');
+const path = require('path');
+const { loadEsm } = require('./esmHarness.cjs');
+const M = loadEsm('src/utils/planQuestions.js');
+const ROOT = path.join(__dirname, '..', '..');
+const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+
+let pass = 0, fail = 0;
+function ok(cond, label) {
+  if (cond) { pass++; console.log(`  PASS  ${label}`); } else { fail++; console.log(`  FAIL  ${label}`); }
+}
+
+// ── "3 of 8" ────────────────────────────────────────────────────────────────
+ok(M.progressWords(0, 8) === 'Question 1 of 8' && M.progressWords(2, 8) === 'Question 3 of 8', 'the number of the question is 1-based');
+ok(M.progressWords(0, 0) === '' && M.progressWords(99, 8) === 'Question 8 of 8', 'nothing to count says nothing; never past the end');
+const qs = [{ answer: 'yes' }, { answer: null }, { answer: 'not_sure' }, { answer: null }, { answer: 'no' }];
+ok(M.progressShare(qs) === 2 / 5, 'the bar fills with questions answered yes or no (not sure is not finished)');
+ok(M.nextToAnswer(qs, 0) === 1 && M.nextToAnswer(qs, 2) === 3 && M.nextToAnswer(qs, 4) === 1, 'the next open question, going round once');
+ok(M.nextToAnswer([{ answer: 'yes' }, { answer: 'not_sure' }], 0) === 1, 'when only "not sure" is left it is asked again');
+ok(M.nextToAnswer([{ answer: 'yes' }, { answer: 'no' }], 0) === -1 && M.nextToAnswer([], 0) === -1, 'nothing left: -1');
+ok(M.unsureCount(qs) === 1, 'how many were left not sure');
+
+// ── the banner on Takeoff & Model ───────────────────────────────────────────
+const WORDS = '12 quick questions would finish the D36 and S36 counts for the whole building';
+ok(M.bannerWords({ state: 'ready', summary: { open: 12, banner: WORDS } }) === WORDS, 'the banner is the server\'s words: what the answers would really finish');
+ok(M.bannerWords({ state: 'ready', summary: { open: 3 } }) === '', 'no promise of its own when the server worded none');
+ok(!/finish your counts/.test(M.bannerWords({ state: 'ready', summary: { open: 3, banner: WORDS } })), 'never "finish your counts"');
+ok(M.bannerWords({ state: 'done', summary: { open: 0 } }) === '' && M.bannerWords({ state: 'none' }) === '' && M.bannerWords(null) === '',
+  'nothing to ask, nothing said');
+ok(/need a person/.test(M.bannerWords({ state: 'needs_prepare' })) && /ready/.test(M.bannerWords({ state: 'preparing' })), 'the two waiting states are said');
+
+// ── the wait: honest, never invented ────────────────────────────────────────
+ok(/drawing 1 of 5/.test(M.preparingWords({ pages_done: 0, pages_total: 5, seconds_left: null })) && /few minutes/.test(M.preparingWords({ pages_done: 0, pages_total: 5, seconds_left: null })),
+  'before one page is done there is no time estimate, only "a few minutes"');
+ok(/About 3 minutes left/.test(M.preparingWords({ pages_done: 2, pages_total: 5, seconds_left: 170 })), 'a time left from what the pages read so far took');
+ok(/Less than a minute/.test(M.preparingWords({ pages_done: 4, pages_total: 5, seconds_left: 20 })), 'under a minute is said as such');
+ok(M.preparingShare({ pages_done: 2, pages_total: 5 }) === 0.4 && M.preparingShare(null) === 0, 'the bar is pages read of pages to read');
+
+// ── no jargon in anything a person reads ────────────────────────────────────
+const NEVER = /\b(rows?|stored|computed|glyph|registration|track|post_co|basis|census|refus|hash|payload|OCR)\b/i;
+const all = [M.preparingWords({ pages_done: 1, pages_total: 3, seconds_left: 100 }), JSON.stringify(M.doneWords({ summary: { not_asked: [1] } })),
+  JSON.stringify(M.NOTHING_TO_ASK), M.SAVE_NOTE, M.failWords({ response: { status: 409 } }), M.failWords({}), M.bannerWords({ state: 'ready', summary: { open: 3, banner: WORDS } })].join(' ');
+ok(!NEVER.test(all), 'the words are plain');
+ok(/403|company admin/.test(M.failWords({ response: { status: 403 } })) && /not saved/.test(M.failWords({})), 'a refused or failed answer says what happened');
+
+// ── wired ───────────────────────────────────────────────────────────────────
+const tools = read('app/projects/[id]/plan-tools.jsx');
+ok((tools.match(/^import PlanQuestionsBanner /gm) || []).length === 1 && (tools.match(/<PlanQuestionsBanner/g) || []).length === 1, 'Takeoff & Model mounts the banner once (one import, one use)');
+ok(/hero\.kind === 'ready' \? <PlanQuestionsBanner projectId=\{projectId\} allowed=\{allowed\} \/>/.test(tools), 'only after the drawings are read, and only for who may use plan tools');
+const api = read('src/utils/api.js');
+ok(['spotQuestions', 'spotPrepare', 'spotCrop', 'spotAnswer'].every((n) => api.includes(`${n}: async`)), 'the four calls exist');
+ok(/spot-questions\/\$\{groupId\}\/\$\{spotId\}\/answer`, \{ answer \}/.test(api), 'an answer is sent as { answer }');
+const screen = read('app/projects/[id]/plan-questions.jsx');
+ok(/canUsePlanTools\(user\)/.test(screen), 'the screen is for who may use plan tools');
+ok(/q\.buttons\.yes/.test(screen) && /q\.buttons\.no/.test(screen) && /q\.buttons\.not_sure/.test(screen) && /big/.test(screen), 'three big buttons: yes, no, not sure');
+const zoomSrc = read('src/components/ZoomPicture.jsx');
+ok(/resizeMode="contain"/.test(zoomSrc) && /aspectRatio: ratio/.test(zoomSrc), 'the picture is shown whole, not cut');
+ok(/Make the picture bigger/.test(zoomSrc) && /title="Bigger"/.test(zoomSrc) && /title="Smaller"/.test(zoomSrc) && /<Modal/.test(zoomSrc), 'tap to zoom: the picture and a plain button open a big view with Bigger / Smaller / Close');
+ok(/<ZoomPicture/.test(screen) && /startZoom=\{isFloorQuestion/.test(screen), 'the screen shows every picture through the zoom view; the whole floor opens bigger');
+ok(/fontSize: (1[0-5]|[0-9])\b(?!\d)/.test(screen.replace(/fontSize: (1[6-9]|[2-9]\d)/g, '')) === false, 'no word under 16 points');
+ok(!/\bsuper\b|\bcp\b/i.test(screen.replace(/\/\/.*$/gm, '')), 'the screen names no role it refuses');
+const smoke = read('scripts/smoke-mount.cjs');
+ok(smoke.includes("'/projects/p1/plan-questions'") && smoke.includes('spot-questions'), 'the mount smoke executes the screen');
+
+ok(/q\.callout \? <Text/.test(screen), 'a place whose tag text is covered shows the drawing\'s own words beside the picture');
+
+// ── the list after an answer, zoom steps ─────────────────────────────────────
+const L = [{ group_id: 'g', kind: 'spot', answer: null }, { group_id: 'g', kind: 'spot', answer: 'yes' }, { group_id: 'g', kind: 'complete', answer: 'yes' }];
+ok(M.withAnswer(L, 0, 'yes', false)[0].answer === 'yes' && M.withAnswer(L, 0, 'yes', false)[2].answer === 'yes', 'an answer lands on its own question');
+ok(M.withAnswer(L, 0, 'no', true)[2].answer === null, 'a changed spot takes the floor\'s "every tag boxed" answer back');
+ok(M.isFloorQuestion(L[2]) && !M.isFloorQuestion(L[0]), 'the last question of a group is the whole-floor one');
+ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(4, 1) === 4 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

@@ -18,6 +18,8 @@ import {
 } from '../../../src/components/PlanUI';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
+import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
+import ReadingProgress from '../../../src/components/ReadingProgress';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
 import { useAuth } from '../../../src/context/AuthContext';
@@ -427,6 +429,9 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
         height={isDesktop ? 600 : 380}
         refused={track.refused}
         levels={track.levels}
+        notDrawn={track.notDrawn}
+        scaleNote={track.scaleNote}
+        typical={track.typical}
         onFail={() => setFailed(true)}
       />
       {Platform.OS === 'web' && failed ? <PlanButton title="Try again" disabled={!online} onPress={onRetry} /> : null}
@@ -464,11 +469,11 @@ export default function ProjectPlanToolsScreen() {
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
   const projectName = projectRes.data && projectRes.data.name ? String(projectRes.data.name) : '';
 
-  // A reading in progress is looked at again every 20 seconds; when it ends, the lists are fetched again.
+  // A reading in progress is looked at again every 10 seconds; when it ends, the lists are fetched again.
   const running = !!(readingPart.data && readingPart.data.running);
   useEffect(() => {
     if (!running) return undefined;
-    const t = setInterval(() => { reloadReading(); }, 20000);
+    const t = setInterval(() => { reloadReading(); }, 10000);
     return () => clearInterval(t);
   }, [running, reloadReading]);
   const wasRunning = useRef(running);
@@ -627,7 +632,8 @@ export default function ProjectPlanToolsScreen() {
             ) : null}
 
             {/* ── THE ONE NEXT STEP (until the drawings have been read) ───── */}
-            {hero.kind !== 'ready' ? <Hero hero={hero} onAction={onHeroAction} colors={colors} isDesktop={isDesktop} /> : null}
+            {hero.kind === 'reading' ? <ReadingProgress status={readingPart.data} />
+              : hero.kind !== 'ready' ? <Hero hero={hero} onAction={onHeroAction} colors={colors} isDesktop={isDesktop} /> : null}
             {runMessage ? <Text style={[styles.body2, styles.errLine, { color: colors.status.error }]}>{runMessage}</Text> : null}
             {readingPart.loadState === 'ok' && officeText(reading.technical)
               ? <CardDetails text={officeText(reading.technical)} colors={colors} about="the last reading" label="More detail about the last reading" /> : null}
@@ -652,6 +658,8 @@ export default function ProjectPlanToolsScreen() {
               </View>
             ) : null}
 
+            {/* a few questions a person can answer by looking at the drawing */}
+            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} /> : null}
             <SectionHeading label={hero.kind === 'unread' ? 'What you get after the reading' : 'Your results'} />
 
             {/* ── THE THREE RESULTS ────────────────────────────────────────── */}
