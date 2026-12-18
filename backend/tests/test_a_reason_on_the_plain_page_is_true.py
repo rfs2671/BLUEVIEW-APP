@@ -181,3 +181,21 @@ def test_the_refusal_text_of_a_several_floor_sheet_reaches_the_plain_reason():
     rows = [{"sheet_number": "M-300.00", "payload": {"refusal": "M-300.00 (MECHANICAL 1ST TO 3RD FLOOR PLAN) names 3 floors "
              "(1, 2, 3) and is not counted for each with proof: the sheet names 3 levels but 2 titled drawing(s) were found"}}]
     assert X._refusal_text(rows) == "M-300.00 (names 3 floors (1, 2, 3) and is not counted for each with proof)"
+
+
+def _equip(tag, reason, item="FAN SCHEDULE"):
+    return X.Line("Equipment", item, tag, "Building", "", None, "ea", "the filed set", "", "", "", "", reason)
+
+
+def test_every_left_out_equipment_line_names_the_equipment_by_its_printed_mark():
+    refused = [_equip("PTAC-7", "118 located against the schedule's QTY 134: they disagree, so neither is stated"),
+               _equip("ERV-1", "no located symbols"), _equip("ERV-2", "no located symbols"),
+               _equip("GX-1", "nothing located; the schedule prints QTY SEE PLAN"),
+               _equip("(all)", "the schedule has no identifier column: its items cannot be counted",
+                      item="MAKE-UP AIR UNIT SCHEDULE BASIS OF DESIGN: ACME")]
+    got = {n.what: n.count for n in _plain(refused).not_checked if n.trade == "Equipment"}
+    assert got == {
+        "PTAC-7: we found 118 on the plans but the schedule says 134, so no number is given": 1,
+        "ERV-1, ERV-2: no symbol was found on the drawing": 2,
+        "GX-1: the schedule only says the quantity is on the plans, and none was found there, so no number is given": 1,
+        "MAKE-UP AIR UNIT SCHEDULE: the schedule has no item numbers, so items cannot be counted": 1}

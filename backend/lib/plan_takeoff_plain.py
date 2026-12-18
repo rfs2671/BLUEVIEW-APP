@@ -352,6 +352,17 @@ _PLURAL = {"Post": "Posts", "Beam": "Beams", "Header": "Headers", "Hold-down": "
            "Shear wall": "Shear walls", "Bearing wall": "Bearing walls"}
 
 
+def _mark_of(l) -> str:
+    """The equipment a left-out line is about, as printed on the drawing: its mark, or for a schedule that has
+    no marks the schedule's own name (cut before its "BASIS OF DESIGN" note)."""
+    if getattr(l, "trade", "") != "Equipment":
+        return ""
+    tag = str(getattr(l, "tag", "") or "").strip()
+    if tag and tag != "(all)":
+        return tag
+    return re.split(r"\s+BASIS OF DESIGN", str(getattr(l, "item", "") or ""), flags=re.I)[0].strip()
+
+
 def plain(takeoff, height: Optional[dict] = None) -> Plain:
     """One row per item for the whole building. An old line set for one item is its floor rows
     (summed) and, where the source states one, a building total: the two must agree, and
@@ -462,11 +473,12 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     # A BUILDING LINE THAT ONLY SAYS "a floor was left out" IS THAT FLOOR'S OWN LINE AGAIN: one entry per refused
     # floor, naming the tag and the floor (the row above already says the building total is not given)
     floor_refused = {(which_set(l.set_label), l.trade, l.item, l.tag) for l in takeoff.refused if l.scope == "Floor"}
-    refused = [(which_set(l.set_label), l.trade, l.reason, l.level) for l in takeoff.refused
+    refused = [(which_set(l.set_label), l.trade, l.reason, l.level, _mark_of(l)) for l in takeoff.refused
                if not (l.scope == "Building" and "a building total would be short" in str(l.reason)
                        and (which_set(l.set_label), l.trade, l.item, l.tag) in floor_refused)]
     if tr is not None:
-        refused += [(which_set(l.track), l.trade, l.reason, l.level) for l in tr.refused]
+        refused += [(which_set(l.track), l.trade, l.reason, l.level, "") for l in tr.refused]
+    marks: Dict[Tuple[str, str, str], List[str]] = defaultdict(list)
     sf_types: Dict[str, set] = defaultdict(set)
     sf_lines = [(which_set(l.track), l.item) for l in (tr.refused if tr is not None else []) if is_sf_refusal(l.reason)]
     for sk, item in sf_lines:
@@ -479,10 +491,12 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             unit = who if who and who != l.item else ""
             printed.append(PrintedRoom(which_set(l.set_label), unit, str(l.item or ""), l.stated, sent, l.sheets,
                                        det, l.stated_sf))
-    for sk, trade, reason, level in refused:
+    for sk, trade, reason, level, mark in refused:
         if is_sf_refusal(reason):
             continue            # square-foot refusals are not walls left out of the length totals
         nc[(sk, TRADE_NAME.get(trade, trade), short_reason(trade, reason, level))] += 1
+        if mark and trade == "Equipment" and mark not in marks[(sk, TRADE_NAME.get(trade, trade), short_reason(trade, reason, level))]:
+            marks[(sk, TRADE_NAME.get(trade, trade), short_reason(trade, reason, level))].append(mark)
         if reason is not None and ("no wall layer" in str(reason).lower()):
             nouns[(sk, TRADE_NAME.get(trade, trade), short_reason(trade, reason, level))] = ("sheet", "sheets")
         elif "leader line runs into too many" in str(reason) or re.search(r"not located|no pipe circle", str(reason).lower()) and trade == "Plumbing stacks":
@@ -491,7 +505,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         if not any(r.set_key == sk and r.what == WALL_AREA_ITEM for r in rows):
             rows.append(Item(sk, TRADE_NAME["Walls"], WALL_AREA_ITEM, None, "SF", False, WALL_HEIGHT_WHY))
     rows.sort(key=lambda r: (rank[r.set_key], order.get(r.trade, 99)))
-    notc = [NotChecked(sk, t, w, n, "gap", nouns.get((sk, t, w), ())) for (sk, t, w), n in sorted(
+    notc = [NotChecked(sk, t, (", ".join(marks[(sk, t, w)]) + ": " + w) if marks.get((sk, t, w)) else w, n, "gap",
+                       nouns.get((sk, t, w), ())) for (sk, t, w), n in sorted(
         nc.items(), key=lambda kv: (rank[kv[0][0]], order.get(kv[0][1], 99), -kv[1]))]
     for sk in sorted(sf_types, key=lambda k: rank[k]):
         n = len(sf_types[sk])
