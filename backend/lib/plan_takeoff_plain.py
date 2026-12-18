@@ -212,6 +212,12 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
             nums = [int(x.split("-")[1]) for x in sheets]
             seq = len(sheets) > 3 and sorted(nums) == list(range(min(nums), max(nums) + 1))
             names = f"{sheets[0]} to {sheets[-1]}" if seq else (", ".join(sheets[:-1]) + f" and {sheets[-1]}" if len(sheets) > 1 else sheets[0])
+            several = len(re.findall(r"\(names \d+ floors", raw)) == len(sheets)
+            if several:
+                return (f"the {kind}plans ({names}) each show several floors on one sheet, and the floors cannot be told "
+                        f"apart with proof, so these were not counted" if len(sheets) > 1
+                        else f"the {kind}plan {names} shows several floors on one sheet, and the floors cannot be told "
+                             f"apart with proof, so these were not counted")
             return (f"the {kind}floor plans ({names}) could not be read, so these were not counted" if len(sheets) > 1
                     else f"the {kind}plan {names} could not be read, so these were not counted")
     if raw.startswith("sheets that could carry these symbols could not be read") or "a building total would be short" in raw:

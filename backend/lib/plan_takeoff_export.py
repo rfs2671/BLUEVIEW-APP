@@ -275,6 +275,12 @@ def _refusal_text(rows: Sequence[Dict[str, Any]], opening: bool = False) -> str:
             parts.append(str(p["refusal"]))
             continue
         s = str(r.get("sheet_number") or (p.get("arch") or {}).get("sheet_number") or "a sheet")
+        if not why and p.get("refusal"):
+            # a mechanical sheet refused for showing several floors on one sheet says so in `refusal`
+            # ("M-300.00 (TITLE) names 3 floors (1, 2, 3) and is not counted for each with proof: ...")
+            m = re.match(r"\S+ \([^)]*\) (names \d+ floors[^:]*)", str(p["refusal"]))
+            if m:
+                why = m.group(1)
         parts.append(f"{s}" + (f" ({why})" if why else ""))
     return ", ".join(dict.fromkeys(parts))
 

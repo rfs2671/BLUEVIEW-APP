@@ -165,3 +165,19 @@ def test_an_equipment_count_that_disagrees_with_its_schedule_says_both_numbers()
         "we found 118 on the plans but the schedule says 134, so no number is given"
     assert PL.short_reason("Equipment", "nothing located; the schedule prints QTY SEE PLAN") == \
         "the schedule only says the quantity is on the plans, and none was found there, so no number is given"
+
+
+def test_equipment_on_a_sheet_that_shows_several_floors_says_so_not_that_it_could_not_be_read():
+    raw = ("sheets that could carry these symbols could not be read: "
+           "M-300.00 (names 3 floors (1, 2, 3) and is not counted for each with proof), "
+           "M-301.00 (names 2 floors (4, penthouse) and is not counted for each with proof)")
+    out = PL.short_reason("Equipment", raw)
+    assert out == ("the mechanical plans (M-300 and M-301) each show several floors on one sheet, and the floors "
+                   "cannot be told apart with proof, so these were not counted")
+    assert "could not be read" not in out
+
+
+def test_the_refusal_text_of_a_several_floor_sheet_reaches_the_plain_reason():
+    rows = [{"sheet_number": "M-300.00", "payload": {"refusal": "M-300.00 (MECHANICAL 1ST TO 3RD FLOOR PLAN) names 3 floors "
+             "(1, 2, 3) and is not counted for each with proof: the sheet names 3 levels but 2 titled drawing(s) were found"}}]
+    assert X._refusal_text(rows) == "M-300.00 (names 3 floors (1, 2, 3) and is not counted for each with proof)"
