@@ -52,13 +52,13 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 STAGE_UNIT = {
     "door": "tracks", "set_questions": "tracks",
     "seeding": "a", "areas": "a", "walls": "a", "stairs": "a", "voids": "a",
-    "set_health": "all", "stacks": "p", "structure": "s", "model3d": "a", "writing": "all",
+    "set_health": "all", "stacks": "p", "plumbing": "p", "structure": "s", "model3d": "a", "writing": "all",
 }
 SHEET_STAGES = ("sheet_scope", "floors", "openings", "takeoff", "plan_only")
 #: Stages that run once per drawing track (the filed set, the owner's set).
 PER_TRACK = ("door", "seeding", "areas", "walls", "stairs", "voids", "set_questions")
 #: Stages that run once, after every track, in the server.
-SERVER = ("set_health", "stacks", "structure", "model3d", "writing")
+SERVER = ("set_health", "stacks", "plumbing", "structure", "model3d", "writing")
 ALL_STAGES = ("door", "sheet_scope", "floors", "openings", "takeoff", "plan_only", "seeding", "areas",
               "walls", "stairs", "voids", "set_questions") + SERVER
 

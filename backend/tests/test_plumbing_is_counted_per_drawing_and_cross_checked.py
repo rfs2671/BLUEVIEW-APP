@@ -334,6 +334,20 @@ class TakeoffAndPlainPage(unittest.TestCase):
         self.assertTrue(left and all(n.what.startswith("KS") for n in left), [n.what for n in left])
 
 
+class PenthouseAndProgress(unittest.TestCase):
+    def test_a_penthouse_is_its_own_column_not_other(self):
+        from lib import plan_takeoff_plain as P
+        self.assertEqual(P.floor_key("penthouse"), "Penthouse")
+        self.assertEqual(P.floors_phrase(["Penthouse"]), "the penthouse")
+
+    def test_the_step_is_a_progress_stage_the_estimate_covers(self):
+        from lib import plan_eta
+        self.assertIn("plumbing", plan_eta.ALL_STAGES)
+        self.assertIn("plumbing", plan_eta.STAGE_UNIT)
+        src = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf8")
+        self.assertIn('progress.server_stage("plumbing")', src)
+
+
 class TheCollectionIsReadByItsConstant(unittest.TestCase):
     def test_the_collection_constant_and_the_readers_agree(self):
         pf = _pf()

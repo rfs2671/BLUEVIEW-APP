@@ -321,6 +321,8 @@ def floor_keys(level: str) -> List[str]:
         return ["Mezz"]
     if re.search(r"\b(roof|bulk ?head|bulkead)\b", l):
         return ["Roof"]
+    if re.search(r"\bpent ?house\b", l):
+        return ["Penthouse"]
     return ["Other"]
 
 
@@ -337,7 +339,7 @@ def floors_phrase(keys: Iterable[str]) -> str:
     ks = sorted(set(keys), key=_floor_order)
     nums = [k for k in ks if k.isdigit()]
     out = [("floor " if len(nums) == 1 else "floors ") + ", ".join(nums)] if nums else []
-    out += ["the mezzanine" if k == "Mezz" else "the roof" if k == "Roof" else "another level" for k in ks if not k.isdigit()]
+    out += ["the mezzanine" if k == "Mezz" else "the roof" if k == "Roof" else "the penthouse" if k == "Penthouse" else "another level" for k in ks if not k.isdigit()]
     return " and ".join(out)
 
 

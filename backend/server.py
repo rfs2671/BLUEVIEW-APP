@@ -69310,6 +69310,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         # floor, each checked against a second source. Their own collection: search and the
         # count gate never read them. A failure writes one marker row, never sinks the pass.
         from lib import plan_plumbing_fixtures as _plumbing
+        if progress is not None:
+            progress.server_stage("plumbing")
         try:
             _t_plumbing = _time.monotonic()
             plumbing = (await asyncio.to_thread(_plumbing.run_plumbing, by_track, open_page))["rows"]
