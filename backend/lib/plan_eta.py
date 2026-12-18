@@ -28,10 +28,11 @@ total) its remaining time is the rate so far (measured from when the loop
 began) x what is left, plus TAIL_SHARE of the stage's expected high for the
 work after the loop.
 
-PACE: if the stages finished so far took longer (or less) than expected, the
-bands of the stages not yet started stretch toward that pace (low x min(1, r),
-high x max(1, r), r = actual / expected of the finished stages). The middle
-never moves with it: a faster run is not promised to stay fast.
+PACE: if the stages finished so far took LONGER than expected, the high end of
+the stages not yet started stretches toward that pace (high x r, r = actual /
+expected of the finished stages). A quick start never lowers the low end and
+the middle never moves with it: a faster run is not promised to stay fast, and
+an underestimate is the failure this exists to prevent.
 
 OVERRUN: a stage 25 % past its own expected middle is "taking longer than usual" and
 nothing predicts it: its remaining is 25 % .. 100 % of the time it has
@@ -193,7 +194,7 @@ def estimate(state: Dict[str, Any], own_runs: Sequence[dict] = (), other_runs: S
                 exp_done += e[1]
                 act_done += float(spent[s])
     pace = (act_done / exp_done) if exp_done >= 30.0 else 1.0
-    pace_lo, pace_hi = min(1.0, pace), max(1.0, pace)
+    pace_lo, pace_hi = 1.0, max(1.0, pace)      # only a SLOWER pace stretches the band: a quick start is not promised to last
 
     for s in ALL_STAGES:
         e = expected(s, units_now.get(s, 0), own, others)
