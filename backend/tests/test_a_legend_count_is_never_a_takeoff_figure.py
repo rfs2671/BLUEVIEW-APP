@@ -66,6 +66,10 @@ def _build(legend=None):
     return X.build(T5._world(), T5.AREAS, T5.SOURCES, legend_rows=legend)
 
 
+async def _no_plumbing(pid):
+    return []
+
+
 class EachCountIsANotVerifiedLine(unittest.TestCase):
 
     def test_each_counted_row_is_one_refused_line_with_the_ruled_reason(self):
@@ -172,6 +176,7 @@ def _route(legend):
                 patch.object(server, "_plan_file_sources", _sources), \
                 patch.object(server, "_legend_count_evidence", _legend), \
                 patch.object(server, "_light_fixture_evidence", _lights), \
+                patch.object(server, "_plumbing_evidence", _no_plumbing), \
                 patch.object(server, "_takeoff_pass_rows", _no_pass_rows), \
                 patch.object(server, "_takeoff_settings_inputs", _settings_in), \
                 patch.object(server, "_review_queue_takeoff", _queue):

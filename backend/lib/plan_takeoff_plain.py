@@ -30,6 +30,7 @@ TRADE_NAME = OrderedDict([
     ("Roof drains", "Roof drains"),
     ("Areas", "Room areas"),
     ("Walls", "Walls"),
+    ("Plumbing", "Plumbing"),
     ("Plumbing stacks", "Plumbing pipes (stacks)"),
     ("Structure", "Structure"),
 ])
@@ -193,6 +194,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     count say which floor. Every wording here is true of the line it is for; none says "a tag could not be read"
     of a sheet that holds three floors or of a mark no plan prints."""
     raw = str(reason or "")
+    if trade == "Plumbing":
+        return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
     m = re.search(r"\((DOOR|WINDOW) SCHEDULE\): in the schedule, but not counted - .*no plan prints it", raw)
     if m:
         noun = m.group(1).lower()
@@ -334,6 +337,8 @@ def floor_keys(level: str) -> List[str]:
         return ["Mezz"]
     if re.search(r"\b(roof|bulk ?head|bulkead)\b", l):
         return ["Roof"]
+    if re.search(r"\bpent ?house\b", l):
+        return ["Penthouse"]
     return ["Other"]
 
 
@@ -350,7 +355,7 @@ def floors_phrase(keys: Iterable[str]) -> str:
     ks = sorted(set(keys), key=_floor_order)
     nums = [k for k in ks if k.isdigit()]
     out = [("floor " if len(nums) == 1 else "floors ") + ", ".join(nums)] if nums else []
-    out += ["the mezzanine" if k == "Mezz" else "the roof" if k == "Roof" else "another level" for k in ks if not k.isdigit()]
+    out += ["the mezzanine" if k == "Mezz" else "the roof" if k == "Roof" else "the penthouse" if k == "Penthouse" else "another level" for k in ks if not k.isdigit()]
     return " and ".join(out)
 
 
@@ -563,6 +568,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             _PERSON_SAYS.findall(str(getattr(ln, "check", "") or "")) + _COVERED_SAYS.findall(str(getattr(ln, "check", "") or "")))))
         if said:
             cav = "; ".join(x for x in [cav] + said if x)
+        if trade == "Plumbing":      # the basis and the cross-check, in the line's own words (lib.plan_plumbing_fixtures)
+            cav = "; ".join(dict.fromkeys(seg for ln in lns if ln.check for seg in str(ln.check).split("; ") if seg)) or cav
         if rl:
             # A TOTAL OVER A REFUSED PART IS A PARTIAL SUM: no number, and the floors named
             gone = sorted({k for r in rl for k in (floor_keys(r.level) if r.scope == "Floor" else [])}, key=_floor_order)
@@ -812,6 +819,15 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
                 label = tname
             tgaps = sum(len(m) for sk2, t2, m in p.type_gaps if sk2 == k and t2 == tname)
             other = list(gaps)
+            pl_refused: List[str] = []
+            if tname == TRADE_NAME["Plumbing"]:
+                # each refused plumbing mark is a fixture TYPE that was not counted (KS, a drain, a heater): it
+                # belongs in the types the line counts of, named by its mark, never in the sheets/lines unit
+                pl_refused = list(OrderedDict.fromkeys(
+                    (lambda nm: nm if len(nm) <= 40 else "the plumbing fixtures")(str(n.what).split(":")[0].split(" on ")[0].strip())
+                    for n in gaps))
+                tgaps += len(pl_refused)
+                other = []
             exact = [r for r in rows if r.checked]
             least = [r for r in rows if r.minimum]
             none = [r for r in rows if not r.checked and not r.minimum]
@@ -822,7 +838,9 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
                     line += f" exactly; {len(least)} more {'is' if len(least) == 1 else 'are'} \"at least\" counts"
                 if none:
                     line += f". Not counted: {_names([r.what for r in none])}"
-                if tgaps and rows:
+                if pl_refused:
+                    line += f"{'. ' if not none else '; '}Not counted: {_names(pl_refused)} (the reason is under \"What was left out\")"
+                elif tgaps and rows:
                     line += f"{'. ' if not none else '; '}{_plural(tgaps, 'more type', 'more types')} could not be matched to the drawings"
             else:
                 line = f"{label}: nothing could be counted"
