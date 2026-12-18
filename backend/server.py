@@ -69194,12 +69194,14 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         {"project_id": pid, "record_type": "schedule",
          "page_id": {"$in": sorted(current_ids)}, "sheet_number": {"$regex": "^M-"}},
         {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
-         "payload.rows": 1},
+         "payload.rows": 1, "payload.missing_ids": 1},
     ).to_list(2000)
     schedules = [{"name": (s.get("payload") or {}).get("name"),
                   "columns": (s.get("payload") or {}).get("columns"),
                   "rows": (s.get("payload") or {}).get("rows"),
-                  "tier": s.get("tier"), "sheet_number": s.get("sheet_number")}
+                  "tier": s.get("tier"), "sheet_number": s.get("sheet_number"),
+                  **({"missing_ids": (s.get("payload") or {})["missing_ids"]}
+                     if (s.get("payload") or {}).get("missing_ids") else {})}
                  for s in sched]
     # DOORS AND WINDOWS (lib.plan_openings): the door/window schedules, read
     # on the same floors; their rows follow every equipment row, so the
@@ -69988,7 +69990,7 @@ def _glyph_set_health(tracks: List[Tuple[str, List[dict]]], rows: List[dict],
     from lib.plan_glyph_pass import families as _families
 
     fams = _families(schedules)
-    items: List[dict] = H.unreconciled(fams)
+    items: List[dict] = H.unreconciled(fams) + H.schedule_rows_missing(schedules)
     reconciled = {n: f for n, f in fams.items() if f["tags"]}
     sheet_of = {str(p["_id"]): p.get("sheet_number") for _t, ps in tracks for p in ps}
     for page_id, reads in sorted(sweeps.items(), key=lambda kv: str(sheet_of.get(str(kv[0])))):

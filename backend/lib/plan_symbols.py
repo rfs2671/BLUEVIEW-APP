@@ -220,7 +220,8 @@ def _printed_rating(texts: Iterable[str],
 def labels_in(reads: Iterable[Tuple[str, float, float]],
               closed_set: Sequence[str],
               merge_pt: float = 30.0,
-              corroborations: Optional[Dict[str, str]] = None):
+              corroborations: Optional[Dict[str, str]] = None,
+              exact_only: bool = False):
     """[(tag, x, y)] where a read snaps to a schedule tag, deduplicated.
 
     `reads` is (text, x, y) from any OCR pass over the sheet.
@@ -234,13 +235,23 @@ def labels_in(reads: Iterable[Tuple[str, float, float]],
     within `merge_pt` print the same tag's rating as `(value)`; a read that
     snaps to nothing but itself prints a rating naming one tag is that tag.
     No rating column (PTAC) - nothing to corroborate with, nothing changes.
+
+    `exact_only`: a read counts only when it IS a tag of the closed set. A
+    prefix near miss is never corrected and a rating never names a tag. Used
+    for a sheet whose tags nothing has corroborated (a mechanical plan of a set
+    numbered another way): Baily's ED-1 grilles are ONE letter from CD-1 and
+    were all counted as CD-1 (206 for a schedule count of 17), and a plan that
+    prints ERF-1 is not proven to be the schedule's ERV-1.
     """
     reads = list(reads)
     corr = corroborations or {}
     out: List[Tuple[str, float, float]] = []
     for text, x, y in reads:
         tag, d = snap(text, closed_set)
-        if corr:
+        if exact_only:
+            if not tag or d:
+                continue
+        elif corr:
             if tag and d:
                 near = [t for t, px, py in reads
                         if abs(x - px) <= merge_pt and abs(y - py) <= merge_pt]

@@ -117,8 +117,13 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     # unchanged - 588 Boyland's two consultants' sets among them.
     series = [(PLAN_SHEET.match((p.get("sheet_number") or "").strip().upper()) or [None, ""])[1]
               for p in pages]
+    # A mechanical NOTES / SCHEDULE sheet that happens to be numbered M-1xx.yy is
+    # no mechanical plan series (Baily's first MH page prints M-100.00, a notes
+    # sheet): only an M-1xx.yy sheet that reads as a mechanical PLAN keeps the
+    # strict pairing.
+    m_plan_series = any(k == "M" and _reads_as_a_mechanical_plan(p) for k, p in zip(series, pages))
     if not any(k in ("A", "M") for k in series) or (
-            "M" not in series and any(_reads_as_a_mechanical_plan(p) for p in pages)):
+            not m_plan_series and any(_reads_as_a_mechanical_plan(p) for p in pages)):
         from lib import plan_sheet_roles as _roles
         return _roles.pair_generic(pages, ROLE_ARCHITECTURAL, ROLE_MECHANICAL)
     by_key: Dict[Tuple[str, str], List[dict]] = {}
