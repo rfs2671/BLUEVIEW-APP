@@ -282,6 +282,36 @@ def _bbox(pts):
     return min(xs), min(ys), max(xs), max(ys)
 
 
+class PreparedObjects(list):
+    """`objects` for symbol_at_label with each object's box read ONCE.
+
+    symbol_at_label looks at every object of the sheet for every label (tens of
+    thousands of objects, a hundred labels). An object whose box is clear of the
+    label's own boxes AND of the square the search looks in has no point in
+    either, so it can be neither a glyph of the label nor a candidate: it is
+    passed over without reading its points. Nothing else changes - the objects
+    that are read, and the order they are read in, are the ones it always read.
+    `prep` is [(points, layer, colour, box | None)]; a box is None when a
+    coordinate is not a finite number (that object is always read)."""
+
+    def __init__(self, objects):
+        super().__init__(objects)
+        self.prep = []
+        for o in self:
+            pts, layer, colour = _obj(o)
+            box = None
+            if pts:
+                b = _bbox(pts)
+                if all(v == v and abs(v) != float("inf") for v in b):
+                    box = b
+            self.prep.append((pts, layer, colour, box))
+
+
+def prepared(objects):
+    """`objects` as PreparedObjects (itself when it already is)."""
+    return objects if isinstance(objects, PreparedObjects) else PreparedObjects(objects)
+
+
 def _gap(a, b):
     """Distance between two bounding boxes, 0 when they overlap."""
     dx = max(a[0] - b[2], b[0] - a[2], 0.0)
@@ -385,10 +415,22 @@ def symbol_at_label(label_xy: Tuple[float, float],
         return any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in boxes)
 
     near, label_colours = [], []
-    for o in objects:
-        pts, layer, colour = _obj(o)
+    if isinstance(objects, PreparedObjects):
+        feed = objects.prep
+        # the search square, widened a hair so a point the exact test keeps is never
+        # passed over on rounding (abs(x - lx) <= s against x <= lx + s)
+        wx0, wx1 = lx - search_pt * 1.000001 - 1e-6, lx + search_pt * 1.000001 + 1e-6
+        wy0, wy1 = ly - search_pt * 1.000001 - 1e-6, ly + search_pt * 1.000001 + 1e-6
+    else:
+        feed = ((*_obj(o), None) for o in objects)
+    for pts, layer, colour, bb in feed:
         if not pts:
             continue
+        if bb is not None:
+            if not (bb[0] <= wx1 and bb[2] >= wx0 and bb[1] <= wy1 and bb[3] >= wy0) and not any(
+                    bb[0] <= x1 and bb[2] >= x0 and bb[1] <= y1 and bb[3] >= y0
+                    for x0, y0, x1, y1 in boxes):
+                continue            # clear of the label and of the search square: nothing of it counts
         if any(in_label(x, y) for x, y in pts):
             # ONLY GLYPHS, NOT WHAT CROSSES THE BOX. A hatched wall running
             # through the tag put 169,169,169 in the majority and the
