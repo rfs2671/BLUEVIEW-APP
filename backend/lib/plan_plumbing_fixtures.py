@@ -803,6 +803,16 @@ def _mark_rows(base, m, lc, labels, risers, all_d, read) -> List[Dict[str, Any]]
     return rows
 
 
+def _drain_mismatch_reason(where_the: str, cfrd: int, od: int, sym: Dict[str, Any]) -> str:
+    """Two plain facts and the consequence: what the plan prints, what it draws."""
+    out = (f"Roof drains: {where_the} plan prints {_n(cfrd, 'roof drain tag')} and {_n(od, 'overflow drain tag')} "
+           f"but draws {_n(sym['symbols'], 'drain')}")
+    if sym["orphan_tags"]:
+        out += (f", and {_n(sym['orphan_tags'], 'tag')} {'has' if sym['orphan_tags'] == 1 else 'have'} no drain "
+                f"drawn beside {'it' if sym['orphan_tags'] == 1 else 'them'}")
+    return out + ", so we cannot tell which drain each tag belongs to and no count is given"
+
+
 def _drain_rows(base, marks, all_d, read) -> List[Dict[str, Any]]:
     pages = {id(d["page"]): r["_page"] for p, r in read for d in all_d if d["page"] is p}
     rows: List[Dict[str, Any]] = []
@@ -842,10 +852,7 @@ def _drain_rows(base, marks, all_d, read) -> List[Dict[str, Any]]:
                 sym = sh["sym"]
                 rows.append(dict(base, scope="floor", status="refused", mark=m, item=item, level=lv, level_name=level_name(lv),
                                  count=None, places=_places_of(ds), check="",
-                                 refused=(f"Roof drains: {where_the} plan prints {_n(sh['cfrd'], 'roof drain tag')} and "
-                                          f"{_n(sh['od'], 'overflow drain tag')} but draws {_n(sym['symbols'], 'drain symbol')} "
-                                          f"with a tag beside it and {_n(sym['orphan_tags'], 'tag')} with no drain symbol "
-                                          "beside it, so we cannot tell which drain each tag is and no count is given")))
+                                 refused=_drain_mismatch_reason(where_the, sh["cfrd"], sh["od"], sym)))
                 continue
             typical = len(d["levels"]) > 1
             parts = ["counted from the printed drain tags (a roof drain and its overflow drain are tagged beside one "

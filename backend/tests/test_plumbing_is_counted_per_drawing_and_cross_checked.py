@@ -369,7 +369,12 @@ class DrainsAndWording(unittest.TestCase):
         finally:
             pf.drain_symbols = orig
         self.assertTrue(all(r["status"] == "refused" for r in rows))
-        self.assertIn("1 roof drain tag and 1 overflow drain tag but draws 2 drain symbols", rows[0]["refused"])
+        self.assertEqual(rows[0]["refused"], "Roof drains: the bulkhead plan prints 1 roof drain tag and 1 overflow "
+                        "drain tag but draws 2 drains, so we cannot tell which drain each tag belongs to and no count is given")
+        self.assertEqual(pf._drain_mismatch_reason("the roof", 4, 4, {"symbols": 3, "orphan_tags": 2}),
+                         "Roof drains: the roof plan prints 4 roof drain tags and 4 overflow drain tags but draws 3 drains, "
+                         "and 2 tags have no drain drawn beside them, so we cannot tell which drain each tag belongs to and "
+                         "no count is given")
         self.assertEqual(rows[0]["refused"], rows[1]["refused"], "RD and OD share one reason: one line")
 
 
