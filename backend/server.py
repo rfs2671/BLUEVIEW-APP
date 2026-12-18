@@ -88033,8 +88033,8 @@ async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict
     from lib import plan_spot_questions as psq
     try:
         groups = await db[psq.COLLECTION].find(
-            {"project_id": str(pid), "status": psq.READY}).to_list(2000)
-        groups = [g for g in groups if psq.confirmed_count(g)]
+            {"project_id": str(pid), "status": {"$in": [psq.READY, psq.UNASKABLE]}}).to_list(2000)
+        groups = [g for g in groups if g.get("status") == psq.UNASKABLE or psq.confirmed_count(g)]
         if not groups:
             return records
         pages = await _spot_pages_now(str(pid), page_ids)
@@ -88180,7 +88180,7 @@ async def _spot_prepare(pid: str) -> dict:
             continue
         gid = psq.group_id(pid, it.get("track") or "filed", it["sheet"], it["subject"],
                            psq.page_hash(page.get("file_hash"), page.get("page_number")))
-        if gid in have and have[gid].get("status") in (psq.READY, psq.UNMATCHED):
+        if gid in have and have[gid].get("status") in (psq.READY, psq.UNMATCHED, psq.UNASKABLE):
             continue
         todo.setdefault((str(page["file_id"]), int(page["page_number"])), []).append((it, page, fam))
         if gid not in have:
@@ -88322,7 +88322,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                         "groups": len([g for g in live if g.get("status") == psq.READY]),
                         "not_asked": [{"sheet": g.get("sheet_number"), "tag": g.get("tag"),
                                        "why": g.get("unmatched_reason")} for g in live
-                                      if g.get("status") == psq.UNMATCHED]}}
+                                      if g.get("status") in (psq.UNMATCHED, psq.UNASKABLE)]}}
 
 
 @api_router.post("/projects/{project_id}/spot-questions/prepare",

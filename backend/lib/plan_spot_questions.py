@@ -60,6 +60,9 @@ YES, NO, NOT_SURE = "yes", "no", "not_sure"
 ANSWERS = (YES, NO, NOT_SURE)
 
 PENDING, READY, UNMATCHED, VOID = "pending", "ready", "unmatched", "void"
+#: a group with a printed place nobody can judge from a picture (the tag is under a dimension or other text):
+#: nothing in it is asked, and the floor stays refused with the reason on the takeoff
+UNASKABLE = "unaskable"
 
 #: how a person-counted row is marked (count_basis) and its payload key
 PERSON_BASIS = "person"
@@ -171,6 +174,12 @@ def uncounted_places(words: Sequence[Sequence[Any]], mark: str, read_boxes: Sequ
     return out
 
 
+#: a ROOM LABEL: the one kind of cover that leaves the place answerable ("is there a door here?"): the person
+#: can see a room, a wall and a door swing. A dimension string, a note or a symbol callout on top of the tag
+#: leaves nothing to judge, so no question is asked about such a place.
+ROOM_LABEL = re.compile(r"(?i)^(bath|bed|living|kitchen|corridor|closet|storage|laundry|hall|lobby|stair|"
+                        r"entry|foyer|pantry|dining|office|toilet|lavatory|vestibule|elevator|mech|bike|trash|"
+                        r"refuse|apt|room|lounge|gym|utility|porch|balcon|terrace)")
 COVER_FRACTION = 0.3      # share of the tag's box another text span must cover to count as "on top of it"
 
 
@@ -206,7 +215,7 @@ def cover_of(words: Sequence[Sequence[Any]], drawings: Sequence[Dict[str, Any]],
         if a / area >= COVER_FRACTION:
             over.append((a, str(w[0])))
     if over:
-        named = [t for _a, t in sorted(over, reverse=True) if re.search(r"[A-Za-z]{4,}", t)]
+        named = [t for _a, t in sorted(over, reverse=True) if ROOM_LABEL.search(t)]
         return named[0] if named else "other text"
     return None
 
@@ -248,6 +257,8 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
         for cx, cy, cover in covers:
             if abs(cx - sp["x"]) < 6 and abs(cy - sp["y"]) < 6:
                 sp["hidden_by"] = cover
+                if cover == "other text":
+                    sp["unaskable"] = True
     doc: Dict[str, Any] = {
         "_id": gid, "project_id": str(project_id), "company_id": company_id, "kind": KIND,
         "track": track, "sheet_number": sheet, "sheet_title": page.get("sheet_title"),
@@ -269,7 +280,20 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
         doc["unmatched_reason"] = (
             f"a new read of the page found {len(reads)} symbol(s) and {n_unseated} unseated "
             f"place(s); the pass refused on {read_n} read of {printed} printed")
+    if doc["status"] == READY and any(sp.get("unaskable") for sp in spots):
+        n = len([sp for sp in spots if sp.get("unaskable")])
+        doc["status"] = UNASKABLE
+        doc["unaskable_n"] = n
+        doc["unmatched_reason"] = unaskable_sentence(doc)
     return doc
+
+
+def unaskable_sentence(group: Dict[str, Any]) -> str:
+    n = int(group.get("unaskable_n") or len([s for s in group.get("spots") or [] if s.get("unaskable")]))
+    return (f"{group['tag']} on the {floor_name(group.get('sheet_title'), group.get('sheet_number'))}: "
+            f"{n} tag{'s are' if n != 1 else ' is'} printed under other text, so "
+            f"{'they' if n != 1 else 'it'} cannot be checked from a picture. Count "
+            f"{'them' if n != 1 else 'it'} on the drawing")
 
 
 def _completeness(group: Dict[str, Any]) -> Optional[str]:
@@ -650,6 +674,18 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
     applied: List[Dict[str, Any]] = []
     next_ordinal: Dict[str, int] = {}
     for g in groups:
+        if g.get("status") == UNASKABLE:
+            page = pages.get((g.get("file_hash"), int(g.get("page_number") or 0)))
+            if page is None or page_hash(g.get("file_hash"), g.get("page_number")) != g.get("page_hash"):
+                continue
+            sentence = unaskable_sentence(g)
+            for i, x in enumerate(recs):
+                if (x.get("record_type") == "set_health" and x.get("kind") == KIND
+                        and str(x.get("sheet")) == g["sheet_number"] and str(x.get("subject")) == g["tag"]
+                        and str(x.get("track") or "filed") == g["track"]
+                        and str(x.get("detail") or "") == g["refusal_detail"]):
+                    recs[i] = dict(x, detail=f"{x['detail']}. {sentence}")
+            continue
         if g.get("status") != READY or confirmed_count(g) is None or not confirmed_count(g):
             continue
         page = pages.get((g.get("file_hash"), int(g.get("page_number") or 0)))
@@ -747,6 +783,7 @@ def render_crop(page: Any, group: Dict[str, Any], spot: Dict[str, Any], *, width
         b = s["box"]
         if clip[0] - 20 <= (b[0] + b[2]) / 2 <= clip[2] + 20 and clip[1] - 20 <= (b[1] + b[3]) / 2 <= clip[3] + 20:
             rect((b[0] - 3, b[1] - 3, b[2] + 3, b[3] + 3), (22, 163, 74), 4)
+            _chip(d, img, ((b[0] - 3 - clip[0]) * k, (b[1] - 3 - clip[1]) * k, (b[2] + 3 - clip[0]) * k, (b[3] + 3 - clip[1]) * k))
     sx, sy = spot["x"], spot["y"]
     rect((sx - 17, sy - 10, sx + 17, sy + 10), (250, 204, 21), 6)
     rect((sx - 21, sy - 14, sx + 21, sy + 14), (120, 53, 15), 2)
@@ -755,6 +792,20 @@ def render_crop(page: Any, group: Dict[str, Any], spot: Dict[str, Any], *, width
     buf = BytesIO()
     img.save(buf, "PNG", optimize=True)
     return buf.getvalue()
+
+
+def _chip(d: Any, img: Any, box: Tuple[float, float, float, float]) -> None:
+    """"already counted" on a green box, so a person never answers about the neighbouring door."""
+    size = max(14, img.size[0] // 55)
+    font = _font(size)
+    text = "already counted"
+    w = d.textlength(text, font=font) + size * 0.8
+    h = size * 1.5
+    x0 = min(max(0.0, box[0]), img.size[0] - w)
+    y1 = box[1]
+    y0 = y1 - h if y1 - h >= 0 else box[3]
+    d.rectangle((x0, y0, x0 + w, y0 + h), fill=(22, 163, 74))
+    d.text((x0 + size * 0.4, y0 + size * 0.2), text, fill=(255, 255, 255), font=font)
 
 
 def _font(size: int) -> Any:

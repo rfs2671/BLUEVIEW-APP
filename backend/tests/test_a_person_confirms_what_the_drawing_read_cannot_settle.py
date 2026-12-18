@@ -1010,6 +1010,80 @@ class ATagCoveredByAnotherLabelIsAskedAsADoorNotAsAType(unittest.TestCase):
         self.assertIn((185, 28, 28), {c for _n, c in hid.getcolors(maxcolors=1 << 20)}, "the pointer is drawn")
 
 
+class NeverAQuestionThePictureCannotSettle(unittest.TestCase):
+    """A tag under a dimension string or a note (a louvered double closet door under 2'-0" and 36") cannot be
+    judged by a person from the picture, so nothing in that group is asked and the floor stays refused with a
+    plain reason. Only a ROOM LABEL on top of the tag leaves a place a person can answer."""
+
+    def setUp(self):
+        _present()
+        from lib import plan_spot_questions as Q
+        self.Q = Q
+
+    def _group(self, cover):
+        live = _live(2, "D36", 9, 14)
+        live["covers"] = [(live["unseated"][0][0], live["unseated"][0][1], cover)]
+        return self.Q.build_group(PID, _health(2, "D36", 9, 14), _page(2), FAMILY, live, now=NOW, company_id=CID)
+
+    def test_only_a_room_label_is_a_cover_a_person_can_look_past(self):
+        words = lambda t: [("D36", 400, 100, 430, 112), (t, 395, 98, 440, 114)]
+        for room in ("BATHROOM", "KITCHENETTE", "CORRIDOR", "BEDROOM"):
+            self.assertEqual(self.Q.cover_of(words(room), [], "D36", 415.0, 106.0), room)
+        for other in ("2'-0\"4\"", "INTERCOM", "FRSC", "1008.4.4", "84\""):
+            self.assertEqual(self.Q.cover_of(words(other), [], "D36", 415.0, 106.0), "other text", other)
+
+    def test_a_group_with_a_place_under_other_text_asks_nothing_and_says_why(self):
+        g = self._group("other text")
+        self.assertEqual(g["status"], "unaskable")
+        self.assertEqual(self.Q.rank([g])["batch"], [])
+        self.assertEqual(self.Q.unaskable_sentence(g),
+                         "D36 on the 2nd floor: 1 tag is printed under other text, so it cannot be checked from a picture. Count it on the drawing")
+        self.assertEqual(self._group("BATHROOM")["status"], "ready")
+
+    def test_the_takeoff_names_the_reason_and_the_total_stays_refused_even_if_the_rest_were_answered(self):
+        g = self._group("other text")
+        g = dict(g, spots=[dict(sp, answer="yes", answered_by=MARIA["id"], answered_by_name=MARIA["full_name"],
+                                answered_by_role=MARIA["role"], answered_at=NOW) for sp in g["spots"]])
+        db, page_ids = _evidence(groups=[g])
+        with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids):
+            recs = asyncio.run(server._glyph_evidence(PID, "", everything=True))
+        t = TX.build(recs, [], {})
+        ln = _line(t.refused, "D36", "Floor", "2ND")
+        self.assertIsNotNone(ln)
+        self.assertIn("1 tag is printed under other text, so it cannot be checked from a picture. Count it on the drawing", ln.reason)
+        self.assertIsNone(_line(t.lines, "D36", "Floor", "2ND"))
+        self.assertIsNone(_line(t.lines, "D36", "Building"))
+
+    def test_the_banner_never_claims_a_tag_whose_every_sheet_is_unaskable(self):
+        D = self._group("other text")
+        S = _groups({(3, "F1")})[0]
+        items = [_health(2, "D36", 9, 14), _health(3, "F1", 15, 16)]
+        fin = self.Q.would_finish([D, S], {}, items)
+        self.assertNotIn("D36", fin["building"] + [x["tag"] for x in fin["floors_only"]])
+        self.assertEqual(fin["building"] + [x["tag"] for x in fin["floors_only"]], ["F1"])
+        self.assertNotIn("D36", self.Q.banner(5, fin))
+
+    def test_the_neighbouring_green_boxes_say_already_counted(self):
+        from PIL import Image
+
+        class FakePage:
+            width, height = 2592.0, 1728.0
+
+            def render(self, clip, dpi):
+                return Image.new("RGB", (int((clip[2] - clip[0]) * dpi / 72), int((clip[3] - clip[1]) * dpi / 72)), (255, 255, 255))
+        live = _live(2, "D36", 9, 14)
+        g = self.Q.build_group(PID, _health(2, "D36", 9, 14), _page(2), FAMILY, live, now=NOW, company_id=CID)
+        sp = g["spots"][0]
+        # put one counted symbol inside the crop so a green box is drawn
+        sym = {"x": sp["x"] + 40, "y": sp["y"], "box": [sp["x"] + 30, sp["y"] - 8, sp["x"] + 50, sp["y"] + 8], "shape": "rect"}
+        g = dict(g, read_symbols=[sym])
+        im = Image.open(io.BytesIO(self.Q.render_crop(FakePage(), g, sp))).convert("RGB")
+        greens = sum(1 for p in im.getdata() if p == (22, 163, 74))
+        plain = Image.open(io.BytesIO(self.Q.render_crop(FakePage(), dict(g, read_symbols=[]), sp))).convert("RGB")
+        self.assertGreater(greens, 3000, "a green chip (not just the 4 px outline) labels the box")
+        self.assertEqual(sum(1 for p in plain.getdata() if p == (22, 163, 74)), 0)
+
+
 class TheCropShowsTheExactSpot(unittest.TestCase):
 
     def test_the_crop_is_a_png_of_the_spot_with_the_tag_highlighted(self):
