@@ -193,6 +193,21 @@ class WhileItRunsTheEstimateIsNeverZero(unittest.TestCase):
         # it does not claim it is nearly done: the high end has moved with what has already been spent
         self.assertGreater(e["high_s"], 1000)
 
+    def test_the_live_121s_sample_is_not_an_overrun(self):
+        """Live Baily pass 2026-12-17: 121 s in, the 2nd of 5 floors sheets 7.7 s in against a first
+        sheet that took 4.3 s. That is not 'taking longer than usual'."""
+        eta = _eta()
+        st = _state(units={"a": 20, "m": 12, "p": 16, "s": 27, "all": 110, "tracks": 1}, planned={"floors": 5},
+                    stage="floors", stage_kind="sheet", stage_elapsed_s=7.7, elapsed_s=120.9,
+                    done={"floors": 1}, stage_seconds={"door": 3.0, "floors": 4.3}, occurrences={"door": 1})
+        self.assertFalse(eta.estimate(st, [], [])["overrun"])
+
+    def test_nothing_is_an_overrun_before_ninety_seconds_in_the_step(self):
+        eta = _eta()
+        st = _state(units={"a": 20, "m": 12, "p": 16, "s": 27, "all": 110, "tracks": 1}, planned={},
+                    stage="door", stage_kind="stage", stage_elapsed_s=80.0, elapsed_s=80.0)
+        self.assertFalse(eta.estimate(st, [], [])["overrun"])
+
     def test_a_stage_inside_its_range_is_not_an_overrun(self):
         eta = _eta()
         done = {k: v for k, v in LAST["stage_seconds"].items() if k not in ("stacks", "structure", "model3d", "writing")}

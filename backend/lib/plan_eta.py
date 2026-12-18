@@ -34,7 +34,7 @@ expected of the finished stages). A quick start never lowers the low end and
 the middle never moves with it: a faster run is not promised to stay fast, and
 an underestimate is the failure this exists to prevent.
 
-OVERRUN: a stage 25 % past its own expected middle is "taking longer than usual" and
+OVERRUN: a stage past its own expected UPPER bound, and at least OVERRUN_MIN_S into the step, is "taking longer than usual" (one sheet: twice a sheet's upper bound) and
 nothing predicts it: its remaining is 25 % .. 100 % of the time it has
 already taken (a stage twice as long as usual is rarely done one minute
 later). The total never shows zero or less while the pass is running: it is
@@ -70,7 +70,9 @@ SHEET_FEW = (0.8, 1.3)
 SHEET_MANY = (0.9, 1.15)
 SUB_BAND = (0.85, 1.25)
 OVERRUN_BAND = (0.25, 1.0)
-OVERRUN_AT = 1.25                  # a stage this far past its own middle is "taking longer than usual"
+OVERRUN_AT = 1.0                   # a stage past its own UPPER bound (and past OVERRUN_MIN_S) is "taking longer than usual"
+OVERRUN_MIN_S = 90.0               # and never before this long in the step: a claim of "slow" at two minutes would read as broken
+SHEET_OVERRUN_AT = 2.0             # one sheet: past twice the upper bound of a sheet (one early sheet is a thin sample)
 MIN_REMAINING_S = 30.0
 TAIL_SHARE = 0.1                   # of a stage's expected high: what follows its counted loop
 MIN_SUB_S = 20.0                   # sub-progress older than this is trusted for a rate
@@ -221,7 +223,7 @@ def estimate(state: Dict[str, Any], own_runs: Sequence[dict] = (), other_runs: S
                 continue
             if in_stage and kind == "sheet":     # the sheet under way has used some of its time
                 left_eff = max(left - min(cur_s / per[1], 0.9) if per[1] > 0 else left, 0.1)
-                if cur_s > per[2] * 1.0 and per[2] > 0:
+                if per[2] > 0 and cur_s > max(per[2] * SHEET_OVERRUN_AT, OVERRUN_MIN_S):
                     overrun_stage = overrun_stage or s
                     r_lo, r_hi = cur_s * OVERRUN_BAND[0], cur_s * OVERRUN_BAND[1]
                     lo += r_lo + (left - 1) * per[0] * pace_lo
@@ -274,7 +276,7 @@ def estimate(state: Dict[str, Any], own_runs: Sequence[dict] = (), other_runs: S
             per_occ_hi = e_hi if s in SERVER else e[2] / tracks_total
             per_occ_lo = e_lo if s in SERVER else e[0] / tracks_total
             per_occ_mid = e_mid if s in SERVER else e[1] / tracks_total
-            if cur_s > per_occ_mid * OVERRUN_AT:
+            if cur_s > max(per_occ_hi * OVERRUN_AT, OVERRUN_MIN_S):
                 overrun_stage = overrun_stage or s
                 r_lo, r_hi = cur_s * OVERRUN_BAND[0], cur_s * OVERRUN_BAND[1]
                 lo += r_lo
