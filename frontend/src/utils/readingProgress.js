@@ -82,10 +82,14 @@ export function rangeWords(lowS, highS) {
     if (a === b) return `about ${a} ${a === 1 ? 'minute' : 'minutes'}`;
     return `about ${a} to ${b} minutes`;
   }
+  const b = Math.max(1, Math.ceil(hi / 1800) / 2);
+  if (lo < 3600) {                       // the low end stays in minutes (to the minute under 10, else to 5), never 0
+    const g = lo < 600 ? 1 : 5;
+    const m = Math.max(1, Math.floor(lo / 60 / g) * g);
+    return `about ${m} ${m === 1 ? 'minute' : 'minutes'} to ${halves(b)} ${b === 1 ? 'hour' : 'hours'}`;
+  }
   const a = Math.floor(lo / 1800) / 2;
-  const b = Math.max(a, Math.ceil(hi / 1800) / 2);
   if (a === b) return `about ${halves(b)} ${b === 1 ? 'hour' : 'hours'}`;
-  if (a < 1) return `about ${Math.max(1, Math.round(a * 60 / 5) * 5)} minutes to ${halves(b)} ${b === 1 ? 'hour' : 'hours'}`;
   return `about ${halves(a)} to ${halves(b)} ${b === 1 ? 'hour' : 'hours'}`;
 }
 
