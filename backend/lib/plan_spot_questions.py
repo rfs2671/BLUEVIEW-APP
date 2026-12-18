@@ -196,6 +196,13 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
              for s in live.get("read") or []]
     spots = [{"id": spot_id(gid, x, y), "x": round(float(x), 2), "y": round(float(y), 2),
               "answer": None} for x, y in live.get("unseated") or []]
+    # every printed place the text layer knows that nothing counted and the pass did not refuse on is a
+    # question too (a tag buried under a dimension string): the floor picture never carries an unlabelled
+    # mark for a person to notice. They are asked after the pass's own places.
+    extra = [{"id": spot_id(gid, x, y), "x": round(float(x), 2), "y": round(float(y), 2),
+              "answer": None, "extra": True} for x, y in live.get("other") or []]
+    n_unseated = len(spots)
+    spots = spots + [e for e in extra if all(e["id"] != t["id"] for t in spots)]
     doc: Dict[str, Any] = {
         "_id": gid, "project_id": str(project_id), "company_id": company_id, "kind": KIND,
         "track": track, "sheet_number": sheet, "sheet_title": page.get("sheet_title"),
@@ -205,7 +212,6 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
         "refusal_detail": str(item.get("detail") or ""),
         "symbols_read_n": read_n, "printed_n": printed,
         "read_symbols": reads, "spots": spots, "completeness": None, "status": READY,
-        "other_places": [[round(float(x), 2), round(float(y), 2)] for x, y in live.get("other") or []],
         "typical_levels": [str(x) for x in typical or []],
         "created_at": now, "updated_at": now}
     shapes = {r.get("shape") for r in reads}
@@ -213,10 +219,10 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
         doc["status"] = UNMATCHED
         doc["unmatched_reason"] = ("the symbols read for it are drawn in more than one shape; "
                                    "which counts is the pass's rule, not a person's")
-    elif len(reads) != read_n or len(spots) != printed - read_n or not spots:
+    elif len(reads) != read_n or n_unseated != printed - read_n or not spots:
         doc["status"] = UNMATCHED
         doc["unmatched_reason"] = (
-            f"a new read of the page found {len(reads)} symbol(s) and {len(spots)} unseated "
+            f"a new read of the page found {len(reads)} symbol(s) and {n_unseated} unseated "
             f"place(s); the pass refused on {read_n} read of {printed} printed")
     return doc
 
@@ -420,7 +426,6 @@ def complete_text(group: Dict[str, Any]) -> Dict[str, str]:
         "question": f"Is every {tag} tag on this floor boxed?",
         "where": f"{where} (sheet {group.get('sheet_number')})",
         "help": (f"Every {tag} that is counted has a green box" +
-                 (f", and an orange box is a place where {tag} is printed but was not counted" if group.get("other_places") else "") +
                  f". Make the picture bigger and look over the whole floor. If you can find a {tag} with no green "
                  f"box, answer \"No\".{typ}"),
         "yes": "Yes, all boxed", "no": "No, some are missing", "not_sure": "Not sure",
@@ -695,10 +700,6 @@ def render_floor(page: Any, group: Dict[str, Any], *, width_px: int = 3200) -> b
     for s in group.get("spots") or []:
         if s.get("answer") == YES:
             box((s["x"] - 18, s["y"] - 11, s["x"] + 18, s["y"] + 11))
-    orange = (234, 88, 12)
-    for x, y in group.get("other_places") or []:
-        for i in range(w):
-            d.rectangle(((x - 18) * k - i, (y - 11) * k - i, (x + 18) * k + i, (y + 11) * k + i), outline=orange)
     buf = BytesIO()
     img.save(buf, "PNG", optimize=True)
     return buf.getvalue()

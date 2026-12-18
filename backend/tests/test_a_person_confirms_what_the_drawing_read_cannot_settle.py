@@ -867,14 +867,20 @@ class TheBannerPromisesOnlyWhatTheAnswersFinish(unittest.TestCase):
         self.assertEqual(out["summary"]["banner"], "")
 
 
-class APrintedPlaceTheCountSetAsideIsShownInOrangeOnTheFloor(unittest.TestCase):
-    """Baily A-103 prints S36 43 times; the count reads 38, asks about 3 and sets 2 aside. Those 2
-    are on the floor picture in ORANGE (printed, not counted) so a person can SEE a tag the list left out."""
+class EveryPlaceTheAppKnowsIsAQuestionNotAMarkOnThePicture(unittest.TestCase):
+    """Baily A-103 prints S36 43 times; the count reads 38, asks about 3 and sets 2 aside (tags buried under a
+    dimension string). Those 2 are questions like any other, so "Yes, all boxed" cannot confirm a total that
+    leaves them out."""
 
     def setUp(self):
         _present()
         from lib import plan_spot_questions as Q
         self.Q = Q
+
+    def _group(self):
+        live = _live(3, "F1", 15, 16)
+        live["other"] = [(1500.0, 900.0), (2200.0, 410.0)]
+        return self.Q.build_group(PID, _health(3, "F1", 15, 16), _page(3), FAMILY, live, now=NOW, company_id=CID)
 
     def test_a_printed_place_nobody_counted_or_asked_about_is_found(self):
         words = [("S36", 100, 100, 130, 112), ("S36", 300, 100, 330, 112), ("S36", 500, 100, 530, 112),
@@ -882,24 +888,57 @@ class APrintedPlaceTheCountSetAsideIsShownInOrangeOnTheFloor(unittest.TestCase):
         got = self.Q.uncounted_places(words, "S36", read_boxes=[(95, 95, 135, 117)], unseated=[(315.0, 106.0)])
         self.assertEqual(sorted(got), [(515.0, 106.0), (707.5, 106.0)], "the read one and the asked one are not repeated")
 
-    def test_the_floor_picture_draws_them_orange_and_the_words_say_what_orange_is(self):
+    def test_those_places_become_ordinary_spot_questions_and_the_pass_numbers_still_match(self):
+        g = self._group()
+        self.assertEqual(g["status"], "ready", "the extra places do not upset the match with the pass's own numbers")
+        self.assertEqual(len(g["spots"]), 3, "1 the pass refused on + 2 the text layer knows")
+        self.assertEqual([bool(x.get("extra")) for x in g["spots"]], [False, True, True])
+        self.assertEqual(self.Q.question_text(g)["question"], "Is this an F1 door?")
+        self.assertNotIn("other_places", g)
+
+    def test_yes_all_boxed_without_answering_them_confirms_nothing(self):
+        g = self._group()
+        first = g["spots"][0]
+        g = self.Q.answer_spot(g, first["id"], "yes", user_id=MARIA["id"], name=MARIA["full_name"],
+                               role=MARIA["role"], now=NOW)
+        self.assertIsNone(self.Q.answer_spot(g, COMPLETE, "yes", user_id=MARIA["id"], name=MARIA["full_name"],
+                                             role=MARIA["role"], now=NOW), "2 places are still unanswered")
+        self.assertEqual(self.Q.state(g), "open")
+        self.assertIsNone(self.Q.confirmed_count(g))
+
+    def test_not_sure_on_one_of_them_keeps_the_floor_refused(self):
+        g = self._group()
+        for sp, a in zip(g["spots"], ["yes", "yes", "not_sure"]):
+            g = self.Q.answer_spot(g, sp["id"], a, user_id=MARIA["id"], name=MARIA["full_name"],
+                                   role=MARIA["role"], now=NOW)
+        g = self.Q.answer_spot(g, COMPLETE, "yes", user_id=MARIA["id"], name=MARIA["full_name"],
+                               role=MARIA["role"], now=NOW)
+        self.assertIsNone(self.Q.confirmed_count(g))
+
+    def test_all_three_answered_then_the_floor_look_confirms_the_count_with_them(self):
+        g = self._group()
+        for sp in g["spots"]:
+            g = self.Q.answer_spot(g, sp["id"], "yes", user_id=MARIA["id"], name=MARIA["full_name"],
+                                   role=MARIA["role"], now=NOW)
+        g = self.Q.answer_spot(g, COMPLETE, "yes", user_id=MARIA["id"], name=MARIA["full_name"],
+                               role=MARIA["role"], now=NOW)
+        self.assertEqual(self.Q.confirmed_count(g), 15 + 3)
+
+    def test_the_floor_picture_carries_green_boxes_only(self):
         from PIL import Image
 
         class FakePage:
             width, height = 2592.0, 1728.0
 
             def render(self, clip, dpi):
-                w = int((clip[2] - clip[0]) * dpi / 72)
-                h = int((clip[3] - clip[1]) * dpi / 72)
-                return Image.new("RGB", (w, h), (255, 255, 255))
-        g = dict(_answer_all(_groups({(3, "F1")})[0], ["yes"], complete=None), other_places=[[1500.0, 900.0]])
+                return Image.new("RGB", (int((clip[2] - clip[0]) * dpi / 72), int((clip[3] - clip[1]) * dpi / 72)),
+                                 (255, 255, 255))
+        g = self._group()
         im = Image.open(io.BytesIO(self.Q.render_floor(FakePage(), g, width_px=1200))).convert("RGB")
-        k = im.width / 2592.0
-        near = [im.getpixel((x, y)) for x in range(int(1500 * k) - 30, int(1500 * k) + 30)
-                for y in range(int(889 * k) - 12, int(889 * k) + 12)]
-        self.assertIn((234, 88, 12), near)
-        self.assertIn("orange box", self.Q.complete_text(g)["help"])
-        self.assertNotIn("orange", self.Q.complete_text(_groups({(3, "F1")})[0])["help"])
+        colours = {c for _n, c in im.getcolors(maxcolors=1 << 20)}
+        self.assertEqual(colours, {(255, 255, 255), (22, 163, 74)})
+        self.assertNotIn((234, 88, 12), colours)
+        self.assertNotIn("orange", self.Q.complete_text(g)["help"])
 
 
 class TheCropShowsTheExactSpot(unittest.TestCase):
