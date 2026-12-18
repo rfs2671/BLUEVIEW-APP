@@ -48,6 +48,7 @@ ok(R.stepWords('model3d').title === 'Building the 3D model' && R.stepWords('writ
   && R.stepWords(null).title === 'Getting started' && R.stepWords('structure').title === 'Reading the structure', 'the other steps, and the start');
 ok(R.stepWords('stacks', { stage: 'set_health', done: 1, total: 2 }).detail === '', 'a count that belongs to another step is not shown');
 ok(R.stepWords('stacks', { stage: 'stacks', done: 900, total: 400 }).detail === 'Pipe tags read: 400 of 400', 'a count never says more than the total');
+ok(R.stepWords('floors', null, { done: 6, total: 5 }).detail === '5 of 5 sheets done', 'sheets done never exceed the sheets planned');
 const sl = R.stepList('stacks').map((s) => s.state).join();
 ok(sl === 'done,done,now,next,next,next', 'the list: what is done, what is now, what is to come');
 ok(R.stepList(null).every((s) => s.state === 'next') && R.stepList('door')[0].state === 'now', 'before any stage nothing is done; the early stages are the first step');

@@ -46,7 +46,7 @@ export function stepWords(stage, sub, sheets) {
     if (stage === 'stacks') detail = `Pipe tags read: ${done} of ${total}`;
     else if (stage === 'set_health') detail = `Drawings checked: ${done} of ${total}`;
   } else if (key === 'plans' && sheets && Number(sheets.total) > 0) {
-    detail = `${sheets.done} of ${sheets.total} ${sheetsWord(sheets.total)} done`;
+    detail = `${Math.min(Number(sheets.done) || 0, Number(sheets.total))} of ${sheets.total} ${sheetsWord(sheets.total)} done`; // the server can count a step its plan did not list
   }
   return { key, title, detail };
 }
