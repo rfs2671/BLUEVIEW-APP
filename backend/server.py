@@ -88138,7 +88138,7 @@ async def _spot_current_items(pid: str) -> Tuple[List[dict], Dict[Tuple[str, str
     """(the pass's refusals a person can settle, {(set, sheet): the page the
     pass read}, the project's files)."""
     from lib import plan_spot_questions as psq
-    items = psq.refusal_items(await db.plan_set_health.find({"project_id": str(pid)}).to_list(5000))
+    items = psq.refusal_items(await _spot_health_docs(pid))
     tracks, files = await _glyph_pages(pid)
     page_of: Dict[Tuple[str, str], dict] = {}
     for track, rows_ in tracks:
@@ -88166,6 +88166,13 @@ async def _spot_pdf(files: Dict[str, dict], file_id: str, file_hash: Any) -> str
             os.replace(tmp, path)
         await asyncio.to_thread(_fetch)
     return path
+
+
+async def _spot_health_docs(pid) -> List[dict]:
+    """The project's set-health items, read the way every other reader does (db[COLLECTION]); the writer is
+    _write_set_health, which stores project_id as a string on every item."""
+    from lib.plan_set_health import COLLECTION
+    return await db[COLLECTION].find({"project_id": str(pid)}).to_list(5000)
 
 
 def psq_cover(*a, **k):
@@ -88219,7 +88226,7 @@ async def _spot_prepare(pid: str) -> dict:
     ofams = _openings.families(await _opening_schedules_for_questions(pid, page_ids, []))
     family_of = {t: n for n, f in ofams.items() for t in f["tags"]}
     company_id = await _project_company_id(pid)
-    health_docs = await db.plan_set_health.find({"project_id": pid}).to_list(5000)
+    health_docs = await _spot_health_docs(pid)
     have = {str(d["_id"]): d for d in await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)}
     now = datetime.now(timezone.utc)
     todo: Dict[Tuple[str, int], List[Tuple[dict, dict, str]]] = {}
@@ -88313,7 +88320,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     groups = await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)
     live = [g for g in groups if g.get("status") != psq.VOID]
     blockers = await _spot_blockers(pid) if (live and pid not in _SPOT_RUNNING) else {}
-    items = psq.refusal_items(await db.plan_set_health.find({"project_id": pid}).to_list(5000))
+    items = psq.refusal_items(await _spot_health_docs(pid))
     # what answering EVERYTHING would finish: a tag with a refusal nobody can put to a person,
     # or a sheet nobody read, never reaches a whole-building total
     finish = psq.would_finish(live, blockers, items)

@@ -1078,10 +1078,10 @@ class NeverAQuestionThePictureCannotSettle(unittest.TestCase):
         sym = {"x": sp["x"] + 40, "y": sp["y"], "box": [sp["x"] + 30, sp["y"] - 8, sp["x"] + 50, sp["y"] + 8], "shape": "rect"}
         g = dict(g, read_symbols=[sym])
         im = Image.open(io.BytesIO(self.Q.render_crop(FakePage(), g, sp))).convert("RGB")
-        greens = sum(1 for p in im.getdata() if p == (22, 163, 74))
+        greens = dict((c, n) for n, c in im.getcolors(maxcolors=1 << 22)).get((22, 163, 74), 0)
         plain = Image.open(io.BytesIO(self.Q.render_crop(FakePage(), dict(g, read_symbols=[]), sp))).convert("RGB")
         self.assertGreater(greens, 3000, "a green chip (not just the 4 px outline) labels the box")
-        self.assertEqual(sum(1 for p in plain.getdata() if p == (22, 163, 74)), 0)
+        self.assertNotIn((22, 163, 74), {c for _n, c in plain.getcolors(maxcolors=1 << 22)})
 
 
 class TheCropShowsTheExactSpot(unittest.TestCase):
