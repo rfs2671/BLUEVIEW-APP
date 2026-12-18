@@ -466,7 +466,8 @@ class TheStatusSaysHowTheLastPassEnded(_Route):
         self.assertIsNone(st["progress"])
         # a pass that started and never ended (its process died mid-pass)
         doc = self.db["plan_glyph_pass_runs"].docs[0]
-        doc.update(result="running", ended_at=None)
+        # (its last sign of life is old: a fresh heartbeat would mean another process still works on it)
+        doc.update(result="running", ended_at=None, started_at="2026-10-27T18:00:00+00:00", heartbeat_at=None)
         with patch.object(server, "db", self.db):
             st = _status()
         self.assertEqual(st["last_result"]["result"], "unknown")
