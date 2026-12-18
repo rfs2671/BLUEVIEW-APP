@@ -711,7 +711,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
   let checked = 0;
 
   for (const theme of THEMES) {
-    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const VP = (process.env.SMOKE_VIEWPORT || '1280x900').split('x').map(Number);   // local debugging: a phone-sized look
+    const ctx = await browser.newContext({ viewport: { width: VP[0], height: VP[1] } });
     await ctx.addInitScript(([t, u, th]) => {
       localStorage.setItem('blueview_token', t);
       localStorage.setItem('blueview_user', u);
@@ -817,12 +818,16 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (PLAN_TOOLS_NEVER.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('Takeoff & Model (ready) shows jargon on the first screen');
           const dis = await page.evaluate((want) => { const b = document.body.innerText || ''; return want.filter((x) => !b.includes(x)); }, PLAN_TOOLS_DISAGREE_MUST_SHOW);
           if (dis.length) errors.push(`Takeoff & Model did not show (drawings that disagree): ${dis.join(' | ')}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.getByText('Drawings that disagree (3)', { exact: true }).scrollIntoViewIfNeeded();
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-closed-${theme}.png`) });
+          }
           await page.getByText('See it on the drawing', { exact: true }).first().click();
           await page.waitForFunction(() => (document.body.innerText || '').includes('On A-402 it says'), null, { timeout: 10000 }).catch(() => null);
           const pics = await page.evaluate(() => (document.body.innerText || '').includes('On A-101 it says') && (document.body.innerText || '').includes('On A-402 it says') && document.querySelectorAll('img').length);
           if (!pics) errors.push('Takeoff & Model: "See it on the drawing" did not show the two places with a picture each');
           if (process.env.SMOKE_SHOT_DIR) {
-            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-${theme}.png`), fullPage: true });
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-${theme}.png`) });
           }
           await page.getByText('More detail', { exact: true }).first().click();
           await page.waitForTimeout(300);
