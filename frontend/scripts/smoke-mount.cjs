@@ -634,6 +634,10 @@ function apiHandler(req, res) {
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
   else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) body = { state: 'open', answer: 'yes' };
   else if (/\/spot-questions(\?|$)/.test(url)) body = PLAN_TOOLS.spot_questions;
+  // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings' own heights.
+  else if (/\/deck-height-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
+  else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
+  else if (/\/deck-height-questions(\?|$)/.test(url)) body = PLAN_TOOLS.deck_height;
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
   else if (/\/plan-clash(\?|$)/.test(url)) {
@@ -703,7 +707,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
   let checked = 0;
 
   for (const theme of THEMES) {
-    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const ctx = await browser.newContext({ viewport: { width: Number(process.env.SMOKE_VIEWPORT_WIDTH) || 1280, height: Number(process.env.SMOKE_VIEWPORT_HEIGHT) || 900 } });
     await ctx.addInitScript(([t, u, th]) => {
       localStorage.setItem('blueview_token', t);
       localStorage.setItem('blueview_user', u);
@@ -755,12 +759,33 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if (route === '/projects/p1/plan-questions') {
           await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a D36 door?'), null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Question 1 of 3', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
+          for (const w of ['Question 1 of 5', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
             if (!t.includes(w)) errors.push(`quick questions did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`quick questions show jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-questions-${theme}.png`), fullPage: true });
+          }
+          // the full-height wall questions come after the tag questions: answer those "Not sure" to reach them
+          for (let i = 0; i < 6; i += 1) {
+            const now = await page.evaluate(() => document.body.innerText || '');
+            if (now.includes('How tall are the full-height walls')) break;
+            await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(500);
+          }
+          const dt = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['How tall are the full-height walls on the 3rd floor?', "Same as the 2nd floor (9'-8\")", 'pick the one the engineer confirms', 'See it on sheet S-202.00', 'See it on sheet A-501.00']) {
+            if (!dt.includes(w)) errors.push(`deck question did not show: ${w}`);
+          }
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-same-as-${theme}.png`), fullPage: true });
+          }
+          await page.getByText('Go back one question', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(600);
+          const back = await page.evaluate(() => document.body.innerText || '');
+          if (!back.includes('How tall are the full-height walls on the 2nd floor?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-answered-${theme}.png`), fullPage: true });
           }
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
