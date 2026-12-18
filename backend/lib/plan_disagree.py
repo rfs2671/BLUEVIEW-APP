@@ -603,7 +603,7 @@ def _label(p: dict) -> str:
 
 def check(tracks: Sequence[Tuple[str, Sequence[dict]]], open_page: Callable[[dict], Any],
           opening_schedules: Sequence[dict], schedules_read: Sequence[dict],
-          tick: Optional[Callable[[int, int], Any]] = None) -> List[dict]:
+          tick: Optional[Callable[[int, int], Any]] = None, stats: Optional[Dict[str, Any]] = None) -> List[dict]:
     """Every finding of one pass, plus one `drawings_checked` item saying what was compared.
     `tracks`: [(track, pages)], pages with raw_text; `opening_schedules` + `schedules_read`: the
     door/window schedules the pass counted against (lib.plan_openings.families)."""
@@ -616,6 +616,7 @@ def check(tracks: Sequence[Tuple[str, Sequence[dict]]], open_page: Callable[[dic
     tot = {"size_labels": 0, "size_labels_paired": 0, "size_labels_not_paired": 0, "tags_compared": 0,
            "light_air_rows": 0, "light_air_rows_unread": 0, "light_air_sheets": [], "units_listed": 0,
            "size_sheets": []}
+    read_pages: List[str] = []
     total = sum(len(ps) for _t, ps in tracks)
     done = 0
     for track, pages in tracks:
@@ -651,6 +652,7 @@ def check(tracks: Sequence[Tuple[str, Sequence[dict]]], open_page: Callable[[dic
             finally:
                 if pg is not None and hasattr(pg, "close"):
                     pg.close()
+            read_pages.append(_label(p))
             page = {"label": _label(p), "file_id": p.get("file_id"), "file_hash": p.get("file_hash"),
                     "page_number": p.get("page_number"), "file_name": p.get("file_name")}
             if need_size:
@@ -680,6 +682,8 @@ def check(tracks: Sequence[Tuple[str, Sequence[dict]]], open_page: Callable[[dic
         items += size_findings(reads, kind_of, sched_here, track)
         tot["tags_compared"] += len({p_["tag"] for r in reads for p_ in r["pairs"]})
         items += light_air_findings(tables, units_listed, track)
+    if stats is not None:                      # what was looked at, even when nothing was compared
+        stats.update(tot, pages_read=len(read_pages), tags=sorted(kind_of))
     if tot["size_labels_paired"] or tot["light_air_rows"] or tot["units_listed"]:
         items.append(checked(tot, len([i for i in items if i["kind"] in FINDING_KINDS])))
     return items
