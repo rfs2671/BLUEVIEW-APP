@@ -153,6 +153,49 @@
       {
         "kind": "deck_height",
         "group_id": "deck",
+        "spot_id": "dk0",
+        "id": "dk0",
+        "tag": "",
+        "sheet": "A-401.00",
+        "floor": "2nd floor",
+        "question": "How tall are the full-height walls on the 2nd floor?",
+        "where": "The drawings print the floor-to-floor (10'-4\") but no ceiling height. These walls run from the slab up to the underside of the deck.",
+        "help": "The drawings print these slab thicknesses for a typical floor; pick the one the engineer confirms. The 2 choices below are the drawings' own figures: the floor-to-floor less the slab thickness printed for the slab above. Walls with a drop ceiling are not part of this question.",
+        "types": "P1A (2hr fire rated drywall assembly)",
+        "layers": "2 layer(s) on side 1 + 2 on side 2",
+        "options": [
+          {
+            "id": "o1",
+            "label": "9'-8\"",
+            "detail": "9'-8\" (10'-4\" floor to floor, 8\" slab per A-501.00, S-202.00)",
+            "sheets": [
+              "A-501.00",
+              "S-202.00"
+            ]
+          },
+          {
+            "id": "o2",
+            "label": "9'-7 1/2\"",
+            "detail": "9'-7 1/2\" (10'-4\" floor to floor, 8.5\" slab per A-401.00)",
+            "sheets": [
+              "A-401.00"
+            ]
+          }
+        ],
+        "buttons": {
+          "not_sure": "Not sure"
+        },
+        "answer": "yes",
+        "picked_option": "o1",
+        "provenance": "height picked by Roy, Admin, Dec 18, 2026, from the drawings' options",
+        "finishes": "This lets the wall square feet for the 2nd floor be worked out. Until somebody picks, they are not shown.",
+        "number": 4,
+        "of": 5,
+        "same_as": null
+      },
+      {
+        "kind": "deck_height",
+        "group_id": "deck",
         "spot_id": "dk1",
         "id": "dk1",
         "tag": "",
@@ -160,15 +203,16 @@
         "floor": "3rd floor",
         "question": "How tall are the full-height walls on the 3rd floor?",
         "where": "The drawings print the floor-to-floor (10'-4\") but no ceiling height. These walls run from the slab up to the underside of the deck.",
-        "help": "Pick the height the drawings support. The 2 choices below are the drawings' own figures: the floor-to-floor less the slab thickness printed for the slab above. Walls with a drop ceiling are not part of this question.",
+        "help": "The drawings print these slab thicknesses for a typical floor; pick the one the engineer confirms. The 2 choices below are the drawings' own figures: the floor-to-floor less the slab thickness printed for the slab above. Walls with a drop ceiling are not part of this question.",
         "types": "P1A (2hr fire rated drywall assembly)",
-        "layers": "2 layer(s) of board on each side",
+        "layers": "2 layer(s) on side 1 + 2 on side 2",
         "options": [
           {
             "id": "o1",
             "label": "9'-8\"",
-            "detail": "9'-8\" (10'-4\" floor to floor, 8\" slab per S-202.00)",
+            "detail": "9'-8\" (10'-4\" floor to floor, 8\" slab per A-501.00, S-202.00)",
             "sheets": [
+              "A-501.00",
               "S-202.00"
             ]
           },
@@ -188,8 +232,13 @@
         "picked_option": null,
         "provenance": "",
         "finishes": "This lets the wall square feet for the 3rd floor be worked out. Until somebody picks, they are not shown.",
-        "number": 4,
-        "of": 4
+        "number": 5,
+        "of": 5,
+        "same_as": {
+          "floor": "2nd floor",
+          "option_id": "o1",
+          "label": "Same as the 2nd floor (9'-8\")"
+        }
       }
     ]
   }

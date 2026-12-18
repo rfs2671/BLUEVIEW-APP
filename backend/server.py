@@ -88422,7 +88422,7 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
             return psq.render_floor(pg, g) if spot_id == psq.COMPLETE else psq.render_crop(pg, g, spot)
         finally:
             pg.close()
-    png, boxed = await asyncio.to_thread(_render)
+    png = await asyncio.to_thread(_render)
     from PIL import Image as _Image
     import io as _io
     w, h = _Image.open(_io.BytesIO(png)).size
@@ -88620,7 +88620,7 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
             return dh.render_crop_info(pg, needle, part == "wall", context)
         finally:
             pg.close()
-    png = await asyncio.to_thread(_render)
+    png, boxed = await asyncio.to_thread(_render)
     from PIL import Image as _Image
     import io as _io
     w, h = _Image.open(_io.BytesIO(png)).size

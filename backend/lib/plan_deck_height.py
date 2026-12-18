@@ -556,7 +556,7 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         "question": f"How tall are the full-height walls on the {q['floor']}?",
         "where": (f"The drawings print the floor-to-floor ({q['floor_to_floor']}) but no ceiling height. "
                   f"These walls run from the slab up to the underside of the deck."),
-        "help": ("Pick the height the drawings support. The {n} below are the drawings' own figures: the floor-to-floor "
+        "help": ("The drawings print these slab thicknesses for a typical floor; pick the one the engineer confirms. The {n} below are the drawings' own figures: the floor-to-floor "
                  "less the slab thickness printed for the slab above. Walls with a drop ceiling are not part of this question."
                  ).format(n="choice" if len(q["options"]) == 1 else f"{len(q['options'])} choices"),
         "types": type_names(t),
