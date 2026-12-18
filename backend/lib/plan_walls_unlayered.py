@@ -133,6 +133,7 @@ class Evidence:
 
 
 INSET_PT = 0.8
+CONCRETE_MARKS = 12
 
 
 def inner(rect, axis: str, inset: float = INSET_PT):
@@ -166,6 +167,22 @@ def read_evidence(page, bbox: Sequence[float]) -> Evidence:
         a, b, c, e = d["rect"]
         if c - a < 4 and e - b < 4 and a >= x0 - 2 and c <= x1 + 2 and b >= y0 - 2 and e <= y1 + 2:
             dr.rectangle([(a - x0) * PPP - 2, (b - y0) * PPP - 2, (c - x0) * PPP + 2, (e - y0) * PPP + 2], fill=255)
+    # concrete drawn as a grey-filled body with black stipple marks inside it (Baily's columns and
+    # piers): the body, if it holds at least CONCRETE_MARKS marks, is wall
+    marks = np.array([((d["rect"][0] + d["rect"][2]) / 2, (d["rect"][1] + d["rect"][3]) / 2)
+                      for d in page.drawings
+                      if d.get("colour") == (0, 0, 0) and not d.get("filled") and len(d["items"]) <= 3
+                      and d["rect"][2] - d["rect"][0] < 5 and d["rect"][3] - d["rect"][1] < 5], dtype=float
+                     ).reshape(-1, 2)
+    for d in page.drawings:
+        c = d.get("colour")
+        if not (d.get("filled") and c and c[0] == c[1] == c[2] and 150 <= c[0] <= 235):
+            continue
+        a, b, c2, e = d["rect"]
+        if not (c2 - a <= 200 and e - b <= 200 and c2 - a >= 6 and e - b >= 6):
+            continue
+        if len(marks) and int(((marks[:, 0] >= a) & (marks[:, 0] <= c2) & (marks[:, 1] >= b) & (marks[:, 1] <= e)).sum()) >= CONCRETE_MARKS:
+            dr.rectangle([(a - x0) * PPP, (b - y0) * PPP, (c2 - x0) * PPP, (e - y0) * PPP], fill=255)
     dots = np.asarray(mask) > 0
     if dots.any():
         from scipy import ndimage
@@ -579,6 +596,50 @@ def is_unlayered(page) -> bool:
     return all(not d.get("layer") for d in page.drawings)
 
 
+def _occluders(page, boxes, bbox):
+    """Rectangles that hide what is drawn under them: every printed word, and every small
+    white-filled box (a dimension's background)."""
+    out = [(b[1], b[2], b[3], b[4]) for b in boxes]
+    for d in page.drawings:
+        c = d.get("colour")
+        if d.get("filled") and c and min(c) >= 250:
+            r = d["rect"]
+            if r[2] - r[0] <= 60 and r[3] - r[1] <= 60:
+                out.append(tuple(r))
+    return [r for r in out if bbox[0] <= r[0] <= bbox[2] and bbox[1] <= r[1] <= bbox[3]]
+
+
+OCCLUDED_CLOSE_PT = 9.0     # a wall hidden under an annotation is taken as continuing over this much
+
+
+def _close_under_annotations(grid, occluders) -> None:
+    """Where a printed word or a dimension's white box lies over a wall it hides the wall's fill and
+    breaks its faces. The barrier is closed across such a gap - only INSIDE the annotation's own box -
+    so a wall that runs under a label is one wall."""
+    from scipy import ndimage
+    occ = np.zeros_like(grid.a)
+    for x0, y0, x1, y1 in occluders:
+        r0, c0 = grid.cell(x0, y0)
+        r1, c1 = grid.cell(x1, y1)
+        occ[max(r0, 0):max(r1 + 1, 0), max(c0, 0):max(c1 + 1, 0)] = True
+    rad = int(math.ceil(OCCLUDED_CLOSE_PT * grid.s))
+    k = 2 * rad + 1
+    dil = ndimage.maximum_filter1d(ndimage.maximum_filter1d(grid.a, k, axis=0), k, axis=1)
+    clo = ndimage.minimum_filter1d(ndimage.minimum_filter1d(dil, k, axis=0), k, axis=1)
+    grid.a |= clo & occ
+
+
+def _concrete_outlines(faces, ev):
+    """Segments (p, q, width) of the face lines that run along grey stipple."""
+    segs = []
+    for ax, ls in faces.items():
+        for c, a, b in ls:
+            rc = (a, c - 3.0, b, c + 3.0) if ax == "h" else (c - 3.0, a, c + 3.0, b)
+            if ev.rect_share("dots", rc) >= 0.45:
+                segs.append((((c, a), (c, b)) if ax == "v" else ((a, c), (b, c)))[0:2] + (0.3,))
+    return segs
+
+
 def _dimension_proof(w: Dict[str, Any], dims, ppi: float):
     """The agreeing dimension strings, chained tick to tick, that span this wall
     run end to end (lib.plan_walls_dims), or None."""
@@ -693,7 +754,9 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 "lf": round(sum(abs(q["length_pt"]) for q in sk) / ppi / 12, 2),
                 "angles": sorted({q["angle"] for q in sk}),
                 "why": "faces drawn off the axes: measured to close rooms, never counted"})
-        br = rooms.bridges(pieces, ppi, grid, rooms.DOORWAY_MAX_IN)
+        br2 = rooms.bridges(pieces, ppi, grid, rooms.DOORWAY_MAX_IN)     # the relaxed reading's (see below)
+        br = rooms.bridges(pieces, ppi, grid, rooms.DOORWAY_MAX_IN, labels=rooms.opening_labels(boxes),
+                          occluders=_occluders(page, boxes, bbox))
         openings = [((a0, c0 - t / 2, a1, c1 + t / 2) if ax == "h" else (c0 - t / 2, a0, c1 + t / 2, a1))
                     for ax, a0, a1, c0, c1, t in br]
         short = [p for p in pieces if p.length < p.t]
@@ -740,13 +803,24 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         # doorways are found, so a jamb cap beside a gap does not hide the gap
         grid.mask(ev.fill, ev.x0, ev.y0, PPP)
         # the faces themselves: a concrete pier's outline closes a room though its stipple is sparse
-        grid.segs([(((c, a), (c, b)) if ax == "v" else ((a, c), (b, c)))[0:2] + (0.3,)
-                   for ax, ls in faces.items() for c, a, b in ls])
+        # ONLY the outlines of concrete (stippled) bodies: a face line with tile grid, a fixture or a
+        # text underline beside it is not a wall and must not carve a room up
+        grid.segs(_concrete_outlines(faces, ev))
+        _close_under_annotations(grid, _occluders(page, boxes, bbox))
         pen = pen_width(page, bbox)
         meas = rooms.measure(boxes, grid, br, ppi, grow_pt=pen / 2)
         meas["pen_pt"] = pen
+        # a second reading, called RELAXED: every gap a free end faces is bridged whether or not a size
+        # label stands beside it. Its rooms must match their printed areas to the same 2%.
+        meas2 = rooms.measure(boxes, grid, br2, ppi, grow_pt=pen / 2)
+        for ra, rb in zip(meas["rooms"], meas2["rooms"]):
+            if ra["status"] != "matched" and rb["status"] == "matched":
+                ra.update({k: rb[k] for k in ("status", "area", "diff_pct", "why", "group")})
+                ra["closure"] = "relaxed"
+        meas["relaxed_mask"] = meas2["matched_mask"] | meas2["once_mask"]
+        meas["relaxed_twice_mask"] = meas2["matched_mask"]
         if _debug is not None:
-            _debug.update(grid=grid, br=br, meas=meas, pieces=pieces, ppi=ppi, bbox=bbox, faces=faces, ev=ev, sk=sk, boxes=boxes)
+            _debug.update(grid=grid, br=br, br2=br2, meas=meas, pieces=pieces, ppi=ppi, bbox=bbox, faces=faces, ev=ev, sk=sk, boxes=boxes)
         dimset = pwd.read_dimensions(page, boxes, ppi, bbox)
         out["oracle"].append({"viewport": v.title, "rooms": meas["rooms"],
                               "dimensions": {"strings": len(dimset["dims"]),
@@ -760,6 +834,13 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                     share, w["proof_by"] = share1, "rooms printed once"
                 else:
                     share = max(share, share1)
+            if share < PROOF_SHARE:
+                share2 = _proof_share(w, ppi, grid, meas["relaxed_mask"])
+                if share2 >= PROOF_SHARE:
+                    share = share2
+                    w["proof_by"] = ("rooms printed twice (relaxed closure)"
+                                     if _proof_share(w, ppi, grid, meas["relaxed_twice_mask"]) >= PROOF_SHARE
+                                     else "rooms printed once (relaxed closure)")
             w["proof_share"] = round(share, 3)
             w["viewport"] = v.title
             if share < PROOF_SHARE:

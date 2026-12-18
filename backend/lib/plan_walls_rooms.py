@@ -131,7 +131,66 @@ class Grid:
         self.a = np.asarray(im) > 0
 
 
-def bridges(pieces: Sequence[Any], ppi: float, grid: "Grid", max_gap_in: float = DOORWAY_MAX_IN):
+SMALL_GAP_IN = 6.0         # a gap this small is a seam, closed without evidence
+LABEL_REACH_PT = 60.0      # an opening's size label stands this near its centre
+LABEL_WIDTH_TOL_IN = 14.0  # and names its width within this
+
+
+OCCLUDED_MAX_IN = 30.0     # a wall hidden under an annotation: the longest stretch taken as continuing
+ALIGN_PT = 1.0
+
+
+def _occluded(pieces, ends, k, m, occluders) -> bool:
+    """The two ends are one wall - same line, same thickness - and an annotation (a text word or a
+    white-filled box) covers at least half of the gap between them."""
+    i, ax, _s, al, c, t = ends[k]
+    i2, _a, _s2, al2, c2, t2 = ends[m]
+    if abs(c - c2) > ALIGN_PT or abs(t - t2) > 0.5:
+        return False
+    lo, hi = al, al2
+    cov = 0.0
+    for x0, y0, x1, y1 in occluders:
+        if ax == "h":
+            if y0 <= c + t / 2 and y1 >= c - t / 2:
+                cov += max(0.0, min(hi, x1) - max(lo, x0))
+        else:
+            if x0 <= c + t / 2 and x1 >= c - t / 2:
+                cov += max(0.0, min(hi, y1) - max(lo, y0))
+    return cov >= 0.5 * (hi - lo)
+
+
+def opening_labels(boxes: Sequence[tuple]) -> List[Tuple[float, float, float]]:
+    """[(x, y, width_in)]: the size labels printed at every door and window
+    (36" x 84", 60" x 60"): an `x` word between two inch figures, the first
+    figure being the opening's width."""
+    import re
+    fig = [(b, float(b[0][:-1])) for b in boxes if re.match(r'^\d{1,3}"$', b[0])]
+    out = []
+    for b in boxes:
+        if b[0].lower() != "x":
+            continue
+        cx, cy = (b[1] + b[3]) / 2, (b[2] + b[4]) / 2
+        best = None
+        for f, w in fig:
+            fx, fy = (f[1] + f[3]) / 2, (f[2] + f[4]) / 2
+            if f[5] != b[5]:
+                continue
+            if b[5] == "ltr":
+                ok = abs(fy - cy) <= 4 and 0 < cx - fx <= 16
+            elif b[5] == "btt":
+                ok = abs(fx - cx) <= 4 and 0 < fy - cy <= 16      # reads bottom to top: the first figure is below
+            else:
+                ok = abs(fx - cx) <= 4 and 0 < cy - fy <= 16
+            if ok and (best is None or abs(fx - cx) + abs(fy - cy) < best[0]):
+                best = (abs(fx - cx) + abs(fy - cy), w)
+        if best:
+            out.append((cx, cy, best[1]))
+    return out
+
+
+def bridges(pieces: Sequence[Any], ppi: float, grid: "Grid", max_gap_in: float = DOORWAY_MAX_IN,
+            labels: Optional[Sequence[Tuple[float, float, float]]] = None,
+            occluders: Optional[Sequence[Sequence[float]]] = None):
     """[(axis, a0, a1, c0, c1, thick)] - the doorways: a free end of a piece
     (nothing of the walls drawn just past it) faces a free end of another
     piece of the same axis across a gap of 0.3pt to `max_gap_in`, their
@@ -158,6 +217,30 @@ def bridges(pieces: Sequence[Any], ppi: float, grid: "Grid", max_gap_in: float =
             if 0.3 < g <= max_gap_in * ppi and abs(c - c2) <= 1.5 * max(t, t2):
                 cand.append((g, k, m))
     cand.sort()
+    if labels is not None:
+        # a bridge closes a seam (<= SMALL_GAP_IN) or an OPENING: the one a size label stands beside and
+        # names the width of. Each label is spent on its nearest bridge. Nothing else is guessed.
+        keep, claimed = set(), {}
+        for ci, (g, k, m) in enumerate(cand):
+            gin = g / ppi
+            if gin <= SMALL_GAP_IN:
+                keep.add(ci)
+                continue
+            if occluders and gin <= OCCLUDED_MAX_IN and _occluded(pieces, ends, k, m, occluders):
+                keep.add(ci)             # the wall runs on under a label or a dimension's white box
+                continue
+            _i, ax, _s, al, c, _t = ends[k]
+            mx, my = ((al + ends[m][3]) / 2, (c + ends[m][4]) / 2)
+            if ax != "h":
+                mx, my = my, mx
+            for li, (lx, ly, w) in enumerate(labels):
+                d = math.hypot(lx - mx, ly - my)
+                if d <= g / 2 + LABEL_REACH_PT and abs(gin - w) <= LABEL_WIDTH_TOL_IN:
+                    key = (d, abs(gin - w))
+                    if li not in claimed or key < claimed[li][0]:
+                        claimed[li] = (key, ci)
+        keep.update(ci for _k, ci in claimed.values())
+        cand = [c for i, c in enumerate(cand) if i in keep]
     used = set()
     out = []
     for g, k, m in cand:
