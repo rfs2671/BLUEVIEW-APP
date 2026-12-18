@@ -82,8 +82,20 @@ ok(merged.state === 'ready' && merged.questions.length === 1 && merged.questions
 ok(M.mergeDeck({ state: 'ready', questions: [{ spot_id: 's' }] }, { questions: deckQ }).questions[1].of === 2, 'it comes after the tag questions and the count includes it');
 ok(M.mergeDeck({ state: 'none' }, null).state === 'none' && M.mergeDeck({ state: 'none' }, { questions: [] }).state === 'none', 'no deck list changes nothing');
 ok(M.isDeckQuestion(deckQ[0]) && !M.isDeckQuestion({ kind: 'spot' }), 'a deck question is told by its kind');
-ok(/deckAnswer\(projectId, q\.id, value\)/.test(read('app/projects/[id]/plan-questions.jsx')) && /deck-height-questions/.test(read('src/utils/api.js')),
+ok(/deckAnswer\(projectId, q\.id, value, sameAs\)/.test(read('app/projects/[id]/plan-questions.jsx')) && /deck-height-questions/.test(read('src/utils/api.js')),
   'the screen answers a deck question through its own endpoint');
+
+// ── "Same as the 2nd floor (9'-8")": a quicker way to answer THIS floor, only for identical choices ──
+const opt = (id, label) => ({ id, label });
+const D = (floor, labels, extra = {}) => ({ kind: 'deck_height', floor, options: labels.map((l, i) => opt(`o${i + 1}`, l)), answer: null, ...extra });
+const two = [D('1st floor', ["9'-8\"", "9'-7 1/2\""], { answer: 'yes', picked_option: 'o1' }), D('2nd floor', ["9'-8\"", "9'-7 1/2\""]), D('3rd floor', ["9'-8\""])];
+ok(M.sameAsFor(two, 1).label === "Same as the 1st floor (9'-8\")" && M.sameAsFor(two, 1).option_id === 'o1' && M.sameAsFor(two, 1).floor === '1st floor',
+  'identical choices after a picked floor offer the shortcut, named for that floor and its height');
+ok(M.sameAsFor(two, 0) === null && M.sameAsFor(two, 2) === null, 'no shortcut for the first floor, or when the choices differ, or the previous floor is not answered');
+ok(M.sameAsFor([two[0], { ...two[1], answer: 'yes' }], 1) === null, 'a floor that is already answered has no shortcut');
+const scr = read('app/projects/[id]/plan-questions.jsx');
+ok(/answer\(sameAs\.option_id, sameAs\.floor\)/.test(scr) && /deckAnswer\(projectId, q\.id, value, sameAs\)/.test(scr) && scr.indexOf('sameAs ? (') < scr.indexOf('q.options.map'),
+  'the shortcut is a big first button that sends the same choice for this floor, above the full list');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -19,7 +19,7 @@ import { spacing } from '../../../src/styles/theme';
 import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
-  NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck,
+  NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
 } from '../../../src/utils/planQuestions';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
@@ -118,15 +118,18 @@ export default function PlanQuestionsScreen() {
     return undefined;
   }, [q && q.group_id, q && q.spot_id, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const answer = useCallback(async (value) => {
+  const answer = useCallback(async (value, sameAs) => {
     if (!q || saving) return;
+    const choice = value;
     setSaving(true);
     setNote('');
     try {
-      const res = isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value)
+      const res = isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
         : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
-      const next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
+      const picked = choice;
+      let next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
+      if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
       if (to < 0) {
         // The batch is finished: ask the server for what comes next (or "all done").
@@ -145,14 +148,15 @@ export default function PlanQuestionsScreen() {
     }
   }, [q, saving, questions, index, projectId, load]);
 
-  const showSlab = useCallback(async (optIndex, optId) => {
+  const showSlab = useCallback(async (optIndex, optId, k) => {
     const n = (seq.current += 1);
-    setSlab({ key: optId, uri: '', state: 'loading', option: optId });
+    const key = `${optId}:${k}`;
+    setSlab({ key, uri: '', state: 'loading', option: key });
     try {
-      const r = await planToolsAPI.deckCrop(projectId, q.id, 'slab', optIndex);
-      if (n === seq.current) setSlab({ key: optId, uri: r.image, state: 'ok', option: optId, width: r.width, height: r.height });
+      const r = await planToolsAPI.deckCrop(projectId, q.id, 'slab', optIndex, k);
+      if (n === seq.current) setSlab({ key, uri: r.image, state: 'ok', option: key, width: r.width, height: r.height, boxed: r.boxed !== false });
     } catch (e) {
-      if (n === seq.current) setSlab({ key: optId, uri: '', state: 'failed', option: optId });
+      if (n === seq.current) setSlab({ key, uri: '', state: 'failed', option: key });
     }
   }, [projectId, q]);
 
@@ -233,6 +237,7 @@ export default function PlanQuestionsScreen() {
   // ── ONE QUESTION ───────────────────────────────────────────────────────────
   const unsure = unsureCount(questions);
   const deck = isDeckQuestion(q);
+  const sameAs = deck ? (sameAsFor(questions, index) || q.same_as) : null;
   return wrap(
     <View>
       <Text style={[styles.step, text]}>{progressWords(index, questions.length)}</Text>
@@ -254,18 +259,26 @@ export default function PlanQuestionsScreen() {
       {deck ? (
         <View style={styles.buttons}>
           {q.types ? <Text style={[styles.small, sub]}>Walls this is about: {q.types}.{q.layers ? ` Board: ${q.layers}.` : ''}</Text> : null}
+          {sameAs ? (
+            <PlanButton big variant="primary" title={sameAs.label} busy={saving}
+                        onPress={() => answer(sameAs.option_id, sameAs.floor)} />) : null}
           {q.options.map((o, oi) => (
             <View key={o.id} style={styles.optionBox}>
               <PlanButton big variant={q.picked_option === o.id ? 'primary' : 'primary'} title={o.label} busy={saving}
                           onPress={() => answer(o.id)} />
               <Text style={[styles.small, sub]}>{o.detail}</Text>
-              <PlanButton variant="plain" title="See this on the drawing" disabled={saving} onPress={() => showSlab(oi, o.id)} />
-              {slab.option === o.id ? (
-                <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
-                  <ZoomPicture uri={slab.uri} state={slab.state} width={slab.width || 0} height={slab.height || 0}
-                               startZoom={1} bigName="Make the picture bigger"
-                               label={`The drawing that prints this choice (${o.label}). The yellow box is the printed thickness.`} />
-                </GlassCard>) : null}
+              {(o.sheets && o.sheets.length ? o.sheets : ['']).map((sh, k) => (
+                <View key={`${o.id}:${k}`}>
+                  <PlanButton variant="plain" title={sh ? `See it on sheet ${sh}` : 'See this on the drawing'} disabled={saving}
+                              onPress={() => showSlab(oi, o.id, k)} />
+                  {slab.option === `${o.id}:${k}` ? (
+                    <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
+                      <ZoomPicture uri={slab.uri} state={slab.state} width={slab.width || 0} height={slab.height || 0}
+                                   startZoom={1} bigName="Make the picture bigger"
+                                   label={`The drawing${sh ? ` ${sh}` : ''} that prints this choice (${o.label}). ${slab.boxed === false ? 'The whole sheet is shown; look for the slab thickness note.' : 'The yellow box is the printed thickness.'}`} />
+                    </GlassCard>) : null}
+                </View>
+              ))}
             </View>
           ))}
           <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />

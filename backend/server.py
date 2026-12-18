@@ -1959,7 +1959,7 @@ for _log_name in ("uvicorn.access", "uvicorn.error", "uvicorn", ""):
 
 # ==================== RATE LIMITING (auth endpoints) ====================
 
-from collections import defaultdict
+from collections import defaultdict, OrderedDict
 import time as _time
 
 class RateLimiter:
@@ -88422,7 +88422,7 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
             return psq.render_floor(pg, g) if spot_id == psq.COMPLETE else psq.render_crop(pg, g, spot)
         finally:
             pg.close()
-    png = await asyncio.to_thread(_render)
+    png, boxed = await asyncio.to_thread(_render)
     from PIL import Image as _Image
     import io as _io
     w, h = _Image.open(_io.BytesIO(png)).size
@@ -88480,17 +88480,56 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
 
 class DeckHeightAnswer(BaseModel):
     choice: str          # "o1".."oN" (an offered height) or "not_sure"
+    same_as: Optional[str] = None   # the floor whose answer the "Same as the ..." button repeated (kept with the answer)
+
+
+#: what a drawings fingerprint last built the deck-height questions from: {project_id: (fingerprint, built)}. The read
+#: (a regex over the project's plan records + the level evidence) is the slow part, and it only changes when the
+#: drawings do; the stored answers are NOT cached (they are read fresh on every call).
+_DECK_BUILT: "OrderedDict[str, tuple]" = OrderedDict()
+_DECK_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
+_DECK_CACHE_MAX = 32
+
+
+def _lru_put(cache, key, value, cap):
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > cap:
+        cache.popitem(last=False)
+
+
+async def _deck_fingerprint(pid: str) -> str:
+    """A hash of the drawings the questions are read from (cheap reads): the project's plan_records (count + newest
+    created_at: every writer deletes and inserts) and its pages (id, superseded_by, complete)."""
+    from lib import plan_takeoff_cache as _tc
+    by_project = {"project_id": str(pid)}
+    mark = await _coll_mark(PLAN_RECORDS, by_project)
+    pages = await db.document_page_index.find(by_project, {"superseded_by": 1, "page_complete": 1}).to_list(50000)
+    return _tc.digest(mark, sorted(_tc.digest(p) for p in pages), _code_sha())
 
 
 async def _deck_inputs(pid: str) -> dict:
     """Everything a deck-height question is made from, read only: the questions, the full-height wall types, and
-    the stored answers (keyed by question id)."""
+    the stored answers (keyed by question id). The questions are built once per drawings fingerprint."""
     from lib import plan_deck_height as dh
     pid = str(pid)
+    fp = await _deck_fingerprint(pid)
+    hit = _DECK_BUILT.get(pid)
+    if hit and hit[0] == fp:
+        built, types, facts = hit[1]
+    else:
+        built, types, facts = await _deck_build(pid)
+        _lru_put(_DECK_BUILT, pid, (fp, (built, types, facts)), _DECK_CACHE_MAX)
+    answers = {str(a["_id"]): a for a in await db[dh.COLLECTION].find({"project_id": pid}).to_list(2000)}
+    return {"built": built, "types": types, "facts": facts, "answers": answers, "fingerprint": fp}
+
+
+async def _deck_build(pid: str):
+    from lib import plan_deck_height as dh
     page_ids = await _current_record_page_ids(pid, retrieval=True)
     rows: List[dict] = []
     if page_ids:
-        rx = r"SLAB\s+THICKNE|UNDERSIDE\s+OF|JOIST|FLOOR\s+TYPE|\bSL-?\d\b"
+        rx = r"SLAB\s+THICKNE|UNDERSIDE\s+OF|FLOOR\s+TYPE|\bSL-?\d\b"
         hit = await db[PLAN_RECORDS].find(
             {"project_id": pid, "page_id": {"$in": page_ids}, "quote": {"$regex": rx, "$options": "i"}},
             {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
@@ -88512,9 +88551,7 @@ async def _deck_inputs(pid: str) -> dict:
         logger.exception("deck height: level read failed for %s", pid)
     types = dh.full_height_types(rows)
     facts = dh.slab_facts(rows)
-    built = dh.build_questions(pid, levels, facts, types)
-    answers = {str(a["_id"]): a for a in await db[dh.COLLECTION].find({"project_id": pid}).to_list(2000)}
-    return {"built": built, "types": types, "facts": facts, "answers": answers}
+    return dh.build_questions(pid, levels, facts, types), types, facts
 
 
 @api_router.get("/projects/{project_id}/deck-height-questions",
@@ -88526,7 +88563,12 @@ async def list_deck_height_questions(project_id: str, current_user=Depends(get_p
     from lib import plan_deck_height as dh
     inp = await _deck_inputs(str(project_id))
     qs = inp["built"]["questions"]
-    out = [dh.person_question(q, inp["answers"], i, len(qs)) for i, q in enumerate(qs, 1)]
+    out, prev = [], None
+    for i, q in enumerate(qs, 1):
+        out.append(dh.person_question(q, inp["answers"], i, len(qs), prev))
+        a = dh.applied(q, inp["answers"])
+        if a:
+            prev = (q, a)
     return {"state": "ready" if out else ("none" if inp["built"].get("why_none") else "done"),
             "questions": out, "not_asked": inp["built"]["not_asked"], "why_none": inp["built"]["why_none"],
             "types": dh.type_names(inp["types"]),
@@ -88535,11 +88577,12 @@ async def list_deck_height_questions(project_id: str, current_user=Depends(get_p
 
 @api_router.get("/projects/{project_id}/deck-height-questions/{question_id}/crop",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def deck_height_crop(project_id: str, question_id: str, part: str = "wall", n: int = 0,
+async def deck_height_crop(project_id: str, question_id: str, part: str = "wall", n: int = 0, k: int = 0,
                            current_user=Depends(get_project_admin_user)):
     """The picture a deck-height question is made from: `part=wall` the wall-type detail that prints "slab to
     underside of deck" (yellow box on those words); `part=slab` the drawing that prints the slab thickness of
-    option `n` (0-based; a box on the figure). Base64 in JSON like the spot-question crops."""
+    option `n` (0-based; a box on the figure) as printed on the option's `k`-th cited sheet (0-based). Base64 in JSON
+    like the spot-question crops."""
     from lib import plan_deck_height as dh
     pid = str(project_id)
     inp = await _deck_inputs(pid)
@@ -88549,7 +88592,9 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
     if part == "slab":
         if not 0 <= n < len(q["options"]):
             raise HTTPException(status_code=404, detail="no such choice")
-        src = q["options"][n]["facts"][0]
+        if not 0 <= k < len(q["options"][n]["facts"]):
+            raise HTTPException(status_code=404, detail="no such sheet for this choice")
+        src = q["options"][n]["facts"][k]
         needle = src.get("needle") or _deck_needle(src["quote"])
         context = src.get("context") or []
     else:
@@ -88558,6 +88603,10 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
             raise HTTPException(status_code=404, detail="no wall-type drawing")
         src = {"file_id": t["file_id"], "file_hash": t["file_hash"], "page_number": t["page_number"]}
         needle, context = "SLAB TO UNDERSIDE OF DECK", []
+    ck = (pid, inp["fingerprint"], question_id, part, n, k)
+    if ck in _DECK_CROPS:
+        _DECK_CROPS.move_to_end(ck)
+        return _DECK_CROPS[ck]
     _items, _page_of, files = await _spot_current_items(pid)
     try:
         path = await _spot_pdf(files, src["file_id"], src.get("file_hash"))
@@ -88568,14 +88617,17 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
     def _render():
         pg = _open_page(path, int(src["page_number"]))
         try:
-            return dh.render_crop(pg, needle, part == "wall", context)
+            return dh.render_crop_info(pg, needle, part == "wall", context)
         finally:
             pg.close()
     png = await asyncio.to_thread(_render)
     from PIL import Image as _Image
     import io as _io
     w, h = _Image.open(_io.BytesIO(png)).size
-    return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h}
+    out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
+           "boxed": boxed}       # False: the words are not in the sheet's text layer, so the whole sheet is shown unboxed
+    _lru_put(_DECK_CROPS, ck, out, 64)
+    return out
 
 
 def _deck_needle(quote: str) -> str:
@@ -88583,7 +88635,7 @@ def _deck_needle(quote: str) -> str:
     m = re.search(r"SLAB\s+THICKNE[A-Z]*\.?", quote, re.I)
     if m:
         return m.group(0)
-    m = re.search(r"\d+(?:\.\d+)?\s*[\"\u201d]\s*(?:IN-?CAST|CONCRETE|THICK|C-?JOIST)[A-Z -]{0,12}", quote, re.I)
+    m = re.search(r"\d+(?:\.\d+)?\s*[\"\u201d]\s*(?:IN-?CAST|CONCRETE|THICK)[A-Z -]{0,12}", quote, re.I)
     return (m.group(0) if m else quote[:30]).strip()
 
 
@@ -88607,7 +88659,8 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
     try:
         doc = dh.make_answer(pid, await _project_company_id(pid), q, body.choice, user_id=who, name=name,
-                             role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+                             role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
+                             same_as_floor=body.same_as or "")
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     await db[dh.COLLECTION].update_one({"_id": doc["_id"], "project_id": pid}, {"$set": {
@@ -88633,6 +88686,18 @@ async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
     if not qs or not any(dh.applied(q, inp["answers"]) for q in qs):
         return None
     return {"questions": qs, "answers": inp["answers"], "types": inp["types"]}
+
+
+async def _deck_height_progress(project_id: str) -> Optional[dict]:
+    """{"picked": n, "floors": m} for the by-trade headline's Walls line, or None when no floor is asked about."""
+    from lib import plan_deck_height as dh
+    try:
+        inp = await _deck_inputs(str(project_id))
+    except Exception:
+        logger.exception("deck height progress failed for %s", project_id)
+        return None
+    qs = inp["built"]["questions"]
+    return {"picked": sum(1 for q in qs if dh.applied(q, inp["answers"])), "floors": len(qs)} if qs else None
 
 
 async def _takeoff_settings_inputs(project_id: str) -> dict:
@@ -88780,7 +88845,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
 async def _takeoff_summary_build(project_id: str) -> dict:
     from lib import plan_takeoff_plain as _pl
     takeoff, _name, _now = await _takeoff_for(project_id, queue=False)
-    return _pl.summary(_pl.plain(takeoff, takeoff.height))
+    return _pl.summary(_pl.plain(takeoff, takeoff.height), await _deck_height_progress(project_id))
 
 
 async def _takeoff_summary_for(project_id: str) -> dict:

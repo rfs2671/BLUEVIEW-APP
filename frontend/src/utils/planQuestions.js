@@ -85,6 +85,21 @@ export function mergeDeck(spot, deck) {
   return { ...base, state, questions: numbered };
 }
 
+/** The "Same as the 2nd floor (9'-8")" shortcut for question `index`: the floor just answered before it in the list
+ * (a pick), when this floor offers IDENTICAL choices. It is only a quicker way to give THIS floor's answer: the same
+ * choice is sent, for this floor. null when there is none. (The server computes the same for a reloaded list.) */
+export function sameAsFor(questions, index) {
+  const qs = Array.isArray(questions) ? questions : [];
+  const q = qs[index];
+  const p = index > 0 ? qs[index - 1] : null;
+  if (!isDeckQuestion(q) || !isDeckQuestion(p) || p.answer !== 'yes' || q.answer === 'yes' || !p.picked_option) return null;
+  const mine = (q.options || []).map((o) => o.label).join('|');
+  if (!mine || mine !== (p.options || []).map((o) => o.label).join('|')) return null;
+  const picked = (p.options || []).find((o) => o.id === p.picked_option);
+  const opt = picked && (q.options || []).find((o) => o.label === picked.label);
+  return opt ? { floor: p.floor, option_id: opt.id, label: `Same as the ${p.floor} (${opt.label})` } : null;
+}
+
 export const isFloorQuestion = (q) => !!q && q.kind === 'complete';
 
 /** Zoom steps for the big picture: times the width of the screen. */

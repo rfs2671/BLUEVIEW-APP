@@ -640,7 +640,7 @@ def _square_feet(agg, lines, refused, height, level_table_in, sizes, deck_height
             made = _deck_lines(deck_height, k, a)
             if made:
                 lines.extend(made)
-                done = {m.basis.split(",")[0].split(" (")[0] for m in made}
+                done = {said for m in made for said in ("Framing wall area", "Sheetrock") if m.basis.startswith(said)}
                 common = dict(trade=WALLS, item=f"Wall type {wt}", level=level, sheet=sheet, track=_lab, unit="SF",
                               source=_src(sheet, a["file"], a["page"]),
                               evidence=f"{a['n']} wall run(s); scale verified; no wall height is read from a drawing")
@@ -675,7 +675,7 @@ def _deck_lines(deck_height: dict, k, a) -> List[TLine]:
         out.append(TLine(trade=WALLS, item=f"Wall type {wt}", detail=g["arithmetic"], basis=g["basis"], level=level,
                          sheet=sheet, track=_lab, qty=g["qty"], unit="SF",
                          method="wall LF (wall-layer faces + wall-type tag) x the height a person picked from the "
-                                "drawings' options" + (" x board layers per side" if "Sheetrock" in g["basis"] else ""),
+                                "drawings' options" + (" x board layers on side 1 + side 2 as printed" if "Sheetrock" in g["basis"] else ""),
                          source=_src(sheet, a["file"], a["page"]),
                          evidence=f"{g['provenance']}; {g['floor']}", status=VERIFIED, note=g["provenance"]))
     return out

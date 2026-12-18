@@ -54,6 +54,44 @@ def test_options_are_floor_to_floor_less_each_distinct_slab_with_the_sheets():
     assert len(qs) == 3 and not any("pit" in f for f in by)                   # the pit is not a floor
 
 
+def test_a_structural_note_applies_only_to_the_floor_its_title_names():
+    # "3RD FLOOR FRAMING PLAN" frames the 3rd floor's slab: the slab ABOVE the 2nd floor, and nowhere else
+    qs = {q["floor"]: q for q in dh.build_questions("p", LEVELS, dh.slab_facts(SLABS), dh.full_height_types(LEGEND))["questions"]}
+    assert [o["slab_in"] for o in qs["1st floor"]["options"]] == [8.5]
+    assert all("S-202.00" not in o["sheets"] for o in qs["1st floor"]["options"] + qs["7th floor"]["options"])
+    assert "S-202.00" in qs["2nd floor"]["options"][0]["sheets"]
+    rng = dh.slab_tokens_of_title("5TH-7TH FLOOR FRAMING PLAN")
+    assert rng == ["FLOOR_5", "FLOOR_6", "FLOOR_7"] and dh.slab_tokens_of_title("ROOF FRAMING PLAN") == ["ROOF"]
+
+
+def test_a_slab_on_grade_note_and_an_unplaced_or_joist_line_are_never_offered():
+    extra = SLABS + [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 4"', "S-200.00", "1ST FLOOR FRAMING PLAN"),
+                     rec('FLOOR TYPE: FLOOR ABOVE OPEN AREA | DESCRIPTION: 10" IN-CAST MONOLITHIC SLAB', rt="schedule", tier="schedule_cell"),
+                     rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 10" C-JOISTS', rt="schedule", tier="schedule_cell"),
+                     rec('SLAB THICKNESS AT FLOOR, U.O.N.: 6"', "S-900.00", "GENERAL NOTES")]
+    qs = {q["floor"]: q for q in dh.build_questions("p", LEVELS, dh.slab_facts(extra), dh.full_height_types(LEGEND))["questions"]}
+    every = {o["slab_in"] for q in qs.values() for o in q["options"]}
+    assert every == {8.0, 8.5}                       # no 4" (the 1st-floor plan frames the slab BELOW the 1st floor), no 10", no 6"
+    only_joists = [rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 10" C-JOISTS', rt="schedule", tier="schedule_cell")]
+    r = dh.build_questions("p", LEVELS, dh.slab_facts(only_joists), dh.full_height_types(LEGEND))
+    assert r["questions"] == [] and "no printed slab or deck thickness" in r["why_none"]
+
+
+def test_the_same_as_shortcut_is_offered_only_for_identical_options_and_is_still_an_answer():
+    types = dh.full_height_types(LEGEND)
+    qs = dh.build_questions("p", LEVELS, dh.slab_facts(SLABS + [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-203.00", "4TH FLOOR FRAMING PLAN")]), types)["questions"]
+    q1, q2 = qs[0], qs[1]
+    a1 = dh.make_answer("p", "c", q1, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 18, tzinfo=timezone.utc))
+    assert dh.same_as(q2, (q1, a1)) is None or q2["options"][0]["inches"] == q1["options"][0]["inches"]
+    twin = dict(q2, options=q1["options"], floor="2nd floor")
+    sa = dh.same_as(twin, (dict(q1, floor="1st floor"), a1))
+    assert sa and sa["label"] == f"Same as the 1st floor ({q1['options'][0]['text']})" and sa["option_id"] == "o1"
+    other = dict(q2, options=q1["options"][:-1] + [dict(q1["options"][-1], inches=1.0)])
+    assert dh.same_as(other, (q1, a1)) is None                               # different options: no shortcut
+    b = dh.make_answer("p", "c", twin, sa["option_id"], user_id="v", name="Bo", role="admin", now=datetime(2026, 12, 19, tzinfo=timezone.utc), same_as_floor="1st floor")
+    assert b["answered_by_name"] == "Bo" and b["_id"] == twin["id"] and b["same_as_floor"] == "1st floor"
+
+
 def test_no_full_height_type_no_question_and_ceiling_walls_stay_refused():
     r = dh.build_questions("p", LEVELS, dh.slab_facts(SLABS), [])
     assert r["questions"] == [] and dh.NO_CEILING_HEIGHT in r["why_none"]
@@ -95,8 +133,10 @@ def test_square_feet_only_after_a_pick_with_the_arithmetic_and_the_label():
     got = {g["basis"]: g for g in dh.wall_square_feet([w], qs, answers, types)}
     h = 9 + 8 / 12
     assert got["Framing wall area (full height)"]["qty"] == round(100 * h, 2)
-    assert got["Sheetrock, one side (full height)"]["qty"] == round(90 * h * 2, 2)
-    assert got["Sheetrock, both sides (full height)"]["qty"] == round(90 * h * 4, 2)
+    board = got["Sheetrock board (full height, as the assembly prints it)"]
+    assert board["qty"] == round(90 * h * (2 + 2), 2)                        # ONE number: 2 layers side 1 + 2 layers side 2
+    assert "x (2 layer(s) side 1 + 2 layer(s) side 2)" in board["arithmetic"] and "= 3,480.00 SF" in board["arithmetic"]
+    assert len(got) == 2                                                       # framing + one sheetrock line, no pair
     assert "height picked by Ann, Project Manager, Dec 18, 2026, from the drawings' options" in got["Framing wall area (full height)"]["note"]
     other = dict(w, level="FIRST FLOOR PLAN")
     assert dh.wall_square_feet([other], qs, answers, types) == []            # another floor has no pick
@@ -111,8 +151,8 @@ def test_takeoff_lines_carry_a_pick_and_everything_else_stays_refused():
     k = ("the filed set", "filed", "A-102", "SECOND FLOOR PLAN", "P1A")
     lines, refused = [], []
     T._square_feet({k: a}, lines, refused, None, (), {}, deck)
-    assert sorted(l.basis for l in lines) == ["Framing wall area (full height)", "Sheetrock, both sides (full height)",
-                                              "Sheetrock, one side (full height)"] and all(l.unit == "SF" for l in lines)
+    assert sorted(l.basis for l in lines) == ["Framing wall area (full height)",
+                                              "Sheetrock board (full height, as the assembly prints it)"] and all(l.unit == "SF" for l in lines)
     assert not refused
     lines, refused = [], []
     T._square_feet({k: a}, lines, refused, None, (), {}, None)               # no deck input: as before
@@ -124,3 +164,13 @@ def test_takeoff_lines_carry_a_pick_and_everything_else_stays_refused():
     lines, refused = [], []
     T._square_feet({k2: a}, lines, refused, None, (), {}, deck)
     assert not lines and len(refused) == 2
+
+
+def test_the_walls_headline_says_how_many_floors_have_a_picked_height():
+    from lib import plan_takeoff_plain as PL
+    nc = [PL.NotChecked("filed", "Walls", "Wall square feet: the wall height comes from the ceiling height", 3, "gap")]
+    p = PL.Plain([], nc, None)
+    walls = lambda h: next(t["text"] for t in PL.tallies(p, h) if t["trade"] == "Walls")
+    assert walls(None) == PL.tallies(p)[0]["text"] and "heights picked" not in walls(None)    # nothing asked: unchanged
+    assert walls({"picked": 0, "floors": 9}).endswith("; heights picked for 0 of 9 floors.")
+    assert walls({"picked": 1, "floors": 1}).endswith("; heights picked for 1 of 1 floor.")

@@ -2181,15 +2181,15 @@ export const planToolsAPI = {
     return response.data;
   },
   // part: 'wall' (the wall-type detail) | 'slab' (the drawing of choice n, 0-based)
-  deckCrop: async (projectId, id, part = 'wall', n = 0) => {
+  deckCrop: async (projectId, id, part = 'wall', n = 0, k = 0) => {
     const response = await apiClient.get(
-      `/api/projects/${projectId}/deck-height-questions/${id}/crop?part=${part}&n=${n}`, { timeout: 60000 });
+      `/api/projects/${projectId}/deck-height-questions/${id}/crop?part=${part}&n=${n}&k=${k}`, { timeout: 60000 });
     return response.data;
   },
   // choice: an option id ('o1'...) or 'not_sure'
-  deckAnswer: async (projectId, id, choice) => {
+  deckAnswer: async (projectId, id, choice, sameAs = null) => {
     const response = await apiClient.post(
-      `/api/projects/${projectId}/deck-height-questions/${id}/answer`, { choice });
+      `/api/projects/${projectId}/deck-height-questions/${id}/answer`, sameAs ? { choice, same_as: sameAs } : { choice });
     return response.data;
   },
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.
