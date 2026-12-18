@@ -33,7 +33,7 @@ bands of the stages not yet started stretch toward that pace (low x min(1, r),
 high x max(1, r), r = actual / expected of the finished stages). The middle
 never moves with it: a faster run is not promised to stay fast.
 
-OVERRUN: a stage past its own high end is "taking longer than usual" and
+OVERRUN: a stage 25 % past its own expected middle is "taking longer than usual" and
 nothing predicts it: its remaining is 25 % .. 100 % of the time it has
 already taken (a stage twice as long as usual is rarely done one minute
 later). The total never shows zero or less while the pass is running: it is
@@ -69,6 +69,7 @@ SHEET_FEW = (0.8, 1.3)
 SHEET_MANY = (0.9, 1.15)
 SUB_BAND = (0.85, 1.25)
 OVERRUN_BAND = (0.25, 1.0)
+OVERRUN_AT = 1.25                  # a stage this far past its own middle is "taking longer than usual"
 MIN_REMAINING_S = 30.0
 TAIL_SHARE = 0.1                   # of a stage's expected high: what follows its counted loop
 MIN_SUB_S = 20.0                   # sub-progress older than this is trusted for a rate
@@ -269,7 +270,7 @@ def estimate(state: Dict[str, Any], own_runs: Sequence[dict] = (), other_runs: S
             per_occ_hi = e_hi if s in SERVER else e[2] / tracks_total
             per_occ_lo = e_lo if s in SERVER else e[0] / tracks_total
             per_occ_mid = e_mid if s in SERVER else e[1] / tracks_total
-            if cur_s > per_occ_hi:
+            if cur_s > per_occ_mid * OVERRUN_AT:
                 overrun_stage = overrun_stage or s
                 r_lo, r_hi = cur_s * OVERRUN_BAND[0], cur_s * OVERRUN_BAND[1]
                 lo += r_lo
