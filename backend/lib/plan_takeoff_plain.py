@@ -790,7 +790,7 @@ def area_words(t: Dict[str, Any]) -> str:
     return out + (f". Left out: {' and '.join(gone)}" if gone else "")
 
 
-def tallies(p: Plain) -> List[Dict[str, Any]]:
+def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str, Any]]:
     """One plain line per trade, each comparing like with like: a trade's TYPES counted of its types, rooms of rooms,
     riser tags of riser tags. Never one ratio across different units. Read only; every number is counted from the
     same rows and left-out entries the PDF prints."""
@@ -830,6 +830,9 @@ def tallies(p: Plain) -> List[Dict[str, Any]]:
             left = _left_words(other, bool(rows) or tgaps > 0)
             if left:
                 line += f". Left out: {left}"
+            if tname == TRADE_NAME["Walls"] and heights and heights.get("floors"):
+                # lib.plan_deck_height: the full-height wall heights a person picked from the drawings' options
+                line += f"; heights picked for {heights.get('picked', 0)} of {_plural(heights['floors'], 'floor', 'floors')}"
             out.append({"trade": tname, "set": k, "text": pre + line + ".", "counted": len(exact), "of": total,
                         "unit": "types", "at_least": len(least)})
         t = area_totals(p, k)
@@ -863,7 +866,7 @@ def _left_words(ns: Sequence["NotChecked"], has_rows: bool) -> str:
     return "; ".join(parts)
 
 
-def summary(p: Plain) -> dict:
+def summary(p: Plain, heights: Optional[Dict[str, int]] = None) -> dict:
     """The numbers the screen's Quantities card says, counted from the SAME Plain the PDF and the workbook's first
     sheet are printed from: `checked` = rows whose number is shown as checked ("Yes"), `not_checked` = the PDF's
     "Not checked (N)" total. `by_trade` is the headline: one line per trade, like with like. Read only; nothing here
@@ -875,7 +878,7 @@ def summary(p: Plain) -> dict:
             # one entry per Not-checked entry, in the page's own plain words (the counts add up to `not_checked`)
             "left_out": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.not_checked],
             "by_trade": [{"trade": t["trade"], "text": t["text"], "counted": t["counted"], "of": t["of"], "unit": t["unit"]}
-                         for t in tallies(p)],
+                         for t in tallies(p, heights)],
             "room_areas": areas}
 
 
