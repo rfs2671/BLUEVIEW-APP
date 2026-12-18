@@ -624,16 +624,16 @@ def _sheet_range(plans: Sequence[Dict[str, Any]]) -> str:
 def _spec_reason(specs: Sequence[str], read, kinds, track: str) -> str:
     """The reason a set that marks fixtures P1, P2 ... (product marks) is not counted: what the
     marks are, what each sheet prints, and why the printed total cannot be taken as a fixture count."""
-    per_sheet = []
-    paired = True
+    per_sheet, paired = [], []
     for p, r in read:
         sp = {m: n for m, n in r["spec"].items() if m in specs}
         if not sp:
             continue
         per_sheet.append(f"{p.get('sheet_number')} prints " + ", ".join(f"{m} {n} times" for m, n in sorted(sp.items())))
-        paired = paired and all(n % 2 == 0 for n in sp.values())
-    twice = (" Every mark appears an even number of times on each sheet, which is what a floor drawn twice "
-             "on one sheet looks like: adding the marks up would count every fixture twice." if paired and per_sheet else "")
+        if all(n % 2 == 0 for n in sp.values()):
+            paired.append(str(p.get("sheet_number")))
+    twice = (f" On {', '.join(paired)} every mark appears an even number of times, which is what a floor drawn twice "
+             "on one sheet looks like: adding the marks up would count every fixture twice." if len(paired) >= 2 else "")
     return (f"the plumbing plans mark fixtures with product marks ({', '.join(specs)}), not fixture names "
             f"(WC, LAV, BT, KS) - what each mark is can only be read from the plumbing specification table "
             f"({'; '.join(per_sheet[:6])}).{twice} Nothing else in the set (no riser, no schedule quantity) gives "
