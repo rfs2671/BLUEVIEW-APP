@@ -348,6 +348,15 @@ class PenthouseAndProgress(unittest.TestCase):
         self.assertIn('progress.server_stage("plumbing")', src)
 
 
+class PlumbingInTheHeadline(unittest.TestCase):
+    def test_the_by_trade_headline_counts_fixture_types_and_names_the_one_not_counted(self):
+        from lib import plan_takeoff_plain as P
+        tk, _rows = TakeoffAndPlainPage()._takeoff()
+        line = next(t for t in P.summary(P.plain(tk))["by_trade"] if t["trade"] == "Plumbing")
+        self.assertEqual((line["counted"], line["of"], line["unit"]), (1, 2, "types"))
+        self.assertIn("Not counted: KS", line["text"])
+
+
 class TheCollectionIsReadByItsConstant(unittest.TestCase):
     def test_the_collection_constant_and_the_readers_agree(self):
         pf = _pf()

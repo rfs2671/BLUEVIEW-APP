@@ -819,6 +819,13 @@ def tallies(p: Plain) -> List[Dict[str, Any]]:
                 label = tname
             tgaps = sum(len(m) for sk2, t2, m in p.type_gaps if sk2 == k and t2 == tname)
             other = list(gaps)
+            pl_refused: List[str] = []
+            if tname == TRADE_NAME["Plumbing"]:
+                # each refused plumbing mark is a fixture TYPE that was not counted (KS, a drain, a heater): it
+                # belongs in the types the line counts of, named by its mark, never in the sheets/lines unit
+                pl_refused = list(OrderedDict.fromkeys(str(n.what).split(":")[0].split(" on ")[0].strip() for n in gaps))
+                tgaps += len(pl_refused)
+                other = []
             exact = [r for r in rows if r.checked]
             least = [r for r in rows if r.minimum]
             none = [r for r in rows if not r.checked and not r.minimum]
@@ -829,7 +836,9 @@ def tallies(p: Plain) -> List[Dict[str, Any]]:
                     line += f" exactly; {len(least)} more {'is' if len(least) == 1 else 'are'} \"at least\" counts"
                 if none:
                     line += f". Not counted: {_names([r.what for r in none])}"
-                if tgaps and rows:
+                if pl_refused:
+                    line += f"{'. ' if not none else '; '}Not counted: {_names(pl_refused)} (the reason is under \"What was left out\")"
+                elif tgaps and rows:
                     line += f"{'. ' if not none else '; '}{_plural(tgaps, 'more type', 'more types')} could not be matched to the drawings"
             else:
                 line = f"{label}: nothing could be counted"
