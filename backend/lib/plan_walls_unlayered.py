@@ -652,6 +652,38 @@ def _dimension_proof(w: Dict[str, Any], dims, ppi: float):
     return pwd.chain_proves(dims, w["axis"], c, s, e, ppi)
 
 
+def _region_note(w: Dict[str, Any], ppi: float, grid, regions) -> str:
+    """Which matched room(s) stand beside this wall: 'LIVING ROOM' or, for a closed space that holds
+    several printed areas and was matched on their sum, 'combined: LIVING ROOM + KITCHENETTE'."""
+    best, hits = None, Counter()
+    for rect in w["pieces"]:
+        x0, y0, x1, y1 = rect
+        horiz = (x1 - x0) >= (y1 - y0)
+        t = (y1 - y0) if horiz else (x1 - x0)
+        a, b = (x0, x1) if horiz else (y0, y1)
+        c = (y0 + y1) / 2 if horiz else (x0 + x1) / 2
+        n = max(1, int(math.ceil((b - a) / (SAMPLE_IN * ppi))))
+        for k in range(n):
+            m = a + (k + 0.5) * (b - a) / n
+            for sgn in (-1, 1):
+                off = c + sgn * (t / 2 + 2.0)
+                r, cc = grid.cell(m, off) if horiz else grid.cell(off, m)
+                for i, rg in enumerate(regions):
+                    r0, r1, c0, c1 = rg["box"]
+                    if r0 <= r < r1 and c0 <= cc < c1 and rg["mask"][r - r0, cc - c0]:
+                        hits[i] += 1
+    if not hits:
+        return ""
+    names = []
+    for i, _n in hits.most_common():
+        nm = regions[i]["names"]
+        label = (" + ".join(dict.fromkeys(nm)) if len(nm) > 1 else nm[0])
+        names.append(("combined: " + label) if len(nm) > 1 else label)
+        if len(names) == 2:
+            break
+    return "; ".join(names)
+
+
 def _proof_share(w: Dict[str, Any], ppi: float, grid, mask) -> float:
     """Of a wall's length, the share with a matched room beside it: sampled
     every SAMPLE_IN along each piece, two points past each face."""
@@ -841,6 +873,10 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                     w["proof_by"] = ("rooms printed twice (relaxed closure)"
                                      if _proof_share(w, ppi, grid, meas["relaxed_twice_mask"]) >= PROOF_SHARE
                                      else "rooms printed once (relaxed closure)")
+            if share >= PROOF_SHARE and w.get("proof_by") and w["proof_by"].startswith("rooms"):
+                note = _region_note(w, ppi, grid, meas["regions"] + meas2["regions"])
+                if note:
+                    w["proof_by"] += f" ({note})"
             w["proof_share"] = round(share, 3)
             w["viewport"] = v.title
             if share < PROOF_SHARE:

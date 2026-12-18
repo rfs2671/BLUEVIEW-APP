@@ -310,6 +310,7 @@ def measure(boxes: Sequence[tuple], grid: "Grid", br: Sequence[tuple], ppi: floa
     rooms: List[Dict[str, Any]] = []
     mask = np.zeros_like(closed0)
     once = np.zeros_like(closed0)
+    regions: List[Dict[str, Any]] = []
     done: Dict[int, Tuple[float, Any]] = {}
     for kind, p, L, rc in seeds:
         row = {"name": p.name, "value": p.value, "at": [round(v, 1) for v in p.at], "oracle": kind == "oracle",
@@ -356,5 +357,8 @@ def measure(boxes: Sequence[tuple], grid: "Grid", br: Sequence[tuple], ppi: floa
                 r0, r1, c0, c1, sub = R2
                 tgt = mask if any(m[0] == "oracle" for m in members) else once
                 tgt[r0:r1, c0:c1] |= sub
+                if not any(rg["label"] == L for rg in regions):
+                    regions.append({"label": L, "box": (r0, r1, c0, c1), "mask": sub,
+                                    "names": [m[1].name for m in members], "twice": tgt is mask})
         rooms.append(row)
-    return {"rooms": rooms, "matched_mask": mask, "once_mask": once, "closed": closed0}
+    return {"rooms": rooms, "matched_mask": mask, "once_mask": once, "regions": regions, "closed": closed0}
