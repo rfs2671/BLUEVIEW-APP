@@ -218,7 +218,7 @@ def test_an_at_least_row_says_tags_could_not_be_read_only_when_a_tag_could_not_b
     for chk, said in ((X.MECH_MINIMUM_CHECK, "the schedule gives no number to check this count against"),
                       (X.MECH_MINIMUM_SEE_PLAN, "the schedule only says to see the plans, so it gives no number to "
                                                 "check this count against"),
-                      (X.MECH_MINIMUM_UNREADABLE, "the schedule's number for it could not be read, so this count "
+                      (X.MECH_MINIMUM_UNREADABLE, "the schedule prints no readable number for it, so this count "
                                                   "cannot be checked")):
         r = _row([_count_line("KX-1", "no schedule QTY; count confirmed from tag symbols; " + chk)], "KX-1")
         assert r.checked_text == "At least this many - " + said, r.checked_text

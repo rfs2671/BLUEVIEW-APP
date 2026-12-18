@@ -337,7 +337,7 @@ class ACountTheScheduleDoesNotConfirmIsAMinimum(unittest.TestCase):
         (b,) = [ln for ln in t.lines if ln.tag == "PTAC-7" and ln.scope == TX.BUILDING]
         self.assertEqual(b.qty, 52)
         self.assertIn("at least 52", b.sentence)
-        self.assertIn(TX.MECH_MINIMUM_CHECK, b.check)
+        self.assertIn(TX.MECH_MINIMUM_UNREADABLE, b.check)   # the QTY cell is there and empty
         self.assertTrue(S.answer_is_grounded(b.sentence, recs, intent="count")[0])
 
     def test_a_qty_that_agrees_stands_as_a_plain_count(self):

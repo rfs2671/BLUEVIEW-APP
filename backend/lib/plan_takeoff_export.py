@@ -352,7 +352,7 @@ MECH_COUNT_NOTE = ("count confirmed from tag symbols; placement not proven "
 MECH_MINIMUM_CHECK = "at least this many: the schedule gives no number to check this count against"
 MECH_MINIMUM_SEE_PLAN = ("at least this many: the schedule only says to see the plans, so it gives no number "
                          "to check this count against")
-MECH_MINIMUM_UNREADABLE = ("at least this many: the schedule's number for it could not be read, so this count "
+MECH_MINIMUM_UNREADABLE = ("at least this many: the schedule prints no readable number for it, so this count "
                            "cannot be checked")
 
 

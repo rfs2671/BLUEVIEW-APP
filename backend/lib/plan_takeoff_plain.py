@@ -373,7 +373,7 @@ def _at_least_why(lns) -> str:
     parts = []
     for c in checks:
         for marker, text in (("only says to see the plans", "the schedule only says to see the plans, so it gives no number to check this count against"),
-                             ("number for it could not be read", "the schedule's number for it could not be read, so this count cannot be checked"),
+                             ("prints no readable number", "the schedule prints no readable number for it, so this count cannot be checked"),
                              ("gives no number to check", "the schedule gives no number to check this count against")):
             if marker in c:
                 parts.append(text)
