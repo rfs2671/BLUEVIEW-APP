@@ -66,8 +66,8 @@ def test_an_unlisted_door_tag_is_a_refused_line_with_a_plain_reason():
 
 
 def test_equipment_not_found_because_its_sheets_were_refused_says_so():
-    why = ("sheets that could carry these symbols could not be read: M-300.00 (number not in M-1xx.yy), "
-           "M-301.00 (number not in M-1xx.yy), M-302.00 (number not in M-1xx.yy), M-303.00 (x), "
+    why = ("sheets that could carry these symbols could not be read: M-300.00 (M-300.00 has no architectural partner A-300), "
+           "M-301.00 (M-301.00 has no architectural partner A-301), M-302.00 (M-302.00 has no architectural partner A-302), M-303.00 (x), "
            "M-304.00 (x), M-305.00 (x)")
     assert PL.short_reason("Equipment", why) == \
         "the mechanical floor plans (M-300 to M-305) could not be read, so these were not counted"
@@ -75,7 +75,7 @@ def test_equipment_not_found_because_its_sheets_were_refused_says_so():
 
 
 def test_a_family_with_no_located_symbols_blames_the_refused_sheets_not_the_drawing():
-    book = SimpleNamespace(refused=[{"sheet_number": "M-300.00", "payload": {"reason": "number not in M-1xx.yy"}}])
+    book = SimpleNamespace(refused=[{"sheet_number": "M-300.00", "payload": {"reason": "M-300.00 has no architectural partner A-300"}}])
     fam = SimpleNamespace(why="no located symbols")
     old = X.S._blocking_refusals
     try:
