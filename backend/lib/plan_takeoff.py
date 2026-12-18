@@ -203,6 +203,12 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
             x1, y1 = (min(x0 + SWEEP_STEP_PT + 20, rx1),
                       min(y0 + SWEEP_STEP_PT + 20, ry1))
             img = page.render((x0, y0, x1, y1), SWEEP_DPI)
+            # A TILE OF BLANK PAPER READS NOTHING: one flat white, every pixel 255, has no
+            # glyph for the engine to find, so it is not encoded and not read (the same
+            # reads, without the 0.25 s a tile). Only pure white: a flat grey or black
+            # tile is still handed to the engine, as before.
+            if all(lo == hi == 255 for lo, hi in img.getextrema()):
+                continue
             if ink_below is not None:
                 img = ink_only(img, ink_below)
             buf = io.BytesIO()
@@ -414,13 +420,18 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
                 force_geometry: bool = False, reads=None, space=None,
                 unplaced_reason: Optional[str] = None,
                 ink_below: Optional[int] = None,
-                exact_only: bool = False) -> dict:
+                exact_only: bool = False, shared: Optional[dict] = None) -> dict:
     """The takeoff for one equipment type on one floor.
 
     `ink_below` (0-255): geometry drawn in a pen lighter than this is never
     the symbol - the SLOPE DN arrows and the architectural background on
     P-206.00 are grey (169) beside dark-grey drains (77). None, the default,
     keeps every object, as every mechanical sheet is read.
+
+    `shared`, a dict a caller keeps for one mechanical sheet, holds what
+    does not depend on the equipment family: the sheet (plan_sheet.load_sheet,
+    "mech") and its symbol objects ("objects"). The first family reads them
+    into it, the others find them there (plan_glyph_pass.sheet_scope).
 
     `reads` is the mechanical sheet's sweep, when the caller already has it:
     the sweep is most of the cost, and every equipment family on one sheet
@@ -442,7 +453,10 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
     # none, and A-104.00 names no units - the symbols are still located and
     # named on the mechanical sheet; only placement is refused, and
     # `unplaced_reason` says why. A located count needs no apartment map.
-    mech = load_sheet(mech_page)
+    shared = {} if shared is None else shared
+    if "mech" not in shared:
+        shared["mech"] = load_sheet(mech_page)
+    mech = shared["mech"]
     if arch_page is None:
         arch = None
         reg_ = {"dx": 0.0, "dy": 0.0, "usable": False, "sheet_scope": True}
@@ -470,10 +484,12 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
     if reads is None:
         reads = sweep(mech_page, mech["segs"])
     kept_boxed = [r for r in reads if tag_only(r[0], tags, corr, exact_only)]
-    objects = symbol_objects(mech_page)
+    if "objects" not in shared:
+        shared["objects"] = psym.prepared(symbol_objects(mech_page))
+    objects = shared["objects"]
     if ink_below is not None:
-        objects = [o for o in objects if not o.get("colour")
-                   or sum(o["colour"][:3]) / 3.0 < ink_below]
+        objects = psym.prepared([o for o in objects if not o.get("colour")
+                                 or sum(o["colour"][:3]) / 3.0 < ink_below])
     labels = located_labels(reads, tags, corr, exact_only)
     recs = []
     for tag, lx, ly in sorted(labels, key=lambda l: (l[2], l[1])):

@@ -214,7 +214,11 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                 pass_key=f"{a_sheet}|{m_sheet}", role=derive.ROLE_MECHANICAL))
             return
         mech_pg = open_page(mech_p)
-        reads = reads_of(mech_p, mech_pg, load_sheet(mech_pg)["segs"])
+        # THE SHEET IS READ ONCE FOR EVERY FAMILY: its segments, words and symbol objects do
+        # not depend on the family, and run_takeoff read them again for each one (`shared`)
+        mech_sheet = load_sheet(mech_pg)
+        shared = {"mech": mech_sheet}
+        reads = reads_of(mech_p, mech_pg, mech_sheet["segs"])
         for name, fam in run_fams.items():
             key = f"{a_sheet}|{m_sheet}|{name}"
             try:
@@ -225,7 +229,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                                   # a sheet read by its floor title has nothing that
                                   # corroborates a near-miss tag: only a tag that IS
                                   # one of the schedule's counts
-                                  exact_only=bool(mech_p.get("generic_numbering")))
+                                  exact_only=bool(mech_p.get("generic_numbering")),
+                                  shared=shared)
             except Exception as e:                  # one sheet never sinks the pass
                 log.exception("glyph pass %s failed: %r", key, e)
                 res = {"refused": f"takeoff failed: {type(e).__name__}"}
