@@ -161,12 +161,18 @@ def bubble_references(words: Iterable[Tuple], drawings: Iterable[dict]) -> Set[s
 
 
 def missing_references(pages: Sequence[dict], present: Set[str],
-                       open_page: Optional[Callable[[dict], Any]] = None) -> List[dict]:
+                       open_page: Optional[Callable[[dict], Any]] = None,
+                       tick: Optional[Callable[[int, int], Any]] = None) -> List[dict]:
     """A warning per (referencing sheet, missing sheet). `pages` carry
     raw_text; `open_page` (when given) lets callout bubbles be read from the
     page's geometry - a page that cannot be opened is read by its text alone."""
     found: Dict[Tuple[str, str], str] = {}
-    for p in pages:
+    for n, p in enumerate(pages, 1):
+        if tick is not None:                     # pages read of the total: the stage's progress bar
+            try:
+                tick(n - 1, len(pages))
+            except Exception:
+                pass
         src = p.get("sheet_number") or f"{p.get('file_name')} p{p.get('page_number')}"
         own = sheet_stem(p.get("sheet_number"))
         refs = dict(text_references(p.get("raw_text") or ""))
@@ -218,7 +224,15 @@ def tag_reads(sheet: str, reads: Iterable[Tuple], families: Dict[str, dict]) -> 
                             "at": [round(float(r[1]), 1), round(float(r[2]), 1)],
                             "detail": f"{t} is mentioned in a note on {sheet} "
                                       f"({str(r[0]).strip()!r}); a mention, never counted"})
+    joined = {part: tag for n, f in families.items() for tag in f.get("tags") or []
+              if "/" in tag for part in tag.split("/")}
     for t, n in sorted(orphans.items()):
+        if t in joined:
+            # the schedule prints it, joined to another mark: that is not "no schedule lists it"
+            out.append({"kind": PLAN_TAG_NOT_IN_SCHEDULE, "sheet": sheet, "subject": t,
+                        "detail": f"{t} is printed {n} time(s) on {sheet}; the schedule lists it only joined "
+                                  f"as {joined[t]!r}, so it is not counted on its own"})
+            continue
         out.append({"kind": PLAN_TAG_NOT_IN_SCHEDULE, "sheet": sheet, "subject": t,
                     "detail": f"{t} is printed {n} time(s) on {sheet} but no schedule lists it"})
     return out
@@ -254,9 +268,38 @@ def duplicates(track: str, pages: Sequence[dict]) -> List[dict]:
 def unpaired_mechanical(track: str, unpaired: Sequence[dict]) -> List[dict]:
     return [{"kind": MECHANICAL_WITHOUT_ARCHITECTURAL, "sheet": p.get("sheet_number"),
              "subject": p.get("sheet_number"), "track": track,
-             "detail": f"{p.get('sheet_number')} has no architectural partner: its symbols "
-                       f"are counted at sheet scope; no per-apartment figure"}
+             "detail": (f"{p.get('sheet_number')} ({p.get('sheet_title')}) is numbered outside the "
+                        "M-1xx.yy plan series and is read by its printed floor title: its tag symbols "
+                        "are counted at building scope (count confirmed, placement not proven); no "
+                        "per-apartment figure"
+                        + (f"; its title names floors {', '.join((p.get('sheet_reading') or {}).get('levels'))}"
+                           ": counted once for each only when one drawing carries that title (a typical "
+                           "floor), else refused"
+                           if len((p.get("sheet_reading") or {}).get("levels") or []) > 1 else "")
+                        if p.get("generic_numbering") else
+                        f"{p.get('sheet_number')} has no architectural partner: its symbols "
+                        f"are counted at sheet scope; no per-apartment figure")}
             for p in unpaired or []]
+
+
+SCHEDULE_ROW_MISSING = "schedule_identifier_not_in_rows"
+
+
+def schedule_rows_missing(schedules: Sequence[dict]) -> List[dict]:
+    """A SCHEDULE ROW THE TABLE READ LEFT OUT IS NEVER SILENT. Every identifier
+    the sheet prints in a schedule's own region (plan_text.missing_row_ids,
+    stored on the schedule as `missing_ids`) that is not in the rows is an
+    item naming it: Baily's M-600.00 PTAC-15 (45 units) sat under the last
+    ruled line and was dropped with nothing said."""
+    out = []
+    for s in schedules or []:
+        for ident in s.get("missing_ids") or []:
+            out.append({"kind": SCHEDULE_ROW_MISSING, "sheet": s.get("sheet_number"),
+                        "subject": str(ident), "family": s.get("name"),
+                        "detail": f"{ident} is printed in the {s.get('name') or 'schedule'} region of "
+                                  f"{s.get('sheet_number')} but is not in the rows read from it: that "
+                                  "row is missing, so nothing counts it"})
+    return out
 
 
 def dedupe(items: Iterable[dict]) -> List[dict]:

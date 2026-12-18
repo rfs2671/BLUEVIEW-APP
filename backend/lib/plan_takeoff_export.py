@@ -333,10 +333,42 @@ SYMBOL_COUNT_NOTE = ("count confirmed from tag symbols; placement not proven "
                      "(this PDF draws no door/window layers)")
 
 
+#: A mechanical count on a plan of a set numbered outside M-1xx.yy, read by its
+#: printed floor title (plan_sheet_roles.pair_generic): the tag symbols are
+#: counted, where each one is has not been proven.
+MECH_COUNT_NOTE = ("count confirmed from tag symbols; placement not proven "
+                   "(no verified scale and registration for this sheet)")
+
+
+#: A mechanical tag count the schedule's own QTY does not confirm: the plan's tag
+#: labels are read by OCR, a label it misses is never counted, so the true number
+#: may be higher (Baily: PTAC-7 reads 118 of the 135 printed).
+MECH_MINIMUM_CHECK = ("at least this many: tags the program could not read are not counted, "
+                      "and no schedule QTY confirms the number")
+
+
+def _mech_minimum(rows: Sequence[Dict[str, Any]], fam: S.GlyphFamily, tag: str, n: int) -> bool:
+    return bool(n) and bool(_mech_count_note(rows)) and S._qty_check(fam, [tag], n)[0] != "agrees"
+
+
+def _mech_count_note(rows: Sequence[Dict[str, Any]]) -> str:
+    return MECH_COUNT_NOTE if rows and all(
+        isinstance(r.get("payload"), dict) and r["payload"].get("generic_numbering") is True
+        for r in rows) else ""
+
+
 def _symbol_count_note(rows: Sequence[Dict[str, Any]]) -> str:
     return SYMBOL_COUNT_NOTE if rows and all(
         isinstance(r.get("payload"), dict) and r["payload"].get("count_confirmed") is True
         for r in rows) else ""
+
+
+def _person_note(rows: Sequence[Dict[str, Any]]) -> str:
+    """A count a person made from the drawing (lib.plan_spot_questions): floor
+    by floor what the app read and what a person added, and who - on the line,
+    never as the app's own reading."""
+    from lib import plan_spot_questions as _Q
+    return _Q.person_note(rows)
 
 
 def _check_text(fam: S.GlyphFamily, tags: Sequence[str], n: int,
@@ -422,11 +454,13 @@ class _Ctx(NamedTuple):
 
 
 def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
-         check, sentence, why, intent="count") -> None:
+         check, sentence, why, intent="count", minimum=None) -> None:
     sheets, src = _source(rows, ctx.sources)
-    minimum = bool(n) and _is_minimum(rows)
+    if minimum is None:
+        minimum = bool(n) and _is_minimum(rows)
     if minimum:
-        check = f"{check}; {MINIMUM_CHECK}" if check else MINIMUM_CHECK
+        mc = MINIMUM_CHECK if _is_minimum(rows) else MECH_MINIMUM_CHECK
+        check = f"{check}; {mc}" if check else mc
     if why is None:
         ok, bad = S.answer_is_grounded(sentence, ctx.records, intent=intent,
                                        sources=ctx.src_list)
@@ -495,7 +529,8 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                         _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
                              scope=FLOOR, level=_floor_word(lv), n=n, unit="ea",
                              set_label=label_of(on_k), rows=on_k,
-                             check=_join_check(typical_check(typ), _symbol_count_note(on_k) if opening else ""),
+                             check=_join_check(typical_check(typ), _symbol_count_note(on_k) if opening else "",
+                                               _person_note(on_k)),
                              sentence=_sentence(subject, n, _thing(fam, tag, n, opening), phrase,
                                                 _is_minimum(on_k)) if n else "", why=why)
                     continue
@@ -505,8 +540,8 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                 _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
                      scope=FLOOR, level=book.titles.get(k) or k, n=n, unit="ea",
                      set_label=label_of(on_k), rows=on_k,
-                     check=_placement_note(on_k) if mech else (
-                         _symbol_count_note(on_k) if opening else ""),
+                     check=_placement_note(on_k) if mech else _join_check(
+                         _symbol_count_note(on_k) if opening else "", _person_note(on_k)),
                      sentence=_sentence(subject, n, _thing(fam, tag, n, opening), phrase,
                                         _is_minimum(on_k)) if n else "", why=why)
             n = S._building_count(book, fam, [tag])
@@ -521,10 +556,11 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                  check="; ".join(x for x in (
                      _check_text(fam, [tag], located, ctx.readings.get(name)) if located else "",
                      _symbol_count_note(rows_t) if opening and n else "",
-                     _building_typical_note(rows_t)) if x),
+                     _mech_count_note(rows_t) if n else "",
+                     _building_typical_note(rows_t), _person_note(rows_t)) if x),
                  sentence=_sentence("", n, _thing(fam, tag, n, opening), phrase,
-                                    _is_minimum(rows_t)) if n else "",
-                 why=why)
+                                    _is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n)) if n else "",
+                 why=why, minimum=(bool(n) and (_is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n))))
 
 
 def _building_typical_note(rows: Sequence[Dict[str, Any]]) -> str:

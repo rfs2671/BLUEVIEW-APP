@@ -98,7 +98,7 @@ ok(withStair.some((s) => s.move > 0) && withStair.find((s) => s.type === 'floor'
 // the viewer plays it with the buttons the brief names, in words, big enough
 const web = read('src/components/ModelViewer.web.jsx');
 for (const w of ['Take the tour', 'Pause', 'Play', 'Next floor', 'Stop tour', 'Take the tour again']) ok(web.includes(`'${w}'`) || web.includes(`"${w}"`) || web.includes(`>${w}<`) || new RegExp(`title="${w}"`).test(web) || new RegExp(`'${w}'`).test(web), `the viewer says "${w}"`);
-ok(/prefers-reduced-motion/.test(web) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\)(?:, missingList)?\)/.test(web), 'the tour is built with the reduced-motion setting');
+ok(/prefers-reduced-motion/.test(web) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\)(?:, missingList(?:, notDrawnText)?)?\)/.test(web), 'the tour is built with the reduced-motion setting');
 ok(/instant = !!o\.instant \|\| reducedMotion\(\)/.test(web), 'and every move under it is a cut');
 // The controls are PlanButton parts now (src/components/PlanUI.jsx): filled / tinted / plain, not outlined boxes. The tour button is
 // 'big' (60 tall, 20 point words), the caption stays 20.
@@ -184,9 +184,28 @@ ok(closing.type === 'whole' && !/whole building/.test(closing.caption) && /4 flo
 ok(T.buildTour(F4, new Map(), [], false)[T.buildTour(F4, new Map(), []).length - 1].caption === "That's the whole building: 4 floors", 'a complete model still ends on the whole building');
 ok(W.missingLevelRows(MISSING)[0].text === '5th floor' && /no plan of it could be read/.test(W.missingLevelRows(MISSING)[0].why), 'each missing level has its reason, said plainly');
 const webSrc = read('src/components/ModelViewer.web.jsx');
-ok(/levels,\s*onLevelChange/.test(webSrc) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\), missingList\)/.test(webSrc) && /This is not the whole building/.test(webSrc) && /\{missingView\}/.test(webSrc), 'the viewer takes the missing levels, says so above the building, and gives them to the tour');
+ok(/levels,\s*notDrawn,\s*scaleNote,\s*typical,\s*onLevelChange/.test(webSrc) && /buildTour\(info\.floors, info\.counts, info\.stairs, reducedMotion\(\), missingList, notDrawnText\)/.test(webSrc) && /This is not the whole building/.test(webSrc) && /\{missingView\}/.test(webSrc), 'the viewer takes the missing levels, says so above the building, and gives them to the tour');
 
 ok(/levels=\{track\.levels\}/.test(read('app/projects/[id]/plan-tools.jsx')), 'the plan-tools screen passes the track levels to the viewer');
 
+// WHAT THE MODEL LEAVES OUT ON PURPOSE (a layerless set has no walls): said plainly, never a "whole building"
+const NOT_DRAWN = [{ kind: 'wall', what: 'Walls', why: 'these drawings have no wall layers, so no wall is read from them' }];
+ok(W.notDrawnLines(NOT_DRAWN)[0] === 'Walls are not drawn: these drawings have no wall layers, so no wall is read from them.' && W.notDrawnLines([]).length === 0 && W.notDrawnLines(undefined).length === 0 && W.notDrawnLines([{ what: 'Walls' }]).length === 0, 'a kind left out is said as "Walls are not drawn: <why>."');
+ok(W.notDrawnLines([{ kind: 'structure', what: 'Posts, beams and braces', why: 'no structural drawing was read into this model' }])[0].startsWith('Posts, beams and braces are not drawn'), 'a plural kind takes "are"');
+const walled = T.buildTour(F4, new Map(), [], false, '', W.notDrawnLines(NOT_DRAWN).join(' '));
+ok(!/whole building/.test(walled[walled.length - 1].caption) && /4 floors\. Walls are not drawn: these drawings have no wall layers/.test(walled[walled.length - 1].caption), `a model without walls does not end "the whole building": "${walled[walled.length - 1].caption}"`);
+const both = T.buildTour(F4, new Map(), [], false, W.missingLevelsList(MISSING), W.notDrawnLines(NOT_DRAWN).join(' '));
+ok(/Not in this model: 5th floor, 6th floor, 7th floor and roof\. Walls are not drawn/.test(both[both.length - 1].caption), 'missing levels and missing walls are both said at the end');
+ok(W.whatIsHere(['stair', 'stair treads', 'area label']) === "What you can see: the stairs and the places where the plans print a room's area." && W.whatIsHere([]) === '', 'what IS in the model is said too');
+ok(!/walls/.test(W.whatIsHere(['stair'])) && /walls/.test(W.whatIsHere(['wall', 'stair'])), 'walls are named as seen only when the model holds some');
+ok(/where a room's area is printed/i.test(W.legendRows(new Map([['area label', '#abc']]))[0].label), 'the legend does not call a printed label a room');
+ok(/no wall layers/.test('x') === false && /table, not on the room/.test(W.whyText('the figure is printed in the apartment table, which has no position in the room: not drawn')), 'the table-figure refusal is plain');
+ok(/notDrawn=\{track\.notDrawn\}/.test(read('app/projects/[id]/plan-tools.jsx')) && /notDrawnLines\(notDrawn\)/.test(webSrc) && /whatIsHere\(/.test(webSrc), 'the screen hands what is not drawn to the viewer, which says it above the building');
+
+ok(!/Not in this model[^\n]*per level/.test(webSrc) && !/\{missingRows\.map\(\(r\) => \(\s*<Text key=\{r\.text\}/.test(webSrc) && /Not in this model, \$\{r\.text\}/.test(webSrc), 'the card says the missing levels once; each level\'s reason is under More detail');
+ok(/^Not in this model: 5th floor, 6th floor, 7th floor and roof\. The drawings show these levels\./.test(W.missingLevelsLine(MISSING)) && !/could not be read in/.test(W.missingLevelsLine(MISSING)), 'the one line does not claim a reason that is not true of every level');
+
+ok(W.tappedLine('Room area', 'FLOOR_5', 'typical floor - drawn once, shown on floors 5, 6, 7') === 'Room area, 5th floor. Typical floor - drawn once, shown on floors 5, 6, 7.' && W.tappedLine('Room area', 'FLOOR_2') === 'Room area, 2nd floor', 'a part on a typical floor says it is drawn once and shown on each');
+ok(/typical=\{track\.typical\}/.test(read('app/projects/[id]/plan-tools.jsx')) && /tappedLine\(part\.name, ex\.level, ex\.typical_note\)/.test(webSrc) && /share one plan|typical\.map|Array\.isArray\(typical\)/.test(webSrc), 'the viewer says which floors share one plan and says so on a tap');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

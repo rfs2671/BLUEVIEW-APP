@@ -513,7 +513,7 @@ class Refusals(unittest.TestCase):
         s = M.summary(out, "p1")
         self.assertEqual(s["status"], "ready")
         self.assertEqual({t["track"] for t in s["tracks"]}, {"filed", "post_co"})
-        self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels"})
+        self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels", "not_drawn", "scale", "typical"})
         self.assertTrue(s["tracks"][0]["url"].endswith("/plan-model3d/filed.glb"))
 
     def test_summary_is_not_ready_with_the_reasons_when_no_track_can_be_built(self):
@@ -696,6 +696,244 @@ class Route(unittest.TestCase):
         r = c.get("/api/projects/p1/plan-model3d/filed.glb")
         self.assertEqual(r.status_code, 404)
         self.assertIn("no level marks", r.json()["detail"])
+
+
+# ── a LAYERLESS set: no wall row anywhere, so the scale is the one the stairs were measured at ──
+
+SCALE_316 = '3/16" = 1\'-0"'      # 13.5 pt per foot (a different scale from the walled fixture's 18)
+
+
+def stair_row(level, rect, scale_text=SCALE_316, verified=True, basis="verified", kind="stair"):
+    pid, sn, title = PAGES[level]
+    x0, y0, x1, y1 = rect
+    return {"_id": f"sr-{level}-{scale_text}-{verified}-{x0}", "record_type": "stair", "page_id": pid,
+            "sheet_number": sn, "sheet_title": title, "track": "filed", "status": "read",
+            "payload": {"kind": kind, "track": "filed", "floor": level, "stair_id": None, "id_text": "STAIRS",
+                        "id_conflict": None, "outline": [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]],
+                        "treads": [], "labels": [], "flights": [], "direction": "up",
+                        "scale_text": scale_text, "ppi": 1.125, "scale_verified": verified, "scale_basis": basis}}
+
+
+def layerless(stairs, areas, regs=None, level=LEVELS):
+    return M.build_track("filed", wall_rows=[], structure_rows=[], stack_rows=[], area_rows=areas,
+                         level_record=level, registrations=regs if regs is not None else REGS,
+                         stair_rows=stairs)
+
+
+L_STAIR_F1 = (300, 300, 340.5, 340.5)                                   # 3 ft x 3 ft at 13.5 pt/ft
+L_STAIR_F2 = (300 + 18, 300 - 9, 340.5 + 18, 340.5 - 9)                 # FLOOR_2 is registered at (18, -9)
+
+
+class LayerlessScale(unittest.TestCase):
+    """No wall row = no wall scale. The model then takes the scale the stairs were MEASURED at (plan_stairs
+    scale_verified: the printed note agreed with the drawing's own dimensions), and never a guess."""
+
+    def good(self):
+        return ([stair_row("FLOOR_1", L_STAIR_F1), stair_row("FLOOR_2", L_STAIR_F2)],
+                [area(1, "FLOOR_1", (500, 500, 560, 520)), area(2, "FLOOR_2", (518, 491, 578, 511))])
+
+    def test_a_layerless_set_gets_the_scale_its_stairs_were_verified_at(self):
+        st, ar = self.good()
+        m = layerless(st, ar)
+        self.assertEqual(m["status"], "ready", m["reason"])
+        self.assertAlmostEqual(m["scale"]["pt_per_ft"], 13.5)
+        self.assertEqual(m["scale"]["source"], "stairs")
+
+    def test_the_stair_is_sized_at_that_scale_not_at_a_guessed_quarter_inch(self):
+        st, ar = self.good()
+        m = layerless(st, ar)
+        (e,) = [x for x in m["elements"] if x["kind"] == "stair"]
+        js, _b = M.read_glb(m["glb"])
+        (n,) = [x for x in M.element_nodes(js) if x["extras"]["kind"] == "stair"]
+        lo, hi = M.node_bounds(js, n)
+        self.assertAlmostEqual(float(hi[0] - lo[0]), 3.0, places=2)        # 40.5 pt / 13.5 = 3 ft; 18 pt/ft would say 2.25
+        self.assertAlmostEqual(float(hi[2] - lo[2]), 3.0, places=2)
+        self.assertEqual((e["level"], e["level_to"]), ("FLOOR_1", "FLOOR_2"))
+
+    def test_the_stacked_shaft_sits_over_itself_floor_to_floor(self):
+        st, ar = self.good()
+        m = layerless(st, ar)
+        js, _b = M.read_glb(m["glb"])
+        (n,) = [x for x in M.element_nodes(js) if x["extras"]["kind"] == "stair"]
+        lo, hi = M.node_bounds(js, n)
+        self.assertAlmostEqual(float(lo[1]), 100.0, places=3)
+        self.assertAlmostEqual(float(hi[1]), 112.5, places=3)
+
+    def test_printed_rooms_with_a_position_are_drawn_and_no_wall_is(self):
+        st, ar = self.good()
+        m = layerless(st, ar)
+        self.assertEqual(m["counts"].get("area label"), 2)
+        self.assertNotIn("wall", m["counts"])
+
+    def test_a_printed_note_the_drawing_did_not_verify_is_no_scale(self):
+        st = [stair_row("FLOOR_1", L_STAIR_F1, verified=False, basis="printed note, not verified by the drawing's dimensions"),
+              stair_row("FLOOR_2", L_STAIR_F2, verified=False, basis="printed note, not verified by the drawing's dimensions")]
+        m = layerless(st, self.good()[1])
+        self.assertEqual(m["status"], "refused")
+        self.assertIn("no single scale proven against the drawing", m["reason"])
+        self.assertIsNone(m["glb"])
+
+    def test_no_stair_and_no_wall_means_no_scale_and_no_model(self):
+        m = layerless([], self.good()[1])
+        self.assertEqual(m["status"], "refused")
+        self.assertIn("no single scale proven against the drawing", m["reason"])
+
+    def test_two_verified_scales_on_the_base_sheet_are_no_single_scale(self):
+        st, ar = self.good()
+        st.append(stair_row("FLOOR_1", (700, 300, 740, 340), scale_text='1/4" = 1\'-0"'))
+        m = layerless(st, ar)
+        self.assertEqual(m["status"], "refused")
+        self.assertIn("no single scale proven against the drawing", m["reason"])
+
+    def test_a_floor_whose_scale_differs_from_the_base_is_refused_by_name_not_drawn(self):
+        st, ar = self.good()
+        st[1] = stair_row("FLOOR_2", L_STAIR_F2, scale_text='1/4" = 1\'-0"')
+        m = layerless(st, ar)
+        self.assertEqual(m["status"], "ready", m["reason"])
+        whys = " ".join(r["why"] for r in m["refused_detail"])
+        self.assertIn("is not the base plan's", whys)
+        self.assertEqual([e for e in m["elements"] if e["kind"] == "area" and e["level"] == "FLOOR_2"], [])
+
+    def test_a_floor_with_no_verified_scale_draws_nothing_and_says_so(self):
+        st, ar = self.good()
+        m = layerless(st[:1], ar)
+        self.assertEqual([e for e in m["elements"] if e["level"] == "FLOOR_2"], [])
+        self.assertIn("the sheet prints no single scale", " ".join(r["why"] for r in m["refused_detail"]))
+
+    def test_a_wall_scale_still_wins_where_walls_are_read(self):
+        # the walled fixture (18 pt/ft) plus a verified stair row at another scale on the same page: walls decide
+        W, S, K, A = rows()
+        st = [stair_row("FLOOR_1", L_STAIR_F1), stair_row("FLOOR_2", L_STAIR_F2)]
+        m = M.build_track("filed", wall_rows=W, structure_rows=S, stack_rows=K, area_rows=A, level_record=LEVELS,
+                          registrations=REGS, stair_rows=st)
+        self.assertEqual(m["status"], "ready", m["reason"])
+        self.assertAlmostEqual(m["scale"]["pt_per_ft"], 18.0)
+        self.assertEqual(m["scale"]["source"], "walls")
+
+    def refused_sheet(self, level, why="no wall layer on this sheet"):
+        pid, sn, title = PAGES[level]
+        return {"_id": f"rs{level}", "record_type": "wall", "status": "refused", "sheet_number": sn, "page_id": pid,
+                "payload": {"kind": "refused_sheet", "track": "filed", "floor": level, "why": why}}
+
+    def build_with_walls(self, wall_rows):
+        st, ar = self.good()
+        return M.build_track("filed", wall_rows=wall_rows, structure_rows=[], stack_rows=[], area_rows=ar,
+                             level_record=LEVELS, registrations=REGS, stair_rows=st)
+
+    def test_the_model_says_walls_are_not_drawn_and_why_when_the_sheets_have_no_wall_layer(self):
+        m = self.build_with_walls([self.refused_sheet("FLOOR_1"), self.refused_sheet("FLOOR_2")])
+        self.assertEqual(m["status"], "ready", m["reason"])
+        (w,) = [x for x in m["not_drawn"] if x["kind"] == "wall"]
+        self.assertEqual(w["what"], "Walls")
+        self.assertEqual(w["why"], "these drawings have no wall layers, so no wall is read from them")
+
+    def test_a_wall_refusal_for_another_reason_is_named_as_it_is_not_as_no_layer(self):
+        m = self.build_with_walls([self.refused_sheet("FLOOR_1", "no wall legend on this sheet")])
+        (w,) = [x for x in m["not_drawn"] if x["kind"] == "wall"]
+        self.assertIn("no wall legend on this sheet", w["why"])
+        self.assertNotIn("no wall layers", w["why"])
+
+    def test_no_wall_row_at_all_is_said_without_a_reason_that_was_not_read(self):
+        (w,) = [x for x in self.build_with_walls([])["not_drawn"] if x["kind"] == "wall"]
+        self.assertEqual(w["why"], "no wall was read from these drawings")
+
+    def test_a_model_that_draws_walls_does_not_say_walls_are_missing(self):
+        W, S, K, A = rows()
+        m = M.build_track("filed", wall_rows=W, structure_rows=S, stack_rows=K, area_rows=A, level_record=LEVELS,
+                          registrations=REGS)
+        self.assertEqual([x for x in m["not_drawn"] if x["kind"] == "wall"], [])
+        self.assertEqual(m["not_drawn"], [])
+
+    def test_the_route_summary_carries_what_is_not_drawn_and_the_scale_sentence(self):
+        st, ar = self.good()
+        m = layerless(st, ar)
+        t = M.summary({"filed": m}, "p1")["tracks"][0]
+        self.assertEqual([x["kind"] for x in t["not_drawn"]], ["wall", "structure"])
+        self.assertIn("3/16", t["scale"])
+        self.assertIn("agree", t["scale"])
+        self.assertNotIn("1/4", t["scale"])
+
+    def test_the_top_of_a_run_is_named_when_the_floor_above_has_no_plan(self):
+        st, ar = self.good()              # stairs on FLOOR_1 and FLOOR_2; FLOOR_3 is printed but has no plan row
+        m = layerless(st, ar)
+        top = [r for r in m["refused_detail"] if r["kind"] == "stair"]
+        self.assertEqual(len(top), 1)
+        self.assertEqual(top[0]["level"], "FLOOR_2")
+        self.assertIn("floor 3 has no plan in the model", top[0]["why"])
+        self.assertIn("nothing above floor 2 is drawn", top[0]["why"])
+        self.assertNotIn("goes on up", top[0]["why"])
+
+    def test_nothing_is_said_when_the_floor_above_is_drawn(self):
+        st, ar = self.good()
+        st.append(stair_row("FLOOR_3", (300, 300, 340.5, 340.5)))          # a plan with a verified scale on FLOOR_3
+        ar.append(area(3, "FLOOR_3", (500, 500, 560, 520)))
+        m = layerless(st, ar)
+        self.assertEqual([r for r in m["refused_detail"] if r["kind"] == "stair" and r["level"] == "FLOOR_2"], [])
+
+
+class TypicalFloorSheet(unittest.TestCase):
+    """One plan titled for several floors (payload.typical_levels) is stood on EACH floor it names, once per floor,
+    and says so; it must register to the base plan like any other floor, or it is refused by name."""
+
+    TREG = {"record_type": M.RECORD_REGISTRATION, "track": "filed", "page_id": "pT", "sheet_number": "A-T",
+            "level": "FLOOR_2", "is_base": False, "usable": True, "dx": 18.0, "dy": -9.0, "refused": None}
+
+    def rows(self, reg=None):
+        pid, sn = "pT", "A-T"
+        base = {"sheet_number": sn, "sheet_title": "TYPICAL 2ND, 3RD FLOOR PLAN", "page_id": pid}
+        ar = dict(base, _id="aT", record_type="area", status="agrees", unit="9A",
+                  payload={"track": "filed", "printed_box": [518, 491, 578, 511], "scope": "apartment",
+                           "typical_levels": ["2", "3"]})
+        st = dict(base, _id="sT", record_type="stair", track="filed", status="read",
+                  payload={"kind": "stair", "track": "filed", "stair_id": None, "id_text": "STAIRS", "id_conflict": None,
+                           "outline": [[[318, 291], [358.5, 291], [358.5, 331.5], [318, 331.5]]], "treads": [],
+                           "labels": [], "flights": [], "scale_text": SCALE_316, "ppi": 1.125, "scale_verified": True,
+                           "typical_levels": ["2", "3"]})
+        return ar, st, [r for r in REGS] + [reg or dict(self.TREG)]
+
+    def build(self, reg=None):
+        ar, st, regs = self.rows(reg)
+        f1 = [stair_row("FLOOR_1", L_STAIR_F1)]
+        return M.build_track("filed", wall_rows=[], structure_rows=[], stack_rows=[],
+                             area_rows=[area(1, "FLOOR_1", (500, 500, 560, 520)), ar], level_record=LEVELS,
+                             registrations=regs, stair_rows=f1 + [st])
+
+    def test_the_typical_rows_stand_on_every_floor_the_title_names(self):
+        m = self.build()
+        self.assertEqual(m["status"], "ready", m["reason"])
+        a = [e for e in m["elements"] if e["kind"] == "area label" and e["sheet"] == "A-T"]
+        self.assertEqual(sorted(e["level"] for e in a), ["FLOOR_2", "FLOOR_3"])
+        self.assertEqual(len({e["id"] for e in m["elements"]}), len(m["elements"]), "every element id is unique")
+        for e in a:
+            self.assertEqual(e["typical_note"], "typical floor - drawn once, shown on floors 2, 3")
+
+    def test_the_typical_stair_makes_a_shaft_per_floor_and_carries_the_note(self):
+        m = self.build()
+        sh = sorted((e["level"], e["level_to"]) for e in m["elements"] if e["kind"] == "stair")
+        self.assertEqual(sh, [("FLOOR_1", "FLOOR_2"), ("FLOOR_2", "FLOOR_3")])
+        self.assertTrue(all("typical floor - drawn once" in e.get("typical_note", "")
+                            for e in m["elements"] if e["kind"] == "stair" and e["level"] == "FLOOR_2"))
+
+    def test_a_typical_sheet_that_does_not_register_is_refused_by_name_on_every_floor_it_names(self):
+        m = self.build(dict(self.TREG, usable=False, refused="registration not confident: anchor fraction 0.05"))
+        self.assertEqual([e for e in m["elements"] if e["sheet"] == "A-T"], [])
+        whys = [r["why"] for r in m["refused_detail"] if r["sheet"] == "A-T"]
+        self.assertTrue(whys and all("does not register to the base plan" in w for w in whys), whys)
+
+    def test_the_model_says_in_one_sentence_that_the_floors_share_one_plan(self):
+        m = self.build()
+        self.assertEqual(m["typical"], ["Floors 2, 3 share one plan, A-T: it is drawn once and shown on each of them."])
+        self.assertEqual(M.summary({"filed": m}, "p1")["tracks"][0]["typical"], m["typical"])
+
+    def test_the_rows_are_counted_once_however_many_floors_they_stand_on(self):
+        m = self.build()
+        self.assertEqual(m["rows"]["areas"]["rows"], 2)
+        self.assertEqual(m["rows"]["areas"]["drawn"], 2)
+        self.assertEqual(m["rows"]["areas"]["refused"], 0)
+
+    def test_a_list_that_is_not_plain_floor_numbers_is_not_expanded(self):
+        self.assertEqual(M._levels_of({"record_type": "area", "sheet_title": "PROPOSED 1ST FLOOR PLAN",
+                                       "payload": {"typical_levels": ["B", "3"]}}), ["FLOOR_1"])
 
 
 async def _ok():

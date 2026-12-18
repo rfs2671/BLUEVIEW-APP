@@ -50,25 +50,32 @@ def _refused(pages):
             for p, why, role in D.pair_plan_sheets(pages)["refused"]}
 
 
-class AMechanicalPlanNumberedAnotherWayIsRefusedByName(unittest.TestCase):
+class AMechanicalPlanNumberedAnotherWayIsNeverSkipped(unittest.TestCase):
+    """Never silent: a mechanical plan the number cannot pair is either read by
+    its printed floor title (a set numbered outside M-1xx.yy: counted at
+    building scope, placement not proven) or refused by name."""
 
-    def test_m101_and_m1_01_and_unnumbered(self):
+    def test_m101_and_m1_01_and_unnumbered_are_read_by_their_floor_title(self):
         _present()
-        got = _refused([_page("M101", "FIRST FLOOR HVAC PLAN", i=1),
-                        _page("M1.01", "SECOND FLOOR MECHANICAL PLAN", i=2),
-                        _page(None, "ROOF HVAC PLAN", i=3)])
-        self.assertEqual(set(got), {("M101", D.ROLE_MECHANICAL), ("M1.01", D.ROLE_MECHANICAL),
-                                    (None, D.ROLE_MECHANICAL)})
-        self.assertIn("M101 (FIRST FLOOR HVAC PLAN) looks like a mechanical plan",
-                      got[("M101", D.ROLE_MECHANICAL)])
+        got = D.pair_plan_sheets([_page("M101", "FIRST FLOOR HVAC PLAN", i=1),
+                                  _page("M1.01", "SECOND FLOOR MECHANICAL PLAN", i=2),
+                                  _page(None, "ROOF HVAC PLAN", i=3)])
+        self.assertEqual(got["refused"], [])
+        self.assertEqual({p["page_id"] for p in got["unpaired_mech"]}, {"x1", "x2", "x3"})
+        self.assertTrue(all(p["generic_numbering"] for p in got["unpaired_mech"]))
+
+    def test_a_mechanical_plan_that_names_no_floor_is_refused_by_name(self):
+        _present()
+        got = _refused([_page("M101", "HVAC PLAN", i=1), _page(None, "MECHANICAL PLAN", i=3)])
+        self.assertEqual(set(got), {("M101", D.ROLE_MECHANICAL), (None, D.ROLE_MECHANICAL)})
+        self.assertIn("names no floor", got[("M101", D.ROLE_MECHANICAL)])
+
+    def test_a_set_with_an_m1xx_series_keeps_the_refusal_of_a_stray_sheet(self):
+        _present()
+        got = _refused([_page("M-101.00", "FIRST FLOOR HVAC PLAN", i=1),
+                        _page("M101", "SECOND FLOOR HVAC PLAN", i=2)])
+        self.assertIn(("M101", D.ROLE_MECHANICAL), got)
         self.assertIn("not in the plan series M-1xx.yy", got[("M101", D.ROLE_MECHANICAL)])
-
-    def test_an_unnumbered_hvac_plan_is_mechanical_not_architectural(self):
-        """It was refused as ARCHITECTURAL before, which a building total does
-        not wait for - though the sheet may carry every symbol on its level."""
-        _present()
-        self.assertEqual(set(_refused([_page(None, "ROOF HVAC PLAN")])),
-                         {(None, D.ROLE_MECHANICAL)})
 
 
 class WhatIsNotAMechanicalPlanStaysUnrefused(unittest.TestCase):
@@ -105,7 +112,7 @@ class ThePassWritesItAndTheBuildingWaitsForIt(unittest.TestCase):
                       "sheet_number": "M-200.00",
                       "columns": [{"header": "TAG", "role": "identifier"}],
                       "rows": [["EF-1"]]}]
-        pages = [_page("M101", "FIRST FLOOR HVAC PLAN", i=1)]
+        pages = [_page("M101", "HVAC PLAN", i=1)]          # names no floor: refused by name
         with patch("lib.plan_takeoff.run_takeoff") as takeoff:
             out = G.run_pass(pages, lambda p: Page(), schedules, [])
         takeoff.assert_not_called()

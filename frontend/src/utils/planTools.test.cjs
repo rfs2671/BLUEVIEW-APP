@@ -44,6 +44,10 @@ const m = M.normalizeModel(MODEL);
 ok(m.status === 'ready' && m.tracks.length === 2, 'a ready model has its tracks');
 ok(m.tracks[0].track === 'post_co' && m.tracks[1].track === 'filed', 'the latest drawings are listed first (they are the default)');
 ok(m.tracks[1].label === 'Drawings filed with the city' && m.tracks[0].label === 'Latest drawings (after changes)', 'each set is named in plain words');
+const nd = M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u', not_drawn: [{ kind: 'wall', what: 'Walls', why: 'no wall layers' }, { what: 'x' }], scale: 'Sizes follow the 3/16" scale.' }] });
+ok(nd.tracks[0].notDrawn.length === 1 && nd.tracks[0].notDrawn[0].what === 'Walls' && nd.tracks[0].scaleNote === 'Sizes follow the 3/16" scale.', 'what the model leaves out and the scale sentence come through, junk dropped');
+ok(M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u', typical: ['Floors 5, 6, 7 share one plan, A-105.00: it is drawn once and shown on each of them.', 3] }] }).tracks[0].typical.length === 1, 'the typical-floor sentences come through, junk dropped');
+ok(M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u' }] }).tracks[0].notDrawn.length === 0, 'an older answer leaves out nothing it did not say');
 ok(m.tracks[0].refused[0].why === 'no section printed' && m.tracks[0].heightsBasis === 'printed elevations',
   'refusals and the heights basis come through');
 const nr = M.normalizeModel({ status: 'not_ready', reason: 'plan reading has not run', tracks: [] });

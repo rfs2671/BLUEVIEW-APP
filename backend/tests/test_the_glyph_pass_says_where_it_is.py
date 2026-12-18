@@ -466,7 +466,8 @@ class TheStatusSaysHowTheLastPassEnded(_Route):
         self.assertIsNone(st["progress"])
         # a pass that started and never ended (its process died mid-pass)
         doc = self.db["plan_glyph_pass_runs"].docs[0]
-        doc.update(result="running", ended_at=None)
+        # (its last sign of life is old: a fresh heartbeat would mean another process still works on it)
+        doc.update(result="running", ended_at=None, started_at="2026-10-27T18:00:00+00:00", heartbeat_at=None)
         with patch.object(server, "db", self.db):
             st = _status()
         self.assertEqual(st["last_result"]["result"], "unknown")
@@ -549,7 +550,7 @@ class TheExistingStatusKeysAreUnchanged(unittest.TestCase):
         self.assertEqual({k: st[k] for k in OLD_KEYS},
                          {"running": False, "last_written_at": when, "rows": 3,
                           "set_health_items": 1, "reindex_in_flight": []})
-        self.assertEqual(set(st) - set(OLD_KEYS), {"progress", "last_result"})
+        self.assertEqual(set(st) - set(OLD_KEYS), {"progress", "last_result", "estimate"})
 
 
 if __name__ == "__main__":

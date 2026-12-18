@@ -49,9 +49,12 @@ def test_a_set_not_numbered_a1xx_reads_its_architectural_plans_alone():
     assert {p["printed_sheet_number"] for p in got["arch_only"]} == {"A-300.00"}
     assert [p["page_number"] for p in got["multi_level"]] == [10, 12]
     assert all(p["sheet_reading"]["why"] for p in got["arch_only"])
-    # the mechanical plan is still refused by name, and still blocks (role mechanical)
-    mech = [r for r in got["refused"] if r[2] == "mechanical"]
-    assert len(mech) == 1 and "M-300.00" in mech[0][1]
+    # the mechanical plan is read by its printed floor title (counted at building scope, never
+    # placed): it is handed on as unpaired, and the pass refuses it by name when it names several
+    # floors without ONE drawing titled for them all (plan_glyph_pass.resolve_arch_only)
+    assert [p["sheet_number"] for p in got["unpaired_mech"]] == ["M-300.00"]
+    assert got["unpaired_mech"][0]["generic_numbering"] is True
+    assert not [r for r in got["refused"] if r[2] == "mechanical"]
     # the structural, plumbing and elevation sheets are no architectural plan
     assert not any(r[0]["sheet_number"].startswith(("S-", "P-", "EL")) for r in got["refused"])
 
@@ -158,8 +161,11 @@ def test_a_set_whose_mechanical_plans_have_bare_level_titles_reads_its_architect
     assert "arch_only" in got                                  # the generic route, not the strict one
     assert [p["sheet_number"] for p in got["arch_only"]] == [f"A-10{k}.00" for k in (1, 2, 3, 4, 6)]
     assert [p["sheet_number"] for p in got["multi_level"]] == ["A-105.00"]
-    mech = [r for r in got["refused"] if r[2] == "mechanical"]
-    assert len(mech) == 6                                      # plans of a level only: not notes, details, risers, schedules
+    assert not [r for r in got["refused"] if r[2] == "mechanical"]
+    # the six mechanical plans are read by their floor title; not notes, details, risers or schedules
+    assert [p["sheet_number"] for p in got["unpaired_mech"]] == [f"M-30{k}.00" for k in range(6)]
+    assert [p["sheet_reading"]["levels"] for p in got["unpaired_mech"]] == \
+        [["1"], ["2"], ["3"], ["4"], ["5", "6", "7"], ["roof"]]
 
 
 def test_one_m1xx_sheet_keeps_the_strict_reading_even_with_bare_level_mechanical_titles():
