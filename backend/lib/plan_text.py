@@ -931,12 +931,42 @@ def title_region(layout: Dict[str, Any], cap: int = 3000) -> str:
     # holding its general notes says SHEET and DRAWING more often than the
     # title block does, and cites S-400/S-401 — scoring words first picked it.
     best, best_score = "", (-1, -1)
+    texts = []
     for bl in strips.values():
         text = "\n".join(b["text"] for b in bl)
+        texts.append((bl, text))
         score = (sum(1 for i in sheet_ids(text) if "." in i), len(_TITLE_WORDS.findall(text)))
         if bl and score > best_score:
             best, best_score = text, score
+    # A DRAWING LIST ON THE SAME PAGE OUTRANKS THE TITLE BLOCK BY COUNT. Sheet 1
+    # of a set often prints the whole list along an edge -- five to nine
+    # decimal ids -- while the real title block carries one. Counting ids
+    # picked the list, and the id printed just before a stray 'n OF m' in it
+    # (the NEXT sheet's) was filed as this sheet's number: M-100.00 as M-200.00.
+    # So when the winner is list-shaped (two or more distinct decimal ids), a
+    # strip that is title-block-shaped -- exactly one distinct decimal id and a
+    # printed 'DRAWING NO' / 'SHEET NO' / '... TITLE' caption -- and whose id
+    # IS one of the list's, is the page's own title block, and it wins. A list
+    # that does not name that id, a strip with no caption, and a title block
+    # with two ids all keep the scoring above.
+    win_ids = {i for i in sheet_ids(best) if "." in i}
+    if len(win_ids) >= 2:
+        own = []
+        for bl, text in texts:
+            if not bl or text is best:
+                continue
+            dec = {i for i in sheet_ids(text) if "." in i}
+            if len(dec) == 1 and dec <= win_ids and _TITLE_CAPTION.search(text):
+                own.append((len(_TITLE_WORDS.findall(text)), text, dec))
+        if own and len({next(iter(d)) for _, _, d in own}) == 1:
+            best = max(own, key=lambda o: o[0])[1]
     return best[:cap]
+
+
+# What a real title block prints beside its number. A drawing list prints ids
+# and names; only a title block captions the box the number sits in.
+_TITLE_CAPTION = re.compile(
+    r"\b(?:DRAWING|SHEET|DWG)\s*(?:NO|NUMBER|#)\b|\b(?:DRAWING|SHEET)\s+TITLE\b", re.I)
 
 
 # A SHEET'S PLACE IN ITS OWN SET, printed in the title block: '16 OF 31'.
