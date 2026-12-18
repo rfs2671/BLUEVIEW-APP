@@ -158,6 +158,13 @@ def glyph_rows(result: Dict[str, Any], *, mech: Dict[str, Any],
         # so no other row changes shape
         **({"typical_levels": list(arch["typical_levels"])}
            if arch and arch.get("typical_levels") else {}),
+        # a MECHANICAL plan read by its printed floor title in a set numbered
+        # outside M-1xx.yy (plan_sheet_roles.pair_generic): counted at building
+        # scope, and a typical one (one drawing titled for several floors) is
+        # counted for each floor it names - on those rows only
+        **({"typical_levels": list(mech["typical_levels"])}
+           if not arch and mech.get("typical_levels") else {}),
+        **({"generic_numbering": True} if mech.get("generic_numbering") else {}),
     }
     rows: List[Dict[str, Any]] = []
     for r in result.get("records") or []:

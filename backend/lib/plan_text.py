@@ -565,6 +565,154 @@ def page_dict_from_chars(chars: List[Dict[str, Any]]) -> Dict[str, Any]:
             "fractions_odd": folded_odd}
 
 
+# ── A SCHEDULE'S LAST ROW UNDER THE LAST RULED LINE ───────────────────────
+#
+# Baily's M-600.00 PTAC schedule prints four rows - PTAC-7 134, -9 8, -12 56,
+# -15 45 - and the finder returned three: the table's last ruled line is drawn
+# at y 310.12, the PTAC-15 label starts at y 310.07, and the row has no line
+# under it, so the finder ends the table above it. 45 units vanished with
+# nothing said. A row that follows the table's last line is added when its
+# first cell is an identifier of the same shape as the rows above it
+# (extend_open_bottom_rows), and an identifier the sheet prints in the
+# schedule's own region that is STILL not in the rows is stored on the table
+# (missing_row_ids -> set-health item schedule_identifier_not_in_rows).
+_ROW_ID = re.compile(r"^[A-Z]{1,6}-?\d{1,3}[A-Z]?(?:/[A-Z]{1,6}-?\d{1,3}[A-Z]?)?$")
+_ID_TOL = 3.0           # pt: a label this far above the last line still follows it
+_MAX_EXTRA_ROWS = 40
+
+
+def _first_cell_id(cell: Any) -> str:
+    t = re.sub(r"\s+", " ", str(cell or "")).strip().upper()
+    t = t.split(" ")[0] if t else ""
+    return t if _ROW_ID.match(t) else ""
+
+
+def _id_prefix(ident: str) -> str:
+    m = re.match(r"[A-Z]+", ident)
+    return m.group(0) if m else ""
+
+
+def extend_open_bottom_rows(page, table, rows: List[List[Any]], bbox: List[float],
+                            words: Optional[List[Dict[str, Any]]] = None
+                            ) -> Tuple[List[List[Any]], List[float], List[str]]:
+    """(rows, bbox, missing ids) for one pdfplumber table.
+
+    Rows the finder left under the table's last ruled line are read from the
+    last row's own column edges and appended, while the first cell is an
+    identifier whose letters match the identifiers above. Then every
+    identifier printed down the first column within three row-heights under
+    the table's top and bottom that is not in the rows is returned as missing
+    (it is stored on the schedule and named in set health). A table whose first
+    column holds fewer than two such identifiers is no schedule of identifiers
+    and is returned as it was."""
+    try:
+        trs = list(table.rows)
+        firsts = [str(r[0] or "").strip() for r in rows if r]
+        body_ids = [_first_cell_id(f) for f in firsts]
+        body_ids = [i for i in body_ids if i]
+        # a schedule of identifiers: most of what its first column prints IS one
+        # (a title row, a header and a few blanks are allowed, a prose table is not)
+        if len(body_ids) < 2 or not trs or len(body_ids) < 0.6 * len([f for f in firsts if f]):
+            return rows, bbox, []
+        last = trs[-1]
+        cells = list(last.cells)
+        xs = [c for c in cells if c]
+        if not xs:
+            return rows, bbox, []
+        col0 = next((c for c in cells if c), None)
+        cx0, cx1 = float(col0[0]), float(col0[2])
+        ncols = len(cells)
+        if rows and max(len(r) for r in rows) != ncols:
+            return rows, bbox, []
+        prefixes = {_id_prefix(i) for i in body_ids}
+        height = float(last.bbox[3]) - float(last.bbox[1])
+        if height <= 1:
+            return rows, bbox, []
+        if words is None:
+            words = page.extract_words()
+        out_rows, bottom = [list(r) for r in rows], float(bbox[3])
+        seen = set(body_ids)
+
+        def id_words(lo: float, hi: float) -> List[Dict[str, Any]]:
+            return sorted((w for w in words
+                           if cx0 - 2 <= float(w["x0"]) and float(w["x1"]) <= cx1 + 2
+                           and lo <= float(w["top"]) < hi and _first_cell_id(w["text"])
+                           and _id_prefix(_first_cell_id(w["text"])) in prefixes),
+                          key=lambda w: float(w["top"]))
+        for _ in range(_MAX_EXTRA_ROWS):
+            nxt = id_words(bottom - _ID_TOL, bottom + height * 0.9)
+            if not nxt:
+                break
+            top = float(nxt[0]["top"]) - 1.0
+            later = id_words(float(nxt[0]["top"]) + 2.0, float(nxt[0]["top"]) + height * 2.0)
+            end = min(float(later[0]["top"]) - 1.0, top + height * 1.6) if later else top + height
+            # the row ends where the next line of its first column starts: the
+            # NOTES heading under the table is not part of the last row
+            below = [float(w["top"]) for w in words
+                     if cx0 - 2 <= float(w["x0"]) and float(w["x1"]) <= cx1 + 2
+                     and float(w["top"]) >= float(nxt[0]["bottom"]) - 1.0
+                     and float(w["top"]) > float(nxt[0]["top"]) + 2.0]
+            if below:
+                end = min(end, min(below) - 1.0)
+            end = min(end, float(page.height))
+            row: List[Any] = []
+            for c in cells:
+                if not c:
+                    row.append(None)
+                    continue
+                try:
+                    txt = page.crop((float(c[0]), top, float(c[2]), end)).extract_text() or ""
+                except Exception:
+                    txt = ""
+                row.append(txt.strip())
+            if not _first_cell_id(row[0] if row else ""):
+                break
+            out_rows.append(row)
+            seen.add(_first_cell_id(row[0]))
+            bottom = end
+        # every identifier printed down the first column, from the table's top to
+        # three row heights past what was read, that no row holds
+        top0, lim = float(bbox[1]), bottom + height * 3.0
+        missing = []
+        for w in id_words(top0, lim):
+            ident = _first_cell_id(w["text"])
+            if ident not in seen and ident not in missing:
+                missing.append(ident)
+        return out_rows, [float(bbox[0]), float(bbox[1]), float(bbox[2]), bottom], missing
+    except Exception:
+        return rows, bbox, []
+
+
+def tables_of(page) -> List[Dict[str, Any]]:
+    """The tables pdfplumber finds on a page, each {"bbox", "rows"} - a
+    schedule's rows left under its last ruled line included, and
+    "missing_ids" when an identifier printed in its region is in no row."""
+    out: List[Dict[str, Any]] = []
+    words: Optional[List[Dict[str, Any]]] = None
+    found = list(page.find_tables())
+    for t in found:
+        rows, bbox = t.extract(), [float(x) for x in t.bbox]
+        if words is None:
+            try:
+                words = page.extract_words()
+            except Exception:
+                words = []
+        rows, bbox, missing = extend_open_bottom_rows(page, t, rows, bbox, words)
+        d = {"bbox": bbox, "rows": rows}
+        if missing:
+            d["missing_ids"] = missing
+        out.append(d)
+    # an identifier another table of the page holds is that table's row, not a
+    # row this one lost (two schedules stacked in one column)
+    held = {_first_cell_id(r[0]) for d in out for r in d["rows"] if r}
+    for d in out:
+        if d.get("missing_ids"):
+            d["missing_ids"] = [i for i in d["missing_ids"] if i not in held]
+            if not d["missing_ids"]:
+                del d["missing_ids"]
+    return out
+
+
 def page_layouts(pdf_bytes: bytes, *, pages: Optional[Iterable[int]] = None,
                  with_tables: bool = True) -> List[Optional[Dict[str, Any]]]:
     """One layout per page (1-based `pages` limits which are built; the rest
@@ -585,8 +733,7 @@ def page_layouts(pdf_bytes: bytes, *, pages: Optional[Iterable[int]] = None,
             tables: List[Dict[str, Any]] = []
             if with_tables:
                 try:
-                    for t in page.find_tables():
-                        tables.append({"bbox": [float(x) for x in t.bbox], "rows": t.extract()})
+                    tables = tables_of(page)
                 except Exception:
                     tables = []
             out.append(layout_from_dict(
@@ -798,8 +945,7 @@ def page_layout_at(pdf_path: str, page_number: int, with_tables: bool = True) ->
             blind: List[Dict[str, Any]] = []
             if with_tables:
                 try:
-                    for t in page.find_tables():
-                        tables.append({"bbox": [float(x) for x in t.bbox], "rows": t.extract()})
+                    tables = tables_of(page)
                 except Exception:
                     tables = []
                 try:
@@ -1717,7 +1863,9 @@ def schedules_from_tables(tables: List[Dict[str, Any]], width: float, height: fl
                     # WHERE ON THE SHEET. The finder already knows; it was
                     # discarded here, so an answer could name a schedule and
                     # not say where to look on a 36-inch drawing.
-                    "bbox": [float(v) for v in (t.get("bbox") or (0, 0, 0, 0))]})
+                    "bbox": [float(v) for v in (t.get("bbox") or (0, 0, 0, 0))],
+                    **({"missing_ids": [str(i) for i in t["missing_ids"]]}
+                       if t.get("missing_ids") else {})})
     return out[:12]
 
 

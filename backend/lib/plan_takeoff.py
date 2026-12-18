@@ -48,7 +48,7 @@ LABEL_SEARCH_IN = 90.0      # how far a tag may sit from its symbol
 SYMBOL_SPAN_IN = 60.0       # how far a symbol's own geometry may spread
 LABEL_MERGE_IN = 24.0       # two reads this close are one printed label
 
-def tag_only(text, tags, corr):
+def tag_only(text, tags, corr, exact_only=False):
     """Does this OCR line hold just a tag (plus its rating)?
 
     THE SAME TAG TEST AS labels_in (operator ruling 2026-09-21): a letter
@@ -68,13 +68,13 @@ def tag_only(text, tags, corr):
         tag, d = psym.snap(m.group(0), tags)
         if not tag:
             continue
-        if d == 0 or not corr or psym._printed_rating([text], corr) == tag:
+        if d == 0 or (not exact_only and (not corr or psym._printed_rating([text], corr) == tag)):
             ok.add(m.group(1))
     # labels_in's THIRD branch: a line that snaps to nothing but prints its
     # own (rating) naming one tag is that tag - `EF=2(100)`, `EF+1(50)` on
     # M-103.00, where `=`/`+` stand for the hyphen. Its letters count as the
     # tag's prefix if within one edit of it.
-    if corr:
+    if corr and not exact_only:
         rt = psym._printed_rating([text], corr)
         if rt:
             head = rt.upper().replace("-", "").rstrip("0123456789")
@@ -224,16 +224,16 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
     return out
 
 
-def located_labels(reads, tags, corroborations=None):
+def located_labels(reads, tags, corroborations=None, exact_only=False):
     """[(tag, x, y)]: the labels a mechanical sheet's sweep locates for one
     closed set. run_takeoff writes ONE RECORD PER LABEL, placed or not, so
     this is the sheet's symbol count before any architectural sheet is read
     - what each drawing track's rows are checked against (plan_glyph_pass,
     the two-track invariant)."""
     corr = dict(corroborations or {})
-    kept = [r[:3] for r in reads if tag_only(r[0], tags, corr)]
+    kept = [r[:3] for r in reads if tag_only(r[0], tags, corr, exact_only)]
     return psym.labels_in(kept, tags, merge_pt=_pts(LABEL_MERGE_IN),
-                          corroborations=corr)
+                          corroborations=corr, exact_only=exact_only)
 
 
 def label_boxes(reads, lx, ly):
@@ -413,7 +413,8 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
                 unit_tags: Sequence[str], widest_door_in: Optional[float],
                 force_geometry: bool = False, reads=None, space=None,
                 unplaced_reason: Optional[str] = None,
-                ink_below: Optional[int] = None) -> dict:
+                ink_below: Optional[int] = None,
+                exact_only: bool = False) -> dict:
     """The takeoff for one equipment type on one floor.
 
     `ink_below` (0-255): geometry drawn in a pen lighter than this is never
@@ -468,12 +469,12 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
 
     if reads is None:
         reads = sweep(mech_page, mech["segs"])
-    kept_boxed = [r for r in reads if tag_only(r[0], tags, corr)]
+    kept_boxed = [r for r in reads if tag_only(r[0], tags, corr, exact_only)]
     objects = symbol_objects(mech_page)
     if ink_below is not None:
         objects = [o for o in objects if not o.get("colour")
                    or sum(o["colour"][:3]) / 3.0 < ink_below]
-    labels = located_labels(reads, tags, corr)
+    labels = located_labels(reads, tags, corr, exact_only)
     recs = []
     for tag, lx, ly in sorted(labels, key=lambda l: (l[2], l[1])):
         # ONE CONNECTED OBJECT IN ONE DRAWING PASS, NEVER THE LABEL'S OWN
