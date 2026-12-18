@@ -331,6 +331,17 @@ MECH_COUNT_NOTE = ("count confirmed from tag symbols; placement not proven "
                    "(no verified scale and registration for this sheet)")
 
 
+#: A mechanical tag count the schedule's own QTY does not confirm: the plan's tag
+#: labels are read by OCR, a label it misses is never counted, so the true number
+#: may be higher (Baily: PTAC-7 reads 118 of the 135 printed).
+MECH_MINIMUM_CHECK = ("at least this many: tags the program could not read are not counted, "
+                      "and no schedule QTY confirms the number")
+
+
+def _mech_minimum(rows: Sequence[Dict[str, Any]], fam: S.GlyphFamily, tag: str, n: int) -> bool:
+    return bool(n) and bool(_mech_count_note(rows)) and S._qty_check(fam, [tag], n)[0] != "agrees"
+
+
 def _mech_count_note(rows: Sequence[Dict[str, Any]]) -> str:
     return MECH_COUNT_NOTE if rows and all(
         isinstance(r.get("payload"), dict) and r["payload"].get("generic_numbering") is True
@@ -426,11 +437,13 @@ class _Ctx(NamedTuple):
 
 
 def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
-         check, sentence, why, intent="count") -> None:
+         check, sentence, why, intent="count", minimum=None) -> None:
     sheets, src = _source(rows, ctx.sources)
-    minimum = bool(n) and _is_minimum(rows)
+    if minimum is None:
+        minimum = bool(n) and _is_minimum(rows)
     if minimum:
-        check = f"{check}; {MINIMUM_CHECK}" if check else MINIMUM_CHECK
+        mc = MINIMUM_CHECK if _is_minimum(rows) else MECH_MINIMUM_CHECK
+        check = f"{check}; {mc}" if check else mc
     if why is None:
         ok, bad = S.answer_is_grounded(sentence, ctx.records, intent=intent,
                                        sources=ctx.src_list)
@@ -528,8 +541,8 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                      _mech_count_note(rows_t) if n else "",
                      _building_typical_note(rows_t)) if x),
                  sentence=_sentence("", n, _thing(fam, tag, n, opening), phrase,
-                                    _is_minimum(rows_t)) if n else "",
-                 why=why)
+                                    _is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n)) if n else "",
+                 why=why, minimum=(bool(n) and (_is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n))))
 
 
 def _building_typical_note(rows: Sequence[Dict[str, Any]]) -> str:

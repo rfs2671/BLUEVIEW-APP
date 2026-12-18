@@ -153,7 +153,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
         return sweeps[k]
 
     def mech_count(mech_p, reads, name, fam):
-        n = len(located_labels(reads, fam["tags"], fam["corroborations"]))
+        n = len(located_labels(reads, fam["tags"], fam["corroborations"],
+                               bool(mech_p.get("generic_numbering"))))
         summary["mech_counts"][f"{mech_p.get('sheet_number')}|{name}"] = n
         return n
 
@@ -220,7 +221,11 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                 res = run_takeoff(None, mech_pg, fam["tags"], fam["corroborations"],
                                   [], door["inches"], reads=reads,
                                   unplaced_reason=f"refused: {why}: counted at "
-                                                  f"sheet scope, not placed")
+                                                  f"sheet scope, not placed",
+                                  # a sheet read by its floor title has nothing that
+                                  # corroborates a near-miss tag: only a tag that IS
+                                  # one of the schedule's counts
+                                  exact_only=bool(mech_p.get("generic_numbering")))
             except Exception as e:                  # one sheet never sinks the pass
                 log.exception("glyph pass %s failed: %r", key, e)
                 res = {"refused": f"takeoff failed: {type(e).__name__}"}

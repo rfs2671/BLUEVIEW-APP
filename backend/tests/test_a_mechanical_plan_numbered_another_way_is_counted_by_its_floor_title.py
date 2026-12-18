@@ -270,5 +270,82 @@ class TheSetHealthSaysHowItWasRead(unittest.TestCase):
         self.assertIn("has no architectural partner", item["detail"])
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# 4. A tag counts only when it IS the schedule's tag (CRITICAL: ED-1 was CD-1)
+# ══════════════════════════════════════════════════════════════════════════
+
+class OnlyATagThatIsTheSchedulesCounts(unittest.TestCase):
+    """Baily's ED-1 grilles print ONE letter from the schedule's CD-1; with no rating to
+    corroborate a near miss, all of them counted as CD-1 (206, for 17 printed). A plan that
+    prints ERF-1 is not proven to be the schedule's ERV-1 either."""
+    CLOSED = ["CD-1", "ED-1/RG-1"]
+
+    def test_the_old_reading_still_snaps_a_near_miss(self):
+        from lib import plan_symbols as psym
+        got = psym.labels_in([("ED-1", 10.0, 10.0)], self.CLOSED)
+        self.assertEqual([g[0] for g in got], ["CD-1"])            # unchanged for every other set
+
+    def test_exact_only_counts_the_tag_and_not_its_neighbour(self):
+        from lib import plan_symbols as psym
+        reads = [("ED-1", 10.0, 10.0), ("CD-1", 500.0, 500.0), ("ED-1 50", 900.0, 100.0),
+                 ("ERF-1", 100.0, 900.0)]
+        got = psym.labels_in(reads, self.CLOSED + ["ERV-1"], exact_only=True)
+        self.assertEqual([g[0] for g in got], ["CD-1"])
+
+    def test_the_sweep_and_the_takeoff_apply_it(self):
+        from lib import plan_takeoff as pt
+        reads = [("ED-1", 10.0, 10.0, (0, 0, 1, 1)), ("CD-1", 500.0, 500.0, (0, 0, 1, 1))]
+        self.assertEqual(len(pt.located_labels(reads, self.CLOSED, {})), 2)
+        self.assertEqual([t for t, _x, _y in pt.located_labels(reads, self.CLOSED, {}, True)], ["CD-1"])
+        self.assertTrue(pt.tag_only("ED-1", self.CLOSED, {}))
+        self.assertFalse(pt.tag_only("ED-1", self.CLOSED, {}, True))
+
+    def _asked(self, pages):
+        got = []
+        schedules = [{"name": "FAN SCHEDULE", "tier": "ocr_grid_cell", "sheet_number": "M-600.00",
+                      "columns": [{"header": "TAG", "role": "identifier"}], "rows": [["EF-1"]]}]
+
+        def fake_run(arch, mech, tags, corr, units, door, **kw):
+            got.append(kw.get("exact_only"))
+            return {"records": [], "method": None, "registration": {"usable": False, "sheet_scope": True},
+                    "total": 0}
+
+        class Pg:
+            directed_words = []
+            width, height, rotation, _box = 2592.0, 1728.0, 0, None
+            frame_refusal = None
+        with patch("lib.plan_takeoff.run_takeoff", side_effect=fake_run), \
+                patch("lib.plan_sheet.load_sheet", return_value={"segs": []}), \
+                patch("lib.plan_takeoff.sweep", return_value=[]):
+            GP.run_pass(pages, lambda p: Pg(), schedules, [])
+        return got
+
+    def test_the_pass_asks_for_it_on_a_floor_title_sheet(self):
+        self.assertEqual(self._asked([_pg("M-300.00", "MECHANICAL 1ST FLOOR", 3)]), [True])
+
+    def test_and_on_no_sheet_of_a_set_with_an_m1xx_series(self):
+        self.assertEqual(self._asked([_pg("M-106.00", "BULKHEAD HVAC PLANS", 9)]), [False])
+
+
+class ACountTheScheduleDoesNotConfirmIsAMinimum(unittest.TestCase):
+    """The labels are read by OCR and one it misses is never counted: PTAC-7 read 118 of 135
+    printed. A figure the schedule's QTY agrees with stands; any other says it is at least."""
+
+    def test_no_qty_means_at_least(self):
+        recs = _world(qty="")
+        t = TX.build(recs, [], {})
+        (b,) = [ln for ln in t.lines if ln.tag == "PTAC-7" and ln.scope == TX.BUILDING]
+        self.assertEqual(b.qty, 52)
+        self.assertIn("at least 52", b.sentence)
+        self.assertIn(TX.MECH_MINIMUM_CHECK, b.check)
+        self.assertTrue(S.answer_is_grounded(b.sentence, recs, intent="count")[0])
+
+    def test_a_qty_that_agrees_stands_as_a_plain_count(self):
+        recs = _world(qty="52")
+        (b,) = [ln for ln in TX.build(recs, [], {}).lines if ln.tag == "PTAC-7" and ln.scope == TX.BUILDING]
+        self.assertEqual(b.sentence, "There are 52 PTAC-7.")
+        self.assertNotIn("at least", b.check)
+
+
 if __name__ == "__main__":
     unittest.main()
