@@ -108,6 +108,10 @@ function cleanTracks(list) {
       refused: cleanReasons(t.refused),
       heightsBasis: typeof t.heights_basis === 'string' ? t.heights_basis : '',
       levels: cleanLevels(t.levels),
+      notDrawn: (Array.isArray(t.not_drawn) ? t.not_drawn : []).filter((n) => n && n.what && n.why)
+        .map((n) => ({ kind: String(n.kind || ''), what: String(n.what), why: String(n.why) })),
+      typical: (Array.isArray(t.typical) ? t.typical : []).filter((x) => typeof x === 'string' && x).map(String),
+      scaleNote: typeof t.scale === 'string' ? t.scale : '',
     });
   }
   // The latest drawings first: they are the ones shown unless somebody switches.
