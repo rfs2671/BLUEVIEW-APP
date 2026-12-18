@@ -882,10 +882,42 @@ def _light_fixture_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
                                 set_label, sheets, src, "", "", why))
 
 
+def _plumbing_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
+    """THE PLUMBING TRADE (lib.plan_plumbing_fixtures): fixtures, water heaters and roof drains counted
+    per floor from the plumbing plans' printed tags, each checked against a second source. A counted
+    row is one verified FLOOR line - its floor, its sheet, file and page, its set, and in `check` the
+    basis and the cross-check in plain words (which carries "placement not proven": a count of tags, not
+    a location). A refused row - a count no second source backs, a conflict, a set that prints no tag -
+    is a refused line whose reason names the mark and the numbers. Nothing is put to the chat gate:
+    the basis, plumbing_tag, is not a counting basis."""
+    from lib import plan_plumbing_fixtures as _ppf
+    for r in sorted(rows, key=lambda r: (str(r.get("track") or ""), str(r.get("mark") or ""),
+                                         str(r.get("level") or ""))):
+        if r.get("record_type") != _ppf.RECORD_TYPE or r.get("status") not in ("counted", "refused"):
+            continue
+        places = [p for p in (r.get("places") or []) if isinstance(p, dict)] or [r]
+        sheets, src = _source(places, ctx.sources)
+        fsrc = ctx.sources.get(str((places[0] or {}).get("file_id") or "")) or {}
+        t = r.get("track")
+        set_label = fsrc.get("set_name") or r.get("track_label") or (
+            S._FILED_LABEL if t in (None, S._FILED) else f"the {t} set")
+        item, mark = str(r.get("item") or "Plumbing"), str(r.get("mark") or "")
+        if r["status"] == "counted":
+            if not r.get("count"):
+                continue
+            ctx.out.append(Line(_ppf.TRADE, item, mark, FLOOR, str(r.get("level_name") or ""), float(r["count"]),
+                                "ea", set_label, sheets, src, str(r.get("check") or ""), ""))
+        else:
+            scope = FLOOR if r.get("scope") == "floor" else BUILDING
+            ctx.refused.append(Line(_ppf.TRADE, item, mark, scope, str(r.get("level_name") or ""), None, "ea",
+                                    set_label, sheets, src, "", "", str(r.get("refused") or "")))
+
+
 def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]] = (),
           sources: Optional[Dict[str, dict]] = None,
           legend_rows: Sequence[Dict[str, Any]] = (),
           light_rows: Sequence[Dict[str, Any]] = (),
+          plumbing_rows: Sequence[Dict[str, Any]] = (),
           wall_rows: Sequence[Dict[str, Any]] = (),
           stack_rows: Sequence[Dict[str, Any]] = (),
           structure_rows: Sequence[Dict[str, Any]] = (),
@@ -933,6 +965,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         _legend_lines(ctx, legend_rows)
     if light_rows:
         _light_fixture_lines(ctx, light_rows)
+    if plumbing_rows:
+        _plumbing_lines(ctx, plumbing_rows)
     trades = None
     if wall_rows or stack_rows or structure_rows:
         from lib import plan_takeoff_trades as _tt

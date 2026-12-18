@@ -30,6 +30,7 @@ TRADE_NAME = OrderedDict([
     ("Roof drains", "Roof drains"),
     ("Areas", "Room areas"),
     ("Walls", "Walls"),
+    ("Plumbing", "Plumbing"),
     ("Plumbing stacks", "Plumbing pipes (stacks)"),
     ("Structure", "Structure"),
 ])
@@ -177,6 +178,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     count say which floor. Every wording here is true of the line it is for; none says "a tag could not be read"
     of a sheet that holds three floors or of a mark no plan prints."""
     raw = str(reason or "")
+    if trade == "Plumbing":
+        return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
     m = re.search(r"\((DOOR|WINDOW) SCHEDULE\): in the schedule, but not counted - .*no plan prints it", raw)
     if m:
         noun = m.group(1).lower()
@@ -417,6 +420,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             _PERSON_SAYS.findall(str(getattr(ln, "check", "") or "")) + _COVERED_SAYS.findall(str(getattr(ln, "check", "") or "")))))
         if said:
             cav = "; ".join(x for x in [cav] + said if x)
+        if trade == "Plumbing":      # the basis and the cross-check, in the line's own words (lib.plan_plumbing_fixtures)
+            cav = "; ".join(dict.fromkeys(str(ln.check) for ln in lns if ln.check)) or cav
         if rl:
             # A TOTAL OVER A REFUSED PART IS A PARTIAL SUM: no number, and the floors named
             gone = sorted({k for r in rl for k in (floor_keys(r.level) if r.scope == "Floor" else [])}, key=_floor_order)

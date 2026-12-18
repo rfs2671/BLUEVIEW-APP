@@ -332,7 +332,7 @@ def _route(path, user_role="admin", stub=True):
         ctx = [patch.object(server, "db", T5._Db(T5.PROJECT)), patch.object(server, "_glyph_evidence", _glyphs),
                patch.object(server, "_area_evidence", _areas), patch.object(server, "_plan_file_sources", _sources),
                patch.object(server, "_legend_count_evidence", _none),
-               patch.object(server, "_light_fixture_evidence", _none),
+               patch.object(server, "_light_fixture_evidence", _none), patch.object(server, "_plumbing_evidence", _no_plumbing),
                patch.object(server, "_takeoff_pass_rows", _rows),
                patch.object(server, "_takeoff_settings_inputs", _settings),
                patch.object(server, "_review_queue_takeoff", _queue)]
@@ -580,3 +580,7 @@ def test_a_takeoff_where_everything_was_refused_says_nothing_checked():
     """Nothing placed, nothing checked: the card must not be able to say Ready."""
     empty = X.build([], [], {}, [], light_rows=[], wall_rows=[], stack_rows=[], structure_rows=[])
     assert PL.summary(PL.plain(empty, None))["checked"] == 0
+
+
+async def _no_plumbing(pid):
+    return []

@@ -331,6 +331,7 @@ def test_the_route_loads_the_three_collections_and_queues_none_of_their_refusals
                 patch.object(server, "_plan_file_sources", _sources), \
                 patch.object(server, "_legend_count_evidence", _none), \
                 patch.object(server, "_light_fixture_evidence", _none), \
+                patch.object(server, "_plumbing_evidence", _no_plumbing), \
                 patch.object(server, "_takeoff_pass_rows", _rows), \
                 patch.object(server, "_takeoff_settings_inputs", _settings_in), \
                 patch.object(server, "_review_queue_takeoff", _queue):
@@ -626,3 +627,7 @@ def test_a_door_at_a_runs_end_and_collinear_with_it_still_touches_it():
     w = wall("w1", "P2", 20.0)                        # x 100..460, y 100..116
     assert T._touches([470.0, 100.0, 495.0, 124.0], [100.0, 100.0, 460.0, 116.0], "h")
     assert not T._touches([470.0, 140.0, 495.0, 170.0], [100.0, 100.0, 460.0, 116.0], "h")   # beside, not on it
+
+
+async def _no_plumbing(pid):
+    return []

@@ -69305,6 +69305,18 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         except Exception as e:
             logger.exception("plan stacks %s failed: %r", pid, e)
             stacks = [_stacks.unavailable(e, datetime.now(timezone.utc))]
+        # PLUMBING FIXTURES, WATER HEATERS, ROOF DRAINS (lib.plan_plumbing_fixtures), while the
+        # PDFs are still here: the tags each plumbing plan prints, counted per drawing and per
+        # floor, each checked against a second source. Their own collection: search and the
+        # count gate never read them. A failure writes one marker row, never sinks the pass.
+        from lib import plan_plumbing_fixtures as _plumbing
+        try:
+            _t_plumbing = _time.monotonic()
+            plumbing = (await asyncio.to_thread(_plumbing.run_plumbing, by_track, open_page))["rows"]
+            logger.info("plan plumbing %s: %d rows in %.1fs", pid, len(plumbing), _time.monotonic() - _t_plumbing)
+        except Exception as e:
+            logger.exception("plan plumbing %s failed: %r", pid, e)
+            plumbing = [_plumbing.unavailable(e, datetime.now(timezone.utc))]
         # STRUCTURE (lane T3, lib.plan_structural; ruling 106, 2026-10-29),
         # while the PDFs are still here: every S-1xx framing plan's shear
         # walls, frames, posts, beams, joists and hold-down zones, paired to
@@ -69386,6 +69398,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["set_health"] = await _write_set_health(pid, health)
     summary["opening_schedules_read"] = await _write_opening_schedules(pid, schedules_read)
     summary["stacks_written"] = await _write_stack_rows(pid, stacks)
+    summary["plumbing_written"] = await _write_plumbing_rows(pid, plumbing)
     summary["areas_written"] = await _write_area_records(pid, areas)
     summary["walls_written"] = await _write_wall_records(pid, walls)
     summary["stairs_written"] = await _write_stair_records(pid, stairs_read)
@@ -70173,6 +70186,14 @@ async def _light_fixture_evidence(project_id: str) -> List[dict]:
                                      {"_id": 0, "created_at": 0}).to_list(5000)
 
 
+async def _plumbing_evidence(project_id: str) -> List[dict]:
+    """Every stored plumbing count of the project (lib.plan_plumbing_fixtures, its own
+    collection): fixtures per floor, water heaters, roof drains, and what the pass refused."""
+    from lib.plan_plumbing_fixtures import COLLECTION
+    return await db[COLLECTION].find({"project_id": str(project_id)},
+                                     {"_id": 0, "created_at": 0}).to_list(5000)
+
+
 async def _write_set_health(project_id: str, items: List[dict]) -> int:
     """Replace the project's set-health items with one pass's (own collection:
     they are no plan record, so search never returns them and the eval's
@@ -70196,6 +70217,21 @@ async def _write_stack_rows(project_id: str, rows: List[dict]) -> int:
     no plan record, so search never returns them). WHOLE-PROJECT REPLACE,
     because the pass is: the pairing and the tag reading are set-wide."""
     from lib.plan_stacks import COLLECTION
+    pid = str(project_id)
+    await db[COLLECTION].delete_many({"project_id": pid})
+    if not rows:
+        return 0
+    now = datetime.now(timezone.utc)
+    await db[COLLECTION].insert_many([dict(r, project_id=pid, created_at=now) for r in rows])
+    return len(rows)
+
+
+async def _write_plumbing_rows(project_id: str, rows: List[dict]) -> int:
+    """Replace the project's plumbing counts with one pass's (lib.plan_plumbing_fixtures.COLLECTION -
+    their own collection: no plan record, so search and the count gate never read them).
+    WHOLE-PROJECT REPLACE, because the pass reads every track's plans and the second sources
+    (architectural labels, risers, the water heater schedule) from the same set."""
+    from lib.plan_plumbing_fixtures import COLLECTION
     pid = str(project_id)
     await db[COLLECTION].delete_many({"project_id": pid})
     if not rows:
@@ -88501,6 +88537,7 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     areas = await _area_evidence(pid)
     legend = await _legend_count_evidence(pid)
     lights = await _light_fixture_evidence(pid)
+    plumbing = await _plumbing_evidence(pid)
     from lib import plan_takeoff_trades as _tt
     from lib.plan_walls import COLLECTION as _WALLS
     from lib.plan_stacks import COLLECTION as _STACKS
@@ -88515,9 +88552,11 @@ async def _takeoff_for(project_id: str, queue: bool = True):
         a = (r.get("payload") or {}).get("arch") if isinstance(r.get("payload"), dict) else None
         if isinstance(a, dict):
             fids.add(a.get("file_id"))
+    for r in plumbing:
+        fids.update(pl.get("file_id") for pl in (r.get("places") or []) if isinstance(pl, dict))
     sources = await _plan_file_sources(pid, fids)
     takeoff = await asyncio.to_thread(_tx.build, records, areas, sources, legend,
-                                      light_rows=lights, wall_rows=wall_rows,
+                                      light_rows=lights, plumbing_rows=plumbing, wall_rows=wall_rows,
                                       stack_rows=stack_rows, structure_rows=structure_rows,
                                       plan_settings=settings_in["plan_settings"],
                                       level_table_in=settings_in["level_table_in"],
@@ -88560,7 +88599,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
 
     plan_records (glyph rows, schedules, level marks)  count + newest created_at (rows are only deleted + inserted)
     plan_walls / plan_stacks / plan_structural          count + newest created_at (whole-project replace)
-    plan_areas / plan_legend_symbols / plan_light_fixtures / plan_set_health   same
+    plan_areas / plan_legend_symbols / plan_light_fixtures / plan_plumbing_counts / plan_set_health   same
     plan_opening_schedules (the schedules the pass read off sheets)            same
     document_page_index (live pages, superseded_by)     hash of each page's id, file, page, sheet, discipline,
                                                         floors, superseded_by, page_complete (updated in place)
@@ -88575,6 +88614,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     from lib.plan_areas import COLLECTION as AREAS
     from lib.plan_legend_symbols import COLLECTION as LEGEND
     from lib.plan_light_fixtures import COLLECTION as LIGHTS
+    from lib.plan_plumbing_fixtures import COLLECTION as PLUMBING
     from lib.plan_set_health import COLLECTION as HEALTH
     from lib.plan_stacks import COLLECTION as STACKS
     from lib.plan_structural import COLLECTION as STRUCT
@@ -88584,7 +88624,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     by_project = {"project_id": pid}
     from lib.plan_openings import SCHEDULE_COLLECTION as OPENING_SCHEDULES
     marks = {c: await _coll_mark(c, by_project)
-             for c in (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, HEALTH,
+             for c in (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, PLUMBING, HEALTH,
                        OPENING_SCHEDULES)}
     pages = await db.document_page_index.find(by_project, {
         "file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "floors": 1,
