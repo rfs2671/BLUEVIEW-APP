@@ -349,8 +349,20 @@ MECH_COUNT_NOTE = ("count confirmed from tag symbols; placement not proven "
 #: A mechanical tag count the schedule's own QTY does not confirm: the plan's tag
 #: labels are read by OCR, a label it misses is never counted, so the true number
 #: may be higher (Baily: PTAC-7 reads 118 of the 135 printed).
-MECH_MINIMUM_CHECK = ("at least this many: tags the program could not read are not counted, "
-                      "and no schedule QTY confirms the number")
+MECH_MINIMUM_CHECK = "at least this many: the schedule gives no number to check this count against"
+MECH_MINIMUM_SEE_PLAN = ("at least this many: the schedule only says to see the plans, so it gives no number "
+                         "to check this count against")
+MECH_MINIMUM_UNREADABLE = ("at least this many: the schedule's number for it could not be read, so this count "
+                           "cannot be checked")
+
+
+def _mech_minimum_check(fam: S.GlyphFamily, tag: str) -> str:
+    """WHY a symbol count the schedule does not confirm is still said to be a minimum: nothing was recorded
+    unread on it, so the reason is the missing number to check against, never "a tag could not be read"."""
+    if S._qty_check(fam, [tag], 0)[0] != "unreadable":
+        return MECH_MINIMUM_CHECK
+    cell = str((fam.qty or {}).get(tag) or "")
+    return MECH_MINIMUM_SEE_PLAN if re.search(r"\bSEE\b|\bPLANS?\b", cell, re.I) else MECH_MINIMUM_UNREADABLE
 
 
 def _mech_minimum(rows: Sequence[Dict[str, Any]], fam: S.GlyphFamily, tag: str, n: int) -> bool:
@@ -460,12 +472,12 @@ class _Ctx(NamedTuple):
 
 
 def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
-         check, sentence, why, intent="count", minimum=None) -> None:
+         check, sentence, why, intent="count", minimum=None, minimum_check="") -> None:
     sheets, src = _source(rows, ctx.sources)
     if minimum is None:
         minimum = bool(n) and _is_minimum(rows)
     if minimum:
-        mc = MINIMUM_CHECK if _is_minimum(rows) else MECH_MINIMUM_CHECK
+        mc = MINIMUM_CHECK if _is_minimum(rows) else (minimum_check or MECH_MINIMUM_CHECK)
         check = f"{check}; {mc}" if check else mc
     if why is None:
         ok, bad = S.answer_is_grounded(sentence, ctx.records, intent=intent,
@@ -566,7 +578,8 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                      _building_typical_note(rows_t), _person_note(rows_t)) if x),
                  sentence=_sentence("", n, _thing(fam, tag, n, opening), phrase,
                                     _is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n)) if n else "",
-                 why=why, minimum=(bool(n) and (_is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n))))
+                 why=why, minimum=(bool(n) and (_is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n))),
+                 minimum_check=_mech_minimum_check(fam, tag))
 
 
 def _building_typical_note(rows: Sequence[Dict[str, Any]]) -> str:

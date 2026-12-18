@@ -199,3 +199,34 @@ def test_every_left_out_equipment_line_names_the_equipment_by_its_printed_mark()
         "ERV-1, ERV-2: no symbol was found on the drawing": 2,
         "GX-1: the schedule only says the quantity is on the plans, and none was found there, so no number is given": 1,
         "MAKE-UP AIR UNIT SCHEDULE: the schedule has no item numbers, so items cannot be counted": 1}
+
+
+def _count_line(tag, check, minimum=True, qty=1):
+    return X.Line("Equipment", "FAN SCHEDULE", tag, "Building", "", qty, "ea", "the filed set", "M-305.00", "",
+                  check, "", "", minimum)
+
+
+def _row(lines, tag):
+    p = PL.plain(SimpleNamespace(lines=list(lines), refused=[], trades=None, height=None))
+    (r,) = [r for r in p.rows if tag in r.what]
+    return r
+
+
+def test_an_at_least_row_says_tags_could_not_be_read_only_when_a_tag_could_not_be_read():
+    ocr = _row([_count_line("CD-1", "count confirmed from tag symbols; " + X.MINIMUM_CHECK)], "CD-1")
+    assert ocr.checked_text == "At least this many - some tags on the drawing could not be read"
+    for chk, said in ((X.MECH_MINIMUM_CHECK, "the schedule gives no number to check this count against"),
+                      (X.MECH_MINIMUM_SEE_PLAN, "the schedule only says to see the plans, so it gives no number to "
+                                                "check this count against"),
+                      (X.MECH_MINIMUM_UNREADABLE, "the schedule's number for it could not be read, so this count "
+                                                  "cannot be checked")):
+        r = _row([_count_line("KX-1", "no schedule QTY; count confirmed from tag symbols; " + chk)], "KX-1")
+        assert r.checked_text == "At least this many - " + said, r.checked_text
+        assert "tags on the drawing could not be read" not in r.checked_text
+
+
+def test_the_reason_a_mechanical_count_is_a_minimum_follows_what_its_schedule_prints():
+    fam = lambda q: SimpleNamespace(qty=q)  # noqa: E731
+    assert X._mech_minimum_check(fam({}), "KX-1") == X.MECH_MINIMUM_CHECK
+    assert X._mech_minimum_check(fam({"GX-1": "SEE PLAN"}), "GX-1") == X.MECH_MINIMUM_SEE_PLAN
+    assert X._mech_minimum_check(fam({"GX-2": "?"}), "GX-2") == X.MECH_MINIMUM_UNREADABLE

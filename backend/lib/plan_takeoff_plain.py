@@ -91,11 +91,12 @@ class Item(NamedTuple):
     minimum: bool = False   # "at least": some tags on the drawing could not be read
     caveat: str = ""        # a checked number that still carries a plain warning
     not_counted: Tuple[str, ...] = ()   # floors the drawings refused for this item: "not counted", never a blank
+    minimum_why: str = ""   # why it is "at least", per row; "" falls back to AT_LEAST_WHY (tags could not be read)
 
     @property
     def checked_text(self) -> str:
         if self.minimum:
-            return AT_LEAST_WHY
+            return self.minimum_why or AT_LEAST_WHY
         if self.checked:
             return f"Yes - {self.caveat}" if self.caveat else "Yes"
         return self.why if self.why.startswith(("Not checked", "Not given", NOT_COUNTED)) else f"No - {self.why}"
@@ -363,6 +364,24 @@ def _mark_of(l) -> str:
     return re.split(r"\s+BASIS OF DESIGN", str(getattr(l, "item", "") or ""), flags=re.I)[0].strip()
 
 
+def _at_least_why(lns) -> str:
+    """The reason a row is "at least", chosen from what its own lines say. Only a row with a symbol count that
+    rests on OCR-read tags says tags could not be read; a count the schedule just does not confirm says so."""
+    checks = [str(getattr(ln, "check", "") or "") for ln in lns if getattr(ln, "minimum", False)]
+    if any("some tags on this floor could not be read" in c for c in checks):
+        return AT_LEAST_WHY
+    parts = []
+    for c in checks:
+        for marker, text in (("only says to see the plans", "the schedule only says to see the plans, so it gives no number to check this count against"),
+                             ("number for it could not be read", "the schedule's number for it could not be read, so this count cannot be checked"),
+                             ("gives no number to check", "the schedule gives no number to check this count against")):
+            if marker in c:
+                parts.append(text)
+                break
+    parts = list(dict.fromkeys(parts))
+    return "At least this many - " + "; ".join(parts) if parts else AT_LEAST_WHY
+
+
 def plain(takeoff, height: Optional[dict] = None) -> Plain:
     """One row per item for the whole building. An old line set for one item is its floor rows
     (summed) and, where the source states one, a building total: the two must agree, and
@@ -417,10 +436,12 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 rows.append(Item(sk, tname, name, None, _unit(unit), False, "Not checked – floors and total disagree"))
                 continue
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r(tot), _unit(unit), not mn, "",
-                             tuple((f, _r(v)) for f, v in floors.items()), minimum=mn, caveat=cav))
+                             tuple((f, _r(v)) for f, v in floors.items()), minimum=mn, caveat=cav,
+                             minimum_why=_at_least_why(lns) if mn else ""))
         else:
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r((building or 0.0) + other),
-                             _unit(unit), not mn, "", (), minimum=mn, caveat=cav))
+                             _unit(unit), not mn, "", (), minimum=mn, caveat=cav,
+                             minimum_why=_at_least_why(lns) if mn else ""))
     tr = takeoff.trades
     if tr is not None:
         wall: "OrderedDict[tuple, dict]" = OrderedDict()
