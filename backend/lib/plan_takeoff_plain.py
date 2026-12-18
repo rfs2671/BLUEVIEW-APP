@@ -69,6 +69,7 @@ FLOORS = ("1", "2", "3", "4", "Mezz", "Roof")      # the usual order; the column
 #: a count read from tag symbols on a plan that draws no door or window layers (lib.plan_takeoff_export.SYMBOL_COUNT_NOTE)
 PLACEMENT_CAVEAT = "count confirmed from tag symbols; placement not proven"
 _PERSON_SAYS = re.compile(r"counted by [^;:]+: confirmed by a person from the drawing(?: \(typical floor[^)]*\))?")
+_COVERED_SAYS = re.compile(r"door type \S+ from the drawing's own text \(covered on the printed sheet\); door confirmed by [^;:()]*[^;:() ]")
 NOT_COUNTED = "Not counted for the whole building"
 NOT_COUNTED_CELL = "not counted"
 
@@ -348,7 +349,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         mn = any(getattr(ln, "minimum", False) for ln in lns)
         cav = PLACEMENT_CAVEAT if any("placement not proven" in str(getattr(ln, "check", "") or "") for ln in lns) else ""
         # A COUNT A PERSON MADE FROM THE DRAWING says so, with who (lib.plan_spot_questions)
-        said = list(dict.fromkeys(m for ln in lns for m in _PERSON_SAYS.findall(str(getattr(ln, "check", "") or ""))))
+        said = list(dict.fromkeys(m for ln in lns for m in (
+            _PERSON_SAYS.findall(str(getattr(ln, "check", "") or "")) + _COVERED_SAYS.findall(str(getattr(ln, "check", "") or "")))))
         if said:
             cav = "; ".join(x for x in [cav] + said if x)
         if rl:

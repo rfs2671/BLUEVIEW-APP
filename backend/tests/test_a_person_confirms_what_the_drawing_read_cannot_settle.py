@@ -941,6 +941,75 @@ class EveryPlaceTheAppKnowsIsAQuestionNotAMarkOnThePicture(unittest.TestCase):
         self.assertNotIn("orange", self.Q.complete_text(g)["help"])
 
 
+class ATagCoveredByAnotherLabelIsAskedAsADoorNotAsAType(unittest.TestCase):
+    """Baily A-103 APT 3C: the S36 pill is under the BATHROOM label's white mask. Nobody can see an S36
+    there, so "Is this an S36 door?" invites a guess. What a person can see is a door swing."""
+
+    def setUp(self):
+        _present()
+        from lib import plan_spot_questions as Q
+        self.Q = Q
+
+    WORDS = [("S", 100, 100, 106, 112), ("36", 106, 100, 118, 112),           # the covered tag, text bbox 100..118
+             ("BATHROOM", 90, 98, 150, 114),                                   # the room label on top of it
+             ("S36", 400, 100, 430, 112)]                                      # a clear one, nothing over it
+
+    def test_a_tag_under_another_text_span_is_covered_and_names_the_label(self):
+        self.assertEqual(self.Q.cover_of(self.WORDS, [], "S36", 109.0, 106.0), "BATHROOM")
+
+    def test_a_clear_tag_is_not_covered(self):
+        self.assertIsNone(self.Q.cover_of(self.WORDS, [], "S36", 415.0, 106.0))
+
+    def test_a_slight_overlap_is_not_a_cover_and_a_filled_shape_alone_is_not_one_either(self):
+        words = [("S36", 400, 100, 430, 112), ("P2", 424, 100, 440, 112)]           # 20% of the tag: still readable
+        self.assertIsNone(self.Q.cover_of(words, [], "S36", 415.0, 106.0))
+        mask = {"rect": (385, 92, 450, 122), "filled": True, "colour": (255, 255, 255)}
+        self.assertIsNone(self.Q.cover_of([("S36", 400, 100, 430, 112)], [mask], "S36", 415.0, 106.0),
+                          "a white shape is also what a tag's own pill is: not proof of a cover")
+        self.assertEqual(self.Q.cover_of([("S36", 400, 100, 430, 112), ("2'-0\"", 405, 99, 428, 113)], [], "S36", 415.0, 106.0), "other text")
+
+    def _group(self):
+        live = _live(3, "F1", 15, 16)
+        live["other"] = [(1500.0, 900.0), (2200.0, 410.0)]
+        live["covers"] = [(1500.0, 900.0, "BATHROOM")]
+        return self.Q.build_group(PID, _health(3, "F1", 15, 16), _page(3), FAMILY, live, now=NOW, company_id=CID)
+
+    def test_the_covered_place_asks_is_there_a_door_and_the_visible_one_keeps_its_type_question(self):
+        g = self._group()
+        covered, clear = g["spots"][1], g["spots"][2]
+        self.assertEqual(self.Q.question_text(g, g["spots"][0])["question"], "Is this an F1 door?")
+        self.assertEqual(self.Q.question_text(g, clear)["question"], "Is this an F1 door?")
+        w = self.Q.question_text(g, covered)
+        self.assertEqual(w["question"], "Is there a door here?")
+        self.assertEqual((w["yes"], w["no"], w["not_sure"]), ("Yes, there is a door", "No door", "Not sure"))
+        self.assertIn('says "F 1" here', w["callout"])
+        self.assertIn("covered by the BATHROOM label", w["callout"])
+
+    def test_the_provenance_says_the_type_came_from_the_drawings_text_and_the_door_from_a_person(self):
+        g = _answer_all(self._group(), ["yes", "yes", "yes"])
+        self.assertIn("door type F1 from the drawing's own text (covered on the printed sheet); door confirmed by Maria Lopez", self.Q.provenance(g))
+        recs = self.Q.located_records(g)
+        covered = [r for r in recs if "covered on the printed sheet" in r["how"]]
+        self.assertEqual(len(covered), 1)
+        self.assertTrue(covered[0]["how"].startswith("door type F1 from the drawing's own text (covered on the printed sheet); door confirmed by Maria Lopez"))
+        other = [r for r in recs if r["count_basis"] == "person" and r not in covered]
+        self.assertTrue(all("confirmed by a person from the drawing" in r["how"] for r in other))
+
+    def test_the_crop_carries_the_quote_and_a_pointer(self):
+        from PIL import Image
+
+        class FakePage:
+            width, height = 2592.0, 1728.0
+
+            def render(self, clip, dpi):
+                return Image.new("RGB", (int((clip[2] - clip[0]) * dpi / 72), int((clip[3] - clip[1]) * dpi / 72)), (255, 255, 255))
+        g = self._group()
+        plain = Image.open(io.BytesIO(self.Q.render_crop(FakePage(), g, g["spots"][2]))).convert("RGB")
+        hid = Image.open(io.BytesIO(self.Q.render_crop(FakePage(), g, g["spots"][1]))).convert("RGB")
+        self.assertGreater(hid.height, plain.height, "a band with the drawing's words is added under the picture")
+        self.assertIn((185, 28, 28), {c for _n, c in hid.getcolors(maxcolors=1 << 20)}, "the pointer is drawn")
+
+
 class TheCropShowsTheExactSpot(unittest.TestCase):
 
     def test_the_crop_is_a_png_of_the_spot_with_the_tag_highlighted(self):

@@ -65,6 +65,8 @@ ok(!/\bsuper\b|\bcp\b/i.test(screen.replace(/\/\/.*$/gm, '')), 'the screen names
 const smoke = read('scripts/smoke-mount.cjs');
 ok(smoke.includes("'/projects/p1/plan-questions'") && smoke.includes('spot-questions'), 'the mount smoke executes the screen');
 
+ok(/q\.callout \? <Text/.test(screen), 'a place whose tag text is covered shows the drawing\'s own words beside the picture');
+
 // ── the list after an answer, zoom steps ─────────────────────────────────────
 const L = [{ group_id: 'g', kind: 'spot', answer: null }, { group_id: 'g', kind: 'spot', answer: 'yes' }, { group_id: 'g', kind: 'complete', answer: 'yes' }];
 ok(M.withAnswer(L, 0, 'yes', false)[0].answer === 'yes' && M.withAnswer(L, 0, 'yes', false)[2].answer === 'yes', 'an answer lands on its own question');

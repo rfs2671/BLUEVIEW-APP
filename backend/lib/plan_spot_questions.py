@@ -171,6 +171,46 @@ def uncounted_places(words: Sequence[Sequence[Any]], mark: str, read_boxes: Sequ
     return out
 
 
+COVER_FRACTION = 0.3      # share of the tag's box another text span must cover to count as "on top of it"
+
+
+def _overlap(a: Sequence[float], b: Sequence[float]) -> float:
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+def cover_of(words: Sequence[Sequence[Any]], drawings: Sequence[Dict[str, Any]], mark: str,
+             x: float, y: float) -> Optional[str]:
+    """What hides the printed tag `mark` at (x, y), or None when it is in the clear. The tag's text box is
+    covered when ANOTHER text span overlaps at least COVER_FRACTION of it (a room label, a dimension string).
+    A white filled shape alone is NOT taken as a cover: the tag's own pill is one, and the file does not say
+    which of two paths was painted on top, so a shape could not be told from the tag's outline (a visible
+    G2 pill was flagged by it on Baily). The answer is the covering label's own text ("BATHROOM"), or
+    "other text" for a dimension string. A tag that is covered cannot be read off the picture by
+    a person: the question asked about it is "is there a door here?", not "is this an S36?"."""
+    letters = mark.rstrip("0123456789")
+    digits = mark[len(letters):]
+    parts = {mark, letters, digits} - {""}
+    own = [w for w in words if w[0] in parts and abs((w[1] + w[3]) / 2 - x) < 16 and abs((w[2] + w[4]) / 2 - y) < 16]
+    if own:
+        box = (min(w[1] for w in own), min(w[2] for w in own), max(w[3] for w in own), max(w[4] for w in own))
+    else:
+        box = (x - 12.0, y - 6.0, x + 12.0, y + 6.0)
+    area = max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
+    over = []
+    for w in words:
+        if w in own or w[0] in parts:
+            continue
+        a = _overlap(box, (w[1], w[2], w[3], w[4]))
+        if a / area >= COVER_FRACTION:
+            over.append((a, str(w[0])))
+    if over:
+        named = [t for _a, t in sorted(over, reverse=True) if re.search(r"[A-Za-z]{4,}", t)]
+        return named[0] if named else "other text"
+    return None
+
+
 def noun(family: Any) -> str:
     f = str(family or "").upper()
     return "door" if "DOOR" in f else "window" if "WINDOW" in f else "item"
@@ -201,8 +241,13 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
     # mark for a person to notice. They are asked after the pass's own places.
     extra = [{"id": spot_id(gid, x, y), "x": round(float(x), 2), "y": round(float(y), 2),
               "answer": None, "extra": True} for x, y in live.get("other") or []]
+    covers = [(float(c[0]), float(c[1]), str(c[2])) for c in live.get("covers") or []]
     n_unseated = len(spots)
     spots = spots + [e for e in extra if all(e["id"] != t["id"] for t in spots)]
+    for sp in spots:
+        for cx, cy, cover in covers:
+            if abs(cx - sp["x"]) < 6 and abs(cy - sp["y"]) < 6:
+                sp["hidden_by"] = cover
     doc: Dict[str, Any] = {
         "_id": gid, "project_id": str(project_id), "company_id": company_id, "kind": KIND,
         "track": track, "sheet_number": sheet, "sheet_title": page.get("sheet_title"),
@@ -319,6 +364,16 @@ def provenance(group: Dict[str, Any]) -> str:
     lv = [str(x) for x in group.get("typical_levels") or []]
     if len(lv) > 1:
         out += " (" + TYPICAL_SAYS.format(floors=", ".join(lv)) + ")"
+    cov = [sp for sp in group.get("spots") or [] if sp.get("answer") == YES and sp.get("hidden_by")]
+    if cov:
+        names = []
+        for sp in cov:
+            p = ", ".join(x for x in (str(sp.get("answered_by_name") or "a team member"),
+                                      role_name(sp.get("answered_by_role")), when(sp.get("answered_at"))) if x)
+            if p not in names:
+                names.append(p)
+        out += (f"; door type {group['tag']} from the drawing's own text (covered on the printed sheet); "
+                f"door confirmed by {' and '.join(names)}")
     return out
 
 
@@ -397,10 +452,34 @@ def article(tag: str) -> str:
     return "an" if str(tag or "")[:1].upper() in "AEFHILMNORSX" else "a"
 
 
-def question_text(group: Dict[str, Any]) -> Dict[str, str]:
+def callout_text(group: Dict[str, Any], spot: Dict[str, Any]) -> str:
+    """For a place where the tag's text is covered: the drawing's own words, quoted, and what covers them."""
+    tag = group["tag"]
+    letters = tag.rstrip("0123456789")
+    spaced = f"{letters} {tag[len(letters):]}" if letters and tag[len(letters):] else tag
+    cover = str(spot.get("hidden_by") or "")
+    by = ("another label printed on top of it" if cover == "another label"
+          else "other text printed on top of it" if cover == "other text" else f"the {cover} label printed on top of it")
+    return f"The drawing's own text says \"{spaced}\" here, but it is covered by {by}."
+
+
+def question_text(group: Dict[str, Any], spot: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     """The words on the screen. One plain question; the buttons say what each
-    answer does."""
+    answer does. A place where the tag's own text is covered is asked as "is there a door here?"."""
     tag, n = group["tag"], group.get("noun") or "item"
+    if spot and spot.get("hidden_by"):
+        lv = [str(x) for x in group.get("typical_levels") or []]
+        typ = (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
+               if len(lv) > 1 else "")
+        where = floor_name(group.get("sheet_title"), group.get("sheet_number"))
+        return {
+            "question": f"Is there {article(n)} {n} here?",
+            "where": f"{where} (sheet {group.get('sheet_number')})",
+            "callout": callout_text(group, spot),
+            "help": (f"The yellow box is where the drawing prints {tag}. Look at the yellow box and the wall "
+                     f"around it: is there {article(n)} {n} here (a {n} swing or an opening in the wall)?{typ}"),
+            "yes": f"Yes, there is {article(n)} {n}", "no": f"No {n}", "not_sure": "Not sure",
+        }
     where = floor_name(group.get("sheet_title"), group.get("sheet_number"))
     lv = [str(x) for x in group.get("typical_levels") or []]
     typ = (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
@@ -537,13 +616,15 @@ def located_records(group: Dict[str, Any]) -> List[Dict[str, Any]]:
         who_s = "; ".join(f"{n}, {r}, {d}" for n, r, d in [(
             str(s.get("answered_by_name") or "a team member"), role_name(s.get("answered_by_role")),
             when(s.get("answered_at")))])
+        said = (f"door type {tag} from the drawing's own text (covered on the printed sheet); "
+                f"door confirmed by {who_s}") if s.get("hidden_by") else f"counted by {who_s}: {PERSON_SAYS}"
         recs.append({
             "label_at": (s["x"], s["y"]), "label_box": box, "label_text": tag,
             "symbol_at": None, "symbol_bbox": None, "at_arch": None,
             "tag": tag, "unit": None, "glyph_status": ptal.RESOLVED, "placement": "refused",
             "count_confirmed": True, "count_basis": PERSON_BASIS,
-            "how": f"counted by {who_s}: {PERSON_SAYS}",
-            "reason": f"refused: no membership map; counted by {who_s}: {PERSON_SAYS}",
+            "how": said,
+            "reason": f"refused: no membership map; {said}",
             "_person": {"by": s.get("answered_by_name"), "role": role_name(s.get("answered_by_role")),
                         "at": when(s.get("answered_at")), "spot": s["id"], "provenance": who,
                         "floor": floor}})
@@ -669,9 +750,62 @@ def render_crop(page: Any, group: Dict[str, Any], spot: Dict[str, Any], *, width
     sx, sy = spot["x"], spot["y"]
     rect((sx - 17, sy - 10, sx + 17, sy + 10), (250, 204, 21), 6)
     rect((sx - 21, sy - 14, sx + 21, sy + 14), (120, 53, 15), 2)
+    if spot.get("hidden_by"):
+        img = _with_callout(img, callout_text(group, spot), ((sx - clip[0]) * k, (sy - clip[1]) * k))
     buf = BytesIO()
     img.save(buf, "PNG", optimize=True)
     return buf.getvalue()
+
+
+def _font(size: int) -> Any:
+    from PIL import ImageFont
+    for name in ("arialbd.ttf", "arial.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except Exception:
+            continue
+    try:
+        return ImageFont.load_default(size)
+    except Exception:
+        return ImageFont.load_default()
+
+
+def _with_callout(img: Any, text: str, at: Tuple[float, float]) -> Any:
+    """The crop with a band under it that quotes the drawing's own text, and a thick pointer from the
+    band to the yellow box. The words are in the picture so they survive a zoom, a screenshot or a print."""
+    from PIL import Image, ImageDraw
+    W, H = img.size
+    size = max(22, W // 30)
+    font = _font(size)
+    probe = ImageDraw.Draw(img)
+    lines: List[str] = []
+    cur = ""
+    for word in text.split():
+        t = (cur + " " + word).strip()
+        if probe.textlength(t, font=font) <= W - 2 * size:
+            cur = t
+        else:
+            lines.append(cur)
+            cur = word
+    lines.append(cur)
+    band = int(size * 1.4 * len(lines) + size * 1.6)
+    out = Image.new("RGB", (W, H + band), (255, 247, 205))
+    out.paste(img, (0, 0))
+    d = ImageDraw.Draw(out)
+    y = H + int(size * 0.8)
+    for ln in lines:
+        d.text((size, y), ln, fill=(60, 30, 5), font=font)
+        y += int(size * 1.4)
+    d.line((0, H, W, H), fill=(120, 53, 15), width=4)
+    # the pointer: from the band up to the box, ending in an arrow head under the box
+    sx, sy = at
+    tip = (sx, sy + size * 0.9)
+    base = (min(max(sx, size * 2), W - size * 2), H)
+    d.line((base, tip), fill=(185, 28, 28), width=max(5, size // 5))
+    ax, ay = tip
+    d.polygon([(ax, ay - size * 0.1), (ax - size * 0.5, ay + size * 0.8), (ax + size * 0.5, ay + size * 0.8)],
+              fill=(185, 28, 28))
+    return out
 
 
 def render_floor(page: Any, group: Dict[str, Any], *, width_px: int = 3200) -> bytes:

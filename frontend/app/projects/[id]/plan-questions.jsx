@@ -227,6 +227,7 @@ export default function PlanQuestionsScreen() {
       </GlassCard>
       <Text style={[styles.question, text]}>{q.question}</Text>
       <Text style={[styles.where, sub]}>{q.where}</Text>
+      {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
       <Text style={[styles.body2, sub]}>{q.help}</Text>
       <View style={styles.buttons}>
         <PlanButton big variant="primary" title={q.buttons.yes} busy={saving} onPress={() => answer('yes')} />
@@ -262,6 +263,7 @@ const styles = StyleSheet.create({
   question: { fontSize: 32, lineHeight: 38, fontWeight: '800', letterSpacing: -0.5, marginTop: spacing.sm },
   where: { fontSize: 20, lineHeight: 26, fontWeight: '600', marginBottom: spacing.sm },
   body2: { fontSize: 18, lineHeight: 26 },
+  callout: { fontWeight: '700', marginBottom: 6 },
   small: { fontSize: 16, lineHeight: 24 },
   label: { fontSize: 18, fontWeight: '700' },
   buttons: { gap: spacing.sm, marginVertical: spacing.md },

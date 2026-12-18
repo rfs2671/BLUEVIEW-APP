@@ -88118,6 +88118,11 @@ async def _spot_pdf(files: Dict[str, dict], file_id: str, file_hash: Any) -> str
     return path
 
 
+def psq_cover(*a, **k):
+    from lib import plan_spot_questions as _psq
+    return _psq.cover_of(*a, **k)
+
+
 def psq_uncounted(*a, **k):
     from lib import plan_spot_questions as _psq
     return _psq.uncounted_places(*a, **k)
@@ -88138,9 +88143,13 @@ def _spot_read_page(path: str, page_number: int, tags: List[str]) -> Dict[str, d
         out: Dict[str, dict] = {}
         for t in tags:
             read = [s for s in got["symbols"] if s["text"] == t and not s.get("table") and not s.get("grid")]
+            other = psq_uncounted(words or [], t, [s["box"] for s in read], miss.get(t, []),
+                                  pair_pt=getattr(pts, "PAIR_PT", 12.0))
+            places = list(miss.get(t, [])) + list(other)
             out[t] = {"read": read, "unseated": miss.get(t, []),
-                      "other": psq_uncounted(words or [], t, [s["box"] for s in read], miss.get(t, []),
-                                             pair_pt=getattr(pts, "PAIR_PT", 12.0))}
+                      "covers": [(x, y, c) for x, y in places
+                                 for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],
+                      "other": other}
         return out
     finally:
         try:
@@ -88265,15 +88274,16 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     for gid in [g["group"]["_id"] for g in ranked["ordered"] if g["group"]["_id"] in batch]:
         info = by_id[gid]
         g = info["group"]
-        words = psq.question_text(g)
         what = (f"the {psq.floor_name(g.get('sheet_title'), g.get('sheet_number'))} count of {g['tag']}")
         if info["finishes_building"]:
             what += f" and the whole-building total of {g['tag']}"
         for s in g["spots"]:
+            words = psq.question_text(g, s)
             questions.append({
                 "kind": "spot", "group_id": gid, "spot_id": s["id"], "tag": g["tag"], "sheet": g.get("sheet_number"),
                 "floor": psq.floor_name(g.get("sheet_title"), g.get("sheet_number")),
                 "question": words["question"], "where": words["where"], "help": words["help"],
+                "callout": words.get("callout") or "", "hidden": bool(s.get("hidden_by")),
                 "buttons": {"yes": words["yes"], "no": words["no"], "not_sure": words["not_sure"]},
                 "answer": s.get("answer"),
                 "finishes": f"Answering these finishes {what}.",
