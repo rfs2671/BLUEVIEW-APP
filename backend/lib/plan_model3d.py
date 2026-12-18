@@ -666,7 +666,10 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                            "rows": {}, "heights_basis": "", "glb": None, "levels": {},
                            "registrations": [],
                            "stairs": {"candidates": 0, "shafts": 0, "refused": 0, "tread_nodes": 0}}
-    walls = [r for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall"]
+    # a wall read from a layerless drawing whose rooms did not prove it is a length nobody
+    # can stand behind: it is not modelled (plan_walls_unlayered, status "unproven")
+    walls = [r for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall"
+             and r.get("status") != "unproven"]
     structure = [r for r in structure_rows if r.get("record_type") == "structure"]
     stacks = [r for r in stack_rows if r.get("record_type") == "stack"]
     areas = [r for r in area_rows if r.get("record_type") == "area"]

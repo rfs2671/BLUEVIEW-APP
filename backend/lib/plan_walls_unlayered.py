@@ -1,0 +1,703 @@
+"""Wall faces on a drawing set that carries NO layers (Baily 3846, Legion 109).
+
+lib.plan_walls reads walls from the CAD wall layer. A PDF printed without
+layers has none, so every wall record is refused ("no wall layer on this
+sheet"). This module is the other source: the same two-face model, read from
+what the sheet DRAWS.
+
+  A WALL IS TWO BLACK FACE LINES WITH A FILL BETWEEN THEM. On these sets the
+  fill is a pale tan (a solid fill on Baily, an image on Legion: so it is read
+  from the RENDERED sheet, never from a path's fill) or, for concrete, a grey
+  stipple of tiny marks. A pair of black lines a legend thickness apart with
+  NO fill between them is a text underline, a counter, a dimension - not a
+  wall, and is dropped.
+
+  ONLY A LEGEND THICKNESS. A band is kept when its drawn thickness is within
+  THICK_SNAP_IN of a thickness the sheet's legend (or the set's wall-type
+  table) prints. Everything else is listed as refused, with its length.
+
+  THE TAG IS A DIAMOND. The words inside four diagonal strokes on any layer
+  (there are none) that spell a wall type - W-1, P1A, S-1 - and the leader
+  the diamond draws, if it draws one.
+
+  PROOF BY ROOMS. A floor's walls are accepted only where the rooms they
+  enclose match the areas the sheet prints (plan_walls_oracle). A wall no
+  matched room closes against is refused, never counted.
+
+Pure of the database and of R2. Nothing here writes.
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter, defaultdict
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+#: A drawn wall thickness is a legend thickness when within this many inches
+#: (Baily draws the 4" partition 4.0", the 6" 6.0", the 12" 12.0": measured
+#: spread under a quarter inch).
+THICK_SNAP_IN = 0.75
+#: with no legend on the sheet, the thicknesses a wall may be (inches, half-inch steps)
+DRAWN_RANGE_IN = (3.0, 14.0)
+#: Pixels per point of the rendered evidence raster.
+PPP = 2.0
+#: A face line must have fill on one side along at least this share of it.
+FACE_FILL_SHARE = 0.5
+#: A band is a wall when at least this share of its interior is fill.
+BAND_FILL_SHARE = 0.6
+#: How far either side of a face line fill is looked for (points).
+FILL_REACH_PT = 1.4
+#: Shortest face (inches of real wall) read at all.
+MIN_FACE_IN = 2.0
+#: A line is "black" when no channel is above this.
+DARK = 70
+
+WALL_TAG = re.compile(r"^(?:[WPSC]|CMU|FW)-?\d{1,2}[A-Z]?$")
+
+
+def is_wall_tag(text: str) -> bool:
+    return bool(WALL_TAG.match(re.sub(r"\s+", "", text.upper())))
+
+
+def norm_tag(text: str) -> str:
+    """W-1 and W1 are one type."""
+    t = re.sub(r"\s+", "", text.upper())
+    return re.sub(r"^([A-Z]+)-(\d)", r"\1\2", t)
+
+
+# ── the rendered evidence ──────────────────────────────────────────────────
+
+class Evidence:
+    """Fill classes of one drawing, rasterised at PPP pixels per point.
+    tan: the pale wall fill. dots: grey stipple (vector marks, dilated)."""
+
+    def __init__(self, bbox, tan, dots):
+        self.x0, self.y0 = float(bbox[0]), float(bbox[1])
+        self.tan, self.dots = tan, dots
+        self.fill = tan | dots
+
+    def _ix(self, x, y):
+        return ((np.asarray(y) - self.y0) * PPP).astype(int), ((np.asarray(x) - self.x0) * PPP).astype(int)
+
+    def share(self, name: str, x, y) -> np.ndarray:
+        """The mask `name` at points (x, y), False off the raster."""
+        m = getattr(self, name)
+        r, c = self._ix(x, y)
+        ok = (r >= 0) & (r < m.shape[0]) & (c >= 0) & (c < m.shape[1])
+        out = np.zeros(np.shape(r), bool)
+        out[ok] = m[r[ok], c[ok]]
+        return out
+
+    def rect_share(self, name: str, rect) -> float:
+        m = getattr(self, name)
+        x0, y0, x1, y1 = rect
+        r0, c0 = int((y0 - self.y0) * PPP), int((x0 - self.x0) * PPP)
+        r1, c1 = int(math.ceil((y1 - self.y0) * PPP)), int(math.ceil((x1 - self.x0) * PPP))
+        r0, c0 = max(r0, 0), max(c0, 0)
+        sub = m[r0:max(r1, r0 + 1), c0:max(c1, c0 + 1)]
+        return float(sub.mean()) if sub.size else 0.0
+
+
+INSET_PT = 0.8
+
+
+def inner(rect, axis: str, inset: float = INSET_PT):
+    """The band's interior: inset across the wall by the face lines' own width."""
+    x0, y0, x1, y1 = rect
+    if axis == "h":
+        y0, y1 = y0 + inset, y1 - inset
+    else:
+        x0, x1 = x0 + inset, x1 - inset
+    return (x0, y0, x1, y1) if x1 > x0 and y1 > y0 else (rect[0], rect[1], rect[2] + 0.01, rect[3] + 0.01)
+
+
+def _is_tan(a: np.ndarray) -> np.ndarray:
+    r, g, b = a[..., 0].astype(int), a[..., 1].astype(int), a[..., 2].astype(int)
+    return (r >= 225) & (g >= 212) & (b >= 140) & (b <= 232) & (r - b >= 22) & (r - g <= 28) & (g - b >= 8)
+
+
+def read_evidence(page, bbox: Sequence[float]) -> Evidence:
+    """Render `bbox` (display points) at PPP and classify its fills."""
+    from PIL import Image, ImageDraw
+    x0, y0, x1, y1 = bbox
+    x0, y0 = max(x0, 0.0), max(y0, 0.0)
+    x1, y1 = min(x1, page.width), min(y1, page.height)
+    im = page.render((x0, y0, x1, y1), 72.0 * PPP)
+    tan = _is_tan(np.asarray(im))
+    mask = Image.new("L", im.size, 0)
+    dr = ImageDraw.Draw(mask)
+    for d in page.drawings:
+        if d.get("colour") not in ((76, 76, 76), (161, 161, 161)):
+            continue
+        a, b, c, e = d["rect"]
+        if c - a < 4 and e - b < 4 and a >= x0 - 2 and c <= x1 + 2 and b >= y0 - 2 and e <= y1 + 2:
+            dr.rectangle([(a - x0) * PPP - 2, (b - y0) * PPP - 2, (c - x0) * PPP + 2, (e - y0) * PPP + 2], fill=255)
+    dots = np.asarray(mask) > 0
+    if dots.any():
+        from scipy import ndimage
+        dots = ndimage.binary_closing(dots, iterations=2)     # a stippled block is one body, not a scatter
+    return Evidence((x0, y0), tan, dots)
+
+
+# ── faces ──────────────────────────────────────────────────────────────────
+
+def pen_width(page, bbox: Sequence[float]) -> float:
+    """The sheet's wall-face pen, in points: the median width of the black
+    strokes at least 0.3pt wide inside `bbox` (Baily draws a partition's faces 0.43pt,
+    an exterior wall's 0.79pt); 0 when there are none."""
+    ws = [d["width"] for d in page.drawings
+          if d.get("width") and d["width"] >= 0.3 and not d.get("filled") and d.get("colour")
+          and max(d["colour"]) <= DARK and bbox[0] <= (d["rect"][0] + d["rect"][2]) / 2 <= bbox[2]
+          and bbox[1] <= (d["rect"][1] + d["rect"][3]) / 2 <= bbox[3]]
+    return float(np.median(ws)) if ws else 0.0
+
+
+def image_cover(page, bbox: Sequence[float]) -> float:
+    """The share of `bbox` (display points) that image objects cover. A plan
+    exported as a raster (Legion's A-300: 24 tiles under the vector notes) has
+    its walls in pixels, not in strokes."""
+    import ctypes
+    import pypdfium2.raw as R
+    from lib.plan_page import PDFIUM_LOCK
+    x0, y0, x1, y1 = bbox
+    area = max((x1 - x0) * (y1 - y0), 1e-6)
+    got = 0.0
+    with PDFIUM_LOCK:
+        pg = page._pg.raw
+        for i in range(R.FPDFPage_CountObjects(pg)):
+            o = R.FPDFPage_GetObject(pg, i)
+            if R.FPDFPageObj_GetType(o) != R.FPDF_PAGEOBJ_IMAGE:
+                continue
+            l, b, r, t = (ctypes.c_float() for _ in range(4))
+            if not R.FPDFPageObj_GetBounds(o, l, b, r, t):
+                continue
+            (ax, ay), (bx, by) = page._to_display(l.value, b.value), page._to_display(r.value, t.value)
+            ix = max(0.0, min(max(ax, bx), x1) - max(min(ax, bx), x0))
+            iy = max(0.0, min(max(ay, by), y1) - max(min(ay, by), y0))
+            got += ix * iy
+    return min(1.0, got / area)
+
+
+def dark_lines(page, bbox: Optional[Sequence[float]] = None):
+    """({"h": [(y, x0, x1)], "v": [(x, y0, y1)]}, [(x1, y1, x2, y2)] off-axis):
+    every axis-aligned straight segment of a black stroked path."""
+    out: Dict[str, List[Tuple[float, float, float]]] = {"h": [], "v": []}
+    skew: List[Tuple[float, float, float, float]] = []
+    for d in page.drawings:
+        c = d.get("colour")
+        if d.get("filled") or not c or max(c) > DARK:
+            continue
+        for it in d["items"]:
+            if it[0] != "l":
+                continue
+            (x1, y1), (x2, y2) = it[1], it[2]
+            if bbox is not None and not (bbox[0] <= (x1 + x2) / 2 <= bbox[2] and bbox[1] <= (y1 + y2) / 2 <= bbox[3]):
+                continue
+            if abs(x2 - x1) < 0.1 and abs(y2 - y1) > 0:
+                out["v"].append((x1, min(y1, y2), max(y1, y2)))
+            elif abs(y2 - y1) < 0.1 and abs(x2 - x1) > 0:
+                out["h"].append((y1, min(x1, x2), max(x1, x2)))
+            elif math.hypot(x2 - x1, y2 - y1) > 0:
+                skew.append((x1, y1, x2, y2))
+    return out, skew
+
+
+def face_lines(lines: Dict[str, Sequence[Tuple[float, float, float]]], ev: Evidence, ppi: float,
+               reach_in: float) -> Dict[str, List[Tuple[float, float, float]]]:
+    """The lines with fill within `reach_in` of them (the thickest legend
+    wall): a line is kept when at least FACE_FILL_SHARE of eight points along
+    it have fill within that reach. Lines shorter than MIN_FACE_IN are not
+    read. This only prunes - a wall needs fill BETWEEN its two faces, which
+    bands_legend tests."""
+    from scipy import ndimage
+    reach_px = int(reach_in * ppi * PPP) + 2
+    near = ndimage.maximum_filter1d(ndimage.maximum_filter1d(ev.fill, 2 * reach_px + 1, axis=0),
+                                    2 * reach_px + 1, axis=1)
+    out: Dict[str, List[Tuple[float, float, float]]] = {"h": [], "v": []}
+    minlen = MIN_FACE_IN * ppi
+    for ax, ls in lines.items():
+        if not ls:
+            continue
+        arr = np.array(ls, dtype=float)
+        arr = arr[arr[:, 2] - arr[:, 1] >= minlen]
+        if not len(arr):
+            continue
+        k = np.linspace(0.0, 1.0, 8)
+        along = arr[:, 1:2] + (arr[:, 2:3] - arr[:, 1:2]) * k[None, :]
+        across = np.repeat(arr[:, 0:1], 8, axis=1)
+        x, y = (along, across) if ax == "h" else (across, along)
+        r = ((y - ev.y0) * PPP).astype(int)
+        c = ((x - ev.x0) * PPP).astype(int)
+        ok = (r >= 0) & (r < near.shape[0]) & (c >= 0) & (c < near.shape[1])
+        hit = np.zeros(r.shape, bool)
+        hit[ok] = near[r[ok], c[ok]]
+        keep = hit.mean(axis=1) >= FACE_FILL_SHARE
+        out[ax] = [(float(a), float(b), float(d)) for a, b, d in arr[keep]]
+    return out
+
+
+def bands_legend(lines: Sequence[Tuple[float, float, float]], ppi: float, legend_in: Sequence[float],
+                 ev: Evidence, axis: str, gap_in: float = 1.0, share=None
+                 ) -> List[Tuple[float, float, float, float, float]]:
+    """[(s, e, a, b, legend_in)] wall pieces along one axis.
+
+    At every stretch where the set of covering lines is constant, the line
+    coordinates are grouped (lines within gap_in are one face's skins - the
+    stucco hatch lines of an exterior wall). A wall is a pair of groups whose
+    OUTER distance is within THICK_SNAP_IN of a legend thickness AND whose
+    interior is fill (BAND_FILL_SHARE of it). Of the pairs that qualify the
+    one nearest a legend thickness is taken, and groups it uses are not used
+    again in the stretch."""
+    L = [(c, a, b) for c, a, b in lines if b - a >= MIN_FACE_IN * ppi - 0.05]
+    if not L or not legend_in:
+        return []
+    arr = np.array(L, dtype=float)
+    bps = np.unique(np.round(np.concatenate([arr[:, 1], arr[:, 2]]), 3))
+    gap = gap_in * ppi
+    raw = []
+    for u, v in zip(bps[:-1], bps[1:]):
+        if v - u < 0.05:
+            continue
+        m = (arr[:, 1] <= u + 0.05) & (arr[:, 2] >= v - 0.05)
+        cs = np.unique(np.round(arr[m, 0], 2))
+        if len(cs) < 2:
+            continue
+        groups: List[List[float]] = []
+        for c in cs:
+            if groups and c - groups[-1][1] < gap:
+                groups[-1][1] = float(c)
+            else:
+                groups.append([float(c), float(c)])
+        cand = []
+        for i in range(len(groups)):
+            for j in range(i + 1, len(groups)):
+                t = (groups[j][1] - groups[i][0]) / ppi
+                if t > max(legend_in) + THICK_SNAP_IN:
+                    break
+                dl = min((abs(t - x), x) for x in legend_in)
+                if dl[0] > THICK_SNAP_IN or t < 2.0:
+                    continue
+                s, e = groups[i][0], groups[j][1]
+                ci, cj = groups[i][1], groups[j][0]       # the core: between the faces' own skins
+                if cj - ci < 0.6:
+                    continue
+                if share is None:
+                    rc = (u, ci, v, cj) if axis == "h" else (ci, u, cj, v)
+                    got = ev.rect_share("fill", inner(rc, axis, 0.2))
+                else:
+                    got = share(float(u), float(v), ci, cj)
+                if got < BAND_FILL_SHARE:
+                    continue
+                cand.append((dl[0], i, j, s, e, dl[1]))
+        used = set()
+        for dev, i, j, s, e, lt in sorted(cand):
+            if i in used or j in used:
+                continue
+            used.update((i, j))
+            raw.append((s, e, float(u), float(v), lt))
+    raw.sort(key=lambda r: (round(r[0], 1), round(r[1], 1), r[2]))
+    out: List[List[float]] = []
+    for s, e, u, v, lt in raw:
+        if out and abs(out[-1][0] - s) < 0.1 and abs(out[-1][1] - e) < 0.1 and u - out[-1][3] <= 0.1:
+            out[-1][3] = v
+        else:
+            out.append([s, e, u, v, lt])
+    return [tuple(x) for x in out]
+
+
+# ── walls drawn off the axes ───────────────────────────────────────────────
+
+SKEW_MIN_IN = 36.0
+SKEW_ANGLE_STEP = 0.25
+
+
+def skew_bands(skew: Sequence[Tuple[float, float, float, float]], ppi: float, legend_in: Sequence[float],
+               ev: Evidence) -> List[Dict[str, Any]]:
+    """[{"angle", "quad", "length_pt", "thick_in", "legend_in"}] - walls
+    whose faces are NOT axis-aligned (Baily's skewed street facade, 8 degrees):
+    black lines of one direction (to SKEW_ANGLE_STEP degrees), turned onto the
+    axis and read by bands_legend, with the fill tested along the turned
+    band. They are MEASURED but never counted: a skewed piece has no
+    axis-aligned rectangle to cite, so the caller lists their length as refused
+    and uses `quad` only to close rooms."""
+    minlen = SKEW_MIN_IN * ppi
+    by: Dict[int, List[Tuple[float, float, float, float]]] = defaultdict(list)
+    for x1, y1, x2, y2 in skew:
+        ln = math.hypot(x2 - x1, y2 - y1)
+        if ln < minlen:
+            continue
+        ang = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180.0
+        if min(ang % 90.0, 90.0 - ang % 90.0) < 1.0:
+            continue
+        by[int(round(ang / SKEW_ANGLE_STEP))].append((x1, y1, x2, y2))
+    out: List[Dict[str, Any]] = []
+    for key in sorted(by):
+        segs = by[key] + by.get(key + 1, []) + by.get(key - 1, [])
+        if len(by[key]) < 2:
+            continue
+        th = math.radians(key * SKEW_ANGLE_STEP)
+        co, si = math.cos(th), math.sin(th)
+
+        def uv(x, y):
+            return x * co + y * si, -x * si + y * co
+        lines = []
+        for x1, y1, x2, y2 in segs:
+            (u1, n1), (u2, n2) = uv(x1, y1), uv(x2, y2)
+            if abs(n1 - n2) > 0.35:
+                continue
+            lines.append(((n1 + n2) / 2, min(u1, u2), max(u1, u2)))
+
+        def share(u0, u1, n0, n1):
+            us = np.linspace(u0 + 0.5, u1 - 0.5, max(2, int((u1 - u0) / 1.5)))
+            ns = np.linspace(n0 + 0.3, n1 - 0.3, 3)
+            uu, nn = np.meshgrid(us, ns)
+            x, y = uu * co - nn * si, uu * si + nn * co
+            return float(ev.share("fill", x, y).mean())
+        for n0, n1, u0, u1, lt in bands_legend(lines, ppi, legend_in, ev, "h", share=share):
+            quad = [(u0 * co - n0 * si, u0 * si + n0 * co), (u1 * co - n0 * si, u1 * si + n0 * co),
+                    (u1 * co - n1 * si, u1 * si + n1 * co), (u0 * co - n1 * si, u0 * si + n1 * co)]
+            out.append({"angle": round(key * SKEW_ANGLE_STEP, 2), "quad": quad, "length_pt": u1 - u0,
+                        "thick_in": (n1 - n0) / ppi, "legend_in": lt})
+    return out
+
+
+# ── the legend: a type's thickness ─────────────────────────────────────────
+
+_THICK = re.compile(r'^(\d{1,2}(?:\.\d+)?)"$')
+LEGEND_ROW_DY = 20.0
+LEGEND_REACH_PT = 170.0
+
+
+_RATING = re.compile(r"^(?:\d(?:\.\d)?HRS?\.?|UNRATED|STUD|STUDS|CONCRETE|CMU|MASONRY|BRICK|BLOCK|METAL|MTL)$", re.I)
+
+
+def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] = ()) -> Dict[str, Any]:
+    """{"by_tag": {tag: [inches]}, "thicknesses": [inches], "words": [(x, y)]}
+    from the sheet's legend: a thickness word (NN") that a rating or a
+    material follows on its row (`10" 3HRS`, `PROPOSED 4" UNRATED`, `6" STUD` -
+    a dimension string 6" has neither) names the wall type whose word stands to
+    its left (within LEGEND_REACH_PT, LEGEND_ROW_DY up or down), the nearest
+    row. A tag listed more than once with different thicknesses (Baily's
+    P1D: 10", 8" and 6", three assemblies) has all of them: its thickness is
+    then not one number. `words` are the legend's own tag words, which are no
+    wall on the plan."""
+    ltr = [b for b in boxes if b[5] == "ltr"]
+    thick = []
+    for b in ltr:
+        m = _THICK.match(b[0])
+        if not m:
+            continue
+        cy = (b[2] + b[4]) / 2
+        nxt = sorted((c for c in ltr if abs((c[2] + c[4]) / 2 - cy) <= 3 and 0 <= c[1] - b[3] <= 14),
+                     key=lambda c: c[1])
+        if nxt and _RATING.match(nxt[0][0]):
+            thick.append((float(m.group(1)), (b[2] + b[4]) / 2, b[1]))
+    by_tag: Dict[str, List[float]] = defaultdict(list)
+    words = []
+    for b in ltr:
+        if not is_wall_tag(b[0]):
+            continue
+        x, y = (b[1] + b[3]) / 2, (b[2] + b[4]) / 2
+        cand = sorted((abs(ty - y), t) for t, ty, tl in thick
+                      if abs(ty - y) <= LEGEND_ROW_DY and 0 < tl - b[3] <= LEGEND_REACH_PT)
+        if cand:
+            by_tag[norm_tag(b[0])].append(cand[0][1])
+            words.append((round(x, 1), round(y, 1)))
+    by_tag = {k: sorted(set(v)) for k, v in by_tag.items()}
+    return {"by_tag": dict(sorted(by_tag.items())),
+            "thicknesses": sorted({t for v in by_tag.values() for t in v}), "words": words}
+
+
+# ── the tags ───────────────────────────────────────────────────────────────
+
+def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
+    """[{"text", "x", "y", "box", "leader", "end"}] as plan_walls.read_tags
+    gives them, from geometry alone: a wall-type word with four black
+    diagonal strokes round it (the diamond), and the leader - the longest
+    black axis-aligned stroke that starts at one of the diamond's corners and
+    ends outside it. A word with no diamond (the oval window tag W1) is no
+    wall tag."""
+    words = [b for b in boxes if b[5] == "ltr" and is_wall_tag(b[0])]
+    if not words:
+        return []
+    diag, axial = [], []
+    for d in page.drawings:
+        c = d.get("colour")
+        if d.get("filled") or not c or max(c) > DARK:
+            continue
+        for it in d["items"]:
+            if it[0] != "l":
+                continue
+            (x1, y1), (x2, y2) = it[1], it[2]
+            dx, dy = abs(x2 - x1), abs(y2 - y1)
+            if dx > 2 and dy > 2 and abs(dx - dy) < 0.15 * max(dx, dy) and max(dx, dy) < 40:
+                diag.append((x1, y1, x2, y2, 1))
+            elif max(dx, dy) <= 6 and (dx >= 0.1 or dy >= 0.1):
+                diag.append((x1, y1, x2, y2, 0))        # a rounded corner's arc piece: joins the diagonals
+            elif (dx < 0.1) != (dy < 0.1) and max(dx, dy) > 1:
+                axial.append((x1, y1, x2, y2))
+    out = []
+    for b in words:
+        cx, cy = (b[1] + b[3]) / 2, (b[2] + b[4]) / 2
+        near = [s for s in diag if abs((s[0] + s[2]) / 2 - cx) <= 16 and abs((s[1] + s[3]) / 2 - cy) <= 16]
+        if sum(s[4] for s in near) < 4:
+            continue
+        parent = list(range(len(near)))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+        ends = defaultdict(list)
+        for i, s in enumerate(near):
+            for p in ((s[0], s[1]), (s[2], s[3])):
+                ends[(round(p[0]), round(p[1]))].append(i)
+        for (kx, ky), ids in ends.items():
+            for ddx in (-1, 0, 1):
+                for ddy in (-1, 0, 1):
+                    for j in ends.get((kx + ddx, ky + ddy), ()):
+                        parent[find(j)] = find(ids[0])
+        groups = defaultdict(list)
+        for i in range(len(near)):
+            groups[find(i)].append(near[i])
+        best = None
+        for g in groups.values():
+            xs = [v for s in g for v in (s[0], s[2])]
+            ys = [v for s in g for v in (s[1], s[3])]
+            box = (min(xs), min(ys), max(xs), max(ys))
+            if sum(s[4] for s in g) >= 4 and box[2] - box[0] >= 8 and box[3] - box[1] >= 8 \
+                    and box[0] - 1 <= cx <= box[2] + 1 and box[1] - 1 <= cy <= box[3] + 1:
+                if best is None or (box[2] - box[0]) < (best[2] - best[0]):
+                    best = box
+        if best is None:
+            continue
+        box = best
+        mx, my = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        corners = [(mx, box[1]), (mx, box[3]), (box[0], my), (box[2], my)]
+        leader = end = None
+        top = 0.0
+        for x1, y1, x2, y2 in axial:
+            for (px, py), (qx, qy) in (((x1, y1), (x2, y2)), ((x2, y2), (x1, y1))):
+                outside = not (box[0] - 1 <= qx <= box[2] + 1 and box[1] - 1 <= qy <= box[3] + 1)
+                if outside and any(abs(px - vx) < 1.0 and abs(py - vy) < 1.0 for vx, vy in corners):
+                    ln = abs(qx - px) + abs(qy - py)
+                    if ln > top:
+                        top, leader, end = ln, (px, py, qx, qy), (qx, qy)
+        out.append({"text": norm_tag(b[0]), "x": mx, "y": my, "box": box, "leader": leader, "end": end})
+    out.sort(key=lambda t: (round(t["y"], 1), round(t["x"], 1)))
+    return out
+
+
+# ── one plan ───────────────────────────────────────────────────────────────
+
+UNPROVEN = "unproven"
+#: a wall is proven when at least this share of its length has a matched room beside it
+PROOF_SHARE = 0.9
+#: a drawing this much covered by images has its walls in pixels
+RASTER_SHARE = 0.5
+SAMPLE_IN = 6.0
+
+
+def is_unlayered(page) -> bool:
+    """True when NO path on the page carries a layer name: the drawing was
+    printed without layers. A page with layers - 588 Boyland's roof plan has
+    layers and no wall layer - is the layered reader's, never this one's."""
+    return all(not d.get("layer") for d in page.drawings)
+
+
+def _proof_share(w: Dict[str, Any], ppi: float, grid, mask) -> float:
+    """Of a wall's length, the share with a matched room beside it: sampled
+    every SAMPLE_IN along each piece, two points past each face."""
+    tot = hit = 0
+    for rect in w["pieces"]:
+        x0, y0, x1, y1 = rect
+        horiz = (x1 - x0) >= (y1 - y0)
+        t = (y1 - y0) if horiz else (x1 - x0)
+        a, b = (x0, x1) if horiz else (y0, y1)
+        c = (y0 + y1) / 2 if horiz else (x0 + x1) / 2
+        n = max(1, int(math.ceil((b - a) / (SAMPLE_IN * ppi))))
+        for k in range(n):
+            m = a + (k + 0.5) * (b - a) / n
+            tot += 1
+            for sgn in (-1, 1):
+                off = c + sgn * (t / 2 + 2.0)
+                r, cc = grid.cell(m, off) if horiz else grid.cell(off, m)
+                if 0 <= r < grid.h and 0 <= cc < grid.w and mask[r, cc]:
+                    hit += 1
+                    break
+    return hit / tot if tot else 0.0
+
+
+def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[float] = None,
+                legend_thickest_in: Optional[float] = None, _debug: Optional[dict] = None) -> Dict[str, Any]:
+    """plan_walls.floor_walls' answer for a plan with no wall layer (see the
+    module note): the same keys, plus "source": "unlayered", "legend",
+    "oracle" and "unproven_lf". Each wall is typed / untyped / ambiguous as
+    the layered reader says, or UNPROVEN: measured, but no printed room
+    beside it matched its printed area (its why says so)."""
+    from lib import plan_scale, plan_walls as pw
+    from lib.plan_walls import Piece, TYPED, UNTYPED, AMBIGUOUS
+    from lib import plan_walls_rooms as rooms
+
+    out: Dict[str, Any] = {"refusal": None, "viewports": [], "walls": [], "by_type": {},
+                           "untyped_lf": 0.0, "ambiguous_lf": 0.0, "unproven_lf": 0.0, "tags": [],
+                           "unattached": [], "short_pieces": [], "refused_viewports": [],
+                           "off_viewport_pt": 0.0, "source": "unlayered", "legend": {}, "oracle": [],
+                           "skewed": []}
+    sheet = scale_sheet if scale_sheet is not None else plan_scale.read_sheet(page)
+    boxes = page.directed_word_boxes
+    plan_boxes = [v.drawing_bbox for v in sheet.viewports]
+    legend = legend_types(boxes, plan_boxes)
+    if legend["thicknesses"]:
+        legend["source"] = "legend"
+        legend_in = legend["thicknesses"]
+    else:
+        # no legend on THIS sheet (Legion prints its assemblies on A-400, keyed by UL design, not by tag):
+        # any thickness in a plausible wall range may be a wall - the FILL between the faces and the
+        # room proof still have to hold. Said on the result, and on every row.
+        legend["source"] = "drawn"
+        if not rooms.printed_rooms(boxes)["labels"]:
+            out["legend"] = legend
+            out["refusal"] = "no wall legend on this sheet and no printed room areas to prove a wall's thickness by"
+            return out
+        legend_in = [x / 2 for x in range(int(DRAWN_RANGE_IN[0] * 2), int(DRAWN_RANGE_IN[1] * 2) + 1)]
+    out["legend"] = legend
+    legend_at = legend["words"]
+    tags = [t for t in read_tags(page, boxes)
+            if not any(abs(t["x"] - lx) < 6 and abs(t["y"] - ly) < 6 for lx, ly in legend_at)]
+    out["tags"] = [{"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1)} for t in tags]
+    claimed = set()
+    all_lines = None
+    for k, v in enumerate(sheet.viewports):
+        bbox = v.drawing_bbox
+        if not v.verified or not v.pt_per_in:
+            out["refused_viewports"].append({
+                "title": v.title, "bbox": [round(z, 1) for z in bbox],
+                "why": "scale not verified: " + (v.refusal or "no verified scale"),
+                "wall_line_paper_pt": 0.0})
+            continue
+        ppi = v.pt_per_in
+        cover = image_cover(page, bbox)
+        if cover >= RASTER_SHARE:
+            out["refused_viewports"].append({
+                "title": v.title, "bbox": [round(z, 1) for z in bbox], "wall_line_paper_pt": 0.0,
+                "why": f"this drawing is a raster image ({cover:.0%} of it is picture): its walls are pixels, "
+                       "not lines, so no wall face can be measured from it"})
+            continue
+        ev = read_evidence(page, bbox)
+        lines, skew = dark_lines(page, bbox)
+        faces = face_lines(lines, ev, ppi, max(legend_in) + THICK_SNAP_IN)
+        pieces = []
+        for ax in ("h", "v"):
+            for s, e, a, b, lt in bands_legend(faces[ax], ppi, legend_in, ev, ax):
+                pieces.append(Piece(ax, s, e, a, b, vp=k))
+        paper = sum(p.length for p in pieces)
+        out["viewports"].append({"title": v.title, "scale": v.scale_text, "verified": bool(v.verified),
+                                 "refusal": v.refusal, "wall_line_paper_pt": round(paper, 1)})
+        if not pieces:
+            continue
+        grid = rooms.Grid(bbox)
+        for p in pieces:
+            grid.rect(p.rect())
+        sk = skew_bands(skew, ppi, legend_in, ev)
+        grid.polys([q["quad"] for q in sk])
+        if sk:
+            out["skewed"].append({
+                "viewport": v.title, "walls": len(sk),
+                "lf": round(sum(abs(q["length_pt"]) for q in sk) / ppi / 12, 2),
+                "angles": sorted({q["angle"] for q in sk}),
+                "why": "faces drawn off the axes: measured to close rooms, never counted"})
+        br = rooms.bridges(pieces, ppi, grid, rooms.DOORWAY_MAX_IN)
+        openings = [((a0, c0 - t / 2, a1, c1 + t / 2) if ax == "h" else (c0 - t / 2, a0, c1 + t / 2, a1))
+                    for ax, a0, a1, c0, c1, t in br]
+        short = [p for p in pieces if p.length < p.t]
+        pieces = [p for p in pieces if p.length >= p.t]
+        for p in pieces:
+            p.jamb = False
+        run_of, joints = pw.join_runs(pieces, ppi, openings, faces, max(legend_in) + pw.THICK_MARGIN_IN,
+                                      rooms.DOORWAY_MAX_IN)
+        ends, short = pw.absorb_short(short, pieces, run_of, ppi)
+        out["short_pieces"] += [{"axis": q.axis, "rect": [round(z, 1) for z in q.rect()],
+                                 "length_in": round(q.length / ppi, 1)} for q in short]
+        tags_on: Dict[int, List[str]] = defaultdict(list)
+        for ti, t in enumerate(tags):
+            if ti in claimed:
+                continue
+            x0, y0, x1, y1 = bbox
+            if not (x0 <= t["x"] <= x1 and y0 <= t["y"] <= y1):
+                continue
+            claimed.add(ti)
+            i, how = pw.attach(t, pieces)
+            if i is None:
+                out["unattached"].append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
+                                          "why": how})
+                continue
+            want = legend["by_tag"].get(t["text"])
+            got = pieces[i].t / ppi
+            if want and not any(abs(got - w) <= THICK_SNAP_IN + 0.25 for w in want):
+                out["unattached"].append({
+                    "text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
+                    "why": f"the legend gives {t['text']} as {'/'.join(f'{w:g}' for w in want)}\" and the wall "
+                           f"it reaches measures {got:.1f}\""})
+                continue
+            tags_on[i].append(t["text"])
+        runs: Dict[int, List[int]] = defaultdict(list)
+        for i, r in enumerate(run_of):
+            runs[r].append(i)
+        walls = []
+        for r in sorted(runs, key=lambda r: (pieces[runs[r][0]].axis, round(pieces[runs[r][0]].c, 1),
+                                             min(pieces[i].a for i in runs[r]))):
+            for part, types in pw.split_types(runs[r], pieces, joints, tags_on):
+                walls.append(pw._wall(part, types, pieces, joints, ends, ppi, v, space, tags_on))
+        # the proof: printed rooms closed by these walls
+        # the fill itself closes a room too (a window's jamb, a skewed wall's body): added AFTER the
+        # doorways are found, so a jamb cap beside a gap does not hide the gap
+        grid.mask(ev.fill, ev.x0, ev.y0, PPP)
+        # the faces themselves: a concrete pier's outline closes a room though its stipple is sparse
+        grid.segs([(((c, a), (c, b)) if ax == "v" else ((a, c), (b, c)))[0:2] + (0.3,)
+                   for ax, ls in faces.items() for c, a, b in ls])
+        pen = pen_width(page, bbox)
+        meas = rooms.measure(boxes, grid, br, ppi, grow_pt=pen / 2)
+        meas["pen_pt"] = pen
+        if _debug is not None:
+            _debug.update(grid=grid, br=br, meas=meas, pieces=pieces, ppi=ppi, bbox=bbox, faces=faces, ev=ev, sk=sk, boxes=boxes)
+        out["oracle"].append({"viewport": v.title, "rooms": meas["rooms"]})
+        for w in walls:
+            share = _proof_share(w, ppi, grid, meas["matched_mask"])
+            w["proof_share"] = round(share, 3)
+            w["viewport"] = v.title
+            if share < PROOF_SHARE:
+                w["measured_status"], w["measured_type"] = w["status"], w.get("type")
+                w["status"] = UNPROVEN
+                w["why"] = ("no room with a printed area that the walls reproduce borders this wall"
+                            if share == 0 else
+                            f"only {share:.0%} of this wall's length borders a room whose printed area the "
+                            "walls reproduce within 2%")
+        for w in walls:
+            ts = legend["by_tag"].get(w.get("type") or "")
+            if ts and len(ts) > 1:
+                w["type_note"] = (f"{w['type']} is listed in the legend {len(ts)} times with different thicknesses "
+                                  f"({', '.join(f'{t:g}' for t in ts)}\"): its thickness and assembly are refused as "
+                                  "ambiguous; the length is measured")
+        out["walls"] += walls
+    by_type: Counter = Counter()
+    for w in out["walls"]:
+        if w["status"] == TYPED:
+            by_type[w["type"]] += w["lf"]
+        elif w["status"] == UNTYPED:
+            out["untyped_lf"] += w["lf"]
+        elif w["status"] == AMBIGUOUS:
+            out["ambiguous_lf"] += w["lf"]
+        elif w["status"] == UNPROVEN:
+            out["unproven_lf"] += w["lf"]
+    out["by_type"] = {k: round(by_type[k], 2) for k in sorted(by_type)}
+    for kk in ("untyped_lf", "ambiguous_lf", "unproven_lf"):
+        out[kk] = round(out[kk], 2)
+    out["figures"] = pw.figures(out["by_type"], out["untyped_lf"], out["ambiguous_lf"])
+    out["types_on_plan"] = sorted({t["text"] for t in tags if t["text"]})
+    for i, w in enumerate(out["walls"], 1):
+        w["id"] = i
+    return out

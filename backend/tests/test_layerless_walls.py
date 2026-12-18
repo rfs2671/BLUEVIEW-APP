@@ -1,0 +1,209 @@
+"""Walls on a drawing with NO CAD layers (lib.plan_walls_unlayered, lib.plan_walls_rooms).
+
+Baily 3846 and Legion 109 print their plans without layers, so every
+plan_walls record on them said "no wall layer on this sheet". The walls are
+now read from the strokes: two black faces at a legend thickness with the
+wall fill between them. A length is kept only where the rooms the walls close
+match the areas the sheet prints (the room-area oracle).
+
+What this guards (each fails without the change - the modules do not exist,
+and the dispatch in plan_walls.floor_walls does not send a layerless page to
+them):
+
+  * a pair of lines at a legend thickness is a wall only with FILL between
+    them: a text underline (two lines, no fill) is not;
+  * the legend: a thickness followed by a rating names the tag beside it; a
+    tag listed 3 times with 3 thicknesses (Baily P1D) keeps all three, so its
+    thickness is never one number; "PROPOSED 4" UNRATED" is a 4" row;
+  * the room oracle: a closed 10 x 12 ft room measures 120 SF and matches a
+    printed 120 SF; against a printed 140 SF it disagrees; with a wall
+    missing it is open and nothing is proven; one closed room holding two
+    printed areas is checked against their sum;
+  * a wall with no matched room beside it is "unproven", never typed;
+  * a page with layers is never routed here (588's walls stay byte-identical).
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
+
+from lib import plan_walls_rooms as R  # noqa: E402
+from lib import plan_walls_unlayered as U  # noqa: E402
+
+PPI = 1.5            # points per inch: 1/4" = 1'-0"
+FT = 12 * PPI        # 18 pt
+
+
+def _evidence(bbox, rects):
+    """An Evidence whose fill is True inside `rects` (points)."""
+    w = int((bbox[2] - bbox[0]) * U.PPP) + 2
+    h = int((bbox[3] - bbox[1]) * U.PPP) + 2
+    fill = np.zeros((h, w), bool)
+    for x0, y0, x1, y1 in rects:
+        fill[int((y0 - bbox[1]) * U.PPP):int((y1 - bbox[1]) * U.PPP),
+             int((x0 - bbox[0]) * U.PPP):int((x1 - bbox[0]) * U.PPP)] = True
+    return U.Evidence(bbox, fill, np.zeros_like(fill))
+
+
+class WallNeedsFillTests(unittest.TestCase):
+    BBOX = (0.0, 0.0, 400.0, 300.0)
+
+    def test_a_pair_at_a_legend_thickness_with_fill_is_a_wall(self):
+        ev = _evidence(self.BBOX, [(50, 100, 250, 109)])           # 6" = 9 pt
+        out = U.bands_legend([(100.0, 50.0, 250.0), (109.0, 50.0, 250.0)], PPI, [6.0], ev, "h")
+        self.assertEqual(len(out), 1)
+        face0, face1, along0, along1, t = out[0]
+        self.assertAlmostEqual(face1 - face0, 9.0, places=1)
+        self.assertAlmostEqual(along1 - along0, 200.0, places=1)
+        self.assertEqual(t, 6.0)
+
+    def test_the_same_pair_with_no_fill_is_not_a_wall(self):
+        """A text underline is two lines 6" apart with nothing between."""
+        ev = _evidence(self.BBOX, [])
+        out = U.bands_legend([(100.0, 50.0, 250.0), (109.0, 50.0, 250.0)], PPI, [6.0], ev, "h")
+        self.assertEqual(out, [])
+
+    def test_a_pair_at_no_legend_thickness_is_not_a_wall(self):
+        ev = _evidence(self.BBOX, [(50, 100, 250, 124)])           # 16"
+        out = U.bands_legend([(100.0, 50.0, 250.0), (124.0, 50.0, 250.0)], PPI, [6.0, 10.0], ev, "h")
+        self.assertEqual(out, [])
+
+
+def _box(text, x0, y0, x1, y1):
+    return (text, x0, y0, x1, y1, "ltr")
+
+
+class LegendTests(unittest.TestCase):
+    def _row(self, tag, inches, y, x=100.0, rating="3HRS"):
+        return [_box(tag, x, y, x + 20, y + 8),
+                _box(f'{inches}"', x + 60, y, x + 76, y + 8),
+                _box(rating, x + 80, y, x + 100, y + 8)]
+
+    def test_a_tag_listed_three_times_keeps_all_three_thicknesses(self):
+        boxes = (self._row("P1D", 10, 100) + self._row("P1D", 8, 130) + self._row("P1D", 6, 160)
+                 + self._row("P1A", 6, 190))
+        got = U.legend_types(boxes)
+        self.assertEqual(got["by_tag"]["P1D"], [6.0, 8.0, 10.0])
+        self.assertEqual(got["by_tag"]["P1A"], [6.0])
+
+    def test_an_unrated_row_is_a_row(self):
+        got = U.legend_types(self._row("P2", 4, 100, rating="UNRATED"))
+        self.assertEqual(got["by_tag"], {"P2": [4.0]})
+
+    def test_a_dimension_string_is_not_a_legend_row(self):
+        boxes = [_box("P2", 100, 100, 120, 108), _box('6"', 160, 100, 176, 108), _box("x", 180, 100, 190, 108)]
+        self.assertEqual(U.legend_types(boxes)["by_tag"], {})
+
+    def test_w_dash_1_and_w1_are_one_type(self):
+        self.assertEqual(U.norm_tag("W-1"), U.norm_tag("W1"))
+
+
+def _room_grid(missing=None, size=1200.0):
+    """A 10 x 12 ft room (interior) walled in 6" (9 pt) rectangles."""
+    g = R.Grid((0.0, 0.0, size, size))
+    walls = {"left": (100, 100, 109, 334), "right": (289, 100, 298, 334),
+             "top": (100, 100, 298, 109), "bottom": (100, 325, 298, 334)}
+    for k, r in walls.items():
+        if k != missing:
+            g.rect(r)
+    return g
+
+
+def _label(name, value, at):
+    return SimpleNamespace(name=name, value=value, at=at, box=(at[0] - 5, at[1] - 3, at[0] + 5, at[1] + 3))
+
+
+def _measure(grid, labels, kind="oracle"):
+    pr = {"labels": labels, "rows": [], "oracle": labels if kind == "oracle" else [],
+          "single": labels if kind != "oracle" else []}
+    with mock.patch.object(R, "printed_rooms", return_value=pr):
+        return R.measure([], grid, [], PPI)
+
+
+class RoomOracleTests(unittest.TestCase):
+    def test_a_closed_room_matches_its_printed_area(self):
+        m = _measure(_room_grid(), [_label("BEDROOM", 120.0, (200.0, 220.0))])
+        row = m["rooms"][0]
+        self.assertEqual(row["status"], "matched", row)
+        self.assertAlmostEqual(row["area"], 120.0, delta=2.4)
+        self.assertTrue(m["matched_mask"].any())
+
+    def test_a_printed_area_that_disagrees_is_not_matched(self):
+        m = _measure(_room_grid(), [_label("BEDROOM", 140.0, (200.0, 220.0))])
+        row = m["rooms"][0]
+        self.assertEqual(row["status"], "disagrees", row)
+        self.assertFalse(m["matched_mask"].any())
+
+    def test_a_missing_wall_leaves_the_room_open(self):
+        m = _measure(_room_grid(missing="bottom"), [_label("BEDROOM", 120.0, (200.0, 220.0))])
+        row = m["rooms"][0]
+        self.assertEqual(row["status"], "open", row)
+        self.assertFalse(m["matched_mask"].any())
+
+    def test_two_printed_areas_in_one_room_are_checked_against_their_sum(self):
+        m = _measure(_room_grid(), [_label("LIVING", 70.0, (150.0, 150.0)),
+                                    _label("KITCHEN", 50.0, (240.0, 280.0))])
+        self.assertEqual([r["status"] for r in m["rooms"]], ["matched", "matched"])
+        self.assertEqual([r["group"] for r in m["rooms"]], [2, 2])
+
+    def test_a_room_only_a_single_figure_vouches_for_proves_nothing(self):
+        """A label printed once (no Light & Air row) may match, but it is not the oracle."""
+        m = _measure(_room_grid(), [_label("BEDROOM", 120.0, (200.0, 220.0))], kind="single")
+        self.assertEqual(m["rooms"][0]["status"], "matched")
+        self.assertFalse(m["matched_mask"].any())
+
+
+class ProofGatingTests(unittest.TestCase):
+    def test_a_wall_beside_a_matched_room_is_proven(self):
+        g = _room_grid()
+        m = _measure(g, [_label("BEDROOM", 120.0, (200.0, 220.0))])
+        wall = {"pieces": [(100.0, 100.0, 298.0, 109.0)]}
+        self.assertGreaterEqual(U._proof_share(wall, PPI, g, m["matched_mask"]), U.PROOF_SHARE)
+
+    def test_a_wall_with_no_matched_room_beside_it_is_unproven(self):
+        g = _room_grid()
+        m = _measure(g, [_label("BEDROOM", 140.0, (200.0, 220.0))])
+        wall = {"pieces": [(100.0, 100.0, 298.0, 109.0)]}
+        self.assertLess(U._proof_share(wall, PPI, g, m["matched_mask"]), U.PROOF_SHARE)
+
+
+class DispatchTests(unittest.TestCase):
+    def test_a_page_with_a_layer_is_not_unlayered(self):
+        page = SimpleNamespace(drawings=[{"layer": "A-Wall"}, {"layer": None}])
+        self.assertFalse(U.is_unlayered(page))
+
+    def test_a_page_with_no_layer_anywhere_is_unlayered(self):
+        page = SimpleNamespace(drawings=[{"layer": None}, {}])
+        self.assertTrue(U.is_unlayered(page))
+
+    def test_floor_walls_sends_a_layerless_page_to_the_unlayered_reader(self):
+        from lib import plan_walls as pw
+        page = SimpleNamespace(drawings=[{"layer": None}])
+        with mock.patch.object(pw, "wall_lines", return_value={"h": [], "v": []}), \
+                mock.patch.object(U, "floor_walls", return_value={"walls": [], "source": "unlayered"}) as f:
+            out = pw.floor_walls(page, scale_sheet=object())
+        f.assert_called_once()
+        self.assertEqual(out.get("source"), "unlayered")
+
+    def test_floor_walls_leaves_a_layered_page_with_no_wall_layer_refused(self):
+        from lib import plan_walls as pw
+        page = SimpleNamespace(drawings=[{"layer": "A-Anno"}])
+        with mock.patch.object(pw, "wall_lines", return_value={"h": [], "v": []}), \
+                mock.patch.object(U, "floor_walls") as f:
+            out = pw.floor_walls(page, scale_sheet=object())
+        f.assert_not_called()
+        self.assertEqual(out["refusal"], "no wall layer on this sheet")
+
+
+if __name__ == "__main__":
+    unittest.main()
