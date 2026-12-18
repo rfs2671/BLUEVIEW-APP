@@ -510,6 +510,11 @@ const PLAN_TOOLS_MUST_SHOW = ['3 quick questions would finish the D36 counts for
   'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
   'Read the drawings again', 'Drawings read on Dec 3', 'Part of this could be counted. The lines below say how much, trade by trade.', 'Doors and windows: 11 of 15 types counted', 'Room areas: 391 of 419 printed areas counted, 52,340 sq ft', 'What was left out (40)'];
+// "Drawings that disagree": the section's words, and the picture a tap on "See it on the drawing" brings up.
+const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (3)',
+  'A-101: door G2 is labelled 36 in x 88 in, but the door schedule (A-402) and A-103 to A-105 say 36 in x 100 in. Check with the architect.',
+  'APT 5K, 6K, 7K BEDROOM #2', 'See it on the drawing', 'the table itself shows less light or air than it requires in 10 rooms',
+  'We compared 554 door and window sizes'];
 // The not-read / reading / failed states: the words the first screen must carry, and words it must never carry.
 const PLAN_TOOLS_STATES = {
   unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take an hour or two', 'Waiting for the drawings to be read',
@@ -633,6 +638,9 @@ function apiHandler(req, res) {
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
   else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) body = { state: 'open', answer: 'yes' };
+  // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
+  else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
+  else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
   else if (/\/spot-questions(\?|$)/.test(url)) body = PLAN_TOOLS.spot_questions;
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
@@ -807,6 +815,15 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           // Nothing 3D loads until the person asks: no canvas on the first screen.
           if (seenText.canvas) errors.push('Takeoff & Model: the 3D viewer loaded before anybody opened it');
           if (PLAN_TOOLS_NEVER.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('Takeoff & Model (ready) shows jargon on the first screen');
+          const dis = await page.evaluate((want) => { const b = document.body.innerText || ''; return want.filter((x) => !b.includes(x)); }, PLAN_TOOLS_DISAGREE_MUST_SHOW);
+          if (dis.length) errors.push(`Takeoff & Model did not show (drawings that disagree): ${dis.join(' | ')}`);
+          await page.getByText('See it on the drawing', { exact: true }).first().click();
+          await page.waitForFunction(() => (document.body.innerText || '').includes('On A-402 it says'), null, { timeout: 10000 }).catch(() => null);
+          const pics = await page.evaluate(() => (document.body.innerText || '').includes('On A-101 it says') && (document.body.innerText || '').includes('On A-402 it says') && document.querySelectorAll('img').length);
+          if (!pics) errors.push('Takeoff & Model: "See it on the drawing" did not show the two places with a picture each');
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-${theme}.png`), fullPage: true });
+          }
           await page.getByText('More detail', { exact: true }).first().click();
           await page.waitForTimeout(300);
           const det = await page.evaluate(() => document.body.innerText || '');

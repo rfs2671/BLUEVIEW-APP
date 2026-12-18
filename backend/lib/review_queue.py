@@ -100,13 +100,18 @@ DM_STOPS = frozenset({"unverified", "unsupported_claim"})
 CONTESTED_TEXT = "(readings disagree)"
 
 #: Set-health kinds that are no finding.
-HEALTHY = frozenset({"set_health_clean", "set_health_not_assessed"})
+HEALTHY = frozenset({"set_health_clean", "set_health_not_assessed",
+                     # what the drawings-against-themselves check COMPARED (lib.plan_disagree): never a finding
+                     "drawings_checked"})
 #: Set-health findings that are purely informational: recorded, refusing no
 #: claim of their own (lib/plan_set_health: a prose mention is "recorded ...
 #: never counted"; a schedule tag not located "refuses nothing else").
 #: Every other kind -- set_health_unavailable, and any kind not named here --
 #: is a failed check.
-SET_HEALTH_INFO = frozenset({"mentioned_unlocated", "schedule_tag_not_located"})
+SET_HEALTH_INFO = frozenset({"mentioned_unlocated", "schedule_tag_not_located",
+                             # the drawings contradict themselves (lib.plan_disagree): for the architect, not an app failure
+                             "drawings_disagree_size", "drawings_disagree_light_air", "light_air_short",
+                             "light_air_marginal", "light_air_apt_missing"})
 
 # ── WHY AN ITEM IS QUEUED (reason), and its priority ───────────────────────
 REASON_CONFLICT = "conflict"                # contested records, "readings disagree"

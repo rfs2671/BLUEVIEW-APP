@@ -1755,12 +1755,16 @@ def _set_health(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [r for r in records or [] if r.get("record_type") == "set_health"]
 
 
+_DISAGREE_KINDS = ("drawings_", "light_air_")
+
+
 def render_set_health(records: Sequence[Dict[str, Any]]) -> str:
     """What the agent is shown of the set's health (lib.plan_set_health):
     the families it cannot count, tags it found that no schedule lists, tags
     it never located, mentions in notes, and the sheets the set refers to
     but does not hold."""
-    items = _set_health(records)
+    # the drawings-against-themselves findings (lib.plan_disagree) have their own screen: not the agent's prompt
+    items = [h for h in _set_health(records) if not str(h.get("kind")).startswith(_DISAGREE_KINDS)]
     if not items:
         return ""
     lines = ["Drawing-set health (what the set says about its own completeness):"]

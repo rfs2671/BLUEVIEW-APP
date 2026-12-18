@@ -69288,6 +69288,16 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         except Exception as e:
             logger.exception("plan set health %s failed: %r", pid, e)
             health = [_health.unavailable(e, datetime.now(timezone.utc))]
+        # WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (lib.plan_disagree): printed figure against printed
+        # figure, added AFTER the clean/unavailable decision above so no item already written moves. Its own
+        # failure is said (one marker), never read as "nothing disagrees", and never sinks the items above.
+        from lib import plan_disagree as _disagree
+        try:
+            health = _health.dedupe(health + await asyncio.to_thread(
+                _disagree.check, tracks, open_page, opening_schedules, schedules_read))
+        except Exception as e:
+            logger.exception("plan drawings-disagree %s failed: %r", pid, e)
+            health = _health.dedupe(health + [_disagree.unread(e)])
         # PLUMBING STACKS (lane T4, lib.plan_stacks), while the PDFs are still
         # here: every stack the P plans tag, placed on each track's
         # architectural plan paired BY TITLE LEVEL - the rows clash v1 reads.
@@ -88428,6 +88438,79 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
     w, h = _Image.open(_io.BytesIO(png)).size
     return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
             "width": w, "height": h}
+
+
+# ── WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (lib.plan_disagree) ─────────
+#   GET .../drawing-disagreements              the findings the last reading stored, in plain sentences
+#   GET .../drawing-disagreements/{key}/{n}/crop   the picture of one place (base64 PNG in JSON, as spot questions)
+@api_router.get("/projects/{project_id}/drawing-disagreements",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def list_drawing_disagreements(project_id: str, current_user=Depends(get_project_admin_user)):
+    """The places the drawings contradict themselves, as the last reading stored them. `state`:
+    `not_read` (no reading yet), `unread` (the check itself failed), `found` (disagreements) or
+    `none` (compared, and nothing disagreed). `compared` says what was compared."""
+    from lib import plan_disagree as pd
+    docs = await _spot_health_docs(str(project_id))
+    found = [d for d in docs if d.get("kind") in pd.FINDING_KINDS]
+    checked = next((d for d in docs if d.get("kind") == pd.KIND_CHECKED), None)
+    failed = any(d.get("kind") == pd.KIND_UNREAD for d in docs)
+    order = {k: i for i, k in enumerate(pd.FINDING_KINDS)}
+    found.sort(key=lambda d: (order.get(d.get("kind"), 9), str(d.get("sheet")), str(d.get("subject"))))
+    if not docs:
+        state = "not_read"
+    elif failed:
+        state = "unread"
+    elif found:
+        state = "found"
+    elif checked:
+        state = "none"
+    else:
+        state = "nothing_to_compare"
+    return {"state": state, "count": len(found),
+            "compared": (checked or {}).get("compared"), "summary": (checked or {}).get("detail"),
+            "findings": [{"key": d.get("key"), "kind": d["kind"], "sentence": d.get("sentence") or d.get("detail"),
+                          "sheet": d.get("sheet"), "track": d.get("track"),
+                          "rooms": d.get("rooms"),
+                          "places": [{"n": i, "sheet": pl.get("sheet"), "printed": pl.get("printed"),
+                                      "role": pl.get("role"), "what": pl.get("what"), "box": pl.get("box"),
+                                      "page_number": pl.get("page_number")}
+                                     for i, pl in enumerate(d.get("places") or [])]}
+                         for d in found]}
+
+
+@api_router.get("/projects/{project_id}/drawing-disagreements/{key}/{n}/crop",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def drawing_disagreement_crop(project_id: str, key: str, n: int,
+                                    current_user=Depends(get_project_admin_user)):
+    """The picture of one place of one finding: the sheet cut round the printed figure, the figure boxed
+    (red: the one that disagrees; blue: the one it disagrees with)."""
+    from lib import plan_disagree as pd
+    from lib.plan_page import open_page
+    pid = str(project_id)
+    doc = next((d for d in await _spot_health_docs(pid)
+                if d.get("key") == key and d.get("kind") in pd.FINDING_KINDS), None)
+    places = (doc or {}).get("places") or []
+    if doc is None or not (0 <= n < len(places)):
+        raise HTTPException(status_code=404, detail="no such place on this project")
+    place = places[n]
+    _tracks, files = await _glyph_pages(pid)
+    try:
+        path = await _spot_pdf(files, place["file_id"], place.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+
+    def _render():
+        pg = open_page(path, int(place["page_number"]))
+        try:
+            return pd.render_place(pg, place)
+        finally:
+            pg.close()
+    png = await asyncio.to_thread(_render)
+    from PIL import Image as _Image
+    import io as _io
+    w, h = _Image.open(_io.BytesIO(png)).size
+    return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+            "width": w, "height": h, "sheet": place.get("sheet"), "printed": place.get("printed")}
 
 
 @api_router.post("/projects/{project_id}/spot-questions/{group_id}/{spot_id}/answer",

@@ -1,0 +1,106 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { View, Text, StyleSheet } from 'react-native';
+import { FileWarning } from 'lucide-react-native';
+import { GlassCard } from './GlassCard';
+import { PlanButton, IconTile, SectionHeading, useWash } from './PlanUI';
+import ZoomPicture from './ZoomPicture';
+import { planToolsAPI } from '../utils/api';
+import { useTheme } from '../context/ThemeContext';
+import { spacing } from '../styles/theme';
+import {
+  orderedFindings, sectionTitle, sectionIntro, comparedLine, pictureButton, placeCaption, isGroup,
+} from '../utils/drawingsDisagree';
+
+// Takeoff & Model -> "Drawings that disagree (N)": the places where the drawings contradict themselves,
+// each in one plain sentence that names both sheets and both printed figures, with a picture of each
+// place on the drawing. The server writes the sentences (backend lib/plan_disagree.py); this only shows them.
+// For somebody who has never used an app: every word 16 points or more, every tap 48 or more.
+
+function Picture({ projectId, findingKey, place }) {
+  const { colors } = useTheme();
+  const [img, setImg] = useState({ state: 'loading', uri: '', width: 0, height: 0 });
+  useEffect(() => {
+    let live = true;
+    planToolsAPI.drawingDisagreementCrop(projectId, findingKey, place.n)
+      .then((r) => { if (live) setImg({ state: 'ok', uri: r.image, width: r.width, height: r.height }); })
+      .catch(() => { if (live) setImg({ state: 'failed', uri: '', width: 0, height: 0 }); });
+    return () => { live = false; };
+  }, [projectId, findingKey, place.n]);
+  return (
+    <View style={styles.pic}>
+      <Text style={[styles.caption, { color: colors.text.primary }]}>{placeCaption(place)}</Text>
+      {img.state === 'failed' ? (
+        <Text style={[styles.small, { color: colors.text.secondary }]}>
+          The picture did not load. Look at {place.sheet || 'the sheet'} on the drawing instead.
+        </Text>
+      ) : (
+        <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height}
+                     label={`${placeCaption(place)}. The box marks the place.`} bigName="Make the picture bigger" />
+      )}
+    </View>
+  );
+}
+
+function Finding({ projectId, f }) {
+  const { colors } = useTheme();
+  const wash = useWash();
+  const [open, setOpen] = useState(false);
+  const places = f.places || [];
+  return (
+    <View style={[styles.finding, { backgroundColor: wash }]}>
+      <Text selectable style={[styles.sentence, { color: colors.text.primary }]}>{f.sentence}</Text>
+      {places.length ? (
+        <PlanButton title={pictureButton(open, places.length)} onPress={() => setOpen((o) => !o)}
+                    hint={`${pictureButton(open, places.length)}: ${f.sentence}`} />
+      ) : null}
+      {open ? (
+        <View style={styles.pics}>
+          {places.map((p) => <Picture key={`${f.key}-${p.n}`} projectId={projectId} findingKey={f.key} place={p} />)}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export default function DrawingsDisagree({ projectId, allowed }) {
+  const { colors } = useTheme();
+  const [data, setData] = useState(null);
+  const load = useCallback(() => {
+    if (!allowed || !projectId) return undefined;
+    let live = true;
+    planToolsAPI.drawingDisagreements(projectId).then((d) => { if (live) setData(d); }).catch(() => {});
+    return () => { live = false; };
+  }, [projectId, allowed]);
+  useEffect(() => load(), [load]);
+  const intro = sectionIntro(data);
+  if (!intro) return null;
+  const list = orderedFindings(data);
+  return (
+    <View>
+      <SectionHeading label={sectionTitle(data)} />
+      <GlassCard style={styles.gap} contentStyle={styles.pad} hoverEffect={false}>
+        <View style={styles.head}>
+          <IconTile size={52}>{(c) => <FileWarning size={26} color={c} />}</IconTile>
+          <Text style={[styles.intro, { color: colors.text.primary }]}>{intro}</Text>
+        </View>
+        {list.map((f) => (
+          <Finding key={f.key || f.sentence} projectId={projectId} f={f} />
+        ))}
+        {comparedLine(data) ? <Text style={[styles.small, { color: colors.text.secondary }]}>{comparedLine(data)}</Text> : null}
+      </GlassCard>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  gap: { marginBottom: spacing.md },
+  pad: { padding: spacing.md, gap: spacing.md },
+  head: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  intro: { flex: 1, fontSize: 18, lineHeight: 26, fontWeight: '600' },
+  finding: { borderRadius: 14, padding: spacing.md, gap: spacing.md },
+  sentence: { fontSize: 18, lineHeight: 27 },
+  pics: { gap: spacing.md },
+  pic: { gap: spacing.sm },
+  caption: { fontSize: 16, lineHeight: 24, fontWeight: '700' },
+  small: { fontSize: 16, lineHeight: 24 },
+});

@@ -19,6 +19,7 @@ import {
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
+import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
@@ -730,6 +731,9 @@ export default function ProjectPlanToolsScreen() {
                 ) : null}
               </ResultTile>
             </View>
+
+            {/* places where the drawings contradict themselves, each with its picture */}
+            {hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} /> : null}
 
             {/* ── the opened results ──────────────────────────────────────── */}
             {seen3d && cardM.canOpen ? (
