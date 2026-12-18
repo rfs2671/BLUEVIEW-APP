@@ -1,0 +1,609 @@
+"""A PERSON CONFIRMS WHAT THE DRAWING READ CANNOT SETTLE (operator, 2026-12-17).
+
+    "why for any uncertainty wont ask to have clear confident answers for human
+    in the loop? few questions that really cant get by himself...."
+
+Baily 3846: D36 on the 2nd floor prints 14 times and 9 tag symbols were read;
+G2 on floors 3 and 4 prints 4 times and 0 symbols were read; F1 on the 3rd is
+15 of 16. The app knows WHERE the printed tag text is and could not read a tag
+symbol round it. It asks a person, one picture and one yes/no each, and the
+answer becomes a count with its provenance - never the app's own reading.
+
+What this holds (each is SHOWN failing on main, where none of it exists):
+
+  questions    only refusals a person can settle by looking; ranked by what the
+               answers finish; a batch of about ten; a live read that does not
+               reproduce the pass's numbers asks nothing
+  provenance   "counted by <name>, <role>, <date>: confirmed by a person from
+               the drawing" - on the takeoff line, the plain page, the xlsx,
+               the chat's evidence; "not sure" leaves the count refused
+  per page     an answer is kept for the same file hash and voided by a changed
+  hash         one; a changed refusal voids it too
+  building     a whole-building total is a figure only when EVERY floor is
+  total        counted (by the app or by a person) - and says which
+  access       admin and PM/SM only: never a super, never a CP
+Synthetic fixtures only: the repo is public, no drawing crop is committed.
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import os
+import re
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
+os.environ.setdefault("DB_NAME", "smoke_test")
+os.environ.setdefault("JWT_SECRET", "smoke_test_secret")
+os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
+
+from bson import ObjectId  # noqa: E402
+
+import server  # noqa: E402
+from async_fake_mongo import AsyncFakeDB  # noqa: E402
+from lib import plan_emit as E  # noqa: E402
+from lib import plan_search as S  # noqa: E402
+from lib import plan_takeoff_export as TX  # noqa: E402
+
+PID, CID = "p1", "c1"
+FAMILY = "DOOR SCHEDULE"
+TAGS = ["D36", "F1", "G2"]
+NOW = datetime(2026, 12, 17, 15, 0, tzinfo=timezone.utc)
+MARIA = {"id": "u-maria", "full_name": "Maria Lopez", "role": "pm", "company_id": CID}
+FILE_HASH = "7c93d9081fb7363dc9aaa677f666af13"
+
+#: floor: (sheet, title, page number, page id)
+FLOORS = {
+    1: ("A-101.00", "PROPOSED 1ST FLOOR PLAN", 14),
+    2: ("A-102.00", "PROPOSED 2ND FLOOR PLAN", 15),
+    3: ("A-103.00", "PROPOSED 3RD FLOOR PLAN", 16),
+    4: ("A-104.00", "PROPOSED 4TH FLOOR PLAN", 17),
+}
+OIDS = {k: str(ObjectId()) for k in FLOORS}
+
+
+def _present():
+    assert importlib_find("lib.plan_spot_questions"), "no lib.plan_spot_questions: nobody is asked in this tree"
+    assert hasattr(server, "answer_spot_question"), "no answer route for a spot question in this tree"
+
+
+def importlib_find(name):
+    import importlib.util
+    return importlib.util.find_spec(name) is not None
+
+
+def _page(level, hash_=FILE_HASH):
+    sheet, title, n = FLOORS[level]
+    return {"project_id": PID, "company_id": CID, "file_id": "f-ar", "file_hash": hash_,
+            "file_name": "AR.pdf", "page_id": OIDS[level], "page_number": n,
+            "sheet_number": sheet, "sheet_title": title, "discipline": "AR",
+            "drawing_track": "filed", "drawing_track_label": None}
+
+
+def _rows(level, counts):
+    """The pass's own rows of one floor: `counts` {tag: n} read from tag symbols."""
+    page = _page(level)
+    recs = [{"tag": t, "unit": None, "glyph_status": "resolved", "placement": "refused",
+             "reason": "refused: no membership map", "label_text": t, "label_box": (1, 2, 3, 4),
+             "symbol_bbox": (5, 6, 7, 8), "symbol_at": (6, 7), "at_arch": None, "label_at": (2, 3),
+             "count_confirmed": True, "count_basis": "tag_symbol"}
+            for t, n in counts.items() for _ in range(n)]
+    rows = E.glyph_rows({"records": recs, "method": "sheet_scope", "fallback_reason": None,
+                         "registration": {"dx": 0.0, "dy": 0.0, "usable": True}},
+                        mech=page, arch=page, family=FAMILY, pass_key=f"{page['sheet_number']}|openings|{FAMILY}",
+                        units={"tags": [], "method": "sheet_scope", "zero_units": False, "multi_level": {}},
+                        widest_door={"inches": 40.0}, mech_count=len(recs))
+    for r in rows:
+        r["payload"].update(kind="opening", track="filed", opening_version=2)
+    return rows
+
+
+def _health(level, tag, read, printed):
+    sheet = FLOORS[level][0]
+    return {"kind": "tag_count_refused", "sheet": sheet, "subject": tag, "track": "filed",
+            "detail": f"{tag} on {sheet} (filed set): not counted - the text layer prints it "
+                      f"{printed - read} more time(s) than a tag symbol was read for ({read} tag "
+                      f"symbol(s) read, {printed} printed outside tables; a tag under a dimension, under "
+                      f"another symbol, or in a shape not read); a short count is not shown as confirmed"}
+
+
+#: Baily's refusals: (floor, tag, read, printed)
+REFUSED = [(2, "D36", 9, 14), (3, "D36", 8, 14), (3, "F1", 15, 16), (3, "G2", 0, 4),
+           (4, "D36", 8, 14), (4, "G2", 0, 4)]
+
+
+def _world_rows(a105=False):
+    """What the pass stored: A-101 counted whole (D36 1, G2 1, F1 2); A-102 F1 16;
+    the refused (floor, tag) pairs have NO rows (the pass drops a short tag);
+    A-104 F1 16. `a105`: the typical sheet no one has read."""
+    rows = _rows(1, {"D36": 1, "G2": 1, "F1": 2}) + _rows(2, {"F1": 16}) + _rows(4, {"F1": 16})
+    if a105:
+        page = {"project_id": PID, "company_id": CID, "file_id": "f-ar", "file_hash": FILE_HASH,
+                "file_name": "AR.pdf", "page_id": str(ObjectId()), "page_number": 18,
+                "sheet_number": "A-105.00", "sheet_title": "PROPOSED 5TH, 6TH, 7TH FLOOR PLAN"}
+        r = E.sheet_refusal(page, "doors and windows not read: A-105.00 names 3 levels (5, 6, 7) and its "
+                                  "drawings are not separated with proof", pass_key="openings|A-105.00",
+                            role="opening")
+        r["payload"].update(kind="opening", track="filed")
+        rows.append(r)
+    for i, r in enumerate(rows):
+        r["ordinal"] = i
+    return rows
+
+
+def _live(level, tag, read, printed):
+    """What a new read of the page finds: `read` symbols, `printed - read` unseated places."""
+    return {"read": [{"x": 100.0 + 40 * i, "y": 50.0 + 10 * level, "box": (90 + 40 * i, 40, 110 + 40 * i, 60),
+                      "shape": "rect", "text": tag} for i in range(read)],
+            "unseated": [(900.0 + 120 * i, 300.0 + 10 * level) for i in range(printed - read)]}
+
+
+def _groups(only=None):
+    from lib import plan_spot_questions as Q
+    out = []
+    for lv, tag, read, printed in REFUSED:
+        if only and (lv, tag) not in only:
+            continue
+        item = _health(lv, tag, read, printed)
+        out.append(Q.build_group(PID, item, _page(lv), FAMILY, _live(lv, tag, read, printed),
+                                 now=NOW, company_id=CID))
+    return out
+
+
+def _answer_all(group, answers, user=MARIA, when=NOW):
+    from lib import plan_spot_questions as Q
+    g = group
+    for s, a in zip(group["spots"], answers):
+        g = Q.answer_spot(g, s["id"], a, user_id=user["id"], name=user["full_name"],
+                          role=user["role"], now=when)
+    return g
+
+
+def _evidence(groups=(), a105=False, index_hash=FILE_HASH, health=None):
+    db = AsyncFakeDB()
+    rows = _world_rows(a105)
+    for r in rows:
+        db.plan_records.docs.append(dict(r, project_id=PID))
+    for lv, tag, read, printed in REFUSED:
+        db.plan_set_health.docs.append(dict(_health(lv, tag, read, printed), project_id=PID))
+    for h in health or []:
+        db.plan_set_health.docs.append(dict(h, project_id=PID))
+    for lv, (sheet, title, n) in FLOORS.items():
+        db.document_page_index.docs.append({
+            "_id": ObjectId(OIDS[lv]), "project_id": PID, "company_id": CID, "file_id": "f-ar",
+            "file_hash": index_hash, "file_name": "AR.pdf", "page_number": n, "sheet_number": sheet,
+            "sheet_title": title, "discipline": "AR"})
+    db["plan_opening_schedules"].docs.append({
+        "project_id": PID, "name": FAMILY, "columns": [], "rows": [], "tier": "text_layer",
+        "sheet_number": "A-402.00", "form": "panels_text", "marks": TAGS, "qty": {}, "shapes": {},
+        "read_from": ["A-402.00"]})
+    for g in groups:
+        db["plan_spot_questions"].docs.append(dict(g))
+    pages = sorted({r["page_id"] for r in rows} | set(OIDS.values()))
+
+    async def page_ids(_pid):
+        return pages
+    return db, page_ids
+
+
+def _records(**kw):
+    db, page_ids = _evidence(**kw)
+    with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids):
+        return asyncio.run(server._glyph_evidence(PID, "", everything=True))
+
+
+def _dw(lines):
+    return [ln for ln in lines if ln.trade == TX.DOORS_WINDOWS]
+
+
+def _line(lines, tag, scope, level=""):
+    got = [ln for ln in _dw(lines) if ln.tag.replace("Type ", "") == tag and ln.scope == scope
+           and (not level or re.search(level, ln.level))]
+    return got[0] if got else None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+
+class OnMainTheShortCountIsRefusedAndNothingAsksAPerson(unittest.TestCase):
+    """The starting point, true on main and after: no answer, no change."""
+
+    def test_the_short_floor_lines_are_refused_with_the_passes_reason(self):
+        t = TX.build(_records(), [], {})
+        ln = _line(t.refused, "D36", "Floor", "2ND")
+        self.assertIsNotNone(ln)
+        self.assertIn("9 tag symbol(s) read, 14 printed", ln.reason)
+        self.assertIsNone(_line(t.lines, "D36", "Floor", "2ND"))
+        self.assertIsNone(_line(t.lines, "D36", "Building"))
+
+
+class TheQuestionsAreOnlyWhatAPersonCanSettle(unittest.TestCase):
+
+    def setUp(self):
+        _present()
+        from lib import plan_spot_questions as Q
+        self.Q = Q
+
+    def test_the_numbers_come_from_the_passes_own_words(self):
+        self.assertEqual(self.Q.parse_numbers(_health(2, "D36", 9, 14)["detail"]), (9, 14))
+        self.assertIsNone(self.Q.parse_numbers("nothing located"))
+        self.assertEqual(len(self.Q.refusal_items([_health(2, "D36", 9, 14),
+                                                   {"kind": "schedule_tag_not_proven", "sheet": "A-402.00",
+                                                    "subject": "F4", "detail": "x"}])), 1)
+
+    def test_a_live_read_that_matches_the_pass_makes_five_questions_for_d36_on_the_2nd(self):
+        g = self.Q.build_group(PID, _health(2, "D36", 9, 14), _page(2), FAMILY, _live(2, "D36", 9, 14),
+                               now=NOW, company_id=CID)
+        self.assertEqual(g["status"], "ready")
+        self.assertEqual(len(g["spots"]), 5)
+        self.assertEqual(len(g["read_symbols"]), 9)
+        self.assertEqual(self.Q.question_text(g)["question"], "Is this a D36 door?")
+
+    def test_a_live_read_that_does_not_match_asks_nothing(self):
+        bad = _live(2, "D36", 9, 14)
+        bad["unseated"] = bad["unseated"][:4]            # 4 places where the pass refused on 5
+        g = self.Q.build_group(PID, _health(2, "D36", 9, 14), _page(2), FAMILY, bad, now=NOW)
+        self.assertEqual(g["status"], "unmatched")
+        self.assertEqual(self.Q.rank([g])["batch"], [])
+        bad2 = _live(2, "D36", 9, 14)
+        bad2["read"] = bad2["read"][:8]                  # 8 symbols where the pass read 9
+        self.assertEqual(self.Q.build_group(PID, _health(2, "D36", 9, 14), _page(2), FAMILY, bad2,
+                                            now=NOW)["status"], "unmatched")
+
+    def test_what_the_app_proved_is_never_asked(self):
+        """A floor with no refusal has no group: groups come only from refusal items."""
+        health = [_health(2, "D36", 9, 14)]
+        self.assertEqual([h["subject"] for h in self.Q.refusal_items(health)], ["D36"])
+        self.assertEqual(self.Q.refusal_items([{"kind": "openings_counted_from_tags", "sheet": "A-101.00",
+                                                "subject": "A-101.00", "detail": "x"}]), [])
+
+    def test_ranking_asks_the_cheapest_complete_first_and_a_batch_is_about_ten_spots(self):
+        r = self.Q.rank(_groups(), blockers={})
+        order = [(g["group"]["tag"], g["group"]["sheet_number"]) for g in r["ordered"]]
+        self.assertEqual(order[0], ("F1", "A-103.00"), "one answer finishes F1's whole-building total")
+        self.assertEqual(order[1][0], "G2", "G2's two floors (8 spots) finish its total next")
+        self.assertEqual([x[0] for x in order[-3:]], ["D36"] * 3)
+        first = [g for g in r["ordered"] if g["group"]["_id"] in r["batch"]]
+        spots = sum(len(g["group"]["spots"]) for g in first)
+        self.assertEqual(spots, r["batch_spots"])
+        self.assertLessEqual(r["batch_spots"], 10 + 5)
+        self.assertGreaterEqual(r["batch_spots"], 9)
+        # never part of a floor: every group in the batch is whole
+        for g in first:
+            self.assertTrue(all(s["answer"] is None for s in g["group"]["spots"]))
+
+    def test_a_blocked_building_total_is_not_promised(self):
+        free = self.Q.rank(_groups(), blockers={})
+        blocked = self.Q.rank(_groups(), blockers={("filed", "F1"): ["A-105.00 is not read"]})
+        f1 = [g for g in blocked["ordered"] if g["group"]["tag"] == "F1"][0]
+        self.assertFalse(f1["finishes_building"])
+        self.assertEqual(f1["building_blocked_by"], ["A-105.00 is not read"])
+        self.assertTrue([g for g in free["ordered"] if g["group"]["tag"] == "F1"][0]["finishes_building"])
+
+    def test_not_sure_keeps_the_group_open_and_a_yes_no_group_is_complete(self):
+        g = _groups({(2, "D36")})[0]
+        unsure = _answer_all(g, ["yes", "yes", "no", "not_sure", "yes"])
+        self.assertEqual(self.Q.state(unsure), "unsure")
+        self.assertIsNone(self.Q.confirmed_count(unsure))
+        done = _answer_all(g, ["yes", "yes", "no", "yes", "yes"])
+        self.assertEqual(self.Q.state(done), "complete")
+        self.assertEqual(self.Q.confirmed_count(done), 9 + 4)
+
+    def test_an_answer_outside_yes_no_not_sure_is_refused(self):
+        g = _groups({(2, "D36")})[0]
+        self.assertIsNone(self.Q.answer_spot(g, g["spots"][0]["id"], "maybe", user_id="u", name="n",
+                                             role="pm", now=NOW))
+        self.assertIsNone(self.Q.answer_spot(g, "nope", "yes", user_id="u", name="n", role="pm", now=NOW))
+
+    def test_the_provenance_sentence(self):
+        g = _answer_all(_groups({(2, "D36")})[0], ["yes"] * 5)
+        self.assertEqual(self.Q.provenance(g),
+                         "counted by Maria Lopez, Project Manager, 17 Dec 2026: "
+                         "confirmed by a person from the drawing")
+
+
+class AnAnsweredFloorIsAFigureWithItsProvenance(unittest.TestCase):
+
+    def setUp(self):
+        _present()
+        self.maria = lambda gs: gs
+        self.d36_2 = _answer_all(_groups({(2, "D36")})[0], ["yes", "yes", "no", "yes", "yes"])
+
+    def _build(self, groups, **kw):
+        return TX.build(_records(groups=groups, **kw), [], {})
+
+    def test_the_floor_becomes_a_figure_and_says_a_person_counted_it(self):
+        t = self._build([self.d36_2])
+        ln = _line(t.lines, "D36", "Floor", "2ND")
+        self.assertIsNotNone(ln, "the person-confirmed floor is a verified line")
+        self.assertEqual(ln.qty, 13)
+        self.assertIn("counted by Maria Lopez, Project Manager, 17 Dec 2026: confirmed by a person "
+                      "from the drawing", ln.check)
+        self.assertIsNone(_line(t.refused, "D36", "Floor", "2ND"), "no longer refused")
+        # the other floors stay refused: nobody has answered them
+        self.assertIsNotNone(_line(t.refused, "D36", "Floor", "A-103|3RD"))
+        self.assertIsNone(_line(t.lines, "D36", "Building"))
+
+    def test_not_sure_leaves_the_floor_refused(self):
+        g = _answer_all(_groups({(2, "D36")})[0], ["yes", "yes", "no", "not_sure", "yes"])
+        t = self._build([g])
+        self.assertIsNone(_line(t.lines, "D36", "Floor", "2ND"))
+        self.assertIsNotNone(_line(t.refused, "D36", "Floor", "2ND"))
+
+    def test_four_of_five_answered_is_still_refused(self):
+        g = _groups({(2, "D36")})[0]
+        from lib import plan_spot_questions as Q
+        for s, a in list(zip(g["spots"], ["yes", "yes", "yes", "yes"])):
+            g = Q.answer_spot(g, s["id"], a, user_id="u", name="n", role="pm", now=NOW)
+        t = self._build([g])
+        self.assertIsNone(_line(t.lines, "D36", "Floor", "2ND"))
+
+    def test_a_changed_drawing_voids_the_answers(self):
+        t = self._build([self.d36_2], index_hash="0" * 32)
+        self.assertIsNone(_line(t.lines, "D36", "Floor", "2ND"))
+        self.assertIsNotNone(_line(t.refused, "D36", "Floor", "2ND"))
+
+    def test_an_unchanged_drawing_keeps_them_across_a_re_read(self):
+        """The group's id is its page hash; a re-read of the same file is the same hash."""
+        from lib import plan_spot_questions as Q
+        again = Q.build_group(PID, _health(2, "D36", 9, 14), _page(2), FAMILY, _live(2, "D36", 9, 14), now=NOW)
+        self.assertEqual(again["_id"], self.d36_2["_id"])
+        changed = Q.build_group(PID, _health(2, "D36", 9, 14), _page(2, hash_="f" * 32), FAMILY,
+                                _live(2, "D36", 9, 14), now=NOW)
+        self.assertNotEqual(changed["_id"], self.d36_2["_id"])
+        self.assertNotEqual(changed["page_hash"], self.d36_2["page_hash"])
+
+    def test_a_refusal_the_pass_now_words_differently_voids_the_answer(self):
+        db, page_ids = _evidence(groups=[self.d36_2])
+        for h in db.plan_set_health.docs:
+            if h["sheet"] == "A-102.00" and h["subject"] == "D36":
+                h["detail"] = h["detail"].replace("9 tag symbol(s) read, 14", "9 tag symbol(s) read, 15")
+        with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids):
+            t = TX.build(asyncio.run(server._glyph_evidence(PID, "", everything=True)), [], {})
+        self.assertIsNone(_line(t.lines, "D36", "Floor", "2ND"))
+
+    def test_a_voided_group_is_never_applied(self):
+        g = dict(self.d36_2, status="void")
+        self.assertIsNone(_line(self._build([g]).lines, "D36", "Floor", "2ND"))
+
+    def test_the_chat_evidence_cites_the_person(self):
+        text = S.render_opening_evidence(_records(groups=[self.d36_2]))
+        self.assertIn("confirmed by a person from the drawing", text)
+        self.assertIn("Maria Lopez", text)
+
+    def test_the_gate_binds_the_figure_and_nothing_else_moves(self):
+        rec = _records(groups=[self.d36_2])
+        ok, bad = S.answer_is_grounded("The 2nd floor has 13 D36 doors.", rec, intent="count")
+        self.assertTrue(ok, bad)
+        ok, bad = S.answer_is_grounded("The 2nd floor has 14 D36 doors.", rec, intent="count")
+        self.assertFalse(ok)
+        # a floor nobody answered still binds nothing
+        ok, bad = S.answer_is_grounded("The 3rd floor has 14 D36 doors.", rec, intent="count")
+        self.assertFalse(ok)
+
+    def test_the_plain_page_and_the_workbook_say_so_on_the_line(self):
+        from lib import plan_takeoff_plain as PL
+        t = self._build([self.d36_2])
+        plain = PL.plain(t, t.height)
+        mine = [r for r in plain.rows if "D36" in r.what or "Type D36" in r.what]
+        self.assertTrue(any("confirmed by a person from the drawing" in (r.caveat or "") for r in mine), mine)
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(TX.write(t, project_name="x", generated="2026-12-17")))
+        cells = " ".join(str(c.value) for ws in wb for row in ws.iter_rows() for c in row if c.value)
+        self.assertIn("confirmed by a person from the drawing", cells)
+
+
+class AWholeBuildingTotalNeedsEveryFloorAndSaysWhich(unittest.TestCase):
+
+    def setUp(self):
+        _present()
+        spots = {"D36": {2: ["yes"] * 5, 3: ["yes"] * 4 + ["no"] * 2, 4: ["yes", "no", "yes", "yes", "yes", "yes"]},
+                 "G2": {3: ["yes"] * 4, 4: ["yes", "yes", "no", "yes"]},
+                 "F1": {3: ["yes"]}}
+        by = {(lv, t): g for g in _groups() for lv, t in [(int(g["sheet_number"][4:5]) - 0, g["tag"])]}
+        self.done = []
+        for lv, tag, *_ in REFUSED:
+            g = next(x for x in _groups() if x["tag"] == tag and x["sheet_number"] == FLOORS[lv][0])
+            self.done.append(_answer_all(g, spots[tag][lv]))
+
+    def test_every_floor_counted_gives_a_building_total_and_names_who_counted(self):
+        t = TX.build(_records(groups=self.done), [], {})
+        b = _line(t.lines, "D36", "Building")
+        self.assertIsNotNone(b, [ln.reason for ln in _dw(t.refused) if ln.tag.endswith("D36")])
+        # A-101 1 (app) + 2nd 9+5 + 3rd 8+4 + 4th 8+5
+        self.assertEqual(b.qty, 1 + 14 + 12 + 13)
+        self.assertIn("confirmed by a person from the drawing", b.check)
+        self.assertIn("2nd", b.check)
+        self.assertIn("read by the app", b.check, "says which part the app read")
+        g2 = _line(t.lines, "G2", "Building")
+        self.assertEqual(g2.qty, 1 + 4 + 3)
+        f1 = _line(t.lines, "F1", "Building")
+        self.assertEqual(f1.qty, 2 + 16 + 16 + 16)
+
+    def test_one_floor_unanswered_keeps_the_building_total_refused(self):
+        part = [g for g in self.done if not (g["tag"] == "D36" and g["sheet_number"] == "A-104.00")]
+        t = TX.build(_records(groups=part), [], {})
+        self.assertIsNone(_line(t.lines, "D36", "Building"))
+        self.assertIsNotNone(_line(t.lines, "D36", "Floor", "2ND"))
+        self.assertIsNotNone(_line(t.refused, "D36", "Floor", "A-104|4TH"))
+
+    def test_a_floor_answered_not_sure_keeps_it_refused(self):
+        part = list(self.done)
+        i = next(k for k, g in enumerate(part) if g["tag"] == "G2" and g["sheet_number"] == "A-104.00")
+        part[i] = _answer_all(_groups({(4, "G2")})[0], ["yes", "yes", "not_sure", "yes"])
+        t = TX.build(_records(groups=part), [], {})
+        self.assertIsNone(_line(t.lines, "G2", "Building"))
+
+    def test_a_sheet_nobody_has_read_still_blocks_the_building_total(self):
+        t = TX.build(_records(groups=self.done, a105=True), [], {})
+        self.assertIsNone(_line(t.lines, "D36", "Building"))
+        self.assertIsNotNone(_line(t.lines, "D36", "Floor", "2ND"), "the floors are still answered")
+
+
+class AnswersAreKeptWithWhoGaveThem(unittest.TestCase):
+
+    def setUp(self):
+        _present()
+
+    def _db(self, groups):
+        db, _ = _evidence(groups=groups)
+        return db
+
+    def test_the_answer_route_stores_who_their_role_and_when(self):
+        g = _groups({(3, "F1")})[0]
+        db = self._db([g])
+        body = server.SpotAnswer(answer="yes")
+        with patch.object(server, "db", db), patch.object(server, "audit_log", _noop):
+            out = asyncio.run(server.answer_spot_question(PID, g["_id"], g["spots"][0]["id"], body,
+                                                          current_user=MARIA))
+        self.assertEqual(out["state"], "complete")
+        stored = db["plan_spot_questions"].docs[0]["spots"][0]
+        self.assertEqual((stored["answer"], stored["answered_by_name"], stored["answered_by_role"]),
+                         ("yes", "Maria Lopez", "pm"))
+        self.assertTrue(stored["answered_at"])
+
+    def test_an_answer_for_a_voided_or_unknown_spot_is_409(self):
+        from fastapi import HTTPException
+        g = _groups({(3, "F1")})[0]
+        for gid, sid, mutate in ((g["_id"], "nope", None), ("nope", g["spots"][0]["id"], None),
+                                 (g["_id"], g["spots"][0]["id"], "void")):
+            doc = dict(g, status=mutate) if mutate else g
+            db = self._db([doc])
+            with patch.object(server, "db", db), patch.object(server, "audit_log", _noop):
+                with self.assertRaises(HTTPException) as cm:
+                    asyncio.run(server.answer_spot_question(PID, gid, sid, server.SpotAnswer(answer="yes"),
+                                                            current_user=MARIA))
+            self.assertEqual(cm.exception.status_code, 409)
+
+    def test_the_list_route_gives_few_ranked_questions_with_progress_and_no_expert_words(self):
+        db = self._db(_groups())
+        with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers):
+            out = asyncio.run(server.list_spot_questions(PID, current_user=MARIA))
+        self.assertEqual(out["state"], "ready")
+        qs = out["questions"]
+        self.assertGreaterEqual(len(qs), 9)
+        self.assertLessEqual(len(qs), 15)
+        self.assertEqual(qs[0]["question"], "Is this an F1 door?")
+        self.assertEqual((qs[0]["number"], qs[0]["of"]), (1, len(qs)))
+        self.assertIn("finishes", qs[0]["finishes"])
+        self.assertEqual(out["summary"]["open"], sum(len(g["spots"]) for g in _groups()))
+        self.assertIn("quick question", out["summary"]["banner"])
+
+    def test_a_not_sure_question_comes_back_later_not_never(self):
+        g = _groups({(3, "F1")})[0]
+        from lib import plan_spot_questions as Q
+        g = Q.answer_spot(g, g["spots"][0]["id"], "not_sure", user_id="u", name="n", role="pm", now=NOW)
+        db = self._db([g])
+        with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers):
+            out = asyncio.run(server.list_spot_questions(PID, current_user=MARIA))
+        self.assertEqual(out["questions"][0]["answer"], "not_sure")
+
+
+async def _noop(*a, **k):
+    return None
+
+
+async def _no_blockers(pid):
+    return {}
+
+
+class OnlyAdminsAndSiteManagersAreAsked(unittest.TestCase):
+
+    ROUTES = {
+        ("get", "/projects/{project_id}/spot-questions"),
+        ("post", "/projects/{project_id}/spot-questions/prepare"),
+        ("get", "/projects/{project_id}/spot-questions/{group_id}/{spot_id}/crop"),
+        ("post", "/projects/{project_id}/spot-questions/{group_id}/{spot_id}/answer"),
+    }
+
+    def test_every_route_carries_the_plan_tools_gate(self):
+        import ast
+        tree = ast.parse((Path(server.__file__)).read_text(encoding="utf-8"))
+        found = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AsyncFunctionDef):
+                for d in node.decorator_list:
+                    if (isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)
+                            and d.func.attr in ("get", "post") and d.args
+                            and isinstance(d.args[0], ast.Constant)):
+                        found[(d.func.attr, d.args[0].value)] = (ast.unparse(d), ast.unparse(node.args))
+        for key in sorted(self.ROUTES):
+            with self.subTest(route=key):
+                self.assertIn(key, found)
+                deps, params = found[key]
+                self.assertIn("Depends(get_project_admin_user)", params)
+                self.assertIn("require_project_access", deps)
+                self.assertIn("require_approved", deps)
+
+    def test_super_cp_and_worker_are_refused_admin_pm_and_owner_pass(self):
+        from fastapi import HTTPException
+
+        def admits(user):
+            try:
+                asyncio.run(server.get_project_admin_user(user))
+                return True
+            except HTTPException as e:
+                self.assertEqual(e.status_code, 403)
+                return False
+        self.assertTrue(admits({"role": "admin"}))
+        self.assertTrue(admits({"role": server.ROLE_PM}))
+        self.assertTrue(admits({"role": server.ROLE_PM, "pm_access": "assigned"}))
+        self.assertFalse(admits({"role": server.ROLE_SUPERINTENDENT}))
+        self.assertFalse(admits({"role": "cp"}))
+        self.assertFalse(admits({"role": "worker"}))
+
+
+class AnAnswerRebuildsTheCachedSummary(unittest.TestCase):
+    """The takeoff summary is cached against every input of the build
+    (test_takeoff_summary_cache): a person's answer is one."""
+
+    def test_an_answer_changes_the_fingerprint_and_a_re_read_does_not(self):
+        _present()
+        from lib import plan_spot_questions as Q
+        g = _groups({(3, "F1")})[0]
+        db = AsyncFakeDB()
+        db[Q.COLLECTION].docs.append(dict(g))
+        with patch.object(server, "db", db):
+            before = asyncio.run(server._takeoff_summary_fingerprint(PID))
+            same = asyncio.run(server._takeoff_summary_fingerprint(PID))
+            done = Q.answer_spot(g, g["spots"][0]["id"], "yes", user_id="u", name="n", role="pm", now=NOW)
+            db[Q.COLLECTION].docs[0].update(spots=done["spots"], updated_at=NOW)
+            after = asyncio.run(server._takeoff_summary_fingerprint(PID))
+        self.assertEqual(before, same)
+        self.assertNotEqual(before, after)
+
+
+class TheCropShowsTheExactSpot(unittest.TestCase):
+
+    def test_the_crop_is_a_png_of_the_spot_with_the_tag_highlighted(self):
+        _present()
+        from PIL import Image
+        from lib import plan_spot_questions as Q
+
+        class FakePage:
+            width, height = 2592.0, 1728.0
+
+            def render(self, clip, dpi):
+                w = int((clip[2] - clip[0]) * dpi / 72)
+                h = int((clip[3] - clip[1]) * dpi / 72)
+                return Image.new("RGB", (w, h), (255, 255, 255))
+        g = _groups({(2, "D36")})[0]
+        png = Q.render_crop(FakePage(), g, g["spots"][0], width_px=600)
+        im = Image.open(io.BytesIO(png)).convert("RGB")
+        self.assertTrue(500 <= im.width <= 700)
+        # the highlight is yellow somewhere in the picture, the page white elsewhere
+        px = im.getdata()
+        self.assertTrue(any(p == (250, 204, 21) for p in px), "no yellow highlight drawn")
+        self.assertEqual(Q.crop_box(2592, 1728, 5, 5)[:2], (0.0, 0.0), "the crop stays on the page")
+        x0, y0, x1, y1 = Q.crop_box(2592, 1728, 2590, 1725)
+        self.assertLessEqual(x1, 2592)
+        self.assertLessEqual(y1, 1728)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -18,6 +18,7 @@ import {
 } from '../../../src/components/PlanUI';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
+import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
 import { useAuth } from '../../../src/context/AuthContext';
@@ -652,6 +653,8 @@ export default function ProjectPlanToolsScreen() {
               </View>
             ) : null}
 
+            {/* a few questions a person can answer by looking at the drawing */}
+            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} /> : null}
             <SectionHeading label={hero.kind === 'unread' ? 'What you get after the reading' : 'Your results'} />
 
             {/* ── THE THREE RESULTS ────────────────────────────────────────── */}

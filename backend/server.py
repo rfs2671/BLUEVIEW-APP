@@ -73977,7 +73977,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         # are not simply absent from it.
         if kind == "family" and scope is not None and (ofams_all.get(name) or {}).get("ambiguous"):
             census[-1]["ambiguous"] = list(ofams_all[name]["ambiguous"])
-    return rows + census + health
+    return await _apply_person_counts(pid, page_ids, rows + census + health)
 
 
 #: Rows fetched per filter. NOT a silent cap: a family with more rows than
@@ -87974,6 +87974,402 @@ async def amend_plan_set_question(project_id: str, question_id: str, body: PlanS
             "applies": "on the next glyph pass"}
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# A PERSON CONFIRMS WHAT THE DRAWING READ CANNOT SETTLE (lib.plan_spot_questions)
+# ══════════════════════════════════════════════════════════════════════════
+#
+# The pass refuses a tag on a floor when the text layer prints it more often
+# than a tag symbol was read for (set health `tag_count_refused`). This asks the
+# company's admin / PM / SM, one picture and one yes/no each, about the places
+# the app could not read - and counts what they say, with their name, role and
+# date on every line it reaches. The same gate as the takeoff downloads: admin
+# and PM/SM, scoped to the project; never a super, never a CP, never the
+# platform operator (he has no company, so require_project_access refuses him).
+#
+#   PREPARED  POST .../spot-questions/prepare: a new read of each refused page
+#             (lib.plan_tag_symbols) finds WHERE the printed tags are; one group
+#             per (set, sheet, tag, page hash), stored in plan_spot_questions.
+#   ASKED     GET .../spot-questions: a few, ranked by what the answers finish.
+#   ANSWERED  POST .../{group}/{spot}/answer: yes / no / not sure, kept with who.
+#   READ      _glyph_evidence -> _apply_person_counts: a COMPLETE group whose
+#             page and refusal are still the pass's becomes located rows, so
+#             the gate, the takeoff, the plain page and the chat all see it.
+
+class SpotAnswer(BaseModel):
+    answer: Literal["yes", "no", "not_sure"]
+
+
+_SPOT_TASKS: set = set()
+_SPOT_RUNNING: set = set()
+
+
+async def _spot_pages_now(pid: str, page_ids: List[str]) -> Dict[Tuple[Any, int], dict]:
+    """{(file_hash, page_number): the page's citation fields} for the pages the
+    count reads now - what an answer's page hash is checked against."""
+    from lib.plan_emit import CITE
+    out: Dict[Tuple[Any, int], dict] = {}
+    if not page_ids:
+        return out
+    docs = await db.document_page_index.find(
+        {"_id": {"$in": [to_query_id(i) for i in page_ids]}}).to_list(5000)
+    for d in docs:
+        try:
+            key = (d.get("file_hash"), int(d.get("page_number") or 0))
+        except (TypeError, ValueError):
+            continue
+        row = {k: d.get(k) for k in CITE}
+        row["page_id"] = str(d.get("_id"))
+        row["project_id"] = d.get("project_id") or pid
+        row["drawing_track"] = "filed"
+        out[key] = row
+    return out
+
+
+async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict]) -> List[dict]:
+    """The one place a person-confirmed count joins the evidence (see
+    lib.plan_spot_questions.apply_to_records). No answered group: the records
+    are returned as they came. A failure here is logged and leaves them as they
+    came - a count is never made from a half-read answer."""
+    from lib import plan_spot_questions as psq
+    try:
+        groups = await db[psq.COLLECTION].find(
+            {"project_id": str(pid), "status": psq.READY}).to_list(2000)
+        groups = [g for g in groups if psq.confirmed_count(g)]
+        if not groups:
+            return records
+        pages = await _spot_pages_now(str(pid), page_ids)
+        out, _applied = psq.apply_to_records(records, groups, pages)
+        return out
+    except Exception as e:
+        logger.warning("person-confirmed counts unreadable for %s: %r", pid, e)
+        return records
+
+
+_SPOT_BLOCKERS: Dict[str, Tuple[str, Dict[Tuple[str, str], List[str]]]] = {}
+
+
+async def _spot_blockers(pid: str) -> Dict[Tuple[str, str], List[str]]:
+    """{(set, tag): [why its WHOLE-BUILDING total is refused for a reason no
+    answer to these questions settles]} - from the takeoff as it stands. A
+    sheet nobody has read blocks every tag it could carry.
+
+    Building the takeoff takes tens of seconds on a real set, and a person's
+    answer changes none of THESE reasons, so the result is kept against the
+    takeoff's own fingerprint WITHOUT the answers (the same inputs, so a new
+    reading or new drawings still rebuild it) and warmed when the questions
+    are prepared."""
+    from lib import plan_takeoff_export as _tx
+    pid = str(pid)
+    try:
+        key = await _takeoff_summary_fingerprint(pid, with_answers=False)
+    except Exception:
+        key = ""
+    held = _SPOT_BLOCKERS.get(pid)
+    if key and held and held[0] == key:
+        return {k: list(v) for k, v in held[1].items()}
+    out: Dict[Tuple[str, str], List[str]] = {}
+    try:
+        takeoff, _name, _now = await _takeoff_for(pid, queue=False)
+    except Exception as e:
+        logger.warning("spot questions: takeoff unreadable for %s: %r", pid, e)
+        return out
+    for ln in takeoff.refused:
+        if ln.trade == _tx.DOORS_WINDOWS and ln.scope == _tx.BUILDING \
+                and str(ln.reason).startswith("sheets that could carry these symbols could not be read"):
+            track = "filed" if ln.set_label == plan_search._FILED_LABEL else "post_co"
+            tag = str(ln.tag).replace("Type ", "")
+            out.setdefault((track, tag), []).append(str(ln.reason).split(": ", 1)[-1][:200])
+    if key:
+        _SPOT_BLOCKERS[pid] = (key, {k: list(v) for k, v in out.items()})
+    return out
+
+
+async def _spot_current_items(pid: str) -> Tuple[List[dict], Dict[Tuple[str, str], dict], Dict[str, dict]]:
+    """(the pass's refusals a person can settle, {(set, sheet): the page the
+    pass read}, the project's files)."""
+    from lib import plan_spot_questions as psq
+    items = psq.refusal_items(await db.plan_set_health.find({"project_id": str(pid)}).to_list(5000))
+    tracks, files = await _glyph_pages(pid)
+    page_of: Dict[Tuple[str, str], dict] = {}
+    for track, rows_ in tracks:
+        for p in rows_:
+            if p.get("sheet_number"):
+                page_of[(track, str(p["sheet_number"]))] = dict(p, page_id=str(p["_id"]))
+    return items, page_of, files
+
+
+async def _spot_pdf(files: Dict[str, dict], file_id: str, file_hash: Any) -> str:
+    """The drawing file on this server's disk (fetched once per content hash)."""
+    import tempfile as _tf
+    rec = files.get(str(file_id)) or {}
+    if not rec.get("r2_key") or not _r2_client:
+        raise FileNotFoundError("the drawing file is not available")
+    root = os.path.join(_tf.gettempdir(), "levelog-spot-pdfs")
+    os.makedirs(root, exist_ok=True)
+    path = os.path.join(root, f"{re.sub(r'[^A-Za-z0-9]', '', str(file_hash or file_id))}.pdf")
+    if not os.path.exists(path):
+        def _fetch():
+            obj = _r2_client.get_object(Bucket=R2_BUCKET_NAME, Key=rec["r2_key"])
+            tmp = path + f".{os.getpid()}.part"
+            with open(tmp, "wb") as fh:
+                fh.write(obj["Body"].read())
+            os.replace(tmp, path)
+        await asyncio.to_thread(_fetch)
+    return path
+
+
+def _spot_read_page(path: str, page_number: int, tags: List[str]) -> Dict[str, dict]:
+    """A new read of one page: per tag, the symbols that read as it and the
+    places the text layer prints it with no symbol round them."""
+    from lib import plan_tag_symbols as pts
+    from lib.plan_page import open_page
+    pg = open_page(path, page_number)
+    try:
+        got = pts.tag_symbols(pg)
+        if got.get("why"):
+            return {}
+        miss = pts.unseated_labels(pg, got["symbols"], tags)
+        return {t: {"read": [s for s in got["symbols"] if s["text"] == t
+                             and not s.get("table") and not s.get("grid")],
+                    "unseated": miss.get(t, [])} for t in tags}
+    finally:
+        try:
+            pg.close()
+        except Exception:
+            pass
+
+
+async def _spot_prepare(pid: str) -> dict:
+    """Make the groups for every refusal a person can settle that has none for
+    its page's current hash. One page read serves every tag on that page."""
+    from lib import plan_spot_questions as psq
+    from lib import plan_openings as _openings
+    pid = str(pid)
+    items, page_of, files = await _spot_current_items(pid)
+    page_ids = await _glyph_page_ids(pid)
+    ofams = _openings.families(await _opening_schedules_for_questions(pid, page_ids, []))
+    family_of = {t: n for n, f in ofams.items() for t in f["tags"]}
+    company_id = await _project_company_id(pid)
+    have = {str(d["_id"]): d for d in await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)}
+    now = datetime.now(timezone.utc)
+    todo: Dict[Tuple[str, int], List[Tuple[dict, dict, str]]] = {}
+    for it in items:
+        page = page_of.get((str(it.get("track") or "filed"), str(it["sheet"])))
+        fam = family_of.get(str(it["subject"]))
+        if page is None or fam is None:
+            continue
+        gid = psq.group_id(pid, it.get("track") or "filed", it["sheet"], it["subject"],
+                           psq.page_hash(page.get("file_hash"), page.get("page_number")))
+        if gid in have and have[gid].get("status") in (psq.READY, psq.UNMATCHED):
+            continue
+        todo.setdefault((str(page["file_id"]), int(page["page_number"])), []).append((it, page, fam))
+        if gid not in have:
+            stub = {"_id": gid, "project_id": pid, "company_id": company_id, "kind": psq.KIND,
+                    "status": psq.PENDING, "track": str(it.get("track") or "filed"),
+                    "sheet_number": str(it["sheet"]), "tag": str(it["subject"]),
+                    "file_id": page.get("file_id"), "page_number": page.get("page_number"),
+                    "file_hash": page.get("file_hash"),
+                    "created_at": now, "updated_at": now, "spots": [], "read_symbols": []}
+            await db[psq.COLLECTION].insert_one(stub)
+    done = 0
+    for (fid, pno), work in sorted(todo.items()):
+        try:
+            page = work[0][1]
+            path = await _spot_pdf(files, fid, page.get("file_hash"))
+            live = await asyncio.to_thread(_spot_read_page, path, pno, sorted({str(w[0]["subject"]) for w in work}))
+        except Exception as e:
+            logger.warning("spot questions: page %s p%s not read: %r", fid, pno, e)
+            live = {}
+        for it, page, fam in work:
+            doc = psq.build_group(pid, it, page, fam, live.get(str(it["subject"])) or {"read": [], "unseated": []},
+                                  now=datetime.now(timezone.utc), company_id=company_id)
+            if not live.get(str(it["subject"])):
+                doc["status"] = psq.UNMATCHED
+                doc["unmatched_reason"] = "the page could not be read again"
+            await db[psq.COLLECTION].update_one({"_id": doc["_id"]}, {"$set": {
+                k: v for k, v in doc.items() if k != "_id" and k != "created_at"}})
+        done += 1
+    return {"pages": done, "groups": sum(len(w) for w in todo.values())}
+
+
+def _spot_run(pid: str) -> bool:
+    """Start the preparation in the background, once per project at a time."""
+    if pid in _SPOT_RUNNING:
+        return False
+    _SPOT_RUNNING.add(pid)
+
+    async def _go():
+        try:
+            await _spot_prepare(pid)
+            await _spot_blockers(pid)      # warm: the list answers at once
+        except Exception as e:
+            logger.exception("spot questions: preparing %s failed: %r", pid, e)
+        finally:
+            _SPOT_RUNNING.discard(pid)
+    t = asyncio.create_task(_go())
+    _SPOT_TASKS.add(t)
+    t.add_done_callback(_SPOT_TASKS.discard)
+    return True
+
+
+def _spot_eta(groups: List[dict], now: datetime) -> dict:
+    """Pages read so far and an honest time left: the time the pages already
+    read took, per page, times the pages still to read. None until one page is
+    done (nothing yet says how long a page takes)."""
+    by_page: Dict[Tuple[Any, Any], List[dict]] = {}
+    for g in groups:
+        by_page.setdefault((g.get("file_id"), g.get("page_number")), []).append(g)
+    done = [k for k, gs in by_page.items() if not any(g.get("status") == "pending" for g in gs)]
+    started = min((g.get("created_at") for g in groups if g.get("created_at")), default=None)
+    left = None
+    if done and len(done) < len(by_page) and started:
+        t0 = started if started.tzinfo else started.replace(tzinfo=timezone.utc)
+        per = max(1.0, (now - t0).total_seconds() / len(done))
+        left = int(per * (len(by_page) - len(done)))
+    return {"pages_done": len(done), "pages_total": len(by_page), "seconds_left": left}
+
+
+@api_router.get("/projects/{project_id}/spot-questions",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def list_spot_questions(project_id: str, current_user=Depends(get_project_admin_user)):
+    """THE FEW QUESTIONS (lib.plan_spot_questions): the places on the drawings
+    the app could not read, ranked by what a person's answers finish, about ten
+    at a time. Read only: nothing is prepared here (POST .../prepare does that),
+    so `state` says "needs_prepare" or "preparing" until it is."""
+    from lib import plan_spot_questions as psq
+    pid = str(project_id)
+    now = datetime.now(timezone.utc)
+    groups = await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)
+    live = [g for g in groups if g.get("status") != psq.VOID]
+    blockers = await _spot_blockers(pid) if (live and pid not in _SPOT_RUNNING) else {}
+    ranked = psq.rank(live, blockers)
+    batch = set(ranked["batch"])
+    by_id = {g["group"]["_id"]: g for g in ranked["ordered"]}
+    questions: List[dict] = []
+    for gid in [g["group"]["_id"] for g in ranked["ordered"] if g["group"]["_id"] in batch]:
+        info = by_id[gid]
+        g = info["group"]
+        words = psq.question_text(g)
+        what = (f"the {psq.floor_name(g.get('sheet_title'), g.get('sheet_number'))} count of {g['tag']}")
+        if info["finishes_building"]:
+            what += f" and the whole-building total of {g['tag']}"
+        for s in g["spots"]:
+            questions.append({
+                "group_id": gid, "spot_id": s["id"], "tag": g["tag"], "sheet": g.get("sheet_number"),
+                "floor": psq.floor_name(g.get("sheet_title"), g.get("sheet_number")),
+                "question": words["question"], "where": words["where"], "help": words["help"],
+                "buttons": {"yes": words["yes"], "no": words["no"], "not_sure": words["not_sure"]},
+                "answer": s.get("answer"),
+                "finishes": f"Answering these finishes {what}.",
+                "building_blocked_by": info["building_blocked_by"]})
+    for i, q in enumerate(questions, 1):
+        q["number"], q["of"] = i, len(questions)
+    pending = [g for g in groups if g.get("status") == psq.PENDING]
+    open_n = ranked["open_spots"]
+    items = psq.refusal_items(await db.plan_set_health.find({"project_id": pid}).to_list(5000))
+    asked_for = {(g.get("track"), g.get("sheet_number"), g.get("tag")) for g in live}
+    more = any((str(i.get("track") or "filed"), str(i["sheet"]), str(i["subject"])) not in asked_for
+               for i in items)
+    if not items and not live:
+        st = "none"
+    elif pending or pid in _SPOT_RUNNING:
+        st = "preparing"
+    elif questions:
+        st = "ready"
+    elif more or (items and not live):
+        st = "needs_prepare"
+    else:
+        st = "done"
+    banner = (f"{open_n} quick question{'s' if open_n != 1 else ''} would finish your counts"
+              if open_n else "")
+    return {"state": st, "questions": questions,
+            "progress": _spot_eta(groups, now) if (pending or pid in _SPOT_RUNNING) else None,
+            "summary": {"open": open_n, "banner": banner, "more_to_prepare": bool(more and not pending),
+                        "groups": len([g for g in live if g.get("status") == psq.READY]),
+                        "not_asked": [{"sheet": g.get("sheet_number"), "tag": g.get("tag"),
+                                       "why": g.get("unmatched_reason")} for g in live
+                                      if g.get("status") == psq.UNMATCHED]}}
+
+
+@api_router.post("/projects/{project_id}/spot-questions/prepare",
+                 dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def prepare_spot_questions(project_id: str, current_user=Depends(get_project_admin_user)):
+    """Start finding where the printed tags are (a new read of each refused
+    page; about half a minute a page). Safe to call again: a project is
+    prepared once at a time, and a page already prepared is not read again."""
+    started = _spot_run(str(project_id))
+    return {"started": started, "state": "preparing"}
+
+
+@api_router.get("/projects/{project_id}/spot-questions/{group_id}/{spot_id}/crop",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
+                             current_user=Depends(get_project_admin_user)):
+    """The picture for one question: the exact spot cut from the drawing, the
+    printed tag in a yellow box, the tags already counted in green. As base64
+    in JSON so the phone app and the web page read it the same way."""
+    from lib import plan_spot_questions as psq
+    from lib.plan_page import open_page
+    pid = str(project_id)
+    g = await db[psq.COLLECTION].find_one({"_id": group_id, "project_id": pid, "status": psq.READY})
+    spot = next((s for s in (g or {}).get("spots") or [] if s.get("id") == spot_id), None)
+    if g is None or spot is None:
+        raise HTTPException(status_code=404, detail="no such question on this project")
+    _items, _page_of, files = await _spot_current_items(pid)
+    try:
+        path = await _spot_pdf(files, g["file_id"], g.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+
+    def _render():
+        pg = open_page(path, int(g["page_number"]))
+        try:
+            return psq.render_crop(pg, g, spot)
+        finally:
+            pg.close()
+    png = await asyncio.to_thread(_render)
+    return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+            "width": 900}
+
+
+@api_router.post("/projects/{project_id}/spot-questions/{group_id}/{spot_id}/answer",
+                 dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def answer_spot_question(project_id: str, group_id: str, spot_id: str, body: SpotAnswer,
+                               current_user=Depends(get_project_admin_user)):
+    """Record one answer - yes, no or not sure - with who gave it, their role
+    and the time. 409 when the question is no longer open (its drawing changed,
+    or it was never this project's). Audit-logged. Never the platform operator."""
+    from lib import plan_spot_questions as psq
+    if is_platform_operator(current_user):
+        raise HTTPException(status_code=403,
+                            detail="the platform operator does not answer a project's drawing questions")
+    pid = str(project_id)
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    coll = db[psq.COLLECTION]
+    for _try in range(4):
+        g = await coll.find_one({"_id": group_id, "project_id": pid})
+        if not g or g.get("status") != psq.READY:
+            break
+        now = datetime.now(timezone.utc)
+        new = psq.answer_spot(g, spot_id, body.answer, user_id=who, name=name,
+                              role=str((current_user or {}).get("role") or ""), now=now)
+        if new is None:
+            break
+        res = await coll.update_one({"_id": group_id, "project_id": pid, "status": psq.READY,
+                                     "updated_at": g.get("updated_at")},
+                                    {"$set": {"spots": new["spots"], "updated_at": now}})
+        if getattr(res, "matched_count", 0):
+            await audit_log("plan_spot_answered", who, "plan_spot_question", group_id,
+                            {"project_id": pid, "spot": spot_id, "answer": body.answer,
+                             "tag": g.get("tag"), "sheet": g.get("sheet_number"),
+                             "page_hash": g.get("page_hash")})
+            return {"group_id": group_id, "spot_id": spot_id, "answer": body.answer,
+                    "state": psq.state(new), "count": psq.confirmed_count(new),
+                    "provenance": psq.provenance(new) if psq.state(new) == "complete" else ""}
+    raise HTTPException(status_code=409, detail="that question is no longer open")
+
+
 async def _takeoff_settings_inputs(project_id: str) -> dict:
     """READ ONLY. What the takeoff's square-foot lines need besides the pass
     rows: the project's confirmed plan settings (lib.plan_project_settings),
@@ -88058,7 +88454,7 @@ async def _coll_mark(collection: str, flt: dict) -> list:
     return [n, str((newest or {}).get("created_at"))]
 
 
-async def _takeoff_summary_fingerprint(project_id: str) -> str:
+async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = True) -> str:
     """A hash of EVERY stored input _takeoff_for reads, from cheap reads only. Input -> what changes it:
 
     plan_records (glyph rows, schedules, level marks)  count + newest created_at (rows are only deleted + inserted)
@@ -88069,6 +88465,7 @@ async def _takeoff_summary_fingerprint(project_id: str) -> str:
                                                         floors, superseded_by, page_complete (updated in place)
     project_files (live files, tracks, names)           hash of every file row of the project (updated in place)
     plan_set_questions (answers shape the pages)        hash of every question row of the project
+    plan_spot_questions (a person's counted places)     hash of every group's status, spots and page hash
     projects.plan_settings                              hash of the value
     plan_glyph_pass_runs                                the last pass's result and times
     the code that builds it                             _code_sha()
@@ -88093,6 +88490,10 @@ async def _takeoff_summary_fingerprint(project_id: str) -> str:
         "superseded_by": 1, "page_complete": 1}).to_list(50000)
     files = await db.project_files.find(by_project).to_list(5000)
     questions = await db[_psq.COLLECTION].find(by_project).to_list(2000)
+    # A PERSON'S ANSWERS CHANGE THE LIST (lib.plan_spot_questions): every answer is an input
+    from lib import plan_spot_questions as _spq
+    spots = (await db[_spq.COLLECTION].find(by_project, {"status": 1, "spots": 1, "page_hash": 1}).to_list(5000)
+             if with_answers else [])
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
     run = await db[GLYPH_PASS_RUNS].find_one(by_project, {"_id": 0})
     return _tc.digest(
@@ -88100,6 +88501,7 @@ async def _takeoff_summary_fingerprint(project_id: str) -> str:
         sorted(_tc.digest(p) for p in pages),
         sorted(_tc.digest(f) for f in files),
         sorted(_tc.digest(q) for q in questions),
+        sorted(_tc.digest(q) for q in spots),
         (project or {}).get("plan_settings"),
         {k: (run or {}).get(k) for k in ("result", "ended_at", "started_at")},
         _code_sha())
