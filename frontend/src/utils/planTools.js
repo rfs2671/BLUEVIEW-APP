@@ -888,6 +888,20 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
     return { tone: 'idle', badge: 'The list can be downloaded. It shows each item and whether it was checked.', note, canOpen: true };
   }
   const leftOut = leftOutList(d, left);
+  // One plain line per trade, each comparing like with like (types of types, rooms of rooms): from the server.
+  const lines = tradeLines(d);
+  if (lines.length) {
+    const anyCounted = d.by_trade.some((t) => t && Number(t.counted) > 0);
+    if (!anyCounted) {
+      return { tone: 'warn', canOpen: true, note, leftOut, lines,
+               badge: 'Nothing could be counted from these drawings yet. Open "What was left out" below to see what and why.' };
+    }
+    if (left === 0 && checked > 0 && lines.every((l) => !/ left out| not counted|could not be matched|nothing could be counted/i.test(l))) {
+      return { tone: 'ready', badge: `Ready: ${itemWords(checked)} checked`, note, canOpen: true, leftOut, lines };
+    }
+    return { tone: 'warn', canOpen: true, note, leftOut, lines,
+             badge: `Part of this could be counted. The lines below say how much, trade by trade.${left > 0 ? ' Open "What was left out" to see what is missing and why.' : ''}` };
+  }
   if (checked === 0) {
     return { tone: 'warn', canOpen: true, note, leftOut,
              badge: left === 0 ? 'Nothing could be counted from the drawings yet.'
@@ -900,6 +914,16 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
     ? `Only some items could be counted: ${checked} counted, ${left} left out (rooms, tags and sheets, one by one). Open "What was left out" below to see what is missing and why.`
     : `${itemWords(checked)} counted. ${left} more (rooms, tags and sheets, one by one) were left out. Open "What was left out" below to see which and why.`;
   return { tone: 'warn', badge, note, canOpen: true, leftOut };
+}
+
+/**
+ * The headline, trade by trade. `by_trade` is a list on the takeoff-summary answer: [{ trade, text, counted, of, unit }],
+ * `text` a plain sentence ("Doors and windows: 11 of 15 types counted."). Each compares like with like: types
+ * of types, rooms of rooms, never one ratio across different things. Without the list (an older server) it is [].
+ */
+export function tradeLines(data) {
+  const rows = data && Array.isArray(data.by_trade) ? data.by_trade : [];
+  return rows.map((t) => (t && typeof t.text === 'string' ? t.text.trim() : '')).filter(Boolean);
 }
 
 /**

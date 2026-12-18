@@ -509,7 +509,7 @@ const PLAN_TOOLS_MUST_SHOW = ['3 quick questions would finish the D36 counts for
   'See the building floor by floor.', 'Problems to check', 'Places where pipes run through a steel brace or wall.',
   'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
-  'Read the drawings again', 'Drawings read on Dec 3', 'Only some items could be counted: 12 counted, 40 left out', 'What was left out (40)'];
+  'Read the drawings again', 'Drawings read on Dec 3', 'Part of this could be counted. The lines below say how much, trade by trade.', 'Doors and windows: 11 of 15 types counted', 'Room areas: 391 of 419 printed areas counted, 52,340 sq ft', 'What was left out (40)'];
 // The not-read / reading / failed states: the words the first screen must carry, and words it must never carry.
 const PLAN_TOOLS_STATES = {
   unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take an hour or two', 'Waiting for the drawings to be read',
