@@ -297,7 +297,22 @@ def _tag_words(words, rules, title_edge, wanted: Callable[[str], bool], legend: 
     return out
 
 
+#: the title block's left edge sits this far (pt) left of the first "DRAWN" word of its right-hand column
+TITLE_EDGE_MARGIN = 8.0
+
+
 def _title_edge(page) -> Optional[float]:
+    """The x the title block starts at. Read from the page's WORDS (the column of "DRAWN / SCALE / DATE"
+    in the right quarter of the sheet) - the page's drawings, which the old read used, cost 3 s a sheet
+    to parse and this step reads 25. Measured against the drawing read: Baily P 2303.8 vs 2304.0, Baily A
+    2419.8 vs 2421.0, Legion P 2278.8 vs 2279.0. A sheet with no such word falls back to the drawing read."""
+    try:
+        xs = [w[1] for w in page.directed_word_boxes if w[5] == "ltr" and w[0].upper() == "DRAWN"
+              and w[1] > 0.7 * page.width]
+        if xs:
+            return min(xs) - TITLE_EDGE_MARGIN
+    except Exception:
+        pass
     try:
         from lib import plan_cells as pc
         from lib.plan_sheet import display_segments
@@ -405,7 +420,7 @@ def read_plan(page, heater_tags: Iterable[str] = ()) -> Dict[str, Any]:
     "spec": Counter, "words": n}."""
     words = list(page.directed_word_boxes)
     edge = _title_edge(page)
-    rules = _h_rules(page.drawings)
+    rules: list = []        # the legend rule needs no drawing (_legend_row); the page's drawings are not parsed here
     heaters = {norm_mark(t) for t in heater_tags}
     want = lambda t: _is_fixture(t) or _is_drain(t) or norm_mark(t) in heaters  # noqa: E731
     tags = _tag_words(words, rules, edge, want, legend=True)
@@ -426,8 +441,8 @@ def room_labels(page, word: str) -> Dict[str, int]:
     architectural plan, by the drawing's own printed title."""
     words = list(page.directed_word_boxes)
     edge = _title_edge(page)
-    rules = _h_rules(page.drawings)
-    tags = _tag_words(words, rules, edge, lambda t: t.strip().upper() == word)
+    rules: list = []        # the legend rule needs no drawing (_legend_row); the page's drawings are not parsed here
+    tags = _tag_words(words, rules, edge, lambda t: t.strip().upper() == word, legend=True)
     titles = drawing_titles(words, edge, plan_word=False)
     out: Dict[str, int] = defaultdict(int)
     for d in _drawings_of(tags, titles).values():
@@ -440,9 +455,9 @@ def riser_marks(page, marks: Iterable[str]) -> Dict[str, int]:
     """{mark: how many times it is printed} on a riser diagram, outside tables."""
     words = list(page.directed_word_boxes)
     edge = _title_edge(page)
-    rules = _h_rules(page.drawings)
+    rules: list = []        # the legend rule needs no drawing (_legend_row); the page's drawings are not parsed here
     want = set(marks)
-    tags = _tag_words(words, rules, edge, lambda t: t.strip().upper() in want)
+    tags = _tag_words(words, rules, edge, lambda t: t.strip().upper() in want, legend=True)
     return dict(Counter(t["mark"] for t in tags))
 
 
@@ -454,7 +469,13 @@ def drain_symbols(page, drawing: Dict[str, Any]) -> Dict[str, Any]:
     tags = [t for t in drawing["tags"] if t["mark"] in DRAINS]
     if not tags:
         return {"symbols": 0, "orphan_tags": 0}
-    objs = fixture_objects(page.drawings)
+    objs = getattr(page, "_plumbing_objs", None)       # a page's drawn objects are parsed once, however many drawings
+    if objs is None:                                   # on it carry a drain tag
+        objs = fixture_objects(page.drawings)
+        try:
+            page._plumbing_objs = objs
+        except Exception:
+            pass
     claimed, orphans = set(), 0
     for t in tags:
         reach = DRAIN_REACH * max(t["h"], 6.0)
