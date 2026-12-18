@@ -28,43 +28,64 @@ os.environ.setdefault("DB_NAME", "smoke_test")
 os.environ.setdefault("JWT_SECRET", "smoke_test_secret")
 os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
 
-import fitz  # noqa: E402
-
 from lib import plan_text as T  # noqa: E402
 from lib import plan_set_health as H  # noqa: E402
 
 COLS = (50, 130, 190, 300)
 
 
+def _raw_pdf(ops):
+    """A one-page 612x792 PDF written by hand (no PDF library: CI has none that draws).
+    `ops` are content-stream operators in top-down coordinates (y from the top)."""
+    body = "\n".join(ops).encode("latin-1")
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n" % len(body) + body + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offs = b"%PDF-1.4\n", []
+    for n, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += b"%d 0 obj\n" % n + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offs)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    path = os.path.join(tempfile.mkdtemp(), "sched.pdf")
+    with open(path, "wb") as fh:
+        fh.write(out)
+    return path
+
+
 def _pdf(rows, ruled_rows, gap_after=None):
     """A page with a ruled grid of `ruled_rows` body rows (each 30pt) under a header, then the
     rest of `rows` printed under the last line with no rule. `gap_after`: an extra gap (pt)
     before the unruled rows."""
-    doc = fitz.open()
-    pg = doc.new_page(width=612, height=792)
+    ops = []
     top, h = 100.0, 30.0
     bottom = top + h * (1 + ruled_rows)
     for k in range(ruled_rows + 2):
-        y = top + h * k
-        pg.draw_line((COLS[0], y), (COLS[-1], y))
+        y = 792 - (top + h * k)
+        ops.append("%.1f %.1f m %.1f %.1f l S" % (COLS[0], y, COLS[-1], y))
     for x in COLS:
-        pg.draw_line((x, top), (x, bottom))
-    pg.insert_text((COLS[0] + 3, top + 18), "TAG", fontsize=9)
-    pg.insert_text((COLS[1] + 3, top + 18), "QTY", fontsize=9)
-    pg.insert_text((COLS[2] + 3, top + 18), "SERVICE", fontsize=9)
+        ops.append("%.1f %.1f m %.1f %.1f l S" % (x, 792 - top, x, 792 - bottom))
+
+    def text(x, y, t):
+        ops.append("BT /F1 9 Tf %.1f %.1f Td (%s) Tj ET" % (x, 792 - y, t))
+    text(COLS[0] + 3, top + 18, "TAG")
+    text(COLS[1] + 3, top + 18, "QTY")
+    text(COLS[2] + 3, top + 18, "SERVICE")
     y = top + h
     for k, (tag, qty, svc) in enumerate(rows):
         if k >= ruled_rows and k == ruled_rows and gap_after:
             y += gap_after
-        pg.insert_text((COLS[0] + 3, y + 18), tag, fontsize=9)
-        pg.insert_text((COLS[1] + 3, y + 18), qty, fontsize=9)
-        pg.insert_text((COLS[2] + 3, y + 18), svc, fontsize=9)
+        text(COLS[0] + 3, y + 18, tag)
+        text(COLS[1] + 3, y + 18, qty)
+        text(COLS[2] + 3, y + 18, svc)
         y += h
-    pg.insert_text((COLS[0] + 3, y + 40), "NOTES:", fontsize=9)
-    path = os.path.join(tempfile.mkdtemp(), "sched.pdf")
-    doc.save(path)
-    doc.close()
-    return path
+    text(COLS[0] + 3, y + 40, "NOTES:")
+    return _raw_pdf(ops)
 
 
 ROWS = [("PTAC-7", "134", "APARTMENT"), ("PTAC-9", "8", "APARTMENT"),
