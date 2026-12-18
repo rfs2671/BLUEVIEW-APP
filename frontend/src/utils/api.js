@@ -2157,6 +2157,29 @@ export const planToolsAPI = {
     const response = await apiClient.post(`/api/projects/${projectId}/plan-glyphs/run`);
     return response.data;
   },
+  // A FEW QUESTIONS A PERSON CAN SETTLE BY LOOKING (backend lib/plan_spot_questions.py).
+  // { state: none | needs_prepare | preparing | ready | done, questions: [...], progress, summary }
+  spotQuestions: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/spot-questions`);
+    return response.data;
+  },
+  // Starts finding where the printed tags are (a minute or two). { started, state }
+  spotPrepare: async (projectId) => {
+    const response = await apiClient.post(`/api/projects/${projectId}/spot-questions/prepare`);
+    return response.data;
+  },
+  // The picture of one question: { image: 'data:image/png;base64,...' }
+  spotCrop: async (projectId, groupId, spotId) => {
+    const response = await apiClient.get(
+      `/api/projects/${projectId}/spot-questions/${groupId}/${spotId}/crop`, { timeout: 60000 });
+    return response.data;
+  },
+  // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.
+  spotAnswer: async (projectId, groupId, spotId, answer) => {
+    const response = await apiClient.post(
+      `/api/projects/${projectId}/spot-questions/${groupId}/${spotId}/answer`, { answer });
+    return response.data;
+  },
 };
 
 /**

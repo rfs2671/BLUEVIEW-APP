@@ -1,0 +1,890 @@
+"""ASK A PERSON WHAT THE DRAWING READ CANNOT SETTLE (operator, 2026-12-17).
+
+    "why for any uncertainty wont ask to have clear confident answers for human
+    in the loop? few questions that really cant get by himself...."
+
+WHAT IS ASKED. Only a refusal a person can settle by LOOKING at the drawing:
+the pass refuses a tag on a floor when the text layer prints it more often
+than a tag symbol was read for (set health `tag_count_refused`: "D36 on
+A-102.00: 9 tag symbols read, 14 printed"). The pass knows how many it could
+not read; this module finds WHERE (the text layer's words with no symbol round
+them: lib.plan_tag_symbols.unseated_labels) and asks, for each place, one
+yes/no question over a crop of that exact spot: "Is this a D36 door?"
+
+NEVER ASKED
+  * what the app proved: a floor the pass counted is not a question;
+  * a refusal whose live re-read does not reproduce the pass's own numbers (the
+    group is `unmatched`: the places cannot be told from what the pass refused,
+    so nothing is asked and the refusal stands);
+  * anything that needs more than reading the drawing.
+
+THE ANSWER. yes - a tag of that type is printed here and counts; no - the
+printed word is not that tag (a note, a dimension, another thing); not sure -
+the spot stays refused and the floor stays refused. A floor's count becomes a
+figure only when EVERY spot of that tag on that sheet is answered yes or no:
+the app's own symbol reads (the ones the pass dropped because the sheet was
+short) plus the yes answers. Each answer keeps who gave it, their role, and the
+date. The figure is NEVER presented as the app's own reading:
+
+    "counted by <name>, <role>, <date>: confirmed by a person from the drawing"
+
+KEPT PER PAGE HASH AND SPOT. A group is keyed by the project, the drawing set,
+the sheet, the tag and the PAGE HASH (the file's content hash and the page
+number). A re-read of unchanged drawings keeps the answers; a changed drawing
+has a new hash, the old group is voided (kept, never applied) and the spots are
+asked again.
+
+WHERE IT ENTERS. `apply_to_records` is the one place a person-confirmed count
+joins the evidence the gate, the takeoff (xlsx / plain / PDF) and the chat all
+read (server._glyph_evidence): it adds the located rows - marked
+`payload.person_confirmed`, count_basis "person" for the person's and
+"tag_symbol" for the app's - raises the census by exactly those rows, and
+withdraws the `tag_count_refused` item they answer. A building total then
+follows the existing rule untouched: it is a figure only when every floor is
+counted (by the app or by a person), and its line says which.
+
+Pure: no database, no network. The routes, the page read and the audit are
+server.py's.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import date, datetime
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+COLLECTION = "plan_spot_questions"
+KIND = "tag_count_refused"
+
+YES, NO, NOT_SURE = "yes", "no", "not_sure"
+ANSWERS = (YES, NO, NOT_SURE)
+
+PENDING, READY, UNMATCHED, VOID = "pending", "ready", "unmatched", "void"
+#: a group with a printed place nobody can judge from a picture (the tag is under a dimension or other text):
+#: nothing in it is asked, and the floor stays refused with the reason on the takeoff
+UNASKABLE = "unaskable"
+
+#: how a person-counted row is marked (count_basis) and its payload key
+PERSON_BASIS = "person"
+PERSON_KEY = "person_confirmed"
+
+#: the sentence every presentation of a person's count ends with
+PERSON_SAYS = "confirmed by a person from the drawing"
+
+#: the id of a group's LAST question: "is every <tag> on this floor boxed?" A floor is a
+#: figure only when a person also says its list of places is COMPLETE - the printed-text
+#: counter can miss a tag (stacked, split, under another word), and the answers only cover
+#: the places it found.
+COMPLETE = "complete"
+
+#: the words a typical-floor sheet's provenance ends with (operator ruling 2026-12-17)
+TYPICAL_SAYS = "typical floor \u2013 answered once, counted for floors {floors}"
+
+#: the first ordinal of a row a person's count adds to a page (no pass row has one)
+ORDINAL_BASE = 900000
+
+#: a batch of questions is about this many spots (a group is never split: a
+#: floor's count needs every one of its spots)
+BATCH = 10
+
+#: the crop is this many drawing points wide and high round the spot
+CROP_W, CROP_H = 270.0, 187.5
+
+ROLE_NAMES = {"admin": "Admin", "owner": "Owner", "pm": "Project Manager",
+              "sm": "Site Manager"}
+
+_TYPICAL_FLOORS = re.compile(r"titled for floors ([0-9, and]+?):")
+_NUMBERS = re.compile(r"\((\d+) tag symbol\(s\) read, (\d+) printed outside tables")
+
+
+# ── identity ────────────────────────────────────────────────────────────────
+
+def page_hash(file_hash: Any, page_number: Any) -> str:
+    """The drawing page as the answers know it: the file's content hash and
+    the page number. A re-upload of the same file is the same page; any change
+    to the file is a new one."""
+    key = f"{file_hash or ''}|{int(page_number or 0)}"
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+
+
+def group_id(project_id: Any, track: Any, sheet: Any, tag: Any, phash: str) -> str:
+    key = "|".join([str(project_id), KIND, str(track or "filed"), str(sheet or ""),
+                    str(tag or ""), phash])
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:20]
+
+
+def spot_id(gid: str, x: float, y: float) -> str:
+    return hashlib.sha1(f"{gid}|{round(float(x))}|{round(float(y))}".encode("utf-8")).hexdigest()[:12]
+
+
+def parse_numbers(detail: Any) -> Optional[Tuple[int, int]]:
+    """(symbols read, printed) as the pass said them in its refusal, or None."""
+    m = _NUMBERS.search(str(detail or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def refusal_items(health: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The set-health items a person can settle, as the pass wrote them."""
+    return [h for h in health or [] if h.get("kind") == KIND and h.get("sheet") and h.get("subject")
+            and parse_numbers(h.get("detail")) is not None]
+
+
+# ── a group: one tag on one sheet ───────────────────────────────────────────
+
+def typical_levels_of(health: Iterable[Dict[str, Any]], track: Any, sheet: Any) -> List[str]:
+    """The floors a typical-floor sheet is counted for (set health `typical_floor_sheet`:
+    "... one drawing titled for floors 5, 6, 7: ..."), else []."""
+    for h in health or []:
+        if h.get("kind") == "typical_floor_sheet" and str(h.get("sheet")) == str(sheet) \
+                and str(h.get("track") or "filed") == str(track or "filed"):
+            m = _TYPICAL_FLOORS.search(str(h.get("detail") or ""))
+            if m:
+                return [x for x in re.findall(r"\d+", m.group(1))]
+    return []
+
+
+def uncounted_places(words: Sequence[Sequence[Any]], mark: str, read_boxes: Sequence[Sequence[float]],
+                     unseated: Sequence[Tuple[float, float]], *, pair_pt: float = 12.0) -> List[Tuple[float, float]]:
+    """Where the text layer prints `mark` (as one word, or a letter word beside a digit word) that the
+    count neither read as a symbol NOR asks about: a printed place the pass set aside (in a table row,
+    in a shape it does not count) or that the page-level count missed. Shown to the person in orange on
+    the whole-floor picture so a tag the list left out can be SEEN. `words`: lib.plan_tag_symbols.word_frame
+    boxes (text, x0, y0, x1, y1, ...)."""
+    letters = mark.rstrip("0123456789")
+    digits = mark[len(letters):]
+    hits = [w for w in words if w[0] == mark]
+    if letters and digits:
+        for a in words:
+            if a[0] != letters:
+                continue
+            ax, ay = (a[1] + a[3]) / 2, (a[2] + a[4]) / 2
+            for b in words:
+                if b is not a and b[0] == digits and abs((b[1] + b[3]) / 2 - ax) < pair_pt \
+                        and abs((b[2] + b[4]) / 2 - ay) < pair_pt:
+                    hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2))
+    out: List[Tuple[float, float]] = []
+    for w in hits:
+        x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
+        if any(b[0] - 3 <= x <= b[2] + 3 and b[1] - 3 <= y <= b[3] + 3 for b in read_boxes):
+            continue
+        if any(abs(x - ux) < 6 and abs(y - uy) < 6 for ux, uy in unseated):
+            continue
+        if not any(abs(x - ox) < 6 and abs(y - oy) < 6 for ox, oy in out):
+            out.append((round(float(x), 2), round(float(y), 2)))
+    return out
+
+
+#: a ROOM LABEL: the one kind of cover that leaves the place answerable ("is there a door here?"): the person
+#: can see a room, a wall and a door swing. A dimension string, a note or a symbol callout on top of the tag
+#: leaves nothing to judge, so no question is asked about such a place.
+ROOM_LABEL = re.compile(r"(?i)^(bath|bed|living|kitchen|corridor|closet|storage|laundry|hall|lobby|stair|"
+                        r"entry|foyer|pantry|dining|office|toilet|lavatory|vestibule|elevator|mech|bike|trash|"
+                        r"refuse|apt|room|lounge|gym|utility|porch|balcon|terrace)")
+COVER_FRACTION = 0.3      # share of the tag's box another text span must cover to count as "on top of it"
+
+
+def _overlap(a: Sequence[float], b: Sequence[float]) -> float:
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+def cover_of(words: Sequence[Sequence[Any]], drawings: Sequence[Dict[str, Any]], mark: str,
+             x: float, y: float) -> Optional[str]:
+    """What hides the printed tag `mark` at (x, y), or None when it is in the clear. The tag's text box is
+    covered when ANOTHER text span overlaps at least COVER_FRACTION of it (a room label, a dimension string).
+    A white filled shape alone is NOT taken as a cover: the tag's own pill is one, and the file does not say
+    which of two paths was painted on top, so a shape could not be told from the tag's outline (a visible
+    G2 pill was flagged by it on Baily). The answer is the covering label's own text ("BATHROOM"), or
+    "other text" for a dimension string. A tag that is covered cannot be read off the picture by
+    a person: the question asked about it is "is there a door here?", not "is this an S36?"."""
+    letters = mark.rstrip("0123456789")
+    digits = mark[len(letters):]
+    parts = {mark, letters, digits} - {""}
+    own = [w for w in words if w[0] in parts and abs((w[1] + w[3]) / 2 - x) < 16 and abs((w[2] + w[4]) / 2 - y) < 16]
+    if own:
+        box = (min(w[1] for w in own), min(w[2] for w in own), max(w[3] for w in own), max(w[4] for w in own))
+    else:
+        box = (x - 12.0, y - 6.0, x + 12.0, y + 6.0)
+    area = max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
+    over = []
+    for w in words:
+        if w in own or w[0] in parts:
+            continue
+        a = _overlap(box, (w[1], w[2], w[3], w[4]))
+        if a / area >= COVER_FRACTION:
+            over.append((a, str(w[0])))
+    if over:
+        named = [t for _a, t in sorted(over, reverse=True) if ROOM_LABEL.search(t)]
+        return named[0] if named else "other text"
+    return None
+
+
+def noun(family: Any) -> str:
+    f = str(family or "").upper()
+    return "door" if "DOOR" in f else "window" if "WINDOW" in f else "item"
+
+
+def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], family: Any,
+                live: Dict[str, Any], *, now: datetime, company_id: Any = None,
+                typical: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    """One group from a refusal item, the page it is on and a LIVE re-read of
+    that page: {"read": [symbols that read as the tag (not table, not grid)],
+    "unseated": [(x, y) of each printed place with no symbol round it]}.
+
+    The live read must reproduce the pass's own numbers - `read` n and
+    `unseated` printed-minus-read - or the group is UNMATCHED and nothing is
+    asked: a place the pass did not count cannot be put to a person."""
+    tag, sheet = str(item["subject"]), str(item["sheet"])
+    track = str(item.get("track") or "filed")
+    ph = page_hash(page.get("file_hash"), page.get("page_number"))
+    gid = group_id(project_id, track, sheet, tag, ph)
+    read_n, printed = parse_numbers(item.get("detail")) or (0, 0)
+    reads = [{"x": round(float(s["x"]), 2), "y": round(float(s["y"]), 2),
+              "box": [round(float(v), 2) for v in s["box"]], "shape": s.get("shape")}
+             for s in live.get("read") or []]
+    spots = [{"id": spot_id(gid, x, y), "x": round(float(x), 2), "y": round(float(y), 2),
+              "answer": None} for x, y in live.get("unseated") or []]
+    # every printed place the text layer knows that nothing counted and the pass did not refuse on is a
+    # question too (a tag buried under a dimension string): the floor picture never carries an unlabelled
+    # mark for a person to notice. They are asked after the pass's own places.
+    extra = [{"id": spot_id(gid, x, y), "x": round(float(x), 2), "y": round(float(y), 2),
+              "answer": None, "extra": True} for x, y in live.get("other") or []]
+    covers = [(float(c[0]), float(c[1]), str(c[2])) for c in live.get("covers") or []]
+    n_unseated = len(spots)
+    spots = spots + [e for e in extra if all(e["id"] != t["id"] for t in spots)]
+    for sp in spots:
+        for cx, cy, cover in covers:
+            if abs(cx - sp["x"]) < 6 and abs(cy - sp["y"]) < 6:
+                sp["hidden_by"] = cover
+                if cover == "other text":
+                    sp["unaskable"] = True
+    doc: Dict[str, Any] = {
+        "_id": gid, "project_id": str(project_id), "company_id": company_id, "kind": KIND,
+        "track": track, "sheet_number": sheet, "sheet_title": page.get("sheet_title"),
+        "file_id": page.get("file_id"), "file_hash": page.get("file_hash"),
+        "file_name": page.get("file_name"), "page_number": page.get("page_number"),
+        "page_hash": ph, "tag": tag, "family": family, "noun": noun(family),
+        "refusal_detail": str(item.get("detail") or ""),
+        "symbols_read_n": read_n, "printed_n": printed,
+        "read_symbols": reads, "spots": spots, "completeness": None, "status": READY,
+        "typical_levels": [str(x) for x in typical or []],
+        "created_at": now, "updated_at": now}
+    shapes = {r.get("shape") for r in reads}
+    if len(shapes) > 1:
+        doc["status"] = UNMATCHED
+        doc["unmatched_reason"] = ("the symbols read for it are drawn in more than one shape; "
+                                   "which counts is the pass's rule, not a person's")
+    elif len(reads) != read_n or n_unseated != printed - read_n or not spots:
+        doc["status"] = UNMATCHED
+        doc["unmatched_reason"] = (
+            f"a new read of the page found {len(reads)} symbol(s) and {n_unseated} unseated "
+            f"place(s); the pass refused on {read_n} read of {printed} printed")
+    if doc["status"] == READY and any(sp.get("unaskable") for sp in spots):
+        n = len([sp for sp in spots if sp.get("unaskable")])
+        doc["status"] = UNASKABLE
+        doc["unaskable_n"] = n
+        doc["unmatched_reason"] = unaskable_sentence(doc)
+    return doc
+
+
+def unaskable_sentence(group: Dict[str, Any]) -> str:
+    n = int(group.get("unaskable_n") or len([s for s in group.get("spots") or [] if s.get("unaskable")]))
+    return (f"{group['tag']} on the {floor_name(group.get('sheet_title'), group.get('sheet_number'))}: "
+            f"{n} tag{'s are' if n != 1 else ' is'} printed under other text, so "
+            f"{'they' if n != 1 else 'it'} cannot be checked from a picture. Count "
+            f"{'them' if n != 1 else 'it'} on the drawing")
+
+
+def _completeness(group: Dict[str, Any]) -> Optional[str]:
+    c = group.get("completeness")
+    return c.get("answer") if isinstance(c, dict) and c.get("answer") in ANSWERS else None
+
+
+def state(group: Dict[str, Any]) -> str:
+    """open (a spot, or the floor's completeness, not answered), unsure (a spot
+    not sure, or the floor NOT confirmed whole) or complete (every spot yes or
+    no AND the floor confirmed whole)."""
+    ans = [s.get("answer") for s in group.get("spots") or []]
+    if not ans or any(a not in ANSWERS for a in ans):
+        return "open"
+    if NOT_SURE in ans:
+        return "unsure"
+    c = _completeness(group)
+    return "open" if c is None else "complete" if c == YES else "unsure"
+
+
+def open_items(group: Dict[str, Any]) -> int:
+    """Questions still to ask of a group: spots not answered yes or no, and the
+    completeness question unless it was answered yes or no."""
+    n = len([s for s in group.get("spots") or [] if s.get("answer") not in (YES, NO)])
+    return n + (0 if _completeness(group) in (YES, NO) else 1)
+
+
+def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, name: str,
+                role: str, now: datetime) -> Optional[Dict[str, Any]]:
+    """The group with one question answered (a copy), or None when the group is
+    not a READY one, the question is not in it, or the answer is not one of the
+    three. `spot` is a spot's id, or COMPLETE for "is every tag on this floor
+    boxed?" - which can be answered only once every spot has been looked at.
+    Changing a spot's answer takes the completeness answer back: the picture
+    the person judged has changed. An answer may be changed until the floor is
+    counted from it."""
+    if answer not in ANSWERS or group.get("status") != READY:
+        return None
+    out = dict(group, spots=[dict(s) for s in group.get("spots") or []])
+    who = dict(answered_by=str(user_id), answered_by_name=name, answered_by_role=role, answered_at=now)
+    if spot == COMPLETE:
+        if any(s.get("answer") not in ANSWERS for s in out["spots"]):
+            return None
+        out["completeness"] = dict(who, answer=answer)
+        out["updated_at"] = now
+        return out
+    for s in out["spots"]:
+        if s["id"] == spot:
+            s.update(answer=answer, **who)
+            out["completeness"] = None
+            out["updated_at"] = now
+            return out
+    return None
+
+
+def role_name(role: Any) -> str:
+    return ROLE_NAMES.get(str(role or "").lower(), str(role or "").replace("_", " ").title() or "Team member")
+
+
+def when(d: Any) -> str:
+    if isinstance(d, str):
+        try:
+            d = datetime.fromisoformat(d.replace("Z", "+00:00"))
+        except ValueError:
+            return d
+    if isinstance(d, (datetime, date)):
+        return f"{d.day} {d.strftime('%b %Y')}"
+    return ""
+
+
+def people(group: Dict[str, Any]) -> List[Tuple[str, str, str]]:
+    """Who answered, in the order they did: (name, role, date)."""
+    seen: List[Tuple[str, str, str]] = []
+    c = group.get("completeness") if isinstance(group.get("completeness"), dict) else None
+    for s in sorted([s for s in group.get("spots") or [] if s.get("answered_by")]
+                    + ([c] if c and c.get("answered_by") else []),
+                    key=lambda s: str(s.get("answered_at") or "")):
+        p = (str(s.get("answered_by_name") or "a team member"), role_name(s.get("answered_by_role")),
+             when(s.get("answered_at")))
+        if p not in seen:
+            seen.append(p)
+    return seen
+
+
+def provenance(group: Dict[str, Any]) -> str:
+    """"counted by Maria Lopez, Project Manager, 17 Dec 2026: confirmed by a
+    person from the drawing" - every person who answered a spot of the group."""
+    who = people(group)
+    if not who:
+        return ""
+    out = "counted by " + " and ".join(", ".join(p for p in w if p) for w in who) + f": {PERSON_SAYS}"
+    lv = [str(x) for x in group.get("typical_levels") or []]
+    if len(lv) > 1:
+        out += " (" + TYPICAL_SAYS.format(floors=", ".join(lv)) + ")"
+    cov = [sp for sp in group.get("spots") or [] if sp.get("answer") == YES and sp.get("hidden_by")]
+    if cov:
+        names = []
+        for sp in cov:
+            p = ", ".join(x for x in (str(sp.get("answered_by_name") or "a team member"),
+                                      role_name(sp.get("answered_by_role")), when(sp.get("answered_at"))) if x)
+            if p not in names:
+                names.append(p)
+        out += (f"; door type {group['tag']} from the drawing's own text (covered on the printed sheet); "
+                f"door confirmed by {' and '.join(names)}")
+    return out
+
+
+def confirmed_count(group: Dict[str, Any]) -> Optional[int]:
+    """The floor's count: the symbols the app read plus the places a person
+    said yes to. None until the group is complete."""
+    if group.get("status") != READY or state(group) != "complete":
+        return None
+    return len(group.get("read_symbols") or []) + sum(
+        1 for s in group.get("spots") or [] if s.get("answer") == YES)
+
+
+# ── what a person is asked: few, ranked by what they finish ─────────────────
+
+def floor_name(title: Any, sheet: Any) -> str:
+    t = str(title or "").strip()
+    t = re.sub(r"(?i)^(proposed|existing)\s+", "", t)
+    t = re.sub(r"(?i)\s+plans?$", "", t).strip() or str(sheet or "this sheet")
+    return t.lower() if t.isupper() else t
+
+
+def rank(groups: Sequence[Dict[str, Any]], blockers: Optional[Dict[Tuple[str, str], Sequence[str]]] = None,
+         batch: int = BATCH) -> Dict[str, Any]:
+    """The open groups, most useful first, and the batch to show now.
+
+    IMPACT is what a person's answers FINISH: each group finishes one floor's
+    count of a tag; the last open group of a tag also finishes its WHOLE-
+    BUILDING total - but only when nothing else blocks that total (`blockers`:
+    {(track, tag): [reasons]}, e.g. a sheet no one has read). A group's score
+    is what it finishes per spot answered, so the questions that finish the
+    most with the fewest answers come first; ties by sheet.
+
+    A batch is whole groups until it holds about `batch` spots (never a part of
+    a group: a floor needs every spot). Nothing already complete, unmatched or
+    voided is asked."""
+    blockers = blockers or {}
+    live = [g for g in groups if g.get("status") == READY and state(g) != "complete" and open_items(g)]
+    by_tag: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for g in groups:
+        if g.get("status") == READY:
+            by_tag.setdefault((g.get("track") or "filed", g["tag"]), []).append(g)
+    scored = []
+    for g in live:
+        key = (g.get("track") or "filed", g["tag"])
+        mine_open = [x for x in by_tag[key] if state(x) != "complete"]
+        asks = sum(open_items(x) for x in mine_open)
+        free = not blockers.get(key)
+        # the building total is finished by ALL of this tag's open groups together
+        building = 1.0 if free else 0.0
+        n_open = max(1, open_items(g))
+        score = (1.0 + building * (n_open / max(1, asks))) / n_open
+        scored.append((-score, str(g.get("sheet_number")), g["tag"], g))
+    scored.sort(key=lambda t: t[:3])
+    ordered = [t[3] for t in scored]
+    chosen: List[Dict[str, Any]] = []
+    spots = 0
+    for g in ordered:
+        if chosen and spots >= batch:
+            break
+        chosen.append(g)
+        spots += open_items(g)
+    out_groups = []
+    for g in ordered:
+        key = (g.get("track") or "filed", g["tag"])
+        mine_open = [x for x in by_tag[key] if state(x) != "complete"]
+        last = len(mine_open) == 1
+        out_groups.append({
+            "group": g, "finishes_building": bool(last and not blockers.get(key)),
+            "building_blocked_by": list(blockers.get(key) or [])})
+    return {"ordered": out_groups, "batch": [g["_id"] for g in chosen],
+            "batch_spots": spots, "open_spots": sum(open_items(g) for g in ordered)}
+
+
+def article(tag: str) -> str:
+    """"an F1", "a D36": by how the first letter is said."""
+    return "an" if str(tag or "")[:1].upper() in "AEFHILMNORSX" else "a"
+
+
+def callout_text(group: Dict[str, Any], spot: Dict[str, Any]) -> str:
+    """For a place where the tag's text is covered: the drawing's own words, quoted, and what covers them."""
+    tag = group["tag"]
+    letters = tag.rstrip("0123456789")
+    spaced = f"{letters} {tag[len(letters):]}" if letters and tag[len(letters):] else tag
+    cover = str(spot.get("hidden_by") or "")
+    by = ("another label printed on top of it" if cover == "another label"
+          else "other text printed on top of it" if cover == "other text" else f"the {cover} label printed on top of it")
+    return f"The drawing's own text says \"{spaced}\" here, but it is covered by {by}."
+
+
+def question_text(group: Dict[str, Any], spot: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """The words on the screen. One plain question; the buttons say what each
+    answer does. A place where the tag's own text is covered is asked as "is there a door here?"."""
+    tag, n = group["tag"], group.get("noun") or "item"
+    if spot and spot.get("hidden_by"):
+        lv = [str(x) for x in group.get("typical_levels") or []]
+        typ = (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
+               if len(lv) > 1 else "")
+        where = floor_name(group.get("sheet_title"), group.get("sheet_number"))
+        return {
+            "question": f"Is there {article(n)} {n} here?",
+            "where": f"{where} (sheet {group.get('sheet_number')})",
+            "callout": callout_text(group, spot),
+            "help": (f"The yellow box is where the drawing prints {tag}. Look at the yellow box and the wall "
+                     f"around it: is there {article(n)} {n} here (a {n} swing or an opening in the wall)?{typ}"),
+            "yes": f"Yes, there is {article(n)} {n}", "no": f"No {n}", "not_sure": "Not sure",
+        }
+    where = floor_name(group.get("sheet_title"), group.get("sheet_number"))
+    lv = [str(x) for x in group.get("typical_levels") or []]
+    typ = (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
+           if len(lv) > 1 else "")
+    return {
+        "question": f"Is this {article(tag)} {tag} {n}?",
+        "where": f"{where} (sheet {group.get('sheet_number')})",
+        "help": (f"The yellow box marks the printed word {tag}. Any green box is a {tag} mark "
+                 f"that is already counted. Is the yellow one {article(tag)} {tag} {n} on the drawing?{typ}"),
+        "yes": f"Yes, it is {article(tag)} {tag} {n}", "no": "No, it is not", "not_sure": "Not sure",
+    }
+
+
+def complete_text(group: Dict[str, Any]) -> Dict[str, str]:
+    """The last question of a group: is the list of places COMPLETE? The picture is the whole
+    floor with every counted tag boxed; the person looks for one that has no box."""
+    tag = group["tag"]
+    where = floor_name(group.get("sheet_title"), group.get("sheet_number"))
+    lv = [str(x) for x in group.get("typical_levels") or []]
+    typ = (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
+           if len(lv) > 1 else "")
+    return {
+        "question": f"Is every {tag} tag on this floor boxed?",
+        "where": f"{where} (sheet {group.get('sheet_number')})",
+        "help": (f"Every {tag} that is counted has a green box" +
+                 f". Make the picture bigger and look over the whole floor. If you can find a {tag} with no green "
+                 f"box, answer \"No\".{typ}"),
+        "yes": "Yes, all boxed", "no": "No, some are missing", "not_sure": "Not sure",
+    }
+
+
+def would_finish(groups: Sequence[Dict[str, Any]], blockers: Optional[Dict[Tuple[str, str], Sequence[str]]],
+                 items: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """What answering EVERY open question would complete, tag by tag: the
+    tags whose WHOLE-BUILDING total would become a figure, and the tags that
+    would only finish floor by floor (a sheet nobody read, or a refusal here
+    that cannot be put to a person, still blocks the building). The banner is
+    worded from this, never from the number of questions alone."""
+    blockers = blockers or {}
+    asked = {(str(g.get("track") or "filed"), str(g.get("sheet_number")), str(g.get("tag")))
+             for g in groups if g.get("status") == READY}
+    tags: Dict[Tuple[str, str], List[str]] = {}
+    for g in groups:
+        if g.get("status") == READY and state(g) != "complete" and open_items(g):
+            tags.setdefault((str(g.get("track") or "filed"), str(g["tag"])), []).append(
+                floor_name(g.get("sheet_title"), g.get("sheet_number")))
+    building: List[str] = []
+    floors_only: List[Dict[str, Any]] = []
+    blocked: Dict[Tuple[str, str], List[str]] = {}
+    for (track, tag), floors in sorted(tags.items(), key=lambda kv: kv[0][1]):
+        why = list(blockers.get((track, tag)) or [])
+        loose = sorted({str(i["sheet"]) for i in items
+                        if str(i["subject"]) == tag and str(i.get("track") or "filed") == track
+                        and (track, str(i["sheet"]), tag) not in asked})
+        if loose:
+            why.append("not every refused sheet can be put to a person: " + ", ".join(loose))
+        if why:
+            blocked[(track, tag)] = why
+            floors_only.append({"tag": tag, "floors": floors, "why": why[0][:160]})
+        else:
+            building.append(tag)
+    return {"building": building, "floors_only": floors_only, "blocked": blocked}
+
+
+def _and(words: Sequence[str]) -> str:
+    w = list(words)
+    return w[0] if len(w) == 1 else ", ".join(w[:-1]) + " and " + w[-1]
+
+
+def banner(open_n: int, finish: Dict[str, Any]) -> str:
+    """"12 quick questions would finish the D36 and S36 counts for the whole building" - only
+    what the answers would really finish."""
+    if not open_n:
+        return ""
+    q = f"{open_n} quick question{'s' if open_n != 1 else ''}"
+    b = list(finish.get("building") or [])
+    f = [x["tag"] for x in finish.get("floors_only") or []]
+    if b and not f:
+        return f"{q} would finish the {_and(b)} counts for the whole building"
+    if b and f:
+        return (f"{q} would finish the {_and(b)} counts for the whole building, and the {_and(f)} "
+                f"counts floor by floor")
+    if f:
+        return (f"{q} would finish the {_and(f)} counts floor by floor; the whole-building total "
+                f"would still be refused")
+    return ""
+
+
+# ── the answers, as located rows the gate and the takeoff read ──────────────
+
+def person_note(rows: Sequence[Dict[str, Any]]) -> str:
+    """The provenance sentence for a set of located rows, '' when none was
+    counted by a person. Says, floor by floor, what the app read and what a
+    person added, then who - so a total says which part is whose."""
+    per_group: Dict[str, Dict[str, Any]] = {}
+    for r in rows or []:
+        p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+        g = p.get("person_group")
+        if not isinstance(g, dict):
+            continue
+        e = per_group.setdefault(g["id"], {"floor": g.get("floor") or "", "app": 0, "person": 0,
+                                           "who": g.get("provenance") or ""})
+        e["person" if p.get("count_basis") == PERSON_BASIS else "app"] += 1
+    if not per_group:
+        return ""
+    segs = [f"{e['floor']}: {e['app']} read by the app, {e['person']} added by a person"
+            for e in per_group.values()]
+    who = list(dict.fromkeys(e["who"] for e in per_group.values() if e["who"]))
+    return "; ".join(segs) + (" - " + "; ".join(who) if who else "")
+
+
+def located_records(group: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The records plan_emit.glyph_rows writes for one confirmed group: one for
+    each symbol the app read (count_basis tag_symbol) and one for each place a
+    person said yes to (count_basis person)."""
+    from lib import plan_tally as ptal
+    tag = group["tag"]
+    who = provenance(group)
+    floor = floor_name(group.get("sheet_title"), group.get("sheet_number"))
+    recs: List[Dict[str, Any]] = []
+    for s in group.get("read_symbols") or []:
+        recs.append({
+            "label_at": (s["x"], s["y"]), "label_box": tuple(s["box"]), "label_text": tag,
+            "symbol_at": (s["x"], s["y"]), "symbol_bbox": tuple(s["box"]), "at_arch": None,
+            "tag": tag, "unit": None, "glyph_status": ptal.RESOLVED, "placement": "refused",
+            "count_confirmed": True, "count_basis": "tag_symbol",
+            "how": f"count confirmed; placement not proven: counted from its {s.get('shape') or 'tag'} "
+                   f"tag symbol (read by the app; the sheet's other places were counted by a person)",
+            "reason": "refused: no membership map; placement not proven"})
+    for s in group.get("spots") or []:
+        if s.get("answer") != YES:
+            continue
+        box = (s["x"] - 16, s["y"] - 9, s["x"] + 16, s["y"] + 9)
+        who_s = "; ".join(f"{n}, {r}, {d}" for n, r, d in [(
+            str(s.get("answered_by_name") or "a team member"), role_name(s.get("answered_by_role")),
+            when(s.get("answered_at")))])
+        said = (f"door type {tag} from the drawing's own text (covered on the printed sheet); "
+                f"door confirmed by {who_s}") if s.get("hidden_by") else f"counted by {who_s}: {PERSON_SAYS}"
+        recs.append({
+            "label_at": (s["x"], s["y"]), "label_box": box, "label_text": tag,
+            "symbol_at": None, "symbol_bbox": None, "at_arch": None,
+            "tag": tag, "unit": None, "glyph_status": ptal.RESOLVED, "placement": "refused",
+            "count_confirmed": True, "count_basis": PERSON_BASIS,
+            "how": said,
+            "reason": f"refused: no membership map; {said}",
+            "_person": {"by": s.get("answered_by_name"), "role": role_name(s.get("answered_by_role")),
+                        "at": when(s.get("answered_at")), "spot": s["id"], "provenance": who,
+                        "floor": floor}})
+    return recs
+
+
+def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[str, Any]],
+                     pages: Dict[Tuple[Any, int], Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(records, applied). `records` is what server._glyph_evidence read (rows,
+    censuses, set health). Each COMPLETE group whose refusal is still the pass's
+    (same sheet, tag, set and words) and whose page is still in the project (its
+    hash is current) is turned into located rows; the census of its family is
+    raised by exactly those rows; the refusal it answers is withdrawn. Anything
+    else - not sure, a spot unanswered, a changed page, a changed refusal -
+    leaves the records exactly as they were.
+
+    `pages`: {(file_hash, page_number): the page's citation fields} for the
+    project's CURRENT pages."""
+    from lib import plan_emit as emit
+    from lib import plan_openings as op
+    from lib import plan_search as S
+    recs = list(records)
+    applied: List[Dict[str, Any]] = []
+    next_ordinal: Dict[str, int] = {}
+    for g in groups:
+        if g.get("status") == UNASKABLE:
+            page = pages.get((g.get("file_hash"), int(g.get("page_number") or 0)))
+            if page is None or page_hash(g.get("file_hash"), g.get("page_number")) != g.get("page_hash"):
+                continue
+            sentence = unaskable_sentence(g)
+            for i, x in enumerate(recs):
+                if (x.get("record_type") == "set_health" and x.get("kind") == KIND
+                        and str(x.get("sheet")) == g["sheet_number"] and str(x.get("subject")) == g["tag"]
+                        and str(x.get("track") or "filed") == g["track"]
+                        and str(x.get("detail") or "") == g["refusal_detail"]):
+                    recs[i] = dict(x, detail=f"{x['detail']}. {sentence}")
+            continue
+        if g.get("status") != READY or confirmed_count(g) is None or not confirmed_count(g):
+            continue
+        page = pages.get((g.get("file_hash"), int(g.get("page_number") or 0)))
+        if page is None or page_hash(g.get("file_hash"), g.get("page_number")) != g.get("page_hash"):
+            continue
+        h = next((x for x in recs if x.get("record_type") == "set_health" and x.get("kind") == KIND
+                  and str(x.get("sheet")) == g["sheet_number"] and str(x.get("subject")) == g["tag"]
+                  and str(x.get("track") or "filed") == g["track"]
+                  and str(x.get("detail") or "") == g["refusal_detail"]), None)
+        if h is None:
+            continue
+        cen = next((c for c in recs if c.get("record_type") == S.GLYPH_CENSUS and c.get("kind") == "family"
+                    and c.get("scope") == S.OPENING and str(c.get("track") or "filed") == g["track"]
+                    and g["tag"] in (c.get("tags") or ())), None)
+        if cen is None:
+            continue
+        family = cen.get("family")
+        located = located_records(g)
+        person_of = {id(r): r.pop("_person") for r in located if "_person" in r}
+        rows = emit.glyph_rows(
+            {"records": located, "method": "sheet_scope", "fallback_reason": None,
+             "registration": {"dx": 0.0, "dy": 0.0, "usable": True, "anchors": None, "refused": None},
+             "refused_tags": []},
+            mech=page, arch=page, family=family, pass_key=f"{g['sheet_number']}|person|{family}",
+            units={"tags": [], "method": "sheet_scope", "zero_units": False, "multi_level": {}},
+            widest_door={}, mech_count=len(located))
+        for r, rec in zip(rows, located):
+            # an ordinal no pass row has: one per page, counted up across groups
+            r["ordinal"] = next_ordinal[str(page.get("page_id"))] = next_ordinal.get(str(page.get("page_id")), ORDINAL_BASE - 1) + 1
+            r["payload"].update(kind=op.KIND, opening_version=op.OPENING_VERSION, track=g["track"])
+            if id(rec) in person_of:
+                r["payload"][PERSON_KEY] = person_of[id(rec)]
+            if len(g.get("typical_levels") or []) > 1:
+                r["payload"]["typical_levels"] = [str(x) for x in g["typical_levels"]]
+            r["payload"]["person_group"] = {"id": g["_id"], "floor": floor_name(g.get("sheet_title"), g.get("sheet_number")),
+                                            "provenance": provenance(g)}
+        match = [r for r in rows if S.glyph_in_census(r, cen)]
+        if len(match) != len(rows):
+            continue                                    # the rows would not be in the census: not applied
+        # THE SHEET'S ROWS MUST NUMBER WHAT ITS READ LOCATED (plan_search._invariant:
+        # payload.mech_count is one number per sheet and family): the sheet's
+        # located rows are now the app's plus the ones a person counted
+        extra = len(rows)
+        base = 0
+        out_recs = []
+        for x in recs:
+            if x is h:
+                continue
+            px = x.get("payload") if isinstance(x.get("payload"), dict) else {}
+            if (x.get("record_type") == "glyph" and str(x.get("page_id")) == str(page.get("page_id"))
+                    and px.get("family") == family and "label_at" in px and px.get("mech_count") is not None
+                    and str(px.get("track") or "filed") == g["track"]):
+                base = int(px["mech_count"])
+                x = dict(x, payload=dict(px, mech_count=base + extra))
+            out_recs.append(x)
+        for r in rows:
+            r["payload"]["mech_count"] = base + extra
+        recs = out_recs + rows
+        for c in recs:
+            if c.get("record_type") == S.GLYPH_CENSUS and c.get("kind") == "family" \
+                    and c.get("scope") == cen.get("scope") and c.get("track") == cen.get("track") \
+                    and c.get("family") == family:
+                c["count"] = int(c.get("count") or 0) + len(rows)
+        applied.append({"group": g["_id"], "sheet": g["sheet_number"], "tag": g["tag"],
+                        "count": len(rows), "provenance": provenance(g)})
+    return recs, applied
+
+
+# ── the crop: the exact spot, the printed tag highlighted ───────────────────
+
+def crop_box(page_w: float, page_h: float, x: float, y: float) -> Tuple[float, float, float, float]:
+    x0 = min(max(0.0, x - CROP_W / 2), max(0.0, page_w - CROP_W))
+    y0 = min(max(0.0, y - CROP_H / 2), max(0.0, page_h - CROP_H))
+    return (x0, y0, min(page_w, x0 + CROP_W), min(page_h, y0 + CROP_H))
+
+
+def render_crop(page: Any, group: Dict[str, Any], spot: Dict[str, Any], *, width_px: int = 900) -> bytes:
+    """A PNG of the spot: `page` is a lib.plan_page.PlanPage. The place asked
+    about is a thick yellow box; tags the app already counted in the same view
+    are green. Nothing else is drawn on the drawing."""
+    from io import BytesIO
+    from PIL import ImageDraw
+    clip = crop_box(page.width, page.height, spot["x"], spot["y"])
+    dpi = max(72, int(72 * width_px / (clip[2] - clip[0])))
+    img = page.render(clip, dpi)
+    k = img.width / (clip[2] - clip[0])
+    d = ImageDraw.Draw(img)
+
+    def rect(box, colour, w):
+        x0, y0, x1, y1 = ((box[0] - clip[0]) * k, (box[1] - clip[1]) * k,
+                          (box[2] - clip[0]) * k, (box[3] - clip[1]) * k)
+        for i in range(w):
+            d.rectangle((x0 - i, y0 - i, x1 + i, y1 + i), outline=colour)
+    for s in group.get("read_symbols") or []:
+        b = s["box"]
+        if clip[0] - 20 <= (b[0] + b[2]) / 2 <= clip[2] + 20 and clip[1] - 20 <= (b[1] + b[3]) / 2 <= clip[3] + 20:
+            rect((b[0] - 3, b[1] - 3, b[2] + 3, b[3] + 3), (22, 163, 74), 4)
+            _chip(d, img, ((b[0] - 3 - clip[0]) * k, (b[1] - 3 - clip[1]) * k, (b[2] + 3 - clip[0]) * k, (b[3] + 3 - clip[1]) * k))
+    sx, sy = spot["x"], spot["y"]
+    rect((sx - 17, sy - 10, sx + 17, sy + 10), (250, 204, 21), 6)
+    rect((sx - 21, sy - 14, sx + 21, sy + 14), (120, 53, 15), 2)
+    if spot.get("hidden_by"):
+        img = _with_callout(img, callout_text(group, spot), ((sx - clip[0]) * k, (sy - clip[1]) * k))
+    buf = BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+def _chip(d: Any, img: Any, box: Tuple[float, float, float, float]) -> None:
+    """"already counted" on a green box, so a person never answers about the neighbouring door."""
+    size = max(14, img.size[0] // 55)
+    font = _font(size)
+    text = "already counted"
+    w = d.textlength(text, font=font) + size * 0.8
+    h = size * 1.5
+    x0 = min(max(0.0, box[0]), img.size[0] - w)
+    y1 = box[1]
+    y0 = y1 - h if y1 - h >= 0 else box[3]
+    d.rectangle((x0, y0, x0 + w, y0 + h), fill=(22, 163, 74))
+    d.text((x0 + size * 0.4, y0 + size * 0.2), text, fill=(255, 255, 255), font=font)
+
+
+def _font(size: int) -> Any:
+    from PIL import ImageFont
+    for name in ("arialbd.ttf", "arial.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except Exception:
+            continue
+    try:
+        return ImageFont.load_default(size)
+    except Exception:
+        return ImageFont.load_default()
+
+
+def _with_callout(img: Any, text: str, at: Tuple[float, float]) -> Any:
+    """The crop with a band under it that quotes the drawing's own text, and a thick pointer from the
+    band to the yellow box. The words are in the picture so they survive a zoom, a screenshot or a print."""
+    from PIL import Image, ImageDraw
+    W, H = img.size
+    size = max(22, W // 30)
+    font = _font(size)
+    probe = ImageDraw.Draw(img)
+    lines: List[str] = []
+    cur = ""
+    for word in text.split():
+        t = (cur + " " + word).strip()
+        if probe.textlength(t, font=font) <= W - 2 * size:
+            cur = t
+        else:
+            lines.append(cur)
+            cur = word
+    lines.append(cur)
+    band = int(size * 1.4 * len(lines) + size * 1.6)
+    out = Image.new("RGB", (W, H + band), (255, 247, 205))
+    out.paste(img, (0, 0))
+    d = ImageDraw.Draw(out)
+    y = H + int(size * 0.8)
+    for ln in lines:
+        d.text((size, y), ln, fill=(60, 30, 5), font=font)
+        y += int(size * 1.4)
+    d.line((0, H, W, H), fill=(120, 53, 15), width=4)
+    # the pointer: from the band up to the box, ending in an arrow head under the box
+    sx, sy = at
+    tip = (sx, sy + size * 0.9)
+    base = (min(max(sx, size * 2), W - size * 2), H)
+    d.line((base, tip), fill=(185, 28, 28), width=max(5, size // 5))
+    ax, ay = tip
+    d.polygon([(ax, ay - size * 0.1), (ax - size * 0.5, ay + size * 0.8), (ax + size * 0.5, ay + size * 0.8)],
+              fill=(185, 28, 28))
+    return out
+
+
+def render_floor(page: Any, group: Dict[str, Any], *, width_px: int = 3200) -> bytes:
+    """A PNG of the WHOLE sheet with every tag counted so far boxed in green:
+    the symbols the app read, and the places a person said yes to. Nothing else
+    is drawn. The person looks over the floor for a tag with no box, which is
+    how a tag the printed-text counter missed shows up. `page` is a
+    lib.plan_page.PlanPage."""
+    from io import BytesIO
+    from PIL import ImageDraw
+    clip = (0.0, 0.0, float(page.width), float(page.height))
+    dpi = max(24, int(72 * width_px / page.width))
+    img = page.render(clip, dpi)
+    k = img.width / page.width
+    d = ImageDraw.Draw(img)
+    green = (22, 163, 74)
+    w = max(3, int(round(k * 3.2)))
+
+    def box(b):
+        x0, y0, x1, y1 = b[0] * k, b[1] * k, b[2] * k, b[3] * k
+        for i in range(w):
+            d.rectangle((x0 - i, y0 - i, x1 + i, y1 + i), outline=green)
+    for s in group.get("read_symbols") or []:
+        b = s["box"]
+        box((b[0] - 4, b[1] - 4, b[2] + 4, b[3] + 4))
+    for s in group.get("spots") or []:
+        if s.get("answer") == YES:
+            box((s["x"] - 18, s["y"] - 11, s["x"] + 18, s["y"] + 11))
+    buf = BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
