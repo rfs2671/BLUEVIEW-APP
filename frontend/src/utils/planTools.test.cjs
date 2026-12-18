@@ -416,6 +416,19 @@ const qLoad = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeof
 ok(qLoad.tone === 'wait' && !/Ready/.test(qLoad.badge), 'truth 1: counts still loading -> never "Ready"');
 const qUnk = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'unavailable', data: null } });
 ok(!/^Ready/.test(qUnk.badge) && qUnk.tone !== 'ready' && qUnk.canOpen === true, 'truth 1: counts not available -> promises nothing, keeps the downloads');
+// 1b. The headline compares like with like, trade by trade: never one ratio of 12 item TYPES to 609 rooms and tags.
+const BT = [
+  { trade: 'Doors and windows', text: 'Doors and windows: 11 of 15 types counted. Not counted: D36 door, F1 door.', counted: 11, of: 15, unit: 'types' },
+  { trade: 'Room areas', text: 'Room areas: 437 of 465 printed areas counted, 46,800 sq ft in all, as printed on the drawings (not measured).', counted: 437, of: 465, unit: 'printed areas' },
+  { trade: 'Plumbing pipes (stacks)', text: 'Plumbing pipes (stacks): nothing could be counted. Left out: 118 riser tags on 6 sheets.', counted: 0, of: 0, unit: 'types' }];
+const qTrade = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 12, not_checked: 172, by_trade: BT }) });
+ok(/^Part of this could be counted\./.test(qTrade.badge) && !/\d+ counted, \d+ left out/.test(qTrade.badge) && qTrade.tone === 'warn' && !/Ready/.test(qTrade.badge),
+  'headline: by trade, the badge never divides counted types by left-out rooms');
+ok(qTrade.lines.length === 3 && qTrade.lines[0].startsWith('Doors and windows: 11 of 15 types counted') && /437 of 465 printed areas counted, 46,800 sq ft/.test(qTrade.lines[1]),
+  'headline: one plain line per trade, printed areas of printed areas and types of types');
+const qTradeNone = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 0, not_checked: 9, by_trade: [BT[2]] }) });
+ok(/^Nothing could be counted from these drawings yet/.test(qTradeNone.badge) && qTradeNone.lines.length === 1, 'headline: no trade counted anything -> says so, with the trade line');
+ok(M.tradeLines({}).length === 0 && M.tradeLines({ by_trade: [{ text: '' }, null] }).length === 0, 'headline: no list from an older server -> no lines');
 const wb = read('../backend/server.py');
 const routeAt = wb.indexOf('/takeoff-summary"');
 ok(routeAt > 0 && /dependencies=\[Depends\(require_approved\), Depends\(require_project_access\)\]\)\s*\nasync def [a-z_]+\(project_id: str, current_user=Depends\(get_project_admin_user\)\)/.test(wb.slice(routeAt - 40, routeAt + 400)),
@@ -524,6 +537,8 @@ ok(/could not be checked/.test(M.downloadsWhy({ online: true, load: 'failed' }))
 const lvm = M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/x.glb', levels: { missing: [{ level: 'ROOF', label: 'Roof', why: 'w' }, { nope: 1 }] } }, ] });
 ok(lvm.tracks[0].levels.missing.length === 1 && lvm.tracks[0].levels.missing[0].level === 'ROOF', 'the levels the model lacks come through, junk dropped');
 ok(M.normalizeModel(MODEL).tracks[0].levels.missing.length === 0, 'an older answer with no levels says nothing is missing');
+
+ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the trade lines');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

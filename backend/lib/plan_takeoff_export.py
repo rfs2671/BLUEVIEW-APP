@@ -891,7 +891,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
           structure_rows: Sequence[Dict[str, Any]] = (),
           plan_settings: Optional[Dict[str, Any]] = None,
           level_table_in: Sequence[float] = (),
-          schedules: Sequence[Dict[str, Any]] = ()) -> Takeoff:
+          schedules: Sequence[Dict[str, Any]] = (),
+          deck_height: Optional[Dict[str, Any]] = None) -> Takeoff:
     """Every candidate line, put to the gate. `records`: the located-symbol
     evidence (rows, censuses, set health) of every family; `area_rows`: the
     project's area rows; `sources`: {file_id: plan_sources.source_of};
@@ -942,7 +943,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         trades = _tt.build(wall_rows=wall_rows, opening_rows=openings, stack_rows=stack_rows,
                            structure_rows=structure_rows, sources=sources,
                            height=_pps.for_takeoff(plan_settings), level_table_in=level_table_in,
-                           schedules=schedules)
+                           schedules=schedules, deck_height=deck_height)
     from lib import plan_project_settings as _pps2
     return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings))
 
@@ -1016,6 +1017,13 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     ws.cell(row=ws.max_row, column=1).font = Font(size=11)
     red_fill = PatternFill("solid", fgColor="FBECEC")
     amber_fill = PatternFill("solid", fgColor="FDF3DC")
+    tl = [t for t in _pl.tallies(p) if only in (None, t["set"])]
+    if tl:
+        ws.append([])
+        banner(ws, "What was counted, trade by trade")
+        for t in tl:
+            ws.append([t["text"]])
+            ws.cell(row=ws.max_row, column=1).alignment = Alignment(wrap_text=False)
     for k in sets:
         ws.append([])
         banner(ws, _pl.SET_NAME[k])
@@ -1045,6 +1053,22 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     ws.append([])
     ws.append([_pl.FOOTNOTE])
     ws.cell(row=ws.max_row, column=1).font = Font(size=9, color="444444")
+    for k in [k for k in sets if any(r.set_key == k for r in p.areas)]:
+        cols, arows, atot, notes = _pl.area_table(p, k)
+        ws.append([])
+        banner(ws, _pl.AREA_TITLE + (f" - {_pl.SET_NAME[k]}" if len(sets) > 1 else ""))
+        ws.append([_pl.AREA_INTRO])
+        ws.append(["Each box is: rooms / square feet."])
+        head(ws, cols)
+        for r in arows + [atot]:
+            ws.append(r)
+            if r is atot:
+                for col in range(1, len(cols) + 1):
+                    ws.cell(row=ws.max_row, column=col).font = Font(bold=True)
+        for n in notes:
+            ws.append([n])
+            for col in range(1, 5):
+                ws.cell(row=ws.max_row, column=col).fill = amber_fill
     for k in [k for k in _pl.SET_ORDER if any(q.set_key == k for q in p.printed) and only in (None, k)]:
         ws.append([])
         banner(ws, _pl.PRINTED_TITLE + (f" - {_pl.SET_NAME[k]}" if len(sets) > 1 else ""))
@@ -1066,7 +1090,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     wf.append(["By floor"])
     wf["A1"].font = Font(bold=True, size=16)
     wf.append([_pl.BY_FLOOR_INTRO])
-    for k in sets:
+    for k in [k for k in sets if any(r.set_key == k for r in p.rows)]:
         wf.append([])
         banner(wf, _pl.SET_NAME[k])
         head(wf, ["Item"] + [_pl.floor_label(f) for f in floors] + ["Whole building"])

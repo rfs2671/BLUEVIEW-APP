@@ -1,0 +1,751 @@
+"""WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (operator, 2026-12-18).
+
+    "flag places where the drawings contradict themselves, for example
+     'design calls for a 30 in vanity where there is room for 24 in'"
+
+Three checks, each of which compares ONE PRINTED FIGURE WITH ANOTHER PRINTED
+FIGURE of the same drawing set. Nothing is measured, nothing is guessed, and
+a figure that cannot be tied to its subject by proof is not compared.
+
+  1. DOOR / WINDOW SIZE LABELS. A plan prints "36" x 100"" beside a door's tag
+     ("G2"). The same tag carries the same size on every sheet that labels it
+     and on the schedule sheet that draws the type. A label is paired with a
+     tag only when exactly ONE tag of the schedule's closed set is within
+     REACH_PT of it AND exactly one label is within REACH_PT of that tag; an
+     ambiguous label is skipped (counted, never compared). A tag no schedule
+     lists (S18) is no pairing here: that is already the set-health kind
+     plan_tag_not_in_schedule.
+        reference size of a tag  the size its schedule sheet prints (a sheet
+        read by lib.plan_openings.page_schedules); else the size printed on
+        the most sheets, when more than one sheet says it and no other size
+        ties it. A tie is reported as "the drawings disagree", neutrally.
+  2. LIGHT & AIR TABLES (the table plan_areas.light_air_rows already reads).
+        (a) the same apartment and room on two sheets, different figures;
+        (b) the table's own row: light (or air) provided is LESS than the
+            same row's required figure. A shortfall of MARGINAL_SF or less
+            is rounding-sized and is reported as ONE grouped item;
+        (c) an apartment the set's unit schedule lists that has no row in a
+            table that covers every other apartment of its floor: "missing
+            from the table", not a conflict.
+     A column is read by the header it prints under (the nearest of the
+     header's four Required / Provided words); a row whose figures cannot be
+     tied to the columns one-to-one is not read. Run only where a Light & Air
+     table is actually read.
+
+Each finding is a set-health item (lib.plan_set_health.COLLECTION; the kinds
+below) holding its plain sentence and its PLACES: sheet, file, page, the box
+of each printed figure, and the figure as printed. A place's crop is rendered
+on demand (render_place), exactly as a spot question's is.
+
+Pure: words in, items out. The page reads and the routes are server.py's.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from collections import defaultdict
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+KIND_SIZE = "drawings_disagree_size"
+KIND_LA_ROOM = "drawings_disagree_light_air"
+KIND_LA_SHORT = "light_air_short"
+KIND_LA_MARGINAL = "light_air_marginal"
+KIND_LA_MISSING = "light_air_apt_missing"
+#: what was compared (never a finding): written whenever any check read something, so "no
+#: disagreement" is said as "compared N, found none" and never read off an empty collection
+KIND_CHECKED = "drawings_checked"
+#: the check itself failed: said, never read as "nothing disagrees"
+KIND_UNREAD = "drawings_check_unread"
+
+FINDING_KINDS = (KIND_SIZE, KIND_LA_ROOM, KIND_LA_SHORT, KIND_LA_MARGINAL, KIND_LA_MISSING)
+KINDS = FINDING_KINDS + (KIND_CHECKED, KIND_UNREAD)
+
+#: a size label belongs to a tag only within this many drawing points (Baily: 9-10 pt on every one of 554)
+REACH_PT = 20.0
+#: a Light & Air shortfall this small (SF) is rounding-sized: grouped under one line (Baily: 0.02 to 0.23)
+MARGINAL_SF = 0.25
+#: figures this close (SF) are the same figure
+EPS = 0.005
+#: at most this many places ride on one finding (the picture list stays short)
+MAX_PLACES = 4
+
+SIZE_PAGE = re.compile(r"\d+\s*[\"”]\s*[xX]\s*\d+\s*[\"”]")
+LIGHT_AIR_PAGE = re.compile(r"LIGHT\s*(?:&|AND)\s*AIR", re.I)
+UNIT_LIST_PAGE = re.compile(r"UNITS?\s+(?:TYPE\s+|MIX\s+)?SCHEDULE", re.I)
+_SIZE = re.compile(r"^(\d+)[\"”]\s*[xX]\s*(\d+)[\"”]$")
+_UNIT = re.compile(r"^#?(\d{1,2})([A-Z]{1,2})$")
+_FIG = re.compile(r"^\d[\d,]*(?:\.\d+)?$")
+
+
+# ── words → lines ──────────────────────────────────────────────────────────
+
+_LINE_CACHE: Dict[str, Any] = {}
+
+
+def _lines(boxes: Sequence[tuple], h_tol: float = 0.4, split: Optional[float] = None) -> List[List[tuple]]:
+    """Left-to-right words grouped into lines, top to bottom: a word joins the line whose first
+    word's centre is within h_tol of the word's height. One sort and one sweep (the page has tens of
+    thousands of words), kept for the page being read."""
+    key = (id(boxes), len(boxes), h_tol, split)
+    if _LINE_CACHE.get("key") == key:
+        return _LINE_CACHE["lines"]
+    groups: List[List[tuple]] = []
+    ref = None
+    for b in sorted((c for c in boxes if c[5] == "ltr"), key=lambda c: (c[2] + c[4]) / 2):
+        cy, hh = (b[2] + b[4]) / 2, b[4] - b[2]
+        if ref is not None and cy - ref <= h_tol * max(hh, 1e-6):
+            groups[-1].append(b)
+        else:
+            groups.append([b])
+        ref = cy                                   # chained: a band ends at a gap, not at a drift
+    # one band of the sheet holds every word at that height: a LINE is a run of them with no wide gap
+    lines: List[List[tuple]] = []
+    for g in groups:
+        g.sort(key=lambda c: c[1])
+        cur = [g[0]]
+        for b in g[1:]:
+            if split is not None and b[1] - cur[-1][3] > split * max(b[4] - b[2], 1e-6):
+                lines.append(cur)
+                cur = [b]
+            else:
+                cur.append(b)
+        lines.append(cur)
+    _LINE_CACHE.update(key=key, lines=lines, boxes=boxes)
+    return lines
+
+
+def _union(bs: Iterable[tuple]) -> List[float]:
+    """The box (in the sheet's own frame) of a run of words; a word turned into the reading frame
+    (_virtual) carries its own box as the last item."""
+    bs = [(b[6] if len(b) > 6 else b[1:5]) for b in bs]
+    return [round(min(b[0] for b in bs), 1), round(min(b[1] for b in bs), 1),
+            round(max(b[2] for b in bs), 1), round(max(b[3] for b in bs), 1)]
+
+
+DIRECTIONS = ("ltr", "btt", "ttb", "rtl")
+
+
+def _virtual(boxes: Sequence[tuple], d: str) -> List[tuple]:
+    """The words of one reading direction, turned so that they read left to right (a door drawn
+    along a wall prints its size and tag turned). Each keeps its own box as the last item."""
+    out = []
+    for b in boxes:
+        if b[5] != d:
+            continue
+        x0, y0, x1, y1 = b[1:5]
+        v = {"ltr": (x0, y0, x1, y1), "btt": (-y1, x0, -y0, x1), "ttb": (y0, -x1, y1, -x0),
+             "rtl": (-x1, -y1, -x0, -y0)}[d]
+        out.append((b[0], v[0], v[1], v[2], v[3], "ltr", (x0, y0, x1, y1)))
+    return out
+
+
+def _all_lines(boxes: Sequence[tuple]) -> List[List[tuple]]:
+    """Every line of every reading direction, each read left to right."""
+    out: List[List[tuple]] = []
+    for d in DIRECTIONS:
+        vb = _virtual(boxes, d) if d != "ltr" else list(boxes)
+        if vb:
+            out += _lines(vb, split=3.0)
+    return out
+
+
+def size_labels(boxes: Sequence[tuple]) -> List[dict]:
+    """Every printed `36" x 100"` (as one word, or two or three words a space apart):
+    {"w", "h", "text", "box"}. Nothing else is a size."""
+    out: List[dict] = []
+    for ln in _all_lines(boxes):
+        n = len(ln)
+        used = set()
+        for i in range(n):
+            if i in used:
+                continue
+            for span in (3, 2, 1):
+                run = ln[i:i + span]
+                if len(run) < span:
+                    continue
+                hh = max(b[4] - b[2] for b in run)
+                if any(run[k + 1][1] - run[k][3] > 1.5 * hh for k in range(span - 1)):
+                    continue
+                m = _SIZE.match("".join(b[0] for b in run))
+                if m:
+                    out.append({"w": int(m.group(1)), "h": int(m.group(2)),
+                                "text": f"{m.group(1)}\" x {m.group(2)}\"", "box": _union(run)})
+                    used.update(range(i, i + span))
+                    break
+    return out
+
+
+_TAG_SHAPE = re.compile(r"^[A-Z]{1,2}\d{1,2}$")
+
+
+def tag_words(boxes: Sequence[tuple], tags: Iterable[str]) -> List[dict]:
+    """Every printed tag-SHAPED mark (G2, S18, W1; a word, or two words a space apart that make
+    one), each saying whether the schedule lists it: {"tag", "box", "known"}. The marks the
+    schedule does not list are kept because a label beside S18 must not be paired with the S36
+    next to it - they decide who is nearest, and are never compared."""
+    want = {str(t).upper() for t in tags}
+    out: List[dict] = []
+    for ln in _all_lines(boxes):
+        n = len(ln)
+        used = set()
+        for i in range(n):
+            if i in used:
+                continue
+            for span in (2, 1):
+                run = ln[i:i + span]
+                if len(run) < span:
+                    continue
+                hh = max(b[4] - b[2] for b in run)
+                if span == 2 and run[1][1] - run[0][3] > 0.8 * hh:
+                    continue
+                t = "".join(b[0] for b in run).upper()
+                if t in want or _TAG_SHAPE.match(t):
+                    out.append({"tag": t, "box": _union(run), "known": t in want})
+                    used.update(range(i, i + span))
+                    break
+    return out
+
+
+def _centre(b: Sequence[float]) -> Tuple[float, float]:
+    return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+
+
+def _gap(a: Sequence[float], b: Sequence[float]) -> float:
+    """Distance between two boxes (0 when they touch)."""
+    dx = max(a[0] - b[2], b[0] - a[2], 0.0)
+    dy = max(a[1] - b[3], b[1] - a[3], 0.0)
+    return (dx * dx + dy * dy) ** 0.5
+
+
+def _clear(ds: Sequence[float], reach: float) -> bool:
+    """The nearest is within reach and nothing else is nearly as near: the second is at least
+    2.5 times as far and 8 points further (a label 2 points from its tag and 19 from the next one
+    belongs to the first; two at 9 and 12 belong to neither, as far as proof goes)."""
+    ds = sorted(ds)
+    if not ds or ds[0] > reach:
+        return False
+    return len(ds) == 1 or ds[1] >= max(2.5 * ds[0], ds[0] + 8.0)
+
+
+def pair_sizes(sizes: Sequence[dict], tags: Sequence[dict], reach: float = REACH_PT
+               ) -> Tuple[List[dict], int]:
+    """([{"tag", "w", "h", "text", "box", "tag_box"}], n sizes not paired).
+
+    PROVEN PAIRS ONLY. A label and a tag are paired when each is the CLEAR nearest of the other
+    (_clear) within `reach`, counting every tag-shaped mark - a label whose nearest mark is one the
+    schedule does not list (S18) is never given to a listed tag next to it. An ambiguity is skipped
+    and counted, never guessed."""
+    horizon = max(60.0, 3 * reach)
+    d: Dict[Tuple[int, int], float] = {}
+    near_s: Dict[int, List[Tuple[float, int]]] = defaultdict(list)
+    near_t: Dict[int, List[Tuple[float, int]]] = defaultdict(list)
+    for i, s in enumerate(sizes):
+        for j, t in enumerate(tags):
+            g = _gap(s["box"], t["box"])
+            if g <= horizon:
+                near_s[i].append((g, j))
+                near_t[j].append((g, i))
+    pairs = []
+    for i, s in enumerate(sizes):
+        if not _clear([g for g, _j in near_s.get(i, [])], reach):
+            continue
+        g, j = min(near_s[i])
+        t = tags[j]
+        if not t.get("known", True) or not _clear([gg for gg, _i in near_t[j]], reach):
+            continue
+        if min(near_t[j])[1] != i:
+            continue
+        pairs.append(dict(s, tag=t["tag"], tag_box=t["box"]))
+    return pairs, len(sizes) - len(pairs)
+
+
+# ── Light & Air tables ─────────────────────────────────────────────────────
+
+LA_COLUMNS = ("room area", "light required", "light provided", "air required", "air provided")
+
+
+def _header_columns(boxes: Sequence[tuple], row_box: Sequence[float]) -> Optional[List[float]]:
+    """The x-centres of the table's five columns (Area, Required, Provided, Required, Provided)
+    from the header line nearest above the row, or None when that line does not print them."""
+    best = None
+    for hl in _lines(boxes):
+        txt = [c[0] for c in hl]
+        if not ("Room" in txt and "Area" in txt and ("Required" in txt or "Provided" in txt)):
+            continue
+        hy = max(c[4] for c in hl)
+        if hy <= row_box[1] + 1 and (best is None or hy > best[0]):
+            if abs(max(c[1] for c in hl) - row_box[2]) < 4000:
+                best = (hy, hl)
+    if best is None:
+        return None
+    hl = best[1]
+    area = next((c for c in hl if c[0] == "Area"), None)
+    rp = [c for c in hl if c[0] in ("Required", "Provided")]
+    if area is None or [c[0] for c in rp] != ["Required", "Provided", "Required", "Provided"]:
+        return None
+    cols = [(area[1] + area[3]) / 2]
+    for c in rp:
+        nxt = [d for d in hl if d[1] > c[3] - 0.5 and d[1] - c[3] <= 1.2 * (c[4] - c[2]) and "%" in d[0]]
+        right = nxt[0][3] if nxt else c[3]
+        cols.append((c[1] + right) / 2)
+    return cols if all(cols[k] < cols[k + 1] for k in range(4)) else None
+
+
+def light_air_figures(boxes: Sequence[tuple]) -> Tuple[List[dict], int]:
+    """([{"unit", "units", "name", "fig", "box", "text"}], n rows left unread).
+
+    `fig` is [area, light required, light provided, air required, air provided] (the last two
+    None when the row prints none). A row is read only when its figures map ONE-TO-ONE onto the
+    header's columns, left to right; any other row is counted unread, never guessed."""
+    from lib import plan_areas
+    rows = plan_areas.light_air_rows(boxes)
+    out: List[dict] = []
+    unread = 0
+    ltr = [b for b in boxes if b[5] == "ltr"]
+    for r in rows:
+        cols = _header_columns(boxes, r.box)
+        if cols is None or not r.units:
+            unread += 1
+            continue
+        cy = (r.box[1] + r.box[3]) / 2
+        hh = max(1e-6, r.box[3] - r.box[1])
+        line = sorted((b for b in ltr if abs((b[2] + b[4]) / 2 - cy) <= 0.4 * hh and b[1] >= r.box[0] - 1
+                       and b[1] <= max(cols) + 4 * hh), key=lambda b: b[1])
+        figs: List[Tuple[float, Tuple[float, float, float]]] = []
+        k = 0
+        while k < len(line) - 1:
+            if _FIG.match(line[k][0]) and line[k + 1][0].upper() == "SF":
+                figs.append((float(line[k][0].replace(",", "")), (line[k][1], line[k][3], line[k + 1][3])))
+                k += 2
+            else:
+                k += 1
+        if len(figs) not in (3, 5):
+            unread += 1
+            continue
+        spread = [min(range(5), key=lambda c: abs((x0 + x1) / 2 - cols[c])) for _v, (x0, x1, _x2) in figs]
+        if spread != list(range(len(figs))):
+            unread += 1
+            continue
+        vals = [v for v, _ in figs]
+        out.append({"unit": r.unit, "units": list(r.units), "name": r.name,
+                    "fig": vals + [None] * (5 - len(vals)),
+                    "box": [round(x, 1) for x in (r.box[0], r.box[1], max(x2 for _v, (_x0, _x1, x2) in figs), r.box[3])],
+                    "text": " | ".join(f"{v:g}" for v in vals)})
+    return out, unread
+
+
+def unit_list(boxes: Sequence[tuple]) -> Dict[str, List[float]]:
+    """{unit id: box} from the dwelling-unit schedule page: "APT. #5L" printed in the LIST column
+    (the x that holds the most unit labels - the rest are the plans' own labels)."""
+    found: List[Tuple[str, List[float]]] = []
+    for ln in _lines(boxes):
+        for i in range(1, len(ln)):
+            m = _UNIT.match(ln[i][0])
+            if m and ln[i - 1][0].upper().rstrip(".") == "APT" and ln[i][1] - ln[i - 1][3] <= 1.5 * (ln[i][4] - ln[i][2]):
+                found.append((m.group(1) + m.group(2), _union([ln[i - 1], ln[i]])))
+    cols: Dict[int, List[Tuple[str, List[float]]]] = defaultdict(list)
+    for u, b in found:
+        cols[round(b[0] / 5)].append((u, b))
+    if not cols:
+        return {}
+    biggest = max(cols.values(), key=len)
+    return {u: b for u, b in biggest}
+
+
+# ── words a person reads ───────────────────────────────────────────────────
+
+def _inch(w: int, h: int) -> str:
+    return f"{w} in x {h} in"
+
+
+def _sheet_sort_key(s: str):
+    return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", s)]
+
+
+def sheets_phrase(sheets: Iterable[str]) -> str:
+    """"A-103 to A-105", "A-101 and A-102", "A-101, A-103 and A-105"."""
+    ss = sorted({s for s in sheets if s}, key=_sheet_sort_key)
+    runs: List[List[str]] = []
+    for s in ss:
+        m = re.match(r"^(.*?)(\d+)$", s)
+        if runs and m:
+            pm = re.match(r"^(.*?)(\d+)$", runs[-1][-1])
+            if pm and pm.group(1) == m.group(1) and int(m.group(2)) == int(pm.group(2)) + 1:
+                runs[-1].append(s)
+                continue
+        runs.append([s])
+    parts = [f"{r[0]} to {r[-1]}" if len(r) >= 3 else " and ".join(r) if len(r) == 2 else r[0] for r in runs]
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _fmt(v: float) -> str:
+    return f"{v:.2f}"
+
+
+def _place(page: dict, box: Sequence[float], printed: str, role: str, what: str = "") -> dict:
+    return {"sheet": page["label"], "file_id": str(page.get("file_id")), "file_hash": page.get("file_hash"),
+            "page_number": page.get("page_number"), "box": [round(float(x), 1) for x in box],
+            "printed": printed, "role": role, **({"what": what} if what else {})}
+
+
+def _key(kind: str, *parts: Any) -> str:
+    return hashlib.sha1("|".join([kind] + [str(p) for p in parts]).encode()).hexdigest()[:16]
+
+
+# ── check 1: door / window size labels ─────────────────────────────────────
+
+def size_findings(reads: Sequence[dict], kind_of: Dict[str, str], schedule_sheets: Iterable[str],
+                  track: str) -> List[dict]:
+    """`reads`: one per page {"page": {...label...}, "pairs": [pair_sizes' pairs]}."""
+    sched = set(schedule_sheets)
+    by_tag: Dict[str, List[Tuple[dict, dict]]] = defaultdict(list)
+    for r in reads:
+        for p in r["pairs"]:
+            by_tag[p["tag"]].append((r["page"], p))
+    items: List[dict] = []
+    for tag in sorted(by_tag):
+        seen = by_tag[tag]
+        sizes = sorted({(p["w"], p["h"]) for _pg, p in seen})
+        if len(sizes) < 2:
+            continue
+        noun = kind_of.get(tag) or "door"
+        sheets_of = {sz: sorted({pg["label"] for pg, p in seen if (p["w"], p["h"]) == sz}) for sz in sizes}
+        sched_sz = sorted({(p["w"], p["h"]) for pg, p in seen if pg["label"] in sched})
+        ref, how = None, ""
+        if len(sched_sz) == 1:
+            ref, how = sched_sz[0], "schedule"
+        elif not sched_sz:
+            top = sorted(sizes, key=lambda sz: -len(sheets_of[sz]))
+            if len(sheets_of[top[0]]) >= 2 and len(sheets_of[top[0]]) > len(sheets_of[top[1]]):
+                ref, how = top[0], "sheets"
+        if ref is not None:
+            for sz in sizes:
+                if sz == ref:
+                    continue
+                flagged = [(pg, p) for pg, p in seen if (p["w"], p["h"]) == sz]
+                refs = [(pg, p) for pg, p in seen if (p["w"], p["h"]) == ref]
+                fl_sheets = sorted({pg["label"] for pg, _p in flagged}, key=_sheet_sort_key)
+                sched_here = sorted({pg["label"] for pg, _p in refs if pg["label"] in sched}, key=_sheet_sort_key)
+                other = sorted({pg["label"] for pg, _p in refs if pg["label"] not in sched}, key=_sheet_sort_key)
+                said = []
+                if sched_here:
+                    said.append(f"the {noun} schedule ({sheets_phrase(sched_here)})")
+                if other:
+                    said.append(sheets_phrase(other))
+                who = " and ".join(said)
+                sentence = (f"{sheets_phrase(fl_sheets)}: {noun} {tag} is labelled {_inch(*sz)}, but {who} say "
+                            f"{_inch(*ref)}. Check with the architect.")
+                places = [_place(pg, p["box"], p["text"], "flagged") for pg, p in flagged[:2]]
+                refs_sorted = sorted(refs, key=lambda x: (x[0]["label"] not in sched, _sheet_sort_key(x[0]["label"])))
+                places += [_place(pg, p["box"], p["text"], "reference") for pg, p in refs_sorted[:MAX_PLACES - len(places)]]
+                items.append(_item(KIND_SIZE, fl_sheets[0], f"{tag} {_inch(*sz)}", track, sentence, places,
+                                   tag=tag, printed=_inch(*sz), agreed=_inch(*ref), basis=how))
+        else:
+            first, second = sizes[0], sizes[1]
+            sh1, sh2 = sheets_of[first], sheets_of[second]
+            sentence = (f"{noun.capitalize()} {tag} is labelled {_inch(*first)} on {sheets_phrase(sh1)} and "
+                        f"{_inch(*second)} on {sheets_phrase(sh2)}; the drawings do not say which is right. "
+                        "Check with the architect.")
+            places = []
+            for sz in sizes[:2]:
+                pg, p = next((pg, p) for pg, p in seen if (p["w"], p["h"]) == sz)
+                places.append(_place(pg, p["box"], p["text"], "flagged"))
+            items.append(_item(KIND_SIZE, sh1[0], f"{tag} " + " / ".join(_inch(*s) for s in sizes), track, sentence,
+                               places, tag=tag, printed=_inch(*first), agreed=None, basis="tie"))
+    return items
+
+
+def _item(kind: str, sheet: Optional[str], subject: str, track: str, sentence: str,
+          places: List[dict], **extra: Any) -> dict:
+    return {"kind": kind, "sheet": sheet, "subject": subject, "track": track,
+            "key": _key(kind, track, sheet, subject), "detail": sentence, "sentence": sentence,
+            "places": places, **extra}
+
+
+# ── check 2: Light & Air ───────────────────────────────────────────────────
+
+def _near(a: Optional[float], b: Optional[float]) -> bool:
+    return a is None or b is None or abs(a - b) <= EPS
+
+
+def light_air_findings(tables: Sequence[dict], units_listed: Dict[str, Tuple[dict, List[float]]],
+                       track: str) -> List[dict]:
+    """`tables`: one per Light & Air sheet {"page": {...}, "rows": [light_air_figures' rows]}.
+    `units_listed`: {unit: (the unit schedule's page, its box)}."""
+    items: List[dict] = []
+    rows = [(t["page"], r) for t in tables for r in t["rows"]]
+    # (a) one apartment's room on two sheets, two sets of figures
+    folded: set = set()
+    by_key: Dict[Tuple[str, str], Dict[str, List[Tuple[dict, dict]]]] = defaultdict(lambda: defaultdict(list))
+    for pg, r in rows:
+        for u in r["units"]:
+            by_key[(u, r["name"])][pg["label"]].append((pg, r))
+    done: set = set()
+    for (unit, name), per_sheet in sorted(by_key.items()):
+        sheets = sorted(per_sheet, key=_sheet_sort_key)
+        if len(sheets) < 2 or any(len(per_sheet[s]) != 1 for s in sheets):
+            continue
+        for i in range(len(sheets)):
+            for j in range(i + 1, len(sheets)):
+                (pa, ra), (pb, rb) = per_sheet[sheets[i]][0], per_sheet[sheets[j]][0]
+                if (id(ra), id(rb)) in done:
+                    continue
+                diff = [c for c in range(5) if not _near(ra["fig"][c], rb["fig"][c])]
+                if not diff:
+                    continue
+                done.add((id(ra), id(rb)))
+                common = [u for u in ra["units"] if u in rb["units"]]
+                apt = "APT " + ", ".join(common)
+                parts = [f"{LA_COLUMNS[c]} {_fmt(ra['fig'][c])} SF on {pa['label']} but {_fmt(rb['fig'][c])} SF on {pb['label']}"
+                         for c in diff]
+                sentence = f"Light & Air table: {apt} {name} shows " + "; ".join(parts)
+                for pg, r in ((pa, ra), (pb, rb)):
+                    s = _short(r)
+                    if s:
+                        sentence += (f". On {pg['label']} the table itself shows {_fmt(s[1])} SF of {s[0]} provided "
+                                     f"against {_fmt(s[2])} SF required")
+                        folded.add(id(r))
+                sentence += ". Check with the architect."
+                items.append(_item(
+                    KIND_LA_ROOM, pa["label"], f"{apt} {name}", track, sentence,
+                    [_place(pa, ra["box"], ra["text"], "flagged", f"{apt} {name} on {pa['label']}"),
+                     _place(pb, rb["box"], rb["text"], "flagged", f"{apt} {name} on {pb['label']}")],
+                    apt=common, room=name, columns=[LA_COLUMNS[c] for c in diff]))
+    # (b) the table's own row says it falls short
+    marginal: List[Tuple[dict, dict, Tuple[str, float, float]]] = []
+    for pg, r in rows:
+        s = _short(r)
+        if not s or id(r) in folded:
+            continue
+        if _worst(r) <= MARGINAL_SF:
+            marginal.append((pg, r, s))
+        else:
+            apt = "APT " + ", ".join(r["units"])
+            sentence = (f"{pg['label']}: the table itself shows less {s[0]} than it requires - {apt} {r['name']} "
+                        f"has {_fmt(s[1])} SF provided and {_fmt(s[2])} SF required. Check with the architect.")
+            items.append(_item(KIND_LA_SHORT, pg["label"], f"{apt} {r['name']}", track, sentence,
+                               [_place(pg, r["box"], r["text"], "flagged", f"{apt} {r['name']}")],
+                               apt=r["units"], room=r["name"], shortfall=round(_worst(r), 2)))
+    if marginal:
+        marginal.sort(key=lambda m: (_sheet_sort_key(m[0]["label"]), m[1]["box"][1]))
+        lo = min(_worst(r) for _pg, r, _s in marginal)
+        hi = max(_worst(r) for _pg, r, _s in marginal)
+        sheets = sorted({pg["label"] for pg, _r, _s in marginal}, key=_sheet_sort_key)
+        sentence = (f"{sheets_phrase(sheets)}: the table itself shows less light or air than it requires in "
+                    f"{len(marginal)} room{'s' if len(marginal) != 1 else ''}, each short by only {_fmt(lo)} to "
+                    f"{_fmt(hi)} SF. That is small enough to be rounding, but it is what the table says.")
+        items.append(_item(
+            KIND_LA_MARGINAL, sheets[0], f"{len(marginal)} rooms", track, sentence,
+            [_place(pg, r["box"], r["text"], "flagged",
+                    f"APT {', '.join(r['units'])} {r['name']}: {_fmt(s[1])} SF provided, {_fmt(s[2])} SF required")
+             for pg, r, s in marginal],
+            rooms=[{"sheet": pg["label"], "apt": r["units"], "room": r["name"], "kind": s[0],
+                    "provided": s[1], "required": s[2]} for pg, r, s in marginal],
+            shortfall_min=round(lo, 2), shortfall_max=round(hi, 2)))
+    # (c) an apartment the unit schedule lists, no row in the table that covers its floor
+    if units_listed and tables:
+        covered = {u for _pg, r in rows for u in r["units"]}
+        floors: Dict[str, List[str]] = defaultdict(list)
+        for u in units_listed:
+            floors[_UNIT.match(u).group(1)].append(u)
+        missing: List[str] = []
+        for fl, us in sorted(floors.items()):
+            hit = [u for u in us if u in covered]
+            # a table that holds at least half of a floor's apartments IS that floor's table
+            if hit and len(hit) * 2 >= len(us):
+                missing += [u for u in us if u not in covered]
+        if missing:
+            missing.sort(key=lambda u: (int(_UNIT.match(u).group(1)), u))
+            floors_missing = sorted({_UNIT.match(u).group(1) for u in missing}, key=int)
+            table_sheets = sorted({pg["label"] for pg, r in rows
+                                   if any(_UNIT.match(u).group(1) in floors_missing for u in r["units"])},
+                                  key=_sheet_sort_key)
+            upg, ubox = units_listed[missing[0]][0], units_listed[missing[0]][1]
+            apts = ", ".join(missing)
+            sentence = (f"The unit schedule ({upg['label']}) lists apartment{'s' if len(missing) != 1 else ''} {apts}, "
+                        f"which {'are' if len(missing) != 1 else 'is'} missing from the Light & Air table on "
+                        f"{sheets_phrase(table_sheets)}. Ask the architect to add them.")
+            places = [_place(upg, units_listed[missing[0]][1], f"APT. #{missing[0]}", "reference",
+                             f"{upg['label']} lists apartment {missing[0]}")]
+            for t in tables:
+                if t["page"]["label"] in table_sheets and t["rows"] and len(places) < MAX_PLACES:
+                    last = max(t["rows"], key=lambda r: r["box"][3])
+                    places.append(_place(t["page"], last["box"], "end of the table", "flagged",
+                                         f"The Light & Air table on {t['page']['label']} stops here"))
+            items.append(_item(KIND_LA_MISSING, table_sheets[0] if table_sheets else upg["label"], apts, track,
+                               sentence, places, apts=missing))
+    return items
+
+
+def _short(r: dict) -> Optional[Tuple[str, float, float]]:
+    """("light" | "air", provided, required) of the row's worse shortfall, or None."""
+    f = r["fig"]
+    got = []
+    if f[1] is not None and f[2] is not None and f[2] + EPS < f[1]:
+        got.append(("light", f[2], f[1]))
+    if f[3] is not None and f[4] is not None and f[4] + EPS < f[3]:
+        got.append(("air", f[4], f[3]))
+    return max(got, key=lambda g: g[2] - g[1]) if got else None
+
+
+def _worst(r: dict) -> float:
+    s = _short(r)
+    return (s[2] - s[1]) if s else 0.0
+
+
+# ── the stage ──────────────────────────────────────────────────────────────
+
+def _label(p: dict) -> str:
+    from lib.plan_set_health import sheet_stem
+    return sheet_stem(p.get("sheet_number")) or str(p.get("sheet_number") or "").strip() \
+        or f"{p.get('file_name')} p{p.get('page_number')}"
+
+
+def check(tracks: Sequence[Tuple[str, Sequence[dict]]], open_page: Callable[[dict], Any],
+          opening_schedules: Sequence[dict], schedules_read: Sequence[dict],
+          tick: Optional[Callable[[int, int], Any]] = None, stats: Optional[Dict[str, Any]] = None) -> List[dict]:
+    """Every finding of one pass, plus one `drawings_checked` item saying what was compared.
+    `tracks`: [(track, pages)], pages with raw_text; `opening_schedules` + `schedules_read`: the
+    door/window schedules the pass counted against (lib.plan_openings.families)."""
+    from lib import plan_openings as popen
+    fams = popen.families(list(opening_schedules or []) + list(schedules_read or []))
+    kind_of = {t: f.get("kind") for f in fams.values() for t in f.get("tags") or [] if f.get("kind")}
+    sched_sheets = {str(s) for r in schedules_read or [] for s in (r.get("read_from") or [])}
+    sched_labels = {re.sub(r"\.\d\d$", "", s) for s in sched_sheets}
+    items: List[dict] = []
+    tot = {"size_labels": 0, "size_labels_paired": 0, "size_labels_not_paired": 0, "tags_compared": 0,
+           "light_air_rows": 0, "light_air_rows_unread": 0, "light_air_sheets": [], "units_listed": 0,
+           "size_sheets": []}
+    read_pages: List[str] = []
+    total = sum(len(ps) for _t, ps in tracks)
+    done = 0
+    for track, pages in tracks:
+        want_size = bool(kind_of)
+        reads: List[dict] = []
+        tables: List[dict] = []
+        units_listed: Dict[str, Tuple[dict, List[float]]] = {}
+        seen_pages: set = set()
+        la_here = need_la_somewhere(pages)
+        for p in pages:
+            done += 1
+            if tick is not None:
+                try:
+                    tick(done - 1, total)
+                except Exception:
+                    pass
+            text = p.get("raw_text") or ""
+            need_size = want_size and len(SIZE_PAGE.findall(text)) >= 1
+            need_la = bool(LIGHT_AIR_PAGE.search(text))
+            need_units = bool(UNIT_LIST_PAGE.search(text)) and la_here
+            if not (need_size or need_la or need_units):
+                continue
+            ident = (p.get("file_id"), p.get("page_number"))
+            if ident in seen_pages:
+                continue
+            seen_pages.add(ident)
+            pg = None
+            try:
+                pg = open_page(p)
+                boxes = list(pg.directed_word_boxes)
+            except Exception:
+                continue                                  # a page that cannot be read compares nothing
+            finally:
+                if pg is not None and hasattr(pg, "close"):
+                    pg.close()
+            read_pages.append(_label(p))
+            page = {"label": _label(p), "file_id": p.get("file_id"), "file_hash": p.get("file_hash"),
+                    "page_number": p.get("page_number"), "file_name": p.get("file_name")}
+            if need_size:
+                sizes = size_labels(boxes)
+                tags = tag_words(boxes, kind_of)
+                if sizes and tags:
+                    pairs, loose = pair_sizes(sizes, tags)
+                    tot["size_labels"] += len(sizes)
+                    tot["size_labels_paired"] += len(pairs)
+                    tot["size_labels_not_paired"] += loose
+                    if pairs:
+                        tot["size_sheets"].append(page["label"])
+                        reads.append({"page": page, "pairs": pairs})
+            if need_la:
+                rows, unread = light_air_figures(boxes)
+                tot["light_air_rows_unread"] += unread
+                if rows:
+                    tot["light_air_rows"] += len(rows)
+                    tot["light_air_sheets"].append(page["label"])
+                    tables.append({"page": page, "rows": rows})
+            if need_units:
+                got = unit_list(boxes)
+                if len(got) >= 10:
+                    units_listed = {u: (page, b) for u, b in got.items()}
+                    tot["units_listed"] = len(got)
+        sched_here = {r["page"]["label"] for r in reads if r["page"]["label"] in sched_labels}
+        items += size_findings(reads, kind_of, sched_here, track)
+        tot["tags_compared"] += len({p_["tag"] for r in reads for p_ in r["pairs"]})
+        items += light_air_findings(tables, units_listed, track)
+    if stats is not None:                      # what was looked at, even when nothing was compared
+        stats.update(tot, pages_read=len(read_pages), tags=sorted(kind_of))
+    if tot["size_labels_paired"] or tot["light_air_rows"] or tot["units_listed"]:
+        items.append(checked(tot, len([i for i in items if i["kind"] in FINDING_KINDS])))
+    return items
+
+
+def need_la_somewhere(pages: Sequence[dict]) -> bool:
+    return any(LIGHT_AIR_PAGE.search(p.get("raw_text") or "") for p in pages)
+
+
+def checked(tot: Dict[str, Any], found: int) -> dict:
+    bits = []
+    if tot["size_labels_paired"]:
+        bits.append(f"{tot['size_labels_paired']} door and window size labels (for {tot['tags_compared']} tags)")
+    if tot["light_air_rows"]:
+        bits.append(f"{tot['light_air_rows']} Light & Air rows on {', '.join(sorted(set(tot['light_air_sheets'])))}")
+    if tot["units_listed"]:
+        bits.append(f"the {tot['units_listed']} apartments in the unit schedule")
+    return {"kind": KIND_CHECKED, "sheet": None, "subject": None, "track": None, "found": found,
+            "compared": dict(tot, light_air_sheets=sorted(set(tot["light_air_sheets"])),
+                             size_sheets=sorted(set(tot["size_sheets"]))),
+            "detail": "Drawings checked against themselves: " + "; ".join(bits)
+                      + f". {found} disagreement{'s' if found != 1 else ''} found."}
+
+
+def unread(error: BaseException) -> dict:
+    return {"kind": KIND_UNREAD, "sheet": None, "subject": type(error).__name__, "track": None,
+            "detail": f"the check of the drawings against themselves did not run: {type(error).__name__}"}
+
+
+# ── the picture ────────────────────────────────────────────────────────────
+
+CROP_MIN_W, CROP_MIN_H = 270.0, 187.5
+CROP_MAX_W, CROP_MAX_H = 620.0, 430.0
+
+
+def crop_clip(page_w: float, page_h: float, box: Sequence[float]) -> Tuple[float, float, float, float]:
+    """The part of the sheet to show: the figure's box with room round it, at least 270 x 187 points,
+    at most 620 x 430, kept on the sheet."""
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    w = min(CROP_MAX_W, max(CROP_MIN_W, box[2] - box[0] + 120.0))
+    h = min(CROP_MAX_H, max(CROP_MIN_H, box[3] - box[1] + 90.0))
+    x0 = min(max(0.0, cx - w / 2), max(0.0, page_w - w))
+    y0 = min(max(0.0, cy - h / 2), max(0.0, page_h - h))
+    return (x0, y0, min(page_w, x0 + w), min(page_h, y0 + h))
+
+
+def render_place(page: Any, place: dict, *, width_px: int = 900) -> bytes:
+    """A PNG of one place: the sheet cut round the printed figure, the figure boxed in red (the
+    one that disagrees) or blue (the one it disagrees with). `page`: lib.plan_page.PlanPage."""
+    from io import BytesIO
+    from PIL import ImageDraw
+    box = place["box"]
+    clip = crop_clip(page.width, page.height, box)
+    dpi = max(72, int(72 * width_px / (clip[2] - clip[0])))
+    img = page.render(clip, dpi)
+    k = img.width / (clip[2] - clip[0])
+    d = ImageDraw.Draw(img)
+    colour = (185, 28, 28) if place.get("role") == "flagged" else (29, 78, 216)
+    x0, y0, x1, y1 = ((box[0] - 4 - clip[0]) * k, (box[1] - 3 - clip[1]) * k,
+                      (box[2] + 4 - clip[0]) * k, (box[3] + 3 - clip[1]) * k)
+    for i in range(5):
+        d.rectangle((x0 - i, y0 - i, x1 + i, y1 + i), outline=colour)
+    buf = BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    return buf.getvalue()

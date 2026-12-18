@@ -19,6 +19,7 @@ import {
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
+import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
@@ -685,6 +686,13 @@ export default function ProjectPlanToolsScreen() {
                 {!downloadsReady ? <Text style={[styles.small, { color: colors.text.secondary }]}>{downloadsWhy}</Text> : null}
                 {takeoff.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
                 {takeoffPdf.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoffPdf.error}</Text> : null}
+                {cardQ.lines && cardQ.lines.length ? (
+                  <View style={styles.gap2}>
+                    {cardQ.lines.map((l) => (
+                      <Text key={l} style={[styles.small, { color: colors.text.primary }]}>{l}</Text>
+                    ))}
+                  </View>
+                ) : null}
                 {cardQ.leftOut && cardQ.leftOut.total > 0 ? <LeftOut info={cardQ.leftOut} colors={colors} /> : null}
               </ResultTile>
 
@@ -723,6 +731,9 @@ export default function ProjectPlanToolsScreen() {
                 ) : null}
               </ResultTile>
             </View>
+
+            {/* places where the drawings contradict themselves, each with its picture */}
+            {hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} /> : null}
 
             {/* ── the opened results ──────────────────────────────────────── */}
             {seen3d && cardM.canOpen ? (
