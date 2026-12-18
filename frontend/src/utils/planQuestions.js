@@ -45,17 +45,40 @@ export function unsureCount(questions) {
   return (Array.isArray(questions) ? questions : []).filter((q) => q.answer === 'not_sure').length;
 }
 
-/** The line on the Takeoff & Model screen: "8 quick questions would finish your counts", or '' for nothing to say. */
+/** The line on the Takeoff & Model screen. The server words it from what answering everything would
+ * really finish ("12 quick questions would finish the D36 and S36 counts for the whole building"); this
+ * never makes a promise of its own. '' for nothing to say. */
 export function bannerWords(data) {
   const d = data || {};
   const open = Number(d.summary && d.summary.open) || 0;
-  if (d.state === 'ready' && open > 0) {
-    return open === 1 ? '1 quick question would finish your counts'
-      : `${open} quick questions would finish your counts`;
-  }
+  if (d.state === 'ready' && open > 0) return String((d.summary && d.summary.banner) || '');
   if (d.state === 'needs_prepare') return 'A few counts need a person to look at the drawing';
   if (d.state === 'preparing') return 'Getting the questions ready';
   return '';
+}
+
+/** The list after one answer: that question holds the answer, and when the server says a spot's new answer
+ * took the floor's "is every tag boxed?" back, that last question is open again. */
+export function withAnswer(questions, index, value, resetCompleteness) {
+  const qs = Array.isArray(questions) ? questions : [];
+  const q = qs[index];
+  if (!q) return qs;
+  return qs.map((x, i) => {
+    if (i === index) return { ...x, answer: value };
+    if (resetCompleteness && x.group_id === q.group_id && x.kind === 'complete') return { ...x, answer: null };
+    return x;
+  });
+}
+
+export const isFloorQuestion = (q) => !!q && q.kind === 'complete';
+
+/** Zoom steps for the big picture: times the width of the screen. */
+export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4];
+export const zoomWidth = (viewWidth, zoom) => Math.round((Number(viewWidth) || 0) * (Number(zoom) || 1));
+export function nextZoom(zoom, dir) {
+  const i = ZOOM_LEVELS.indexOf(zoom);
+  const j = Math.min(ZOOM_LEVELS.length - 1, Math.max(0, (i < 0 ? 0 : i) + (dir > 0 ? 1 : -1)));
+  return ZOOM_LEVELS[j];
 }
 
 /** What to tell somebody while the app finds the places on the drawings. Honest: the server's own page count

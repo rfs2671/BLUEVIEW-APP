@@ -68,7 +68,7 @@ FLOORS = ("1", "2", "3", "4", "Mezz", "Roof")      # the usual order; the column
 
 #: a count read from tag symbols on a plan that draws no door or window layers (lib.plan_takeoff_export.SYMBOL_COUNT_NOTE)
 PLACEMENT_CAVEAT = "count confirmed from tag symbols; placement not proven"
-_PERSON_SAYS = re.compile(r"counted by [^;:]+: confirmed by a person from the drawing")
+_PERSON_SAYS = re.compile(r"counted by [^;:]+: confirmed by a person from the drawing(?: \(typical floor[^)]*\))?")
 NOT_COUNTED = "Not counted for the whole building"
 NOT_COUNTED_CELL = "not counted"
 

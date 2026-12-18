@@ -88118,6 +88118,11 @@ async def _spot_pdf(files: Dict[str, dict], file_id: str, file_hash: Any) -> str
     return path
 
 
+def psq_uncounted(*a, **k):
+    from lib import plan_spot_questions as _psq
+    return _psq.uncounted_places(*a, **k)
+
+
 def _spot_read_page(path: str, page_number: int, tags: List[str]) -> Dict[str, dict]:
     """A new read of one page: per tag, the symbols that read as it and the
     places the text layer prints it with no symbol round them."""
@@ -88129,9 +88134,14 @@ def _spot_read_page(path: str, page_number: int, tags: List[str]) -> Dict[str, d
         if got.get("why"):
             return {}
         miss = pts.unseated_labels(pg, got["symbols"], tags)
-        return {t: {"read": [s for s in got["symbols"] if s["text"] == t
-                             and not s.get("table") and not s.get("grid")],
-                    "unseated": miss.get(t, [])} for t in tags}
+        words, _note = pts.word_frame(pg)
+        out: Dict[str, dict] = {}
+        for t in tags:
+            read = [s for s in got["symbols"] if s["text"] == t and not s.get("table") and not s.get("grid")]
+            out[t] = {"read": read, "unseated": miss.get(t, []),
+                      "other": psq_uncounted(words or [], t, [s["box"] for s in read], miss.get(t, []),
+                                             pair_pt=getattr(pts, "PAIR_PT", 12.0))}
+        return out
     finally:
         try:
             pg.close()
@@ -88150,6 +88160,7 @@ async def _spot_prepare(pid: str) -> dict:
     ofams = _openings.families(await _opening_schedules_for_questions(pid, page_ids, []))
     family_of = {t: n for n, f in ofams.items() for t in f["tags"]}
     company_id = await _project_company_id(pid)
+    health_docs = await db.plan_set_health.find({"project_id": pid}).to_list(5000)
     have = {str(d["_id"]): d for d in await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)}
     now = datetime.now(timezone.utc)
     todo: Dict[Tuple[str, int], List[Tuple[dict, dict, str]]] = {}
@@ -88182,7 +88193,8 @@ async def _spot_prepare(pid: str) -> dict:
             live = {}
         for it, page, fam in work:
             doc = psq.build_group(pid, it, page, fam, live.get(str(it["subject"])) or {"read": [], "unseated": []},
-                                  now=datetime.now(timezone.utc), company_id=company_id)
+                                  now=datetime.now(timezone.utc), company_id=company_id,
+                                  typical=psq.typical_levels_of(health_docs, it.get("track") or "filed", it["sheet"]))
             if not live.get(str(it["subject"])):
                 doc["status"] = psq.UNMATCHED
                 doc["unmatched_reason"] = "the page could not be read again"
@@ -88242,7 +88254,11 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     groups = await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)
     live = [g for g in groups if g.get("status") != psq.VOID]
     blockers = await _spot_blockers(pid) if (live and pid not in _SPOT_RUNNING) else {}
-    ranked = psq.rank(live, blockers)
+    items = psq.refusal_items(await db.plan_set_health.find({"project_id": pid}).to_list(5000))
+    # what answering EVERYTHING would finish: a tag with a refusal nobody can put to a person,
+    # or a sheet nobody read, never reaches a whole-building total
+    finish = psq.would_finish(live, blockers, items)
+    ranked = psq.rank(live, {**blockers, **finish["blocked"]})
     batch = set(ranked["batch"])
     by_id = {g["group"]["_id"]: g for g in ranked["ordered"]}
     questions: List[dict] = []
@@ -88255,18 +88271,26 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
             what += f" and the whole-building total of {g['tag']}"
         for s in g["spots"]:
             questions.append({
-                "group_id": gid, "spot_id": s["id"], "tag": g["tag"], "sheet": g.get("sheet_number"),
+                "kind": "spot", "group_id": gid, "spot_id": s["id"], "tag": g["tag"], "sheet": g.get("sheet_number"),
                 "floor": psq.floor_name(g.get("sheet_title"), g.get("sheet_number")),
                 "question": words["question"], "where": words["where"], "help": words["help"],
                 "buttons": {"yes": words["yes"], "no": words["no"], "not_sure": words["not_sure"]},
                 "answer": s.get("answer"),
                 "finishes": f"Answering these finishes {what}.",
                 "building_blocked_by": info["building_blocked_by"]})
+        cw = psq.complete_text(g)
+        questions.append({
+            "kind": "complete", "group_id": gid, "spot_id": psq.COMPLETE, "tag": g["tag"],
+            "sheet": g.get("sheet_number"), "floor": psq.floor_name(g.get("sheet_title"), g.get("sheet_number")),
+            "question": cw["question"], "where": cw["where"], "help": cw["help"],
+            "buttons": {"yes": cw["yes"], "no": cw["no"], "not_sure": cw["not_sure"]},
+            "answer": (g.get("completeness") or {}).get("answer"),
+            "finishes": (f"This last look is what lets {what} count: a count is only as good as its list of places."),
+            "building_blocked_by": info["building_blocked_by"]})
     for i, q in enumerate(questions, 1):
         q["number"], q["of"] = i, len(questions)
     pending = [g for g in groups if g.get("status") == psq.PENDING]
     open_n = ranked["open_spots"]
-    items = psq.refusal_items(await db.plan_set_health.find({"project_id": pid}).to_list(5000))
     asked_for = {(g.get("track"), g.get("sheet_number"), g.get("tag")) for g in live}
     more = any((str(i.get("track") or "filed"), str(i["sheet"]), str(i["subject"])) not in asked_for
                for i in items)
@@ -88280,11 +88304,11 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
         st = "needs_prepare"
     else:
         st = "done"
-    banner = (f"{open_n} quick question{'s' if open_n != 1 else ''} would finish your counts"
-              if open_n else "")
+    banner = psq.banner(open_n, finish)
     return {"state": st, "questions": questions,
             "progress": _spot_eta(groups, now) if (pending or pid in _SPOT_RUNNING) else None,
-            "summary": {"open": open_n, "banner": banner, "more_to_prepare": bool(more and not pending),
+            "summary": {"open": open_n, "banner": banner,
+                        "would_finish": {"building": finish["building"], "floors_only": finish["floors_only"]}, "more_to_prepare": bool(more and not pending),
                         "groups": len([g for g in live if g.get("status") == psq.READY]),
                         "not_asked": [{"sheet": g.get("sheet_number"), "tag": g.get("tag"),
                                        "why": g.get("unmatched_reason")} for g in live
@@ -88313,6 +88337,8 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
     pid = str(project_id)
     g = await db[psq.COLLECTION].find_one({"_id": group_id, "project_id": pid, "status": psq.READY})
     spot = next((s for s in (g or {}).get("spots") or [] if s.get("id") == spot_id), None)
+    if g is not None and spot_id == psq.COMPLETE:
+        spot = {}                       # the whole floor, every counted tag boxed
     if g is None or spot is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
     _items, _page_of, files = await _spot_current_items(pid)
@@ -88324,12 +88350,15 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
     def _render():
         pg = open_page(path, int(g["page_number"]))
         try:
-            return psq.render_crop(pg, g, spot)
+            return psq.render_floor(pg, g) if spot_id == psq.COMPLETE else psq.render_crop(pg, g, spot)
         finally:
             pg.close()
     png = await asyncio.to_thread(_render)
+    from PIL import Image as _Image
+    import io as _io
+    w, h = _Image.open(_io.BytesIO(png)).size
     return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
-            "width": 900}
+            "width": w, "height": h}
 
 
 @api_router.post("/projects/{project_id}/spot-questions/{group_id}/{spot_id}/answer",
@@ -88358,7 +88387,8 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
             break
         res = await coll.update_one({"_id": group_id, "project_id": pid, "status": psq.READY,
                                      "updated_at": g.get("updated_at")},
-                                    {"$set": {"spots": new["spots"], "updated_at": now}})
+                                    {"$set": {"spots": new["spots"], "completeness": new.get("completeness"),
+                                              "updated_at": now}})
         if getattr(res, "matched_count", 0):
             await audit_log("plan_spot_answered", who, "plan_spot_question", group_id,
                             {"project_id": pid, "spot": spot_id, "answer": body.answer,
@@ -88366,6 +88396,8 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
                              "page_hash": g.get("page_hash")})
             return {"group_id": group_id, "spot_id": spot_id, "answer": body.answer,
                     "state": psq.state(new), "count": psq.confirmed_count(new),
+                    # a spot's new answer takes the floor's "every tag is boxed" back
+                    "reset_completeness": bool(spot_id != psq.COMPLETE and (g.get("completeness") or {}).get("answer")),
                     "provenance": psq.provenance(new) if psq.state(new) == "complete" else ""}
     raise HTTPException(status_code=409, detail="that question is no longer open")
 

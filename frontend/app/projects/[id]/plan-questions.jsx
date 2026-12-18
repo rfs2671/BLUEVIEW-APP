@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Image,
+  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -9,6 +9,7 @@ import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
 import { SoftPebble } from '../../../src/components/SoftPanel';
 import { PlanButton } from '../../../src/components/PlanUI';
+import ZoomPicture from '../../../src/components/ZoomPicture';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import { planToolsAPI } from '../../../src/utils/api';
 import { useAuth } from '../../../src/context/AuthContext';
@@ -17,7 +18,7 @@ import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
 import { spacing } from '../../../src/styles/theme';
 import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
-  progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords,
+  progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
   NOTHING_TO_ASK, SAVE_NOTE, failWords,
 } from '../../../src/utils/planQuestions';
 
@@ -52,7 +53,7 @@ export default function PlanQuestionsScreen() {
   const [data, setData] = useState(null);       // the server's list
   const [loadState, setLoadState] = useState('loading');
   const [index, setIndex] = useState(0);
-  const [image, setImage] = useState({ key: '', uri: '', state: 'idle' });
+  const [image, setImage] = useState({ key: '', uri: '', state: 'idle', width: 0, height: 0 });
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState('');
   const seq = useRef(0);
@@ -103,10 +104,10 @@ export default function PlanQuestionsScreen() {
     if (!q || !allowed) return undefined;
     const key = `${q.group_id}/${q.spot_id}`;
     const n = (seq.current += 1);
-    setImage({ key, uri: '', state: 'loading' });
+    setImage({ key, uri: '', state: 'loading', width: 0, height: 0 });
     planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id)
-      .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok' }); })
-      .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed' }); });
+      .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
+      .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
     return undefined;
   }, [q && q.group_id, q && q.spot_id, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -115,8 +116,8 @@ export default function PlanQuestionsScreen() {
     setSaving(true);
     setNote('');
     try {
-      await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
-      const next = questions.map((x, i) => (i === index ? { ...x, answer: value } : x));
+      const res = await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
+      const next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
       const to = nextToAnswer(next, index + 1);
       if (to < 0) {
         // The batch is finished: ask the server for what comes next (or "all done").
@@ -215,15 +216,14 @@ export default function PlanQuestionsScreen() {
       <Text style={[styles.step, text]}>{progressWords(index, questions.length)}</Text>
       <Bar share={progressShare(questions)} colors={colors} />
       <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
-        <View style={[styles.pic, { backgroundColor: colors.border.subtle }]} accessibilityRole="image"
-              accessibilityLabel={`The drawing at the mark ${q.tag}. The yellow box is the place asked about.`}>
-          {image.state === 'ok' && image.key === `${q.group_id}/${q.spot_id}`
-            ? <Image source={{ uri: image.uri }} style={styles.picImg} resizeMode="contain" />
-            : image.state === 'failed'
-              ? <Text style={[styles.body2, styles.center, sub]}>The picture did not load. Tap "Not sure", or try the question again later.</Text>
-              : <View style={styles.center}><ActivityIndicator color={colors.primary} />
-                <Text style={[styles.small, sub]}>Getting the picture...</Text></View>}
-        </View>
+        <ZoomPicture
+          uri={image.key === `${q.group_id}/${q.spot_id}` ? image.uri : ''}
+          state={image.key === `${q.group_id}/${q.spot_id}` ? image.state : 'loading'}
+          width={image.width} height={image.height}
+          startZoom={isFloorQuestion(q) ? 2 : 1}
+          bigName={isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger'}
+          label={isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`}
+        />
       </GlassCard>
       <Text style={[styles.question, text]}>{q.question}</Text>
       <Text style={[styles.where, sub]}>{q.where}</Text>
@@ -259,8 +259,6 @@ const styles = StyleSheet.create({
   step: { fontSize: 20, lineHeight: 26, fontWeight: '700', marginBottom: spacing.xs },
   bar: { height: 12, borderRadius: 6, overflow: 'hidden', marginBottom: spacing.md },
   barFill: { height: 12, borderRadius: 6 },
-  pic: { width: '100%', aspectRatio: 900 / 625, borderRadius: 12, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
-  picImg: { width: '100%', height: '100%' },
   question: { fontSize: 32, lineHeight: 38, fontWeight: '800', letterSpacing: -0.5, marginTop: spacing.sm },
   where: { fontSize: 20, lineHeight: 26, fontWeight: '600', marginBottom: spacing.sm },
   body2: { fontSize: 18, lineHeight: 26 },

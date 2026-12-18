@@ -156,18 +156,78 @@ def _groups(only=None):
     return out
 
 
-def _answer_all(group, answers, user=MARIA, when=NOW):
+COMPLETE = "complete"     # the id of the last question of a group: "is every tag on this floor boxed?"
+
+
+def _answer_all(group, answers, user=MARIA, when=NOW, complete="yes"):
+    """Answer each spot, then (when every spot is yes or no) the completeness question."""
     from lib import plan_spot_questions as Q
     g = group
     for s, a in zip(group["spots"], answers):
         g = Q.answer_spot(g, s["id"], a, user_id=user["id"], name=user["full_name"],
                           role=user["role"], now=when)
+    if complete and all(a in ("yes", "no") for a in answers) and len(answers) == len(group["spots"]):
+        g = Q.answer_spot(g, COMPLETE, complete, user_id=user["id"], name=user["full_name"],
+                          role=user["role"], now=when) or g
     return g
 
 
-def _evidence(groups=(), a105=False, index_hash=FILE_HASH, health=None):
+TYPICAL_PAGE_ID = str(ObjectId())
+TYPICAL = ("A-105.00", "PROPOSED 5TH, 6TH, 7TH FLOOR PLAN", 18)
+
+
+def _typical_page():
+    return {"project_id": PID, "company_id": CID, "file_id": "f-ar", "file_hash": FILE_HASH,
+            "file_name": "AR.pdf", "page_id": TYPICAL_PAGE_ID, "page_number": TYPICAL[2],
+            "sheet_number": TYPICAL[0], "sheet_title": TYPICAL[1], "discipline": "AR",
+            "drawing_track": "filed", "drawing_track_label": None}
+
+
+def _typical_rows():
+    """The pass's rows on the typical sheet: F1 read twice, each row saying it is counted for floors 5, 6, 7."""
+    page = _typical_page()
+    recs = [{"tag": "F1", "unit": None, "glyph_status": "resolved", "placement": "refused",
+             "reason": "refused: no membership map", "label_text": "F1", "label_box": (1, 2, 3, 4),
+             "symbol_bbox": (5, 6, 7, 8), "symbol_at": (6, 7), "at_arch": None, "label_at": (2, 3),
+             "count_confirmed": True, "count_basis": "tag_symbol"} for _ in range(2)]
+    rows = E.glyph_rows({"records": recs, "method": "sheet_scope", "fallback_reason": None,
+                         "registration": {"dx": 0.0, "dy": 0.0, "usable": True}},
+                        mech=page, arch=page, family=FAMILY, pass_key="A-105.00|openings|" + FAMILY,
+                        units={"tags": [], "method": "sheet_scope", "zero_units": False, "multi_level": {}},
+                        widest_door={"inches": 40.0}, mech_count=len(recs))
+    for r in rows:
+        r["payload"].update(kind="opening", track="filed", opening_version=2, typical_levels=["5", "6", "7"])
+    return rows
+
+
+def _typical_health():
+    return [dict(_health_sheet(TYPICAL[0], "D36", 9, 14)),
+            {"kind": "typical_floor_sheet", "sheet": TYPICAL[0], "subject": TYPICAL[0], "track": "filed",
+             "detail": "A-105.00 (PROPOSED 5TH, 6TH, 7TH FLOOR PLAN) is one drawing titled for floors 5, 6, 7: "
+                       "typical floor - drawn once, counted for each of those floors. Its door and window tags, "
+                       "printed room areas and stairs are read once and counted for each of those floors; a "
+                       "building total counts them once per floor"}]
+
+
+def _health_sheet(sheet, tag, read, printed):
+    h = _health(2, tag, read, printed)
+    h["sheet"] = sheet
+    h["detail"] = h["detail"].replace("A-102.00", sheet)
+    return h
+
+
+def _evidence(groups=(), a105=False, index_hash=FILE_HASH, health=None, typical=False):
     db = AsyncFakeDB()
     rows = _world_rows(a105)
+    if typical:
+        rows = rows + _typical_rows()
+        for i, r in enumerate(rows):
+            r["ordinal"] = i
+        db.document_page_index.docs.append({
+            "_id": ObjectId(TYPICAL_PAGE_ID), "project_id": PID, "company_id": CID, "file_id": "f-ar",
+            "file_hash": index_hash, "file_name": "AR.pdf", "page_number": TYPICAL[2],
+            "sheet_number": TYPICAL[0], "sheet_title": TYPICAL[1], "discipline": "AR"})
+        health = list(health or []) + _typical_health()
     for r in rows:
         db.plan_records.docs.append(dict(r, project_id=PID))
     for lv, tag, read, printed in REFUSED:
@@ -185,7 +245,7 @@ def _evidence(groups=(), a105=False, index_hash=FILE_HASH, health=None):
         "read_from": ["A-402.00"]})
     for g in groups:
         db["plan_spot_questions"].docs.append(dict(g))
-    pages = sorted({r["page_id"] for r in rows} | set(OIDS.values()))
+    pages = sorted({r["page_id"] for r in rows} | set(OIDS.values()) | ({TYPICAL_PAGE_ID} if typical else set()))
 
     async def page_ids(_pid):
         return pages
@@ -266,12 +326,12 @@ class TheQuestionsAreOnlyWhatAPersonCanSettle(unittest.TestCase):
         r = self.Q.rank(_groups(), blockers={})
         order = [(g["group"]["tag"], g["group"]["sheet_number"]) for g in r["ordered"]]
         self.assertEqual(order[0], ("F1", "A-103.00"), "one answer finishes F1's whole-building total")
-        self.assertEqual(order[1][0], "G2", "G2's two floors (8 spots) finish its total next")
+        self.assertEqual(order[1][0], "G2", "G2 next")
         self.assertEqual([x[0] for x in order[-3:]], ["D36"] * 3)
         first = [g for g in r["ordered"] if g["group"]["_id"] in r["batch"]]
-        spots = sum(len(g["group"]["spots"]) for g in first)
+        spots = sum(len(g["group"]["spots"]) + 1 for g in first)   # + the "is every tag boxed" of each floor
         self.assertEqual(spots, r["batch_spots"])
-        self.assertLessEqual(r["batch_spots"], 10 + 5)
+        self.assertLessEqual(r["batch_spots"], 10 + 6)
         self.assertGreaterEqual(r["batch_spots"], 9)
         # never part of a floor: every group in the batch is whole
         for g in first:
@@ -461,7 +521,7 @@ class AnswersAreKeptWithWhoGaveThem(unittest.TestCase):
         with patch.object(server, "db", db), patch.object(server, "audit_log", _noop):
             out = asyncio.run(server.answer_spot_question(PID, g["_id"], g["spots"][0]["id"], body,
                                                           current_user=MARIA))
-        self.assertEqual(out["state"], "complete")
+        self.assertEqual(out["state"], "open", "every spot answered is not yet a count: the floor must be confirmed whole")
         stored = db["plan_spot_questions"].docs[0]["spots"][0]
         self.assertEqual((stored["answer"], stored["answered_by_name"], stored["answered_by_role"]),
                          ("yes", "Maria Lopez", "pm"))
@@ -487,11 +547,12 @@ class AnswersAreKeptWithWhoGaveThem(unittest.TestCase):
         self.assertEqual(out["state"], "ready")
         qs = out["questions"]
         self.assertGreaterEqual(len(qs), 9)
-        self.assertLessEqual(len(qs), 15)
+        self.assertLessEqual(len(qs), 16)
         self.assertEqual(qs[0]["question"], "Is this an F1 door?")
         self.assertEqual((qs[0]["number"], qs[0]["of"]), (1, len(qs)))
         self.assertIn("finishes", qs[0]["finishes"])
-        self.assertEqual(out["summary"]["open"], sum(len(g["spots"]) for g in _groups()))
+        self.assertEqual(out["summary"]["open"], sum(len(g["spots"]) + 1 for g in _groups()),
+                         "every spot, and one 'is every tag boxed' per floor")
         self.assertIn("quick question", out["summary"]["banner"])
 
     def test_a_not_sure_question_comes_back_later_not_never(self):
@@ -576,6 +637,269 @@ class AnAnswerRebuildsTheCachedSummary(unittest.TestCase):
             after = asyncio.run(server._takeoff_summary_fingerprint(PID))
         self.assertEqual(before, same)
         self.assertNotEqual(before, after)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# THE COUNT IS ONLY AS GOOD AS THE LIST OF PLACES. The printed-text counter can
+# MISS a tag (stacked, split, under another word): Baily's 3rd-floor S36 has 43
+# real pills and the text layer finds 41. A person who answers every question
+# "yes" has then confirmed 41 - a wrong number with a person's name on it. So a
+# group is a figure only after the person ALSO says the floor is COMPLETE: shown
+# the whole floor with every counted tag boxed, "is every S36 on this floor boxed?"
+
+class AFloorIsConfirmedOnlyWhenAPersonSaysEveryTagIsBoxed(unittest.TestCase):
+
+    def setUp(self):
+        _present()
+        from lib import plan_spot_questions as Q
+        self.Q = Q
+        self.g = _groups({(3, "F1")})[0]
+
+    def _ask(self, g, spot, a):
+        return self.Q.answer_spot(g, spot, a, user_id="u-maria", name="Maria Lopez", role="pm", now=NOW)
+
+    def test_every_spot_yes_without_the_completeness_answer_is_not_a_count(self):
+        g = _answer_all(self.g, ["yes"], complete=None)
+        self.assertEqual(self.Q.state(g), "open")
+        self.assertIsNone(self.Q.confirmed_count(g))
+        t = TX.build(_records(groups=[g]), [], {})
+        self.assertIsNone(_line(t.lines, "F1", "Floor", "A-103|3RD"), "41-of-43 must not become a figure")
+        self.assertIsNotNone(_line(t.refused, "F1", "Floor", "A-103|3RD"))
+
+    def test_no_some_are_missing_keeps_it_refused_and_not_sure_too(self):
+        for a in ("no", "not_sure"):
+            g = _answer_all(self.g, ["yes"], complete=a)
+            self.assertIsNone(self.Q.confirmed_count(g), a)
+            t = TX.build(_records(groups=[g]), [], {})
+            self.assertIsNone(_line(t.lines, "F1", "Floor", "A-103|3RD"), a)
+            self.assertIsNotNone(_line(t.refused, "F1", "Floor", "A-103|3RD"), a)
+
+    def test_yes_every_tag_is_boxed_makes_the_figure_and_names_the_person(self):
+        g = _answer_all(self.g, ["yes"], complete="yes")
+        self.assertEqual(self.Q.state(g), "complete")
+        self.assertEqual(self.Q.confirmed_count(g), 16)
+        t = TX.build(_records(groups=[g]), [], {})
+        ln = _line(t.lines, "F1", "Floor", "A-103|3RD")
+        self.assertEqual(ln.qty, 16)
+        self.assertIn("confirmed by a person from the drawing", ln.check)
+
+    def test_the_completeness_question_waits_for_every_spot_to_be_looked_at(self):
+        g = _groups({(2, "D36")})[0]
+        self.assertIsNone(self._ask(g, COMPLETE, "yes"), "five places are still unanswered")
+        part = _answer_all(g, ["yes", "yes"], complete=None)
+        self.assertIsNone(self._ask(part, COMPLETE, "yes"))
+
+    def test_changing_a_spot_answer_takes_the_completeness_answer_back(self):
+        g = _answer_all(self.g, ["yes"], complete="yes")
+        again = self._ask(g, g["spots"][0]["id"], "no")
+        self.assertEqual(self.Q.state(again), "open", "the picture the person judged has changed")
+        self.assertIsNone((again.get("completeness") or {}).get("answer"))
+
+    def test_the_provenance_names_who_confirmed_the_floor_whole(self):
+        g = _answer_all(self.g, ["yes"], complete="yes")
+        who = dict(g["completeness"])
+        self.assertEqual((who["answer"], who["answered_by_name"], who["answered_by_role"]), ("yes", "Maria Lopez", "pm"))
+        self.assertIn("Maria Lopez, Project Manager, 17 Dec 2026", self.Q.provenance(g))
+
+    def test_the_list_has_one_completeness_question_last_in_each_group(self):
+        db, _ = _evidence(groups=_groups())
+        with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers):
+            out = asyncio.run(server.list_spot_questions(PID, current_user=MARIA))
+        qs = out["questions"]
+        last = [q for q in qs if q["spot_id"] == COMPLETE]
+        self.assertTrue(last)
+        by_group = {}
+        for q in qs:
+            by_group.setdefault(q["group_id"], []).append(q)
+        for gid, items in by_group.items():
+            self.assertEqual(items[-1]["spot_id"], COMPLETE, "the whole-floor question closes the group")
+            self.assertEqual([q["spot_id"] for q in items].count(COMPLETE), 1)
+        c = last[0]
+        self.assertEqual(c["kind"], "complete")
+        self.assertEqual(c["question"], f"Is every {c['tag']} tag on this floor boxed?")
+        self.assertEqual(c["buttons"], {"yes": "Yes, all boxed", "no": "No, some are missing", "not_sure": "Not sure"})
+        self.assertTrue(all(q["kind"] == "spot" for q in qs if q["spot_id"] != COMPLETE))
+
+    def test_the_answer_route_takes_the_completeness_answer_and_says_open_until_then(self):
+        g = _groups({(3, "F1")})[0]
+        db, _ = _evidence(groups=[g])
+        with patch.object(server, "db", db), patch.object(server, "audit_log", _noop):
+            a = asyncio.run(server.answer_spot_question(PID, g["_id"], g["spots"][0]["id"],
+                                                        server.SpotAnswer(answer="yes"), current_user=MARIA))
+            b = asyncio.run(server.answer_spot_question(PID, g["_id"], COMPLETE,
+                                                        server.SpotAnswer(answer="yes"), current_user=MARIA))
+        self.assertEqual(a["state"], "open")
+        self.assertEqual((b["state"], b["count"]), ("complete", 16))
+        self.assertIn("confirmed by a person from the drawing", b["provenance"])
+        stored = db["plan_spot_questions"].docs[0]["completeness"]
+        self.assertEqual((stored["answer"], stored["answered_by_name"]), ("yes", "Maria Lopez"))
+
+    def test_the_floor_picture_boxes_every_counted_tag_and_nothing_else(self):
+        from PIL import Image
+
+        class FakePage:
+            width, height = 2592.0, 1728.0
+
+            def render(self, clip, dpi):
+                w = int((clip[2] - clip[0]) * dpi / 72)
+                h = int((clip[3] - clip[1]) * dpi / 72)
+                return Image.new("RGB", (w, h), (255, 255, 255))
+        g = _answer_all(_groups({(3, "F1")})[0], ["yes"], complete=None)
+        png = self.Q.render_floor(FakePage(), g, width_px=1200)
+        im = Image.open(io.BytesIO(png)).convert("RGB")
+        self.assertTrue(1100 <= im.width <= 1300)
+        k = im.width / 2592.0
+        green = (22, 163, 74)
+        for sy in g["read_symbols"]:
+            cx, cy = int((sy["box"][0] + sy["box"][2]) / 2 * k), int((sy["box"][1] - 3) * k)
+            near = [im.getpixel((x, y)) for x in range(max(0, cx - 12), cx + 12) for y in range(max(0, cy - 12), cy + 12)
+                    if 0 <= x < im.width and 0 <= y < im.height]
+            self.assertIn(green, near, "a tag the app counted has no box")
+        # the place a person said yes to is boxed too
+        sp = g["spots"][0]
+        cx, cy = int(sp["x"] * k), int((sp["y"] - 12) * k)
+        near = [im.getpixel((x, y)) for x in range(cx - 25, cx + 25) for y in range(cy - 25, cy + 25)
+                if 0 <= x < im.width and 0 <= y < im.height]
+        self.assertTrue(any(p != (255, 255, 255) for p in near), "the yes place is not boxed")
+        # a spot answered NO is not a counted tag: not boxed
+        g2 = _answer_all(_groups({(3, "F1")})[0], ["no"], complete=None)
+        im2 = Image.open(io.BytesIO(self.Q.render_floor(FakePage(), g2, width_px=1200))).convert("RGB")
+        px = im2.getpixel((int(sp["x"] * k), int((sp["y"] - 12) * k)))
+        self.assertEqual(px, (255, 255, 255))
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# A TYPICAL-FLOOR SHEET (#1098, operator ruling 2026-12-17): Baily A-105 is ONE
+# drawing titled for floors 5, 6 and 7. One answer counts for each of them, and
+# the line says so.
+
+class ATypicalFloorIsAnsweredOnceAndCountedForEachFloor(unittest.TestCase):
+
+    def setUp(self):
+        _present()
+        from lib import plan_spot_questions as Q
+        self.Q = Q
+        item = _health_sheet(TYPICAL[0], "D36", 9, 14)
+        live = _live(2, "D36", 9, 14)
+        self.group = Q.build_group(PID, item, _typical_page(), FAMILY, live, now=NOW, company_id=CID,
+                                   typical=["5", "6", "7"])
+
+    def test_the_group_knows_the_floors_it_stands_for_and_says_so_in_the_question(self):
+        self.assertEqual(self.group["typical_levels"], ["5", "6", "7"])
+        words = self.Q.question_text(self.group)
+        self.assertIn("5, 6 and 7", words["help"])
+
+    def test_the_provenance_says_typical_floor_answered_once_counted_for_floors(self):
+        g = _answer_all(self.group, ["yes"] * 5)
+        self.assertIn("typical floor \u2013 answered once, counted for floors 5, 6, 7", self.Q.provenance(g))
+        self.assertIn("confirmed by a person from the drawing", self.Q.provenance(g))
+
+    def test_one_answer_counts_for_each_of_floors_5_6_and_7(self):
+        g = _answer_all(self.group, ["yes", "yes", "yes", "no", "yes"])
+        recs = _records(groups=[g], typical=True)
+        mine = [r for r in recs if (r.get("payload") or {}).get("person_group", {}).get("id") == g["_id"]]
+        self.assertEqual(len(mine), 9 + 4)
+        self.assertTrue(all(r["payload"]["typical_levels"] == ["5", "6", "7"] for r in mine))
+        t = TX.build(recs, [], {})
+        floors = [ln for ln in _dw(t.lines) if ln.tag.replace("Type ", "") == "D36" and ln.scope == "Floor"
+                  and re.search(r"fifth|sixth|seventh|5|6|7", ln.level)]
+        self.assertEqual(sorted(ln.qty for ln in floors), [13, 13, 13], [(ln.level, ln.qty) for ln in floors])
+        for ln in floors:
+            self.assertIn("typical floor \u2013 answered once, counted for floors 5, 6, 7", ln.check)
+
+    def test_the_building_total_counts_the_typical_sheet_once_per_floor(self):
+        g = _answer_all(self.group, ["yes"] * 5)
+        others = []
+        for lv, tag, *_ in REFUSED:
+            if tag != "D36":
+                continue
+            gg = next(x for x in _groups() if x["tag"] == tag and x["sheet_number"] == FLOORS[lv][0])
+            others.append(_answer_all(gg, ["yes"] * len(gg["spots"])))
+        t = TX.build(_records(groups=[g] + others, typical=True), [], {})
+        b = _line(t.lines, "D36", "Building")
+        self.assertIsNotNone(b, [ln.reason for ln in _dw(t.refused) if ln.tag.endswith("D36")])
+        # A-101 1 + 2nd 14 + 3rd 14 + 4th 14 + A-105 14 for each of floors 5, 6, 7
+        self.assertEqual(b.qty, 1 + 14 + 14 + 14 + 14 * 3)
+
+    def test_without_the_completeness_answer_the_typical_sheet_stays_refused(self):
+        g = _answer_all(self.group, ["yes"] * 5, complete=None)
+        t = TX.build(_records(groups=[g], typical=True), [], {})
+        self.assertFalse([ln for ln in _dw(t.lines) if ln.tag.replace("Type ", "") == "D36"
+                          and ln.scope == "Floor" and re.search(r"fifth|sixth|seventh|5|6|7", ln.level)])
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# THE BANNER MAY ONLY PROMISE WHAT ANSWERING EVERYTHING WOULD FINISH.
+
+class TheBannerPromisesOnlyWhatTheAnswersFinish(unittest.TestCase):
+
+    def setUp(self):
+        _present()
+
+    def _list(self, blockers=None, groups=None):
+        db, _ = _evidence(groups=groups or _groups())
+
+        async def blk(pid):
+            return blockers or {}
+        with patch.object(server, "db", db), patch.object(server, "_spot_blockers", blk):
+            return asyncio.run(server.list_spot_questions(PID, current_user=MARIA))
+
+    def test_every_tag_free_says_the_whole_building(self):
+        out = self._list()
+        n = out["summary"]["open"]
+        self.assertEqual(out["summary"]["banner"],
+                         f"{n} quick questions would finish the D36, F1 and G2 counts for the whole building")
+        self.assertEqual(sorted(out["summary"]["would_finish"]["building"]), ["D36", "F1", "G2"])
+
+    def test_a_tag_a_sheet_nobody_read_blocks_is_floor_counts_only_and_says_so(self):
+        out = self._list(blockers={("filed", "D36"): ["sheets that could carry these symbols could not be read: A-106"]})
+        w = out["summary"]["would_finish"]
+        self.assertEqual(sorted(w["building"]), ["F1", "G2"])
+        self.assertEqual([f["tag"] for f in w["floors_only"]], ["D36"])
+        b = out["summary"]["banner"]
+        self.assertIn("F1 and G2 counts for the whole building", b)
+        self.assertIn("D36", b)
+        self.assertIn("floor by floor", b)
+        self.assertNotIn("finish your counts", b)
+
+    def test_nothing_to_promise_when_nothing_is_open(self):
+        out = self._list(groups=[_answer_all(_groups({(3, "F1")})[0], ["yes"])])
+        self.assertEqual(out["summary"]["banner"], "")
+
+
+class APrintedPlaceTheCountSetAsideIsShownInOrangeOnTheFloor(unittest.TestCase):
+    """Baily A-103 prints S36 43 times; the count reads 38, asks about 3 and sets 2 aside. Those 2
+    are on the floor picture in ORANGE (printed, not counted) so a person can SEE a tag the list left out."""
+
+    def setUp(self):
+        _present()
+        from lib import plan_spot_questions as Q
+        self.Q = Q
+
+    def test_a_printed_place_nobody_counted_or_asked_about_is_found(self):
+        words = [("S36", 100, 100, 130, 112), ("S36", 300, 100, 330, 112), ("S36", 500, 100, 530, 112),
+                 ("S", 700, 100, 706, 112), ("36", 706, 100, 718, 112)]
+        got = self.Q.uncounted_places(words, "S36", read_boxes=[(95, 95, 135, 117)], unseated=[(315.0, 106.0)])
+        self.assertEqual(sorted(got), [(515.0, 106.0), (707.5, 106.0)], "the read one and the asked one are not repeated")
+
+    def test_the_floor_picture_draws_them_orange_and_the_words_say_what_orange_is(self):
+        from PIL import Image
+
+        class FakePage:
+            width, height = 2592.0, 1728.0
+
+            def render(self, clip, dpi):
+                w = int((clip[2] - clip[0]) * dpi / 72)
+                h = int((clip[3] - clip[1]) * dpi / 72)
+                return Image.new("RGB", (w, h), (255, 255, 255))
+        g = dict(_answer_all(_groups({(3, "F1")})[0], ["yes"], complete=None), other_places=[[1500.0, 900.0]])
+        im = Image.open(io.BytesIO(self.Q.render_floor(FakePage(), g, width_px=1200))).convert("RGB")
+        k = im.width / 2592.0
+        near = [im.getpixel((x, y)) for x in range(int(1500 * k) - 30, int(1500 * k) + 30)
+                for y in range(int(889 * k) - 12, int(889 * k) + 12)]
+        self.assertIn((234, 88, 12), near)
+        self.assertIn("orange box", self.Q.complete_text(g)["help"])
+        self.assertNotIn("orange", self.Q.complete_text(_groups({(3, "F1")})[0])["help"])
 
 
 class TheCropShowsTheExactSpot(unittest.TestCase):

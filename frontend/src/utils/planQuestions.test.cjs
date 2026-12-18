@@ -24,8 +24,10 @@ ok(M.nextToAnswer([{ answer: 'yes' }, { answer: 'no' }], 0) === -1 && M.nextToAn
 ok(M.unsureCount(qs) === 1, 'how many were left not sure');
 
 // ── the banner on Takeoff & Model ───────────────────────────────────────────
-ok(M.bannerWords({ state: 'ready', summary: { open: 8 } }) === '8 quick questions would finish your counts', 'the entry point says how many');
-ok(M.bannerWords({ state: 'ready', summary: { open: 1 } }) === '1 quick question would finish your counts', 'one question, singular');
+const WORDS = '12 quick questions would finish the D36 and S36 counts for the whole building';
+ok(M.bannerWords({ state: 'ready', summary: { open: 12, banner: WORDS } }) === WORDS, 'the banner is the server\'s words: what the answers would really finish');
+ok(M.bannerWords({ state: 'ready', summary: { open: 3 } }) === '', 'no promise of its own when the server worded none');
+ok(!/finish your counts/.test(M.bannerWords({ state: 'ready', summary: { open: 3, banner: WORDS } })), 'never "finish your counts"');
 ok(M.bannerWords({ state: 'done', summary: { open: 0 } }) === '' && M.bannerWords({ state: 'none' }) === '' && M.bannerWords(null) === '',
   'nothing to ask, nothing said');
 ok(/need a person/.test(M.bannerWords({ state: 'needs_prepare' })) && /ready/.test(M.bannerWords({ state: 'preparing' })), 'the two waiting states are said');
@@ -40,7 +42,7 @@ ok(M.preparingShare({ pages_done: 2, pages_total: 5 }) === 0.4 && M.preparingSha
 // ── no jargon in anything a person reads ────────────────────────────────────
 const NEVER = /\b(rows?|stored|computed|glyph|registration|track|post_co|basis|census|refus|hash|payload|OCR)\b/i;
 const all = [M.preparingWords({ pages_done: 1, pages_total: 3, seconds_left: 100 }), JSON.stringify(M.doneWords({ summary: { not_asked: [1] } })),
-  JSON.stringify(M.NOTHING_TO_ASK), M.SAVE_NOTE, M.failWords({ response: { status: 409 } }), M.failWords({}), M.bannerWords({ state: 'ready', summary: { open: 3 } })].join(' ');
+  JSON.stringify(M.NOTHING_TO_ASK), M.SAVE_NOTE, M.failWords({ response: { status: 409 } }), M.failWords({}), M.bannerWords({ state: 'ready', summary: { open: 3, banner: WORDS } })].join(' ');
 ok(!NEVER.test(all), 'the words are plain');
 ok(/403|company admin/.test(M.failWords({ response: { status: 403 } })) && /not saved/.test(M.failWords({})), 'a refused or failed answer says what happened');
 
@@ -54,11 +56,21 @@ ok(/spot-questions\/\$\{groupId\}\/\$\{spotId\}\/answer`, \{ answer \}/.test(api
 const screen = read('app/projects/[id]/plan-questions.jsx');
 ok(/canUsePlanTools\(user\)/.test(screen), 'the screen is for who may use plan tools');
 ok(/q\.buttons\.yes/.test(screen) && /q\.buttons\.no/.test(screen) && /q\.buttons\.not_sure/.test(screen) && /big/.test(screen), 'three big buttons: yes, no, not sure');
-ok(/aspectRatio: 900 \/ 625/.test(screen) && /resizeMode="contain"/.test(screen), 'the picture is shown whole, not cut');
+const zoomSrc = read('src/components/ZoomPicture.jsx');
+ok(/resizeMode="contain"/.test(zoomSrc) && /aspectRatio: ratio/.test(zoomSrc), 'the picture is shown whole, not cut');
+ok(/Make the picture bigger/.test(zoomSrc) && /title="Bigger"/.test(zoomSrc) && /title="Smaller"/.test(zoomSrc) && /<Modal/.test(zoomSrc), 'tap to zoom: the picture and a plain button open a big view with Bigger / Smaller / Close');
+ok(/<ZoomPicture/.test(screen) && /startZoom=\{isFloorQuestion/.test(screen), 'the screen shows every picture through the zoom view; the whole floor opens bigger');
 ok(/fontSize: (1[0-5]|[0-9])\b(?!\d)/.test(screen.replace(/fontSize: (1[6-9]|[2-9]\d)/g, '')) === false, 'no word under 16 points');
 ok(!/\bsuper\b|\bcp\b/i.test(screen.replace(/\/\/.*$/gm, '')), 'the screen names no role it refuses');
 const smoke = read('scripts/smoke-mount.cjs');
 ok(smoke.includes("'/projects/p1/plan-questions'") && smoke.includes('spot-questions'), 'the mount smoke executes the screen');
+
+// ── the list after an answer, zoom steps ─────────────────────────────────────
+const L = [{ group_id: 'g', kind: 'spot', answer: null }, { group_id: 'g', kind: 'spot', answer: 'yes' }, { group_id: 'g', kind: 'complete', answer: 'yes' }];
+ok(M.withAnswer(L, 0, 'yes', false)[0].answer === 'yes' && M.withAnswer(L, 0, 'yes', false)[2].answer === 'yes', 'an answer lands on its own question');
+ok(M.withAnswer(L, 0, 'no', true)[2].answer === null, 'a changed spot takes the floor\'s "every tag boxed" answer back');
+ok(M.isFloorQuestion(L[2]) && !M.isFloorQuestion(L[0]), 'the last question of a group is the whole-floor one');
+ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(4, 1) === 4 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -68,6 +68,15 @@ PERSON_KEY = "person_confirmed"
 #: the sentence every presentation of a person's count ends with
 PERSON_SAYS = "confirmed by a person from the drawing"
 
+#: the id of a group's LAST question: "is every <tag> on this floor boxed?" A floor is a
+#: figure only when a person also says its list of places is COMPLETE - the printed-text
+#: counter can miss a tag (stacked, split, under another word), and the answers only cover
+#: the places it found.
+COMPLETE = "complete"
+
+#: the words a typical-floor sheet's provenance ends with (operator ruling 2026-12-17)
+TYPICAL_SAYS = "typical floor \u2013 answered once, counted for floors {floors}"
+
 #: the first ordinal of a row a person's count adds to a page (no pass row has one)
 ORDINAL_BASE = 900000
 
@@ -81,6 +90,7 @@ CROP_W, CROP_H = 270.0, 187.5
 ROLE_NAMES = {"admin": "Admin", "owner": "Owner", "pm": "Project Manager",
               "sm": "Site Manager"}
 
+_TYPICAL_FLOORS = re.compile(r"titled for floors ([0-9, and]+?):")
 _NUMBERS = re.compile(r"\((\d+) tag symbol\(s\) read, (\d+) printed outside tables")
 
 
@@ -118,13 +128,57 @@ def refusal_items(health: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 # ── a group: one tag on one sheet ───────────────────────────────────────────
 
+def typical_levels_of(health: Iterable[Dict[str, Any]], track: Any, sheet: Any) -> List[str]:
+    """The floors a typical-floor sheet is counted for (set health `typical_floor_sheet`:
+    "... one drawing titled for floors 5, 6, 7: ..."), else []."""
+    for h in health or []:
+        if h.get("kind") == "typical_floor_sheet" and str(h.get("sheet")) == str(sheet) \
+                and str(h.get("track") or "filed") == str(track or "filed"):
+            m = _TYPICAL_FLOORS.search(str(h.get("detail") or ""))
+            if m:
+                return [x for x in re.findall(r"\d+", m.group(1))]
+    return []
+
+
+def uncounted_places(words: Sequence[Sequence[Any]], mark: str, read_boxes: Sequence[Sequence[float]],
+                     unseated: Sequence[Tuple[float, float]], *, pair_pt: float = 12.0) -> List[Tuple[float, float]]:
+    """Where the text layer prints `mark` (as one word, or a letter word beside a digit word) that the
+    count neither read as a symbol NOR asks about: a printed place the pass set aside (in a table row,
+    in a shape it does not count) or that the page-level count missed. Shown to the person in orange on
+    the whole-floor picture so a tag the list left out can be SEEN. `words`: lib.plan_tag_symbols.word_frame
+    boxes (text, x0, y0, x1, y1, ...)."""
+    letters = mark.rstrip("0123456789")
+    digits = mark[len(letters):]
+    hits = [w for w in words if w[0] == mark]
+    if letters and digits:
+        for a in words:
+            if a[0] != letters:
+                continue
+            ax, ay = (a[1] + a[3]) / 2, (a[2] + a[4]) / 2
+            for b in words:
+                if b is not a and b[0] == digits and abs((b[1] + b[3]) / 2 - ax) < pair_pt \
+                        and abs((b[2] + b[4]) / 2 - ay) < pair_pt:
+                    hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2))
+    out: List[Tuple[float, float]] = []
+    for w in hits:
+        x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
+        if any(b[0] - 3 <= x <= b[2] + 3 and b[1] - 3 <= y <= b[3] + 3 for b in read_boxes):
+            continue
+        if any(abs(x - ux) < 6 and abs(y - uy) < 6 for ux, uy in unseated):
+            continue
+        if not any(abs(x - ox) < 6 and abs(y - oy) < 6 for ox, oy in out):
+            out.append((round(float(x), 2), round(float(y), 2)))
+    return out
+
+
 def noun(family: Any) -> str:
     f = str(family or "").upper()
     return "door" if "DOOR" in f else "window" if "WINDOW" in f else "item"
 
 
 def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], family: Any,
-                live: Dict[str, Any], *, now: datetime, company_id: Any = None) -> Dict[str, Any]:
+                live: Dict[str, Any], *, now: datetime, company_id: Any = None,
+                typical: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """One group from a refusal item, the page it is on and a LIVE re-read of
     that page: {"read": [symbols that read as the tag (not table, not grid)],
     "unseated": [(x, y) of each printed place with no symbol round it]}.
@@ -150,7 +204,9 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
         "page_hash": ph, "tag": tag, "family": family, "noun": noun(family),
         "refusal_detail": str(item.get("detail") or ""),
         "symbols_read_n": read_n, "printed_n": printed,
-        "read_symbols": reads, "spots": spots, "status": READY,
+        "read_symbols": reads, "spots": spots, "completeness": None, "status": READY,
+        "other_places": [[round(float(x), 2), round(float(y), 2)] for x, y in live.get("other") or []],
+        "typical_levels": [str(x) for x in typical or []],
         "created_at": now, "updated_at": now}
     shapes = {r.get("shape") for r in reads}
     if len(shapes) > 1:
@@ -165,27 +221,54 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
     return doc
 
 
+def _completeness(group: Dict[str, Any]) -> Optional[str]:
+    c = group.get("completeness")
+    return c.get("answer") if isinstance(c, dict) and c.get("answer") in ANSWERS else None
+
+
 def state(group: Dict[str, Any]) -> str:
-    """open (a spot not answered), unsure (a spot answered not sure) or
-    complete (every spot yes or no)."""
+    """open (a spot, or the floor's completeness, not answered), unsure (a spot
+    not sure, or the floor NOT confirmed whole) or complete (every spot yes or
+    no AND the floor confirmed whole)."""
     ans = [s.get("answer") for s in group.get("spots") or []]
     if not ans or any(a not in ANSWERS for a in ans):
         return "open"
-    return "unsure" if NOT_SURE in ans else "complete"
+    if NOT_SURE in ans:
+        return "unsure"
+    c = _completeness(group)
+    return "open" if c is None else "complete" if c == YES else "unsure"
+
+
+def open_items(group: Dict[str, Any]) -> int:
+    """Questions still to ask of a group: spots not answered yes or no, and the
+    completeness question unless it was answered yes or no."""
+    n = len([s for s in group.get("spots") or [] if s.get("answer") not in (YES, NO)])
+    return n + (0 if _completeness(group) in (YES, NO) else 1)
 
 
 def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, name: str,
                 role: str, now: datetime) -> Optional[Dict[str, Any]]:
-    """The group with one spot answered (a copy), or None when the group is
-    not an open READY one, the spot is not in it, or the answer is not one of
-    the three. An answer may be changed until the floor is counted from it."""
+    """The group with one question answered (a copy), or None when the group is
+    not a READY one, the question is not in it, or the answer is not one of the
+    three. `spot` is a spot's id, or COMPLETE for "is every tag on this floor
+    boxed?" - which can be answered only once every spot has been looked at.
+    Changing a spot's answer takes the completeness answer back: the picture
+    the person judged has changed. An answer may be changed until the floor is
+    counted from it."""
     if answer not in ANSWERS or group.get("status") != READY:
         return None
     out = dict(group, spots=[dict(s) for s in group.get("spots") or []])
+    who = dict(answered_by=str(user_id), answered_by_name=name, answered_by_role=role, answered_at=now)
+    if spot == COMPLETE:
+        if any(s.get("answer") not in ANSWERS for s in out["spots"]):
+            return None
+        out["completeness"] = dict(who, answer=answer)
+        out["updated_at"] = now
+        return out
     for s in out["spots"]:
         if s["id"] == spot:
-            s.update(answer=answer, answered_by=str(user_id), answered_by_name=name,
-                     answered_by_role=role, answered_at=now)
+            s.update(answer=answer, **who)
+            out["completeness"] = None
             out["updated_at"] = now
             return out
     return None
@@ -209,7 +292,9 @@ def when(d: Any) -> str:
 def people(group: Dict[str, Any]) -> List[Tuple[str, str, str]]:
     """Who answered, in the order they did: (name, role, date)."""
     seen: List[Tuple[str, str, str]] = []
-    for s in sorted((s for s in group.get("spots") or [] if s.get("answered_by")),
+    c = group.get("completeness") if isinstance(group.get("completeness"), dict) else None
+    for s in sorted([s for s in group.get("spots") or [] if s.get("answered_by")]
+                    + ([c] if c and c.get("answered_by") else []),
                     key=lambda s: str(s.get("answered_at") or "")):
         p = (str(s.get("answered_by_name") or "a team member"), role_name(s.get("answered_by_role")),
              when(s.get("answered_at")))
@@ -224,7 +309,11 @@ def provenance(group: Dict[str, Any]) -> str:
     who = people(group)
     if not who:
         return ""
-    return "counted by " + " and ".join(", ".join(p for p in w if p) for w in who) + f": {PERSON_SAYS}"
+    out = "counted by " + " and ".join(", ".join(p for p in w if p) for w in who) + f": {PERSON_SAYS}"
+    lv = [str(x) for x in group.get("typical_levels") or []]
+    if len(lv) > 1:
+        out += " (" + TYPICAL_SAYS.format(floors=", ".join(lv)) + ")"
+    return out
 
 
 def confirmed_count(group: Dict[str, Any]) -> Optional[int]:
@@ -260,7 +349,7 @@ def rank(groups: Sequence[Dict[str, Any]], blockers: Optional[Dict[Tuple[str, st
     a group: a floor needs every spot). Nothing already complete, unmatched or
     voided is asked."""
     blockers = blockers or {}
-    live = [g for g in groups if g.get("status") == READY and state(g) != "complete"]
+    live = [g for g in groups if g.get("status") == READY and state(g) != "complete" and open_items(g)]
     by_tag: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for g in groups:
         if g.get("status") == READY:
@@ -269,12 +358,11 @@ def rank(groups: Sequence[Dict[str, Any]], blockers: Optional[Dict[Tuple[str, st
     for g in live:
         key = (g.get("track") or "filed", g["tag"])
         mine_open = [x for x in by_tag[key] if state(x) != "complete"]
-        asks = sum(len(s) for s in ([[1 for s in x.get("spots") or [] if s.get("answer") not in (YES, NO)]
-                                     for x in mine_open]))
+        asks = sum(open_items(x) for x in mine_open)
         free = not blockers.get(key)
         # the building total is finished by ALL of this tag's open groups together
         building = 1.0 if free else 0.0
-        n_open = max(1, len([s for s in g.get("spots") or [] if s.get("answer") not in (YES, NO)]))
+        n_open = max(1, open_items(g))
         score = (1.0 + building * (n_open / max(1, asks))) / n_open
         scored.append((-score, str(g.get("sheet_number")), g["tag"], g))
     scored.sort(key=lambda t: t[:3])
@@ -285,7 +373,7 @@ def rank(groups: Sequence[Dict[str, Any]], blockers: Optional[Dict[Tuple[str, st
         if chosen and spots >= batch:
             break
         chosen.append(g)
-        spots += len([s for s in g.get("spots") or [] if s.get("answer") not in (YES, NO)])
+        spots += open_items(g)
     out_groups = []
     for g in ordered:
         key = (g.get("track") or "filed", g["tag"])
@@ -295,8 +383,7 @@ def rank(groups: Sequence[Dict[str, Any]], blockers: Optional[Dict[Tuple[str, st
             "group": g, "finishes_building": bool(last and not blockers.get(key)),
             "building_blocked_by": list(blockers.get(key) or [])})
     return {"ordered": out_groups, "batch": [g["_id"] for g in chosen],
-            "batch_spots": spots, "open_spots": sum(
-                len([s for s in g.get("spots") or [] if s.get("answer") not in (YES, NO)]) for g in ordered)}
+            "batch_spots": spots, "open_spots": sum(open_items(g) for g in ordered)}
 
 
 def article(tag: str) -> str:
@@ -309,13 +396,92 @@ def question_text(group: Dict[str, Any]) -> Dict[str, str]:
     answer does."""
     tag, n = group["tag"], group.get("noun") or "item"
     where = floor_name(group.get("sheet_title"), group.get("sheet_number"))
+    lv = [str(x) for x in group.get("typical_levels") or []]
+    typ = (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
+           if len(lv) > 1 else "")
     return {
         "question": f"Is this {article(tag)} {tag} {n}?",
         "where": f"{where} (sheet {group.get('sheet_number')})",
         "help": (f"The yellow box marks the printed word {tag}. Any green box is a {tag} mark "
-                 f"that is already counted. Is the yellow one {article(tag)} {tag} {n} on the drawing?"),
+                 f"that is already counted. Is the yellow one {article(tag)} {tag} {n} on the drawing?{typ}"),
         "yes": f"Yes, it is {article(tag)} {tag} {n}", "no": "No, it is not", "not_sure": "Not sure",
     }
+
+
+def complete_text(group: Dict[str, Any]) -> Dict[str, str]:
+    """The last question of a group: is the list of places COMPLETE? The picture is the whole
+    floor with every counted tag boxed; the person looks for one that has no box."""
+    tag = group["tag"]
+    where = floor_name(group.get("sheet_title"), group.get("sheet_number"))
+    lv = [str(x) for x in group.get("typical_levels") or []]
+    typ = (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
+           if len(lv) > 1 else "")
+    return {
+        "question": f"Is every {tag} tag on this floor boxed?",
+        "where": f"{where} (sheet {group.get('sheet_number')})",
+        "help": (f"Every {tag} that is counted has a green box" +
+                 (f", and an orange box is a place where {tag} is printed but was not counted" if group.get("other_places") else "") +
+                 f". Make the picture bigger and look over the whole floor. If you can find a {tag} with no green "
+                 f"box, answer \"No\".{typ}"),
+        "yes": "Yes, all boxed", "no": "No, some are missing", "not_sure": "Not sure",
+    }
+
+
+def would_finish(groups: Sequence[Dict[str, Any]], blockers: Optional[Dict[Tuple[str, str], Sequence[str]]],
+                 items: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """What answering EVERY open question would complete, tag by tag: the
+    tags whose WHOLE-BUILDING total would become a figure, and the tags that
+    would only finish floor by floor (a sheet nobody read, or a refusal here
+    that cannot be put to a person, still blocks the building). The banner is
+    worded from this, never from the number of questions alone."""
+    blockers = blockers or {}
+    asked = {(str(g.get("track") or "filed"), str(g.get("sheet_number")), str(g.get("tag")))
+             for g in groups if g.get("status") == READY}
+    tags: Dict[Tuple[str, str], List[str]] = {}
+    for g in groups:
+        if g.get("status") == READY and state(g) != "complete" and open_items(g):
+            tags.setdefault((str(g.get("track") or "filed"), str(g["tag"])), []).append(
+                floor_name(g.get("sheet_title"), g.get("sheet_number")))
+    building: List[str] = []
+    floors_only: List[Dict[str, Any]] = []
+    blocked: Dict[Tuple[str, str], List[str]] = {}
+    for (track, tag), floors in sorted(tags.items(), key=lambda kv: kv[0][1]):
+        why = list(blockers.get((track, tag)) or [])
+        loose = sorted({str(i["sheet"]) for i in items
+                        if str(i["subject"]) == tag and str(i.get("track") or "filed") == track
+                        and (track, str(i["sheet"]), tag) not in asked})
+        if loose:
+            why.append("not every refused sheet can be put to a person: " + ", ".join(loose))
+        if why:
+            blocked[(track, tag)] = why
+            floors_only.append({"tag": tag, "floors": floors, "why": why[0][:160]})
+        else:
+            building.append(tag)
+    return {"building": building, "floors_only": floors_only, "blocked": blocked}
+
+
+def _and(words: Sequence[str]) -> str:
+    w = list(words)
+    return w[0] if len(w) == 1 else ", ".join(w[:-1]) + " and " + w[-1]
+
+
+def banner(open_n: int, finish: Dict[str, Any]) -> str:
+    """"12 quick questions would finish the D36 and S36 counts for the whole building" - only
+    what the answers would really finish."""
+    if not open_n:
+        return ""
+    q = f"{open_n} quick question{'s' if open_n != 1 else ''}"
+    b = list(finish.get("building") or [])
+    f = [x["tag"] for x in finish.get("floors_only") or []]
+    if b and not f:
+        return f"{q} would finish the {_and(b)} counts for the whole building"
+    if b and f:
+        return (f"{q} would finish the {_and(b)} counts for the whole building, and the {_and(f)} "
+                f"counts floor by floor")
+    if f:
+        return (f"{q} would finish the {_and(f)} counts floor by floor; the whole-building total "
+                f"would still be refused")
+    return ""
 
 
 # ── the answers, as located rows the gate and the takeoff read ──────────────
@@ -430,6 +596,8 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
             r["payload"].update(kind=op.KIND, opening_version=op.OPENING_VERSION, track=g["track"])
             if id(rec) in person_of:
                 r["payload"][PERSON_KEY] = person_of[id(rec)]
+            if len(g.get("typical_levels") or []) > 1:
+                r["payload"]["typical_levels"] = [str(x) for x in g["typical_levels"]]
             r["payload"]["person_group"] = {"id": g["_id"], "floor": floor_name(g.get("sheet_title"), g.get("sheet_number")),
                                             "provenance": provenance(g)}
         match = [r for r in rows if S.glyph_in_census(r, cen)]
@@ -496,6 +664,41 @@ def render_crop(page: Any, group: Dict[str, Any], spot: Dict[str, Any], *, width
     sx, sy = spot["x"], spot["y"]
     rect((sx - 17, sy - 10, sx + 17, sy + 10), (250, 204, 21), 6)
     rect((sx - 21, sy - 14, sx + 21, sy + 14), (120, 53, 15), 2)
+    buf = BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+def render_floor(page: Any, group: Dict[str, Any], *, width_px: int = 3200) -> bytes:
+    """A PNG of the WHOLE sheet with every tag counted so far boxed in green:
+    the symbols the app read, and the places a person said yes to. Nothing else
+    is drawn. The person looks over the floor for a tag with no box, which is
+    how a tag the printed-text counter missed shows up. `page` is a
+    lib.plan_page.PlanPage."""
+    from io import BytesIO
+    from PIL import ImageDraw
+    clip = (0.0, 0.0, float(page.width), float(page.height))
+    dpi = max(24, int(72 * width_px / page.width))
+    img = page.render(clip, dpi)
+    k = img.width / page.width
+    d = ImageDraw.Draw(img)
+    green = (22, 163, 74)
+    w = max(3, int(round(k * 3.2)))
+
+    def box(b):
+        x0, y0, x1, y1 = b[0] * k, b[1] * k, b[2] * k, b[3] * k
+        for i in range(w):
+            d.rectangle((x0 - i, y0 - i, x1 + i, y1 + i), outline=green)
+    for s in group.get("read_symbols") or []:
+        b = s["box"]
+        box((b[0] - 4, b[1] - 4, b[2] + 4, b[3] + 4))
+    for s in group.get("spots") or []:
+        if s.get("answer") == YES:
+            box((s["x"] - 18, s["y"] - 11, s["x"] + 18, s["y"] + 11))
+    orange = (234, 88, 12)
+    for x, y in group.get("other_places") or []:
+        for i in range(w):
+            d.rectangle(((x - 18) * k - i, (y - 11) * k - i, (x + 18) * k + i, (y + 11) * k + i), outline=orange)
     buf = BytesIO()
     img.save(buf, "PNG", optimize=True)
     return buf.getvalue()
