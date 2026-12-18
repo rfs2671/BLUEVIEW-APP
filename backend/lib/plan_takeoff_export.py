@@ -38,6 +38,7 @@ import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from lib import plan_areas as _areas
+from lib import plan_schedule_marks as _psm
 from lib import plan_search as S
 from lib import plan_sources as _PSRC
 
@@ -274,12 +275,26 @@ def _refusal_text(rows: Sequence[Dict[str, Any]], opening: bool = False) -> str:
             parts.append(str(p["refusal"]))
             continue
         s = str(r.get("sheet_number") or (p.get("arch") or {}).get("sheet_number") or "a sheet")
+        if not why and p.get("refusal"):
+            # a mechanical sheet refused for showing several floors on one sheet says so in `refusal`
+            # ("M-300.00 (TITLE) names 3 floors (1, 2, 3) and is not counted for each with proof: ...")
+            m = re.match(r"\S+ \([^)]*\) (names \d+ floors[^:]*)", str(p["refusal"]))
+            if m:
+                why = m.group(1)
         parts.append(f"{s}" + (f" ({why})" if why else ""))
     return ", ".join(dict.fromkeys(parts))
 
 
+def _own_why(book: S.GlyphBook, fam: S.GlyphFamily) -> Optional[str]:
+    """The family's own reason, except "no located symbols" while sheets the family could be on were refused:
+    then nothing was located BECAUSE those sheets were not read, and the sheets are the true reason."""
+    if fam.why == S._NO_LOCATED and S._blocking_refusals(book):
+        return None
+    return fam.why
+
+
 def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str) -> str:
-    if fam.why:
+    if _own_why(book, fam):
         return fam.why
     if k in book.invariant:
         return book.invariant[k]
@@ -293,7 +308,7 @@ def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str) -> str:
 
 def _building_why(book: S.GlyphBook, fam: S.GlyphFamily, tags: Sequence[str],
                   n: int) -> str:
-    if fam.why:
+    if _own_why(book, fam):
         return fam.why
     ref = S._blocking_refusals(book)
     if ref:
@@ -334,8 +349,20 @@ MECH_COUNT_NOTE = ("count confirmed from tag symbols; placement not proven "
 #: A mechanical tag count the schedule's own QTY does not confirm: the plan's tag
 #: labels are read by OCR, a label it misses is never counted, so the true number
 #: may be higher (Baily: PTAC-7 reads 118 of the 135 printed).
-MECH_MINIMUM_CHECK = ("at least this many: tags the program could not read are not counted, "
-                      "and no schedule QTY confirms the number")
+MECH_MINIMUM_CHECK = "at least this many: the schedule gives no number to check this count against"
+MECH_MINIMUM_SEE_PLAN = ("at least this many: the schedule only says to see the plans, so it gives no number "
+                         "to check this count against")
+MECH_MINIMUM_UNREADABLE = ("at least this many: the schedule prints no readable number for it, so this count "
+                           "cannot be checked")
+
+
+def _mech_minimum_check(fam: S.GlyphFamily, tag: str) -> str:
+    """WHY a symbol count the schedule does not confirm is still said to be a minimum: nothing was recorded
+    unread on it, so the reason is the missing number to check against, never "a tag could not be read"."""
+    if S._qty_check(fam, [tag], 0)[0] != "unreadable":
+        return MECH_MINIMUM_CHECK
+    cell = str((fam.qty or {}).get(tag) or "")
+    return MECH_MINIMUM_SEE_PLAN if re.search(r"\bSEE\b|\bPLANS?\b", cell, re.I) else MECH_MINIMUM_UNREADABLE
 
 
 def _mech_minimum(rows: Sequence[Dict[str, Any]], fam: S.GlyphFamily, tag: str, n: int) -> bool:
@@ -445,12 +472,12 @@ class _Ctx(NamedTuple):
 
 
 def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
-         check, sentence, why, intent="count", minimum=None) -> None:
+         check, sentence, why, intent="count", minimum=None, minimum_check="") -> None:
     sheets, src = _source(rows, ctx.sources)
     if minimum is None:
         minimum = bool(n) and _is_minimum(rows)
     if minimum:
-        mc = MINIMUM_CHECK if _is_minimum(rows) else MECH_MINIMUM_CHECK
+        mc = MINIMUM_CHECK if _is_minimum(rows) else (minimum_check or MECH_MINIMUM_CHECK)
         check = f"{check}; {mc}" if check else mc
     if why is None:
         ok, bad = S.answer_is_grounded(sentence, ctx.records, intent=intent,
@@ -551,7 +578,8 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                      _building_typical_note(rows_t), _person_note(rows_t)) if x),
                  sentence=_sentence("", n, _thing(fam, tag, n, opening), phrase,
                                     _is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n)) if n else "",
-                 why=why, minimum=(bool(n) and (_is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n))))
+                 why=why, minimum=(bool(n) and (_is_minimum(rows_t) or _mech_minimum(rows_t, fam, tag, n))),
+                 minimum_check=_mech_minimum_check(fam, tag))
 
 
 def _building_typical_note(rows: Sequence[Dict[str, Any]]) -> str:
@@ -692,6 +720,36 @@ def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Gl
                         reason=detail + (f"; also: {old.reason}" if old.reason else ""))
 
 
+def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """A door or window tag the plans print that no schedule lists (set health `plan_tag_not_in_schedule`,
+    Baily S18, the closet doors): one refused Doors & windows line per tag, never silence. It carries no count
+    of its own: nothing proves what it is."""
+    by_tag: Dict[Tuple[str, str], List[str]] = {}
+    for h in records:
+        if h.get("record_type") != "set_health" or h.get("kind") != "plan_tag_not_in_schedule":
+            continue
+        sheet, tag = str(h.get("sheet") or ""), str(h.get("subject") or "")
+        if not tag or not sheet.upper().startswith("A"):
+            continue                   # a mechanical plan's unlisted tag is not a door or a window
+        by_tag.setdefault((str(h.get("track") or S._FILED), tag), []).append(sheet)
+    for (t, tag), sheets in sorted(by_tag.items()):
+        book = ob.tracks.get(t)
+        label = ob.labels.get(t) or S._FILED_LABEL
+        letters = tag.rstrip("0123456789")
+        sib = [n for n, f in sorted(book.families.items())
+               if any(x.rstrip("0123456789") == letters for x in f.tags)] if book else []
+        kinds = {("door" if "DOOR" in n.upper() else "window" if "WINDOW" in n.upper() else "") for n in sib}
+        kind = kinds.pop() if len(kinds) == 1 and "" not in kinds else "door or window"
+        item = sib[0] if len(sib) == 1 else "DOOR SCHEDULE" if kind == "door" else "Door and window tags"
+        shown = S._type_name(tag)
+        if any(ln.item == item and ln.tag == shown and ln.set_label == label for ln in ctx.refused):
+            continue
+        sh = ", ".join(dict.fromkeys(sorted(sheets)))
+        ctx.refused.append(Line(
+            DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
+            f"{shown} is drawn on the plans (sheets {sh}) but is not in the {kind} schedule, so it is not counted"))
+
+
 def book_rows(book: S.GlyphBook) -> List[Dict[str, Any]]:
     return [r for f in book.families.values() for r in f.rows] + list(book.refused)
 
@@ -707,6 +765,8 @@ def _unreconciled_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
         name = str(h.get("subject") or "").strip()
         if not name or name in done:
             continue
+        if _psm.is_title_block_table(name):
+            continue                    # the sheet's own title block or revision table, never equipment
         done.add(name)
         trade = (DOORS_WINDOWS if re.search(r"DOOR|WINDOW", name, re.I)
                  else _trade(S.GlyphFamily(name, [], [], None)))
@@ -862,6 +922,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         _book_lines(ctx, book, set_label=ob.labels.get(t) or S._FILED_LABEL,
                     sets=len(ob.tracks), trade_of=lambda f: DOORS_WINDOWS)
     _opening_health_lines(ctx, records, ob)
+    _unscheduled_tag_lines(ctx, records, ob)
     _ambiguous_lines(ctx, records, ob)
     _unread_schedule_lines(ctx, records)
     _unreconciled_lines(ctx, records)
@@ -963,7 +1024,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
             ws.cell(row=ws.max_row, column=1).font = Font(bold=True, italic=True)
             trs = [r for r in p.rows if r.set_key == k and r.trade == tname]
             if trs:
-                head(ws, ["Item", "How many", "Unit", "Each one checked?"])
+                head(ws, ["Item", "How many", "Unit", "Count sure?"])
             for r in trs:
                 ws.append([r.what, r.qty, _pl.shown_unit(r.unit), "Yes, see the yellow line below" if (r.caveat and r.checked) else r.checked_text])
                 if not r.checked:

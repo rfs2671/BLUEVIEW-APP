@@ -897,8 +897,8 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
   const total = checked + left;
   // "Ready" is only for a list that is whole. Most of it left out is said first, in plain words.
   const badge = checked * 2 < total
-    ? `Only some items could be counted: ${checked} of ${total}. Open "What was left out" below to see what is missing and why.`
-    : `${checked} of ${total} items were counted. ${left} were left out. Open "What was left out" below to see which and why.`;
+    ? `Only some items could be counted: ${checked} counted, ${left} left out (rooms, tags and sheets, one by one). Open "What was left out" below to see what is missing and why.`
+    : `${itemWords(checked)} counted. ${left} more (rooms, tags and sheets, one by one) were left out. Open "What was left out" below to see which and why.`;
   return { tone: 'warn', badge, note, canOpen: true, leftOut };
 }
 

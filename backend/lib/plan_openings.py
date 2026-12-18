@@ -630,7 +630,15 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
             if not sym.get("table") and not sym.get("grid"):
                 read[sym["text"]] = read.get(sym["text"], 0) + 1
         refused = [{"tag": t, "printed_unseated": n} for t, n in sorted(short.items())]
-        numbers = {t: {"symbols_read": read.get(t, 0), "printed": (read.get(t, 0) + n) if n >= 0 else None}
+        # THE PRINTED NUMBER MUST BE TRUE: a tag over floor tile reads as a table row to the table test and is
+        # left out of `read` and of `short`; the plan still prints it (Baily S36: 41 stated, 43 printed)
+        try:
+            tiled = pts.table_like_plan_hits(page, list(got["symbols"]) + ocr["symbols"], [t for t, n in short.items() if n >= 0])
+        except Exception as e:
+            log.exception("table-like tag hits not counted: %r", e)
+            tiled = {}
+        numbers = {t: {"symbols_read": read.get(t, 0),
+                       "printed": (read.get(t, 0) + n + tiled.get(t, 0)) if n >= 0 else None}
                    for t, n in short.items()}
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
             "tag_symbols": True, "count_refused": refused, "count_numbers": numbers,
@@ -638,10 +646,19 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
             "ocr_other": sorted({o["text"] for o in ocr["other"] if o.get("text")})}
 
 
+def _more(got, c_) -> int:
+    """How many more times the plan prints the tag than a symbol was read for: printed - read, so the figures in the
+    same sentence add up."""
+    n = (got.get("count_numbers") or {}).get(c_["tag"]) or {}
+    if n.get("printed") is not None and n.get("symbols_read") is not None:
+        return int(n["printed"]) - int(n["symbols_read"])
+    return c_["printed_unseated"]
+
+
 def _count_refused_health(got, sheet, track) -> List[Dict[str, Any]]:
     return [{"kind": "tag_count_refused", "sheet": sheet, "subject": c_["tag"], "track": track,
              "detail": f"{c_['tag']} on {sheet} ({track} set): not counted - the text layer prints it "
-                       f"{c_['printed_unseated']} more time(s) than a tag symbol was read for "
+                       f"{_more(got, c_)} more time(s) than a tag symbol was read for "
                        f"({(got.get('count_numbers') or {}).get(c_['tag'], {}).get('symbols_read', 0)} tag "
                        f"symbol(s) read, "
                        f"{(got.get('count_numbers') or {}).get(c_['tag'], {}).get('printed')} printed "

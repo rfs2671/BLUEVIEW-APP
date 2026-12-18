@@ -552,3 +552,77 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
             if not at_symbol(x, y, mark) and not in_table(w):
                 out.setdefault(mark, []).append((x, y))
     return out
+
+
+def table_like_plan_hits(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str]) -> Dict[str, int]:
+    """mark -> how many times the text layer prints the mark where the TABLE TEST (in_table_row: a long rule tight
+    above and below) fired but the place is not a table row: a tag over floor tile or a hatch, whose evenly
+    spaced lines look like a table's rules (Baily A-102: an S36 tag under the BATHROOM label, 2 on each
+    floor sheet). A real table row has other words in the same row between the same rules (the item's name, its
+    size); a tag over tile has none. These are tags the plan prints, so they belong in the PRINTED number a refusal
+    states. They are never added to a count and never change what is refused (unseated_labels is untouched):
+    this is only so the number a reason quotes is true. A hit a symbol READ as that mark (and counted in the
+    caller's "read") is not added again."""
+    boxes, _note = word_frame(page)
+    if not boxes:
+        return {}
+    try:
+        from lib.plan_light_fixtures import _h_rules, in_table_row, TABLE_GAP_H, TABLE_RULE_W
+        rules = _h_rules(page.drawings)
+    except Exception:
+        return {}
+    if not rules:
+        return {}
+
+    def row_has_other_words(w) -> bool:
+        _t, x0, y0, x1, y1, _d = w
+        h = y1 - y0
+        need = TABLE_RULE_W * max(x1 - x0, h)
+        spans = [(a, b) for a, b, y in rules if b - a >= need and a <= x0 + 0.5 and b >= x1 - 0.5
+                 and (0 <= y0 - y <= TABLE_GAP_H * h + 0.5 or 0 <= y - y1 <= TABLE_GAP_H * h + 0.5)]
+        lo = min(a for a, _b in spans) if spans else x0
+        hi = max(b for _a, b in spans) if spans else x1
+        for o in boxes:
+            cx, cy = (o[1] + o[3]) / 2, (o[2] + o[4]) / 2
+            # a word that overlaps the entry is not a neighbouring cell (a table's cells never overlap): it is a
+            # label printed over the tag. A cell of the same row is set in the same size as the entry.
+            if o[1] < x1 and o[3] > x0 and o[2] < y1 and o[4] > y0:
+                continue
+            if y0 - 1 <= cy <= y1 + 1 and lo <= cx <= hi and not (x0 - 1 <= cx <= x1 + 1) \
+                    and (o[4] - o[2]) <= 1.5 * h:
+                return True
+        return False
+
+    out: Dict[str, int] = {}
+    for mark in marks:
+        letters = mark.rstrip("0123456789")
+        digits = mark[len(letters):]
+        hits = [w for w in boxes if w[0] == mark]
+        if letters and digits:
+            for a in boxes:
+                if a[0] != letters:
+                    continue
+                ax, ay = (a[1] + a[3]) / 2, (a[2] + a[4]) / 2
+                for b in boxes:
+                    if b is not a and b[0] == digits and abs((b[1] + b[3]) / 2 - ax) < PAIR_PT \
+                            and abs((b[2] + b[4]) / 2 - ay) < PAIR_PT:
+                        hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
+        n = 0
+        for w in hits:
+            x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
+            at_table_symbol = any(sym["text"] == mark and sym.get("table") and not sym.get("grid")
+                                  and sym["box"][0] - 3 <= x <= sym["box"][2] + 3
+                                  and sym["box"][1] - 3 <= y <= sym["box"][3] + 3 for sym in symbols)
+            # the table test fired on the word, or a symbol round it was set aside as a table's (a tag drawn
+            # across tile lines reads as a "rect"): either way no count of it was made
+            if not (in_table_row((w[0], w[1], w[2], w[3], w[4], "ltr"), rules) or at_table_symbol) \
+                    or row_has_other_words(w):
+                continue
+            if any(sym["text"] == mark and not sym.get("table") and not sym.get("grid")
+                   and sym["box"][0] - 3 <= x <= sym["box"][2] + 3 and sym["box"][1] - 3 <= y <= sym["box"][3] + 3
+                   for sym in symbols):
+                continue                # already one of the symbols read
+            n += 1
+        if n:
+            out[mark] = n
+    return out

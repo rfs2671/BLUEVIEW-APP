@@ -687,7 +687,19 @@ def _stack_level(r: dict) -> str:
 
 
 def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
-    rows = [r for r in stack_rows if r.get("record_type") == "stack"]
+    rows = []
+    seen = set()
+    for r in stack_rows:
+        if r.get("record_type") != "stack":
+            continue
+        # rows an earlier pass stored twice (one tag circle drawn as two identical paths, Baily's plumbing
+        # plans) are one stack: the same sheet, tag position, leader and status
+        k = (r.get("track"), r.get("plumbing_page_id"), tuple(r.get("tag_at") or ()), tuple(r.get("stack_at") or ()),
+             tuple(r.get("leader_tip") or ()), r.get("status"), r.get("level"))
+        if r.get("tag_at") and k in seen:
+            continue
+        seen.add(k)
+        rows.append(r)
     cross = next((r for r in stack_rows if r.get("record_type") == "stack_crosscheck"), None)
     not_on_riser = set((cross or {}).get("crosscheck", {}).get("on_plans_not_riser") or []) if cross else set()
     cross_ids = ((cross or {}).get("crosscheck") or {}).get("ids") or {}

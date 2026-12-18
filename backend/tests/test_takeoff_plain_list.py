@@ -193,7 +193,7 @@ def test_the_first_sheet_has_four_columns_the_set_and_no_floor_height_line():
     assert "588 Boyland" in flat and "2026-12-15" in flat
     assert "Floor height" not in flat and "given by" not in flat and "passed in" not in flat
     assert "Latest drawings" in flat and "City-filed drawings" in flat
-    assert ["Item", "How many", "Unit", "Each one checked?"] in [list(r[:4]) for r in rows]
+    assert ["Item", "How many", "Unit", "Count sure?"] in [list(r[:4]) for r in rows]
     units = {r[2] for r in rows if isinstance(r[1], (int, float))}
     assert units <= {"each", "feet", "sq ft"}          # written out; the stored unit stays LF / SF
     checks = {r[3] for r in rows if isinstance(r[1], (int, float))}
@@ -447,7 +447,7 @@ def test_every_trade_with_unchecked_items_says_so_under_its_heading_with_the_sam
         assert PL.not_in_totals(p, k, tr)[0] == n
         assert f"Not in these totals: " in html
     assert html.count("class='gap'") == len(want)
-    assert "Walls (typed walls only)" in html and "Each one checked?" in html
+    assert "Walls (typed walls only)" in html and "Count sure?" in html
 
 
 def test_the_red_line_check_fails_when_a_line_is_removed():

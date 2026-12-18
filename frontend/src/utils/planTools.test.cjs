@@ -409,7 +409,7 @@ const qNone = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeof
 ok(/^Nothing could be counted from these drawings yet\./.test(qNone.badge || '') && qNone.tone !== 'ready' && qNone.tone !== 'none' && qNone.canOpen === true,
   'truth 1: nothing checked -> says so, not the green tone, and the downloads stay open');
 const qSome = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 12, not_checked: 40 }) });
-ok(/^Only some items could be counted: 12 of 52\./.test(qSome.badge) && !/Ready/.test(qSome.badge) && qSome.canOpen === true, 'truth 1: some checked -> the counts, as numbers');
+ok(/^Only some items could be counted: 12 counted, 40 left out/.test(qSome.badge) && !/Ready/.test(qSome.badge) && qSome.canOpen === true, 'truth 1: some checked -> the counts, as numbers');
 const qAll = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 1, not_checked: 0 }) });
 ok(qAll.badge === 'Ready: 1 item checked' && qAll.tone === 'ready', 'truth 1: everything checked -> plain ready, singular');
 const qLoad = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'loading', data: null } });
@@ -481,8 +481,8 @@ ok(/useWindowDimensions\(\)\.width < STACK_BELOW/.test(cd) && /column-reverse/.t
 
 // 3. Quantities: plain words first, never "Ready" over a mostly-uncounted list, and the left-out list on screen.
 const bailyNow = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 15, not_checked: 556 }) });
-ok(/^Only some items could be counted: 15 of 571\./.test(bailyNow.badge) && !/Ready/.test(bailyNow.badge) && bailyNow.tone === 'warn',
-  'ux 3: 15 of 571 counted -> "Only some items could be counted", not "Ready"');
+ok(/^Only some items could be counted: 15 counted, 556 left out/.test(bailyNow.badge) && !/Ready/.test(bailyNow.badge) && bailyNow.tone === 'warn',
+  'ux 3: 15 counted, 556 left out -> "Only some items could be counted", not "Ready"');
 const lo = M.leftOutList({ left_out: [
   { trade: 'Doors and windows', what: 'no schedule line for the tag', count: 100 },
   { trade: 'Room areas', what: 'no schedule line for the tag', count: 20 },
