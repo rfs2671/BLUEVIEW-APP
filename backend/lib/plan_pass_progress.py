@@ -129,6 +129,9 @@ class PassProgress:
         self._step: Optional[Dict[str, Any]] = None       # the open step
         self.timings: List[Dict[str, Any]] = []           # finished sheet steps
         self.stages: List[Dict[str, Any]] = []            # finished non-sheet stages
+        self.units: Dict[str, int] = {}                   # what the stages work on (lib.plan_eta.units_from_pages)
+        self.history: List[Dict[str, Any]] = []           # this project's earlier finished runs (newest last)
+        self._sub: Optional[Dict[str, Any]] = None        # progress inside the open stage: done of total
 
     # ── what the pass will do ────────────────────────────────────────────
     @_safe
@@ -177,6 +180,7 @@ class PassProgress:
                 self.track = track
                 return
             lines += self._close()
+            self._sub = None
             if track is not None:
                 if track not in self._order:
                     self._set_plan(track, [])
@@ -202,6 +206,34 @@ class PassProgress:
     def server_stage(self, stage: str) -> None:
         """A server-side stage (set_health, writing) - no track."""
         self.event(None, "stage", {"stage": stage})
+
+    @_safe
+    def set_units(self, units: Dict[str, int]) -> None:
+        """What the non-sheet stages work on (pages by discipline, tracks)."""
+        with self._lock:
+            self.units = {str(k): int(v) for k, v in (units or {}).items()}
+
+    @_safe
+    def set_history(self, history: Sequence[Dict[str, Any]]) -> None:
+        """This project's earlier finished runs, as lib.plan_eta.run_summary keeps them."""
+        with self._lock:
+            self.history = [dict(h) for h in history or []]
+
+    def substep(self, stage: str) -> Callable[[int, int], None]:
+        """tick(done, total) for a long stage's loop: "tags read out of total".
+        Never raises; called from worker threads."""
+        def tick(done: int, total: int) -> None:
+            self._tick(stage, done, total)
+        return tick
+
+    @_safe
+    def _tick(self, stage: str, done: int, total: int) -> None:
+        with self._lock:
+            if self.stage != stage or self.finished:
+                return
+            first = self._sub["t0"] if self._sub and self._sub["stage"] == stage else self._clock()
+            self._sub = {"stage": stage, "done": max(0, int(done)), "total": max(0, int(total)),
+                         "t0": first}               # t0: when the loop began (its rate is measured from here)
 
     def _close(self) -> List[str]:
         """End the open step (lock held); the log line it says."""
@@ -247,6 +279,51 @@ class PassProgress:
         return self.result is not None
 
     # ── reading it ───────────────────────────────────────────────────────
+    def _stage_seconds(self) -> Dict[str, float]:
+        """Seconds of each finished stage, all tracks together (lock held)."""
+        out: Dict[str, float] = {}
+        for t in self.timings:
+            out[t["stage"]] = out.get(t["stage"], 0.0) + float(t["seconds"])
+        for t in self.stages:
+            out[t["stage"]] = out.get(t["stage"], 0.0) + float(t["seconds"])
+        return {k: round(v, 1) for k, v in out.items()}
+
+    def _estimate_state(self) -> Dict[str, Any]:
+        """What lib.plan_eta.estimate reads (lock held)."""
+        planned: Dict[str, int] = {}
+        for v in self._planned.values():
+            for s, _ in v:
+                if s in SHEET_STAGES:
+                    planned[s] = planned.get(s, 0) + 1
+        done: Dict[str, int] = {}
+        for t in self.timings:
+            if t["stage"] in SHEET_STAGES:
+                done[t["stage"]] = done.get(t["stage"], 0) + 1
+        occ: Dict[str, int] = {}
+        for t in self.stages:
+            occ[t["stage"]] = occ.get(t["stage"], 0) + 1
+        st = self._step
+        sub = None
+        if self._sub and st:
+            sub = {"stage": self._sub["stage"], "done": self._sub["done"], "total": self._sub["total"],
+                   "elapsed_s": round(self._clock() - self._sub["t0"], 1)}
+        return {"running": not self.finished,
+                "elapsed_s": self._duration if self._duration is not None
+                else round(self._clock() - self._t0, 1),
+                "stage": self.stage, "stage_kind": st["kind"] if st else None,
+                "stage_elapsed_s": round(self._clock() - st["t"], 1) if st else 0.0,
+                "planned": planned, "done": done, "stage_seconds": self._stage_seconds(),
+                "occurrences": occ, "tracks_total": max(1, len(self._order)),
+                "units": dict(self.units), "sub": sub}
+
+    def estimate_state(self) -> Optional[Dict[str, Any]]:
+        try:
+            with self._lock:
+                return self._estimate_state()
+        except Exception as e:
+            log.warning("glyph pass progress estimate_state failed: %r", e)
+            return None
+
     def _totals(self) -> Tuple[int, int]:
         return (sum(self._done.values()),
                 sum(sum(1 for s, _ in v if s in SHEET_STAGES) for v in self._planned.values()))
@@ -318,6 +395,9 @@ class PassProgress:
                 "eta_basis": ETA_BASIS,
                 "mean_sheet_s": {k: round(sum(v) / len(v), 1) for k, v in means.items()},
                 "timings": list(self.timings), "stages": list(self.stages),
+                "sub": ({"stage": self._sub["stage"], "done": self._sub["done"], "total": self._sub["total"]}
+                        if self._sub and not self.finished else None),
+                "units": dict(self.units),
             }
 
     @_safe
@@ -325,30 +405,74 @@ class PassProgress:
         """How the pass ended, as GET .../plan-glyphs/status says it (and the
         server keeps it): result is "running" until it has ended."""
         with self._lock:
+            from lib.plan_eta import stage_units
+            st = self._estimate_state()
             out = {"result": self.result or "running", "started_at": _iso(self.started_at),
                    "ended_at": _iso(self.ended_at), "duration_s": self._duration,
-                   "summary": dict(self.summary)}
+                   "summary": dict(self.summary),
+                   # what the NEXT estimate is made from (lib.plan_eta), and where this run is
+                   "stage_seconds": st["stage_seconds"],
+                   "stage_units": stage_units(st["planned"], st["units"]),
+                   "history": [dict(h) for h in self.history],
+                   "stage": self.stage, "heartbeat_at": _iso(self._now())}
             if self.error:
                 out.update(self.error)
             return out
 
 
+def _age_s(iso: Any, now: datetime) -> Optional[float]:
+    try:
+        d = datetime.fromisoformat(str(iso))
+    except (TypeError, ValueError):
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return (now - d).total_seconds()
+
+
+def still_alive_elsewhere(recorded: Optional[Dict[str, Any]], stale_after_s: float,
+                          now: Optional[datetime] = None) -> bool:
+    """A run recorded as running, whose last heartbeat (else its start) is no older than
+    `stale_after_s`: another server process is still working on it (a redeploy overlap), so it is
+    NOT reported as stopped. Judged by the heartbeat, never by this process not knowing it."""
+    if not recorded or recorded.get("result") not in (None, "running"):
+        return False
+    age = _age_s(recorded.get("heartbeat_at") or recorded.get("started_at"), now or datetime.now(timezone.utc))
+    return age is not None and age <= stale_after_s
+
+
 def reported_result(tracker: Optional[PassProgress],
-                    recorded: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+                    recorded: Optional[Dict[str, Any]], *, stale_after_s: float = 90.0,
+                    now: Optional[datetime] = None) -> Dict[str, Any]:
     """The last pass's result as the status route says it: this process's
     own pass when it ran one, else the one the database kept
     (server._record_glyph_pass_result). A pass recorded as running that this
     process is not running ended with its process - a redeploy or a crash -
-    so its result is "unknown", never ok."""
+    so its result is "unknown", never ok, and `interrupted` is true: the
+    screen says the reading STOPPED and offers to start it again, it never
+    shows a bar that will not move (2026-12-17). "Ended" is judged by the HEARTBEAT: a run whose
+    last heartbeat is newer than `stale_after_s` (three beats) is still being worked on by another
+    process and is reported as running. `stopped_at` is the last
+    time the pass said it was alive (its heartbeat), else when it started."""
     if tracker is not None:
-        return dict(tracker.last_result() or {"result": "unknown"}, source="this process")
+        out = dict(tracker.last_result() or {"result": "unknown"}, source="this process")
+        out.pop("history", None)
+        out["interrupted"] = out.get("error_class") == "CancelledError"
+        return out
     if not recorded:
-        return {"result": "unknown", "source": None,
+        return {"result": "unknown", "source": None, "interrupted": False,
                 "why": "no pass has recorded a result here (results are kept from 2026-10-27)"}
-    out = {k: v for k, v in recorded.items() if k not in ("_id", "project_id")}
+    out = {k: v for k, v in recorded.items() if k not in ("_id", "project_id", "history")}
     out["source"] = "database"
+    out["interrupted"] = out.get("error_class") == "CancelledError"
+    if still_alive_elsewhere(recorded, stale_after_s, now):
+        out["result"] = "running"
+        out["interrupted"] = False
+        return out
     if out.get("result") in (None, "running"):
         out["result"] = "unknown"
+        out["interrupted"] = True
+        out["stopped_at"] = out.get("heartbeat_at") or out.get("started_at")
         out["why"] = (f"the pass started at {out.get('started_at')} recorded no result: the "
                       f"server process that ran it ended (a redeploy or a crash)")
     return out
