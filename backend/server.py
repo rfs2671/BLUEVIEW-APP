@@ -69293,8 +69293,10 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         # failure is said (one marker), never read as "nothing disagrees", and never sinks the items above.
         from lib import plan_disagree as _disagree
         try:
-            health = _health.dedupe(health + await asyncio.to_thread(
-                _disagree.check, tracks, open_page, opening_schedules, schedules_read))
+            _t_dis = _time.monotonic()
+            _dis = await asyncio.to_thread(_disagree.check, tracks, open_page, opening_schedules, schedules_read)
+            logger.info("plan drawings-disagree %s: %d items in %.1fs", pid, len(_dis), _time.monotonic() - _t_dis)
+            health = _health.dedupe(health + _dis)
         except Exception as e:
             logger.exception("plan drawings-disagree %s failed: %r", pid, e)
             health = _health.dedupe(health + [_disagree.unread(e)])
