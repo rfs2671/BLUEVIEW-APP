@@ -334,6 +334,45 @@ class TakeoffAndPlainPage(unittest.TestCase):
         self.assertTrue(left and all(n.what.startswith("KS") for n in left), [n.what for n in left])
 
 
+class DrainsAndWording(unittest.TestCase):
+    def test_plural_words_never_print_a_bracketed_s(self):
+        src = (Path(__file__).resolve().parents[1] / "lib" / "plan_plumbing_fixtures.py").read_text(encoding="utf8")
+        self.assertNotIn("(s)", src)
+        pf = _pf()
+        self.assertEqual(pf._n(1, "drain symbol"), "1 drain symbol")
+        self.assertEqual(pf._n(4, "drain symbol"), "4 drain symbols")
+
+    def test_a_building_check_gives_the_building_figure_not_one_floors(self):
+        pf = _pf()
+        p1, p2 = {"sheet_number": "P-304"}, {"sheet_number": "P-306"}
+        d1 = {"page": p1, "levels": ["4"], "marks": {"CFRD": 1, "OD": 1}, "tags": [], "sheet": "P-304"}
+        d2 = {"page": p2, "levels": ["roof"], "marks": {"CFRD": 4, "OD": 4}, "tags": [], "sheet": "P-306"}
+        orig = pf.drain_symbols
+        pf.drain_symbols = lambda pg, d: {"symbols": 1 if d is d1 else 4, "orphan_tags": 0}
+        try:
+            rows = pf._drain_rows({}, ["CFRD", "OD"], [d1, d2], [(p1, {"_page": 1}), (p2, {"_page": 2})])
+        finally:
+            pf.drain_symbols = orig
+        cf = [r for r in rows if r["mark"] == "CFRD"]
+        self.assertEqual({r["level"]: r["count"] for r in cf}, {"4": 1, "roof": 4})
+        for r in cf:
+            self.assertIn("5 drain symbols drawn in all (1 on floor 4, 4 on the roof)", r["check"])
+
+    def test_a_drain_that_does_not_match_its_tags_says_so_in_one_plain_sentence(self):
+        pf = _pf()
+        p1 = {"sheet_number": "P-302"}
+        d1 = {"page": p1, "levels": ["bulkhead"], "marks": {"RD": 1, "OD": 1}, "tags": [], "sheet": "P-302"}
+        orig = pf.drain_symbols
+        pf.drain_symbols = lambda pg, d: {"symbols": 2, "orphan_tags": 0}
+        try:
+            rows = pf._drain_rows({}, ["RD", "OD"], [d1], [(p1, {"_page": 1})])
+        finally:
+            pf.drain_symbols = orig
+        self.assertTrue(all(r["status"] == "refused" for r in rows))
+        self.assertIn("1 roof drain tag and 1 overflow drain tag but draws 2 drain symbols", rows[0]["refused"])
+        self.assertEqual(rows[0]["refused"], rows[1]["refused"], "RD and OD share one reason: one line")
+
+
 class PenthouseAndProgress(unittest.TestCase):
     def test_a_penthouse_is_its_own_column_not_other(self):
         from lib import plan_takeoff_plain as P

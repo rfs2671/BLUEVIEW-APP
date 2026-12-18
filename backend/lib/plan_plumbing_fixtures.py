@@ -121,6 +121,9 @@ PLACEMENT = "placement not proven"
 TITLE_H_FACTOR = 1.2
 #: a drawn drain symbol is this many tag text heights from the tag at most
 DRAIN_REACH = 2.0
+#: two drawn cells this close (pt) are one drain symbol: Legion's RD and OD circles sit 4.7 pt apart in one
+#: two-cell body 6.4 pt across each, and no other drain symbol of the sets is near another
+TOUCH_PT = 5.5
 #: product marks (P1, P-2) a set prints instead of fixture names, at least this many
 SPEC_MIN = 4
 _SPEC = re.compile(r"^P-?\d$")
@@ -147,6 +150,10 @@ def level_name(lv: str) -> str:
 
 def _lv_order(lv: str):
     return (0, int(lv), "") if str(lv).isdigit() else (1, 0, str(lv))
+
+
+def _n(n: int, one: str, many: str = None) -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
 
 
 def floors_words(levels: Iterable[str]) -> str:
@@ -488,7 +495,19 @@ def drain_symbols(page, drawing: Dict[str, Any]) -> Dict[str, Any]:
             orphans += 1
         else:
             claimed.add(best[1])
-    return {"symbols": len(claimed), "orphan_tags": orphans}
+    # a drain drawn as two touching cells (Legion's RD + OD pair, Baily's two-hole body) is ONE symbol
+    parent = {j: j for j in claimed}
+
+    def find(j):
+        while parent[j] != j:
+            parent[j] = parent[parent[j]]
+            j = parent[j]
+        return j
+    for a in claimed:
+        for b in claimed:
+            if a < b and _gap(objs[a]["box"], objs[b]["box"]) <= TOUCH_PT:
+                parent[find(a)] = find(b)
+    return {"symbols": len({find(j) for j in claimed}), "orphan_tags": orphans}
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -607,8 +626,9 @@ def run_track(track: str, pages: Sequence[Dict[str, Any]], open_page: Callable, 
     for m, n in sorted(orphans.items()):
         if m in FIXTURES or m in DRAINS:
             rows.append(dict(base, scope="tag", status="refused", mark=m, item=_item(m), level=None,
-                             refused=f"{m}: {n} tag(s) print under no drawing title, so their floor is not known and "
-                                     "they are not counted", places=[], check=""))
+                             refused=(f"{m}: {_n(n, 'tag')} {'is' if n == 1 else 'are'} printed under no drawing title, so "
+                                      f"{'its' if n == 1 else 'their'} floor is not known and "
+                                      f"{'it is' if n == 1 else 'they are'} not counted"), places=[], check=""))
     return rows
 
 
@@ -632,7 +652,7 @@ def _spec_reason(specs: Sequence[str], read, kinds, track: str) -> str:
         per_sheet.append(f"{p.get('sheet_number')} prints " + ", ".join(f"{m} {n} times" for m, n in sorted(sp.items())))
         if all(n % 2 == 0 for n in sp.values()):
             paired.append(str(p.get("sheet_number")))
-    twice = (f" On {', '.join(paired)} every mark appears an even number of times, which is what a floor drawn twice "
+    twice = (f" On {', '.join(sorted(paired))} every mark appears an even number of times, which is what a floor drawn twice "
              "on one sheet looks like: adding the marks up would count every fixture twice." if len(paired) >= 2 else "")
     return (f"the plumbing plans mark fixtures with product marks ({', '.join(specs)}), not fixture names "
             f"(WC, LAV, BT, KS) - what each mark is can only be read from the plumbing specification table "
@@ -715,6 +735,9 @@ def _mark_rows(base, m, lc, labels, risers, all_d, read) -> List[Dict[str, Any]]
     rows: List[Dict[str, Any]] = []
     unconfirmed: List[Tuple[str, int, Optional[str]]] = []
     lab = (labels.get(room) or {}) if room else {}
+    agree = [lv for lv in levels if room and lab.get(lv, {}).get("n") is not None and lab[lv]["n"] == lc[lv][m]["n"]]
+    label_sentence = (f"checked against the architectural plans, floor by floor: they print as many {room} labels as "
+                      f"there are {m} tags ({', '.join(str(lc[lv][m]['n']) + ' on ' + floors_words([lv]) for lv in agree)})")
     for lv in levels:
         e = lc[lv][m]
         n = e["n"]
@@ -734,8 +757,8 @@ def _mark_rows(base, m, lc, labels, risers, all_d, read) -> List[Dict[str, Any]]
                          f"{m} in all, the same as the {plan_total} on the plans")
         if room and lab_n is not None and lab_n == n:
             confirmed = True
-            parts.append(f"checked against the architectural plans: they print the same number of {room} labels "
-                         f"as there are {m} tags on this floor")
+            if not rs:          # with a riser total behind the count, a label agreeing on a floor or two is not worth saying
+                parts.append(label_sentence)
         check = "; ".join(parts + [PLACEMENT])
         if not confirmed:
             why = None
@@ -784,6 +807,19 @@ def _drain_rows(base, marks, all_d, read) -> List[Dict[str, Any]]:
     pages = {id(d["page"]): r["_page"] for p, r in read for d in all_d if d["page"] is p}
     rows: List[Dict[str, Any]] = []
     by_lv = _by_level([d for d in all_d if any(d["marks"].get(m) for m in marks)])
+    # pass 1: what each floor's drawing shows (its drawn drain symbols against its tags)
+    shown: Dict[str, Dict[str, Any]] = {}
+    for lv in sorted(by_lv, key=_lv_order):
+        ds = by_lv[lv]
+        d = ds[0]
+        cfrd, od = d["marks"].get("CFRD", 0) + d["marks"].get("RD", 0), d["marks"].get("OD", 0)
+        same = all([x["marks"].get(m, 0) for x in ds] == [ds[0]["marks"].get(m, 0)] * len(ds) for m in marks)
+        sym = drain_symbols(pages[id(d["page"])], d)
+        shown[lv] = {"sym": sym, "cfrd": cfrd, "od": od, "same": same,
+                     "ok": same and sym["orphan_tags"] == 0 and sym["symbols"] == max(cfrd, od)}
+    good = [lv for lv in shown if shown[lv]["ok"]]
+    total_sym = sum(shown[lv]["sym"]["symbols"] for lv in good)
+    split = ", ".join(f"{shown[lv]['sym']['symbols']} on {floors_words([lv])}" for lv in good)
     for lv in sorted(by_lv, key=_lv_order):
         ds = by_lv[lv]
         for m in marks:
@@ -791,28 +827,31 @@ def _drain_rows(base, marks, all_d, read) -> List[Dict[str, Any]]:
             if not any(ns):
                 continue
             item = DRAINS[m]
+            where = floors_words([lv])
+            where_the = where if where.startswith("the ") else "the " + where
             if len(set(ns)) > 1:
                 rows.append(dict(base, scope="floor", status="refused", mark=m, item=item, level=lv, level_name=level_name(lv),
                                  count=None, places=_places_of(ds), check="",
-                                 refused=f"{item}: the plans draw {lv} more than once with different numbers of tags "
+                                 refused=f"{item}: the plans draw {where} more than once with different numbers of tags "
                                          f"({' vs '.join(map(str, ns))}), so no count is given"))
                 continue
             n = ns[0]
             d = ds[0]
-            sym = drain_symbols(pages[id(d["page"])], d)
-            cfrd, od = d["marks"].get("CFRD", 0) + d["marks"].get("RD", 0), d["marks"].get("OD", 0)
-            ok = sym["orphan_tags"] == 0 and sym["symbols"] == max(cfrd, od)
-            if not ok:
+            sh = shown[lv]
+            if not sh["ok"]:
+                sym = sh["sym"]
                 rows.append(dict(base, scope="floor", status="refused", mark=m, item=item, level=lv, level_name=level_name(lv),
                                  count=None, places=_places_of(ds), check="",
-                                 refused=(f"{item}: {n} tag(s) on the {level_name(lv) if str(lv).isdigit() else lv} plan, but the "
-                                          f"drawing shows {sym['symbols']} drain symbol(s) and {sym['orphan_tags']} tag(s) with "
-                                          "none beside them, so no count is given")))
+                                 refused=(f"Roof drains: {where_the} plan prints {_n(sh['cfrd'], 'roof drain tag')} and "
+                                          f"{_n(sh['od'], 'overflow drain tag')} but draws {_n(sym['symbols'], 'drain symbol')} "
+                                          f"with a tag beside it and {_n(sym['orphan_tags'], 'tag')} with no drain symbol "
+                                          "beside it, so we cannot tell which drain each tag is and no count is given")))
                 continue
             typical = len(d["levels"]) > 1
-            parts = ["counted from the printed drain tags (a controlled-flow drain and its overflow outlet are "
-                     "tagged beside one drawn drain)",
-                     f"checked against the drawing: {sym['symbols']} drain symbol(s) drawn, one beside each tag pair"]
+            parts = ["counted from the printed drain tags (a roof drain and its overflow drain are tagged beside one "
+                     "drawn drain)",
+                     f"checked against the drawings: {_n(total_sym, 'drain symbol')} drawn in all ({split}), each with "
+                     "its tag pair beside it"]
             if typical:
                 parts.append(f"one typical plan drawn for floors {', '.join(d['levels'])}, counted for each")
             rows.append(dict(base, scope="floor", status="counted", mark=m, item=item, level=lv, level_name=level_name(lv),

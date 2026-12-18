@@ -823,7 +823,9 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
             if tname == TRADE_NAME["Plumbing"]:
                 # each refused plumbing mark is a fixture TYPE that was not counted (KS, a drain, a heater): it
                 # belongs in the types the line counts of, named by its mark, never in the sheets/lines unit
-                pl_refused = list(OrderedDict.fromkeys(str(n.what).split(":")[0].split(" on ")[0].strip() for n in gaps))
+                pl_refused = list(OrderedDict.fromkeys(
+                    (lambda nm: nm if len(nm) <= 40 else "the plumbing fixtures")(str(n.what).split(":")[0].split(" on ")[0].strip())
+                    for n in gaps))
                 tgaps += len(pl_refused)
                 other = []
             exact = [r for r in rows if r.checked]
