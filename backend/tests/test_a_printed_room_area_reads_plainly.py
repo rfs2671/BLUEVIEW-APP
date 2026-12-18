@@ -105,9 +105,11 @@ def test_the_plain_page_prints_the_figure_and_never_the_wall_type_reason():
     assert "Apartment 2B" in page and "Floor level" in page
     assert "wall type is not marked" not in page and "ValueError" not in page
     assert [q.sentence for q in p.printed if q.kind == "twice"] == [TWICE]
-    whats = {n.what for n in p.not_checked}                  # still counted as not checked, in true words
-    assert whats == {"the plan's labels and the apartment table print different areas for the same room",
-                     "the area is printed on the drawing and was not measured (listed under the printed room areas)"}
+    # the printed figures are COUNTED now (Plain.areas, as printed); only the room where the plan and the table
+    # print different areas stays left out, in true words
+    whats = {n.what for n in p.not_checked}
+    assert whats == {"the plan's labels and the apartment table print different areas for the same room"}
+    assert PL.area_totals(p, "filed")["rooms"] == 3 and PL.area_totals(p, "filed")["sf"] == 126 + 46 + 125 and PL.area_totals(p, "filed")["disagree"] == 2
     assert PL.short_reason("Areas", "Printed on the plan: 46 SF. Not measured.") != "the wall type is not marked on the drawing"
 
 
@@ -117,11 +119,16 @@ def test_a_printed_room_area_is_never_in_a_total_and_never_checked():
     p = PL.plain(t, None)
     assert p.rows == []                                                      # no row of any total
     page = PL.html(p, project_name="Baily", generated="2026-12-16")
-    assert "NOT in any" in page and "Yes" not in page.split("(not measured)")[1].split("By floor")[0]
+    assert "NOT in any" in page and "Yes" not in page.split(PL.PRINTED_TITLE)[1].split("By floor")[0]
     wb = load_workbook(io.BytesIO(X.write(t, project_name="Baily", generated="2026-12-16")))
     for ws in wb.worksheets:
         if ws.title.startswith("Totals"):
             assert not [r for r in ws.iter_rows(min_row=2, values_only=True) if any(r)]
     # the printed figure is outside every quantity of the plain sheet
     plain_ws = wb[X.PLAIN_SHEET]
-    assert not any(isinstance(c, (int, float)) for row in plain_ws.iter_rows(values_only=True) for c in row)
+    # ... except in the table that is labelled "as printed on the drawings (not measured)", the only place it is a number
+    rows = list(plain_ws.iter_rows(values_only=True))
+    start = [i for i, r in enumerate(rows) if r[0] and str(r[0]).startswith(PL.AREA_TITLE)][0]
+    end = [i for i, r in enumerate(rows) if r[0] and str(r[0]).startswith(PL.PRINTED_TITLE)][0]
+    assert start < end
+    assert not any(isinstance(c, (int, float)) for i, row in enumerate(rows) if not start <= i < end for c in row)

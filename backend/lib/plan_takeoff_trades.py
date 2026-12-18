@@ -302,7 +302,8 @@ def opening_sizes(schedules: Iterable[dict]) -> Dict[str, Tuple[float, float]]:
 def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                sources: Dict[str, dict], height: Optional[dict] = None,
                level_table_in: Sequence[float] = (),
-               sizes: Optional[Dict[str, Tuple[float, float]]] = None) -> Result:
+               sizes: Optional[Dict[str, Tuple[float, float]]] = None,
+               deck_height: Optional[dict] = None) -> Result:
     lines: List[TLine] = []
     refused: List[TLine] = []
     openings: List[OpeningRow] = []
@@ -616,7 +617,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         if unm:
             track_missing[label][(sheet, f"type {wt}: header span of unmatched opening(s) {unm}")] += 0.0
 
-    _square_feet(agg, lines, refused, height, level_table_in, sizes or {})
+    _square_feet(agg, lines, refused, height, level_table_in, sizes or {}, deck_height)
     totals = _wall_totals(lines, refused, track_missing)
     return Result(lines, refused, totals, openings)
 
@@ -628,7 +629,7 @@ def _tag_counts(items: Sequence[str]) -> str:
     return ", ".join(f"{k} x{n}" for k, n in sorted(c.items()))
 
 
-def _square_feet(agg, lines, refused, height, level_table_in, sizes) -> None:
+def _square_feet(agg, lines, refused, height, level_table_in, sizes, deck_height=None) -> None:
     """Wall square feet are NEVER made here (operator ruling, Roy, 2026-12-15).
     A wall's square feet need the wall's own height: for sheetrock, the
     ceiling height after the MEP runs in the ceiling (and, for full-height or
@@ -636,9 +637,29 @@ def _square_feet(agg, lines, refused, height, level_table_in, sizes) -> None:
     is none of those, so no quantity is made from it: `height`,
     `level_table_in` and `sizes` are accepted for the callers' sake and not
     read. Every (track, sheet, level, wall type) gets a refused gross line and
-    a refused net line that say why. Nothing here can append to `lines`."""
+    a refused net line that say why. Nothing here can append to `lines`.
+
+    ONE EXCEPTION (Roy, 2026-12-18, lib.plan_deck_height): a wall type whose printed assembly runs SLAB TO UNDERSIDE
+    OF DECK, on a floor where a person PICKED one of the drawings' own deck heights. `deck_height` is
+    {"questions", "answers", "types"} (None: nothing is asked, nothing changes). Only then are the refused
+    lines for that (floor, wall type) replaced by lines that say who picked the height."""
     for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
         _lab, track, sheet, level, wt = k
+        if deck_height:
+            made = _deck_lines(deck_height, k, a)
+            if made:
+                lines.extend(made)
+                done = {said for m in made for said in ("Framing wall area", "Sheetrock") if m.basis.startswith(said)}
+                common = dict(trade=WALLS, item=f"Wall type {wt}", level=level, sheet=sheet, track=_lab, unit="SF",
+                              source=_src(sheet, a["file"], a["page"]),
+                              evidence=f"{a['n']} wall run(s); scale verified; no wall height is read from a drawing")
+                for basis, said in (("Gross SF (framing, plus headers)", "Framing wall area"),
+                                    ("Net SF (sheetrock)", "Sheetrock")):
+                    if said not in done:
+                        refused.append(TLine(detail="", basis=basis, qty=None,
+                                             method="not made: wall height is not read", status=REFUSED, note="",
+                                             reason=SF_REFUSED, **common))
+                continue
         common = dict(trade=WALLS, item=f"Wall type {wt}", level=level, sheet=sheet, track=_lab, unit="SF",
                       source=_src(sheet, a["file"], a["page"]),
                       evidence=f"{a['n']} wall run(s); scale verified; no wall height is read from a drawing")
@@ -646,6 +667,27 @@ def _square_feet(agg, lines, refused, height, level_table_in, sizes) -> None:
             refused.append(TLine(detail="", basis=basis, qty=None,
                                  method="not made: wall height is not read", status=REFUSED, note="",
                                  reason=SF_REFUSED, **common))
+
+
+def _deck_lines(deck_height: dict, k, a) -> List[TLine]:
+    """The SF lines a person's pick makes for one (set, sheet, floor, wall type); [] when there is no pick for
+    this floor and type (the refused lines then stand). A line with no measured length is never made here."""
+    from lib import plan_deck_height as _dh
+    _lab, track, sheet, level, wt = k
+    w = {"item": f"Wall type {wt}", "wall_type": wt, "level": level, "track": _lab, "sheet": sheet,
+         "gross_lf": a["gross"], "net_lf": a["net"]}
+    got = _dh.wall_square_feet([w], deck_height.get("questions") or [], deck_height.get("answers") or {},
+                               deck_height.get("types") or [])
+    got = [g for g in got if g.get("qty") is not None]
+    out = []
+    for g in got:
+        out.append(TLine(trade=WALLS, item=f"Wall type {wt}", detail=g["arithmetic"], basis=g["basis"], level=level,
+                         sheet=sheet, track=_lab, qty=g["qty"], unit="SF",
+                         method="wall LF (wall-layer faces + wall-type tag) x the height a person picked from the "
+                                "drawings' options" + (" x board layers on side 1 + side 2 as printed" if "Sheetrock" in g["basis"] else ""),
+                         source=_src(sheet, a["file"], a["page"]),
+                         evidence=f"{g['provenance']}; {g['floor']}", status=VERIFIED, note=g["provenance"]))
+    return out
 
 
 def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[str, Dict[Tuple[str, str], float]]) -> List[Total]:
@@ -911,12 +953,13 @@ def _fi(inches: float) -> str:
 def build(*, wall_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
           stack_rows: Sequence[dict] = (), structure_rows: Sequence[dict] = (),
           sources: Optional[Dict[str, dict]] = None, height: Optional[dict] = None,
-          level_table_in: Sequence[float] = (), schedules: Sequence[dict] = ()) -> Result:
+          level_table_in: Sequence[float] = (), schedules: Sequence[dict] = (),
+          deck_height: Optional[dict] = None) -> Result:
     sources = dict(sources or {})
     parts = []
     if wall_rows:
         parts.append(wall_lines(wall_rows, opening_rows, sources, height, level_table_in,
-                                opening_sizes(schedules)))
+                                opening_sizes(schedules), deck_height))
     if stack_rows:
         parts.append(stack_lines(stack_rows, sources))
     if structure_rows:
