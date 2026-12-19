@@ -119,6 +119,28 @@ class CavityWallTests(unittest.TestCase):
         c, d = Piece("h", 727.0, 738.0, 1000.0, 1100.0), Piece("h", 741.0, 752.0, 1000.0, 1100.0)
         self.assertEqual(len(U.dedupe_pieces([c, d])), 2)
 
+    def test_a_skewed_band_is_a_counted_wall_with_its_own_quad(self):
+        """Baily's southeast wing is drawn about 5 degrees off the axes: its walls are counted (a quad per wall, its bounding
+        box only a place to cite), a stub is not, and a band read twice counts once. A negative length is a length."""
+        def band(ang, n0, n1, u0, u1, t):
+            th = np.radians(ang)
+            co, si = np.cos(th), np.sin(th)
+            quad = [(u0 * co - n0 * si, u0 * si + n0 * co), (u1 * co - n0 * si, u1 * si + n0 * co),
+                    (u1 * co - n1 * si, u1 * si + n1 * co), (u0 * co - n1 * si, u0 * si + n1 * co)]
+            return {"angle": ang, "quad": quad, "length_pt": u1 - u0, "thick_in": t, "legend_in": t}
+        sk = [band(84.75, 100.0, 105.0, 0.0, 60.0, 4.0),            # a 4 in wall 60 pt long
+              band(84.75, 100.5, 105.5, 0.0, 58.0, 4.0),            # the same wall read again
+              band(84.75, 300.0, 311.0, 0.0, 12.0, 10.0),           # a stub: 12 pt is 1.1 thicknesses of 10 in
+              band(174.75, 50.0, 55.0, 60.0, 0.0, 4.0)]             # drawn the other way round: negative length
+        walls = U.skew_walls(sk, PPI, "PLAN")
+        self.assertEqual(len(walls), 2)
+        for w in walls:
+            self.assertEqual(len(w["quads"]), 1)
+            self.assertEqual(len(w["quads"][0]), 4)
+            self.assertGreater(w["lf"], 0)
+            self.assertEqual(w["status"], "untyped")
+        self.assertEqual(sorted(w["skew_deg"] for w in walls), [84.75, 174.75])
+
     def test_what_is_already_read_is_not_read_twice(self):
         from lib.plan_walls import Piece
         have = [Piece("h", 100.0, 111.25, 50.0, 150.0)]

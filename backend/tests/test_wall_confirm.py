@@ -211,6 +211,17 @@ def party_rows():
     ]
 
 
+class ASkewedWallIsDrawnAsItsOwnPolygon(unittest.TestCase):
+    def test_a_quad_survives_into_the_piece_and_is_not_merged_into_a_rectangle_run(self):
+        w = F.wall(15, 80, 60, status="unproven", lf=10.0, measured="P1A", axis="v", w=40)
+        w["payload"]["quads"] = [[[80.0, 60.0], [84.0, 60.0], [87.0, 100.0], [83.0, 100.0]]]
+        pcs = wc.pieces_of(w, 15, "H")
+        self.assertEqual(pcs[0]["quad"][2], [87.0, 100.0])
+        self.assertEqual(wc.runs(pcs), [])                              # no rectangle is drawn for it
+        self.assertEqual(wc.quads_of(pcs), [pcs[0]["quad"]])
+        self.assertEqual(wc.quads_of(wc.pieces_of(F.wall(15, 80, 60), 15, "H")), [])      # an axis wall has none
+
+
 class AWallBelongsToTheApartmentOfTheRoomItBounds(unittest.TestCase):
     """3M's bathroom back wall: its tag sits in the living room, 3L's tag is nearer the wall, so by the nearest name alone the
     wall was 3L's only and 3M's picture showed it grey with no name. The room's label says whose it is."""

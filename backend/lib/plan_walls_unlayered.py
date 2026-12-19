@@ -283,6 +283,7 @@ STRIP_MAX_PT = 1.2
 CAVITY_SKIN_PT = 1.5
 EXTENDED = True         # the counted walls are read with the extended evidence (see floor_walls)
 VECTOR_TAN = True        # the wall fill is read from its paths as well as from the render
+TOUCH_AIR_IN = 2.0
 STRIP_FACES = True       # read the strip-faced walls too (the two kinds of face are never mixed in one band)
 
 
@@ -337,14 +338,81 @@ def merge_new(have: List[Any], cands: Sequence[Any]) -> List[Any]:
 STUB_RATIO = 1.3
 
 
-def dedupe_pieces(pieces: Sequence[Any]) -> List[Any]:
+def dedupe_pieces(pieces: Sequence[Any], ppi: float = 1.125) -> List[Any]:
     """Every wall once. The base reading and the extended readings can both draw the same wall (a leaf and a face, two
     faces of one 8 inch wall 1.5 inch apart): longest first, each piece keeps only the stretches no kept piece of the same
     wall (merge_new's test) already covers."""
     out: List[Any] = []
     for p in sorted(pieces, key=lambda p: -(p.b - p.a)):
         out += merge_new(out, [p])
-    return out
+    # parallel pieces whose bands touch (or leave under TOUCH_AIR_IN of air) and that run the same way are ONE wall (a
+    # wall drawn as two leaves): the longer is kept, the other is dropped where it runs beside it
+    kept: List[Any] = []
+    for p in sorted(out, key=lambda p: -(p.b - p.a)):
+        twin = False
+        for q in kept:
+            if q.axis != p.axis:
+                continue
+            gap = max(p.s, q.s) - min(p.e, q.e)
+            ov = min(p.b, q.b) - max(p.a, q.a)
+            if gap <= TOUCH_AIR_IN * ppi and ov >= 0.7 * (p.b - p.a):
+                twin = True
+                break
+        if not twin:
+            kept.append(p)
+    return kept
+
+
+#: walls drawn off the axes (Baily's southeast wing, about 5 degrees) are counted too, as quads
+SKEW_WALLS = True
+
+
+def skew_walls(sk: Sequence[Dict[str, Any]], ppi: float, viewport: str) -> List[Dict[str, Any]]:
+    """Wall dicts (the shape pw._wall makes) for the skewed bands skew_bands found: each carries its `quads` (the four
+    corners) and `skew_deg`; its `pieces` entry is the quad's bounding box, which is only a place to cite and to sort the
+    wall into an apartment - never its extent. A stub (shorter than STUB_RATIO thicknesses) is no wall. A band another
+    band of the same angle already covers (bands touching or under TOUCH_AIR_IN of air, spans overlapping) is the same
+    wall: the longer is kept."""
+    from lib.plan_walls import UNTYPED
+    cand = []
+    for q in sk:
+        t_in = float(q["thick_in"])
+        ln = abs(float(q["length_pt"]))
+        if ln < STUB_RATIO * t_in * ppi or ln <= 0:
+            continue
+        th = math.radians(q["angle"])
+        co, si = math.cos(th), math.sin(th)
+        uv = [(x * co + y * si, -x * si + y * co) for x, y in q["quad"]]
+        us, ns = [p[0] for p in uv], [p[1] for p in uv]
+        cand.append({"q": q, "u0": min(us), "u1": max(us), "n0": min(ns), "n1": max(ns), "ang": q["angle"]})
+    kept: List[Dict[str, Any]] = []
+    for c in sorted(cand, key=lambda c: -(c["u1"] - c["u0"])):
+        twin = False
+        for k in kept:
+            if abs(k["ang"] - c["ang"]) > 0.5:
+                continue
+            gap = max(c["n0"], k["n0"]) - min(c["n1"], k["n1"])
+            ov = min(c["u1"], k["u1"]) - max(c["u0"], k["u0"])
+            if gap <= TOUCH_AIR_IN * ppi and ov >= 0.7 * (c["u1"] - c["u0"]):
+                twin = True
+                break
+        if not twin:
+            kept.append(c)
+    walls = []
+    for c in kept:
+        q = c["q"]
+        xs, ys = [p[0] for p in q["quad"]], [p[1] for p in q["quad"]]
+        rect = [round(min(xs), 1), round(min(ys), 1), round(max(xs), 1), round(max(ys), 1)]
+        vert = (rect[3] - rect[1]) > (rect[2] - rect[0])
+        lf = round(abs(float(q["length_pt"])) / ppi / 12, 2)
+        walls.append({"axis": "v" if vert else "h",
+                      "center_pt": round(((rect[0] + rect[2]) if vert else (rect[1] + rect[3])) / 2, 1),
+                      "from_pt": rect[1] if vert else rect[0], "to_pt": rect[3] if vert else rect[2],
+                      "thick_in": round(float(q["thick_in"]), 2), "pieces": [rect],
+                      "quads": [[[round(x, 1), round(y, 1)] for x, y in q["quad"]]], "skew_deg": q["angle"],
+                      "drawn_lf": lf, "joint_lf": 0.0, "opening_lf": 0.0, "lf": lf, "tags": [], "viewport": viewport,
+                      "status": UNTYPED, "type": None, "why": "no wall-type tag reaches this wall"})
+    return walls
 
 
 def strip_pieces(page, bbox, ppi, legend_in, ev, vp):
@@ -500,9 +568,10 @@ def bands_legend(lines: Sequence[Tuple[float, float, float]], ppi: float, legend
         got_of = {o: g for o, g in zip(owner, got_all)}
         # a CAVITY wall (Baily's 10" P1D: two tan leaves with air between) has no fill across its middle, but fill
         # hard against BOTH faces: either skin counts as fill (CAVITY_SKIN_PT deep) when both do
-        skin_a, skin_b = [], []
+        skin_a, skin_b, long_enough = [], [], []
         for si, (u, v, pairs) in enumerate(stretches):
             for pi, (dev, i, j, s_, e_, lt, ci, cj) in enumerate(pairs):
+                long_enough.append(True)
                 if axis == "h":
                     skin_a.append((u, ci, v, ci + CAVITY_SKIN_PT))
                     skin_b.append((u, cj - CAVITY_SKIN_PT, v, cj))
@@ -512,8 +581,8 @@ def bands_legend(lines: Sequence[Tuple[float, float, float]], ppi: float, legend
         if rects:
             ga = ev.rect_share_many("bfill", np.array(skin_a))
             gb = ev.rect_share_many("bfill", np.array(skin_b))
-            for o, x, y in zip(owner, ga, gb):
-                if cavity and x >= BAND_FILL_SHARE and y >= BAND_FILL_SHARE and got_of[o] < BAND_FILL_SHARE:
+            for o, x, y, ok in zip(owner, ga, gb, long_enough):
+                if cavity and ok and x >= BAND_FILL_SHARE and y >= BAND_FILL_SHARE and got_of[o] < BAND_FILL_SHARE:
                     got_of[o] = BAND_FILL_SHARE
     for si, (u, v, pairs) in enumerate(stretches):
         cand = []
@@ -1074,7 +1143,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         openings = [((a0, c0 - t / 2, a1, c1 + t / 2) if ax == "h" else (c0 - t / 2, a0, c1 + t / 2, a1))
                     for ax, a0, a1, c0, c1, t in br]
         # (the rooms above were closed by the base pieces; from here on, the walls that are COUNTED)
-        pieces = dedupe_pieces(full) if EXTENDED else full
+        pieces = dedupe_pieces(full, ppi) if EXTENDED else full
         faces = {ax: list(faces[ax]) + list(faces_x[ax]) for ax in ("h", "v")} if EXTENDED else faces
         # a stub about as long as it is thick (a door jamb's return, a column, a post) is not a wall run: it joins the
         # run it stands in, or is reported as a short piece, and carries no length of its own
@@ -1114,6 +1183,8 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         for i, r in enumerate(run_of):
             runs[r].append(i)
         walls = []
+        if SKEW_WALLS and EXTENDED:
+            walls += skew_walls(sk, ppi, v.title)
         for r in sorted(runs, key=lambda r: (pieces[runs[r][0]].axis, round(pieces[runs[r][0]].c, 1),
                                              min(pieces[i].a for i in runs[r]))):
             for part, types in pw.split_types(runs[r], pieces, joints, tags_on):

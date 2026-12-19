@@ -177,7 +177,9 @@ def pieces_of(w: Dict[str, Any], page_number: Any = None, file_hash: Any = None)
     tot = sum(ln) or 1.0
     lf = float(p.get("lf") or 0)
     rid = str(w.get("_id") or w.get("id") or "")
-    return [{"id": f"{rid}#{i}", "row": rid, "i": i, "rect": q, "lf": lf * ln[i] / tot, "axis": axis,
+    quads = p.get("quads") or []                      # a wall drawn off the axes: its four corners (the rect is only its bounding box)
+    return [{**({"quad": [list(map(float, c)) for c in quads[i]]} if i < len(quads) else {}),
+             "id": f"{rid}#{i}", "row": rid, "i": i, "rect": q, "lf": lf * ln[i] / tot, "axis": axis,
              "thick_in": float(p.get("thick_in") or 0), "status": w.get("status"), "type": wall_type_of(w),
              "file_hash": file_hash if file_hash is not None else w.get("file_hash"),
              "page_number": page_number if page_number is not None else w.get("page_number")} for i, q in enumerate(rects)]
@@ -499,7 +501,8 @@ def runs(pieces: Sequence[Dict[str, Any]]) -> List[List[float]]:
     """The rectangles to draw for `pieces`: each piece, plus the short gap between two pieces of the same wall."""
     by: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for pc in pieces:
-        by[pc["row"]].append(pc)
+        if not pc.get("quad"):                         # a skewed wall is drawn as its own polygon (see quads_of)
+            by[pc["row"]].append(pc)
     out: List[List[float]] = []
     for pcs in by.values():
         pcs = sorted(pcs, key=lambda q: q["rect"][0] if q["axis"] == "h" else q["rect"][1])
@@ -514,6 +517,10 @@ def runs(pieces: Sequence[Dict[str, Any]]) -> List[List[float]]:
                 cur = list(r)
         out.append(cur)
     return out
+
+
+def quads_of(pieces: Sequence[Dict[str, Any]]) -> List[List[List[float]]]:
+    return [pc["quad"] for pc in pieces if pc.get("quad")]
 
 
 def crop_clip(rects: Sequence[Sequence[float]], width: float, height: float) -> Tuple[float, float, float, float]:
@@ -550,7 +557,7 @@ def render_crop(page: Any, unit: Dict[str, Any], others: Sequence[Dict[str, Any]
                 if o["kind"] == APARTMENT:
                     owner[pc["id"]].append(o["name"])
     theirs = list(seen.values())
-    mine_r = runs(mine)
+    mine_r = runs(mine) + [list(pc["rect"]) for pc in mine if pc.get("quad")]
     clip = crop_clip(mine_r, float(page.width), float(page.height))
     dpi = max(36, int(72 * width_px / max(1.0, clip[2] - clip[0])))
     img = page.render(clip, dpi).convert("RGB")
@@ -565,13 +572,21 @@ def render_crop(page: Any, unit: Dict[str, Any], others: Sequence[Dict[str, Any]
     def inside(q):
         return q[2] >= clip[0] and q[0] <= clip[2] and q[3] >= clip[1] and q[1] <= clip[3]
     outer_near = False
+    def poly(c):
+        return [((x - clip[0]) * k, (y - clip[1]) * k) for x, y in c]
     for pc in theirs:
         if inside(pc["rect"]):
-            d.rectangle(box(pc["rect"], 1.0), fill=GREY + (150,))
+            if pc.get("quad"):
+                d.polygon(poly(pc["quad"]), fill=GREY + (150,))
+            else:
+                d.rectangle(box(pc["rect"], 1.0), fill=GREY + (150,))
             if not owner.get(pc["id"]):
                 outer_near = True
     for q in mine_r:
-        d.rectangle(box(q, 2.0), fill=BLUE + (255,))
+        if not any(pc.get("quad") and list(pc["rect"]) == list(q) for pc in mine):
+            d.rectangle(box(q, 2.0), fill=BLUE + (255,))
+    for c in quads_of(mine):
+        d.polygon(poly(c), fill=BLUE + (255,), outline=BLUE + (255,), width=3)
     img = Image.alpha_composite(img.convert("RGBA"), over).convert("RGB")
     dr = ImageDraw.Draw(img)
     # a grey wall says WHERE it is asked: the name of the apartment whose question shows it in blue

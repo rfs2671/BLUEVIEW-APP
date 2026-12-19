@@ -21,7 +21,13 @@ export default function TapPicture({ uri, width, height, taps, onTap, maxHeight,
         style={StyleSheet.absoluteFill}
         accessibilityRole="button"
         accessibilityLabel={label}
-        onPress={(e) => onTap(tapFraction(e.nativeEvent.locationX, e.nativeEvent.locationY, box.w, box.h, ratio))}
+        onPress={(e) => {
+          // native gives locationX/Y; on the web the press is a DOM click, whose position inside the overlay is offsetX/Y
+          const ne = e.nativeEvent || {};
+          const px = Number.isFinite(ne.locationX) ? ne.locationX : ne.offsetX;
+          const py = Number.isFinite(ne.locationY) ? ne.locationY : ne.offsetY;
+          onTap(tapFraction(px, py, box.w, box.h, ratio));
+        }}
       />
       {taps.map((t, i) => {
         const p = tapPosition(t, box.w, box.h, ratio);
