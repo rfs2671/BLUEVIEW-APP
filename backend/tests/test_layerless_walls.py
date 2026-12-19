@@ -364,5 +364,31 @@ class TurnedWingTests(unittest.TestCase):
         self.assertEqual(len(out["v"]), 2)
 
 
+class WhatAFaceLooksOntoTests(unittest.TestCase):
+    """The face rule's probe: straight out from each long face, stopping at the first wall; the room is the nearest printed
+    label that can be SEEN (no wall between) from the space reached."""
+
+    def grid(self):
+        g = R.Grid((0.0, 0.0, 300.0, 300.0))
+        g.rect((50.0, 100.0, 250.0, 109.0))                  # the wall under test: a horizontal 6" wall
+        g.rect((50.0, 140.0, 250.0, 149.0))                  # another wall 31 pt below it: inside the 3 ft (40 pt) probe
+        return g
+
+    def test_a_face_sees_the_label_of_its_room_and_a_face_onto_a_wall_sees_none(self):
+        g = self.grid()
+        marks = [("BEDROOM", 150.0, 60.0), ("LIVING", 150.0, 200.0)]
+        lo, hi = U.piece_looks((50.0, 100.0, 250.0, 109.0), "h", g, marks, PPI)
+        self.assertEqual(lo[0], "BEDROOM")                    # above: open floor, the label stands in plain view
+        self.assertEqual(hi, [])                              # below: another wall within 3 ft
+
+    def test_a_label_behind_a_wall_is_not_the_faces_room(self):
+        g = R.Grid((0.0, 0.0, 300.0, 300.0))
+        g.rect((50.0, 100.0, 250.0, 109.0))
+        g.rect((50.0, 40.0, 250.0, 49.0))                     # a wall between the space and the label
+        marks = [("BEDROOM", 150.0, 20.0)]
+        lo, hi = U.piece_looks((50.0, 100.0, 250.0, 109.0), "h", g, marks, PPI)
+        self.assertEqual(lo, [])
+
+
 if __name__ == "__main__":
     unittest.main()

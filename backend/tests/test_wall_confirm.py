@@ -276,6 +276,33 @@ class AWallBelongsToTheApartmentOfTheRoomItBounds(unittest.TestCase):
         self.assertEqual([u["name"] for u in q["units"] if u["kind"] == "apartment"], ["2B"])
 
 
+class APieceIsAnApartmentsOnlyIfAFaceLooksOntoItsRoom(unittest.TestCase):
+    """3H's elevator shafts: the partition between two unlabelled boxes stands beside 3H's name and its living room, and by
+    nearness it was 3H's. A wall is an apartment's only when one of its long faces looks directly onto that apartment's room."""
+
+    def rows(self, looks):
+        rows = [F.oracle(15, [(["2A"], 100, 100), (["2B"], 100, 330)]),
+                F.wall(15, 80, 120, status="unproven", lf=10.0, measured="P1A", w=40)]       # 20 pt from 2A's tag
+        rows[0]["payload"]["room_marks"] = [{"name": "LIVING ROOM", "x": 100, "y": 150}, {"name": "BEDROOM #1", "x": 100, "y": 330}]
+        rows[1]["payload"]["looks"] = [looks]
+        return rows
+
+    def names(self, looks):
+        return sorted(u["name"] for u in wc.questions(self.rows(looks), {})["units"])
+
+    def test_a_piece_between_two_unlabelled_boxes_is_the_cores_however_near_an_apartments_label(self):
+        self.assertEqual(self.names([[], []]), ["core"])
+
+    def test_a_face_that_looks_onto_a_room_of_the_apartment_makes_it_the_apartments(self):
+        self.assertEqual(self.names([["LIVING ROOM", 100, 150], []]), ["2A"])
+
+    def test_faces_onto_two_apartments_rooms_make_it_both(self):
+        self.assertEqual(self.names([["LIVING ROOM", 100, 150], ["BEDROOM #1", 100, 330]]), ["2A", "2B"])
+
+    def test_a_face_onto_a_stair_or_corridor_alone_is_the_cores(self):
+        self.assertEqual(self.names([["STAIRS", 300, 300], []]), ["core"])
+
+
 class TheBlueIsTheLengthThatCounts(unittest.TestCase):
     def setUp(self):
         self.rows = party_rows()

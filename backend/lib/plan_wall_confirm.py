@@ -197,7 +197,9 @@ def pieces_of(w: Dict[str, Any], page_number: Any = None, file_hash: Any = None)
     lf = float(p.get("lf") or 0)
     rid = str(w.get("_id") or w.get("id") or "")
     quads = p.get("quads") or []                      # a wall drawn off the axes: its four corners (the rect is only its bounding box)
+    looks = p.get("looks") or []                      # what each long face looks onto (see plan_walls_unlayered.piece_looks)
     return [{**({"quad": [list(map(float, c)) for c in quads[i]]} if i < len(quads) else {}),
+             **({"looks": looks[i]} if i < len(looks) and not quads else {}),
              "id": f"{rid}#{i}", "row": rid, "i": i, "rect": q, "lf": lf * ln[i] / tot, "axis": axis,
              "thick_in": float(p.get("thick_in") or 0), "status": w.get("status"), "type": wall_type_of(w),
              "file_hash": file_hash if file_hash is not None else w.get("file_hash"),
@@ -231,6 +233,23 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
         rows_by_id[str(w.get("_id") or w.get("id") or "")] = w
         for pc in pieces_of(w, d["page_number"], d["file_hash"]):
             pc["n_units"] = 1
+            if apts and pc["thick_in"] < OUTER_IN and pc.get("looks") is not None and "looks" in pc:
+                # THE FACE RULE: a piece is in apartment X's question only when a long face looks directly onto a room
+                # that is X's. Two apartments' rooms on its two faces: both (a party wall). Faces that look onto nothing
+                # labelled, a corridor, a stair, a shaft or a wall: the core's. The nearest name is no longer the test.
+                owners: List[str] = []
+                for face in pc["looks"]:
+                    if len(face) == 3:
+                        o = next((n for rx, ry, n in room_owner if abs(rx - face[1]) < 0.15 and abs(ry - face[2]) < 0.15), None)
+                        if o and o not in owners:
+                            owners.append(o)
+                if owners:
+                    pc["n_units"] = len(owners)
+                    for n in owners:
+                        units[n]["pieces"].append(pc)
+                else:
+                    core["pieces"].append(pc)
+                continue
             if apts and pc["thick_in"] < OUTER_IN:
                 cx, cy = (pc["rect"][0] + pc["rect"][2]) / 2, (pc["rect"][1] + pc["rect"][3]) / 2
                 ds = sorted((math.hypot(a["x"] - cx, a["y"] - cy), a["name"]) for a in apts)

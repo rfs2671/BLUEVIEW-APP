@@ -967,6 +967,69 @@ def window_labels(boxes: Sequence[tuple]) -> List[Tuple[float, float, float, str
     return out
 
 
+LOOK_FT = 3.0
+LOOK_SAMPLES = (0.2, 0.5, 0.8)
+LOOK_REACH_PT = 400.0
+
+
+def piece_looks(rect, axis, occ, marks, ppi):
+    """[lo, hi]: what each long face of a wall piece LOOKS ONTO. Straight out from the face, up to LOOK_FT, stopping at the
+    first wall (another wall, stipple, fill); the open space reached is the room whose printed label can be SEEN from it
+    (a straight line that crosses no wall), the nearest such label. Each face is [name, x, y] of that label, or [] when it
+    looks onto a wall, onto nothing, or onto space no printed label can see. Several samples along the piece vote."""
+    x0, y0, x1, y1 = rect
+    horiz = axis == "h"
+    a0, a1 = (x0, x1) if horiz else (y0, y1)
+    faces = ((y0, -1.0), (y1, 1.0)) if horiz else ((x0, -1.0), (x1, 1.0))
+    reach = LOOK_FT * 12.0 * ppi
+    s = occ.s
+    out = []
+    for c, sign in faces:
+        votes = []
+        for f in LOOK_SAMPLES:
+            along = a0 + (a1 - a0) * f
+            hit = False
+            free_at = None
+            d = 1.0
+            while d <= reach:
+                px, py = (along, c + sign * d) if horiz else (c + sign * d, along)
+                r, cc = occ.cell(px, py)
+                if not (0 <= r < occ.h and 0 <= cc < occ.w):
+                    hit = True
+                    break
+                if occ.a[r, cc]:
+                    hit = True
+                    break
+                if free_at is None and d >= 2.0:
+                    free_at = (px, py)
+                d += 1.0
+            if hit or free_at is None:
+                continue
+            best = None
+            for name, mx, my in marks:
+                dist = math.hypot(mx - free_at[0], my - free_at[1])
+                if dist > LOOK_REACH_PT or (best is not None and dist >= best[0]):
+                    continue
+                n = max(2, int(dist / 2.0))
+                xs = np.linspace(free_at[0], mx, n)
+                ys = np.linspace(free_at[1], my, n)
+                rr = ((ys - occ.y0) * s).astype(int)
+                cs = ((xs - occ.x0) * s).astype(int)
+                if rr.min() < 0 or cs.min() < 0 or rr.max() >= occ.h or cs.max() >= occ.w:
+                    continue
+                if occ.a[rr, cs].any():
+                    continue
+                best = (dist, name, mx, my)
+            if best is not None:
+                votes.append((best[1], round(best[2], 1), round(best[3], 1)))
+        if votes:
+            top = max(set(votes), key=votes.count)
+            out.append([top[0], top[1], top[2]])
+        else:
+            out.append([])
+    return out
+
+
 def mark_windows(walls: Sequence[Dict[str, Any]], labels: Sequence[Tuple[float, float, float, str]], ppi: float) -> int:
     """Give every wall whose EVERY piece sits inside a window opening the status WINDOW. A piece is in one when its
     centre is within the window's half width (plus a jamb) along the label's own direction and within 30 pt across.
@@ -1450,6 +1513,15 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             _debug.update(grid=grid, br=br, br2=br2, meas=meas, pieces=pieces, ppi=ppi, bbox=bbox, faces=faces, ev=ev, sk=sk, boxes=boxes)
         dimset = pwd.read_dimensions(page, boxes, ppi, bbox)
         mark_windows(walls, window_labels(boxes), ppi)
+        occ = copy.copy(grid)
+        occ.a = grid.a.copy()
+        for p_ in pieces:
+            occ.rect(p_.rect())
+        marks = [(str(m["name"] or ""), float(m["at"][0]), float(m["at"][1])) for m in meas["rooms"] if m.get("at")]
+        marks += [(m["name"], m["x"], m["y"]) for m in out["shaft_marks"]]
+        for w in walls:
+            if not w.get("quads"):
+                w["looks"] = [piece_looks(q, w["axis"], occ, marks, ppi) for q in w["pieces"]]
         drop_legend_swatches(walls, legend.get("words") or [])
         out["oracle"].append({"viewport": v.title, "rooms": meas["rooms"], "apartments": apartment_marks(boxes, bbox),
                               "dimensions": {"strings": len(dimset["dims"]),
