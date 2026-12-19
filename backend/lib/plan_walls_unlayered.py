@@ -336,6 +336,9 @@ def merge_new(have: List[Any], cands: Sequence[Any]) -> List[Any]:
 
 #: a piece shorter than this many thicknesses is a stub (a jamb's return, a column), not a wall run
 STUB_RATIO = 1.3
+#: a piece standing ALONE (no run of its own, nothing collinear to join) shorter than this many thicknesses is a jamb,
+#: a column or a post, not a wall
+ALONE_STUB_RATIO = 2.0
 
 
 def dedupe_pieces(pieces: Sequence[Any], ppi: float = 1.125) -> List[Any]:
@@ -378,7 +381,7 @@ def skew_walls(sk: Sequence[Dict[str, Any]], ppi: float, viewport: str) -> List[
     for q in sk:
         t_in = float(q["thick_in"])
         ln = abs(float(q["length_pt"]))
-        if ln < STUB_RATIO * t_in * ppi or ln <= 0:
+        if ln < ALONE_STUB_RATIO * t_in * ppi or ln <= 0:
             continue
         th = math.radians(q["angle"])
         co, si = math.cos(th), math.sin(th)
@@ -415,6 +418,225 @@ def skew_walls(sk: Sequence[Dict[str, Any]], ppi: float, viewport: str) -> List[
     return walls
 
 
+#: a wing turned this many degrees (or more) off the axes is traced on its own, turned square
+SKEW_WING_MIN_DEG = 1.0
+TURN_SLOPE = 0.002           # a line 400 pt long may be 0.8 pt off square in the turned frame (the turn is a mean)
+SKEW_WING_MAX_DEG = 15.0     # hatch and 30/45 degree diagonals are not a wing
+SKEW_WING_MIN_LF = 8.0
+SKEW_WING_PAD_PT = 45.0
+
+
+class TurnedPage:
+    """`page` as seen from a frame turned by `phi` degrees about (cx, cy): the same drawings (every point turned), the
+    same words, and a render that is the original render resampled into the turned frame. A wing drawn five degrees off
+    the axes lies ON the axes in it, so the ordinary tracer reads it as it reads any wall."""
+
+    def __init__(self, page, phi: float, cx: float, cy: float):
+        self._p = page
+        self.phi = math.radians(phi)
+        self.cx, self.cy = cx, cy
+        self.width, self.height = page.width, page.height
+        self._co, self._si = math.cos(self.phi), math.sin(self.phi)
+        self._drawings = None
+
+    def fwd(self, x, y):
+        dx, dy = x - self.cx, y - self.cy
+        return self.cx + self._co * dx - self._si * dy, self.cy + self._si * dx + self._co * dy
+
+    def back(self, x, y):
+        dx, dy = x - self.cx, y - self.cy
+        return self.cx + self._co * dx + self._si * dy, self.cy - self._si * dx + self._co * dy
+
+    @property
+    def drawings(self):
+        if self._drawings is None:
+            out = []
+            for d in self._p.drawings:
+                items = []
+                for it in d["items"]:
+                    if it[0] == "re":
+                        r = it[1]
+                        q = [self.fwd(r[0], r[1]), self.fwd(r[2], r[1]), self.fwd(r[2], r[3]), self.fwd(r[0], r[3])]
+                        items += [("l", q[i], q[(i + 1) % 4]) for i in range(4)]
+                    elif it[0] == "l":
+                        items.append(("l", self.fwd(it[1][0], it[1][1]), self.fwd(it[2][0], it[2][1])))
+                    elif it[0] == "c":
+                        items.append(("c",) + tuple(self.fwd(q[0], q[1]) for q in it[1:5]))
+                    else:
+                        items.append(("x",))
+                r = d["rect"]
+                cs = [self.fwd(r[0], r[1]), self.fwd(r[2], r[1]), self.fwd(r[2], r[3]), self.fwd(r[0], r[3])]
+                xs, ys = [c[0] for c in cs], [c[1] for c in cs]
+                nd = dict(d)
+                nd["items"] = items
+                nd["rect"] = (min(xs), min(ys), max(xs), max(ys))
+                out.append(nd)
+            self._drawings = out
+        return self._drawings
+
+    def __getattr__(self, name):
+        return getattr(self._p, name)
+
+    def render(self, clip, dpi):
+        from PIL import Image
+        x0, y0, x1, y1 = clip
+        cs = [self.back(x0, y0), self.back(x1, y0), self.back(x1, y1), self.back(x0, y1)]
+        ox0, oy0 = max(min(c[0] for c in cs) - 2, 0.0), max(min(c[1] for c in cs) - 2, 0.0)
+        ox1, oy1 = min(max(c[0] for c in cs) + 2, self.width), min(max(c[1] for c in cs) + 2, self.height)
+        src = self._p.render((ox0, oy0, ox1, oy1), dpi).convert("RGB")
+        k = dpi / 72.0
+        w, h = max(1, int(round((x1 - x0) * k))), max(1, int(round((y1 - y0) * k)))
+
+        def at(u, v):
+            bx, by = self.back(x0 + u / k, y0 + v / k)
+            return (bx - ox0) * k, (by - oy0) * k
+        (a0, b0), (a1, b1), (a2, b2) = at(0, 0), at(1, 0), at(0, 1)
+        return src.transform((w, h), Image.AFFINE, (a1 - a0, a2 - a0, a0, b1 - b0, b2 - b0, b0),
+                             resample=Image.BILINEAR, fillcolor=(255, 255, 255))
+
+
+def wing_of(skew: Sequence[Tuple[float, float, float, float]], ppi: float):
+    """(phi_degrees, (x0, y0, x1, y1)) of the heaviest direction of off-axis dark lines (the turn that puts them on
+    the axes, and their bounding box), or None when no direction carries SKEW_WING_MIN_LF feet of line."""
+    by: Dict[int, List[Tuple[float, float, float, float]]] = defaultdict(list)
+    for x1, y1, x2, y2 in skew:
+        if math.hypot(x2 - x1, y2 - y1) < SKEW_MIN_IN * ppi:         # hatch and fixtures are short; a wing's faces are not
+            continue
+        ang = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 90.0
+        if ang > 45.0:
+            ang -= 90.0
+        if not SKEW_WING_MIN_DEG <= abs(ang) <= SKEW_WING_MAX_DEG:
+            continue
+        by[int(round(ang / 0.25))].append((x1, y1, x2, y2))
+    best = None
+    for key in by:
+        segs = by[key] + by.get(key - 1, []) + by.get(key + 1, [])
+        lf = sum(math.hypot(b[2] - b[0], b[3] - b[1]) for b in segs) / ppi / 12
+        if lf >= SKEW_WING_MIN_LF and (best is None or lf > best[0]):
+            best = (lf, key, segs)
+    if best is None:
+        return None
+    _lf, key, segs = best
+    xs = [x for b in segs for x in (b[0], b[2])]
+    ys = [y for b in segs for y in (b[1], b[3])]
+    # the turn that squares them: the length-weighted mean of their own angles (the bucket is a quarter degree wide,
+    # and a face 400 pt long drifts a whole point across it)
+    num = den = 0.0
+    for x1, y1, x2, y2 in segs:
+        ln = math.hypot(x2 - x1, y2 - y1)
+        ang = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 90.0
+        num += ln * (ang - 90.0 if ang > 45.0 else ang)
+        den += ln
+    return -num / den, (min(xs), min(ys), max(xs), max(ys))
+
+
+def fill_edges(page, bbox, lines):
+    """`lines` plus the axis-aligned edges of every tan-FILLED path in `bbox`: a facade whose one face is a dashed black
+    line and whose other is only the edge of the tan fill still has two faces."""
+    out = {ax: list(v) for ax, v in lines.items()}
+    for d in page.drawings:
+        c = d.get("colour")
+        if not (d.get("filled") and c and len(c) == 3 and _is_tan(np.array([[c]], dtype=np.uint8))[0, 0]):
+            continue
+        r = d["rect"]
+        if r[2] < bbox[0] or r[0] > bbox[2] or r[3] < bbox[1] or r[1] > bbox[3]:
+            continue
+        for it in d["items"]:
+            if it[0] != "l":
+                continue
+            (x1, y1), (x2, y2) = it[1], it[2]
+            tol = 0.1 + TURN_SLOPE * math.hypot(x2 - x1, y2 - y1)
+            if abs(x2 - x1) < tol and abs(y2 - y1) > 4.0:
+                out["v"].append((x1, min(y1, y2), max(y1, y2)))
+            elif abs(y2 - y1) < tol and abs(x2 - x1) > 4.0:
+                out["h"].append((y1, min(x1, x2), max(x1, x2)))
+    return out
+
+
+def turned_pieces(page, skew, ppi, legend_in, vp):
+    """(phi, [Piece in the turned frame], TurnedPage): the wing's walls, read by the SAME detectors as every axis wall -
+    the page turned square, the evidence and the two readings (bands, heavy-pen bands, strip bands) as in floor_walls -
+    and kept only where they stand on the wing (a piece must touch a face line that was off-axis in the original)."""
+    from lib.plan_walls import Piece
+    wing = wing_of(skew, ppi)
+    if wing is None:
+        return None
+    phi, box = wing
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    tp = TurnedPage(page, phi, cx, cy)
+    cs = [tp.fwd(box[0], box[1]), tp.fwd(box[2], box[1]), tp.fwd(box[2], box[3]), tp.fwd(box[0], box[3])]
+    pad = SKEW_WING_PAD_PT
+    tb = (min(c[0] for c in cs) - pad, min(c[1] for c in cs) - pad, max(c[0] for c in cs) + pad, max(c[1] for c in cs) + pad)
+    ev = read_evidence(tp, tb)
+    lines, _sk = dark_lines(tp, tb)
+    faces_x = face_lines(lines, ev, ppi, max(legend_in) + THICK_SNAP_IN)
+    full = [Piece(ax, s, e, a, b, vp=vp) for ax in ("h", "v")
+            for s, e, a, b, lt in bands_legend(faces_x[ax], ppi, legend_in, ev, ax, cavity=True)]
+    full += merge_new(full, heavy_pieces(tp, tb, ppi, legend_in, ev, vp))
+    if STRIP_FACES:
+        full += merge_new(full, strip_pieces(tp, tb, ppi, legend_in, ev, vp))
+    # what only the FILL shows (a face that is the edge of a tan path, not a black line): added where nothing is read yet,
+    # so a pier or a wall already read keeps its own band
+    lines_f = fill_edges(tp, tb, dark_lines(tp, tb, slope=TURN_SLOPE)[0])
+    faces_f = face_lines(lines_f, ev, ppi, max(legend_in) + THICK_SNAP_IN)
+    extra = [Piece(ax, s, e, a, b, vp=vp) for ax in ("h", "v")
+             for s, e, a, b, lt in bands_legend(faces_f[ax], ppi, legend_in, ev, ax, cavity=True)]
+    full += merge_new(full, extra)
+    return phi, join_pieces(full, ev, ppi), tp
+
+
+JOIN_GAP_PT = 3.0
+JOIN_BAND_PT = 1.0
+JOIN_FILL_GAP_IN = 12.0
+
+
+def join_pieces(pieces, ev=None, ppi=1.125):
+    """Pieces of one band (the same two faces, to JOIN_BAND_PT) that touch end to end (to JOIN_GAP_PT) are one piece: a
+    wall whose faces are drawn in tiles reads as a string of short bands, each too short to be a wall on its own. With
+    `ev`, a gap up to JOIN_FILL_GAP_IN wide is bridged too when the wall's own fill runs unbroken across it (a face
+    drawn dashed - the street facade's - leaves its dashes' gaps with one face only); a doorway has no fill."""
+    from lib.plan_walls import Piece
+    out = []
+    for ax in ("h", "v"):
+        todo = sorted((p for p in pieces if p.axis == ax and p.length > 0), key=lambda p: (round(p.c, 0), p.a))
+        for p in todo:
+            for i in range(len(out) - 1, -1, -1):
+                q = out[i]
+                if q.axis != ax or abs(q.s - p.s) > JOIN_BAND_PT or abs(q.e - p.e) > JOIN_BAND_PT:
+                    continue
+                if p.a > q.b + JOIN_FILL_GAP_IN * ppi or p.b < q.a - JOIN_FILL_GAP_IN * ppi:
+                    continue
+                gap = max(p.a - q.b, q.a - p.b)
+                if gap > JOIN_GAP_PT:
+                    if ev is None:
+                        continue
+                    g0, g1 = (q.b, p.a) if p.a > q.b else (p.b, q.a)
+                    rc = (g0, q.s + 0.5, g1, q.e - 0.5) if ax == "h" else (q.s + 0.5, g0, q.e - 0.5, g1)
+                    if float(ev.rect_share_many("bfill", np.array([rc]))[0]) < 0.8:
+                        continue
+                out[i] = Piece(ax, min(q.s, p.s), max(q.e, p.e), min(q.a, p.a), max(q.b, p.b), vp=q.vp)
+                break
+            else:
+                out.append(p)
+    return out
+
+def turned_bands(page, skew, ppi, legend_in, vp):
+    """[{"angle", "quad", "length_pt", "thick_in"}] in the page's own frame - the wing's walls (see turned_pieces), each
+    turned back: its four corners, and the direction its length runs in."""
+    got = turned_pieces(page, skew, ppi, legend_in, vp)
+    if got is None:
+        return []
+    phi, full, tp = got
+    out = []
+    for p in dedupe_pieces(join_pieces(full), ppi):
+        x0, y0, x1, y1 = p.rect()
+        quad = [tp.back(x0, y0), tp.back(x1, y0), tp.back(x1, y1), tp.back(x0, y1)]
+        ang = (-phi) % 180.0 if p.axis == "h" else (90.0 - phi) % 180.0
+        out.append({"angle": round(ang, 2), "quad": quad, "length_pt": p.length, "thick_in": p.t / ppi,
+                    "legend_in": None})
+    return out
+
+
 def strip_pieces(page, bbox, ppi, legend_in, ev, vp):
     """The wall pieces of the strip-faced walls (see STRIP_GREY), read on their own - their faces are never mixed with the
     black stroked faces in one band."""
@@ -440,7 +662,7 @@ def heavy_pieces(page, bbox, ppi, legend_in, ev, vp):
             for s_, e_, a_, b_, lt in bands_legend(faces[ax], ppi, legend_in, ev, ax, cavity=True)]
 
 
-def dark_lines(page, bbox: Optional[Sequence[float]] = None, min_width: float = 0.0):
+def dark_lines(page, bbox: Optional[Sequence[float]] = None, min_width: float = 0.0, slope: float = 0.0):
     """({"h": [(y, x0, x1)], "v": [(x, y0, y1)]}, [(x1, y1, x2, y2)] off-axis):
     every axis-aligned straight segment of a black stroked path, and the middle of every thin grey filled strip."""
     out: Dict[str, List[Tuple[float, float, float]]] = {"h": [], "v": []}
@@ -455,9 +677,10 @@ def dark_lines(page, bbox: Optional[Sequence[float]] = None, min_width: float = 
             (x1, y1), (x2, y2) = it[1], it[2]
             if bbox is not None and not (bbox[0] <= (x1 + x2) / 2 <= bbox[2] and bbox[1] <= (y1 + y2) / 2 <= bbox[3]):
                 continue
-            if abs(x2 - x1) < 0.1 and abs(y2 - y1) > 0:
+            tol = 0.1 + slope * math.hypot(x2 - x1, y2 - y1)
+            if abs(x2 - x1) < tol and abs(y2 - y1) > 0:
                 out["v"].append((x1, min(y1, y2), max(y1, y2)))
-            elif abs(y2 - y1) < 0.1 and abs(x2 - x1) > 0:
+            elif abs(y2 - y1) < tol and abs(x2 - x1) > 0:
                 out["h"].append((y1, min(x1, x2), max(x1, x2)))
             elif math.hypot(x2 - x1, y2 - y1) > 0:
                 skew.append((x1, y1, x2, y2))
@@ -599,7 +822,7 @@ def bands_legend(lines: Sequence[Tuple[float, float, float]], ppi: float, legend
     raw.sort(key=lambda r: (round(r[0], 1), round(r[1], 1), r[2]))
     out: List[List[float]] = []
     for s, e, u, v, lt in raw:
-        if out and abs(out[-1][0] - s) < 0.1 and abs(out[-1][1] - e) < 0.1 and u - out[-1][3] <= 0.1:
+        if out and abs(out[-1][0] - s) < 0.1 and abs(out[-1][1] - e) < 0.1 and abs(u - out[-1][3]) <= 0.1:
             out[-1][3] = v
         else:
             out.append([s, e, u, v, lt])
@@ -1184,7 +1407,14 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             runs[r].append(i)
         walls = []
         if SKEW_WALLS and EXTENDED:
-            walls += skew_walls(sk, ppi, v.title)
+            walls += skew_walls(turned_bands(page, skew, ppi, legend_in, k), ppi, v.title)
+        if EXTENDED:
+            for r in list(runs):
+                if len(runs[r]) == 1 and pieces[runs[r][0]].length < ALONE_STUB_RATIO * pieces[runs[r][0]].t:
+                    out["short_pieces"].append({"axis": pieces[runs[r][0]].axis,
+                                                "rect": [round(z, 1) for z in pieces[runs[r][0]].rect()],
+                                                "length_in": round(pieces[runs[r][0]].length / ppi, 1)})
+                    del runs[r]
         for r in sorted(runs, key=lambda r: (pieces[runs[r][0]].axis, round(pieces[runs[r][0]].c, 1),
                                              min(pieces[i].a for i in runs[r]))):
             for part, types in pw.split_types(runs[r], pieces, joints, tags_on):

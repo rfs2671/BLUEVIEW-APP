@@ -306,5 +306,63 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(out["refusal"], "no wall layer on this sheet")
 
 
+class TurnedWingTests(unittest.TestCase):
+    """A wing drawn off the axes is read by turning the page square and running the ordinary detectors."""
+
+    def test_a_negative_length_band_is_never_made(self):
+        """Two faces drawn a hair apart (100.04 and 100.06) sorted into separate groups, and the merge test
+        `u - end <= 0.1` fired for any u BEFORE the end: a piece with its end before its start, which the stub filter then
+        dropped silently (a 71 pt wall of Baily's 3G)."""
+        bbox = (0.0, 0.0, 400.0, 300.0)
+        ev = _evidence(bbox, [(0, 100, 120, 115)])
+        faces = [(100.04, 60.0, 100.0), (100.06, 0.0, 40.0), (115.0, 0.0, 100.0)]
+        out = U.bands_legend(faces, PPI, [10.0], ev, "h")
+        self.assertTrue(out)
+        for s_, e_, a_, b_, _lt in out:
+            self.assertGreater(b_, a_)
+
+    def test_the_turned_page_puts_a_skewed_line_on_the_axis_and_back(self):
+        th = np.radians(5.25)
+        a = (100.0, 100.0)
+        b = (100.0 + 200 * np.cos(th), 100.0 + 200 * np.sin(th))
+        page = SimpleNamespace(width=500.0, height=500.0, drawings=[
+            {"items": [("l", a, b)], "rect": (a[0], a[1], b[0], b[1]), "colour": (0, 0, 0), "filled": False, "width": 0.4}])
+        tp = U.TurnedPage(page, -5.25, 200.0, 200.0)
+        (x1, y1), (x2, y2) = tp.drawings[0]["items"][0][1:3]
+        self.assertAlmostEqual(y1, y2, places=6)
+        self.assertAlmostEqual(abs(x2 - x1), 200.0, places=6)
+        bx, by = tp.back(x1, y1)
+        self.assertAlmostEqual(bx, a[0], places=6)
+        self.assertAlmostEqual(by, a[1], places=6)
+
+    def test_the_wing_is_the_heaviest_long_off_axis_direction_and_hatch_is_not_one(self):
+        th = np.radians(5.3)
+        long_ = [(0.0, 10.0 * k, 300 * np.cos(th), 10.0 * k + 300 * np.sin(th)) for k in range(5)]
+        hatch = [(0.0, 0.0, 30.0, 30.0)] * 400                    # 45 degrees, short
+        phi, box = U.wing_of(long_ + hatch, PPI)
+        self.assertAlmostEqual(phi, -5.3, places=1)
+        self.assertIsNone(U.wing_of(hatch, PPI))
+
+    def test_tiles_of_one_band_join_and_a_gap_joins_only_where_the_fill_runs_on(self):
+        from lib.plan_walls import Piece
+        bbox = (0.0, 0.0, 400.0, 300.0)
+        a, b = Piece("h", 100.0, 115.0, 0.0, 29.0), Piece("h", 100.0, 115.0, 29.0, 58.0)
+        self.assertEqual(len(U.join_pieces([a, b])), 1)
+        c = Piece("h", 100.0, 115.0, 40.0, 69.0)                  # 12 pt of dashed-face gap, then another tile
+        self.assertEqual(len(U.join_pieces([a, c])), 2)           # no evidence: no bridge
+        filled = _evidence(bbox, [(0, 100, 120, 115)])
+        self.assertEqual(len(U.join_pieces([a, c], filled, PPI)), 1)
+        bare = _evidence(bbox, [(0, 100, 30, 115), (39, 100, 120, 115)])
+        self.assertEqual(len(U.join_pieces([a, c], bare, PPI)), 2)    # a doorway has no fill
+
+    def test_the_edges_of_a_tan_path_are_faces_even_a_hair_off_square(self):
+        tan = {"items": [("l", (0.0, 100.0), (177.0, 100.2)), ("l", (177.0, 100.2), (177.0, 110.0)),
+                         ("l", (177.0, 110.0), (0.0, 110.0)), ("l", (0.0, 110.0), (0.0, 100.0))],
+               "rect": (0.0, 100.0, 177.0, 110.0), "colour": (253, 245, 200), "filled": True, "width": 0.0}
+        out = U.fill_edges(SimpleNamespace(drawings=[tan]), (0.0, 0.0, 400.0, 300.0), {"h": [], "v": []})
+        self.assertEqual(len(out["h"]), 2)
+        self.assertEqual(len(out["v"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
