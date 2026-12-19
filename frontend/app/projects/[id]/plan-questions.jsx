@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator,
+  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, useWindowDimensions,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -9,6 +9,7 @@ import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
 import { SoftPebble } from '../../../src/components/SoftPanel';
 import { PlanButton } from '../../../src/components/PlanUI';
+import TapPicture from '../../../src/components/TapPicture';
 import ZoomPicture from '../../../src/components/ZoomPicture';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import { planToolsAPI } from '../../../src/utils/api';
@@ -20,6 +21,8 @@ import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
+  isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
+  TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
@@ -55,6 +58,7 @@ export default function PlanQuestionsScreen() {
   const [index, setIndex] = useState(0);
   const [image, setImage] = useState({ key: '', uri: '', state: 'idle', width: 0, height: 0 });
   const [saving, setSaving] = useState(false);
+  const [follow, setFollow] = useState(null);       // after a No on a wall question: { id, hash, taps, to }
   const [slab, setSlab] = useState({ key: '', uri: '', state: 'idle', option: '' });   // a deck question: the drawing of one choice
   const [note, setNote] = useState('');
   const seq = useRef(0);
@@ -64,7 +68,9 @@ export default function PlanQuestionsScreen() {
       const spot = await planToolsAPI.spotQuestions(projectId);
       let deck = null;
       try { deck = await planToolsAPI.deckQuestions(projectId); } catch (e) { deck = null; }
-      const d = mergeDeck(spot, deck);
+      let walls = null;
+      try { walls = await planToolsAPI.wallQuestions(projectId); } catch (e) { walls = null; }
+      const d = mergeWalls(mergeDeck(spot, deck), walls);
       setData(d);
       setLoadState('ok');
       return d;
@@ -91,6 +97,10 @@ export default function PlanQuestionsScreen() {
 
   const questions = (data && data.questions) || [];
   const q = questions[index] || null;
+  const scrollRef = useRef(null);
+  const win = useWindowDimensions();
+  // a new question starts at the top: the picture first (the buttons are far below it, so the page was left scrolled down)
+  useEffect(() => { if (scrollRef.current && scrollRef.current.scrollTo) scrollRef.current.scrollTo({ y: 0, animated: false }); }, [q && q.id]);
 
   // Start at the first question nobody has answered, once per list.
   const startedFor = useRef('');
@@ -110,8 +120,9 @@ export default function PlanQuestionsScreen() {
     const n = (seq.current += 1);
     setImage({ key, uri: '', state: 'loading', width: 0, height: 0 });
     setSlab({ key: '', uri: '', state: 'idle', option: '' });
-    const fetchPic = isDeckQuestion(q) ? planToolsAPI.deckCrop(projectId, q.id, 'wall', 0)
-      : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
+    const fetchPic = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id)
+      : isDeckQuestion(q) ? planToolsAPI.deckCrop(projectId, q.id, 'wall', 0)
+        : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
     fetchPic
       .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
       .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
@@ -124,13 +135,20 @@ export default function PlanQuestionsScreen() {
     setSaving(true);
     setNote('');
     try {
-      const res = isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
-        : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
+      const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
+        : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
+          : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
       const picked = choice;
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
+      if (isWallQuestion(q) && value === 'no') {
+        // The No is saved. One optional follow-up before moving on: where is a wall missing?
+        setData((d) => ({ ...d, questions: next }));
+        setFollow({ id: q.id, hash: q.geometry_hash, taps: [], to });
+        return;
+      }
       if (to < 0) {
         // The batch is finished: ask the server for what comes next (or "all done").
         startedFor.current = '';
@@ -147,6 +165,26 @@ export default function PlanQuestionsScreen() {
       setSaving(false);
     }
   }, [q, saving, questions, index, projectId, load]);
+
+  // After a No: send the places tapped (optional), then go on to the next question.
+  const finishFollow = useCallback(async (send) => {
+    const f = follow;
+    if (!f || saving) return;
+    setSaving(true);
+    setNote('');
+    try {
+      if (send && f.taps.length) await planToolsAPI.wallAnswer(projectId, f.id, 'no', f.hash, f.taps);
+    } catch (e) {
+      // the places are a bonus: the No itself is already saved. Say so and go on.
+      setNote('The places were not saved. Your No is saved.');
+    }
+    try {
+      setFollow(null);
+      if (f.to < 0) { startedFor.current = ''; await load(); setIndex(0); } else { setIndex(f.to); }
+    } finally {
+      setSaving(false);
+    }
+  }, [follow, saving, projectId, load]);
 
   const showSlab = useCallback(async (optIndex, optId, k) => {
     const n = (seq.current += 1);
@@ -171,12 +209,12 @@ export default function PlanQuestionsScreen() {
       <HeaderBrand />
     </View>
   );
-  const pageWidth = { maxWidth: isDesktop ? 980 : 640, alignSelf: 'center', width: '100%' };
+  const pageWidth = { maxWidth: isDesktop ? 1180 : 640, alignSelf: 'center', width: '100%' };
   const wrap = (children) => (
     <AnimatedBackground>
       <SafeAreaView style={styles.flex} edges={['top']}>
         {header}
-        <ScrollView contentContainerStyle={styles.body}><View style={pageWidth}>{children}</View></ScrollView>
+        <ScrollView ref={scrollRef} contentContainerStyle={styles.body}><View style={pageWidth}>{children}</View></ScrollView>
       </SafeAreaView>
     </AnimatedBackground>
   );
@@ -237,26 +275,37 @@ export default function PlanQuestionsScreen() {
   // ── ONE QUESTION ───────────────────────────────────────────────────────────
   const unsure = unsureCount(questions);
   const deck = isDeckQuestion(q);
+  const wall = isWallQuestion(q);
+  const others = questions.filter((x) => !isWallQuestion(x));     // the wall questions count on their own ("12 of 64 answered")
   const sameAs = deck ? (sameAsFor(questions, index) || q.same_as) : null;
-  return wrap(
-    <View>
-      <Text style={[styles.step, text]}>{progressWords(index, questions.length)}</Text>
-      <Bar share={progressShare(questions)} colors={colors} />
+  const side = wall && isDesktop;       // a wall question on a laptop: the picture beside the question, both on the first screen
+  const picHeight = wall ? Math.round(win.height * (side ? 0.78 : 0.5)) : undefined;
+  const picture = (
       <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
-        <ZoomPicture
+        <ZoomPicture maxHeight={picHeight}
           uri={image.key === `${q.group_id}/${q.spot_id}` ? image.uri : ''}
           state={image.key === `${q.group_id}/${q.spot_id}` ? image.state : 'loading'}
           width={image.width} height={image.height}
           startZoom={isFloorQuestion(q) ? 2 : 1}
           bigName={isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger'}
-          label={deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.' : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`}
+          label={wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.` : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.' : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`}
         />
-      </GlassCard>
+      </GlassCard>);
+  const asking = (
+    <View>
       <Text style={[styles.question, text]}>{q.question}</Text>
       <Text style={[styles.where, sub]}>{q.where}</Text>
       {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
       <Text style={[styles.body2, sub]}>{q.help}</Text>
-      {deck ? (
+      {wall ? (
+        <View style={styles.buttons}>
+          <PlanButton big variant="primary" title={q.buttons.yes} busy={saving} onPress={() => answer('yes')} />
+          <PlanButton big title={q.buttons.no} disabled={saving} onPress={() => answer('no')} />
+          <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />
+          {q.answer ? <Text style={[styles.small, sub]}>{WALL_ANSWER_NOTES[q.answer]}{q.provenance ? ` (${q.provenance})` : ''}</Text> : null}
+          {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
+        </View>
+      ) : deck ? (
         <View style={styles.buttons}>
           {q.types ? <Text style={[styles.small, sub]}>Walls this is about: {q.types}.{q.layers ? ` Board: ${q.layers}.` : ''}</Text> : null}
           {sameAs ? (
@@ -298,6 +347,44 @@ export default function PlanQuestionsScreen() {
         <PlanButton variant="plain" title="Go back one question" disabled={saving} onPress={() => setIndex(index - 1)} />
       ) : null}
     </View>);
+  if (wall && follow && follow.id === q.id && image.state === 'ok') {
+    const tapping = (
+      <View>
+        <Text style={[styles.question, text]}>{TAP_TITLE}</Text>
+        <Text style={[styles.body2, sub]}>{TAP_HELP}</Text>
+        <Text style={[styles.where, sub]}>{tapWords(follow.taps.length)}</Text>
+        <View style={styles.buttons}>
+          <PlanButton big variant="primary" title={follow.taps.length ? 'Send these places and go on' : 'Go on'} busy={saving}
+                      onPress={() => finishFollow(true)} />
+          <PlanButton big variant="plain" title="Skip" disabled={saving} onPress={() => finishFollow(false)} />
+        </View>
+        {note ? <Text style={[styles.body2, { color: colors.status.error }]}>{note}</Text> : null}
+      </View>);
+    const tapPic = (
+      <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
+        <TapPicture uri={image.uri} width={image.width} height={image.height} taps={follow.taps} maxHeight={picHeight}
+          label="The drawing. Tap on a wall the blue lines miss."
+          onTap={(t) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t) } : f))} />
+      </GlassCard>);
+    return wrap(
+      <View>
+        <Text style={[styles.step, text]}>No. Thank you.</Text>
+        {side ? (
+          <View style={styles.sideBySide}><View style={styles.sidePic}>{tapPic}</View><View style={styles.sideAsk}>{tapping}</View></View>
+        ) : (<View>{tapPic}{tapping}</View>)}
+      </View>);
+  }
+  return wrap(
+    <View>
+      <Text style={[styles.step, text]}>{wall ? wallProgressWords(questions) : progressWords(index, others.length)}</Text>
+      <Bar share={wall ? wallProgressShare(questions) : progressShare(others)} colors={colors} />
+      {side ? (
+        <View style={styles.sideBySide}>
+          <View style={styles.sidePic}>{picture}</View>
+          <View style={styles.sideAsk}>{asking}</View>
+        </View>
+      ) : (<View>{picture}{asking}</View>)}
+    </View>);
 }
 
 const styles = StyleSheet.create({
@@ -312,6 +399,9 @@ const styles = StyleSheet.create({
   cardGap: { marginBottom: spacing.md },
   pad: { padding: spacing.lg, gap: spacing.md },
   picCard: { padding: spacing.sm },
+  sideBySide: { flexDirection: 'row', gap: spacing.lg, alignItems: 'flex-start' },
+  sidePic: { flex: 1.25 },
+  sideAsk: { flex: 1 },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   h1: { fontSize: 28, lineHeight: 34, fontWeight: '800', letterSpacing: -0.4 },
   step: { fontSize: 20, lineHeight: 26, fontWeight: '700', marginBottom: spacing.xs },

@@ -102,6 +102,44 @@ export function sameAsFor(questions, index) {
 
 export const isFloorQuestion = (q) => !!q && q.kind === 'complete';
 
+// ── the wall questions (backend lib/plan_wall_confirm.py): "Do the blue lines cover every wall inside apartment 3M?" ──
+export const isWallQuestion = (q) => !!q && q.kind === 'wall_confirm';
+
+/** The list with the wall questions (biggest first, as the server sent them) after it. The earlier questions keep their
+ * own "Question 1 of 5": the walls count on their own ("12 of 64 answered"). A wall list that failed or is empty
+ * changes nothing. */
+export function mergeWalls(spot, walls) {
+  const w = walls && Array.isArray(walls.questions) ? walls.questions : [];
+  if (!w.length) return spot;
+  const base = spot || { state: 'none', questions: [], summary: {} };
+  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
+  return { ...base, state, questions: [...(base.questions || []), ...w] };
+}
+
+/** How many of the wall questions have an answer (yes, no or not sure), out of all of them. */
+export function wallCounts(questions) {
+  const w = (Array.isArray(questions) ? questions : []).filter(isWallQuestion);
+  return { answered: w.filter((q) => q.answer === 'yes' || q.answer === 'no' || q.answer === 'not_sure').length, total: w.length };
+}
+
+/** "12 of 64 answered" - plain, for the wall questions only. */
+export function wallProgressWords(questions) {
+  const c = wallCounts(questions);
+  return c.total ? `${c.answered} of ${c.total} answered` : '';
+}
+
+export function wallProgressShare(questions) {
+  const c = wallCounts(questions);
+  return c.total ? c.answered / c.total : 0;
+}
+
+/** What a button leaves behind, said in plain words under it, so nobody wonders what "No" does. */
+export const WALL_ANSWER_NOTES = {
+  yes: 'Yes: these walls are counted as confirmed by you.',
+  no: 'No: these walls are not counted. The takeoff says a person said walls are missing.',
+  not_sure: 'Not sure: these walls are not counted. The takeoff says they are not confirmed.',
+};
+
 /** Zoom steps for the big picture: times the width of the screen. */
 export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4];
 export const zoomWidth = (viewWidth, zoom) => Math.round((Number(viewWidth) || 0) * (Number(zoom) || 1));
@@ -157,4 +195,50 @@ export function failWords(error) {
   if (status === 409) return 'This question is no longer open. The drawings may have changed. Going back to the list.';
   if (status === 403) return 'Only a company admin or a project manager can answer these questions.';
   return 'The answer was not saved. Check the internet and tap the button again.';
+}
+
+// ── "Tap where a wall is missing": the optional follow-up after a No on a wall question ──────────────────────────────────
+// A tap is stored as a fraction (0 to 1) of the picture's width and height, from its top left. It counts nothing: it tells
+// us where the tracing fails (backend lib/plan_wall_confirm.make_answer, `missing_taps`).
+export const MAX_TAPS = 24;
+export const TAP_TITLE = 'Tap where a wall is missing';
+export const TAP_HELP = 'Tap the picture on each wall the blue lines miss. This is optional: you can skip it. '
+  + 'It does not change any count; it only tells us where the app missed a wall.';
+
+/** Where a picture of `ratio` (width / height) sits inside a box of boxW x boxH when it is shown whole (resizeMode contain). */
+export function pictureRect(boxW, boxH, ratio) {
+  const W = Number(boxW) || 0, H = Number(boxH) || 0, r = Number(ratio) > 0 ? Number(ratio) : 1;
+  if (!(W > 0 && H > 0)) return { x: 0, y: 0, w: 0, h: 0 };
+  const w = Math.min(W, H * r), h = w / r;
+  return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+}
+
+/** A press at (px, py) in the box -> the fraction of the picture, or null when the press landed beside the picture. */
+export function tapFraction(px, py, boxW, boxH, ratio) {
+  const r = pictureRect(boxW, boxH, ratio);
+  if (!(r.w > 0 && r.h > 0)) return null;
+  const fx = (px - r.x) / r.w, fy = (py - r.y) / r.h;
+  if (!(fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1)) return null;
+  return { x: Math.round(fx * 10000) / 10000, y: Math.round(fy * 10000) / 10000 };
+}
+
+/** The box position of a stored fraction (for drawing the marker). */
+export function tapPosition(tap, boxW, boxH, ratio) {
+  const r = pictureRect(boxW, boxH, ratio);
+  return { left: r.x + tap.x * r.w, top: r.y + tap.y * r.h };
+}
+
+/** Add a tap (at most MAX_TAPS). A press on or very near an existing marker removes it instead, so a wrong tap is undone
+ *  by tapping it again. `near` is a fraction of the picture width. */
+export function toggleTap(taps, tap, near = 0.03) {
+  const list = Array.isArray(taps) ? taps : [];
+  if (!tap) return list;
+  const i = list.findIndex((t) => Math.hypot(t.x - tap.x, t.y - tap.y) <= near);
+  if (i >= 0) return list.filter((_, j) => j !== i);
+  return list.length >= MAX_TAPS ? list : [...list, tap];
+}
+
+export function tapWords(n) {
+  if (!n) return 'No places marked yet.';
+  return `${n} place${n === 1 ? '' : 's'} marked. Tap a marker to take it away.`;
 }

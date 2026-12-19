@@ -560,6 +560,13 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                            "short_pieces": [], "refused_viewports": [], "off_viewport_pt": 0.0}
     lines = wall_lines(page)
     if not lines["h"] and not lines["v"]:
+        # a drawing printed WITHOUT layers (Baily, Legion) has none to read: its walls are
+        # read from what it draws (plan_walls_unlayered). A page that has layers - and no
+        # wall layer - is still refused here, exactly as before.
+        from lib import plan_walls_unlayered as _ul
+        if _ul.is_unlayered(page):
+            return _ul.floor_walls(page, scale_sheet=scale_sheet, space=space,
+                                   widest_door_in=widest_door_in, legend_thickest_in=legend_thickest_in)
         out["refusal"] = "no wall layer on this sheet"
         return out
     if legend_thickest_in is None:
@@ -919,8 +926,28 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        thick_in=w["thick_in"], axis=w["axis"],
                        rect=[min(xs), min(ys), max(xs), max(ys)], pieces=w["pieces"],
                        tags=w["tags"], apartments=w.get("apartments"),
+                       **({"quads": w["quads"], "skew_deg": w["skew_deg"]} if w.get("quads") else {}),
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),
-                       why=w.get("why") or ""))
+                       why=w.get("why") or "",
+                       **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),
+                           "measured_type": w.get("measured_type"), "type_note": w.get("type_note")}
+                          if result.get("source") else {})))
+    for o in result.get("oracle") or []:
+        # layerless drawings only: what the room-area oracle found on this drawing
+        rs = [x for x in o.get("rooms") or [] if x.get("oracle")]
+        by = Counter(x["status"] for x in rs)
+        out.append(row("oracle_proof", "proof", viewport=o.get("viewport"), oracle_rooms=len(rs),
+                       matched=by.get("matched", 0), shared=by.get("shared", 0),
+                       disagrees=by.get("disagrees", 0), open=by.get("open", 0) + by.get("off_plan", 0),
+                       tolerance_pct=2.0, dimension_strings=(o.get("dimensions") or {}).get("strings"),
+                       dimension_strings_agreeing=(o.get("dimensions") or {}).get("agree"),
+                       apartments=o.get("apartments") or [],
+                       # where each printed room's label stands: a wall belongs to the apartment of the room it bounds
+                       room_marks=[{"name": x["name"], "x": x["at"][0], "y": x["at"][1]}
+                                   for x in (o.get("rooms") or []) if x.get("at")],
+                       why=(f"{by.get('matched', 0)} of {len(rs)} rooms printed twice on the sheet close and "
+                            "match their printed area within 2%; a wall length is kept only beside such a room, or where a "
+                            "chain of printed dimensions that agree with the drawing spans it end to end")))
     refused = result.get("refused_viewports") or []
     in_refused: Dict[int, List[str]] = defaultdict(list)
     for u in result.get("unattached") or []:

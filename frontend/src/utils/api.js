@@ -2192,6 +2192,26 @@ export const planToolsAPI = {
       `/api/projects/${projectId}/deck-height-questions/${id}/answer`, sameAs ? { choice, same_as: sameAs } : { choice });
     return response.data;
   },
+  // DO THE BLUE LINES COVER EVERY WALL? (backend lib/plan_wall_confirm.py): one question per apartment per drawing, and one
+  // for the corridor and core. { state, questions: [{ kind: 'wall_confirm', geometry_hash, buttons }], summary: { answered, questions } }
+  wallQuestions: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/wall-questions`);
+    return response.data;
+  },
+  wallCrop: async (projectId, id) => {
+    const response = await apiClient.get(
+      `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/crop`, { timeout: 60000 });
+    return response.data;
+  },
+  // answer: 'yes' | 'no' | 'not_sure'; geometryHash: the hash of the walls the picture showed (a stale one is a 409)
+  // missingTaps (only after a No, optional): [{ x, y }] as fractions of the picture, where a wall is missing. Counts nothing.
+  wallAnswer: async (projectId, id, answer, geometryHash, missingTaps) => {
+    const body = { answer, geometry_hash: geometryHash };
+    if (answer === 'no' && Array.isArray(missingTaps) && missingTaps.length) body.missing_taps = missingTaps;
+    const response = await apiClient.post(
+      `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/answer`, body);
+    return response.data;
+  },
   // WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (backend lib/plan_disagree.py).
   // { state: not_read | unread | found | none | nothing_to_compare, count, compared, findings: [{ key, kind, sentence, places }] }
   drawingDisagreements: async (projectId) => {
