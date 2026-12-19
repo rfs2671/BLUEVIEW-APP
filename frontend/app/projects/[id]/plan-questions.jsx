@@ -57,6 +57,7 @@ export default function PlanQuestionsScreen() {
   const [loadState, setLoadState] = useState('loading');
   const [index, setIndex] = useState(0);
   const [image, setImage] = useState({ key: '', uri: '', state: 'idle', width: 0, height: 0 });
+  const [askH, setAskH] = useState(190);       // measured height of a wall question's heading + place (phones)
   const [saving, setSaving] = useState(false);
   const [follow, setFollow] = useState(null);       // after a No on a wall question: { id, hash, taps, to }
   const [slab, setSlab] = useState({ key: '', uri: '', state: 'idle', option: '' });   // a deck question: the drawing of one choice
@@ -279,7 +280,14 @@ export default function PlanQuestionsScreen() {
   const others = questions.filter((x) => !isWallQuestion(x));     // the wall questions count on their own ("12 of 64 answered")
   const sameAs = deck ? (sameAsFor(questions, index) || q.same_as) : null;
   const side = wall && isDesktop;       // a wall question on a laptop: the picture beside the question, both on the first screen
-  const picHeight = wall ? Math.round(win.height * (side ? 0.78 : 0.5)) : undefined;
+  // A wall question on a phone (under 768 px): the picture, the question AND the Yes button all on the first screen.
+  // The picture takes what is left under the page top and the measured heading, never less than 30% of the screen.
+  const phoneWall = wall && !isDesktop && win.width < 768;
+  const PHONE_TOP_PT = 266;             // page top, progress bar, the picture card's padding + "Make the picture bigger", gaps
+  const PHONE_YES_PT = 72;              // the Yes button and its gap
+  const picHeight = !wall ? undefined
+    : phoneWall ? Math.round(Math.max(win.height * 0.3, Math.min(win.height * 0.5, win.height - PHONE_TOP_PT - askH - PHONE_YES_PT)))
+    : Math.round(win.height * (side ? 0.78 : 0.5));
   const picture = (
       <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
         <ZoomPicture maxHeight={picHeight}
@@ -293,15 +301,18 @@ export default function PlanQuestionsScreen() {
       </GlassCard>);
   const asking = (
     <View>
-      <Text style={[styles.question, text]}>{q.question}</Text>
-      <Text style={[styles.where, sub]}>{q.where}</Text>
-      {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
-      <Text style={[styles.body2, sub]}>{q.help}</Text>
+      <View onLayout={phoneWall ? (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - askH) > 2) setAskH(h); } : undefined}>
+        <Text style={[styles.question, text]}>{q.question}</Text>
+        <Text style={[styles.where, sub]}>{q.where}</Text>
+        {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
+      </View>
+      {phoneWall ? null : <Text style={[styles.body2, sub]}>{q.help}</Text>}
       {wall ? (
         <View style={styles.buttons}>
           <PlanButton big variant="primary" title={q.buttons.yes} busy={saving} onPress={() => answer('yes')} />
           <PlanButton big title={q.buttons.no} disabled={saving} onPress={() => answer('no')} />
           <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />
+          {phoneWall ? <Text style={[styles.body2, sub]}>{q.help}</Text> : null}
           {q.answer ? <Text style={[styles.small, sub]}>{WALL_ANSWER_NOTES[q.answer]}{q.provenance ? ` (${q.provenance})` : ''}</Text> : null}
           {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
         </View>
