@@ -644,7 +644,12 @@ function apiHandler(req, res) {
   else if (/\/spot-questions(\?|$)/.test(url)) body = PLAN_TOOLS.spot_questions;
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings' own heights.
   // DO THE BLUE LINES COVER EVERY WALL (backend lib/plan_wall_confirm.py): one question per apartment, its picture, an answer.
-  else if (/\/wall-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625, geometry_hash: 'abc123' };
+  // (local look only: SMOKE_WALL_IMAGE=<a png> shows a real picture of an apartment instead of the stub)
+  else if (/\/wall-questions\/[^/]+\/crop(\?|$)/.test(url)) {
+    body = process.env.SMOKE_WALL_IMAGE
+      ? { image: 'data:image/png;base64,' + fs.readFileSync(process.env.SMOKE_WALL_IMAGE).toString('base64'), width: 1093, height: 1162, geometry_hash: 'abc123' }
+      : { image: SPOT_PNG, width: 900, height: 625, geometry_hash: 'abc123' };
+  }
   else if (/\/wall-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'w1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 18, 2026', reason: '' };
   else if (/\/wall-questions(\?|$)/.test(url)) body = PLAN_TOOLS.wall_questions;
   else if (/\/deck-height-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
