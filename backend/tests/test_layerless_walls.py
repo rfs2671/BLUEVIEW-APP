@@ -108,6 +108,17 @@ class CavityWallTests(unittest.TestCase):
         self.assertEqual(len(rects), 2)
         self.assertEqual({tuple(round(v, 1) for v in r) for r in rects}, {(50.0, 101.0, 250.0, 102.5), (50.0, 109.5, 250.0, 111.0)})
 
+    def test_one_wall_read_twice_is_counted_once(self):
+        """Two faces of one 8 inch wall 1.5 inch apart were two pieces and 12 ft of wall counted twice (p16 of Baily)."""
+        from lib.plan_walls import Piece
+        a, b = Piece("h", 726.0, 735.0, 1770.0, 1932.0), Piece("h", 728.0, 737.0, 1770.0, 1932.0)
+        out = U.dedupe_pieces([a, b])
+        self.assertEqual(len(out), 1)
+        self.assertEqual(round(out[0].b - out[0].a), 162)
+        # two REAL walls with a gap between them (a chase) stay two
+        c, d = Piece("h", 727.0, 738.0, 1000.0, 1100.0), Piece("h", 741.0, 752.0, 1000.0, 1100.0)
+        self.assertEqual(len(U.dedupe_pieces([c, d])), 2)
+
     def test_what_is_already_read_is_not_read_twice(self):
         from lib.plan_walls import Piece
         have = [Piece("h", 100.0, 111.25, 50.0, 150.0)]

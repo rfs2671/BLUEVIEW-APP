@@ -333,6 +333,20 @@ def merge_new(have: List[Any], cands: Sequence[Any]) -> List[Any]:
     return out
 
 
+#: a piece shorter than this many thicknesses is a stub (a jamb's return, a column), not a wall run
+STUB_RATIO = 1.3
+
+
+def dedupe_pieces(pieces: Sequence[Any]) -> List[Any]:
+    """Every wall once. The base reading and the extended readings can both draw the same wall (a leaf and a face, two
+    faces of one 8 inch wall 1.5 inch apart): longest first, each piece keeps only the stretches no kept piece of the same
+    wall (merge_new's test) already covers."""
+    out: List[Any] = []
+    for p in sorted(pieces, key=lambda p: -(p.b - p.a)):
+        out += merge_new(out, [p])
+    return out
+
+
 def strip_pieces(page, bbox, ppi, legend_in, ev, vp):
     """The wall pieces of the strip-faced walls (see STRIP_GREY), read on their own - their faces are never mixed with the
     black stroked faces in one band."""
@@ -1059,10 +1073,14 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                           occluders=_occluders(page, boxes, bbox))
         openings = [((a0, c0 - t / 2, a1, c1 + t / 2) if ax == "h" else (c0 - t / 2, a0, c1 + t / 2, a1))
                     for ax, a0, a1, c0, c1, t in br]
-        pieces = full
+        # (the rooms above were closed by the base pieces; from here on, the walls that are COUNTED)
+        pieces = dedupe_pieces(full) if EXTENDED else full
         faces = {ax: list(faces[ax]) + list(faces_x[ax]) for ax in ("h", "v")} if EXTENDED else faces
-        short = [p for p in pieces if p.length < p.t]
-        pieces = [p for p in pieces if p.length >= p.t]
+        # a stub about as long as it is thick (a door jamb's return, a column, a post) is not a wall run: it joins the
+        # run it stands in, or is reported as a short piece, and carries no length of its own
+        stub = STUB_RATIO if EXTENDED else 1.0
+        short = [p for p in pieces if p.length < stub * p.t]
+        pieces = [p for p in pieces if p.length >= stub * p.t]
         for p in pieces:
             p.jamb = False
         run_of, joints = pw.join_runs(pieces, ppi, openings, faces, max(legend_in) + pw.THICK_MARGIN_IN,

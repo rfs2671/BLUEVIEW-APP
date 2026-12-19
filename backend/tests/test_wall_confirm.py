@@ -218,7 +218,7 @@ class AWallBelongsToTheApartmentOfTheRoomItBounds(unittest.TestCase):
     def rows(self, room_name):
         rows = [F.oracle(15, [(["2A"], 100, 100), (["2B"], 100, 330)]),
                 F.wall(15, 80, 250, status="unproven", lf=10.0, measured="P1A", w=40)]         # y 250: 150 from 2A, 80 from 2B
-        rows[0]["payload"]["room_marks"] = [{"name": room_name, "x": 100, "y": 195}]            # a room label 2A owns (95 from it, 135 from 2B), 55 above the wall
+        rows[0]["payload"]["room_marks"] = [{"name": room_name, "x": 100, "y": 195}, {"name": "BEDROOM #1", "x": 100, "y": 290}]            # a room label 2A owns (95 from it, 135 from 2B), 55 above the wall
         return rows
 
     def test_a_bathroom_label_beside_the_wall_makes_it_both_apartments_walls(self):
@@ -228,13 +228,28 @@ class AWallBelongsToTheApartmentOfTheRoomItBounds(unittest.TestCase):
         self.assertEqual({pc["n_units"] for u in q["units"] for pc in u["pieces"]}, {2})
 
     def test_a_corridor_or_stair_label_does_not(self):
-        for name in ("CORRIDOR", "STAIRS", "REFUSE ROOM", "12.52 SF", ""):
+        for name in ("12.52 SF", ""):                       # not a room of an apartment, not a common room: nearest name only
             q = wc.questions(self.rows(name), {})
             self.assertEqual([u["name"] for u in q["units"] if u["kind"] == "apartment"], ["2B"], name)
 
+    def test_a_wall_that_bounds_only_a_stair_or_corridor_is_the_cores(self):
+        rows = self.rows("BATHROOM")
+        rows[0]["payload"]["room_marks"] = [{"name": "STAIRS", "x": 100, "y": 195}]
+        q = wc.questions(rows, {})
+        self.assertEqual([u["name"] for u in q["units"]], ["core"])                 # not even 2B's: the stair's wall
+        # ...but a wall that ALSO bounds a bathroom of the apartment is the apartment's
+        rows[0]["payload"]["room_marks"] = [{"name": "STAIRS", "x": 100, "y": 195}, {"name": "BATHROOM", "x": 100, "y": 200}]
+        self.assertIn("2A", [u["name"] for u in wc.questions(rows, {})["units"]])
+
+    def test_a_wall_far_from_every_room_of_its_apartment_is_the_cores(self):
+        """An elevator shaft's wall: the nearest name is 2B's, but no room 2B prints is within 130 pt of it."""
+        rows = self.rows("BATHROOM")
+        rows[0]["payload"]["room_marks"] = [{"name": "BEDROOM #1", "x": 100, "y": 500}]
+        self.assertEqual([u["name"] for u in wc.questions(rows, {})["units"]], ["core"])
+
     def test_a_room_too_far_from_the_wall_does_not(self):
         rows = self.rows("BATHROOM")
-        rows[0]["payload"]["room_marks"] = [{"name": "BATHROOM", "x": 100, "y": 100}]
+        rows[0]["payload"]["room_marks"] = [{"name": "BATHROOM", "x": 100, "y": 100}, {"name": "BEDROOM #1", "x": 100, "y": 290}]
         q = wc.questions(rows, {})
         self.assertEqual([u["name"] for u in q["units"] if u["kind"] == "apartment"], ["2B"])
 

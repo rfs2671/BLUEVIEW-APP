@@ -153,6 +153,16 @@ ROOM_REACH_PT = 75.0
 APARTMENT_ROOM = re.compile(r"BED\s*ROOM|BATH|LIVING|KITCHEN|DINING|CLOSET|STUDIO|FOYER|ENTRY|HALL\b|PANTRY|LAUNDRY|W/?D\b", re.I)
 
 
+#: a printed room that is NOT part of an apartment: the walls that bound it are the core's (the building's), not an
+#: apartment's, unless they also bound one of the apartment's own rooms
+COMMON_ROOM = re.compile(r"STAIR|ELEV|SHAFT|CORRIDOR|LOBBY|REFUSE|TRASH|BICYCLE|BIKE|MECH|ELECTRIC|METER|VESTIBULE|VEST\b", re.I)
+COMMON_REACH_PT = 110.0
+#: a wall the nearest-name rule gives an apartment must also stand this near one of THAT apartment's own printed rooms
+#: (when the drawing prints any): an elevator shaft's wall or a mechanical chase 150 pt from every room of the apartment
+#: whose name is nearest is the building's
+SUPPORT_REACH_PT = 130.0
+
+
 def _near_rect(px: float, py: float, r: Sequence[float]) -> float:
     return math.hypot(max(r[0] - px, 0.0, px - r[2]), max(r[1] - py, 0.0, py - r[3]))
 
@@ -186,6 +196,8 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
                             "pieces": [], "x": a["x"], "y": a["y"], "floors": _floors_of(a.get("names") or [a["name"]])}
     rows_by_id: Dict[str, Dict[str, Any]] = {}
     room_owner: List[Tuple[float, float, str]] = []
+    common: List[Tuple[float, float]] = [(float(r["x"]), float(r["y"])) for r in (d.get("rooms") or [])
+                                         if COMMON_ROOM.search(str(r.get("name") or "")) and not APARTMENT_ROOM.search(str(r.get("name") or ""))]
     for r in d.get("rooms") or []:
         if apts and APARTMENT_ROOM.search(str(r.get("name") or "")):
             rx, ry = float(r["x"]), float(r["y"])
@@ -202,9 +214,17 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
                 if ds[0][0] <= APARTMENT_REACH_PT:
                     lim = min(APARTMENT_REACH_PT, max(ds[0][0] * SHARE_RATIO, ds[0][0] + SHARE_MARGIN_PT))
                     names = [n for dist, n in ds if dist <= lim]
-                    for rx, ry, n in room_owner:
-                        if n not in names and _near_rect(rx, ry, pc["rect"]) <= ROOM_REACH_PT:
-                            names.append(n)
+                    if room_owner:
+                        names = [n for n in names if any(on == n and _near_rect(rx, ry, pc["rect"]) <= SUPPORT_REACH_PT
+                                                        for rx, ry, on in room_owner)]
+                    own = [n for rx, ry, n in room_owner if _near_rect(rx, ry, pc["rect"]) <= ROOM_REACH_PT]
+                    if not own and any(_near_rect(cx_, cy_, pc["rect"]) <= COMMON_REACH_PT for cx_, cy_ in common):
+                        core["pieces"].append(pc)          # bounds a stair, a shaft, a corridor and no room of an apartment
+                        continue
+                    names += [n for n in own if n not in names]
+                    if not names:
+                        core["pieces"].append(pc)          # no room of the apartment near it: the building's
+                        continue
                     pc["n_units"] = len(names)
                     for n in names:
                         units[n]["pieces"].append(pc)
