@@ -970,6 +970,7 @@ def window_labels(boxes: Sequence[tuple]) -> List[Tuple[float, float, float, str
 LOOK_FT = 3.0
 LOOK_SAMPLES = (0.2, 0.5, 0.8)
 LOOK_REACH_PT = 400.0
+LOOK_RIM_PT = 3.0
 
 
 def piece_looks(rect, axis, occ, marks, ppi):
@@ -998,6 +999,9 @@ def piece_looks(rect, axis, occ, marks, ppi):
                     hit = True
                     break
                 if occ.a[r, cc]:
+                    if d <= LOOK_RIM_PT:               # the wall's own rim (the raster rounds a cell or two out)
+                        d += 1.0
+                        continue
                     hit = True
                     break
                 if free_at is None and d >= 2.0:
