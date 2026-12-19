@@ -842,6 +842,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.getByText('No, some are missing or wrong', { exact: true }).first().click();
           await page.waitForFunction(() => (document.body.innerText || '').includes('Tap where a wall is missing'), null, { timeout: 8000 }).catch(() => null);
           const tt = await page.evaluate(() => document.body.innerText || '');
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-tap-${theme}.png`), fullPage: false });
+          }
           for (const w of ['Tap where a wall is missing', 'optional', 'No places marked yet.', 'Skip']) {
             if (!tt.includes(w)) errors.push(`the follow-up after No did not show: ${w}`);
           }
