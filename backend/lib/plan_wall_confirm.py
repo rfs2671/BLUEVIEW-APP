@@ -150,12 +150,12 @@ SHARE_MARGIN_PT = 30.0
 #: bathroom's however far the tag is. A room belongs to the apartment whose name is nearest the room's label.
 ROOM_REACH_PT = 75.0
 #: only an apartment's own rooms count: not a stair, a corridor, a refuse room or an elevator (their walls are the core's)
-APARTMENT_ROOM = re.compile(r"BED\s*ROOM|BATH|LIVING|KITCHEN|DINING|CLOSET|STUDIO|FOYER|ENTRY|HALL\b|PANTRY|LAUNDRY|W/?D\b", re.I)
+APARTMENT_ROOM = re.compile(r"BED\s*ROOM|BATH|LIVING|KITCHEN|DINING|CLOSET|STUDIO|FOYER|ENTRY|HALL\b|PANTRY|LAUNDRY(?!\s*ROOM)|W/?D\b", re.I)
 
 
 #: a printed room that is NOT part of an apartment: the walls that bound it are the core's (the building's), not an
 #: apartment's, unless they also bound one of the apartment's own rooms
-COMMON_ROOM = re.compile(r"STAIR|ELEV|SHAFT|CORRIDOR|LOBBY|REFUSE|TRASH|BICYCLE|BIKE|MECH|ELECTRIC|METER|VESTIBULE|VEST\b", re.I)
+COMMON_ROOM = re.compile(r"STAIR|ELEV|SHAFT|CORRIDOR|LOBBY|REFUSE|TRASH|BICYCLE|BIKE|LAUNDRY\s*ROOM|MECH|ELECTRIC|METER|VESTIBULE|VEST\b", re.I)
 COMMON_REACH_PT = 110.0
 #: a SHAFT-like room (elevator, shaft, refuse room and its chute, a mechanical or electrical room): every wall whose NEAREST
 #: printed room is one of these is the core's, even where an apartment shares it - one apartment's answer must never

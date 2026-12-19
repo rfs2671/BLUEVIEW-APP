@@ -302,6 +302,13 @@ class APieceIsAnApartmentsOnlyIfAFaceLooksOntoItsRoom(unittest.TestCase):
     def test_a_face_onto_a_stair_or_corridor_alone_is_the_cores(self):
         self.assertEqual(self.names([["STAIRS", 300, 300], []]), ["core"])
 
+    def test_a_building_laundry_room_is_not_an_apartments_room(self):
+        # 2P's plan prints "LAUNDRY ROOM 157SF / OCCUPANT LOAD" - the building's. A wall that faces only it is the core's.
+        rows = self.rows([])
+        rows[0]["payload"]["room_marks"].append({"name": "LAUNDRY ROOM", "x": 100, "y": 130})
+        rows[1]["payload"]["looks"] = [[["LAUNDRY ROOM", 100, 130], []]]
+        self.assertEqual(sorted(u["name"] for u in wc.questions(rows, {})["units"]), ["core"])
+
 
 class TheBlueIsTheLengthThatCounts(unittest.TestCase):
     def setUp(self):
