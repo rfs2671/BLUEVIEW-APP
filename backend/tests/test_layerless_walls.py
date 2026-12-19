@@ -79,6 +79,45 @@ class WallNeedsFillTests(unittest.TestCase):
         self.assertEqual(out, [])
 
 
+class CavityWallTests(unittest.TestCase):
+    """A 10" cavity wall (Baily P1D): black faces 10 in apart, a thin tan leaf hard against each, WHITE air between. Its
+    interior fill share is about 20%, so the plain band rule dropped it and every bathroom back wall, closet and chase
+    drawn that way was left out of the takeoff. The cavity reading keeps it: both leaves are fill."""
+    BBOX = (0.0, 0.0, 400.0, 300.0)
+    FACES = [(100.0, 50.0, 250.0), (115.0, 50.0, 250.0)]              # 10" = 15 pt at this test's 1.5 pt/in
+    LEAVES = [(50, 100.0, 250, 101.5), (50, 113.5, 250, 115.0)]
+
+    def test_the_plain_rule_drops_it_and_the_cavity_reading_keeps_it(self):
+        ev = _evidence(self.BBOX, self.LEAVES)
+        self.assertEqual(U.bands_legend(self.FACES, PPI, [10.0], ev, "h"), [])
+        out = U.bands_legend(self.FACES, PPI, [10.0], ev, "h", cavity=True)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0][4], 10.0)
+
+    def test_a_wall_with_no_fill_is_still_not_a_wall_and_one_leaf_is_not_enough(self):
+        self.assertEqual(U.bands_legend(self.FACES, PPI, [10.0], _evidence(self.BBOX, []), "h", cavity=True), [])
+        one = _evidence(self.BBOX, self.LEAVES[:1])
+        self.assertEqual(U.bands_legend(self.FACES, PPI, [10.0], one, "h", cavity=True), [])
+
+    def test_the_fill_painted_under_its_black_faces_is_read_from_the_paths(self):
+        """A leaf a point wide is lost under the faces in the render; the paths that paint it still say where it is."""
+        d = {"items": [("l", (50.0, 101.0), (250.0, 101.0)), ("l", (250.0, 101.0), (250.0, 102.5)),
+                       ("l", (250.0, 102.5), (50.0, 102.5)), ("l", (50.0, 102.5), (50.0, 101.0)),
+                       ("re", (50.0, 109.5, 250.0, 111.0))]}
+        rects = U.subpath_rects(d)
+        self.assertEqual(len(rects), 2)
+        self.assertEqual({tuple(round(v, 1) for v in r) for r in rects}, {(50.0, 101.0, 250.0, 102.5), (50.0, 109.5, 250.0, 111.0)})
+
+    def test_what_is_already_read_is_not_read_twice(self):
+        from lib.plan_walls import Piece
+        have = [Piece("h", 100.0, 111.25, 50.0, 150.0)]
+        cand = [Piece("h", 100.1, 111.3, 50.0, 250.0), Piece("v", 100.0, 111.0, 0.0, 50.0)]
+        left = U.merge_new(have, cand)
+        h = [p for p in left if p.axis == "h"]
+        self.assertEqual([(round(p.a), round(p.b)) for p in h], [(150, 250)])      # only the stretch nobody read
+        self.assertEqual(len([p for p in left if p.axis == "v"]), 1)                # another axis is another wall
+
+
 def _box(text, x0, y0, x1, y1):
     return (text, x0, y0, x1, y1, "ltr")
 

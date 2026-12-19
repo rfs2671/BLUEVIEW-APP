@@ -9,6 +9,7 @@ import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
 import { SoftPebble } from '../../../src/components/SoftPanel';
 import { PlanButton } from '../../../src/components/PlanUI';
+import TapPicture from '../../../src/components/TapPicture';
 import ZoomPicture from '../../../src/components/ZoomPicture';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import { planToolsAPI } from '../../../src/utils/api';
@@ -21,6 +22,7 @@ import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
+  TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
@@ -56,6 +58,7 @@ export default function PlanQuestionsScreen() {
   const [index, setIndex] = useState(0);
   const [image, setImage] = useState({ key: '', uri: '', state: 'idle', width: 0, height: 0 });
   const [saving, setSaving] = useState(false);
+  const [follow, setFollow] = useState(null);       // after a No on a wall question: { id, hash, taps, to }
   const [slab, setSlab] = useState({ key: '', uri: '', state: 'idle', option: '' });   // a deck question: the drawing of one choice
   const [note, setNote] = useState('');
   const seq = useRef(0);
@@ -140,6 +143,12 @@ export default function PlanQuestionsScreen() {
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
+      if (isWallQuestion(q) && value === 'no') {
+        // The No is saved. One optional follow-up before moving on: where is a wall missing?
+        setData((d) => ({ ...d, questions: next }));
+        setFollow({ id: q.id, hash: q.geometry_hash, taps: [], to });
+        return;
+      }
       if (to < 0) {
         // The batch is finished: ask the server for what comes next (or "all done").
         startedFor.current = '';
@@ -156,6 +165,26 @@ export default function PlanQuestionsScreen() {
       setSaving(false);
     }
   }, [q, saving, questions, index, projectId, load]);
+
+  // After a No: send the places tapped (optional), then go on to the next question.
+  const finishFollow = useCallback(async (send) => {
+    const f = follow;
+    if (!f || saving) return;
+    setSaving(true);
+    setNote('');
+    try {
+      if (send && f.taps.length) await planToolsAPI.wallAnswer(projectId, f.id, 'no', f.hash, f.taps);
+    } catch (e) {
+      // the places are a bonus: the No itself is already saved. Say so and go on.
+      setNote('The places were not saved. Your No is saved.');
+    }
+    try {
+      setFollow(null);
+      if (f.to < 0) { startedFor.current = ''; await load(); setIndex(0); } else { setIndex(f.to); }
+    } finally {
+      setSaving(false);
+    }
+  }, [follow, saving, projectId, load]);
 
   const showSlab = useCallback(async (optIndex, optId, k) => {
     const n = (seq.current += 1);
@@ -318,6 +347,33 @@ export default function PlanQuestionsScreen() {
         <PlanButton variant="plain" title="Go back one question" disabled={saving} onPress={() => setIndex(index - 1)} />
       ) : null}
     </View>);
+  if (wall && follow && follow.id === q.id && image.state === 'ok') {
+    const tapping = (
+      <View>
+        <Text style={[styles.question, text]}>{TAP_TITLE}</Text>
+        <Text style={[styles.body2, sub]}>{TAP_HELP}</Text>
+        <Text style={[styles.where, sub]}>{tapWords(follow.taps.length)}</Text>
+        <View style={styles.buttons}>
+          <PlanButton big variant="primary" title={follow.taps.length ? 'Send these places and go on' : 'Go on'} busy={saving}
+                      onPress={() => finishFollow(true)} />
+          <PlanButton big variant="plain" title="Skip" disabled={saving} onPress={() => finishFollow(false)} />
+        </View>
+        {note ? <Text style={[styles.body2, { color: colors.status.error }]}>{note}</Text> : null}
+      </View>);
+    const tapPic = (
+      <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
+        <TapPicture uri={image.uri} width={image.width} height={image.height} taps={follow.taps} maxHeight={picHeight}
+          label="The drawing. Tap on a wall the blue lines miss."
+          onTap={(t) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t) } : f))} />
+      </GlassCard>);
+    return wrap(
+      <View>
+        <Text style={[styles.step, text]}>No. Thank you.</Text>
+        {side ? (
+          <View style={styles.sideBySide}><View style={styles.sidePic}>{tapPic}</View><View style={styles.sideAsk}>{tapping}</View></View>
+        ) : (<View>{tapPic}{tapping}</View>)}
+      </View>);
+  }
   return wrap(
     <View>
       <Text style={[styles.step, text]}>{wall ? wallProgressWords(questions) : progressWords(index, others.length)}</Text>

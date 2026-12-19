@@ -88830,9 +88830,18 @@ async def _deck_height_progress(project_id: str) -> Optional[dict]:
 # (plan_wall_answers: who, role, when, and the hash of the traced walls the picture showed).
 # ══════════════════════════════════════════════════════════════════════════
 
+class WallTap(BaseModel):
+    """A place on the picture, as a fraction of its width and height (0 to 1, from the top left)."""
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+
+
 class WallAnswer(BaseModel):
     answer: Literal["yes", "no", "not_sure"]
     geometry_hash: str          # the hash of the walls the picture showed: a stale one is refused (409)
+    # after a No: where on the picture a wall is missing. Optional, skippable, COUNTS NOTHING; kept so we can see where
+    # the tracing fails.
+    missing_taps: Optional[List[WallTap]] = Field(default=None, max_length=24)
 
 
 _WALL_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -88921,7 +88930,9 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
     doc = wc.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
-                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
+                         missing_taps=[(round(t.x, 4), round(t.y, 4)) for t in (body.missing_taps or [])]
+                         if body.answer == wc.NO else None)
     await db[wc.COLLECTION].update_one({"project_id": pid, "question_id": question_id}, {"$set": doc}, upsert=True)
     await audit_log("plan_wall_confirmed", who, "plan_wall_answers", question_id,
                     {"project_id": pid, "answer": body.answer, "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"]})

@@ -116,5 +116,29 @@ ok(/scrollRef\.current\.scrollTo\(\{ y: 0/.test(screen) && /\[q && q\.id\]/.test
 ok(/const side = wall && isDesktop/.test(screen) && /sideBySide/.test(screen), 'a wall question on a laptop shows the picture beside the question');
 ok(/maxHeight=\{picHeight\}/.test(screen) && /maxHeight \? \{ maxHeight \}/.test(zoomSrc), 'the picture is held to a share of the screen height');
 ok(/onPress=\{\(\) => ready && setOpen\(true\)\}/.test(zoomSrc), 'tapping the picture makes it bigger (with Bigger / Smaller buttons and sliding)');
+// ── "Tap where a wall is missing": optional, after a No, counts nothing ──
+ok(M.TAP_TITLE === 'Tap where a wall is missing' && /optional/.test(M.TAP_HELP) && /does not change any count/.test(M.TAP_HELP), 'the follow-up says it is optional and changes no count');
+const R = M.pictureRect(400, 400, 2);
+ok(R.w === 400 && R.h === 200 && R.x === 0 && R.y === 100, 'a wide picture in a square box sits letterboxed in the middle');
+const t1 = M.tapFraction(200, 200, 400, 400, 2);
+ok(t1 && t1.x === 0.5 && t1.y === 0.5, 'a tap on the middle of the picture is (0.5, 0.5)');
+ok(M.tapFraction(200, 50, 400, 400, 2) === null && M.tapFraction(-1, 200, 400, 400, 2) === null, 'a tap beside the picture is not a tap on it');
+ok(M.tapFraction(5, 5, 0, 0, 2) === null, 'before the picture is laid out nothing is tapped');
+const pos = M.tapPosition({ x: 0.25, y: 0.5 }, 400, 400, 2);
+ok(pos.left === 100 && pos.top === 200, 'a stored tap draws where it was made');
+let tp = M.toggleTap([], { x: 0.2, y: 0.2 });
+tp = M.toggleTap(tp, { x: 0.8, y: 0.8 });
+ok(tp.length === 2, 'each tap adds a marker');
+ok(M.toggleTap(tp, { x: 0.21, y: 0.2 }).length === 1, 'a tap on a marker takes it away');
+let many = [];
+for (let i = 0; i < 40; i += 1) many = M.toggleTap(many, { x: (i % 10) / 10, y: Math.floor(i / 10) / 4 });
+ok(many.length === M.MAX_TAPS, 'never more than the server accepts');
+ok(M.tapWords(0) === 'No places marked yet.' && /^1 place marked/.test(M.tapWords(1)) && /^3 places marked/.test(M.tapWords(3)), 'the count of places in words');
+const apiSrc = read('src/utils/api.js');
+ok(/missing_taps/.test(apiSrc) && /answer === 'no' && Array\.isArray\(missingTaps\)/.test(apiSrc), 'the taps ride only on a No');
+ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps\)/.test(screen) && /finishFollow\(false\)/.test(screen) && /title="Skip"/.test(screen),
+  'the screen saves the No first, then offers the taps with a Skip');
+ok(/if \(isWallQuestion\(q\) && value === 'no'\)/.test(screen), 'only a No on a wall question goes to the follow-up');
+ok(/MARKER = 48/.test(read('src/components/TapPicture.jsx')), 'the markers are big (48pt)');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

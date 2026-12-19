@@ -211,6 +211,34 @@ def party_rows():
     ]
 
 
+class AWallBelongsToTheApartmentOfTheRoomItBounds(unittest.TestCase):
+    """3M's bathroom back wall: its tag sits in the living room, 3L's tag is nearer the wall, so by the nearest name alone the
+    wall was 3L's only and 3M's picture showed it grey with no name. The room's label says whose it is."""
+
+    def rows(self, room_name):
+        rows = [F.oracle(15, [(["2A"], 100, 100), (["2B"], 100, 330)]),
+                F.wall(15, 80, 250, status="unproven", lf=10.0, measured="P1A", w=40)]         # y 250: 150 from 2A, 80 from 2B
+        rows[0]["payload"]["room_marks"] = [{"name": room_name, "x": 100, "y": 195}]            # a room label 2A owns (95 from it, 135 from 2B), 55 above the wall
+        return rows
+
+    def test_a_bathroom_label_beside_the_wall_makes_it_both_apartments_walls(self):
+        q = wc.questions(self.rows("BATHROOM"), {})
+        names = sorted(u["name"] for u in q["units"] if u["kind"] == "apartment")
+        self.assertEqual(names, ["2A", "2B"])
+        self.assertEqual({pc["n_units"] for u in q["units"] for pc in u["pieces"]}, {2})
+
+    def test_a_corridor_or_stair_label_does_not(self):
+        for name in ("CORRIDOR", "STAIRS", "REFUSE ROOM", "12.52 SF", ""):
+            q = wc.questions(self.rows(name), {})
+            self.assertEqual([u["name"] for u in q["units"] if u["kind"] == "apartment"], ["2B"], name)
+
+    def test_a_room_too_far_from_the_wall_does_not(self):
+        rows = self.rows("BATHROOM")
+        rows[0]["payload"]["room_marks"] = [{"name": "BATHROOM", "x": 100, "y": 100}]
+        q = wc.questions(rows, {})
+        self.assertEqual([u["name"] for u in q["units"] if u["kind"] == "apartment"], ["2B"])
+
+
 class TheBlueIsTheLengthThatCounts(unittest.TestCase):
     def setUp(self):
         self.rows = party_rows()

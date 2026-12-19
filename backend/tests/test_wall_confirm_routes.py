@@ -149,6 +149,31 @@ class Refusals(unittest.TestCase):
         self.assertEqual(r.json()["reason"], "not confirmed")
         self.assertEqual(len(h.db[wc.COLLECTION].docs), 1)                           # one answer per question: the last one
 
+    def test_taps_after_a_no_are_stored_count_nothing_and_are_validated(self):
+        h = Harness()
+        q = run(h.send("admin", "GET", "wall-questions")).json()["questions"][2]
+        base = {"geometry_hash": q["geometry_hash"]}
+        url = f"wall-questions/{q['id']}/answer"
+        run(h.send("admin", "POST", url, json={**base, "answer": "no"}))
+        before = (run(h.send("admin", "GET", "wall-takeoff")).json(), run(h.send("admin", "GET", "wall-questions")).json())
+        r = run(h.send("admin", "POST", url, json={**base, "answer": "no", "missing_taps": [{"x": 0.25, "y": 0.5}, {"x": 1, "y": 0}]}))
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertEqual(h.db[wc.COLLECTION].docs[0]["missing_taps"], [[0.25, 0.5], [1.0, 0.0]])
+        # counts nothing: the state, the reason and the takeoff are what a bare No gives
+        self.assertEqual(r.json()["reason"], "a person said walls are missing")
+        self.assertEqual((run(h.send("admin", "GET", "wall-takeoff")).json(), run(h.send("admin", "GET", "wall-questions")).json()), before)
+        # skippable: a No without taps stores an empty list (the new answer replaces the old taps)
+        run(h.send("admin", "POST", url, json={**base, "answer": "no"}))
+        self.assertEqual(h.db[wc.COLLECTION].docs[0]["missing_taps"], [])
+        # taps ride only on a No: a Yes with taps stores none
+        run(h.send("admin", "POST", url, json={**base, "answer": "yes", "missing_taps": [{"x": 0.5, "y": 0.5}]}))
+        self.assertEqual(h.db[wc.COLLECTION].docs[0]["missing_taps"], [])
+        # validated: out of the picture, wrong shape, too many
+        for bad in ([{"x": 1.5, "y": 0.5}], [{"x": -0.1, "y": 0.5}], [{"x": 0.5}], "here", [{"x": 0.1, "y": 0.1}] * 25):
+            r = run(h.send("admin", "POST", url, json={**base, "answer": "no", "missing_taps": bad}))
+            self.assertEqual(r.status_code, 422, (bad, r.status_code))
+        self.assertEqual(len(h.db[wc.COLLECTION].docs), 1)
+
     def test_the_route_that_writes_carries_require_approved(self):
         deps = [r for r in server.app.routes if getattr(r, "path", "") == "/api/projects/{project_id}/wall-questions/{question_id}/answer"][0]
         names = [getattr(d.call, "__name__", "") for d in deps.dependant.dependencies]

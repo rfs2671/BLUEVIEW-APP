@@ -2204,9 +2204,12 @@ export const planToolsAPI = {
     return response.data;
   },
   // answer: 'yes' | 'no' | 'not_sure'; geometryHash: the hash of the walls the picture showed (a stale one is a 409)
-  wallAnswer: async (projectId, id, answer, geometryHash) => {
+  // missingTaps (only after a No, optional): [{ x, y }] as fractions of the picture, where a wall is missing. Counts nothing.
+  wallAnswer: async (projectId, id, answer, geometryHash, missingTaps) => {
+    const body = { answer, geometry_hash: geometryHash };
+    if (answer === 'no' && Array.isArray(missingTaps) && missingTaps.length) body.missing_taps = missingTaps;
     const response = await apiClient.post(
-      `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/answer`, { answer, geometry_hash: geometryHash });
+      `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/answer`, body);
     return response.data;
   },
   // WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (backend lib/plan_disagree.py).

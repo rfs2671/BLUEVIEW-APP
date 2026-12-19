@@ -650,7 +650,13 @@ function apiHandler(req, res) {
       ? { image: 'data:image/png;base64,' + fs.readFileSync(process.env.SMOKE_WALL_IMAGE).toString('base64'), width: 1093, height: 1322, geometry_hash: 'abc123' }
       : { image: SPOT_PNG, width: 900, height: 625, geometry_hash: 'abc123' };
   }
-  else if (/\/wall-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'w1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 18, 2026', reason: '' };
+  else if (/\/wall-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+    // keep what was posted, so the smoke can check the optional taps ride only on a No
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => { try { (seen.wallPosts = seen.wallPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
+    body = { id: 'w1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 18, 2026', reason: '' };
+  }
   else if (/\/wall-questions(\?|$)/.test(url)) body = PLAN_TOOLS.wall_questions;
   else if (/\/deck-height-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
   else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
@@ -830,6 +836,31 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (!(first.qTop !== null && first.qTop < first.vh - 24)) errors.push(`wall question: the question does not start on the first screen (${JSON.stringify(first)})`);
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-question-${theme}.png`), fullPage: false });
+          }
+          // "No" -> the optional follow-up: tap where a wall is missing (big markers), or skip. Counts nothing.
+          seen.wallPosts = [];
+          await page.getByText('No, some are missing or wrong', { exact: true }).first().click();
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Tap where a wall is missing'), null, { timeout: 8000 }).catch(() => null);
+          const tt = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['Tap where a wall is missing', 'optional', 'No places marked yet.', 'Skip']) {
+            if (!tt.includes(w)) errors.push(`the follow-up after No did not show: ${w}`);
+          }
+          if (!(seen.wallPosts.length === 1 && seen.wallPosts[0].answer === 'no' && !('missing_taps' in seen.wallPosts[0]))) errors.push(`the No was not saved first, alone: ${JSON.stringify(seen.wallPosts)}`);
+          const box = await page.locator('[aria-label="The drawing. Tap on a wall the blue lines miss."]').first().boundingBox();
+          if (!box) errors.push('the follow-up has no picture to tap');
+          else {
+            await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.5);
+            await page.waitForTimeout(300);
+            const m1 = await page.evaluate(() => document.body.innerText || '');
+            if (!m1.includes('1 place marked')) errors.push('a tap on the picture did not mark a place');
+            const mk = await page.locator('[aria-label^="Place 1."]').first().boundingBox();
+            if (!mk || mk.width < 44 || mk.height < 44) errors.push(`the marker is not a big target: ${JSON.stringify(mk)}`);
+            if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-tap-${theme}.png`), fullPage: false });
+            await page.getByText('Send these places and go on', { exact: true }).first().click();
+            await page.waitForTimeout(700);
+            const sent = seen.wallPosts[1];
+            if (!(sent && sent.answer === 'no' && Array.isArray(sent.missing_taps) && sent.missing_taps.length === 1
+                  && sent.missing_taps[0].x > 0.3 && sent.missing_taps[0].x < 0.5)) errors.push(`the tap was not sent as a fraction of the picture: ${JSON.stringify(sent)}`);
           }
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {

@@ -28,6 +28,7 @@ Pure of the database and of R2. Nothing here writes.
 """
 from __future__ import annotations
 
+import copy
 import math
 import re
 from collections import Counter, defaultdict
@@ -75,10 +76,13 @@ class Evidence:
     """Fill classes of one drawing, rasterised at PPP pixels per point.
     tan: the pale wall fill. dots: grey stipple (vector marks, dilated)."""
 
-    def __init__(self, bbox, tan, dots):
+    def __init__(self, bbox, tan, dots, vtan=None):
         self.x0, self.y0 = float(bbox[0]), float(bbox[1])
         self.tan, self.dots = tan, dots
         self.fill = tan | dots
+        # what a BAND is tested against: the fill also read from the paths that paint it (a strip a point wide is
+        # lost under its black faces in the render). It is not what closes a room: `fill` is.
+        self.bfill = self.fill | vtan if vtan is not None else self.fill
 
     def _ix(self, x, y):
         return ((np.asarray(y) - self.y0) * PPP).astype(int), ((np.asarray(x) - self.x0) * PPP).astype(int)
@@ -151,6 +155,32 @@ def _is_tan(a: np.ndarray) -> np.ndarray:
     return (r >= 225) & (g >= 212) & (b >= 140) & (b <= 232) & (r - b >= 22) & (r - g <= 28) & (g - b >= 8)
 
 
+def subpath_rects(d) -> List[Tuple[float, float, float, float]]:
+    """The bounding rectangle of every closed subpath (or `re` rectangle) of a drawing: a PDF path that fills two strips
+    is ONE drawing, and its `rect` is their union."""
+    out: List[Tuple[float, float, float, float]] = []
+    pts: List[Tuple[float, float]] = []
+    for it in d["items"]:
+        if it[0] == "re":
+            q = it[1]
+            out.append((q[0], q[1], q[2], q[3]))
+            continue
+        if it[0] != "l":
+            pts = []
+            continue
+        p0, p1 = (it[1][0], it[1][1]), (it[2][0], it[2][1])
+        if pts and math.hypot(p0[0] - pts[-1][0], p0[1] - pts[-1][1]) > 0.05:
+            pts = []
+        if not pts:
+            pts = [p0]
+        pts.append(p1)
+        if len(pts) >= 4 and math.hypot(p1[0] - pts[0][0], p1[1] - pts[0][1]) < 0.05:
+            xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+            out.append((min(xs), min(ys), max(xs), max(ys)))
+            pts = []
+    return out
+
+
 def read_evidence(page, bbox: Sequence[float]) -> Evidence:
     """Render `bbox` (display points) at PPP and classify its fills."""
     from PIL import Image, ImageDraw
@@ -159,6 +189,20 @@ def read_evidence(page, bbox: Sequence[float]) -> Evidence:
     x1, y1 = min(x1, page.width), min(y1, page.height)
     im = page.render((x0, y0, x1, y1), 72.0 * PPP)
     tan = _is_tan(np.asarray(im))
+    vtan = None
+    if VECTOR_TAN:
+        # a wall fill only a point or two wide, between black face lines, is all but lost under them in the render: the
+        # fill is also read from the paths that PAINT it
+        tv = Image.new("L", im.size, 0)
+        td = ImageDraw.Draw(tv)
+        for d in page.drawings:
+            c = d.get("colour")
+            if not (d.get("filled") and c and len(c) == 3 and _is_tan(np.array([[c]], dtype=np.uint8))[0, 0]):
+                continue
+            for a_, b_, c_, e_ in subpath_rects(d):
+                if c_ >= x0 and a_ <= x1 and e_ >= y0 and b_ <= y1 and max(c_ - a_, e_ - b_) <= 400:
+                    td.rectangle([(a_ - x0) * PPP, (b_ - y0) * PPP, max((c_ - x0) * PPP - 1, (a_ - x0) * PPP), max((e_ - y0) * PPP - 1, (b_ - y0) * PPP)], fill=255)
+        vtan = np.asarray(tv) > 0
     mask = Image.new("L", im.size, 0)
     dr = ImageDraw.Draw(mask)
     for d in page.drawings:
@@ -187,7 +231,7 @@ def read_evidence(page, bbox: Sequence[float]) -> Evidence:
     if dots.any():
         from scipy import ndimage
         dots = ndimage.binary_closing(dots, iterations=2)     # a stippled block is one body, not a scatter
-    return Evidence((x0, y0), tan, dots)
+    return Evidence((x0, y0), tan, dots, vtan)
 
 
 # ── faces ──────────────────────────────────────────────────────────────────
@@ -229,14 +273,99 @@ def image_cover(page, bbox: Sequence[float]) -> float:
     return min(1.0, got / area)
 
 
-def dark_lines(page, bbox: Optional[Sequence[float]] = None):
+#: A wall face may be a FILLED strip instead of a stroked line: Baily draws many partitions (bathroom backs, closets,
+#: chases, the kitchen walls) as a tan body between two grey strips under a point thick, and strokes nothing. A grey
+#: fill from STRIP_GREY, thinner than STRIP_MAX_PT, is read as a face line along its middle. It is only a candidate:
+#: a wall still needs tan fill BETWEEN two faces a legend thickness apart, so a fixture's grey outline is not a wall.
+STRIP_GREY = (150, 215)
+STRIP_MAX_PT = 1.2
+#: how deep the fill hard against each face of a cavity wall is looked for (points); a leaf is about 1 pt of tan
+CAVITY_SKIN_PT = 1.5
+EXTENDED = True         # the counted walls are read with the extended evidence (see floor_walls)
+VECTOR_TAN = True        # the wall fill is read from its paths as well as from the render
+STRIP_FACES = True       # read the strip-faced walls too (the two kinds of face are never mixed in one band)
+
+
+def strip_faces(page, bbox: Optional[Sequence[float]] = None) -> Dict[str, List[Tuple[float, float, float]]]:
+    """{"h": [(y, x0, x1)], "v": [(x, y0, y1)]}: the middle line of every thin grey filled rectangle (one per closed
+    subpath of a filled drawing)."""
+    out: Dict[str, List[Tuple[float, float, float]]] = {"h": [], "v": []}
+
+    def emit(x0, y0, x1, y1):
+        if bbox is not None and not (bbox[0] <= (x0 + x1) / 2 <= bbox[2] and bbox[1] <= (y0 + y1) / 2 <= bbox[3]):
+            return
+        w, h = x1 - x0, y1 - y0
+        if h <= STRIP_MAX_PT and w > h:
+            out["h"].append(((y0 + y1) / 2, x0, x1))
+        elif w <= STRIP_MAX_PT and h > w:
+            out["v"].append(((x0 + x1) / 2, y0, y1))
+    for d in page.drawings:
+        c = d.get("colour")
+        if not (d.get("filled") and c and c[0] == c[1] == c[2] and STRIP_GREY[0] <= c[0] <= STRIP_GREY[1]):
+            continue
+        r = d["rect"]
+        if min(r[2] - r[0], r[3] - r[1]) > STRIP_MAX_PT:
+            continue
+        for q in subpath_rects(d):
+            emit(*q)
+    return out
+
+
+def merge_new(have: List[Any], cands: Sequence[Any]) -> List[Any]:
+    """`cands` less what `have` already covers: a candidate piece loses the stretches (along the wall) that a piece of
+    the same wall - same axis, bands overlapping by half the thinner - already holds, and what is left (a stretch the
+    candidate alone reads) is returned. Nothing is read twice, so no length is counted twice."""
+    from lib.plan_walls import Piece
+    out: List[Any] = []
+    for c in cands:
+        cuts = []
+        for p in list(have) + out:
+            if p.axis != c.axis:
+                continue
+            if min(c.e, p.e) - max(c.s, p.s) >= 0.5 * min(c.t, p.t) and min(c.b, p.b) > max(c.a, p.a):
+                cuts.append((max(c.a, p.a), min(c.b, p.b)))
+        cuts.sort()
+        at = c.a
+        for x, y in cuts + [(c.b, c.b)]:
+            if x - at >= 1.0:
+                out.append(Piece(c.axis, c.s, c.e, at, x, vp=c.vp))
+            at = max(at, y)
+    return out
+
+
+def strip_pieces(page, bbox, ppi, legend_in, ev, vp):
+    """The wall pieces of the strip-faced walls (see STRIP_GREY), read on their own - their faces are never mixed with the
+    black stroked faces in one band."""
+    from lib.plan_walls import Piece
+    sf = strip_faces(page, bbox)
+    faces = face_lines(sf, ev, ppi, max(legend_in) + THICK_SNAP_IN)
+    return [Piece(ax, s_, e_, a_, b_, vp=vp) for ax in ("h", "v")
+            for s_, e_, a_, b_, lt in bands_legend(faces[ax], ppi, legend_in, ev, ax, cavity=True)]
+
+
+#: the wall-face pen (points): Baily's partitions are 0.43, an exterior wall 0.79; hatch, fixtures and cabinets 0.24
+FACE_PEN_PT = 0.4
+
+
+def heavy_pieces(page, bbox, ppi, legend_in, ev, vp):
+    """The wall pieces read from the face-pen lines ALONE. A cabinet's or a counter's 0.24 pt outline beside a wall chains
+    into the wall's own face group and makes the wall look a point thicker than any legend wall; the faces drawn in
+    the face pen are the wall."""
+    from lib.plan_walls import Piece
+    lines, _sk = dark_lines(page, bbox, min_width=FACE_PEN_PT)
+    faces = face_lines(lines, ev, ppi, max(legend_in) + THICK_SNAP_IN)
+    return [Piece(ax, s_, e_, a_, b_, vp=vp) for ax in ("h", "v")
+            for s_, e_, a_, b_, lt in bands_legend(faces[ax], ppi, legend_in, ev, ax, cavity=True)]
+
+
+def dark_lines(page, bbox: Optional[Sequence[float]] = None, min_width: float = 0.0):
     """({"h": [(y, x0, x1)], "v": [(x, y0, y1)]}, [(x1, y1, x2, y2)] off-axis):
-    every axis-aligned straight segment of a black stroked path."""
+    every axis-aligned straight segment of a black stroked path, and the middle of every thin grey filled strip."""
     out: Dict[str, List[Tuple[float, float, float]]] = {"h": [], "v": []}
     skew: List[Tuple[float, float, float, float]] = []
     for d in page.drawings:
         c = d.get("colour")
-        if d.get("filled") or not c or max(c) > DARK:
+        if d.get("filled") or not c or max(c) > DARK or (min_width and (d.get("width") or 0) < min_width):
             continue
         for it in d["items"]:
             if it[0] != "l":
@@ -262,7 +391,7 @@ def face_lines(lines: Dict[str, Sequence[Tuple[float, float, float]]], ev: Evide
     bands_legend tests."""
     from scipy import ndimage
     reach_px = int(reach_in * ppi * PPP) + 2
-    near = ndimage.maximum_filter1d(ndimage.maximum_filter1d(ev.fill, 2 * reach_px + 1, axis=0),
+    near = ndimage.maximum_filter1d(ndimage.maximum_filter1d(ev.bfill, 2 * reach_px + 1, axis=0),
                                     2 * reach_px + 1, axis=1)
     out: Dict[str, List[Tuple[float, float, float]]] = {"h": [], "v": []}
     minlen = MIN_FACE_IN * ppi
@@ -288,7 +417,7 @@ def face_lines(lines: Dict[str, Sequence[Tuple[float, float, float]]], ev: Evide
 
 
 def bands_legend(lines: Sequence[Tuple[float, float, float]], ppi: float, legend_in: Sequence[float],
-                 ev: Evidence, axis: str, gap_in: float = 1.0, share=None
+                 ev: Evidence, axis: str, gap_in: float = 1.0, share=None, cavity: bool = False
                  ) -> List[Tuple[float, float, float, float, float]]:
     """[(s, e, a, b, legend_in)] wall pieces along one axis.
 
@@ -353,8 +482,25 @@ def bands_legend(lines: Sequence[Tuple[float, float, float]], ppi: float, legend
                 rc = (u, ci, v, cj) if axis == "h" else (ci, u, cj, v)
                 rects.append(inner(rc, axis, 0.2))
                 owner.append((si, pi))
-        got_all = ev.rect_share_many("fill", np.array(rects)) if rects else np.zeros(0)
+        got_all = ev.rect_share_many("bfill", np.array(rects)) if rects else np.zeros(0)
         got_of = {o: g for o, g in zip(owner, got_all)}
+        # a CAVITY wall (Baily's 10" P1D: two tan leaves with air between) has no fill across its middle, but fill
+        # hard against BOTH faces: either skin counts as fill (CAVITY_SKIN_PT deep) when both do
+        skin_a, skin_b = [], []
+        for si, (u, v, pairs) in enumerate(stretches):
+            for pi, (dev, i, j, s_, e_, lt, ci, cj) in enumerate(pairs):
+                if axis == "h":
+                    skin_a.append((u, ci, v, ci + CAVITY_SKIN_PT))
+                    skin_b.append((u, cj - CAVITY_SKIN_PT, v, cj))
+                else:
+                    skin_a.append((ci, u, ci + CAVITY_SKIN_PT, v))
+                    skin_b.append((cj - CAVITY_SKIN_PT, u, cj, v))
+        if rects:
+            ga = ev.rect_share_many("bfill", np.array(skin_a))
+            gb = ev.rect_share_many("bfill", np.array(skin_b))
+            for o, x, y in zip(owner, ga, gb):
+                if cavity and x >= BAND_FILL_SHARE and y >= BAND_FILL_SHARE and got_of[o] < BAND_FILL_SHARE:
+                    got_of[o] = BAND_FILL_SHARE
     for si, (u, v, pairs) in enumerate(stretches):
         cand = []
         for pi, (dev, i, j, s_, e_, lt, ci, cj) in enumerate(pairs):
@@ -869,11 +1015,29 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             continue
         ev = read_evidence(page, bbox)
         lines, skew = dark_lines(page, bbox)
-        faces = face_lines(lines, ev, ppi, max(legend_in) + THICK_SNAP_IN)
-        pieces = []
+        # TWO READINGS. The ROOMS are closed (and proven) by the first: the black-faced bands whose fill the render shows,
+        # exactly as before. The WALLS that are counted are the second's: the same, plus what the render loses (a fill a
+        # point wide under its black faces: read from the paths that paint it, a cavity wall's two leaves, the walls
+        # drawn as grey strips). Closing rooms with the second moved rooms that matched to within 2% off it (a cavity
+        # wall's air gap is inside the room as the sheet prints it), so it does not.
+        ev0 = copy.copy(ev)
+        ev0.bfill = ev0.fill
+        faces = face_lines(lines, ev0, ppi, max(legend_in) + THICK_SNAP_IN)
+        base = []
         for ax in ("h", "v"):
-            for s, e, a, b, lt in bands_legend(faces[ax], ppi, legend_in, ev, ax):
-                pieces.append(Piece(ax, s, e, a, b, vp=k))
+            for s, e, a, b, lt in bands_legend(faces[ax], ppi, legend_in, ev0, ax):
+                base.append(Piece(ax, s, e, a, b, vp=k))
+        pieces = base
+        full = base
+        if EXTENDED:
+            faces_x = face_lines(lines, ev, ppi, max(legend_in) + THICK_SNAP_IN)
+            full = []
+            for ax in ("h", "v"):
+                for s, e, a, b, lt in bands_legend(faces_x[ax], ppi, legend_in, ev, ax, cavity=True):
+                    full.append(Piece(ax, s, e, a, b, vp=k))
+            full += merge_new(full, heavy_pieces(page, bbox, ppi, legend_in, ev, k))
+            if STRIP_FACES:
+                full += merge_new(full, strip_pieces(page, bbox, ppi, legend_in, ev, k))
         paper = sum(p.length for p in pieces)
         out["viewports"].append({"title": v.title, "scale": v.scale_text, "verified": bool(v.verified),
                                  "refusal": v.refusal, "wall_line_paper_pt": round(paper, 1)})
@@ -895,6 +1059,8 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                           occluders=_occluders(page, boxes, bbox))
         openings = [((a0, c0 - t / 2, a1, c1 + t / 2) if ax == "h" else (c0 - t / 2, a0, c1 + t / 2, a1))
                     for ax, a0, a1, c0, c1, t in br]
+        pieces = full
+        faces = {ax: list(faces[ax]) + list(faces_x[ax]) for ax in ("h", "v")} if EXTENDED else faces
         short = [p for p in pieces if p.length < p.t]
         pieces = [p for p in pieces if p.length >= p.t]
         for p in pieces:

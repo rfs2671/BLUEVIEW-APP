@@ -132,6 +132,7 @@ def drawings(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         d["floor"] = d["floor"] or p.get("floor")
         if p.get("kind") == "oracle_proof":
             d["apartments"] = list(p.get("apartments") or [])
+            d["rooms"] = list(p.get("room_marks") or [])
         elif p.get("source") == "unlayered":
             if r.get("status") != "window":
                 d["walls"].append(r)
@@ -144,6 +145,16 @@ def drawings(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 #: many points more): a party wall is a wall of both apartments, and both questions show it
 SHARE_RATIO = 1.25
 SHARE_MARGIN_PT = 30.0
+#: ...and in the apartment of any printed ROOM it stands within this many points of: the printed name of an apartment
+#: can be far from the walls of its bathroom (3M's tag is in its living room), and a bathroom's back wall is the
+#: bathroom's however far the tag is. A room belongs to the apartment whose name is nearest the room's label.
+ROOM_REACH_PT = 75.0
+#: only an apartment's own rooms count: not a stair, a corridor, a refuse room or an elevator (their walls are the core's)
+APARTMENT_ROOM = re.compile(r"BED\s*ROOM|BATH|LIVING|KITCHEN|DINING|CLOSET|STUDIO|FOYER|ENTRY|HALL\b|PANTRY|LAUNDRY|W/?D\b", re.I)
+
+
+def _near_rect(px: float, py: float, r: Sequence[float]) -> float:
+    return math.hypot(max(r[0] - px, 0.0, px - r[2]), max(r[1] - py, 0.0, py - r[3]))
 
 
 def pieces_of(w: Dict[str, Any], page_number: Any = None, file_hash: Any = None) -> List[Dict[str, Any]]:
@@ -174,6 +185,13 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
         units[a["name"]] = {"kind": APARTMENT, "name": a["name"], "names": list(a.get("names") or [a["name"]]),
                             "pieces": [], "x": a["x"], "y": a["y"], "floors": _floors_of(a.get("names") or [a["name"]])}
     rows_by_id: Dict[str, Dict[str, Any]] = {}
+    room_owner: List[Tuple[float, float, str]] = []
+    for r in d.get("rooms") or []:
+        if apts and APARTMENT_ROOM.search(str(r.get("name") or "")):
+            rx, ry = float(r["x"]), float(r["y"])
+            near = min(apts, key=lambda a: math.hypot(a["x"] - rx, a["y"] - ry))
+            if math.hypot(near["x"] - rx, near["y"] - ry) <= APARTMENT_REACH_PT:
+                room_owner.append((rx, ry, near["name"]))
     for w in d["walls"]:
         rows_by_id[str(w.get("_id") or w.get("id") or "")] = w
         for pc in pieces_of(w, d["page_number"], d["file_hash"]):
@@ -184,6 +202,9 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
                 if ds[0][0] <= APARTMENT_REACH_PT:
                     lim = min(APARTMENT_REACH_PT, max(ds[0][0] * SHARE_RATIO, ds[0][0] + SHARE_MARGIN_PT))
                     names = [n for dist, n in ds if dist <= lim]
+                    for rx, ry, n in room_owner:
+                        if n not in names and _near_rect(rx, ry, pc["rect"]) <= ROOM_REACH_PT:
+                            names.append(n)
                     pc["n_units"] = len(names)
                     for n in names:
                         units[n]["pieces"].append(pc)
@@ -302,10 +323,14 @@ def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
 
 
 def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str, *, user_id: str, name: str,
-                role: str, now: Any) -> Dict[str, Any]:
+                role: str, now: Any, missing_taps: Optional[Sequence[Tuple[float, float]]] = None) -> Dict[str, Any]:
+    """The stored answer. `missing_taps` ((x, y) as fractions of the picture) is what a person who said No tapped as
+    "a wall is missing here". It is kept and counted nowhere: no total, no state reads it. Always written (an empty list
+    after a later answer without taps) so a new answer replaces the old taps."""
     return {"project_id": str(project_id), "company_id": company_id, "question_id": u["id"], "answer": answer,
             "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"], "floors": u["floors"],
-            "answered_by": user_id, "answered_by_name": name, "answered_by_role": role, "answered_at": now}
+            "answered_by": user_id, "answered_by_name": name, "answered_by_role": role, "answered_at": now,
+            "missing_taps": [[float(x), float(y)] for x, y in (missing_taps or [])]}
 
 
 # ── the takeoff ─────────────────────────────────────────────────────────────
