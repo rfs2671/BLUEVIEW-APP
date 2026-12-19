@@ -110,5 +110,11 @@ ok(/No: these walls are not counted/.test(M.WALL_ANSWER_NOTES.no) && /not confir
 ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id\)/.test(scr),
   'the screen answers a wall question against the geometry its picture showed, through its own endpoint');
 
+// a wall question: the picture is on the first screen (a new question scrolls to the top; on a laptop the picture
+// sits beside the question; on a phone it is held to half the screen height so the question's first line shows).
+ok(/scrollRef\.current\.scrollTo\(\{ y: 0/.test(screen) && /\[q && q\.id\]/.test(screen), 'a new question starts at the top of the page');
+ok(/const side = wall && isDesktop/.test(screen) && /sideBySide/.test(screen), 'a wall question on a laptop shows the picture beside the question');
+ok(/maxHeight=\{picHeight\}/.test(screen) && /maxHeight \? \{ maxHeight \}/.test(zoomSrc), 'the picture is held to a share of the screen height');
+ok(/onPress=\{\(\) => ready && setOpen\(true\)\}/.test(zoomSrc), 'tapping the picture makes it bigger (with Bigger / Smaller buttons and sliding)');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

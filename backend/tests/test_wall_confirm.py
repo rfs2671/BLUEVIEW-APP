@@ -171,10 +171,11 @@ class WindowsInTheReading(unittest.TestCase):
         inside = {"pieces": [[100, 100, 104, 120]], "thick_in": 4.0}
         beyond = {"pieces": [[300, 100, 304, 120]], "thick_in": 4.0}                 # at the DOOR
         half = {"pieces": [[100, 100, 104, 120], [900, 900, 904, 920]], "thick_in": 4.0}
-        outer = {"pieces": [[100, 100, 104, 120]], "thick_in": 12.0}
-        self.assertEqual(U.mark_windows([inside, beyond, half, outer], labs, 1.125), 1)
-        self.assertTrue(inside.get("_window"))
-        self.assertFalse(beyond.get("_window") or half.get("_window") or outer.get("_window"))
+        jamb = {"pieces": [[100, 100, 104, 120]], "thick_in": 12.0}                  # a jamb block is as thick as the exterior wall
+        masonry = {"pieces": [[100, 100, 104, 120]], "thick_in": 16.0}              # a real thick wall stays a wall
+        self.assertEqual(U.mark_windows([inside, beyond, half, jamb, masonry], labs, 1.125), 2)
+        self.assertTrue(inside.get("_window") and jamb.get("_window"))
+        self.assertFalse(beyond.get("_window") or half.get("_window") or masonry.get("_window"))
 
     def test_apartment_names_need_a_hash_beside_them_and_sit_inside_the_drawing(self):
         def b(t, x, y):
@@ -194,6 +195,103 @@ class WindowsInTheReading(unittest.TestCase):
         walls = [swatch, plan_wall, below]
         self.assertEqual(U.drop_legend_swatches(walls, [(110.0, 300.0)]), 1)
         self.assertEqual(walls, [plan_wall, below])
+
+
+def party_rows():
+    """Two apartments side by side, 2A (name at x 100) and 2B (name at x 300), on one drawing:
+    a wall inside each, ONE party wall between them (x 200: as near one as the other), an outer wall (core), a corridor
+    wall that only 2B is near, and a proven wall in 2A."""
+    return [
+        F.oracle(15, [(["2A"], 100, 100), (["2B"], 300, 100)]),
+        F.wall(15, 80, 60, status="unproven", lf=10.0, measured="P1A", axis="v", w=40),       # only 2A's
+        F.wall(15, 200, 80, status="unproven", lf=7.0, measured="P1A", axis="v", w=40),       # the party wall: 2A and 2B
+        F.wall(15, 320, 60, status="unproven", lf=11.0, measured="P1A", axis="v", w=40),      # only 2B's
+        F.wall(15, 90, 120, status="typed", lf=5.0, wtype="P1A", axis="v", w=40),             # proven, 2A's
+        F.wall(15, 1500, 90, status="unproven", lf=50.0, thick=12.0, measured="W1"),         # outer: the core
+    ]
+
+
+class TheBlueIsTheLengthThatCounts(unittest.TestCase):
+    def setUp(self):
+        self.rows = party_rows()
+        self.q = wc.questions(self.rows, {})
+        self.u = {x["name"]: x for x in self.q["units"]}
+
+    def test_the_party_wall_is_in_both_questions_and_counts_once_on_the_floor(self):
+        a, b = self.u["2A"], self.u["2B"]
+        shared = {pc["id"] for pc in a["pieces"]} & {pc["id"] for pc in b["pieces"]}
+        self.assertEqual(len(shared), 1)                                         # exactly the party wall
+        self.assertEqual((a["shared_pieces"], b["shared_pieces"]), (1, 1))
+        every = sum(pc["lf"] for u in self.q["units"] for pc in {pc["id"]: pc for pc in u["pieces"]}.values())
+        self.assertGreater(sum(u["lf"] for u in self.q["units"]), 10 + 7 + 11 + 5 + 50 + 6.9)   # blue LF per question double counts it
+        unique = sum(pc["lf"] for pc in wc.unique_pieces(self.q["units"]))
+        self.assertEqual(round(unique, 2), 10 + 7 + 11 + 5 + 50)                  # the floor: every piece once
+        self.assertEqual(round(sum(u["share"] for u in self.q["units"]), 2), round(unique, 2))   # shares add up to the floor
+        self.assertEqual(round(a["share"], 2), round(10 + 5 + 7 / 2, 2))
+
+    def test_a_floors_total_is_the_sum_of_unique_pieces_once_every_question_says_yes(self):
+        answers = {}
+        for u in self.q["questions"]:
+            answers.update(ans(u, "yes"))
+        t = wc.takeoff(self.rows, answers)
+        self.assertEqual(t["floors"][0]["state"], "complete")
+        self.assertEqual(t["floors"][0]["lf_total"], 10 + 7 + 11 + 5 + 50)
+
+    def test_what_yes_says_is_the_blue_length(self):
+        u = self.u["2A"]
+        w = wc.person_question(u, 1, 1)
+        self.assertEqual(u["lf"], round(sum(pc["lf"] for pc in u["pieces"]), 2))
+        self.assertIn(f"{u['lf']:.0f} ft", w["finishes"])
+        self.assertIn("counts once", w["finishes"])
+
+    def test_a_shared_piece_counts_only_when_every_question_that_shows_it_said_yes(self):
+        a, b = self.q["units"][0], self.q["units"][1]
+        party = next(pc for pc in a["pieces"] if pc["n_units"] == 2)
+        for ya, yb, counted in (("yes", "yes", True), ("yes", "no", False), ("no", "yes", False), ("yes", "not_sure", False)):
+            answers = {**ans(a, ya), **ans(b, yb)}
+            units = wc.questions(self.rows, answers)["units"]
+            ids = {pc["id"] for pc in wc.counted_pieces(units)}
+            self.assertEqual(party["id"] in ids, counted, (ya, yb))
+        proven = {pc["id"] for pc in wc.counted_pieces(wc.questions(self.rows, {})["units"])}
+        self.assertEqual(len(proven), 1)                                         # nothing answered: only the proven piece counts
+
+    def test_the_runs_are_continuous_through_a_label_gap_and_open_at_a_door(self):
+        def pc(x0, x1):
+            return {"row": "r", "axis": "h", "rect": [x0, 0, x1, 4]}
+        got = wc.runs([pc(0, 50), pc(60, 100), pc(140, 200)])                    # a 10 pt gap is a label, a 40 pt gap is a door
+        self.assertEqual(got, [[0, 0, 100, 4], [140, 0, 200, 4]])
+
+
+class ThePictureDrawsExactlyTheCountedPieces(unittest.TestCase):
+    def test_blue_where_the_question_counts_and_nowhere_else(self):
+        from PIL import Image
+        rows = party_rows()
+        q = wc.questions(rows, {})
+        us = {u["name"]: u for u in q["units"]}
+        u = us["2A"]
+        others = [x for x in q["units"] if x["id"] != u["id"]]
+
+        class Page:
+            width, height = 2000.0, 400.0
+
+            def render(self, clip, dpi):
+                return Image.new("RGB", (int((clip[2] - clip[0]) * dpi / 72), int((clip[3] - clip[1]) * dpi / 72)), (255, 255, 255))
+        png, w, h = wc.render_crop(Page(), u, others)
+        from io import BytesIO
+        img = Image.open(BytesIO(png)).convert("RGB")
+        mine = u["pieces"]
+        theirs = [pc for o in others for pc in o["pieces"] if pc["id"] not in {m["id"] for m in mine}]
+        clip = wc.crop_clip(wc.runs(mine), Page.width, Page.height)
+        k = w / (clip[2] - clip[0])
+
+        def at(rect):
+            return img.getpixel((int(((rect[0] + rect[2]) / 2 - clip[0]) * k), int(((rect[1] + rect[3]) / 2 - clip[1]) * k)))
+        for pc in mine:
+            self.assertEqual(at(pc["rect"]), wc.BLUE, pc["id"])                   # every counted piece is blue
+        for pc in theirs:
+            if clip[0] <= pc["rect"][0] and pc["rect"][2] <= clip[2] and clip[1] <= pc["rect"][1] and pc["rect"][3] <= clip[3]:
+                self.assertNotEqual(at(pc["rect"]), wc.BLUE)                       # nothing else is
+        self.assertAlmostEqual(sum(pc["lf"] for pc in mine), u["lf"], places=2)   # the blue pieces' length is the unit's length
 
 
 if __name__ == "__main__":

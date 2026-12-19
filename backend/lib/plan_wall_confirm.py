@@ -40,8 +40,9 @@ ANSWERS = (YES, NO, NOT_SURE)
 APARTMENT, CORE = "apartment", "core"
 #: a wall is in the apartment whose printed name is nearest, when one is within this many points
 APARTMENT_REACH_PT = 330.0
-#: a wall at least this thick is an outer wall (the legend's 4"/6"/8" partitions are thinner)
-OUTER_IN = 9.5
+#: a wall at least this thick is an outer wall (Baily's exterior walls are 11" to 13"; the 10" P1D party walls and the
+#: legend's 4"/6"/8" partitions are thinner and belong to the apartments they border)
+OUTER_IN = 10.5
 
 PROVEN, CONFIRMED, MISSING, NOT_CONFIRMED = "proven", "confirmed", "missing", "not_confirmed"
 REASON = {MISSING: "a person said walls are missing", NOT_CONFIRMED: "not confirmed"}
@@ -85,14 +86,13 @@ def wall_type_of(r: Dict[str, Any]) -> str:
     return str(p.get("wall_type") or p.get("measured_type") or "no wall type")
 
 
-def geometry_hash(rows: Iterable[Dict[str, Any]]) -> str:
-    """What a picture showed: the page, and every traced wall's pieces and thickness, rounded to a tenth of a point.
-    Not the proof status (a better proof does not change the walls a person looked at), not row ids."""
+def geometry_hash(pieces: Iterable[Dict[str, Any]]) -> str:
+    """What a picture showed: the page, and every traced piece's rectangle, direction and thickness, rounded to a tenth
+    of a point. Not the proof status (a better proof does not change the walls a person looked at), not row ids."""
     parts = []
-    for r in rows:
-        p = _p(r)
-        parts.append((str(r.get("file_hash") or ""), r.get("page_number"), p.get("axis"), round(float(p.get("thick_in") or 0), 1),
-                      tuple(tuple(round(float(v), 1) for v in q) for q in (p.get("pieces") or []))))
+    for pc in pieces:
+        parts.append((str(pc.get("file_hash") or ""), pc.get("page_number"), pc.get("axis"), round(float(pc.get("thick_in") or 0), 1),
+                      tuple(round(float(v), 1) for v in pc["rect"])))
     return hashlib.sha256(repr(sorted(parts)).encode()).hexdigest()[:32]
 
 
@@ -140,32 +140,64 @@ def drawings(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [d for d in by.values() if d["walls"] and not d["layered"]]
 
 
+#: a thin piece is in EVERY apartment whose printed name is within this many times the nearest one's distance (or this
+#: many points more): a party wall is a wall of both apartments, and both questions show it
+SHARE_RATIO = 1.25
+SHARE_MARGIN_PT = 30.0
+
+
+def pieces_of(w: Dict[str, Any], page_number: Any = None, file_hash: Any = None) -> List[Dict[str, Any]]:
+    """The pieces of one stored wall row, each with its own length: the row's lf split over its pieces by their length
+    along the wall (a row's lf is the sum of what its pieces draw, plus the small joints between them)."""
+    p = _p(w)
+    rects = [list(map(float, q)) for q in (p.get("pieces") or ([p["rect"]] if p.get("rect") else []))]
+    axis = p.get("axis") or "h"
+    ln = [max(0.0, (q[2] - q[0]) if axis == "h" else (q[3] - q[1])) for q in rects]
+    tot = sum(ln) or 1.0
+    lf = float(p.get("lf") or 0)
+    rid = str(w.get("_id") or w.get("id") or "")
+    return [{"id": f"{rid}#{i}", "row": rid, "i": i, "rect": q, "lf": lf * ln[i] / tot, "axis": axis,
+             "thick_in": float(p.get("thick_in") or 0), "status": w.get("status"), "type": wall_type_of(w),
+             "file_hash": file_hash if file_hash is not None else w.get("file_hash"),
+             "page_number": page_number if page_number is not None else w.get("page_number")} for i, q in enumerate(rects)]
+
+
 def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Split one drawing's walls into the apartments and the core. Each unit: {kind, name, names, walls, floors}."""
+    """Split one drawing's wall PIECES into the apartments and the core. Each unit: {kind, name, names, pieces, walls, floors}.
+    A piece is in the apartment whose printed name is nearest AND in any other within SHARE_RATIO of that distance (a
+    party wall is in both); an outer wall (thick), or a piece no apartment is near, is the core's. The pieces are the same
+    dicts in every unit that shows them (`n_units` says how many)."""
     apts = d["apartments"]
     units: Dict[str, Dict[str, Any]] = OrderedDict()
-    core = {"kind": CORE, "name": "core", "names": [], "walls": [], "floors": []}
+    core = {"kind": CORE, "name": "core", "names": [], "pieces": [], "floors": []}
     for a in apts:
         units[a["name"]] = {"kind": APARTMENT, "name": a["name"], "names": list(a.get("names") or [a["name"]]),
-                            "walls": [], "x": a["x"], "y": a["y"], "floors": _floors_of(a.get("names") or [a["name"]])}
+                            "pieces": [], "x": a["x"], "y": a["y"], "floors": _floors_of(a.get("names") or [a["name"]])}
+    rows_by_id: Dict[str, Dict[str, Any]] = {}
     for w in d["walls"]:
-        p = _p(w)
-        thick = float(p.get("thick_in") or 0)
-        if apts and thick < OUTER_IN:
-            cx, cy = _centre(p)
-            best = min(apts, key=lambda a: math.hypot(a["x"] - cx, a["y"] - cy))
-            if math.hypot(best["x"] - cx, best["y"] - cy) <= APARTMENT_REACH_PT:
-                units[best["name"]]["walls"].append(w)
-                continue
-        core["walls"].append(w)
-    out = list(units.values())
-    if core["walls"]:
-        out.append(core)
-    return [u for u in out if u["walls"]]
+        rows_by_id[str(w.get("_id") or w.get("id") or "")] = w
+        for pc in pieces_of(w, d["page_number"], d["file_hash"]):
+            pc["n_units"] = 1
+            if apts and pc["thick_in"] < OUTER_IN:
+                cx, cy = (pc["rect"][0] + pc["rect"][2]) / 2, (pc["rect"][1] + pc["rect"][3]) / 2
+                ds = sorted((math.hypot(a["x"] - cx, a["y"] - cy), a["name"]) for a in apts)
+                if ds[0][0] <= APARTMENT_REACH_PT:
+                    lim = min(APARTMENT_REACH_PT, max(ds[0][0] * SHARE_RATIO, ds[0][0] + SHARE_MARGIN_PT))
+                    names = [n for dist, n in ds if dist <= lim]
+                    pc["n_units"] = len(names)
+                    for n in names:
+                        units[n]["pieces"].append(pc)
+                    continue
+            core["pieces"].append(pc)
+    out = list(units.values()) + [core]
+    for u in out:
+        rid = OrderedDict((pc["row"], None) for pc in u["pieces"])
+        u["walls"] = [rows_by_id[r] for r in rid if r in rows_by_id]
+    return [u for u in out if u["pieces"]]
 
 
-def _unproven(w: Dict[str, Any]) -> bool:
-    return w.get("status") == "unproven"
+def _unproven(pc: Dict[str, Any]) -> bool:
+    return pc.get("status") == "unproven"
 
 
 def questions(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
@@ -178,10 +210,12 @@ def questions(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]
     for d in drawings([r for r in rows if _p(r).get("source") == "unlayered" or _p(r).get("kind") == "oracle_proof"]):
         for u in units_of(d):
             ws = u["walls"]
-            lf = sum(float(_p(w).get("lf") or 0) for w in ws)
-            lf_un = sum(float(_p(w).get("lf") or 0) for w in ws if _unproven(w))
+            pcs = u["pieces"]
+            lf = sum(pc["lf"] for pc in pcs)
+            lf_un = sum(pc["lf"] for pc in pcs if _unproven(pc))
+            share = sum(pc["lf"] / pc["n_units"] for pc in pcs)
             uid = f"{d['key']}:{u['kind']}:{u['name']}"
-            gh = geometry_hash(ws)
+            gh = geometry_hash(pcs)
             if u["kind"] == APARTMENT:
                 floors = u["floors"]
                 title = f"apartment {u['name']}"
@@ -192,8 +226,9 @@ def questions(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]
                    "drawing": d["key"], "page_id": d["page_id"], "page_number": d["page_number"], "file_id": d["file_id"],
                    "file_hash": d["file_hash"], "sheet": d["sheet_number"], "sheet_title": d["sheet_title"], "track": d["track"],
                    "floor": d["floor"], "floors": floors, "typical": len(floors) > 1,
-                   "wall_ids": [str(w.get("_id") or "") for w in ws], "walls": ws, "geometry_hash": gh,
-                   "lf": round(lf, 2), "lf_unproven": round(lf_un, 2), "needs_answer": lf_un > 0}
+                   "wall_ids": [str(w.get("_id") or "") for w in ws], "walls": ws, "pieces": pcs, "geometry_hash": gh,
+                   "lf": round(lf, 2), "lf_unproven": round(lf_un, 2), "share": round(share, 2),
+                   "shared_pieces": sum(1 for pc in pcs if pc["n_units"] > 1), "needs_answer": lf_un > 0}
             rec.update(state_of(rec, answers))
             units.append(rec)
     qs = sorted((u for u in units if u["needs_answer"]), key=lambda u: (-u["lf_unproven"], u["id"]))
@@ -224,11 +259,12 @@ def question_words(u: Dict[str, Any]) -> Dict[str, str]:
     if u["kind"] == APARTMENT:
         q = f"Do the blue lines cover every wall inside apartment {u['name']}?"
         where = (f"Apartment {u['name']} on the {u['sheet_title'] or 'plan'}" if not u["typical"] else
-                 f"Apartment {u['name']} on the typical plan for {floors_label(u['floors'])}")
+                 f"Apartment {u['name']} on the typical plan, floors " + ", ".join(str(f) for f in u["floors"][:-1]) + f" and {u['floors'][-1]}")
         extra = (f" This one drawing is the typical plan for floors {', '.join(str(f) for f in u['floors'])}: "
                  f"your answer covers apartments {', '.join(u['names'])}.") if u["typical"] else ""
         help_ = ("Look at the picture. Every wall inside the apartment should have a blue line on it. Walls of the "
-                 "neighbouring apartments are grey: ignore them." + extra)
+                 "neighbouring apartments are grey: a name beside a grey wall is the apartment that is asked about it, and the "
+                 "outside walls are asked in their own question." + extra)
     else:
         q = f"Do the blue lines cover every wall in the corridor, stairs and outer walls of {u['sheet_title'] or 'this floor'}?"
         where = f"The corridor, stairs and outside walls, {u['sheet_title'] or ''}".strip()
@@ -257,7 +293,8 @@ def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
             "name": u["name"], "unit": u["kind"], "title": u["title"], "floors": u["floors"], "typical": u["typical"],
             "sheet": u["sheet"], "lf": u["lf"], "lf_unproven": u["lf_unproven"], "geometry_hash": u["geometry_hash"],
             **w, "buttons": dict(BUTTONS),
-            "finishes": f"Yes adds about {u['lf_unproven']:.0f} ft of wall to the takeoff.",
+            "finishes": (f"The blue lines add up to {u['lf']:.0f} ft of wall. Yes puts that length in the takeoff"
+                         + (" (a wall shared with a neighbouring apartment counts once)." if u.get("shared_pieces") else ".")),
             "answer": (YES if st == CONFIRMED else NO if st == MISSING else
                        NOT_SURE if (a and a.get("answer") == NOT_SURE and not u["stale"]) else None),
             "state": st, "reason": u["reason"], "stale": u["stale"],
@@ -282,6 +319,30 @@ def floor_name(d_floors: Sequence[int], floor: Any, sheet_title: Any) -> str:
     return str(sheet_title or "floor").strip().title()
 
 
+def unique_pieces(units: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Every piece of a drawing once, however many questions show it."""
+    seen: Dict[str, Dict[str, Any]] = OrderedDict()
+    for u in units:
+        for pc in u["pieces"]:
+            seen.setdefault(pc["id"], pc)
+    return list(seen.values())
+
+
+def counted_pieces(units: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The pieces of a drawing that count NOW: one the drawings prove, or one every question that shows it has a person's
+    yes for. A piece shown by an apartment that said no (or by one not yet answered) does not count, whatever the other
+    apartment said. (The takeoff still prints a floor's total only when every question is settled.)"""
+    shown: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for u in units:
+        for pc in u["pieces"]:
+            shown[pc["id"]].append(u)
+    out = []
+    for pc in unique_pieces(units):
+        if not _unproven(pc) or all(u["state"] in (PROVEN, CONFIRMED) for u in shown[pc["id"]]):
+            out.append(pc)
+    return out
+
+
 def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     """The Walls takeoff of a layerless set, from the stored rows and the people's answers.
 
@@ -300,9 +361,8 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) 
         left = [u for u in us if u["state"] not in (PROVEN, CONFIRMED)]
         by_type: Dict[str, float] = defaultdict(float)
         if not left:
-            for u in us:
-                for w in u["walls"]:
-                    by_type[wall_type_of(w)] += float(_p(w).get("lf") or 0)
+            for pc in unique_pieces(us):                 # a party wall is two questions' picture and ONE wall of the floor
+                by_type[pc["type"]] += pc["lf"]
         floors.append({"name": floor_name(all_floors if any(u["typical"] for u in us) else [], head["floor"], head["sheet_title"]),
                        "sheet": head["sheet"], "sheet_title": head["sheet_title"], "floors": all_floors,
                        "typical": any(u["typical"] for u in us), "state": "complete" if not left else "waiting",
@@ -385,26 +445,68 @@ def _font(px: int):
         return ImageFont.load_default()
 
 
-def render_crop(page: Any, unit: Dict[str, Any], others: Sequence[Dict[str, Any]], *, width_px: int = 1100):
-    """The picture of one question: a PNG of the part of the drawing round the unit's walls, FADED; the unit's every
-    traced wall in ONE strong blue (proven or not: a person confirms the whole outline); the other units' walls
-    grey; the unit's name large in the corner. `page`: a lib.plan_page.PlanPage. -> (png bytes, width, height)."""
-    from io import BytesIO
-    from PIL import Image, ImageDraw
-    mine = [q for w in unit["walls"] for q in (_p(w).get("pieces") or [])]
-    theirs = [q for o in others for w in o["walls"] for q in (_p(w).get("pieces") or [])]
+#: gaps this short between two pieces of ONE wall are the drawing's own breaks (a label, a dimension tick), not an opening:
+#: the blue is drawn through them. A door is never narrower than this (24 in = 27 pt)
+BRIDGE_PT = 22.0
+
+
+def runs(pieces: Sequence[Dict[str, Any]]) -> List[List[float]]:
+    """The rectangles to draw for `pieces`: each piece, plus the short gap between two pieces of the same wall."""
+    by: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for pc in pieces:
+        by[pc["row"]].append(pc)
+    out: List[List[float]] = []
+    for pcs in by.values():
+        pcs = sorted(pcs, key=lambda q: q["rect"][0] if q["axis"] == "h" else q["rect"][1])
+        cur = list(pcs[0]["rect"])
+        for pc in pcs[1:]:
+            r = pc["rect"]
+            gap = (r[0] - cur[2]) if pc["axis"] == "h" else (r[1] - cur[3])
+            if gap <= BRIDGE_PT:
+                cur = [min(cur[0], r[0]), min(cur[1], r[1]), max(cur[2], r[2]), max(cur[3], r[3])]
+            else:
+                out.append(cur)
+                cur = list(r)
+        out.append(cur)
+    return out
+
+
+def crop_clip(rects: Sequence[Sequence[float]], width: float, height: float) -> Tuple[float, float, float, float]:
+    """The part of the page a question's picture shows: its blue runs and a margin, never smaller than 260 pt."""
     pad = 60.0
-    x0 = min(q[0] for q in mine) - pad
-    y0 = min(q[1] for q in mine) - pad
-    x1 = max(q[2] for q in mine) + pad
-    y1 = max(q[3] for q in mine) + pad
+    x0 = min(q[0] for q in rects) - pad
+    y0 = min(q[1] for q in rects) - pad
+    x1 = max(q[2] for q in rects) + pad
+    y1 = max(q[3] for q in rects) + pad
     if x1 - x0 < 260:
         c = (x0 + x1) / 2
         x0, x1 = c - 130, c + 130
     if y1 - y0 < 260:
         c = (y0 + y1) / 2
         y0, y1 = c - 130, c + 130
-    clip = (max(0.0, x0), max(0.0, y0), min(float(page.width), x1), min(float(page.height), y1))
+    return (max(0.0, x0), max(0.0, y0), min(width, x1), min(height, y1))
+
+
+def render_crop(page: Any, unit: Dict[str, Any], others: Sequence[Dict[str, Any]], *, width_px: int = 1100):
+    """The picture of one question: a PNG of the part of the drawing round the unit's walls, FADED; EVERY piece whose
+    length the question's Yes puts in the takeoff (proven or not) in ONE strong blue, as continuous runs (a gap only where
+    the drawing leaves one wider than a label); every other wall grey; the unit's name large in the corner; and a grey note
+    when the walls of the outside / of the apartments are asked elsewhere. -> (png bytes, width, height)."""
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    mine = list(unit["pieces"])
+    mine_ids = {pc["id"] for pc in mine}
+    seen: Dict[str, Dict[str, Any]] = {}
+    owner: Dict[str, List[str]] = defaultdict(list)       # which apartments ask about a grey piece
+    for o in others:
+        for pc in o["pieces"]:
+            if pc["id"] not in mine_ids:
+                seen.setdefault(pc["id"], pc)
+                if o["kind"] == APARTMENT:
+                    owner[pc["id"]].append(o["name"])
+    theirs = list(seen.values())
+    mine_r = runs(mine)
+    clip = crop_clip(mine_r, float(page.width), float(page.height))
     dpi = max(36, int(72 * width_px / max(1.0, clip[2] - clip[0])))
     img = page.render(clip, dpi).convert("RGB")
     img = Image.blend(img, Image.new("RGB", img.size, (255, 255, 255)), FADE)
@@ -414,13 +516,41 @@ def render_crop(page: Any, unit: Dict[str, Any], others: Sequence[Dict[str, Any]
 
     def box(q, grow):
         return ((q[0] - clip[0]) * k - grow, (q[1] - clip[1]) * k - grow, (q[2] - clip[0]) * k + grow, (q[3] - clip[1]) * k + grow)
-    for q in theirs:
-        if q[2] >= clip[0] and q[0] <= clip[2] and q[3] >= clip[1] and q[1] <= clip[3]:
-            d.rectangle(box(q, 1.0), fill=GREY + (150,))
-    for q in mine:
+
+    def inside(q):
+        return q[2] >= clip[0] and q[0] <= clip[2] and q[3] >= clip[1] and q[1] <= clip[3]
+    outer_near = False
+    for pc in theirs:
+        if inside(pc["rect"]):
+            d.rectangle(box(pc["rect"], 1.0), fill=GREY + (150,))
+            if not owner.get(pc["id"]):
+                outer_near = True
+    for q in mine_r:
         d.rectangle(box(q, 2.0), fill=BLUE + (255,))
     img = Image.alpha_composite(img.convert("RGBA"), over).convert("RGB")
     dr = ImageDraw.Draw(img)
+    # a grey wall says WHERE it is asked: the name of the apartment whose question shows it in blue
+    tag_font = _font(max(16, img.width // 55))
+    by_row: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for pc in theirs:
+        by_row[pc["row"]].append(pc)
+    placed: List[Tuple[float, float]] = []
+    for pcs in by_row.values():
+        who = owner.get(pcs[0]["id"])
+        if not who or unit["kind"] != APARTMENT:          # the core's picture is the whole floor: the note says it, no names
+            continue
+        for q in runs(pcs):
+            if not inside(q) or max(q[2] - q[0], q[3] - q[1]) < 36:
+                continue
+            bx = box(q, 0)
+            cx, cy = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
+            if any(abs(cx - px) < 60 and abs(cy - py) < 26 for px, py in placed):
+                continue
+            placed.append((cx, cy))
+            t = who[0]
+            tb = dr.textbbox((0, 0), t, font=tag_font)
+            dr.rectangle((cx - 2, cy - 2, cx + tb[2] + 6, cy + tb[3] + 6), fill=(255, 255, 255))
+            dr.text((cx + 1, cy), t, font=tag_font, fill=(95, 95, 95))
     label = (f"APT {unit['name']}" if unit["kind"] == APARTMENT else "CORRIDOR, STAIRS, OUTER WALLS")
     if unit.get("typical") and unit["kind"] == APARTMENT:
         label += "  (floors " + ", ".join(str(f) for f in unit["floors"]) + ")"
@@ -433,6 +563,31 @@ def render_crop(page: Any, unit: Dict[str, Any], others: Sequence[Dict[str, Any]
         tw = dr.textbbox((0, 0), label, font=fnt)
     dr.rectangle((0, 0, tw[2] + 28, tw[3] + 24), fill=(255, 255, 255))
     dr.text((14, 8), label, font=fnt, fill=BLUE)
+    note = note_for(unit, outer_near)
+    if note:
+        nf = _font(max(20, img.width // 36))
+        lines, cur = [], ""
+        for word in note.split():                      # wrapped to the picture's width: never cut off
+            t = (cur + " " + word).strip()
+            if dr.textbbox((0, 0), t, font=nf)[2] + 24 > img.width and cur:
+                lines.append(cur)
+                cur = word
+            else:
+                cur = t
+        lines.append(cur)
+        lh = dr.textbbox((0, 0), "Ag", font=nf)[3] + 6
+        top = img.height - lh * len(lines) - 16
+        dr.rectangle((0, top - 6, img.width, img.height), fill=(255, 255, 255))
+        for i, ln in enumerate(lines):
+            dr.text((12, top + i * lh), ln, font=nf, fill=(90, 90, 90))
     buf = BytesIO()
     img.save(buf, "PNG", optimize=True)
     return buf.getvalue(), img.width, img.height
+
+
+def note_for(unit: Dict[str, Any], outer_near: bool) -> str:
+    """The grey line on the picture that says where the walls that are not blue are asked."""
+    if unit["kind"] == APARTMENT:
+        return ("Grey walls: a name beside one is the apartment that is asked about it; outside walls are asked separately"
+                if outer_near else "Grey walls: a name beside one is the apartment that is asked about it")
+    return "Grey walls are inside apartments: each apartment is asked on its own"

@@ -517,7 +517,7 @@ def mark_windows(walls: Sequence[Dict[str, Any]], labels: Sequence[Tuple[float, 
     A wall with any piece outside every window is left alone (a wall is never half a window). -> how many."""
     n = 0
     for w in walls:
-        if not w.get("pieces") or w.get("thick_in", 99) >= 9.5:
+        if not w.get("pieces") or w.get("thick_in", 99) >= WINDOW_MAX_THICK_IN:
             continue
         inside = True
         for p in w["pieces"]:
@@ -526,7 +526,7 @@ def mark_windows(walls: Sequence[Dict[str, Any]], labels: Sequence[Tuple[float, 
             for lx, ly, width_in, d in labels:
                 vert = d != "ltr"
                 along, across = (abs(cy - ly), abs(cx - lx)) if vert else (abs(cx - lx), abs(cy - ly))
-                if across <= 30.0 and along <= width_in * ppi / 2 + 10.0:
+                if across <= WINDOW_ACROSS_PT and along <= width_in * ppi / 2 + 10.0:
                     hit = True
                     break
             if not hit:
@@ -681,6 +681,10 @@ WINDOW = "window"
 WINDOW_WHY = "part of a window opening (a window frame or jamb is drawn here), not a wall"
 #: a printed opening size is a window, not a door, when its HEIGHT is at most this (doors print 80 to 96)
 WINDOW_MAX_HEIGHT_IN = 72.0
+#: a window's jamb blocks are drawn as thick as the exterior wall they sit in (Baily: 10" to 13")
+WINDOW_MAX_THICK_IN = 14.0
+#: how far across the wall the printed size can stand from the frame it sizes (the label sits in the room, the frame in the wall)
+WINDOW_ACROSS_PT = 60.0
 APT_TAG = re.compile(r"^\d[A-Z](?:,\d[A-Z])*$")
 #: a wall is proven when at least this share of its length has a matched room beside it
 PROOF_SHARE = 0.9

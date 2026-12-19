@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator,
+  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, useWindowDimensions,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -94,6 +94,10 @@ export default function PlanQuestionsScreen() {
 
   const questions = (data && data.questions) || [];
   const q = questions[index] || null;
+  const scrollRef = useRef(null);
+  const win = useWindowDimensions();
+  // a new question starts at the top: the picture first (the buttons are far below it, so the page was left scrolled down)
+  useEffect(() => { if (scrollRef.current && scrollRef.current.scrollTo) scrollRef.current.scrollTo({ y: 0, animated: false }); }, [q && q.id]);
 
   // Start at the first question nobody has answered, once per list.
   const startedFor = useRef('');
@@ -176,12 +180,12 @@ export default function PlanQuestionsScreen() {
       <HeaderBrand />
     </View>
   );
-  const pageWidth = { maxWidth: isDesktop ? 980 : 640, alignSelf: 'center', width: '100%' };
+  const pageWidth = { maxWidth: isDesktop ? 1180 : 640, alignSelf: 'center', width: '100%' };
   const wrap = (children) => (
     <AnimatedBackground>
       <SafeAreaView style={styles.flex} edges={['top']}>
         {header}
-        <ScrollView contentContainerStyle={styles.body}><View style={pageWidth}>{children}</View></ScrollView>
+        <ScrollView ref={scrollRef} contentContainerStyle={styles.body}><View style={pageWidth}>{children}</View></ScrollView>
       </SafeAreaView>
     </AnimatedBackground>
   );
@@ -245,20 +249,21 @@ export default function PlanQuestionsScreen() {
   const wall = isWallQuestion(q);
   const others = questions.filter((x) => !isWallQuestion(x));     // the wall questions count on their own ("12 of 64 answered")
   const sameAs = deck ? (sameAsFor(questions, index) || q.same_as) : null;
-  return wrap(
-    <View>
-      <Text style={[styles.step, text]}>{wall ? wallProgressWords(questions) : progressWords(index, others.length)}</Text>
-      <Bar share={wall ? wallProgressShare(questions) : progressShare(others)} colors={colors} />
+  const side = wall && isDesktop;       // a wall question on a laptop: the picture beside the question, both on the first screen
+  const picHeight = wall ? Math.round(win.height * (side ? 0.78 : 0.5)) : undefined;
+  const picture = (
       <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
-        <ZoomPicture
+        <ZoomPicture maxHeight={picHeight}
           uri={image.key === `${q.group_id}/${q.spot_id}` ? image.uri : ''}
           state={image.key === `${q.group_id}/${q.spot_id}` ? image.state : 'loading'}
           width={image.width} height={image.height}
           startZoom={isFloorQuestion(q) ? 2 : 1}
           bigName={isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger'}
-          label={wall ? `The walls of ${q.title}: every blue line is a wall the app traced. Grey lines belong to the neighbours.` : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.' : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`}
+          label={wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.` : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.' : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`}
         />
-      </GlassCard>
+      </GlassCard>);
+  const asking = (
+    <View>
       <Text style={[styles.question, text]}>{q.question}</Text>
       <Text style={[styles.where, sub]}>{q.where}</Text>
       {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
@@ -313,6 +318,17 @@ export default function PlanQuestionsScreen() {
         <PlanButton variant="plain" title="Go back one question" disabled={saving} onPress={() => setIndex(index - 1)} />
       ) : null}
     </View>);
+  return wrap(
+    <View>
+      <Text style={[styles.step, text]}>{wall ? wallProgressWords(questions) : progressWords(index, others.length)}</Text>
+      <Bar share={wall ? wallProgressShare(questions) : progressShare(others)} colors={colors} />
+      {side ? (
+        <View style={styles.sideBySide}>
+          <View style={styles.sidePic}>{picture}</View>
+          <View style={styles.sideAsk}>{asking}</View>
+        </View>
+      ) : (<View>{picture}{asking}</View>)}
+    </View>);
 }
 
 const styles = StyleSheet.create({
@@ -327,6 +343,9 @@ const styles = StyleSheet.create({
   cardGap: { marginBottom: spacing.md },
   pad: { padding: spacing.lg, gap: spacing.md },
   picCard: { padding: spacing.sm },
+  sideBySide: { flexDirection: 'row', gap: spacing.lg, alignItems: 'flex-start' },
+  sidePic: { flex: 1.25 },
+  sideAsk: { flex: 1 },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   h1: { fontSize: 28, lineHeight: 34, fontWeight: '800', letterSpacing: -0.4 },
   step: { fontSize: 20, lineHeight: 26, fontWeight: '700', marginBottom: spacing.xs },
