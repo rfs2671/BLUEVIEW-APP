@@ -523,6 +523,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 continue
             if kind != "wall":
                 continue
+            if r.get("status") == "window":      # a frame or jamb inside a window opening: not a wall, no line
+                continue
             lf, open_lf = _f(p.get("lf")), _f(p.get("opening_lf")) or 0.0
             wt = p.get("wall_type")
             ppi = pt_per_inch(p.get("scale_text"))
@@ -554,6 +556,10 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             a["unm_gap"] += sum(unmatched_gaps.get(rid, []))
             a["n"] += 1
             a["tags"] += len(p.get("tags") or [])
+            if p.get("source") == "unlayered":        # walls read from a drawing with no CAD layers
+                a["unlayered"] = True
+                if p.get("type_note"):
+                    a.setdefault("type_notes", set()).add(p["type_note"])
             a.setdefault("mtags", []).extend(mtags.get(rid, []))
             seen_t = {x[3] for x in a.setdefault("touch", [])}
             a["touch"].extend(x for x in touch.get(rid, []) if x[3] not in seen_t)
@@ -567,6 +573,11 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             note.append(f"beside it on this sheet: {_r2(b['untyped'])} LF with no wall type (in no type)")
         meth = ("wall-layer faces (plan_walls) + wall-type tag leader; scale "
                 f"{a['scale']} verified for the drawing")
+        if a.get("unlayered"):
+            meth = ("wall faces read from the drawing (it has no CAD layers) + wall-type tag leader; kept only "
+                    "where the rooms they close match the areas the sheet prints; scale "
+                    f"{a['scale']} verified for the drawing")
+            note = note + sorted(a.get("type_notes") or [])
         evid = f"{a['n']} wall run(s); typed by {a['tags']} tag read(s); scale verified"
         source = _src(sheet, a["file"], a["page"])
         common = dict(trade=WALLS, item=f"Wall type {wt}", level=level, sheet=sheet, track=label,

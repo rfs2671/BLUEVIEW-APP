@@ -8,7 +8,7 @@ import { zoomWidth, nextZoom, ZOOM_LEVELS } from '../utils/planQuestions';
 // A drawing picture a person can make BIGGER. A small picture on a phone cannot be judged, so:
 // the picture itself is a button, there is also a plain "Make the picture bigger" button, and the
 // big view has Bigger / Smaller buttons (no pinch needed) and scrolls both ways. 56pt taps.
-export default function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger' }) {
+export default function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight }) {
   const { colors } = useTheme();
   const win = useWindowDimensions();
   const [open, setOpen] = useState(false);
@@ -24,7 +24,7 @@ export default function ZoomPicture({ uri, width, height, state, label, startZoo
         disabled={!ready}
         accessibilityRole="button"
         accessibilityLabel={`${label}. Tap to make it bigger.`}
-        style={[styles.pic, { aspectRatio: ratio, backgroundColor: colors.border.subtle }]}
+        style={[styles.pic, { aspectRatio: ratio, backgroundColor: colors.border.subtle }, maxHeight ? { maxHeight } : null]}
       >
         {ready
           ? <Image source={{ uri }} style={styles.img} resizeMode="contain" />

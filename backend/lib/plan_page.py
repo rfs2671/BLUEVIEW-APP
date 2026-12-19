@@ -131,6 +131,7 @@ class PlanPage:
                 d["layer"] = layer or ""
                 d["filled"] = bool(fill.value)
                 d["colour"] = self._colour(obj, stroke.value)
+                d["width"] = self._stroke_width(obj, stroke.value, m)
                 out.append(d)
 
         pg = self._pg.raw
@@ -138,6 +139,19 @@ class PlanPage:
             walk(R.FPDFPage_GetObject(pg, i), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
                  None, 0)
         return out
+
+    @staticmethod
+    def _stroke_width(obj, stroked, m) -> Optional[float]:
+        """The pen width in page points (the path's own width times the
+        scale of its matrix), or None when the path is not stroked."""
+        import pypdfium2.raw as R
+        if not stroked:
+            return None
+        w = ctypes.c_float()
+        if not R.FPDFPageObj_GetStrokeWidth(obj, ctypes.byref(w)):
+            return None
+        a, b, c, d = m[0], m[1], m[2], m[3]
+        return round(float(w.value) * math.sqrt(abs(a * d - b * c)), 3)
 
     @staticmethod
     def _colour(obj, stroked) -> Optional[Tuple[int, int, int]]:

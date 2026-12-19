@@ -88823,6 +88823,148 @@ async def _deck_height_progress(project_id: str) -> Optional[dict]:
     return {"picked": sum(1 for q in qs if dh.applied(q, inp["answers"])), "floors": len(qs)} if qs else None
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# DO THE BLUE LINES COVER EVERY WALL? (lib.plan_wall_confirm; Roy, 2026-12-18)
+# One plain yes / no / not-sure question per apartment per drawing (and one for the corridor and core), for the
+# walls a layerless set's drawings could not prove. READ-ONLY on the plans; an answer is the only write
+# (plan_wall_answers: who, role, when, and the hash of the traced walls the picture showed).
+# ══════════════════════════════════════════════════════════════════════════
+
+class WallTap(BaseModel):
+    """A place on the picture, as a fraction of its width and height (0 to 1, from the top left)."""
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+
+
+class WallAnswer(BaseModel):
+    answer: Literal["yes", "no", "not_sure"]
+    geometry_hash: str          # the hash of the walls the picture showed: a stale one is refused (409)
+    # after a No: where on the picture a wall is missing. Optional, skippable, COUNTS NOTHING; kept so we can see where
+    # the tracing fails.
+    missing_taps: Optional[List[WallTap]] = Field(default=None, max_length=24)
+
+
+_WALL_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+async def _wall_inputs(pid: str) -> dict:
+    """The stored layerless wall rows, the people's answers (keyed by question id) and the questions built from them.
+    Read only; nothing is cached (the stored answers and rows are read fresh)."""
+    from lib import plan_wall_confirm as wc
+    from lib.plan_walls import COLLECTION as _WALLS
+    pid = str(pid)
+    rows = [r for r in await _takeoff_pass_rows(pid, _WALLS)
+            if (r.get("payload") or {}).get("source") == "unlayered" or (r.get("payload") or {}).get("kind") == "oracle_proof"]
+    answers = {str(a.get("question_id")): a for a in await db[wc.COLLECTION].find({"project_id": pid}).to_list(5000)}
+    return {"rows": rows, "answers": answers, "built": wc.questions(rows, answers)}
+
+
+@api_router.get("/projects/{project_id}/wall-questions",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def list_wall_questions(project_id: str, current_user=Depends(get_project_admin_user)):
+    """The wall-confirmation questions, biggest first (the length each would confirm), with who answered what.
+    Admin and PM/SM only. Read only."""
+    from lib import plan_wall_confirm as wc
+    inp = await _wall_inputs(str(project_id))
+    qs = inp["built"]["questions"]
+    out = [wc.person_question(u, i, len(qs)) for i, u in enumerate(qs, 1)]
+    t = wc.takeoff(inp["rows"], inp["answers"])
+    return {"state": "ready" if out else "none", "questions": out, "summary": {
+                "apartments": t["apartments"], "settled": t["apartments_settled"], "by_drawings": t["by_drawings"],
+                "by_person": t["by_person"], "questions": len(out),
+                "answered": sum(1 for q in out if q["state"] in (wc.CONFIRMED, wc.MISSING) or q["answer"] == wc.NOT_SURE),
+                "headline": wc.headline(t)}}
+
+
+@api_router.get("/projects/{project_id}/wall-questions/{question_id}/crop",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def wall_question_crop(project_id: str, question_id: str, current_user=Depends(get_project_admin_user)):
+    """The picture of one question: the walls of the apartment (or the core) in ONE blue over the faded drawing,
+    the neighbours grey, the name large. Base64 in JSON like the other question crops."""
+    from lib import plan_wall_confirm as wc
+    pid = str(project_id)
+    inp = await _wall_inputs(pid)
+    u = next((x for x in inp["built"]["units"] if x["id"] == question_id), None)
+    if u is None:
+        raise HTTPException(status_code=404, detail="no such question on this project")
+    ck = (pid, question_id, u["geometry_hash"])
+    if ck in _WALL_CROPS:
+        _WALL_CROPS.move_to_end(ck)
+        return _WALL_CROPS[ck]
+    others = [x for x in inp["built"]["units"] if x["drawing"] == u["drawing"] and x["id"] != u["id"]]
+    _items, _page_of, files = await _spot_current_items(pid)
+    try:
+        path = await _spot_pdf(files, u["file_id"], u.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    from lib.plan_page import open_page as _open_page
+
+    def _render():
+        pg = _open_page(path, int(u["page_number"]))
+        try:
+            return wc.render_crop(pg, u, others)
+        finally:
+            pg.close()
+    png, w, h = await asyncio.to_thread(_render)
+    out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
+           "geometry_hash": u["geometry_hash"]}
+    _lru_put(_WALL_CROPS, ck, out, 64)
+    return out
+
+
+@api_router.post("/projects/{project_id}/wall-questions/{question_id}/answer",
+                 dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def answer_wall_question(project_id: str, question_id: str, body: WallAnswer,
+                               current_user=Depends(get_project_admin_user)):
+    """Record yes / no / not sure with who gave it, their role and the time, bound to the hash of the walls the picture
+    showed. 409 when that is no longer the apartment's walls (the drawings were read again) or the question is gone.
+    422 for any other answer. Admin and PM/SM only, never the platform operator. Audit-logged."""
+    from lib import plan_wall_confirm as wc
+    if is_platform_operator(current_user):
+        raise HTTPException(status_code=403, detail="the platform operator does not answer a project's drawing questions")
+    pid = str(project_id)
+    inp = await _wall_inputs(pid)
+    u = next((x for x in inp["built"]["questions"] if x["id"] == question_id), None)
+    if u is None or u["geometry_hash"] != body.geometry_hash:
+        raise HTTPException(status_code=409, detail="that question is no longer open, or its walls changed since the picture was made")
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    doc = wc.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
+                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
+                         missing_taps=[(round(t.x, 4), round(t.y, 4)) for t in (body.missing_taps or [])]
+                         if body.answer == wc.NO else None)
+    await db[wc.COLLECTION].update_one({"project_id": pid, "question_id": question_id}, {"$set": doc}, upsert=True)
+    await audit_log("plan_wall_confirmed", who, "plan_wall_answers", question_id,
+                    {"project_id": pid, "answer": body.answer, "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"]})
+    return {"id": question_id, "answer": body.answer, "provenance": wc.provenance(doc) if body.answer == wc.YES else "",
+            "reason": "" if body.answer == wc.YES else wc.REASON[wc.MISSING if body.answer == wc.NO else wc.NOT_CONFIRMED]}
+
+
+@api_router.get("/projects/{project_id}/wall-takeoff",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def wall_takeoff(project_id: str, current_user=Depends(get_project_admin_user)):
+    """The Walls takeoff of a layerless set in plain words: wall LF by floor and wall type, only for a floor whose every
+    apartment and core is proven or confirmed; full-height wall SF from the existing deck-height answers."""
+    from lib import plan_wall_confirm as wc
+    inp = await _wall_inputs(str(project_id))
+    t = wc.takeoff(inp["rows"], inp["answers"])
+    return {**{k: v for k, v in t.items()}, "headline": wc.headline(t),
+            "lines": wc.takeoff_text(t, await _deck_height_for_takeoff(str(project_id)))}
+
+
+async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
+    """The by-trade headline's confirmation line, or None for a set with no layerless walls."""
+    from lib import plan_wall_confirm as wc
+    try:
+        inp = await _wall_inputs(str(project_id))
+        t = wc.takeoff(inp["rows"], inp["answers"])
+    except Exception:
+        logger.exception("wall confirmation progress failed for %s", project_id)
+        return None
+    return {"trade": "Walls", "text": wc.headline(t) + ".", "counted": t["apartments_settled"], "of": t["apartments"],
+            "unit": "apartments"} if t["apartments"] else None
+
+
 async def _takeoff_settings_inputs(project_id: str) -> dict:
     """READ ONLY. What the takeoff's square-foot lines need besides the pass
     rows: the project's confirmed plan settings (lib.plan_project_settings),
@@ -88956,6 +89098,10 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     from lib import plan_deck_height as _dhh
     spots += (await db[_dhh.COLLECTION].find(by_project, {"input_hash": 1, "answer": 1, "picked_inches": 1})
               .to_list(2000)) if with_answers else []
+    # A PERSON'S WALL CONFIRMATIONS (lib.plan_wall_confirm): every answer is an input
+    from lib import plan_wall_confirm as _wcc
+    spots += (await db[_wcc.COLLECTION].find(by_project, {"question_id": 1, "answer": 1, "geometry_hash": 1})
+              .to_list(5000)) if with_answers else []
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
     run = await db[GLYPH_PASS_RUNS].find_one(by_project, {"_id": 0})
     return _tc.digest(
@@ -88972,7 +89118,11 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
 async def _takeoff_summary_build(project_id: str) -> dict:
     from lib import plan_takeoff_plain as _pl
     takeoff, _name, _now = await _takeoff_for(project_id, queue=False)
-    return _pl.summary(_pl.plain(takeoff, takeoff.height), await _deck_height_progress(project_id))
+    out = _pl.summary(_pl.plain(takeoff, takeoff.height), await _deck_height_progress(project_id))
+    walls_line = await _wall_confirm_progress(project_id)
+    if walls_line:
+        out["by_trade"] = list(out.get("by_trade") or []) + [walls_line]
+    return out
 
 
 async def _takeoff_summary_for(project_id: str) -> dict:

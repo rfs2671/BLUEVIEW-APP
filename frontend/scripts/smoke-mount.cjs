@@ -643,6 +643,21 @@ function apiHandler(req, res) {
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
   else if (/\/spot-questions(\?|$)/.test(url)) body = PLAN_TOOLS.spot_questions;
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings' own heights.
+  // DO THE BLUE LINES COVER EVERY WALL (backend lib/plan_wall_confirm.py): one question per apartment, its picture, an answer.
+  // (local look only: SMOKE_WALL_IMAGE=<a png> shows a real picture of an apartment instead of the stub)
+  else if (/\/wall-questions\/[^/]+\/crop(\?|$)/.test(url)) {
+    body = process.env.SMOKE_WALL_IMAGE
+      ? { image: 'data:image/png;base64,' + fs.readFileSync(process.env.SMOKE_WALL_IMAGE).toString('base64'), width: 1093, height: 1322, geometry_hash: 'abc123' }
+      : { image: SPOT_PNG, width: 900, height: 625, geometry_hash: 'abc123' };
+  }
+  else if (/\/wall-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+    // keep what was posted, so the smoke can check the optional taps ride only on a No
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => { try { (seen.wallPosts = seen.wallPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
+    body = { id: 'w1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 18, 2026', reason: '' };
+  }
+  else if (/\/wall-questions(\?|$)/.test(url)) body = PLAN_TOOLS.wall_questions;
   else if (/\/deck-height-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
   else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
   else if (/\/deck-height-questions(\?|$)/.test(url)) body = PLAN_TOOLS.deck_height;
@@ -794,6 +809,67 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (!back.includes('How tall are the full-height walls on the 2nd floor?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-answered-${theme}.png`), fullPage: true });
+          }
+          // the wall questions come last (biggest first): "Not sure" through what is left to reach them
+          for (let i = 0; i < 6; i += 1) {
+            const now = await page.evaluate(() => document.body.innerText || '');
+            if (now.includes('Do the blue lines cover every wall')) break;
+            await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(500);
+          }
+          const wt = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '0 of 3 answered', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure', 'Make the picture bigger']) {
+            if (!wt.includes(w)) errors.push(`wall question did not show: ${w}`);
+          }
+          if (PLAN_TOOLS_NEVER.test(wt)) errors.push(`wall question shows jargon: ${(wt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          // THE FIRST SCREEN (no scrolling): the picture is on it, big, and the question's words start on it.
+          await page.waitForTimeout(700);
+          const first = await page.evaluate(() => {
+            const vh = window.innerHeight; const vw = window.innerWidth;
+            const img = [...document.querySelectorAll('img')].find((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40);
+            const q = [...document.querySelectorAll('div,span')].find((e) => e.children.length === 0 && (e.textContent || '').startsWith('Do the blue lines cover every wall'));
+            const r = img ? img.getBoundingClientRect() : null; const qr = q ? q.getBoundingClientRect() : null;
+            const seen = r ? Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0)) : 0;
+            const bottomOf = (starts) => { const t = [...document.querySelectorAll('div,span')].find((e) => e.children.length === 0 && (e.textContent || '').startsWith(starts));
+              if (!t) return null; let n = t; for (let i = 0; i < 6 && n.parentElement; i++) { if (n.getBoundingClientRect().height >= 40) break; n = n.parentElement; } return n.getBoundingClientRect().bottom; };
+            const yb = bottomOf('Yes'); const nb = bottomOf('No, some');
+            return { vh, vw, picSeen: seen, picW: r ? r.width : 0, picH: r ? r.height : 0, qTop: qr ? qr.top : null, yesBottom: yb, noBottom: nb, scrolled: window.scrollY };
+          });
+          // a wide short picture (the stub) is as big as it can be when it spans the screen's width
+          if (!((first.picSeen >= 0.3 * first.vh || first.picW >= 0.8 * first.vw) && first.picSeen >= 0.85 * first.picH)) errors.push(`wall question: the picture is not on the first screen (${JSON.stringify(first)})`);
+          if (!(first.qTop !== null && first.qTop < first.vh - 24)) errors.push(`wall question: the question does not start on the first screen (${JSON.stringify(first)})`);
+          // on a phone BOTH Yes and No are on the first screen: a first screen that hides No pushes people to Yes
+          if (first.vw < 768 && !(first.yesBottom !== null && first.yesBottom <= first.vh && first.noBottom !== null && first.noBottom <= first.vh)) errors.push(`wall question: the Yes and No buttons are not both on the first screen (${JSON.stringify(first)})`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-question-${theme}.png`), fullPage: false });
+          }
+          // "No" -> the optional follow-up: tap where a wall is missing (big markers), or skip. Counts nothing.
+          seen.wallPosts = [];
+          await page.getByText('No, some are missing or wrong', { exact: true }).first().click();
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Tap where a wall is missing'), null, { timeout: 8000 }).catch(() => null);
+          const tt = await page.evaluate(() => document.body.innerText || '');
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-tap-${theme}.png`), fullPage: false });
+          }
+          for (const w of ['Tap where a wall is missing', 'optional', 'No places marked yet.', 'Skip']) {
+            if (!tt.includes(w)) errors.push(`the follow-up after No did not show: ${w}`);
+          }
+          if (!(seen.wallPosts.length === 1 && seen.wallPosts[0].answer === 'no' && !('missing_taps' in seen.wallPosts[0]))) errors.push(`the No was not saved first, alone: ${JSON.stringify(seen.wallPosts)}`);
+          const box = await page.locator('[aria-label="The drawing. Tap on a wall the blue lines miss."]').first().boundingBox();
+          if (!box) errors.push('the follow-up has no picture to tap');
+          else {
+            await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.5);
+            await page.waitForTimeout(300);
+            const m1 = await page.evaluate(() => document.body.innerText || '');
+            if (!m1.includes('1 place marked')) errors.push('a tap on the picture did not mark a place');
+            const mk = await page.locator('[aria-label^="Place 1."]').first().boundingBox();
+            if (!mk || mk.width < 44 || mk.height < 44) errors.push(`the marker is not a big target: ${JSON.stringify(mk)}`);
+            if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-tap-${theme}.png`), fullPage: false });
+            await page.getByText('Send these places and go on', { exact: true }).first().click();
+            await page.waitForTimeout(700);
+            const sent = seen.wallPosts[1];
+            if (!(sent && sent.answer === 'no' && Array.isArray(sent.missing_taps) && sent.missing_taps.length === 1
+                  && sent.missing_taps[0].x > 0.3 && sent.missing_taps[0].x < 0.5)) errors.push(`the tap was not sent as a fraction of the picture: ${JSON.stringify(sent)}`);
           }
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
