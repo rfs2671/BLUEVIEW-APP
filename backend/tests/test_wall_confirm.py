@@ -258,6 +258,17 @@ class AWallBelongsToTheApartmentOfTheRoomItBounds(unittest.TestCase):
         rows[0]["payload"]["room_marks"] = [{"name": "BEDROOM #1", "x": 100, "y": 500}]
         self.assertEqual([u["name"] for u in wc.questions(rows, {})["units"]], ["core"])
 
+    def test_a_wall_whose_nearest_room_is_a_shaft_or_refuse_room_is_the_cores_even_beside_an_apartment_room(self):
+        """The refuse chute's block and an elevator shaft: shared with an apartment's bedroom or not, one apartment's Yes must
+        never cover them. The shaft word is printed with no area, so it comes as a shaft mark, not a room label."""
+        rows = self.rows("BATHROOM")
+        rows[0]["payload"]["room_marks"] = [{"name": "BEDROOM #1", "x": 100, "y": 200}]      # 50 above the wall: 2A's room
+        self.assertIn("2A", [u["name"] for u in wc.questions(rows, {})["units"]])           # (no shaft: the apartment's)
+        rows[0]["payload"]["shaft_marks"] = [{"name": "REFUSE", "x": 100, "y": 235}]        # 15 from the wall: nearer than the bedroom
+        self.assertEqual([u["name"] for u in wc.questions(rows, {})["units"]], ["core"])
+        rows[0]["payload"]["shaft_marks"] = [{"name": "ELEVATOR", "x": 100, "y": 135}]      # 115 away: not the nearest room, not near
+        self.assertIn("2A", [u["name"] for u in wc.questions(rows, {})["units"]])
+
     def test_a_room_too_far_from_the_wall_does_not(self):
         rows = self.rows("BATHROOM")
         rows[0]["payload"]["room_marks"] = [{"name": "BATHROOM", "x": 100, "y": 100}, {"name": "BEDROOM #1", "x": 100, "y": 290}]

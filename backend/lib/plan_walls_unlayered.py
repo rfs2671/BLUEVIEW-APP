@@ -369,6 +369,10 @@ def dedupe_pieces(pieces: Sequence[Any], ppi: float = 1.125) -> List[Any]:
 #: walls drawn off the axes (Baily's southeast wing, about 5 degrees) are counted too, as quads
 SKEW_WALLS = True
 
+#: a word that names a shaft-like room (an elevator, a shaft, the refuse room and its chute, mechanical, electrical): printed
+#: WITHOUT an area, so no room label carries it; its walls are the core's
+SHAFT_WORD = re.compile(r"^(ELEVATORS?|ELEV\.?|SHAFTS?|REFUSE|CHUTE|TRASH|MECH(ANICAL)?\.?|ELECTRIC(AL)?|METERS?)$", re.I)
+
 
 def skew_walls(sk: Sequence[Dict[str, Any]], ppi: float, viewport: str) -> List[Dict[str, Any]]:
     """Wall dicts (the shape pw._wall makes) for the skewed bands skew_bands found: each carries its `quads` (the four
@@ -1278,9 +1282,11 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                            "untyped_lf": 0.0, "ambiguous_lf": 0.0, "unproven_lf": 0.0, "tags": [],
                            "unattached": [], "short_pieces": [], "refused_viewports": [],
                            "off_viewport_pt": 0.0, "source": "unlayered", "legend": {}, "oracle": [],
-                           "skewed": []}
+                           "skewed": [], "shaft_marks": []}
     sheet = scale_sheet if scale_sheet is not None else plan_scale.read_sheet(page)
     boxes = page.directed_word_boxes
+    out["shaft_marks"] = [{"name": b[0], "x": round((b[1] + b[3]) / 2, 1), "y": round((b[2] + b[4]) / 2, 1)}
+                          for b in boxes if b[5] == "ltr" and SHAFT_WORD.match(str(b[0]))]
     plan_boxes = [v.drawing_bbox for v in sheet.viewports]
     legend = legend_types(boxes, plan_boxes)
     if legend["thicknesses"]:

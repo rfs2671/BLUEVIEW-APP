@@ -132,7 +132,7 @@ def drawings(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         d["floor"] = d["floor"] or p.get("floor")
         if p.get("kind") == "oracle_proof":
             d["apartments"] = list(p.get("apartments") or [])
-            d["rooms"] = list(p.get("room_marks") or [])
+            d["rooms"] = list(p.get("room_marks") or []) + list(p.get("shaft_marks") or [])
         elif p.get("source") == "unlayered":
             if r.get("status") != "window":
                 d["walls"].append(r)
@@ -157,6 +157,11 @@ APARTMENT_ROOM = re.compile(r"BED\s*ROOM|BATH|LIVING|KITCHEN|DINING|CLOSET|STUDI
 #: apartment's, unless they also bound one of the apartment's own rooms
 COMMON_ROOM = re.compile(r"STAIR|ELEV|SHAFT|CORRIDOR|LOBBY|REFUSE|TRASH|BICYCLE|BIKE|MECH|ELECTRIC|METER|VESTIBULE|VEST\b", re.I)
 COMMON_REACH_PT = 110.0
+#: a SHAFT-like room (elevator, shaft, refuse room and its chute, a mechanical or electrical room): every wall whose NEAREST
+#: printed room is one of these is the core's, even where an apartment shares it - one apartment's answer must never
+#: cover the building's shaft. (A corridor or a stair keeps the softer rule above: its walls are often an apartment's own.)
+SHAFT_ROOM = re.compile(r"ELEV|SHAFT|REFUSE|TRASH|CHUTE|MECH|ELECTRIC|METER", re.I)
+SHAFT_REACH_PT = 90.0
 #: a wall the nearest-name rule gives an apartment must also stand this near one of THAT apartment's own printed rooms
 #: (when the drawing prints any): an elevator shaft's wall or a mechanical chase 150 pt from every room of the apartment
 #: whose name is nearest is the building's
@@ -165,6 +170,20 @@ SUPPORT_REACH_PT = 130.0
 
 def _near_rect(px: float, py: float, r: Sequence[float]) -> float:
     return math.hypot(max(r[0] - px, 0.0, px - r[2]), max(r[1] - py, 0.0, py - r[3]))
+
+
+def _nearest_is_shaft(rect: Sequence[float], rooms: Sequence[Dict[str, Any]]) -> bool:
+    """True when the printed room label nearest to `rect` (within SHAFT_REACH_PT) is a shaft-like room."""
+    best, kind = None, False
+    for r in rooms:
+        nm = str(r.get("name") or "")
+        try:
+            dist = _near_rect(float(r["x"]), float(r["y"]), rect)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if best is None or dist < best:
+            best, kind = dist, bool(SHAFT_ROOM.search(nm)) and not APARTMENT_ROOM.search(nm)
+    return best is not None and best <= SHAFT_REACH_PT and kind
 
 
 def pieces_of(w: Dict[str, Any], page_number: Any = None, file_hash: Any = None) -> List[Dict[str, Any]]:
@@ -200,6 +219,8 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
     room_owner: List[Tuple[float, float, str]] = []
     common: List[Tuple[float, float]] = [(float(r["x"]), float(r["y"])) for r in (d.get("rooms") or [])
                                          if COMMON_ROOM.search(str(r.get("name") or "")) and not APARTMENT_ROOM.search(str(r.get("name") or ""))]
+    shafts = any(SHAFT_ROOM.search(str(r.get("name") or "")) and not APARTMENT_ROOM.search(str(r.get("name") or ""))
+                 for r in d.get("rooms") or [])
     for r in d.get("rooms") or []:
         if apts and APARTMENT_ROOM.search(str(r.get("name") or "")):
             rx, ry = float(r["x"]), float(r["y"])
@@ -219,6 +240,9 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
                     if room_owner:
                         names = [n for n in names if any(on == n and _near_rect(rx, ry, pc["rect"]) <= SUPPORT_REACH_PT
                                                         for rx, ry, on in room_owner)]
+                    if shafts and _nearest_is_shaft(pc["rect"], d.get("rooms") or []):
+                        core["pieces"].append(pc)          # the nearest printed room is a shaft / refuse room: the building's
+                        continue
                     own = [n for rx, ry, n in room_owner if _near_rect(rx, ry, pc["rect"]) <= ROOM_REACH_PT]
                     if not own and any(_near_rect(cx_, cy_, pc["rect"]) <= COMMON_REACH_PT for cx_, cy_ in common):
                         core["pieces"].append(pc)          # bounds a stair, a shaft, a corridor and no room of an apartment
