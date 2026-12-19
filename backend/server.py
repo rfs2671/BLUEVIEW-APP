@@ -69288,6 +69288,18 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         except Exception as e:
             logger.exception("plan set health %s failed: %r", pid, e)
             health = [_health.unavailable(e, datetime.now(timezone.utc))]
+        # WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (lib.plan_disagree): printed figure against printed
+        # figure, added AFTER the clean/unavailable decision above so no item already written moves. Its own
+        # failure is said (one marker), never read as "nothing disagrees", and never sinks the items above.
+        from lib import plan_disagree as _disagree
+        try:
+            _t_dis = _time.monotonic()
+            _dis = await asyncio.to_thread(_disagree.check, tracks, open_page, opening_schedules, schedules_read)
+            logger.info("plan drawings-disagree %s: %d items in %.1fs", pid, len(_dis), _time.monotonic() - _t_dis)
+            health = _health.dedupe(health + _dis)
+        except Exception as e:
+            logger.exception("plan drawings-disagree %s failed: %r", pid, e)
+            health = _health.dedupe(health + [_disagree.unread(e)])
         # PLUMBING STACKS (lane T4, lib.plan_stacks), while the PDFs are still
         # here: every stack the P plans tag, placed on each track's
         # architectural plan paired BY TITLE LEVEL - the rows clash v1 reads.
@@ -69305,6 +69317,20 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         except Exception as e:
             logger.exception("plan stacks %s failed: %r", pid, e)
             stacks = [_stacks.unavailable(e, datetime.now(timezone.utc))]
+        # PLUMBING FIXTURES, WATER HEATERS, ROOF DRAINS (lib.plan_plumbing_fixtures), while the
+        # PDFs are still here: the tags each plumbing plan prints, counted per drawing and per
+        # floor, each checked against a second source. Their own collection: search and the
+        # count gate never read them. A failure writes one marker row, never sinks the pass.
+        from lib import plan_plumbing_fixtures as _plumbing
+        if progress is not None:
+            progress.server_stage("plumbing")
+        try:
+            _t_plumbing = _time.monotonic()
+            plumbing = (await asyncio.to_thread(_plumbing.run_plumbing, by_track, open_page))["rows"]
+            logger.info("plan plumbing %s: %d rows in %.1fs", pid, len(plumbing), _time.monotonic() - _t_plumbing)
+        except Exception as e:
+            logger.exception("plan plumbing %s failed: %r", pid, e)
+            plumbing = [_plumbing.unavailable(e, datetime.now(timezone.utc))]
         # STRUCTURE (lane T3, lib.plan_structural; ruling 106, 2026-10-29),
         # while the PDFs are still here: every S-1xx framing plan's shear
         # walls, frames, posts, beams, joists and hold-down zones, paired to
@@ -69386,6 +69412,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["set_health"] = await _write_set_health(pid, health)
     summary["opening_schedules_read"] = await _write_opening_schedules(pid, schedules_read)
     summary["stacks_written"] = await _write_stack_rows(pid, stacks)
+    summary["plumbing_written"] = await _write_plumbing_rows(pid, plumbing)
     summary["areas_written"] = await _write_area_records(pid, areas)
     summary["walls_written"] = await _write_wall_records(pid, walls)
     summary["stairs_written"] = await _write_stair_records(pid, stairs_read)
@@ -70173,6 +70200,14 @@ async def _light_fixture_evidence(project_id: str) -> List[dict]:
                                      {"_id": 0, "created_at": 0}).to_list(5000)
 
 
+async def _plumbing_evidence(project_id: str) -> List[dict]:
+    """Every stored plumbing count of the project (lib.plan_plumbing_fixtures, its own
+    collection): fixtures per floor, water heaters, roof drains, and what the pass refused."""
+    from lib.plan_plumbing_fixtures import COLLECTION
+    return await db[COLLECTION].find({"project_id": str(project_id)},
+                                     {"_id": 0, "created_at": 0}).to_list(5000)
+
+
 async def _write_set_health(project_id: str, items: List[dict]) -> int:
     """Replace the project's set-health items with one pass's (own collection:
     they are no plan record, so search never returns them and the eval's
@@ -70196,6 +70231,21 @@ async def _write_stack_rows(project_id: str, rows: List[dict]) -> int:
     no plan record, so search never returns them). WHOLE-PROJECT REPLACE,
     because the pass is: the pairing and the tag reading are set-wide."""
     from lib.plan_stacks import COLLECTION
+    pid = str(project_id)
+    await db[COLLECTION].delete_many({"project_id": pid})
+    if not rows:
+        return 0
+    now = datetime.now(timezone.utc)
+    await db[COLLECTION].insert_many([dict(r, project_id=pid, created_at=now) for r in rows])
+    return len(rows)
+
+
+async def _write_plumbing_rows(project_id: str, rows: List[dict]) -> int:
+    """Replace the project's plumbing counts with one pass's (lib.plan_plumbing_fixtures.COLLECTION -
+    their own collection: no plan record, so search and the count gate never read them).
+    WHOLE-PROJECT REPLACE, because the pass reads every track's plans and the second sources
+    (architectural labels, risers, the water heater schedule) from the same set."""
+    from lib.plan_plumbing_fixtures import COLLECTION
     pid = str(project_id)
     await db[COLLECTION].delete_many({"project_id": pid})
     if not rows:
@@ -88430,6 +88480,79 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
             "width": w, "height": h}
 
 
+# ── WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (lib.plan_disagree) ─────────
+#   GET .../drawing-disagreements              the findings the last reading stored, in plain sentences
+#   GET .../drawing-disagreements/{key}/{n}/crop   the picture of one place (base64 PNG in JSON, as spot questions)
+@api_router.get("/projects/{project_id}/drawing-disagreements",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def list_drawing_disagreements(project_id: str, current_user=Depends(get_project_admin_user)):
+    """The places the drawings contradict themselves, as the last reading stored them. `state`:
+    `not_read` (no reading yet), `unread` (the check itself failed), `found` (disagreements) or
+    `none` (compared, and nothing disagreed). `compared` says what was compared."""
+    from lib import plan_disagree as pd
+    docs = await _spot_health_docs(str(project_id))
+    found = [d for d in docs if d.get("kind") in pd.FINDING_KINDS]
+    checked = next((d for d in docs if d.get("kind") == pd.KIND_CHECKED), None)
+    failed = any(d.get("kind") == pd.KIND_UNREAD for d in docs)
+    order = {k: i for i, k in enumerate(pd.FINDING_KINDS)}
+    found.sort(key=lambda d: (order.get(d.get("kind"), 9), str(d.get("sheet")), str(d.get("subject"))))
+    if not docs:
+        state = "not_read"
+    elif failed:
+        state = "unread"
+    elif found:
+        state = "found"
+    elif checked:
+        state = "none"
+    else:
+        state = "nothing_to_compare"
+    return {"state": state, "count": len(found),
+            "compared": (checked or {}).get("compared"), "summary": (checked or {}).get("detail"),
+            "findings": [{"key": d.get("key"), "kind": d["kind"], "sentence": d.get("sentence") or d.get("detail"),
+                          "sheet": d.get("sheet"), "track": d.get("track"),
+                          "rooms": d.get("rooms"),
+                          "places": [{"n": i, "sheet": pl.get("sheet"), "printed": pl.get("printed"),
+                                      "role": pl.get("role"), "what": pl.get("what"), "box": pl.get("box"),
+                                      "page_number": pl.get("page_number")}
+                                     for i, pl in enumerate(d.get("places") or [])]}
+                         for d in found]}
+
+
+@api_router.get("/projects/{project_id}/drawing-disagreements/{key}/{n}/crop",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def drawing_disagreement_crop(project_id: str, key: str, n: int,
+                                    current_user=Depends(get_project_admin_user)):
+    """The picture of one place of one finding: the sheet cut round the printed figure, the figure boxed
+    (red: the one that disagrees; blue: the one it disagrees with)."""
+    from lib import plan_disagree as pd
+    from lib.plan_page import open_page
+    pid = str(project_id)
+    doc = next((d for d in await _spot_health_docs(pid)
+                if d.get("key") == key and d.get("kind") in pd.FINDING_KINDS), None)
+    places = (doc or {}).get("places") or []
+    if doc is None or not (0 <= n < len(places)):
+        raise HTTPException(status_code=404, detail="no such place on this project")
+    place = places[n]
+    _tracks, files = await _glyph_pages(pid)
+    try:
+        path = await _spot_pdf(files, place["file_id"], place.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+
+    def _render():
+        pg = open_page(path, int(place["page_number"]))
+        try:
+            return pd.render_place(pg, place)
+        finally:
+            pg.close()
+    png = await asyncio.to_thread(_render)
+    from PIL import Image as _Image
+    import io as _io
+    w, h = _Image.open(_io.BytesIO(png)).size
+    return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+            "width": w, "height": h, "sheet": place.get("sheet"), "printed": place.get("printed")}
+
+
 @api_router.post("/projects/{project_id}/spot-questions/{group_id}/{spot_id}/answer",
                  dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def answer_spot_question(project_id: str, group_id: str, spot_id: str, body: SpotAnswer,
@@ -88730,6 +88853,7 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     areas = await _area_evidence(pid)
     legend = await _legend_count_evidence(pid)
     lights = await _light_fixture_evidence(pid)
+    plumbing = await _plumbing_evidence(pid)
     from lib import plan_takeoff_trades as _tt
     from lib.plan_walls import COLLECTION as _WALLS
     from lib.plan_stacks import COLLECTION as _STACKS
@@ -88745,9 +88869,11 @@ async def _takeoff_for(project_id: str, queue: bool = True):
         a = (r.get("payload") or {}).get("arch") if isinstance(r.get("payload"), dict) else None
         if isinstance(a, dict):
             fids.add(a.get("file_id"))
+    for r in plumbing:
+        fids.update(pl.get("file_id") for pl in (r.get("places") or []) if isinstance(pl, dict))
     sources = await _plan_file_sources(pid, fids)
     takeoff = await asyncio.to_thread(_tx.build, records, areas, sources, legend,
-                                      light_rows=lights, wall_rows=wall_rows,
+                                      light_rows=lights, plumbing_rows=plumbing, wall_rows=wall_rows,
                                       stack_rows=stack_rows, structure_rows=structure_rows,
                                       plan_settings=settings_in["plan_settings"],
                                       level_table_in=settings_in["level_table_in"],
@@ -88790,7 +88916,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
 
     plan_records (glyph rows, schedules, level marks)  count + newest created_at (rows are only deleted + inserted)
     plan_walls / plan_stacks / plan_structural          count + newest created_at (whole-project replace)
-    plan_areas / plan_legend_symbols / plan_light_fixtures / plan_set_health   same
+    plan_areas / plan_legend_symbols / plan_light_fixtures / plan_plumbing_counts / plan_set_health   same
     plan_opening_schedules (the schedules the pass read off sheets)            same
     document_page_index (live pages, superseded_by)     hash of each page's id, file, page, sheet, discipline,
                                                         floors, superseded_by, page_complete (updated in place)
@@ -88805,6 +88931,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     from lib.plan_areas import COLLECTION as AREAS
     from lib.plan_legend_symbols import COLLECTION as LEGEND
     from lib.plan_light_fixtures import COLLECTION as LIGHTS
+    from lib.plan_plumbing_fixtures import COLLECTION as PLUMBING
     from lib.plan_set_health import COLLECTION as HEALTH
     from lib.plan_stacks import COLLECTION as STACKS
     from lib.plan_structural import COLLECTION as STRUCT
@@ -88814,7 +88941,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     by_project = {"project_id": pid}
     from lib.plan_openings import SCHEDULE_COLLECTION as OPENING_SCHEDULES
     marks = {c: await _coll_mark(c, by_project)
-             for c in (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, HEALTH,
+             for c in (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, PLUMBING, HEALTH,
                        OPENING_SCHEDULES)}
     pages = await db.document_page_index.find(by_project, {
         "file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "floors": 1,

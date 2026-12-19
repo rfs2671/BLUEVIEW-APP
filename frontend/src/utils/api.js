@@ -2192,6 +2192,18 @@ export const planToolsAPI = {
       `/api/projects/${projectId}/deck-height-questions/${id}/answer`, sameAs ? { choice, same_as: sameAs } : { choice });
     return response.data;
   },
+  // WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (backend lib/plan_disagree.py).
+  // { state: not_read | unread | found | none | nothing_to_compare, count, compared, findings: [{ key, kind, sentence, places }] }
+  drawingDisagreements: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/drawing-disagreements`);
+    return response.data;
+  },
+  // The picture of one place of one finding: { image: 'data:image/png;base64,...', width, height }
+  drawingDisagreementCrop: async (projectId, key, n) => {
+    const response = await apiClient.get(
+      `/api/projects/${projectId}/drawing-disagreements/${key}/${n}/crop`, { timeout: 60000 });
+    return response.data;
+  },
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.
   spotAnswer: async (projectId, groupId, spotId, answer) => {
     const response = await apiClient.post(

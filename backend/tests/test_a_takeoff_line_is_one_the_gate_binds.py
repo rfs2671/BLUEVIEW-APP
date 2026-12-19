@@ -53,6 +53,10 @@ def _find(lines, *, tag, scope, set_has=None, level=None):
             and (level is None or ln.level == level)]
 
 
+async def _no_plumbing(pid):
+    return []
+
+
 class EveryExportedFigureIsBound(unittest.TestCase):
 
     def test_each_line_binds_through_the_gate_and_states_its_figure(self):
@@ -287,6 +291,7 @@ def _get(role, company="co_a", legend=(), lights=()):
                 patch.object(server, "_area_evidence", _areas), \
                 patch.object(server, "_plan_file_sources", _sources), \
                 patch.object(server, "_legend_count_evidence", _legend),                 patch.object(server, "_light_fixture_evidence", _lights), \
+                patch.object(server, "_plumbing_evidence", _no_plumbing), \
                 patch.object(server, "_takeoff_pass_rows", _no_pass_rows), \
                 patch.object(server, "_takeoff_settings_inputs", _settings_in), \
                 patch.object(server, "_review_queue_takeoff", _queue):
