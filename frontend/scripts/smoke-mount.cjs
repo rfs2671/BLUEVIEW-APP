@@ -830,15 +830,16 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const q = [...document.querySelectorAll('div,span')].find((e) => e.children.length === 0 && (e.textContent || '').startsWith('Do the blue lines cover every wall'));
             const r = img ? img.getBoundingClientRect() : null; const qr = q ? q.getBoundingClientRect() : null;
             const seen = r ? Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0)) : 0;
-            const yes = [...document.querySelectorAll('div,span')].find((e) => e.children.length === 0 && (e.textContent || '').startsWith('Yes'));
-            let yb = null; if (yes) { let n = yes; for (let i = 0; i < 6 && n.parentElement; i++) { const rr = n.getBoundingClientRect(); if (rr.height >= 40) break; n = n.parentElement; } yb = n.getBoundingClientRect().bottom; }
-            return { vh, vw, picSeen: seen, picW: r ? r.width : 0, picH: r ? r.height : 0, qTop: qr ? qr.top : null, yesBottom: yb, scrolled: window.scrollY };
+            const bottomOf = (starts) => { const t = [...document.querySelectorAll('div,span')].find((e) => e.children.length === 0 && (e.textContent || '').startsWith(starts));
+              if (!t) return null; let n = t; for (let i = 0; i < 6 && n.parentElement; i++) { if (n.getBoundingClientRect().height >= 40) break; n = n.parentElement; } return n.getBoundingClientRect().bottom; };
+            const yb = bottomOf('Yes'); const nb = bottomOf('No, some');
+            return { vh, vw, picSeen: seen, picW: r ? r.width : 0, picH: r ? r.height : 0, qTop: qr ? qr.top : null, yesBottom: yb, noBottom: nb, scrolled: window.scrollY };
           });
           // a wide short picture (the stub) is as big as it can be when it spans the screen's width
           if (!((first.picSeen >= 0.3 * first.vh || first.picW >= 0.8 * first.vw) && first.picSeen >= 0.85 * first.picH)) errors.push(`wall question: the picture is not on the first screen (${JSON.stringify(first)})`);
           if (!(first.qTop !== null && first.qTop < first.vh - 24)) errors.push(`wall question: the question does not start on the first screen (${JSON.stringify(first)})`);
-          // on a phone the Yes button is on the first screen too: its bottom edge is inside the viewport
-          if (first.vw < 768 && !(first.yesBottom !== null && first.yesBottom <= first.vh)) errors.push(`wall question: the Yes button is below the first screen (${JSON.stringify(first)})`);
+          // on a phone BOTH Yes and No are on the first screen: a first screen that hides No pushes people to Yes
+          if (first.vw < 768 && !(first.yesBottom !== null && first.yesBottom <= first.vh && first.noBottom !== null && first.noBottom <= first.vh)) errors.push(`wall question: the Yes and No buttons are not both on the first screen (${JSON.stringify(first)})`);
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-question-${theme}.png`), fullPage: false });
           }

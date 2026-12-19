@@ -284,7 +284,7 @@ export default function PlanQuestionsScreen() {
   // The picture takes what is left under the page top and the measured heading, never less than 30% of the screen.
   const phoneWall = wall && !isDesktop && win.width < 768;
   const PHONE_TOP_PT = 266;             // page top, progress bar, the picture card's padding + "Make the picture bigger", gaps
-  const PHONE_YES_PT = 72;              // the Yes button and its gap
+  const PHONE_YES_PT = 146;             // the Yes and No row (their words wrap to three lines side by side) and its gap
   const picHeight = !wall ? undefined
     : phoneWall ? Math.round(Math.max(win.height * 0.3, Math.min(win.height * 0.5, win.height - PHONE_TOP_PT - askH - PHONE_YES_PT)))
     : Math.round(win.height * (side ? 0.78 : 0.5));
@@ -309,8 +309,18 @@ export default function PlanQuestionsScreen() {
       {phoneWall ? null : <Text style={[styles.body2, sub]}>{q.help}</Text>}
       {wall ? (
         <View style={styles.buttons}>
-          <PlanButton big variant="primary" title={q.buttons.yes} busy={saving} onPress={() => answer('yes')} />
-          <PlanButton big title={q.buttons.no} disabled={saving} onPress={() => answer('no')} />
+          {phoneWall ? (
+            // a phone: Yes and No side by side, the same size, the same look - neither is the lesser choice
+            <View style={styles.pair}>
+              <PlanButton big grow variant="tonal" title={q.buttons.yes} busy={saving} onPress={() => answer('yes')} />
+              <PlanButton big grow variant="tonal" title={q.buttons.no} disabled={saving} onPress={() => answer('no')} />
+            </View>
+          ) : (
+            <>
+              <PlanButton big variant="primary" title={q.buttons.yes} busy={saving} onPress={() => answer('yes')} />
+              <PlanButton big title={q.buttons.no} disabled={saving} onPress={() => answer('no')} />
+            </>
+          )}
           <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />
           {phoneWall ? <Text style={[styles.body2, sub]}>{q.help}</Text> : null}
           {q.answer ? <Text style={[styles.small, sub]}>{WALL_ANSWER_NOTES[q.answer]}{q.provenance ? ` (${q.provenance})` : ''}</Text> : null}
@@ -425,5 +435,6 @@ const styles = StyleSheet.create({
   small: { fontSize: 16, lineHeight: 24 },
   label: { fontSize: 18, fontWeight: '700' },
   buttons: { gap: spacing.sm, marginVertical: spacing.md },
+  pair: { flexDirection: 'row', gap: spacing.sm },
   optionBox: { gap: spacing.xs, marginBottom: spacing.sm },
 });
