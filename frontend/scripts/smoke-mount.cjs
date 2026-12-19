@@ -647,7 +647,7 @@ function apiHandler(req, res) {
   // (local look only: SMOKE_WALL_IMAGE=<a png> shows a real picture of an apartment instead of the stub)
   else if (/\/wall-questions\/[^/]+\/crop(\?|$)/.test(url)) {
     body = process.env.SMOKE_WALL_IMAGE
-      ? { image: 'data:image/png;base64,' + fs.readFileSync(process.env.SMOKE_WALL_IMAGE).toString('base64'), width: 1093, height: 1162, geometry_hash: 'abc123' }
+      ? { image: 'data:image/png;base64,' + fs.readFileSync(process.env.SMOKE_WALL_IMAGE).toString('base64'), width: 1093, height: 1322, geometry_hash: 'abc123' }
       : { image: SPOT_PNG, width: 900, height: 625, geometry_hash: 'abc123' };
   }
   else if (/\/wall-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'w1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 18, 2026', reason: '' };
@@ -816,8 +816,20 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (!wt.includes(w)) errors.push(`wall question did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(wt)) errors.push(`wall question shows jargon: ${(wt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          // THE FIRST SCREEN (no scrolling): the picture is on it, big, and the question's words start on it.
+          await page.waitForTimeout(700);
+          const first = await page.evaluate(() => {
+            const vh = window.innerHeight; const vw = window.innerWidth;
+            const img = [...document.querySelectorAll('img')].find((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40);
+            const q = [...document.querySelectorAll('div,span')].find((e) => e.children.length === 0 && (e.textContent || '').startsWith('Do the blue lines cover every wall'));
+            const r = img ? img.getBoundingClientRect() : null; const qr = q ? q.getBoundingClientRect() : null;
+            const seen = r ? Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0)) : 0;
+            return { vh, vw, picSeen: seen, picW: r ? r.width : 0, picH: r ? r.height : 0, qTop: qr ? qr.top : null, scrolled: window.scrollY };
+          });
+          if (!(first.picSeen >= 0.3 * first.vh && first.picSeen >= 0.85 * first.picH)) errors.push(`wall question: the picture is not on the first screen (${JSON.stringify(first)})`);
+          if (!(first.qTop !== null && first.qTop < first.vh - 24)) errors.push(`wall question: the question does not start on the first screen (${JSON.stringify(first)})`);
           if (process.env.SMOKE_SHOT_DIR) {
-            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-question-${theme}.png`), fullPage: true });
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-question-${theme}.png`), fullPage: false });
           }
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
