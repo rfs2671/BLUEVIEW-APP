@@ -149,9 +149,9 @@ class SheetrockFromTheDeckAnswers(unittest.TestCase):
         self.assertIn("Sheetrock board (full height", text)
         self.assertIn("100 LF x 9'-8\"", text)
         self.assertIn("height picked by Ann", text)
-        self.assertNotIn("Sheetrock", "\n".join(wc.takeoff_text(t, {**deck, "answers": {}})))      # no pick, no square feet
+        self.assertFalse(any("Sheetrock" in ln for ln in wc.takeoff_text(t, {**deck, "answers": {}})))      # no pick, no square feet
         waiting = wc.takeoff([F.oracle(15, [(["2A"], 100, 100)]), F.wall(15, 90, 90, status="unproven", lf=100.0, measured="P1A")], {})
-        self.assertNotIn("Sheetrock", "\n".join(wc.takeoff_text(waiting, deck)))                   # a floor still waiting: no square feet
+        self.assertFalse(any("Sheetrock" in ln for ln in wc.takeoff_text(waiting, deck)))                   # a floor still waiting: no square feet
 
 
 class WindowsInTheReading(unittest.TestCase):
