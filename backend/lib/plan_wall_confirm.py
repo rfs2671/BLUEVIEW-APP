@@ -339,7 +339,7 @@ def takeoff_text(t: Dict[str, Any], deck: Optional[Dict[str, Any]] = None) -> Li
         nm = f["name"][:1].upper() + f["name"][1:]
         if f["state"] != "complete":
             n = f["left"]
-            out.append(f"{nm}: no wall length yet. {n} of {f['units']} questions still to answer "
+            out.append(f"{nm}: no wall length yet. {n} of {f['units']} question{'s' if f['units'] != 1 else ''} still to answer "
                        f"({'; '.join(f['left_reasons'])}).")
             continue
         parts = ", ".join(f"{k} {v:,.1f} LF" for k, v in f["lf_by_type"].items())
@@ -356,7 +356,8 @@ def takeoff_text(t: Dict[str, Any], deck: Optional[Dict[str, Any]] = None) -> Li
                                                  deck.get("types") or [])
             for g in lines:
                 if g.get("qty") is not None:
-                    out.append(f"  {nm} {g['item']}: {g['basis']}: {g['arithmetic']}")
+                    out.append(f"  {nm} {g['item']}: {g['basis']}: {g['arithmetic']}; {g['provenance']}; "
+                               "wall length counted without taking out door and window openings")
     return out
 
 
@@ -404,7 +405,7 @@ def render_crop(page: Any, unit: Dict[str, Any], others: Sequence[Dict[str, Any]
         c = (y0 + y1) / 2
         y0, y1 = c - 130, c + 130
     clip = (max(0.0, x0), max(0.0, y0), min(float(page.width), x1), min(float(page.height), y1))
-    dpi = max(72, int(72 * width_px / max(1.0, clip[2] - clip[0])))
+    dpi = max(36, int(72 * width_px / max(1.0, clip[2] - clip[0])))
     img = page.render(clip, dpi).convert("RGB")
     img = Image.blend(img, Image.new("RGB", img.size, (255, 255, 255)), FADE)
     k = img.width / (clip[2] - clip[0])
@@ -423,8 +424,13 @@ def render_crop(page: Any, unit: Dict[str, Any], others: Sequence[Dict[str, Any]
     label = (f"APT {unit['name']}" if unit["kind"] == APARTMENT else "CORRIDOR, STAIRS, OUTER WALLS")
     if unit.get("typical") and unit["kind"] == APARTMENT:
         label += "  (floors " + ", ".join(str(f) for f in unit["floors"]) + ")"
-    fnt = _font(max(34, img.width // 14))
+    size = max(34, img.width // 14)
+    fnt = _font(size)
     tw = dr.textbbox((0, 0), label, font=fnt)
+    while tw[2] + 28 > img.width and size > 18:          # the name is large, but always whole
+        size -= 3
+        fnt = _font(size)
+        tw = dr.textbbox((0, 0), label, font=fnt)
     dr.rectangle((0, 0, tw[2] + 28, tw[3] + 24), fill=(255, 255, 255))
     dr.text((14, 8), label, font=fnt, fill=BLUE)
     buf = BytesIO()

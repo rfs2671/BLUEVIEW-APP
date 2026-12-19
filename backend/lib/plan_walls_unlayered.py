@@ -538,6 +538,25 @@ def mark_windows(walls: Sequence[Dict[str, Any]], labels: Sequence[Tuple[float, 
     return n
 
 
+#: a legend swatch stands this far left of its row's wall-type word (Baily: swatch 5..85, tag word about 110)
+LEGEND_SWATCH_REACH_PT = 130.0
+LEGEND_SWATCH_ROW_DY = 25.0
+
+
+def drop_legend_swatches(walls: List[Dict[str, Any]], legend_words: Sequence[Tuple[float, float]]) -> int:
+    """Remove, IN PLACE, every wall whose pieces all sit in the legend's swatch column: the little wall drawings
+    beside each row of the wall-type legend (a red box beside "PROPOSED 6" 2HRS FIRE RATED") are the legend's
+    pictures of a wall, never a wall of the building. A swatch is left of a legend row's own type word (the words
+    `legend_types` read: a tag with a thickness and a rating on its row). -> how many were removed."""
+    def in_legend(p):
+        cx, cy = (p[0] + p[2]) / 2, (p[1] + p[3]) / 2
+        return any(0 < wx - cx <= LEGEND_SWATCH_REACH_PT and abs(wy - cy) <= LEGEND_SWATCH_ROW_DY for wx, wy in legend_words)
+    keep = [w for w in walls if not (w.get("pieces") and all(in_legend(p) for p in w["pieces"]))]
+    n = len(walls) - len(keep)
+    walls[:] = keep
+    return n
+
+
 def apartment_marks(boxes: Sequence[tuple], bbox: Sequence[float]) -> List[Dict[str, Any]]:
     """The apartment names printed on the plan: [{name, names, x, y}]. A name is a word like 2B, or the typical sheet's
     5A,6A,7A, within 70 pt of a # word (the table's APT 2A has none) and inside the drawing's own box (the Light & Air table lists "APT 2A" too,
@@ -936,6 +955,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             _debug.update(grid=grid, br=br, br2=br2, meas=meas, pieces=pieces, ppi=ppi, bbox=bbox, faces=faces, ev=ev, sk=sk, boxes=boxes)
         dimset = pwd.read_dimensions(page, boxes, ppi, bbox)
         mark_windows(walls, window_labels(boxes), ppi)
+        drop_legend_swatches(walls, legend.get("words") or [])
         out["oracle"].append({"viewport": v.title, "rooms": meas["rooms"], "apartments": apartment_marks(boxes, bbox),
                               "dimensions": {"strings": len(dimset["dims"]),
                                              "agree": sum(1 for d in dimset["dims"] if d["agrees"])}})

@@ -133,6 +133,27 @@ class TheTakeoff(unittest.TestCase):
         self.assertIn("a person said walls are missing", "\n".join(wc.takeoff_text(t)))
 
 
+class SheetrockFromTheDeckAnswers(unittest.TestCase):
+    def test_a_complete_floor_uses_the_existing_picked_deck_height_and_an_unpicked_floor_makes_no_square_feet(self):
+        from lib import plan_deck_height as dh
+        import test_deck_height as D
+        types = dh.full_height_types(D.LEGEND)
+        qs = dh.build_questions("p", D.LEVELS, dh.slab_facts(D.SLABS), types)["questions"]
+        q2 = next(x for x in qs if x["floor"] == "2nd floor")
+        pick = dh.make_answer("p", "c", q2, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 18, tzinfo=timezone.utc))
+        deck = {"questions": qs, "answers": {q2["id"]: pick}, "types": types}
+        rows = [F.oracle(15, [(["2A"], 100, 100)]), F.wall(15, 90, 90, status="typed", lf=100.0, wtype="P1A")]
+        t = wc.takeoff(rows, {})
+        text = "\n".join(wc.takeoff_text(t, deck))
+        self.assertIn("2nd floor: 100.0 LF of wall in all (P1A 100.0 LF)", text)
+        self.assertIn("Sheetrock board (full height", text)
+        self.assertIn("100 LF x 9'-8\"", text)
+        self.assertIn("height picked by Ann", text)
+        self.assertNotIn("Sheetrock", "\n".join(wc.takeoff_text(t, {**deck, "answers": {}})))      # no pick, no square feet
+        waiting = wc.takeoff([F.oracle(15, [(["2A"], 100, 100)]), F.wall(15, 90, 90, status="unproven", lf=100.0, measured="P1A")], {})
+        self.assertNotIn("Sheetrock", "\n".join(wc.takeoff_text(waiting, deck)))                   # a floor still waiting: no square feet
+
+
 class WindowsInTheReading(unittest.TestCase):
     def boxes(self):
         # a 36" x 60" window label reading left to right at (100, 100), and a 36" x 84" DOOR label at (300, 100)
@@ -164,6 +185,15 @@ class WindowsInTheReading(unittest.TestCase):
         got = U.apartment_marks(boxes, (0, 0, 1000, 1000))
         self.assertEqual([a["name"] for a in got], ["2B", "5A"])
         self.assertEqual(got[1]["names"], ["5A", "6A", "7A"])
+
+    def test_a_legend_swatch_is_no_wall_of_the_building(self):
+        # the legend row's type word at (110, 300); its red swatch is drawn at x 5..85 on the same row
+        swatch = {"pieces": [[5, 296, 85, 304]], "thick_in": 6.0}
+        plan_wall = {"pieces": [[900, 296, 980, 304]], "thick_in": 6.0}
+        below = {"pieces": [[5, 400, 85, 408]], "thick_in": 6.0}                     # another row, no type word beside it
+        walls = [swatch, plan_wall, below]
+        self.assertEqual(U.drop_legend_swatches(walls, [(110.0, 300.0)]), 1)
+        self.assertEqual(walls, [plan_wall, below])
 
 
 if __name__ == "__main__":

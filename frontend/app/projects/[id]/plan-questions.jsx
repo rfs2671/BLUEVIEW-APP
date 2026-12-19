@@ -243,11 +243,12 @@ export default function PlanQuestionsScreen() {
   const unsure = unsureCount(questions);
   const deck = isDeckQuestion(q);
   const wall = isWallQuestion(q);
+  const others = questions.filter((x) => !isWallQuestion(x));     // the wall questions count on their own ("12 of 64 answered")
   const sameAs = deck ? (sameAsFor(questions, index) || q.same_as) : null;
   return wrap(
     <View>
-      <Text style={[styles.step, text]}>{wall ? wallProgressWords(questions) : progressWords(index, questions.length)}</Text>
-      <Bar share={wall ? wallProgressShare(questions) : progressShare(questions)} colors={colors} />
+      <Text style={[styles.step, text]}>{wall ? wallProgressWords(questions) : progressWords(index, others.length)}</Text>
+      <Bar share={wall ? wallProgressShare(questions) : progressShare(others)} colors={colors} />
       <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
         <ZoomPicture
           uri={image.key === `${q.group_id}/${q.spot_id}` ? image.uri : ''}
