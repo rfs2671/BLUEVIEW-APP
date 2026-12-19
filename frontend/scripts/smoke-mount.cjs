@@ -643,6 +643,10 @@ function apiHandler(req, res) {
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
   else if (/\/spot-questions(\?|$)/.test(url)) body = PLAN_TOOLS.spot_questions;
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings' own heights.
+  // DO THE BLUE LINES COVER EVERY WALL (backend lib/plan_wall_confirm.py): one question per apartment, its picture, an answer.
+  else if (/\/wall-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625, geometry_hash: 'abc123' };
+  else if (/\/wall-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'w1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 18, 2026', reason: '' };
+  else if (/\/wall-questions(\?|$)/.test(url)) body = PLAN_TOOLS.wall_questions;
   else if (/\/deck-height-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
   else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
   else if (/\/deck-height-questions(\?|$)/.test(url)) body = PLAN_TOOLS.deck_height;
@@ -794,6 +798,21 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (!back.includes('How tall are the full-height walls on the 2nd floor?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-answered-${theme}.png`), fullPage: true });
+          }
+          // the wall questions come last (biggest first): "Not sure" through what is left to reach them
+          for (let i = 0; i < 6; i += 1) {
+            const now = await page.evaluate(() => document.body.innerText || '');
+            if (now.includes('Do the blue lines cover every wall')) break;
+            await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(500);
+          }
+          const wt = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '0 of 3 answered', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure', 'Make the picture bigger']) {
+            if (!wt.includes(w)) errors.push(`wall question did not show: ${w}`);
+          }
+          if (PLAN_TOOLS_NEVER.test(wt)) errors.push(`wall question shows jargon: ${(wt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-question-${theme}.png`), fullPage: true });
           }
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {

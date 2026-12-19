@@ -523,6 +523,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 continue
             if kind != "wall":
                 continue
+            if r.get("status") == "window":      # a frame or jamb inside a window opening: not a wall, no line
+                continue
             lf, open_lf = _f(p.get("lf")), _f(p.get("opening_lf")) or 0.0
             wt = p.get("wall_type")
             ppi = pt_per_inch(p.get("scale_text"))

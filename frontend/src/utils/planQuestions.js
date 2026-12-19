@@ -102,6 +102,44 @@ export function sameAsFor(questions, index) {
 
 export const isFloorQuestion = (q) => !!q && q.kind === 'complete';
 
+// ── the wall questions (backend lib/plan_wall_confirm.py): "Do the blue lines cover every wall inside apartment 3M?" ──
+export const isWallQuestion = (q) => !!q && q.kind === 'wall_confirm';
+
+/** The list with the wall questions (biggest first, as the server sent them) after it. The earlier questions keep their
+ * own "Question 1 of 5": the walls count on their own ("12 of 64 answered"). A wall list that failed or is empty
+ * changes nothing. */
+export function mergeWalls(spot, walls) {
+  const w = walls && Array.isArray(walls.questions) ? walls.questions : [];
+  if (!w.length) return spot;
+  const base = spot || { state: 'none', questions: [], summary: {} };
+  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
+  return { ...base, state, questions: [...(base.questions || []), ...w] };
+}
+
+/** How many of the wall questions have an answer (yes, no or not sure), out of all of them. */
+export function wallCounts(questions) {
+  const w = (Array.isArray(questions) ? questions : []).filter(isWallQuestion);
+  return { answered: w.filter((q) => q.answer === 'yes' || q.answer === 'no' || q.answer === 'not_sure').length, total: w.length };
+}
+
+/** "12 of 64 answered" - plain, for the wall questions only. */
+export function wallProgressWords(questions) {
+  const c = wallCounts(questions);
+  return c.total ? `${c.answered} of ${c.total} answered` : '';
+}
+
+export function wallProgressShare(questions) {
+  const c = wallCounts(questions);
+  return c.total ? c.answered / c.total : 0;
+}
+
+/** What a button leaves behind, said in plain words under it, so nobody wonders what "No" does. */
+export const WALL_ANSWER_NOTES = {
+  yes: 'Yes: these walls are counted as confirmed by you.',
+  no: 'No: these walls are not counted. The takeoff says a person said walls are missing.',
+  not_sure: 'Not sure: these walls are not counted. The takeoff says they are not confirmed.',
+};
+
 /** Zoom steps for the big picture: times the width of the screen. */
 export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4];
 export const zoomWidth = (viewWidth, zoom) => Math.round((Number(viewWidth) || 0) * (Number(zoom) || 1));

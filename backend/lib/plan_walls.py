@@ -940,6 +940,7 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        disagrees=by.get("disagrees", 0), open=by.get("open", 0) + by.get("off_plan", 0),
                        tolerance_pct=2.0, dimension_strings=(o.get("dimensions") or {}).get("strings"),
                        dimension_strings_agreeing=(o.get("dimensions") or {}).get("agree"),
+                       apartments=o.get("apartments") or [],
                        why=(f"{by.get('matched', 0)} of {len(rs)} rooms printed twice on the sheet close and "
                             "match their printed area within 2%; a wall length is kept only beside such a room, or where a "
                             "chain of printed dimensions that agree with the drawing spans it end to end")))

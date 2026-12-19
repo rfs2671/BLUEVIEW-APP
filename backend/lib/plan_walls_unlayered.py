@@ -482,6 +482,81 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
 
 # ── the tags ───────────────────────────────────────────────────────────────
 
+def window_labels(boxes: Sequence[tuple]) -> List[Tuple[float, float, float, str]]:
+    """[(x, y, width_in, direction)]: the printed size of every WINDOW (60" x 60", 36" x 60"): an `x` word between two
+    inch figures whose second figure (the height) is at most WINDOW_MAX_HEIGHT_IN. Doors print 84" and over."""
+    fig = [(b, float(b[0][:-1])) for b in boxes if re.match(r'^\d{1,3}"$', b[0])]
+    out = []
+    for b in boxes:
+        if b[0].lower() != "x":
+            continue
+        cx, cy = (b[1] + b[3]) / 2, (b[2] + b[4]) / 2
+        before, after = None, None
+        for f, v in fig:
+            if f[5] != b[5]:
+                continue
+            fx, fy = (f[1] + f[3]) / 2, (f[2] + f[4]) / 2
+            if b[5] == "ltr":
+                ok_b, ok_a, off = abs(fy - cy) <= 4 and 0 < cx - fx <= 16, abs(fy - cy) <= 4 and 0 < fx - cx <= 16, abs(fx - cx)
+            elif b[5] == "btt":
+                ok_b, ok_a, off = abs(fx - cx) <= 4 and 0 < fy - cy <= 16, abs(fx - cx) <= 4 and 0 < cy - fy <= 16, abs(fy - cy)
+            else:
+                ok_b, ok_a, off = abs(fx - cx) <= 4 and 0 < cy - fy <= 16, abs(fx - cx) <= 4 and 0 < fy - cy <= 16, abs(fy - cy)
+            if ok_b and (before is None or off < before[0]):
+                before = (off, v)
+            if ok_a and (after is None or off < after[0]):
+                after = (off, v)
+        if before and after and after[1] <= WINDOW_MAX_HEIGHT_IN:
+            out.append((cx, cy, before[1], b[5]))
+    return out
+
+
+def mark_windows(walls: Sequence[Dict[str, Any]], labels: Sequence[Tuple[float, float, float, str]], ppi: float) -> int:
+    """Give every wall whose EVERY piece sits inside a window opening the status WINDOW. A piece is in one when its
+    centre is within the window's half width (plus a jamb) along the label's own direction and within 30 pt across.
+    A wall with any piece outside every window is left alone (a wall is never half a window). -> how many."""
+    n = 0
+    for w in walls:
+        if not w.get("pieces") or w.get("thick_in", 99) >= 9.5:
+            continue
+        inside = True
+        for p in w["pieces"]:
+            cx, cy = (p[0] + p[2]) / 2, (p[1] + p[3]) / 2
+            hit = False
+            for lx, ly, width_in, d in labels:
+                vert = d != "ltr"
+                along, across = (abs(cy - ly), abs(cx - lx)) if vert else (abs(cx - lx), abs(cy - ly))
+                if across <= 30.0 and along <= width_in * ppi / 2 + 10.0:
+                    hit = True
+                    break
+            if not hit:
+                inside = False
+                break
+        if inside:
+            w["_window"] = True
+            n += 1
+    return n
+
+
+def apartment_marks(boxes: Sequence[tuple], bbox: Sequence[float]) -> List[Dict[str, Any]]:
+    """The apartment names printed on the plan: [{name, names, x, y}]. A name is a word like 2B, or the typical sheet's
+    5A,6A,7A, within 70 pt of a # word (the table's APT 2A has none) and inside the drawing's own box (the Light & Air table lists "APT 2A" too,
+    beside the drawing, and is not a place)."""
+    apt = [b for b in boxes if b[0] == "#"]
+    out = []
+    for b in boxes:
+        if not APT_TAG.match(b[0]):
+            continue
+        cx, cy = (b[1] + b[3]) / 2, (b[2] + b[4]) / 2
+        if not (bbox[0] <= cx <= bbox[2] and bbox[1] <= cy <= bbox[3]):
+            continue
+        if not any(math.hypot((a[1] + a[3]) / 2 - cx, (a[2] + a[4]) / 2 - cy) <= 70 for a in apt):
+            continue
+        names = b[0].split(",")
+        out.append({"name": names[0], "names": names, "x": round(cx, 1), "y": round(cy, 1)})
+    return out
+
+
 def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
     """[{"text", "x", "y", "box", "leader", "end"}] as plan_walls.read_tags
     gives them, from geometry alone: a wall-type word with four black
@@ -582,6 +657,12 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
 # ── one plan ───────────────────────────────────────────────────────────────
 
 UNPROVEN = "unproven"
+#: a piece drawn INSIDE a window opening (a frame, jamb or sill line): not a wall, never counted, never asked about
+WINDOW = "window"
+WINDOW_WHY = "part of a window opening (a window frame or jamb is drawn here), not a wall"
+#: a printed opening size is a window, not a door, when its HEIGHT is at most this (doors print 80 to 96)
+WINDOW_MAX_HEIGHT_IN = 72.0
+APT_TAG = re.compile(r"^\d[A-Z](?:,\d[A-Z])*$")
 #: a wall is proven when at least this share of its length has a matched room beside it
 PROOF_SHARE = 0.9
 #: a drawing this much covered by images has its walls in pixels
@@ -854,10 +935,15 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         if _debug is not None:
             _debug.update(grid=grid, br=br, br2=br2, meas=meas, pieces=pieces, ppi=ppi, bbox=bbox, faces=faces, ev=ev, sk=sk, boxes=boxes)
         dimset = pwd.read_dimensions(page, boxes, ppi, bbox)
-        out["oracle"].append({"viewport": v.title, "rooms": meas["rooms"],
+        mark_windows(walls, window_labels(boxes), ppi)
+        out["oracle"].append({"viewport": v.title, "rooms": meas["rooms"], "apartments": apartment_marks(boxes, bbox),
                               "dimensions": {"strings": len(dimset["dims"]),
                                              "agree": sum(1 for d in dimset["dims"] if d["agrees"])}})
         for w in walls:
+            if w.pop("_window", False):
+                w["status"], w["why"], w["proof_by"], w["proof_share"] = WINDOW, WINDOW_WHY, None, 0.0
+                w["viewport"] = v.title
+                continue
             share = _proof_share(w, ppi, grid, meas["matched_mask"])
             w["proof_by"] = "rooms printed twice" if share >= PROOF_SHARE else None
             if share < PROOF_SHARE:

@@ -20,6 +20,7 @@ import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
+  isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
 } from '../../../src/utils/planQuestions';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
@@ -64,7 +65,9 @@ export default function PlanQuestionsScreen() {
       const spot = await planToolsAPI.spotQuestions(projectId);
       let deck = null;
       try { deck = await planToolsAPI.deckQuestions(projectId); } catch (e) { deck = null; }
-      const d = mergeDeck(spot, deck);
+      let walls = null;
+      try { walls = await planToolsAPI.wallQuestions(projectId); } catch (e) { walls = null; }
+      const d = mergeWalls(mergeDeck(spot, deck), walls);
       setData(d);
       setLoadState('ok');
       return d;
@@ -110,8 +113,9 @@ export default function PlanQuestionsScreen() {
     const n = (seq.current += 1);
     setImage({ key, uri: '', state: 'loading', width: 0, height: 0 });
     setSlab({ key: '', uri: '', state: 'idle', option: '' });
-    const fetchPic = isDeckQuestion(q) ? planToolsAPI.deckCrop(projectId, q.id, 'wall', 0)
-      : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
+    const fetchPic = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id)
+      : isDeckQuestion(q) ? planToolsAPI.deckCrop(projectId, q.id, 'wall', 0)
+        : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
     fetchPic
       .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
       .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
@@ -124,8 +128,9 @@ export default function PlanQuestionsScreen() {
     setSaving(true);
     setNote('');
     try {
-      const res = isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
-        : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
+      const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
+        : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
+          : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
       const picked = choice;
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
@@ -237,11 +242,12 @@ export default function PlanQuestionsScreen() {
   // ── ONE QUESTION ───────────────────────────────────────────────────────────
   const unsure = unsureCount(questions);
   const deck = isDeckQuestion(q);
+  const wall = isWallQuestion(q);
   const sameAs = deck ? (sameAsFor(questions, index) || q.same_as) : null;
   return wrap(
     <View>
-      <Text style={[styles.step, text]}>{progressWords(index, questions.length)}</Text>
-      <Bar share={progressShare(questions)} colors={colors} />
+      <Text style={[styles.step, text]}>{wall ? wallProgressWords(questions) : progressWords(index, questions.length)}</Text>
+      <Bar share={wall ? wallProgressShare(questions) : progressShare(questions)} colors={colors} />
       <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
         <ZoomPicture
           uri={image.key === `${q.group_id}/${q.spot_id}` ? image.uri : ''}
@@ -249,14 +255,22 @@ export default function PlanQuestionsScreen() {
           width={image.width} height={image.height}
           startZoom={isFloorQuestion(q) ? 2 : 1}
           bigName={isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger'}
-          label={deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.' : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`}
+          label={wall ? `The walls of ${q.title}: every blue line is a wall the app traced. Grey lines belong to the neighbours.` : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.' : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`}
         />
       </GlassCard>
       <Text style={[styles.question, text]}>{q.question}</Text>
       <Text style={[styles.where, sub]}>{q.where}</Text>
       {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
       <Text style={[styles.body2, sub]}>{q.help}</Text>
-      {deck ? (
+      {wall ? (
+        <View style={styles.buttons}>
+          <PlanButton big variant="primary" title={q.buttons.yes} busy={saving} onPress={() => answer('yes')} />
+          <PlanButton big title={q.buttons.no} disabled={saving} onPress={() => answer('no')} />
+          <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />
+          {q.answer ? <Text style={[styles.small, sub]}>{WALL_ANSWER_NOTES[q.answer]}{q.provenance ? ` (${q.provenance})` : ''}</Text> : null}
+          {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
+        </View>
+      ) : deck ? (
         <View style={styles.buttons}>
           {q.types ? <Text style={[styles.small, sub]}>Walls this is about: {q.types}.{q.layers ? ` Board: ${q.layers}.` : ''}</Text> : null}
           {sameAs ? (

@@ -97,5 +97,18 @@ const scr = read('app/projects/[id]/plan-questions.jsx');
 ok(/answer\(sameAs\.option_id, sameAs\.floor\)/.test(scr) && /deckAnswer\(projectId, q\.id, value, sameAs\)/.test(scr) && scr.indexOf('sameAs ? (') < scr.indexOf('q.options.map'),
   'the shortcut is a big first button that sends the same choice for this floor, above the full list');
 
+// ── the wall questions (backend lib/plan_wall_confirm.py): one per apartment, "12 of 64 answered" ──
+const WQ = (name, answer) => ({ kind: 'wall_confirm', id: `d:apartment:${name}`, group_id: 'walls', spot_id: `d:apartment:${name}`, name, answer, geometry_hash: 'h' });
+const wl = [WQ('3M', 'yes'), WQ('5C', null), WQ('2N', 'no'), WQ('2J', 'not_sure')];
+ok(M.isWallQuestion(wl[0]) && !M.isWallQuestion({ kind: 'deck_height' }), 'a wall question is told by its kind');
+ok(M.wallProgressWords(wl) === '3 of 4 answered' && M.wallProgressShare(wl) === 0.75, 'the walls count on their own: yes, no and not sure are all answered');
+ok(M.wallProgressWords([{ kind: 'spot' }]) === '', 'no wall questions says nothing');
+const mw = M.mergeWalls({ state: 'ready', questions: [{ spot_id: 's', number: 1, of: 1 }] }, { questions: wl });
+ok(mw.questions.length === 5 && mw.questions[0].of === 1 && mw.state === 'ready', 'the walls come after the others and do not renumber them');
+ok(M.mergeWalls({ state: 'none' }, null).state === 'none' && M.mergeWalls({ state: 'none' }, { questions: [] }).state === 'none', 'no wall list changes nothing');
+ok(/No: these walls are not counted/.test(M.WALL_ANSWER_NOTES.no) && /not confirmed/.test(M.WALL_ANSWER_NOTES.not_sure), 'No and Not sure say what they leave behind');
+ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id\)/.test(scr),
+  'the screen answers a wall question against the geometry its picture showed, through its own endpoint');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
