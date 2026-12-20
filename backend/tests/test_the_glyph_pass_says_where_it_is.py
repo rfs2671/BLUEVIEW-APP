@@ -313,7 +313,7 @@ class _Route(unittest.TestCase):
         st.enter_context(patch("lib.plan_only.families", lambda recs: PLAN_ONLY))
         st.enter_context(patch.object(server, "_glyph_set_health", lambda *a, **k: []))
         st.enter_context(patch.object(server, "_r2_client", _R2()))
-        st.enter_context(patch("lib.plan_page.PlanPage", lambda path, n: _Page()))
+        st.enter_context(patch("lib.plan_page.PlanPage", lambda path, n, cache_dir=None: _Page()))
         for n, fn in (("rows", "_write_glyph_records"), ("health", "_write_set_health"),
                       ("areas", "_write_area_records"), ("walls", "_write_wall_records"),
                       ("structure", "_write_structural_rows")):

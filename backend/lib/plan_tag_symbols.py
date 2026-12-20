@@ -313,6 +313,35 @@ def _hull(pts):
     return lo[:-1] + up[:-1]
 
 
+#: THE ENDS NEAR ONE WORD, FILED BY 1pt CELL. Two pieces touch when an end of one is within 0.5pt of an
+#: end of the other; such ends lie in the same cell or one beside it, so each end looks at the few ends in
+#: the 3 x 3 cells round it, not at every end of every other piece (a dense plan has hundreds of pieces
+#: near one word, each a polyline of dozens of ends: the all-pairs test was 300 million distance calls on
+#: Baily's six floors). The test itself is unchanged: math.dist(p, q) <= 0.5, and a non-finite end is
+#: within 0.5pt of nothing.
+def _end_index(pieces, near):
+    cells: Dict[Tuple[int, int], List[Tuple[int, Tuple[float, float]]]] = {}
+    for k in near:
+        for q in pieces[k]["ends"]:
+            if math.isfinite(q[0]) and math.isfinite(q[1]):
+                cells.setdefault((math.floor(q[0]), math.floor(q[1])), []).append((k, q))
+    return cells
+
+
+def _touching(cells, e):
+    """The pieces that have an end within 0.5pt of the point `e` (a set of piece numbers)."""
+    out = set()
+    if not (math.isfinite(e[0]) and math.isfinite(e[1])):
+        return out
+    cx, cy = math.floor(e[0]), math.floor(e[1])
+    for ix in (cx - 1, cx, cx + 1):
+        for iy in (cy - 1, cy, cy + 1):
+            for j, q in cells.get((ix, iy), ()):
+                if math.dist(e, q) <= 0.5:
+                    out.add(j)
+    return out
+
+
 def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
     """Symbols drawn as several dark pieces whose ends meet: the connected
     pieces around a label word, when together they enclose the word's whole
@@ -365,11 +394,12 @@ def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
                 parent[a] = parent[parent[a]]
                 a = parent[a]
             return a
-        for i, a in enumerate(near):
-            for b in near[i + 1:]:
-                if find(a) != find(b) and any(math.dist(p, q) <= 0.5 for p in pieces[a]["ends"]
-                                              for q in pieces[b]["ends"]):
-                    parent[find(a)] = find(b)
+        cells = _end_index(pieces, near)
+        for a in near:
+            for e in pieces[a]["ends"]:
+                for b in _touching(cells, e):
+                    if b != a and find(a) != find(b):
+                        parent[find(a)] = find(b)
         comps: Dict[int, List[int]] = {}
         for k in near:
             comps.setdefault(find(k), []).append(k)
@@ -383,8 +413,9 @@ def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
                 pc = pieces[k]
                 if pc["n"] != 1:
                     return False
-                return any(not any(math.dist(e, f) <= 0.5 for j in ks if j != k
-                                   for f in pieces[j]["ends"]) for e in pc["ends"])
+                others = set(ks)
+                others.discard(k)
+                return any(not (_touching(cells, e) & others) for e in pc["ends"])
             ks = [k for k in ks if not _loose(k)]
             if len(ks) < 2:
                 continue
