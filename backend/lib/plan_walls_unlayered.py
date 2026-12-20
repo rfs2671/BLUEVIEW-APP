@@ -974,12 +974,14 @@ LOOK_RIM_PT = 3.0
 
 
 def _top_vote(votes):
-    """(name, x, y) of the label a face looks onto, or None when its view is ambiguous. `votes` are (name, x, y, dist).
-    The label with the most votes wins. A tie between labels of DIFFERENT names means the face sees two rooms equally
-    (through a doorway, across a corridor): it must not invent an owner, so the face looks onto nothing (None). A tie
-    between the SAME name at different places (three '12.52 SF' labels, two ELEVATOR marks) is not ambiguous: the one
-    seen nearest wins, then x, then y. Nothing here depends on the order of the votes or on PYTHONHASHSEED (a set's
-    iteration order followed it, so the same drawing gave another label after a server restart)."""
+    """(label, candidates) for one face. `votes` are (name, x, y, dist). label = (name, x, y) of the winning label;
+    candidates = [] normally, or, when the top vote is tied between labels of DIFFERENT names, every tied label (nearest
+    first) so the confirm step can tell whether they are all rooms of one apartment (the tie is then harmless: the
+    owner is the same whichever is meant) or of several / of a common room (the face's view is ambiguous and gives no
+    owner). A tie between the SAME name at different places is not ambiguous: the nearest sighting wins, then x, y.
+    The label of a tied face is the nearest candidate, then name, x, y. Nothing here depends on the order of the votes
+    or on PYTHONHASHSEED (a set's iteration order followed it, so the same drawing gave another label after a server
+    restart)."""
     count = {}
     near = {}
     for name, x, y, dist in votes:
@@ -987,10 +989,10 @@ def _top_vote(votes):
         count[k] = count.get(k, 0) + 1
         near[k] = min(dist, near.get(k, dist))
     top = max(count.values())
-    tied = [k for k, c in count.items() if c == top]
+    tied = sorted((k for k, c in count.items() if c == top), key=lambda k: (near[k], k[0], k[1], k[2]))
     if len({k[0] for k in tied}) > 1:
-        return None
-    return min(tied, key=lambda k: (near[k], k[1], k[2]))
+        return tied[0], tied
+    return tied[0], []
 
 
 def piece_looks(rect, axis, occ, marks, ppi):
@@ -1047,8 +1049,8 @@ def piece_looks(rect, axis, occ, marks, ppi):
             if best is not None:
                 votes.append((best[1], round(best[2], 1), round(best[3], 1), best[0]))
         if votes:
-            top = _top_vote(votes)
-            out.append(list(top) if top else [])
+            top, cands = _top_vote(votes)
+            out.append(list(top) + ([[list(c) for c in cands]] if cands else []))
         else:
             out.append([])
     return out
