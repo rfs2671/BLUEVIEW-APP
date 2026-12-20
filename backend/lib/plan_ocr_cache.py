@@ -41,7 +41,8 @@ bad stored document) falls back to the engine, and after FAIL_LIMIT failures in
 a row the cache is off for COOL_OFF_S seconds.
 
 HOW IT REACHES MONGO. The reads run in worker threads (asyncio.to_thread ->
-run_pass / run_stacks), the database is the app's motor handle (server.db), so
+run_pass / run_stacks), the database is the app's motor handle, registered by
+server.startup_event (register), so
 a lookup is a coroutine run on the handle's own loop and waited for here, and
 stores are batched by one daemon writer thread. PLAN_OCR_CACHE=0 turns it off.
 """
@@ -54,7 +55,6 @@ import logging
 import os
 import platform
 import queue
-import sys
 import threading
 import time
 import zlib
@@ -174,19 +174,48 @@ def normalize(res) -> Optional[list]:
 def _db_and_loop():
     if _store_override is not None:
         return _store_override
-    srv = sys.modules.get("server")
-    db = getattr(srv, "db", None) if srv is not None else None
-    if db is None:
+    # THE APP REGISTERS ITS OWN HANDLE (register, from the startup handler) - it is NOT
+    # found by module name: production runs `uvicorn backend.server:app`, so the app
+    # module is "backend.server" and a lookup of "server" found nothing, silently.
+    # Only a handle on a loop that is running is asked: a script, or a test that
+    # imported the app, registers nothing.
+    if _registered is None:
         return None, None
-    # only the app's own motor handle, on a loop that is running: a handle with no
-    # running loop (a script, a test that imported server) is not asked at all
-    try:
-        loop = db.client.get_io_loop()
-    except Exception:
-        return None, None
+    db, loop = _registered
     if loop is None or not loop.is_running():
         return None, None
     return db, loop
+
+
+_registered: Optional[tuple] = None
+_status_logged = False
+
+
+def register(db, loop) -> None:
+    """The app's startup handler hands over its motor handle and the running loop."""
+    global _registered
+    _registered = (db, loop)
+    log.info("OCR read cache: database registered (%s)", COLLECTION)
+
+
+def status() -> str:
+    """Why the cache is on or off, in words."""
+    if not enabled():
+        return "off: PLAN_OCR_CACHE=0"
+    if _store_override is not None:
+        return "on: test store"
+    if _registered is None:
+        return "off: no database registered"
+    if _registered[1] is None or not _registered[1].is_running():
+        return "off: the registered loop is not running"
+    return "on"
+
+
+def _log_status_once() -> None:
+    global _status_logged
+    if not _status_logged:
+        _status_logged = True
+        log.info("OCR read cache %s", status())
 
 
 def _run(coro, loop, timeout):
@@ -335,6 +364,7 @@ def read_through(png: bytes, compute: Callable[[bytes], Optional[list]], params:
     """The normalized raw read of `png`: the stored one when there is one, else
     compute(png) - which returns the engine's raw result (or None when the engine
     failed, which is never stored) - stored for the next run."""
+    _log_status_once()
     if not png or not enabled() or time.time() < _off_until or _on_event_loop_thread():
         res = compute(png)
         return None if res is None else normalize(res)
