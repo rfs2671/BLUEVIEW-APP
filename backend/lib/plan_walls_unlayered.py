@@ -974,16 +974,23 @@ LOOK_RIM_PT = 3.0
 
 
 def _top_vote(votes):
-    """(name, x, y) of the label with the most votes. A tie is broken by the nearest sighting of that label (the smallest
-    distance among its votes), then by name, x, y - never by the order a set happens to iterate in, which follows
-    PYTHONHASHSEED and so changed the answer between server processes. `votes` are (name, x, y, dist)."""
+    """(name, x, y) of the label a face looks onto, or None when its view is ambiguous. `votes` are (name, x, y, dist).
+    The label with the most votes wins. A tie between labels of DIFFERENT names means the face sees two rooms equally
+    (through a doorway, across a corridor): it must not invent an owner, so the face looks onto nothing (None). A tie
+    between the SAME name at different places (three '12.52 SF' labels, two ELEVATOR marks) is not ambiguous: the one
+    seen nearest wins, then x, then y. Nothing here depends on the order of the votes or on PYTHONHASHSEED (a set's
+    iteration order followed it, so the same drawing gave another label after a server restart)."""
     count = {}
     near = {}
     for name, x, y, dist in votes:
         k = (name, x, y)
         count[k] = count.get(k, 0) + 1
         near[k] = min(dist, near.get(k, dist))
-    return min(count, key=lambda k: (-count[k], near[k], k[0], k[1], k[2]))
+    top = max(count.values())
+    tied = [k for k, c in count.items() if c == top]
+    if len({k[0] for k in tied}) > 1:
+        return None
+    return min(tied, key=lambda k: (near[k], k[1], k[2]))
 
 
 def piece_looks(rect, axis, occ, marks, ppi):
@@ -1040,7 +1047,8 @@ def piece_looks(rect, axis, occ, marks, ppi):
             if best is not None:
                 votes.append((best[1], round(best[2], 1), round(best[3], 1), best[0]))
         if votes:
-            out.append(list(_top_vote(votes)))
+            top = _top_vote(votes)
+            out.append(list(top) if top else [])
         else:
             out.append([])
     return out
