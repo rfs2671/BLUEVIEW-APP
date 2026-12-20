@@ -89,8 +89,10 @@ _engines: "queue.LifoQueue" = queue.LifoQueue()
 _engines_failed: list = []
 
 
-def _read(png: bytes):
-    """[(cx_px, cy_px, text, (x0, y0, x1, y1)_px)] - plan_ocr._boxes, keeping
+def _read_engine(png: bytes):
+    """The engine's raw result for one tile (None when it cannot read) -
+    [(cx_px, cy_px, text, (x0, y0, x1, y1)_px)] is derived from it by _read -
+    plan_ocr._boxes, keeping
     each read's box. The tags on these sheets are drawn as outlines, so the
     box is the only thing that says which geometry is the label's own (see
     plan_symbols.symbol_at_label). Same model, same bytes, same reads.
@@ -104,7 +106,7 @@ def _read(png: bytes):
     0.26 s on an idle machine, and sheet_scope 886 s -> 1194 s with the host.
     The sweep reads SWEEP_OCR_WORKERS tiles at a time."""
     if not png or _engines_failed:
-        return []
+        return None
     try:
         eng = _engines.get_nowait()
     except queue.Empty:
@@ -114,15 +116,24 @@ def _read(png: bytes):
         except Exception as e:                       # pragma: no cover - environment
             _engines_failed.append(f"{type(e).__name__}: {e}")
             log.warning("sweep OCR unavailable: %s", _engines_failed[0])
-            return []
+            return None
     try:
         img = Image.open(io.BytesIO(png)).convert("RGB")
         res, _elapsed = eng(np.asarray(img))
     except Exception as e:
         log.warning("OCR read failed: %r", e)
-        return []
+        return None
     finally:
         _engines.put(eng)
+    return res if res else []          # no text found is a read; None (above) is "could not read"
+
+
+def _read(png: bytes):
+    """_read_engine, through the persistent read cache (lib.plan_ocr_cache): the same
+    bytes read by the same engine give the same answer, so a tile of an unchanged drawing
+    is read once. The boxes below are derived from the raw read the same way either way."""
+    from lib import plan_ocr_cache
+    res = plan_ocr_cache.read_through(png, _read_engine, params="t1")
     out = []
     for item in (res or []):
         try:
