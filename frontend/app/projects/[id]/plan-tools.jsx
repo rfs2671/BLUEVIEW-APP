@@ -12,7 +12,7 @@ import {
 import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
 import ConfirmDialog from '../../../src/components/ConfirmDialog';
-import { SoftBox, SoftPebble } from '../../../src/components/SoftPanel';
+import { SoftBox } from '../../../src/components/SoftPanel';
 import {
   PlanButton, StatusPill, Segmented, SectionHeading, IconTile, useWash,
 } from '../../../src/components/PlanUI';
@@ -127,6 +127,22 @@ function useWorkbook(projectId, name) {
 
 // ── small parts ──────────────────────────────────────────────────────────────
 
+// One trade's line from the takeoff, said as the server says it, set so it can be read at a glance: the part before the
+// first colon (the trade, or the floor) in bold on its own line, the rest under it. A figure and its unit (1,525.8 LF)
+// never break across two lines.
+function TradeLine({ line, colors }) {
+  const wash = useWash();
+  const i = line.indexOf(': ');
+  const head = i > 0 && i <= 40 && !/[.;]/.test(line.slice(0, i)) ? line.slice(0, i) : '';
+  const rest = (head ? line.slice(i + 2) : line).replace(/(\d) (LF|SF)\b/g, '$1\u00A0$2');
+  return (
+    <View style={[styles.tradeLine, { backgroundColor: wash }]}>
+      {head ? <Text style={[styles.tradeHead, { color: colors.text.primary }]}>{head}</Text> : null}
+      <Text selectable style={[styles.small, { color: colors.text.primary }]}>{rest}</Text>
+    </View>
+  );
+}
+
 // A faint rule between rows inside a surface.
 function Rule({ colors, style }) {
   return <View style={[styles.rule, { backgroundColor: colors.border.subtle }, style]} />;
@@ -184,8 +200,9 @@ function Hero({ hero, onAction, colors, isDesktop }) {
 
 // One of the three results: what it is, its status in one pill, and (for the two that open) a plain "open" row.
 // The whole tile is the button for the two that open; Quantities carries its own two download buttons instead.
-function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, busyText, openWord, closeWord, children, colors, detail }) {
+function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, busyText, openWord, closeWord, children, colors, detail, lead }) {
   const opens = open !== undefined;
+  const wideScreen = useIsDesktop();
   const body = (
     <>
       <View style={styles.tileHead}>
@@ -195,6 +212,7 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
           <Text style={[styles.tileMeaning, { color: colors.text.secondary }]}>{meaning}</Text>
         </View>
       </View>
+      {lead}
       <View style={styles.statusLine}>
         <StatusPill tone={card.tone} busy={busy}>{busy ? busyText : card.badge}</StatusPill>
         {note ? <Text style={[styles.tileNote, { color: colors.text.secondary }]}>{note}</Text> : null}
@@ -214,7 +232,7 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
       <SoftBox
         kind="card"
         onPress={onPress}
-        style={styles.tileSlot}
+        style={[styles.tileSlot, !wideScreen && styles.tileSlotPhone]}
         contentStyle={styles.tileBody}
         accessibilityRole="button"
         accessibilityLabel={`${title}. ${card.badge}${card.note ? `. ${card.note}` : ''}`}
@@ -224,7 +242,7 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
       </SoftBox>
     );
   }
-  return <SoftBox kind="card" style={styles.tileSlot} contentStyle={styles.tileBody}>{body}</SoftBox>;
+  return <SoftBox kind="card" style={[styles.tileSlot, !wideScreen && styles.tileSlotPhone]} contentStyle={styles.tileBody}>{body}</SoftBox>;
 }
 
 // An opened result: one wide surface under the tiles, with its own title and a Close button.
@@ -235,7 +253,7 @@ function OpenPanel({ title, icon, onClose, right, children, colors, wide }) {
         {icon}
         <Text style={[styles.panelTitle, styles.grow, { color: colors.text.primary }]}>{title}</Text>
         {right || null}
-        {wide ? <PlanButton title="Close" variant="plain" onPress={onClose} icon={(c) => <X size={20} color={c} />} /> : null}
+        <PlanButton title="Close" variant="plain" onPress={onClose} icon={(c) => <X size={20} color={c} />} />
       </View>
       {children}
     </GlassCard>
@@ -427,7 +445,7 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
       <ModelViewer
         url={track.url}
         fileName={`levelog_${track.track}_3d.glb`}
-        height={isDesktop ? 600 : 380}
+        height={isDesktop ? 600 : 320}
         refused={track.refused}
         levels={track.levels}
         notDrawn={track.notDrawn}
@@ -527,6 +545,8 @@ export default function ProjectPlanToolsScreen() {
   // ── reading the drawings: the one next step ──────────────────────────────
   const mayRun = canRunPlanReading(user);
   const [confirmRun, setConfirmRun] = useState(false);
+  // The questions box (one dark button) is the next step while it is there; the Excel button is the dark one when it is not.
+  const [askingQuestions, setAskingQuestions] = useState(false);
   const [starting, setStarting] = useState(false);
   const [runMessage, setRunMessage] = useState('');
   const startReading = async () => {
@@ -556,10 +576,8 @@ export default function ProjectPlanToolsScreen() {
 
   const header = (
     <View style={styles.header}>
-      <SoftPebble onPress={() => router.back()} accessibilityLabel="Back" hitSlop={10}>
-        <ArrowLeft size={20} strokeWidth={1.5} color={text.color} />
-      </SoftPebble>
       <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
+        <ArrowLeft size={24} strokeWidth={2} color={text.color} />
         <Text style={[styles.label, text]}>Back</Text>
       </Pressable>
       <HeaderBrand />
@@ -605,6 +623,31 @@ export default function ProjectPlanToolsScreen() {
   // The date is true either way; the green check is for a reading that gave something usable.
   const readTone = readingTone({ quantities: cardQ, model: cardM, problems: cardP });
 
+  // The opened results. On a desktop they sit under the three cards; on a phone each sits right UNDER the card that was
+  // tapped, so what was opened is on the screen where the thumb is, not pages further down.
+  const panel3d = seen3d && cardM.canOpen ? (
+    <View style={[styles.fullWidth, openCard === '3d' ? null : styles.hidden]}>
+      <OpenPanel title="The building" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
+                 icon={<Box size={26} color={colors.primary} />}>
+        {track ? (
+          <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
+                      online={isOnline} onRetry={reloadModel} />
+        ) : (
+          <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
+        )}
+      </OpenPanel>
+    </View>
+  ) : null;
+  const panelProblems = openCard === 'problems' && cardP.canOpen && clash ? (
+    <View style={styles.fullWidth}>
+      <OpenPanel title="Problems to check" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
+                 icon={<AlertTriangle size={26} color={colors.state.attention} />}>
+        <ProblemsPanel clash={clash} set={activeSet} colors={colors}
+                       onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} />
+      </OpenPanel>
+    </View>
+  ) : null;
+
   return (
     <AnimatedBackground>
       <SafeAreaView style={styles.flex} edges={['top']}>
@@ -639,6 +682,8 @@ export default function ProjectPlanToolsScreen() {
             {readingPart.loadState === 'ok' && officeText(reading.technical)
               ? <CardDetails text={officeText(reading.technical)} colors={colors} about="the last reading" label="More detail about the last reading" /> : null}
 
+            {/* a few questions a person can answer by looking at the drawing */}
+            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} /> : null}
             {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
               <View style={styles.switchBlock}>
@@ -659,12 +704,10 @@ export default function ProjectPlanToolsScreen() {
               </View>
             ) : null}
 
-            {/* a few questions a person can answer by looking at the drawing */}
-            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} /> : null}
             <SectionHeading label={hero.kind === 'unread' ? 'What you get after the reading' : 'Your results'} />
 
             {/* ── THE THREE RESULTS ────────────────────────────────────────── */}
-            <View style={styles.tiles}>
+            <View style={[styles.tiles, !isDesktop && styles.tilesPhone]}>
               <ResultTile
                 icon={(c) => <FileSpreadsheet size={26} color={c} />}
                 title="Quantities"
@@ -674,23 +717,23 @@ export default function ProjectPlanToolsScreen() {
                 busy={takeoff.busy}
                 busyText="Getting the Excel list..."
                 colors={colors}
-              >
+                lead={(
                 <View style={styles.dlRow}>
-                  <PlanButton variant="primary" title="Download Excel" disabled={!downloadsReady} busy={takeoff.busy}
+                  <PlanButton big variant={askingQuestions ? 'tonal' : 'primary'} title="Download Excel" disabled={!downloadsReady} busy={takeoff.busy}
                               hint={downloadsReady ? 'Download Excel' : `Download Excel. ${downloadsWhy}`}
                               onPress={downloadTakeoff} icon={(c) => <Download size={20} color={c} />} />
-                  <PlanButton title="Download PDF" disabled={!downloadsReady} busy={takeoffPdf.busy}
+                  <PlanButton big title="Download PDF" disabled={!downloadsReady} busy={takeoffPdf.busy}
                               hint={downloadsReady ? 'Download PDF' : `Download PDF. ${downloadsWhy}`}
                               onPress={downloadTakeoffPdf} icon={(c) => <FileText size={20} color={c} />} />
                 </View>
+                )}
+              >
                 {!downloadsReady ? <Text style={[styles.small, { color: colors.text.secondary }]}>{downloadsWhy}</Text> : null}
                 {takeoff.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
                 {takeoffPdf.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoffPdf.error}</Text> : null}
                 {cardQ.lines && cardQ.lines.length ? (
-                  <View style={styles.gap2}>
-                    {cardQ.lines.map((l) => (
-                      <Text key={l} style={[styles.small, { color: colors.text.primary }]}>{l}</Text>
-                    ))}
+                  <View style={styles.tradeLines}>
+                    {cardQ.lines.map((l) => <TradeLine key={l} line={l} colors={colors} />)}
                   </View>
                 ) : null}
                 {cardQ.leftOut && cardQ.leftOut.total > 0 ? <LeftOut info={cardQ.leftOut} colors={colors} /> : null}
@@ -709,6 +752,7 @@ export default function ProjectPlanToolsScreen() {
                 onPress={cardM.canOpen || ['failed', 'offline'].includes(modelPart.loadState) ? tapModel : undefined}
                 colors={colors}
               />
+              {!isDesktop ? panel3d : null}
 
               <ResultTile
                 icon={(c) => <AlertTriangle size={26} color={c} />}
@@ -730,32 +774,13 @@ export default function ProjectPlanToolsScreen() {
                   </Collapsible>
                 ) : null}
               </ResultTile>
+              {!isDesktop ? panelProblems : null}
             </View>
 
             {/* places where the drawings contradict themselves, each with its picture */}
             {hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} /> : null}
 
-            {/* ── the opened results ──────────────────────────────────────── */}
-            {seen3d && cardM.canOpen ? (
-              <View style={openCard === '3d' ? null : styles.hidden}>
-                <OpenPanel title="The building" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
-                           icon={<Box size={26} color={colors.primary} />}>
-                  {track ? (
-                    <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
-                                online={isOnline} onRetry={reloadModel} />
-                  ) : (
-                    <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
-                  )}
-                </OpenPanel>
-              </View>
-            ) : null}
-            {openCard === 'problems' && cardP.canOpen && clash ? (
-              <OpenPanel title="Problems to check" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
-                         icon={<AlertTriangle size={26} color={colors.state.attention} />}>
-                <ProblemsPanel clash={clash} set={activeSet} colors={colors}
-                               onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} />
-              </OpenPanel>
-            ) : null}
+            {isDesktop ? <>{panel3d}{panelProblems}</> : null}
 
             {/* ── READ AGAIN: quiet, at the bottom, once there is something to refresh ── */}
             {hero.kind === 'ready' && hero.again ? (
@@ -794,7 +819,7 @@ const styles = StyleSheet.create({
   spinner: { marginTop: spacing.xl },
   header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md,
             paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
-  backWord: { minHeight: 48, minWidth: 56, paddingHorizontal: spacing.sm, justifyContent: 'center' },
+  backWord: { minHeight: 52, minWidth: 96, paddingRight: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   body: { padding: spacing.lg, paddingBottom: spacing.xl * 2 },
   cardGap: { marginBottom: spacing.md },
   panelGap: { marginTop: spacing.md, marginBottom: spacing.md },
@@ -810,8 +835,11 @@ const styles = StyleSheet.create({
   strong: { fontWeight: '700' },
   label: { fontSize: 18, fontWeight: '700' },
   gap2: { gap: 2, marginBottom: spacing.sm },
+  tradeLines: { gap: spacing.sm },
+  tradeLine: { borderRadius: 12, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, gap: 2 },
+  tradeHead: { fontSize: 17, lineHeight: 24, fontWeight: '800' },
   offlineBar: { borderRadius: 14, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, marginBottom: spacing.md, minHeight: 48 },
-  switchBlock: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md, marginTop: spacing.sm },
+  switchBlock: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md, marginTop: spacing.sm, marginBottom: spacing.md },
   switchTrack: { flexGrow: 1, maxWidth: 520 },
   hero: { padding: spacing.lg, gap: spacing.md },
   heroTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
@@ -826,6 +854,8 @@ const styles = StyleSheet.create({
   pct: { fontSize: 20, fontWeight: '800', minWidth: 52, textAlign: 'right' },
   tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.lg, alignItems: 'flex-start', marginBottom: spacing.md },
   tileSlot: { flexGrow: 1, flexBasis: 300, minWidth: 260 },
+  // One column on a phone: the width is the card's own, and its height is whatever it holds (a basis of 300 would be a height here).
+  tileSlotPhone: { flexBasis: 'auto', flexGrow: 0, minWidth: 0, width: '100%' },
   tileBody: { flexGrow: 1, padding: spacing.lg, gap: spacing.md },
   tileHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   tileTitle: { fontSize: 22, lineHeight: 28, fontWeight: '800', letterSpacing: -0.3 },
@@ -844,6 +874,8 @@ const styles = StyleSheet.create({
   panelFoot: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   afterTiles: { marginTop: spacing.md },
   hidden: { display: 'none' },
+  fullWidth: { width: '100%' },
+  tilesPhone: { flexDirection: 'column', alignItems: 'stretch', gap: spacing.md },
   floorHead: { fontSize: 20, fontWeight: '800', marginTop: spacing.md, marginBottom: spacing.xs },
   rule: { height: 1 },
   problem: { flexDirection: 'row', gap: spacing.md, paddingVertical: spacing.md },

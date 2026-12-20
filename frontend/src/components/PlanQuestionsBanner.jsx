@@ -11,7 +11,7 @@ import { bannerWords } from '../utils/planQuestions';
 
 // The one line on Takeoff & Model that says "a few questions would finish your counts" and opens them.
 // It reads the server's list by itself and says nothing when there is nothing to ask, or when it cannot read it.
-export default function PlanQuestionsBanner({ projectId, allowed }) {
+export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
   const router = useRouter();
   const { colors } = useTheme();
   const [data, setData] = useState(null);
@@ -22,6 +22,9 @@ export default function PlanQuestionsBanner({ projectId, allowed }) {
     return () => { live = false; };
   }, [projectId, allowed]);
   const words = bannerWords(data);
+  // Tell the screen whether this box is showing: it is the dark (next-step) button while it is there.
+  const shown = !!words;
+  useEffect(() => { if (onShown) onShown(shown); }, [shown, onShown]);
   if (!words) return null;
   return (
     <GlassCard style={styles.gap} contentStyle={styles.pad} hoverEffect={false}>
