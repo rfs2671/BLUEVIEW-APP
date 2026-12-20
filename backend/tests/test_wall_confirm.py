@@ -310,6 +310,40 @@ class APieceIsAnApartmentsOnlyIfAFaceLooksOntoItsRoom(unittest.TestCase):
         self.assertEqual(sorted(u["name"] for u in wc.questions(rows, {})["units"]), ["core"])
 
 
+class ATiedFaceIsJudgedByWhoseRoomsTheCandidatesAre(unittest.TestCase):
+    """A face whose top vote was tied between different room names is stored [name, x, y, [candidates]]. Harmless when
+    every candidate is a room of ONE apartment; ambiguous (no owner) when they span two apartments or include a room that
+    is no apartment's (a corridor, a stair, a bike room). Rows stored before the tie rule have faces of three items."""
+
+    def names(self, looks, extra=()):
+        rows = [F.oracle(15, [(["2A"], 100, 100), (["2B"], 100, 330)]),
+                F.wall(15, 80, 120, status="unproven", lf=10.0, measured="P1A", w=40)]
+        rows[0]["payload"]["room_marks"] = ([{"name": "LIVING ROOM", "x": 100, "y": 150}, {"name": "BATHROOM", "x": 60, "y": 110},
+                                              {"name": "BEDROOM #1", "x": 100, "y": 330}, {"name": "CORRIDOR", "x": 300, "y": 120}] + list(extra))
+        rows[1]["payload"]["looks"] = [looks]
+        return sorted(u["name"] for u in wc.questions(rows, {})["units"])
+
+    def test_a_tie_between_two_rooms_of_one_apartment_is_that_apartments(self):
+        tied = ["BATHROOM", 60, 110, [["BATHROOM", 60, 110], ["LIVING ROOM", 100, 150]]]
+        self.assertEqual(self.names([tied, []]), ["2A"])
+
+    def test_a_tie_between_two_apartments_rooms_gives_no_owner(self):
+        tied = ["LIVING ROOM", 100, 150, [["LIVING ROOM", 100, 150], ["BEDROOM #1", 100, 330]]]
+        self.assertEqual(self.names([tied, []]), ["core"])
+
+    def test_a_tie_with_a_corridor_gives_no_owner(self):
+        tied = ["LIVING ROOM", 100, 150, [["LIVING ROOM", 100, 150], ["CORRIDOR", 300, 120]]]
+        self.assertEqual(self.names([tied, []]), ["core"])
+
+    def test_an_ambiguous_face_does_not_stop_the_other_face_owning_the_piece(self):
+        tied = ["LIVING ROOM", 100, 150, [["LIVING ROOM", 100, 150], ["BEDROOM #1", 100, 330]]]
+        self.assertEqual(self.names([tied, ["BEDROOM #1", 100, 330]]), ["2B"])
+
+    def test_a_row_stored_before_the_tie_rule_still_loads_and_builds_its_questions(self):
+        self.assertEqual(self.names([["LIVING ROOM", 100, 150], []]), ["2A"])                    # three-item faces: unchanged
+        self.assertEqual(self.names([["LIVING ROOM", 100, 150], ["BEDROOM #1", 100, 330]]), ["2A", "2B"])
+
+
 class TheBlueIsTheLengthThatCounts(unittest.TestCase):
     def setUp(self):
         self.rows = party_rows()
