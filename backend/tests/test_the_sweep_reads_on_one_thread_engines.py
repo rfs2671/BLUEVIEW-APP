@@ -125,6 +125,26 @@ class TheSweepReadsOnOneThreadEngines(unittest.TestCase):
         self.assertLessEqual(min(state["at_read"]), 2 * T.SWEEP_OCR_WORKERS + T.SWEEP_OCR_WORKERS)
         self.assertLess(min(state["at_read"]), n // 2)
 
+    def test_workers_come_from_the_environment_clamped(self):
+        for raw, want in ((None, 4), ("", 4), ("8", 8), ("12", 12), ("99", 16), ("0", 1), ("-3", 1),
+                          ("abc", 4), ("2.5", 4)):
+            env = {} if raw is None else {"SWEEP_OCR_WORKERS": raw}
+            with patch.dict(os.environ, env, clear=False):
+                if raw is None:
+                    os.environ.pop("SWEEP_OCR_WORKERS", None)
+                self.assertEqual(T.sweep_workers(), want, raw)
+
+    def test_the_sweep_reads_that_many_at_once_and_renders_at_most_twice_ahead(self):
+        for n in (2, 8):
+            _Engine.made, _Engine.live, _Engine.peak = [], 0, 0
+            while not T._engines.empty():
+                T._engines.get_nowait()
+            with patch.dict(os.environ, {"SWEEP_OCR_WORKERS": str(n)}):
+                self._sweep()
+            self.assertLessEqual(_Engine.peak, n)
+            self.assertGreater(_Engine.peak, 1)
+            self.assertLessEqual(len(_Engine.made), n)
+
     def test_no_engine_installed_reads_nothing(self):
         class Broken:
             def __init__(self, **kw):
