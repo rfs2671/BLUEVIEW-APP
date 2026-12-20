@@ -973,6 +973,28 @@ LOOK_REACH_PT = 400.0
 LOOK_RIM_PT = 3.0
 
 
+def _top_vote(votes):
+    """(label, candidates) for one face. `votes` are (name, x, y, dist). label = (name, x, y) of the winning label;
+    candidates = [] normally, or, when the top vote is tied between labels of DIFFERENT names, every tied label (nearest
+    first) so the confirm step can tell whether they are all rooms of one apartment (the tie is then harmless: the
+    owner is the same whichever is meant) or of several / of a common room (the face's view is ambiguous and gives no
+    owner). A tie between the SAME name at different places is not ambiguous: the nearest sighting wins, then x, y.
+    The label of a tied face is the nearest candidate, then name, x, y. Nothing here depends on the order of the votes
+    or on PYTHONHASHSEED (a set's iteration order followed it, so the same drawing gave another label after a server
+    restart)."""
+    count = {}
+    near = {}
+    for name, x, y, dist in votes:
+        k = (name, x, y)
+        count[k] = count.get(k, 0) + 1
+        near[k] = min(dist, near.get(k, dist))
+    top = max(count.values())
+    tied = sorted((k for k, c in count.items() if c == top), key=lambda k: (near[k], k[0], k[1], k[2]))
+    if len({k[0] for k in tied}) > 1:
+        return tied[0], tied
+    return tied[0], []
+
+
 def piece_looks(rect, axis, occ, marks, ppi):
     """[lo, hi]: what each long face of a wall piece LOOKS ONTO. Straight out from the face, up to LOOK_FT, stopping at the
     first wall (another wall, stipple, fill); the open space reached is the room whose printed label can be SEEN from it
@@ -1025,10 +1047,10 @@ def piece_looks(rect, axis, occ, marks, ppi):
                     continue
                 best = (dist, name, mx, my)
             if best is not None:
-                votes.append((best[1], round(best[2], 1), round(best[3], 1)))
+                votes.append((best[1], round(best[2], 1), round(best[3], 1), best[0]))
         if votes:
-            top = max(set(votes), key=votes.count)
-            out.append([top[0], top[1], top[2]])
+            top, cands = _top_vote(votes)
+            out.append(list(top) + ([[list(c) for c in cands]] if cands else []))
         else:
             out.append([])
     return out
