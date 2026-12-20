@@ -1,0 +1,108 @@
+"""set_health's callout-bubble read opens every page of the set and parses its words with pdfplumber - pure
+Python, one core: 818 s of a 3155 s Baily run (2026-12-20), 110 pages, on a container with 32 cores. The pages are
+independent, so lib.plan_set_health.missing_references now reads them in worker processes. What this pins:
+
+  * the items are the ones the serial loop gives (SET_HEALTH_WORKERS=0 is that loop, kept as the fallback);
+  * the parse of the words happens in a WORKER, not in this process (on main every page is parsed here);
+  * the words a worker parsed come back into this process's cache, so the stage after (plan_disagree) hits;
+  * a page that cannot be opened is read by its text alone, in both.
+"""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+try:
+    import fitz
+except ImportError:                                  # the harness's PDF writer; no fitz, no test
+    fitz = None
+
+
+def _make_pdf(path, stem):
+    doc = fitz.open()
+    page = doc.new_page(width=612, height=792)
+    page.draw_circle((300, 400), 25, color=(0, 0, 0), width=1)       # a callout bubble: four curves
+    page.insert_text((284, 404), stem, fontsize=9)                   # the sheet it points to, inside it
+    page.insert_text((60, 60), "FLOOR PLAN", fontsize=12)
+    doc.save(path)
+    doc.close()
+
+
+@unittest.skipIf(fitz is None, "fitz not installed")
+class SetHealthReadsPagesInWorkers(unittest.TestCase):
+    def setUp(self):
+        from lib import plan_page as PP
+        self.PP = PP
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.pages, self.paths = [], {}
+        for i in range(6):
+            path = os.path.join(self.tmp.name, f"f{i}.pdf")
+            _make_pdf(path, f"A-9{i}1")
+            self.paths[i] = path
+            self.pages.append({"file_id": i, "page_number": 1, "sheet_number": f"S-10{i}", "raw_text": ""})
+        self.pages.append({"file_id": 99, "page_number": 1, "sheet_number": "S-199", "raw_text": "SEE A-777"})
+        PP._WORDS.clear()
+        self.addCleanup(PP._WORDS.clear)
+
+    def _open(self, page):
+        if page["file_id"] == 99:
+            raise FileNotFoundError("no R2 object")
+        return self.PP.PlanPage(self.paths[page["file_id"]], page["page_number"])
+
+    def _run(self, workers):
+        from lib import plan_set_health as H
+        old = os.environ.get("SET_HEALTH_WORKERS")
+        os.environ["SET_HEALTH_WORKERS"] = str(workers)
+        try:
+            return H.missing_references(self.pages, {f"S-10{i}" for i in range(6)} | {"S-199"}, self._open)
+        finally:
+            if old is None:
+                os.environ.pop("SET_HEALTH_WORKERS", None)
+            else:
+                os.environ["SET_HEALTH_WORKERS"] = old
+
+    def _count_parent_parses(self):
+        calls = []
+        real = self.PP._word_boxes_by_direction
+
+        def spy(page):
+            calls.append(1)
+            return real(page)
+        self.PP._word_boxes_by_direction = spy
+        self.addCleanup(setattr, self.PP, "_word_boxes_by_direction", real)
+        return calls
+
+    def test_same_items_as_the_serial_loop(self):
+        serial = self._run(0)
+        self.PP._WORDS.clear()
+        parallel = self._run(3)
+        self.assertEqual(parallel, serial)
+        subjects = {(r["sheet"], r["subject"]) for r in serial}
+        self.assertEqual(subjects, {(f"S-10{i}", f"A-9{i}1") for i in range(6)} | {("S-199", "A-777")})
+
+    def test_the_words_are_parsed_in_workers_not_here(self):
+        parses = self._count_parent_parses()
+        self._run(3)
+        self.assertEqual(len(parses), 0, "the parent parsed pages itself; the workers should have")
+
+    def test_serial_switch_parses_here(self):
+        parses = self._count_parent_parses()
+        self._run(0)
+        self.assertEqual(len(parses), 6)
+
+    def test_the_parents_word_cache_is_filled_by_the_workers(self):
+        self._run(3)
+        for i in range(6):
+            self.assertIsNotNone(self.PP._WORDS.get(self.PP._words_key(self.paths[i], 1)), i)
+        parses = self._count_parent_parses()
+        pg = self.PP.PlanPage(self.paths[0], 1)           # the next stage's read: a hit
+        self.assertTrue(pg.directed_words)
+        pg.close()
+        self.assertEqual(len(parses), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

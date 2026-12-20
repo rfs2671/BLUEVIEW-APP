@@ -160,13 +160,128 @@ def bubble_references(words: Iterable[Tuple], drawings: Iterable[dict]) -> Set[s
     return out
 
 
+def _page_bubble_refs(path: str, page_number: int, cached_words=None):
+    """ONE PAGE'S CALLOUT-BUBBLE SHEET STEMS, read in a worker process: exactly what the serial loop of
+    `missing_references` does for a page it opened itself (PlanPage -> directed_words, drawings ->
+    bubble_references). Returns (stems or None when the page could not be read, the page's RAW words when
+    this worker had to parse them, else None). A page's words are a pdfplumber parse of its whole content
+    stream - pure Python, one core - which is what made this stage take minutes; the words the parent
+    already holds (lib.plan_page._WORDS) are handed in so a hit is still a hit."""
+    from lib import plan_page as _pp
+    key = _pp._words_key(path, page_number)
+    if cached_words is not None:
+        _pp._WORDS.put(key, cached_words)
+    pg = None
+    try:
+        pg = _pp.PlanPage(path, page_number)
+        stems = set(bubble_references(pg.directed_words, pg.drawings))
+    except Exception:                           # a page that cannot be read: text only
+        stems = None
+    finally:
+        if pg is not None:
+            try:
+                pg.close()
+            except Exception:
+                pass
+    fresh = None
+    if cached_words is None and stems is not None:
+        got = _pp._WORDS.get(key)
+        fresh = list(got) if got is not None else None
+    return stems, fresh
+
+
+def _worker_count(n_pages: int) -> int:
+    """Processes for the bubble read: SET_HEALTH_WORKERS (0 or 1 = the serial loop), else the cores this
+    process may use, capped (each worker holds one pdfplumber parse of a plan sheet) and by the page count."""
+    import os
+    raw = os.environ.get("SET_HEALTH_WORKERS")
+    if raw is not None and raw.strip() != "":
+        try:
+            return max(0, min(int(raw), n_pages))
+        except ValueError:
+            pass
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cores = os.cpu_count() or 1
+    return max(0, min(cores - 1, _MAX_WORKERS, n_pages))
+
+
+_MAX_WORKERS = 12
+_MIN_PAGES_FOR_WORKERS = 4
+
+
+def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any]):
+    """Per page (in order): the callout-bubble stems, or None for a page that could not be read; or None
+    when the pages cannot be read in worker processes at all (the caller then runs the serial loop, which
+    is the code this replaces). `open_page` is still called in THIS process, once per page and in page
+    order, as the serial loop did - it is what fetches a file - and only the page's path and number go
+    to a worker."""
+    workers = _worker_count(len(pages))
+    if workers < 2 or len(pages) < _MIN_PAGES_FOR_WORKERS:
+        return None
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    from lib import plan_page as _pp
+    try:
+        pool = ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
+                                   max_tasks_per_child=16)
+    except Exception:
+        return None
+    futures: List[Any] = []
+    keys: List[Any] = []
+    try:
+        for p in pages:
+            pg = None
+            try:
+                pg = open_page(p)
+                path, number = getattr(pg, "path", None), getattr(pg, "page_number", None)
+            except Exception:                   # a page that cannot be opened: text only
+                futures.append(None)
+                keys.append(None)
+                continue
+            finally:
+                if pg is not None and hasattr(pg, "close"):
+                    try:
+                        pg.close()
+                    except Exception:
+                        pass
+            if not isinstance(path, str) or number is None:
+                return None                     # not a PlanPage: only the serial loop knows how to read it
+            number = int(number)
+            key = _pp._words_key(path, number)
+            keys.append(key)
+            futures.append(pool.submit(_page_bubble_refs, path, number, _pp._WORDS.get(key)))
+        out: List[Any] = []
+        for f, key in zip(futures, keys):
+            if f is None:
+                out.append(None)
+                continue
+            stems, fresh = f.result()
+            if fresh is not None:
+                _pp._WORDS.put(key, fresh)     # the cache the serial loop would have filled
+            out.append(stems)
+        return out
+    except Exception:
+        return None                             # a worker died, or spawn failed: the serial loop reads them all
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 def missing_references(pages: Sequence[dict], present: Set[str],
                        open_page: Optional[Callable[[dict], Any]] = None,
                        tick: Optional[Callable[[int, int], Any]] = None) -> List[dict]:
     """A warning per (referencing sheet, missing sheet). `pages` carry
     raw_text; `open_page` (when given) lets callout bubbles be read from the
-    page's geometry - a page that cannot be opened is read by its text alone."""
+    page's geometry - a page that cannot be opened is read by its text alone.
+
+    The pages are independent, and each one's words are a pure-Python pdfplumber parse: when the page
+    objects expose their path (lib.plan_page.PlanPage) they are read by a pool of worker processes
+    (`_bubble_refs_parallel`), the same function on the same page, and the result is what the serial
+    loop below gives, page for page. Anything that stops the pool leaves the serial loop to do it."""
     found: Dict[Tuple[str, str], str] = {}
+    pages = list(pages)
+    prefetched = _bubble_refs_parallel(pages, open_page) if open_page is not None else None
     for n, p in enumerate(pages, 1):
         if tick is not None:                     # pages read of the total: the stage's progress bar
             try:
@@ -176,7 +291,10 @@ def missing_references(pages: Sequence[dict], present: Set[str],
         src = p.get("sheet_number") or f"{p.get('file_name')} p{p.get('page_number')}"
         own = sheet_stem(p.get("sheet_number"))
         refs = dict(text_references(p.get("raw_text") or ""))
-        if open_page is not None:
+        if prefetched is not None:
+            for s in prefetched[n - 1] or ():
+                refs.setdefault(s, "callout bubble")
+        elif open_page is not None:
             pg = None
             try:
                 pg = open_page(p)
