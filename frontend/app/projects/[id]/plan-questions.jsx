@@ -464,6 +464,7 @@ export default function PlanQuestionsScreen() {
       <Text style={[phone ? styles.wherePhone : styles.where, sub]}>{q.where}</Text>
       {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
       {phone && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
+      {phone && myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
     </View>);
 
   const extras = (
@@ -509,6 +510,7 @@ export default function PlanQuestionsScreen() {
       <Text style={[phone ? styles.questionPhone : styles.question, text]}>{TAP_TITLE}</Text>
       <Text style={[phone ? styles.helpPhone : styles.body2, sub]}>{TAP_HELP}</Text>
       <Text style={[styles.where, phone && styles.wherePhone, text]}>{tapWords(follow.taps.length)}</Text>
+      {phone && myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
     </View>) : null;
   const tapButtons = following ? (
     <View style={phone ? styles.pairRow : styles.buttons}>
@@ -527,7 +529,7 @@ export default function PlanQuestionsScreen() {
             <ArrowLeft size={24} color={text.color} strokeWidth={2.2} />
             <Text style={[styles.label, text]}>Back</Text>
           </Pressable>
-          <Text style={[styles.topStep, text]} accessibilityRole="header">{following ? 'No. Thank you.' : heading}</Text>
+          <Text style={[styles.topStep, text]} accessibilityRole="header">{heading}</Text>
           {following ? <View style={styles.topBack} /> : (
             <Pressable onPress={() => { const o = !helpOpen; setHelpOpen(o); if (o) setTimeout(() => scrollRef.current && scrollRef.current.scrollToEnd && scrollRef.current.scrollToEnd({ animated: true }), 60); }}
                        accessibilityRole="button" accessibilityLabel="How do I decide? Show or hide the help" accessibilityState={{ expanded: helpOpen }}
@@ -538,7 +540,12 @@ export default function PlanQuestionsScreen() {
         </View>
         <View style={styles.topRow2}>
           <View style={styles.grow}><Bar share={share} colors={colors} thin /></View>
-          {answeredWords ? <Text style={[styles.small, sub]}>{answeredWords}</Text> : null}
+          {saved ? (
+            <View style={styles.savedRow} accessibilityLiveRegion="polite">
+              <Check size={20} color={colors.status.success} strokeWidth={3} />
+              <Text style={[styles.small, styles.savedText, text]}>{saved.text}</Text>
+            </View>
+          ) : answeredWords ? <Text style={[styles.small, sub]}>{answeredWords}</Text> : null}
         </View>
       </View>);
     return (
@@ -565,8 +572,6 @@ export default function PlanQuestionsScreen() {
                 </View>
               )}
             </ScrollView>
-            {myNote ? <Notice tone="error" style={styles.noticePhone}>{myNote}</Notice>
-              : saved && !following ? <Notice tone="ok" style={styles.noticePhone}>{saved.text}</Notice> : null}
           </View>
           <View style={[styles.dock, { backgroundColor: colors.glass.background, borderTopColor: colors.glass.border }]}>
             {following ? tapButtons : yesNo ? answerRow : (
@@ -677,6 +682,8 @@ const styles = StyleSheet.create({
   afterPic: { marginTop: 8 },
   dock: { paddingHorizontal: PAD, paddingTop: PAD, paddingBottom: PAD, borderTopWidth: 1 },
   notice: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 2, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 14 },
-  noticePhone: { position: 'absolute', left: PAD, right: PAD, bottom: 8 },
+  noticeFlow: { marginTop: spacing.sm },
+  savedRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  savedText: { fontWeight: '700' },
   noticeText: { flex: 1, fontSize: 17, lineHeight: 24, fontWeight: '700' },
 });

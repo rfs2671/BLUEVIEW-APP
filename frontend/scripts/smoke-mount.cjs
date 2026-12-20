@@ -892,6 +892,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-tap-${theme}.png`), fullPage: false });
           }
+          if (!/Question \d+ of \d+/.test(tt)) errors.push('the follow-up after No lost the "Question N of M" place');
           for (const w of ['Tap where a wall is missing', 'optional', 'No places marked yet.', 'Skip']) {
             if (!tt.includes(w)) errors.push(`the follow-up after No did not show: ${w}`);
           }
@@ -928,6 +929,17 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (!er.text) errors.push('a 409 on an answer was not said on the screen');
             else if (!er.onScreen) errors.push('a 409 on an answer is said below the first screen');
             if (!/Question 2 of 3/.test(er.body)) errors.push('after a 409 the question did not stay');
+            // the notice never sits on the picture or on any button, and the top bar still says which question this is
+            const ov = await page.evaluate(() => {
+              const al = document.querySelector('[role="alert"]'); if (!al) return { none: true };
+              const a = al.getBoundingClientRect();
+              const hit = (r) => r.width > 0 && r.height > 0 && a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top;
+              const imgs = [...document.querySelectorAll('img')].filter((i) => hit(i.getBoundingClientRect())).length;
+              const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => !al.contains(b) && hit(b.getBoundingClientRect())).length;
+              return { imgs, btns };
+            });
+            if (ov.none) errors.push('the 409 notice has no alert role');
+            else if (ov.imgs || ov.btns) errors.push(`the 409 notice overlaps the picture or a button (${JSON.stringify(ov)})`);
           }
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
