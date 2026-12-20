@@ -390,5 +390,39 @@ class WhatAFaceLooksOntoTests(unittest.TestCase):
         self.assertEqual(lo, [])
 
 
+class ATieBetweenRoomsIsBrokenByDistanceNotByHashOrder(unittest.TestCase):
+    """`looks` decides which apartment's question a wall piece is in, so it decides that question's geometry_hash. The
+    winner of a tied vote came from a set's iteration order, which follows PYTHONHASHSEED: after a server restart a piece
+    could move apartments and a person's answer went stale. The rule now: most votes, then the label nearest the face,
+    then name, x, y."""
+
+    PROBE = (
+        "import sys, json\n"
+        "sys.path.insert(0, '.')\n"
+        "from lib import plan_walls_rooms as R, plan_walls_unlayered as U\n"
+        "g = R.Grid((0.0, 0.0, 300.0, 300.0)); g.rect((50.0, 100.0, 250.0, 109.0))\n"
+        # three samples (20/50/80 percent) see three different rooms: a 1-1-1 tie. B is the nearest to the face.
+        "marks = [('A', 90.0, 60.0), ('B', 150.0, 70.0), ('C', 210.0, 40.0)]\n"
+        "print(json.dumps(U.piece_looks((50.0, 100.0, 250.0, 109.0), 'h', g, marks, %r)[0]))\n"
+    )
+
+    def run_under(self, seed):
+        import os, subprocess, sys
+        env = dict(os.environ, PYTHONHASHSEED=str(seed), PYTHONUTF8="1")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        r = subprocess.run([sys.executable, "-c", self.PROBE % PPI], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_the_same_tie_gives_the_same_label_under_every_hash_seed(self):
+        got = {self.run_under(seed) for seed in range(8)}
+        self.assertEqual(got, {'["B", 150.0, 70.0]'})
+
+    def test_the_winner_does_not_depend_on_the_order_of_the_votes(self):
+        import itertools
+        votes = [("A", 1.0, 1.0, 9.0), ("B", 2.0, 2.0, 5.0), ("A", 1.0, 1.0, 4.0), ("B", 2.0, 2.0, 6.0), ("C", 3.0, 3.0, 1.0)]
+        self.assertEqual({U._top_vote(list(p)) for p in itertools.permutations(votes)}, {("A", 1.0, 1.0)})   # 2-2 tie: A saw it at 4, B at 5
+
+
 if __name__ == "__main__":
     unittest.main()

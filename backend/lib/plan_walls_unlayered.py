@@ -973,6 +973,19 @@ LOOK_REACH_PT = 400.0
 LOOK_RIM_PT = 3.0
 
 
+def _top_vote(votes):
+    """(name, x, y) of the label with the most votes. A tie is broken by the nearest sighting of that label (the smallest
+    distance among its votes), then by name, x, y - never by the order a set happens to iterate in, which follows
+    PYTHONHASHSEED and so changed the answer between server processes. `votes` are (name, x, y, dist)."""
+    count = {}
+    near = {}
+    for name, x, y, dist in votes:
+        k = (name, x, y)
+        count[k] = count.get(k, 0) + 1
+        near[k] = min(dist, near.get(k, dist))
+    return min(count, key=lambda k: (-count[k], near[k], k[0], k[1], k[2]))
+
+
 def piece_looks(rect, axis, occ, marks, ppi):
     """[lo, hi]: what each long face of a wall piece LOOKS ONTO. Straight out from the face, up to LOOK_FT, stopping at the
     first wall (another wall, stipple, fill); the open space reached is the room whose printed label can be SEEN from it
@@ -1025,10 +1038,9 @@ def piece_looks(rect, axis, occ, marks, ppi):
                     continue
                 best = (dist, name, mx, my)
             if best is not None:
-                votes.append((best[1], round(best[2], 1), round(best[3], 1)))
+                votes.append((best[1], round(best[2], 1), round(best[3], 1), best[0]))
         if votes:
-            top = max(set(votes), key=votes.count)
-            out.append([top[0], top[1], top[2]])
+            out.append(list(_top_vote(votes)))
         else:
             out.append([])
     return out
