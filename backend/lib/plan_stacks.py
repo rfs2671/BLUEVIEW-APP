@@ -1748,8 +1748,10 @@ _ocr_engines: "queue.LifoQueue" = queue.LifoQueue()
 _ocr_failed: List[str] = []
 
 
-def ocr_boxes(png: bytes) -> List[Tuple[float, float, str, float]]:
-    """lib.plan_ocr._boxes on an engine of this module's own: ONE onnxruntime
+def _ocr_engine_read(png: bytes):
+    """The engine's raw result for one image, None when it cannot read; ocr_boxes
+    derives its boxes from it (through the persistent read cache).
+    lib.plan_ocr._boxes on an engine of this module's own: ONE onnxruntime
     thread per session (intra and inter op), a session per concurrent read.
 
     The shared engine runs one thread per core. Measured on Baily's 634
@@ -1761,7 +1763,7 @@ def ocr_boxes(png: bytes) -> List[Tuple[float, float, str, float]]:
     The thread count changes no answer (the same 245 rows at 1, 4 and all
     threads). Returns [] when the engine is not installed, as _boxes does."""
     if _ocr_failed or not png:
-        return []
+        return None
     try:
         eng = _ocr_engines.get_nowait()
     except queue.Empty:
@@ -1771,16 +1773,25 @@ def ocr_boxes(png: bytes) -> List[Tuple[float, float, str, float]]:
         except Exception as e:                       # pragma: no cover - environment
             _ocr_failed.append(f"{type(e).__name__}: {e}")
             logger.warning("stack OCR unavailable: %s", _ocr_failed[0])
-            return []
+            return None
     try:
         import numpy as np
         from PIL import Image
         res, _elapsed = eng(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")))
     except Exception as e:
         logger.warning("OCR read failed: %r", e)
-        return []
+        return None
     finally:
         _ocr_engines.put(eng)
+    return res if res else []        # no text found is a read; None (above) is "could not read"
+
+
+def ocr_boxes(png: bytes) -> List[Tuple[float, float, str, float]]:
+    """_ocr_engine_read through the persistent read cache (lib.plan_ocr_cache): the same
+    bytes on the same engine are read once. [(cx, cy, text, score)], lib.plan_ocr._boxes,
+    derived from the raw read the same way whether it was just made or stored."""
+    from lib import plan_ocr_cache
+    res = plan_ocr_cache.read_through(png, _ocr_engine_read, params="t1")
     out = []
     for item in (res or []):                         # lib.plan_ocr._boxes, as it is
         try:
