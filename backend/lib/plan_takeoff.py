@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import queue
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter, deque
@@ -85,6 +86,22 @@ def tag_only(text, tags, corr, exact_only=False):
 
 #: how many sweep tiles are read at once, each on its own one-thread engine
 SWEEP_OCR_WORKERS = 4
+SWEEP_OCR_WORKERS_MAX = 16
+
+
+def sweep_workers() -> int:
+    """How many tiles the sweep reads at once: env SWEEP_OCR_WORKERS, else SWEEP_OCR_WORKERS.
+    Clamped to 1..SWEEP_OCR_WORKERS_MAX; a value that is not a whole number is the default,
+    with a warning. Read at each sweep, so a changed variable needs a restart and no more."""
+    raw = os.environ.get("SWEEP_OCR_WORKERS")
+    if raw is None or not raw.strip():
+        return SWEEP_OCR_WORKERS
+    try:
+        n = int(raw.strip())
+    except ValueError:
+        log.warning("SWEEP_OCR_WORKERS=%r is not a whole number; using %d", raw, SWEEP_OCR_WORKERS)
+        return SWEEP_OCR_WORKERS
+    return max(1, min(SWEEP_OCR_WORKERS_MAX, n))
 _engines: "queue.LifoQueue" = queue.LifoQueue()
 _engines_failed: list = []
 
@@ -225,6 +242,7 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
     rx1, ry1 = min(rx1, edge), min(ry1, H)
     log.info(f"SWEEP CROP  x {rx0:.0f}..{rx1:.0f} of {W:.0f}   y {ry0:.0f}..{ry1:.0f}"
              f"   rotation {page.rotation}")
+    workers = sweep_workers()
     out = []
     pending = deque()                   # (x0, y0, sx, sy, future), in the order the tiles are walked
 
@@ -235,10 +253,10 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
                         (x0 + bx0 * sx, y0 + by0 * sy,
                          x0 + bx1 * sx, y0 + by1 * sy)))
 
-    # the tiles are read SWEEP_OCR_WORKERS at a time, and never more than twice that many
+    # the tiles are read `workers` at a time, and never more than twice that many
     # are rendered ahead of the read (a sheet is 200+ tiles of ~100 KB); the reads are
     # taken off the front, so they come back in tile order, as a tile-by-tile read gives
-    with ThreadPoolExecutor(max_workers=SWEEP_OCR_WORKERS) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         for x0 in range(int(rx0), int(rx1), SWEEP_STEP_PT):
             for y0 in range(int(ry0), int(ry1), SWEEP_STEP_PT):
                 x1, y1 = (min(x0 + SWEEP_STEP_PT + 20, rx1),
@@ -257,7 +275,7 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
                 pending.append((x0, y0, (x1 - x0) / max(img.width, 1),
                                 (y1 - y0) / max(img.height, 1),
                                 pool.submit(_read, buf.getvalue())))
-                while len(pending) >= 2 * SWEEP_OCR_WORKERS:
+                while len(pending) >= 2 * workers:
                     collect(pending.popleft())
         while pending:
             collect(pending.popleft())
