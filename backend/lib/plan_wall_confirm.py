@@ -238,9 +238,18 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
                 # that is X's. Two apartments' rooms on its two faces: both (a party wall). Faces that look onto nothing
                 # labelled, a corridor, a stair, a shaft or a wall: the core's. The nearest name is no longer the test.
                 owners: List[str] = []
+
+                def owner_of(lab):
+                    return next((n for rx, ry, n in room_owner if abs(rx - lab[1]) < 0.15 and abs(ry - lab[2]) < 0.15), None)
                 for face in pc["looks"]:
-                    if len(face) == 3:
-                        o = next((n for rx, ry, n in room_owner if abs(rx - face[1]) < 0.15 and abs(ry - face[2]) < 0.15), None)
+                    if len(face) >= 3:
+                        # a face is [name, x, y] (rows stored before the tie rule have only this), or [name, x, y, [candidates]]
+                        # when its top vote was tied between different room names. A tie is harmless when every candidate is
+                        # a room of ONE apartment; a candidate that is no apartment's room (a corridor, a stair, a refuse or
+                        # bike room: room_owner holds only apartment rooms) or a second apartment's makes the face ambiguous.
+                        cands = face[3] if len(face) > 3 and face[3] else [face[:3]]
+                        who = {owner_of(c) for c in cands}
+                        o = next(iter(who)) if len(who) == 1 else None
                         if o and o not in owners:
                             owners.append(o)
                 if owners:
