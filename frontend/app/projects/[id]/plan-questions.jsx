@@ -136,7 +136,6 @@ export default function PlanQuestionsScreen() {
   const [vp, setVp] = useState(0);                  // phone: the height of the middle part (between the top and the answers)
   const [askH, setAskH] = useState(150);            // phone: the measured height of the question's words
   const seq = useRef(0);
-  const trail = useRef([]);                         // the questions answered in this sitting, so "go back" returns to the one just left
   const keepId = useRef('');                        // after a refresh stay on this question (its drawing was read again)
   const crops = useRef(new Map());                  // pictures already fetched (the next question's is fetched ahead)
 
@@ -197,7 +196,6 @@ export default function PlanQuestionsScreen() {
       const kept = keepId.current ? questions.findIndex((x) => x.id === keepId.current) : -1;
       keepId.current = '';
       if (kept >= 0) { setIndex(kept); return; }
-      trail.current = [];
       const i = nextToAnswer(questions, 0);
       setIndex(i < 0 ? 0 : i);
     }
@@ -254,7 +252,6 @@ export default function PlanQuestionsScreen() {
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
       setSaved({ text: isDeckQuestion(q) ? 'Saved.' : `Saved: ${WORD[value] || ''}.`, n: Date.now() });
-      trail.current.push(index);
       if (isWallQuestion(q) && value === 'no') {
         // The No is saved. One optional follow-up before moving on: where is a wall missing?
         setData((d) => ({ ...d, questions: next }));
@@ -306,14 +303,13 @@ export default function PlanQuestionsScreen() {
     }
   }, [follow, saving, projectId, load]);
 
-  // The question before this one: the one just answered, or the one above it in the list. Its saved answer is shown on its
-  // button, and a new answer replaces it.
+  // The question before this one in the list. Its saved answer is shown on its button, and a new answer replaces it (the
+  // server keeps the latest answer of each question; there is no call that takes an answer away).
   const goBack = useCallback(() => {
-    if (saving) return;
+    if (saving || index < 1) return;
     setFollow(null);
     setNoteFor('');
-    const prev = trail.current.length ? trail.current.pop() : index - 1;
-    if (prev >= 0) setIndex(prev);
+    setIndex(index - 1);
   }, [saving, index]);
 
   const showSlab = useCallback(async (optIndex, optId, k) => {
@@ -429,7 +425,7 @@ export default function PlanQuestionsScreen() {
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
   const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
-  const prevThere = trail.current.length > 0 || index > 0;
+  const prevThere = index > 0;
 
   const picture = (
     <ZoomPicture maxHeight={picHeight} fitWidth={phone ? fitW : undefined} title={q.question}

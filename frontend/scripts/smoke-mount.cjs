@@ -836,7 +836,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const seen = r ? Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0)) : 0;
             const bottomOf = (starts) => { const t = [...document.querySelectorAll('div,span')].find((e) => e.children.length === 0 && (e.textContent || '').startsWith(starts));
               if (!t) return null; let n = t; for (let i = 0; i < 6 && n.parentElement; i++) { if (n.getBoundingClientRect().height >= 40) break; n = n.parentElement; } return n.getBoundingClientRect().bottom; };
-            const yb = bottomOf('Yes'); const nb = bottomOf('No, some');
+            // the answer buttons are found as BUTTONS: a big "Yes," followed by plain words is two text pieces in one button
+            const btnBottom = (re) => { const b = [...document.querySelectorAll('[role="button"]')].find((e) => re.test(e.getAttribute('aria-label') || '')); return b ? b.getBoundingClientRect().bottom : null; };
+            const yb = btnBottom(/^Yes/) ?? bottomOf('Yes'); const nb = btnBottom(/^No, some/) ?? bottomOf('No, some');
             return { vh, vw, picSeen: seen, picW: r ? r.width : 0, picH: r ? r.height : 0, qTop: qr ? qr.top : null, yesBottom: yb, noBottom: nb, scrolled: window.scrollY };
           });
           // a wide short picture (the stub) is as big as it can be when it spans the screen's width
@@ -894,6 +896,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (!tt.includes(w)) errors.push(`the follow-up after No did not show: ${w}`);
           }
           if (!(seen.wallPosts.length === 1 && seen.wallPosts[0].answer === 'no' && !('missing_taps' in seen.wallPosts[0]))) errors.push(`the No was not saved first, alone: ${JSON.stringify(seen.wallPosts)}`);
+          await page.waitForTimeout(700);   // let the picture settle at its size before it is measured and tapped
           const box = await page.locator('[aria-label="The drawing. Tap on a wall the blue lines miss."]').first().boundingBox();
           if (!box) errors.push('the follow-up has no picture to tap');
           else {
