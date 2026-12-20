@@ -69233,7 +69233,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 with open(path, "wb") as fh:
                     fh.write(obj["Body"].read())
                 paths[fid] = path
-            return PlanPage(paths[fid], int(page["page_number"]))
+            return PlanPage(paths[fid], int(page["page_number"]), cache_dir=tmp)
 
         sweeps: Dict[Any, Any] = {}
         rows: List[dict] = []

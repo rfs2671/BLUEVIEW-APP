@@ -21,7 +21,11 @@ a form XObject with no mark of its own takes the form's.
 from __future__ import annotations
 
 import ctypes
+import logging
 import math
+import os
+import pickle
+import threading
 from typing import List, Optional, Tuple
 
 from lib.pdfium_lock import PDFIUM_LOCK
@@ -46,12 +50,39 @@ def _mul(m, n):
             e * A + f * C + E, e * B + f * D + F)
 
 
-class PlanPage:
-    """A page of a PDF, opened by path and 1-based page number."""
+log = logging.getLogger(__name__)
 
-    def __init__(self, path: str, page_number: int):
+#: THE DRAWINGS OF A PAGE ARE PARSED ONCE PER PASS, NOT ONCE PER STAGE. Reading a page's
+#: paths through pdfium is the slowest single step of the glyph pass (5-13 s a plan sheet,
+#: 890,000 paths over Baily's six floors) and every stage opened its own PlanPage and read
+#: them again (floors, areas, walls, stairs, voids, openings, stacks, model3d: ten reads of
+#: each sheet). A PlanPage given a `cache_dir` keeps the parsed list there, pickled: the next
+#: PlanPage of the same file and page loads an EQUAL list (pickle keeps every float, tuple
+#: and shared reference) in about a tenth of the time, and gets its OWN copy, as a fresh parse
+#: gave, so no stage can change what another reads. The file is keyed on the PDF's size and
+#: modification time; one that does not read back is parsed again. Bounded: past
+#: PLAN_DRAWINGS_CACHE_MB a page is simply not cached (and parsed each time, as before).
+_DRAWINGS_CACHE_VERSION = 1
+_cache_lock = threading.Lock()
+_cache_bytes: dict = {}                    # cache_dir -> bytes written
+
+
+def _drawings_cache_limit() -> int:
+    try:
+        return int(float(os.environ.get("PLAN_DRAWINGS_CACHE_MB", "3072")) * 1024 * 1024)
+    except ValueError:
+        return 3072 * 1024 * 1024
+
+
+class PlanPage:
+    """A page of a PDF, opened by path and 1-based page number.
+    `cache_dir`, when given, is a directory this page may keep its parsed drawings in
+    (see _DRAWINGS_CACHE_VERSION); a caller that owns a scratch directory passes it."""
+
+    def __init__(self, path: str, page_number: int, cache_dir: Optional[str] = None):
         import pypdfium2 as pdfium
         self.path, self.page_number = str(path), int(page_number)
+        self._cache_dir = str(cache_dir) if cache_dir else None
         with PDFIUM_LOCK:                # libpdfium is not thread-safe (lib/pdfium_lock.py)
             self._doc = pdfium.PdfDocument(self.path)
             self._pg = self._doc[self.page_number - 1]
@@ -85,9 +116,62 @@ class PlanPage:
     @property
     def drawings(self) -> List[dict]:
         if self._drawings is None:
-            with PDFIUM_LOCK:
-                self._drawings = self._read_drawings()
+            got = self._load_cached_drawings()
+            if got is None:
+                with PDFIUM_LOCK:
+                    got = self._read_drawings()
+                self._store_cached_drawings(got)
+            self._drawings = got
         return self._drawings
+
+    def _drawings_cache_file(self) -> Optional[Tuple[str, Tuple[int, int]]]:
+        """(cache file, (size, mtime_ns) of the PDF), or None when this page keeps none."""
+        if not self._cache_dir:
+            return None
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return None
+        name = f"{os.path.basename(self.path)}.p{self.page_number}.drawings.pkl"
+        return os.path.join(self._cache_dir, name), (st.st_size, st.st_mtime_ns)
+
+    def _load_cached_drawings(self) -> Optional[List[dict]]:
+        where = self._drawings_cache_file()
+        if where is None:
+            return None
+        path, key = where
+        try:
+            with open(path, "rb") as fh:
+                got = pickle.load(fh)
+        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, ValueError):
+            return None
+        if (not isinstance(got, tuple) or len(got) != 3 or got[0] != _DRAWINGS_CACHE_VERSION
+                or got[1] != key):
+            return None
+        return got[2]
+
+    def _store_cached_drawings(self, drawings: List[dict]) -> None:
+        where = self._drawings_cache_file()
+        if where is None:
+            return
+        path, key = where
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            blob = pickle.dumps((_DRAWINGS_CACHE_VERSION, key, drawings), protocol=5)
+            with _cache_lock:
+                used = _cache_bytes.get(self._cache_dir, 0)
+                if used + len(blob) > _drawings_cache_limit():
+                    return
+                _cache_bytes[self._cache_dir] = used + len(blob)
+            with open(tmp, "wb") as fh:
+                fh.write(blob)
+            os.replace(tmp, path)
+        except Exception as e:                      # a cache that cannot be written is no cache
+            log.info("drawings of %s p%s not cached: %r", self.path, self.page_number, e)
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
     def _layer_of(self, obj) -> Optional[str]:
         import pypdfium2.raw as R

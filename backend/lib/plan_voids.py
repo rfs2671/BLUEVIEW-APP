@@ -54,18 +54,52 @@ def _box(lab: np.ndarray, L: int, lo, cell: float) -> Tuple[float, float, float,
             lo[0] + (xs.max() + 1) * cell, lo[1] + (ys.max() + 1) * cell)
 
 
+class _Att:
+    """A sheet's attributed segments - [((sx, sy, ex, ey), layer)] - held as arrays, once.
+    _diagonal asks the same sheet about hundreds of diagonals (every region of the room map,
+    two each, up to three layer rules); the list was walked, and a layer regex run, for every
+    segment of the sheet (380,000 on one Baily plan) at every question. The answers are the
+    same: the arrays hold the very floats of the list and the same arithmetic, in the same
+    order, picks the segments to take."""
+
+    def __init__(self, att):
+        att = list(att)
+        self.items = att
+        self.n = len(att)
+        self.seg = np.array([s for s, _l in att], dtype=float).reshape(-1, 4)
+        names: Dict[Any, int] = {}
+        self.code = np.fromiter((names.setdefault(l, len(names)) for _s, l in att), dtype=np.int64,
+                                count=len(att))
+        self.names = list(names)
+
+    def layer_mask(self, layer_ok) -> np.ndarray:
+        """Per segment: True when `layer_ok` accepts its layer (asked once per distinct layer)."""
+        ok = np.fromiter((bool(layer_ok(n)) for n in self.names), dtype=bool, count=len(self.names))
+        return ok[self.code] if self.n else np.zeros(0, bool)
+
+
 def _diagonal(att, a, b, tol: float, layer_ok) -> Tuple[float, float]:
     """(how much of the segment a->b is drawn on a layer `layer_ok` accepts,
     the larger gap between that drawing and either end), in pt."""
+    if not isinstance(att, _Att):
+        att = _Att(att)
     (ax, ay), (bx, by) = a, b
     L = float(np.hypot(bx - ax, by - ay))
     ux, uy = (bx - ax) / L, (by - ay) / L
     cov = np.zeros(400, bool)
-    for (sx, sy, ex, ey), layer in att:
-        if not layer_ok(layer):
-            continue
-        if abs((sx - ax) * uy - (sy - ay) * ux) > tol or abs((ex - ax) * uy - (ey - ay) * ux) > tol:
-            continue
+    # the segments whose both ends lie within `tol` of the line, on an accepted layer:
+    # the same two cross products the loop took one segment at a time
+    S = att.seg
+    if att.n:
+        take = att.layer_mask(layer_ok)
+        far1 = np.abs((S[:, 0] - ax) * uy - (S[:, 1] - ay) * ux) > tol
+        far2 = np.abs((S[:, 2] - ax) * uy - (S[:, 3] - ay) * ux) > tol
+        take &= ~far1 & ~far2
+        picked = np.nonzero(take)[0]
+    else:
+        picked = ()
+    for k in picked:
+        sx, sy, ex, ey = (float(v) for v in S[k])
         t1, t2 = sorted((((sx - ax) * ux + (sy - ay) * uy) / L, ((ex - ax) * ux + (ey - ay) * uy) / L))
         if t2 < 0 or t1 > 1:
             continue
@@ -125,7 +159,7 @@ def marked_voids(space: Dict[str, Any], sheet: Dict[str, Any]) -> Tuple[List[Dic
         r, c = int((y - lo[1]) / cell), int((x - lo[0]) / cell)
         if 0 <= r < h and 0 <= c < w and lab[r, c] > 0:
             text.setdefault(int(lab[r, c]), []).append(str(word))
-    att = sheet.get("att") or []
+    att = _Att(sheet.get("att") or [])
     out, notes = [], []
     for L in sorted(int(v) for v in np.unique(lab)):
         if L == 0 or L in held or L in outdoors:

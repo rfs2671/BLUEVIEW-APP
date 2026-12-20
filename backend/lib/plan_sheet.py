@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 from collections import defaultdict, deque
 from typing import Any, Dict, Optional, Sequence, Tuple
@@ -352,16 +353,16 @@ def _coarse_peak(tree, A, B, seed, grid, r, step, pairs: int = 250_000, batch: i
     near_b = (np.abs(B[None, :, :] - probe[:, None, :] - seed) <= span).all(-1).sum(1).mean()
     if near_b * width * width > G * G / 3:
         return _coarse_scan(tree, A, seed, grid, r)
-    bound = np.zeros(G * G, dtype=np.int64)
     chunk = max(1, pairs // nB)
-    for s0 in range(0, nA, chunk):
+
+    def tally(votes, s0):
         a = A[s0:s0 + chunk]
         d = B[None, :, :] - a[:, None, :] - seed                # b - a, from the seed
         near = (np.abs(d) <= span).all(-1)
         who = np.broadcast_to(np.arange(len(a))[:, None], near.shape)[near]
         d = d[near]
         if not len(d):
-            continue
+            return
         lo = np.ceil((d - reach) / step).astype(np.int64)       # first lattice index within reach
         hi = np.floor((d + reach) / step).astype(np.int64)
         k = np.arange(width)
@@ -381,7 +382,8 @@ def _coarse_peak(tree, A, B, seed, grid, r, step, pairs: int = 250_000, batch: i
             first = np.empty(len(key), dtype=bool)
             first[0] = True
             np.not_equal(key[1:], key[:-1], out=first[1:])
-            bound += np.bincount(key[first] % (G * G), minlength=G * G)
+            votes += np.bincount(key[first] % (G * G), minlength=G * G)
+    bound = _tally_chunks(range(0, nA, chunk), tally, G * G)
     if int(bound.max()) == 0:
         return _coarse_scan(tree, A, seed, grid, r)
     order = np.argsort(-bound, kind="stable")
@@ -515,6 +517,36 @@ def plan_unit_tags(corners_arr, words, unit_tags: Sequence[str],
     return {t: indoors.get(t, p) for t, p in first.items()}
 
 
+def _tally_chunks(starts, tally, size: int):
+    """The sum, over `starts`, of the int64 vote arrays `tally(votes, s)` adds into - the same
+    integers whatever the order they are added in. The registration searches vote one chunk of the
+    sheet's corners at a time, 100+ chunks of numpy work that lets go of the GIL; they are dealt
+    to threads (PLAN_REG_THREADS, default min(8, cores); 1 = the plain loop), each adding into its
+    own array, and the arrays are summed."""
+    starts = list(starts)
+    try:
+        want = int(os.environ.get("PLAN_REG_THREADS") or min(8, os.cpu_count() or 1))
+    except ValueError:
+        want = 1
+    workers = max(1, min(want, len(starts)))
+    votes = np.zeros(size, dtype=np.int64)
+    if workers == 1:
+        for s in starts:
+            tally(votes, s)
+        return votes
+    from concurrent.futures import ThreadPoolExecutor
+    parts = [np.zeros(size, dtype=np.int64) for _ in range(workers)]
+
+    def run(w):
+        for s in starts[w::workers]:
+            tally(parts[w], s)
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        list(ex.map(run, range(workers)))            # .map re-raises a worker's error here
+    for part in parts:
+        votes += part
+    return votes
+
+
 def offset_census(A, B, span_pt=360.0, radius_in=1.0, chunk=64):
     """(count, (dx, dy)): the best offset on a 1pt lattice over the same
     window best_translation searches, found ANOTHER WAY - each corner of A
@@ -533,8 +565,7 @@ def offset_census(A, B, span_pt=360.0, radius_in=1.0, chunk=64):
     # floor(d) + floor(1 + r), per axis
     k = np.arange(-int(math.floor(r)), int(math.floor(1 + r)) + 1)
     offs = np.array([(i, j) for i in k for j in k])
-    votes = np.zeros(n * n, dtype=np.int64)
-    for s in range(0, len(A), chunk):
+    def tally(votes, s):
         a = A[s:s + chunk]
         d = B[None, :, :] - a[:, None, :] - seed
         who = np.broadcast_to(np.arange(len(a))[:, None], d.shape[:2])
@@ -548,6 +579,7 @@ def offset_census(A, B, span_pt=360.0, radius_in=1.0, chunk=64):
         key = np.unique(np.broadcast_to(who[:, None], ok.shape)[ok] * (n * n)
                         + cell[ok])
         votes += np.bincount(key % (n * n), minlength=n * n)
+    votes = _tally_chunks(range(0, len(A), chunk), tally, n * n)
     top = int(np.argmax(votes))
     i, j = divmod(top, n)
     return int(votes[top]), (float(seed[0] + i - S), float(seed[1] + j - S))
@@ -662,8 +694,7 @@ def peak_census(A, B, span_pt: float = 360.0, radius_in: float = 1.0,
     n = 2 * S + 1
     k = np.arange(-int(math.floor(r)), int(math.floor(1 + r)) + 1)
     offs = np.array([(i, j) for i in k for j in k])
-    votes = np.zeros(n * n, dtype=np.int64)
-    for s in range(0, len(A), chunk):
+    def tally(votes, s):
         a = A[s:s + chunk]
         d = B[None, :, :] - a[:, None, :] - seed
         who = np.broadcast_to(np.arange(len(a))[:, None], d.shape[:2])
@@ -685,6 +716,7 @@ def peak_census(A, B, span_pt: float = 360.0, radius_in: float = 1.0,
             first[0] = True
             np.not_equal(key[1:], key[:-1], out=first[1:])
             votes += np.bincount(key[first] % (n * n), minlength=n * n)
+    votes = _tally_chunks(range(0, len(A), chunk), tally, n * n)
     g = votes.reshape(n, n)
     bi, bj = np.unravel_index(int(np.argmax(g)), g.shape)
     ii, jj = np.ogrid[:n, :n]

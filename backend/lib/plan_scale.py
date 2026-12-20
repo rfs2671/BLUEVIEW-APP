@@ -340,6 +340,40 @@ def _axis_pieces(S: np.ndarray, horizontal: bool):
     return np.nonzero((along > 1.0) & (across <= np.maximum(0.05, 0.002 * along)))[0]
 
 
+def _axis_arrays(S: np.ndarray, pieces: dict, horiz: bool):
+    """(lo, hi, c, order, c sorted) of the pieces that run along the axis: each one's extent along
+    it and its line across it, and the pieces ordered by that line. Read once per sheet and kept in
+    `pieces` (measure_dimension asked for them afresh, over every piece of the sheet, for each of a
+    sheet's ~500 dimensions)."""
+    key = ("axis", horiz)
+    got = pieces.get(key)
+    if got is None:
+        seg = S[pieces[horiz]]
+        if horiz:
+            lo, hi, c = np.minimum(seg[:, 0], seg[:, 2]), np.maximum(seg[:, 0], seg[:, 2]), (seg[:, 1] + seg[:, 3]) / 2
+        else:
+            lo, hi, c = np.minimum(seg[:, 1], seg[:, 3]), np.maximum(seg[:, 1], seg[:, 3]), (seg[:, 0] + seg[:, 2]) / 2
+        order = np.argsort(c, kind="stable")
+        got = pieces[key] = (lo, hi, c, order, c[order])
+    return got
+
+
+def _layer_strokes(S: np.ndarray, lay: np.ndarray, layer, horiz: bool, pieces: dict):
+    """One layer's strokes, split for the terminator test, once per (layer, direction)."""
+    key = ("strokes", horiz, layer)
+    got = pieces.get(key)
+    if got is None:
+        on = S[lay == layer]
+        if horiz:
+            a_ax, b_ax, a_al, b_al = on[:, 1], on[:, 3], on[:, 0], on[:, 2]
+        else:
+            a_ax, b_ax, a_al, b_al = on[:, 0], on[:, 2], on[:, 1], on[:, 3]
+        span = b_ax - a_ax
+        got = pieces[key] = (on, a_ax, b_ax, a_al, b_al, span,
+                             np.minimum(a_ax, b_ax), np.maximum(a_ax, b_ax), np.abs(span) > 0.05)
+    return got
+
+
 def measure_dimension(box: tuple, S: np.ndarray, lay: np.ndarray,
                       pieces: Dict[bool, np.ndarray]) -> Tuple[Optional[float], str]:
     """The drawn length of the dimension whose text is `box`, in points, or
@@ -370,12 +404,13 @@ def measure_dimension(box: tuple, S: np.ndarray, lay: np.ndarray,
     P = pieces[horiz]
     if not len(P):
         return None, "no line"
-    seg = S[P]
-    if horiz:
-        lo, hi, c = np.minimum(seg[:, 0], seg[:, 2]), np.maximum(seg[:, 0], seg[:, 2]), (seg[:, 1] + seg[:, 3]) / 2
-    else:
-        lo, hi, c = np.minimum(seg[:, 1], seg[:, 3]), np.maximum(seg[:, 1], seg[:, 3]), (seg[:, 0] + seg[:, 2]) / 2
-    near = np.nonzero((c >= plo - 0.6 * h) & (c <= phi + 0.6 * h) & (hi >= tlo - 2 * h) & (lo <= thi + 2 * h))[0]
+    lo, hi, c, order, c_sorted = _axis_arrays(S, pieces, horiz)
+    # the pieces whose centre line lies within 0.6 h of the text: found on the centres sorted, then
+    # kept in the pieces' own order (the same indices, in the same order, the full scan gave)
+    i0 = int(np.searchsorted(c_sorted, plo - 0.6 * h, side="left"))
+    i1 = int(np.searchsorted(c_sorted, phi + 0.6 * h, side="right"))
+    win = np.sort(order[i0:i1])
+    near = win[(hi[win] >= tlo - 2 * h) & (lo[win] <= thi + 2 * h)]
     m = 0.25 * h
     cands = []                                   # (rank, lo, hi, c, layer)
     for k in near:
@@ -394,13 +429,8 @@ def measure_dimension(box: tuple, S: np.ndarray, lay: np.ndarray,
         return None, "no dimension line"
     _r, L0, L1, cc, layer = min(cands, key=lambda z: z[0])
     # terminators: same-layer strokes that cross the line's axis
-    on = S[lay == layer]
-    if horiz:
-        a_ax, b_ax, a_al, b_al = on[:, 1], on[:, 3], on[:, 0], on[:, 2]
-    else:
-        a_ax, b_ax, a_al, b_al = on[:, 0], on[:, 2], on[:, 1], on[:, 3]
-    span = b_ax - a_ax
-    cross = (np.minimum(a_ax, b_ax) <= cc + 1.0) & (np.maximum(a_ax, b_ax) >= cc - 1.0) & (np.abs(span) > 0.05)
+    on, a_ax, b_ax, a_al, b_al, span, ax_lo, ax_hi, long_ = _layer_strokes(S, lay, layer, horiz, pieces)
+    cross = (ax_lo <= cc + 1.0) & (ax_hi >= cc - 1.0) & long_
     k = np.nonzero(cross)[0]
     if not len(k):
         return None, "no terminators"
