@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import io
 import logging
+import queue
+from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 from typing import Dict, Optional, Sequence
 
@@ -81,20 +83,46 @@ def tag_only(text, tags, corr, exact_only=False):
             ok |= {tok for tok in toks if psym._edit(tok, head) <= 1}
     return all(tok in ok for tok in toks)
 
+#: how many sweep tiles are read at once, each on its own one-thread engine
+SWEEP_OCR_WORKERS = 4
+_engines: "queue.LifoQueue" = queue.LifoQueue()
+_engines_failed: list = []
+
+
 def _read(png: bytes):
     """[(cx_px, cy_px, text, (x0, y0, x1, y1)_px)] - plan_ocr._boxes, keeping
     each read's box. The tags on these sheets are drawn as outlines, so the
     box is the only thing that says which geometry is the label's own (see
-    plan_symbols.symbol_at_label). Same engine, same bytes, same reads."""
-    eng = plan_ocr._load()
-    if eng is None or not png:
+    plan_symbols.symbol_at_label). Same model, same bytes, same reads.
+
+    ON AN ENGINE OF THIS MODULE'S OWN, ONE onnxruntime THREAD (intra and inter
+    op), a session per concurrent read - as lib.plan_stacks.ocr_boxes does, and
+    for the same reason. The shared engine runs one thread per core and the
+    threads spin and wait for each other on every layer; on the loaded
+    production host (load 60+, 48 cores seen, a 32-core quota) that wait is
+    what a tile took: Baily's 1326 sweep tiles took 0.67 s each there against
+    0.26 s on an idle machine, and sheet_scope 886 s -> 1194 s with the host.
+    The sweep reads SWEEP_OCR_WORKERS tiles at a time."""
+    if not png or _engines_failed:
         return []
+    try:
+        eng = _engines.get_nowait()
+    except queue.Empty:
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            eng = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)
+        except Exception as e:                       # pragma: no cover - environment
+            _engines_failed.append(f"{type(e).__name__}: {e}")
+            log.warning("sweep OCR unavailable: %s", _engines_failed[0])
+            return []
     try:
         img = Image.open(io.BytesIO(png)).convert("RGB")
         res, _elapsed = eng(np.asarray(img))
     except Exception as e:
         log.warning("OCR read failed: %r", e)
         return []
+    finally:
+        _engines.put(eng)
     out = []
     for item in (res or []):
         try:
@@ -197,7 +225,7 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
     rx1, ry1 = min(rx1, edge), min(ry1, H)
     log.info(f"SWEEP CROP  x {rx0:.0f}..{rx1:.0f} of {W:.0f}   y {ry0:.0f}..{ry1:.0f}"
              f"   rotation {page.rotation}")
-    out = []
+    tiles = []                          # (x0, y0, sx, sy, png), in the order the tiles are walked
     for x0 in range(int(rx0), int(rx1), SWEEP_STEP_PT):
         for y0 in range(int(ry0), int(ry1), SWEEP_STEP_PT):
             x1, y1 = (min(x0 + SWEEP_STEP_PT + 20, rx1),
@@ -213,12 +241,18 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
                 img = ink_only(img, ink_below)
             buf = io.BytesIO()
             img.save(buf, format="PNG")
-            sx = (x1 - x0) / max(img.width, 1)
-            sy = (y1 - y0) / max(img.height, 1)
-            for cx, cy, text, (bx0, by0, bx1, by1) in _read(buf.getvalue()):
-                out.append((text, x0 + cx * sx, y0 + cy * sy,
-                            (x0 + bx0 * sx, y0 + by0 * sy,
-                             x0 + bx1 * sx, y0 + by1 * sy)))
+            tiles.append((x0, y0, (x1 - x0) / max(img.width, 1),
+                          (y1 - y0) / max(img.height, 1), buf.getvalue()))
+    # the tiles are read SWEEP_OCR_WORKERS at a time and put back in tile order, so the
+    # list is the one a tile-by-tile read gives
+    with ThreadPoolExecutor(max_workers=SWEEP_OCR_WORKERS) as pool:
+        read = list(pool.map(lambda t: _read(t[4]), tiles))
+    out = []
+    for (x0, y0, sx, sy, _png), got in zip(tiles, read):
+        for cx, cy, text, (bx0, by0, bx1, by1) in got:
+            out.append((text, x0 + cx * sx, y0 + cy * sy,
+                        (x0 + bx0 * sx, y0 + by0 * sy,
+                         x0 + bx1 * sx, y0 + by1 * sy)))
     # THE FRAME IS CHECKED ON THE PLAIN SWEEP: an ink-filtered one drops the
     # lighter pens the text layer's words are often drawn in, and its tiles
     # are the same tiles, placed by the same arithmetic.
