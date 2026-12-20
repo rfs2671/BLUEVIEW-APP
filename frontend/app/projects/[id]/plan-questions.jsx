@@ -4,7 +4,7 @@ import {
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ArrowLeft, CheckCircle2 } from 'lucide-react-native';
+import { ArrowLeft, CheckCircle2, CircleHelp, Check, AlertTriangle } from 'lucide-react-native';
 import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
 import { SoftPebble } from '../../../src/components/SoftPanel';
@@ -17,6 +17,7 @@ import { useAuth } from '../../../src/context/AuthContext';
 import { useTheme } from '../../../src/context/ThemeContext';
 import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
 import { spacing } from '../../../src/styles/theme';
+import { withAlpha } from '../../../src/styles/semanticColors';
 import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
@@ -26,21 +27,89 @@ import {
 } from '../../../src/utils/planQuestions';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
-// ONE picture, ONE question, three big buttons. The picture is the exact spot on the drawing with
+// ONE picture, ONE question, big buttons. The picture is the exact spot on the drawing with
 // the printed tag in a yellow box. "Not sure" is always allowed and leaves that count unconfirmed.
 // The server (lib/plan_spot_questions.py) chooses the few questions and keeps each answer with who
-// gave it, their role and the date. Words 18 points or more; every tap 56 or taller.
+// gave it, their role and the date. Words 16 points or more; every tap 48 or taller.
+//
+// ON A PHONE (under 768 wide) a person may answer dozens in one sitting, so the screen never scrolls to reach an answer:
+//   top    Back, "Question 5 of 72", Help, the bar
+//   middle the question and the picture, made as big as the screen allows (the page scrolls only for the extras)
+//   bottom the answers, pinned: Yes and No side by side and the same in every way, then "Go back one question" and "Not sure"
+// An answer moves on by itself to the next question (its picture is already fetched), a line says it was saved, and
+// "Go back one question" opens the one before so it can be changed (the server keeps the latest answer).
 
 const POLL_MS = 5000;
+const PAD = 12;                      // the page's side padding on a phone: the picture gets everything else
+const PHONE_MAX = 768;
 
-function Bar({ share, colors }) {
+function Bar({ share, colors, thin }) {
   return (
-    <View style={[styles.bar, { backgroundColor: colors.border.subtle }]} accessibilityRole="progressbar"
+    <View style={[styles.bar, thin && styles.barThin, { backgroundColor: colors.border.subtle }]} accessibilityRole="progressbar"
           accessibilityValue={{ min: 0, max: 100, now: Math.round(share * 100) }}>
-      <View style={[styles.barFill, { width: `${Math.max(2, Math.round(share * 100))}%`, backgroundColor: colors.primary }]} />
+      <View style={[styles.barFill, thin && styles.barThin, { width: `${Math.max(2, Math.round(share * 100))}%`, backgroundColor: colors.primary }]} />
     </View>
   );
 }
+
+// "Yes, all walls are there" -> a big "Yes," and the rest in plain words, in ONE line of text (so the whole sentence is
+// still what is read out and what is on the button). A label with no short first word is shown as it is.
+function AnswerWords({ text, color, size = 20 }) {
+  const m = /^([^,]{1,12}),\s+(.+)$/.exec(String(text || ''));
+  if (!m) return <Text style={[styles.btnWord, { color, fontSize: size }]}>{text}</Text>;
+  return (
+    <Text style={[styles.btnRest, { color }]}>
+      <Text style={[styles.btnHead, { color }]}>{`${m[1]},`}</Text>{` ${m[2]}`}
+    </Text>
+  );
+}
+
+// An answer button. Yes and No are built from this one part, so they cannot differ in size, weight or colour: nothing
+// on the screen leans toward Yes. A button that holds the question's saved answer is marked with a tick and a rim.
+function AnswerButton({ text, onPress, busy, disabled, selected, minHeight = 56, grow = 1, icon, small }) {
+  const { colors, isDark } = useTheme();
+  const off = !!disabled && !busy;
+  const bg = selected ? withAlpha(colors.primary, isDark ? 0.30 : 0.18) : colors.glass.backgroundHover;
+  const fg = off ? colors.text.muted : colors.text.primary;
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={!!disabled || !!busy}
+      accessibilityRole="button"
+      accessibilityLabel={selected ? `${text}. This is your saved answer.` : text}
+      accessibilityState={{ disabled: !!disabled || !!busy, busy: !!busy, selected: !!selected }}
+      style={({ pressed }) => [styles.ans, { minHeight, flexGrow: grow, backgroundColor: bg,
+        borderColor: selected ? colors.primary : colors.glass.border, borderWidth: selected ? 3 : 1.5 },
+      pressed && !off ? { opacity: 0.8, transform: [{ scale: 0.98 }] } : null, off ? { opacity: 0.5 } : null]}
+    >
+      {busy ? <ActivityIndicator color={fg} />
+        : (
+          <View style={styles.ansRow}>
+            {icon ? icon(fg) : null}
+            {selected ? <Check size={22} color={colors.primary} strokeWidth={3} /> : null}
+            {small ? <Text style={[styles.btnWord, { color: fg, fontSize: 18 }]}>{text}</Text> : <AnswerWords text={text} color={fg} />}
+          </View>
+        )}
+    </Pressable>
+  );
+}
+
+// A short line that says what just happened (saved) or what went wrong. It sits over the foot of the page, so the picture
+// does not jump when it comes and goes.
+function Notice({ tone, children, style }) {
+  const { colors } = useTheme();
+  const bad = tone === 'error';
+  const tint = bad ? colors.status.error : colors.status.success;
+  return (
+    <View accessibilityLiveRegion="polite" accessibilityRole={bad ? 'alert' : undefined}
+          style={[styles.notice, { backgroundColor: colors.glass.background, borderColor: tint }, style]}>
+      {bad ? <AlertTriangle size={24} color={tint} /> : <CheckCircle2 size={24} color={tint} />}
+      <Text style={[styles.noticeText, { color: colors.text.primary }]}>{children}</Text>
+    </View>
+  );
+}
+
+const WORD = { yes: 'Yes', no: 'No', not_sure: 'Not sure' };
 
 export default function PlanQuestionsScreen() {
   const router = useRouter();
@@ -57,12 +126,21 @@ export default function PlanQuestionsScreen() {
   const [loadState, setLoadState] = useState('loading');
   const [index, setIndex] = useState(0);
   const [image, setImage] = useState({ key: '', uri: '', state: 'idle', width: 0, height: 0 });
-  const [askH, setAskH] = useState(190);       // measured height of a wall question's heading + place (phones)
   const [saving, setSaving] = useState(false);
+  const [savingKey, setSavingKey] = useState('');   // which button was pressed: only that one shows the wait
   const [follow, setFollow] = useState(null);       // after a No on a wall question: { id, hash, taps, to }
   const [slab, setSlab] = useState({ key: '', uri: '', state: 'idle', option: '' });   // a deck question: the drawing of one choice
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState({ text: '', id: '' });   // an error: for one question, or '*' for the screen
+  const [saved, setSaved] = useState(null);         // { text, n }: the line after an answer, gone in a moment
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [vp, setVp] = useState(0);                  // phone: the height of the middle part (between the top and the answers)
+  const [askH, setAskH] = useState(150);            // phone: the measured height of the question's words
   const seq = useRef(0);
+  const trail = useRef([]);                         // the questions answered in this sitting, so "go back" returns to the one just left
+  const keepId = useRef('');                        // after a refresh stay on this question (its drawing was read again)
+  const crops = useRef(new Map());                  // pictures already fetched (the next question's is fetched ahead)
+
+  const setNoteFor = (t, forId = '*') => setNote({ text: t, id: forId });
 
   const load = useCallback(async () => {
     try {
@@ -91,8 +169,8 @@ export default function PlanQuestionsScreen() {
   }, [data, load]);
 
   const prepare = useCallback(async () => {
-    setNote('');
-    try { await planToolsAPI.spotPrepare(projectId); } catch (e) { setNote(failWords(e)); return; }
+    setNoteFor('');
+    try { await planToolsAPI.spotPrepare(projectId); } catch (e) { setNoteFor(failWords(e)); return; }
     await load();
   }, [projectId, load]);
 
@@ -100,41 +178,72 @@ export default function PlanQuestionsScreen() {
   const q = questions[index] || null;
   const scrollRef = useRef(null);
   const win = useWindowDimensions();
+  const phone = win.width < PHONE_MAX;
   // a new question starts at the top: the picture first (the buttons are far below it, so the page was left scrolled down)
   useEffect(() => { if (scrollRef.current && scrollRef.current.scrollTo) scrollRef.current.scrollTo({ y: 0, animated: false }); }, [q && q.id]);
+  // the line after an answer goes by itself
+  useEffect(() => {
+    if (!saved) return undefined;
+    const t = setTimeout(() => setSaved(null), 2400);
+    return () => clearTimeout(t);
+  }, [saved]);
 
-  // Start at the first question nobody has answered, once per list.
+  // Start at the first question nobody has answered, once per list (or on the question that was on screen, after a refresh).
   const startedFor = useRef('');
   useEffect(() => {
     const key = questions.map((x) => x.spot_id).join(',');
     if (key && startedFor.current !== key) {
       startedFor.current = key;
+      const kept = keepId.current ? questions.findIndex((x) => x.id === keepId.current) : -1;
+      keepId.current = '';
+      if (kept >= 0) { setIndex(kept); return; }
+      trail.current = [];
       const i = nextToAnswer(questions, 0);
       setIndex(i < 0 ? 0 : i);
     }
   }, [questions]);
 
+  // One picture per question and per set of walls: a drawing that was read again has new walls, so it is fetched again.
+  const fetchCrop = useCallback((q) => {
+    const k = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
+    let p = crops.current.get(k);
+    if (!p) {
+      p = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id)
+        : isDeckQuestion(q) ? planToolsAPI.deckCrop(projectId, q.id, 'wall', 0)
+          : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
+      crops.current.set(k, p);
+      p.catch(() => crops.current.delete(k));
+      while (crops.current.size > 6) crops.current.delete(crops.current.keys().next().value);
+    }
+    return p;
+  }, [projectId]);
+
   // The picture of the question on screen.
   useEffect(() => {
     if (!q || !allowed) return undefined;
-    const key = `${q.group_id}/${q.spot_id}`;
+    const key = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
     const n = (seq.current += 1);
     setImage({ key, uri: '', state: 'loading', width: 0, height: 0 });
     setSlab({ key: '', uri: '', state: 'idle', option: '' });
-    const fetchPic = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id)
-      : isDeckQuestion(q) ? planToolsAPI.deckCrop(projectId, q.id, 'wall', 0)
-        : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
-    fetchPic
+    fetchCrop(q)
       .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
       .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
     return undefined;
-  }, [q && q.group_id, q && q.spot_id, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q && q.group_id, q && q.spot_id, q && q.geometry_hash, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Once this picture is up, fetch the next question's: tapping an answer then shows the next picture at once.
+  useEffect(() => {
+    if (!q || !allowed || image.state !== 'ok') return;
+    const to = nextToAnswer(questions, index + 1);
+    if (to >= 0 && to !== index) fetchCrop(questions[to]).catch(() => null);
+  }, [image.state, index]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const answer = useCallback(async (value, sameAs) => {
     if (!q || saving) return;
     const choice = value;
     setSaving(true);
-    setNote('');
+    setSavingKey(String(value));
+    setNoteFor('');
     try {
       const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
@@ -144,6 +253,8 @@ export default function PlanQuestionsScreen() {
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
+      setSaved({ text: isDeckQuestion(q) ? 'Saved.' : `Saved: ${WORD[value] || ''}.`, n: Date.now() });
+      trail.current.push(index);
       if (isWallQuestion(q) && value === 'no') {
         // The No is saved. One optional follow-up before moving on: where is a wall missing?
         setData((d) => ({ ...d, questions: next }));
@@ -160,10 +271,18 @@ export default function PlanQuestionsScreen() {
         setIndex(to);
       }
     } catch (e) {
-      setNote(failWords(e));
-      if (e && e.response && e.response.status === 409) { startedFor.current = ''; load(); }
+      const status = e && e.response && e.response.status;
+      if (status === 409) {
+        // The drawings were read again: this question's walls changed since its picture. Refresh the list, stay on this
+        // question (its new picture is fetched) and say so, in words that tell what to do.
+        setNoteFor(isWallQuestion(q)
+          ? `The drawings were read again, so the walls of ${q.title} changed. Look at the new picture, then answer again.`
+          : failWords(e), q.id);
+        keepId.current = q.id; startedFor.current = ''; load();
+      } else setNoteFor(failWords(e), q.id);
     } finally {
       setSaving(false);
+      setSavingKey('');
     }
   }, [q, saving, questions, index, projectId, load]);
 
@@ -172,12 +291,12 @@ export default function PlanQuestionsScreen() {
     const f = follow;
     if (!f || saving) return;
     setSaving(true);
-    setNote('');
+    setNoteFor('');
     try {
       if (send && f.taps.length) await planToolsAPI.wallAnswer(projectId, f.id, 'no', f.hash, f.taps);
     } catch (e) {
       // the places are a bonus: the No itself is already saved. Say so and go on.
-      setNote('The places were not saved. Your No is saved.');
+      setNoteFor('The places were not saved. Your No is saved.');
     }
     try {
       setFollow(null);
@@ -186,6 +305,16 @@ export default function PlanQuestionsScreen() {
       setSaving(false);
     }
   }, [follow, saving, projectId, load]);
+
+  // The question before this one: the one just answered, or the one above it in the list. Its saved answer is shown on its
+  // button, and a new answer replaces it.
+  const goBack = useCallback(() => {
+    if (saving) return;
+    setFollow(null);
+    setNoteFor('');
+    const prev = trail.current.length ? trail.current.pop() : index - 1;
+    if (prev >= 0) setIndex(prev);
+  }, [saving, index]);
 
   const showSlab = useCallback(async (optIndex, optId, k) => {
     const n = (seq.current += 1);
@@ -253,7 +382,7 @@ export default function PlanQuestionsScreen() {
         {preparing ? <Bar share={preparingShare(data.progress)} colors={colors} /> : null}
         {preparing ? <Text style={[styles.small, sub]}>You can leave this page. The questions will be here when you come back.</Text> : null}
         {!preparing ? <PlanButton big variant="primary" title="Get the questions ready" onPress={prepare} /> : null}
-        {note ? <Text style={[styles.small, { color: colors.status.error }]}>{note}</Text> : null}
+        {note.text ? <Text style={[styles.small, { color: colors.status.error }]}>{note.text}</Text> : null}
       </GlassCard>);
   }
 
@@ -272,121 +401,198 @@ export default function PlanQuestionsScreen() {
       </GlassCard>);
   }
 
-
   // ── ONE QUESTION ───────────────────────────────────────────────────────────
   const unsure = unsureCount(questions);
   const deck = isDeckQuestion(q);
   const wall = isWallQuestion(q);
   const others = questions.filter((x) => !isWallQuestion(x));     // the wall questions count on their own ("12 of 64 answered")
+  const walls = questions.filter(isWallQuestion);
   const sameAs = deck ? (sameAsFor(questions, index) || q.same_as) : null;
   const side = wall && isDesktop;       // a wall question on a laptop: the picture beside the question, both on the first screen
-  // A wall question on a phone (under 768 px): the picture, the question AND the Yes button all on the first screen.
-  // The picture takes what is left under the page top and the measured heading, never less than 30% of the screen.
-  const phoneWall = wall && !isDesktop && win.width < 768;
-  const PHONE_TOP_PT = 266;             // page top, progress bar, the picture card's padding + "Make the picture bigger", gaps
-  const PHONE_YES_PT = 146;             // the Yes and No row (their words wrap to three lines side by side) and its gap
-  const picHeight = !wall ? undefined
-    : phoneWall ? Math.round(Math.max(win.height * 0.3, Math.min(win.height * 0.5, win.height - PHONE_TOP_PT - askH - PHONE_YES_PT)))
-    : Math.round(win.height * (side ? 0.78 : 0.5));
+  const following = wall && follow && follow.id === q.id && image.state === 'ok';
+  // "Question 5 of 72": the walls count among themselves, the other questions among themselves (as before)
+  const heading = wall ? `Question ${Math.max(1, walls.findIndex((x) => x.id === q.id) + 1)} of ${walls.length}` : progressWords(index, others.length);
+  const answeredWords = wall ? wallProgressWords(questions) : '';
+  const share = wall ? wallProgressShare(questions) : progressShare(others);
+  const here = image.key === `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
+  const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
+  const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
+    : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.'
+      : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
+  const bigName = isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger';
+  const yesNo = !deck;                  // a wall, tag or whole-floor question: Yes / No / Not sure. A deck question picks a height.
+
+  // The picture's height on a phone: what is left of the middle part under the question's words, never less than 28% of the
+  // screen. A deck question has its choices under the picture, so it takes a third of the screen and the page scrolls.
+  const avail = vp > 0 ? vp - askH - 2 * PAD - 8 : win.height * 0.4;
+  const phoneH = deck ? Math.round(win.height * 0.36) : Math.round(Math.max(win.height * 0.28, avail));
+  const fitW = win.width - 2 * PAD;
+  const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
+  const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
+  const prevThere = trail.current.length > 0 || index > 0;
+
   const picture = (
-      <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
-        <ZoomPicture maxHeight={picHeight}
-          uri={image.key === `${q.group_id}/${q.spot_id}` ? image.uri : ''}
-          state={image.key === `${q.group_id}/${q.spot_id}` ? image.state : 'loading'}
-          width={image.width} height={image.height}
-          startZoom={isFloorQuestion(q) ? 2 : 1}
-          bigName={isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger'}
-          label={wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.` : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.' : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`}
-        />
-      </GlassCard>);
-  const asking = (
-    <View>
-      <View onLayout={phoneWall ? (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - askH) > 2) setAskH(h); } : undefined}>
-        <Text style={[styles.question, text]}>{q.question}</Text>
-        <Text style={[styles.where, sub]}>{q.where}</Text>
-        {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
+    <ZoomPicture maxHeight={picHeight} fitWidth={phone ? fitW : undefined} title={q.question}
+      uri={here ? image.uri : ''}
+      state={here ? image.state : 'loading'}
+      width={image.width} height={image.height}
+      startZoom={isFloorQuestion(q) ? 2 : 1}
+      bigName={bigName}
+      label={picAlt}
+    />);
+  const pictureCard = phone ? picture : (
+    <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>{picture}</GlassCard>);
+
+  const answerRow = (
+    <View style={styles.answers}>
+      <View style={styles.pairRow}>
+        <AnswerButton text={q.buttons.yes} minHeight={phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
+                      disabled={saving} onPress={() => answer('yes')} />
+        <AnswerButton text={q.buttons.no} minHeight={phone ? 84 : 76} selected={q.answer === 'no'} busy={saving && savingKey === 'no'}
+                      disabled={saving} onPress={() => answer('no')} />
       </View>
-      {phoneWall ? null : <Text style={[styles.body2, sub]}>{q.help}</Text>}
-      {wall ? (
-        <View style={styles.buttons}>
-          {phoneWall ? (
-            // a phone: Yes and No side by side, the same size, the same look - neither is the lesser choice
-            <View style={styles.pair}>
-              <PlanButton big grow variant="tonal" title={q.buttons.yes} busy={saving} onPress={() => answer('yes')} />
-              <PlanButton big grow variant="tonal" title={q.buttons.no} disabled={saving} onPress={() => answer('no')} />
-            </View>
-          ) : (
-            <>
-              <PlanButton big variant="primary" title={q.buttons.yes} busy={saving} onPress={() => answer('yes')} />
-              <PlanButton big title={q.buttons.no} disabled={saving} onPress={() => answer('no')} />
-            </>
-          )}
-          <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />
-          {phoneWall ? <Text style={[styles.body2, sub]}>{q.help}</Text> : null}
-          {q.answer ? <Text style={[styles.small, sub]}>{WALL_ANSWER_NOTES[q.answer]}{q.provenance ? ` (${q.provenance})` : ''}</Text> : null}
-          {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
-        </View>
-      ) : deck ? (
-        <View style={styles.buttons}>
-          {q.types ? <Text style={[styles.small, sub]}>Walls this is about: {q.types}.{q.layers ? ` Board: ${q.layers}.` : ''}</Text> : null}
-          {sameAs ? (
-            <PlanButton big variant="primary" title={sameAs.label} busy={saving}
-                        onPress={() => answer(sameAs.option_id, sameAs.floor)} />) : null}
-          {q.options.map((o, oi) => (
-            <View key={o.id} style={styles.optionBox}>
-              <PlanButton big variant={q.picked_option === o.id ? 'primary' : 'primary'} title={o.label} busy={saving}
-                          onPress={() => answer(o.id)} />
-              <Text style={[styles.small, sub]}>{o.detail}</Text>
-              {(o.sheets && o.sheets.length ? o.sheets : ['']).map((sh, k) => (
-                <View key={`${o.id}:${k}`}>
-                  <PlanButton variant="plain" title={sh ? `See it on sheet ${sh}` : 'See this on the drawing'} disabled={saving}
-                              onPress={() => showSlab(oi, o.id, k)} />
-                  {slab.option === `${o.id}:${k}` ? (
-                    <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
-                      <ZoomPicture uri={slab.uri} state={slab.state} width={slab.width || 0} height={slab.height || 0}
-                                   startZoom={1} bigName="Make the picture bigger"
-                                   label={`The drawing${sh ? ` ${sh}` : ''} that prints this choice (${o.label}). ${slab.boxed === false ? 'The whole sheet is shown; look for the slab thickness note.' : 'The yellow box is the printed thickness.'}`} />
-                    </GlassCard>) : null}
-                </View>
-              ))}
+      <View style={styles.pairRow}>
+        {phone ? (
+          <AnswerButton small text="Go back one question" disabled={saving || !prevThere} onPress={goBack}
+                        icon={(c) => <ArrowLeft size={20} color={c} strokeWidth={2.4} />} />
+        ) : null}
+        <AnswerButton small text={q.buttons.not_sure} selected={q.answer === 'not_sure'} busy={saving && savingKey === 'not_sure'}
+                      disabled={saving} onPress={() => answer('not_sure')} grow={phone ? 1 : 1} />
+      </View>
+    </View>);
+
+  // the question's words (and what else the page says about it)
+  const words = (
+    <View onLayout={phone ? (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - askH) > 2) setAskH(h); } : undefined}>
+      <Text style={[phone ? styles.questionPhone : styles.question, text]}>{q.question}</Text>
+      <Text style={[phone ? styles.wherePhone : styles.where, sub]}>{q.where}</Text>
+      {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
+      {phone && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
+    </View>);
+
+  const extras = (
+    <View style={styles.extras}>
+      {myNote && !phone ? <Text style={[styles.body2, { color: colors.status.error }]}>{myNote}</Text> : null}
+      {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
+      {q.finishes ? <Text style={[styles.small, sub]}>{q.finishes} {SAVE_NOTE}</Text> : <Text style={[styles.small, sub]}>{SAVE_NOTE}</Text>}
+      {unsure ? <Text style={[styles.small, sub]}>"Not sure" leaves that count unconfirmed. It is asked again later.</Text> : null}
+    </View>);
+
+  // ── the deck-height choices (a height is picked, not yes or no) ───────────
+  const deckBlock = deck ? (
+    <View style={styles.buttons}>
+      {q.types ? <Text style={[styles.small, sub]}>Walls this is about: {q.types}.{q.layers ? ` Board: ${q.layers}.` : ''}</Text> : null}
+      {sameAs ? (
+        <PlanButton big variant="primary" title={sameAs.label} busy={saving}
+                    onPress={() => answer(sameAs.option_id, sameAs.floor)} />) : null}
+      {q.options.map((o, oi) => (
+        <View key={o.id} style={styles.optionBox}>
+          <PlanButton big variant={q.picked_option === o.id ? 'primary' : 'primary'} title={o.label} busy={saving}
+                      onPress={() => answer(o.id)} />
+          <Text style={[styles.small, sub]}>{o.detail}</Text>
+          {(o.sheets && o.sheets.length ? o.sheets : ['']).map((sh, k) => (
+            <View key={`${o.id}:${k}`}>
+              <PlanButton variant="plain" title={sh ? `See it on sheet ${sh}` : 'See this on the drawing'} disabled={saving}
+                          onPress={() => showSlab(oi, o.id, k)} />
+              {slab.option === `${o.id}:${k}` ? (
+                <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
+                  <ZoomPicture uri={slab.uri} state={slab.state} width={slab.width || 0} height={slab.height || 0}
+                               startZoom={1} bigName="Make the picture bigger"
+                               label={`The drawing${sh ? ` ${sh}` : ''} that prints this choice (${o.label}). ${slab.boxed === false ? 'The whole sheet is shown; look for the slab thickness note.' : 'The yellow box is the printed thickness.'}`} />
+                </GlassCard>) : null}
             </View>
           ))}
-          <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />
-          {q.provenance ? <Text style={[styles.small, sub]}>Answered: {q.provenance}.</Text> : null}
         </View>
-      ) : (
-      <View style={styles.buttons}>
-        <PlanButton big variant="primary" title={q.buttons.yes} busy={saving} onPress={() => answer('yes')} />
-        <PlanButton big title={q.buttons.no} disabled={saving} onPress={() => answer('no')} />
-        <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />
-      </View>
-      )}
-      {note ? <Text style={[styles.body2, { color: colors.status.error }]}>{note}</Text> : null}
-      <Text style={[styles.small, sub]}>{q.finishes} {SAVE_NOTE}</Text>
-      {unsure ? <Text style={[styles.small, sub]}>"Not sure" leaves that count unconfirmed. It is asked again later.</Text> : null}
-      {index > 0 ? (
-        <PlanButton variant="plain" title="Go back one question" disabled={saving} onPress={() => setIndex(index - 1)} />
-      ) : null}
-    </View>);
-  if (wall && follow && follow.id === q.id && image.state === 'ok') {
-    const tapping = (
-      <View>
-        <Text style={[styles.question, text]}>{TAP_TITLE}</Text>
-        <Text style={[styles.body2, sub]}>{TAP_HELP}</Text>
-        <Text style={[styles.where, sub]}>{tapWords(follow.taps.length)}</Text>
-        <View style={styles.buttons}>
-          <PlanButton big variant="primary" title={follow.taps.length ? 'Send these places and go on' : 'Go on'} busy={saving}
-                      onPress={() => finishFollow(true)} />
-          <PlanButton big variant="plain" title="Skip" disabled={saving} onPress={() => finishFollow(false)} />
+      ))}
+      {q.provenance ? <Text style={[styles.small, sub]}>Answered: {q.provenance}.</Text> : null}
+    </View>) : null;
+
+  // ── after a No: tap where a wall is missing ───────────────────────────────
+  const tapWordsBlock = following ? (
+    <View>
+      <Text style={[phone ? styles.questionPhone : styles.question, text]}>{TAP_TITLE}</Text>
+      <Text style={[phone ? styles.helpPhone : styles.body2, sub]}>{TAP_HELP}</Text>
+      <Text style={[styles.where, phone && styles.wherePhone, text]}>{tapWords(follow.taps.length)}</Text>
+    </View>) : null;
+  const tapButtons = following ? (
+    <View style={phone ? styles.pairRow : styles.buttons}>
+      {phone ? <AnswerButton small text="Skip" disabled={saving} onPress={() => finishFollow(false)} /> : null}
+      <PlanButton big variant="primary" title={follow.taps.length ? 'Send these places and go on' : 'Go on'} busy={saving}
+                  onPress={() => finishFollow(true)} style={phone ? styles.sendBtn : null} />
+      {phone ? null : <PlanButton big variant="plain" title="Skip" disabled={saving} onPress={() => finishFollow(false)} />}
+    </View>) : null;
+
+  // ── a PHONE: top, the question and its picture, and the answers pinned at the bottom ───────────────────
+  if (phone) {
+    const topBar = (
+      <View style={styles.topBar}>
+        <View style={styles.topRow}>
+          <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back to Takeoff & Model" style={styles.topBack}>
+            <ArrowLeft size={24} color={text.color} strokeWidth={2.2} />
+            <Text style={[styles.label, text]}>Back</Text>
+          </Pressable>
+          <Text style={[styles.topStep, text]} accessibilityRole="header">{following ? 'No. Thank you.' : heading}</Text>
+          {following ? <View style={styles.topBack} /> : (
+            <Pressable onPress={() => { const o = !helpOpen; setHelpOpen(o); if (o) setTimeout(() => scrollRef.current && scrollRef.current.scrollToEnd && scrollRef.current.scrollToEnd({ animated: true }), 60); }}
+                       accessibilityRole="button" accessibilityLabel="How do I decide? Show or hide the help" accessibilityState={{ expanded: helpOpen }}
+                       style={[styles.topBack, styles.topHelp, helpOpen && { backgroundColor: withAlpha(colors.primary, 0.22) }]}>
+              <CircleHelp size={24} color={text.color} strokeWidth={2.2} />
+              <Text style={[styles.label, text]}>Help</Text>
+            </Pressable>)}
         </View>
-        {note ? <Text style={[styles.body2, { color: colors.status.error }]}>{note}</Text> : null}
+        <View style={styles.topRow2}>
+          <View style={styles.grow}><Bar share={share} colors={colors} thin /></View>
+          {answeredWords ? <Text style={[styles.small, sub]}>{answeredWords}</Text> : null}
+        </View>
       </View>);
+    return (
+      <AnimatedBackground>
+        <SafeAreaView style={styles.flex} edges={['top', 'bottom']}>
+          {topBar}
+          <View style={styles.flex} onLayout={(e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - vp) > 2) setVp(h); }}>
+            <ScrollView ref={scrollRef} style={styles.flex} contentContainerStyle={styles.phoneBody} showsVerticalScrollIndicator={false}>
+              {following ? (
+                <View>
+                  <TapPicture uri={image.uri} width={image.width} height={image.height} taps={follow.taps}
+                    maxHeight={Math.round(Math.max(win.height * 0.28, vp - 190 - 2 * PAD))} fitWidth={fitW}
+                    label="The drawing. Tap on a wall the blue lines miss."
+                    onTap={(t) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t) } : f))} />
+                  <View style={styles.afterPic}>{tapWordsBlock}</View>
+                </View>
+              ) : (
+                <View>
+                  {words}
+                  <View style={styles.picGap}>{picture}</View>
+                  {deckBlock}
+                  {helpOpen || deck ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
+                  {extras}
+                </View>
+              )}
+            </ScrollView>
+            {myNote ? <Notice tone="error" style={styles.noticePhone}>{myNote}</Notice>
+              : saved && !following ? <Notice tone="ok" style={styles.noticePhone}>{saved.text}</Notice> : null}
+          </View>
+          <View style={[styles.dock, { backgroundColor: colors.glass.background, borderTopColor: colors.glass.border }]}>
+            {following ? tapButtons : yesNo ? answerRow : (
+              <View style={styles.pairRow}>
+                <AnswerButton small text="Go back one question" disabled={saving || !prevThere} onPress={goBack}
+                              icon={(c) => <ArrowLeft size={20} color={c} strokeWidth={2.4} />} />
+                <AnswerButton small text={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} busy={saving && savingKey === 'not_sure'} />
+              </View>)}
+          </View>
+        </SafeAreaView>
+      </AnimatedBackground>);
+  }
+
+  // ── a laptop or a tablet ───────────────────────────────────────────────────
+  if (following) {
     const tapPic = (
       <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
         <TapPicture uri={image.uri} width={image.width} height={image.height} taps={follow.taps} maxHeight={picHeight}
           label="The drawing. Tap on a wall the blue lines miss."
           onTap={(t) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t) } : f))} />
       </GlassCard>);
+    const tapping = (<View>{tapWordsBlock}{tapButtons}{myNote ? <Text style={[styles.body2, { color: colors.status.error }]}>{myNote}</Text> : null}</View>);
     return wrap(
       <View>
         <Text style={[styles.step, text]}>No. Thank you.</Text>
@@ -395,16 +601,29 @@ export default function PlanQuestionsScreen() {
         ) : (<View>{tapPic}{tapping}</View>)}
       </View>);
   }
+  const asking = (
+    <View>
+      {words}
+      <Text style={[styles.body2, sub]}>{q.help}</Text>
+      {yesNo ? <View style={styles.buttons}>{answerRow}</View> : deckBlock}
+      {answeredNote && !wall ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
+      {wall && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
+      {saved ? <Text style={[styles.body2, { color: colors.status.success }]}>{saved.text}</Text> : null}
+      {extras}
+      {index > 0 ? (
+        <PlanButton variant="plain" title="Go back one question" disabled={saving} onPress={goBack} />
+      ) : null}
+    </View>);
   return wrap(
     <View>
-      <Text style={[styles.step, text]}>{wall ? wallProgressWords(questions) : progressWords(index, others.length)}</Text>
-      <Bar share={wall ? wallProgressShare(questions) : progressShare(others)} colors={colors} />
+      <Text style={[styles.step, text]}>{heading}{answeredWords ? `  ·  ${answeredWords}` : ''}</Text>
+      <Bar share={share} colors={colors} />
       {side ? (
         <View style={styles.sideBySide}>
-          <View style={styles.sidePic}>{picture}</View>
+          <View style={styles.sidePic}>{pictureCard}</View>
           <View style={styles.sideAsk}>{asking}</View>
         </View>
-      ) : (<View>{picture}{asking}</View>)}
+      ) : (<View>{pictureCard}{asking}</View>)}
     </View>);
 }
 
@@ -427,14 +646,41 @@ const styles = StyleSheet.create({
   h1: { fontSize: 28, lineHeight: 34, fontWeight: '800', letterSpacing: -0.4 },
   step: { fontSize: 20, lineHeight: 26, fontWeight: '700', marginBottom: spacing.xs },
   bar: { height: 12, borderRadius: 6, overflow: 'hidden', marginBottom: spacing.md },
+  barThin: { height: 10, borderRadius: 5, marginBottom: 0 },
   barFill: { height: 12, borderRadius: 6 },
   question: { fontSize: 32, lineHeight: 38, fontWeight: '800', letterSpacing: -0.5, marginTop: spacing.sm },
+  questionPhone: { fontSize: 22, lineHeight: 28, fontWeight: '800', letterSpacing: -0.2 },
   where: { fontSize: 20, lineHeight: 26, fontWeight: '600', marginBottom: spacing.sm },
+  wherePhone: { fontSize: 16, lineHeight: 22, fontWeight: '600', marginTop: 2 },
+  helpPhone: { fontSize: 17, lineHeight: 25, marginTop: spacing.sm },
   body2: { fontSize: 18, lineHeight: 26 },
   callout: { fontWeight: '700', marginBottom: 6 },
   small: { fontSize: 16, lineHeight: 24 },
   label: { fontSize: 18, fontWeight: '700' },
   buttons: { gap: spacing.sm, marginVertical: spacing.md },
-  pair: { flexDirection: 'row', gap: spacing.sm },
   optionBox: { gap: spacing.xs, marginBottom: spacing.sm },
+  extras: { gap: spacing.sm, marginTop: spacing.md },
+  // answers
+  answers: { gap: spacing.sm },
+  pairRow: { flexDirection: 'row', gap: spacing.sm },
+  ans: { flexBasis: 0, borderRadius: 16, paddingHorizontal: 10, paddingVertical: 8, alignItems: 'center', justifyContent: 'center' },
+  ansRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  btnWord: { fontWeight: '800', textAlign: 'center' },
+  btnRest: { fontSize: 17, lineHeight: 22, fontWeight: '600', textAlign: 'center', flexShrink: 1 },
+  btnHead: { fontSize: 26, lineHeight: 30, fontWeight: '800' },
+  sendBtn: { flexGrow: 2, flexBasis: 0, minHeight: 56 },
+  // the phone's frame
+  topBar: { paddingHorizontal: PAD, paddingTop: 4, paddingBottom: spacing.sm, gap: 6 },
+  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  topBack: { minHeight: 48, minWidth: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingRight: 8 },
+  topHelp: { paddingHorizontal: 10, borderRadius: 14 },
+  topStep: { fontSize: 20, lineHeight: 26, fontWeight: '800', textAlign: 'center', flexShrink: 1 },
+  topRow2: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  phoneBody: { padding: PAD, paddingBottom: PAD },
+  picGap: { marginTop: 8 },
+  afterPic: { marginTop: 8 },
+  dock: { paddingHorizontal: PAD, paddingTop: PAD, paddingBottom: PAD, borderTopWidth: 1 },
+  notice: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 2, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 14 },
+  noticePhone: { position: 'absolute', left: PAD, right: PAD, bottom: 8 },
+  noticeText: { flex: 1, fontSize: 17, lineHeight: 24, fontWeight: '700' },
 });
