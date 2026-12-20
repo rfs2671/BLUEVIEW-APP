@@ -160,7 +160,7 @@ def bubble_references(words: Iterable[Tuple], drawings: Iterable[dict]) -> Set[s
     return out
 
 
-def _page_bubble_refs(path: str, page_number: int, cached_words=None):
+def _page_bubble_refs(path: str, page_number: int, cached_words=None, cache_dir=None):
     """ONE PAGE'S CALLOUT-BUBBLE SHEET STEMS, read in a worker process: exactly what the serial loop of
     `missing_references` does for a page it opened itself (PlanPage -> directed_words, drawings ->
     bubble_references). Returns (stems or None when the page could not be read, the page's RAW words when
@@ -173,7 +173,7 @@ def _page_bubble_refs(path: str, page_number: int, cached_words=None):
         _pp._WORDS.put(key, cached_words)
     pg = None
     try:
-        pg = _pp.PlanPage(path, page_number)
+        pg = _pp.PlanPage(path, page_number, cache_dir=cache_dir)
         stems = set(bubble_references(pg.directed_words, pg.drawings))
     except Exception:                           # a page that cannot be read: text only
         stems = None
@@ -236,6 +236,7 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
             try:
                 pg = open_page(p)
                 path, number = getattr(pg, "path", None), getattr(pg, "page_number", None)
+                cache_dir = getattr(pg, "_cache_dir", None)
             except Exception:                   # a page that cannot be opened: text only
                 futures.append(None)
                 keys.append(None)
@@ -251,7 +252,7 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
             number = int(number)
             key = _pp._words_key(path, number)
             keys.append(key)
-            futures.append(pool.submit(_page_bubble_refs, path, number, _pp._WORDS.get(key)))
+            futures.append(pool.submit(_page_bubble_refs, path, number, _pp._WORDS.get(key), cache_dir))
         out: List[Any] = []
         for f, key in zip(futures, keys):
             if f is None:
