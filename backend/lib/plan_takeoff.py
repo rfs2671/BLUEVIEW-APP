@@ -25,7 +25,7 @@ import io
 import logging
 import queue
 from concurrent.futures import ThreadPoolExecutor
-from collections import Counter
+from collections import Counter, deque
 from typing import Dict, Optional, Sequence
 
 import numpy as np
@@ -225,34 +225,42 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
     rx1, ry1 = min(rx1, edge), min(ry1, H)
     log.info(f"SWEEP CROP  x {rx0:.0f}..{rx1:.0f} of {W:.0f}   y {ry0:.0f}..{ry1:.0f}"
              f"   rotation {page.rotation}")
-    tiles = []                          # (x0, y0, sx, sy, png), in the order the tiles are walked
-    for x0 in range(int(rx0), int(rx1), SWEEP_STEP_PT):
-        for y0 in range(int(ry0), int(ry1), SWEEP_STEP_PT):
-            x1, y1 = (min(x0 + SWEEP_STEP_PT + 20, rx1),
-                      min(y0 + SWEEP_STEP_PT + 20, ry1))
-            img = page.render((x0, y0, x1, y1), SWEEP_DPI)
-            # A TILE OF BLANK PAPER READS NOTHING: one flat white, every pixel 255, has no
-            # glyph for the engine to find, so it is not encoded and not read (the same
-            # reads, without the 0.25 s a tile). Only pure white: a flat grey or black
-            # tile is still handed to the engine, as before.
-            if all(lo == hi == 255 for lo, hi in img.getextrema()):
-                continue
-            if ink_below is not None:
-                img = ink_only(img, ink_below)
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            tiles.append((x0, y0, (x1 - x0) / max(img.width, 1),
-                          (y1 - y0) / max(img.height, 1), buf.getvalue()))
-    # the tiles are read SWEEP_OCR_WORKERS at a time and put back in tile order, so the
-    # list is the one a tile-by-tile read gives
-    with ThreadPoolExecutor(max_workers=SWEEP_OCR_WORKERS) as pool:
-        read = list(pool.map(lambda t: _read(t[4]), tiles))
     out = []
-    for (x0, y0, sx, sy, _png), got in zip(tiles, read):
-        for cx, cy, text, (bx0, by0, bx1, by1) in got:
+    pending = deque()                   # (x0, y0, sx, sy, future), in the order the tiles are walked
+
+    def collect(item):
+        x0, y0, sx, sy, fut = item
+        for cx, cy, text, (bx0, by0, bx1, by1) in fut.result():
             out.append((text, x0 + cx * sx, y0 + cy * sy,
                         (x0 + bx0 * sx, y0 + by0 * sy,
                          x0 + bx1 * sx, y0 + by1 * sy)))
+
+    # the tiles are read SWEEP_OCR_WORKERS at a time, and never more than twice that many
+    # are rendered ahead of the read (a sheet is 200+ tiles of ~100 KB); the reads are
+    # taken off the front, so they come back in tile order, as a tile-by-tile read gives
+    with ThreadPoolExecutor(max_workers=SWEEP_OCR_WORKERS) as pool:
+        for x0 in range(int(rx0), int(rx1), SWEEP_STEP_PT):
+            for y0 in range(int(ry0), int(ry1), SWEEP_STEP_PT):
+                x1, y1 = (min(x0 + SWEEP_STEP_PT + 20, rx1),
+                          min(y0 + SWEEP_STEP_PT + 20, ry1))
+                img = page.render((x0, y0, x1, y1), SWEEP_DPI)
+                # A TILE OF BLANK PAPER READS NOTHING: one flat white, every pixel 255, has no
+                # glyph for the engine to find, so it is not encoded and not read (the same
+                # reads, without the 0.25 s a tile). Only pure white: a flat grey or black
+                # tile is still handed to the engine, as before.
+                if all(lo == hi == 255 for lo, hi in img.getextrema()):
+                    continue
+                if ink_below is not None:
+                    img = ink_only(img, ink_below)
+                buf = io.BytesIO()
+                img.save(buf, format="PNG")
+                pending.append((x0, y0, (x1 - x0) / max(img.width, 1),
+                                (y1 - y0) / max(img.height, 1),
+                                pool.submit(_read, buf.getvalue())))
+                while len(pending) >= 2 * SWEEP_OCR_WORKERS:
+                    collect(pending.popleft())
+        while pending:
+            collect(pending.popleft())
     # THE FRAME IS CHECKED ON THE PLAIN SWEEP: an ink-filtered one drops the
     # lighter pens the text layer's words are often drawn in, and its tiles
     # are the same tiles, placed by the same arithmetic.

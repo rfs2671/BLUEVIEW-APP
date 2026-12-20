@@ -94,6 +94,37 @@ class TheSweepReadsOnOneThreadEngines(unittest.TestCase):
                     serial.append(f"T{x0 % 250 + 1}")
         self.assertEqual([r[0] for r in out], serial)
 
+    def test_a_sheet_is_never_rendered_far_ahead_of_its_reads(self):
+        """memory: a sheet is 200+ tiles of ~100 KB; at most 2 x workers wait for the engine"""
+        state = {"rendered": 0, "ahead": 0}
+        lock = threading.Lock()
+
+        class Big(_Page):
+            width, height = 1400.0, 1000.0
+
+            def render(self, clip, dpi):
+                with lock:
+                    state["rendered"] += 1
+                return super().render(clip, dpi)
+
+        class Counting(_Engine):
+            def __call__(self, arr):
+                with lock:
+                    state["ahead"] = max(state["ahead"], state["rendered"] - 0)
+                    seen = state["rendered"]
+                state.setdefault("at_read", []).append(seen)
+                return super().__call__(arr)
+        self.fake = types.SimpleNamespace(RapidOCR=Counting)
+        with patch.dict(sys.modules, {"rapidocr_onnxruntime": self.fake}), \
+                patch.object(T.pc, "title_block_edge", lambda s, w, h: 1400.0):
+            out = T.sweep(Big(), [])
+        n = state["rendered"]
+        self.assertGreater(n, 60)
+        self.assertEqual(len(out), n)
+        # the first read starts long before the last tile is rendered
+        self.assertLessEqual(min(state["at_read"]), 2 * T.SWEEP_OCR_WORKERS + T.SWEEP_OCR_WORKERS)
+        self.assertLess(min(state["at_read"]), n // 2)
+
     def test_no_engine_installed_reads_nothing(self):
         class Broken:
             def __init__(self, **kw):
