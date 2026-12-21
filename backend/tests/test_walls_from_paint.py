@@ -195,6 +195,44 @@ class WhatIsNotPaintedIsNotAWall(unittest.TestCase):
         self.assertTrue(ch[0]["thick_known"])
 
 
+class AChaseIsReadOverTheWholeOverlapOfItsSkins(unittest.TestCase):
+    def skin(self, x0, x1, y):
+        return [rect(YELLOW, x0, y, x1, y + 2.6)]
+
+    def test_a_skin_cut_by_a_crossing_wall_into_two_runs_still_pairs_with_the_skin_that_runs_on(self):
+        # skin B runs 1000..1300; skin A is cut at 1150 by a cross wall (its own run each side)
+        a = self.skin(1000, 1148, 300) + self.skin(1152, 1300, 300) + [rect(YELLOW, 1148, 296, 1152, 316)]
+        b = self.skin(1000, 1300, 308.65)
+        r = read(plan_walls(a + b))
+        ch = [w for w in r["walls"] if w["kind"] == "chase"]
+        self.assertEqual(len(ch), 2)                                                 # one chase over each overlap
+        self.assertAlmostEqual(sum(w["lf"] for w in ch) * 12 * PPI, 296.0, delta=2.0)
+        self.assertFalse([w for w in r["walls"] if w["kind"] == "partition" and 2.0 < w["thick_in"] < 2.6 and w["lf"] * 12 > 4])
+
+    def test_the_bit_of_a_skin_a_corner_hides_adds_no_length_and_a_long_tail_stays_a_skin(self):
+        # skin B is 12 in longer on one end (a corner hides the other skin there) and 60 in longer on the other
+        a = self.skin(1000, 1300, 300)
+        b = self.skin(1000 - 12 * PPI, 1300 + 60 * PPI, 308.65)
+        r = read(plan_walls(a + b))
+        ch = [w for w in r["walls"] if w["kind"] == "chase"]
+        self.assertEqual(len(ch), 1)
+        tail = [w for w in r["walls"] if w["kind"] == "partition" and w["axis"] == "h" and w["pieces"][0][0] > 1290]
+        self.assertEqual(len(tail), 1)
+        self.assertAlmostEqual(tail[0]["lf"] * 12 * PPI, 60 * PPI, delta=2.0)
+        self.assertEqual([w for w in r["walls"] if w["kind"] == "partition" and w["axis"] == "h" and w["pieces"][0][2] < 1000 and w["pieces"][0][0] > 950 - 15 and w["pieces"][0][1] > 290], [])
+
+
+class ConcreteDrawnOverAFramedWallCutsIt(unittest.TestCase):
+    def test_framed_paint_running_on_under_an_opaque_concrete_stretch_is_not_counted_there(self):
+        framed = [rect(YELLOW, 1000, 700, 1400, 700 + 8.5 * PPI)]
+        conc = [rect(GREY, 1000, 700, 1150, 700 + 10 * PPI)] + stipple(1000, 700, 1150, 700 + 10 * PPI, 60)   # drawn AFTER
+        conc += [rect(GREY, 1300 + 40 * k, 500, 1313.5 + 40 * k, 527) for k in range(1, 6)] + stipple(1300, 500, 1540, 527, 80)
+        r = read(plan_walls(framed + conc + [rect(YELLOW, 997, 690, 1000.5, 780), rect(YELLOW, 1400, 690, 1403.9, 780)]))
+        fr = [w for w in r["walls"] if w["kind"] == "partition" and w["axis"] == "h" and 650 < w["pieces"][0][1] < 720 and w["pieces"][0][0] > 990]
+        self.assertTrue(fr and all(w["pieces"][0][0] >= 1149 for w in fr))
+        self.assertAlmostEqual(sum(w["lf"] for w in fr) * 12 * PPI, 250.0, delta=2.0)
+
+
 class FurringAndColumns(unittest.TestCase):
     def test_furring_on_a_concrete_wall_is_its_own_kind_and_a_short_concrete_body_is_a_column(self):
         conc = [rect(GREY, 1000, 300, 1200, 311.25)] + stipple(1000, 300, 1200, 311.25, 60)       # 10 in x 178 in wall

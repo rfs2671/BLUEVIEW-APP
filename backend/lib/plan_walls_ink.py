@@ -72,7 +72,7 @@ def fill_shapes(page, bbox: Sequence[float]) -> List[Dict[str, Any]]:
     from shapely.geometry import Polygon
     out: List[Dict[str, Any]] = []
     x0, y0, x1, y1 = bbox
-    for d in page.drawings:
+    for z, d in enumerate(page.drawings):
         c = d.get("colour")
         if not d.get("filled") or d.get("width") is not None or not c or len(c) != 3:
             continue
@@ -105,7 +105,7 @@ def fill_shapes(page, bbox: Sequence[float]) -> List[Dict[str, Any]]:
             geoms = list(sh.geoms) if sh.geom_type == "MultiPolygon" else [sh]
             for g in geoms:
                 if not g.is_empty and g.area >= MIN_AREA_PT2:
-                    out.append({"colour": tuple(int(v) for v in c), "poly": g, "rect": g.bounds})
+                    out.append({"colour": tuple(int(v) for v in c), "poly": g, "rect": g.bounds, "z": z})
     return out
 
 
@@ -557,6 +557,33 @@ def _face_layers(piece: Dict[str, Any], finish: Dict[int, List[Dict[str, Any]]])
     return out[0], out[1], used
 
 
+def _under_concrete(shapes: Sequence[Dict[str, Any]], concrete: Sequence[Tuple[int, int, int]]) -> List[Dict[str, Any]]:
+    """A concrete body is drawn OVER whatever lies under it: paint of another body drawn before it (the framed wall's yellow
+    running on beneath an opaque concrete stretch) is hidden there and is not seen, so the concrete owns the ground. Each
+    non-concrete shape loses the area of the stippled concrete shapes drawn after it that overlap it."""
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+    conc = [s for s in shapes if s["colour"] in concrete]
+    if not conc:
+        return list(shapes)
+    tree = STRtree([c["poly"] for c in conc])
+    out: List[Dict[str, Any]] = []
+    for s in shapes:
+        if s["colour"] in concrete:
+            out.append(s)
+            continue
+        over = [conc[i]["poly"] for i in tree.query(s["poly"]) if conc[i].get("z", 0) > s.get("z", 0) and conc[i]["poly"].intersects(s["poly"])]
+        if not over:
+            out.append(s)
+            continue
+        rest = s["poly"].difference(unary_union(over))
+        geoms = list(rest.geoms) if rest.geom_type in ("MultiPolygon", "GeometryCollection") else [rest]
+        for g in geoms:
+            if g.geom_type == "Polygon" and not g.is_empty and g.area >= MIN_AREA_PT2:
+                out.append(dict(s, poly=g, rect=g.bounds))
+    return out
+
+
 def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes: Sequence[Dict[str, Any]],
           legend: Dict[str, Any], viewport: str = "") -> Dict[str, Any]:
     """Every body of wall paint inside `bbox` as walls: {"walls", "furring", "columns", "leftovers", "paint_pt2",
@@ -575,6 +602,7 @@ def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes
     # (a concrete colour is wall paint only where it carries the stipple: the same grey fills a table's header cells)
     marks = stipple_marks(page)
     inside = [s for s in inside if s["colour"] not in paint["concrete"] or _stippled(s["poly"], marks)]
+    inside = _under_concrete(inside, paint["concrete"])
     core = sorted(paint["core"])
     finish = sorted(paint["finish"])
     crects, odd = cut_shapes(inside, core)
@@ -721,28 +749,25 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float) -> Dict[str,
             furring.append(r)
         else:
             rest.append(r)
-    # chases
+    # chases: every pair of thin framed skins that face one another across a chase's thickness is a chase over their OVERLAP.
+    # A skin may face several (a crossing wall cuts one skin into runs, the other skin runs on), so every pair counts; what
+    # stays of a skin outside all of its overlaps is kept as a skin of its own (a tail), never dropped.
     chases, used = [], set()
+    cover: Dict[int, List[Tuple[float, float]]] = defaultdict(list)
     ch = paint.get("chases") or []
     if ch:
         for i, a in enumerate(rest):
-            if i in used or a["concrete"]:
-                continue
-            ta = _run_thick_pt(a)[1] / ppi
-            if ta > 3.5:
+            if a["concrete"] or _run_thick_pt(a)[1] / ppi > 3.5:
                 continue
             for j in range(i + 1, len(rest)):
-                if j in used:
-                    continue
                 b = rest[j]
-                if abs(a["ang"] - b["ang"]) > 0.5 or _run_thick_pt(b)[1] / ppi > 3.5:
+                if b["concrete"] or abs(a["ang"] - b["ang"]) > 0.5 or _run_thick_pt(b)[1] / ppi > 3.5:
                     continue
-                # outer faces of the pair, across
                 lo = min(a["n0"], b["n0"])
                 hi = max(a["n1"], b["n1"])
-                ua0, ua1, ub0, ub1 = a["u0"], a["u1"], b["u0"], b["u1"]
-                ov = min(ua1, ub1) - max(ua0, ub0)
-                if ov < 0.5 * min(ua1 - ua0, ub1 - ub0) or ov <= 0:
+                ov0, ov1 = max(a["u0"], b["u0"]), min(a["u1"], b["u1"])
+                ov = ov1 - ov0
+                if ov <= 0 or ov < 0.5 * min(a["u1"] - a["u0"], b["u1"] - b["u0"]):
                     continue
                 outer = (hi - lo) / ppi
                 # finish layers outside count as part of the chase's section
@@ -750,13 +775,38 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float) -> Dict[str,
                     + (a["pieces"][0]["l1"] if a["n1"] >= b["n1"] else b["pieces"][0]["l1"]) / ppi
                 if any(abs(outer_full - c["thickness_in"]) <= CHASE_OUTER_IN for c in ch):
                     chases.append((a, b))
-                    used.add(i)
-                    used.add(j)
-                    break
-    walls = [r for k, r in enumerate(rest) if k not in used]
+                    used.update((i, j))
+                    cover[i].append((ov0, ov1))
+                    cover[j].append((ov0, ov1))
+    tails, absorbed = [], []
+    for k in sorted(used):
+        r = rest[k]
+        iv = sorted(cover[k])
+        lo_ = r["u0"]
+        gaps = []
+        for a0, a1 in iv:
+            if a0 - lo_ > 0.5:
+                gaps.append((lo_, a0))
+            lo_ = max(lo_, a1)
+        if r["u1"] - lo_ > 0.5:
+            gaps.append((lo_, r["u1"]))
+        for g0, g1 in gaps:
+            if (g1 - g0) / ppi <= CHASE_TAIL_IN:
+                # a corner (the cross wall's body, a fixture wall) hides this much of the other skin: the chase runs on under
+                # it and the bit is no wall of its own: it adds no length
+                absorbed.append(dict(r, u0=g0, u1=g1))
+                continue
+            t_ = dict(r)
+            t_["pieces"] = [dict(p_, u0=max(p_["u0"], g0), u1=min(p_["u1"], g1)) for p_ in r["pieces"]
+                            if min(p_["u1"], g1) - max(p_["u0"], g0) > 0.5]
+            if t_["pieces"]:
+                t_["u0"], t_["u1"] = g0, g1
+                t_["tail_of_chase"] = True
+                tails.append(t_)
+    walls = [r for k, r in enumerate(rest) if k not in used] + tails
     walls = _stack_strips(walls, paint, ppi)
     return {"walls": walls, "furring": furring, "columns": cols, "chases": chases, "fields": fields, "concrete": conc,
-            "slivers": slivers}
+            "slivers": slivers, "chase_tails": absorbed}
 
 
 def _stack_strips(walls: List[Dict[str, Any]], paint: Dict[str, Any], ppi: float) -> List[Dict[str, Any]]:
@@ -815,6 +865,8 @@ END_REACH_PT = 2.5
 CHASE_REACH_IN = 16.0
 #: the legend's chase and the chase drawn differ by this much at most (the skins are drawn a little thicker than the sample's)
 CHASE_OUTER_IN = 2.0
+#: a bit of a chase skin left beyond the overlap of the pair, no longer than this, is hidden by the corner it ends at
+CHASE_TAIL_IN = 12.0
 #: ... or when a printed door / window size label stands within this many inches of it (an opening's jamb)
 OPENING_REACH_IN = 66.0
 
@@ -1186,6 +1238,9 @@ def finalize(rows: List[Dict[str, Any]], leftovers: List[Dict[str, Any]], ppi: f
                 # one painted body with its ends clear: its LENGTH is proven; only its TYPE is not shown
                 w["thick_note"] = note
                 w["thick_unlisted"] = True
+        if w["kind"] == "partition" and w.get("skin") and not w.get("stub") and not w.get("tags"):
+            # a chase skin that faces no other skin and is no furring: it belongs to no chase
+            why.append(f"a {w['thick_in']:.2f} inch chase-skin thickness drawn as a wall of its own: no skin faces it across a chase's thickness and no concrete lies under it")
         if w.get("free_ends"):
             why.append("an end of it meets no wall, column, window or door opening")
         if why:
