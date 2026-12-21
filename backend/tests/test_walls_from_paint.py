@@ -264,6 +264,13 @@ class TheTypeIsNeverGuessed(unittest.TestCase):
         tag, _why = ink.legend_type(pats, "concrete", False, frozenset(), 10.0)
         self.assertEqual(tag, "S1")
         self.assertEqual(legend_rows[-1]["tag"], "P1B")
+        # without the sample's finish layer the strict match finds nothing, the loose one finds the ONLY concrete 10 in row;
+        # two framed 6 in rows are still two
+        stucco = frozenset([(250, 247, 239)])
+        self.assertIsNone(ink.legend_type(pats, "concrete", False, stucco, 10.0)[0])
+        self.assertEqual(ink.legend_type_loose(pats, "concrete", False, 10.0), "S1")
+        self.assertIsNone(ink.legend_type_loose(pats, "framed", False, 6.0))
+        self.assertIsNone(ink.legend_type_loose(pats, "framed", False, 9.0))
 
     def test_a_wall_with_no_tag_and_two_possible_types_is_reported_untyped_with_its_length(self):
         r = read(plan_walls())
@@ -410,6 +417,58 @@ class ACornerPieceIsGivenToTheWallItTouches(unittest.TestCase):
         self.assertIn("no length counted", r["corner_pieces"][0]["why"])
         self.assertEqual(len(r["leftovers"]), 1)
         self.assertTrue(r["leftovers"][0]["rect"][0] > 1390)
+
+
+def fake_wall(axis="h", centre=500.0, a=100.0, b=300.0, thick=6.0, typ=None, by=None, kind="partition"):
+    return {"axis": axis, "center_pt": centre, "from_pt": a, "to_pt": b, "thick_in": thick, "kind": kind, "status": "typed" if typ else "untyped",
+            "type": typ, "type_by": by, "proof_by": ink.PROOF_BY, "lf": (b - a) / PPI / 12.0, "pieces": [[a, centre - 3, b, centre + 3]],
+            "why": "", "stub": False}
+
+
+class TheTypeTheDrawingItselfGives(unittest.TestCase):
+    def test_a_wall_running_on_through_a_tagged_ones_line_takes_its_type_but_not_across_a_far_gap_or_two_tags(self):
+        tagged = fake_wall(a=100, b=300, typ="P1A", by="tag")
+        near = fake_wall(a=330, b=500)                       # 30 pt = 2.2 ft apart: a door
+        far = fake_wall(a=500 + 130 * PPI, b=900)             # 130 in beyond the near piece: another wall
+        other_line = fake_wall(centre=520.0, a=100, b=300)    # a parallel wall 20 pt away
+        thicker = fake_wall(a=520, b=600, thick=8.0)
+        ink.infer_same_line([tagged, near, far, other_line, thicker], PPI)
+        self.assertEqual((near["type"], near["type_by"]), ("P1A", "same line"))
+        self.assertIsNone(far["type"])
+        self.assertIsNone(other_line["type"])
+        self.assertIsNone(thicker["type"])
+        a = fake_wall(a=100, b=300, typ="P1A", by="tag")
+        c = fake_wall(a=500, b=700, typ="P2", by="tag")
+        mid = fake_wall(a=330, b=470)
+        ink.infer_same_line([a, c, mid], PPI)
+        self.assertIsNone(mid["type"])                       # two tags on the chain: nothing is taken
+
+    def test_the_identical_wall_on_another_floor_types_it_and_twins_that_disagree_type_nothing(self):
+        f1 = [fake_wall(a=100, b=300, typ="P2", by="tag")]
+        f2 = [fake_wall(a=101.5, b=301.0, centre=502.0)]
+        n, conf = ink.infer_across_floors([f1, f2])
+        self.assertEqual(n, 1)
+        self.assertEqual((f2[0]["type"], f2[0]["type_by"]), ("P2", "other floor"))
+        g = [[fake_wall(a=100, b=300, typ="P2", by="tag")], [fake_wall(a=100, b=300, typ="P3", by="tag")], [fake_wall(a=100, b=300)]]
+        n, conf = ink.infer_across_floors(g)
+        self.assertEqual(n, 0)
+        self.assertEqual(len(conf), 1)
+        self.assertEqual(conf[0]["types"], ["P2", "P3"])
+        # a wall of another length is not the same wall
+        h = [[fake_wall(a=100, b=300, typ="P2", by="tag")], [fake_wall(a=100, b=340)]]
+        self.assertEqual(ink.infer_across_floors(h)[0], 0)
+
+    def test_feet_by_thickness_quote_the_legend_entries_of_that_thickness(self):
+        legend = {"rows": [{"tag": "P2", "thickness_in": 4.0, "text": 'PROPOSED 4" UNRATED'},
+                           {"tag": "P3", "thickness_in": 4.0, "text": 'PROPOSED 4" UNRATED - MOLD RESIST.'},
+                           {"tag": "P1A", "thickness_in": 6.0, "text": '6" 2HRS'}]}
+        ws = [fake_wall(thick=4.0, b=100 + 10 * 12 * PPI), fake_wall(thick=4.1, b=100 + 5 * 12 * PPI), fake_wall(thick=6.0, typ="P1A", by="tag")]
+        out = ink.by_thickness(ws, legend)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["thickness_in"], 4.0)
+        self.assertAlmostEqual(out[0]["lf"], 15.0, delta=0.2)
+        self.assertEqual([x["tag"] for x in out[0]["legend"]], ["P2", "P3"])
+        self.assertIn("MOLD RESIST", out[0]["legend"][1]["says"])
 
 
 class TheTypeLabel(unittest.TestCase):

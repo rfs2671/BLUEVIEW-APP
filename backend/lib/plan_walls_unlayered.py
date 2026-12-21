@@ -1096,7 +1096,11 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
         if cand:
             by_tag[norm_tag(b[0])].append(cand[0][1])
             words.append((round(x, 1), round(y, 1)))
-            rows.append({"tag": norm_tag(b[0]), "thickness_in": cand[0][1], "x": round(x, 1), "y": round(y, 1)})
+            # (the row's own words, left to right: what the legend says this wall is)
+            say = sorted((c for c in ltr if c is not b and abs((c[2] + c[4]) / 2 - y) <= 4 and c[1] > b[3] and c[1] - b[3] <= 700),
+                         key=lambda c: c[1])
+            rows.append({"tag": norm_tag(b[0]), "thickness_in": cand[0][1], "x": round(x, 1), "y": round(y, 1),
+                         "text": " ".join(c[0] for c in say)})
     by_tag = {k: sorted(set(v)) for k, v in by_tag.items()}
     return {"by_tag": dict(sorted(by_tag.items())),
             "thicknesses": sorted({t for v in by_tag.values() for t in v}), "words": words, "rows": rows}
@@ -1568,6 +1572,35 @@ def _proof_share(w: Dict[str, Any], ppi: float, grid, mask) -> float:
     return hit / tot if tot else 0.0
 
 
+def retotal(out: Dict[str, Any]) -> None:
+    """The result's totals from its walls: feet by type, untyped, ambiguous, unproven; for a painted set also the feet by
+    thickness (what a wall with no type still tells the takeoff) and the stubs. Called again after a type is inferred."""
+    from lib import plan_walls as pw
+    from lib.plan_walls import TYPED, UNTYPED, AMBIGUOUS
+    by_type: Counter = Counter()
+    out["untyped_lf"] = out["ambiguous_lf"] = out["unproven_lf"] = 0.0
+    for w in out["walls"]:
+        if w["status"] == TYPED:
+            by_type[w["type"]] += w["lf"]
+        elif w["status"] == UNTYPED:
+            out["untyped_lf"] += w["lf"]
+        elif w["status"] == AMBIGUOUS:
+            out["ambiguous_lf"] += w["lf"]
+        elif w["status"] == UNPROVEN:
+            out["unproven_lf"] += w["lf"]
+    out["by_type"] = {k: round(by_type[k], 2) for k in sorted(by_type)}
+    for kk in ("untyped_lf", "ambiguous_lf", "unproven_lf"):
+        out[kk] = round(out[kk], 2)
+    out["figures"] = pw.figures(out["by_type"], out["untyped_lf"], out["ambiguous_lf"])
+    if any(w.get("proof_by") for w in out["walls"]):
+        from lib import plan_walls_ink as pink
+        out["by_thickness"] = pink.by_thickness(out["walls"], out.get("legend") or {})
+        st = [w for w in out["walls"] if w.get("stub") and w["status"] != "window"]
+        out["stubs"] = {"count": len(st), "lf": round(sum(w["lf"] for w in st), 2), "included_in_totals": True,
+                        "rule": f"a painted body shorter than {pink.STUB_MAX_IN:g} inches (a pier between windows, a closet return, a corner) "
+                                "is a wall of its own length and is inside every total above; it is only never asked about"}
+
+
 def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[float] = None,
                 legend_thickest_in: Optional[float] = None, _debug: Optional[dict] = None) -> Dict[str, Any]:
     """plan_walls.floor_walls' answer for a plan with no wall layer (see the
@@ -1906,6 +1939,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         if ink is not None:
             from lib import plan_walls_ink as pink
             pink.finalize(walls, ink["leftovers"], ppi)
+            pink.infer_same_line(walls, ppi)
             acc = pink.accounting(ink, walls, ppi)
             out.setdefault("paint", []).append({"viewport": v.title, "account": acc,
                                                 "core": sorted(ink["paint"]["core"]), "concrete": sorted(ink["paint"]["concrete"]),
@@ -1934,20 +1968,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                                          "or dimension proves: a counter, a fixture or a chase edge, not a wall"}
                                  for w_ in fixtures]
         out["walls"] += walls
-    by_type: Counter = Counter()
-    for w in out["walls"]:
-        if w["status"] == TYPED:
-            by_type[w["type"]] += w["lf"]
-        elif w["status"] == UNTYPED:
-            out["untyped_lf"] += w["lf"]
-        elif w["status"] == AMBIGUOUS:
-            out["ambiguous_lf"] += w["lf"]
-        elif w["status"] == UNPROVEN:
-            out["unproven_lf"] += w["lf"]
-    out["by_type"] = {k: round(by_type[k], 2) for k in sorted(by_type)}
-    for kk in ("untyped_lf", "ambiguous_lf", "unproven_lf"):
-        out[kk] = round(out[kk], 2)
-    out["figures"] = pw.figures(out["by_type"], out["untyped_lf"], out["ambiguous_lf"])
+    retotal(out)
     out["types_on_plan"] = sorted({t["text"] for t in tags if t["text"]})
     for i, w in enumerate(out["walls"], 1):
         w["id"] = i

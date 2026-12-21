@@ -784,6 +784,7 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
     notes: List[str] = []
     seen = set()
     todo = [(f["arch_p"], f.get("space")) for f in floors] + [(p, None) for p in others]
+    results = []
     for page, space in todo:
         key = page.get("page_id") or (page.get("file_id"), page.get("page_number"))
         if key in seen:
@@ -796,6 +797,16 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
             log.exception("walls %s failed: %r", sheet, e)
             notes.append(f"{sheet}: walls failed ({type(e).__name__}) - no wall rows")
             continue
+        results.append((page, sheet, res))
+    # a wall the drawing tags on one floor types its identical twin on another (painted sets only)
+    painted = [r for _p, _s, r in results if any(w.get("proof_by") for w in r.get("walls") or [])]
+    if len(painted) > 1:
+        from lib import plan_walls_ink
+        plan_walls_ink.infer_across_floors([r["walls"] for r in painted])
+        from lib import plan_walls_unlayered
+        for r in painted:
+            plan_walls_unlayered.retotal(r)
+    for page, sheet, res in results:
         got = plan_walls.wall_rows(res, page, track=track)
         rows += got
         kinds: Dict[str, int] = {}
