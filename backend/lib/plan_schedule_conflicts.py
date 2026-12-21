@@ -229,6 +229,16 @@ def _affected(tags: Sequence[str], counts: Optional[Dict[str, Dict[str, int]]]) 
     return ("Openings affected: " + "; ".join(parts) + ".") if parts else ""
 
 
+def _doors_words(tags: Sequence[str], counts: Optional[Dict[str, Dict[str, int]]]) -> str:
+    """"96 F1, 24 F2 and 2 F3 doors." - how many of each tag the conflict touches, from the pass's own counts."""
+    if not counts:
+        return ""
+    parts = [f"{sum(counts[t].values())} {t}" for t in tags if counts.get(t)]
+    if not parts:
+        return ""
+    return (parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]) + " doors."
+
+
 def floors_words(floors: Sequence[str]) -> str:
     nums = [int(f) for f in floors if str(f).isdigit()]
     if len(nums) == len(floors) and len(nums) > 1 and nums == list(range(nums[0], nums[0] + len(nums))):
@@ -255,31 +265,38 @@ def items_of(found: Dict[str, List[Dict[str, Any]]], page: Dict[str, Any], track
             for r in rows:
                 pairs.setdefault((r["elevation"]["inches"], r["plan"]["h" if kind == "height" else "w"]), []).append(r["mark"])
             axis = "high" if kind == "height" else "wide"
-            said = "; ".join(
+            figs = sorted({(a, b) for (a, b) in pairs}, key=lambda x: x)
+            said = "; ".join(f"{_feet_words(a)} and {_inch_words(b)} inches" for a, b in figs)
+            long_said = "; ".join(
                 (f"the door schedule shows {_feet_words(a)} {axis} and {_inch_words(b)} inches {axis}"
                  if len(pairs) == 1 else
                  f"{tags_phrase(ts)} show {_feet_words(a)} {axis} and {_inch_words(b)} inches {axis}")
                 for (a, b), ts in pairs.items())
-            sentence = f"{noun} {tags_phrase(tags)}: {said}. Ask the architect before ordering."
+            long_sentence = f"{noun} {tags_phrase(tags)}: {long_said}. Ask the architect before ordering."
+            sentence = (f"{noun} {tags_phrase(tags)}: the door schedule shows both {said} for the {'height' if kind == 'height' else 'width'}."
+                        if len(pairs) == 1 else f"{noun} {tags_phrase(tags)}: {long_said}.")
             for r in rows[:2]:
                 places.append(_place(page, r["elevation"]["box"], r["elevation"]["printed"], "flagged"))
                 places.append(_place(page, r["plan"]["box"], r["plan"]["text"], "reference"))
         else:
             hrs = sorted({(r["title"] or r["plan"])["hours"] for r in rows})
-            sentence = (f"{noun} {tags_phrase(tags)}: the title and the plan symbol say fire rated "
-                        f"({', '.join(h + ' hour' for h in hrs)}) and the FIRE RATING line of the schedule says None. "
-                        "Ask the architect before ordering.")
+            hours = ", ".join(h + " hour" for h in hrs)
+            who = "the title" if all(r["title"] for r in rows) else "the title or the plan symbol"
+            long_sentence = (f"{noun} {tags_phrase(tags)}: the title and the plan symbol say fire rated ({hours}) and the "
+                             "FIRE RATING line of the schedule says None. Ask the architect before ordering.")
+            sentence = f"{noun} {tags_phrase(tags)}: {who} says {hours} rated, the FIRE RATING line says None."
             for r in rows[:2]:
                 places.append(_place(page, r["row"]["box"], f"FIRE RATING: {r['row']['value']}", "flagged"))
                 src = r["plan"] or None
                 if src:
                     places.append(_place(page, src["box"], src["hours"] + " hr.", "reference"))
-        extra = _affected(tags, counts)
-        if extra:
-            sentence += " " + extra
+        extra = _doors_words(tags, counts)
+        sentence += (" " + extra if extra else "") + " Ask the architect before ordering."
+        more = _affected(tags, counts)
+        long_sentence += (" " + more) if more else ""
         subject = f"{kind}: " + ", ".join(tags)
         items.append({"kind": KIND_CONFLICT, "sheet": sheet, "subject": subject, "track": track,
-                      "key": _key(KIND_CONFLICT, track, sheet, subject), "detail": sentence, "sentence": sentence,
+                      "key": _key(KIND_CONFLICT, track, sheet, subject), "detail": long_sentence, "sentence": sentence,
                       "places": places[:4], "tags": tags, "conflict": kind})
     return items
 
@@ -294,7 +311,9 @@ def unplanned_types(marks: Iterable[str], located: Iterable[str], printed_anywhe
     for m in gone:
         by_noun[kind_of(m) or "door"].append(m)
     for noun, ms in sorted(by_noun.items()):
-        sentence = (f"{noun.capitalize()} {tags_phrase(ms)}: in the schedule ({sheet}), not found on the plans read.")
+        plural = "s" if not noun.endswith("s") else ""
+        sentence = (f"{noun.capitalize()}{plural} {tags_phrase(ms)} {'are' if len(ms) > 1 else 'is'} in the {noun} schedule "
+                    f"but on no floor plan. Ask the architect if {'they are' if len(ms) > 1 else 'it is'} needed.")
         out.append({"kind": KIND_UNPLANNED, "sheet": sheet, "subject": ", ".join(ms), "track": track,
                     "key": _key(KIND_UNPLANNED, track, sheet, ms), "detail": sentence, "sentence": sentence,
                     "places": [], "tags": ms})
@@ -358,9 +377,14 @@ def check(tracks: Sequence[Tuple[str, Sequence[dict]]], open_page: Callable[[dic
     return items
 
 
-def unlisted_items(health: Iterable[Dict[str, Any]]) -> List[dict]:
+def unlisted_items(health: Iterable[Dict[str, Any]], rows: Iterable[Dict[str, Any]] = (),
+                   kind_of: Optional[Dict[str, str]] = None, titles: Optional[Dict[str, str]] = None) -> List[dict]:
     """One drawings-that-disagree item per tag the plans print that no schedule lists AND whose every sheet is proven
-    (the same condition the takeoff counts it under): the sheets, the size printed, the count, where it is drawn."""
+    (the same condition the takeoff counts it under). The building number and its words come from
+    lib.plan_unlisted_tags, the same functions the takeoff row uses, so the two can never differ. Nothing is said when
+    the floors a sheet stands for are not known."""
+    from lib import plan_unlisted_tags as pun
+    rows = [r for r in rows if isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"]
     by: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for h in health:
         if h.get("kind") == "plan_tag_not_in_schedule":
@@ -371,13 +395,16 @@ def unlisted_items(health: Iterable[Dict[str, Any]]) -> List[dict]:
             continue
         if len({tuple(h["proven"]["size"]) for h in hs}) != 1:
             continue
-        w, h_ = hs[0]["proven"]["size"]
-        sheets = sorted({str(h.get("sheet")) for h in hs})
-        total = sum(int(h["proven"]["count"]) for h in hs)
-        sentence = (f"{tag} ({int(w)} x {int(h_)}) is drawn on the plans ({', '.join(sheets)}) with its size printed, "
-                    f"and no door or window schedule lists it. Ask the architect for the type before ordering. "
-                    f"Counted from the plans: {total} on the sheets read (a typical sheet counts once per floor it names "
-                    f"in the takeoff).")
+        per_sheet = {str(h.get("sheet")): int(h["proven"]["count"]) for h in hs}
+        levels_of = {sh: pun.sheet_levels([r for r in rows if r.get("sheet_number") == sh
+                                           and str(r["payload"].get("track") or "filed") == track],
+                                          (titles or {}).get(sh, "")) for sh in per_sheet}
+        if any(not v for v in levels_of.values()):
+            continue
+        levels = sorted({lv for v in levels_of.values() for lv in v}, key=lambda x: (len(x), x))
+        noun = (kind_of or {}).get(tag) or "door"
+        sentence = pun.sentence(tag, hs[0]["proven"]["size"], pun.building_total(per_sheet, levels_of), levels, noun)
+        sheets = sorted(per_sheet)
         places = []
         for h in hs[:2]:
             pr = h["proven"]

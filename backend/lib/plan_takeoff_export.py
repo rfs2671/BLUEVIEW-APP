@@ -764,7 +764,13 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
                 return False
             floors.append((book.titles.get(k) or k, n, rows))
     size = f"{_num(w)} x {_num(h_)}"
-    total = sum(n for _l, n, _r in floors)
+    from lib import plan_unlisted_tags as _pun
+    rows_of = {sh: [r for r in records if r.get("record_type") == "glyph" and r.get("sheet_number") == sh
+                    and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"
+                    and str(r["payload"].get("track") or S._FILED) == t] for sh in per_sheet}
+    total = _pun.building_total(per_sheet, {sh: _pun.sheet_levels(rs, book.titles.get(S._row_floor(rs[0])) or "" if rs else "") for sh, rs in rows_of.items()})   # the item's number too
+    if total != sum(n for _l, n, _r in floors):
+        return False
     item = f"{kind.capitalize()}s left out of the list"
     note = UNLISTED_NOTE.format(kind=kind)
     shown = f"{S._type_name(tag)} ({size} in)"

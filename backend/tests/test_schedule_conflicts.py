@@ -6,6 +6,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
 
 from lib import plan_schedule_conflicts as C  # noqa: E402
 
@@ -25,8 +26,9 @@ def test_a_height_that_differs_in_the_same_column_is_one_item_naming_every_tag()
     got = C.conflicts_of(cols)
     assert [r["mark"] for r in got["height"]] == ["F1", "F2", "F3"]
     (it,) = C.items_of(got, PAGE, "filed", lambda m: "door", {"F1": {str(f): 16 for f in range(2, 8)}})
-    assert it["sentence"] == ("Doors F1, F2 and F3: the door schedule shows 7'-6\" high and 84 inches high. "
-                              "Ask the architect before ordering. Openings affected: F1 96 (16 on each of floors 2 to 7).")
+    assert it["sentence"] == ("Doors F1, F2 and F3: the door schedule shows both 7'-6\" and 84 inches for the height. "
+                              "96 F1 doors. Ask the architect before ordering.")
+    assert "16 on each of floors 2 to 7" in it["detail"]
 
 
 def test_two_vertical_figures_or_two_sizes_in_a_column_compare_nothing():
@@ -43,20 +45,36 @@ def test_a_fire_rated_title_against_a_row_that_says_none_is_one_item():
     got = C.conflicts_of(cols)
     assert [r["mark"] for r in got["rating"]] == ["F1", "F4"]
     (it,) = C.items_of(got, PAGE, "filed", lambda m: "door")
-    assert "F1 and F4" in it["sentence"] and "FIRE RATING line of the schedule says None" in it["sentence"]
+    assert it["sentence"] == "Doors F1 and F4: the title or the plan symbol says 1.5 hour rated, the FIRE RATING line says None. Ask the architect before ordering."
 
 
 def test_a_type_no_plan_prints_is_said_only_when_no_page_prints_it():
     out = C.unplanned_types(["D30", "F4", "S36"], [], lambda m: m == "S36", "A-402", "filed", lambda m: "door")
     (it,) = out
-    assert it["sentence"] == "Door D30 and F4: in the schedule (A-402), not found on the plans read."
+    assert it["sentence"] == ("Doors D30 and F4 are in the door schedule but on no floor plan. "
+                              "Ask the architect if they are needed.")
 
 
-def test_a_tag_counted_from_the_plans_is_a_disagreement_item_only_when_every_sheet_is_proven():
-    def h(sheet, proven):
-        x = {"kind": "plan_tag_not_in_schedule", "sheet": sheet, "subject": "S18", "track": "filed"}
-        if proven:
-            x["proven"] = {"count": 2, "size": [18.0, 84.0], "places": [{"x": 1, "y": 1, "box": BOX}]}
-        return x
-    assert len(C.unlisted_items([h("A-101", True), h("A-102", True)])) == 1
-    assert C.unlisted_items([h("A-101", True), h("A-102", False)]) == []
+TITLES = {f"A-10{n}.00": f"PROPOSED {w} FLOOR PLAN" for n, w in ((1, '1ST'), (2, '2ND'), (3, '3RD'), (4, '4TH'), (5, '5TH, 6TH, 7TH'))}
+
+
+def test_the_unlisted_tag_item_says_the_takeoff_rows_building_number_in_one_sentence():
+    import test_unlisted_tags_counted as U
+    from lib import plan_takeoff_export as X
+    hs = U._all()
+    rows = [U._row(sh) for sh in U.SHEETS]
+    (it,) = C.unlisted_items(hs, rows, {}, TITLES)
+    assert it["sentence"] == ("S18 (18 x 84): 56 doors on floors 1 to 7, not in the door schedule. "
+                              "Ask the architect for the type before ordering.")
+    ctx = U._run(hs)
+    (b,) = [ln for ln in ctx.out if ln.scope == "Building"]
+    assert b.qty == 56            # the same number, from the same function
+
+
+def test_nothing_is_said_when_one_sheet_is_not_proven_or_its_floor_is_not_known():
+    import test_unlisted_tags_counted as U
+    hs = U._all()
+    rows = [U._row(sh) for sh in U.SHEETS]
+    del hs[2]["proven"]
+    assert C.unlisted_items(hs, rows, {}, TITLES) == []
+    assert C.unlisted_items(U._all(), [], {}) == []

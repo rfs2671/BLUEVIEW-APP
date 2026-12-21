@@ -529,7 +529,7 @@ const PLAN_TOOLS_MUST_SHOW = ['3 quick questions would finish the D36 counts for
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
   'Read the drawings again', 'Drawings read on Dec 3', 'Part of this could be counted. The lines below say how much, trade by trade.', 'Doors and windows: 11 of 15 types counted', 'Room areas: 391 of 419 printed areas counted, 52,340 sq ft', 'What was left out (40)'];
 // "Drawings that disagree": the section's words, and the picture a tap on "See it on the drawing" brings up.
-const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (7)', 'Doors F1, F2 and F3: the door schedule shows', 'FIRE RATING line of the schedule says None', 'S18 (18 x 84) is drawn on the plans', 'not found on the plans read',
+const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (7)', 'Doors F1, F2 and F3: the door schedule shows both', 'the FIRE RATING line says None', 'S18 (18 x 84): 56 doors on floors 1 to 7', 'but on no floor plan',
   'A-101: door G2 is labelled 36 in x 88 in, but the door schedule (A-402) and A-103 to A-105 say 36 in x 100 in. Check with the architect.',
   'APT 5K, 6K, 7K BEDROOM #2', 'See it on the drawing', 'the table itself shows less light or air than it requires in 10 rooms',
   'We compared 554 door and window sizes'];
@@ -1257,7 +1257,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-closed-${theme}.png`) });
             await page.getByText(/^Doors F1, F2 and F3: the door schedule shows/).first().scrollIntoViewIfNeeded();
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-schedule-${theme}.png`) });
-            await page.getByText(/^Door D30 and F4: in the schedule/).first().scrollIntoViewIfNeeded();
+            await page.getByText(/^Doors D30 and F4 are in the door schedule/).first().scrollIntoViewIfNeeded();
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-unplanned-${theme}.png`) });
           }
           await page.getByText('See it on the drawing', { exact: true }).first().click();

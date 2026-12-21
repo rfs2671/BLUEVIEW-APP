@@ -87,3 +87,43 @@ def prove_page(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
         out[m] = {"printed": n, "proven": len(mine), "size": next(iter(sz)) if len(sz) == 1 and not why else None,
                   "places": [(s["x"], s["y"], tuple(s["box"])) for s in mine] if not why else [], "why": why}
     return out
+
+
+# ── ONE source for the building number and its words (takeoff row and the disagreement item) ────────────────
+
+def sheet_levels(rows, title: str = "") -> list:
+    """The floors one sheet's count stands for: the floors its title names when it is a typical sheet, else its own
+    floor. [] when no floor is known (the caller then keeps today's refusal)."""
+    from lib import plan_search as S
+    rows = list(rows)
+    if not rows:
+        return []
+    typ = [tuple(S.typical_levels(r)) for r in rows]
+    if typ[0] and all(t == typ[0] for t in typ):
+        return [str(x) for x in typ[0]]
+    lv = S._title_level(title) if title else None      # the floor the sheet's own title names ("PROPOSED 2ND FLOOR PLAN")
+    if lv is not None:
+        return [str(lv)]
+    k = S._row_floor(rows[0])
+    return [str(k)] if k else []
+
+
+def building_total(per_sheet: dict, levels_of: dict) -> int:
+    """Sum of (count on the sheet) x (floors the sheet stands for)."""
+    return sum(int(n) * len(levels_of.get(s) or []) for s, n in per_sheet.items())
+
+
+def floors_phrase(levels) -> str:
+    nums = sorted({int(x) for x in levels if str(x).isdigit()})
+    if nums and len(nums) == len(set(levels)):
+        if len(nums) > 1 and nums == list(range(nums[0], nums[-1] + 1)):
+            return f"floors {nums[0]} to {nums[-1]}"
+        return ("floor " if len(nums) == 1 else "floors ") + ", ".join(str(n) for n in nums)
+    return "the floors read"
+
+
+def sentence(tag: str, size, total: int, levels, kind: str = "door") -> str:
+    w, h = size
+    n = lambda v: int(v) if float(v).is_integer() else v
+    return (f"{tag} ({n(w)} x {n(h)}): {total} {kind}s on {floors_phrase(levels)}, not in the {kind} schedule. "
+            f"Ask the architect for the type before ordering.")

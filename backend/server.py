@@ -69320,7 +69320,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             if _kind:
                 _sc = await asyncio.to_thread(_sconf.check, tracks, open_page, _kind, _sconf.counts_of(rows))
                 health = _health.dedupe(health + _sc)
-            health = _health.dedupe(health + _sconf.unlisted_items(health))
+            health = _health.dedupe(health + _sconf.unlisted_items(health, rows, _kind, {str(q.get("sheet_number")): q.get("sheet_title") or "" for _t, _ps in tracks for q in _ps}))
         except Exception as e:
             logger.exception("plan schedule-against-itself %s failed: %r", pid, e)
         # PLUMBING STACKS (lane T4, lib.plan_stacks), while the PDFs are still
