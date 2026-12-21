@@ -186,6 +186,14 @@ class SetHealthReadsPagesInWorkers(unittest.TestCase):
         self.assertGreaterEqual(len(parses), 1)
         self.assertLess(len(parses), 6, "the pages the workers finished were read again")
 
+    def test_workers_are_bounded_by_the_memory_the_container_has_left(self):
+        from lib import plan_set_health as H
+        gb = 1 << 30
+        self.assertEqual(H._workers_for_headroom(None), H._UNKNOWN_MEMORY_WORKERS)
+        self.assertEqual(H._workers_for_headroom(3 * gb), 0)            # 3 GB left: serial
+        self.assertEqual(H._workers_for_headroom(24 * gb), 4)           # 32 GB box, ~8 GB held: 4 x 4.5 GB
+        self.assertEqual(H._workers_for_headroom(100 * gb), 21)         # the core cap and the page count bind there
+
 
 if __name__ == "__main__":
     unittest.main()

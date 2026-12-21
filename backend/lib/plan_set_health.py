@@ -207,9 +207,44 @@ def _page_bubble_refs(path: str, page_number: int, cached_words=None, cache_dir=
     return stems, fresh, time.perf_counter() - t0
 
 
+def _memory_headroom_bytes() -> Optional[int]:
+    """Bytes this container can still allocate (its cgroup limit minus what it holds), else the machine's
+    available memory, else None when neither can be read."""
+    import os
+    pairs = (("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),                  # cgroup v2
+             ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"))
+    for lim_f, use_f in pairs:
+        try:
+            raw = open(lim_f).read().strip()
+            if raw != "max" and int(raw) < (1 << 50):
+                return max(0, int(raw) - int(open(use_f).read().strip()))
+        except (OSError, ValueError):
+            continue
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        return None
+
+
+#: One worker's peak on the heaviest Baily sheets (measured 4.1 GB: pdfplumber holds every char of a plan sheet),
+#: with margin. Workers are bounded by what the container can hold if they all meet such a sheet together.
+_WORKER_BUDGET_BYTES = int(4.5 * (1 << 30))
+_RESERVE_BYTES = 2 << 30
+#: with no memory reading at all
+_UNKNOWN_MEMORY_WORKERS = 2
+
+
+def _workers_for_headroom(headroom: Optional[int]) -> int:
+    if headroom is None:
+        return _UNKNOWN_MEMORY_WORKERS
+    return max(0, int((headroom - _RESERVE_BYTES) // _WORKER_BUDGET_BYTES))
+
+
 def _worker_count(n_pages: int) -> int:
-    """Processes for the bubble read: SET_HEALTH_WORKERS (0 or 1 = the serial loop), else the cores this
-    process may use, capped (each worker holds one pdfplumber parse of a plan sheet) and by the page count."""
+    """Processes for the bubble read: SET_HEALTH_WORKERS if set (0 or 1 = the serial loop; an operator's
+    choice, taken as given), else the cores this process may use, capped, by the page count, and by the memory
+    the container has left (each worker may hold ~4.5 GB on the heaviest sheets)."""
     import os
     raw = os.environ.get("SET_HEALTH_WORKERS")
     if raw is not None and raw.strip() != "":
@@ -221,12 +256,13 @@ def _worker_count(n_pages: int) -> int:
         cores = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         cores = os.cpu_count() or 1
-    return max(0, min(cores - 1, _MAX_WORKERS, n_pages))
+    return max(0, min(cores - 1, _MAX_WORKERS, n_pages, _workers_for_headroom(_memory_headroom_bytes())))
 
 
 _MAX_WORKERS = 12
-#: a page read that has not come back in this long means the pool is stuck: the serial loop reads them all
-_PAGE_TIMEOUT_S = 300
+#: a page read that has not come back in this long means the pool is stuck. The slowest page measured is 167 s
+#: on an idle PC (Baily, index 45); a 300 s limit fired under load, 600 s is 3.6x the idle figure
+_PAGE_TIMEOUT_S = 600
 #: and the whole worker read may take no longer than this, then what is unread goes to the serial loop
 _STAGE_CEILING_S = 1500
 _MIN_PAGES_FOR_WORKERS = 4
