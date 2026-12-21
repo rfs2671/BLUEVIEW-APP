@@ -326,6 +326,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
 
     # per (track, sheet, level, type): sums
     agg: Dict[tuple, Dict[str, Any]] = {}
+    not_shown: Dict[tuple, Dict[str, Any]] = {}
     beside: Dict[Tuple[str, str], Dict[str, float]] = defaultdict(lambda: defaultdict(float))
     track_missing: Dict[str, Dict[Tuple[str, str], float]] = defaultdict(lambda: defaultdict(float))
 
@@ -536,6 +537,18 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 why = "no length on the row"
             elif not ppi:
                 why = f"no verified scale recorded on the row ({p.get('scale_text') or 'blank'})"
+            if why and r.get("status") == "untyped" and p.get("proof_by") and p.get("type_options") is not None and lf and lf > 0 and ppi:
+                # A PAINTED wall whose LENGTH the architect's shading proves and whose TYPE the drawing does not show: its length
+                # is stated by thickness, with the legend's entries of that thickness quoted - never as any one type
+                kk = (label, track, sheet, level, p.get("wall_kind") or "partition", round(float(p.get("thick_in") or 0) * 2) / 2.0)
+                ns = not_shown.setdefault(kk, {"lf": 0.0, "n": 0, "opts": {}, "file": first.get("file_name"), "page": first.get("page_number"),
+                                              "scale": p.get("scale_text")})
+                ns["lf"] += lf
+                ns["n"] += 1
+                for o_ in p.get("type_options") or []:
+                    ns["opts"].setdefault(o_["tag"], o_.get("says") or "")
+                beside[(label, sheet)]["untyped"] += lf
+                continue
             if why:
                 beside[(label, sheet)]["untyped" if r.get("status") != "typed" else "other"] += lf or 0.0
                 track_missing[label][(sheet, f"{r.get('status') or 'refused'} wall length (LF)")] += lf or 0.0
@@ -558,12 +571,26 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             a["tags"] += len(p.get("tags") or [])
             if p.get("source") == "unlayered":        # walls read from a drawing with no CAD layers
                 a["unlayered"] = True
-                if p.get("type_note"):
+                if p.get("type_by"):                  # HOW the type was got, in feet: a tag says nothing; every other way says so
+                    a.setdefault("by_how", defaultdict(float))[p["type_by"]] += lf
+                elif p.get("type_note"):
                     a.setdefault("type_notes", set()).add(p["type_note"])
             a.setdefault("mtags", []).extend(mtags.get(rid, []))
             seen_t = {x[3] for x in a.setdefault("touch", [])}
             a["touch"].extend(x for x in touch.get(rid, []) if x[3] not in seen_t)
 
+    kind_words = {"partition": "partitions", "concrete": "concrete walls", "chase": "chases", "furring": "furring"}
+    for (label_, track_, sheet_, level_, kind_, t_), ns in sorted(not_shown.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4], kv[0][5])):
+        tags_ = sorted(ns["opts"])
+        item_ = f"{t_:g} inch {kind_words.get(kind_, kind_)}, " + (f"type {' or '.join(tags_)}" if len(tags_) > 1 else
+                                                                   f"type {tags_[0]} (the legend's only {t_:g} inch entry; not shown on the drawing)" if tags_ else
+                                                                   "type not shown")
+        lines.append(TLine(WALLS, item_, "length proven by the architect's wall shading; the type of these walls is not shown on the drawing",
+                           "Gross LF (type not shown)", level_, sheet_, label_, _r2(ns["lf"]), "LF",
+                           "wall paint read against the legend's samples + verified viewport scale",
+                           _src(sheet_, ns["file"], ns["page"]), f"{ns['n']} wall run(s); no tag, no rule gave them a type", VERIFIED,
+                           ("legend: " + "; ".join(f"{t} {ns['opts'][t]}".strip() for t in tags_)) if tags_ else "no legend entry has this thickness",
+                           ""))
     # untyped LF beside each sheet's typed figures
     for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
         label, track, sheet, level, wt = k
@@ -578,6 +605,11 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     "where the rooms they close match the areas the sheet prints; scale "
                     f"{a['scale']} verified for the drawing")
             note = note + sorted(a.get("type_notes") or [])
+            from lib.plan_walls import TYPE_BY_WORDS
+            how = a.get("by_how") or {}
+            if how and any(h != "tag" for h in how):
+                note.append("how the type was got: " + "; ".join(
+                    f"{_r2(v)} LF {TYPE_BY_WORDS.get(h, h)}" for h, v in sorted(how.items(), key=lambda kv: (kv[0] != "tag", kv[0]))))
         evid = f"{a['n']} wall run(s); typed by {a['tags']} tag read(s); scale verified"
         source = _src(sheet, a["file"], a["page"])
         common = dict(trade=WALLS, item=f"Wall type {wt}", level=level, sheet=sheet, track=label,

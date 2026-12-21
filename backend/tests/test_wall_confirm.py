@@ -356,6 +356,35 @@ def _unit(kind, name, piece_ids, drawing="d1"):
             "stale": False, "answer": None, "reason": "", "sheet_title": "t"}
 
 
+class TheTakeoffSaysHowATypeWasGot(unittest.TestCase):
+    def rows(self):
+        def w(x, y, **kw):
+            r = F.wall(15, x, y, status=kw.pop("status", "typed"), lf=kw.pop("lf"), thick=kw.pop("thick", 4.0), **kw)
+            r["payload"]["proof_by"] = wc.PAINT_PROOF
+            return r
+        tagged = w(90, 90, lf=30.0, wtype="P2")
+        same_line = w(90, 150, lf=12.0, wtype="P2")
+        same_line["payload"]["type_by"] = "same line"
+        other = w(90, 210, lf=8.0, wtype="P1A", thick=6.0)
+        other["payload"]["type_by"] = "other floor"
+        none = w(90, 270, lf=20.0, status="untyped")
+        none["payload"]["type_options"] = [{"tag": "P2", "says": 'PROPOSED 4" UNRATED'}, {"tag": "P3", "says": "4\" MOLD RESIST."}]
+        none["payload"]["wall_kind"] = "partition"
+        return [F.oracle(15, [(["2A"], 100, 100)]), tagged, same_line, other, none]
+
+    def test_an_inferred_type_is_worded_apart_from_a_tag_and_an_untyped_wall_is_stated_by_thickness(self):
+        t = wc.takeoff(self.rows(), {})
+        f = t["floors"][0]
+        self.assertEqual(f["state"], "complete")
+        self.assertEqual(f["lf_how_typed"], {"other floor": 8.0, "same line": 12.0})
+        self.assertEqual(f["lf_not_shown"][0]["text"], "4 inch partitions, type P2 or P3")
+        self.assertEqual(f["lf_not_shown"][0]["lf"], 20.0)
+        text = "\n".join(wc.takeoff_text(t))
+        self.assertIn("12.0 LF type read from the same wall line, not tagged on this wall", text)
+        self.assertIn("8.0 LF type read from the same wall on another floor, not tagged on this floor", text)
+        self.assertIn('Type not shown on the drawing: 4 inch partitions, type P2 or P3: 20.0 LF (legend: P2 PROPOSED 4" UNRATED; P3 4" MOLD RESIST.)', text)
+
+
 class OneSpotOneQuestion(unittest.TestCase):
     def test_a_wall_in_doubt_that_is_in_an_apartment_and_in_the_core_is_one_question(self):
         apt, core = _unit(wc.APARTMENT, "4D", ["w1"]), _unit(wc.CORE, "core", ["w1"])

@@ -215,7 +215,8 @@ def pieces_of(w: Dict[str, Any], page_number: Any = None, file_hash: Any = None)
              **({"open_air": airs[i]} if i < len(airs) and not quads else {}),
              "id": f"{rid}#{i}", "row": rid, "i": i, "rect": q, "lf": lf * ln[i] / tot, "axis": axis,
              "thick_in": float(p.get("thick_in") or 0), "status": w.get("status"), "type": wall_type_of(w),
-             "proof_by": p.get("proof_by"), "wall_kind": p.get("wall_kind"),
+             "proof_by": p.get("proof_by"), "wall_kind": p.get("wall_kind"), "type_by": p.get("type_by"),
+             "type_options": p.get("type_options"),
              "file_hash": file_hash if file_hash is not None else w.get("file_hash"),
              "page_number": page_number if page_number is not None else w.get("page_number")} for i, q in enumerate(rects)]
 
@@ -694,6 +695,20 @@ def counted_pieces(units: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+_KIND_WORDS = {"partition": "partitions", "concrete": "concrete walls", "chase": "chases", "furring": "furring"}
+
+
+def not_shown_words(kind: str, thick: float, opts: Dict[str, str]) -> str:
+    """"4 inch partitions, type P2 or P3" - what a wall whose type the drawing does not show IS, by thickness."""
+    tags = sorted(opts)
+    what = f"{thick:g} inch {_KIND_WORDS.get(kind, kind)}"
+    if len(tags) > 1:
+        return f"{what}, type {' or '.join(tags)}"
+    if tags:
+        return f"{what}, type {tags[0]} (the legend's only {thick:g} inch entry; not shown on the drawing)"
+    return f"{what}, type not shown"
+
+
 def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     """The Walls takeoff of a layerless set, from the stored rows and the people's answers.
 
@@ -711,14 +726,26 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) 
         head = us[0]
         left = [u for u in us if u["state"] not in (PROVEN, CONFIRMED)]
         by_type: Dict[str, float] = defaultdict(float)
+        how: Dict[str, float] = defaultdict(float)
+        not_shown: Dict[Tuple[str, float], Dict[str, Any]] = {}
         if not left:
             for pc in unique_pieces(us):                 # a party wall is two questions' picture and ONE wall of the floor
                 by_type[pc["type"]] += pc["lf"]
+                if pc.get("type_by") and pc["type"] != "type not shown":
+                    how[pc["type_by"]] += pc["lf"]
+                if pc["type"] == "type not shown" and pc.get("type_options") is not None:
+                    ns = not_shown.setdefault((str(pc.get("wall_kind") or "partition"), round(pc["thick_in"] * 2) / 2.0), {"lf": 0.0, "opts": {}})
+                    ns["lf"] += pc["lf"]
+                    for o_ in pc["type_options"]:
+                        ns["opts"].setdefault(o_["tag"], o_.get("says") or "")
         floors.append({"name": floor_name(all_floors if any(u["typical"] for u in us) else [], head["floor"], head["sheet_title"]),
                        "sheet": head["sheet"], "sheet_title": head["sheet_title"], "floors": all_floors,
                        "typical": any(u["typical"] for u in us), "state": "complete" if not left else "waiting",
                        "lf_by_type": ({k: round(v, 2) for k, v in sorted(by_type.items())} if not left else None),
                        "lf_total": round(sum(by_type.values()), 2) if not left else None,
+                       "lf_how_typed": {k: round(v, 2) for k, v in sorted(how.items())},
+                       "lf_not_shown": [{"kind": k[0], "thickness_in": k[1], "lf": round(v["lf"], 2), "legend": dict(sorted(v["opts"].items())),
+                                         "text": not_shown_words(k[0], k[1], v["opts"])} for k, v in sorted(not_shown.items())],
                        "left": len(left), "units": len(us), "drawing": key,
                        "left_reasons": sorted({u["reason"] or REASON[NOT_CONFIRMED] for u in left})})
     apts = [u for u in qd["units"] if u["kind"] == APARTMENT]
@@ -756,6 +783,13 @@ def takeoff_text(t: Dict[str, Any], deck: Optional[Dict[str, Any]] = None) -> Li
         parts = ", ".join(f"{k} {v:,.1f} LF" for k, v in f["lf_by_type"].items())
         each = " on each of these floors" if f["typical"] else ""
         out.append(f"{nm}: {f['lf_total']:,.1f} LF of wall in all{each} ({parts}).")
+        if f.get("lf_how_typed") and any(k != "tag" for k in f["lf_how_typed"]):
+            from lib.plan_walls import TYPE_BY_WORDS
+            out.append(f"  How the types were got: " + "; ".join(
+                f"{v:,.1f} LF {TYPE_BY_WORDS.get(k, k)}" for k, v in sorted(f["lf_how_typed"].items(), key=lambda kv: (kv[0] != "tag", kv[0]))) + ".")
+        for ns in f.get("lf_not_shown") or []:
+            leg = "; ".join(f"{t} {s_}".strip() for t, s_ in ns["legend"].items())
+            out.append(f"  Type not shown on the drawing: {ns['text']}: {ns['lf']:,.1f} LF" + (f" (legend: {leg})" if leg else "") + ".")
         if deck:
             from lib import plan_deck_height as dh
             lines = []

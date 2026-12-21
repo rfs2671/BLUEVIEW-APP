@@ -1189,7 +1189,8 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
             w["status"], w["type"], w["why"], w["type_by"] = TYPED, "furring", "", "paint"
             w["type_note"] = "furring painted on a concrete wall: its own kind, not a partition"
             continue
-        if len(ts) == 1 and kind == "concrete" and not any(p_["tag"] == ts[0] and p_["kind"] == "concrete" for p_ in pats):
+        if (len(ts) == 1 and kind == "concrete" and any(p_["tag"] == ts[0] for p_ in pats)
+                and not any(p_["tag"] == ts[0] and p_["kind"] == "concrete" for p_ in pats)):
             # A TAG THAT POINTS AT A CONCRETE WALL names a framed type (the legend draws no concrete wall under that tag): the
             # leader may only have landed on it. Said so, and no type is chosen.
             w["status"], w["type"], w["why"] = UNTYPED, None, ""
@@ -1480,9 +1481,12 @@ INFERRED_BY = ("legend", "legend thickness", "same line", "other floor", "room r
 
 def rooms_both_sides(w: Dict[str, Any]) -> bool:
     """True when a long face of the wall looks onto a named room on each of its two sides (an inside wall)."""
+    if any(any(oa) for oa in w.get("open_air") or []):
+        return False                              # a face onto the open air: an outside wall
     for lk in w.get("looks") or []:
         if len(lk) >= 2 and all(side and isinstance(side[0], str) and side[0].strip() for side in lk[:2]):
-            return True
+            if tuple(lk[0][:3]) != tuple(lk[1][:3]):      # (the SAME label found on both faces is one room, not two)
+                return True
     return False
 
 

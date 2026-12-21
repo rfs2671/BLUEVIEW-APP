@@ -878,7 +878,19 @@ WALLS_VERSION = 1
 #: and shear walls are read from their stipple; columns, rails drawn under a room label and free-standing fixtures are kept
 #: OUT of the walls (the oracle_proof row lists them: columns, not_walls); a door at a corner is bridged by its size
 #: label. 1 (implicit, no key): everything before.
-UNLAYERED_VERSION = 3
+UNLAYERED_VERSION = 4
+
+#: THE WORDS A PERSON READS for how a wall got its type (takeoff, Excel, questions): a type the drawing TAGGED on the wall
+#: says nothing; every other way says so, plainly, and is never worded like a tag.
+TYPE_BY_WORDS = {
+    "tag": "tagged on the wall",
+    "legend": "type read from the legend (its paint and thickness are drawn for this one type)",
+    "legend thickness": "type read from the legend by thickness only, not tagged on the wall",
+    "same line": "type read from the same wall line, not tagged on this wall",
+    "other floor": "type read from the same wall on another floor, not tagged on this floor",
+    "room rule": "type read by a rule measured on this set, not tagged on the wall",
+    "paint": "furring painted on a concrete wall",
+}
 #: payload.kind of a row
 WALL, REFUSED_VIEWPORT, REFUSED_SHEET, UNATTACHED_TAG = (
     "wall", "refused_viewport", "refused_sheet", "unattached_tag")
@@ -923,6 +935,7 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
     if result.get("refusal"):
         out.append(row(REFUSED_SHEET, REFUSED, why=result["refusal"]))
     scale = {v["title"]: v["scale"] for v in result.get("viewports") or []}
+    leg_rows = (result.get("legend") or {}).get("rows") or []
     for w in result.get("walls") or []:
         xs = [r[0] for r in w["pieces"]] + [r[2] for r in w["pieces"]]
         ys = [r[1] for r in w["pieces"]] + [r[3] for r in w["pieces"]]
@@ -943,7 +956,11 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        # a painted set (plan_walls_ink): what kind of body the paint drew, and what is in doubt about it
                        **({"wall_kind": w["kind"], "type_by": w.get("type_by"), "stub": w.get("stub"),
                            "free_ends": w.get("free_ends") or [], "furring_of": w.get("furring_of"),
-                           "room_check": w.get("room_check"), "thick_note": w.get("thick_note"), "thick_by": w.get("thick_by")} if w.get("kind") else {})))
+                           "room_check": w.get("room_check"), "thick_note": w.get("thick_note"), "thick_by": w.get("thick_by"),
+                           # a painted wall whose type the drawing does not show: the legend entries of its thickness, quoted
+                           **({"type_options": [{"tag": r["tag"], "says": r.get("describes") or r.get("text") or ""}
+                                                for r in leg_rows if abs(r["thickness_in"] - w["thick_in"]) <= 0.75]}
+                              if w["status"] == "untyped" and w.get("proof_by") else {})} if w.get("kind") else {})))
     for o in result.get("oracle") or []:
         # layerless drawings only: what the room-area oracle found on this drawing
         rs = [x for x in o.get("rooms") or [] if x.get("oracle")]

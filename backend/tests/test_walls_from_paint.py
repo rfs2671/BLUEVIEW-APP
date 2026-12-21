@@ -657,6 +657,35 @@ class ATypeThatTheLegendCallsExteriorNeverGoesInsideAndConcreteTakesNoTypeByThic
             self.assertEqual(tagged["type"], "W2")                          # the drawing's own tag: kept
             self.assertEqual(p1a["type"], "P1A")                            # an interior type: kept
 
+    def test_a_face_onto_the_open_air_or_the_same_room_twice_is_not_a_wall_between_two_rooms(self):
+        facade = self.wall("W2", "legend thickness", True)
+        facade["open_air"] = [[True, False]]
+        twice = self.wall("W2", "legend thickness", False)
+        twice["looks"] = [[["LIVING", 1.0, 2.0], ["LIVING", 1.0, 2.0]]]
+        self.assertEqual(ink.enforce_inference_rules([facade, twice], self.LEGEND_ROWS), [])
+        self.assertEqual((facade["type"], twice["type"]), ("W2", "W2"))
+
+    def test_a_tag_naming_a_type_the_legend_does_not_list_still_types_a_concrete_wall(self):
+        conc = [rect(GREY, 1000, 300, 1200, 311.25)] + stipple(1000, 300, 1200, 311.25, 60)
+        more = [rect(GREY, 1300 + 40 * k, 500, 1313.5 + 40 * k, 527) for k in range(1, 6)]
+        for k in range(1, 6):
+            more += stipple(1300 + 40 * k, 500, 1313.5 + 40 * k, 527, 30)
+        tag = {"text": "P1G", "x": 1100.0, "y": 360.0, "leader": [1100.0, 360.0, 1100.0, 305.0], "diamond": [1090, 350, 1110, 370]}
+        r = read(plan_walls(conc + more + [line(1000, 300, 1000, 311.25), line(1200, 300, 1200, 311.25)]), tags=[tag])
+        c = [w for w in r["walls"] if w["kind"] == "concrete" and w["pieces"][0][0] < 1001][0]
+        self.assertEqual((c["type"], c["type_by"]), ("P1G", "tag"))
+
+    def test_a_tag_of_a_framed_type_that_fits_a_concrete_wall_in_thickness_chooses_nothing(self):
+        conc = [rect(GREY, 1000, 300, 1200, 300 + 6 * PPI)] + stipple(1000, 300, 1200, 300 + 6 * PPI, 60)
+        more = [rect(GREY, 1300 + 40 * k, 500, 1313.5 + 40 * k, 527) for k in range(1, 6)]
+        for k in range(1, 6):
+            more += stipple(1300 + 40 * k, 500, 1313.5 + 40 * k, 527, 30)
+        tag = {"text": "P1A", "x": 1100.0, "y": 360.0, "leader": [1100.0, 360.0, 1100.0, 303.0], "diamond": [1090, 350, 1110, 370]}
+        r = read(plan_walls(conc + more + [line(1000, 300, 1000, 306.75), line(1200, 300, 1200, 306.75)]), tags=[tag])
+        c = [w for w in r["walls"] if w["kind"] == "concrete" and w["pieces"][0][0] < 1001][0]
+        self.assertEqual((c["status"], c["type"]), ("untyped", None))
+        self.assertIn("tag P1A points at this concrete wall", c["type_note"])
+
     def test_the_legends_words_say_which_type_is_exterior(self):
         from lib import plan_walls_unlayered as U
         boxes = []
@@ -705,6 +734,30 @@ class ATypeThatTheLegendCallsExteriorNeverGoesInsideAndConcreteTakesNoTypeByThic
         self.assertIsNone(closet["type"])
         ink.infer_same_line([tagged, far], PPI, near_tags=[("P3", 360.0, 900.0), ("P2", 360.0, 520.0)])   # far, or the same type
         self.assertEqual(far["type"], "P2")
+
+
+class TheExcelTakeoffWordsAnInferredTypeAndStatesAnUntypedWallByThickness(unittest.TestCase):
+    def test_lines(self):
+        from lib import plan_takeoff_trades as T
+
+        def row(i, status, wt, lf, by=None, opts=None):
+            p = {"kind": "wall", "track": "filed", "source": "unlayered", "lf": lf, "opening_lf": 0.0, "thick_in": 4.0, "axis": "h",
+                 "rect": [0, 0, 100, 4], "pieces": [[0, 0, 100, 4]], "scale_text": '3/16" = 1\'-0"', "wall_type": wt,
+                 "proof_by": ink.PROOF_BY, "wall_kind": "partition", "type_by": by, "why": "", "tags": []}
+            if opts is not None:
+                p["type_options"] = opts
+            return {"_id": f"r{i}", "page_id": "pg1", "page_number": 1, "file_id": "F", "file_name": "AR.pdf", "sheet_number": "A-102",
+                    "sheet_title": "PROPOSED 2ND FLOOR PLAN", "record_type": "wall", "status": status, "ordinal": i, "payload": p}
+        rows = [row(1, "typed", "P2", 30.0, "tag"), row(2, "typed", "P2", 12.0, "same line"),
+                row(3, "untyped", None, 20.0, None, [{"tag": "P2", "says": '4" UNRATED'}, {"tag": "P3", "says": "MOLD RESIST."}])]
+        res = T.build(wall_rows=rows)
+        shown = [l for l in res.lines if l.basis == "Gross LF (type not shown)"]
+        self.assertEqual([(l.item, l.qty) for l in shown], [("4 inch partitions, type P2 or P3", 20.0)])
+        self.assertIn('legend: P2 4" UNRATED; P3 MOLD RESIST.', shown[0].note)
+        typed = [l for l in res.lines if l.item == "Wall type P2" and l.basis.startswith("Gross")][0]
+        self.assertEqual(typed.qty, 42.0)
+        self.assertIn("30.0 LF tagged on the wall; 12.0 LF type read from the same wall line, not tagged on this wall", typed.note)
+        self.assertFalse([l for l in res.refused if l.item == "Wall, no type"])
 
 
 class TheTypeLabel(unittest.TestCase):
