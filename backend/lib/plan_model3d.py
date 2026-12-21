@@ -789,7 +789,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     walls = [r for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall"]
     # wall rows the door step read as free-standing concrete columns: the stored row is a wall and stays one; only
     # the model's node says "column"
-    col_ids = {str(i) for r in door_rows if r.get("record_type") == RECORD_DOORS for i in (r.get("columns") or [])}
+    col_keys = {(str(r.get("page_id")), tuple(round(float(v), 1) for v in c))
+                for r in door_rows if r.get("record_type") == RECORD_DOORS for c in (r.get("columns") or [])}
     structure = [r for r in structure_rows if r.get("record_type") == "structure"]
     stacks = [r for r in stack_rows if r.get("record_type") == "stack"]
     areas = [r for r in area_rows if r.get("record_type") == "area"]
@@ -918,7 +919,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             hs = f"printed wall height {printed_h_in:g} in ({', '.join(wall_h.get('sheets') or [])})"
         else:
             z0, z1, hs = li["bottom"], li["top"], ltl
-        is_col = str(w.get("_id")) in col_ids
+        _pcs = p.get("pieces") or [p.get("rect")]
+        is_col = len(_pcs) == 1 and bool(_pcs[0]) and not p.get("quads") and (
+            str(w.get("page_id")), tuple(round(float(v), 1) for v in _pcs[0])) in col_keys
         wall_el = {"row": w, "kind": "column" if is_col else "wall", "shapes": shapes, "z0": z0, "z1": z1,
                    "level": level, "sheet": _sheet_of(w), "status": w.get("status"),
                    "height_status": hs, "wall_type": p.get("wall_type"),
@@ -1843,9 +1846,11 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
                 labels = PD.opening_size_labels(boxes)
                 drawings = op.drawings
                 got = PD.find_doors(drawings, rects, ppi, labels, PD.skew_frames(quads))
-                pieces = [(str(w.get("_id")), [tuple(pc) for pc in (w["payload"].get("pieces") or [w["payload"].get("rect")]) if pc])
-                          for w in wrs if not w["payload"].get("quads")]
-                got["columns"] = PD.free_columns(pieces, drawings, ppi)
+                pieces = [(k, [tuple(pc) for pc in (w["payload"].get("pieces") or [w["payload"].get("rect")]) if pc])
+                          for k, w in enumerate(wrs) if not w["payload"].get("quads")]
+                # a column is named by its rectangle (the rows have no ids yet at this point of the pass)
+                by_k = dict(pieces)
+                got["columns"] = [[round(v, 2) for v in by_k[k][0]] for k in PD.free_columns(pieces, drawings, ppi)]
                 got["apartments"] = PD.apartment_boxes(boxes)
             finally:
                 op.close()

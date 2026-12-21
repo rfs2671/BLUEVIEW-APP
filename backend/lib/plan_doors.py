@@ -916,6 +916,11 @@ def free_columns(wall_pieces: Sequence[Tuple[Any, Sequence[Tuple[float, float, f
         if any(i != rid and q[0] < grown[2] and q[2] > grown[0] and q[1] < grown[3] and q[3] > grown[1]
                for i, q in pieces):
             continue
+        # nor a wall's tan fill the wall reader did not keep: a concrete pier standing out of a wall is not a column
+        if any(d.get("filled") and d.get("colour") and d["colour"][0] - d["colour"][2] > 20
+               and d["rect"][0] < grown[2] and d["rect"][2] > grown[0] and d["rect"][1] < grown[3]
+               and d["rect"][3] > grown[1] for d in drawings):
+            continue
         out.append(rid)
     return out
 

@@ -295,7 +295,7 @@ class NewReadings(unittest.TestCase):
                "level": "FLOOR_2", "doors": [], "openings": [],
                "windows": [{"kind": "window", "axis": "h", "c": 109.0, "t": 18.0, "a0": 400.0, "a1": 467.5,
                             "width_in": 60.0, "sash_lines": 6}],
-               "columns": [str(extra[0]["_id"])],
+               "columns": [list(extra[0]["payload"]["pieces"][0])],
                "apartments": [{"name": "2M", "x0": 500.0, "y0": 500.0, "x1": 560.0, "y1": 520.0}]}
         before = [dict(r, payload=dict(r["payload"])) for r in extra]
         m = _build(extra, door_rows=[row])
