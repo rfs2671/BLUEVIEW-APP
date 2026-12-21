@@ -1515,7 +1515,12 @@ def merge_places(items: List[dict], floors_words) -> List[dict]:
         for cl in clusters:
             f = cl[0]["_geo"]
             if f["source"] == "run" or g["source"] == "run":
+                # a run joins a riser group only on a floor the group has AND with the same result there (flag with flag, within
+                # tolerance with within tolerance): a flagged run on another floor, or a flagged run beside a riser that is within
+                # tolerance, stays its own item rather than becoming a line of a within-tolerance one
                 if g["source"] == "run" and f["source"] != "run" and f["element"] == g["element"] and cl[0].get("track") == it.get("track") \
+                        and any(str(m.get("floor")) == str(it.get("floor")) and (m["status"] == "within_tolerance") == (it["status"] == "within_tolerance")
+                                for m in cl if m["_geo"]["source"] != "run") \
                         and any(math.hypot(a[0] - p_[0], a[1] - p_[1]) <= 14 for a in f["riser_pts"] for p_ in g["run_pts"]):
                     cl.append(it); home = cl; break
                 if g["source"] == "run" and f["source"] == "run" and f["element"] == g["element"] and f["c"] and g["c"] \
@@ -1585,8 +1590,9 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     flag_m = [m for m in base if m["status"] != "within_tolerance"]
     rep = (flag_m or base)[0]
     g = rep["_geo"]
-    status = "flag" if flag_m else "within_tolerance"
-    floors = sorted({str(m.get("floor")) for m in base}, key=_floor_rank)
+    # the item's result is the worst over ALL its members (risers and runs); its floors are the union
+    status = "flag" if (flag_m or any(m["status"] != "within_tolerance" for m in runs)) else "within_tolerance"
+    floors = sorted({str(m.get("floor")) for m in base + runs}, key=_floor_rank)
     ft = floors_words(floors)
     thing = _THING.get(g["element"], "concrete")
     noun = _noun_of(g["element"])
@@ -1639,8 +1645,12 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         if less:
             detail.append({"label": "Less certain", "value": f"On {floors_words(less)} the circles only touch the wall as drawn, within the drawing's tolerance."})
         for rm in runs:
+            rflag = rm["status"] != "within_tolerance"
             detail.append({"label": "Pipe under the ceiling", "value": f"On {floors_words([str(rm.get('floor'))])} a pipe hung under the ceiling "
-                           "starts at these same pipes and runs away from the wall; it does not cross it."})
+                           "starts at these same pipes and " + ("is drawn through the wall too (flagged on its own result)." if rflag else
+                           "only touches the wall as drawn, within the width of one drawn line.")})
+            per_floor.append({"floor": str(rm.get("floor")), "sheet": re.sub(r"\.00$", "", str(rm.get("a_sheet_no") or "")),
+                              "text": "a pipe hung under the ceiling, drawn " + ("inside" if rflag else "touching") + f" the {noun}"})
     elif g["source"] == "sleeve":
         opening = g["whats"] == ["opening"]
         what = "duct openings" if opening else "pipe holes (sleeves)"
@@ -1998,6 +2008,24 @@ def _dates_text_plain(d):  # pragma: no cover
 
 
 def merge_inconsistencies(inc: Sequence[dict], floors_words) -> List[dict]:
+    """One set of "drawings disagree" lines PER TRACK (the screen filters by track): the counts of the filed set are never added to
+    the post-C/O set's, and groups of the two tracks are never clustered together."""
+    tracks: List[Any] = []
+    for r in inc:
+        if r.get("track") not in tracks:
+            tracks.append(r.get("track"))
+    if len(tracks) <= 1:
+        return _merge_inconsistencies_one(inc, floors_words)
+    out: List[dict] = []
+    for t in tracks:
+        for line in _merge_inconsistencies_one([r for r in inc if r.get("track") == t], floors_words):
+            if line.get("id") == "riser-sleeve-summary":
+                line = dict(line, id=f"riser-sleeve-summary-{t}")
+            out.append(line)
+    return out
+
+
+def _merge_inconsistencies_one(inc: Sequence[dict], floors_words) -> List[dict]:
     """The "drawings disagree" lines for the reader: ONE summary line for the building (riser against sleeve counts added
     over the floors); riser groups with no sleeve within 30 in merged over floors by place and kinds; structure members as
     stored (already one per member). Returns [{"id", "level", "track", "where", "note"}]."""

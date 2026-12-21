@@ -586,3 +586,51 @@ class FinalFixes(unittest.TestCase):
         out = C_.route_payload(rows)
         self.assertFalse(any(i["status"] == "plan_note" for i in out["items"]))
         self.assertTrue(any("within the drawings' own size limit" in l["note"] for l in out["inconsistencies"]))
+
+
+class CodexFindings(unittest.TestCase):
+    """A flagged ceiling run must never be hidden inside a within-tolerance riser item; the "drawings disagree" counts are per track."""
+
+    def _riser(self, floor, status, track="filed"):
+        return {"id": f"r{floor}{status}", "floor": floor, "status": status, "track": track, "a_sheet_no": f"A-10{floor}.00", "evidence": {},
+                "_geo": {"source": "riser", "element": "shear_wall", "whats": ["sanitary"], "c": (100.0, 100.0), "n": 3, "kinds": ["sanitary"],
+                         "riser_pts": [(100.0, 100.0)], "run_pts": [], "sides": None}}
+
+    def _run(self, floor, status, track="filed"):
+        return {"id": f"u{floor}{status}", "floor": floor, "status": status, "track": track, "a_sheet_no": f"A-10{floor}.00", "evidence": {},
+                "_geo": {"source": "run", "element": "shear_wall", "whats": ["run"], "c": (105.0, 100.0), "n": 1, "kinds": ["sanitary"],
+                         "riser_pts": [], "run_pts": [(105.0, 100.0)], "sides": None}}
+
+    def test_a_flagged_run_on_another_floor_is_not_hidden_in_a_within_tolerance_riser_item(self):
+        from lib import plan_clash_concrete as X
+        out = X.merge_places([self._riser("3", "within_tolerance"), self._run("4", "flag")], C.floors_words)
+        by = {tuple(i["floors"]): i for i in out}
+        self.assertIn(("4",), by)
+        self.assertEqual(by[("4",)]["status"], "flag")
+        self.assertEqual(by[("3",)]["status"], "within_tolerance")
+        self.assertFalse(any("does not cross" in d["value"] for i in out for d in i["detail"]))
+
+    def test_a_run_on_the_same_floor_with_the_same_result_joins_and_says_its_own_result(self):
+        from lib import plan_clash_concrete as X
+        out = X.merge_places([self._riser("3", "flag"), self._run("3", "flag")], C.floors_words)
+        self.assertEqual(len(out), 1)
+        d = " ".join(x["value"] for x in out[0]["detail"] if x["label"] == "Pipe under the ceiling")
+        self.assertIn("flagged on its own result", d)
+        self.assertNotIn("does not cross", d)
+        out = X.merge_places([self._riser("3", "within_tolerance"), self._run("3", "within_tolerance")], C.floors_words)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["status"], "within_tolerance")
+
+    def test_the_drawings_disagree_counts_are_kept_per_track(self):
+        from lib import plan_clash_concrete as X
+        def summ(track, n):
+            return {"difference": "summary", "track": track, "floor": "2", "counts": {"risers": n, "matched": n, "set_away_12_to_30": 0,
+                                                                                        "none_within_30": 0, "in_structure": 0, "groups_listed": 0}}
+        lines = X.merge_inconsistencies([summ("filed", 10), summ("post_co", 7)], C.floors_words)
+        by = {l["track"]: l for l in lines}
+        self.assertIn("10 drawn pipes", by["filed"]["note"])
+        self.assertIn("7 drawn pipes", by["post_co"]["note"])
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(len({l["id"] for l in lines}), 2)
+        one = X.merge_inconsistencies([summ("filed", 10)], C.floors_words)
+        self.assertEqual(one[0]["id"], "riser-sleeve-summary")
