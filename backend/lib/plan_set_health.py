@@ -172,7 +172,8 @@ def _make_pool(workers: int):
     from concurrent.futures import ProcessPoolExecutor
     # no max_tasks_per_child: on CPython 3.11 a worker that retires can leave the pool waiting for ever
     # (a measured 49-minute hang on a 110-page set); the pool lives one stage and the words cache is bounded
-    return ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"))
+    return ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
+                               initializer=_lower_priority)
 
 
 def _page_bubble_refs(path: str, page_number: int, cached_words=None, cache_dir=None):
@@ -207,24 +208,42 @@ def _page_bubble_refs(path: str, page_number: int, cached_words=None, cache_dir=
     return stems, fresh, time.perf_counter() - t0
 
 
-def _memory_headroom_bytes() -> Optional[int]:
-    """Bytes this container can still allocate (its cgroup limit minus what it holds), else the machine's
-    available memory, else None when neither can be read."""
+def _memory_headroom_bytes(root: str = "/sys/fs/cgroup", meminfo: str = "/proc/meminfo") -> Optional[int]:
+    """Bytes this process can still allocate: the smallest of (cgroup limit - cgroup usage), when the
+    container has a limit (v2 `memory.max`, v1 `memory.limit_in_bytes`; "max" or a huge value means none), and
+    the host's MemAvailable (/proc/meminfo) or psutil's available memory. None when nothing can be read."""
     import os
-    pairs = (("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),                  # cgroup v2
-             ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"))
-    for lim_f, use_f in pairs:
+    found: List[int] = []
+    for lim_f, use_f in (("memory.max", "memory.current"),
+                         ("memory/memory.limit_in_bytes", "memory/memory.usage_in_bytes")):
         try:
-            raw = open(lim_f).read().strip()
+            raw = open(os.path.join(root, lim_f)).read().strip()
             if raw != "max" and int(raw) < (1 << 50):
-                return max(0, int(raw) - int(open(use_f).read().strip()))
+                found.append(max(0, int(raw) - int(open(os.path.join(root, use_f)).read().strip())))
+                break
         except (OSError, ValueError):
             continue
     try:
-        import psutil
-        return int(psutil.virtual_memory().available)
+        for line in open(meminfo):
+            if line.startswith("MemAvailable:"):
+                found.append(int(line.split()[1]) * 1024)
+                break
+    except (OSError, ValueError, IndexError):
+        try:
+            import psutil
+            found.append(int(psutil.virtual_memory().available))
+        except Exception:
+            pass
+    return min(found) if found else None
+
+
+def _lower_priority() -> None:
+    """Worker start-up: below the web server's own threads (Unix nice; a no-op where it is not available)."""
+    try:
+        import os
+        os.nice(10)
     except Exception:
-        return None
+        pass
 
 
 #: One worker's peak on the heaviest Baily sheets (measured 4.1 GB: pdfplumber holds every char of a plan sheet),
@@ -259,12 +278,13 @@ def _worker_count(n_pages: int) -> int:
     return max(0, min(cores - 1, _MAX_WORKERS, n_pages, _workers_for_headroom(_memory_headroom_bytes())))
 
 
-_MAX_WORKERS = 12
+_MAX_WORKERS = 4
 #: a page read that has not come back in this long means the pool is stuck. The slowest page measured is 167 s
 #: on an idle PC (Baily, index 45); a 300 s limit fired under load, 600 s is 3.6x the idle figure
 _PAGE_TIMEOUT_S = 600
-#: and the whole worker read may take no longer than this, then what is unread goes to the serial loop
-_STAGE_CEILING_S = 1500
+#: and the whole worker read may take no longer than this, then what is unread goes to the serial loop. WORST CASE:
+#: the ceiling plus today's serial read of every page (Baily prod 683-1376 s) - about 1.8x today, never a hang
+_STAGE_CEILING_S = 600
 _MIN_PAGES_FOR_WORKERS = 4
 
 

@@ -192,7 +192,50 @@ class SetHealthReadsPagesInWorkers(unittest.TestCase):
         self.assertEqual(H._workers_for_headroom(None), H._UNKNOWN_MEMORY_WORKERS)
         self.assertEqual(H._workers_for_headroom(3 * gb), 0)            # 3 GB left: serial
         self.assertEqual(H._workers_for_headroom(24 * gb), 4)           # 32 GB box, ~8 GB held: 4 x 4.5 GB
-        self.assertEqual(H._workers_for_headroom(100 * gb), 21)         # the core cap and the page count bind there
+        self.assertEqual(H._workers_for_headroom(100 * gb), 21)         # (_MAX_WORKERS=4 and the page count cap it in _worker_count)
+
+    def test_the_cgroup_limit_is_read_including_max_and_no_limit(self):
+        from lib import plan_set_health as H
+        gb = 1 << 30
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            mi = os.path.join(d, "meminfo")
+            open(mi, "w").write("MemTotal: 99999999 kB\nMemAvailable: %d kB\n" % (20 * gb // 1024))
+            # no cgroup files at all: the host's MemAvailable
+            self.assertEqual(H._memory_headroom_bytes(d, mi), 20 * gb)
+            # v2 with a limit: limit - current, when that is the smaller
+            open(os.path.join(d, "memory.max"), "w").write(str(32 * gb) + "\n")
+            open(os.path.join(d, "memory.current"), "w").write(str(24 * gb) + "\n")
+            self.assertEqual(H._memory_headroom_bytes(d, mi), 8 * gb)
+            # v2 "max" = no limit: the host figure stands
+            open(os.path.join(d, "memory.max"), "w").write("max\n")
+            self.assertEqual(H._memory_headroom_bytes(d, mi), 20 * gb)
+            # v1 with the kernel's "no limit" number
+            os.remove(os.path.join(d, "memory.max"))
+            os.makedirs(os.path.join(d, "memory"))
+            open(os.path.join(d, "memory", "memory.limit_in_bytes"), "w").write("9223372036854771712\n")
+            open(os.path.join(d, "memory", "memory.usage_in_bytes"), "w").write("1000\n")
+            self.assertEqual(H._memory_headroom_bytes(d, mi), 20 * gb)
+
+    def test_the_real_memory_reading_on_this_machine(self):
+        from lib import plan_set_health as H
+        got = H._memory_headroom_bytes()
+        _say_ok = got is not None and got > 0
+        import warnings
+        warnings.warn("set_health workers: headroom=%s MB -> %d workers" % (round(got / 1e6) if got else None,
+                                                                               H._workers_for_headroom(got)), UserWarning)
+        self.assertTrue(_say_ok, "no memory reading on this machine")
+
+    def test_workers_run_at_lower_priority_where_the_os_has_nice(self):
+        if not hasattr(os, "nice"):
+            self.skipTest("no os.nice here (Windows)")
+        import concurrent.futures as cf
+        from lib import plan_set_health as H
+        pool = H._make_pool(1)
+        try:
+            theirs = pool.submit(eval, "__import__('os').nice(0)").result()
+        finally:
+            pool.shutdown()
+        self.assertEqual(theirs, os.nice(0) + 10)
 
 
 if __name__ == "__main__":
