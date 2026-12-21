@@ -717,6 +717,21 @@ class ATypeThatTheLegendCallsExteriorNeverGoesInsideAndConcreteTakesNoTypeByThic
         self.assertEqual(ink.walls_a_tag_stands_beside([(10.0, 1), (27.0, 3)]), [(10.0, 1)])      # a nearer wall owns it
         self.assertEqual(ink.walls_a_tag_stands_beside([(70.0, 1)]), [])
 
+    def test_a_drawing_that_crosses_a_diamond_does_not_stretch_its_box(self):
+        from lib import plan_walls_unlayered as U
+        sides = [(0, 6, 6, 0, 1), (6, 0, 12, 6, 1), (12, 6, 6, 12, 1), (6, 12, 0, 6, 1)]       # a 12 x 12 diamond
+        tub = [(10, 12, 17, 23, 0), (3, 20, 5, 22, 0)]                                           # short bits of a bathtub joined to it
+        allx = [v for q in sides + tub for v in (q[0], q[2])]
+        ally = [v for q in sides + tub for v in (q[1], q[3])]
+        stretched = (min(allx), min(ally), max(allx), max(ally))
+        self.assertEqual(U.diamond_box(sides + tub, stretched), (0, 0, 12, 12))
+        self.assertEqual(U.diamond_box(sides[:3], (0, 0, 12, 12)), (0, 0, 12, 12))             # fewer than four sides: the box as it was
+
+    def test_a_tag_on_a_concrete_wall_the_legend_draws_otherwise_says_the_drawings_disagree(self):
+        c = {"tag": "W1", "legend_in": [12.0], "legend_kind": "framed", "measured_in": 10.0}
+        self.assertEqual(ink.conflict_words(c), "tag W1 points at this concrete wall, but the legend gives W1 as a 12 inch framed wall and this wall "
+                                                "is 10 inch concrete: type not chosen, ask the architect")
+
     def test_a_tag_naming_a_type_the_legend_does_not_list_still_types_a_concrete_wall(self):
         conc = [rect(GREY, 1000, 300, 1200, 311.25)] + stipple(1000, 300, 1200, 311.25, 60)
         more = [rect(GREY, 1300 + 40 * k, 500, 1313.5 + 40 * k, 527) for k in range(1, 6)]
@@ -737,6 +752,7 @@ class ATypeThatTheLegendCallsExteriorNeverGoesInsideAndConcreteTakesNoTypeByThic
         c = [w for w in r["walls"] if w["kind"] == "concrete" and w["pieces"][0][0] < 1001][0]
         self.assertEqual((c["status"], c["type"]), ("untyped", None))
         self.assertIn("tag P1A points at this concrete wall", c["type_note"])
+        self.assertIn("ask the architect", c["type_note"])
 
     def test_the_legends_words_say_which_type_is_exterior(self):
         from lib import plan_walls_unlayered as U
@@ -777,6 +793,7 @@ class ATypeThatTheLegendCallsExteriorNeverGoesInsideAndConcreteTakesNoTypeByThic
         c = [w for w in r["walls"] if w["kind"] == "concrete" and w["pieces"][0][0] < 1001][0]
         self.assertNotEqual(c["type"], "P1A")
         self.assertIn("tag P1A points at this concrete wall", c["type_note"])
+        self.assertIn("ask the architect", c["type_note"])
 
     def test_a_type_is_not_carried_along_a_line_onto_a_wall_a_tag_of_another_type_stands_near(self):
         tagged = fake_wall(a=100, b=300, typ="P2", by="tag")

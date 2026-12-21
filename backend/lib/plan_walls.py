@@ -957,6 +957,7 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        **({"wall_kind": w["kind"], "type_by": w.get("type_by"), "stub": w.get("stub"),
                            "free_ends": w.get("free_ends") or [], "furring_of": w.get("furring_of"),
                            "room_check": w.get("room_check"), "thick_note": w.get("thick_note"), "thick_by": w.get("thick_by"),
+                           **({"tag_conflict": w["tag_conflict"]} if w.get("tag_conflict") else {}),
                            # a painted wall whose type the drawing does not show: the legend entries of its thickness, quoted
                            **({"type_options": [{"tag": r["tag"], "says": r.get("describes") or r.get("text") or ""}
                                                 for r in leg_rows if abs(r["thickness_in"] - w["thick_in"]) <= 0.75]}

@@ -1357,6 +1357,21 @@ def apartment_marks(boxes: Sequence[tuple], bbox: Sequence[float]) -> List[Dict[
     return out
 
 
+def diamond_box(group: Sequence[Tuple[float, ...]], fallback: Tuple[float, float, float, float]) -> Tuple[float, float, float, float]:
+    """The box of the DIAMOND in a group of connected strokes: the 45-degree sides only. A drawing that crosses the diamond (a
+    bathtub's outline, a fixture's arcs) joins the group by touching it and stretches the box of every stroke (17 x 23 for a
+    13 x 13 diamond), which puts the four corners - where the leader starts - in the wrong places."""
+    sides = [q for q in group if q[4] == 1]
+    if len(sides) < 4:
+        return fallback
+    xs = [v for q in sides for v in (q[0], q[2])]
+    ys = [v for q in sides for v in (q[1], q[3])]
+    b = (min(xs), min(ys), max(xs), max(ys))
+    if b[2] - b[0] < 8 or b[3] - b[1] < 8:
+        return fallback
+    return b
+
+
 def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
     """[{"text", "x", "y", "box", "leader", "end"}] as plan_walls.read_tags
     gives them, from geometry alone: a wall-type word with four black
@@ -1425,6 +1440,7 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
             box = (min(xs), min(ys), max(xs), max(ys))
             if sum(q[4] for q in g) >= 4 and box[2] - box[0] >= 8 and box[3] - box[1] >= 8 \
                     and box[0] - 1 <= cx <= box[2] + 1 and box[1] - 1 <= cy <= box[3] + 1:
+                box = diamond_box(g, box)
                 if best is None or (box[2] - box[0]) < (best[2] - best[0]):
                     best = box
         if best is None:

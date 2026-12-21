@@ -330,6 +330,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
     # per (track, sheet, level, type): sums
     agg: Dict[tuple, Dict[str, Any]] = {}
     not_shown: Dict[tuple, Dict[str, Any]] = {}
+    conflicts: Dict[tuple, Dict[str, Any]] = {}      # a tag that points at a concrete wall the legend draws otherwise: ONE entry per building
     thin: Dict[tuple, Dict[str, Any]] = {}           # painted pieces under MIN_WALL_IN: never a line of their own
     typ_of: Dict[tuple, Tuple[str, ...]] = {}        # (track label, sheet, level) -> the floors a typical sheet stands for
     beside: Dict[Tuple[str, str], Dict[str, float]] = defaultdict(lambda: defaultdict(float))
@@ -534,6 +535,14 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             if r.get("status") == "window":      # a frame or jamb inside a window opening: not a wall, no line
                 continue
             lf, open_lf = _f(p.get("lf")), _f(p.get("opening_lf")) or 0.0
+            tc = p.get("tag_conflict")
+            if tc:
+                ck = (label, tc.get("tag"), tuple(tc.get("legend_in") or ()), tc.get("legend_kind"), round(float(tc.get("measured_in") or 0)))
+                c_ = conflicts.setdefault(ck, {"walls": 0, "lf": 0.0, "sheets": []})
+                c_["walls"] += 1
+                c_["lf"] += lf or 0.0
+                if sheet not in c_["sheets"]:
+                    c_["sheets"].append(sheet)
             if (p.get("source") == "unlayered" and p.get("proof_by") and lf and lf > 0
                     and float(p.get("thick_in") or 0) < MIN_WALL_IN):
                 # A PAINTED PIECE THINNER THAN ANY WALL (a sliver of shading between two faces, a hatch edge): its length is
@@ -613,6 +622,15 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            "wall paint read against the legend's samples + verified viewport scale",
                            _src(sheet_, tn["file"], tn["page"]), f"{tn['n']} piece(s)", VERIFIED,
                            "shown for completeness: not a wall, not in any type's length, not a line to order from", ""))
+    for (label_, tag_, leg_, kind_, meas_), c_ in sorted(conflicts.items(), key=lambda kv: str(kv[0])):
+        legw = "/".join(f"{x:g}" for x in leg_) or "?"
+        refused.append(TLine(WALLS, f"Drawings disagree: tag {tag_}", f"tag {tag_} points at concrete walls",
+                             "tag", "", ", ".join(c_["sheets"]), label_, None, "LF",
+                             "wall-type tag leaders + wall paint read against the legend's samples", "",
+                             f"{c_['walls']} wall piece(s), {_r2(c_['lf'])} LF, on {len(c_['sheets'])} sheet(s)", REFUSED, "",
+                             f"the drawings disagree: tag {tag_} points at concrete walls, but the legend gives {tag_} as a {legw} inch "
+                             f"{kind_} wall and these walls are {meas_:g} inch concrete ({c_['walls']} walls, {_r2(c_['lf'])} LF on "
+                             f"{', '.join(c_['sheets'])}): type not chosen, ask the architect"))
     # untyped LF beside each sheet's typed figures
     for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
         label, track, sheet, level, wt = k

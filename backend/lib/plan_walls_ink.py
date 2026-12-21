@@ -1122,8 +1122,9 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
                                           f"it reaches measures {got:.1f}\""})
                 if rows[i]["kind"] == "concrete":
                     # a leader that lands on a CONCRETE wall and names another thickness: said on the wall, and nothing is chosen from it
-                    rows[i]["tag_note"] = (f"tag {t['text']} points at this concrete wall, but the legend gives {t['text']} as "
-                                           f"{'/'.join(f'{w_:g}' for w_ in want)} inches and this wall measures {got:.1f}: no type is chosen from the tag")
+                    kinds = sorted({p_["kind"] for p_ in pats if p_["tag"] == t["text"]}) or ["framed"]
+                    rows[i]["tag_conflict"] = {"tag": t["text"], "legend_in": sorted(want), "legend_kind": kinds[0], "measured_in": round(got, 1)}
+                    rows[i]["tag_note"] = conflict_words(rows[i]["tag_conflict"])
                 continue
         tagged[i].append(t["text"])
         if want:
@@ -1237,14 +1238,20 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
             # leader may only have landed on it. Said so, and no type is chosen.
             w["status"], w["type"], w["why"] = UNTYPED, None, ""
             w["tags"] = ts
-            w["type_note"] = (f"tag {ts[0]} points at this concrete wall, but the legend draws {ts[0]} as a framed wall, not concrete: "
-                              "no type is chosen for it")
+            w["tag_conflict"] = {"tag": ts[0], "legend_in": sorted({p_["thickness_in"] for p_ in pats if p_["tag"] == ts[0]}),
+                                 "legend_kind": "framed", "measured_in": round(t_in, 1)}
+            w["type_note"] = conflict_words(w["tag_conflict"])
         elif len(ts) == 1:
             w["status"], w["type"], w["why"] = TYPED, ts[0], ""
             w["tags"] = ts
             w["type_by"] = "tag"
         elif len(ts) > 1:
             w["status"], w["type"], w["why"], w["tags"] = AMBIGUOUS, None, "tags of different types: " + ", ".join(ts), ts
+        elif w.get("tag_conflict"):
+            # THE DRAWINGS DISAGREE: a tag's leader lands on this concrete wall and the legend draws that tag as another kind or
+            # thickness. Neither the tag nor the paint is believed over the other: no type is chosen (the note says ask the architect).
+            w["status"], w["type"], w["why"] = UNTYPED, None, ""
+            w["tags"] = []
         else:
             plain = {l for l in used_f}
             finish = frozenset(c for c in used_f) - frozenset(_plain(paint))
@@ -1558,6 +1565,13 @@ def is_wall_type_symbol(u: Dict[str, Any], legend: Dict[str, Any]) -> bool:
         if w <= 0 or h <= 0 or max(w, h) > 40.0 or max(w, h) / min(w, h) > 1.8:
             return False
     return True
+
+
+def conflict_words(c: Dict[str, Any]) -> str:
+    """A tag whose leader lands on a CONCRETE wall that the legend draws as another kind or thickness: the drawings disagree."""
+    leg = "/".join(f"{x:g}" for x in c.get("legend_in") or []) or "?"
+    return (f"tag {c['tag']} points at this concrete wall, but the legend gives {c['tag']} as a {leg} inch {c.get('legend_kind') or 'framed'} wall "
+            f"and this wall is {c['measured_in']:g} inch concrete: type not chosen, ask the architect")
 
 
 def norm_tag_text(text: str) -> str:

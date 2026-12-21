@@ -82,6 +82,22 @@ class FurringAndTheConcreteUnderItAreTwoLinesAndNoTotalAddsThem(unittest.TestCas
         self.assertNotIn(100.0, rows_.values())
 
 
+class TheDrawingsThatDisagreeAreListedOncePerBuilding(unittest.TestCase):
+    def test_one_entry_for_many_walls_and_sheets(self):
+        rs = []
+        for i, (pg, sh, ti) in enumerate([(1, "A-102.00", "PROPOSED 2ND FLOOR PLAN"), (2, "A-103.00", "PROPOSED 3RD FLOOR PLAN")]):
+            for k in range(2):
+                r = row(10 * i + k, pg, sh, ti, None, 16.0, thick=10.0, status="untyped")
+                r["payload"]["wall_kind"] = "concrete"
+                r["payload"]["tag_conflict"] = {"tag": "W1", "legend_in": [12.0], "legend_kind": "framed", "measured_in": 10.0}
+                rs.append(r)
+        t = TX.build([], wall_rows=rs, sources={})
+        got = [l for l in t.trades.refused if l.item.startswith("Drawings disagree")]
+        self.assertEqual(len(got), 1)
+        self.assertIn("tag W1 points at concrete walls, but the legend gives W1 as a 12 inch framed wall and these walls are 10 inch concrete "
+                      "(4 walls, 64.0 LF on A-102.00, A-103.00): type not chosen, ask the architect", got[0].reason)
+
+
 class ASliverIsNeverALine(unittest.TestCase):
     def test_a_painted_piece_under_2_5_inches_is_shown_in_the_detail_not_as_a_line_to_order_from(self):
         rs = rows() + [row(9, 1, "A-101.00", "PROPOSED 1ST FLOOR PLAN", "P2", 7.0, thick=2.0),
