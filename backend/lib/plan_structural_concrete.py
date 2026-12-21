@@ -1,0 +1,913 @@
+"""Cast-in-place concrete structure, read from a framing plan that has NO layer names.
+
+plan_structural reads the cold-formed-steel framing of a layered set. A concrete
+building's framing plan is a different drawing: the columns, the shear walls, the
+beams and the slab openings are plain strokes on a sheet whose PDF carries no layer
+names at all, over an architectural underlay in light grey. This module reads that
+drawing from its geometry alone. Nothing here looks at a layer name or a colour
+number: a stroke is "ink" when it is dark, "underlay" when it is light, and a
+shape is concrete when its OWN drawing says so.
+
+── WHAT THE PLAN DRAWS (Baily, 852 E 176th St, ST S-200..S-206; measured) ────
+
+  column      a closed rectangle (or a skewed one: a few degrees off the sheet
+              axes along a skewed facade) in the heavy outline pen, with the
+              concrete speckle (tiny triangles, hairline pen) inside. 12x24 and
+              12x30 in. A column that stops under this slab is drawn dashed with
+              a diagonal hatch: `drawn_as` "below".
+  wall        a closed rectilinear outline in the same pen, speckled, often one
+              outline around a whole core (a U or a ring: three or four walls
+              drawn as ONE closed path). Split into its limbs here, one row each.
+  beam        a dashed rectangle (dashes are filled slivers, not pen dashes), its
+              ends hatched where it bears on what is below.
+  opening     a closed rectangle in the light pen crossed by both diagonals
+              (STAIR OPNG., ELEV OPNG., OPNG.).
+  rebar       heavy lines running across and through members. NEVER a member:
+              only a CLOSED outline with concrete texture inside is read.
+  text        stroke lettering, not text. The marks (SW-1A, CB-7, the column
+              bubble numbers) are therefore NOT READ: `tag` is None and the
+              attrs say why. A tag is never guessed.
+
+── WHAT IS NEVER GUESSED ─────────────────────────────────────────────────────
+
+  A member is stored only when its OWN outline closes and its OWN texture is
+  there. A closed outline without texture, a rectangle that is neither column
+  nor wall by its measured size, a polygon that is not rectilinear in any one
+  rotation: left out and COUNTED in `skipped` with the reason, never silently.
+
+Pure: a PlanPage in, rows out. No database, no network.
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+#: a stroke/fill is ink when its mean channel is at most this (0-255)
+DARK_MAX = 90.0
+#: ... underlay when it is between these (light grey; white is a mask, not ink)
+UNDERLAY_MIN, UNDERLAY_MAX = 200.0, 250.0
+#: outline pen: a member's outline is at least this wide (pt); hairline detail is not an outline
+OUTLINE_MIN_PT = 0.5
+#: concrete speckle: a hairline piece no larger than this (pt) - measured 0.1-1.7pt
+SPECKLE_MAX_PT = 3.0
+SPECKLE_PEN_MAX = 0.2
+#: a closed outline needs this many speckle pieces inside to be concrete (a 12x24 in column
+#: holds 6-40; a note box and a dimension box hold none)
+SPECKLE_MIN = 3
+#: a hatch stroke: hairline, mid grey
+HATCH_LUM = (100.0, 200.0)
+HATCH_MIN = 3
+#: corners meet within this (pt); an edge is straight within this
+CLOSE_PT = 0.5
+STRAIGHT_PT = 0.15
+#: edges are square to each other within this many degrees
+SQUARE_DEG = 1.2
+#: a member smaller than this in either side (real inches) is not a member
+MIN_SIDE_IN = 4.0
+#: COLUMN: both sides at most this many real inches and the long side at most this
+#: many times the short (measured: columns 12x24, 12x30 = 2.0 and 2.5; walls start at 12.9)
+COLUMN_MAX_IN = 48.0
+COLUMN_ASPECT_MAX = 4.0
+#: WALL: the long side at least this many times the thickness, thickness at most this
+WALL_ASPECT_MIN = 4.0
+WALL_THICK_MAX_IN = 30.0
+#: an opening's diagonals are drawn over at least this share of their length (a label sits on
+#: the middle of each one)
+DIAG_COVER_MIN = 0.4
+DIAG_ON_PT = 0.8
+
+_SCALE = re.compile(r"^(\d+)(?:/(\d+))?\"$")
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# scale
+# ══════════════════════════════════════════════════════════════════════════
+
+def sheet_pt_per_in(page) -> Optional[float]:
+    """Page points per REAL inch, from the scale the sheet prints ('3/16"' '=' "1'-0\\"").
+    None when the sheet prints none or prints two different ones: sizes are then unknown."""
+    words = list(page.directed_words)
+    seen = set()
+    for i, (t, *_r) in enumerate(words):
+        m = _SCALE.match(t)
+        if not m:
+            continue
+        nxt = [w[0] for w in words[i + 1:i + 4]]
+        if "=" not in nxt:
+            continue
+        num, den = int(m.group(1)), int(m.group(2) or 1)
+        if num and den:
+            seen.add(72.0 * (num / den) / 12.0)
+    return seen.pop() if len(seen) == 1 else None
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# geometry
+# ══════════════════════════════════════════════════════════════════════════
+
+def _lum(c) -> float:
+    return float(sum(c[:3]) / 3.0) if c else 255.0
+
+
+def _loop(d: dict) -> Optional[List[Tuple[float, float]]]:
+    """The vertices of a path that is ONE closed run of straight segments, else None."""
+    items = d["items"]
+    if len(items) < 3 or any(it[0] != "l" for it in items):
+        return None
+    pts = [tuple(items[0][1])]
+    for it in items:
+        if math.dist(it[1], pts[-1]) > CLOSE_PT:
+            return None
+        pts.append(tuple(it[2]))
+    if math.dist(pts[0], pts[-1]) > CLOSE_PT:
+        return None
+    return pts[:-1]
+
+
+def simplify(pts: Sequence[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    """Drop repeated vertices and vertices that lie on the line between their neighbours."""
+    out = [tuple(p) for p in pts]
+    changed = True
+    while changed and len(out) > 3:
+        changed = False
+        for i in range(len(out)):
+            a, b, c = out[i - 1], out[i], out[(i + 1) % len(out)]
+            if math.dist(a, b) < CLOSE_PT:
+                del out[i]
+                changed = True
+                break
+            ac = math.dist(a, c)
+            if ac > 1e-9 and abs((c[0] - a[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (c[1] - a[1])) / ac <= STRAIGHT_PT:
+                del out[i]
+                changed = True
+                break
+    return out
+
+
+def area(pts) -> float:
+    a = 0.0
+    for i in range(len(pts)):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % len(pts)]
+        a += x1 * y2 - x2 * y1
+    return abs(a) / 2.0
+
+
+def rect_angle(pts) -> Optional[float]:
+    """The one angle (deg, 0-90) every edge of a rectilinear polygon lies at or square to; None
+    when the polygon is not rectilinear in any single rotation."""
+    n = len(pts)
+    if n < 4 or n % 2:
+        return None
+    edges = [(pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1]) for i in range(n)]
+    lens = [math.hypot(*e) for e in edges]
+    k = max(range(n), key=lambda i: lens[i])
+    th = math.degrees(math.atan2(edges[k][1], edges[k][0])) % 90.0
+    for e, L in zip(edges, lens):
+        if L < CLOSE_PT:
+            continue
+        d = (math.degrees(math.atan2(e[1], e[0])) - th) % 90.0
+        if min(d, 90.0 - d) > SQUARE_DEG:
+            return None
+    return th
+
+
+def _rot(pts, th_deg, inv=False):
+    c, s = math.cos(math.radians(th_deg)), math.sin(math.radians(th_deg))
+    if inv:
+        s = -s
+    return [(x * c + y * s, -x * s + y * c) for x, y in pts]
+
+
+def inside(poly: Sequence[Tuple[float, float]], pts: np.ndarray) -> np.ndarray:
+    """Even-odd point-in-polygon for an (n, 2) array."""
+    if not len(pts):
+        return np.zeros(0, dtype=bool)
+    x, y = pts[:, 0], pts[:, 1]
+    res = np.zeros(len(pts), dtype=bool)
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        if y1 == y2:
+            continue
+        cond = ((y1 > y) != (y2 > y)) & (x < (x2 - x1) * (y - y1) / (y2 - y1) + x1)
+        res ^= cond
+    return res
+
+
+def split_rectilinear(pts, th_deg, tol: float = 0.6) -> List[Tuple[float, float, float, float]]:
+    """A rectilinear polygon as non-overlapping rectangles in the frame rotated by th, longest
+    first: the limbs of a U, an L or a ring. (x0, y0, x1, y1) in the ROTATED frame."""
+    r = _rot(pts, th_deg)
+    def uniq(vs):
+        vs = sorted(vs)
+        out = [vs[0]]
+        for v in vs[1:]:
+            if v - out[-1] > tol:
+                out.append(v)
+        return out
+    xs, ys = uniq([p[0] for p in r]), uniq([p[1] for p in r])
+    nx, ny = len(xs) - 1, len(ys) - 1
+    if nx < 1 or ny < 1 or nx * ny > 400:
+        return []
+    cells = np.zeros((nx, ny), dtype=bool)
+    for i in range(nx):
+        cx = np.array([[(xs[i] + xs[i + 1]) / 2, (ys[j] + ys[j + 1]) / 2] for j in range(ny)])
+        cells[i] = inside(r, cx)
+    out = []
+    while cells.any():
+        best = None
+        for i0 in range(nx):
+            for j0 in range(ny):
+                if not cells[i0, j0]:
+                    continue
+                for i1 in range(i0, nx):
+                    for j1 in range(j0, ny):
+                        if not cells[i0:i1 + 1, j0:j1 + 1].all():
+                            break
+                        w, h = xs[i1 + 1] - xs[i0], ys[j1 + 1] - ys[j0]
+                        key = (max(w, h), w * h)
+                        if best is None or key > best[0]:
+                            best = (key, i0, j0, i1, j1)
+        _k, i0, j0, i1, j1 = best
+        cells[i0:i1 + 1, j0:j1 + 1] = False
+        out.append((xs[i0], ys[j0], xs[i1 + 1], ys[j1 + 1]))
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# the page's ink, once
+# ══════════════════════════════════════════════════════════════════════════
+
+def _ink(page) -> Dict[str, Any]:
+    """Everything the readers below ask of the drawing, gathered in one pass."""
+    outlines, speckle, hatch, segs = [], [], [], []
+    for d in page.drawings:
+        col = d.get("colour")
+        lum = _lum(col)
+        w = d.get("width")
+        filled = d.get("filled")
+        items = d["items"]
+        x0, y0, x1, y1 = d["rect"]
+        if lum <= DARK_MAX and w and not filled:
+            if w <= SPECKLE_PEN_MAX and max(x1 - x0, y1 - y0) <= SPECKLE_MAX_PT:
+                speckle.append(((x0 + x1) / 2, (y0 + y1) / 2))
+            elif w >= OUTLINE_MIN_PT:
+                lp = _loop(d)
+                if lp is not None:
+                    outlines.append((simplify(lp), w, d["rect"]))
+            for it in items:
+                if it[0] == "l" and (w >= 0.3 or math.dist(it[1], it[2]) >= 3.0):
+                    segs.append((it[1][0], it[1][1], it[2][0], it[2][1]))
+        elif HATCH_LUM[0] <= lum <= HATCH_LUM[1] and w and w <= SPECKLE_PEN_MAX and not filled:
+            for it in items:
+                if it[0] == "l" and math.dist(it[1], it[2]) >= 2.0:
+                    hatch.append((it[1][0], it[1][1], it[2][0], it[2][1]))
+    return {"outlines": outlines, "speckle": np.array(speckle, dtype=float).reshape(-1, 2),
+            "hatch": np.array(hatch, dtype=float).reshape(-1, 4),
+            "segs": np.array(segs, dtype=float).reshape(-1, 4)}
+
+
+def _count_inside(poly, arr: np.ndarray, mids: bool = False) -> int:
+    if not len(arr):
+        return 0
+    xs, ys = (arr[:, 0], arr[:, 1]) if not mids else ((arr[:, 0] + arr[:, 2]) / 2, (arr[:, 1] + arr[:, 3]) / 2)
+    lo = np.min(poly, axis=0)
+    hi = np.max(poly, axis=0)
+    sel = (xs >= lo[0]) & (xs <= hi[0]) & (ys >= lo[1]) & (ys <= hi[1])
+    if not sel.any():
+        return 0
+    p = np.stack([xs[sel], ys[sel]], 1)
+    return int(inside(poly, p).sum())
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# members
+# ══════════════════════════════════════════════════════════════════════════
+
+TAG_WHY = ("printed as stroke lettering (the sheet has no text layer for it): not read, "
+           "never guessed")
+
+
+def _sides(rect_rot) -> Tuple[float, float]:
+    x0, y0, x1, y1 = rect_rot
+    return x1 - x0, y1 - y0
+
+
+def _member_row(kind: str, poly, th: float, ppi: Optional[float], *, speckle: int, hatch: int,
+                width: float, drawn_as: str = "at_level", extra: Optional[dict] = None) -> dict:
+    xs = _rot(poly, th)
+    a, b = _sides((min(p[0] for p in xs), min(p[1] for p in xs), max(p[0] for p in xs), max(p[1] for p in xs)))
+    L, T = max(a, b), min(a, b)
+    inch = (lambda v: round(v / ppi, 1)) if ppi else (lambda v: None)
+    attrs = {"material": "concrete", "drawn_as": drawn_as, "length_in": inch(L), "thickness_in": inch(T),
+             "skew_deg": round(th if th <= 45 else th - 90, 2), "tag_reason": TAG_WHY}
+    if kind == "column":
+        attrs.update(size_in=f"{inch(T):g}x{inch(L):g}" if ppi else None)
+    if extra:
+        attrs.update(extra)
+    return {"element": kind, "polygon": [[round(x, 2), round(y, 2)] for x, y in poly], "tag": None,
+            "attrs": attrs,
+            "evidence": {"layer": None, "speckle_pieces": speckle, "hatch_strokes": hatch,
+                         "outline_pen_pt": width}}
+
+
+def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
+    """Columns and shear walls drawn solid at this level, from closed textured outlines.
+    {"elements": [...], "skipped": [{"what", "why", "at"}]}."""
+    ink = ink or _ink(page)
+    ppi = sheet_pt_per_in(page)
+    els: List[dict] = []
+    skipped: List[dict] = []
+    seen = {}
+    for poly, w, rect in ink["outlines"]:
+        n = len(poly)
+        if n < 4 or n > 24:
+            continue
+        sp = _count_inside(poly, ink["speckle"])
+        if sp < SPECKLE_MIN:
+            continue                       # no concrete texture inside: a box, a symbol, a note
+        th = rect_angle(poly)
+        cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+        if th is None:
+            skipped.append({"what": "concrete outline", "why": "not rectilinear in any one rotation",
+                            "at": [round(cx, 1), round(cy, 1)]})
+            continue
+        if ppi is None:
+            skipped.append({"what": "concrete outline", "why": "the sheet prints no single scale: sizes unknown",
+                            "at": [round(cx, 1), round(cy, 1)]})
+            continue
+        key = (round(cx), round(cy), round(rect[2] - rect[0]), round(rect[3] - rect[1]))
+        if key in seen:
+            seen[key]["evidence"]["outline_pens_pt"] = sorted({w, *seen[key]["evidence"].get("outline_pens_pt", [])})
+            continue
+        hatch = _count_inside(poly, ink["hatch"], mids=True)
+        parts = [poly] if n == 4 else None
+        if parts is None:
+            rects = split_rectilinear(poly, th)
+            if not rects:
+                skipped.append({"what": "concrete outline", "why": "could not be split into rectangles",
+                                "at": [round(cx, 1), round(cy, 1)]})
+                continue
+            parts = [_rot([(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])], th, inv=True) for r in rects]
+            bw = [max(_sides((r[0], r[1], r[2], r[3]))) for r in rects]
+        group = f"{round(cx)}:{round(cy)}"
+        made = []
+        for i, pp in enumerate(parts):
+            rr = _rot(pp, th)
+            a, b = _sides((min(p[0] for p in rr), min(p[1] for p in rr), max(p[0] for p in rr), max(p[1] for p in rr)))
+            L, T = max(a, b) / ppi, min(a, b) / ppi
+            if T < MIN_SIDE_IN:
+                skipped.append({"what": "concrete outline part", "why": f"thinner than {MIN_SIDE_IN:g} in",
+                                "at": [round(cx, 1), round(cy, 1)]})
+                continue
+            if L <= COLUMN_MAX_IN and L / T <= COLUMN_ASPECT_MAX and len(parts) == 1:
+                kind = "column"
+            elif L / T >= WALL_ASPECT_MIN and T <= WALL_THICK_MAX_IN:
+                kind = "shear_wall"
+            elif len(parts) > 1 and L <= COLUMN_MAX_IN and L / T <= COLUMN_ASPECT_MAX:
+                kind = "column"
+            else:
+                skipped.append({"what": "concrete outline", "why": f"{T:.0f}x{L:.0f} in is neither a column "
+                                f"(sides <= {COLUMN_MAX_IN:g} in, aspect <= {COLUMN_ASPECT_MAX:g}) nor a wall "
+                                f"(aspect >= {WALL_ASPECT_MIN:g}, thickness <= {WALL_THICK_MAX_IN:g} in)",
+                                "at": [round(cx, 1), round(cy, 1)]})
+                continue
+            extra = {"system": "concrete_wall"} if kind == "shear_wall" else {"system": "concrete_column"}
+            if len(parts) > 1:
+                extra.update(outline_group=group, outline_part=i + 1, outline_parts=len(parts))
+            row = _member_row(kind, pp, th, ppi, speckle=sp, hatch=hatch, width=w, extra=extra)
+            made.append(row)
+        for r in made:
+            els.append(r)
+        if made and len(parts) == 1:
+            seen[key] = made[0]
+    return {"elements": els, "skipped": skipped, "ppi": ppi}
+
+
+def read_openings(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) -> Dict[str, Any]:
+    """Slab openings: a closed rectangle in the plain pen with BOTH diagonals drawn across it."""
+    ink = ink or _ink(page)
+    ppi = sheet_pt_per_in(page)
+    segs = ink["segs"]
+    out, skipped = [], []
+    if not len(segs):
+        return {"elements": out, "skipped": skipped}
+    have = {tuple(round(v) for v in _bbox_of(e["polygon"])) for e in taken}
+    seen = set()
+    for poly, w, rect in ink["outlines"]:
+        if len(poly) != 4:
+            continue
+        th = rect_angle(poly)
+        if th is None:
+            continue
+        bb = tuple(round(v) for v in rect)
+        if bb in have or bb in seen:
+            continue
+        # the diagonals: corner to opposite corner
+        cov = []
+        for a, b in ((poly[0], poly[2]), (poly[1], poly[3])):
+            cov.append(_cover(segs, a, b))
+        if min(cov) < DIAG_COVER_MIN:
+            continue
+        seen.add(bb)
+        if ppi is None:
+            skipped.append({"what": "opening", "why": "the sheet prints no single scale: sizes unknown",
+                            "at": [round((rect[0] + rect[2]) / 2, 1), round((rect[1] + rect[3]) / 2, 1)]})
+            continue
+        rr = _rot(poly, th)
+        a, b = _sides((min(p[0] for p in rr), min(p[1] for p in rr), max(p[0] for p in rr), max(p[1] for p in rr)))
+        if min(a, b) / ppi < MIN_SIDE_IN:
+            continue
+        row = _member_row("slab_opening", poly, th, ppi, speckle=0, hatch=0, width=w,
+                           extra={"system": "slab_opening", "diagonal_cover": [round(c, 2) for c in cov]})
+        row["attrs"]["opening_kind"] = None
+        out.append(row)
+    return {"elements": out, "skipped": skipped}
+
+
+def _bbox_of(poly):
+    xs = [p[0] for p in poly]
+    ys = [p[1] for p in poly]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _cover(segs: np.ndarray, a, b, n: int = 40) -> float:
+    """The share of the line a-b lying within DIAG_ON_PT of a drawn stroke that runs along it
+    (the stroke's direction within 8 degrees of the line's, so a side of the box never counts)."""
+    ax, ay = a
+    bx, by = b
+    L = math.hypot(bx - ax, by - ay)
+    if L < 1e-6:
+        return 0.0
+    ux, uy = (bx - ax) / L, (by - ay) / L
+    lo = np.array([min(ax, bx) - 1.5, min(ay, by) - 1.5])
+    hi = np.array([max(ax, bx) + 1.5, max(ay, by) + 1.5])
+    m = ((segs[:, [0, 2]].min(1) >= lo[0]) & (segs[:, [0, 2]].max(1) <= hi[0])
+         & (segs[:, [1, 3]].min(1) >= lo[1]) & (segs[:, [1, 3]].max(1) <= hi[1]))
+    s = segs[m]
+    if not len(s):
+        return 0.0
+    dx, dy = s[:, 2] - s[:, 0], s[:, 3] - s[:, 1]
+    ln = np.hypot(dx, dy)
+    ok = ln > 1e-6
+    cosang = np.abs((dx * ux + dy * uy) / np.where(ok, ln, 1))
+    s = s[ok & (cosang >= math.cos(math.radians(8)))]
+    if not len(s):
+        return 0.0
+    hit = 0
+    for t in np.linspace(0.02, 0.98, n):
+        px, py = ax + t * (bx - ax), ay + t * (by - ay)
+        sx, sy = s[:, 2] - s[:, 0], s[:, 3] - s[:, 1]
+        l2 = np.maximum(sx * sx + sy * sy, 1e-9)
+        u = np.clip(((px - s[:, 0]) * sx + (py - s[:, 1]) * sy) / l2, 0, 1)
+        d = np.hypot(px - (s[:, 0] + u * sx), py - (s[:, 1] + u * sy))
+        if (d <= DIAG_ON_PT).any():
+            hit += 1
+    return hit / n
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# dashed rectangles: beams, and members that stop under this slab
+# ══════════════════════════════════════════════════════════════════════════
+
+#: a dash is a filled sliver this thin (pt) and between these lengths (pt)
+DASH_THICK_MAX_PT = 3.2
+DASH_LEN_PT = (2.5, 40.0)
+#: pieces of one dashed line are at most this far apart (pt); measured period 10pt, dash 7pt
+DASH_GAP_PT = 6.0
+#: ... or this many times the longer of the two dashes (a long-dash line: 14pt dash, 10pt gap)
+DASH_GAP_RATIO = 1.25
+#: a dashed side must hold at least this many dashes
+DASH_MIN_PIECES = 2
+#: the two long sides of a dashed box are this far apart (real inches)
+BOX_WIDTH_IN = (MIN_SIDE_IN, 60.0)
+#: a closing side lies within this of a long side's end (pt) and spans at least this share
+CLOSE_END_PT = 3.0
+CLOSE_SPAN = 0.6
+#: an open dashed pair is only worth reporting when it runs at least this far (real inches)
+OPEN_PAIR_MIN_IN = 48.0
+#: an open pair BEARS on a member when both its lines end within this of one edge of it (pt) and
+#: its spacing is that edge's length within this share
+BEARS_ON_PT = 2.5
+BEARS_ON_SPAN = 0.15
+#: a beam is at least this many times as long as it is wide; a shorter dashed box is a column below
+BEAM_ASPECT_MIN = 2.5
+
+
+def _dash_pieces(page) -> np.ndarray:
+    """(n, 5): centre x, y, direction angle (deg, 0-180), length, thickness for every dark
+    filled sliver that is a dash (four corners, thin, short)."""
+    out = []
+    for d in page.drawings:
+        if not d.get("filled") or _lum(d.get("colour")) > DARK_MAX:
+            continue
+        x0, y0, x1, y1 = d["rect"]
+        if max(x1 - x0, y1 - y0) > DASH_LEN_PT[1] + 1:
+            continue
+        pts = {}
+        for it in d["items"]:
+            if it[0] != "l":
+                pts = None
+                break
+            for p in (it[1], it[2]):
+                pts[(round(p[0], 1), round(p[1], 1))] = p
+        if not pts or len(pts) != 4:
+            continue
+        P = np.array(list(pts.values()), dtype=float)
+        c = P.mean(0)
+        _u, _s, vt = np.linalg.svd(P - c)
+        ax = vt[0]
+        ln = float(np.ptp((P - c) @ ax))
+        th = float(np.ptp((P - c) @ np.array([-ax[1], ax[0]])))
+        if th > DASH_THICK_MAX_PT or not (DASH_LEN_PT[0] <= ln <= DASH_LEN_PT[1]) or ln < 1.5 * th:
+            continue
+        out.append((c[0], c[1], math.degrees(math.atan2(ax[1], ax[0])) % 180.0, ln, th))
+    return np.array(out, dtype=float).reshape(-1, 5)
+
+
+def _chains(pieces: np.ndarray) -> List[dict]:
+    """Collinear dashes joined into dashed lines: {"theta", "a", "b", "n"} (end points, page pt)."""
+    chains: List[dict] = []
+    if not len(pieces):
+        return chains
+    order = list(np.argsort(pieces[:, 2]))
+    groups: List[List[int]] = []
+    for i in order:
+        if groups and pieces[i, 2] - pieces[groups[-1][-1], 2] <= 0.8:
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    if len(groups) > 1 and pieces[groups[0][0], 2] + 180.0 - pieces[groups[-1][-1], 2] <= 0.8:
+        groups[0] = groups[-1] + groups[0]
+        groups.pop()
+    for g in groups:
+        sub = pieces[g]
+        th = float(np.degrees(np.angle(np.exp(2j * np.radians(sub[:, 2])).mean())) / 2.0) % 180.0
+        u = np.array([math.cos(math.radians(th)), math.sin(math.radians(th))])
+        nrm = np.array([-u[1], u[0]])
+        s = sub[:, :2] @ u
+        t = sub[:, :2] @ nrm
+        lines: List[List[int]] = []
+        for i in np.argsort(t):
+            if lines and t[i] - t[lines[-1][-1]] <= 0.9:
+                lines[-1].append(i)
+            else:
+                lines.append([i])
+        for ln in lines:
+            ln = sorted(ln, key=lambda i: s[i])
+            runs, cur = [], [ln[0]]
+            for i in ln[1:]:
+                gap = (s[i] - sub[i, 3] / 2) - (s[cur[-1]] + sub[cur[-1], 3] / 2)
+                if gap <= max(DASH_GAP_PT, DASH_GAP_RATIO * max(sub[i, 3], sub[cur[-1], 3])):
+                    cur.append(i)
+                else:
+                    runs.append(cur)
+                    cur = [i]
+            runs.append(cur)
+            for r in runs:
+                if len(r) < DASH_MIN_PIECES:
+                    continue
+                tm = float(np.mean([t[i] for i in r]))
+                s0 = float(min(s[i] - sub[i, 3] / 2 for i in r))
+                s1 = float(max(s[i] + sub[i, 3] / 2 for i in r))
+                chains.append({"theta": th, "a": s0 * u + tm * nrm, "b": s1 * u + tm * nrm, "n": len(r)})
+    return chains
+
+
+def dashed_rectangles(page, ppi: float) -> List[dict]:
+    """Closed dashed rectangles: two parallel dashed long sides W apart, each end shut by a dashed
+    side across (any rotation: a skewed facade skews what runs along it).
+    ([{"poly", "theta", "L_pt", "W_pt"}], open pairs): two parallel dashed lines a box width apart
+    whose ends are not drawn."""
+    ch = _chains(_dash_pieces(page))
+    out = []
+    open_pairs = []
+    used = set()
+    for i, a in enumerate(ch):
+        th = a["theta"]
+        u = np.array([math.cos(math.radians(th)), math.sin(math.radians(th))])
+        nrm = np.array([-u[1], u[0]])
+        a_s = sorted((a["a"] @ u, a["b"] @ u))
+        a_t = float(a["a"] @ nrm)
+        for j, b in enumerate(ch):
+            if j <= i or abs(((a["theta"] - b["theta"]) + 90.0) % 180.0 - 90.0) > 1.0:
+                continue
+            b_s = sorted((b["a"] @ u, b["b"] @ u))
+            b_t = float(b["a"] @ nrm)
+            w = abs(b_t - a_t)
+            if not (BOX_WIDTH_IN[0] * ppi <= w <= BOX_WIDTH_IN[1] * ppi):
+                continue
+            lo_ov, hi_ov = max(a_s[0], b_s[0]), min(a_s[1], b_s[1])
+            if hi_ov - lo_ov < 0.6 * min(a_s[1] - a_s[0], b_s[1] - b_s[0]):
+                continue
+            left, right = min(a_s[0], b_s[0]), max(a_s[1], b_s[1])
+            t_lo, t_hi = sorted((a_t, b_t))
+            ok = {left: False, right: False}
+            for k, c in enumerate(ch):
+                if k in (i, j) or abs(((c["theta"] - th) % 180.0) - 90.0) > 1.0:
+                    continue
+                ca, cb = float(c["a"] @ u), float(c["b"] @ u)
+                if abs(ca - cb) > CLOSE_END_PT:
+                    continue                      # not across
+                pos = (ca + cb) / 2
+                tt = sorted((float(c["a"] @ nrm), float(c["b"] @ nrm)))
+                if min(tt[1], t_hi + 1.0) - max(tt[0], t_lo - 1.0) < CLOSE_SPAN * (t_hi - t_lo):
+                    continue
+                for e in ok:
+                    if abs(pos - e) <= CLOSE_END_PT:
+                        ok[e] = True
+            if not all(ok.values()):
+                if hi_ov - lo_ov >= OPEN_PAIR_MIN_IN * ppi:
+                    open_pairs.append({"theta": th % 90.0, "s0": lo_ov, "s1": hi_ov, "t_lo": t_lo, "t_hi": t_hi,
+                                       "u": u, "n": nrm})
+                continue
+            used.add((i, j))
+            corners = [left * u + t_lo * nrm, right * u + t_lo * nrm, right * u + t_hi * nrm, left * u + t_hi * nrm]
+            out.append({"poly": [tuple(map(float, p)) for p in corners], "theta": th % 90.0,
+                        "L_pt": float(right - left), "W_pt": float(t_hi - t_lo)})
+    uniq = []
+    for r in out:
+        c = np.mean(r["poly"], axis=0)
+        if any(np.hypot(*(np.mean(q["poly"], axis=0) - c)) < 2.0 and abs(q["L_pt"] - r["L_pt"]) < 3 for q in uniq):
+            continue
+        uniq.append(r)
+    return uniq, open_pairs
+
+
+def _beam_row(poly, th, ppi, hatch, L, W, short_) -> dict:
+    row = _member_row("beam", poly, th, ppi, speckle=0, hatch=hatch, width=0.0,
+                      extra={"system": "concrete_beam", "line_style": "dashed", "size": None,
+                             "size_from": None, "width_in": round(short_, 1),
+                             "orient": "h" if abs(th) < 45 and L >= W else "v"})
+    return row
+
+
+def _open_pair_poly(o):
+    u, n = o["u"], o["n"]
+    return [tuple(map(float, p)) for p in (o["s0"] * u + o["t_lo"] * n, o["s1"] * u + o["t_lo"] * n,
+                                            o["s1"] * u + o["t_hi"] * n, o["s0"] * u + o["t_hi"] * n)]
+
+
+def _bearing_member(o, taken) -> Optional[str]:
+    """Does an end of this open pair lie on one edge of a member already read? Both lines must end
+    on that edge and the lines' spacing must be the edge's length."""
+    u, n = o["u"], o["n"]
+    for e in taken:
+        poly = e["polygon"]
+        for k in range(len(poly)):
+            a, b = np.array(poly[k], float), np.array(poly[(k + 1) % len(poly)], float)
+            edge = float(np.linalg.norm(b - a))
+            if edge < 1e-6 or abs(edge - (o["t_hi"] - o["t_lo"])) > BEARS_ON_SPAN * edge:
+                continue
+            for s_end in (o["s0"], o["s1"]):
+                p1, p2 = s_end * u + o["t_lo"] * n, s_end * u + o["t_hi"] * n
+                if (_pt_seg(p1, a, b) <= BEARS_ON_PT and _pt_seg(p2, a, b) <= BEARS_ON_PT
+                        and _pt_seg(a, p1, p2) <= BEARS_ON_PT and _pt_seg(b, p1, p2) <= BEARS_ON_PT):
+                    return e["element"]
+    return None
+
+
+def _pt_seg(p, a, b) -> float:
+    ab = b - a
+    t = float(np.clip(((p - a) @ ab) / max(float(ab @ ab), 1e-9), 0.0, 1.0))
+    return float(np.linalg.norm(p - (a + t * ab)))
+
+
+def read_dashed(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) -> Dict[str, Any]:
+    """Dashed rectangles as beams (long) or members that stop under this slab (short, hatched)."""
+    ink = ink or _ink(page)
+    ppi = sheet_pt_per_in(page)
+    if ppi is None:
+        return {"elements": [], "skipped": [{"what": "dashed rectangles", "why":
+                "the sheet prints no single scale: sizes unknown", "at": None}]}
+    els, skipped = [], []
+    rects, opens = dashed_rectangles(page, ppi)
+    for r in rects:
+        poly = r["poly"]
+        L, W = r["L_pt"] / ppi, r["W_pt"] / ppi
+        long_, short_ = max(L, W), min(L, W)
+        hatch = _count_inside(poly, ink["hatch"], mids=True)
+        cx, cy = np.mean(poly, axis=0)
+        th = r["theta"]
+        if long_ / short_ >= BEAM_ASPECT_MIN and long_ > COLUMN_MAX_IN:
+            els.append(_beam_row(poly, th, ppi, hatch, L, W, short_))
+        elif long_ <= COLUMN_MAX_IN and long_ / short_ <= COLUMN_ASPECT_MAX and hatch >= HATCH_MIN:
+            els.append(_member_row("column", poly, th, ppi, speckle=0, hatch=hatch, width=0.0,
+                                   drawn_as="below", extra={"system": "concrete_column", "line_style": "dashed"}))
+        else:
+            skipped.append({"what": "dashed rectangle", "why": f"{short_:.0f}x{long_:.0f} in with {hatch} hatch strokes "
+                            "is neither a beam nor a hatched column below", "at": [round(float(cx), 1), round(float(cy), 1)]})
+    # open pairs: a beam only when it BEARS on a member read solid (both lines start on one edge)
+    seen_open = []
+    for o in opens:
+        poly, side = _open_pair_poly(o), None
+        cx, cy = np.mean(poly, axis=0)
+        if any(math.dist((cx, cy), q) < 3.0 for q in seen_open):
+            continue
+        seen_open.append((float(cx), float(cy)))
+        host = _bearing_member(o, taken)
+        W = (o["t_hi"] - o["t_lo"]) / ppi
+        L = (o["s1"] - o["s0"]) / ppi
+        if host is not None and L / W >= BEAM_ASPECT_MIN:
+            row = _beam_row(poly, o["theta"], ppi, 0, L, W, W)
+            row["attrs"]["end_open"] = True
+            row["attrs"]["bears_on"] = host
+            els.append(row)
+        else:
+            skipped.append({"what": "open dashed pair", "why": f"two dashed lines {W:.0f} in apart over {L:.0f} in, "
+                            "no end drawn and no member for them to start on", "at": [round(float(cx), 1), round(float(cy), 1)]})
+    return {"elements": els, "skipped": skipped}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# members that stop under this slab: a hatched box with a dashed hairline outline
+# ══════════════════════════════════════════════════════════════════════════
+
+#: hatch strokes of one box are linked when their midpoints are within this many times the
+#: median nearest-neighbour distance (measured: 5.1pt spacing across the hatch)
+HATCH_LINK = 1.8
+#: a dashed outline covers at least this share of the box's perimeter
+OUTLINE_COVER_MIN = 0.5
+OUTLINE_ON_PT = 0.4
+#: ... and EVERY side of it at least this much (a hatched strip with one solid edge is not a box)
+OUTLINE_SIDE_MIN = 0.3
+
+
+def _min_area_rect(P: np.ndarray):
+    best = None
+    for th in np.arange(0.0, 90.0, 0.25):
+        c, s = math.cos(math.radians(th)), math.sin(math.radians(th))
+        x = P[:, 0] * c + P[:, 1] * s
+        y = -P[:, 0] * s + P[:, 1] * c
+        a = (x.max() - x.min()) * (y.max() - y.min())
+        if best is None or a < best[0] - 1e-9:
+            best = (a, th, x.min(), y.min(), x.max(), y.max())
+    _a, th, x0, y0, x1, y1 = best
+    poly = _rot([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], th, inv=True)
+    return poly, th
+
+
+def _perimeter_cover(poly, segs: np.ndarray) -> Tuple[float, float]:
+    """(overall share, the worst side's share) of the perimeter within OUTLINE_ON_PT of a stroke."""
+    lo = np.min(poly, axis=0) - 2.0
+    hi = np.max(poly, axis=0) + 2.0
+    m = ((segs[:, [0, 2]].max(1) >= lo[0]) & (segs[:, [0, 2]].min(1) <= hi[0])
+         & (segs[:, [1, 3]].max(1) >= lo[1]) & (segs[:, [1, 3]].min(1) <= hi[1]))
+    s = segs[m]
+    if not len(s):
+        return 0.0, 0.0
+    hit = tot = 0
+    worst = 1.0
+    for i in range(4):
+        h0 = t0 = 0
+        a, b = np.array(poly[i]), np.array(poly[(i + 1) % 4])
+        n = max(int(np.linalg.norm(b - a) / 0.5), 2)
+        for t in np.linspace(0.0, 1.0, n):
+            q = a + t * (b - a)
+            sx, sy = s[:, 2] - s[:, 0], s[:, 3] - s[:, 1]
+            l2 = np.maximum(sx * sx + sy * sy, 1e-9)
+            u = np.clip(((q[0] - s[:, 0]) * sx + (q[1] - s[:, 1]) * sy) / l2, 0, 1)
+            d = np.hypot(q[0] - (s[:, 0] + u * sx), q[1] - (s[:, 1] + u * sy))
+            t0 += 1
+            h0 += bool((d <= OUTLINE_ON_PT).any())
+        tot, hit = tot + t0, hit + h0
+        worst = min(worst, h0 / max(t0, 1))
+    return hit / max(tot, 1), worst
+
+
+def read_below(page, ink: Optional[dict] = None, solid: Sequence[dict] = ()) -> Dict[str, Any]:
+    """Columns and walls that stop under this slab: a box full of diagonal hatch whose outline is
+    a dashed hairline. A box already read solid is not read again."""
+    from scipy.spatial import cKDTree
+    ink = ink or _ink(page)
+    ppi = sheet_pt_per_in(page)
+    H = ink["hatch"]
+    els, skipped = [], []
+    if len(H) < HATCH_MIN:
+        return {"elements": els, "skipped": skipped}
+    if ppi is None:
+        return {"elements": els, "skipped": [{"what": "hatched boxes", "why":
+                "the sheet prints no single scale: sizes unknown", "at": None}]}
+    mid = np.stack([(H[:, 0] + H[:, 2]) / 2, (H[:, 1] + H[:, 3]) / 2], 1)
+    tree = cKDTree(mid)
+    nn = tree.query(mid, k=2)[0][:, 1]
+    link = HATCH_LINK * float(np.median(nn[np.isfinite(nn)]))
+    parent = list(range(len(H)))
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i, j in tree.query_pairs(link):
+        parent[find(i)] = find(j)
+    groups = defaultdict(list)
+    for i in range(len(H)):
+        groups[find(i)].append(i)
+    solid_boxes = [(_bbox_of(e["polygon"]), e["polygon"]) for e in solid]
+    for g in groups.values():
+        if len(g) < HATCH_MIN:
+            continue
+        P = np.vstack([H[g][:, :2], H[g][:, 2:]])
+        poly, th = _min_area_rect(P)
+        cx, cy = np.mean(poly, axis=0)
+        a = math.dist(poly[0], poly[1]) / ppi
+        b = math.dist(poly[1], poly[2]) / ppi
+        L, T = max(a, b), min(a, b)
+        if T < MIN_SIDE_IN:
+            continue
+        if any(sb[0] <= cx <= sb[2] and sb[1] <= cy <= sb[3] for sb, _p in solid_boxes):
+            continue                                   # drawn solid at this level
+        cov, worst = _perimeter_cover(poly, ink["segs"])
+        if cov < OUTLINE_COVER_MIN or worst < OUTLINE_SIDE_MIN:
+            continue                                   # hatched but not outlined on every side: not a member
+        if L <= COLUMN_MAX_IN and L / T <= COLUMN_ASPECT_MAX:
+            kind = "column"
+        elif L / T >= WALL_ASPECT_MIN and T <= WALL_THICK_MAX_IN:
+            kind = "shear_wall"
+        else:
+            skipped.append({"what": "hatched dashed box", "why": f"{T:.0f}x{L:.0f} in is neither a column nor a wall",
+                            "at": [round(float(cx), 1), round(float(cy), 1)]})
+            continue
+        row = _member_row(kind, poly, th, ppi, speckle=0, hatch=len(g), width=0.0, drawn_as="below",
+                          extra={"system": "concrete_wall" if kind == "shear_wall" else "concrete_column",
+                                 "line_style": "dashed", "outline_cover": round(cov, 2)})
+        els.append(row)
+    return {"elements": els, "skipped": skipped}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# registering a layerless structural sheet onto its architectural plan
+# ══════════════════════════════════════════════════════════════════════════
+
+UNDERLAY_BASIS = ("S sheet's architectural underlay (its light ink) registered to the A plan by the "
+                  "shared offset rule: the S sheet's own structure and notes are not the architect's "
+                  "drawing and are left out of the corners")
+#: dark architectural linework stands in for a wall layer when the A plan has none: a stroke at
+#: least this long (pt), sampled every this many pt
+INK_MIN_LEN_PT = 8.0
+INK_STEP_PT = 1.0
+
+
+def underlay_sheet(page) -> Optional[dict]:
+    """The sheet dict plan_sheet.register_offset takes, built from the S sheet's UNDERLAY only
+    (light grey ink): the architectural plan the engineer drew over. Registering the whole sheet
+    to the A plan counts the structure's own rebar, notes and legend as corners that are not on
+    the A plan; measured on Baily S-201/A-102: 337 of 5545 corners (0.06) and a wrong best peak,
+    against 3029 of 3159 (0.96) on the underlay. None when the sheet has no underlay."""
+    from lib import plan_sheet as PS
+    segs = []
+    for d in page.drawings:
+        lum = _lum(d.get("colour"))
+        if d.get("width") and UNDERLAY_MIN <= lum < UNDERLAY_MAX:
+            for it in d["items"]:
+                if it[0] == "l":
+                    segs.append((it[1][0], it[1][1], it[2][0], it[2][1]))
+    if not segs:
+        return None
+    return {"corners": PS.viewport(PS.corners(segs), page.width, PS.display_segments(page), page.height)}
+
+
+def dark_ink_points(page) -> np.ndarray:
+    """Points along the dark architectural linework (strokes at least INK_MIN_LEN_PT long)."""
+    pts = []
+    for d in page.drawings:
+        if not d.get("width") or _lum(d.get("colour")) > DARK_MAX:
+            continue
+        for it in d["items"]:
+            if it[0] != "l":
+                continue
+            (x1, y1), (x2, y2) = it[1], it[2]
+            L = math.hypot(x2 - x1, y2 - y1)
+            if L < INK_MIN_LEN_PT:
+                continue
+            t = np.linspace(0.0, 1.0, max(int(L / INK_STEP_PT), 1) + 1)
+            pts.append(np.stack([x1 + t * (x2 - x1), y1 + t * (y2 - y1)], 1))
+    return np.vstack(pts) if pts else np.zeros((0, 2))
+
+
+def read_concrete(page) -> Dict[str, Any]:
+    """Every concrete element on one framing plan, in ITS display space (the shape
+    plan_structural.read_elements returns)."""
+    ink = _ink(page)
+    mem = read_members(page, ink)
+    opn = read_openings(page, ink, mem["elements"])
+    dsh = read_dashed(page, ink, mem["elements"])
+    # a closed outline that is also an opening is the opening's: not a second, unread member
+    ob = [_bbox_of(e["polygon"]) for e in opn["elements"]]
+    mem["skipped"] = [k for k in mem["skipped"] if not (k.get("at") and any(
+        b[0] - 1 <= k["at"][0] <= b[2] + 1 and b[1] - 1 <= k["at"][1] <= b[3] + 1 for b in ob))]
+    blw = read_below(page, ink, mem["elements"])
+    els = mem["elements"] + opn["elements"] + dsh["elements"] + blw["elements"]
+    return {"elements": els, "unassigned_tags": [],
+            "skipped": mem["skipped"] + opn["skipped"] + dsh["skipped"] + blw["skipped"],
+            "evidence": {"reader": "concrete", "ppi": mem.get("ppi"), "outlines": len(ink["outlines"])}}
+
+
+__all__ = ["underlay_sheet", "dark_ink_points", "UNDERLAY_BASIS", "read_concrete", "read_members", "read_openings", "sheet_pt_per_in", "simplify",
+           "rect_angle", "split_rectilinear"]
