@@ -118,6 +118,25 @@ class SetHealthReadsPagesInWorkers(unittest.TestCase):
         self.addCleanup(setattr, cf, "ProcessPoolExecutor", real)
         self.assertEqual(self._run(2), serial)
 
+    def test_a_stuck_pool_times_out_into_the_serial_loop(self):
+        import concurrent.futures as cf
+        import time
+        from lib import plan_set_health as H
+        serial = self._run(0)
+        self.PP._WORDS.clear()
+        real = cf.ProcessPoolExecutor.submit
+
+        def stuck(pool, fn, *a, **k):
+            return real(pool, time.sleep, 6)           # a worker that never answers
+        cf.ProcessPoolExecutor.submit = stuck
+        self.addCleanup(setattr, cf.ProcessPoolExecutor, "submit", real)
+        old = H._PAGE_TIMEOUT_S
+        H._PAGE_TIMEOUT_S = 1
+        self.addCleanup(setattr, H, "_PAGE_TIMEOUT_S", old)
+        t = time.time()
+        self.assertEqual(self._run(2), serial)
+        self.assertLess(time.time() - t, 5.5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -169,8 +169,9 @@ def _make_pool(workers: int):
     each worker started fresh with only this module's imports (lib.plan_page, pdfplumber, pypdfium2)."""
     import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
-    return ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
-                               max_tasks_per_child=16)
+    # no max_tasks_per_child: on CPython 3.11 a worker that retires can leave the pool waiting for ever
+    # (a measured 49-minute hang on a 110-page set); the pool lives one stage and the words cache is bounded
+    return ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"))
 
 
 def _page_bubble_refs(path: str, page_number: int, cached_words=None, cache_dir=None):
@@ -221,6 +222,8 @@ def _worker_count(n_pages: int) -> int:
 
 
 _MAX_WORKERS = 12
+#: a page read that has not come back in this long means the pool is stuck: the serial loop reads them all
+_PAGE_TIMEOUT_S = 900
 _MIN_PAGES_FOR_WORKERS = 4
 
 
@@ -272,7 +275,7 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
             if f is None:
                 out.append(None)
                 continue
-            stems, fresh = f.result()
+            stems, fresh = f.result(timeout=_PAGE_TIMEOUT_S)
             if fresh is not None:
                 _pp._WORDS.put(key, fresh)     # the cache the serial loop would have filled
             out.append(stems)
@@ -282,7 +285,7 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
         logger.warning("set_health bubble read: serial after a worker failure (%r); every page is re-read", e)
         return None                             # a worker died, or spawn failed: the serial loop reads them all
     finally:
-        pool.shutdown(wait=True, cancel_futures=True)
+        pool.shutdown(wait=False, cancel_futures=True)   # never wait on a stuck worker
 
 
 def missing_references(pages: Sequence[dict], present: Set[str],
