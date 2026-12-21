@@ -17,6 +17,29 @@ from typing import Any, Dict, List, Sequence, Tuple
 
 #: a seal is never wider than this (inches): a gap wider than any door or window is not one
 SEAL_MAX_IN = 130.0
+#: what is sealed: windows only. A doorway is already bridged where two wall ends face it, and sealing doors too turned 3 matched rooms on 4-7 FLOOR into disagreeing ones (measured)
+SEAL_KINDS = ("window",)
+
+
+def _snap(item: Dict[str, Any], rects: Sequence[Sequence[float]]) -> None:
+    """Lay the seal on the line of the wall it closes: the wall pieces whose ends stand at the gap's two ends, in
+    line with it, give the line and the thickness (a window's own frame line lies off the wall's centre)."""
+    ax = item["axis"]
+    best = None
+    for r in rects:
+        wide = (r[2] - r[0]) >= (r[3] - r[1])
+        if (ax == "h") != wide:
+            continue
+        lo, hi, c0, c1 = (r[0], r[2], r[1], r[3]) if ax == "h" else (r[1], r[3], r[0], r[2])
+        t = c1 - c0
+        if abs((c0 + c1) / 2 - item["c"]) > max(2.0 * t, 20.0):
+            continue
+        if min(abs(hi - item["a0"]), abs(lo - item["a1"])) <= 4.0:
+            d = abs((c0 + c1) / 2 - item["c"])
+            if best is None or d < best[0]:
+                best = (d, (c0 + c1) / 2, t)
+    if best is not None:
+        item["c"], item["t"] = best[1], best[2]
 
 
 def _seg(item: Dict[str, Any]):
@@ -39,6 +62,8 @@ def seal_segments(drawings: Sequence[dict], wall_rects: Sequence[Sequence[float]
         return {"segments": [], "items": []}
     items: List[Dict[str, Any]] = []
     for kind, key in (("door", "doors"), ("opening", "openings"), ("window", "windows")):
+        if kind not in SEAL_KINDS:
+            continue
         for d in got.get(key) or []:
             if d.get("frame_deg", 0.0):
                 continue
@@ -49,4 +74,6 @@ def seal_segments(drawings: Sequence[dict], wall_rects: Sequence[Sequence[float]
                 continue
             items.append({"kind": kind, "axis": d["axis"], "c": float(d["c"]), "a0": float(d["a0"]),
                           "a1": float(d["a1"]), "t": float(d["t"]), "width_in": round(width_in, 1)})
+    for i in items:
+        _snap(i, wall_rects)
     return {"segments": [_seg(i) for i in items], "items": items}

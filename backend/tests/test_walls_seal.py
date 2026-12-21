@@ -82,7 +82,8 @@ class SealSegments(unittest.TestCase):
         return d
 
     def seal(self, doors=(), openings=(), windows=()):
-        with mock.patch.object(S, "_find", return_value={"doors": list(doors), "openings": list(openings), "windows": list(windows)}):
+        with mock.patch.object(S, "_find", return_value={"doors": list(doors), "openings": list(openings), "windows": list(windows)}), \
+                mock.patch.object(S, "SEAL_KINDS", ("door", "opening", "window")):
             return S.seal_segments([], [], PPI)
 
     def test_doors_openings_and_windows_become_segments_across_their_gap(self):
@@ -100,6 +101,14 @@ class SealSegments(unittest.TestCase):
     def test_a_seal_carries_no_wall_length(self):
         got = self.seal(doors=[self.found()])
         self.assertTrue(all(set(i) == {"kind", "axis", "c", "a0", "a1", "t", "width_in"} for i in got["items"]))
+
+
+class OnlyWindowsAreSealedByDefault(unittest.TestCase):
+    def test_a_door_found_in_a_gap_is_not_sealed_by_default(self):
+        d = {"axis": "v", "c": 293.5, "a0": 180.0, "a1": 245.0, "t": 9.0, "frame_deg": 0.0}
+        with mock.patch.object(S, "_find", return_value={"doors": [d], "openings": [d], "windows": [d]}):
+            got = S.seal_segments([], [], PPI)
+        self.assertEqual([i["kind"] for i in got["items"]], ["window"])
 
 
 class ScheduleCellsAreNotRooms(unittest.TestCase):
