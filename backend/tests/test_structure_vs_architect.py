@@ -190,7 +190,7 @@ def test_a_shift_over_the_limit_is_reported_in_inches():
     out = run(four(first=first), page_for(body(400 + 12 * PPI, 600, 12, 24)))       # 12 in along x
     it = out["items"][0]
     assert it["differences"] == ["shifted"] and abs(it["shift_in"] - 12.0) < 0.6
-    assert "shifted 12 in" in it["sentence"]
+    assert "stands 12 in away" in it["sentence"]
 
 
 def test_a_shift_inside_the_limit_is_same():
@@ -224,11 +224,13 @@ def test_no_concrete_at_all_is_not_drawn():
     assert "draws no concrete there" in out["items"][0]["sentence"]
 
 
-def test_concrete_the_architect_draws_with_no_structural_member_is_reported():
-    out = run(four(), page_for(body(900, 300, 12, 24)))
-    rev = [i for i in out["items"] if i["differences"] == ["architect_only"]]
-    assert len(rev) == 1 and rev[0]["arch_in"] == [12, 24]
-    assert "no column or shear wall" in rev[0]["sentence"]
+def test_concrete_with_no_structural_member_is_counted_behind_the_detail_not_listed():
+    """Refuse rooms, mechanical rooms, corridor walls: the framing plan does not carry them. Not a disagreement."""
+    d, w = legend()
+    out = run(four(), Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(4)] + [body(900, 300, 12, 24)], w))
+    assert out["items"] == []
+    assert out["not_on_framing"] and out["not_on_framing"][0]["count"] == 1
+    assert any("not on the framing plan" in s_ for s_ in out["summary"])
 
 
 def test_a_label_box_drawn_over_a_body_is_not_a_difference():
@@ -249,15 +251,16 @@ def test_a_wall_drawn_in_pieces_round_a_door_is_one_wall_with_a_gap():
     pieces = [body(200, 300, 12, 40), body(200, 300 + 76 * PPI, 12, 44)]
     pg = Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(4)] + pieces, words)
     out = run(rows, pg)
-    it = [i for i in out["items"] if i["element"] == "shear_wall"]
-    assert it and "gap" in it[0]["differences"] and it[0]["gaps_in"][0] == pytest.approx(36.0, abs=1.5)
+    it = [i for i in out["items"] if i["element"] == "shear_wall_core"]
+    assert it and it[0]["differences"] == ["absent_in_architect"]
+    assert it[0]["stretches"][0]["long_in"] == pytest.approx(36.0, abs=2.0)
 
 
 def test_a_wall_the_architect_draws_whole_is_same():
     w = wall_row("FLOOR_1", 200, 300, 12, 120)
     d, words = legend()
     pg = Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(4)] + [body(200, 300, 12, 120)], words)
-    assert [i for i in run(four() + [w], pg)["items"] if i["element"] == "shear_wall"] == []
+    assert [i for i in run(four() + [w], pg)["items"] if i["element"] == "shear_wall_core"] == []
 
 
 # ── what a difference hits ───────────────────────────────────────────────────────────────────────────────────
@@ -305,7 +308,7 @@ def test_a_column_on_several_floors_is_one_item_with_its_floors():
     out = run(rows, page_for(body(400, 600, 12, 24)))
     its = [i for i in out["items"] if i["differences"] == ["larger"]]
     assert len(its) == 1 and its[0]["floors"] == ["FLOOR_2", "FLOOR_3"]
-    assert "floors 2 to 3" in its[0]["sentence"]
+    assert "floors 2 to 3" in its[0]["sentence"].lower()
 
 
 def test_summary_counts_per_floor_in_one_sentence():
@@ -348,3 +351,120 @@ def test_a_layered_steel_stud_set_is_not_compared():
     out = V.check({"rows": rows, "summary": {"pairs": []}}, boom)
     assert out["applicable"] is False and out["items"] == []
     assert "steel studs" in out["not_checked"][0]["why"]
+
+
+# ── round 2: tilted bodies, cores, merging, words, stalls ───────────────────────────────────────────────────
+
+import math  # noqa: E402
+
+
+def tilted(cx, cy, w_in, h_in, deg, fill=CONC):
+    w, h = w_in * PPI / 2, h_in * PPI / 2
+    c, s_ = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    pts = [(cx + a * c - b * s_, cy + a * s_ + b * c) for a, b in ((-w, -h), (w, -h), (w, h), (-w, h))]
+    return poly_shape(pts, fill)
+
+
+def test_a_tilted_body_is_measured_along_its_own_edges():
+    """A 24x12 body turned 5 degrees reads 12x24, not the bounding box (27 x 15 or so)."""
+    mr = V.min_rect([tuple(p) for p in [(0, 0)]] + [(x, y) for x, y in V._subpaths(tilted(500, 500, 24, 12, 5.3))[0]])
+    pts = V._subpaths(tilted(500, 500, 24, 12, 5.3))[0][:-1]
+    mr = V.min_rect(pts)
+    assert round(mr["short"] / PPI) == 12 and round(mr["long"] / PPI) == 24
+
+
+def test_a_tilted_architect_column_the_same_size_is_same():
+    first = col_row("FLOOR_1", 400, 600, 12, 24)
+    cx, cy = 400 + 6 * PPI, 600 + 12 * PPI
+    out = run(four(first=first), page_for(tilted(cx, cy, 12, 24, 4.0)))
+    assert out["items"] == [], out["items"]
+
+
+def test_a_core_whose_corner_is_owned_by_another_piece_is_not_a_difference():
+    """Structural: two limbs meeting at a corner. Architect: the same concrete cut the other way round."""
+    limbs = [wall_row("FLOOR_1", 200, 300, 12, 120), wall_row("FLOOR_1", 200 + 12 * PPI, 300, 100, 12)]
+    d, words = legend()
+    arch = [body(200, 300, 112, 12), body(200, 300 + 12 * PPI, 12, 108)]          # same L, cut along the other limb
+    pg = Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(4)] + arch, words)
+    assert [i for i in run(four() + limbs, pg)["items"] if i["element"] == "shear_wall_core"] == []
+
+
+def test_one_column_across_floors_is_one_item_when_the_sheets_shift_a_few_points():
+    rows = four("FLOOR_1", first=col_row("FLOOR_1", 400, 600, 20, 30))
+    rows += four("FLOOR_2", first=col_row("FLOOR_2", 403.0, 598.5, 20, 30))
+    out = run(rows, page_for(body(400, 600, 12, 24)))
+    its = [i for i in out["items"] if i["element"] == "column"]
+    assert len(its) == 1 and its[0]["floors"] == ["FLOOR_1", "FLOOR_2"] and len(its[0]["per_floor"]) == 2
+
+
+def test_the_place_is_said_in_words_the_sheet_prints_never_a_coordinate():
+    first = col_row("FLOOR_1", 400, 600, 20, 30)
+    d, w = legend()
+    w = w + [("REFUSE", 380.0, 640.0, 410.0, 650.0, "ltr"), ("STORAGE", 412.0, 640.0, 450.0, 650.0, "ltr")]
+    pg = Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(1, 4)] + [body(400, 600, 12, 24)], w)
+    it = run(four(first=first), pg)["items"][0]
+    assert "REFUSE STORAGE" in it["sentence"] and "pt" not in it["sentence"] and "position" not in it["sentence"]
+
+
+def stall_page(extra):
+    d, w = legend()
+    lines = [shape(430 + i * 115, 300, 434 + i * 115, 544, (251, 251, 115)) for i in range(7)]
+    numbers = []
+    for i, n in enumerate(("4", "5")):
+        x = 440 + i * 115
+        numbers.append(shape(x, 520, x + 9, 540, (145, 0, 0), filled=False))
+    words = w + [("4", 442.0, 524.0, 448.0, 536.0, "ltr"), ("5", 557.0, 524.0, 563.0, 536.0, "ltr")]
+    return Page(d + lines + numbers + extra, words)
+
+
+def test_columns_on_stall_lines_are_one_item_and_say_how_much_of_each_stall_they_take():
+    first = col_row("FLOOR_1", 540, 520, 20, 30)                  # on the divider at x = 545 between stalls 4 and 5
+    rows = [first] + [col_row("FLOOR_1", 900 + 60 * i, 900, 12, 24) for i in range(3)]
+    pg = stall_page([body(540 + 4 * PPI, 520 + 3 * PPI, 12, 24)] + [body(900 + 60 * i, 900, 12, 24) for i in range(3)])
+    out = run(rows, pg)
+    grp = [i for i in out["items"] if i["element"] == "column_group"]
+    assert len(grp) == 1
+    stalls = {h["label"]: h for m in grp[0]["members"] for h in m["hits"]}
+    assert set(stalls) <= {"4", "5"} and stalls
+    for h in stalls.values():
+        assert h["takes_width_in"] > 0 and h["stall_width_in"] == pytest.approx(102.0, abs=2.0)
+    assert "stall" in grp[0]["sentence"] and "in of its" in grp[0]["sentence"]
+
+
+def test_a_door_in_the_architects_gap_is_named_from_its_size_label():
+    """The structural wall runs unbroken through a 36 x 84 door the architect draws, tag F2."""
+    w = wall_row("FLOOR_1", 200, 300, 12, 120)
+    d, words = legend()
+    pieces = [body(200, 300, 12, 40), body(200, 300 + 76 * PPI, 12, 44)]
+    mid = 200 + 6 * PPI
+    words = words + [('36"', 214.0, 300 + 50 * PPI, 224.0, 300 + 56 * PPI, "ltr"), ("x", 226.0, 300 + 50 * PPI, 232.0, 300 + 56 * PPI, "ltr"),
+                     ('84"', 234.0, 300 + 50 * PPI, 244.0, 300 + 56 * PPI, "ltr"), ("F2", 218.0, 300 + 60 * PPI, 230.0, 300 + 66 * PPI, "ltr")]
+    pg = Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(4)] + pieces, words)
+    it = [i for i in run(four() + [w], pg)["items"] if i["element"] == "shear_wall_core"][0]
+    assert it["stretches"][0]["door_labels"] == [{"tag": "F2", "size_in": [36, 84]}]
+    assert 'door F2' in it["sentence"] and "36\"x84\"" in it["sentence"]
+
+
+def test_columns_that_differ_alike_are_one_item_not_one_each():
+    rows = [col_row("FLOOR_1", 400 + 80 * i, 600, 16, 24) for i in range(4)]
+    d, w = legend()
+    pg = Page(d + [body(400 + 80 * i, 600, 12, 24) for i in range(4)], w)
+    out = run(rows, pg)
+    assert len(out["items"]) == 1 and out["items"][0]["element"] == "column_group" and len(out["items"][0]["members"]) == 4
+
+
+def test_a_thinner_wall_and_short_ends_are_not_a_stretch_of_absent_concrete():
+    """The structural wall 12 in thick and 120 long; the architect's is 10 thick and 111 long (4.5 in short at each end):
+    slivers of a wall's width are registration and line work, not a missing stretch."""
+    w = wall_row("FLOOR_1", 200, 300, 12, 120)
+    d, words = legend()
+    arch = body(200 + 4.5 * PPI, 300 + 1.0 * PPI, 10.5, 111)
+    arch = shape(200 + 1.0 * PPI, 300 + 4.5 * PPI, 200 + 11.0 * PPI, 300 + 115.5 * PPI, CONC)
+    pg = Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(4)] + [arch], words)
+    assert [i for i in run(four() + [w], pg)["items"] if i["element"] == "shear_wall_core"] == []
+
+
+def test_with_no_printed_name_near_the_sentence_has_no_place_and_never_a_coordinate():
+    first = col_row("FLOOR_1", 400, 600, 20, 30)
+    it = run(four(first=first), page_for(body(400, 600, 12, 24)))["items"][0]
+    assert it["place"] == "" and "position" not in it["sentence"] and " pt" not in it["sentence"]
