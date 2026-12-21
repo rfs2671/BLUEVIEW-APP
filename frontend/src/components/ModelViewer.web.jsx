@@ -611,21 +611,22 @@ const ModelViewer = forwardRef(function ModelViewer(
       // A short leader under a tag, so a name is tied to the place it names: a line down from the tag and a dot on the place.
       const addPointer = (el) => {
         const line = document.createElement('div');
-        line.style.cssText = 'position:absolute;top:100%;width:0;height:12px;border-left:2px solid;margin-left:-1px;';
+        line.style.cssText = 'position:absolute;width:0;height:12px;border-left:2px solid;margin-left:-1px;';
         const dot = document.createElement('div');
-        dot.style.cssText = 'position:absolute;top:100%;width:8px;height:8px;border-radius:4px;margin-left:-4px;margin-top:10px;';
+        dot.style.cssText = 'position:absolute;width:8px;height:8px;border-radius:4px;margin-left:-4px;';
         el.appendChild(line); el.appendChild(dot);
         return { line, dot };
       };
       const aimPointer = (ptr, ax, tagX, tagY, tagH, ay, t) => {
         const d = Math.max(ay - (tagY + tagH), 2);
+        ptr.line.style.top = `${tagH}px`; ptr.dot.style.top = `${Math.round(tagH + d - 4)}px`;
         ptr.line.style.left = `${Math.round(ax - tagX)}px`; ptr.line.style.height = `${Math.round(d)}px`; ptr.line.style.borderColor = t.line;
-        ptr.dot.style.left = `${Math.round(ax - tagX)}px`; ptr.dot.style.marginTop = `${Math.round(d - 4)}px`; ptr.dot.style.background = t.fg;
+        ptr.dot.style.left = `${Math.round(ax - tagX)}px`; ptr.dot.style.background = t.fg;
       };
       const namesNote = document.createElement('div');
       namesNote.setAttribute('data-testid', 'names-note');
       namesNote.style.cssText = 'position:absolute;left:8px;bottom:8px;display:none;pointer-events:none;font:600 16px/20px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;'
-        + 'padding:4px 10px;border-radius:10px;border:1.5px solid;max-width:calc(100% - 16px);';
+        + 'padding:4px 10px;border-radius:10px;border:1.5px solid;max-width:92vw;';
       namesNote.style.background = themeRef.current.bg; namesNote.style.color = themeRef.current.fg; namesNote.style.borderColor = themeRef.current.line;
       host.appendChild(namesNote);
       let namesNoteOn = false;
@@ -967,7 +968,7 @@ const ModelViewer = forwardRef(function ModelViewer(
           const y = Math.min(Math.max(ay - 40, 4), W.h - 30);
           g.el.style.opacity = a.toFixed(2);
           g.el.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
-          aimPointer(g.ptr, ax, x, y, 26, ay, t);
+          aimPointer(g.ptr, ax, x, y, 30, ay, t);
           g.sx = ax; g.sy = ay - 27;
         }
       };
