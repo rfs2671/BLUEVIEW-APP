@@ -742,7 +742,10 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) 
                        "sheet": head["sheet"], "sheet_title": head["sheet_title"], "floors": all_floors,
                        "typical": any(u["typical"] for u in us), "state": "complete" if not left else "waiting",
                        "lf_by_type": ({k: round(v, 2) for k, v in sorted(by_type.items())} if not left else None),
-                       "lf_total": round(sum(by_type.values()), 2) if not left else None,
+                       # FURRING IS PAINTED ON A CONCRETE WALL: the same stretch of the same wall, its own work. It is never added to
+                       # the length of wall (the concrete under it is already in it).
+                       "lf_total": round(sum(v for k, v in by_type.items() if k != "furring"), 2) if not left else None,
+                       "lf_furring": round(by_type.get("furring", 0.0), 2) if not left else None,
                        "lf_how_typed": {k: round(v, 2) for k, v in sorted(how.items())},
                        "lf_not_shown": [{"kind": k[0], "thickness_in": k[1], "lf": round(v["lf"], 2), "legend": dict(sorted(v["opts"].items())),
                                          "text": not_shown_words(k[0], k[1], v["opts"])} for k, v in sorted(not_shown.items())],
@@ -783,6 +786,11 @@ def takeoff_text(t: Dict[str, Any], deck: Optional[Dict[str, Any]] = None) -> Li
         parts = ", ".join(f"{k} {v:,.1f} LF" for k, v in f["lf_by_type"].items())
         each = " on each of these floors" if f["typical"] else ""
         out.append(f"{nm}: {f['lf_total']:,.1f} LF of wall in all{each} ({parts}).")
+        if f.get("lf_furring"):
+            out[-1] = out[-1][:-2] + "; the furring is NOT in the wall length)."
+        if f.get("lf_furring"):
+            out.append(f"  Furring painted on concrete walls: {f['lf_furring']:,.1f} LF, its own work: the same stretch as the concrete "
+                       "under it, so it is not added to the wall length.")
         if f.get("lf_how_typed") and any(k != "tag" for k in f["lf_how_typed"]):
             from lib.plan_walls import TYPE_BY_WORDS
             out.append(f"  How the types were got: " + "; ".join(

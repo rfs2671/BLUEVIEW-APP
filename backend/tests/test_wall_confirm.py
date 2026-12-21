@@ -385,6 +385,24 @@ class TheTakeoffSaysHowATypeWasGot(unittest.TestCase):
         self.assertIn('Type not shown on the drawing: 4 inch partitions, type P2 or P3: 20.0 LF (legend: P2 PROPOSED 4" UNRATED; P3 4" MOLD RESIST.)', text)
 
 
+class FurringIsNeverAddedToTheConcreteUnderIt(unittest.TestCase):
+    def test_the_floor_length_leaves_furring_out_and_says_so(self):
+        def w(x, y, **kw):
+            r = F.wall(15, x, y, status="typed", lf=kw.pop("lf"), thick=kw.pop("thick", 4.0), **kw)
+            r["payload"]["proof_by"] = wc.PAINT_PROOF
+            return r
+        rows = [F.oracle(15, [(["2A"], 100, 100)]), w(90, 90, lf=50.0, thick=10.0, wtype="W2"), w(90, 150, lf=50.0, thick=2.0, wtype="furring"),
+                w(90, 210, lf=20.0, wtype="P2")]
+        f = wc.takeoff(rows, {})["floors"][0]
+        self.assertEqual(f["lf_by_type"], {"W2": 50.0, "furring": 50.0, "P2": 20.0})
+        self.assertEqual(f["lf_total"], 70.0)
+        self.assertEqual(f["lf_furring"], 50.0)
+        text = "\n".join(wc.takeoff_text(wc.takeoff(rows, {})))
+        self.assertIn("70.0 LF of wall in all", text)
+        self.assertIn("the furring is NOT in the wall length", text)
+        self.assertIn("Furring painted on concrete walls: 50.0 LF, its own work", text)
+
+
 class OneSpotOneQuestion(unittest.TestCase):
     def test_a_wall_in_doubt_that_is_in_an_apartment_and_in_the_core_is_one_question(self):
         apt, core = _unit(wc.APARTMENT, "4D", ["w1"]), _unit(wc.CORE, "core", ["w1"])

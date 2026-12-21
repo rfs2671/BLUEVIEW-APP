@@ -146,6 +146,12 @@ class Plain(NamedTuple):
     areas: Tuple[AreaRow, ...] = ()
     area_left: Tuple[Tuple[str, str, int], ...] = ()    # (set, "unread" | "refused", rooms): printed but NOT usable
     type_gaps: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = ()   # (set, trade, marks): types with no row of their own
+    typical: Tuple[Tuple[str, str], ...] = ()      # (floor, sheet): floors one typical plan is counted for, e.g. ("5", "A-105")
+
+    def floor_heading(self, f: str) -> str:
+        """The column heading of floor f: "Floor 5 - typical (A-105)" when the figures on it are one plan counted per named floor."""
+        sh = dict(self.typical).get(f)
+        return floor_label(f) + (f" - typical ({sh})" if sh else "")
 
     def floors_used(self) -> List[str]:
         """Every level any row has a number for OR was refused for, from the takeoff itself."""
@@ -433,6 +439,23 @@ def area_group(name: str, unit: str = "") -> str:
     return "Other rooms"
 
 
+def typical_floors_of(takeoff) -> Tuple[Tuple[str, str], ...]:
+    """(floor, sheet) of every floor a TYPICAL-FLOOR sheet is counted for: the doors and windows lines say so in their check
+    ("typical floor - drawn once, counted for floors 5, 6, 7"), the wall lines carry `typical` (plan_search.typical_levels)."""
+    out: Dict[str, str] = {}
+    for l in takeoff.lines:
+        if str(getattr(l, "check", "") or "").startswith("typical floor") and l.scope == "Floor":
+            for sh in _SHEET_RX.findall(str(l.sheets or ""))[:1]:
+                out.setdefault(floor_key(l.level), sh.split(".")[0])
+    tr = takeoff.trades
+    if tr is not None:
+        for l in list(tr.lines) + list(tr.refused):
+            for sh in _SHEET_RX.findall(str(l.sheet or ""))[:1]:
+                for f in getattr(l, "typical", ()):
+                    out.setdefault(str(f), sh.split(".")[0])
+    return tuple(sorted(out.items(), key=lambda kv: _floor_order(kv[0])))
+
+
 def _sheet_floors(takeoff) -> Dict[str, List[str]]:
     """Each sheet's floors, from the floor titles the takeoff's own other lines carry for it (never from a fixed list)."""
     out: Dict[str, set] = defaultdict(set)
@@ -603,11 +626,12 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 continue
             kind = "area" if l.basis.startswith("Gross SF") else "length"
             d = wall.setdefault((which_set(l.track), l.item, kind), {"fl": OrderedDict(), "conf": False, "unit": l.unit, "meas": []})
-            f = floor_key(l.level)
-            d["fl"][f] = d["fl"].get(f, 0.0) + float(l.qty or 0)
-            d["conf"] = d["conf"] or l.status != "Verified"
-            if "measured wall runs" in l.basis and f not in d["meas"]:
-                d["meas"].append(f)
+            # ONE PLAN TITLED FOR FLOORS 5, 6, 7 counts once per named floor (ruling 2026-12-17), as the doors do
+            for f in ([str(x) for x in getattr(l, "typical", ())] or [floor_key(l.level)]):
+                d["fl"][f] = d["fl"].get(f, 0.0) + float(l.qty or 0)
+                d["conf"] = d["conf"] or l.status != "Verified"
+                if "measured wall runs" in l.basis and f not in d["meas"]:
+                    d["meas"].append(f)
         for (sk, item, kind), d in wall.items():
             tot = sum(d["fl"].values())
             if kind == "area":
@@ -699,7 +723,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     notc.sort(key=lambda n: (rank[n.set_key], order.get(n.trade, 99), n.kind == "sf"))
     printed.sort(key=lambda q: (rank[q.set_key], q.unit == "", q.unit, q.name, q.figure or 0.0))
     arows, aleft = area_rows(printed, _sheet_floors(takeoff))
-    return Plain(rows, notc, height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows))
+    return Plain(rows, notc, height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows),
+                 typical_floors_of(takeoff))
 
 
 # ── the page ───────────────────────────────────────────────────────────────
@@ -1042,7 +1067,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
     out.append(f"<h1 class='pb'>By floor</h1><p class='intro'>{e(BY_FLOOR_INTRO)}</p>")
     for k in [k for k in sets if any(r.set_key == k for r in p.rows)]:
         out.append((f"<h2>{e(SET_NAME[k])}</h2>" if len(sets) > 1 else "") + "<table><tr><th>Item</th>"
-                   + "".join(f"<th class='n'>{e(floor_label(f))}</th>" for f in floors) + "<th class='n'>Whole building</th></tr>")
+                   + "".join(f"<th class='n'>{e(p.floor_heading(f))}</th>" for f in floors) + "<th class='n'>Whole building</th></tr>")
         for r in p.rows:
             if r.set_key == k and (r.floors or r.not_counted):
                 cells = floor_cells(r, floors)

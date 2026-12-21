@@ -87,6 +87,8 @@ RECONCILE_FT = 0.1
 #: not matched (A-100.00's D2: the printed dimension is 3'-4")
 DOOR_WIDTH_TOL_FT = 0.4
 SMALL_PT = 0.5
+#: a painted piece thinner than this (inches) is never its own wall line (operator, 2026-12-21)
+MIN_WALL_IN = 2.5
 
 
 class TLine(NamedTuple):
@@ -105,6 +107,7 @@ class TLine(NamedTuple):
     status: str            # Verified | Refused
     note: str = ""         # beside-figure / caveat on a verified line
     reason: str = ""       # why refused ("" on a verified line)
+    typical: Tuple[str, ...] = ()   # the floors a TYPICAL-FLOOR sheet is counted for (plan_search.typical_levels), else ()
 
 
 class Total(NamedTuple):
@@ -327,6 +330,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
     # per (track, sheet, level, type): sums
     agg: Dict[tuple, Dict[str, Any]] = {}
     not_shown: Dict[tuple, Dict[str, Any]] = {}
+    thin: Dict[tuple, Dict[str, Any]] = {}           # painted pieces under MIN_WALL_IN: never a line of their own
+    typ_of: Dict[tuple, Tuple[str, ...]] = {}        # (track label, sheet, level) -> the floors a typical sheet stands for
     beside: Dict[Tuple[str, str], Dict[str, float]] = defaultdict(lambda: defaultdict(float))
     track_missing: Dict[str, Dict[Tuple[str, str], float]] = defaultdict(lambda: defaultdict(float))
 
@@ -338,6 +343,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         label = track_label(track, (first.get("payload") or {}).get("drawing_track_label"), fsrc)
         source = _src(sheet, first.get("file_name"), first.get("page_number"))
         level = f"{title}".strip() or sheet
+        from lib.plan_search import typical_levels as _typical_levels
+        typ_of[(label, sheet, level)] = tuple(_typical_levels(first))
 
         def refuse(kind_item, detail, reason, basis="Gross LF", qty_note=""):
             refused.append(TLine(WALLS, kind_item, detail, basis, level, sheet, label, None, "LF",
@@ -527,6 +534,15 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             if r.get("status") == "window":      # a frame or jamb inside a window opening: not a wall, no line
                 continue
             lf, open_lf = _f(p.get("lf")), _f(p.get("opening_lf")) or 0.0
+            if (p.get("source") == "unlayered" and p.get("proof_by") and lf and lf > 0
+                    and float(p.get("thick_in") or 0) < MIN_WALL_IN):
+                # A PAINTED PIECE THINNER THAN ANY WALL (a sliver of shading between two faces, a hatch edge): its length is
+                # shown in the detail, never as a line to order from and never in a type's figure
+                tn = thin.setdefault((label, track, sheet, level), {"lf": 0.0, "n": 0, "file": first.get("file_name"),
+                                                                    "page": first.get("page_number")})
+                tn["lf"] += lf
+                tn["n"] += 1
+                continue
             wt = p.get("wall_type")
             ppi = pt_per_inch(p.get("scale_text"))
             why = None
@@ -591,6 +607,12 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            _src(sheet_, ns["file"], ns["page"]), f"{ns['n']} wall run(s); no tag, no rule gave them a type", VERIFIED,
                            ("legend: " + "; ".join(f"{t} {ns['opts'][t]}".strip() for t in tags_)) if tags_ else "no legend entry has this thickness",
                            ""))
+    for (label_, track_, sheet_, level_), tn in sorted(thin.items(), key=lambda kv: (kv[0][1], kv[0][2])):
+        lines.append(TLine(WALLS, "Paint pieces too thin to be a wall", f"painted pieces under {MIN_WALL_IN:g} inches thick",
+                           "Thin paint pieces (LF)", level_, sheet_, label_, _r2(tn["lf"]), "LF",
+                           "wall paint read against the legend's samples + verified viewport scale",
+                           _src(sheet_, tn["file"], tn["page"]), f"{tn['n']} piece(s)", VERIFIED,
+                           "shown for completeness: not a wall, not in any type's length, not a line to order from", ""))
     # untyped LF beside each sheet's typed figures
     for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
         label, track, sheet, level, wt = k
@@ -652,6 +674,9 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             track_missing[label][(sheet, f"type {wt}: header span of unmatched opening(s) {unm}")] += 0.0
 
     _square_feet(agg, lines, refused, height, level_table_in, sizes or {}, deck_height)
+    # a TYPICAL-FLOOR sheet (one plan titled for floors 5, 6, 7) says so on every line; the takeoff counts it once per named floor
+    lines = [l._replace(typical=typ_of[(l.track, l.sheet, l.level)]) if typ_of.get((l.track, l.sheet, l.level)) else l for l in lines]
+    refused = [l._replace(typical=typ_of[(l.track, l.sheet, l.level)]) if typ_of.get((l.track, l.sheet, l.level)) else l for l in refused]
     totals = _wall_totals(lines, refused, track_missing)
     return Result(lines, refused, totals, openings)
 
@@ -733,7 +758,8 @@ def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[s
         parts = []
         for (sheet, what), lf in sorted(track_missing.get(track, {}).items()):
             parts.append(f"{sheet} {what}" + (f" {_r2(lf)}" if lf else ""))
-        out.append(Total(WALLS, item, basis, track, _r2(sum(l.qty or 0 for l in ls)), ls[0].unit, len(ls),
+        # a typical-floor sheet counts once per floor it is titled for
+        out.append(Total(WALLS, item, basis, track, _r2(sum((l.qty or 0) * (len(l.typical) or 1) for l in ls)), ls[0].unit, len(ls),
                          ("not in it (walls this type's figure cannot say, per sheet): " + "; ".join(parts)) if parts else ""))
     return out
 

@@ -949,6 +949,31 @@ def legend_type_loose(patterns: Sequence[Dict[str, Any]], kind: str, furring: bo
     return next(iter(cand)) if len(cand) == 1 else None
 
 
+def type_from_unattached_tags(w: Dict[str, Any], mkind: str, thick_in: float, inferred: Optional[str], beside: Sequence[Dict[str, Any]],
+                              walls_beside: Sequence[Tuple[float, float, int]], pats: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What the diamonds that reach no wall (no leader drawn, the diamond touches none) standing within TAG_NEAR_PT of this wall
+    say about its type. `beside` are those tags, `walls_beside[k]` = (x, y, how many walls the k-th stands beside).
+    - exactly one such tag, standing beside THIS wall only, whose legend row is this kind and thickness: it is the wall's own tag
+      (type_by "tag beside the wall");
+    - otherwise a tag of ANOTHER type than the one the legend / thickness / line would give: no inferred type is given;
+    - else None (nothing changes)."""
+    from lib.plan_walls import TYPED, UNTYPED
+    fits = [u for u, (_x, _y, n) in zip(beside, walls_beside) if n == 1 and any(
+        p_["tag"] == norm_tag_text(u["text"]) and p_["kind"] == mkind and abs(p_["thickness_in"] - thick_in) <= THICK_MATCH_IN for p_ in pats)]
+    if len(beside) == 1 and len(fits) == 1:
+        u = fits[0]
+        t = norm_tag_text(u["text"])
+        return {"status": TYPED, "type": t, "why": "", "type_by": "tag beside the wall", "tags": [],
+                "type_note": (f"type read from the {u['text']} tag standing beside this wall (its leader is not drawn): the legend gives "
+                              f"{u['text']} as a {mkind} wall of this thickness, and no other wall stands beside that tag")}
+    other = sorted({norm_tag_text(u["text"]) for u in beside if norm_tag_text(u["text"]) != inferred})
+    if inferred and other:
+        return {"status": UNTYPED, "type": None, "why": "", "unattached_near": other, "type_by": None,
+                "type_note": (f"a {' and '.join(other)} tag stands next to this wall but its leader is not drawn: type not chosen "
+                              f"(the legend would give {inferred})")}
+    return None
+
+
 def _attach(tag: Dict[str, Any], polys: Sequence[Any]) -> Tuple[Optional[int], str]:
     """(index of the wall the tag names, how) or (None, why not): a leader ends in the wall's body or crosses it; no
     leader, the diamond touches it. Any direction (a skewed wall too)."""
@@ -1156,6 +1181,20 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
                 continue
             free.append((end, round(cx, 1), round(cy, 1)))
         w["free_ends"] = free
+    # TAGS THAT REACH NO WALL (no leader drawn, the diamond touches none): which walls each stands beside. A type is never
+    # INFERRED for a wall such a tag of another type stands beside; and when the tag stands beside ONE wall only and the
+    # legend row it names is that wall's kind and thickness, it is taken as that wall's own tag, said so.
+    from shapely.geometry import Point
+    loose_tags = [u for u in unattached if not str(u.get("why") or "").startswith("the legend gives") and norm_tag_text(u["text"])]
+    tag_walls: Dict[int, List[Tuple[float, int]]] = {}
+    for j, u in enumerate(loose_tags):
+        pt = Point(u["x"], u["y"])
+        tag_walls[j] = sorted((allpoly[k].distance(pt), k) for k in range(len(rows)) if rows[k]["kind"] != "furring"
+                              and allpoly[k].distance(pt) <= TAG_NEAR_PT)
+    near_free: Dict[int, List[int]] = defaultdict(list)
+    for j, lst in tag_walls.items():
+        for _d, k in lst:
+            near_free[k].append(j)
     # fill each row's type / doubt
     for i, (kind, r, t_in) in enumerate(ents):
         w = rows[i]
@@ -1209,7 +1248,16 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
             tag, why = legend_type(pats, kind if kind != "partition" else "framed", bool(fur_in), finish, t_in + fur_in)
             loose = legend_type_loose(pats, kind if kind != "partition" else "framed", bool(fur_in), t_in + fur_in,
                                      legend_rows=len(legend.get("rows") or [])) if not tag and w["thick_known"] and kind != "concrete" else None
-            if tag:
+            beside = [loose_tags[j] for j in near_free.get(i, [])]
+            upd = type_from_unattached_tags(w, kind if kind != "partition" else "framed", t_in + fur_in, tag or loose, beside,
+                                            [(u["x"], u["y"], len(tag_walls[j])) for j, u in zip(near_free.get(i, []), beside)], pats) \
+                if beside and kind != "furring" else None
+            if upd:
+                w.update(upd)
+            elif beside and not (tag or loose):
+                w["unattached_near"] = sorted({norm_tag_text(u["text"]) for u in beside})
+                w["type_why"] = why
+            elif tag:
                 w["status"], w["type"], w["why"], w["type_by"] = TYPED, tag, "", "legend"
                 w["type_note"] = "type read from the legend: " + why
                 w["tags"] = []
@@ -1417,7 +1465,8 @@ FLOOR_THICK_IN = 0.3
 
 def _eligible(w: Dict[str, Any]) -> bool:
     return (w.get("proof_by") == PROOF_BY and w.get("kind") in ("partition", "concrete", "chase") and not w.get("quads")
-            and w.get("status") in ("typed", "untyped") and not w.get("stub"))
+            and w.get("status") in ("typed", "untyped") and not w.get("stub")
+            and not (w.get("unattached_near") and w.get("type_by") != "tag"))
 
 
 def _by_drawing(w: Dict[str, Any]) -> bool:
@@ -1479,12 +1528,37 @@ def touching_overlap_ft(walls: Sequence[Dict[str, Any]], ppi: float) -> float:
 INFERRED_BY = ("legend", "legend thickness", "same line", "other floor", "room rule")
 
 
+def norm_tag_text(text: str) -> str:
+    t = re.sub(r"\s+", "", str(text or "").upper())
+    return re.sub(r"^([A-Z]+)-(\d)", r"\1\2", t)
+
+
+#: a name printed for OUTSIDE space is not a room: a face that looks onto it is the building's outer face
+OUTSIDE_SPACE = re.compile(r"\b(PARKING\s+LOT|LOT|YARD|COURT|COURTYARD|BALCONY|TERRACE|PATIO|GARDEN|LIGHT\s*WELL|AIR\s*SHAFT|"
+                           r"OUTDOOR|SIDEWALK|STREET|ALLEY|DECK)\b", re.I)
+#: a room name found farther than this from the face (points; 15 ft at 1.125 pt/in = 203) is not what the face looks onto: it is a name
+#: across a gap between wings, seen through a window opening
+FAR_LABEL_PT = 203.0
+
+
+def _is_room_side(side: Sequence[Any], q: Sequence[float]) -> bool:
+    if not side or not isinstance(side[0], str) or not side[0].strip():
+        return False
+    if OUTSIDE_SPACE.search(side[0]):
+        return False
+    if len(side) >= 3 and q is not None:
+        d = math.hypot(max(q[0] - side[1], 0.0, side[1] - q[2]), max(q[1] - side[2], 0.0, side[2] - q[3]))
+        if d > FAR_LABEL_PT:
+            return False
+    return True
+
+
 def rooms_both_sides(w: Dict[str, Any]) -> bool:
     """True when a long face of the wall looks onto a named room on each of its two sides (an inside wall)."""
     if any(any(oa) for oa in w.get("open_air") or []):
         return False                              # a face onto the open air: an outside wall
-    for lk in w.get("looks") or []:
-        if len(lk) >= 2 and all(side and isinstance(side[0], str) and side[0].strip() for side in lk[:2]):
+    for lk, q in zip(w.get("looks") or [], w.get("pieces") or []):
+        if len(lk) >= 2 and all(_is_room_side(side, q) for side in lk[:2]):
             if tuple(lk[0][:3]) != tuple(lk[1][:3]):      # (the SAME label found on both faces is one room, not two)
                 return True
     return False

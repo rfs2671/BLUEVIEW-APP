@@ -1127,7 +1127,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     for k in [k for k in sets if any(r.set_key == k for r in p.rows)]:
         wf.append([])
         banner(wf, _pl.SET_NAME[k])
-        head(wf, ["Item"] + [_pl.floor_label(f) for f in floors] + ["Whole building"])
+        head(wf, ["Item"] + [p.floor_heading(f) for f in floors] + ["Whole building"])
         for r in p.rows:
             if r.set_key == k and (r.floors or r.not_counted):
                 wf.append([r.what + ("" if r.unit == "each" or r.what.endswith("(length)") else f" ({_pl.shown_unit(r.unit)})")] + _pl.floor_cells(r, floors))

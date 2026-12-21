@@ -642,7 +642,7 @@ class ATypeThatTheLegendCallsExteriorNeverGoesInsideAndConcreteTakesNoTypeByThic
 
     def wall(self, typ, by, both):
         w = fake_wall(typ=typ, by=by)
-        w["looks"] = [[["CORRIDOR", 1.0, 2.0], ["BEDROOM", 3.0, 4.0]] if both else [["BEDROOM", 3.0, 4.0], []]]
+        w["looks"] = [[["CORRIDOR", 200.0, 480.0], ["BEDROOM", 200.0, 520.0]] if both else [["BEDROOM", 200.0, 520.0], []]]
         return w
 
     def test_an_inferred_exterior_type_is_taken_back_when_rooms_are_on_both_sides(self):
@@ -664,6 +664,39 @@ class ATypeThatTheLegendCallsExteriorNeverGoesInsideAndConcreteTakesNoTypeByThic
         twice["looks"] = [[["LIVING", 1.0, 2.0], ["LIVING", 1.0, 2.0]]]
         self.assertEqual(ink.enforce_inference_rules([facade, twice], self.LEGEND_ROWS), [])
         self.assertEqual((facade["type"], twice["type"]), ("W2", "W2"))
+
+    def test_a_name_across_a_gap_or_for_outside_space_is_not_a_room_on_the_other_face(self):
+        far = self.wall("W2", "legend thickness", True)
+        far["looks"] = [[["BEDROOM", 200.0, 480.0], ["BEDROOM #1", 200.0, 900.0]]]       # 400 pt away: seen across a gap between wings
+        lot = self.wall("W2", "legend thickness", True)
+        lot["looks"] = [[["PARKING LOT", 200.0, 480.0], ["CORRIDOR", 200.0, 520.0]]]
+        inside = self.wall("W2", "legend thickness", True)                                # the control: a room on each side, both near
+        back = ink.enforce_inference_rules([far, lot, inside], self.LEGEND_ROWS)
+        self.assertEqual(len(back), 1)
+        self.assertEqual((far["type"], lot["type"], inside["type"]), ("W2", "W2", None))
+
+    def test_a_name_far_from_the_face_still_counts_when_the_face_is_a_big_rooms(self):
+        near = self.wall("W2", "legend thickness", True)
+        near["looks"] = [[["LIVING ROOM", 200.0, 380.0], ["BEDROOM", 200.0, 600.0]]]      # 120 pt and 100 pt: rooms
+        self.assertEqual(len(ink.enforce_inference_rules([near], self.LEGEND_ROWS)), 1)
+
+    def test_a_tag_a_few_points_away_with_no_leader_blocks_an_inferred_type_or_is_attached(self):
+        sq = lambda x0, y0, x1, y1: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        from shapely.geometry import Polygon
+        # the legend gives ONE 6 inch framed wall P1D drawn this paint; a P1G diamond stands beside the wall with no leader
+        w = fake_wall(thick=6.0)
+        legend = {"rows": [{"tag": "P1D", "thickness_in": 6.0}, {"tag": "P1G", "thickness_in": 6.0}]}
+        out = ink.type_from_unattached_tags(w, "framed", 6.0, "P1D", [{"text": "P1G", "x": 250.0, "y": 520.0}], [(250.0, 520.0, 1)],
+                                            [{"tag": "P1D", "kind": "framed", "thickness_in": 6.0}, {"tag": "P1G", "kind": "framed", "thickness_in": 6.0}])
+        self.assertEqual((out["status"], out["type"], out["type_by"]), ("typed", "P1G", "tag beside the wall"))
+        self.assertIn("P1G tag standing beside this wall", out["type_note"])
+        # two walls stand beside the tag: nothing is chosen, and the inferred type is not given
+        out = ink.type_from_unattached_tags(w, "framed", 6.0, "P1D", [{"text": "P1G", "x": 250.0, "y": 520.0}], [(250.0, 520.0, 2)],
+                                            [{"tag": "P1D", "kind": "framed", "thickness_in": 6.0}, {"tag": "P1G", "kind": "framed", "thickness_in": 6.0}])
+        self.assertEqual((out["status"], out["type"]), ("untyped", None))
+        self.assertIn("a P1G tag stands next to this wall but its leader is not drawn: type not chosen", out["type_note"])
+        # a tag of the SAME type as the inferred one changes nothing
+        self.assertIsNone(ink.type_from_unattached_tags(w, "framed", 6.0, "P1D", [{"text": "P1D", "x": 250.0, "y": 520.0}], [(250.0, 520.0, 2)], []))
 
     def test_a_tag_naming_a_type_the_legend_does_not_list_still_types_a_concrete_wall(self):
         conc = [rect(GREY, 1000, 300, 1200, 311.25)] + stipple(1000, 300, 1200, 311.25, 60)
