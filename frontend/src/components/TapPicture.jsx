@@ -5,16 +5,22 @@ import { tapFraction, tapPosition } from '../utils/planQuestions';
 
 // The drawing picture with big round markers where a person tapped "a wall is missing here". A tap on the picture adds a
 // marker; a tap on a marker takes it away (the parent's `onTap` decides which, see toggleTap). Markers are 48pt.
+// `fitWidth` (a phone): the box is exactly the picture's shape, as big as `fitWidth` x `maxHeight` allow (see ZoomPicture).
 export const MARKER = 48;
 
-export default function TapPicture({ uri, width, height, taps, onTap, maxHeight, label }) {
+export default function TapPicture({ uri, width, height, taps, onTap, maxHeight, label, fitWidth }) {
   const { colors } = useTheme();
   const [box, setBox] = useState({ w: 0, h: 0 });
   const ratio = width && height ? width / height : 900 / 625;
+  let fit = null;
+  if (fitWidth && maxHeight) {
+    const bw = Math.max(1, Math.min(fitWidth, maxHeight * ratio));
+    fit = { width: Math.round(bw), height: Math.round(bw / ratio), alignSelf: 'center' };
+  }
   return (
     <View
       onLayout={(e) => setBox({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}
-      style={[styles.pic, { aspectRatio: ratio, backgroundColor: colors.border.subtle }, maxHeight ? { maxHeight } : null]}
+      style={[styles.pic, { backgroundColor: colors.border.subtle }, fit || [{ aspectRatio: ratio }, maxHeight ? { maxHeight } : null]]}
     >
       <Image source={{ uri }} style={styles.img} resizeMode="contain" />
       <Pressable
