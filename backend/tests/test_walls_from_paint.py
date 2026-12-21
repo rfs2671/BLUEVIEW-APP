@@ -375,6 +375,43 @@ class ThicknessIsATypeMatterNotALengthDoubt(unittest.TestCase):
         self.assertEqual(w["type"], "P1A")
 
 
+def line(x0, y0, x1, y1, w=0.43):
+    return {"colour": (0, 0, 0), "filled": False, "width": w, "rect": (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)),
+            "items": [("l", (x0, y0), (x1, y1))]}
+
+
+class OnlyAnEndCutOffIsAQuestion(unittest.TestCase):
+    def test_an_end_drawn_closed_by_a_line_across_it_is_an_end(self):
+        lone = [rect(YELLOW, 1000, 700, 1200, 704.5)]
+        r = read(plan_walls(lone + [line(1000, 700, 1000, 704.5), line(1200, 700, 1200, 704.5)]))
+        w = [w for w in r["walls"] if w["axis"] == "h" and 999 < w["pieces"][0][0] < 1001 and 695 < w["pieces"][0][1] < 710][0]
+        self.assertEqual(w["free_ends"], [])
+        # a line that crosses only a third of it closes nothing
+        r = read(plan_walls(lone + [line(1000, 700, 1000, 701.5), line(1200, 700, 1200, 704.5)]))
+        w = [w for w in r["walls"] if w["axis"] == "h" and 999 < w["pieces"][0][0] < 1001 and 695 < w["pieces"][0][1] < 710][0]
+        self.assertEqual(len(w["free_ends"]), 1)
+
+    def test_a_short_stub_with_open_ends_is_not_asked(self):
+        stub = [rect(YELLOW, 1000, 700, 1020, 704.5)]                         # 18 in
+        r = read(plan_walls(stub))
+        rows = ink.finalize(r["walls"], r["leftovers"], PPI)
+        w = [w for w in rows if w["kind"] == "partition" and w["axis"] == "h" and 999 < w["pieces"][0][0] < 1001 and 695 < w["pieces"][0][1] < 710][0]
+        self.assertTrue(w["stub"] and w["free_ends"])
+        self.assertNotEqual(w["status"], "unproven")
+
+
+class ACornerPieceIsGivenToTheWallItTouches(unittest.TestCase):
+    def test_a_triangle_touching_a_wall_adds_no_length_and_is_listed_a_far_one_is_a_leftover(self):
+        wall = [rect(YELLOW, 1000, 700, 1200, 704.5)]
+        near = poly(YELLOW, [(1200, 700), (1215, 700), (1200, 712)])            # touches the wall's end
+        far = poly(YELLOW, [(1400, 500), (1440, 500), (1400, 530)])
+        r = read(plan_walls(wall + [near, far]))
+        self.assertEqual(len(r["corner_pieces"]), 1)
+        self.assertIn("no length counted", r["corner_pieces"][0]["why"])
+        self.assertEqual(len(r["leftovers"]), 1)
+        self.assertTrue(r["leftovers"][0]["rect"][0] > 1390)
+
+
 class TheTypeLabel(unittest.TestCase):
     def test_a_wall_with_no_type_is_labelled_type_not_shown(self):
         self.assertEqual(wc.wall_type_of({"payload": {"wall_type": None}}), "type not shown")

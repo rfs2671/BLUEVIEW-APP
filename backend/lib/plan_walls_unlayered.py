@@ -1910,7 +1910,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             out.setdefault("paint", []).append({"viewport": v.title, "account": acc,
                                                 "core": sorted(ink["paint"]["core"]), "concrete": sorted(ink["paint"]["concrete"]),
                                                 "finish": sorted(ink["paint"]["finish"]),
-                                                "leftovers": ink["leftovers"]})
+                                                "leftovers": ink["leftovers"], "corner_pieces": ink["corner_pieces"]})
             # a pair of lines the old reading traced that carries no wall paint is not a wall: listed, never proven
             from shapely.geometry import Polygon as _P
             from shapely.ops import unary_union as _u

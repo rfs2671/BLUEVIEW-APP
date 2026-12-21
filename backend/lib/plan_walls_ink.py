@@ -960,9 +960,52 @@ def _attach(tag: Dict[str, Any], polys: Sequence[Any]) -> Tuple[Optional[int], s
     return None, f"no leader, and the diamond touches {len(hits)} walls"
 
 
+#: a closing line lies this near the end of the body, across at least this share of its thickness
+CAP_NEAR_PT = 1.0
+CAP_SHARE = 0.8
+
+
+def stroked_edges(page, bbox: Sequence[float]) -> np.ndarray:
+    """Every straight stroked segment of the page inside `bbox`, longer than 1.5 pt: (N, 4) x0, y0, x1, y1."""
+    out = []
+    x0, y0, x1, y1 = bbox
+    for d in page.drawings:
+        if d.get("width") is None:
+            continue
+        r = d["rect"]
+        if r[2] < x0 or r[0] > x1 or r[3] < y0 or r[1] > y1:
+            continue
+        for it in d["items"]:
+            if it[0] == "l":
+                a, b = it[1], it[2]
+                if math.hypot(b[0] - a[0], b[1] - a[1]) >= 1.5:
+                    out.append((a[0], a[1], b[0], b[1]))
+    return np.array(out, dtype=float).reshape(-1, 4)
+
+
+def _closed_end(edges: np.ndarray, ang: float, u: float, n0: float, n1: float) -> bool:
+    """A body's end is CLOSED when a drawn line runs across it: perpendicular to the wall, within CAP_NEAR_PT of the end,
+    covering CAP_SHARE of the thickness. (An end cut off by something drawn over it has no such line.)"""
+    if not len(edges):
+        return False
+    co, si = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+    ua = edges[:, 0] * co + edges[:, 1] * si
+    na = -edges[:, 0] * si + edges[:, 1] * co
+    ub = edges[:, 2] * co + edges[:, 3] * si
+    nb = -edges[:, 2] * si + edges[:, 3] * co
+    ok = (np.abs(ua - u) <= CAP_NEAR_PT) & (np.abs(ub - u) <= CAP_NEAR_PT)
+    if not ok.any():
+        return False
+    lo = np.minimum(na, nb)[ok]
+    hi = np.maximum(na, nb)[ok]
+    cover = np.clip(np.minimum(hi, n1 + 0.6) - np.maximum(lo, n0 - 0.6), 0, None)
+    return float(cover.max(initial=0.0)) >= CAP_SHARE * (n1 - n0)
+
+
 def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any], ppi: float, viewport: str,
               tags: Sequence[Dict[str, Any]], opening_labels: Sequence[Tuple[float, float, float]],
-              legend_in: Sequence[float]) -> Dict[str, Any]:
+              legend_in: Sequence[float], edges: Optional[np.ndarray] = None,
+              odd_polys: Sequence[Any] = ()) -> Dict[str, Any]:
     """Rows for every classified run -> {"walls": [...], "columns": [rect], "unattached": [...], "leftovers": [...]}.
     A wall is PROVEN by its paint (status typed / untyped, proof_by says so); one whose thickness the legend does not know,
     or one end of which meets nothing and no opening, is UNPROVEN, with the place and the reason."""
@@ -1048,15 +1091,10 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
         for p in _face_pieces(c):
             allp.append(Polygon(_unproj(c["ang"], p[0], p[1], p[2], p[3])))
             meta.append(-1)
+    for q in odd_polys:                  # (paint no wall reads - a chamfer, a triangle - is still something the end meets)
+        allp.append(q)
+        meta.append(-1)
     tree = STRtree(allp)
-    from shapely.geometry import box as _box
-    for i, (kind, r, t_in) in enumerate(ents):
-        w = rows[i]
-        if kind == "furring":
-            continue
-        ends_free = []
-        for pi, f in enumerate(_face_pieces(r) if kind != "chase" else [(min(x["u0"] for x in r["pieces"]), max(x["u1"] for x in r["pieces"]), 0, 0)]):
-            pass
     # end test on the wall as a whole (its extremes along the wall)
     for i, (kind, r, t_in) in enumerate(ents):
         w = rows[i]
@@ -1089,6 +1127,8 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
                     break
             if hit:
                 continue
+            if edges is not None and _closed_end(edges, r["ang"], u, n0, n1):
+                continue                 # the end is drawn closed: a line across the whole thickness
             cx, cy = probe.centroid.x, probe.centroid.y
             if any(math.hypot(lx - cx, ly - cy) <= OPENING_REACH_IN * ppi + max(0.0, wid * ppi / 2) for lx, ly, wid in opening_labels):
                 continue
@@ -1164,6 +1204,9 @@ THICK_SNAP_IN = 0.75
 STUB_MAX_IN = 24.0
 #: a leftover this small (longest side, inches) is a rounding of the drawing program and does not stop a place being complete
 SPECK_IN = 1.0
+#: a leftover touching a wall (within this) and no longer than this is a corner piece of that wall
+LEFTOVER_TOUCH_PT = 1.0
+LEFTOVER_CORNER_IN = 48.0
 #: a body thicker than this (the thickest wall of the legend + a few inches) is not read as a wall of an odd thickness
 THICK_MAX_IN = 14.0
 PROOF_BY = "the architect's wall shading"
@@ -1185,7 +1228,9 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
     if not tr["runs"]:
         return None
     cl = classify(tr, paint, ppi)
-    res = wall_rows(cl, paint, legend, ppi, viewport, tags, rooms.opening_labels(boxes), legend_in)
+    odd_polys = [o["poly"] for o in tr["odd"]]
+    res = wall_rows(cl, paint, legend, ppi, viewport, tags, rooms.opening_labels(boxes), legend_in,
+                    edges=stroked_edges(page, bbox), odd_polys=odd_polys)
     rows = res["rows"]
     for w in rows:
         w["proof_by"] = PROOF_BY
@@ -1194,8 +1239,24 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
         w["thick_cap"] = max(legend_in) + 2.0 if legend_in else THICK_MAX_IN
     # leftovers: paint that no wall, column, furring or chase owns, each with place, size and reason
     left = []
+    absorbed = []
     for o in tr["odd"]:
         x0, y0, x1, y1 = o["poly"].bounds
+        # a triangle or chamfer where a skewed wall meets a straight one, touching a wall and no longer than a few feet, is the
+        # CORNER of that wall: it is given to it and adds no length (said in `absorbed`)
+        nb = [k for k, ps in enumerate(res["polys"]) for q in ps if rows[k]["kind"] != "furring" and q.distance(o["poly"]) <= LEFTOVER_TOUCH_PT]
+        if not nb:
+            from shapely.geometry import Polygon as _Poly
+            for c in cl["columns"]:
+                if any(_Poly(_unproj(c["ang"], *p[:2], p[2], p[3])).distance(o["poly"]) <= LEFTOVER_TOUCH_PT for p in _face_pieces(c)):
+                    nb = [-1]
+                    break
+        if nb and max(x1 - x0, y1 - y0) / ppi <= LEFTOVER_CORNER_IN:
+            absorbed.append({"rect": [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)], "viewport": viewport,
+                             "area_pt2": round(o["poly"].area, 2), "size_in": [round((x1 - x0) / ppi, 1), round((y1 - y0) / ppi, 1)],
+                             "wall_ids": sorted(set(nb)),
+                             "why": "a corner piece where walls of different directions meet: given to the neighbouring wall's corner, no length counted"})
+            continue
         left.append({"rect": [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)], "viewport": viewport,
                      "area_pt2": round(o["poly"].area, 2), "size_in": [round((x1 - x0) / ppi, 1), round((y1 - y0) / ppi, 1)],
                      "reason": "wall paint whose edges are not square to one direction (a curve or a diagonal): not read as a wall"})
@@ -1215,7 +1276,7 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
             cols.append({"rect": [round(min(xs), 1), round(min(ys), 1), round(max(xs), 1), round(max(ys), 1)], "viewport": viewport,
                          "why": "a concrete body too short to be a wall run: a column or pier, not wall length"})
     return {"walls": rows, "columns": cols, "unattached": res["unattached"], "leftovers": left, "paint": paint, "tr": tr,
-            "cl": cl}
+            "cl": cl, "corner_pieces": absorbed}
 
 
 def finalize(rows: List[Dict[str, Any]], leftovers: List[Dict[str, Any]], ppi: float) -> List[Dict[str, Any]]:
@@ -1241,7 +1302,7 @@ def finalize(rows: List[Dict[str, Any]], leftovers: List[Dict[str, Any]], ppi: f
         if w["kind"] == "partition" and w.get("skin") and not w.get("stub") and not w.get("tags"):
             # a chase skin that faces no other skin and is no furring: it belongs to no chase
             why.append(f"a {w['thick_in']:.2f} inch chase-skin thickness drawn as a wall of its own: no skin faces it across a chase's thickness and no concrete lies under it")
-        if w.get("free_ends"):
+        if w.get("free_ends") and not w.get("stub"):
             why.append("an end of it meets no wall, column, window or door opening")
         if why:
             w["measured_status"], w["measured_type"] = w["status"], w.get("type")
@@ -1287,6 +1348,9 @@ def accounting(read: Dict[str, Any], rows: Sequence[Dict[str, Any]], ppi: float)
     for sl in read["cl"].get("slivers", ()):
         for f in _face_pieces(sl):
             quads.append(Polygon(_unproj(sl["ang"], *f[:2], f[2], f[3])))
+    for cp in read.get("corner_pieces", ()):
+        r = cp["rect"]
+        quads.append(Polygon([(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]))
     cover = unary_union([q.buffer(0.4) for q in quads]) if quads else None
     under = 0.0
     if cover is not None:
@@ -1296,6 +1360,6 @@ def accounting(read: Dict[str, Any], rows: Sequence[Dict[str, Any]], ppi: float)
     big = [l for l in left if max(l["size_in"]) > SPECK_IN]
     return {"paint_pt2": round(total, 1), "under_walls_pt2": round(under, 1),
             "share": round(under / total, 4) if total else 1.0,
-            "slivers": len(read["cl"].get("slivers", ())),
+            "slivers": len(read["cl"].get("slivers", ())), "corner_pieces": len(read.get("corner_pieces", ())),
             "leftovers": len(left), "leftovers_over_speck": len(big),
             "leftover_pt2": round(sum(l["area_pt2"] for l in left), 2)}
