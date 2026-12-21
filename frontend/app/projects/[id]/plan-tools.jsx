@@ -204,6 +204,7 @@ function Hero({ hero, onAction, colors, isDesktop }) {
 function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, busyText, openWord, closeWord, children, colors, detail, lead }) {
   const opens = open !== undefined;
   const wideScreen = useIsDesktop();
+  const warned = card.tone === 'warn' || card.tone === 'stop';
   const body = (
     <>
       <View style={styles.tileHead}>
@@ -213,11 +214,13 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
           <Text style={[styles.tileMeaning, { color: colors.text.secondary }]}>{meaning}</Text>
         </View>
       </View>
-      {lead}
+      {/* A card that carries a warning shows it FIRST: nobody should download and order from a partial list before reading it. */}
+      {warned ? null : lead}
       <View style={styles.statusLine}>
         <StatusPill tone={card.tone} busy={busy}>{busy ? busyText : card.badge}</StatusPill>
         {note ? <Text style={[styles.tileNote, { color: colors.text.secondary }]}>{note}</Text> : null}
       </View>
+      {warned ? lead : null}
       {detail ? <CardDetails text={detail} colors={colors} about={title} /> : null}
       {children}
       {opens ? (

@@ -1004,6 +1004,18 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-${theme}.png`), fullPage: true });
           }
         }
+        // A PARTIAL LIST'S WARNING COMES BEFORE ITS DOWNLOADS, at every width: nobody orders from a partial list unread.
+        if (route === '/projects/p1/plan-tools' || route === '/projects/p1/plan-tools?pt=baily') {
+          const w = await page.evaluate(() => {
+            const els = [...document.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().height > 0);
+            const warn = els.filter((e) => /^(Part of this could be counted|Nothing could be counted from these drawings yet)/.test((e.innerText || '').trim()) && e.children.length <= 2)
+              .map((e) => e.getBoundingClientRect()).sort((x, y) => (x.height - y.height))[0];
+            const xl = els.find((e) => e.getAttribute('role') === 'button' && /^Download Excel/.test(e.getAttribute('aria-label') || ''));
+            return { warnBottom: warn ? warn.bottom : null, dlTop: xl ? xl.getBoundingClientRect().top : null };
+          });
+          if (w.warnBottom == null || w.dlTop == null) errors.push('Quantities: could not find the partial-list warning and Download Excel');
+          else if (w.warnBottom > w.dlTop) errors.push(`Quantities: the warning (bottom ${Math.round(w.warnBottom)}) sits below Download Excel (top ${Math.round(w.dlTop)}); it must come first`);
+        }
         if (PHONE && route.startsWith('/projects/p1/plan-tools')) await phoneChecks(page, route, errors);
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.
         const denied = await page.evaluate((panels) => {
