@@ -261,9 +261,9 @@ class NewReadings(unittest.TestCase):
 
     def test_a_window_is_read_only_where_sash_lines_are_drawn(self):
         from lib import plan_doors as PD
-        walls = [(0, 100, 100, 106), (167.5, 100, 300, 106)]            # a 60 in gap
-        caps = [_L((100, 100), (100, 106)), _L((167.5, 100), (167.5, 106))]
-        sash = [_L((100, y), (167.5, y), 0.3) for y in (100.2, 101.8, 104.2, 105.8)]
+        walls = [(0, 100, 100, 114), (167.5, 100, 300, 114)]            # a 60 in gap in a foot-thick outside wall
+        caps = [_L((100, 100), (100, 114)), _L((167.5, 100), (167.5, 114))]
+        sash = [_L((100, y), (167.5, y), 0.3) for y in (104.2, 105.8, 108.2, 109.8)]
         self.assertEqual(len(PD.find_doors(caps + sash, walls, self.PPI)["windows"]), 1)
         self.assertEqual(PD.find_doors(caps, walls, self.PPI)["windows"], [])           # no sash lines: not a window
 
