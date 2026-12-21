@@ -732,6 +732,16 @@ class ATypeThatTheLegendCallsExteriorNeverGoesInsideAndConcreteTakesNoTypeByThic
         self.assertEqual(ink.conflict_words(c), "tag W1 points at this concrete wall, but the legend gives W1 as a 12 inch framed wall and this wall "
                                                 "is 10 inch concrete: type not chosen, ask the architect")
 
+    def test_a_leader_must_end_on_the_wall_and_not_run_along_its_face(self):
+        from shapely.geometry import box
+        wall = box(1049.8, 648.5, 1094.6, 652.8)
+        self.assertIsNone(ink.leader_not_on_wall([1069.8, 632.5, 1069.8, 650.5], wall))            # ends in the wall body
+        self.assertIsNone(ink.leader_not_on_wall([1069.8, 632.5, 1069.8, 647.5], wall))            # ends 1.0 pt short: still on it
+        self.assertIn("ends 6.2 points", ink.leader_not_on_wall([1069.8, 632.5, 1069.8, 659.0], wall))   # crosses it and goes on
+        self.assertIn("ends 4.5 points", ink.leader_not_on_wall([1069.8, 632.5, 1069.8, 644.0], wall))   # stops short of it
+        edge = box(1533.2, 917.6, 1571.3, 922.1)                                                   # a wall's top face line that starts at a corner
+        self.assertIn("along the wall's own face", ink.leader_not_on_wall([1533.2, 917.6, 1572.0, 917.6], edge))
+
     def test_a_tag_naming_a_type_the_legend_does_not_list_still_types_a_concrete_wall(self):
         conc = [rect(GREY, 1000, 300, 1200, 311.25)] + stipple(1000, 300, 1200, 311.25, 60)
         more = [rect(GREY, 1300 + 40 * k, 500, 1313.5 + 40 * k, 527) for k in range(1, 6)]

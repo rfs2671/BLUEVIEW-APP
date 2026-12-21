@@ -974,6 +974,27 @@ def type_from_unattached_tags(w: Dict[str, Any], mkind: str, thick_in: float, in
     return None
 
 
+#: a leader must END within this of the wall's body for the tag to be "tagged on the wall" (points)
+LEADER_END_PT = 1.5
+
+
+def leader_not_on_wall(leader: Sequence[float], poly: Any) -> Optional[str]:
+    """None when the leader (start, end) ends on the wall's body (within LEADER_END_PT) and does not just run along the wall's own
+    face; else why it is not a leader TO this wall: it ends farther away (it crosses the wall and goes on), or it lies along the
+    wall's face (a wall edge that starts at the diamond's corner)."""
+    from shapely.geometry import LineString, Point
+    px, py, qx, qy = [float(v) for v in leader]
+    d = poly.distance(Point(qx, qy))
+    if d > LEADER_END_PT:
+        return f"its leader ends {d:.1f} points from the wall it crosses"
+    ln = LineString([(px, py), (qx, qy)])
+    if ln.length > 4.0 and poly.buffer(LEADER_END_PT).intersection(ln).length > 0.8 * ln.length:
+        # most of the line lies within a point or two of the wall: it runs along the wall's face (a wall edge that starts at the
+        # diamond's corner); a leader meets the wall only at its end
+        return "its leader runs along the wall's own face"
+    return None
+
+
 def _attach(tag: Dict[str, Any], polys: Sequence[Any]) -> Tuple[Optional[int], str]:
     """(index of the wall the tag names, how) or (None, why not): a leader ends in the wall's body or crosses it; no
     leader, the diamond touches it. Any direction (a skewed wall too)."""
@@ -1104,6 +1125,10 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
     tag_thick = set()              # walls whose tag names a legend thickness that the wall measures about
     for t in tags:
         i, how = _attach(t, allpoly)
+        if i is not None and t.get("leader"):
+            bad = leader_not_on_wall(t["leader"], allpoly[i])
+            if bad:
+                i, how = None, bad            # the tag stays unattached: it may still be "tag beside the wall", never "tagged on the wall"
         if i is None:
             unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1), "why": how,
                                "box": [round(v, 1) for v in (t.get("box") or ())]})
