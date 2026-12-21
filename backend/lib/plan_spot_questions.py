@@ -509,6 +509,25 @@ def open_spots(group: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [s for s in group.get("spots") or [] if s.get("answer") not in (YES, NO)] if group.get("status") == READY else []
 
 
+#: the most places or floors one group answer may cover: the answer route (answer_spot_questions_many) refuses more
+MAX_GROUP = 60
+
+
+def split_to_limit(members: List[Any]) -> List[List[Any]]:
+    """`members` as lists of at most MAX_GROUP, as even as possible (never a list of one, so each is still a group)."""
+    n = len(members)
+    if n <= MAX_GROUP:
+        return [members]
+    k = -(-n // MAX_GROUP)
+    size, extra = divmod(n, k)
+    out, i = [], 0
+    for j in range(k):
+        step = size + (1 if j < extra else 0)
+        out.append(members[i:i + step])
+        i += step
+    return out
+
+
 def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str, Any], Dict[str, Any]]]]:
     """The open places of `groups` that can be asked ONCE: lists of (group, spot) of the same tag and noun, the same
     cover, and the SAME LOOK (same_look against the cluster's first place), two places or more. Never across
@@ -526,7 +545,7 @@ def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str,
                     break
             else:
                 seeds.append({"key": key, "look": sp["look"], "members": [(g, sp)]})
-    return [c["members"] for c in seeds if len(c["members"]) >= 2]
+    return [part for c in seeds if len(c["members"]) >= 2 for part in split_to_limit(c["members"])]
 
 
 def cluster_id(members: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]]) -> str:
@@ -563,16 +582,46 @@ def complete_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Dict[str, A
                 mine.append(h)
                 used.add(j)
         if len(mine) >= 2:
-            out.append(mine)
+            out.extend(split_to_limit(mine))
     return out
 
 
 def refusal_current(group: Dict[str, Any], items: Sequence[Dict[str, Any]]) -> bool:
-    """True while the pass still refuses what the group was made for (same sheet, tag, set and words). When the pass
-    has since READ the tag itself, the refusal is gone and the group is not asked (it stays on record)."""
+    """True while the pass still refuses the tag the group was made for (same sheet, tag and set). When the pass has
+    since READ the tag itself, the refusal is gone and the group is not asked (it stays on record). A refusal whose
+    WORDS changed (a re-read improved 9 of 14 to 12 of 14) is still a refusal: the group stays asked and is refreshed
+    (`refresh_group`), never hidden."""
     return any(str(i.get("sheet")) == str(group.get("sheet_number")) and str(i.get("subject")) == str(group.get("tag"))
-               and str(i.get("track") or "filed") == str(group.get("track") or "filed")
-               and str(i.get("detail") or "") == str(group.get("refusal_detail") or "") for i in items)
+               and str(i.get("track") or "filed") == str(group.get("track") or "filed") for i in items)
+
+
+def refusal_changed(group: Dict[str, Any], items: Sequence[Dict[str, Any]]) -> bool:
+    """The pass still refuses the tag but in other words (other numbers): the group's places are out of date."""
+    mine = [i for i in items if str(i.get("sheet")) == str(group.get("sheet_number"))
+            and str(i.get("subject")) == str(group.get("tag"))
+            and str(i.get("track") or "filed") == str(group.get("track") or "filed")]
+    return bool(mine) and all(str(i.get("detail") or "") != str(group.get("refusal_detail") or "") for i in mine)
+
+
+def refresh_group(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
+    """`new` (built from the changed refusal) carrying what people already said: the answer of every place that is
+    still a place, kept as given. A place that is no longer asked (the app reads it now) keeps its answer on record in
+    `earlier_spots`. The last question is asked again: the counts it was about have moved."""
+    done = {sp["id"]: sp for sp in old.get("spots") or []}
+    spots = []
+    for sp in new.get("spots") or []:
+        prev = done.pop(sp["id"], None)
+        if prev and prev.get("answer") is not None:
+            sp = dict(prev, look=sp.get("look"), x=sp["x"], y=sp["y"],
+                      **({"hidden_by": sp["hidden_by"]} if sp.get("hidden_by") else {}))
+        spots.append(sp)
+    out = dict(new, spots=spots, created_at=old.get("created_at") or new.get("created_at"))
+    left = list(old.get("earlier_spots") or []) + [sp for sp in done.values() if sp.get("answer") is not None]
+    if left or old.get("completeness"):
+        out["earlier_spots"] = left
+        if old.get("completeness"):
+            out["earlier_completeness"] = old["completeness"]
+    return out
 
 
 def unread_places(groups: Sequence[Dict[str, Any]]) -> int:
