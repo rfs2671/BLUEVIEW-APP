@@ -103,6 +103,31 @@ class SetHealthReadsPagesInWorkers(unittest.TestCase):
         pg.close()
         self.assertEqual(len(parses), 0)
 
+    def test_a_killed_worker_falls_back_to_the_serial_loop_with_the_same_items(self):
+        import concurrent.futures as cf
+        serial = self._run(0)
+        self.PP._WORDS.clear()
+        real = cf.ProcessPoolExecutor.submit
+
+        def kill_the_worker(pool, fn, *a, **k):
+            return real(pool, os._exit, 1)            # the worker process dies; the pool breaks
+        cf.ProcessPoolExecutor.submit = kill_the_worker
+        self.addCleanup(setattr, cf.ProcessPoolExecutor, "submit", real)
+        got = self._run(2)
+        self.assertEqual(got, serial)
+
+    def test_a_pool_that_cannot_start_falls_back_to_the_serial_loop(self):
+        import concurrent.futures as cf
+        serial = self._run(0)
+        self.PP._WORDS.clear()
+        real = cf.ProcessPoolExecutor
+
+        def cannot_spawn(*a, **k):
+            raise OSError("cannot spawn")
+        cf.ProcessPoolExecutor = cannot_spawn
+        self.addCleanup(setattr, cf, "ProcessPoolExecutor", real)
+        self.assertEqual(self._run(2), serial)
+
 
 if __name__ == "__main__":
     unittest.main()
