@@ -1312,7 +1312,7 @@ def typical_sentences(drawn: Sequence[dict]) -> List[str]:
         note = (e.get("extra") or {}).get("typical_note") or (e.get("extras") or {}).get("typical_note")
         if note and e.get("sheet") and e["sheet"] not in seen:
             seen[e["sheet"]] = [str(n) for n in (e["row"].get("payload") or {}).get("typical_levels") or []]
-    return [f"Floors {', '.join(lv)} share one plan, {sh}: it is drawn once and shown on each of them." for sh, lv in seen.items() if lv]
+    return [f"Floors {', '.join(lv)} share one plan, {sh}: it is one drawing, shown on each of them." for sh, lv in seen.items() if lv]
 
 
 def scale_sentence(scale: Optional[dict]) -> str:
