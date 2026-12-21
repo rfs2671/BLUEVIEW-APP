@@ -517,6 +517,7 @@ const v3Count = (level, f) => V3_PARTS.filter((x) => x.level === level && f(x)).
 const V3_WALLS = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status !== 'window');
 const V3_LIGHT = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status === 'unproven');
 const V3_DOORS = (level) => v3Count(level, (x) => x.kind === 'door');
+const V3_COLUMNS = (level) => v3Count(level, (x) => x.kind === 'column');
 const V3_WINDOWS = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status === 'window');
 // a 2x2 grey PNG for the picture of a question: what matters is that the screen mounts and shows it
 // An INVENTED floor plan (grey neighbours, one apartment in blue), portrait like a real apartment crop: a phone has to show it big.
@@ -633,12 +634,25 @@ async function modelLookChecks(page, errors, phone, theme) {
     if (first.info.calls > 24) errors.push(`${tag}: ${first.info.calls} draw calls for one floor of ${V3_PARTS.length} parts (want 24 or fewer: parts are merged per floor and look)`);
     if (first.info.drawnMeshes >= first.info.parts) errors.push(`${tag}: ${first.info.drawnMeshes} meshes for ${first.info.parts} parts: nothing was merged`);
   }
-  if (!first.rooms.length) errors.push(`${tag}: no room name is shown on the floor`);
+  // 1. THE NAMES ARE THE APARTMENTS, once each. A room word printed all over the floor ("Bathroom") is not shown by default.
+  const shown = first.rooms.map((r) => r.t);
+  for (const apt of ['1A', '1B', '1C']) if (!shown.includes(apt)) errors.push(`${tag}: the apartment name ${apt} is not on the floor (shows: ${shown.join(', ') || 'nothing'})`);
+  const said = new Set();
+  for (const t of shown) { if (said.has(t)) errors.push(`${tag}: the name "${t}" is shown more than once on the floor`); said.add(t); }
+  if (shown.some((t) => /bathroom|kitchenette/i.test(t))) errors.push(`${tag}: a room name printed over and over is shown by default (${shown.join(', ')})`);
+  // 2. A PHONE'S PICTURE IS THE FLOOR'S SHAPE: the floor covers most of its width and height, with no empty dark bands.
+  if (phone && first.info && !first.info.fill) errors.push(`${tag}: the viewer does not measure how much of the picture the floor covers`);
+  if (phone && first.info && first.info.fill && (first.info.fill.w < 0.85 || first.info.fill.h < 0.7)) {
+    errors.push(`${tag}: the floor covers ${Math.round(first.info.fill.w * 100)}% of the picture's width and ${Math.round(first.info.fill.h * 100)}% of its height (want 85% and 70%)`);
+  }
+  // 5. THE STRUCTURE (framing, beams) is muted until asked for, and there is a button to ask.
+  if (!first.body.includes('Show the structure in colour')) errors.push(`${tag}: no button to show the structure in colour`);
+  // 4. COLUMNS have their own look: a legend line, a tap sentence, a count in the caption, and are never counted as walls.
+  if (!first.body.includes('Columns (concrete)')) errors.push(`${tag}: the legend has no line for columns`);
   for (let i = 0; i < first.rooms.length; i++) for (let j = i + 1; j < first.rooms.length; j++) {
     const a = first.rooms[i]; const b = first.rooms[j];
     if (a.l < b.r && b.l < a.r && a.t0 < b.b && b.t0 < a.b) errors.push(`${tag}: room names "${a.t}" and "${b.t}" sit on each other`);
   }
-  if (phone && first.stageH < first.vh * 0.5) errors.push(`${tag}: the picture is only ${Math.round(first.stageH)}px of a ${first.vh}px screen (want half or more)`);
   // A TAP says what it is and which drawing it is on. A door: only from the part of kind "door".
   const tapSays = async (kind) => {
     await page.evaluate(() => document.querySelector('[data-testid="model-canvas"]').scrollIntoView({ block: 'center' }));
@@ -657,16 +671,25 @@ async function modelLookChecks(page, errors, phone, theme) {
       || !/Drawing A-101\.00\./.test(door)) errors.push(`${tag}: tapping a door did not say "Door, <width> wide, 1st floor ... Drawing A-101.00." (got: ${String(door).slice(0, 160)})`);
   const gap = await tapSays('opening');
   if (!gap || !/Opening in a wall, 4 ft wide, 1st floor\. No door is drawn here\./.test(gap) || /^Door/.test(gap)) errors.push(`${tag}: tapping a gap did not say it is an opening with no door (got: ${String(gap).slice(0, 160)})`);
+  const col = await tapSays('column');
+  if (!col || !/Column, 1st floor\. Drawing A-101\.00\./.test(col)) errors.push(`${tag}: tapping a column did not say "Column, 1st floor. Drawing A-101.00." (got: ${String(col).slice(0, 160)})`);
   const lw = await tapSays('lighter wall');
   if (!lw || !/Lighter wall: read from the drawing, length not confirmed\./.test(lw) || !/Drawing A-101\.00\./.test(lw)) errors.push(`${tag}: tapping a lighter wall did not say why it is lighter and which drawing (got: ${String(lw).slice(0, 160)})`);
   // THE TOUR counts what is in the file, floor by floor, and never makes a door of a gap.
   await page.getByText('Take the tour', { exact: true }).first().click().catch(() => null);
   await page.waitForFunction(() => (document.body.innerText || '').includes('1st floor:'), null, { timeout: 8000 }).catch(() => null);
   const cap = await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].map((e) => e.innerText).join(' | '));
-  const want = `1st floor: ${V3_WALLS(L1)} walls, ${V3_DOORS(L1)} doors, ${V3_WINDOWS(L1)} windows`;
+  const want = `1st floor: ${V3_WALLS(L1)} walls, ${V3_DOORS(L1)} doors, ${V3_WINDOWS(L1)} windows, ${V3_COLUMNS(L1)} columns`;
   if (!cap.includes(want)) errors.push(`${tag}: the tour's first caption should say "${want}" (the file's own counts); it said "${cap.slice(0, 160)}"`);
   await page.getByText('Stop tour', { exact: true }).first().click().catch(() => null);
   await page.waitForTimeout(300);
+  // A printed box that serves two floors reads "2M,3M": each floor shows only its own.
+  for (const [chip, want2] of [['2nd floor', '2M'], ['3rd floor', '3M']]) {
+    await page.click(`[role="radio"][aria-label="${chip}"]`).catch(() => null);
+    await page.waitForTimeout(1500);
+    const names = await page.evaluate(() => [...document.querySelectorAll('[data-testid="room-name"]')].filter((e) => getComputedStyle(e).display !== 'none').map((e) => e.textContent));
+    if (!names.includes(want2) || names.some((t) => /,/.test(t))) errors.push(`${tag}: on the ${chip} the apartment should be named "${want2}" alone (shows: ${names.join(', ') || 'nothing'})`);
+  }
   // THE OLD SHAPE opens too: the city-filed set is a model made before windows and doors existed (no kinds at all).
   await page.getByText('City-filed drawings', { exact: true }).first().click().catch(() => null);
   await page.waitForFunction(() => (document.body.innerText || '').includes('Loading the building') === false

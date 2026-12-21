@@ -108,7 +108,7 @@ ok(W.tapSentence({ kind: 'door' }, 'Door', feet) === 'Door.' && W.tapSentence({ 
 
 // ── the tour counts only what the model holds ──────────────────────────────────────────────────────────────────────────
 const cm = (o) => new Map(Object.entries(o));
-ok(T.partsLine(cm({ wall: 40, door: 6, window: 6, opening: 3 })) === '40 walls, 6 doors, 6 windows', 'a floor caption counts walls, doors and windows from the parts of those kinds');
+ok(T.partsLine(cm({ wall: 40, door: 6, window: 6, column: 6, opening: 3 })) === '40 walls, 6 doors, 6 windows, 6 columns', 'a floor caption counts walls, doors, windows and columns from the parts of those kinds (a column is never a wall)');
 ok(!/door/.test(T.partsLine(cm({ wall: 40, opening: 3 }))) && T.partsLine(cm({ opening: 3 })) === '3 openings', 'openings are counted as openings: never as doors');
 ok(T.floorCaption('FLOOR_1', cm({ wall: 33, door: 2, window: 2 })) === '1st floor: 33 walls, 2 doors, 2 windows', 'a floor caption with real counts');
 
@@ -139,17 +139,43 @@ ok(/openingFloor\(floors\)/.test(web) && /viewReducer\(viewRef\.current, \{ type
 ok(/type: 'reset', floor: openFloorRef\.current/.test(web), '"Start over" goes back to that floor, not to a heap of every floor');
 ok(/mergeGeometries\(geos, false\)/.test(web) && /partAtTriangle\(o\.userData\.__starts, hit\.faceIndex\)/.test(web) && /__parts/.test(web), 'parts are merged per floor and look, and a tap finds its part by triangle');
 ok(/partStyle\(x, mat0 && mat0\.name\)/.test(web) && /LOOK\[/.test(web), 'the look is chosen from the part\'s kind and status');
-ok(/if \(pt\.style === 'area'\) continue;/.test(web) && /roomName\(pt\.extras\)/.test(web), 'a printed-area box is not drawn; its name is');
+ok(/pt\.style === 'area' \|\| pt\.style === 'apartment'\) continue;/.test(web) && /roomName\(pt\.extras\)/.test(web) && /nameTags\(cands\)/.test(web), 'a printed-area box is not drawn; its name is (apartments first)');
 ok(/lighterLine/.test(web) && /lighterView/.test(web) && !/lighterLine[^\n]*more/i.test(web) && /\{stageView\}\{lighterView\}/.test(web) && /\{stageView\}\s*\n\s*\{lighterView\}/.test(web), 'the lighter-walls note is on the first screen, right under the picture, in both layouts');
 ok(/LIGHTER_WALLS_LEGEND/.test(read('src/components/modelViewerWords.js')) && !/lighter walls/i.test(code.slice(code.indexOf('const notShownView'))), 'the lighter-walls legend line is in the legend, not folded away under More detail');
 ok(/Hide room names/.test(web) && /Show room names/.test(web) && /setNames\(names\)/.test(web), 'room names can be hidden and shown again');
 ok(/const stageH = wide \? height : Math\.max\(height, Math\.min\(Math\.round\(winH \* 0\.6\), 620\)\)/.test(web), 'on a phone the picture is most of the screen tall');
-ok(/pickLabels\(items, 60, 6\)/.test(web), 'room names and stair tags are chosen so none sits on another');
+ok(/pickLabels\(items, W\.w < 600 \? 7 : 60, 6\)/.test(web), 'room names and stair tags are chosen so none sits on another');
 ok(!/touchAction/.test(web.replace(/dom\.style\.touchAction = SCROLL_UP_DOWN/, '').replace(/touchAction: touchScreen\(\) \? SCROLL_UP_DOWN : 'none'/, '')), 'vertical swipes on a phone still scroll the page (#1123 is kept)');
 ok(/dom\.style\.touchAction = SCROLL_UP_DOWN/.test(web), 'the canvas still gives up and down to the page on a touch screen');
 ok(/stepBody|applyLook/.test(web) && !/new THREE\.(Vector|Box|Color|Mesh)/.test(web.slice(web.indexOf('frameCb = (now)'), web.indexOf('// ── picking'))), 'nothing is allocated in the frame loop');
 
 ok(/above_opening === true\) continue;/.test(web), 'the piece of wall over a door is never counted as a wall (captions, floor counts)');
 ok(/^Wall above a door or opening, 2nd floor\./.test(W.tapSentence({ kind: 'wall', above_opening: true, status: 'typed', level: 'FLOOR_2' }, 'Wall', feet)), 'tapping a header says it is over a gap, not a wall');
+// ── apartment names, columns, the picture's shape, muted structure ───────────────────────────────────────────────
+ok(st({ kind: 'column' }).style === 'column' && st({ kind: 'column' }).legendKind === 'column', 'a column has a look of its own and is not a wall');
+ok(st({ kind: 'apartment label' }).style === 'apartment', 'an apartment label is a label, not drawn');
+ok(L.apartmentName({ label: '5M,6M,7M' }, 'FLOOR_5') === '5M' && L.apartmentName({ label: '5M,6M,7M' }, 'FLOOR_7') === '7M' && L.apartmentName({ label: '2M' }, 'FLOOR_2') === '2M', 'a printed box "5M,6M,7M" shows only the floor on screen\'s own name');
+ok(L.apartmentName({ label: 'APT # 2M' }, 'FLOOR_2') === '2M' && L.apartmentName({ label: '' }, 'FLOOR_2') === '', 'the "APT #" is dropped; an empty label says nothing');
+const nt = L.nameTags([
+  { text: '2A', cat: 'tag', slot: 1, x: 0, y: 0, z: 0 }, { text: '2A', cat: 'tag', slot: 1, x: 10, y: 0, z: 10 },
+  { text: 'Bathroom', cat: 'room', slot: 1, x: 1, y: 0, z: 1 }, { text: 'Bathroom', cat: 'room', slot: 1, x: 5, y: 0, z: 5 }, { text: 'Corridor', cat: 'room', slot: 1, x: 3, y: 0, z: 3 },
+]);
+ok(nt.filter((t) => t.tier === 0).length === 1 && nt.find((t) => t.tier === 0).x === 5, 'without apartment labels, a tag is the apartment, once, at the middle of its boxes');
+ok(nt.filter((t) => t.text === 'Bathroom').every((t) => t.tier === 2) && nt.find((t) => t.text === 'Corridor').tier === 1, 'a room name printed more than once is zoom-only; one printed once is shown');
+const nt2 = L.nameTags([{ text: '1A', cat: 'apartment', slot: 0, x: 0, y: 0, z: 0 }, { text: '1A', cat: 'tag', slot: 0, x: 3, y: 0, z: 3 }]);
+ok(nt2.length === 2 && nt2.find((t) => t.tier === 0) && nt2.find((t) => t.tier === 2), 'where apartment labels exist, a room box\'s tag is a room name (zoom-only), not a second apartment');
+{
+  const bc = L.boxCorners({ min: { x: 0, y: 0, z: 0 }, max: { x: 60, y: 10, z: 40 } });
+  const ctr = { x: 30, y: 5, z: 20 }; const dir = (() => { const k = 0.55; const n = Math.hypot(0.3, k, 1); return { x: 0.3 / n, y: k / n, z: 1 / n }; })();
+  const A = L.fitAspect(bc, ctr, dir, 40 * Math.PI / 180, 0.92);
+  const dA = L.fitDistance(bc, ctr, dir, 40 * Math.PI / 180, A, 0.92); const dTall = L.fitDistance(bc, ctr, dir, 40 * Math.PI / 180, 1000, 0.92);
+  ok(A > 0.5 && A < 3 && Math.abs(dA - dTall) / dTall < 0.01, 'the picture shape that fits a floor is the one where width and height both fill');
+  ok(L.fitDistance(bc, ctr, dir, 40 * Math.PI / 180, A * 0.8, 0.92) > dTall * 1.02, 'a narrower picture than that would have to back away');
+}
+ok(/STRUCTURE_MUTE/.test(web) && /Show the structure in colour/.test(web) && /setStructure/.test(web), 'structure is muted by default, with a button to show it in colour');
+ok(/aspectRatio: stackShown \? Math\.min\(pictureAspect, 0\.62\) : pictureAspect/.test(web) && /expectRefit/.test(web) && /footU/.test(web) && /fitAspect\(uCorners/.test(web), 'a phone\'s picture takes the shape of the floors (taller for the stack); a floor holding little of the plan is framed on the footprint');
+ok(/Column\b/.test(W.tapSentence({ kind: 'column', level: 'FLOOR_1', sheet: 'A-101.00' }, 'Column', feet)) && /^Column, 1st floor\. Drawing A-101\.00\.$/.test(W.tapSentence({ kind: 'column', level: 'FLOOR_1', sheet: 'A-101.00' }, 'Column', feet)), 'tapping a column says it is a column and which drawing');
+ok(W.legendRows(new Map([['column', '#aaa'], ['wall', '#bbb']])).some((r) => r.label === 'Columns (concrete)'), 'the legend names columns');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

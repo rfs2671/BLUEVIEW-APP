@@ -20,7 +20,7 @@ import {
   progressOf, splitLabel, targetsFor, topFitDistance, viewDirection, viewReducer,
 } from './modelViewerMotion';
 import {
-  LOOK, boxCorners, fitDistance, lighterNote, openingFloor, partAtTriangle, partStyle, pickLabels, roomName,
+  LOOK, STRUCTURE_MUTE, apartmentName, boxCorners, fitAspect, fitDistance, lighterNote, nameTags, openingFloor, partAtTriangle, partStyle, pickLabels, roomName,
 } from './modelViewerLook';
 import {
   buildTour, lengthWords, nextFloorStart, stairCaption, stairRunLine, stairsPerFloor, stairTag, stepAt, tagsToShow, timeline,
@@ -143,7 +143,8 @@ const ModelViewer = forwardRef(function ModelViewer(
   const hostRef = useRef(null);
   const ctlRef = useRef(null);
   const cbRef = useRef({});
-  cbRef.current = { onLoaded, onPick, onFail, onLevelChange };
+  const fitHook = useRef(null);
+  cbRef.current = { onLoaded, onPick, onFail, onLevelChange, onFit: (a, h) => (fitHook.current ? fitHook.current(a, h) : false) };
   const [view, setViewState] = useState(() => ({ ...initialView(), floor: level == null ? null : level }));
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -153,6 +154,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   const { width: winW, height: winH } = useWindowDimensions();
   const wide = winW >= 1000;
   // On a phone the picture is as tall as most of the screen allows: the floor is the thing to see, not a postage stamp.
+  fitHook.current = (a) => { if (wide) return false; setPictureAspect(a); return true; };
   const stageH = wide ? height : Math.max(height, Math.min(Math.round(winH * 0.6), 620));
   themeRef.current = { bg: stage.bg, hi: stage.hi, dark: true, fg: stage.ink, line: 'rgba(236, 237, 233, 0.45)' };
   const [phase, setPhase] = useState('loading');     // loading | ready | error
@@ -160,13 +162,15 @@ const ModelViewer = forwardRef(function ModelViewer(
   const [errorText, setErrorText] = useState('');
   const [canRetry, setCanRetry] = useState(true);
   const [attempt, setAttempt] = useState(0);
-  const [info, setInfo] = useState({ floors: [], kinds: new Map(), counts: new Map(), stairs: [] });
+  const [info, setInfo] = useState({ floors: [], kinds: new Map(), counts: new Map(), stairs: [], hasStructure: false });
   const [tapped, setTapped] = useState(null);
   const [more, setMore] = useState(false);
   const [tour, setTour] = useState(null);              // null | { state: playing | paused | done, caption, floorNo, floorCount }
   const tourRef = useRef(null);
   const openFloorRef = useRef(null);                 // the floor the building opens on (the lowest), for "Start over"
   const beforeTourRef = useRef(null);                // what was on show when the tour began, for "Stop tour"
+  const [pictureAspect, setPictureAspect] = useState(null);   // a phone's picture takes the shape of the floors: width over height
+  const [structFull, setStructFull] = useState(false);  // beams, framing and the like: muted until asked for in their colours
   const [names, setNames] = useState(true);          // the room names on the picture
 
   // One way to change what is shown: the state machine says what the view becomes, the scene eases there.
@@ -431,21 +435,31 @@ const ModelViewer = forwardRef(function ModelViewer(
       const recs = [];
       const originals = new Set();
       const mergedGeos = [];
+      const muteTo = new THREE.Color(STRUCTURE_MUTE.toward);
+      const structureRecs = [];
       const matFor = (slot, key, style, fileColor) => {
         const cs = LOOK[style];
         const glass = !!cs && cs.opacity < 1;
         let mt;
         if (style === 'wall' || style === 'wall_light') mt = new THREE.MeshLambertMaterial({ vertexColors: true });
         else if (cs) mt = new THREE.MeshLambertMaterial({ color: new THREE.Color(cs.side), transparent: glass, opacity: cs.opacity, depthWrite: !glass, side: THREE.DoubleSide });
-        else mt = new THREE.MeshLambertMaterial({ color: fileColor || new THREE.Color(0xaaaaaa), side: THREE.DoubleSide });   // a structural kind keeps the colour the model gave it
-        recs.push({ mt, slot, kind: key, base: mt.opacity, baseT: !!mt.transparent, baseDW: mt.depthWrite !== false, wall: style === 'wall' || style === 'wall_light', hl: false, isT: !!mt.transparent });
+        else mt = new THREE.MeshLambertMaterial({ color: fileColor || new THREE.Color(0xaaaaaa), side: THREE.DoubleSide });   // a structural kind: its own colour when asked for, muted until then
+        const rec = { mt, slot, kind: key, base: mt.opacity, baseT: !!mt.transparent, baseDW: mt.depthWrite !== false, wall: style === 'wall' || style === 'wall_light', hl: false, isT: !!mt.transparent };
+        if (style === 'other') {
+          rec.structure = { color: mt.color.clone(), muted: mt.color.clone().lerp(muteTo, STRUCTURE_MUTE.mix) };
+          mt.color.copy(rec.structure.muted);
+          mt.transparent = true; mt.depthWrite = false; mt.opacity = STRUCTURE_MUTE.opacity;
+          rec.base = STRUCTURE_MUTE.opacity; rec.baseT = true; rec.baseDW = false; rec.isT = true;
+          structureRecs.push(rec);
+        }
+        recs.push(rec);
         return mt;
       };
       const drawn = [];                                  // every mesh that is drawn: the merged ones, and the stairs
       const looseParts = [];                             // a stair is its own mesh: it glows as a whole, on every floor it connects
       const batches = new Map();
       for (const pt of parts) {
-        if (pt.style === 'area') continue;               // a printed-area box is a label's box, not a room: its words are drawn, not the box
+        if (pt.style === 'area' || pt.style === 'apartment') continue;               // a printed-area box is a label's box, not a room: its words are drawn, not the box
         if (pt.style === 'stair' || pt.style === 'stair treads') { looseParts.push(pt); continue; }
         const key = `${pt.slot}|${pt.style}|${pt.legendKind}|${pt.style === 'other' ? pt.matName : ''}`;
         if (!batches.has(key)) batches.set(key, []);
@@ -536,6 +550,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         const kind = pt.legendKind;
         if (kind == null) continue;
         if (pt.style === 'area' && !roomName(pt.extras)) continue;
+        if (pt.style === 'apartment' && !apartmentName(pt.extras, pt.lvl)) continue;
         // The piece of wall OVER a door or gap is drawn with the walls but is not a wall: it is never counted as one.
         if (pt.extras.above_opening === true) continue;
         const hex = LOOK[pt.style] ? LOOK[pt.style].side : pt.fileColor ? `#${pt.fileColor.getHexString()}` : '#aaaaaa';
@@ -569,15 +584,16 @@ const ModelViewer = forwardRef(function ModelViewer(
       const kindSets = new Map(legendRows(kinds.get('') || new Map()).map((r) => [r.label, new Set(r.kinds)]));
       for (const set of kindSets.values()) if (set.has('wall')) set.add('lighter wall');   // lighting "Walls" lights the lighter ones too
 
-      // A quiet sheet under each floor, a little wider than the floor: it gives each floor an edge, so floors pulled apart read as floors.
+      // A very quiet patch of ground under each floor. The model proves no outline for a floor, so it must not read as a floor: it is faint, soft and the
+      // same tone as the picture's background, only there to keep the walls from floating.
       const plateGeo = new THREE.PlaneGeometry(1, 1);
       const plateMats = [];
       for (let i = 0; i < NF; i++) {
         const fb = floorBox[i];
         if (fb.isEmpty()) continue;
-        const mt = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7, depthWrite: false });
+        const mt = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.2, depthWrite: false });
         plateMats.push(mt);
-        recs.push({ mt, slot: i, kind: 'plate', base: 0.7, baseT: true, baseDW: false, wall: false, hl: false, isT: true });
+        recs.push({ mt, slot: i, kind: 'plate', base: 0.2, baseT: true, baseDW: false, wall: false, hl: false, isT: true });
         const plate = new THREE.Mesh(plateGeo, mt);
         plate.rotation.x = -Math.PI / 2;
         plate.scale.set(Math.max(fb.max.x - fb.min.x, 1) * 1.08, Math.max(fb.max.z - fb.min.z, 1) * 1.08, 1);
@@ -586,25 +602,34 @@ const ModelViewer = forwardRef(function ModelViewer(
         groups[i].add(plate);
       }
       const plateTint = new THREE.Color();
-      const tint = (bg, dark) => { for (const mt of plateMats) mt.color.set(bg).lerp(plateTint.set(dark ? 0xffffff : 0x000000), dark ? 0.16 : 0.035); };
+      const tint = (bg, dark) => { for (const mt of plateMats) mt.color.set(bg).lerp(plateTint.set(dark ? 0xffffff : 0x000000), dark ? 0.12 : 0.03); };
       tint(themeRef.current.bg, themeRef.current.dark);
 
       // ── the room names, where the plans print them ─────────────────────
       // The model holds a box for each printed room area (the label's place, not the room). The box is not drawn; its words are,
       // beside where it sits, and only as many as fit without sitting on each other.
       const roomTags = [];
-      for (const pt of parts) {
-        if (pt.style !== 'area' || pt.slot >= NF) continue;
-        const text = roomName(pt.extras);
-        if (!text) continue;
-        const el = document.createElement('div');
-        el.textContent = text;
-        el.setAttribute('data-testid', 'room-name');
-        el.style.cssText = 'position:absolute;left:0;top:0;display:none;pointer-events:none;white-space:nowrap;'
-          + 'font:700 16px/20px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:2px 8px;border-radius:9px;'
-          + 'border:1.5px solid;will-change:transform;';
-        host.appendChild(el);
-        roomTags.push({ el, x: pt.cx, y: pt.minY, z: pt.cz, slot: pt.slot, w: Math.min(text.length * 9.6 + 22, 230), on: false, text });
+      {
+        const cands = [];
+        for (const pt of parts) {
+          if (pt.slot >= NF) continue;
+          if (pt.style === 'apartment') cands.push({ text: apartmentName(pt.extras, pt.lvl), cat: 'apartment', slot: pt.slot, x: pt.cx, y: pt.minY, z: pt.cz });
+          else if (pt.style === 'area') {
+            const text = roomName(pt.extras);
+            cands.push({ text, cat: /^\d{1,2}[A-Z]{1,2}$/.test(text) ? 'tag' : 'room', slot: pt.slot, x: pt.cx, y: pt.minY, z: pt.cz });
+          }
+        }
+        for (const t of nameTags(cands)) {
+          const el = document.createElement('div');
+          el.textContent = t.text;
+          el.setAttribute('data-testid', 'room-name');
+          el.setAttribute('data-tier', String(t.tier));
+          el.style.cssText = 'position:absolute;left:0;top:0;display:none;pointer-events:none;white-space:nowrap;'
+            + 'font:700 16px/20px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:1px 7px;border-radius:9px;'
+            + 'border:1.5px solid;will-change:transform;';
+          host.appendChild(el);
+          roomTags.push({ el, x: t.x, y: t.y, z: t.z, slot: t.slot, w: Math.min(t.text.length * 9.6 + 20, 200), on: false, text: t.text, tier: t.tier });
+        }
       }
 
       // ── floor names, beside each floor ─────────────────────────────────
@@ -661,6 +686,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       let az = AZIMUTH0;
       let azSaved = AZIMUTH0;
       let wasAbove = false;
+      let lastFitDist = 0;                             // how far back the camera sat when the floor was framed
       let pickAz = false;                              // the next framing picks the way round that fits the floor best
       let pulse = false;
       let pickables = drawn;
@@ -677,6 +703,9 @@ const ModelViewer = forwardRef(function ModelViewer(
       controls.addEventListener('change', wake);
       controls.addEventListener('start', () => { anim.cam = false; });     // a hand on the picture ends the camera's own move
 
+      let refit = false;                               // the picture is about to take the floors' shape: frame again once it has
+      let refitFrom = 0;
+      let refitNow = () => {};
       const W = { w: 1, h: 1 };
       const size = () => {
         W.w = Math.max(host.clientWidth, 1);
@@ -684,6 +713,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         renderer.setSize(W.w, W.h, false);
         camera.aspect = W.w / W.h;
         camera.updateProjectionMatrix();
+        if (refit && W.h !== refitFrom) { refit = false; pickAz = true; refitNow(); }
         wake();
       };
       const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(size) : null;
@@ -700,6 +730,9 @@ const ModelViewer = forwardRef(function ModelViewer(
       const proj = new THREE.Vector3();
       const UP = new THREE.Vector3(0, 1, 0);
 
+      // The building's footprint: the floors' common ground (the widest of each side), whatever floor is on show.
+      const footU = new THREE.Box3();
+      for (let i = 0; i < NF; i++) if (!floorBox[i].isEmpty()) footU.union(floorBox[i]);
       // The camera pose that frames what the view shows, looking the way the view asks.
       const framePose = (v) => {
         box.makeEmpty();
@@ -712,6 +745,14 @@ const ModelViewer = forwardRef(function ModelViewer(
         }
         if (box.isEmpty()) box.copy(whole);
         if (box.isEmpty()) return false;
+        // A floor that holds only a little of the plan (a typical floor whose walls are drawn once, on another floor) is framed like the
+        // others, not zoomed onto its stairs: nothing is added to it, the camera just keeps the building's footprint.
+        if (v.floor != null && !v.split && footU.min.x < footU.max.x) {
+          const fx = box.max.x - box.min.x; const fz = box.max.z - box.min.z;
+          if (fx * fz < 0.4 * (footU.max.x - footU.min.x) * (footU.max.z - footU.min.z)) {
+            box.min.x = footU.min.x; box.max.x = footU.max.x; box.min.z = footU.min.z; box.max.z = footU.max.z;
+          }
+        }
         box.getCenter(c);
         box.getSize(s);
         const r = Math.max(s.length() / 2, 1e-3);          // a sphere round the whole box: no turn can clip it
@@ -729,12 +770,13 @@ const ModelViewer = forwardRef(function ModelViewer(
         if (top) dist = topFitDistance(s.x, s.y, s.z, vf, camera.aspect, 0.9);
         else {
           const corners = boxCorners(box);
-          const fill = stack ? 0.7 : 0.92;
+          const fill = stack ? (tall ? 0.45 : 0.7) : 0.95;
           const along = fitDistance(corners, c, dir0, vf, camera.aspect, fill);
           const q = viewDirection(v, az + Math.PI / 2, stack, tall);
           const across = fitDistance(corners, c, { x: q.x, y: q.y, z: q.z }, vf, camera.aspect, fill);
-          dist = Math.max(along, across * 0.86, r * 0.35);
+          dist = Math.max(along, across * 0.72, r * 0.35);
         }
+        lastFitDist = dist;
         camera.near = Math.max(dist / 500, 1e-3);
         camera.far = dist * 6 + r * 4;
         camera.updateProjectionMatrix();
@@ -898,23 +940,25 @@ const ModelViewer = forwardRef(function ModelViewer(
         }
       };
 
+      const zoomedIn = () => lastFitDist > 0 && camera.position.distanceTo(controls.target) < lastFitDist * 0.6;
       // The room names that fit: each is kept only if it clears the names already kept and the stair tags.
       const placeRoomNames = () => {
         const t = themeRef.current;
         const items = [];
         const owners = [];
         if (namesOn && namesWant) {
-          for (let k = 0; k < stairTags.length; k++) if (stairTags[k].sx > -1e8) { items.push({ x: stairTags[k].sx, y: stairTags[k].sy, w: 96, h: 28, rank: -1 }); owners.push(-1 - k); }
+          for (let k = 0; k < stairTags.length; k++) if (stairTags[k].sx > -1e8) { items.push({ x: stairTags[k].sx, y: stairTags[k].sy, w: 96, h: 28, rank: 5000 }); owners.push(-1 - k); }
           for (let k = 0; k < roomTags.length; k++) {
             const g = roomTags[k];
             if (cAlpha[g.slot] < 0.95) continue;
+            if (g.tier === 2 && !zoomedIn()) continue;      // a room name printed over and over shows only when the picture is zoomed in
             proj.set(g.x, g.y + cOff[g.slot] + 0.6, g.z).project(camera);
             if (proj.z > 1 || proj.x < -1 || proj.x > 1 || proj.y < -1 || proj.y > 1) continue;
-            items.push({ x: (proj.x * 0.5 + 0.5) * W.w, y: (-proj.y * 0.5 + 0.5) * W.h, w: g.w, h: 26, rank: g.text.length * 1000 + k });
+            items.push({ x: (proj.x * 0.5 + 0.5) * W.w, y: (-proj.y * 0.5 + 0.5) * W.h, w: g.w, h: 26, rank: g.tier * 100000 + g.text.length * 100 + k });
             owners.push(k);
           }
         }
-        const keep = pickLabels(items, 60, 6);
+        const keep = pickLabels(items, W.w < 600 ? 7 : 60, 6);
         const shown = new Set();
         for (let j = 0; j < items.length; j++) {
           if (owners[j] >= 0 && keep.has(j)) shown.add(owners[j]);
@@ -1123,6 +1167,14 @@ const ModelViewer = forwardRef(function ModelViewer(
 
       ctl = {
         setView,
+        expectRefit: () => { refit = true; refitFrom = W.h; },
+        setStructure: (full) => {
+          for (const r of structureRecs) {
+            r.mt.color.copy(full ? r.structure.color : r.structure.muted);
+            r.base = full ? 1 : STRUCTURE_MUTE.opacity; r.baseT = !full; r.baseDW = full;
+          }
+          applyLook(); wake();
+        },
         glowStair: (no) => glowStair(no),
         turn: (sign) => {
           anim.cam = false;
@@ -1216,15 +1268,55 @@ const ModelViewer = forwardRef(function ModelViewer(
           return null;
         };
       }
+      refitNow = () => {
+        // The picture changed shape: frame again. A camera move already under way is simply given its new end.
+        if (framePose(viewRef.current)) {
+          if (!anim.cam) { camera.position.copy(toPos); controls.target.copy(toTarget); controls.update(); }
+          wake();
+        }
+      };
+      {
+        // THE PICTURE'S SHAPE: the floors' common footprint seen the way a floor is first looked at; a phone's picture is made that
+        // shape (not taller than the floor needs), so the floor fills the picture and the buttons stay where they are on every floor.
+        const u = new THREE.Box3();
+        let hMax = 0;
+        for (let i = 0; i < NF; i++) { if (floorBox[i].isEmpty()) continue; u.union(floorBox[i]); hMax = Math.max(hMax, floorBox[i].max.y - floorBox[i].min.y); }
+        if (!u.isEmpty()) {
+          u.min.y = 0; u.max.y = hMax;
+          const uc = new THREE.Vector3(); u.getCenter(uc);
+          const uCorners = boxCorners(u);
+          const vfov = (camera.fov * Math.PI) / 180;
+          let bestA = 1e9;
+          for (const a of [AZIMUTH0, 0.4, -0.4, Math.PI / 2 + 0.4, Math.PI / 2 - 0.4]) {
+            const q = viewDirection({ floor: 0, split: false, above: false, kind: null }, a, false, true);
+            bestA = Math.min(bestA, fitAspect(uCorners, uc, { x: q.x, y: q.y, z: q.z }, vfov, 0.92));
+          }
+          const A = Math.min(Math.max(bestA, 0.62), 1.4);
+          if (cbRef.current.onFit && cbRef.current.onFit(A)) { refit = true; refitFrom = W.h; }
+        }
+      }
       const first = viewRef.current;
       ctl.setView(first, { instant: true, resetAzimuth: true });
       if (stats) {
         window.__mvInfo = () => ({
           calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries,
           drawnMeshes: drawn.length, parts: parts.length, floors: NF, parseMs, buildMs,
+          // how much of the picture the shown floor covers (the box's corners on screen), for the smoke
+          fill: (() => {
+            let x0 = 1e9; let x1 = -1e9; let y0 = 1e9; let y1 = -1e9;
+            const v = new THREE.Vector3();
+            for (let i = 0; i < NF; i++) {
+              if (cAlpha[i] < 0.5 || floorBox[i].isEmpty()) continue;
+              for (const p of boxCorners(floorBox[i])) {
+                v.set(p.x, p.y + cOff[i], p.z).project(camera);
+                x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x); y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y);
+              }
+            }
+            return { w: Math.max(0, Math.min(x1, 1) - Math.max(x0, -1)) / 2, h: Math.max(0, Math.min(y1, 1) - Math.max(y0, -1)) / 2, canvasW: W.w, canvasH: W.h };
+          })(),
         });
       }
-      setInfo({ floors, kinds, counts, stairs: stairList.map(({ no, level: lv, to, outline, readText, runFrom, runTo, runSheets }) => ({ no, level: lv, to, outline, readText, runFrom, runTo, runSheets })) });
+      setInfo({ hasStructure: structureRecs.length > 0, floors, kinds, counts, stairs: stairList.map(({ no, level: lv, to, outline, readText, runFrom, runTo, runSheets }) => ({ no, level: lv, to, outline, readText, runFrom, runTo, runSheets })) });
       setPhase('ready');
       if (cbRef.current.onLoaded) cbRef.current.onLoaded({ levels: floors, meshes: parts.length });
     })();
@@ -1244,6 +1336,17 @@ const ModelViewer = forwardRef(function ModelViewer(
   useEffect(() => {
     if (ctlRef.current) ctlRef.current.setNames(names);
   }, [names, phase]);
+  // Several floors at once (the pulled-apart stack) need a taller picture than one floor does: seven floor names stand in a column beside it.
+  const stackShown = view.floor == null;
+  const prevStack = useRef(false);
+  useEffect(() => {
+    if (phase !== 'ready' || prevStack.current === stackShown) return;
+    prevStack.current = stackShown;
+    if (!wide && ctlRef.current) ctlRef.current.expectRefit();
+  }, [stackShown, phase, wide]);
+  useEffect(() => {
+    if (ctlRef.current) ctlRef.current.setStructure(structFull);
+  }, [structFull, phase]);
 
   const ready = phase === 'ready';
   const lvl = view.floor;
@@ -1265,7 +1368,8 @@ const ModelViewer = forwardRef(function ModelViewer(
   const countsHere = info.counts.get(lvl == null ? '' : lvl) || new Map();
   // THE LIGHTER-WALLS NOTE is on the first screen, never folded away: it is what a person must know to read the walls.
   const lighterLine = lighterNote(countsHere.get('lighter wall') || 0, lvl == null ? 'in the building' : 'on this floor');
-  const hasNames = ((info.counts.get('') || new Map()).get('area label') || 0) > 0;
+  const allCounts = info.counts.get('') || new Map();
+  const hasNames = (allCounts.get('area label') || 0) + (allCounts.get('apartment label') || 0) > 0;
   const notShownList = notShownRows(refused);
   const hasFloors = info.floors.length > 1;
   const touring = !!tour;
@@ -1346,6 +1450,10 @@ const ModelViewer = forwardRef(function ModelViewer(
           <PlanButton grow title={aboveLabel(view)} selected={view.above} icon={(c) => <Eye size={20} color={c} />}
                       onPress={() => userAct({ type: view.above ? 'side' : 'above' })} />
         ) : null}
+        {info.hasStructure ? (
+          <PlanButton grow title={structFull ? 'Mute the structure' : 'Show the structure in colour'} selected={structFull} icon={(c) => <Layers size={20} color={c} />}
+                      onPress={() => setStructFull((f) => !f)} />
+        ) : null}
         {lvl != null && hasNames ? (
           <PlanButton grow title={names ? 'Hide room names' : 'Show room names'} selected={!names} icon={(c) => <Tag size={20} color={c} />}
                       onPress={() => setNames((n) => !n)} />
@@ -1355,7 +1463,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   ) : null;
 
   const stageView = (
-    <View style={[styles.wrap, { height: stageH, backgroundColor: stage.bg }]}>
+    <View style={[styles.wrap, !wide && pictureAspect ? { aspectRatio: stackShown ? Math.min(pictureAspect, 0.62) : pictureAspect, maxHeight: Math.round(winH * 0.78) } : { height: stageH }, { backgroundColor: stage.bg }]}>
       {React.createElement('div', {
         ref: hostRef,
         style: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, touchAction: touchScreen() ? SCROLL_UP_DOWN : 'none', overflow: 'hidden' },

@@ -39,6 +39,7 @@ const LEGEND = [
   { key: 'lighter wall', label: LIGHTER_WALLS_LEGEND },
   { key: 'window', label: 'Windows' },
   { key: 'door', label: 'Doors' },
+  { key: 'column', label: 'Columns (concrete)' },
   { key: 'opening', label: 'Openings in walls (no door drawn)' },
   { key: 'shear wall', label: 'Shear walls (extra-strong walls)' },
   { key: 'braced frame', label: 'Steel braces' },
@@ -79,7 +80,7 @@ export function legendRows(found) {
   // A kind this list does not know is shown in its own words, never hidden.
   for (const [kind, color] of found) {
     // A printed-area label is not painted (it is a label's box, not a room): its words are on the picture, so no colour row.
-    if (seen.has(kind) || !legendKey(kind) || legendKey(kind) === 'area label') continue;
+    if (seen.has(kind) || !legendKey(kind) || legendKey(kind) === 'area label' || legendKey(kind) === 'apartment label') continue;
     const t = legendKey(kind);
     rows.push({ label: t.charAt(0).toUpperCase() + t.slice(1), color, kinds: [kind] });
   }
@@ -91,7 +92,7 @@ const NOUNS = [
   [/structural posts?|posts?/, 'post'], [/beams?/, 'beam'], [/headers?/, 'header'],
   [/joist bays?/, 'floor-framing area'], [/hold-down zones?/, 'anchor spot'],
   [/plumbing stacks?/, 'pipe run'], [/stairs?/, 'stair'], [/area labels?/, 'room label'], [/stack tags?/, 'pipe tag'],
-  [/doors?/, 'door'], [/windows?/, 'window'], [/openings?/, 'opening'],
+  [/columns?/, 'column'], [/doors?/, 'door'], [/windows?/, 'window'], [/openings?/, 'opening'],
   [/walls?/, 'wall'],
 ];
 
@@ -195,7 +196,9 @@ export function whatIsHere(kinds) {
   if (have.has('window') || have.has('door') || have.has('opening')) parts.push([have.has('door') ? 'doors' : '', have.has('window') ? 'windows' : '', have.has('opening') ? 'openings' : ''].filter(Boolean).join(' and '));
   if (have.has('structural post') || have.has('post') || have.has('beam') || have.has('header')) parts.push('posts and beams');
   if (have.has('plumbing stack')) parts.push('pipes');
-  if (have.has('area label')) parts.push('the room names the plans print');
+  if (have.has('column')) parts.push('columns');
+  if (have.has('apartment label')) parts.push('the apartment names the plans print');
+  else if (have.has('area label')) parts.push('the room names the plans print');
   if (!parts.length) return '';
   const said = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
   return `What you can see: ${said}.`;
@@ -279,6 +282,7 @@ export function tapSentence(ex, name, inches) {
     const swing = x.swing === 'drawn' ? ' The open door is shown the way the drawing draws it.' : '';
     return `Door${wide(x.width_in)}${where}.${swing}${unconfirmed}${tail}`;
   }
+  if (kind === 'column') return `Column${where}.${tail}`;
   if (kind === 'window' || (kind === 'wall' && status === 'window')) return `Window${wide(x.width_in)}${where}.${unconfirmed}${tail}`;
   if (kind === 'opening') return `Opening in a wall${wide(x.width_in)}${where}. No door is drawn here.${tail}`;
   if (kind === 'wall' && x.above_opening === true) return `Wall above a door or opening${where}. It is the part over the gap, not a wall of its own.${tail}`;

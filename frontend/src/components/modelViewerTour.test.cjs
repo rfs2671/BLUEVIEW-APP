@@ -28,7 +28,7 @@ ok(T.floorCaption('FLOOR_1', C3.get('FLOOR_1')) === '1st floor: 14 walls, 6 post
 ok(T.floorCaption('FLOOR_2', C3.get('FLOOR_2')) === '2nd floor: 12 walls, 1 post', 'caption: one is "1 post", not "1 posts"');
 ok(T.floorCaption('FLOOR_3', counts({ 'area label': 4 })) === '3rd floor', 'caption: a floor with nothing named says only its name (labels are not counted as parts)');
 ok(T.floorCaption('ROOF', counts({ wall: 3 })) === 'Roof: 3 walls', 'caption: the roof is "Roof"');
-ok(T.partsLine(counts({ wall: 10, 'structural post': 4, stair: 1, 'shear wall': 2, beam: 9 })) === '10 walls, 4 posts, 1 stair', 'caption: at most three kinds, in a fixed order, so it stays one short line');
+ok(T.partsLine(counts({ wall: 10, 'structural post': 4, stair: 1, 'shear wall': 2, beam: 9 })) === '10 walls, 4 posts, 1 stair, 2 shear walls', 'caption: at most four kinds, in a fixed order, so it stays one short line');
 ok(T.partsLine(counts({ 'plumbing stack': 3, 'shear wall': 1 })) === '1 shear wall, 3 pipe runs', 'caption: other kinds in plain words');
 ok(T.partsLine(counts({ post: 2, 'structural post': 3 })) === '5 posts', 'caption: two names for a post are one count');
 ok(T.partsLine(null) === '' && T.partsLine(new Map()) === '', 'caption: no counts, no parts line');

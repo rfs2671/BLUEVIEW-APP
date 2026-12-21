@@ -20,7 +20,12 @@ export const LOOK = {
   opening: { side: '#F2C230', top: '#C79A12', opacity: 0.95 },
   stair: { side: '#36B8A6', top: '#36B8A6', opacity: 0.3 },
   'stair treads': { side: '#0F6F63', top: '#0F6F63', opacity: 1 },
+  // A concrete column: a calm grey-blue, a darker top, clearly neither a wall nor a door.
+  column: { side: '#A7B1BE', top: '#56626F', opacity: 1 },
 };
+
+/** Structural kinds (beams, joist bays, posts, pipe runs...) are painted muted until the person asks for their colours. */
+export const STRUCTURE_MUTE = { toward: '#B9C1CB', mix: 0.72, opacity: 0.34 };
 
 function norm(x) {
   return String(x == null ? '' : x).replace(/_/g, ' ').trim().toLowerCase();
@@ -45,6 +50,8 @@ export function partStyle(extras, materialName) {
     if (status === 'unproven' || mat === 'wall read') return { style: 'wall_light', legendKind: 'lighter wall' };
     return { style: 'wall', legendKind: 'wall' };
   }
+  if (kind === 'column') return { style: 'column', legendKind: 'column' };
+  if (kind === 'apartment label') return { style: 'apartment', legendKind: 'apartment label' };
   if (kind === 'stair') return { style: 'stair', legendKind: 'stair' };
   if (kind === 'stair treads') return { style: 'stair treads', legendKind: 'stair treads' };
   if (kind === 'area label') return { style: 'area', legendKind: 'area label' };
@@ -144,4 +151,75 @@ export function partAtTriangle(starts, tri) {
     if (starts[mid] <= tri) { at = mid; lo = mid + 1; } else hi = mid - 1;
   }
   return at;
+}
+
+/**
+ * THE APARTMENT'S NAME for the floor on screen. A printed box that serves several floors reads "5M,6M,7M": the floor being
+ * looked at gets only its own ("5M" on the 5th floor). `level` is the part's level ("FLOOR_5"). When no token starts with
+ * the floor's number the first one is said, and a label with a single name is said as it is.
+ */
+export function apartmentName(extras, level) {
+  const x = extras && typeof extras === 'object' ? extras : {};
+  const raw = String(x.label == null ? (x.tag == null ? '' : x.tag) : x.label).replace(/^\s*(apt\.?|apartment)\s*#?\s*/i, '').trim();
+  const toks = raw.split(/[,;/\s]+/).filter(Boolean);
+  if (!toks.length) return '';
+  const lv = String(level == null ? (x.level == null ? '' : x.level) : level);
+  const m = lv.match(/(\d+)/);
+  let pick = toks[0];
+  if (m && toks.length > 1) {
+    const n = String(Number(m[1]));
+    const own = toks.find((t) => (t.match(/^0*(\d+)/) || [])[1] === n);
+    if (own) pick = own;
+  }
+  return pick.length > 8 ? `${pick.slice(0, 7)}\u2026` : pick;
+}
+
+const APT_LIKE = /^\d{1,2}[A-Z]{1,2}$/;
+
+/**
+ * WHICH NAMES THE PICTURE CAN SHOW. `cands` [{ text, cat, slot, x, y, z }]: cat 'apartment' (a part of kind "apartment label"),
+ * 'tag' (a printed room box whose tag looks like an apartment number, "2B") or 'room' (a printed room box with a room's name).
+ * Returns [{ text, x, y, z, slot, tier }]:
+ *   tier 0  an apartment name, once per apartment per floor (several boxes for one apartment are put at their middle)
+ *   tier 1  a room name that is printed once on its floor (a corridor, a mechanical room)
+ *   tier 2  a room name printed more than once on its floor: shown only when the picture is zoomed in, and where each one sits
+ * Where the model has apartment labels on a floor, the room boxes' tags are rooms too (tier 2); where it does not, the tags are
+ * the apartments. The same word is never put all over a floor by default.
+ */
+export function nameTags(cands) {
+  const list = Array.isArray(cands) ? cands : [];
+  const hasApt = new Set(list.filter((c) => c.cat === 'apartment').map((c) => c.slot));
+  const out = [];
+  const groups = new Map();
+  for (const c of list) {
+    if (!c.text) continue;
+    const apt = c.cat === 'apartment' || (c.cat === 'tag' && !hasApt.has(c.slot));
+    const key = `${c.slot}|${apt ? 'a' : 'r'}|${c.text}`;
+    if (!groups.has(key)) groups.set(key, { apt, items: [] });
+    groups.get(key).items.push(c);
+  }
+  for (const g of groups.values()) {
+    const first = g.items[0];
+    if (g.apt) {
+      const n = g.items.length;
+      out.push({ text: first.text, slot: first.slot, tier: 0, x: g.items.reduce((a, c) => a + c.x, 0) / n, y: Math.min(...g.items.map((c) => c.y)), z: g.items.reduce((a, c) => a + c.z, 0) / n });
+    } else if (g.items.length === 1 && !APT_LIKE.test(first.text)) out.push({ text: first.text, slot: first.slot, tier: 1, x: first.x, y: first.y, z: first.z });
+    else for (const c of g.items) out.push({ text: c.text, slot: c.slot, tier: 2, x: c.x, y: c.y, z: c.z });
+  }
+  return out;
+}
+
+/**
+ * THE PICTURE SHAPE THAT FITS A FLOOR. For a camera looking along -dir at `center`, the width over height of a picture in
+ * which the corners fill `fill` of BOTH the width and the height (smaller = taller). Found by halving: the picture is wide
+ * enough once a still wider one would not let the camera come any closer.
+ */
+export function fitAspect(corners, center, dir, vfov, fill = 0.92) {
+  const best = fitDistance(corners, center, dir, vfov, 1000, fill);
+  let lo = 0.05; let hi = 20;
+  for (let i = 0; i < 40; i++) {
+    const mid = Math.sqrt(lo * hi);
+    if (fitDistance(corners, center, dir, vfov, mid, fill) <= best * 1.0005) hi = mid; else lo = mid;
+  }
+  return hi;
 }

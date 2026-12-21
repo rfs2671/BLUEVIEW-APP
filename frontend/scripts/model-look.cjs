@@ -133,7 +133,7 @@ function modelAnswer() {
       openedAt = Date.now();
       await page.getByText('3D building', { exact: true }).first().click();
       await page.waitForSelector('[data-testid="model-canvas"]', { timeout: 30000 }).catch(async (e) => { await page.screenshot({ path: path.join(OUT, "open-failed.png"), fullPage: true }); console.log((await page.evaluate(() => document.body.innerText)).slice(-900)); throw e; });
-      await page.waitForFunction(() => !(document.body.innerText || '').includes('Loading the building'), null, { timeout: 90000 });
+      await page.waitForFunction(() => !(document.body.innerText || '').includes('Loading the building'), null, { timeout: 40000 }).catch((e) => { console.log('LOGS', logs.join(' | ')); throw e; });
       readyMs = Date.now() - openedAt;
     } else if (cmd === 'wait') await page.waitForTimeout(Number(rest));
     else if (cmd === 'shot' || cmd === 'shotfull') {

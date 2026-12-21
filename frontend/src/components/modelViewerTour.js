@@ -29,12 +29,12 @@ export const READ_MS = 2500;          // with motion reduced, a stair is shown t
 
 // The parts a floor caption names, in the order they are named; at most this many are said.
 const CAPTION_KINDS = [
-  ['wall', 'wall'], ['door', 'door'], ['window', 'window'], ['opening', 'opening'],
+  ['wall', 'wall'], ['door', 'door'], ['window', 'window'], ['column', 'column'], ['opening', 'opening'],
   ['structural post', 'post'], ['post', 'post'], ['stair', 'stair'], ['shear wall', 'shear wall'],
   ['braced frame', 'steel brace'], ['bearing wall', 'load-bearing wall'], ['plumbing stack', 'pipe run'],
   ['beam', 'beam'], ['header', 'header'],
 ];
-export const CAPTION_MAX_KINDS = 3;
+export const CAPTION_MAX_KINDS = 4;
 
 function plural(noun, n) {
   if (n === 1) return noun;

@@ -21,6 +21,7 @@ MATS = {
     'wall': [0.62, 0.62, 0.66, 1.0], 'wall_untyped': [0.8, 0.8, 0.8, 1.0], 'wall_read': [0.92, 0.9, 0.84, 1.0],
     'window': [0.55, 0.78, 0.95, 0.5], 'door': [0.9, 0.35, 0.05, 1.0], 'opening': [0.95, 0.76, 0.2, 1.0],
     'area': [0.55, 0.8, 0.95, 0.45], 'stair': [0.5, 0.3, 0.12, 0.45], 'stair_treads': [0.18, 0.1, 0.04, 1.0],
+    'column': [0.6, 0.62, 0.66, 1.0], 'joist_bay': [0.95, 0.85, 0.2, 0.6],
 }
 MAT_ORDER = list(MATS)
 
@@ -104,6 +105,24 @@ def build():
         for tag, x, z in [('1A', 12.0, 10.0), ('1B', 45.0, 10.0), ('1C', 15.0, 30.0)]:
             add('area label', 'area', box(x - 1.5, y, z - 0.6, x + 1.5, y + 0.05, z + 0.6), level, sheet, status='agrees',
                 label=f'area {tag}', tag=tag, height_status="the printed label's box at the floor line - not the room's outline")
+        # the same room name printed over and over (hidden by default: a person looks for the apartment), and one printed once
+        for nm, x, z in [('BATHROOM', 5.0, 8.0), ('BATHROOM', 20.0, 8.0), ('BATHROOM', 52.0, 8.0), ('KITCHENETTE', 8.0, 32.0), ('KITCHENETTE', 40.0, 32.0)]:
+            add('area label', 'area', box(x - 1.5, y, z - 0.6, x + 1.5, y + 0.05, z + 0.6), level, sheet, status='agrees', label=f'area {nm}',
+                tag=None, height_status="the printed label's box at the floor line - not the room's outline")
+        # the apartment names the plan prints (one part per printed APT box); the typical plan's box reads "2M,3M"
+        if level == 'FLOOR_1':
+            for nm, x, z in [('1A', 12.0, 10.0), ('1B', 45.0, 10.0), ('1C', 15.0, 30.0)]:
+                add('apartment label', 'area', box(x - 2, y, z - 1, x + 2, y + 0.05, z + 1), level, sheet, status='read', label=nm, tag=None,
+                    height_status="the printed box at the floor line - not the apartment's outline")
+        else:
+            add('apartment label', 'area', box(18, y, 18, 22, y + 0.05, 20), level, sheet, status='read', label='2M,3M', tag=None,
+                height_status="the printed box at the floor line - not the apartment's outline")
+        # structure: floor framing and a beam (muted until asked for)
+        add('joist bay', 'joist_bay', box(33, y, 3, 58, y + 0.4, 17), level, sheet, status='read', label='joist bay', tag=None)
+        # concrete columns in the parking area of the first floor
+        if level == 'FLOOR_1':
+            for i, (x, z) in enumerate([(4, 4), (14, 4), (24, 4), (4, 14), (14, 14), (24, 14)]):
+                add('column', 'column', box(x, y, z, x + 1.2, y + H, z + 1.2), level, sheet, status='read', label=f'column {i + 1}', tag=None)
         add('area label', 'area', box(46.0, y, 29.0, 50.0, y + 0.05, 30.2), level, sheet, status='refused', label='area MECHANICAL ROOM',
             tag=None, height_status="the printed label's box at the floor line - not the room's outline")
     # the stair run: one stair, a shaft on each of the first two floors, tread lines on the lower floor of each
