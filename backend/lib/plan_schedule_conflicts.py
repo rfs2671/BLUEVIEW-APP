@@ -26,7 +26,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 KIND_CONFLICT = "drawings_disagree_schedule"
 KIND_UNPLANNED = "schedule_type_not_on_plans"
-KINDS = (KIND_CONFLICT, KIND_UNPLANNED)
+KIND_UNLISTED = "tag_not_in_schedule_counted"
+KINDS = (KIND_CONFLICT, KIND_UNPLANNED, KIND_UNLISTED)
 
 _MARK = re.compile(r"^[A-Z]{1,2}\d{1,3}$")
 _FEET = re.compile(r"^(\d+)'-(\d+)(?:\s*(\d+)/(\d+))?\"?$")
@@ -266,7 +267,7 @@ def items_of(found: Dict[str, List[Dict[str, Any]]], page: Dict[str, Any], track
         else:
             hrs = sorted({(r["title"] or r["plan"])["hours"] for r in rows})
             sentence = (f"{noun} {tags_phrase(tags)}: the title and the plan symbol say fire rated "
-                        f"({', '.join(h + ' hour' for h in hrs)}) and the row FIRE RATING says None. "
+                        f"({', '.join(h + ' hour' for h in hrs)}) and the FIRE RATING line of the schedule says None. "
                         "Ask the architect before ordering.")
             for r in rows[:2]:
                 places.append(_place(page, r["row"]["box"], f"FIRE RATING: {r['row']['value']}", "flagged"))
@@ -297,4 +298,93 @@ def unplanned_types(marks: Iterable[str], located: Iterable[str], printed_anywhe
         out.append({"kind": KIND_UNPLANNED, "sheet": sheet, "subject": ", ".join(ms), "track": track,
                     "key": _key(KIND_UNPLANNED, track, sheet, ms), "detail": sentence, "sentence": sentence,
                     "places": [], "tags": ms})
+    return out
+
+
+# ── the pass's one call (server.py) ─────────────────────────────────────────
+
+_COLUMN_PAGE = re.compile(r"\bTAG\b")
+
+
+def counts_of(rows: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
+    """{tag: {floor: openings}} from the pass's own located-symbol rows: a row of a typical sheet stands for each floor
+    its title names (payload.typical_levels), else for the floor its sheet number gives. Only what was resolved."""
+    from lib import plan_search as S
+    out: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for r in rows:
+        tag = r.get("label")
+        if not tag or r.get("glyph_status") != "resolved":
+            continue
+        levels = S.typical_levels(r) or [str(S._row_floor(r) or "")]
+        for lv in levels:
+            if lv:
+                out[str(tag)][str(lv)] += 1
+    return {t: dict(v) for t, v in out.items()}
+
+
+def check(tracks: Sequence[Tuple[str, Sequence[dict]]], open_page: Callable[[dict], Any],
+          kind_of: Dict[str, str], counts: Optional[Dict[str, Dict[str, int]]] = None) -> List[dict]:
+    """Every schedule-against-itself item of one pass. Pages are chosen by their text (a word TAG and a FIRE RATING row);
+    a page that cannot be read compares nothing. The types the schedule draws that no plan prints are said only after
+    every page of the set was looked at for the mark (`printed_anywhere`)."""
+    items: List[dict] = []
+    for track, pages in tracks:
+        cands = [p for p in pages if _COLUMN_PAGE.search(p.get("raw_text") or "") and "RATING" in (p.get("raw_text") or "").upper()]
+        for p in cands:
+            pg = None
+            try:
+                pg = open_page(p)
+                boxes = list(pg.directed_word_boxes)
+            except Exception:
+                continue
+            finally:
+                if pg is not None and hasattr(pg, "close"):
+                    pg.close()
+            cols = [dict(c, **read_column(boxes, c)) for c in columns(boxes)]
+            if not cols:
+                continue
+            from lib.plan_set_health import sheet_stem
+            label = sheet_stem(p.get("sheet_number")) or str(p.get("sheet_number") or "").strip() \
+                or f"{p.get('file_name')} p{p.get('page_number')}"
+            page = {"label": label, "file_id": p.get("file_id"), "file_hash": p.get("file_hash"),
+                    "page_number": p.get("page_number"), "file_name": p.get("file_name")}
+            items += items_of(conflicts_of(cols), page, track, lambda m: kind_of.get(m, "door"), counts)
+            def _printed(m, _pages=pages, _own=p):
+                mm = re.match(r"([A-Z]+)(\d+)$", m)
+                rx = re.compile(r"(?<![A-Z0-9])" + (re.escape(mm.group(1)) + r"\s?" + mm.group(2) if mm else re.escape(m)) + r"(?![A-Z0-9])")
+                return any(rx.search(q.get("raw_text") or "") for q in _pages if q is not _own)
+            items += unplanned_types([c["mark"] for c in cols if kind_of.get(c["mark"]) == "door"],
+                                     [], _printed, label, track, lambda m: kind_of.get(m, "door"))
+    return items
+
+
+def unlisted_items(health: Iterable[Dict[str, Any]]) -> List[dict]:
+    """One drawings-that-disagree item per tag the plans print that no schedule lists AND whose every sheet is proven
+    (the same condition the takeoff counts it under): the sheets, the size printed, the count, where it is drawn."""
+    by: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
+    for h in health:
+        if h.get("kind") == "plan_tag_not_in_schedule":
+            by[(str(h.get("track") or "filed"), str(h.get("subject")))].append(h)
+    out = []
+    for (track, tag), hs in sorted(by.items()):
+        if any(not (h.get("proven") and h["proven"].get("count")) for h in hs):
+            continue
+        if len({tuple(h["proven"]["size"]) for h in hs}) != 1:
+            continue
+        w, h_ = hs[0]["proven"]["size"]
+        sheets = sorted({str(h.get("sheet")) for h in hs})
+        total = sum(int(h["proven"]["count"]) for h in hs)
+        sentence = (f"{tag} ({int(w)} x {int(h_)}) is drawn on the plans ({', '.join(sheets)}) with its size printed, "
+                    f"and no door or window schedule lists it. Ask the architect for the type before ordering. "
+                    f"Counted from the plans: {total} on the sheets read (a typical sheet counts once per floor it names "
+                    f"in the takeoff).")
+        places = []
+        for h in hs[:2]:
+            pr = h["proven"]
+            for pl in pr["places"][:1]:
+                places.append({"sheet": h.get("sheet"), "file_id": pr.get("file_id"), "file_hash": pr.get("file_hash"),
+                               "page_number": pr.get("page_number"), "box": pl["box"], "printed": tag, "role": "flagged"})
+        out.append({"kind": KIND_UNLISTED, "sheet": sheets[0], "subject": tag, "track": track,
+                    "key": _key(KIND_UNLISTED, track, tag), "detail": sentence, "sentence": sentence,
+                    "places": places[:4], "tags": [tag]})
     return out

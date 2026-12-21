@@ -69309,6 +69309,20 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         except Exception as e:
             logger.exception("plan drawings-disagree %s failed: %r", pid, e)
             health = _health.dedupe(health + [_disagree.unread(e)])
+        # THE SCHEDULE AGAINST ITSELF (lib.plan_schedule_conflicts): an elevation-style door schedule that prints one
+        # figure twice in the same column and the two differ (7'-6" against 84", a fire-rated title against a row that
+        # says None), and the types it draws that no plan prints. Same rule as above: added after the decision, its own
+        # failure is logged and never sinks the items above.
+        try:
+            from lib import plan_schedule_conflicts as _sconf
+            _fams = _openings.families(list(opening_schedules or []) + list(schedules_read or []))
+            _kind = {t: f.get("kind") for f in _fams.values() for t in f.get("tags") or [] if f.get("kind")}
+            if _kind:
+                _sc = await asyncio.to_thread(_sconf.check, tracks, open_page, _kind, _sconf.counts_of(rows))
+                health = _health.dedupe(health + _sc)
+            health = _health.dedupe(health + _sconf.unlisted_items(health))
+        except Exception as e:
+            logger.exception("plan schedule-against-itself %s failed: %r", pid, e)
         # PLUMBING STACKS (lane T4, lib.plan_stacks), while the PDFs are still
         # here: every stack the P plans tag, placed on each track's
         # architectural plan paired BY TITLE LEVEL - the rows clash v1 reads.
@@ -70234,6 +70248,12 @@ async def _plumbing_evidence(project_id: str) -> List[dict]:
     from lib.plan_plumbing_fixtures import COLLECTION
     return await db[COLLECTION].find({"project_id": str(project_id)},
                                      {"_id": 0, "created_at": 0}).to_list(5000)
+
+
+def _finding_kinds(pd) -> tuple:
+    """The kinds the "drawings that disagree" list shows: lib.plan_disagree's plus the schedule-against-itself ones."""
+    from lib import plan_schedule_conflicts as _sconf
+    return tuple(pd.FINDING_KINDS) + tuple(_sconf.KINDS)
 
 
 async def _write_set_health(project_id: str, items: List[dict]) -> int:
@@ -88542,10 +88562,10 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
     `none` (compared, and nothing disagreed). `compared` says what was compared."""
     from lib import plan_disagree as pd
     docs = await _spot_health_docs(str(project_id))
-    found = [d for d in docs if d.get("kind") in pd.FINDING_KINDS]
+    found = [d for d in docs if d.get("kind") in _finding_kinds(pd)]
     checked = next((d for d in docs if d.get("kind") == pd.KIND_CHECKED), None)
     failed = any(d.get("kind") == pd.KIND_UNREAD for d in docs)
-    order = {k: i for i, k in enumerate(pd.FINDING_KINDS)}
+    order = {k: i for i, k in enumerate(_finding_kinds(pd))}
     found.sort(key=lambda d: (order.get(d.get("kind"), 9), str(d.get("sheet")), str(d.get("subject"))))
     if not docs:
         state = "not_read"
@@ -88579,7 +88599,7 @@ async def drawing_disagreement_crop(project_id: str, key: str, n: int,
     from lib.plan_page import open_page
     pid = str(project_id)
     doc = next((d for d in await _spot_health_docs(pid)
-                if d.get("key") == key and d.get("kind") in pd.FINDING_KINDS), None)
+                if d.get("key") == key and d.get("kind") in _finding_kinds(pd)), None)
     places = (doc or {}).get("places") or []
     if doc is None or not (0 <= n < len(places)):
         raise HTTPException(status_code=404, detail="no such place on this project")

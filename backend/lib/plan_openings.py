@@ -715,10 +715,44 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
                        "printed": (read.get(t, 0) + n + tiled.get(t, 0)) if n >= 0 else None}
                    for t, n in short.items()}
         numbers.update(short_printed)
+    unlisted = unlisted_marks(page, got, fams, orphans)
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
-            "tag_symbols": True, "count_refused": refused, "count_numbers": numbers,
+            "tag_symbols": True, "count_refused": refused, "count_numbers": numbers, "unlisted": unlisted,
             "ocr_read": len(ocr["symbols"]), "ocr_unread": ocr["unread"],
             "ocr_other": sorted({o["text"] for o in ocr["other"] if o.get("text")})}
+
+
+def unlisted_marks(page, got: Dict[str, Any], fams: Dict[str, Dict[str, Any]], orphans: Sequence[Dict[str, Any]]
+                   ) -> Dict[str, Dict[str, Any]]:
+    """{mark: proof} for each tag the plans print in a schedule tag's shape that NO schedule lists (the orphans), proven
+    by lib.plan_unlisted_tags (every printed place has its tag outline, ONE drawn door and the size printed beside it).
+    Read only: the orphans, the refusals and the counts of the listed tags are untouched; a mark not proven carries its
+    reason and keeps today's wording downstream."""
+    marks = sorted({o["text"] for o in orphans})
+    if not marks or got.get("why"):
+        return {}
+    try:
+        from lib import plan_spot_questions as psq
+        from lib import plan_unlisted_tags as pun
+        sizes = {t: tuple(v) for f in fams.values() for t, v in (f.get("sizes") or {}).items() if t in f["tags"]}
+        syms = [s for s in got["symbols"] if not s.get("table") and not s.get("grid")]
+        return pun.prove_page(page, syms, marks, sizes, cover_of=psq.cover_of)
+    except Exception as e:                          # extra proof only: a failure leaves the mark uncounted, as before
+        log.exception("unlisted tags not proven: %r", e)
+        return {}
+
+
+def _unlisted_fields(got: Dict[str, Any], mark: str, page: Dict[str, Any]) -> Dict[str, Any]:
+    """What the plan_tag_not_in_schedule item carries when its mark is proven: the count on this sheet, the size the
+    drawing prints, and where each one is (so a picture can be made)."""
+    u = (got.get("unlisted") or {}).get(mark)
+    if not u or u.get("why") or not u.get("size"):
+        return {"unlisted_why": (u or {}).get("why")} if u else {}
+    return {"proven": {"count": u["proven"], "size": [u["size"][0], u["size"][1]],
+                       "basis": "counted from the plans: each tag proven by its drawn door and the size printed beside it",
+                       "places": [{"x": round(x, 1), "y": round(y, 1), "box": [round(b, 1) for b in bx]} for x, y, bx in u["places"]],
+                       "file_id": str(page.get("file_id")), "file_hash": page.get("file_hash"),
+                       "page_number": page.get("page_number")}}
 
 
 def _more(got, c_) -> int:
@@ -1188,7 +1222,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                    "subject": t["text"], "track": track,
                                    "detail": f"{t['text']} is printed in a door/window tag on "
                                              f"{sheet} ({track} set) but no door or window "
-                                             f"schedule lists it"})
+                                             f"schedule lists it", **_unlisted_fields(got, t["text"], page)})
                 for name, recs in got["records"].items():
                     if not recs:
                         continue
@@ -1298,7 +1332,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
             health.append({"kind": "plan_tag_not_in_schedule", "sheet": a_sheet,
                            "subject": t["text"], "track": track,
                            "detail": f"{t['text']} is printed in a door/window tag on {a_sheet} "
-                                     f"({track} set) but no door or window schedule lists it"})
+                                     f"({track} set) but no door or window schedule lists it",
+                           **_unlisted_fields(got, t["text"], arch_p)})
         for name, recs in got["records"].items():
             located |= {r["tag"] for r in recs if r.get("tag")}
             result = {"records": recs, "method": method, "fallback_reason": fallback,
