@@ -712,16 +712,25 @@ def _eq(a: Any, b: Any) -> bool:
 
 def prior_pick(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The newest stored PICK for this floor: by the floor's own answer id, its level token, or a group answer that
-    kept its key. Never filtered by the drawings' hash: a pick is kept whatever the drawings did since."""
+    kept its key. Never filtered by the drawings' hash: a pick is kept whatever the drawings did since.
+    The newest answer wins: a later "Not sure" on the floor (or on a group it is in) withdraws the older pick, so none
+    stands. (A "Not sure" given to a CONFLICT question - it has `against_structural_in` - withdraws nothing: neither
+    height was applied while it was open.)"""
     key, tok, lvl = floor_key(q), q.get("level_token"), q.get("level")
     mine = []
     for a in answers.values():
-        if a.get("answer") != PICK or not a.get("picked_inches"):
+        if a.get("answer") == PICK:
+            if not a.get("picked_inches"):
+                continue
+        elif a.get("answer") != NOT_SURE or a.get("against_structural_in") is not None:
             continue
         if (a.get("_id") == q["id"] or key in (a.get("floor_keys") or []) or (tok and a.get("level_token") == tok)
                 or (lvl and not tok and a.get("level") == lvl)):
             mine.append(a)
-    return max(mine, key=lambda a: str(a.get("answered_at") or "")) if mine else None
+    if not mine:
+        return None
+    newest = max(mine, key=lambda a: str(a.get("answered_at") or ""))
+    return newest if newest.get("answer") == PICK else None
 
 
 def _struct_words(q: Dict[str, Any]) -> str:

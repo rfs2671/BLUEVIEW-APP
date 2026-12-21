@@ -406,3 +406,28 @@ def test_a_merged_value_cell_with_no_label_pairing_is_not_a_slab_figure():
     label = rec("SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, U.O.N.: ALL SLAB REINFORCEMENT U.O.N.:", "S-204.00",
                 "5TH-7TH FLOOR FRAMING PLAN", rt="schedule", tier="ocr_grid_cell", page="s204")
     assert dh.slab_facts([merged, label]) == []
+
+
+def test_a_newer_not_sure_on_one_floor_withdraws_the_older_group_pick_for_that_floor():
+    """Codex 1: a group pick, then the person sets ONE floor to Not sure: the floor is asked again and no SF is counted
+    for it; the other floor of the group keeps the group pick. A Not sure on a conflict question is not a withdrawal
+    (neither height was applied)."""
+    qs = _qs()
+    g = dh.plan_asks("p", list(qs.values()), {})["asks"][0]
+    t0, t1 = datetime(2026, 12, 20, tzinfo=timezone.utc), datetime(2026, 12, 21, tzinfo=timezone.utc)
+    grp = dh.make_answer("p", "c", g, "o1", user_id="u", name="Ann", role="pm", now=t0)
+    first = qs["1st floor"]
+    seventh = next((v for k, v in qs.items() if k.startswith("7th")), None)
+    answers = {grp["_id"]: grp}
+    assert dh.applied(first, answers)["picked_inches"] == 115.5
+    ns = dh.make_answer("p", "c", first, dh.NOT_SURE, user_id="u", name="Bob", role="pm", now=t1)
+    answers[ns["_id"]] = ns
+    assert dh.applied(first, answers) is None and dh.resolve(first, answers)["state"] == "ask"
+    pq = dh.person_question(first, answers)
+    assert pq["answer"] == "not_sure"
+    if seventh is not None:
+        assert dh.applied(seventh, answers)["picked_inches"] == 115.5          # the other floor is untouched
+    # and a newer PICK on the floor beats an older Not sure
+    back = dh.make_answer("p", "c", first, "o1", user_id="u", name="Bob", role="pm", now=datetime(2026, 12, 22, tzinfo=timezone.utc))
+    answers[back["_id"]] = back
+    assert dh.applied(first, answers)["picked_inches"] == 115.5

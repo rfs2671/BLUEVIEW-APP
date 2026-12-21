@@ -88540,7 +88540,7 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
             "compared": (checked or {}).get("compared"), "summary": (checked or {}).get("detail"),
             "findings": [{"key": d.get("key"), "kind": d["kind"], "sentence": d.get("sentence") or d.get("detail"),
                           "sheet": d.get("sheet"), "track": d.get("track"),
-                          "rooms": d.get("rooms"),
+                          "rooms": d.get("rooms"), "more": d.get("more") or "",
                           "places": [{"n": i, "sheet": pl.get("sheet"), "printed": pl.get("printed"),
                                       "role": pl.get("role"), "what": pl.get("what"), "box": pl.get("box"),
                                       "page_number": pl.get("page_number")}
@@ -88776,9 +88776,11 @@ async def list_deck_height_questions(project_id: str, current_user=Depends(get_p
 
 def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[dict]:
     """A floor question a person may answer, or one of the questions plan_asks makes (a group of floors that offer the same
-    heights, a stored pick that differs from the structural plan), by id. A floor the structural plans settle is not asked."""
+    heights, a stored pick that differs from the structural plan), by id. A floor the structural plans settle is not asked;
+    one that was built as settled but whose person chose after seeing both heights (`decided`) is listed as answered, so
+    it opens and can be changed: eligibility is the RESOLVED state, not the build-time one."""
     for q in inp["built"]["questions"]:
-        if q["id"] == question_id and q.get("state") != "settled":
+        if q["id"] == question_id and (q.get("state") != "settled" or dh.resolve(q, inp["answers"])["state"] != "settled"):
             return q
     plan = dh.plan_asks(str(pid), inp["built"]["questions"], inp["answers"])
     return next((a for a in plan["asks"] if a["id"] == question_id), None)

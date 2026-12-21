@@ -224,6 +224,61 @@ class AStoredPickThatTheStructuralPlanContradicts(unittest.TestCase):
         self.assertEqual(h.db[dh.COLLECTION].docs[0]["picked_inches"], 116.0)
 
 
+class AQuestionTheScreenListsAsAnsweredCanBeOpenedAndChanged(unittest.TestCase):
+    """Codex 2: a person who resolves a structural conflict by KEEPING their earlier height leaves the floor `decided`;
+    the list shows its floor question among the answered ones, and that question's crop and answer routes must work."""
+
+    def _decided(self):
+        h = Harness()
+        AStoredPickThatTheStructuralPlanContradicts._stored(None, h, 115.5)
+        conflict = next(q for q in run(h.send("admin", "GET", "deck-height-questions")).json()["questions"] if q["conflict"])
+        keep = next(o["id"] for o in conflict["options"] if o["detail"].startswith("Your earlier pick"))
+        r = run(h.again("admin", "POST", f"deck-height-questions/{conflict['id']}/answer", json={"choice": keep}))
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        listed = run(h.again("admin", "GET", "deck-height-questions")).json()
+        floor2 = next(q for q in listed["questions"] if q["floor"] == "2nd floor")      # listed as an answered question
+        self.assertEqual(floor2["answer"], "yes")
+        return h, floor2
+
+    def _crop(self, h, qid):
+        from io import BytesIO
+        from PIL import Image
+        b = BytesIO()
+        Image.new("RGB", (30, 20), (250, 204, 21)).save(b, "PNG")
+
+        async def items(_pid):
+            return [], {}, {}
+
+        async def pdf(*a, **k):
+            return "unused.pdf"
+
+        class Pg:
+            def close(self):
+                pass
+        with patch.object(server, "_spot_current_items", items), patch.object(server, "_spot_pdf", pdf), \
+                patch("lib.plan_page.open_page", lambda *a, **k: Pg()), \
+                patch.object(dh, "render_crop_info", lambda *a, **k: (b.getvalue(), True)):
+            return run(h.again("admin", "GET", f"deck-height-questions/{qid}/crop"))
+
+    def test_the_listed_question_opens_its_picture(self):
+        h, q = self._decided()
+        r = self._crop(h, q["id"])
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertTrue(r.json()["image"].startswith("data:image/png;base64,"))
+
+    def test_the_listed_question_takes_a_changed_answer_and_the_latest_wins(self):
+        h, q = self._decided()
+        r = run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": "o1"}))
+        self.assertEqual(r.status_code, 200, r.text[:200])
+
+    def test_a_floor_the_structural_plan_still_settles_stays_refused(self):
+        h = Harness()
+        built, _t = _built(U.SLABS)
+        settled_id = next(q["id"] for q in built["questions"] if q["state"] == "settled")
+        self.assertEqual(self._crop(h, settled_id).status_code, 404)
+        self.assertEqual(run(h.send("admin", "POST", f"deck-height-questions/{settled_id}/answer", json={"choice": "o1"})).status_code, 409)
+
+
 class TheContradictionIsListedWithItsPlaces(unittest.TestCase):
 
     def test_the_slab_difference_is_one_finding_with_places(self):
@@ -239,6 +294,22 @@ class TheContradictionIsListedWithItsPlaces(unittest.TestCase):
         self.assertIn('Used: 8" slab on floor 3', f["sentence"])
         self.assertIn("8.5", f["sentence"])
         self.assertEqual([p["sheet"] for p in f["places"]][0], "S-202.00")
+
+
+class TheListCarriesTheFindingsExtraDetail(unittest.TestCase):
+    """Codex 3: slab_findings() puts the printed fire rating and a local-thickness exception in `more`; the list route
+    must pass it on, or the screen's "tap to expand" shows nothing."""
+
+    def test_a_slab_finding_in_the_list_carries_its_more(self):
+        h = Harness()
+        h.slabs = U.SLABS + [U.rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB | UL DESIGN: UL DESIGN #D502 | FIRE RATING: 4 HR RATED',
+                                   "A-401.00", rt="schedule", tier="schedule_cell", page="a401")]
+        with patch.object(server, "_spot_health_docs", lambda pid: _async([])):
+            r = run(h.send("admin", "GET", "drawing-disagreements"))
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        f = r.json()["findings"][0]
+        self.assertEqual(f["kind"], "drawings_disagree_slab")
+        self.assertIn("A fact to check: the architect's 4 hour fire-rated floor assembly (UL design D502)", f.get("more") or "")
 
 
 async def _async(v):

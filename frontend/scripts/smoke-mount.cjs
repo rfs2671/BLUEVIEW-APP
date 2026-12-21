@@ -1192,6 +1192,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForFunction(() => (document.body.innerText || '').includes('On A-402 it says'), null, { timeout: 10000 }).catch(() => null);
           const pics = await page.evaluate(() => (document.body.innerText || '').includes('On A-101 it says') && (document.body.innerText || '').includes('On A-402 it says') && document.querySelectorAll('img').length);
           if (!pics) errors.push('Takeoff & Model: "See it on the drawing" did not show the two places with a picture each');
+          if (!(await page.evaluate(() => (document.body.innerText || '').includes('(UL design D502) is described with')))) errors.push('Takeoff & Model: opening a finding did not show its extra detail (`more`: the fire rating / local thickness note)');
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-${theme}.png`) });
           }
