@@ -66,6 +66,7 @@ from lib.plan_sheet import PT_PER_INCH
 CONCRETE = "concrete"
 ELEMENTS = ("column", "shear_wall", "beam", "slab_opening")
 SOLID = ("column", "shear_wall")
+TINTED = ("column", "shear_wall", "beam")   # concrete in the picture; a stair or elevator shaft is a slab opening, not concrete
 
 KIND_V_COLUMN = "vertical_at_column"
 KIND_V_WALL = "vertical_in_concrete_wall"
@@ -1326,6 +1327,10 @@ def _geo_of(it: dict) -> dict:
 
 # ── what stands on either side of a member (words for the place line) ────────────────────────────────────────
 SIDE_REACH_FT = 16.0           # a printed room name this near a member (to its outline) is named as beside it
+# An apartment letter is NOT printed. Naming one needs proof that the "APT #" label is in the same room as the room named, or in a room
+# open to it without a wall between; this module holds room NAMES (text points), not room outlines, so the proof is not available and a
+# wrong letter is worse than none. Rooms and their SF figures only. (The nearest-label rule below stays for the day room outlines arrive.)
+NAME_APARTMENTS = False
 APT_LABEL_PT = 80.0            # an "APT # 4M" printed this close to a room's own name is printed IN that room
 # A wall is called a stair or an elevator wall only when that room's printed name is within KIND_REACH_FT of its outline. A corridor is
 # never used to name a wall (a corridor name is printed within reach of half the walls on a floor and says nothing about this one).
@@ -1375,13 +1380,13 @@ def _sides_of(it: dict) -> dict:
         if l is used or (kind and any(rx.search(str(l["text"]).upper()) for rx, nm in _WALL_KINDS if nm == kind)):
             continue
         apt = None
-        if _APT_ROOM_RE.search(str(l["text"]).upper()):
+        if NAME_APARTMENTS and _APT_ROOM_RE.search(str(l["text"]).upper()):
             near = [a_ for a_ in apts if math.hypot(a_["x"] - l["x"], a_["y"] - l["y"]) <= APT_LABEL_PT]
             if len(near) == 1:
                 apt = near[0]["text"].split()[-1]
         entry = {"text": pretty_room(l["text"]), "apt": apt}
-        if any(b_["text"] == entry["text"] for b_ in by):
-            continue
+        if any(b_["text"] == entry["text"] or b_["text"].lower().split()[:1] == entry["text"].lower().split()[:1] for b_ in by):
+            continue                                  # the same room named twice ("Living Room", "Living room and kitchen")
         by.append(entry)
         if len(by) == 3:
             break
@@ -1405,7 +1410,7 @@ def build_crop(it: dict) -> Optional[dict]:
     hw, hh = CROP_HALF_PT
     box = [round(cx - hw, 1), round(cy - hh, 1), round(cx + hw, 1), round(cy + hh, 1)]
     tint = [[[round(q[0], 1), round(q[1], 1)] for q in c_["polygon"]] for c_ in (it.get("context") or [])
-            if c_.get("polygon") and any(box[0] <= q[0] <= box[2] and box[1] <= q[1] <= box[3] for q in c_["polygon"])]
+            if c_.get("element") in TINTED and c_.get("polygon") and any(box[0] <= q[0] <= box[2] and box[1] <= q[1] <= box[3] for q in c_["polygon"])]
     return {"page_id": str(pid), "sheet": re.sub(r"\.00$", "", str((it.get("a_sheet") or {}).get("sheet_number") or "")),
             "box": box, "member": [[round(q[0], 1), round(q[1], 1)] for q in poly], "tint": tint[:12],
             "marks": [[round(e["x"], 1), round(e["y"], 1), round(float(e.get("r_pt") or 2.25), 2)] for e in ents],
@@ -1799,6 +1804,32 @@ def _crop_of_picture(pic: Optional[dict]) -> Optional[dict]:
 _ASK_BOTH = "The two plans differ: ask the engineer and the architect."
 
 
+def _fold_lone_columns(items: List[dict]) -> List[dict]:
+    """A column that is only drawn a different size, with no room or door beside it to name its place, is one more column of the
+    "more columns drawn bigger" group when there is one: its sizes go in the group's detail. Nothing is dropped."""
+    from lib import plan_structure_vs_arch as V
+    pos = next((k for k, i in enumerate(items) if i.get("element") == "column_group" and i.get("kind_text") == "larger"), None)
+    if pos is None:
+        return items
+    grp = dict(items[pos])
+    grp["members"] = list(grp["members"])
+    grp["detail"] = list(grp.get("detail") or [])
+    out = []
+    for k, i in enumerate(items):
+        if k == pos:
+            out.append(grp)
+        elif i.get("element") == "column" and i.get("differences") == ["different_size"] and not i.get("hits") \
+                and "marked on the picture" in (i.get("place") or "") and i.get("struct_in") and i.get("arch_in"):
+            grp["members"].append({"struct_in": i["struct_in"], "arch_in": i["arch_in"], "floors": i["floors"][:1], "differences": ["larger"],
+                                   "shift_in": i.get("shift_in"), "place": "marked on the picture", "hits": []})
+            grp["detail"].append(f"{V._floors_text(i['floors'][:1]).capitalize()}, marked on the picture: structural {V._fmt(i['struct_in'])}, "
+                                 f"architect {V._fmt(i['arch_in'])}, {i.get('shift_in') or 0:g} in apart")
+            grp["floors"] = sorted(set(grp["floors"]) | set(i["floors"]))
+        else:
+            out.append(i)
+    return out
+
+
 def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Optional[dict] = None) -> List[dict]:
     """The structure-against-architect items (plan_structure_vs_arch.check's output) as items for the reader's list: title, place,
     at most two sentences, More detail, and the picture's cut. A door through a solid wall and a column that would stand in a door
@@ -1807,7 +1838,8 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
     if not out or not out.get("applicable"):
         return []
     views: List[dict] = []
-    for n, it in enumerate(out.get("items") or []):
+    items_ = _fold_lone_columns(list(out.get("items") or []))
+    for n, it in enumerate(items_):
         fl = [str(f).replace("FLOOR_", "") for f in it.get("floors") or []]
         ft = V._floors_text(it["floors"]) if len(fl) < 2 else floors_text_plain(fl)
         cap = ft[:1].upper() + ft[1:]
@@ -1907,7 +1939,7 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
     for m in out.get("minor") or []:
         ft = V._floors_text(m["floors"])
         sent = m["sentence"].split(": ", 1)[-1].replace(" " + _ASK_BOTH, "")
-        views.append(_plain_json({"id": f"plandiff-{track}-minor", "level": None, "track": track, "status": "plan_difference", "kind": V.KIND,
+        views.append(_plain_json({"id": f"plandiff-{track}-minor", "level": None, "track": track, "status": "plan_note", "kind": V.KIND,
                                   "title": "Column drawn a little differently on the two plans", "a": "Column drawn a little differently",
                                   "place": f"Column. {ft[:1].upper() + ft[1:]}.", "where": f"Column. {ft}", "b": "",
                                   "story": [sent[:1].upper() + sent[1:], _ASK_BOTH],

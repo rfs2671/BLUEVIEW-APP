@@ -371,7 +371,7 @@ function PlacePicture({ projectId, item, colors }) {
   return (
     <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height}
                  label="The plan at this place, with the concrete tinted orange and outlined in red."
-                 bigName="Make the picture bigger" />
+                 bigName="Bigger picture" />
   );
 }
 

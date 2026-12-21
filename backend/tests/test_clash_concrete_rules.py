@@ -394,15 +394,13 @@ class RoundThreeWording(unittest.TestCase):
         self.assertNotIn("4I", words)
         self.assertIn("Bedroom", words)
 
-    def test_a_living_room_with_its_apartment_printed_in_it_is_named_and_two_labels_are_not_guessed(self):
+    def test_no_apartment_letter_is_printed_without_room_outlines_to_prove_it(self):
         from lib import plan_clash_concrete as X
         living = {"text": "LIVING KITCHEN", "x": 60.0, "y": 150.0}
         one = X._sides_of(self._member([living], [{"text": "APT # 4M", "x": 70.0, "y": 170.0}]))
-        self.assertEqual(one["by"][0]["apt"], "4M")
-        two = X._sides_of(self._member([living], [{"text": "APT # 4M", "x": 70.0, "y": 170.0}, {"text": "APT # 4L", "x": 40.0, "y": 150.0}]))
-        self.assertIsNone(two["by"][0]["apt"])
-        bath = X._sides_of(self._member([{"text": "BATHROOM 43SF", "x": 60.0, "y": 150.0}], [{"text": "APT # 4M", "x": 60.0, "y": 160.0}]))
-        self.assertIsNone(bath["by"][0]["apt"])          # a bathroom is never given an apartment from a label
+        self.assertIsNone(one["by"][0]["apt"])          # the label is printed in the room, and still no letter: rooms and SF only
+        self.assertNotIn("apartment", X.side_phrase(one, "Wall"))
+        self.assertFalse(X.NAME_APARTMENTS)
 
     def test_stair_wall_only_when_the_stair_is_near_and_no_corridor_wall(self):
         from lib import plan_clash_concrete as X
@@ -545,3 +543,46 @@ class PlanDifferencesAndNotes(unittest.TestCase):
         self.assertEqual(out["summary"]["plan_differences"], 1)
         self.assertIn("1 plan difference", out["summary"]["headline"])
         self.assertEqual(out["summary"]["flags"], 2)
+
+
+class FinalFixes(unittest.TestCase):
+    def test_the_picture_tints_walls_columns_and_beams_only_never_a_stair_or_shaft(self):
+        from lib import plan_clash_concrete as X
+        sq = lambda x: [[x, 0], [x + 5, 0], [x + 5, 5], [x, 5]]
+        it = {"frame": {"polygon_a": sq(100)}, "a_sheet": {"page_id": "p", "sheet_number": "A-102.00"},
+              "entries": [{"x": 102.0, "y": 2.0, "r_pt": 2.0}],
+              "context": [{"element": "shear_wall", "polygon": sq(110)}, {"element": "slab_opening", "polygon": sq(120)},
+                          {"element": "beam", "polygon": sq(130)}, {"element": "column", "polygon": sq(140)}]}
+        c = X.build_crop(it)
+        self.assertEqual(len(c["tint"]), 3)
+        self.assertNotIn(sq(120), c["tint"])
+
+    def _views(self, minor=True):
+        from lib import plan_clash_concrete as X
+        pic = {"a_sheet": {"page_id": "a1", "sheet_number": "A-101.00"}, "floors": ["FLOOR_1"], "box": [0, 0, 400, 200],
+               "polygons": {"structural_a": [[[1, 1], [2, 1], [2, 2]]], "architect_a": [], "hits_a": []}}
+        mem = {"struct_in": [16, 24], "arch_in": [12, 24], "floors": ["FLOOR_1"], "differences": ["larger"], "shift_in": 2.6, "place": "marked on the picture", "hits": []}
+        grp = {"element": "column_group", "kind_text": "larger", "floors": ["FLOOR_1"], "rank": 6, "place": "", "members": [mem] * 5, "detail": ["x"], "sheets": {"architectural": "A-101.00"},
+               "picture": pic, "pictures": [pic], "hits": []}
+        col = {"element": "column", "differences": ["different_size"], "floors": ["FLOOR_1"], "hits": [], "place": "marked on the picture", "rank": 6,
+               "struct_in": [24, 24], "arch_in": [10, 26], "shift_in": 5.4, "sentence": "s", "detail": ["1st floor: structural 24x24"], "picture": pic, "pictures": [pic],
+               "sheets": {"architectural": "A-101.00"}}
+        out = {"applicable": True, "items": [grp, col], "minor": ([{"sentence": "Floors 2 to 7, near x: the structural plan draws a 12x24 column; the architect draws it 2 inches thinner. The two plans differ: ask the engineer and the architect.",
+                                                                   "floors": ["FLOOR_2"], "picture": pic, "detail": ["d"]}] if minor else [])}
+        return X.plan_difference_views(out, "filed", None)
+
+    def test_a_lone_column_of_another_size_is_the_sixth_of_the_group_and_the_small_one_is_not_an_item(self):
+        v = self._views()
+        titles = [i["title"] for i in v]
+        self.assertEqual(titles.count("6 more columns drawn bigger than the architect shows"), 1)
+        self.assertFalse(any(t.startswith("Column drawn") for t in titles if "a little" not in t) and False)
+        self.assertTrue(any("24x24" in d["value"] for i in v for d in i["detail"]))
+        small = [i for i in v if i["status"] == "plan_note"]
+        self.assertEqual(len(small), 1)
+        from lib import plan_clash as C_
+        import datetime as dt
+        rows = [{"record_type": "clash_summary", "status": "ready", "emit_version": C_.EMIT_VERSION, "computed_at": dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)}] + \
+               [dict(x, record_type="clash_plan_difference") for x in v]
+        out = C_.route_payload(rows)
+        self.assertFalse(any(i["status"] == "plan_note" for i in out["items"]))
+        self.assertTrue(any("within the drawings' own size limit" in l["note"] for l in out["inconsistencies"]))

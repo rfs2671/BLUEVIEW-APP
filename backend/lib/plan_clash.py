@@ -1787,6 +1787,8 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     # everything else on the list, then the plan differences
     pd = [{k: v for k, v in r.items() if k not in ("record_type", "project_id", "company_id", "_id")}
           for r in rows if r.get("record_type") == "clash_plan_difference"]
+    notes_ = [i for i in pd if i["status"] == "plan_note"]      # under the drawing's own size limit: a summary line, not an item
+    pd = [i for i in pd if i["status"] != "plan_note"]
     items = [i for i in pd if i["status"] == STATUS_FLAG] + items + [i for i in pd if i["status"] != STATUS_FLAG]
     sm = summ.get("summary") or {}
     out_nc = [{"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
@@ -1794,13 +1796,16 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     payload = {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
             "summary": {"flags": sum(1 for i in items if i["status"] == STATUS_FLAG) if any(i.get("floors") for i in items) else len(flags),
                         "within_tolerance": sum(1 for i in items if i["status"] == STATUS_WITHIN) if any(i.get("floors") for i in items) else len(tol),
-                        "drawing_inconsistencies": len(_inconsistency_lines(inc)), "not_checked": len(out_nc),
+                        "drawing_inconsistencies": len(_inconsistency_lines(inc)) + len(notes_), "not_checked": len(out_nc),
                         "sensitivity": (sm.get("sensitivity") or {}).get("text") if (
                             (sm.get("sensitivity") or {}).get("flag_entries_worst_case") or
                             (sm.get("sensitivity") or {}).get("tolerance_entries_that_would_flip_to_flags") or
                             "concrete" not in sm) else None},
             "items": items,
-            "inconsistencies": _inconsistency_lines(inc),
+            "inconsistencies": _inconsistency_lines(inc) + [
+                {"id": n_["id"], "level": None, "track": n_.get("track"), "where": n_["place"],
+                 "note": f"{n_['title']}: " + " ".join(n_["story"][:1]) + " This is within the drawings' own size limit, so it is counted here and not listed above."}
+                for n_ in notes_],
             "not_checked": out_nc,
             **({"coverage_common": _common_not_checked(cov), "coverage": [{"level": r.get("level"), "floor": r.get("floor"), "typical_floors": r.get("typical_floors") or [],
                               "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} ({r.get('track')})",
