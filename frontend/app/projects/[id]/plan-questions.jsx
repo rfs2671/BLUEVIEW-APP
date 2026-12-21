@@ -469,7 +469,7 @@ export default function PlanQuestionsScreen() {
 
   const extras = (
     <View style={styles.extras}>
-      {myNote && !phone ? <Text style={[styles.body2, { color: colors.status.error }]}>{myNote}</Text> : null}
+      {myNote && !phone ? <Notice tone="error">{myNote}</Notice> : null}
       {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
       {q.finishes ? <Text style={[styles.small, sub]}>{q.finishes} {SAVE_NOTE}</Text> : <Text style={[styles.small, sub]}>{SAVE_NOTE}</Text>}
       {unsure ? <Text style={[styles.small, sub]}>"Not sure" leaves that count unconfirmed. It is asked again later.</Text> : null}
@@ -594,10 +594,10 @@ export default function PlanQuestionsScreen() {
           label="The drawing. Tap on a wall the blue lines miss."
           onTap={(t) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t) } : f))} />
       </GlassCard>);
-    const tapping = (<View>{tapWordsBlock}{tapButtons}{myNote ? <Text style={[styles.body2, { color: colors.status.error }]}>{myNote}</Text> : null}</View>);
+    const tapping = (<View>{tapWordsBlock}{tapButtons}{myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}</View>);
     return wrap(
       <View>
-        <Text style={[styles.step, text]}>No. Thank you.</Text>
+        <Text style={[styles.step, text]}>{heading}  ·  No. Thank you. Your No is saved.</Text>
         {side ? (
           <View style={styles.sideBySide}><View style={styles.sidePic}>{tapPic}</View><View style={styles.sideAsk}>{tapping}</View></View>
         ) : (<View>{tapPic}{tapping}</View>)}
