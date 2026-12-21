@@ -444,6 +444,7 @@ EXTENDED = True         # the counted walls are read with the extended evidence 
 VECTOR_TAN = True        # the wall fill is read from its paths as well as from the render
 TOUCH_AIR_IN = 2.0
 CORNER_DOORS = True      # a door at a corner (a partition that stops short of a perpendicular wall) is bridged when its size label names it
+SEAL = True              # a drawn door / opening / window found in a gap closes the gap for the ROOM-AREA test only (plan_walls_seal)
 CONCRETE = True          # stippled concrete bodies: walls read as pieces, columns kept out of the walls
 STRIP_FACES = True       # read the strip-faced walls too (the two kinds of face are never mixed in one band)
 
@@ -1764,11 +1765,16 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         grid.segs(_concrete_outlines(faces, ev))
         _close_under_annotations(grid, _occluders(page, boxes, bbox))
         pen = pen_width(page, bbox)
-        meas = rooms.measure(boxes, grid, br, ppi, grow_pt=pen / 2)
+        seal = {"segments": [], "items": []}
+        if SEAL:
+            from lib import plan_walls_seal as pseal
+            from lib import plan_doors as _pd
+            seal = pseal.seal_segments(page.drawings, [q.rect() for q in pieces], ppi, _pd.opening_size_labels(boxes))
+        meas = rooms.measure(boxes, grid, br, ppi, extra_segments=seal["segments"], grow_pt=pen / 2)
         meas["pen_pt"] = pen
         # a second reading, called RELAXED: every gap a free end faces is bridged whether or not a size
         # label stands beside it. Its rooms must match their printed areas to the same 2%.
-        meas2 = rooms.measure(boxes, grid, br2, ppi, grow_pt=pen / 2)
+        meas2 = rooms.measure(boxes, grid, br2, ppi, extra_segments=seal["segments"], grow_pt=pen / 2)
         for ra, rb in zip(meas["rooms"], meas2["rooms"]):
             if ra["status"] != "matched" and rb["status"] == "matched":
                 ra.update({k: rb[k] for k in ("status", "area", "diff_pct", "why", "group")})
@@ -1776,7 +1782,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         meas["relaxed_mask"] = meas2["matched_mask"] | meas2["once_mask"]
         meas["relaxed_twice_mask"] = meas2["matched_mask"]
         if _debug is not None:
-            _debug.update(grid=grid, br=br, br2=br2, meas=meas, pieces=pieces, ppi=ppi, bbox=bbox, faces=faces, ev=ev, sk=sk, boxes=boxes)
+            _debug.update(grid=grid, br=br, br2=br2, seal=seal, meas=meas, pieces=pieces, ppi=ppi, bbox=bbox, faces=faces, ev=ev, sk=sk, boxes=boxes)
         dimset = pwd.read_dimensions(page, boxes, ppi, bbox)
         wl = window_labels(boxes)
         mark_windows(walls, wl, ppi)

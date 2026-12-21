@@ -48,16 +48,24 @@ DOORWAY_MAX_IN = 120.0
 
 # ── what the sheet prints ──────────────────────────────────────────────────
 
+_FIGURE_NAME = re.compile(r"^(?:[\d.,\s/]*(?:SF|S\.F\.|SQ\.?\s*FT\.?)?|(?:TOTAL\s+)?WINDOW(?:\s+AREA)?)$", re.I)
+
+
+def is_figure_name(name: str) -> bool:
+    """A 'name' that is only a number (with SF), or a window-area heading, is a cell of a schedule, not a room."""
+    return bool(name) and bool(_FIGURE_NAME.match(str(name).strip()))
+
+
 def printed_rooms(boxes: Sequence[tuple]) -> Dict[str, Any]:
     """{"labels": [PrintedArea], "rows": [TableRow], "oracle": [(label, row)],
     "single": [label]}. A label is a room's name and its figure on the plan;
     `oracle` pairs it with the Light & Air row of the same name and the SAME
     figure (a row is used once); `single` is a label with no such row."""
     from lib import plan_areas as pa
-    labels = [p for p in pa.printed_room_labels(boxes)]
+    labels = [p for p in pa.printed_room_labels(boxes) if not is_figure_name(p.name)]
     seen = {tuple(round(v) for v in p.box) for p in labels}
     for p in pa.printed_areas(boxes):
-        if p.kind == "room" and p.name and tuple(round(v) for v in p.box) not in seen:
+        if p.kind == "room" and p.name and not is_figure_name(p.name) and tuple(round(v) for v in p.box) not in seen:
             labels.append(p)
     rows = pa.light_air_rows(boxes)
     avail = Counter((r.name, round(r.value, 2)) for r in rows)
