@@ -1,6 +1,5 @@
-import React, { useRef, useState } from 'react';
+import React, { forwardRef, useImperativeHandle, useRef, useState } from 'react';
 import { View, Text, Image, Modal, ScrollView, Pressable, StyleSheet, useWindowDimensions, ActivityIndicator } from 'react-native';
-import { Search } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
 import { PlanButton } from './PlanUI';
@@ -16,12 +15,14 @@ import { zoomWidth, nextZoom, ZOOM_LEVELS } from '../utils/planQuestions';
 // box is the full width with the picture letterboxed to `maxHeight`, as before.
 const DOUBLE_TAP_MS = 320;
 
-export default function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight, fitWidth, title }) {
+// `ref.open()` opens the big view, so a button can sit OUTSIDE the picture (a phone: beside the question, never over the drawing).
+const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight, fitWidth, title }, ref) {
   const { colors } = useTheme();
   const win = useWindowDimensions();
   const [open, setOpen] = useState(false);
   const [zoom, setZoom] = useState(startZoom);
   const lastTap = useRef(0);
+  useImperativeHandle(ref, () => ({ open: () => setOpen(true) }));
   const ratio = width && height ? width / height : 900 / 625;
   const ready = state === 'ok' && !!uri;
   const viewW = Math.max(280, win.width - 8);
@@ -52,15 +53,6 @@ export default function ZoomPicture({ uri, width, height, state, label, startZoo
             ? <Text style={[styles.msg, { color: colors.text.secondary }]}>The picture did not load. Tap "Not sure", or try again later.</Text>
             : <View style={styles.wait}><ActivityIndicator color={colors.primary} />
               <Text style={[styles.msg, { color: colors.text.secondary }]}>Getting the picture...</Text></View>}
-        {ready && fit ? (
-          // a phone: the button rides on the picture (a dark pill, white words: readable on any drawing), so no strip
-          // under it takes room from the picture. It sits in a corner, where a plan shows its neighbours rather than the walls
-          // asked about. The whole picture is a button too.
-          <Pressable onPress={() => setOpen(true)} accessibilityRole="button" accessibilityLabel={bigName} style={styles.chip}>
-            <Search size={20} color="#ffffff" strokeWidth={2.4} />
-            <Text style={styles.chipText}>{bigName}</Text>
-          </Pressable>
-        ) : null}
       </Pressable>
       {ready && !fit ? <PlanButton big title={bigName} onPress={() => setOpen(true)} style={styles.bigBtn} /> : null}
       <Modal visible={open} animationType="fade" onRequestClose={() => setOpen(false)}>
@@ -83,7 +75,9 @@ export default function ZoomPicture({ uri, width, height, state, label, startZoo
       </Modal>
     </View>
   );
-}
+});
+
+export default ZoomPicture;
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
@@ -92,11 +86,6 @@ const styles = StyleSheet.create({
   wait: { alignItems: 'center', gap: spacing.sm, padding: spacing.lg },
   msg: { fontSize: 18, lineHeight: 26, textAlign: 'center', padding: spacing.md },
   bigBtn: { marginTop: spacing.sm },
-  chip: {
-    position: 'absolute', bottom: 8, left: 8, maxWidth: 168, minHeight: 52, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6,
-    flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(20, 26, 31, 0.88)',
-  },
-  chipText: { color: '#ffffff', fontSize: 16, lineHeight: 20, fontWeight: '800', flexShrink: 1 },
   // The big view is always dark (a drawing is white paper), so its words are pinned light and do not follow the theme.
   modal: { flex: 1, paddingTop: spacing.sm, backgroundColor: '#101820' },
   bar: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.sm },

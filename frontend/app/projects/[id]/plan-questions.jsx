@@ -4,7 +4,7 @@ import {
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ArrowLeft, CheckCircle2, CircleHelp, Check, AlertTriangle } from 'lucide-react-native';
+import { ArrowLeft, CheckCircle2, CircleHelp, Check, AlertTriangle, Search } from 'lucide-react-native';
 import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
 import { SoftPebble } from '../../../src/components/SoftPanel';
@@ -137,6 +137,7 @@ export default function PlanQuestionsScreen() {
   const [askH, setAskH] = useState(150);            // phone: the measured height of the question's words
   const seq = useRef(0);
   const keepId = useRef('');                        // after a refresh stay on this question (its drawing was read again)
+  const zoomRef = useRef(null);                     // the big view of the picture on screen (a phone opens it from beside the question)
   const crops = useRef(new Map());                  // pictures already fetched (the next question's is fetched ahead)
 
   const setNoteFor = (t, forId = '*') => setNote({ text: t, id: forId });
@@ -428,7 +429,7 @@ export default function PlanQuestionsScreen() {
   const prevThere = index > 0;
 
   const picture = (
-    <ZoomPicture maxHeight={picHeight} fitWidth={phone ? fitW : undefined} title={q.question}
+    <ZoomPicture ref={zoomRef} maxHeight={picHeight} fitWidth={phone ? fitW : undefined} title={q.question}
       uri={here ? image.uri : ''}
       state={here ? image.state : 'loading'}
       width={image.width} height={image.height}
@@ -461,7 +462,17 @@ export default function PlanQuestionsScreen() {
   const words = (
     <View onLayout={phone ? (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - askH) > 2) setAskH(h); } : undefined}>
       <Text style={[phone ? styles.questionPhone : styles.question, text]}>{q.question}</Text>
-      <Text style={[phone ? styles.wherePhone : styles.where, sub]}>{q.where}</Text>
+      {phone ? (
+        <View style={styles.whereRow}>
+          <Text style={[styles.wherePhone, styles.grow, sub]}>{q.where}</Text>
+          {here && image.state === 'ok' ? (
+            <Pressable onPress={() => zoomRef.current && zoomRef.current.open()} accessibilityRole="button" accessibilityLabel={bigName}
+                       style={({ pressed }) => [styles.zoomBtn, { backgroundColor: colors.glass.backgroundHover, borderColor: colors.glass.border }, pressed && { opacity: 0.8 }]}>
+              <Search size={22} color={colors.text.primary} strokeWidth={2.4} />
+              <Text style={[styles.zoomText, text]}>{bigName}</Text>
+            </Pressable>) : null}
+        </View>
+      ) : <Text style={[styles.where, sub]}>{q.where}</Text>}
       {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
       {phone && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {phone && myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
@@ -653,6 +664,9 @@ const styles = StyleSheet.create({
   question: { fontSize: 32, lineHeight: 38, fontWeight: '800', letterSpacing: -0.5, marginTop: spacing.sm },
   questionPhone: { fontSize: 22, lineHeight: 28, fontWeight: '800', letterSpacing: -0.2 },
   where: { fontSize: 20, lineHeight: 26, fontWeight: '600', marginBottom: spacing.sm },
+  whereRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 2 },
+  zoomBtn: { minHeight: 52, maxWidth: 150, borderRadius: 14, borderWidth: 1.5, paddingHorizontal: 10, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  zoomText: { fontSize: 16, lineHeight: 19, fontWeight: '800', flexShrink: 1 },
   wherePhone: { fontSize: 16, lineHeight: 22, fontWeight: '600', marginTop: 2 },
   helpPhone: { fontSize: 17, lineHeight: 25, marginTop: spacing.sm },
   body2: { fontSize: 18, lineHeight: 26 },

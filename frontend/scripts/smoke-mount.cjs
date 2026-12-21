@@ -933,7 +933,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (!/Question 2 of 3/.test(er.body)) errors.push('after a 409 the question did not stay');
             // the notice never sits on the picture or on any button, and the top bar still says which question this is
             const ov = await page.evaluate(() => {
-              const al = document.querySelector('[role="alert"]'); if (!al) return { none: true };
+              const al = [...document.querySelectorAll('[role="alert"]')].find((x) => /walls of .* changed/.test(x.textContent || '')); if (!al) return { none: true };
               const a = al.getBoundingClientRect();
               const hit = (r) => r.width > 0 && r.height > 0 && a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top;
               const imgs = [...document.querySelectorAll('img')].filter((i) => hit(i.getBoundingClientRect())).length;
