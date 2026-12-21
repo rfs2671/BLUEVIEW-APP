@@ -419,19 +419,33 @@ def stall_page(extra):
     return Page(d + lines + numbers + extra, words)
 
 
-def test_columns_on_stall_lines_are_one_item_and_say_how_much_of_each_stall_they_take():
+def test_a_column_on_a_stall_line_is_a_parking_item_with_clear_width_architect_against_structural():
     first = col_row("FLOOR_1", 540, 520, 20, 30)                  # on the divider at x = 545 between stalls 4 and 5
     rows = [first] + [col_row("FLOOR_1", 900 + 60 * i, 900, 12, 24) for i in range(3)]
     pg = stall_page([body(540 + 4 * PPI, 520 + 3 * PPI, 12, 24)] + [body(900 + 60 * i, 900, 12, 24) for i in range(3)])
     out = run(rows, pg)
-    grp = [i for i in out["items"] if i["element"] == "column_group"]
-    assert len(grp) == 1
-    stalls = {h["label"]: h for m in grp[0]["members"] for h in m["hits"]}
-    assert set(stalls) <= {"4", "5"} and stalls
-    for h in stalls.values():
-        assert h["takes_width_in"] > 0 and h["stall_width_in"] == pytest.approx(102.0, abs=2.0)
-    assert "parking columns are bigger on the structural plan" in grp[0]["sentence"] and "inches from parking space" in grp[0]["sentence"]
-    assert any("in of its" in line for line in grp[0]["detail"])
+    pk = [i for i in out["items"] if i["element"] == "parking"]
+    assert len(pk) == 1 and not [i for i in out["items"] if i["element"] == "column_group"]
+    sp = {q["number"]: q for q in pk[0]["spaces"]}
+    assert set(sp) == {"4", "5"}
+    for q in sp.values():
+        assert q["width_in"] == pytest.approx(102.0, abs=2.0)
+        assert q["arch_clear_in"] > q["struct_clear_in"] and q["loss_in"] > 2.0
+    # a 12 in column against a 20 in one on the line: 4 in more into each side it touches
+    assert sum(q["loss_in"] for q in sp.values()) == pytest.approx(8.0, abs=1.5)
+    assert "1st floor parking: spaces 4 and 5 lose" in pk[0]["sentence"] and "because the structural columns are bigger" in pk[0]["sentence"]
+    assert any("clear width between columns" in line and "structural" in line for line in pk[0]["detail"])
+
+
+def test_stall_lines_of_different_lengths_in_one_run_still_make_cells():
+    first = col_row("FLOOR_1", 540, 520, 20, 30)
+    d, w = legend()
+    lines = [shape(430 + i * 115, 300, 434 + i * 115, 544 - (60 if i == 2 else 0), (251, 251, 115)) for i in range(7)]
+    words = w + [("4", 442.0, 524.0, 448.0, 536.0, "ltr"), ("5", 557.0, 524.0, 563.0, 536.0, "ltr")]
+    from lib import plan_structure_vs_arch as VV
+    pg = Page(d + lines, words)
+    cells = VV.read_arch(pg, PPI)["stall_cells"]
+    assert len(cells) == 6
 
 
 def test_a_door_in_the_architects_gap_is_named_from_its_size_label():
@@ -527,3 +541,36 @@ def test_every_item_carries_a_picture_the_clash_lane_can_draw():
     assert pic["a_sheet"]["page_id"] == "A14" and len(pic["box"]) == 4 and pic["polygons"]["structural_a"]
     x0, y0, x1, y1 = pic["box"]
     assert x0 < 400 < x1 and y0 < 600 < y1
+
+
+def test_notes_stored_at_indexing_are_a_second_source_marked_as_read_from_the_picture():
+    rows = [{"sheet_number": "S-401.00", "notes": "1. ADDITIONAL BAR AT EACH SIDE OF OPENING.\n3. NO OPENING BEYOND WHAT IS SHOWN SHALL BE PLACED WITHOUT ENGINEER'S APPROVAL - SUBMIT SHOP DRAWING FOR ALL OPENINGS"},
+            {"sheet_number": "S-402.00", "notes": "1.. SEE FLOOR PLANS.\n2.. VERIFY OPENINGS IN SHEAR WALLS WITH ARCHITECTURAL & APPROVED ELEVATOR SHOP DRAWINGS."}]
+    got = V.find_opening_notes([], lambda r: None, rows)
+    assert {(n["sheet"], n["note"]) for n in got} >= {("S-401.00", "3"), ("S-402.00", "2")}
+    assert all(n["source"] == "read from the picture of the sheet" for n in got)
+    ap = V.approval_note(got)
+    assert ap["sheet"] == "S-401.00" and ap["note"] == "3"
+    assert V.approval_note([{"sheet": "S-402.00", "note": "2", "text": "VERIFY OPENINGS WITH APPROVED SHOP DRAWINGS"}]) is None
+    assert V.approval_note([{"sheet": "S-401.00", "note": "", "text": "OPENING ENGINEER APPROVAL"}]) is None
+
+
+def test_the_column_difference_is_said_as_what_a_person_sees():
+    first = col_row("FLOOR_1", 400, 600, 20, 30)
+    it = run(four(first=first), page_for(body(400, 600, 12, 24)))["items"][0]
+    assert "draws it 8 inches thinner and 6 inches shorter" in it["sentence"]
+
+
+def test_a_difference_under_4_inches_away_from_doors_and_parking_is_behind_the_detail_not_first_level():
+    first = col_row("FLOOR_1", 400, 600, 12, 24)
+    out = run(four(first=first), page_for(body(400, 600, 10, 26)))
+    assert out["items"] == [] and len(out["minor"]) == 1
+    assert any("Behind the detail" in l for l in out["summary"])
+
+
+def test_a_long_concrete_body_on_a_stall_line_is_a_wall_or_slab_edge_not_a_column_in_the_clear_width():
+    first = col_row("FLOOR_1", 540, 520, 20, 30)
+    pg = stall_page([body(545 - 35 * PPI, 520, 70, 10)])
+    out = run([first] + [col_row("FLOOR_1", 900 + 60 * i, 900, 12, 24) for i in range(3)], pg)
+    pk = [i for i in out["items"] if i["element"] == "parking"]
+    assert pk and pk[0]["spaces"] and all(q["arch_clear_in"] > 95 for q in pk[0]["spaces"])
