@@ -91413,6 +91413,10 @@ async def shutdown_db_client():
 @app.on_event("startup")
 async def startup_event():
     logger.info("Starting Levelog API with Sync Support...")
+    # the OCR read cache is handed the app's database and loop here, not left to find them
+    # by module name (prod's module is "backend.server")
+    from lib import plan_ocr_cache as _ocr_cache
+    _ocr_cache.register(db, asyncio.get_running_loop())
     # Which DM path can answer (the brain needs its key): one line at boot.
     logger.info(_dm_brain_startup_line())
 
