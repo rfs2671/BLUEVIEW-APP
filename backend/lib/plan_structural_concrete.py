@@ -366,6 +366,16 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
                 skipped.append({"what": "concrete outline part", "why": f"thinner than {MIN_SIDE_IN:g} in",
                                 "at": [round(cx, 1), round(cy, 1)]})
                 continue
+            if len(parts) > 1:
+                # the outline as a whole is textured; each LIMB must be too (a notch of a stair
+                # outline is no wall: it has no concrete texture of its own)
+                pc = _count_inside(pp, ink["speckle"])
+                if pc < SPECKLE_MIN:
+                    pcx, pcy = (sum(q[0] for q in pp) / len(pp), sum(q[1] for q in pp) / len(pp))
+                    skipped.append({"what": "concrete outline part", "why": f"{T:.0f}x{L:.0f} in part of an outline has "
+                                    f"{pc} concrete-texture pieces of its own (needs {SPECKLE_MIN}): not a member",
+                                    "at": [round(pcx, 1), round(pcy, 1)]})
+                    continue
             if L <= COLUMN_MAX_IN and L / T <= COLUMN_ASPECT_MAX and len(parts) == 1:
                 kind = "column"
             elif L / T >= WALL_ASPECT_MIN and T <= WALL_THICK_MAX_IN:
@@ -387,7 +397,35 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
             els.append(r)
         if made and len(parts) == 1:
             seen[key] = made[0]
+    els, skipped = _drop_containers(els, skipped)
     return {"elements": els, "skipped": skipped, "ppi": ppi}
+
+
+def _centroid(poly) -> Tuple[float, float]:
+    return (sum(p[0] for p in poly) / len(poly), sum(p[1] for p in poly) / len(poly))
+
+
+def _drop_containers(els: List[dict], skipped: List[dict]) -> Tuple[List[dict], List[dict]]:
+    """Members do not overlap: a textured outline that ENCLOSES another member is a band or an
+    envelope (an edge-of-slab strip, a hatched facade body), not a member itself. It is refused
+    and counted, never stored."""
+    keep, out = [], list(skipped)
+    for i, e in enumerate(els):
+        grp = e["attrs"].get("outline_group")
+        inner = 0
+        for j, f in enumerate(els):
+            if i == j or (grp is not None and f["attrs"].get("outline_group") == grp):
+                continue
+            c = _centroid(f["polygon"])
+            if _count_inside(e["polygon"], np.array([c], dtype=float)) and area(f["polygon"]) < 0.9 * area(e["polygon"]):
+                inner += 1
+        if inner:
+            cx, cy = _centroid(e["polygon"])
+            out.append({"what": "concrete outline", "why": f"it encloses {inner} other concrete member(s): a band "
+                        "or an envelope around them, not a member", "at": [round(cx, 1), round(cy, 1)]})
+        else:
+            keep.append(e)
+    return keep, out
 
 
 def read_openings(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) -> Dict[str, Any]:
@@ -401,7 +439,7 @@ def read_openings(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) 
     have = {tuple(round(v) for v in _bbox_of(e["polygon"])) for e in taken}
     seen = set()
     for poly, w, rect in ink["outlines"]:
-        if len(poly) != 4:
+        if len(poly) not in (4, 6, 8, 10, 12):
             continue
         th = rect_angle(poly)
         if th is None:
@@ -409,12 +447,19 @@ def read_openings(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) 
         bb = tuple(round(v) for v in rect)
         if bb in have or bb in seen:
             continue
-        # the diagonals: corner to opposite corner
-        cov = []
-        for a, b in ((poly[0], poly[2]), (poly[1], poly[3])):
-            cov.append(_cover(segs, a, b))
-        if min(cov) < DIAG_COVER_MIN:
-            continue
+        if len(poly) == 4:
+            # the diagonals: corner to opposite corner
+            cov = []
+            for a, b in ((poly[0], poly[2]), (poly[1], poly[3])):
+                cov.append(_cover(segs, a, b))
+            if min(cov) < DIAG_COVER_MIN:
+                continue
+        else:
+            # a stepped outline (a stair whose flights are offset): it is an opening only when
+            # long diagonal strokes of BOTH slopes lie inside it, one per flight at least
+            cov = _stepped_diagonals(poly, th, segs)
+            if cov is None:
+                continue
         seen.add(bb)
         if ppi is None:
             skipped.append({"what": "opening", "why": "the sheet prints no single scale: sizes unknown",
@@ -427,8 +472,50 @@ def read_openings(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) 
         row = _member_row("slab_opening", poly, th, ppi, speckle=0, hatch=0, width=w,
                            extra={"system": "slab_opening", "diagonal_cover": [round(c, 2) for c in cov]})
         row["attrs"]["opening_kind"] = None
+        if len(poly) > 4:
+            row["attrs"]["stepped_outline"] = len(poly)
         out.append(row)
     return {"elements": out, "skipped": skipped}
+
+
+#: a stepped opening needs this many long diagonal strokes inside it, with both slopes present
+STEP_DIAG_MIN = 3
+STEP_DIAG_LEN_PT = 25.0
+
+
+def _stepped_diagonals(poly, th: float, segs: np.ndarray) -> Optional[List[float]]:
+    """Lengths (pt) of the long diagonal strokes lying wholly inside a stepped outline, or None
+    when there are fewer than STEP_DIAG_MIN or they all lean one way."""
+    if not len(segs):
+        return None
+    lo, hi = np.min(poly, axis=0), np.max(poly, axis=0)
+    m = ((segs[:, [0, 2]].min(1) >= lo[0] - 1) & (segs[:, [0, 2]].max(1) <= hi[0] + 1)
+         & (segs[:, [1, 3]].min(1) >= lo[1] - 1) & (segs[:, [1, 3]].max(1) <= hi[1] + 1))
+    s = segs[m]
+    if not len(s):
+        return None
+    dx, dy = s[:, 2] - s[:, 0], s[:, 3] - s[:, 1]
+    ln = np.hypot(dx, dy)
+    ang = (np.degrees(np.arctan2(dy, dx)) - th) % 90.0
+    ok = (ln >= STEP_DIAG_LEN_PT) & (np.minimum(ang, 90.0 - ang) >= 15.0)
+    s, dx, dy, ln = s[ok], dx[ok], dy[ok], ln[ok]
+    if len(s) < STEP_DIAG_MIN:
+        return None
+    probes = []
+    for t in (0.25, 0.5, 0.75):
+        probes.append(np.stack([s[:, 0] + t * dx, s[:, 1] + t * dy], 1))
+    inside_all = np.ones(len(s), dtype=bool)
+    for pr in probes:
+        inside_all &= inside(poly, pr)
+    s, dx, dy, ln = s[inside_all], dx[inside_all], dy[inside_all], ln[inside_all]
+    if len(s) < STEP_DIAG_MIN:
+        return None
+    # the slope's sign in the outline's own frame
+    c, sn = math.cos(math.radians(th)), math.sin(math.radians(th))
+    u, v = dx * c + dy * sn, -dx * sn + dy * c
+    if not ((u * v > 0).any() and (u * v < 0).any()):
+        return None
+    return [round(float(x), 1) for x in ln]
 
 
 def _bbox_of(poly):
@@ -823,6 +910,14 @@ def read_below(page, ink: Optional[dict] = None, solid: Sequence[dict] = ()) -> 
             continue
         if any(sb[0] <= cx <= sb[2] and sb[1] <= cy <= sb[3] for sb, _p in solid_boxes):
             continue                                   # drawn solid at this level
+        enclosed = sum(1 for _sb, sp in solid_boxes
+                       if _count_inside(poly, np.array([_centroid(sp)], dtype=float))
+                       and area(sp) < 0.9 * area(poly))
+        if enclosed:
+            skipped.append({"what": "hatched dashed box", "why": f"it encloses {enclosed} member(s) drawn solid on this "
+                            "sheet: a hatched body around them, not one member",
+                            "at": [round(float(cx), 1), round(float(cy), 1)]})
+            continue
         cov, worst = _perimeter_cover(poly, ink["segs"])
         if cov < OUTLINE_COVER_MIN or worst < OUTLINE_SIDE_MIN:
             continue                                   # hatched but not outlined on every side: not a member
@@ -897,12 +992,14 @@ def read_concrete(page) -> Dict[str, Any]:
     ink = _ink(page)
     mem = read_members(page, ink)
     opn = read_openings(page, ink, mem["elements"])
-    dsh = read_dashed(page, ink, mem["elements"])
+    blw = read_below(page, ink, mem["elements"])
+    # a beam may bear on a member read solid OR on one that stops under this slab (a roof beam
+    # lands on the columns below it)
+    dsh = read_dashed(page, ink, mem["elements"] + blw["elements"])
     # a closed outline that is also an opening is the opening's: not a second, unread member
     ob = [_bbox_of(e["polygon"]) for e in opn["elements"]]
     mem["skipped"] = [k for k in mem["skipped"] if not (k.get("at") and any(
         b[0] - 1 <= k["at"][0] <= b[2] + 1 and b[1] - 1 <= k["at"][1] <= b[3] + 1 for b in ob))]
-    blw = read_below(page, ink, mem["elements"])
     els = mem["elements"] + opn["elements"] + dsh["elements"] + blw["elements"]
     return {"elements": els, "unassigned_tags": [],
             "skipped": mem["skipped"] + opn["skipped"] + dsh["skipped"] + blw["skipped"],
