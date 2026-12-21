@@ -407,5 +407,52 @@ class SymbolWindowsAndArcDoors(unittest.TestCase):
         self.assertEqual(PD.find_doors(leaf + frame, walls, self.PPI, lab)["doors"], [])   # no drawn arc: not a swung door
 
 
+class ALeafMustAgreeWithItsOpening(unittest.TestCase):
+    """The numbers of one door must agree: a leaf is as long as the opening is wide (half of it in a pair) and its
+    free end is a leaf's length from its hinge. Two unequal readings of one gap are not a pair of doors."""
+    PPI = 1.125
+
+    def _door(self, hinge, leaf_in, free, a0=100.0, a1=140.0, leaves=1):
+        return {"kind": "door", "axis": "h", "c": 107.0, "t": 14.0, "a0": a0, "a1": a1, "hinge": hinge, "swing_side": 1,
+                "open_deg": 30.0, "leaf_free": list(free), "width_in": (a1 - a0) / self.PPI, "leaf_in": leaf_in,
+                "leaves": leaves, "swing": "drawn", "arc": True, "_ppi": self.PPI}
+
+    def test_a_short_jamb_detail_beside_the_real_leaf_is_not_a_second_door_leaf(self):
+        from lib import plan_doors as PD
+        real = self._door("a0", 34.3, (100 + 34.3 * 1.125 * math.cos(math.radians(30)), 107 + 34.3 * 1.125 * math.sin(math.radians(30))))
+        stub = self._door("a1", 17.4, (140.0 - 17.4 * 1.125 * 0.2, 107 + 17.4 * 1.125 * 0.97))
+        got = PD._one_per_gap([stub, real])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["leaves"], 1)
+        self.assertEqual(got[0]["hinge"], "a0")
+        self.assertEqual(got[0]["leaf_in"], 34.3)
+
+    def test_two_equal_leaves_hinged_at_both_ends_are_still_a_pair(self):
+        from lib import plan_doors as PD
+        a = self._door("a0", 17.8, (118.0, 125.0))
+        b = self._door("a1", 17.8, (122.0, 125.0))
+        got = PD._one_per_gap([a, b])
+        self.assertEqual((len(got), got[0]["leaves"], got[0]["hinge"]), (1, 2, "both"))
+
+    def test_a_leaf_whose_free_end_is_not_a_leaf_length_from_its_hinge_is_refused(self):
+        from lib import plan_doors as PD
+        d = self._door("a1", 34.3, (100.0, 107.0 + 20.0))         # hinge at 140: its free end is 49 pt away, a leaf is 38.6
+        d["leaf_free"] = [60.0, 107.0 + 20.0]                      # 82 pt from the hinge: a different line altogether
+        self.assertEqual(PD._one_per_gap([d]), [])
+
+    def test_an_arc_read_door_states_where_its_leaf_ends_not_zero(self):
+        from lib import plan_doors as PD
+        R = 40.5
+        walls = [(0, 100, 100, 114), (140.5, 100, 300, 114)]
+        pts = [(100 + R * math.cos(math.radians(i * 90 / 14)), 107 + R * math.sin(math.radians(i * 90 / 14))) for i in range(15)]
+        arc = [{"items": [("l", pts[i], pts[i + 1]) for i in range(14)], "colour": (0, 0, 0), "width": 0.24, "filled": False,
+                "rect": (100, 107, 140.5, 147.5)}]
+        d = PD.find_doors(arc, walls, self.PPI, [(115.0, 150.0, 36.0, 84.0)])["doors"][0]
+        self.assertNotEqual(d["leaf_free"], [0.0, 0.0])
+        self.assertNotIn("_ppi", d)
+        hx = d["a0"] if d["hinge"] == "a0" else d["a1"]
+        self.assertAlmostEqual(math.hypot(d["leaf_free"][0] - hx, d["leaf_free"][1] - d["c"]), R, delta=3.0)
+
+
 if __name__ == "__main__":
     unittest.main()

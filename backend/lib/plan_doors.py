@@ -362,6 +362,8 @@ def find_doors(drawings: Sequence[dict], wall_rects: Sequence[Sequence[float]], 
         res["leaves_unplaced"] += got["leaves_unplaced"]
     # a leaf seen in two frames is one door: keep the frame whose walls it stands in (the first found)
     res["doors"] = _dedupe_frames(res["doors"], ppi)
+    for d_ in res["doors"]:
+        d_.pop("_ppi", None)
     _attach_labels(res["doors"], labels, ppi)
     return res
 
@@ -507,7 +509,7 @@ def _find_in_frame(drawings, wall_rects, ppi, theta, lines, labels=()) -> Dict[s
                       "hinge": hinge_at, "swing_side": side, "open_deg": open_deg,
                       "leaf_free": [round(free[0], 2), round(free[1], 2)],
                       "width_in": round(gap_in, 1), "leaf_in": round(leaf_len / ppi, 1), "leaves": 1, "swing": "drawn",
-                      "arc": _arc_seen(drawings, back((hx, hy)), g, ppi)})
+                      "arc": _arc_seen(drawings, back((hx, hy)), g, ppi), "_ppi": ppi})
     doors = _one_per_gap(doors)
     if labels:
         doors += _arc_doors(drawings, bodies, ppi, theta, labels, doors, lines if lines is not None else _Lines(drawings, theta))
@@ -536,8 +538,14 @@ def _one_per_gap(doors: List[dict]) -> List[dict]:
         if same is None:
             out.append(d)
         elif same["hinge"] != d["hinge"]:
-            same["leaves"] = 2
-            same["hinge"] = "both"
+            # two leaves hinged at the two ends are a pair only if they are the same length; otherwise they
+            # are two readings of one door (a real leaf and a jamb detail): keep the one that is as long as the
+            # opening is wide
+            if abs(same["leaf_in"] - d["leaf_in"]) <= 0.2 * max(same["leaf_in"], d["leaf_in"]):
+                same["leaves"] = 2
+                same["hinge"] = "both"
+            elif abs(d["leaf_in"] - d["width_in"]) < abs(same["leaf_in"] - same["width_in"]):
+                out[out.index(same)] = d
         # same hinge: the same leaf seen twice - nothing to add
     # a door leaf is as long as the door is wide: one leaf must be about the gap's width, each of a pair about
     # half of it. A leaf that is far off either is not this gap's door (a window sash, a fixture line, the wrong
@@ -549,8 +557,15 @@ def _one_per_gap(doors: List[dict]) -> List[dict]:
         widest = 72.0 if d["leaves"] == 2 else 48.0          # wider than that is a window or a storefront, not this
         # a single leaf is the door; the gap between the jambs is the leaf plus the frames (up to 10 in in all)
         single_ok = d["leaves"] == 1 and d["leaf_in"] * 0.9 <= d["width_in"] <= d["leaf_in"] + 10.0
-        if (single_ok or lo <= r <= hi and d["leaves"] == 2) and d["width_in"] <= widest:
-            keep.append(d)
+        if not ((single_ok or lo <= r <= hi and d["leaves"] == 2) and d["width_in"] <= widest):
+            continue
+        # a door's own numbers must agree: from its hinge the free end of the leaf is a leaf's length away
+        if d["leaves"] == 1 and d.get("leaf_free"):
+            hx, hy = (d["a0"] if d["hinge"] == "a0" else d["a1"], d["c"]) if d["axis"] == "h" else (d["c"], d["a0"] if d["hinge"] == "a0" else d["a1"])
+            lf = d["leaf_free"]
+            if abs(math.hypot(lf[0] - hx, lf[1] - hy) - d["leaf_in"] * d.get("_ppi", 1.125)) > 0.2 * d["leaf_in"] * d.get("_ppi", 1.125) + 4.0:
+                continue
+        keep.append(d)
     return keep
 
 
@@ -1069,8 +1084,8 @@ def _arc_doors(drawings: Sequence[dict], bodies: Sequence[Sequence[float]], ppi:
         t = float(min(hinge_b[2] - hinge_b[0], hinge_b[3] - hinge_b[1]))
         out.append({"kind": "door", "axis": ax, "c": c, "t": min(max(t, 6.0), 20.0), "a0": a0, "a1": a1, "frame_deg": theta,
                     "hinge": "a0" if sign > 0 else "a1", "swing_side": 1 if side > 0 else -1, "open_deg": 90.0,
-                    "leaf_free": [0.0, 0.0], "width_in": round(R / ppi, 1), "leaf_in": round(R / ppi, 1), "leaves": 1,
-                    "swing": "drawn", "arc": True, "from_arc_label": True, "height_in": h_in, "width_label_in": w_in})
+                    "leaf_free": [round(cx + o[0] * R, 2), round(cy + o[1] * R, 2)], "width_in": round(R / ppi, 1), "leaf_in": round(R / ppi, 1), "leaves": 1,
+                    "swing": "drawn", "arc": True, "from_arc_label": True, "_ppi": ppi, "height_in": h_in, "width_label_in": w_in})
     return out
 
 
