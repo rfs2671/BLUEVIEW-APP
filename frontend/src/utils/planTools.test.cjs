@@ -569,6 +569,12 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   ok(!M.itemDetails(zero.items[0]).some((r) => r.label === 'How far they overlap') && zero.coverageCommon.length === 1 && zero.items[0].floorsText === 'floors 2 to 7',
     'concrete: a touch with no overlap shows no overlap line; lines shared by every floor are said once');
   ok(M.normalizeClash({ status: 'ready', summary: {}, items: [] }).coverage.length === 0, 'a steel list has no coverage section');
+  const sp = M.normalizeClash({ status: 'ready', summary: {}, items: [
+    { id: 's', a: 'a', b: 'b', status: 'flag', story: ['On floor 2, a pipe is inside a wall.', '', 'Ask the engineer.'],
+      spot: { w_in: 100, h_in: 80, wall: [[0, 0], [10, 0], [10, 80], [0, 80]], pipes: [{ x: 5, y: 40, r: 1 }], sleeves: [] } },
+    { id: 't', a: 'a', b: 'b', status: 'flag', spot: { wall: 'x' } }] });
+  ok(sp.items[0].story.length === 2 && sp.items[0].spot && sp.items[0].spot.pipes.length === 1 && sp.items[1].spot === null && sp.items[1].story.length === 0,
+    'concrete: the plain-words story and the picture of the spot reach the screen; a malformed picture is dropped, not drawn');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

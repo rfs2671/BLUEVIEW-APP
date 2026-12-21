@@ -6,7 +6,7 @@
  */
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import Svg, { Polygon, Circle, Rect } from 'react-native-svg';
+import Svg, { Polygon, Circle, Rect, Polyline } from 'react-native-svg';
 
 const MIN_PIPE_R = 2.2;       // inches; a drawn pipe is a few tenths of an inch at the drawing's scale: drawn larger to be seen
 const MIN_RING_R = 1.6;
@@ -17,6 +17,9 @@ export default function ClashSpot({ spot, colors }) {
   const pts = spot.wall.map((p) => `${p[0]},${p[1]}`).join(' ');
   const pipes = Array.isArray(spot.pipes) ? spot.pipes : [];
   const rings = Array.isArray(spot.sleeves) ? spot.sleeves : [];
+  const runs = Array.isArray(spot.runs) ? spot.runs : [];
+  const isSleeve = spot.source === 'sleeve';
+  const noSheet = spot.sleeve_sheet === false;
   const what = spot.what === 'column' ? 'concrete column' : spot.what === 'beam' ? 'concrete beam' : 'concrete wall';
   return (
     <View style={styles.wrap} accessible accessibilityLabel={`Picture of the spot: ${pipes.length} pipe marks on a ${what}`}>
@@ -26,6 +29,9 @@ export default function ClashSpot({ spot, colors }) {
         {rings.map((r, i) => (
           <Circle key={`s${i}`} cx={r.x} cy={r.y} r={Math.max(r.r, MIN_RING_R)} fill="none" stroke="#1E8E3E" strokeWidth="1.2" />
         ))}
+        {runs.map((r, i) => (
+          <Polyline key={`r${i}`} points={r.map((q) => `${q[0]},${q[1]}`).join(' ')} fill="none" stroke="#1A5FD0" strokeWidth="2.4" />
+        ))}
         {pipes.map((p, i) => (
           <Circle key={`p${i}`} cx={p.x} cy={p.y} r={Math.max(p.r, MIN_PIPE_R)} fill="#1A5FD0" stroke="#0B2E73" strokeWidth="0.6" />
         ))}
@@ -33,10 +39,14 @@ export default function ClashSpot({ spot, colors }) {
       <View style={styles.legend}>
         <View style={styles.row}><View style={[styles.sw, { backgroundColor: '#B9B9B9', borderColor: '#555' }]} />
           <Text style={[styles.t, { color: grey }]}>{`The ${what}`}</Text></View>
-        <View style={styles.row}><View style={[styles.sw, { backgroundColor: '#1A5FD0', borderColor: '#0B2E73' }]} />
-          <Text style={[styles.t, { color: grey }]}>Pipes on the plumbing drawing</Text></View>
-        <View style={styles.row}><View style={[styles.sw, { backgroundColor: '#FFFFFF', borderColor: '#1E8E3E', borderRadius: 8 }]} />
-          <Text style={[styles.t, { color: grey }]}>{rings.length ? 'Holes on the sleeve drawing' : 'No hole drawn here on the sleeve drawing'}</Text></View>
+        {pipes.length || runs.length ? (
+          <View style={styles.row}><View style={[styles.sw, { backgroundColor: '#1A5FD0', borderColor: '#0B2E73' }]} />
+            <Text style={[styles.t, { color: grey }]}>{runs.length ? 'The pipe on the plumbing drawing' : 'Pipes on the plumbing drawing'}</Text></View>
+        ) : null}
+        {noSheet && !isSleeve ? null : (
+          <View style={styles.row}><View style={[styles.sw, { backgroundColor: '#FFFFFF', borderColor: '#1E8E3E', borderRadius: 8 }]} />
+            <Text style={[styles.t, { color: grey }]}>{isSleeve ? 'Holes on the sleeve drawing (the one in question is in the concrete)' : rings.length ? 'Holes on the sleeve drawing' : 'No hole drawn here on the sleeve drawing'}</Text></View>
+        )}
       </View>
     </View>
   );

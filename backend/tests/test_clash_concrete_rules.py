@@ -257,6 +257,57 @@ class Differences(unittest.TestCase):
             self.assertNotIn(bad, txt)
 
 
+class CombinedBaily(unittest.TestCase):
+    """The combined check: typical-floor pairing by title levels, riser groups with both sheets' dates, the picture of a spot."""
+
+    A5S = {"a": A5, "s": ("s5", "S-204")}
+
+    def test_a_structure_row_for_a_floor_the_title_does_not_name_is_refused(self):
+        row = dict(struct("column", box(100, 100, 20, 20), a=A5, s=("s5", "S-204")), level="FLOOR_9")
+        r = C.check_gated([row], [stack(110, 110, a=A5, p=("p5", "P-105"))], PAGES, sleeves=[], scales=SCALES, redraw=[])
+        self.assertEqual(r["flags"], [])
+
+    def test_a_typical_plan_reads_each_named_floor_with_its_own_structure_rows(self):
+        rows = [dict(struct("column", box(100, 100, 20, 20), a=A5, s=("s5", "S-204")), level=f"FLOOR_{n}") for n in (5, 6)]
+        r = C.check_gated(rows, [stack(110, 110, a=A5, p=("p5", "P-105"))], PAGES, sleeves=[], scales=SCALES, redraw=[])
+        self.assertEqual(sorted(f["floor"] for f in r["flags"]), ["5", "6"])
+
+    def test_a_riser_in_concrete_with_no_sleeve_drawing_never_says_the_sleeve_drawing_shows_nothing(self):
+        r = run([struct("column", box(100, 100, 20, 20))], [stack(110, 110)])
+        words = " ".join(C.describe(f)["detail"] for f in r["flags"]).lower()
+        self.assertNotIn("shows no sleeve", words)
+        self.assertIn("no sleeve drawing was read for this floor", words)
+
+    def test_spot_picture_carries_the_wall_the_pipes_and_the_sleeves_around(self):
+        s_ = sleeve(150, 110, 4)
+        r = C.check_gated([struct("shear_wall", box(100, 100, 20, 60))], [stack(110, 110)], PAGES, sleeves=[s_], scales=SCALES)
+        from lib import plan_clash_concrete as X
+        spot = X.build_spot(r["flags"][0])
+        self.assertEqual(spot["source"], "riser")
+        self.assertEqual(len(spot["pipes"]), 1)
+        self.assertEqual(len(spot["wall"]), 4)
+        self.assertTrue(spot["sleeve_sheet"])
+        self.assertEqual(len(spot["sleeves"]), 1)
+
+    def test_structure_differences_are_one_line_per_floor(self):
+        from lib import plan_clash_concrete as X
+        one = {"track": "t", "level": "FLOOR_3", "floor": "3", "a_sheet": {"page_id": "a3"}, "message": "column on the structural sheet but not on the sleeve sheet",
+               "detail": "d", "record_type": "clash_inconsistency", "kind": X.KIND_DIFF_STRUCT}
+        out = X._summarise_structure_differences([dict(one), dict(one), dict(one)])
+        self.assertEqual(len(out), 1)
+        self.assertIn("3 column on the structural sheet", out[0]["message"])
+        self.assertEqual(len(out[0]["places"]), 3)
+
+    def test_a_ceiling_run_hits_no_beam_and_the_floor_says_beam_depth_is_not_checked(self):
+        pr = {"record_type": "pipe_segments", "track": "t", "plumbing_page_id": "p3", "plumbing_sheet": "P-103", "a_sheet": dict(A3),
+              "segments": [[[90, 110], [130, 110]]], "segments_p": [], "runs": [{"points": [[90, 110], [130, 110]]}],
+              "systems": {}, "registration": dict(REG)}
+        r = run([struct("beam", box(100, 100, 20, 20))], [pr])
+        self.assertEqual(r["flags"] + r["within_tolerance"], [])
+        text = " ".join(" ".join(c.get("not_checked", [])) for c in r["coverage"])
+        self.assertIn("beams of the floor above", text)
+
+
 class SteelUnchanged(unittest.TestCase):
     def test_no_concrete_rows_and_no_sleeves_is_the_steel_path_verbatim(self):
         a = C.check_gated([], [], PAGES)
