@@ -462,3 +462,86 @@ class RoundThreeWording(unittest.TestCase):
         head = src[i:i + 400]
         self.assertIn("require_project_access", head)
         self.assertIn("get_project_admin_user", head)
+
+
+class PlanDifferencesAndNotes(unittest.TestCase):
+    """The structure-against-architect group, the engineer's printed notes, and the small-opening limit."""
+
+    PIC = {"a_sheet": {"page_id": "a1", "sheet_number": "A-101.00"}, "floors": ["FLOOR_1"], "box": [0, 0, 400, 200],
+           "polygons": {"structural_a": [[[10, 10], [20, 10], [20, 40], [10, 40]]], "architect_a": [[[10, 10], [18, 10], [18, 40], [10, 40]]], "hits_a": []}}
+
+    def _out(self):
+        sp = [{"number": str(n), "loss_in": loss, "arch_clear_in": 100.0, "struct_clear_in": 100.0 - loss, "where": "line", "width_in": 102.0,
+               "polygon": [[n, 0], [n + 1, 0], [n + 1, 1]]} for n, loss in ((5, 8.0), (18, 7.8), (4, 3.7), (6, 3.3), (7, 3.8))]
+        park = {"element": "parking", "floors": ["FLOOR_1"], "spaces": sp, "rank": 4, "detail": ["column 1st floor, on the parking line between spaces 10 and 11: structural 20x30, architect 12x24"],
+                "picture": self.PIC, "pictures": [self.PIC], "sheets": {"architectural": "A-101.00"}, "place": "parking", "hits": []}
+        core = {"element": "shear_wall_core", "floors": ["FLOOR_1"], "rank": -1, "place": "by STAIRS (67 SF)", "detail": ["wall thickness 12 in"],
+                "stretches": [{"side": "structural_only", "door_labels": [{"tag": "F2", "size_in": [36, 84]}, {"tag": "F2", "size_in": [36, 84]}]}],
+                "note_text": {"sheet": "S-401.00", "note": "3", "text": "x"}, "picture": self.PIC, "pictures": [self.PIC], "sheets": {"architectural": "A-101.00"}, "hits": []}
+        return {"applicable": True, "items": [core, park], "minor": []}
+
+    def test_parking_first_level_counts_the_spaces_and_two_short_sentences(self):
+        from lib import plan_clash_concrete as X
+        v = X.plan_difference_views(self._out(), "filed", None)
+        pk = [i for i in v if i["title"].startswith("Parking")][0]
+        self.assertEqual(pk["title"], "Parking, 1st floor: bigger columns take room from 5 spaces")
+        self.assertEqual(pk["story"], ["Spaces 5 and 18 lose about 8 inches of width.", "The others lose 3 to 4 inches."])
+        self.assertEqual(pk["status"], "plan_difference")
+        self.assertTrue(any("10 and 11" in d["value"] for d in pk["detail"]))
+
+    def test_the_door_item_drops_the_generic_sentence_and_is_for_an_engineer(self):
+        from lib import plan_clash_concrete as X
+        door = X.plan_difference_views(self._out(), "filed", None)[0]
+        self.assertEqual(door["status"], "flag")
+        self.assertEqual(len(door["story"]), 2)
+        self.assertNotIn("The two plans differ", " ".join(door["story"]))
+        self.assertIn("(S-401 note 3)", door["story"][1])
+        self.assertEqual(X.plan_difference_views({"applicable": False, "items": [1]}, "filed", None), [])
+
+    def test_the_limit_for_small_openings_is_read_from_the_note_and_both_sides_are_tested(self):
+        from lib import plan_clash_concrete as X
+        rows = [{"sheet_number": "S-101.00", "notes": "3. NO OPENINGS SHALL BE MADE.\n5. OPENING 1\ufffd\ufffd4\ufffd AND LESS ON A SIDE ARE GENERALLY NOT SHOWN ON THE STRUCTURAL DRAWINGS. REFER TO ARCHITECTURAL AND MECHANICAL DRAWINGS FOR SUCH OPENINGS."}]
+        lim = X.small_opening_limit(rows)
+        self.assertEqual(lim["limit_in"], 16)
+        self.assertEqual(X.structure_silence(16, lim), "says nothing")
+        self.assertEqual(X.structure_silence(15, lim), "says nothing")
+        self.assertEqual(X.structure_silence(17, lim), "differs")
+        self.assertIsNone(X.small_opening_limit([{"sheet_number": "S-101.00", "notes": "5. SOMETHING ELSE ENTIRELY."}]))
+        self.assertIsNone(X.structure_silence(12, None))                        # no note found: nothing is stated
+        door = X.plan_difference_views(self._out(), "filed", lim)[0]
+        self.assertTrue(any("note 5" in d["value"] for d in door["detail"]))
+        self.assertFalse(any("note 5" in d["value"] for d in X.plan_difference_views(self._out(), "filed", None)[0]["detail"]))
+
+    def test_every_pipe_or_sleeve_through_concrete_says_the_engineers_written_approval_and_quotes_it(self):
+        from lib import plan_clash_concrete as X
+        notes = [{"sheet": "S-401.00", "note": "3", "text": "NO OPENING BEYOND WHAT IS SHOWN ... ENGINEER'S APPROVAL"},
+                 {"sheet": "S-101.00", "note": "3", "text": "NO OPENINGS SHALL BE MADE IN ANY STRUCTURAL MEMBER WITHOUT THE WRITTEN APPROVAL OF THE ENGINEER.", "source": "printed text of the sheet"}]
+        ap = X.member_approval_note(notes)
+        self.assertEqual((ap["sheet"], ap["note"]), ("S-101.00", "3"))
+        self.assertEqual(X.approval_sentence(ap), "Needs the engineer's written approval (S-101 note 3).")
+        self.assertIsNone(X.member_approval_note([notes[0]]))
+        from lib import plan_clash as C_
+        rows = [struct("shear_wall", box(100, 100, 20, 80))]
+        pl = [stack(110, 120, tag=None), stack(110, 126, tag=None)]
+        r = C_.check_gated(rows, pl, PAGES, sleeves=[sleeve(400, 400, 4)], scales=SCALES, redraw=[], facts={"approval_note": ap})
+        out = C_.route_payload(C_.pass_rows(r, project_id="p", company_id="c", now=__import__("datetime").datetime(2026, 1, 1, tzinfo=__import__("datetime").timezone.utc)))
+        flag = [i for i in out["items"] if i["status"] == "flag"][0]
+        self.assertEqual(len(flag["story"]), 2)
+        self.assertIn("Needs the engineer's written approval (S-101 note 3).", flag["story"])
+        self.assertTrue(any("NO OPENINGS SHALL BE MADE" in d["value"] and "S-101 note 3" in d["value"] for d in flag["detail"]))
+        self.assertNotIn(".00", " ".join(flag["story"]) + flag["place"])
+
+    def test_the_list_orders_door_and_column_first_then_the_rest_then_plan_differences_and_counts_places(self):
+        from lib import plan_clash as C_
+        from lib import plan_clash_concrete as X
+        rows = [struct("shear_wall", box(100, 100, 20, 80))]
+        r = C_.check_gated(rows, [stack(110, 120, tag=None), stack(110, 126, tag=None)], PAGES, sleeves=[sleeve(400, 400, 4)], scales=SCALES, redraw=[])
+        r["plan_differences"] = X.plan_difference_views(self._out(), "filed", None)
+        out = C_.route_payload(C_.pass_rows(r, project_id="p", company_id="c", now=__import__("datetime").datetime(2026, 1, 1, tzinfo=__import__("datetime").timezone.utc)))
+        st = [i["status"] for i in out["items"]]
+        self.assertEqual(st[0], "flag")
+        self.assertEqual(out["items"][0]["title"], "Doors drawn through solid concrete walls")
+        self.assertEqual(st[-1], "plan_difference")
+        self.assertEqual(out["summary"]["plan_differences"], 1)
+        self.assertIn("1 plan difference", out["summary"]["headline"])
+        self.assertEqual(out["summary"]["flags"], 2)

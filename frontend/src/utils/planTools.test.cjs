@@ -601,6 +601,16 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   ok(pl3.items[0].hasCrop === true && pl3.items[1].hasCrop === false && pl3.items[0].story.length === 2
      && M.itemDetails(pl3.items[0])[0].label === 'Floors',
     'concrete: the picture flag, two sentences on the first level, the rest behind More detail');
+  // plan differences: their own section last, own count on the card, own pill
+  const pl4 = M.normalizeClash({ status: 'ready', summary: {}, items: [
+    { id: 'd', a: 'x', b: 'y', status: 'plan_difference', title: 'Parking, 1st floor: bigger columns take room from 10 spaces', place: 'Parking spaces. 1st floor.' },
+    { id: 'e', a: 'x', b: 'y', status: 'flag', title: 'Doors drawn through solid concrete walls', place: 'Core wall. 1st floor.' },
+    { id: 'w', a: 'x', b: 'y', status: 'within_tolerance', title: '1 duct opening drawn touching a concrete wall', place: 'Wall.' }] });
+  const g4 = M.groupByFloor(pl4.items);
+  ok(pl4.items[0].status === 'plan_difference' && g4.length === 3 && /^Where the plans differ \(1\)/.test(g4[2].label) && M.placeStatusLabel('plan_difference') === 'The plans differ',
+    'plan differences: a section of their own after check on site');
+  ok(M.problemsCard({ load: 'ok', clash: pl4, set: null, now: new Date(), finished: true }).badge === '1 for an engineer, 1 to check on site, 1 where the plans differ',
+    'plan differences: counted on the card');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

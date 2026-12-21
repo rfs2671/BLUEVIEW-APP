@@ -156,7 +156,7 @@ export function normalizeModel(body) {
   return { status: 'not_ready', reason: UNREADABLE, tracks: [] };
 }
 
-export const CLASH_STATUS = { flag: 'flag', withinTolerance: 'within_tolerance' };
+export const CLASH_STATUS = { flag: 'flag', withinTolerance: 'within_tolerance', planDifference: 'plan_difference' };
 
 /**
  * An item with a status this app does not know is kept as a FLAG: the cautious
@@ -181,7 +181,8 @@ export function normalizeClash(body) {
       a: String(i.a || ''),
       b: String(i.b || ''),
       where: String(i.where || ''),
-      status: i.status === CLASH_STATUS.withinTolerance ? CLASH_STATUS.withinTolerance : CLASH_STATUS.flag,
+      status: i.status === CLASH_STATUS.withinTolerance ? CLASH_STATUS.withinTolerance
+        : i.status === CLASH_STATUS.planDifference ? CLASH_STATUS.planDifference : CLASH_STATUS.flag,
       note: String(i.note || ''),
       overlapIn: Number.isFinite(Number(i.overlap_in)) && i.overlap_in !== null && i.overlap_in !== '' ? Number(i.overlap_in) : null,
       sheets: Array.isArray(i.sheets) ? i.sheets.map(String).filter(Boolean) : (i.sheets ? [String(i.sheets)] : []),
@@ -251,6 +252,7 @@ export function startPart(prev) {
 
 /** The pill on a concrete place (an item that has a title): never "probably fine". */
 export function placeStatusLabel(status) {
+  if (status === CLASH_STATUS.planDifference) return 'The plans differ';
   return status === CLASH_STATUS.withinTolerance ? 'Check on site' : 'Needs an engineer';
 }
 
@@ -543,10 +545,13 @@ export function filterClash(items, { track, level } = {}) {
 export function countClash(items) {
   let flags = 0;
   let within = 0;
+  let diffs = 0;
   for (const i of items || []) {
-    if (i.status === CLASH_STATUS.withinTolerance) within += 1; else flags += 1;
+    if (i.status === CLASH_STATUS.withinTolerance) within += 1;
+    else if (i.status === CLASH_STATUS.planDifference) diffs += 1;
+    else flags += 1;
   }
-  return { flags, withinTolerance: within };
+  return { flags, withinTolerance: within, planDifferences: diffs };
 }
 
 function plural(n, one, many) {
@@ -604,9 +609,11 @@ export function groupByFloor(items) {
   if ((items || []).length && items.every((i) => i.title)) {
     // PLACES: engineer items first, then the ones to check on site; no floor headings (each place lists its own floors)
     const eng = items.filter((i) => i.status === CLASH_STATUS.flag);
-    const site = items.filter((i) => i.status !== CLASH_STATUS.flag);
+    const site = items.filter((i) => i.status === CLASH_STATUS.withinTolerance);
+    const diff = items.filter((i) => i.status === CLASH_STATUS.planDifference);
     return [eng.length ? { level: null, label: `Needs an engineer (${eng.length})`, items: eng } : null,
-            site.length ? { level: null, label: `Check on site (${site.length})`, items: site } : null].filter(Boolean);
+            site.length ? { level: null, label: `Check on site (${site.length})`, items: site } : null,
+            diff.length ? { level: null, label: `Where the plans differ (${diff.length})`, items: diff } : null].filter(Boolean);
   }
   const by = new Map();
   for (const it of items || []) {
@@ -1049,8 +1056,9 @@ export function problemsCard({ load, clash, set, now, finished }) {
   if (mine.length === 0) return { tone: 'none', badge: 'None found', note, canOpen: true, count: 0 };
   if (mine.every((i) => i.title)) {
     // CONCRETE: two counts, the ones for an engineer and the ones to measure on site
-    const { withinTolerance } = countClash(mine);
-    const parts = [flags ? `${flags} for an engineer` : '', withinTolerance ? `${withinTolerance} to check on site` : ''].filter(Boolean);
+    const { withinTolerance, planDifferences } = countClash(mine);
+    const parts = [flags ? `${flags} for an engineer` : '', withinTolerance ? `${withinTolerance} to check on site` : '',
+                   planDifferences ? `${planDifferences} where the plans differ` : ''].filter(Boolean);
     return { tone: flags > 0 ? 'warn' : 'none', badge: parts.join(', ') || 'Nothing to check', note, canOpen: true, count: flags };
   }
   return { tone: flags > 0 ? 'warn' : 'none', badge: toCheckLine(flags), note, canOpen: true, count: flags };

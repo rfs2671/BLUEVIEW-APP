@@ -69354,6 +69354,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         clash_input, clash_rows, clash_flags, clash_company = [], [], [], None
         clash_failure = None
         structure_step_failed = False
+        structure_results: Dict[str, Any] = {}
         if progress is not None:
             progress.server_stage("structure")
         try:
@@ -69363,6 +69364,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                                             project_id=pid, company_id=cid)
             structure = got_s["rows"]
             clash_input = got_s["clash_input"]
+            structure_results = got_s.get("results") or {}
         except Exception as e:
             structure_step_failed = True
             logger.exception("plan structure %s failed: %r", pid, e)
@@ -69441,10 +69443,21 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                         {str(r.get("arch_page_id") or (r.get("a_sheet") or {}).get("page_id")) for r in stacks if r.get("arch_page_id") or r.get("a_sheet")})
                 except Exception as e:
                     logger.exception("plan clash facts %s failed: %r", pid, e)
+                try:
+                    clash_facts.update(await asyncio.to_thread(_clash.opening_facts, by_track, open_page))
+                except Exception as e:
+                    logger.exception("plan clash opening notes %s failed: %r", pid, e)
                 clash_res = await asyncio.to_thread(
                     _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps],
                     sleeves=sleeve_read["sleeves"], scales=clash_scales,
                     sleeve_sheets=sleeve_read["sheets"], redraw=sleeve_read["redraw"], facts=clash_facts)
+                # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list;
+                # a failure here leaves it out and never sinks the list
+                try:
+                    clash_res["plan_differences"] = await asyncio.to_thread(
+                        _clash.plan_differences, structure_results, by_track, open_page, clash_facts)
+                except Exception as e:
+                    logger.exception("plan structure-vs-architect %s failed: %r", pid, e)
                 clash_rows = _clash.pass_rows(clash_res, project_id=pid, company_id=clash_company,
                                               now=datetime.now(timezone.utc))
                 clash_flags = clash_res["flags"]
@@ -89412,7 +89425,8 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
         path = await _spot_pdf(files, page["file_id"], page.get("file_hash"))
     except Exception:
         raise HTTPException(status_code=503, detail="the drawing is not available right now")
-    dpi = 110
+    # a wide cut (the whole parking row) is rendered at fewer dots so the picture stays about 1400 px across
+    dpi = max(40, min(110, int(1400 * 72 / max(float(crop["box"][2]) - float(crop["box"][0]), 1.0))))
 
     def _render():
         pg = _open_page(path, int(page["page_number"]))

@@ -1153,7 +1153,8 @@ def rows_for_store(result: Dict[str, Any], *, project_id: str,
                   + list(result.get("within_tolerance") or [])
                   + list(result.get("not_checked") or [])
                   + list(result.get("coverage") or [])
-                  + [dict(x, record_type="clash_sleeve_sheet") for x in result.get("sleeve_sheets") or []])]
+                  + [dict(x, record_type="clash_sleeve_sheet") for x in result.get("sleeve_sheets") or []]
+                  + [dict(x, record_type="clash_plan_difference") for x in result.get("plan_differences") or []])]
 
 
 SIGMA_K = 3.0
@@ -1560,6 +1561,7 @@ STANDING_LIMITS = [
 ]
 
 STATUS_FLAG, STATUS_WITHIN = "flag", "within_tolerance"
+STATUS_DIFF = "plan_difference"
 ROUTE_NOT_READY = ("no clash list is stored for this project: it is computed by the glyph pass, "
                    "which an administrator runs after the drawings are indexed")
 
@@ -1597,6 +1599,7 @@ def item_view(it: dict) -> Dict[str, Any]:
         from lib import plan_clash_concrete as _X
         extra["spot"] = _X.build_spot(it)
         extra["crop"] = _X.build_crop(it)
+        extra["approval"] = it.get("approval")
         extra["evidence"] = it.get("evidence")
         extra["story"] = _X.story(it)
         extra["_geo"] = _X._geo_of(it)
@@ -1717,14 +1720,17 @@ def _order_items(items: List[dict]) -> List[dict]:
 def _headline(items: List[dict]) -> Optional[str]:
     if not any(i.get("floors") for i in items):
         return None
-    e = sum(1 for i in items if i["status"] != STATUS_WITHIN)
-    t = len(items) - e
+    e = sum(1 for i in items if i["status"] == STATUS_FLAG)
+    t = sum(1 for i in items if i["status"] == STATUS_WITHIN)
+    dif = sum(1 for i in items if i["status"] == STATUS_DIFF)
     pl = lambda n: f"{n} place{'s' if n != 1 else ''}"
     parts = []
     if e:
         parts.append(f"{pl(e)} need{'s' if e == 1 else ''} an engineer")
     if t:
         parts.append(f"{t} to check on site")
+    if dif:
+        parts.append(f"{dif} plan difference{'s' if dif != 1 else ''}")
     return ", ".join(parts) or "nothing to check"
 
 
@@ -1777,11 +1783,16 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     shs = [r for r in rows if r.get("record_type") == "clash_sleeve_sheet"]
     items = group_same_place([item_view(r) for r in sorted(flags + tol, key=_flag_order)])
     items = _order_items(items)
+    # the structure-against-architect items: the ones for an engineer first (a door through a solid wall, a column in a door), then
+    # everything else on the list, then the plan differences
+    pd = [{k: v for k, v in r.items() if k not in ("record_type", "project_id", "company_id", "_id")}
+          for r in rows if r.get("record_type") == "clash_plan_difference"]
+    items = [i for i in pd if i["status"] == STATUS_FLAG] + items + [i for i in pd if i["status"] != STATUS_FLAG]
     sm = summ.get("summary") or {}
     out_nc = [{"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
                "track": n.get("track"), "level": n.get("level")} for n in nc] + list(summ.get("limits") or STANDING_LIMITS)
-    return {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
-            "summary": {"flags": sum(1 for i in items if i["status"] != STATUS_WITHIN) if any(i.get("floors") for i in items) else len(flags),
+    payload = {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
+            "summary": {"flags": sum(1 for i in items if i["status"] == STATUS_FLAG) if any(i.get("floors") for i in items) else len(flags),
                         "within_tolerance": sum(1 for i in items if i["status"] == STATUS_WITHIN) if any(i.get("floors") for i in items) else len(tol),
                         "drawing_inconsistencies": len(_inconsistency_lines(inc)), "not_checked": len(out_nc),
                         "sensitivity": (sm.get("sensitivity") or {}).get("text") if (
@@ -1802,6 +1813,9 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
                                    "revision_dates": r.get("revision_dates") or [],
                                    "scale_note_matches_drawing": r.get("scale_note_matches_drawing")}
                                   for r in shs]} if (cov or shs) else {})}
+    if pd:
+        payload["summary"]["plan_differences"] = sum(1 for i in items if i["status"] == STATUS_DIFF)
+    return payload
 
 
 ACTION_ENGINEER = "Ask the engineer"
@@ -1837,7 +1851,8 @@ def plain_items(payload: Dict[str, Any]) -> List[tuple]:
         where = re.sub(r"\s*\((?:filed|post_co|[^)]*set[^)]*)\)\s*$", "", str(it.get("where") or ""))
         out.append((which_set(it.get("track")), str(it.get("level") or ""),
                     f"{plain_label(it.get('a'))} meets {plain_label(it.get('b'))}", where,
-                    ACTION_SITE if it.get("status") == STATUS_WITHIN else ACTION_ENGINEER))
+                    ACTION_SITE if it.get("status") == STATUS_WITHIN else
+                    ("Ask the engineer and the architect" if it.get("status") == STATUS_DIFF else ACTION_ENGINEER)))
     return out
 
 
@@ -1895,7 +1910,7 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     for c in ws[ws.max_row]:
         c.font = Font(bold=True)
     for it in payload.get("items") or []:
-        ws.append([TOLERANCE_LABEL if it["status"] == STATUS_WITHIN else FLAG_LABEL, it["track"], it["level"],
+        ws.append([TOLERANCE_LABEL if it["status"] == STATUS_WITHIN else ("Plans differ" if it["status"] == STATUS_DIFF else FLAG_LABEL), it["track"], it["level"],
                    it["where"], it["a"], it["b"], it.get("overlap_in"), it.get("residual_in"), it["note"]])
     w2 = wb.create_sheet("Details - Inconsistencies")
     w2.append(["Track", "Level", "Where", "Note"])
@@ -1937,8 +1952,56 @@ def structure_pass(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable
         rows += S.rows_for_store(res.get("rows") or [], project_id=project_id, company_id=company_id)
         rows.append(S.track_row(t, res, project_id=project_id, company_id=company_id))
         clash_in += with_s_residuals(res.get("rows") or [], (res.get("summary") or {}).get("pairs") or [])
-    return {"rows": rows, "clash_input": clash_in,
+    return {"rows": rows, "clash_input": clash_in, "results": out,
             "by_track": {t: len((out.get(t) or {}).get("rows") or []) for t, _ in tracks}}
+
+
+_NOTE_SHEET = re.compile(r"^S-?\s*(1|4)\d\d", re.I)
+
+
+def opening_facts(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any]) -> Dict[str, Any]:
+    """The engineer's printed notes about openings, from the structural sheets' own text (lib.plan_structure_vs_arch.find_opening_notes),
+    and what they allow: {"notes", "approval_note" (no opening in any structural member without written approval), "small_opening"
+    (the size the engineer says is generally not shown on the structural plan)}. Never raises; nothing found = nothing said."""
+    from lib import plan_structure_vs_arch as V
+    from lib import plan_clash_concrete as X
+    out: Dict[str, Any] = {"notes": [], "approval_note": None, "small_opening": None}
+    try:
+        pages, seen = [], set()
+        for _t, ps in tracks:
+            for p in ps:
+                sn = str(p.get("sheet_number") or "")
+                if _NOTE_SHEET.match(sn) and sn not in seen:
+                    seen.add(sn)
+                    pages.append(p)
+        allp = [p for _t, ps in tracks for p in ps]
+        out["notes"] = V.find_opening_notes(pages, open_page, allp)
+        out["approval_note"] = X.member_approval_note(out["notes"])
+        out["small_opening"] = X.small_opening_limit(allp)
+    except Exception:
+        pass
+    return out
+
+
+def plan_differences(results: Dict[str, Any], tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any],
+                     facts: Optional[Dict[str, Any]] = None) -> List[dict]:
+    """The structure-against-architect items (lib.plan_structure_vs_arch) for every track that has a structural run, as the reader's
+    list items. [] for a set that is not cast-in-place concrete (the 588's steel studs) and for a track that fails (logged by the
+    caller; nothing sinks)."""
+    from lib import plan_structure_vs_arch as V
+    from lib import plan_clash_concrete as X
+    facts = facts or {}
+    views: List[dict] = []
+    for t, pages in tracks:
+        res = (results or {}).get(t) or {}
+        if not res.get("rows") or not V.applicable(res.get("rows") or []):
+            continue
+        by_no = {str(p.get("sheet_number") or ""): p for p in pages}
+        sec = next((p for sn, p in by_no.items() if sn.upper().startswith("S-402")), None)
+        npg = [p for sn, p in by_no.items() if _NOTE_SHEET.match(sn)]
+        out = V.check(res, open_page, sections_page=sec, notes_pages=npg, notes=facts.get("notes"), index_rows=pages)
+        views += X.plan_difference_views(out, t, facts.get("small_opening"))
+    return views
 
 
 async def enqueue_flags(flags: Iterable[dict], company_id: Any, project_id: Any, add) -> Dict[str, int]:

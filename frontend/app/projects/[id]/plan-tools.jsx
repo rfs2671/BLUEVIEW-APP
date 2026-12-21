@@ -370,7 +370,7 @@ function PlacePicture({ projectId, item, colors }) {
   if (img.state === 'failed') return item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null;
   return (
     <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height}
-                 label="The plan at this place. The concrete is orange, the member is outlined in red and the pipes are ringed in pink."
+                 label="The plan at this place, with the concrete tinted orange and outlined in red."
                  bigName="Make the picture bigger" />
   );
 }
@@ -378,7 +378,7 @@ function PlacePicture({ projectId, item, colors }) {
 function ProblemRow({ item, colors, projectId }) {
   const [open, setOpen] = useState(false);
   const wash = useWash();
-  const flag = item.status !== CLASH_STATUS.withinTolerance;
+  const flag = item.status === CLASH_STATUS.flag;
   const rows = itemDetails(item);
   return (
     <View style={styles.problem}>
