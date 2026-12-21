@@ -128,6 +128,56 @@ class FaceContact(unittest.TestCase):
         self.assertEqual(len(r["flags"]), 1)
 
 
+class TouchesAsDrawn(unittest.TestCase):
+    """Things that touch in the drawing are treated the same everywhere (a gap of 0 and a gap of 0.2 inch alike), are
+    always shown under verify on site with the words that it touches as drawn, and are never dropped."""
+
+    def _item(self, gap_pt):
+        wall = struct("shear_wall", box(100, 100, 6, 60))
+        sl = sleeve(106 + gap_pt + 2.25, 130, 4)          # a 4 inch ring (r = 2.25 pt) with this gap to the face
+        r = run([wall], sleeves=[sl])
+        rows = C.pass_rows(r, project_id="p", company_id="c", now=C.datetime(2026, 1, 1, tzinfo=C.timezone.utc))
+        return r, C.route_payload(rows)
+
+    def test_zero_gap_and_a_gap_under_one_line_read_the_same(self):
+        for g in (0.0, 0.2):
+            r, pl = self._item(g)
+            self.assertEqual(r["flags"], [], g)
+            self.assertEqual(len(pl["items"]), 1, g)
+            it = pl["items"][0]
+            self.assertEqual(it["status"], C.STATUS_WITHIN)
+            self.assertIn("verify on site", it["note"])
+            self.assertIn("touches the concrete as drawn", it["note"])
+
+    def test_a_gap_over_one_line_is_not_listed_as_touching(self):
+        r, pl = self._item(1.5)
+        self.assertEqual(pl["items"], [])
+
+    def test_it_is_never_dropped_from_the_stored_rows_or_the_sheet(self):
+        r, pl = self._item(0.2)
+        self.assertEqual(len(r["within_tolerance"]), 1)
+        self.assertEqual(C.plain_items(pl)[0][4], C.ACTION_SITE)
+
+
+class GroupedForTheReader(unittest.TestCase):
+    def test_the_same_item_on_floors_5_to_7_is_one_line_and_three_stored_rows(self):
+        r = run([struct("column", box(100, 100, 20, 20), a=A5, s=("s5", "S-204"))],
+                [stack(110, 110, a=A5, p=("p5", "P-105"))])
+        rows = C.pass_rows(r, project_id="p", company_id="c", now=C.datetime(2026, 1, 1, tzinfo=C.timezone.utc))
+        self.assertEqual(len([x for x in rows if x["record_type"] == "clash_flag"]), 3)
+        items = C.route_payload(rows)["items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["floors_text"], "floors 5 to 7")
+        self.assertEqual(items[0]["level"], "FLOORS_5_TO_7")
+        self.assertNotIn("FLOOR_", items[0]["where"])
+
+    def test_different_things_on_different_floors_stay_separate(self):
+        r = run([struct("column", box(100, 100, 20, 20)), struct("column", box(300, 100, 20, 20), a=A5, s=("s5", "S-204"))],
+                [stack(110, 110), stack(310, 110, a=A5, p=("p5", "P-105"))])
+        rows = C.pass_rows(r, project_id="p", company_id="c", now=C.datetime(2026, 1, 1, tzinfo=C.timezone.utc))
+        self.assertEqual(len(C.route_payload(rows)["items"]), 2)
+
+
 class Typical(unittest.TestCase):
     def test_typical_plan_counts_once_per_named_floor_and_is_labelled(self):
         r = run([struct("column", box(100, 100, 20, 20), a=A5, s=("s5", "S-204"))],

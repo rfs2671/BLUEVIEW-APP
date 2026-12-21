@@ -564,6 +564,10 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   ok(rows.some((r) => r.label === 'Same on several floors' && /5, 6, 7/.test(r.value)), 'concrete: a typical plan says which floors it stands for');
   ok(cc.coverage.length === 1 && cc.coverage[0].notChecked[0] === 'rebar is not read' && cc.coverage[0].typical.length === 3,
     'concrete: the per-floor coverage reaches the screen');
+  const zero = M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 'z', a: 'a', b: 'b', status: 'within_tolerance', overlap_in: 0, floors_text: 'floors 2 to 7' }],
+    coverage_common: ['rebar is not read'] });
+  ok(!M.itemDetails(zero.items[0]).some((r) => r.label === 'How far they overlap') && zero.coverageCommon.length === 1 && zero.items[0].floorsText === 'floors 2 to 7',
+    'concrete: a touch with no overlap shows no overlap line; lines shared by every floor are said once');
   ok(M.normalizeClash({ status: 'ready', summary: {}, items: [] }).coverage.length === 0, 'a steel list has no coverage section');
 }
 

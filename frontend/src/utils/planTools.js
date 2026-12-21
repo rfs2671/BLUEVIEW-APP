@@ -187,6 +187,7 @@ export function normalizeClash(body) {
       sheets: Array.isArray(i.sheets) ? i.sheets.map(String).filter(Boolean) : (i.sheets ? [String(i.sheets)] : []),
       basis: String(i.pair_basis || ''),
       // CONCRETE: a pipe drawn as a symbol has no confirmed size, and a plan drawn once can stand for several floors.
+      floorsText: typeof i.floors_text === 'string' ? i.floors_text : '',
       sizeConfirmed: i.size_confirmed === false ? false : null,
       typical: Array.isArray(i.typical_floors) ? i.typical_floors.map(String) : [],
     }));
@@ -205,6 +206,7 @@ export function normalizeClash(body) {
         track: typeof i.track === 'string' ? i.track : null,
         where: String(i.where || ''), note: String(i.note || '') })),
     notChecked: cleanReasons(b.not_checked),
+    coverageCommon: (Array.isArray(b.coverage_common) ? b.coverage_common : []).map(String),
     coverage: (Array.isArray(b.coverage) ? b.coverage : [])
       .filter((c) => c && typeof c === 'object')
       .map((c, n) => ({ id: `cov-${n}`, level: c.level == null || c.level === '' ? null : String(c.level),
@@ -558,7 +560,7 @@ export function itemDetails(item) {
   const rows = [];
   const i = item || {};
   if (i.where) rows.push({ label: 'Where', value: plain(i.where) });
-  if (i.overlapIn != null) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
+  if (i.overlapIn != null && i.overlapIn > 0) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
   if (i.sheets && i.sheets.length) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
   if (i.basis) rows.push({ label: 'Based on', value: plain(i.basis) });
   if (i.sizeConfirmed === false) rows.push({ label: 'Pipe size', value: 'Not known. This goes by where the middle of the pipe is.' });

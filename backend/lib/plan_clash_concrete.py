@@ -386,16 +386,20 @@ def vertical_entry(thing: dict, poly, ppi: float, residual: Optional[dict]) -> O
     touches it. See the module docstring, THE SIZE."""
     fp = thing["footprint_arch"]
     confirmed = bool(fp.get("size_confirmed"))
+    as_drawn = False
     if fp["type"] == "circle":
         cx, cy, r = fp["x"], fp["y"], fp["r"]
         inside = C.point_in_poly((cx, cy), poly)
         d = C.boundary_dist((cx, cy), poly)
         if confirmed:
             rel, gap = C.circle_relation(cx, cy, r, poly)
-            if rel == "outside":
+            if rel == "outside" and gap > DRAWN_LINE_PT:
                 return None
-            overlap = round(_in(C.circle_penetration(cx, cy, r, poly), ppi), 2)
-            relation = "inside" if rel == "inside" else "crosses an edge"
+            if rel == "outside":                 # a gap of under one drawn line: it touches as drawn
+                overlap, relation, as_drawn = 0.0, "touches as drawn", True
+            else:
+                overlap = round(_in(C.circle_penetration(cx, cy, r, poly), ppi), 2)
+                relation = "inside" if rel == "inside" else "crosses an edge"
             depth = round(_in(d, ppi), 2) if inside else 0.0
             touch_only = False
         else:
@@ -405,32 +409,32 @@ def vertical_entry(thing: dict, poly, ppi: float, residual: Optional[dict]) -> O
             depth = round(_in(d, ppi), 2) if inside else 0.0
             touch_only = not inside
             relation = ("centre inside" if inside else "touches by the drawn symbol only")
-        out_gap = None if inside else round(_in(d, ppi), 2)
+        out_gap = None if inside else round(_in(max(d - r, 0.0), ppi), 2)
     else:                                        # an opening: a drawn rectangle
         corners = fp["polygon"]
         cx, cy = fp["x"], fp["y"]
         inside = C.point_in_poly((cx, cy), poly)
-        touches = inside or any(C.seg_poly_dist(a, b, poly) == 0 for a, b in C._edges(corners))
-        if not touches:
+        gap_pt = 0.0 if inside else min(C.seg_poly_dist(a, b, poly) for a, b in C._edges(corners))
+        if gap_pt > DRAWN_LINE_PT or (gap_pt > 0 and not confirmed):
             return None
-        overlap = round(_in(C.penetration_depth(corners, poly), ppi), 2) if confirmed else None
+        as_drawn = gap_pt > 0
+        overlap = (0.0 if as_drawn else round(_in(C.penetration_depth(corners, poly), ppi), 2)) if confirmed else None
         depth = round(_in(C.boundary_dist((cx, cy), poly), ppi), 2) if inside else 0.0
         touch_only = (not inside) and (not confirmed or overlap == 0)
         relation = ("inside" if confirmed and inside else "centre inside" if inside
-                    else "crosses an edge" if confirmed and overlap and overlap > 0 else "touches")
-        out_gap = None if inside else round(_in(C.boundary_dist((cx, cy), poly), ppi), 2)
+                    else "touches as drawn" if as_drawn else "crosses an edge" if confirmed and overlap and overlap > 0 else "touches")
+        out_gap = None if inside else round(_in(gap_pt, ppi), 2)
     # the number Roy's rule reads: the overlap when the size is confirmed, else how deep the CENTRE stands
     measure = overlap if overlap is not None else depth
     line_in = _in(DRAWN_LINE_PT, ppi)
-    on_line = confirmed and measure <= line_in and not (residual and C.within_tolerance(measure, residual))
+    on_line = confirmed and (as_drawn or measure <= line_in)
     tol = (touch_only and not confirmed) or C.within_tolerance(measure, residual) or on_line
     return {"x": round(cx, 2), "y": round(cy, 2), "relation": relation, "centre_inside": bool(inside),
             "centre_depth_in": depth, "gap_in": out_gap, "overlap_in": overlap,
             "size_confirmed": confirmed, "within_tolerance": bool(tol),
             "tolerance_basis": ("touches by the drawn symbol only: the size is not confirmed, so no overlap is claimed"
                                 if touch_only and not confirmed else
-                                (f"overlap {measure:g} in is no more than the width of one drawn line ({line_in:.1f} in): "
-                                 "it sits on the face of the concrete as drawn" if on_line else
+                                ("it touches the concrete as drawn, within the width of one drawn line: verify on site" if on_line else
                                  None if not tol else
                                  f"{'overlap' if overlap is not None else 'centre depth'} {measure:g} in is smaller than the "
                                  f"registration residual {residual['residual_in']:g} in"))}
@@ -538,6 +542,8 @@ def _flag_item(kind: str, el: dict, entries: List[dict], floor: str, typical: Se
             "counts": {"entries": len(entries), "runs": 0, "risers": 0},
             "scale_pt_per_in": ppi}
     item["overlap_in"] = max((e["overlap_in"] for e in entries if e.get("overlap_in") is not None), default=None)
+    if tolerance and entries and all("as drawn" in str(e.get("tolerance_basis")) for e in entries):
+        item["overlap_in"] = None            # it touches the face as drawn: no overlap amount is claimed
     item["centre_depth_in"] = max((e["centre_depth_in"] for e in entries), default=0.0)
     item["residual"] = residual
     item["residual_in"] = None if residual is None else residual["residual_in"]
@@ -661,7 +667,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                 if cnt["beams_below_not_used"]:
                     nc.append(f"{cnt['beams_below_not_used']} beams drawn below are not used: they belong to the slab beneath")
                 if typical:
-                    nc.append("typical plan: drawn once and counted for floors " + ", ".join(typical))
+                    ck.append("typical plan: drawn once and counted for floors " + ", ".join(typical))
             if risers:
                 ck.append(f"{len(risers)} design risers against the columns and walls at and below this level "
                           "and the beams at this level")
@@ -916,7 +922,7 @@ def describe_concrete(flag: dict) -> Dict[str, Any]:
     else:
         what = "opening" if all(e["what"] == "opening" for e in ents) else "pipe sleeve"
         a = f"{n} {what}{'s' if n != 1 else ''} ({_thing_systems(ents)})"
-    where = f"{(flag.get('a_sheet') or {}).get('sheet_number')} {flag.get('level')} ({flag.get('track')})"
+    where = f"{(flag.get('a_sheet') or {}).get('sheet_number')} ({flag.get('track')})"   # the floor is its own field
     if flag.get("typical_floors"):
         where += ", typical floor: drawn once, counted for floors " + ", ".join(flag["typical_floors"])
     if kind == KIND_H:
