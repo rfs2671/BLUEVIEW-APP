@@ -348,11 +348,17 @@ def ocr_symbols_of(page, fams: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     from lib import plan_tag_ocr as pto
     from lib import plan_tag_symbols as pts
     reads = getattr(page, "_tag_ocr_cache", None)
+    shared = getattr(page, "_tag_ocr_shared", None)     # (the pass's dict, this page's key) - see plan_glyph_pass.masked
+    if reads is None and shared is not None:
+        reads = shared[0].get((shared[1], pto.RENDER_DPI))
     if reads is None:
         boxes, _note = pts.word_frame(page)
         if boxes is None:                       # words and drawings not in one frame: nothing is read
             return none
         reads = pto.read_page_tags(page, [(b[1], b[2], b[3], b[4]) for b in boxes])
+        if shared is not None:
+            shared[0][(shared[1], pto.RENDER_DPI)] = reads
+    if getattr(page, "_tag_ocr_cache", None) is None:
         try:
             page._tag_ocr_cache = reads
         except Exception:
