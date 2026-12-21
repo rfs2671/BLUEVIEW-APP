@@ -483,7 +483,7 @@ def group_questions(units: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     covered unit gets `group` = the question's id. Biggest first."""
     need = [u for u in units if u["needs_answer"]]
     for u in need:
-        u["covers"] = [{"id": u["id"], "name": u["name"], "names": u["names"], "floors": u["floors"], "sheet": u["sheet"],
+        u["covers"] = [{"id": u["id"], "kind": u["kind"], "name": u["name"], "names": u["names"], "floors": u["floors"], "sheet": u["sheet"],
                         "geometry_hash": u["geometry_hash"], "state": u["state"]}]
         u["group"] = u["id"]
     groups: List[List[Dict[str, Any]]] = []
@@ -505,12 +505,34 @@ def group_questions(units: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     qs: List[Dict[str, Any]] = [u for u in need if u["kind"] != APARTMENT]
     for g in groups:
         rep_ = next((m for m in g if not _has_valid_answer(m)), g[0])
-        rep_["covers"] = [{"id": m["id"], "name": m["name"], "names": m["names"], "floors": m["floors"], "sheet": m["sheet"],
+        rep_["covers"] = [{"id": m["id"], "kind": m["kind"], "name": m["name"], "names": m["names"], "floors": m["floors"], "sheet": m["sheet"],
                            "geometry_hash": m["geometry_hash"], "state": m["state"]} for m in g]
         for m in g:
             m["group"] = rep_["id"]
         rep_["tolerance_in"] = GROUP_TOL_IN
         qs.append(rep_)
+    # ONE SPOT, ONE QUESTION: a wall in doubt that stands between an apartment and the corridor is in both units. When every
+    # piece in doubt of the corridor-and-outer-walls unit is also in doubt in an apartment's question (or the other way round),
+    # the one question covers both: one answer is stored for each place, each bound to its own picture.
+    def _doubt(u):
+        return {pc["id"] for pc in u["pieces"] if _unproven(pc)}
+    for c in [x for x in qs if x["kind"] != APARTMENT]:
+        mine = _doubt(c)
+        host = next((q for q in qs if q is not c and q["kind"] == APARTMENT and q["drawing"] == c["drawing"] and mine and mine <= _doubt(q)), None)
+        if host is None:
+            host = next((q for q in qs if q is not c and q["kind"] == APARTMENT and q["drawing"] == c["drawing"] and _doubt(q) and _doubt(q) <= mine), None)
+            if host is not None:               # the corridor's question holds the apartment's doubt too: it is the host
+                qs.remove(host)
+                for m in host["covers"]:
+                    c["covers"].append(m)
+                for g in units:
+                    if g.get("group") == host["id"]:
+                        g["group"] = c["id"]
+                continue
+        if host is not None:
+            host["covers"].append(c["covers"][0])
+            c["group"] = host["id"]
+            qs.remove(c)
     return sorted(qs, key=lambda u: (-u["lf_unproven"], u["id"]))
 
 
@@ -583,16 +605,18 @@ def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
     w = question_words(u)
     cov = u.get("covers") or []
     if len(cov) > 1:
-        others = [c for c in cov if c["id"] != u["id"]]
+        others = [c for c in cov if c["id"] != u["id"] and c.get("kind", APARTMENT) == APARTMENT]
+        core_too = any(c.get("kind") == CORE and c["id"] != u["id"] for c in cov)
         places = "; ".join(f"{c['name']} (" + floors_label(c["floors"] or []) + ")" for c in cov)
-        w = {**w, "question": w["question"] + f" Your answer also covers {len(others)} identical apartment{'s' if len(others) != 1 else ''}.",
+        w = {**w, "question": w["question"] + (f" Your answer also covers {len(others)} identical apartment{'s' if len(others) != 1 else ''}." if others else "")
+             + (" The wall in doubt is also one of the corridor, stairs and outer walls, so your answer settles that too." if core_too else ""),
              "help": w["help"] + (f" These {len(cov)} apartments print the same rooms and their traced walls match within "
                                   f"{u.get('tolerance_in', GROUP_TOL_IN):g} in: {places}. One answer is stored for each, marked as a group answer.")}
     a = u.get("answer")
     st = u["state"]
     return {"kind": "wall_confirm", "id": u["id"], "group_id": "walls", "spot_id": u["id"], "number": number, "of": of,
             "name": u["name"], "unit": u["kind"], "title": u["title"], "floors": u["floors"], "typical": u["typical"],
-            "covers": [{"id": c["id"], "name": c["name"], "floors": c["floors"], "sheet": c["sheet"], "state": c["state"]} for c in cov],
+            "covers": [{"id": c["id"], "kind": c.get("kind"), "name": c["name"], "floors": c["floors"], "sheet": c["sheet"], "state": c["state"]} for c in cov],
             "sheet": u["sheet"], "lf": u["lf"], "lf_unproven": u["lf_unproven"], "geometry_hash": u["geometry_hash"],
             **w, "buttons": dict(BUTTONS),
             "finishes": (f"The blue lines add up to {u['lf']:.0f} ft of wall. Yes puts that length in the takeoff"
@@ -623,7 +647,7 @@ def make_group_answers(project_id: Any, company_id: Any, u: Dict[str, Any], answ
     cov = u.get("covers") or [{"id": u["id"], "name": u["name"], "floors": u["floors"], "geometry_hash": u["geometry_hash"]}]
     out = []
     for c in cov:
-        place = {"id": c["id"], "kind": u["kind"], "name": c["name"], "floors": c.get("floors") or u["floors"],
+        place = {"id": c["id"], "kind": c.get("kind") or u["kind"], "name": c["name"], "floors": c.get("floors") or u["floors"],
                  "geometry_hash": c["geometry_hash"]}
         doc = make_answer(project_id, company_id, place, answer, user_id=user_id, name=name, role=role, now=now,
                           missing_taps=missing_taps if c["id"] == u["id"] else None)

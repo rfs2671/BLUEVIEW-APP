@@ -348,6 +348,35 @@ class ATiedFaceIsJudgedByWhoseRoomsTheCandidatesAre(unittest.TestCase):
         self.assertEqual(self.names([["LIVING ROOM", 100, 150], ["BEDROOM #1", 100, 330]]), ["2A", "2B"])
 
 
+def _unit(kind, name, piece_ids, drawing="d1"):
+    pcs = [{"id": i, "lf": 7.0, "status": "unproven", "rect": [0, 0, 10, 10], "axis": "v"} for i in piece_ids]
+    return {"id": f"{drawing}:{kind}:{name}", "kind": kind, "name": name, "names": [name], "pieces": pcs, "needs_answer": bool(pcs),
+            "floors": [4], "sheet": "A-104", "geometry_hash": "g" + name, "state": wc.NOT_CONFIRMED, "pt_per_in": 1.125,
+            "lf_unproven": 7.0 * len(pcs), "drawing": drawing, "rooms": [], "typical": False, "title": name, "lf": 7.0 * len(pcs),
+            "stale": False, "answer": None, "reason": "", "sheet_title": "t"}
+
+
+class OneSpotOneQuestion(unittest.TestCase):
+    def test_a_wall_in_doubt_that_is_in_an_apartment_and_in_the_core_is_one_question(self):
+        apt, core = _unit(wc.APARTMENT, "4D", ["w1"]), _unit(wc.CORE, "core", ["w1"])
+        qs = wc.group_questions([apt, core])
+        self.assertEqual(len(qs), 1)
+        self.assertEqual(sorted(c["name"] for c in qs[0]["covers"]), ["4D", "core"])
+        self.assertEqual(core["group"], apt["id"])
+        docs = wc.make_group_answers("P", "C", qs[0], "yes", user_id="u", name="n", role="pm", now=datetime(2026, 12, 21, tzinfo=timezone.utc))
+        self.assertEqual(sorted((d["name"], d["unit"]) for d in docs), [("4D", "apartment"), ("core", "core")])
+        self.assertIn("settles that too", wc.person_question(qs[0], 1, 1)["question"])
+
+    def test_the_core_with_a_doubt_of_its_own_is_still_asked(self):
+        apt, core = _unit(wc.APARTMENT, "4D", ["w1"]), _unit(wc.CORE, "core", ["w1", "w9"])
+        qs = wc.group_questions([apt, core])
+        self.assertEqual(len(qs), 1)                                   # the core's question holds the apartment's one doubt too
+        self.assertEqual(qs[0]["kind"], wc.CORE)
+        self.assertEqual(sorted(c["name"] for c in qs[0]["covers"]), ["4D", "core"])
+        apt2, core2 = _unit(wc.APARTMENT, "4D", ["w1"]), _unit(wc.CORE, "core", ["w5"])
+        self.assertEqual(len(wc.group_questions([apt2, core2])), 2)     # different walls: two spots, two questions
+
+
 class TheBlueIsTheLengthThatCounts(unittest.TestCase):
     def setUp(self):
         self.rows = party_rows()

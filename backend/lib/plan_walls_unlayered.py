@@ -1099,8 +1099,15 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
             # (the row's own words, left to right: what the legend says this wall is)
             say = sorted((c for c in ltr if c is not b and abs((c[2] + c[4]) / 2 - y) <= 4 and c[1] > b[3] and c[1] - b[3] <= 700),
                          key=lambda c: c[1])
+            # (the legend's own description of the type: the words of its column from the tag down to the next tag word, which say
+            # "EXT. WALL", "STUCCO" for an outside wall and "INTERIOR WALL" for an inside one)
+            nxt_y = min([(c[2] + c[4]) / 2 for c in ltr if is_wall_tag(c[0]) and abs((c[1] + c[3]) / 2 - x) <= 12 and (c[2] + c[4]) / 2 > y + 6] or [y + 40.0])
+            desc = " ".join(c[0] for c in sorted((c for c in ltr if y - 6 <= (c[2] + c[4]) / 2 < nxt_y - 4 and x + 10 <= c[1] <= x + 170),
+                                                  key=lambda c: ((c[2] + c[4]) // 6, c[1])))
+            up = desc.upper()
             rows.append({"tag": norm_tag(b[0]), "thickness_in": cand[0][1], "x": round(x, 1), "y": round(y, 1),
-                         "text": " ".join(c[0] for c in say)})
+                         "text": " ".join(c[0] for c in say), "describes": desc,
+                         "exterior": bool(re.search(r"\bEXT\b|EXTERIOR|STUCCO|OUTSIDE", up)) and "INTERIOR" not in up})
     by_tag = {k: sorted(set(v)) for k, v in by_tag.items()}
     return {"by_tag": dict(sorted(by_tag.items())),
             "thicknesses": sorted({t for v in by_tag.values() for t in v}), "words": words, "rows": rows}
@@ -1270,7 +1277,13 @@ def in_window(rect: Sequence[float], labels: Sequence[Tuple[float, float, float,
     return False
 
 
-def mark_windows(walls: Sequence[Dict[str, Any]], labels: Sequence[Tuple[float, float, float, str]], ppi: float) -> int:
+#: a wall piece of a PAINTED set that is this much covered by the set's core (stud / masonry) paint is a wall body: a window
+#: label standing near it does not make it a window (a window opening has no core paint in it)
+PAINTED_WALL_SHARE = 0.5
+
+
+def mark_windows(walls: Sequence[Dict[str, Any]], labels: Sequence[Tuple[float, float, float, str]], ppi: float,
+                 painted: Any = None) -> int:
     """Give every wall whose EVERY piece sits inside a window opening the status WINDOW. A piece is in one when its
     centre is within the window's half width (plus a jamb) along the label's own direction and within 30 pt across.
     A wall with any piece outside every window is left alone (a wall is never half a window). -> how many."""
@@ -1291,6 +1304,15 @@ def mark_windows(walls: Sequence[Dict[str, Any]], labels: Sequence[Tuple[float, 
             if not hit:
                 inside = False
                 break
+        if inside and painted is not None and w.get("pieces"):
+            from shapely.geometry import Polygon as _Pg
+            tot = cov = 0.0
+            for k_, p in enumerate(w["pieces"]):
+                q = _Pg(w["quads"][k_]) if w.get("quads") else _Pg([(p[0], p[1]), (p[2], p[1]), (p[2], p[3]), (p[0], p[3])])
+                tot += q.area
+                cov += q.intersection(painted).area
+            if tot > 0 and cov / tot >= PAINTED_WALL_SHARE:
+                inside = False
         if inside:
             w["_window"] = True
             n += 1
@@ -1846,7 +1868,12 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             _debug.update(grid=grid, br=br, br2=br2, seal=seal, meas=meas, pieces=pieces, ppi=ppi, bbox=bbox, faces=faces, ev=ev, sk=sk, boxes=boxes)
         dimset = pwd.read_dimensions(page, boxes, ppi, bbox)
         wl = window_labels(boxes)
-        mark_windows(walls, wl, ppi)
+        painted_u = None
+        if ink is not None:
+            from shapely.ops import unary_union as _uu
+            _pp = [s_["poly"].buffer(0) for s_ in ink["tr"]["inside"] if s_["colour"] in ink["paint"]["core"]]
+            painted_u = _uu(_pp) if _pp else None
+        mark_windows(walls, wl, ppi, painted=painted_u)
         # every printed window is an OPENING IN A WALL LINE: its span along the wall, for the picture (an outside wall's blue
         # runs through it) - never a wall, never counted
         for lx, ly, width_in, dirn in wl:
@@ -1939,8 +1966,10 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         if ink is not None:
             from lib import plan_walls_ink as pink
             pink.finalize(walls, ink["leftovers"], ppi)
-            pink.infer_same_line(walls, ppi)
+            pink.infer_same_line(walls, ppi, near_tags=[(norm_tag(t_["text"]), t_["x"], t_["y"]) for t_ in out["tags"] if is_wall_tag(t_["text"])])
+            out.setdefault("types_taken_back", []).extend(pink.enforce_inference_rules(walls, legend))
             acc = pink.accounting(ink, walls, ppi)
+            out["touching_overlap_ft"] = round(out.get("touching_overlap_ft", 0.0) + pink.touching_overlap_ft(walls, ppi), 2)
             out.setdefault("paint", []).append({"viewport": v.title, "account": acc,
                                                 "core": sorted(ink["paint"]["core"]), "concrete": sorted(ink["paint"]["concrete"]),
                                                 "finish": sorted(ink["paint"]["finish"]),

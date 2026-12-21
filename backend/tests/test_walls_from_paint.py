@@ -434,6 +434,9 @@ def fake_wall(axis="h", centre=500.0, a=100.0, b=300.0, thick=6.0, typ=None, by=
             "why": "", "stub": False}
 
 
+LEG = {"rows": [{"tag": "P2", "thickness_in": 4.0}, {"tag": "P1A", "thickness_in": 6.0}]}
+
+
 class TheTypeTheDrawingItselfGives(unittest.TestCase):
     def test_a_wall_running_on_through_a_tagged_ones_line_takes_its_type_but_not_across_a_far_gap_or_two_tags(self):
         tagged = fake_wall(a=100, b=300, typ="P1A", by="tag")
@@ -455,17 +458,17 @@ class TheTypeTheDrawingItselfGives(unittest.TestCase):
     def test_the_identical_wall_on_another_floor_types_it_and_twins_that_disagree_type_nothing(self):
         f1 = [fake_wall(a=100, b=300, typ="P2", by="tag")]
         f2 = [fake_wall(a=101.5, b=301.0, centre=502.0)]
-        n, conf = ink.infer_across_floors([f1, f2])
+        n, conf = ink.infer_across_floors([f1, f2], legends=[LEG, LEG])
         self.assertEqual(n, 1)
         self.assertEqual((f2[0]["type"], f2[0]["type_by"]), ("P2", "other floor"))
         g = [[fake_wall(a=100, b=300, typ="P2", by="tag")], [fake_wall(a=100, b=300, typ="P3", by="tag")], [fake_wall(a=100, b=300)]]
-        n, conf = ink.infer_across_floors(g)
+        n, conf = ink.infer_across_floors(g, legends=[LEG] * 3)
         self.assertEqual(n, 0)
         self.assertEqual(len(conf), 1)
         self.assertEqual(conf[0]["types"], ["P2", "P3"])
         # a wall of another length is not the same wall
         h = [[fake_wall(a=100, b=300, typ="P2", by="tag")], [fake_wall(a=100, b=340)]]
-        self.assertEqual(ink.infer_across_floors(h)[0], 0)
+        self.assertEqual(ink.infer_across_floors(h, legends=[LEG, LEG])[0], 0)
 
     def test_a_room_name_is_a_rule_only_when_every_tagged_wall_beside_it_agrees_and_there_are_enough(self):
         def tw(rooms, typ, thick=6.0, by="tag"):
@@ -494,6 +497,214 @@ class TheTypeTheDrawingItselfGives(unittest.TestCase):
         self.assertAlmostEqual(out[0]["lf"], 15.0, delta=0.2)
         self.assertEqual([x["tag"] for x in out[0]["legend"]], ["P2", "P3"])
         self.assertIn("MOLD RESIST", out[0]["legend"][1]["says"])
+
+
+def pat(tag, thick, kind="framed", fur=False):
+    return {"tag": tag, "thickness_in": thick, "kind": kind, "furring": fur, "finish": frozenset()}
+
+
+class TheGuardsOfTheTypeRulesOnAnotherBuilding(unittest.TestCase):
+    """The type rules were measured on one set. Each one refuses when what it stands on is missing."""
+
+    def test_the_legend_thickness_rule_refuses_when_a_legend_row_was_not_read(self):
+        whole = [pat("P1A", 6.0), pat("W1", 12.0)]
+        self.assertEqual(ink.legend_type_loose(whole, "framed", False, 12.0, legend_rows=2), "W1")
+        # three rows printed, two gave a painted sample: the third may be a second 12 inch type
+        self.assertIsNone(ink.legend_type_loose(whole, "framed", False, 12.0, legend_rows=3))
+        # a sample with no thickness at all
+        self.assertIsNone(ink.legend_type_loose(whole + [pat("P9", None)], "framed", False, 12.0, legend_rows=3))
+        # two types of that thickness: never "the only one"
+        self.assertIsNone(ink.legend_type_loose(whole + [pat("W9", 12.0)], "framed", False, 12.0, legend_rows=3))
+
+    def test_the_same_line_rule_refuses_when_another_wall_stands_between(self):
+        self._was = ink.SAME_LINE_CHECKS_BETWEEN
+        ink.SAME_LINE_CHECKS_BETWEEN = True
+        self.addCleanup(setattr, ink, "SAME_LINE_CHECKS_BETWEEN", self._was)
+
+        def line_up(between):
+            tagged = fake_wall(a=100, b=300, typ="P1A", by="tag")
+            beyond = fake_wall(a=360, b=500)
+            return tagged, beyond, [tagged, beyond] + between
+        # a door: nothing in the 60 pt gap
+        t, bey, ws = line_up([])
+        ink.infer_same_line(ws, PPI)
+        self.assertEqual(bey["type"], "P1A")
+        # an 8 inch wall of another type stands in the gap, on the same centre line
+        t, bey, ws = line_up([fake_wall(a=315, b=345, thick=8.0, typ="W1", by="tag")])
+        ink.infer_same_line(ws, PPI)
+        self.assertIsNone(bey["type"])
+        # a wall meeting the line from the side (a T) does not interrupt it
+        t, bey, ws = line_up([fake_wall(axis="v", centre=330.0, a=450, b=550, thick=6.0, typ="P2", by="tag")])
+        ws[-1]["pieces"] = [[327, 450, 333, 550]]
+        ink.infer_same_line(ws, PPI)
+        self.assertEqual(bey["type"], "P1A")
+
+    def test_the_other_floor_rule_refuses_when_the_two_floors_print_different_legends(self):
+        same = {"rows": [{"tag": "P2", "thickness_in": 4.0}]}
+        other = {"rows": [{"tag": "P2", "thickness_in": 6.0}]}
+        for legends, expect in (([same, same], 1), ([same, other], 0), ([same, None], 0), ([same, {"rows": []}], 0), (None, 0)):
+            f1 = [fake_wall(a=100, b=300, typ="P2", by="tag")]
+            f2 = [fake_wall(a=100, b=300)]
+            n, _c = ink.infer_across_floors([f1, f2], legends=legends)
+            self.assertEqual(n, expect, legends)
+
+    def test_the_other_floor_rule_says_which_floor(self):
+        f1 = [fake_wall(a=100, b=300, typ="P2", by="tag")]
+        f2 = [fake_wall(a=100, b=300)]
+        ink.infer_across_floors([f1, f2], legends=[LEG, LEG], labels=["3rd floor", "4th floor"])
+        self.assertTrue(f2[0]["type_note"].startswith("type read from the same wall on the 3rd floor, not tagged on this floor"))
+
+    def test_the_room_rule_refuses_on_a_single_tagged_wall_or_a_pair(self):
+        def tw(room, typ, by="tag"):
+            w = fake_wall(typ=typ, by=by)
+            w["looks"] = [[[room, 0.0, 0.0], []]]
+            return w
+        for n_tagged in (1, 2):
+            target = tw("STAIRS", None, by=None)
+            rules = ink.infer_by_room([[tw("STAIRS", "P1B") for _ in range(n_tagged)] + [target]])
+            self.assertIsNone(target["type"], n_tagged)
+            self.assertEqual(rules, [])
+        target = tw("STAIRS", None, by=None)
+        ink.infer_by_room([[tw("STAIRS", "P1B") for _ in range(ink.ROOM_RULE_MIN)] + [target]])
+        self.assertEqual(target["type"], "P1B")
+        self.assertIn("type read by a rule measured on this set", target["type_note"])
+
+
+class TheSameLineCheckIsOffUntilTheLeadRules(unittest.TestCase):
+    def test_the_check_between_is_off_by_default_so_baily_is_unchanged(self):
+        self.assertFalse(ink.SAME_LINE_CHECKS_BETWEEN)
+
+
+LEG12 = dict(LEGEND, rows=LEGEND["rows"] + [{"tag": "W1", "thickness_in": 12.0, "x": 300.0, "y": 303.0}],
+             by_tag={**LEGEND["by_tag"], "W1": [12.0]}, thicknesses=[6.0, 10.0, 12.0])
+
+
+def read12(drawings, tags=()):
+    d = legend_drawings() + [rect(BAND, 200, 290, 255, 291.4), rect(YELLOW, 200, 291.4, 255, 315.6), rect(BAND, 200, 315.6, 255, 317)]
+    return ink.read_viewport(Page(d + drawings), BBOX, PPI, LEG12, [], list(tags), "PLAN", [4.0, 6.0, 8.0, 10.0, 12.0])
+
+
+def two_strips(a_end, b_end, gap=0.0):
+    """An outside wall drawn as two framed strips lying face to face (6.0 + 6.1 pt of yellow, a band on each outer face)."""
+    a = [rect(BAND, 500, 400, a_end, 400.7), rect(YELLOW, 500, 400.7, a_end, 406.7)]
+    y = 406.7 + gap
+    return a + [rect(YELLOW, 500, y, b_end, y + 6.1), rect(BAND, 500, y + 6.1, b_end, y + 6.8)]
+
+
+def near_band(r):
+    return [w for w in r["walls"] if 398 < w["pieces"][0][1] < 412 and w["pieces"][0][1] != 397.1]
+
+
+class SideBySideStripsAreOneWall(unittest.TestCase):
+    def test_strips_with_touching_faces_are_one_wall_over_their_overlap_whatever_each_strips_thickness(self):
+        for ends in ((900, 900), (900, 850)):
+            r = read12(plan_walls(two_strips(*ends)))
+            body = [w for w in near_band(r) if w["thick_in"] > 10]
+            self.assertEqual(len(body), 1, ends)                       # ONE 12 inch wall, not two 6 inch strips
+            self.assertAlmostEqual(body[0]["thick_in"], 12.0, delta=0.3)
+            self.assertEqual(ink.touching_overlap_ft(r["walls"], PPI), 0.0)
+
+    def test_two_walls_with_a_drawn_gap_between_them_stay_two(self):
+        r = read12(plan_walls(two_strips(900, 900, gap=1.2)))
+        self.assertEqual(len([w for w in near_band(r) if w["thick_in"] < 7]), 2)
+
+    def test_the_check_counts_side_by_side_strips_that_were_not_merged(self):
+        a = fake_wall(centre=500.0, thick=6.0)
+        b = fake_wall(centre=500.0 + 6.0 * PPI, thick=6.0)               # touching faces, the same length
+        self.assertAlmostEqual(ink.touching_overlap_ft([a, b], PPI), (300 - 100) / PPI / 12.0, delta=0.05)
+        c = fake_wall(centre=500.0 + 6.0 * PPI + 1.2, thick=6.0)          # a drawn gap: a double wall, not a double count
+        self.assertEqual(ink.touching_overlap_ft([a, c], PPI), 0.0)
+
+
+class APaintedBodyBesideAWindowIsAWall(unittest.TestCase):
+    def test_a_piece_the_core_paint_covers_is_not_made_a_window_by_a_label_near_it(self):
+        from shapely.geometry import box
+        from lib import plan_walls_unlayered as U
+        label = [(500.0, 500.0, 60.0, "ltr")]                              # a 60 in window printed at x 500, y 500
+        solid = fake_wall(a=480, b=520, centre=500.0)
+        solid["pieces"] = [[480, 497, 520, 503]]
+        frame = fake_wall(a=480, b=520, centre=500.0)
+        frame["pieces"] = [[480, 497, 520, 503]]
+        painted = box(470, 490, 530, 510)
+        U.mark_windows([solid], label, PPI, painted=painted)
+        self.assertFalse(solid.get("_window"))                             # painted: a wall
+        U.mark_windows([frame], label, PPI, painted=box(0, 0, 10, 10))
+        self.assertTrue(frame.get("_window"))                              # no core paint in it: the window's own frame
+        again = fake_wall(a=480, b=520, centre=500.0)
+        again["pieces"] = [[480, 497, 520, 503]]
+        U.mark_windows([again], label, PPI)                                # (a set that is not painted: as before)
+        self.assertTrue(again.get("_window"))
+
+
+class ATypeThatTheLegendCallsExteriorNeverGoesInsideAndConcreteTakesNoTypeByThickness(unittest.TestCase):
+    LEGEND_ROWS = {"rows": [{"tag": "W2", "thickness_in": 10.0, "exterior": True, "describes": "10 3HRS CONCRETE W/ STUCCO"},
+                            {"tag": "P1A", "thickness_in": 6.0, "exterior": False, "describes": "FIRE RATED INTERIOR WALL"}]}
+
+    def wall(self, typ, by, both):
+        w = fake_wall(typ=typ, by=by)
+        w["looks"] = [[["CORRIDOR", 1.0, 2.0], ["BEDROOM", 3.0, 4.0]] if both else [["BEDROOM", 3.0, 4.0], []]]
+        return w
+
+    def test_an_inferred_exterior_type_is_taken_back_when_rooms_are_on_both_sides(self):
+        for by in ink.INFERRED_BY:
+            inside, outside, tagged, p1a = self.wall("W2", by, True), self.wall("W2", by, False), self.wall("W2", "tag", True), self.wall("P1A", by, True)
+            back = ink.enforce_inference_rules([inside, outside, tagged, p1a], self.LEGEND_ROWS)
+            self.assertEqual([b["by"] for b in back], [by], by)
+            self.assertIsNone(inside["type"])
+            self.assertEqual(inside["status"], "untyped")
+            self.assertIn("outside wall in the legend", inside["type_note"])
+            self.assertEqual(outside["type"], "W2")                         # a face onto the open air: kept
+            self.assertEqual(tagged["type"], "W2")                          # the drawing's own tag: kept
+            self.assertEqual(p1a["type"], "P1A")                            # an interior type: kept
+
+    def test_the_legends_words_say_which_type_is_exterior(self):
+        from lib import plan_walls_unlayered as U
+        boxes = []
+
+        def word(t, x, y):
+            boxes.append((t, x, y - 3, x + 6 * len(t), y + 3, "ltr"))
+        for tag, y, th, words in (("W-1", 100, '12"', ["FRAMED", "W/", "STUCCO", "EXT.", "WALL"]), ("P1A", 140, '6"', ["FIRE", "RATED", "INTERIOR", "WALL"])):
+            word(tag, 120, y)
+            word(th, 155, y)
+            word("2HRS", 155 + 6 * len(th) + 4, y)
+            for k, t in enumerate(words):
+                word(t, 205 + 20 * k, y)
+        rows = U.legend_types(boxes)["rows"]
+        self.assertEqual({r["tag"]: r["exterior"] for r in rows}, {"W1": True, "P1A": False})
+
+    def test_concrete_takes_no_type_by_thickness_alone_and_a_framed_wall_still_does(self):
+        from unittest import mock
+        conc = [rect(GREY, 1000, 300, 1200, 311.25)] + stipple(1000, 300, 1200, 311.25, 60)
+        more = [rect(GREY, 1300 + 40 * k, 500, 1313.5 + 40 * k, 527) for k in range(1, 6)]
+        for k in range(1, 6):
+            more += stipple(1300 + 40 * k, 500, 1313.5 + 40 * k, 527, 30)
+        with mock.patch.object(ink, "legend_type", return_value=(None, "its finish layers differ")):     # the strict match finds nothing
+            r = read(plan_walls(conc + more + [rect(YELLOW, 1000, 800, 1200, 800 + 6 * PPI), line(1000, 800, 1000, 806.75), line(1200, 800, 1200, 806.75),
+                                               line(1000, 300, 1000, 311.25), line(1200, 300, 1200, 311.25)]))
+        c = [w for w in r["walls"] if w["kind"] == "concrete" and w["pieces"][0][0] < 1001][0]
+        self.assertEqual((c["status"], c["type"]), ("untyped", None))
+        framed = [w for w in r["walls"] if w["kind"] == "partition" and w["thick_known"] and w["pieces"][0][1] > 790][0]
+        self.assertEqual((framed["type"], framed["type_by"]), ("P1A", "legend thickness"))
+
+    def test_a_leader_that_lands_on_a_concrete_wall_is_said_and_chooses_nothing(self):
+        conc = [rect(GREY, 1000, 300, 1200, 311.25)] + stipple(1000, 300, 1200, 311.25, 60)
+        more = [rect(GREY, 1300 + 40 * k, 500, 1313.5 + 40 * k, 527) for k in range(1, 6)]
+        for k in range(1, 6):
+            more += stipple(1300 + 40 * k, 500, 1313.5 + 40 * k, 527, 30)
+        tag = {"text": "P1A", "x": 1100.0, "y": 360.0, "leader": [1100.0, 360.0, 1100.0, 305.0], "diamond": [1090, 350, 1110, 370]}
+        r = read(plan_walls(conc + more + [line(1000, 300, 1000, 311.25), line(1200, 300, 1200, 311.25)]), tags=[tag])
+        c = [w for w in r["walls"] if w["kind"] == "concrete" and w["pieces"][0][0] < 1001][0]
+        self.assertNotEqual(c["type"], "P1A")
+        self.assertIn("tag P1A points at this concrete wall", c["type_note"])
+
+    def test_a_type_is_not_carried_along_a_line_onto_a_wall_a_tag_of_another_type_stands_near(self):
+        tagged = fake_wall(a=100, b=300, typ="P2", by="tag")
+        closet = fake_wall(a=330, b=400)                                    # the closet's own wall
+        far = fake_wall(a=330, b=400)
+        ink.infer_same_line([tagged, closet], PPI, near_tags=[("P3", 360.0, 540.0)])       # a P3 tag 40 pt beside it
+        self.assertIsNone(closet["type"])
+        ink.infer_same_line([tagged, far], PPI, near_tags=[("P3", 360.0, 900.0), ("P2", 360.0, 520.0)])   # far, or the same type
+        self.assertEqual(far["type"], "P2")
 
 
 class TheTypeLabel(unittest.TestCase):

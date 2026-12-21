@@ -831,9 +831,9 @@ def _stack_strips(walls: List[Dict[str, Any]], paint: Dict[str, Any], ppi: float
                 tot = (ta + tb) / ppi
                 if tot < 10.0 or not any(abs(tot - x) <= THICK_MATCH_IN for x in legend_t):
                     continue
-                if any(abs(ta / ppi - x) <= THICK_MATCH_IN for x in legend_t) and any(abs(tb / ppi - x) <= THICK_MATCH_IN for x in legend_t) \
-                        and min(ta, tb) / ppi >= 5.5:
-                    continue
+                # (two strips whose faces TOUCH and whose total is a thickness the legend draws are one wall over their overlap, whatever
+                # thickness each has: a body stepped at an opening or a column gives strips that are each a legend thickness by chance.
+                # Two walls with a drawn gap between them never reach here: LAYER_GAP_PT above.)
                 pa = a["pieces"][0]
                 pb = b["pieces"][0]
                 merged = {"ang": a["ang"], "colour": a["colour"], "concrete": False, "n0": a["n0"], "n1": b["n1"],
@@ -934,9 +934,17 @@ def legend_type(patterns: Sequence[Dict[str, Any]], kind: str, furring: bool, fi
     return None, "the legend draws " + ", ".join(sorted(cand)) + " with this same paint at this thickness"
 
 
-def legend_type_loose(patterns: Sequence[Dict[str, Any]], kind: str, furring: bool, thick_in: float) -> Optional[str]:
+def legend_type_loose(patterns: Sequence[Dict[str, Any]], kind: str, furring: bool, thick_in: float,
+                      legend_rows: Optional[int] = None) -> Optional[str]:
     """The tag of the ONE legend type of this kind and thickness, whatever its finish layers (a wall drawn without the
-    sample's stucco layer is still the legend's only 12 inch framed wall), or None when there are none or several."""
+    sample's stucco layer is still the legend's only 12 inch framed wall), or None when there are none or several.
+    GUARD: "the only one" is only true when the whole legend was read. `legend_rows` is how many rows the legend has; when
+    fewer of them gave a painted sample with a thickness (a row we could not read may be a second type of this very
+    thickness), nothing is said."""
+    if any(p.get("thickness_in") is None for p in patterns):
+        return None
+    if legend_rows is not None and len(patterns) < legend_rows:
+        return None
     cand = {p["tag"] for p in patterns if p["kind"] == kind and p["furring"] == furring and abs(p["thickness_in"] - thick_in) <= THICK_MATCH_IN}
     return next(iter(cand)) if len(cand) == 1 else None
 
@@ -1086,6 +1094,10 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
                 unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
                                    "why": f"the legend gives {t['text']} as {'/'.join(f'{w_:g}' for w_ in want)}\" and the wall "
                                           f"it reaches measures {got:.1f}\""})
+                if rows[i]["kind"] == "concrete":
+                    # a leader that lands on a CONCRETE wall and names another thickness: said on the wall, and nothing is chosen from it
+                    rows[i]["tag_note"] = (f"tag {t['text']} points at this concrete wall, but the legend gives {t['text']} as "
+                                           f"{'/'.join(f'{w_:g}' for w_ in want)} inches and this wall measures {got:.1f}: no type is chosen from the tag")
                 continue
         tagged[i].append(t["text"])
         if want:
@@ -1177,7 +1189,14 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
             w["status"], w["type"], w["why"], w["type_by"] = TYPED, "furring", "", "paint"
             w["type_note"] = "furring painted on a concrete wall: its own kind, not a partition"
             continue
-        if len(ts) == 1:
+        if len(ts) == 1 and kind == "concrete" and not any(p_["tag"] == ts[0] and p_["kind"] == "concrete" for p_ in pats):
+            # A TAG THAT POINTS AT A CONCRETE WALL names a framed type (the legend draws no concrete wall under that tag): the
+            # leader may only have landed on it. Said so, and no type is chosen.
+            w["status"], w["type"], w["why"] = UNTYPED, None, ""
+            w["tags"] = ts
+            w["type_note"] = (f"tag {ts[0]} points at this concrete wall, but the legend draws {ts[0]} as a framed wall, not concrete: "
+                              "no type is chosen for it")
+        elif len(ts) == 1:
             w["status"], w["type"], w["why"] = TYPED, ts[0], ""
             w["tags"] = ts
             w["type_by"] = "tag"
@@ -1187,18 +1206,21 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
             plain = {l for l in used_f}
             finish = frozenset(c for c in used_f) - frozenset(_plain(paint))
             tag, why = legend_type(pats, kind if kind != "partition" else "framed", bool(fur_in), finish, t_in + fur_in)
-            loose = legend_type_loose(pats, kind if kind != "partition" else "framed", bool(fur_in), t_in + fur_in) if not tag and w["thick_known"] else None
+            loose = legend_type_loose(pats, kind if kind != "partition" else "framed", bool(fur_in), t_in + fur_in,
+                                     legend_rows=len(legend.get("rows") or [])) if not tag and w["thick_known"] and kind != "concrete" else None
             if tag:
                 w["status"], w["type"], w["why"], w["type_by"] = TYPED, tag, "", "legend"
-                w["type_note"] = why
+                w["type_note"] = "type read from the legend: " + why
                 w["tags"] = []
             elif loose:
                 w["status"], w["type"], w["why"], w["type_by"] = TYPED, loose, "", "legend thickness"
-                w["type_note"] = (f"the only {kind if kind != 'partition' else 'framed'} wall of {t_in + fur_in:.0f} inches in the legend is {loose} "
-                                  "(its finish layers are not the sample's)")
+                w["type_note"] = (f"type read from the legend by thickness only: the only {kind if kind != 'partition' else 'framed'} wall of "
+                                  f"{t_in + fur_in:.0f} inches in the legend is {loose} (its finish layers are not the sample's); not tagged on this wall")
                 w["tags"] = []
             else:
                 w["type_why"] = why
+        if w.get("tag_note"):
+            w["type_note"] = (w["type_note"] + "; " if w.get("type_note") else "") + w["tag_note"]
     return {"rows": rows, "ents": ents, "unattached": unattached, "polys": polys_of}
 
 
@@ -1402,7 +1424,88 @@ def _by_drawing(w: Dict[str, Any]) -> bool:
     return bool(w.get("type")) and w.get("type_by") in ("tag", "same line", "other floor")
 
 
-def infer_same_line(walls: Sequence[Dict[str, Any]], ppi: float) -> int:
+#: does a wall of ANOTHER kind or thickness standing on the line between two pieces stop the same-line rule? It does by
+#: the rule's own words ("nothing else stands on the line between them"); measured on Baily it changes the type of
+#: a few walls per floor, so it is held OFF until the lead rules on it after the sealed measurement (the tests turn it on).
+SAME_LINE_CHECKS_BETWEEN = False
+
+
+def _near(w: Dict[str, Any], x: float, y: float) -> bool:
+    for q in w.get("pieces") or []:
+        if math.hypot(max(q[0] - x, 0.0, x - q[2]), max(q[1] - y, 0.0, y - q[3])) <= TAG_NEAR_PT:
+            return True
+    return False
+
+
+def _blocked(walls: Sequence[Dict[str, Any]], a: Dict[str, Any], c: Dict[str, Any], b: Dict[str, Any], ppi: float) -> bool:
+    """True when ANOTHER wall of the same direction stands ON the line, in the gap between pieces `c` and `b`, and is not one
+    of the line's own pieces (another thickness or kind): the line is then interrupted by a different wall, not by a door.
+    (A wall that meets the line from the side, a T, does not interrupt it.)"""
+    g0, g1 = (c["to_pt"], b["from_pt"]) if c["to_pt"] <= b["from_pt"] else (b["to_pt"], c["from_pt"])
+    for o in walls:
+        if o is a or o is b or o is c or o.get("status") == "window" or o.get("axis") != a["axis"]:
+            continue
+        if o.get("kind") == a["kind"] and abs(o["thick_in"] - a["thick_in"]) <= 0.5:
+            continue                                  # one of the line's own pieces: the tags decide those
+        if abs(o["center_pt"] - a["center_pt"]) > max(o["thick_in"], a["thick_in"]) / 2.0 * ppi:
+            continue
+        if min(o["to_pt"], g1) - max(o["from_pt"], g0) > 0.5:
+            return True
+    return False
+
+
+def touching_overlap_ft(walls: Sequence[Dict[str, Any]], ppi: float) -> float:
+    """Feet where two walls of the same kind and direction lie SIDE BY SIDE with their long faces touching (within
+    LAYER_GAP_PT) and overlap along their length: such a stretch is one wall, and counting both is a double count. A drawn gap
+    between two walls (a real double wall) is more than LAYER_GAP_PT and is not counted. Furring and windows are left out."""
+    ws = [w for w in walls if w.get("status") != "window" and w.get("axis") in ("h", "v") and not w.get("quads")
+          and w.get("kind") != "furring" and w.get("proof_by") == PROOF_BY]
+    tot = 0.0
+    for i, a in enumerate(ws):
+        for b in ws[i + 1:]:
+            if a["axis"] != b["axis"] or a["kind"] != b["kind"]:
+                continue
+            a0, a1 = a["center_pt"] - a["thick_in"] * ppi / 2, a["center_pt"] + a["thick_in"] * ppi / 2
+            b0, b1 = b["center_pt"] - b["thick_in"] * ppi / 2, b["center_pt"] + b["thick_in"] * ppi / 2
+            if min(abs(a1 - b0), abs(b1 - a0)) > LAYER_GAP_PT:
+                continue
+            ov = min(a["to_pt"], b["to_pt"]) - max(a["from_pt"], b["from_pt"])
+            if ov > 1.0:
+                tot += ov / ppi / 12.0
+    return round(tot, 2)
+
+
+INFERRED_BY = ("legend", "legend thickness", "same line", "other floor", "room rule")
+
+
+def rooms_both_sides(w: Dict[str, Any]) -> bool:
+    """True when a long face of the wall looks onto a named room on each of its two sides (an inside wall)."""
+    for lk in w.get("looks") or []:
+        if len(lk) >= 2 and all(side and isinstance(side[0], str) and side[0].strip() for side in lk[:2]):
+            return True
+    return False
+
+
+def enforce_inference_rules(walls: Sequence[Dict[str, Any]], legend: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A type the drawing did not TAG on this wall is never an outside wall's when rooms are on both sides of it: a type whose
+    legend words say EXT. / STUCCO (and not INTERIOR) is an outside wall's. Such an inferred type is taken back (the wall is
+    left untyped, with the reason). Run after every step that infers a type. -> [{rect, type, by, lf}] the types taken back."""
+    ext = {r["tag"] for r in (legend or {}).get("rows") or [] if r.get("exterior")}
+    back = []
+    for w in walls:
+        if w.get("type") in ext and w.get("type_by") in INFERRED_BY and w.get("proof_by") == PROOF_BY and rooms_both_sides(w):
+            back.append({"rect": [round(v, 1) for v in w["pieces"][0]], "type": w["type"], "by": w["type_by"], "lf": round(w["lf"], 2)})
+            w["type_note"] = (f"type not chosen: {w['type']} is an outside wall in the legend (its words say EXT. or STUCCO), and this wall has a "
+                              "named room on each side")
+            w["status"], w["type"], w["type_by"], w["why"] = "untyped", None, None, ""
+    return back
+
+
+#: a type is not carried along a line onto a wall that a tag of ANOTHER type stands this near (a closet's own tag)
+TAG_NEAR_PT = 60.0
+
+
+def infer_same_line(walls: Sequence[Dict[str, Any]], ppi: float, near_tags: Optional[Sequence[Tuple[str, float, float]]] = None) -> int:
     """A wall with no tag of its own that runs on through the SAME LINE as a tagged wall - same direction, same centre line,
     same thickness, same kind, pieces apart by no more than a door or window (LINE_GAP_IN), nothing else between them on the
     line - is that wall: it takes its type. Two different tags on one such chain: nothing is taken. -> how many typed."""
@@ -1422,8 +1525,9 @@ def infer_same_line(walls: Sequence[Dict[str, Any]], ppi: float) -> int:
                     continue
                 if abs(b["center_pt"] - a["center_pt"]) > 1.0 or abs(b["thick_in"] - a["thick_in"]) > 0.5:
                     continue
-                gap = min(max(b["from_pt"] - c["to_pt"], c["from_pt"] - b["to_pt"]) for c in chain)
-                if gap <= LINE_GAP_IN * ppi:
+                gaps = [(max(b["from_pt"] - c["to_pt"], c["from_pt"] - b["to_pt"]), c) for c in chain]
+                gap, near = min(gaps, key=lambda t: t[0])
+                if gap <= LINE_GAP_IN * ppi and not (SAME_LINE_CHECKS_BETWEEN and gap > 0 and _blocked(walls, a, near, b, ppi)):
                     chain.append(b)
                     used.add(id(b))
                     grow = True
@@ -1435,18 +1539,36 @@ def infer_same_line(walls: Sequence[Dict[str, Any]], ppi: float) -> int:
         for c in chain:
             if c.get("type") or c["status"] != "untyped":
                 continue
+            if any(tt != t and _near(c, tx, ty) for tt, tx, ty in (near_tags or ())):
+                c["type_note"] = f"type not chosen: a tag of another type stands within {TAG_NEAR_PT:.0f} points of this wall"
+                continue
             c["status"], c["type"], c["why"], c["type_by"] = "typed", t, "", "same line"
-            c["type_note"] = (f"the same {c['thick_in']:.0f} inch wall runs on through this line from {n} piece(s) tagged {t}; "
-                              "nothing else stands on the line between them")
+            c["type_note"] = (f"type read from the same wall line, not tagged on this wall: the same {c['thick_in']:.0f} inch wall "
+                              f"runs on through this line from {n} piece(s) tagged {t}; nothing else stands on the line between them")
             done += 1
     return done
 
 
-def infer_across_floors(floors: Sequence[Sequence[Dict[str, Any]]]) -> Tuple[int, List[Dict[str, Any]]]:
+def _legend_map(legend: Optional[Dict[str, Any]]) -> Optional[Dict[str, Tuple[float, ...]]]:
+    """{tag: sorted thicknesses} of a legend, or None when it was not read at all."""
+    rows = (legend or {}).get("rows")
+    if not rows:
+        return None
+    out: Dict[str, set] = defaultdict(set)
+    for r in rows:
+        if r.get("thickness_in") is None:
+            return None                              # a row with no thickness: the legend was not fully read
+        out[r["tag"]].add(round(float(r["thickness_in"]), 1))
+    return {k: tuple(sorted(v)) for k, v in out.items()}
+
+
+def infer_across_floors(floors: Sequence[Sequence[Dict[str, Any]]], legends: Optional[Sequence[Optional[Dict[str, Any]]]] = None,
+                        labels: Optional[Sequence[str]] = None) -> Tuple[int, List[Dict[str, Any]]]:
     """A wall with no type whose twin on another floor (same kind and direction, same place to FLOOR_POS_PT, same length and
     thickness) is typed by the drawing takes that type; twins of different types: nothing is taken and the case is listed.
     -> (how many typed, [conflicts])."""
     pool = [[w for w in fl if _eligible(w)] for fl in floors]
+    maps = [_legend_map(lg) for lg in (legends or [None] * len(floors))]
     done, conflicts = 0, []
     for i, fl in enumerate(pool):
         for w in fl:
@@ -1455,6 +1577,10 @@ def infer_across_floors(floors: Sequence[Sequence[Dict[str, Any]]]) -> Tuple[int
             twins = []
             for j, other in enumerate(pool):
                 if j == i:
+                    continue
+                # GUARD: a tag means the same wall only when both floors print the same legend (a P2 that is 4 in on one sheet and
+                # 6 in on another is two walls); a legend that was not read, or that differs at all, takes nothing
+                if maps[i] is None or maps[j] is None or maps[i] != maps[j]:
                     continue
                 best = None
                 for x in other:
@@ -1472,7 +1598,9 @@ def infer_across_floors(floors: Sequence[Sequence[Dict[str, Any]]]) -> Tuple[int
             if len(types) == 1:
                 t = next(iter(types))
                 w["status"], w["type"], w["why"], w["type_by"] = "typed", t, "", "other floor"
-                w["type_note"] = (f"the identical wall on {len(twins)} other floor(s) is tagged {t} (same place, length and thickness)")
+                names = [(labels[tw[2]] if labels and labels[tw[2]] else "another floor") for tw in twins]
+                w["type_note"] = (f"type read from the same wall on the {' and the '.join(names)}, not tagged on this floor: "
+                                  f"it is tagged {t} there (same place, length and thickness; both floors print the same legend)")
                 done += 1
             elif len(types) > 1:
                 conflicts.append({"rect": [round(v, 1) for v in w["pieces"][0]], "types": sorted(types)})
@@ -1538,7 +1666,8 @@ def infer_by_room(floors: Sequence[Sequence[Dict[str, Any]]]) -> List[Dict[str, 
                 continue
             t, n = next(iter(hit.items()))
             w["status"], w["type"], w["why"], w["type_by"] = "typed", t, "", "room rule"
-            w["type_note"] = f"every one of the {rules[n][1]} walls the drawing tags beside a room named {n} is {t}; this {w['thick_in']:.0f} inch wall stands beside one"
+            w["type_note"] = (f"type read by a rule measured on this set, not tagged on this wall: every one of the {rules[n][1]} walls the "
+                              f"drawing tags beside a room named {n} is {t}; this {w['thick_in']:.0f} inch wall stands beside one")
             typed[n] += 1
     for n, (t, k) in sorted(rules.items()):
         found.append({"room": n, "type": t, "n": k, "typed": typed[n]})
