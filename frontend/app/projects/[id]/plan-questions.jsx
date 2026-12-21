@@ -87,7 +87,7 @@ function AnswerButton({ text, onPress, busy, disabled, selected, minHeight = 56,
           <View style={styles.ansRow}>
             {icon ? icon(fg) : null}
             {selected ? <Check size={22} color={colors.primary} strokeWidth={3} /> : null}
-            {small ? <Text style={[styles.btnWord, { color: fg, fontSize: 18 }]}>{text}</Text> : <AnswerWords text={text} color={fg} />}
+            {small ? <Text style={[styles.btnWord, { color: fg, fontSize: 17 }]}>{text}</Text> : <AnswerWords text={text} color={fg} />}
           </View>
         )}
     </Pressable>
@@ -421,7 +421,7 @@ export default function PlanQuestionsScreen() {
 
   // The picture's height on a phone: what is left of the middle part under the question's words, never less than 28% of the
   // screen. A deck question has its choices under the picture, so it takes a third of the screen and the page scrolls.
-  const avail = vp > 0 ? vp - askH - 2 * PAD - 8 : win.height * 0.4;
+  const avail = vp > 0 ? vp - askH - 2 * 8 - 6 : win.height * 0.4;
   const phoneH = deck ? Math.round(win.height * 0.36) : Math.round(Math.max(win.height * 0.28, avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
@@ -450,8 +450,8 @@ export default function PlanQuestionsScreen() {
       </View>
       <View style={styles.pairRow}>
         {phone ? (
-          <AnswerButton small text="Go back one question" disabled={saving || !prevThere} onPress={goBack}
-                        icon={(c) => <ArrowLeft size={20} color={c} strokeWidth={2.4} />} />
+          <AnswerButton small text="Go back one question" disabled={saving || !prevThere} onPress={goBack} grow={1.5}
+                        icon={(c) => <ArrowLeft size={18} color={c} strokeWidth={2.4} />} />
         ) : null}
         <AnswerButton small text={q.buttons.not_sure} selected={q.answer === 'not_sure'} busy={saving && savingKey === 'not_sure'}
                       disabled={saving} onPress={() => answer('not_sure')} grow={phone ? 1 : 1} />
@@ -588,8 +588,8 @@ export default function PlanQuestionsScreen() {
           <View style={[styles.dock, { backgroundColor: colors.glass.background, borderTopColor: colors.glass.border }]}>
             {following ? tapButtons : yesNo ? answerRow : (
               <View style={styles.pairRow}>
-                <AnswerButton small text="Go back one question" disabled={saving || !prevThere} onPress={goBack}
-                              icon={(c) => <ArrowLeft size={20} color={c} strokeWidth={2.4} />} />
+                <AnswerButton small text="Go back one question" disabled={saving || !prevThere} onPress={goBack} grow={1.5}
+                              icon={(c) => <ArrowLeft size={18} color={c} strokeWidth={2.4} />} />
                 <AnswerButton small text={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} busy={saving && savingKey === 'not_sure'} />
               </View>)}
           </View>
@@ -692,8 +692,8 @@ const styles = StyleSheet.create({
   topHelp: { paddingHorizontal: 10, borderRadius: 14 },
   topStep: { fontSize: 20, lineHeight: 26, fontWeight: '800', textAlign: 'center', flexShrink: 1 },
   topRow2: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  phoneBody: { padding: PAD, paddingBottom: PAD },
-  picGap: { marginTop: 8 },
+  phoneBody: { paddingHorizontal: PAD, paddingTop: 8, paddingBottom: 8 },
+  picGap: { marginTop: 6 },
   afterPic: { marginTop: 8 },
   dock: { paddingHorizontal: PAD, paddingTop: PAD, paddingBottom: PAD, borderTopWidth: 1 },
   notice: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 2, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 14 },
