@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -391,7 +392,7 @@ class RoundThreeWording(unittest.TestCase):
             [{"text": "APT # 4I", "x": 60.0, "y": 350.0}]))
         self.assertEqual([b["apt"] for b in sd["by"]], [None, None])
         words = X.side_phrase(sd, "wall")
-        self.assertNotIn("4I", words)
+        self.assertEqual(re.findall(r"\b\d[A-Z]\b", words), [])           # no apartment letter anywhere in the phrase
         self.assertIn("Bedroom", words)
 
     def test_no_apartment_letter_is_printed_without_room_outlines_to_prove_it(self):
@@ -430,7 +431,7 @@ class RoundThreeWording(unittest.TestCase):
             self.assertLessEqual(len(it["story"]), 2)
             self.assertTrue(it["detail"])
             self.assertNotIn("probably fine", (it["note"] + " ".join(it["story"])).lower())
-            self.assertNotIn("sheet", it["place"].lower())
+            self.assertEqual(re.findall(r"\b(?:sheets?|pages?|titles?)\b", it["place"].lower()), [])
         from lib import plan_clash_concrete as X
         self.assertEqual(X.SITE_SENTENCE, "Drawn touching the concrete, less than an inch either way. Measure before drilling or pouring.")
 
@@ -439,9 +440,8 @@ class RoundThreeWording(unittest.TestCase):
         out = X.plain_not_checked([{"what": "sleeve sheet ROOF FLOOR SLEEVES", "why": "0 architectural plans are titled for floor roof", "level": "ROOF"},
                                    {"what": "rebar", "why": "reinforcing steel is not read from the drawings"}])
         text = " ".join(o["what"] + " " + o["why"] for o in out)
-        self.assertNotIn("SLEEVES", text)
-        self.assertNotIn("titled", text)
-        self.assertIn("the roof", text)
+        self.assertEqual(text, "The sleeve drawing for the roof was not used: no plan for that floor matched it, so its holes are not compared. "
+                               "Reinforcing steel is not read from the drawings.")
 
     def test_the_picture_tints_the_concrete_outlines_the_member_and_rings_the_pipes(self):
         from PIL import Image

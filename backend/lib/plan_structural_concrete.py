@@ -8,7 +8,7 @@ drawing from its geometry alone. Nothing here looks at a layer name or a colour
 number: a stroke is "ink" when it is dark, "underlay" when it is light, and a
 shape is concrete when its OWN drawing says so.
 
-── WHAT THE PLAN DRAWS (Baily, 852 E 176th St, ST S-200..S-206; measured) ────
+── WHAT THE PLAN DRAWS (Baily, ST S-200..S-206; measured) ────
 
   column      a closed rectangle (or a skewed one: a few degrees off the sheet
               axes along a skewed facade) in the heavy outline pen, with the

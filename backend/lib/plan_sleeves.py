@@ -1,6 +1,6 @@
 """SLEEVE SHEETS: where an engineer's coordination drawing says every floor sleeve and duct opening goes.
 
-A set can carry one sheet per floor titled "<n> FLOOR SLEEVES" (Baily, 852 E 176th St: a file named
+A set can carry one sheet per floor titled "<n> FLOOR SLEEVES" (Baily: a file named
 "Sleeves (EOR approved)", 7 sheets, floors 2 to 7 and roof). Each sheet redraws the floor plan and
 puts a symbol at every place a pipe or a duct goes through the slab:
 
