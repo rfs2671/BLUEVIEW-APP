@@ -144,7 +144,7 @@ ok(/lighterLine/.test(web) && /lighterView/.test(web) && !/lighterLine[^\n]*more
 ok(/LIGHTER_WALLS_LEGEND/.test(read('src/components/modelViewerWords.js')) && !/lighter walls/i.test(code.slice(code.indexOf('const notShownView'))), 'the lighter-walls legend line is in the legend, not folded away under More detail');
 ok(/Hide room names/.test(web) && /Show room names/.test(web) && /setNames\(names\)/.test(web), 'room names can be hidden and shown again');
 ok(/const stageH = wide \? height : Math\.max\(height, Math\.min\(Math\.round\(winH \* 0\.6\), 620\)\)/.test(web), 'on a phone the picture is most of the screen tall');
-ok(/pickLabels\(items, W\.w < 600 \? 7 : 60, 6\)/.test(web), 'room names and stair tags are chosen so none sits on another');
+ok(/pickLabels\(items, W\.w < 600 \? 10 : 60, 6\)/.test(web), 'room names and stair tags are chosen so none sits on another');
 ok(!/touchAction/.test(web.replace(/dom\.style\.touchAction = SCROLL_UP_DOWN/, '').replace(/touchAction: touchScreen\(\) \? SCROLL_UP_DOWN : 'none'/, '')), 'vertical swipes on a phone still scroll the page (#1123 is kept)');
 ok(/dom\.style\.touchAction = SCROLL_UP_DOWN/.test(web), 'the canvas still gives up and down to the page on a touch screen');
 ok(/stepBody|applyLook/.test(web) && !/new THREE\.(Vector|Box|Color|Mesh)/.test(web.slice(web.indexOf('frameCb = (now)'), web.indexOf('// ── picking'))), 'nothing is allocated in the frame loop');
@@ -178,7 +178,7 @@ ok(/Column\b/.test(W.tapSentence({ kind: 'column', level: 'FLOOR_1', sheet: 'A-1
 ok(W.legendRows(new Map([['column', '#aaa'], ['wall', '#bbb']])).some((r) => r.label === 'Columns (concrete)'), 'the legend names columns');
 
 ok(/addPointer\(el\)/.test(web) && /aimPointer\(g\.ptr/.test(web), 'every name on the picture has a short leader line down to the place it names');
-ok(/apartment names shown\. Zoom in to see the rest\./.test(web) && /names-note/.test(web), 'when not every apartment name fits, the picture says how many are shown');
+ok(/apartments named\. Zoom in\./.test(web) && /names-note/.test(web), 'when not every apartment name fits, the picture says how many are shown');
 ok(/labelShort/.test(web) && /W\.w < 600 && nShown > 1/.test(web), 'beside a stack on a small picture the floor names are short');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

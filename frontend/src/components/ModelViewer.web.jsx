@@ -1016,7 +1016,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         let aptShown = 0;
         for (let j = 0; j < items.length; j++) if (owners[j] >= 0 && keep.has(j) && roomTags[owners[j]].tier === 0) aptShown++;
         const hid = namesOn && namesWant && aptTotal > aptShown;
-        if (hid) namesNote.textContent = `${aptShown} of ${aptTotal} apartment names shown. Zoom in to see the rest.`;
+        if (hid) namesNote.textContent = `${aptShown} of ${aptTotal} apartments named. Zoom in.`;
         if (hid !== namesNoteOn) { namesNoteOn = hid; namesNote.style.display = hid ? 'block' : 'none'; }
       };
 
