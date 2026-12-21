@@ -88322,6 +88322,7 @@ async def _spot_prepare(pid: str) -> dict:
     have = {str(d["_id"]): d for d in await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)}
     now = datetime.now(timezone.utc)
     todo: Dict[Tuple[str, int], List[Tuple[dict, dict, str]]] = {}
+    refresh: Dict[str, dict] = {}
     for it in items:
         page = page_of.get((str(it.get("track") or "filed"), str(it["sheet"])))
         fam = family_of.get(str(it["subject"]))
@@ -88330,7 +88331,9 @@ async def _spot_prepare(pid: str) -> dict:
         gid = psq.group_id(pid, it.get("track") or "filed", it["sheet"], it["subject"],
                            psq.page_hash(page.get("file_hash"), page.get("page_number")))
         if gid in have and have[gid].get("status") in (psq.READY, psq.UNMATCHED, psq.UNASKABLE):
-            continue
+            if not (have[gid].get("status") == psq.READY and psq.refusal_changed(have[gid], [it])):
+                continue
+            refresh[gid] = have[gid]       # the pass still refuses the tag in other numbers: read the page again
         todo.setdefault((str(page["file_id"]), int(page["page_number"])), []).append((it, page, fam))
         if gid not in have:
             stub = {"_id": gid, "project_id": pid, "company_id": company_id, "kind": psq.KIND,
@@ -88353,6 +88356,8 @@ async def _spot_prepare(pid: str) -> dict:
             doc = psq.build_group(pid, it, page, fam, live.get(str(it["subject"])) or {"read": [], "unseated": []},
                                   now=datetime.now(timezone.utc), company_id=company_id,
                                   typical=psq.typical_levels_of(health_docs, it.get("track") or "filed", it["sheet"]))
+            if doc["_id"] in refresh:
+                doc = psq.refresh_group(refresh[doc["_id"]], doc)
             if not live.get(str(it["subject"])):
                 doc["status"] = psq.UNMATCHED
                 doc["unmatched_reason"] = "the page could not be read again"
@@ -88691,13 +88696,24 @@ async def answer_spot_questions_many(project_id: str, body: SpotAnswerMany,
             if cur is None:
                 raise HTTPException(status_code=409, detail="that question is no longer open")
         news[gid] = cur
+    # ALL OR NOTHING. Mongo has no transaction across these documents here, so each write is a compare-and-set and a
+    # later group's failure PUTS BACK every group already written (each restore is itself guarded by this call's own
+    # stamp, so it never undoes somebody else's later change). The audit lines are written only once every group is.
+    written: List[str] = []
     for gid, new in news.items():
         res = await coll.update_one({"_id": gid, "project_id": pid, "status": psq.READY,
                                      "updated_at": docs[gid].get("updated_at")},
                                     {"$set": {"spots": new["spots"], "completeness": new.get("completeness"),
                                               "updated_at": now}})
         if not getattr(res, "matched_count", 0):
+            for done_gid in written:
+                old = docs[done_gid]
+                await coll.update_one({"_id": done_gid, "project_id": pid, "updated_at": now},
+                                      {"$set": {"spots": old.get("spots") or [], "completeness": old.get("completeness"),
+                                                "updated_at": old.get("updated_at")}})
             raise HTTPException(status_code=409, detail="that question is no longer open")
+        written.append(gid)
+    for gid in written:
         await audit_log("plan_spot_answered", who, "plan_spot_question", gid,
                         {"project_id": pid, "spots": by_group[gid], "answer": body.answer, "tag": docs[gid].get("tag"),
                          "sheet": docs[gid].get("sheet_number"), "page_hash": docs[gid].get("page_hash"),

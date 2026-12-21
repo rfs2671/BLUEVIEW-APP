@@ -617,20 +617,37 @@ PAIR_PT = 14.0
 
 
 def _print_hits(boxes, mark: str):
-    """Every word box where the text layer prints `mark`: as one word, or a letter word beside a digit word."""
+    """Every word box where the text layer prints `mark`: as one word, or a letter word beside a digit word. A split
+    tag is ONE place: letter and digit words are matched one-to-one, nearest pair first, so two stacked tags are two
+    places and never three."""
     letters = mark.rstrip("0123456789")
     digits = mark[len(letters):]
     hits = [w for w in boxes if w[0] == mark]
     if letters and digits:
-        for a in boxes:
-            if a[0] != letters:
-                continue
-            ax, ay = (a[1] + a[3]) / 2, (a[2] + a[4]) / 2
-            for b in boxes:
-                if b is not a and b[0] == digits and abs((b[1] + b[3]) / 2 - ax) < PAIR_PT \
-                        and abs((b[2] + b[4]) / 2 - ay) < PAIR_PT:
-                    hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
+        for a, b in _split_pairs(boxes, letters, digits):
+            hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
     return hits
+
+
+def _split_pairs(boxes, letters: str, digits: str):
+    """[(letter word, digit word)] within PAIR_PT, each word used once, the closest pairs first."""
+    cand = []
+    for i, a in enumerate(boxes):
+        if a[0] != letters:
+            continue
+        ax, ay = (a[1] + a[3]) / 2, (a[2] + a[4]) / 2
+        for j, b in enumerate(boxes):
+            if j != i and b[0] == digits:
+                dx, dy = abs((b[1] + b[3]) / 2 - ax), abs((b[2] + b[4]) / 2 - ay)
+                if dx < PAIR_PT and dy < PAIR_PT:
+                    cand.append((dx * dx + dy * dy, i, j))
+    used_a, used_b, out = set(), set(), []
+    for _d, i, j in sorted(cand):
+        if i not in used_a and j not in used_b:
+            used_a.add(i)
+            used_b.add(j)
+            out.append((boxes[i], boxes[j]))
+    return out
 
 
 def printed_places(page, marks: Sequence[str], *, tables: bool = False) -> Dict[str, List[Tuple[float, float]]]:
@@ -686,14 +703,8 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
         digits = mark[len(letters):]
         hits = [w for w in boxes if w[0] == mark]
         if letters and digits:
-            for a in boxes:
-                if a[0] != letters:
-                    continue
-                ax, ay = (a[1] + a[3]) / 2, (a[2] + a[4]) / 2
-                for b in boxes:
-                    if b is not a and b[0] == digits and abs((b[1] + b[3]) / 2 - ax) < PAIR_PT \
-                            and abs((b[2] + b[4]) / 2 - ay) < PAIR_PT:
-                        hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
+            for a, b in _split_pairs(boxes, letters, digits):
+                hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
         for w in hits:
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
             if not at_symbol(x, y, mark) and not in_table(w):
@@ -746,14 +757,8 @@ def table_like_plan_hits(page, symbols: Sequence[Dict[str, Any]], marks: Sequenc
         digits = mark[len(letters):]
         hits = [w for w in boxes if w[0] == mark]
         if letters and digits:
-            for a in boxes:
-                if a[0] != letters:
-                    continue
-                ax, ay = (a[1] + a[3]) / 2, (a[2] + a[4]) / 2
-                for b in boxes:
-                    if b is not a and b[0] == digits and abs((b[1] + b[3]) / 2 - ax) < PAIR_PT \
-                            and abs((b[2] + b[4]) / 2 - ay) < PAIR_PT:
-                        hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
+            for a, b in _split_pairs(boxes, letters, digits):
+                hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
         n = 0
         for w in hits:
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
