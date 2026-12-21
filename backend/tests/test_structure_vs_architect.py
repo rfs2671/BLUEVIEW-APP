@@ -190,7 +190,7 @@ def test_a_shift_over_the_limit_is_reported_in_inches():
     out = run(four(first=first), page_for(body(400 + 12 * PPI, 600, 12, 24)))       # 12 in along x
     it = out["items"][0]
     assert it["differences"] == ["shifted"] and abs(it["shift_in"] - 12.0) < 0.6
-    assert "stands 12 in away" in it["sentence"]
+    assert "stands about 12 inches from where the architect draws it" in it["sentence"]
 
 
 def test_a_shift_inside_the_limit_is_same():
@@ -397,13 +397,15 @@ def test_one_column_across_floors_is_one_item_when_the_sheets_shift_a_few_points
     assert len(its) == 1 and its[0]["floors"] == ["FLOOR_1", "FLOOR_2"] and len(its[0]["per_floor"]) == 2
 
 
-def test_the_place_is_said_in_words_the_sheet_prints_never_a_coordinate():
+def test_the_place_is_a_room_label_with_its_area_figure_never_a_coordinate_or_a_note():
     first = col_row("FLOOR_1", 400, 600, 20, 30)
     d, w = legend()
-    w = w + [("REFUSE", 380.0, 640.0, 410.0, 650.0, "ltr"), ("STORAGE", 412.0, 640.0, 450.0, 650.0, "ltr")]
+    w = w + [("CORRIDOR", 380.0, 640.0, 440.0, 650.0, "ltr"), ("122SF", 395.0, 652.0, 430.0, 662.0, "ltr"),
+             ("SLOPED", 380.0, 560.0, 420.0, 570.0, "ltr"), ("FLOOR", 424.0, 560.0, 450.0, 570.0, "ltr")]
     pg = Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(1, 4)] + [body(400, 600, 12, 24)], w)
     it = run(four(first=first), pg)["items"][0]
-    assert "REFUSE STORAGE" in it["sentence"] and "pt" not in it["sentence"] and "position" not in it["sentence"]
+    assert "CORRIDOR (122 SF)" in it["sentence"] and "SLOPED" not in it["sentence"]
+    assert "position" not in it["sentence"] and " pt" not in it["sentence"]
 
 
 def stall_page(extra):
@@ -428,7 +430,8 @@ def test_columns_on_stall_lines_are_one_item_and_say_how_much_of_each_stall_they
     assert set(stalls) <= {"4", "5"} and stalls
     for h in stalls.values():
         assert h["takes_width_in"] > 0 and h["stall_width_in"] == pytest.approx(102.0, abs=2.0)
-    assert "stall" in grp[0]["sentence"] and "in of its" in grp[0]["sentence"]
+    assert "parking columns are bigger on the structural plan" in grp[0]["sentence"] and "inches from parking space" in grp[0]["sentence"]
+    assert any("in of its" in line for line in grp[0]["detail"])
 
 
 def test_a_door_in_the_architects_gap_is_named_from_its_size_label():
@@ -442,7 +445,8 @@ def test_a_door_in_the_architects_gap_is_named_from_its_size_label():
     pg = Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(4)] + pieces, words)
     it = [i for i in run(four() + [w], pg)["items"] if i["element"] == "shear_wall_core"][0]
     assert it["stretches"][0]["door_labels"] == [{"tag": "F2", "size_in": [36, 84]}]
-    assert 'door F2' in it["sentence"] and "36\"x84\"" in it["sentence"]
+    assert "36 x 84 door (F2)" in it["sentence"] and "ask the engineer and the architect" in it["sentence"]
+    assert "must approve" not in it["sentence"]
 
 
 def test_columns_that_differ_alike_are_one_item_not_one_each():
@@ -464,7 +468,62 @@ def test_a_thinner_wall_and_short_ends_are_not_a_stretch_of_absent_concrete():
     assert [i for i in run(four() + [w], pg)["items"] if i["element"] == "shear_wall_core"] == []
 
 
-def test_with_no_printed_name_near_the_sentence_has_no_place_and_never_a_coordinate():
+def test_with_no_printed_name_near_the_item_says_it_is_marked_on_the_picture():
     first = col_row("FLOOR_1", 400, 600, 20, 30)
     it = run(four(first=first), page_for(body(400, 600, 12, 24)))["items"][0]
-    assert it["place"] == "" and "position" not in it["sentence"] and " pt" not in it["sentence"]
+    assert it["place"] == "marked on the picture" and "marked on the picture" in it["sentence"]
+    assert "position" not in it["sentence"] and " pt" not in it["sentence"]
+
+
+def _door_core_page():
+    w = wall_row("FLOOR_1", 200, 300, 12, 120)
+    d, words = legend()
+    pieces = [body(200, 300, 12, 40), body(200, 300 + 76 * PPI, 12, 44)]
+    words = words + [('36"', 214.0, 300 + 50 * PPI, 224.0, 300 + 56 * PPI, "ltr"), ("x", 226.0, 300 + 50 * PPI, 232.0, 300 + 56 * PPI, "ltr"),
+                     ('84"', 234.0, 300 + 50 * PPI, 244.0, 300 + 56 * PPI, "ltr"), ("F2", 218.0, 300 + 60 * PPI, 230.0, 300 + 66 * PPI, "ltr")]
+    return four() + [w], Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(4)] + pieces, words)
+
+
+def test_with_the_engineers_note_the_sentence_says_who_must_approve_and_quotes_the_sheet_and_note():
+    rows, pg = _door_core_page()
+    note = {"sheet": "S-401", "note": "3", "text": "NO OPENING BEYOND WHAT IS SHOWN WITHOUT THE ENGINEER'S APPROVAL"}
+    out = V.check({"rows": rows, "summary": {"pairs": [{"level": "FLOOR_1", "registration": {"rms_in": 0.4, "max_in": 1.0}}]}},
+                  lambda ref: pg, notes=[note])
+    it = [i for i in out["items"] if i["element"] == "shear_wall_core"][0]
+    assert "The engineer must approve these openings before the walls are poured (S-401 note 3)." in it["sentence"]
+    assert any("S-401 note 3: NO OPENING" in d_ for d_ in it["detail"])
+
+
+def test_a_door_through_a_solid_wall_comes_before_every_other_item():
+    rows, pg = _door_core_page()
+    rows[0] = col_row("FLOOR_1", 400, 600, 20, 30)
+    out = run(rows, pg)
+    assert out["items"][0]["element"] == "shear_wall_core"
+
+
+def test_notes_are_found_by_their_printed_words_and_stroke_lettering_finds_none():
+    words = [("3.", 100.0, 100.0, 110.0, 110.0, "ltr"), ("NO", 120.0, 100.0, 135.0, 110.0, "ltr"), ("OPENING", 140.0, 100.0, 190.0, 110.0, "ltr"),
+             ("WITHOUT", 195.0, 100.0, 250.0, 110.0, "ltr"), ("ENGINEER'S", 255.0, 100.0, 320.0, 110.0, "ltr"),
+             ("APPROVAL", 325.0, 100.0, 380.0, 110.0, "ltr")]
+    got = V.find_opening_notes([{"sheet_number": "S-401"}], lambda ref: Page([], words))
+    assert got and got[0]["sheet"] == "S-401" and got[0]["note"] == "3"
+    assert V.find_opening_notes([{"sheet_number": "S-401"}], lambda ref: Page([], [])) == []
+
+
+def test_a_core_is_named_only_when_its_walls_are_the_limbs_of_one_drawn_section():
+    secs = [{"limbs": [(288.0, 12.0), (91.2, 12.0), (79.2, 12.0)], "marks": ["SW-2B", "SW-3A", "SW-3B"]},
+            {"limbs": [(164.4, 10.0)], "marks": ["SW-1A"]}]
+    def wr(l, t):
+        return {"polygon_a": [[0, 0], [l * PPI, 0], [l * PPI, t * PPI], [0, t * PPI]]}
+    got = V.core_marks([wr(288, 12), wr(91, 12), wr(90, 12)], secs, PPI)
+    assert got and got["marks"] == ["SW-2B", "SW-3A", "SW-3B"]
+    assert V.core_marks([wr(288, 12), wr(60, 12), wr(90, 12)], secs, PPI) is None
+
+
+def test_every_item_carries_a_picture_the_clash_lane_can_draw():
+    first = col_row("FLOOR_1", 400, 600, 20, 30)
+    it = run(four(first=first), page_for(body(400, 600, 12, 24)))["items"][0]
+    pic = it["picture"]
+    assert pic["a_sheet"]["page_id"] == "A14" and len(pic["box"]) == 4 and pic["polygons"]["structural_a"]
+    x0, y0, x1, y1 = pic["box"]
+    assert x0 < 400 < x1 and y0 < 600 < y1
