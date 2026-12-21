@@ -429,6 +429,23 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
           ))}
         </Collapsible>
       ) : null}
+      {clash.coverage && clash.coverage.length ? (
+        <Collapsible title={`What was checked on each floor (${clash.coverage.length})`} colors={colors}>
+          {clash.coverage.map((c) => (
+            <View key={c.id} style={styles.gap2}>
+              <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>
+                {`${levelLabel(c.level)}${c.typical.length > 1 ? ` (same plan for floors ${c.typical.join(', ')})` : ''}`}
+              </Text>
+              {c.checked.map((t, k) => (
+                <Text key={`c${k}`} style={[styles.small, { color: colors.text.primary }]}>{`Checked: ${plain(t)}`}</Text>
+              ))}
+              {c.notChecked.map((t, k) => (
+                <Text key={`n${k}`} style={[styles.small, { color: colors.text.secondary }]}>{`Not checked: ${plain(t)}`}</Text>
+              ))}
+            </View>
+          ))}
+        </Collapsible>
+      ) : null}
       {clash.notChecked.length || sens ? (
         <Collapsible title={clash.notChecked.length ? `What we could not check (${clash.notChecked.length})` : 'How sure is this?'}
                      colors={colors}>

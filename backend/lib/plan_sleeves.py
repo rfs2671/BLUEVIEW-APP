@@ -1,0 +1,743 @@
+"""SLEEVE SHEETS: where an engineer's coordination drawing says every floor sleeve and duct opening goes.
+
+A set can carry one sheet per floor titled "<n> FLOOR SLEEVES" (Baily, 852 E 176th St: a file named
+"Sleeves (EOR approved)", 7 sheets, floors 2 to 7 and roof). Each sheet redraws the floor plan and
+puts a symbol at every place a pipe or a duct goes through the slab:
+
+  * a ROUND sleeve: a small ring in the colour of its system, with its printed size at the centre
+  * an OPENING: a rectangle (a duct opening, or an electrical line) with its printed size beside it,
+    for example 12"x14"
+  * a LEGEND in the title block: a colour swatch beside each system name (VENT, SANITARY, SPRINKLER,
+    DCW, DHW, DHWR, GAS, STORM, CD DRAIN, DUCT OPENINGS, REF. LINES, ELEC. LINES)
+
+WHAT THIS MODULE SAYS, AND WHAT IT NEVER SAYS
+
+  * the system of a sleeve is the SHEET'S OWN LEGEND: the colour of its ring against the swatches. A
+    colour the legend gives to two names (black is VENT and DUCT OPENINGS, red is SPRINKLER and ELEC.
+    LINES) is told apart by SHAPE (a ring is a pipe, a rectangle is an opening). A ring whose colour is
+    in the legend more than once, or not at all, has `system` None and a note - never a guess
+  * the printed size is the number the sheet prints. Its unit is NOT printed on a ring (a bare "4"); it is
+    read as inches and said to be assumed. The DRAWN symbol is smaller than the printed size on
+    Baily (a "4" ring is drawn 2.9 in across at 1/4"=1'-0"), so the drawn radius is a SYMBOL: no overlap
+    is claimed from it (plan_clash reads `size_confirmed` False)
+  * the floor is the title's (title_levels). A sheet whose title names no floor is refused, never placed
+  * the position is registered to the architectural plan of that floor by the one shared offset rule
+    (plan_sheet.register_offset), after the sheet's own printed scale is brought to the plan's (Baily: the
+    sleeve sheets are 1/4"=1'-0", the plans 3/16"=1'-0")
+  * the file name is NEVER used, and nothing here says the engineer approved anything. A file named
+    "EOR approved" is only that: a file name. Its title block carries a revision date; the dates of the
+    structural sheets are compared in the report, not assumed
+
+Pure but for the page it is handed: no database, no network.
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections import defaultdict
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+#: the stored rows' shape; bump when a row's meaning changes
+EMIT_VERSION = 1
+RECORD_SLEEVE = "sleeve"
+RECORD_SHEET = "sleeve_sheet"
+
+SLEEVE_TITLE = re.compile(r"\bSLEEVES?\b", re.I)
+
+#: the legend names a sleeve sheet prints, each as the words it is made of
+LEGEND_NAMES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("vent", ("VENT",)), ("sanitary", ("SANITARY",)), ("sprinkler", ("SPRINKLER",)),
+    ("dcw", ("DCW",)), ("dhw", ("DHW",)), ("dhwr", ("DHWR",)), ("gas", ("GAS",)),
+    ("storm", ("STORM",)), ("cd drain", ("CD", "DRAIN")),
+    ("duct openings", ("DUCT", "OPENINGS")), ("ref. lines", ("REF.", "LINES")),
+    ("elec. lines", ("ELEC.", "LINES")),
+)
+ROUND_SYSTEMS = ("vent", "sanitary", "sprinkler", "dcw", "dhw", "dhwr", "gas", "storm", "cd drain")
+OPENING_SYSTEMS = ("duct openings", "elec. lines")
+#: a sheet is a sleeve sheet by its content when its legend names at least this many of the systems
+MIN_LEGEND_SYSTEMS = 4
+
+#: a ring is 4 curves, nearly square across, between these diameters (display pt at 1/4"=1'-0")
+RING_MIN_PT, RING_MAX_PT = 2.5, 30.0
+#: a rectangle symbol is between these sides
+RECT_MIN_PT, RECT_MAX_PT = 6.0, 90.0
+#: two drawn outlines with centres this close are ONE symbol drawn twice (the sheet doubles every outline)
+DUP_PT = 0.6
+#: a legend swatch: a filled rectangle at least this wide, left of its name within these distances
+SWATCH_MIN_W_PT, SWATCH_REACH_PT, SWATCH_DY_PT = 12.0, 140.0, 12.0
+#: a colour matches a swatch within this on every channel
+COLOUR_TOL = 24
+
+#: the font prints these glyph ids for the characters a size needs (Baily: "1", "0" and "8", the inch mark and
+#: the x of 12"x14"; each checked against the drawn box, 15.7 x 13.5 pt at 1.125 pt/in = 14 x 12 in). An id not
+#: here makes the size unreadable, never a guess
+_CID = {"631": "1", "630": "0", "638": "8", "661": '"', "245": "x"}
+_CID_RE = re.compile(r"\(cid:(\d+)\)")
+
+NOT_UNIT = ("the unit is not printed on a round sleeve: read as inches, and shown to be inches only when the "
+            "ring is drawn at that size at the plan's scale")
+
+
+def _decode(text: str) -> Tuple[str, bool]:
+    """(text with the known glyph ids replaced, complete?)."""
+    ok = True
+
+    def rep(m):
+        nonlocal ok
+        ch = _CID.get(m.group(1))
+        if ch is None:
+            ok = False
+            return "?"
+        return ch
+    return _CID_RE.sub(rep, text), ok
+
+
+_OPENING_SIZE = re.compile(r'^(\d{1,3})"?\s*[xX]\s*(\d{1,3})"?$')
+_ROUND_SIZE = re.compile(r"^\d{1,2}$")
+
+
+def parse_opening_size(text: str) -> Optional[Tuple[int, int]]:
+    """12"x14" -> (12, 14); None when it is not a complete size."""
+    t, ok = _decode(str(text or "").strip())
+    if not ok:
+        return None
+    m = _OPENING_SIZE.match(t.replace(" ", ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def parse_round_size(text: str) -> Optional[int]:
+    t = str(text or "").strip()
+    return int(t) if _ROUND_SIZE.match(t) and 1 <= int(t) <= 36 else None
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 1. Is this page a sleeve sheet?  By title and by content, never by file name
+# ══════════════════════════════════════════════════════════════════════════
+
+def _rgb(c) -> Optional[Tuple[int, int, int]]:
+    try:
+        return int(round(c[0])), int(round(c[1])), int(round(c[2]))
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _close(a, b, tol: int = COLOUR_TOL) -> bool:
+    return a is not None and b is not None and all(abs(x - y) <= tol for x, y in zip(a, b))
+
+
+def read_legend(words: Sequence[tuple], drawings: Sequence[dict]) -> Dict[str, Any]:
+    """{"entries": {name: (r, g, b)}, "missing": [names with no swatch]}: each legend name the page prints,
+    with the colour of the filled swatch beside it (left, same line)."""
+    entries: Dict[str, Tuple[int, int, int]] = {}
+    missing: List[str] = []
+    ws = [(str(t), float(x), float(y)) for t, x, y in words]
+    swatches = [d for d in drawings if d.get("filled")
+                and (d["rect"][2] - d["rect"][0]) >= SWATCH_MIN_W_PT
+                and (d["rect"][3] - d["rect"][1]) >= 6.0
+                and (d["rect"][2] - d["rect"][0]) <= 90.0 and (d["rect"][3] - d["rect"][1]) <= 40.0]
+    for name, parts in LEGEND_NAMES:
+        found = None
+        for t, x, y in ws:
+            if t.upper() != parts[0]:
+                continue
+            if len(parts) == 2 and not any(
+                    t2.upper() == parts[1] and abs(y2 - y) <= 4.0 and 0 < x2 - x < 90.0 for t2, x2, y2 in ws):
+                continue
+            found = (x, y)
+            break
+        if found is None:
+            continue
+        x, y = found
+        near = [d for d in swatches
+                if abs((d["rect"][1] + d["rect"][3]) / 2 - y) <= SWATCH_DY_PT
+                and d["rect"][2] <= x + 2.0 and d["rect"][0] >= x - SWATCH_REACH_PT]
+        near.sort(key=lambda d: x - d["rect"][2])
+        col = _rgb(near[0].get("colour")) if near else None
+        if col is None:
+            missing.append(name)
+        else:
+            entries[name] = col
+    return {"entries": entries, "missing": missing}
+
+
+def is_sleeve_sheet(title: Optional[str], words: Sequence[tuple], drawings: Sequence[dict] = ()) -> Tuple[bool, str]:
+    """(True, "") when the page is a sleeve sheet: its title names sleeves AND its own legend names at least
+    MIN_LEGEND_SYSTEMS systems, each with a swatch. Otherwise (False, why not). Content and title only."""
+    if not SLEEVE_TITLE.search(str(title or "")):
+        return False, "the title does not name sleeves"
+    leg = read_legend(words, drawings)
+    if len(leg["entries"]) < MIN_LEGEND_SYSTEMS:
+        return False, (f"the sheet is titled for sleeves but its legend gives colours to only "
+                       f"{len(leg['entries'])} systems (need {MIN_LEGEND_SYSTEMS})")
+    return True, ""
+
+
+def title_of_page(words_boxes: Sequence[tuple]) -> Optional[str]:
+    """The printed title line that names sleeves, from the page's text lines ("3RD FLOOR SLEEVES"), or None.
+    `words_boxes` are PlanPage.directed_word_boxes."""
+    from lib.plan_scale import text_lines
+    best = None
+    for L in text_lines(list(words_boxes)):
+        if SLEEVE_TITLE.search(L["text"]) and len(L["text"]) <= 60:
+            if best is None or L["bbox"][1] > best["bbox"][1]:
+                best = L
+    return best["text"] if best else None
+
+
+def floors_of_title(title: Optional[str]) -> List[str]:
+    """The floors a title names: "3RD FLOOR SLEEVES" -> ["3"], "ROOF FLOOR SLEEVES" -> ["roof"],
+    "5TH-7TH FLOOR" -> ["5", "6", "7"]."""
+    from lib.plan_sheet_roles import title_levels
+    return list(title_levels(title))
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 2. Reading one sheet
+# ══════════════════════════════════════════════════════════════════════════
+
+def _bbox_wh(d: dict) -> Tuple[float, float]:
+    r = d["rect"]
+    return r[2] - r[0], r[3] - r[1]
+
+
+def _centre(d: dict) -> Tuple[float, float]:
+    r = d["rect"]
+    return (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+
+
+def _is_ring(d: dict) -> bool:
+    it = d.get("items") or []
+    if d.get("filled") or len(it) != 4 or any(i[0] != "c" for i in it):
+        return False
+    w, h = _bbox_wh(d)
+    return RING_MIN_PT <= w <= RING_MAX_PT and abs(w - h) <= 0.15 * max(w, h)
+
+
+def _rect_corners(d: dict) -> Optional[List[Tuple[float, float]]]:
+    """The four corners of a symbol drawn as one closed chain of 4 lines meeting at right angles with
+    opposite sides equal (a rectangle, turned however the plan turns it), else None."""
+    it = d.get("items") or []
+    if d.get("filled") or len(it) != 4 or any(i[0] != "l" for i in it):
+        return None
+    for k in range(4):                                   # a closed chain: each line starts where the last ended
+        a_, b_ = it[k][2], it[(k + 1) % 4][1]
+        if math.hypot(a_[0] - b_[0], a_[1] - b_[1]) > 0.2:
+            return None
+    vec = [(i[2][0] - i[1][0], i[2][1] - i[1][1]) for i in it]
+    sides = [math.hypot(*v) for v in vec]
+    if min(sides) < RECT_MIN_PT or max(sides) > RECT_MAX_PT:
+        return None
+    if abs(sides[0] - sides[2]) > 0.06 * max(sides[0], sides[2]) or abs(sides[1] - sides[3]) > 0.06 * max(sides[1], sides[3]):
+        return None
+    for k in range(4):
+        u, v = vec[k], vec[(k + 1) % 4]
+        if abs(u[0] * v[0] + u[1] * v[1]) / (sides[k] * sides[(k + 1) % 4]) > 0.06:
+            return None
+    return [(i[1][0], i[1][1]) for i in it]
+
+
+def _dedupe(items: List[dict]) -> List[dict]:
+    """One symbol per place: the sheet draws every outline twice a hair apart."""
+    out: List[dict] = []
+    for it in sorted(items, key=lambda s: (round(s["x"], 1), round(s["y"], 1))):
+        if any(abs(o["x"] - it["x"]) <= DUP_PT and abs(o["y"] - it["y"]) <= DUP_PT
+               and o["kind"] == it["kind"] for o in out[-6:]):
+            continue
+        out.append(it)
+    return out
+
+
+def _system_for(kind: str, col, legend: Dict[str, Tuple[int, int, int]]) -> Tuple[Optional[str], Optional[str]]:
+    """(system, note): the legend name whose swatch colour is this symbol's, among the names of its shape."""
+    names = ROUND_SYSTEMS if kind == "round" else OPENING_SYSTEMS
+    hits = [n for n in names if n in legend and _close(col, legend[n])]
+    if len(hits) == 1:
+        return hits[0], None
+    if not hits:
+        return None, "the colour is not in this sheet's legend for this kind of symbol"
+    return None, "the legend gives this colour to " + " and ".join(hits)
+
+
+def read_sheet(page) -> Dict[str, Any]:
+    """Every round sleeve and opening on one sheet, in the SHEET's display points (nothing registered yet):
+    {"legend", "sleeves": [...], "skipped": {...}, "refused"}.
+
+    A round sleeve is an unfilled ring of 4 curves in a legend colour. Its printed size is the number at its
+    centre; a ring with none readable (two sizes printed on one another) is still a sleeve at its place, with
+    `printed_size_in` None, and is counted. An opening is an unfilled rectangle (turned as the plan is) of 4
+    lines at right angles in a legend colour with printed text inside it; one with none is not read and is
+    counted in `skipped`."""
+    drawings = page.drawings
+    words = list(page.words)
+    legend = read_legend(words, drawings)
+    ent = legend["entries"]
+    skipped = {"rings_without_readable_size": 0, "rectangles_without_printed_size": 0,
+               "outlines_drawn_twice_merged": 0}
+    if len(ent) < MIN_LEGEND_SYSTEMS:
+        return {"legend": legend, "sleeves": [], "skipped": skipped, "refused":
+                "the sheet's legend does not give colours to enough systems to read a sleeve's system"}
+    ring_colours = [c for n, c in ent.items() if n in ROUND_SYSTEMS]
+    open_colours = [c for n, c in ent.items() if n in OPENING_SYSTEMS]
+    wl = [(str(t), float(x), float(y)) for t, x, y in words]
+    raw_rings: List[dict] = []
+    raw_rects: List[dict] = []
+    for d in drawings:
+        col = _rgb(d.get("colour"))
+        if col is None:
+            continue
+        if _is_ring(d) and any(_close(col, c) for c in ring_colours):
+            cx, cy = _centre(d)
+            raw_rings.append({"kind": "round", "x": cx, "y": cy, "r": _bbox_wh(d)[0] / 2,
+                              "layer": d.get("layer") or "", "colour": col})
+        elif any(_close(col, c) for c in open_colours):
+            cs = _rect_corners(d)
+            if cs:
+                cx = sum(c[0] for c in cs) / 4
+                cy = sum(c[1] for c in cs) / 4
+                w = math.hypot(cs[1][0] - cs[0][0], cs[1][1] - cs[0][1])
+                h = math.hypot(cs[2][0] - cs[1][0], cs[2][1] - cs[1][1])
+                raw_rects.append({"kind": "opening", "x": cx, "y": cy, "w": w, "h": h, "corners": cs,
+                                  "layer": d.get("layer") or "", "colour": col})
+    # the sheet draws every outline twice a hair apart: keep the larger of a pair
+    raw_rings.sort(key=lambda s: -s["r"])
+    rings = _dedupe(raw_rings)
+    rects = _dedupe(raw_rects)
+    skipped["outlines_drawn_twice_merged"] = (len(raw_rings) - len(rings)) + (len(raw_rects) - len(rects))
+    sleeves: List[dict] = []
+    for s in rings:
+        near = sorted((math.hypot(x - s["x"], y - s["y"]), t) for t, x, y in wl
+                      if math.hypot(x - s["x"], y - s["y"]) <= max(s["r"] * 0.9, 1.0))
+        size, text = None, None
+        for _dist, t in near:
+            size = parse_round_size(t)
+            if size is not None:
+                text = t
+                break
+        system, note = _system_for("round", s["colour"], ent)
+        if size is None:
+            skipped["rings_without_readable_size"] += 1
+            text = near[0][1] if near else None
+        sleeves.append({**s, "system": system, "system_note": note, "printed_text": text,
+                        "printed_size_in": size})
+    for s in rects:
+        xs = [c[0] for c in s["corners"]]
+        ys = [c[1] for c in s["corners"]]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        inside = [t for t, x, y in wl if x0 - 1 <= x <= x1 + 1 and y0 - 1 <= y <= y1 + 1]
+        got, raw = None, None
+        for t in inside:
+            ps = parse_opening_size(t)
+            if ps:
+                got, raw = ps, t
+                break
+            if "x" in _decode(t)[0].lower() or "(cid:" in t:
+                raw = raw or t
+        if got is None and raw is None:
+            skipped["rectangles_without_printed_size"] += 1
+            continue
+        system, note = _system_for("opening", s["colour"], ent)
+        sleeves.append(dict(s, system=system, system_note=note, printed_text=raw,
+                            printed_size_in=list(got) if got else None))
+    sleeves.sort(key=lambda s: (round(s["y"]), round(s["x"])))
+    return {"legend": legend, "sleeves": sleeves, "skipped": skipped, "refused": None}
+
+
+def symbol_scale(read: Dict[str, Any]) -> Dict[str, Any]:
+    """The scale the sheet's own symbols are drawn at: the median of ring diameter (pt) / printed size over
+    the rings that print one, kept only when at least MIN_RINGS_FOR_SCALE agree within 6% of it. A ring
+    that is drawn at the number it prints is evidence the number is a diameter in inches at this scale.
+    {"pt_per_in", "rings", "agree"} or {"pt_per_in": None, "why"}."""
+    vals = [2 * s["r"] / s["printed_size_in"] for s in read["sleeves"]
+            if s["kind"] == "round" and s.get("printed_size_in")]
+    if len(vals) < MIN_RINGS_FOR_SCALE:
+        return {"pt_per_in": None, "rings": len(vals), "why": f"only {len(vals)} rings print a size"}
+    vals.sort()
+    med = vals[len(vals) // 2]
+    agree = sum(1 for v in vals if abs(v - med) <= 0.06 * med)
+    if agree < 0.8 * len(vals):
+        return {"pt_per_in": None, "rings": len(vals), "agree": agree,
+                "why": f"only {agree} of {len(vals)} rings are drawn at one scale"}
+    return {"pt_per_in": round(med, 4), "rings": len(vals), "agree": agree}
+
+
+MIN_RINGS_FOR_SCALE = 10
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 3. The sheet's scale, and a page scaled to another's
+# ══════════════════════════════════════════════════════════════════════════
+
+def page_scale(page) -> Tuple[Optional[float], str]:
+    """(paper points per real inch, how) from the scale note(s) printed on the page; (None, why not) when the
+    page prints none, says not to scale, or prints different scales (a sheet of details)."""
+    from lib import plan_scale as SC
+    notes = SC.find_scale_notes(list(page.directed_word_boxes))
+    vals = sorted({round(n.pt_per_in, 4) for n in notes if n.pt_per_in})
+    if len(vals) == 1:
+        return vals[0], f"printed scale note {notes[0].text}"
+    if not vals:
+        return None, "the page prints no scale note"
+    return None, "the page prints more than one scale: " + ", ".join(n.text for n in notes)
+
+
+class ScaledPage:
+    """A page whose every point is multiplied by `s` (about the origin): a sheet drawn at 1/4" brought to a
+    plan's 3/16" before the offset is found. Only what plan_sheet.load_sheet reads."""
+
+    def __init__(self, page, s: float):
+        self._pg, self.s = page, float(s)
+        self.width, self.height = page.width * s, page.height * s
+        self.rotation = page.rotation
+        self._d = None
+
+    @property
+    def drawings(self):
+        if self._d is None:
+            s = self.s
+            out = []
+            for d in self._pg.drawings:
+                items = [(it[0],) + tuple((p[0] * s, p[1] * s) for p in it[1:]) for it in d["items"]]
+                r = d["rect"]
+                out.append(dict(d, items=items, rect=(r[0] * s, r[1] * s, r[2] * s, r[3] * s)))
+            self._d = out
+        return self._d
+
+    @property
+    def words(self):
+        return [(t, x * self.s, y * self.s) for t, x, y in self._pg.words]
+
+
+def scale_point(x: float, y: float, s: float) -> Tuple[float, float]:
+    return x * s, y * s
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 4. Pairing to the architectural plan, registering, and the rows
+# ══════════════════════════════════════════════════════════════════════════
+
+_A_PLAN = re.compile(r"^A-1\d\d(?:\.\d\d)?$")
+
+
+def a_plans_by_floor(pages: Sequence[dict]) -> Dict[str, List[dict]]:
+    """{floor: [architectural plan pages whose title names it]}: a typical plan (5TH, 6TH, 7TH FLOOR) is under
+    each floor it names."""
+    out: Dict[str, List[dict]] = defaultdict(list)
+    for p in pages:
+        if not _A_PLAN.match(str(p.get("sheet_number") or "").strip().upper()):
+            continue
+        for fl in floors_of_title(p.get("sheet_title")):
+            out[fl].append(p)
+    return dict(out)
+
+
+def _page_ref(p: dict) -> dict:
+    return {k: p.get(k) for k in ("page_id", "file_id", "file_name", "page_number", "sheet_number",
+                                  "sheet_title", "file_hash")}
+
+
+def candidate_pages(pages: Sequence[dict]) -> List[dict]:
+    """Pages worth opening to see whether they are sleeve sheets: the index title names sleeves, or the
+    index has no title for the page at all."""
+    out = []
+    for p in pages:
+        t = p.get("sheet_title")
+        if SLEEVE_TITLE.search(str(t or "")) or (not str(t or "").strip() and not str(p.get("sheet_number") or "").strip()):
+            out.append(p)
+    return out
+
+
+def _reg_view(rg: Optional[dict]) -> Optional[dict]:
+    if not rg:
+        return None
+    return {k: rg.get(k) for k in ("dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
+                                   "rms_in", "max_in", "usable", "refused", "corners_arch", "corners_other",
+                                   "anchor_fraction")}
+
+
+SIZE_TOL = 0.08
+
+
+def _ring_confirmed(drawn_diam_pt: float, printed: Optional[int], ppi: float) -> Tuple[bool, str]:
+    """A ring is drawn at its printed size when its diameter in this plan's inches is within SIZE_TOL of the number."""
+    if not printed or not ppi:
+        return False, "no printed size to compare the ring with"
+    drawn = drawn_diam_pt / ppi
+    ok = abs(drawn - printed) <= SIZE_TOL * printed
+    return ok, f"ring {drawn:.1f} in across at the plan's scale, printed {printed}"
+
+
+def _rect_confirmed(w_pt: float, h_pt: float, printed, ppi: float) -> Tuple[bool, str]:
+    if not printed or not ppi:
+        return False, "no printed size to compare the box with"
+    d = sorted((w_pt / ppi, h_pt / ppi))
+    p = sorted(printed)
+    ok = all(abs(x - y) <= SIZE_TOL * y for x, y in zip(d, p))
+    return ok, f'box {d[0]:.1f} x {d[1]:.1f} in at the plan\'s scale, printed {p[0]}x{p[1]}'
+
+
+def sleeve_rows(sheet_ref: dict, a_ref: dict, track: Optional[str], floor: str, read: Dict[str, Any],
+                reg: Optional[dict], s_scale: float, a_scale_pt_per_in: Optional[float],
+                revision_dates: Sequence[str] = ()) -> List[dict]:
+    """One `sleeve` row per sleeve, placed in the A page's frame when the registration is usable, else with
+    `footprint_arch` None and the reason; the sheet's own point is kept on every row. `size_confirmed` is True
+    only when the symbol is drawn at its printed size at the plan's scale (SIZE_TOL)."""
+    rows = []
+    usable = bool(reg and reg.get("usable"))
+    ppi = a_scale_pt_per_in or 0.0
+    for i, s in enumerate(read["sleeves"]):
+        sx, sy = s["x"] * s_scale, s["y"] * s_scale
+        ax = ay = None
+        if usable:
+            ax, ay = sx - reg["dx"], sy - reg["dy"]
+        base = {"record_type": RECORD_SLEEVE, "emit_version": EMIT_VERSION, "track": track, "floor": floor,
+                "sheet": sheet_ref, "a_sheet": a_ref, "index": i, "system": s.get("system"),
+                "system_note": s.get("system_note"), "printed_text": s.get("printed_text"),
+                "printed_size_in": s.get("printed_size_in"), "size_unit_note": NOT_UNIT,
+                "layer": s.get("layer"), "colour": list(s["colour"]), "registration": _reg_view(reg),
+                "at_sheet": [round(s["x"], 2), round(s["y"], 2)], "revision_dates": list(revision_dates)}
+        if s["kind"] == "round":
+            r = s["r"] * s_scale
+            ok, how = _ring_confirmed(2 * r, s.get("printed_size_in"), ppi)
+            base.update(kind="round", size_check=how, footprint_arch=None if not usable else {
+                "type": "circle", "x": round(ax, 2), "y": round(ay, 2), "r": round(r, 2),
+                "frame": "arch_page_pt", "size_confirmed": ok})
+        else:
+            w, h = s["w"] * s_scale, s["h"] * s_scale
+            ok, how = _rect_confirmed(w, h, s.get("printed_size_in"), ppi)
+            cs = [((x * s_scale) - reg["dx"], (y * s_scale) - reg["dy"]) for x, y in s["corners"]] if usable else None
+            base.update(kind="opening", size_check=how, footprint_arch=None if not usable else {
+                "type": "rect", "x": round(ax, 2), "y": round(ay, 2), "w": round(w, 2), "h": round(h, 2),
+                "polygon": [[round(x, 2), round(y, 2)] for x, y in cs], "frame": "arch_page_pt",
+                "size_confirmed": ok})
+        if not usable:
+            base["placement_refused"] = "registration not usable: " + str((reg or {}).get("refused") or "none made")
+        rows.append(base)
+    return rows
+
+
+def sheet_row(sheet_ref: dict, a_ref: Optional[dict], track: Optional[str], floor: Optional[str], status: str,
+              reason: Optional[str], read: Optional[dict] = None, reg: Optional[dict] = None,
+              a_scale: Optional[float] = None, s_scale: Optional[float] = None,
+              typical_floors: Sequence[str] = ()) -> dict:
+    counts: Dict[str, int] = defaultdict(int)
+    for s in (read or {}).get("sleeves", []):
+        counts[s.get("system") or "system not told by the legend"] += 1
+    return {"record_type": RECORD_SHEET, "emit_version": EMIT_VERSION, "track": track, "floor": floor,
+            "status": status, "reason": reason, "sheet": sheet_ref, "a_sheet": a_ref,
+            "typical_floors": list(typical_floors), "registration": _reg_view(reg),
+            "sleeve_count": len((read or {}).get("sleeves", [])), "by_system": dict(counts),
+            "skipped": (read or {}).get("skipped"), "legend": sorted(((read or {}).get("legend") or {}).get("entries", {})),
+            "sheet_pt_per_in": s_scale, "a_pt_per_in": a_scale}
+
+
+def plan_scales(tracks: Sequence[Tuple[str, List[dict]]], page_ids: Iterable[str], open_page: Callable[[dict], Any],
+                known: Optional[Dict[str, float]] = None) -> Dict[str, float]:
+    """{page id: paper points per real inch} read from each named plan's printed scale note, for the plans not
+    already in `known`. A page that prints none, or two, or will not open, is left out (the clash then says
+    the plan's scale could not be read). Never raises."""
+    out = dict(known or {})
+    want = {str(i) for i in page_ids} - set(out)
+    for _t, pages in tracks:
+        for p in pages:
+            pid = str(p.get("page_id"))
+            if pid not in want:
+                continue
+            try:
+                pg = open_page(p)
+                try:
+                    v, _how = page_scale(pg)
+                finally:
+                    pg.close()
+                if v:
+                    out[pid] = v
+            except Exception:
+                continue
+    return out
+
+
+REDRAW_COL = re.compile(r"CON[-_ ]*COL|^S[-_ ]*COL[-_ ]*CON", re.I)
+REDRAW_WALL = re.compile(r"WALCO|SHEAR[-_ ]*WAL", re.I)
+REDRAW_SOURCE = "sleeve_sheet_redraw"
+
+
+def _closed_chain(d: dict) -> Optional[List[Tuple[float, float]]]:
+    """The corner points of a drawing that is one closed chain of straight lines (any number), else None."""
+    it = d.get("items") or []
+    if d.get("filled") or len(it) < 4 or any(i[0] != "l" for i in it):
+        return None
+    for k in range(len(it)):
+        a_, b_ = it[k][2], it[(k + 1) % len(it)][1]
+        if math.hypot(a_[0] - b_[0], a_[1] - b_[1]) > 0.3:
+            return None
+    return [(i[1][0], i[1][1]) for i in it]
+
+
+def read_redraw(page) -> Dict[str, Any]:
+    """The columns and concrete walls the sleeve sheet REDRAWS as its background, by layer name (a column layer
+    names CON and COL, a wall layer WALCO or SHEAR WALL), in the sheet's display points:
+    {"columns": [polygon], "walls": [polygon]}. A shape that is not a closed chain of straight lines is not read.
+    This is the sleeve sheet's copy of the structure, NOT the structural sheets."""
+    cols: List[dict] = []
+    walls: List[dict] = []
+    for d in page.drawings:
+        layer = str(d.get("layer") or "")
+        if REDRAW_COL.search(layer):
+            c = _rect_corners(d)
+            tgt = cols
+        elif REDRAW_WALL.search(layer):
+            c = _closed_chain(d)
+            tgt = walls
+        else:
+            continue
+        if not c:
+            continue
+        x = sum(p[0] for p in c) / len(c)
+        y = sum(p[1] for p in c) / len(c)
+        tgt.append({"x": x, "y": y, "kind": "poly", "poly": c})
+    return {"columns": [d["poly"] for d in _dedupe(cols)], "walls": [d["poly"] for d in _dedupe(walls)]}
+
+
+def redraw_rows(sheet_ref: dict, a_ref: dict, track: Optional[str], floor: str, red: Dict[str, Any],
+                reg: Optional[dict], k: float) -> List[dict]:
+    """plan_structural-shaped `structure` rows for the redrawn columns and walls, in the A frame, labelled with
+    attrs.source = REDRAW_SOURCE so the clash gate never mistakes them for the structural sheets."""
+    if not (reg and reg.get("usable")):
+        return []
+    rows = []
+    for elem, polys in (("column", red["columns"]), ("shear_wall", red["walls"])):
+        for poly in polys:
+            pa = [[round(x * k - reg["dx"], 2), round(y * k - reg["dy"], 2)] for x, y in poly]
+            rows.append({"record_type": "structure", "track": track, "element": elem, "tag": None, "polygon_a": pa,
+                         "attrs": {"material": "concrete", "drawn_as": "at_level", "source": REDRAW_SOURCE},
+                         "s_sheet": sheet_ref, "a_sheet": a_ref, "registration": _reg_view(reg), "level": floor,
+                         "structure_note": "structure as redrawn on the sleeve sheet, not read from the structural sheets"})
+    return rows
+
+
+def _try_registrations(arch, pg, ks: Sequence[Tuple[float, str]], reg_fn):
+    """The first scale factor (sheet points -> plan points) whose registration is usable, else the last tried."""
+    from lib import plan_sheet as PS
+    last = None
+    for k, how in ks:
+        other = PS.load_sheet(ScaledPage(pg, k) if abs(k - 1.0) > 1e-6 else pg)
+        reg = dict(reg_fn(arch, other))
+        reg["k_basis"] = how
+        last = (k, reg)
+        if reg.get("usable"):
+            return k, reg
+    return last
+
+
+def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any], *,
+                       register: Optional[Callable] = None) -> Dict[str, Any]:
+    """{"sleeves": [rows], "sheets": [rows], "redraw": [structure rows], "scales": {a page id: pt_per_in}} for
+    every sleeve sheet in the tracks. Never raises for one sheet: it writes a `sleeve_sheet` row with status
+    "refused" and the reason. `register(arch_sheet, other_sheet)` defaults to plan_sheet.register_offset.
+
+    THE SCALE: the sheet prints a scale note that may not be the scale it is drawn at (Baily's sleeve sheet says
+    1/4 inch and is drawn at 3/16, the plans' scale). The factor from sheet points to plan points is tried as
+    plan scale / the scale the sheet's own rings are drawn at (a ring is drawn at its printed size), then 1, then plan
+    scale / printed note; the first that registers usably is used and named on the row."""
+    from lib import plan_sheet as PS
+    reg_fn = register or PS.register_offset
+    sleeves: List[dict] = []
+    sheets: List[dict] = []
+    redraw: List[dict] = []
+    scales: Dict[str, float] = {}
+    for track, pages in tracks:
+        by_floor = a_plans_by_floor(pages)
+        for p in candidate_pages(pages):
+            ref = _page_ref(p)
+            try:
+                pg = open_page(p)
+            except Exception as e:                       # a page that will not open is a sheet not read
+                sheets.append(sheet_row(ref, None, track, None, "refused",
+                                        f"the page could not be opened ({type(e).__name__})"))
+                continue
+            try:
+                title = p.get("sheet_title")
+                if not SLEEVE_TITLE.search(str(title or "")):
+                    title = title_of_page(pg.directed_word_boxes)
+                ok, why = is_sleeve_sheet(title, pg.words, pg.drawings)
+                if not ok:
+                    if title and SLEEVE_TITLE.search(str(title)):
+                        sheets.append(sheet_row(ref, None, track, None, "refused", why))
+                    continue
+                floors = floors_of_title(title)
+                if len(floors) != 1:
+                    sheets.append(sheet_row(ref, None, track, None, "refused",
+                                            f"the title {title!r} does not name exactly one floor"))
+                    continue
+                floor = floors[0]
+                cands = by_floor.get(floor, [])
+                if len(cands) != 1:
+                    sheets.append(sheet_row(ref, None, track, floor, "refused",
+                                            f"{len(cands)} architectural plans are titled for floor {floor}: "
+                                            + (", ".join(str(c.get('sheet_number')) for c in cands) or "none")
+                                            + "; the sleeves are not placed"))
+                    continue
+                a = cands[0]
+                a_ref = _page_ref(a)
+                read = read_sheet(pg)
+                if read.get("refused"):
+                    sheets.append(sheet_row(ref, a_ref, track, floor, "refused", read["refused"], read))
+                    continue
+                s_note, how_s = page_scale(pg)
+                sym = symbol_scale(read)
+                apg = open_page(a)
+                try:
+                    a_scale_pt, how_a = page_scale(apg)
+                    if not a_scale_pt:
+                        sheets.append(sheet_row(ref, a_ref, track, floor, "refused",
+                                                "the scale of the plan could not be read (" + how_a
+                                                + "): the sleeves are not placed", read, None, None, s_note))
+                        continue
+                    ks: List[Tuple[float, str]] = []
+                    if sym.get("pt_per_in"):
+                        ks.append((a_scale_pt / sym["pt_per_in"], "the scale the sheet's own rings are drawn at"))
+                    ks.append((1.0, "the sheet drawn at the plan's scale"))
+                    if s_note:
+                        ks.append((a_scale_pt / s_note, "the sheet's printed scale note"))
+                    arch = PS.load_sheet(apg)
+                    k, reg = _try_registrations(arch, pg, ks, reg_fn)
+                finally:
+                    apg.close()
+                scales[str(a.get("page_id"))] = a_scale_pt
+                rows = sleeve_rows(ref, a_ref, track, floor, read, reg, k, a_scale_pt, _revision_dates(pg.words))
+                sleeves += rows
+                red = read_redraw(pg)
+                redraw += redraw_rows(ref, a_ref, track, floor, red, reg, k)
+                srow = sheet_row(ref, a_ref, track, floor, "read" if reg.get("usable") else "refused",
+                                 None if reg.get("usable") else "the sleeve sheet does not register to the plan: "
+                                 + str(reg.get("refused")), read, reg, a_scale_pt, s_note,
+                                 floors_of_title(a.get("sheet_title")))
+                srow["scale_note_matches_drawing"] = bool(s_note and sym.get("pt_per_in")
+                                                          and abs(s_note - sym["pt_per_in"]) < 0.06 * s_note)
+                srow["revision_dates"] = _revision_dates(pg.words)
+                srow["redraw_columns"] = len(red["columns"])
+                srow["redraw_walls"] = len(red["walls"])
+                sheets.append(srow)
+            except Exception as e:
+                sheets.append(sheet_row(ref, None, track, None, "refused",
+                                        f"the sheet could not be read ({type(e).__name__}: {str(e)[:100]})"))
+            finally:
+                try:
+                    pg.close()
+                except Exception:
+                    pass
+    return {"sleeves": sleeves, "sheets": sheets, "redraw": redraw, "scales": scales}
+
+
+_DATE = re.compile(r"^\d{1,2}/\d{1,2}/\d{4}$")
+
+
+def _revision_dates(words) -> List[str]:
+    """Dates printed on the sheet, as printed (the revision block's date is among them)."""
+    return sorted({str(w[0] if isinstance(w, (tuple, list)) else w.get("text")) for w in words
+                   if _DATE.match(str(w[0] if isinstance(w, (tuple, list)) else w.get("text")))})
+
+
+__all__ = ["plan_scales", "read_redraw", "redraw_rows", "REDRAW_SOURCE", "EMIT_VERSION", "RECORD_SLEEVE", "RECORD_SHEET", "LEGEND_NAMES", "ROUND_SYSTEMS", "OPENING_SYSTEMS",
+           "read_legend", "is_sleeve_sheet", "title_of_page", "floors_of_title", "read_sheet", "page_scale",
+           "ScaledPage", "a_plans_by_floor", "candidate_pages", "sleeve_rows", "sheet_row",
+           "read_sleeve_sheets", "parse_opening_size", "parse_round_size", "NOT_UNIT"]

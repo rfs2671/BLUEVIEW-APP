@@ -1,0 +1,202 @@
+"""CLASH, CONCRETE: columns, concrete shear walls and beams against risers, sleeves and runs.
+
+Synthetic rows only (no drawing, no customer data). Every test here fails on the code before
+lib/plan_clash_concrete.py: check_gated knew nothing of attrs.material == "concrete" and read no sleeve.
+"""
+from __future__ import annotations
+
+import copy
+import os
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
+os.environ.setdefault("DB_NAME", "smoke_test")
+os.environ.setdefault("JWT_SECRET", "smoke_test_secret")
+
+from lib import plan_clash as C  # noqa: E402
+
+REG = {"usable": True, "margin": 4.0, "anchors": 5000, "best_peak_anchors": 900, "second_peak_anchors": 100,
+       "corners_arch": 1000, "corners_other": 1000, "anchor_fraction": 0.9, "max_in": 1.0, "rms_in": 0.5,
+       "wall_share_best": 0.5, "wall_share_second": 0.1}
+A3 = {"page_id": "a3", "sheet_number": "A-103", "sheet_title": "THIRD FLOOR PLAN"}
+A5 = {"page_id": "a5", "sheet_number": "A-105", "sheet_title": "5TH-7TH FLOOR PLAN"}
+PAGES = [dict(A3), dict(A5),
+         {"page_id": "s3", "sheet_number": "S-202", "sheet_title": "3RD FLOOR FRAMING PLAN"},
+         {"page_id": "s5", "sheet_number": "S-204", "sheet_title": "5TH-7TH FLOOR FRAMING PLAN"},
+         {"page_id": "p3", "sheet_number": "P-103", "sheet_title": "THIRD FLOOR PLUMBING PLAN"},
+         {"page_id": "p5", "sheet_number": "P-105", "sheet_title": "5TH-7TH FLOOR PLUMBING PLAN"}]
+SCALES = {"a3": 1.125, "a5": 1.125}
+
+
+def box(x, y, w, h):
+    return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+
+
+def struct(element, poly, *, a=A3, s=("s3", "S-202"), drawn_as="at_level", tag=None):
+    return {"record_type": "structure", "track": "t", "element": element, "tag": tag, "polygon_a": poly,
+            "attrs": {"material": "concrete", "drawn_as": drawn_as}, "a_sheet": dict(a),
+            "s_sheet": {"page_id": s[0], "sheet_number": s[1]}, "registration": dict(REG)}
+
+
+def stack(x, y, r=3.0, *, a=A3, p=("p3", "P-103"), systems=("sanitary",), tag="SS-1"):
+    return {"record_type": "stack", "track": "t", "tag_id": tag, "plumbing_page_id": p[0], "plumbing_sheet": p[1],
+            "a_sheet": dict(a), "footprint_arch": {"type": "circle", "x": x, "y": y, "r": r},
+            "pipe_systems": list(systems), "registration": dict(REG)}
+
+
+def sleeve(x, y, d_in=4, *, floor="3", a=A3, confirmed=True, system="sanitary", sheet="sl3"):
+    r = d_in * 1.125 / 2
+    return {"record_type": "sleeve", "track": "t", "floor": floor, "kind": "round", "system": system,
+            "printed_text": str(d_in), "printed_size_in": d_in, "a_sheet": dict(a),
+            "sheet": {"page_id": sheet, "sheet_number": None}, "registration": dict(REG),
+            "footprint_arch": {"type": "circle", "x": x, "y": y, "r": r, "size_confirmed": confirmed}}
+
+
+def run(rows, plumbing=(), sleeves=()):
+    return C.check_gated(rows, list(plumbing), PAGES, sleeves=list(sleeves), scales=SCALES)
+
+
+class VerticalRules(unittest.TestCase):
+    def test_riser_in_a_column_is_flagged_by_centre_without_an_overlap_number(self):
+        r = run([struct("column", box(100, 100, 20, 20))], [stack(110, 110)])
+        self.assertEqual([f["kind"] for f in r["flags"]], [C_KIND("vertical_at_column")])
+        f = r["flags"][0]
+        self.assertIsNone(f["overlap_in"])          # a drawn symbol: no overlap amount rests on it
+        self.assertIn("size is not confirmed", C.describe(f)["detail"])
+
+    def test_confirmed_sleeve_reports_its_overlap(self):
+        r = run([struct("column", box(100, 100, 20, 20))], sleeves=[sleeve(110, 110, 6)])
+        f = r["flags"][0]
+        self.assertTrue(f["entries"][0]["size_confirmed"])
+        self.assertGreater(f["overlap_in"], 0)
+
+    def test_pipe_near_a_column_but_clear_is_not_flagged(self):
+        r = run([struct("column", box(100, 100, 20, 20))], [stack(150, 110)])
+        self.assertEqual(r["flags"] + r["within_tolerance"], [])
+
+    def test_symbol_that_only_touches_goes_to_verify_on_site_never_a_clash(self):
+        r = run([struct("column", box(100, 100, 20, 20))], [stack(122, 110, 3.0)])   # centre outside, rim in
+        self.assertEqual(r["flags"], [])
+        self.assertEqual(len(r["within_tolerance"]), 1)
+        self.assertIn("size is not confirmed", C.describe(r["within_tolerance"][0])["detail"])
+
+    def test_column_drawn_below_counts_for_a_vertical_pipe(self):
+        r = run([struct("column", box(100, 100, 20, 20), drawn_as="below")], [stack(110, 110)])
+        self.assertEqual(len(r["flags"]), 1)
+
+    def test_shear_wall_flag(self):
+        r = run([struct("shear_wall", box(100, 100, 6, 60), tag="SW-3")], [stack(103, 130)])
+        self.assertEqual(r["flags"][0]["kind"], "vertical_in_concrete_wall")
+        self.assertIn("SW-3", C.describe(r["flags"][0])["b"])
+
+    def test_beam_at_this_level_flags_but_a_beam_below_is_not_used_and_is_counted(self):
+        at = run([struct("beam", box(100, 100, 80, 10))], [stack(140, 105)])
+        self.assertEqual(at["flags"][0]["kind"], "vertical_through_beam")
+        below = run([struct("beam", box(100, 100, 80, 10), drawn_as="below")], [stack(140, 105)])
+        self.assertEqual(below["flags"], [])
+        cov = " ".join(below["coverage"][0]["not_checked"])
+        self.assertIn("beams drawn below are not used", cov)
+
+    def test_slab_opening_is_never_a_clash(self):
+        r = run([struct("slab_opening", box(100, 100, 40, 40))], [stack(120, 120)])
+        self.assertEqual(r["flags"] + r["within_tolerance"], [])
+
+    def test_rebar_is_never_flagged_and_always_said_not_read(self):
+        r = run([struct("column", box(100, 100, 20, 20))], [stack(150, 110)])
+        self.assertTrue(any("rebar is not read" in x for x in r["coverage"][0]["not_checked"]))
+        self.assertTrue(any(l["what"] == "rebar" for l in r["limits"]))
+
+    def test_never_a_pass_or_clear(self):
+        r = run([struct("column", box(100, 100, 20, 20))], [stack(110, 110)])
+        blob = repr(r["flags"]).lower()
+        for bad in ("pass", "no clash", " clear"):
+            self.assertNotIn(bad, blob.replace("not read", ""))
+
+
+class FaceContact(unittest.TestCase):
+    def test_a_sleeve_sitting_on_the_drawn_face_is_verify_on_site_not_a_clash(self):
+        # ring 4 in across (4.5 pt), centre 2.2 pt outside the face: overlaps by well under one drawn line
+        r = run([struct("shear_wall", box(100, 100, 6, 60))], sleeves=[sleeve(106 + 2.2, 130, 4)])
+        self.assertEqual(r["flags"], [])
+        self.assertEqual(len(r["within_tolerance"]), 1)
+
+    def test_a_sleeve_well_inside_the_wall_is_still_a_flag(self):
+        r = run([struct("shear_wall", box(100, 100, 6, 60))], sleeves=[sleeve(103, 130, 4)])
+        self.assertEqual(len(r["flags"]), 1)
+
+
+class Typical(unittest.TestCase):
+    def test_typical_plan_counts_once_per_named_floor_and_is_labelled(self):
+        r = run([struct("column", box(100, 100, 20, 20), a=A5, s=("s5", "S-204"))],
+                [stack(110, 110, a=A5, p=("p5", "P-105"))])
+        self.assertEqual(sorted(f["level"] for f in r["flags"]), ["FLOOR_5", "FLOOR_6", "FLOOR_7"])
+        self.assertTrue(all(f["typical_floors"] == ["5", "6", "7"] for f in r["flags"]))
+        self.assertIn("typical", C.describe(r["flags"][0])["where"])
+
+    def test_per_floor_coverage_says_what_was_and_was_not_checked(self):
+        r = run([struct("column", box(100, 100, 20, 20))], [stack(150, 110)])
+        c = r["coverage"][0]
+        self.assertEqual(c["level"], "FLOOR_3")
+        self.assertTrue(c["checked"] and c["not_checked"])
+        self.assertTrue(any("no horizontal pipe" in x for x in c["not_checked"]))
+
+
+class Gate(unittest.TestCase):
+    def test_a_pair_with_different_floors_is_refused_and_listed(self):
+        s = struct("column", box(100, 100, 20, 20), s=("s5", "S-204"))        # a 5-7 S sheet on the 3rd floor A
+        r = run([s], [stack(110, 110)])
+        self.assertEqual(r["flags"], [])
+        self.assertTrue(any("not the same floor" in str(n.get("reason")) for n in r["not_checked"]))
+
+    def test_a_weak_registration_is_refused_not_dropped(self):
+        s = struct("column", box(100, 100, 20, 20))
+        s["registration"]["usable"] = False
+        r = run([s], [stack(110, 110)])
+        self.assertEqual(r["flags"], [])
+        self.assertTrue(r["not_checked"])
+
+    def test_3_16_scale_residual_is_scaled_not_taken_as_quarter_inch(self):
+        # a 4 inch pipe 3 inch inside the face, residual max 1.0 + 1.0 in 1/4" inches = 2.67 in real: not tolerance
+        r = run([struct("column", box(100, 100, 20, 20))], sleeves=[sleeve(100 + 1.0, 110, 4)])
+        item = (r["flags"] + r["within_tolerance"])[0]
+        self.assertAlmostEqual(item["residual_in"], 2.0 * 1.5 / 1.125, places=2)
+
+
+class Differences(unittest.TestCase):
+    def test_riser_with_no_sleeve_is_a_difference_not_a_clash(self):
+        r = run([struct("column", box(300, 300, 20, 20))], [stack(110, 110)],
+                [sleeve(500, 500, 4)])
+        d = [i for i in r["inconsistencies"] if i["kind"] == "riser_sleeve_difference"]
+        self.assertEqual(len(d), 1)
+        self.assertIn("no sleeve near riser SS-1", d[0]["message"])
+        self.assertEqual(r["flags"], [])
+
+    def test_sleeve_set_away_from_its_riser(self):
+        r = run([struct("column", box(300, 300, 20, 20))], [stack(110, 110)], [sleeve(110 + 3.0 * 1.125 * 4, 110, 4)])
+        d = [i for i in r["inconsistencies"] if i["kind"] == "riser_sleeve_difference"]
+        self.assertEqual(len(d), 1)
+        self.assertIn("set 12 in from riser", d[0]["message"])
+
+    def test_sleeve_on_its_riser_is_no_difference(self):
+        r = run([struct("column", box(300, 300, 20, 20))], [stack(110, 110)], [sleeve(111, 110, 4)])
+        self.assertEqual([i for i in r["inconsistencies"] if i["kind"] == "riser_sleeve_difference"], [])
+
+
+class SteelUnchanged(unittest.TestCase):
+    def test_no_concrete_rows_and_no_sleeves_is_the_steel_path_verbatim(self):
+        a = C.check_gated([], [], PAGES)
+        b = C._check_gated_steel([], [], PAGES)
+        self.assertEqual(a, b)
+        self.assertNotIn("concrete", a["summary"])
+        self.assertEqual(a["limits"], C.STANDING_LIMITS) if "limits" in a else None
+
+
+def C_KIND(k):
+    return k
+
+
+if __name__ == "__main__":
+    unittest.main()
