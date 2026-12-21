@@ -748,7 +748,7 @@ def _slab_place(f: dict, role: str) -> dict:
     printed = re.sub(r"\s+", " ", str(f.get("needle") or f.get("quote") or "")).strip()[:90]
     return {"sheet": f.get("sheet"), "file_id": str(f.get("file_id")), "file_hash": f.get("file_hash"),
             "page_number": f.get("page_number"), "box": None, "printed": printed, "role": role,
-            "needle": f.get("needle") or "", "context": f.get("context") or [],
+            "needle": f.get("needle") or "", "context": f.get("context") or [], "region": f.get("region"),
             "what": f"On {f.get('sheet')} it says: {printed}"
                     + ("" if str(f.get("tier") or "") not in ("vision_read", "vision", "ocr_grid_cell", "ocr_freeform", "ocr")
                        else " (read from the picture of the sheet)")}
@@ -799,36 +799,42 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict]) -> List[dict]:
         if k[0] == "struct":
             sv = g["sv"]
             vals = " and ".join(f'{_fraction_text(x["slab_in"])}" ({sheets_phrase(x["sheets"])})' for x in sv)
-            sentence = (f"Slab thickness: two structural sheets give different thicknesses for the slab on {where}: {vals}. "
-                        f"The app does not pick one for you. Ask the engineer to correct one of them.")
+            sentence = (f"Not used: two structural sheets give different slabs on {where}: {vals}. "
+                        f"Ask the engineer to correct one of them.")
             places = [_slab_place(f, "flagged" if i else "other") for i, x in enumerate(sv) for f in x["facts"][:1]][:MAX_PLACES]
             subject = f"{g['kind']}:S:" + "/".join(_fraction_text(x["slab_in"]) for x in sv) + ":" + ",".join(tokens)
             items.append(_item(KIND_SLAB, sv[0]["sheets"][0], subject, "", sentence, places))
             continue
         x, diff = g["x"], g["diff"]
         S = _fraction_text(x["slab_in"])
-        pic = x["picture"] and not x["proof"]
-        s_sheets = sheets_phrase(x["sheets"]) + (", read from the picture of the sheet, not its text" if x["picture"] else "")
-        sent = [f'Slab thickness: the structural plans say {S}" on {where} ({s_sheets}).']
+        settled = bool(x["proof"])
+        agree = [a for a in g["agree"]]
+        who = sheets_phrase(x["sheets"])
+        # three short lines: what is used, what disagrees, what to do. The rest is behind the tap (`more`).
+        if settled:
+            line1 = f'Used: {S}" slab on {where}, from the structural plans ({who})'
+            if agree:
+                line1 += "; the architect's detail on " + " and ".join(sheets_phrase(a["sheets"]) for a in agree) + " says the same"
+            line1 += "."
+        else:
+            line1 = (f'Not used yet: the structural plans say {S}" on {where} ({who}, read from the picture), '
+                     f"so a person is asked.")
+        line2 = "Disagrees: the architect's " + what + " says " + " and ".join(
+            f'{_fraction_text(a["slab_in"])}" ({sheets_phrase(a["sheets"])})' for a in diff) + "."
+        sent = [line1, line2, "Ask the architect or engineer to correct one."]
+        more = []
         for o in x["others"]:
-            sent.append(f'{o["sheet"]} also prints {_fraction_text(o["inches"])}" for part of the slab, so {S}" is not claimed for that part.')
-        sent.append("The architect's " + what + " says " + " and ".join(
-            f'{_fraction_text(a["slab_in"])}" on {sheets_phrase(a["sheets"])}' for a in diff) + ".")
-        for a in g["agree"]:
-            sent.append(f'The architect\'s detail on {sheets_phrase(a["sheets"])} says {_fraction_text(a["slab_in"])}", the same as the structural {S}".')
-        sent.append(f'The app does not use the structural {S}" by itself, because it was read from a picture: a person is asked.'
-                    if pic else f'The app uses the structural {S}".')
-        sent.append("Ask the engineer or architect to correct one of them.")
+            more.append(f'{o["sheet"]} also prints {_fraction_text(o["inches"])}" for part of the slab, so {S}" is not claimed for that part.')
         for a in diff:
             fr = a.get("fire")
             if fr:
                 bits = (f"{fr['hours']} hour fire-rated " if fr.get("hours") else "fire-rated ")
-                sent.append(f"A fact to check: the architect's {bits}{what}" + (f" (UL design {fr['ul']})" if fr.get("ul") else "")
+                more.append(f"A fact to check: the architect's {bits}{what}" + (f" (UL design {fr['ul']})" if fr.get("ul") else "")
                             + f' is described with the {_fraction_text(a["slab_in"])}" slab.')
         places = ([_slab_place(f, "other") for f in x["facts"][:2]]
                   + [_slab_place(f, "flagged") for a in diff for f in a["facts"][:1]])[:MAX_PLACES]
         subject = f"{g['kind']}:{S}:" + "/".join(_fraction_text(a["slab_in"]) for a in diff) + ":" + ",".join(tokens)
-        items.append(_item(KIND_SLAB, x["sheets"][0], subject, "", " ".join(sent), places))
+        items.append(_item(KIND_SLAB, x["sheets"][0], subject, "", " ".join(sent), places, more=" ".join(more)))
     items.sort(key=lambda i: (i["subject"].split(":")[0] != "floor", i["subject"]))
     return items
 

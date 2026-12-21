@@ -204,7 +204,7 @@ class AStoredPickThatTheStructuralPlanContradicts(unittest.TestCase):
         body = run(h.send("admin", "GET", "deck-height-questions")).json()
         conflict = next(q for q in body["questions"] if q["conflict"])
         self.assertEqual([o["label"] for o in conflict["options"]], ["9'-8\"", "9'-7 1/2\""])
-        self.assertIn("neither height is used", conflict["where"])
+        self.assertIn("Used: neither, until you choose", conflict["where"])
         self.assertEqual(body["settled"], [])                                               # the 2nd floor is NOT shown as settled
         self.assertEqual(h.db[dh.COLLECTION].docs[0]["picked_inches"], 115.5)
         r = run(h.again("admin", "POST", f"deck-height-questions/{conflict['id']}/answer", json={"choice": "o1"}))
@@ -236,7 +236,7 @@ class TheContradictionIsListedWithItsPlaces(unittest.TestCase):
         self.assertEqual(body["count"], 1)
         f = body["findings"][0]
         self.assertEqual(f["kind"], "drawings_disagree_slab")
-        self.assertIn('the structural plans say 8" on floor 3', f["sentence"])
+        self.assertIn('Used: 8" slab on floor 3', f["sentence"])
         self.assertIn("8.5", f["sentence"])
         self.assertEqual([p["sheet"] for p in f["places"]][0], "S-202.00")
 

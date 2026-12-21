@@ -88572,7 +88572,8 @@ async def _slab_place_crop(pid: str, place: dict) -> dict:
     def _render():
         pg = _open_page(path, int(place["page_number"]))
         try:
-            return dh.render_crop_info(pg, place.get("needle") or place.get("printed") or "", False, place.get("context") or [])
+            return dh.render_crop_info(pg, place.get("needle") or place.get("printed") or "", False, place.get("context") or [],
+                                       region=place.get("region"))
         finally:
             pg.close()
     png, boxed = await asyncio.to_thread(_render)
@@ -88805,7 +88806,9 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
         src = q["options"][n]["facts"][k]
         needle = src.get("needle") or _deck_needle(src["quote"])
         context = src.get("context") or []
+        region = src.get("region")
     else:
+        region = None
         t = next((x for x in inp["types"] if x.get("page_id")), None)
         if t is None:
             raise HTTPException(status_code=404, detail="no wall-type drawing")
@@ -88825,7 +88828,7 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
     def _render():
         pg = _open_page(path, int(src["page_number"]))
         try:
-            return dh.render_crop_info(pg, needle, part == "wall", context)
+            return dh.render_crop_info(pg, needle, part == "wall", context, region=region)
         finally:
             pg.close()
     png, boxed = await asyncio.to_thread(_render)

@@ -143,7 +143,7 @@ def test_a_stored_pick_that_differs_is_never_overridden_silently_both_are_shown_
     assert c["conflict"] and [o["role"] for o in c["options"]] == ["structural", "pick"]
     assert [o["text"] for o in c["options"]] == ["9'-8\"", "9'-7 1/2\""]
     pq = dh.person_question(c, ans, 1, 1)
-    assert "neither height is used" in pq["where"] and "Roy picked 9'-7 1/2\"" in pq["where"] and "structural plan decides" in pq["where"]
+    assert "Used: neither, until you choose" in pq["where"] and "Roy picked 9'-7 1/2\"" in pq["where"] and "The structural plan is shown first" in pq["help"]
     assert pq["options"][0]["detail"].startswith("Structural plan: ") and pq["options"][1]["detail"].startswith("Your earlier pick: ")
     assert a["picked_inches"] == 115.5                  # the stored pick is untouched
     # choosing the structural height settles it; choosing the earlier pick AFTER seeing both is kept, not asked again
@@ -280,13 +280,13 @@ def test_the_slab_contradiction_is_one_item_per_difference_not_one_per_floor():
     items = D.slab_findings(lv, facts)
     assert len(items) == 2                                   # floors 3 and 4 together; the roof apart
     fl, roof = items
-    assert fl["kind"] == D.KIND_SLAB and fl["sentence"].startswith('Slab thickness: the structural plans say 8" on floors 3 and 4 (S-202.00 and S-203.00).')
-    assert 'The architect\'s floor assembly says 8.5" on A-401.00.' in fl["sentence"] and 'The app uses the structural 8".' in fl["sentence"]
-    assert "Ask the engineer or architect to correct one of them." in fl["sentence"]
-    assert 'A fact to check: the architect\'s 4 hour fire-rated floor assembly (UL design D502) is described with the 8.5" slab.' in fl["sentence"]
-    assert "should" not in fl["sentence"] and "pass" not in fl["sentence"]       # a fact, not an opinion
-    assert 'the structural plans say 10" on the roof' in roof["sentence"] and "read from the picture of the sheet, not its text" in roof["sentence"]
-    assert "does not use the structural 10\" by itself" in roof["sentence"] and "a person is asked" in roof["sentence"]
+    assert fl["kind"] == D.KIND_SLAB and fl["sentence"].startswith('Used: 8" slab on floors 3 and 4, from the structural plans (S-202.00 and S-203.00).')
+    assert 'Disagrees: the architect\'s floor assembly says 8.5" (A-401.00).' in fl["sentence"]
+    assert fl["sentence"].endswith("Ask the architect or engineer to correct one.") and len(fl["sentence"].split(". ")) <= 4
+    assert 'A fact to check: the architect\'s 4 hour fire-rated floor assembly (UL design D502) is described with the 8.5" slab.' in fl["more"]
+    assert "should" not in fl["more"] and "pass" not in fl["more"]       # a fact, not an opinion
+    assert roof["sentence"].startswith('Not used yet: the structural plans say 10" on the roof (S-205.00, read from the picture)')
+    assert "a person is asked" in roof["sentence"]
     assert [p["sheet"] for p in fl["places"]] == ["S-202.00", "S-203.00", "A-401.00"] and fl["places"][-1]["role"] == "flagged"
     assert fl["key"] != roof["key"]
 
@@ -297,3 +297,112 @@ def test_no_contradiction_where_the_sheets_agree_or_only_one_prints_a_figure():
     assert D.slab_findings(LEVELS, dh.slab_facts(agree)) == []
     assert D.slab_findings(LEVELS, dh.slab_facts([r for r in SLABS if r["sheet_number"] != "S-202.00"])) == []   # no structural figure: nothing to contradict
     assert D.slab_findings(None, dh.slab_facts(SLABS)) == []
+
+
+# ── a picture-read structural note is settled by a second source (2026-12-21) ──
+
+A501_ROOF = rec('10" IN-CAST MONOLITHIC SLAB VAPOR BARRIER/AIR SEAL MEMBRANE', "A-501.00", "WALL SECTIONS", bbox=[10, 10, 90, 20], page="a501")
+A501_SL4 = rec("SL-4", "A-501.00", "WALL SECTIONS", bbox=[40, 60, 60, 70], page="a501")
+A501_FLOOR = rec('8" IN-CAST MONOLITHIC SLAB SOUND BLANKET', "A-501.00", "WALL SECTIONS", bbox=[110, 10, 190, 20], page="a501")
+A501_SL3 = rec("SL-3", "A-501.00", "WALL SECTIONS", bbox=[140, 60, 160, 70], page="a501")
+A401_SL = [rec('SL3 | FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB', "A-401.00", rt="schedule", tier="schedule_cell", page="a401"),
+           rec('SL4 | FLOOR TYPE: ROOF WITH TERRACE TILES | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB', "A-401.00", rt="schedule", tier="schedule_cell", page="a401")]
+ROOF_NOTE = rec('SLAB THICKNESS AT FLOOR, U.O.N.: 10"', "S-205.00", "ROOF FRAMING PLAN", page="s205", rt="note", tier="vision_read")
+S7 = lambda *extra: dh.slab_facts([ROOF_NOTE, *A401_SL, *extra])
+
+
+def _seventh(extra):
+    qs = dh.build_questions("p", LEVELS, S7(*extra), dh.full_height_types(LEGEND))["questions"]
+    return next(q for q in qs if q["floor"] == "7th floor")
+
+
+def test_a_callout_row_is_never_the_sheets_own_text_whatever_its_tier_says():
+    f = dh.slab_facts([rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", rt="callout", page="s202")])[0]
+    assert f["tier"] == "text_layer" and f["record_type"] == "callout" and not dh.is_proof(f)
+
+
+def test_a_callout_structural_note_alone_settles_nothing():
+    rows = [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", rt="callout", page="s202")] + SLABS[1:]
+    q = _qs(rows)["2nd floor"]
+    assert q["state"] == "ask" and q["settled"] is None
+
+
+def test_the_picture_read_roof_note_and_the_architects_detail_agree_so_the_7th_floor_is_settled_not_asked():
+    q = _seventh([A501_ROOF, A501_SL4])
+    assert q["state"] == "settled" and q["settled"]["text"] == "9'-6\"" and q["settled"]["second_source"] == ["A-501.00"]
+    assert "the architect's detail (A-501.00) prints the same 10\"" in q["settled"]["provenance"]
+    assert dh.plan_asks("p", [q], {})["asks"] == []
+
+
+def test_the_earlier_pick_stays_on_record_and_the_note_says_which_height_is_used():
+    q = _seventh([A501_ROOF, A501_SL4])
+    a = _pick_doc(q, 115.5)                                     # 9'-7 1/2"
+    before = dict(a)
+    r = dh.resolve(q, {a["_id"]: a})
+    assert r["state"] == "settled" and r["answer"]["picked_inches"] == 114.0 and r["pick"] is a and a == before
+    assert ("Your earlier answer was 9'-7 1/2\". The structural plan and the architect's detail both say 10\", "
+            "so 9'-6\" is used") in r["answer"]["provenance"]
+    assert dh.plan_asks("p", [q], {a["_id"]: a})["asks"] == []
+
+
+def test_a_picture_read_figure_with_no_second_source_and_a_different_pick_still_asks():
+    q = _seventh([])                                           # the architect prints 8.5", not 10"
+    assert q["state"] == "ask"
+    a = _pick_doc(q, 115.5)
+    assert dh.resolve(q, {a["_id"]: a})["state"] == "conflict"
+    # a detail that prints a DIFFERENT thickness is not a second source either
+    q2 = _seventh([dict(A501_ROOF, quote='9" IN-CAST MONOLITHIC SLAB'), A501_SL4])
+    assert q2["state"] == "ask"
+
+
+def test_a_callout_note_is_settled_by_the_architects_text_for_the_same_slab():
+    rows = [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", rt="callout", page="s202"),
+            *SLABS[1:], *A401_SL, A501_FLOOR, A501_SL3]
+    q = _qs(rows)["2nd floor"]
+    assert q["state"] == "settled" and q["settled"]["text"] == "9'-8\"" and q["settled"]["second_source"] == ["A-501.00"]
+    assert "A-401.00" in q["settled"]["provenance"]            # the architect's other figure is still listed as a disagreement
+    # another floor is never inferred from this one: the 1st floor has no structural note of its own
+    assert _qs(rows)["1st floor"]["state"] == "ask"
+
+
+# ── the picture of a structural note is a zoom on the notes box, not the whole sheet ──
+
+GRID = rec("Schedule 1 | | | REINFORCEMENT LEGEND: AB AT | (readings disagree)", "S-205.00", "ROOF FRAMING PLAN", bbox=[2066, 124, 2371, 1035],
+           rt="schedule", tier="ocr_grid_cell", page="s205")
+
+
+def test_a_structural_note_carries_the_stored_position_of_its_notes_box():
+    f = dh.slab_facts([ROOF_NOTE, GRID])[0]
+    x0, y0, x1, y1 = f["region"]
+    assert x0 < 2066 and x1 > 2371 and 124 + 0.5 * (1035 - 124) < y0 < 1035 and y1 > 1035       # the lower part of the grid
+    assert y1 - y0 < 400                                                                         # a zoom, not the whole box
+    assert dh.slab_facts([ROOF_NOTE])[0]["region"] is None                                       # no stored grid: no guess
+    other = dict(GRID, page_id="another-page")
+    assert dh.slab_facts([ROOF_NOTE, other])[0]["region"] is None                                # never another page's grid
+
+
+def test_the_crop_zooms_on_the_region_when_the_words_are_not_in_the_text_layer():
+    class Pg:
+        width, height, directed_word_boxes = 2592.0, 1728.0, []
+
+        def __init__(self):
+            self.clip = None
+
+        def render(self, clip, dpi):
+            from PIL import Image
+            self.clip = clip
+            return Image.new("RGB", (int((clip[2] - clip[0]) * dpi / 72), int((clip[3] - clip[1]) * dpi / 72)), "white")
+    zoom, whole = Pg(), Pg()
+    dh.render_crop_info(zoom, 'SLAB THICKNESS AT FLOOR, U.O.N.: 10"', False, [], region=(2056, 763, 2380, 1045))
+    assert zoom.clip == (2056.0, 763.0, 2380.0, 1045.0)
+    dh.render_crop_info(whole, 'SLAB THICKNESS AT FLOOR, U.O.N.: 10"', False, [])
+    assert whole.clip == (0.0, 0.0, 2592.0, 1728.0)                                              # no region: the sheet, as before
+
+
+def test_a_merged_value_cell_with_no_label_pairing_is_not_a_slab_figure():
+    # S-204 on Bailey: one OCR cell holds every VALUE of the notes box, the label cell is a separate, disputed cell
+    merged = rec('TOP OF SLAB ELEVATION: SEE PLAN 8" 6000 PSI #5@12" 0.C. SLAB BASIC TOP BARS, U.O.N.: SEE PLAN', "S-204.00",
+                 "5TH-7TH FLOOR FRAMING PLAN", rt="schedule", tier="ocr_grid_cell", page="s204")
+    label = rec("SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, U.O.N.: ALL SLAB REINFORCEMENT U.O.N.:", "S-204.00",
+                "5TH-7TH FLOOR FRAMING PLAN", rt="schedule", tier="ocr_grid_cell", page="s204")
+    assert dh.slab_facts([merged, label]) == []

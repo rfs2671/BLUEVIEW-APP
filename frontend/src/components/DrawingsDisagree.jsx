@@ -56,6 +56,9 @@ function Finding({ projectId, f }) {
         <PlanButton title={pictureButton(open, places.length)} onPress={() => setOpen((o) => !o)}
                     hint={`${pictureButton(open, places.length)}: ${f.sentence}`} />
       ) : null}
+      {open && f.more ? (
+        <Text selectable style={[styles.small, { color: colors.text.secondary }]}>{f.more}</Text>
+      ) : null}
       {open ? (
         <View style={styles.pics}>
           {places.map((p) => <Picture key={`${f.key}-${p.n}`} projectId={projectId} findingKey={f.key} place={p} />)}
