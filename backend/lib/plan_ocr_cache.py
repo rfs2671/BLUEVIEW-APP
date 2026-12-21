@@ -296,7 +296,14 @@ def lookup(png: bytes, params: str = "") -> Optional[list]:
     if db is None:
         return None
     _ensure_index_once(db, loop)
-    doc = _run(db[COLLECTION].find_one({"_id": key_for(png, params)}), loop, LOOKUP_TIMEOUT_S)
+    _id = key_for(png, params)
+
+    async def get():
+        # motor's find_one returns an asyncio Future, not a coroutine, and
+        # run_coroutine_threadsafe raises TypeError on a Future: await it here.
+        return await db[COLLECTION].find_one({"_id": _id})
+
+    doc = _run(get(), loop, LOOKUP_TIMEOUT_S)
     return _decode(doc)
 
 
