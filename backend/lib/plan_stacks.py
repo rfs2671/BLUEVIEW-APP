@@ -154,6 +154,10 @@ def is_own_layer(name: Optional[str]) -> bool:
 
 
 def layer_system(name: Optional[str]) -> Optional[str]:
+    # a run read from the INK of a layerless sheet (lib.plan_stacks_runs) names its system
+    # in its own tag: "run:<system>#<k>", empty system = none proven
+    if isinstance(name, str) and name.startswith("run:"):
+        return name[4:].split("#", 1)[0] or None
     for rx, sysname in _LAYER_SYSTEM:
         if rx.search(str(name or "")):
             return sysname
@@ -930,13 +934,99 @@ def symbol_rows(sheet: Sheet) -> List[List[Dict[str, Any]]]:
     return out
 
 
+#: an arrow that STOPS SHORT of its row is read as pointing at it only when the nearest
+#: circle's centre is within this many of its own outer diameters (2r + pen) of the tip
+#: (Baily P-301: 7.8 to 9.4pt for a 6.4pt circle) and no other row is within twice that
+NEAR_TIP_DIAMETERS = 1.5
+#: a circle standing APART from a row: on its axis within this lateral offset, and no more
+#: than this many pitches (centre to centre) from the row's last circle
+APART_AXIS_PT = 0.6
+APART_MAX_PITCHES = 2.0
+
+
+def _outer_d(c) -> float:
+    return 2 * c["r"] + (c.get("width") or 0)
+
+
+def _apart_of(g, rows) -> List[Dict[str, Any]]:
+    """Circles of one ink, size and pen that stand just BEYOND the row's end on its own axis
+    (one slot's gap: a drawing of 3 touching circles and a 4th one pitch further on). Only
+    candidates: whether they belong is for the note's count to say."""
+    if len(g) < 2:
+        return []
+    a, b = g[0], g[-1]
+    L = math.dist((a["x"], a["y"]), (b["x"], b["y"]))
+    if L <= 0:
+        return []
+    ux, uy = (b["x"] - a["x"]) / L, (b["y"] - a["y"]) / L
+    pitch = L / (len(g) - 1)
+    out = []
+    for h in rows:
+        if len(h) != 1:
+            continue
+        c = h[0]
+        if c["layer"] != a["layer"] or abs(c["r"] - a["r"]) > 0.1 * a["r"] \
+                or abs((c.get("width") or 0) - (a.get("width") or 0)) > 0.05:
+            continue
+        for end, sign in ((b, 1), (a, -1)):
+            dx, dy = c["x"] - end["x"], c["y"] - end["y"]
+            along = (dx * ux + dy * uy) * sign
+            lat = abs(dx * uy - dy * ux)
+            gap_ok = pitch + SYMBOL_TOUCH_SLOP_PT < along <= APART_MAX_PITCHES * pitch + SYMBOL_TOUCH_SLOP_PT
+            if lat <= APART_AXIS_PT and gap_ok:
+                out.append(c)
+    return out
+
+
+def _fallback_row(lead: dict, mine: Sequence[Sequence[dict]]
+                  ) -> Tuple[Optional[Sequence[dict]], str, Dict[str, Any]]:
+    """(row, via, numbers) for an arrow whose line enters no row. Two readings, each only
+    when it names ONE row and no other row lies within twice its reach of the tip:
+      "arrowhead over the row": the row lies under the head (behind the tip, within the
+          head's length, on the arrow's line);
+      "tip beside the row": the nearest circle lies ahead of the tip within
+          NEAR_TIP_DIAMETERS of its own outer diameter.
+    Whether the row is the tag's is then for the note's circle count (_layerless_reads)."""
+    tip, u, reach = lead["tip"], lead["dir"], lead.get("arrow_len") or 0.0
+    cand = []
+    for g in mine:
+        best = None
+        for c in g:
+            fx, fy = c["x"] - tip[0], c["y"] - tip[1]
+            along = fx * u[0] + fy * u[1]
+            off = abs(fx * u[1] - fy * u[0])
+            dist = math.hypot(fx, fy)
+            if -reach <= along <= 0 and off <= c["r"] + AIM_SLOP_PT:
+                k = ("arrowhead over the row", off)
+            elif along > 0 and dist <= NEAR_TIP_DIAMETERS * _outer_d(c):
+                k = ("tip beside the row", dist)
+            else:
+                continue
+            if best is None or k[1] < best[1]:
+                best = k
+        if best:
+            cand.append((g, best))
+    if not cand:
+        return None, "", {}
+    if len(cand) > 1:
+        return None, "", {"rows": len(cand)}
+    g, (via, score) = cand[0]
+    wide = NEAR_TIP_DIAMETERS * 2 * _outer_d(g[0])
+    for h in mine:
+        if h is not g and any(math.dist(tip, (c["x"], c["y"])) <= wide for c in h):
+            return None, "", {"rows": 2}
+    return g, via, {"score_pt": round(score, 2)}
+
+
 def stack_row_at(lead: dict, rows: Sequence[Sequence[dict]]
                  ) -> Tuple[Optional[Dict[str, Any]], str]:
     """(stack, why) for a LAYERLESS sheet: the ROW of pipe symbols the arrow
     points at - the row of the leader's own ink that its line enters first
     (within one arrowhead's length past the tip, the rim widened as in
     stack_at). A leader that ends square on the side of a row reaches two of
-    its circles equally early: that is one row, not two stacks. None, with why,
+    its circles equally early: that is one row, not two stacks. An arrow that
+    enters no row may still lie over one, or stop beside one (_fallback_row): the
+    stack then carries `via` and the note's count decides. None, with why,
     when it enters no row, or two different rows equally early, or the row is
     longer than ROW_MAX_CIRCLES."""
     tip, u, reach = lead["tip"], lead["dir"], lead.get("arrow_len") or 0.0
@@ -955,13 +1045,19 @@ def stack_row_at(lead: dict, rows: Sequence[Sequence[dict]]
                     best = (t, off)
         if best is not None:
             hits.append((best[0], best[1], g))
+    via, numbers = None, {}
     if not hits:
-        near = min((c for g in mine for c in g),
-                   key=lambda c: math.dist(tip, (c["x"], c["y"])), default=None)
-        d = (f"; nearest pipe circle's rim "
-             f"{abs(math.dist(tip, (near['x'], near['y'])) - near['r']):.1f}pt from the tip"
-             if near else "; the sheet draws no pipe circle in the leader's ink")
-        return None, f"the arrow points at no pipe circle{d}"
+        fb, via, numbers = _fallback_row(lead, mine)
+        if fb is None:
+            near = min((c for g in mine for c in g),
+                       key=lambda c: math.dist(tip, (c["x"], c["y"])), default=None)
+            d = (f"; nearest pipe circle's rim "
+                 f"{abs(math.dist(tip, (near['x'], near['y'])) - near['r']):.1f}pt from the tip"
+                 if near else "; the sheet draws no pipe circle in the leader's ink")
+            if numbers.get("rows"):
+                d += "; more than one row lies as near"
+            return None, f"the arrow points at no pipe circle{d}"
+        hits = [(0.0, numbers["score_pt"], fb)]
     t0 = min(h[0] for h in hits)
     first = [h for h in hits if h[0] - t0 <= JOIN_PT]
     if len(first) > 1:
@@ -971,11 +1067,16 @@ def stack_row_at(lead: dict, rows: Sequence[Sequence[dict]]
         return None, f"the row the arrow points at holds {len(g)} circles (more than {ROW_MAX_CIRCLES})"
     cx = sum(c["x"] for c in g) / len(g)
     cy = sum(c["y"] for c in g) / len(g)
-    return {"x": cx, "y": cy, "r": max(c["r"] for c in g),
-            "layers": sorted({c["layer"] for c in g}), "systems": [],
-            "drawn": "closed", "entry_pt": round(t0, 2), "aim_off_pt": round(off, 2),
-            "circles": [{"x": c["x"], "y": c["y"], "r": c["r"], "width": c.get("width")} for c in g],
-            }, "the arrow points at the row"
+    out = {"x": cx, "y": cy, "r": max(c["r"] for c in g),
+           "layers": sorted({c["layer"] for c in g}), "systems": [],
+           "drawn": "closed", "entry_pt": round(t0, 2), "aim_off_pt": round(off, 2),
+           "circles": [{"x": c["x"], "y": c["y"], "r": c["r"], "width": c.get("width")} for c in g],
+           "apart": [{"x": c["x"], "y": c["y"], "r": c["r"], "width": c.get("width")}
+                     for c in _apart_of(g, rows)]}
+    if via:
+        out["via"] = via
+        return out, f"the arrow points at the row ({via}; the note's count decides)"
+    return out, "the arrow points at the row"
 
 
 # ── the note printed beside a tag, as real text ────────────────────────────
@@ -1552,8 +1653,18 @@ def locate(page, *, tags_only: bool = False) -> Dict[str, Any]:
         t["note_polys"] = note_strokes(sheet, t, [{"path": l["path"]} for l in t["leaders"]], tags)
     if sheet.layerless and not tags_only and tags:
         _layerless_reads(page, sheet, tags)
-    return {"tags": tags, "pipes": len(pipes), "sheet": sheet, "pipe_segments": sheet.pipe_segs,
-            "pipe_curves": sheet.pipe_curves}
+    out = {"tags": tags, "pipes": len(pipes), "sheet": sheet, "pipe_segments": sheet.pipe_segs,
+           "pipe_curves": sheet.pipe_curves}
+    if sheet.layerless and not tags_only and sheet.symbols:
+        # no layer says which line is a pipe: read the runs from the ink (plan_stacks_runs)
+        from lib.plan_stacks_runs import pipe_runs
+        try:
+            words = list(page.words)
+        except Exception:
+            words = []
+        got = pipe_runs(page.drawings, words, sheet.symbols, sheet.edge)
+        out.update(pipe_segments=got["segs"], pipe_curves=got["curves"], pipe_runs=got)
+    return out
 
 
 def _layerless_reads(page, sheet: Sheet, tags: Sequence[dict]) -> None:
@@ -1568,6 +1679,34 @@ def _layerless_reads(page, sheet: Sheet, tags: Sequence[dict]) -> None:
     for t in tags:
         t["note_lines"] = note_lines_from_words(t, words) if words else []
         t["text_id"] = tag_text_from_words(t, words) if words else None
+    claimed: Counter = Counter()
+    for t in tags:
+        for ld in t["leaders"]:
+            for c in ((ld.get("stack") or {}).get("apart") or []):
+                claimed[(round(c["x"], 1), round(c["y"], 1))] += 1
+    for t in tags:
+        n_notes = len(t["note_lines"])
+        for ld in t["leaders"]:
+            st = ld.get("stack")
+            if not st or not st.get("circles"):
+                continue
+            n = len(st["circles"])
+            apart = [c for c in st.get("apart") or [] if claimed[(round(c["x"], 1), round(c["y"], 1))] == 1]
+            if st.get("via") and n_notes != n and not (apart and n_notes == n + len(apart)):
+                # the arrow did not enter the row: only the note's own count can say the row is
+                # this tag's
+                ld["stack"], ld["why"] = None, (
+                    f"the arrow stops short of a row of {n} pipe circles ({st['via']}) and the "
+                    f"note beside the tag lists {n_notes}: the row is not proven to be the tag's")
+                continue
+            if apart and n_notes == n + len(apart):
+                # 3 touching + 1 apart = 4 notes: the circle that stands a slot away is this
+                # tag's, and the count is the proof
+                st["circles"] = st["circles"] + apart
+                st["x"] = sum(c["x"] for c in st["circles"]) / len(st["circles"])
+                st["y"] = sum(c["y"] for c in st["circles"]) / len(st["circles"])
+                st["apart_added"] = len(apart)
+            st.pop("apart", None) if not st.get("apart_added") else None
     seen: Dict[Tuple, List[dict]] = defaultdict(list)
     for t in tags:
         for ld in t["leaders"]:
@@ -2125,7 +2264,7 @@ def _circle_rows(tbase: dict, t: dict, ld: dict, st: dict, reg, usable, why_not,
 def pipe_segment_row(track: str, p_page: dict, a_page: Optional[dict], segs: Sequence,
                      reg: Optional[dict], usable: bool, why_not: Sequence[str],
                      refused: Optional[str] = None, curves: Sequence = (),
-                     level: Optional[str] = None) -> Dict[str, Any]:
+                     level: Optional[str] = None, runs: Optional[dict] = None) -> Dict[str, Any]:
     """ONE row per plumbing sheet and track: every straight pipe piece the
     sheet draws, with its system, in architectural page points when the pair
     is decided and the registration usable - C1's input for a pipe passing
@@ -2146,7 +2285,11 @@ def pipe_segment_row(track: str, p_page: dict, a_page: Optional[dict], segs: Seq
                  round(b[1] - dy, 2), layer_system(layer)] for a, b, layer in segs]
     placed = refused is None and usable and reg is not None
     lvl = {"level": level} if level else {}
-    return {**lvl, "record_type": "pipe_segments", "row_version": ROW_VERSION, "track": track,
+    extra = {} if runs is None else {"runs": runs.get("runs"), "runs_why": runs.get("why"),
+                                     "run_labels": runs.get("labels"),
+                                     "run_labels_unattached": runs.get("labels_unattached"),
+                                     "runs_read_from": "ink (the sheet has no layer names)"}
+    return {**lvl, **extra, "record_type": "pipe_segments", "row_version": ROW_VERSION, "track": track,
             "plumbing_sheet": p_page.get("sheet_number"), "plumbing_page_id": p_page.get("page_id"),
             "arch_sheet": (a_page or {}).get("sheet_number"),
             "arch_page_id": (a_page or {}).get("page_id"),
@@ -2371,7 +2514,8 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                      else [sheet_row(track, p, "no_tags", "the sheet prints no split-circle tag")])
             rows.append(pipe_segment_row(track, p, None, got_p.get("pipe_segments") or [], None,
                                          False, [], refused=why,
-                                         curves=got_p.get("pipe_curves") or [], level=lv))
+                                         curves=got_p.get("pipe_curves") or [], level=lv,
+                                         runs=got_p.get("pipe_runs")))
         typ = {id(p): fl for p, _a, fl in pr.get("typical", [])}
         for p, a, off in list(pr["pairs"]) + [(p, a, None) for p, a in pr["below_slab"]]:
             got_p = located[str(p["page_id"])]
@@ -2415,13 +2559,13 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 rows += stack_rows(track, p, a, tags, reg, ok, why, placed, level=lv,
                                    typical=typ.get(id(p)))
                 rows.append(pipe_segment_row(track, p, a, segs, reg, ok, why, curves=curves,
-                                             level=lv))
+                                             level=lv, runs=got_p.get("pipe_runs")))
             except Exception as e:
                 why_f = f"placement failed: {type(e).__name__}: {e}"
                 rows += stack_rows(track, p, a, tags, None, False, [], refused=why_f, level=lv,
                                    typical=typ.get(id(p)))
                 rows.append(pipe_segment_row(track, p, a, segs, None, False, [], refused=why_f,
-                                             curves=curves, level=lv))
+                                             curves=curves, level=lv, runs=got_p.get("pipe_runs")))
     cc = crosscheck({p["sheet_number"]: [t.get("id") for t in located[str(p["page_id"])]["tags"]]
                      for p in plans},
                     {p["sheet_number"]: [t.get("id") for t in located[str(p["page_id"])]["tags"]]

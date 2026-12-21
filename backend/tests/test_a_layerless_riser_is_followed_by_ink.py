@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
 
 from tests.test_a_stack_is_the_pipe_its_tag_points_at import (   # noqa: E402
-    _ps, _arc, _circle, _line, _poly, _rect)
+    _ps, _arc, _circle, _line, _poly, _rect, _width)
 
 BLACK, GREY = (0, 0, 0), (153, 153, 153)
 
@@ -209,6 +209,87 @@ class Locate(unittest.TestCase):
         self.assertTrue(any("same row" in w for w in whys), whys)
 
 
+TIP = (TAG[0] + 220.0, TAG[1])
+
+
+def _column(page, n, x, y0, pitch=5.6, extra_at=None):
+    """`n` touching circles down from (x, y0); one more at `extra_at` pitches (a slot's gap)."""
+    ys = [y0 + pitch * k for k in range(n)]
+    if extra_at is not None:
+        ys.append(y0 + pitch * (n - 1) + pitch * extra_at)
+    for y in ys:
+        page.drawings.append(_ink(_circle(x, y, 2.25, ""), BLACK, 1.86))
+    return ys
+
+
+class ArrowThatStopsShortOrLiesOver(unittest.TestCase):
+    """Baily P-301: the arrows of P-14, P-16 and P-304's tag stop 7 to 9pt from a plain row of three
+    circles (aimed at it, not into it); P-304's arrowhead lies ON its row. Read as the tag's row only
+    when it is the one row near and the note's count equals the row's."""
+
+    def _beside(self, notes, dy=6.0, second_row=False):
+        PS = _ps("locate")
+        page, _c = _row_sheet(n_circles=0, words=_note_words(*TAG, notes), lattice=False)
+        _column(page, 3, TIP[0] + 3.0, TIP[1] + dy)
+        if second_row:
+            _column(page, 3, TIP[0] + 3.0, TIP[1] - dy - 11.2)
+        (t,) = PS.locate(page)["tags"]
+        return t["leaders"][0]
+
+    def test_a_row_of_three_beside_the_tip_with_three_notes_is_the_tags(self):
+        ld = self._beside(["CW UP", "S UP", "V RISE"])
+        self.assertIsNotNone(ld["stack"], ld["why"])
+        self.assertEqual(len(ld["stack"]["circles"]), 3)
+        self.assertEqual(ld["stack"]["via"], "tip beside the row")
+
+    def test_the_same_row_with_a_different_note_count_is_not_proven(self):
+        ld = self._beside(["CW UP", "S UP"])
+        self.assertIsNone(ld["stack"])
+        self.assertIn("not proven", ld["why"])
+
+    def test_two_rows_as_near_refuse(self):
+        ld = self._beside(["CW UP", "S UP", "V RISE"], second_row=True)
+        self.assertIsNone(ld["stack"])
+
+    def test_a_row_too_far_from_the_tip_is_not_read(self):
+        ld = self._beside(["CW UP", "S UP", "V RISE"], dy=14.0)
+        self.assertIsNone(ld["stack"])
+
+    def test_an_arrowhead_lying_over_the_row_names_it(self):
+        PS = _ps("locate")
+        page, _c = _row_sheet(n_circles=0, words=_note_words(*TAG, ["CW UP", "S UP", "V RISE"]),
+                              lattice=False)
+        _column(page, 3, TIP[0] - 9.0, TIP[1] - 5.6)          # behind the tip, under the head
+        (t,) = PS.locate(page)["tags"]
+        ld = t["leaders"][0]
+        self.assertIsNotNone(ld["stack"], ld["why"])
+        self.assertEqual(ld["stack"]["via"], "arrowhead over the row")
+
+
+class ACircleApartFromTheRow(unittest.TestCase):
+    """3 touching + 1 a slot apart = 4 notes (Baily P-5, P-9, P-19): the note's count is the proof."""
+
+    def _go(self, notes, extra_at=2.0):
+        PS = _ps("locate")
+        page, _c = _row_sheet(n_circles=0, words=_note_words(*TAG, notes), lattice=False)
+        _column(page, 3, TIP[0] + 3.0, TIP[1] - 5.6, extra_at=extra_at)
+        (t,) = PS.locate(page)["tags"]
+        return t["leaders"][0]["stack"]
+
+    def test_four_notes_take_the_circle_a_slot_apart(self):
+        st = self._go(["CW UP", "S UP", "V RISE", "ST UP"])
+        self.assertEqual(len(st["circles"]), 4)
+        self.assertEqual(st["apart_added"], 1)
+
+    def test_three_notes_leave_it_out(self):
+        st = self._go(["CW UP", "S UP", "V RISE"])
+        self.assertEqual(len(st["circles"]), 3)
+
+    def test_a_circle_two_slots_away_is_not_a_candidate(self):
+        st = self._go(["CW UP", "S UP", "V RISE", "ST UP"], extra_at=3.0)
+        self.assertEqual(len(st["circles"]), 3)
+
+
 class Notes(unittest.TestCase):
 
     def _rows(self, n_circles, note_lines, reg_ok=True):
@@ -381,6 +462,47 @@ class TypicalFloor(unittest.TestCase):
             self.assertTrue(r["typical"])
             self.assertEqual(r["typical_floors"], ["5", "6", "7"])
             self.assertEqual(r["typical_label"], "typical floor - drawn once, counted for floors 5, 6, 7")
+
+
+class MembershipFailure(unittest.TestCase):
+    """`_membership` raising (Baily's roof plan: its legend names no wall type) is not a
+    placement failure: the registration is usable and the circles are where they are. The row
+    keeps its footprint and says why no space is named."""
+
+    def _run(self, boom):
+        from unittest import mock
+        PS = _ps("run_stacks")
+        page, _centres = _row_sheet(n_circles=3, words=_note_words(
+            TAG[0], TAG[1], ["CW UP & DN", "S UP", "V RISE"]))
+        p = {"sheet_number": "P-303.00", "sheet_title": "PLUMBING 3RD FLOOR PLAN",
+             "page_id": "p3", "file_name": "PL.pdf", "page_number": 6}
+        a = {"sheet_number": "A-103.00", "sheet_title": "PROPOSED 3RD FLOOR PLAN", "page_id": "a3"}
+        w = _width
+
+        def reader(png):
+            return [(0.2 * w(png), 10, "P", 0.9), (0.55 * w(png), 10, "3", 0.9)]
+        reg = {"dx": 0.0, "dy": 0.0, "usable": True}
+        with mock.patch.object(PS, "register_pair", lambda A, O: (reg, True, [])), \
+                mock.patch.object(PS, "_membership", boom), \
+                mock.patch("lib.plan_sheet.load_sheet", lambda pg: {"words": []}):
+            return PS.run_stacks([("filed", [p, a])], lambda pg: page, reader=reader)
+
+    def test_a_legend_that_names_no_wall_keeps_the_placement_and_says_why(self):
+        def boom(*args, **kw):
+            raise ValueError("no wall type in the legend")
+        got = self._run(boom)
+        rows = [r for r in got["rows"] if r.get("record_type") == "stack"]
+        self.assertEqual(len(rows), 3)
+        for r in rows:
+            self.assertIsNotNone(r["footprint_arch"])
+            self.assertIsNotNone(r["registration"])
+            self.assertIn("no space named", json_of(r))
+            self.assertNotIn("placement failed", json_of(r))
+
+
+def json_of(row):
+    import json
+    return json.dumps(row, default=str)
 
 
 if __name__ == "__main__":
