@@ -14,23 +14,13 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-try:
-    import fitz
-except ImportError:                                  # the harness's PDF writer; no fitz, no test
-    fitz = None
+from tests._hand_pdf import write_bubble_pdf  # noqa: E402
 
 
 def _make_pdf(path, stem):
-    doc = fitz.open()
-    page = doc.new_page(width=612, height=792)
-    page.draw_circle((300, 400), 25, color=(0, 0, 0), width=1)       # a callout bubble: four curves
-    page.insert_text((284, 404), stem, fontsize=9)                   # the sheet it points to, inside it
-    page.insert_text((60, 60), "FLOOR PLAN", fontsize=12)
-    doc.save(path)
-    doc.close()
+    write_bubble_pdf(path, stem)
 
 
-@unittest.skipIf(fitz is None, "fitz not installed")
 class SetHealthReadsPagesInWorkers(unittest.TestCase):
     def setUp(self):
         from lib import plan_page as PP

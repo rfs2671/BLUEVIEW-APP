@@ -21,16 +21,12 @@ import urllib.request
 
 BACKEND = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
-try:
-    import fitz
-    import uvicorn  # noqa: F401
-except ImportError:
-    fitz = None
+sys.path.insert(0, BACKEND)
+from tests._hand_pdf import write_bubble_pdf  # noqa: E402,F401
 
 STUB = r'''
 import asyncio, os, sys, tempfile
 sys.path.insert(0, {backend!r})          # what server.py does for itself
-import fitz
 from fastapi import FastAPI
 from lib import plan_set_health as H
 from lib import plan_page as PP
@@ -38,10 +34,9 @@ from lib import plan_page as PP
 app = FastAPI()
 _tmp = tempfile.mkdtemp(prefix="shw-")
 _paths = []
+from tests._hand_pdf import write_bubble_pdf
 for i in range(6):
-    d = fitz.open(); pg = d.new_page(width=612, height=792)
-    pg.draw_circle((300, 400), 25, color=(0, 0, 0), width=1); pg.insert_text((284, 404), "A-9%d1" % i, fontsize=9)
-    f = os.path.join(_tmp, "f%d.pdf" % i); d.save(f); d.close(); _paths.append(f)
+    f = os.path.join(_tmp, "f%d.pdf" % i); write_bubble_pdf(f, "A-9%d1" % i); _paths.append(f)
 _pages = [{{"file_id": i, "page_number": 1, "sheet_number": "S-10%d" % i, "raw_text": ""}} for i in range(6)]
 
 def open_page(p):
@@ -81,6 +76,18 @@ if __name__ == "__main__":
 '''
 
 
+def _uvicorn_script():
+    """The `uvicorn` console script - the Dockerfile CMD runs this, not `python -m uvicorn` (a different __main__).
+    Missing is a FAILURE: a skipped test proves nothing about the layout."""
+    import shutil
+    here = os.path.dirname(sys.executable)
+    for cand in (shutil.which("uvicorn"), os.path.join(here, "uvicorn"), os.path.join(here, "uvicorn.exe"),
+                 os.path.join(here, "Scripts", "uvicorn.exe"), os.path.join(here, "Scripts", "uvicorn")):
+        if cand and os.path.isfile(cand):
+            return cand
+    raise AssertionError("the uvicorn console script is not installed; this test cannot be skipped")
+
+
 def _free_port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
 
@@ -96,7 +103,6 @@ def _get(port, path, tries=120):
     raise last
 
 
-@unittest.skipIf(fitz is None, "fitz/uvicorn not installed")
 class WorkersStartLightUnderUvicorn(unittest.TestCase):
     def _serve(self, control=False):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -110,7 +116,7 @@ class WorkersStartLightUnderUvicorn(unittest.TestCase):
             open(main, "w", encoding="utf8").write(CTL_MAIN.format(backend=tmp.name))
             cmd = [sys.executable, main, str(port)]
         else:
-            cmd = [sys.executable, "-m", "uvicorn", "backend.stubapp:app", "--host", "127.0.0.1", "--port", str(port)]
+            cmd = [_uvicorn_script(), "backend.stubapp:app", "--host", "127.0.0.1", "--port", str(port)]
         env = dict(os.environ, PYTHONUTF8="1", SET_HEALTH_WORKERS="2")
         env.pop("PYTHONPATH", None)
         proc = subprocess.Popen(cmd, cwd=tmp.name, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -122,6 +128,11 @@ class WorkersStartLightUnderUvicorn(unittest.TestCase):
         got = self._serve()
         self.assertEqual(sorted(map(tuple, got["items"])), sorted((f"S-10{i}", f"A-9{i}1") for i in range(6)))
         self.assertTrue(got["probes"])
+        print("uvicorn:", _uvicorn_script(), "python:", sys.version.split()[0], "CI:", os.environ.get("CI"))
+        for pr in got["probes"]:
+            print("worker pid=%s __main__ file=%s rss_mb=%s server=%s backend.server=%s lib.plan_set_health=%s" % (
+                pr["pid"], pr["main"], round(pr["rss"] / 1e6) if pr["rss"] else None, pr["server"],
+                pr["backend_server"], pr["plan_set_health"]))
         for pr in got["probes"]:
             self.assertFalse(pr["server"], pr)
             self.assertFalse(pr["backend_server"], pr)
