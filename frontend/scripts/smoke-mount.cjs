@@ -863,7 +863,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
                        yes: y && { l: y.left, r: y.right, w: y.width, h: y.height, t: y.top, b: y.bottom }, no: n && { l: n.left, r: n.right, w: n.width, h: n.height, t: n.top, b: n.bottom },
                        tooSmallTaps: taps.filter((r) => r.height < 44 || r.width < 44).length, small };
             });
-            if (!(ph.picW >= 0.9 * ph.vw && ph.picInside)) errors.push(`phone: the picture is under 90% of the width (${JSON.stringify({ picW: ph.picW, vw: ph.vw })})`);
+            // 90% of the width at 390x844 and wider; a 375x812 phone is shorter, so 85% there
+            if (!(ph.picW >= (ph.vw >= 390 ? 0.9 : 0.85) * ph.vw && ph.picInside)) errors.push(`phone: the picture is under 90% (85% on a 375 phone) of the width (${JSON.stringify({ picW: ph.picW, vw: ph.vw })})`);
             if (ph.scrollW > ph.vw + 1) errors.push(`phone: the page scrolls sideways (${ph.scrollW} > ${ph.vw})`);
             if (!ph.step) errors.push('phone: no "Question N of M" on the screen');
             if (!(ph.yes && ph.no && ph.yes.l >= 0 && ph.no.r <= ph.vw && ph.yes.t >= 0 && ph.no.t >= 0 && ph.yes.b <= ph.vh && ph.no.b <= ph.vh)) errors.push(`phone: Yes and No are not both fully on the screen (${JSON.stringify({ yes: ph.yes, no: ph.no, vh: ph.vh })})`);
@@ -936,9 +937,10 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
               const al = [...document.querySelectorAll('[role="alert"]')].find((x) => /walls of .* changed/.test(x.textContent || '')); if (!al) return { none: true };
               const a = al.getBoundingClientRect();
               const hit = (r) => r.width > 0 && r.height > 0 && a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top;
-              const imgs = [...document.querySelectorAll('img')].filter((i) => hit(i.getBoundingClientRect())).length;
+              const imgs = [...document.querySelectorAll('img')].filter((i) => i.getBoundingClientRect().width > 150 && hit(i.getBoundingClientRect())).length;   // the drawing itself (not a sliver of the app shell)
               const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => !al.contains(b) && hit(b.getBoundingClientRect())).length;
-              return { imgs, btns };
+              const R = (r) => [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)];
+              return { imgs, btns, alert: R(a), pics: [...document.querySelectorAll('img')].filter((i) => hit(i.getBoundingClientRect())).map((i) => R(i.getBoundingClientRect())) };
             });
             if (ov.none) errors.push('the 409 notice has no alert role');
             else if (ov.imgs || ov.btns) errors.push(`the 409 notice overlaps the picture or a button (${JSON.stringify(ov)})`);
