@@ -1,4 +1,5 @@
-"""HOW TALL ARE THE FULL-HEIGHT WALLS (Roy, 2026-12-18): options from the drawings, a person picks, SF only after.
+"""HOW TALL ARE THE FULL-HEIGHT WALLS (Roy, 2026-12-18; updated 2026-12-21): the structural plans settle the slab where they
+print it (no one asked, the architect's other figure is a contradiction), a person answers only what they cannot, SF after.
 Run alone: python -m pytest tests/test_deck_height.py"""
 from datetime import datetime, timezone
 from fractions import Fraction
@@ -25,7 +26,7 @@ LEVELS = {"sheet": "A-302.00", "title": "SECTION", "levels": [], "intervals": [
     IV("1ST FLOOR", "2ND FLOOR", 124, "FLOOR_1", "FLOOR_2"),
     IV("2ND FLOOR", "3RD FLOOR", 124, "FLOOR_2", "FLOOR_3"),
     IV("7TH FLOOR", "ROOF", 124, "FLOOR_7", "ROOF")]}
-SLABS = [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN"),
+SLABS = [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202"),
          rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB', rt="schedule", tier="schedule_cell"),
          rec('FLOOR TYPE: ROOF WITH TERRACE TILES | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB', rt="schedule", tier="schedule_cell"),
          rec('FLOOR TYPE: PROPOSED SLAB-ON-GRADE | DESCRIPTION: 4" IN-CAST MONOLITHIC SLAB', rt="schedule", tier="schedule_cell")]
@@ -44,52 +45,138 @@ def test_slab_on_grade_is_never_a_floors_slab():
     assert kinds == {("floor", 8.0), ("floor", 8.5), ("roof", 8.5)}
 
 
-def test_options_are_floor_to_floor_less_each_distinct_slab_with_the_sheets():
-    qs = dh.build_questions("p", LEVELS, dh.slab_facts(SLABS), dh.full_height_types(LEGEND))["questions"]
-    by = {q["floor"]: q for q in qs}
-    third = by["2nd floor"]
-    assert [o["text"] for o in third["options"]] == ["9'-8\"", "9'-7 1/2\""]
-    assert "10'-4\" floor to floor, 8\" slab per S-202.00" in third["options"][0]["cite"]
-    assert [o["text"] for o in by["7th floor"]["options"]] == ["9'-7 1/2\""]     # one candidate: still asked
-    assert len(qs) == 3 and not any("pit" in f for f in by)                   # the pit is not a floor
+def _qs(slabs=SLABS, types=None):
+    return {q["floor"]: q for q in dh.build_questions("p", LEVELS, dh.slab_facts(slabs), types or dh.full_height_types(LEGEND))["questions"]}
 
 
-def test_a_structural_note_applies_only_to_the_floor_its_title_names():
-    # "3RD FLOOR FRAMING PLAN" frames the 3rd floor's slab: the slab ABOVE the 2nd floor, and nowhere else
-    qs = {q["floor"]: q for q in dh.build_questions("p", LEVELS, dh.slab_facts(SLABS), dh.full_height_types(LEGEND))["questions"]}
-    assert [o["slab_in"] for o in qs["1st floor"]["options"]] == [8.5]
-    assert all("S-202.00" not in o["sheets"] for o in qs["1st floor"]["options"] + qs["7th floor"]["options"])
-    assert "S-202.00" in qs["2nd floor"]["options"][0]["sheets"]
-    rng = dh.slab_tokens_of_title("5TH-7TH FLOOR FRAMING PLAN")
-    assert rng == ["FLOOR_5", "FLOOR_6", "FLOOR_7"] and dh.slab_tokens_of_title("ROOF FRAMING PLAN") == ["ROOF"]
+def _pick_doc(q, inches, name="Roy", against=None, at=datetime(2026, 12, 20, tzinfo=timezone.utc)):
+    return {"_id": "old-" + q["id"], "answer": dh.PICK, "picked_inches": inches, "picked_text": dh.f2f.feet_inches(Fraction(inches).limit_denominator(16)),
+            "level_token": q["level_token"], "level": q["level"], "answered_by_name": name, "answered_by_role": "Admin",
+            "answered_at": at, "input_hash": "from-an-older-reading", "against_structural_in": against}
 
 
-def test_a_slab_on_grade_note_and_an_unplaced_or_joist_line_are_never_offered():
-    extra = SLABS + [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 4"', "S-200.00", "1ST FLOOR FRAMING PLAN"),
+def test_the_structural_plan_settles_the_slab_and_nobody_is_asked():
+    qs = _qs()
+    second = qs["2nd floor"]                                   # the slab above it is the 3rd floor's: S-202.00
+    assert second["state"] == "settled" and second["settled"]["text"] == "9'-8\"" and second["settled"]["slab_in"] == 8.0
+    prov = second["settled"]["provenance"]
+    assert "worked out from the drawings" in prov and "10'-4\" floor to floor (A-302.00)" in prov and "S-202.00" in prov
+    assert "architect prints 8.5\" (A-401.00)" in prov and "structural figure is used" in prov
+    plan = dh.plan_asks("p", list(qs.values()), {})
+    assert [q["floor"] for q, _r in plan["settled"]] == ["2nd floor"]
+    assert all("2nd floor" not in a["floor"] for a in plan["asks"])             # not asked
+    assert dh.applied(second, {})["picked_inches"] == 116.0
+
+
+def test_a_structural_note_read_from_a_picture_never_settles_by_itself():
+    pic = [dict(r, tier="vision_read", source="vision") if r["sheet_number"] == "S-202.00" else r for r in SLABS]
+    second = _qs(pic)["2nd floor"]
+    assert second["state"] == "ask" and second["settled"] is None and dh.applied(second, {}) is None
+    assert [x["proof"] for x in second["struct"]] == [False]
+    # a person's pick that AGREES with the picture-read figure is the second source: it stands
+    a = _pick_doc(second, 116.0)
+    r = dh.resolve(second, {a["_id"]: a})
+    assert r["state"] == "corroborated" and "the structural plan agrees" in r["answer"]["provenance"]
+    # ... one that differs is a conflict: neither is applied
+    b = _pick_doc(second, 115.5)
+    assert dh.resolve(second, {b["_id"]: b})["state"] == "conflict" and dh.applied(second, {b["_id"]: b}) is None
+
+
+def test_a_title_naming_several_floors_covers_each_and_slab_on_grade_is_never_one():
+    rows = SLABS + [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-204.00", "5TH-7TH FLOOR FRAMING PLAN", page="s204")]
+    got = _qs(rows)
+    assert got["7th floor"]["state"] == "ask"       # S-204 frames the slabs of floors 5, 6, 7: the 7th floor's roof is not one of them
+    lv = dict(LEVELS, intervals=LEVELS["intervals"] + [IV("4TH FLOOR", "5TH FLOOR", 124, "FLOOR_4", "FLOOR_5"),
+                                                         IV("6TH FLOOR", "7TH FLOOR", 124, "FLOOR_6", "FLOOR_7")])
+    qs = {q["floor"]: q for q in dh.build_questions("p", lv, dh.slab_facts(rows), dh.full_height_types(LEGEND))["questions"]}
+    assert qs["4th floor"]["state"] == "settled" and qs["6th floor"]["state"] == "settled"
+    assert "S-204.00" in qs["6th floor"]["settled"]["provenance"]
+
+
+def test_a_place_the_plan_notes_otherwise_is_said_and_the_general_figure_is_not_claimed_there():
+    rows = SLABS + [rec('10" THK. SLAB AT TRANSFER BEAMS', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")]
+    st = _qs(rows)["2nd floor"]["settled"]
+    assert st["slab_in"] == 8.0 and [o["inches"] for o in st["others"]] == [10.0]
+    assert "also prints 10\" for part of the slab, so 8\" is not claimed for that part" in st["provenance"]
+    # a second note WITHOUT "U.O.N." that differs is a place, not a second candidate
+    rows = SLABS + [rec('BALCONY SLAB THICKNESS: 6"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")]
+    st = _qs(rows)["2nd floor"]["settled"]
+    assert st["slab_in"] == 8.0 and [o["inches"] for o in st["others"]] == [6.0]
+
+
+def test_two_structural_sheets_that_differ_settle_nothing():
+    rows = SLABS + [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 9"', "S-299.00", "3RD FLOOR FRAMING PLAN", page="s299")]
+    assert _qs(rows)["2nd floor"]["state"] == "ask"
+
+
+def test_floors_with_no_structural_figure_are_asked_ONCE_for_all_that_offer_the_same_heights():
+    qs = _qs()
+    plan = dh.plan_asks("p", list(qs.values()), {})
+    assert len(plan["asks"]) == 1                      # 1st floor and 7th floor offer the same heights: one question
+    g = plan["asks"][0]
+    assert g["group"] and g["floor_keys"] == ["FLOOR_1", "FLOOR_7"] and g["floor"] == "floors 1 and 7"
+    pq = dh.person_question(g, {}, 1, 1)
+    assert pq["question"] == "Same slab on floors 1 and 7? How tall are the full-height walls there?"
+    assert [o["label"] for o in pq["options"]] == ["9'-7 1/2\""]
+    a = dh.make_answer("p", "c", g, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 21, tzinfo=timezone.utc))
+    assert a["floor_keys"] == ["FLOOR_1", "FLOOR_7"] and a["group"]
+    ans = {a["_id"]: a}
+    assert dh.applied(qs["1st floor"], ans)["picked_inches"] == 115.5 and dh.applied(qs["7th floor"], ans)["picked_inches"] == 115.5
+    assert dh.plan_asks("p", list(qs.values()), ans)["asks"] == []              # one answer covered both
+
+
+def test_a_stored_pick_equal_to_the_structural_result_is_kept_and_the_structural_result_used():
+    second = _qs()["2nd floor"]
+    a = _pick_doc(second, 116.0)
+    r = dh.resolve(second, {a["_id"]: a})
+    assert r["state"] == "settled" and r["pick"] is a and a["picked_inches"] == 116.0
+    assert "the 9'-8\" that Roy picked on Dec 20, 2026 is the same, and stays on record" in r["answer"]["provenance"]
+
+
+def test_a_stored_pick_that_differs_is_never_overridden_silently_both_are_shown_and_neither_is_applied():
+    second = _qs()["2nd floor"]
+    a = _pick_doc(second, 115.5)                       # the architect's 8.5" slab
+    ans = {a["_id"]: a}
+    assert dh.resolve(second, ans)["state"] == "conflict" and dh.applied(second, ans) is None
+    plan = dh.plan_asks("p", [second], ans)
+    c = plan["asks"][0]
+    assert c["conflict"] and [o["role"] for o in c["options"]] == ["structural", "pick"]
+    assert [o["text"] for o in c["options"]] == ["9'-8\"", "9'-7 1/2\""]
+    pq = dh.person_question(c, ans, 1, 1)
+    assert "neither height is used" in pq["where"] and "Roy picked 9'-7 1/2\"" in pq["where"] and "structural plan decides" in pq["where"]
+    assert pq["options"][0]["detail"].startswith("Structural plan: ") and pq["options"][1]["detail"].startswith("Your earlier pick: ")
+    assert a["picked_inches"] == 115.5                  # the stored pick is untouched
+    # choosing the structural height settles it; choosing the earlier pick AFTER seeing both is kept, not asked again
+    now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    s_ = dh.make_answer("p", "c", c, "o1", user_id="u", name="Ann", role="pm", now=now)
+    assert dh.resolve(second, {**ans, s_["_id"]: s_})["state"] == "settled"
+    k_ = dh.make_answer("p", "c", c, "o2", user_id="u", name="Ann", role="pm", now=now)
+    r = dh.resolve(second, {**ans, k_["_id"]: k_})
+    assert r["state"] == "decided" and r["answer"]["picked_inches"] == 115.5 and "after being shown the structural plan" in r["answer"]["provenance"]
+    assert dh.plan_asks("p", [second], {**ans, k_["_id"]: k_})["asks"] == []
+    n_ = dh.make_answer("p", "c", c, dh.NOT_SURE, user_id="u", name="Ann", role="pm", now=now)
+    assert dh.resolve(second, {**ans, n_["_id"]: n_})["state"] == "conflict"
+
+
+def test_a_pick_with_no_structural_figure_still_stands_while_it_is_one_of_the_offered_heights():
+    first = _qs()["1st floor"]
+    a = _pick_doc(first, 115.5)
+    assert dh.resolve(first, {a["_id"]: a})["state"] == "picked"
+    b = _pick_doc(first, 114.0)                         # not an offered height any more
+    assert dh.resolve(first, {b["_id"]: b})["state"] == "ask"
+
+
+def test_slab_on_grade_is_kept_out_of_every_option_and_an_unplaced_or_joist_line_is_never_offered():
+    extra = SLABS + [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 4"', "S-200.00", "1ST FLOOR FRAMING PLAN", page="s200"),
                      rec('FLOOR TYPE: FLOOR ABOVE OPEN AREA | DESCRIPTION: 10" IN-CAST MONOLITHIC SLAB', rt="schedule", tier="schedule_cell"),
                      rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 10" C-JOISTS', rt="schedule", tier="schedule_cell"),
-                     rec('SLAB THICKNESS AT FLOOR, U.O.N.: 6"', "S-900.00", "GENERAL NOTES")]
-    qs = {q["floor"]: q for q in dh.build_questions("p", LEVELS, dh.slab_facts(extra), dh.full_height_types(LEGEND))["questions"]}
+                     rec('SLAB THICKNESS AT FLOOR, U.O.N.: 6"', "S-900.00", "GENERAL NOTES", page="s900")]
+    qs = _qs(extra)
     every = {o["slab_in"] for q in qs.values() for o in q["options"]}
-    assert every == {8.0, 8.5}                       # no 4" (the 1st-floor plan frames the slab BELOW the 1st floor), no 10", no 6"
+    assert every == {8.0, 8.5}
     only_joists = [rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 10" C-JOISTS', rt="schedule", tier="schedule_cell")]
     r = dh.build_questions("p", LEVELS, dh.slab_facts(only_joists), dh.full_height_types(LEGEND))
     assert r["questions"] == [] and "no printed slab or deck thickness" in r["why_none"]
-
-
-def test_the_same_as_shortcut_is_offered_only_for_identical_options_and_is_still_an_answer():
-    types = dh.full_height_types(LEGEND)
-    qs = dh.build_questions("p", LEVELS, dh.slab_facts(SLABS + [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-203.00", "4TH FLOOR FRAMING PLAN")]), types)["questions"]
-    q1, q2 = qs[0], qs[1]
-    a1 = dh.make_answer("p", "c", q1, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 18, tzinfo=timezone.utc))
-    assert dh.same_as(q2, (q1, a1)) is None or q2["options"][0]["inches"] == q1["options"][0]["inches"]
-    twin = dict(q2, options=q1["options"], floor="2nd floor")
-    sa = dh.same_as(twin, (dict(q1, floor="1st floor"), a1))
-    assert sa and sa["label"] == f"Same as the 1st floor ({q1['options'][0]['text']})" and sa["option_id"] == "o1"
-    other = dict(q2, options=q1["options"][:-1] + [dict(q1["options"][-1], inches=1.0)])
-    assert dh.same_as(other, (q1, a1)) is None                               # different options: no shortcut
-    b = dh.make_answer("p", "c", twin, sa["option_id"], user_id="v", name="Bo", role="admin", now=datetime(2026, 12, 19, tzinfo=timezone.utc), same_as_floor="1st floor")
-    assert b["answered_by_name"] == "Bo" and b["_id"] == twin["id"] and b["same_as_floor"] == "1st floor"
 
 
 def test_no_full_height_type_no_question_and_ceiling_walls_stay_refused():
@@ -99,66 +186,68 @@ def test_no_full_height_type_no_question_and_ceiling_walls_stay_refused():
 
 def test_floor_without_a_printed_slab_is_not_asked_and_says_why():
     r = dh.build_questions("p", LEVELS, [f for f in dh.slab_facts(SLABS) if f["kind"] != "roof"], dh.full_height_types(LEGEND))
-    assert any("7th floor" in n["floor"] for n in r["not_asked"]) or any("7th" in n["floor"] for n in r["not_asked"])
+    assert any("7th" in n["floor"] for n in r["not_asked"])
 
 
 def test_nothing_is_picked_by_default_and_a_typed_height_is_refused():
-    q = dh.build_questions("p", LEVELS, dh.slab_facts(SLABS), dh.full_height_types(LEGEND))["questions"][1]
-    pq = dh.person_question(q, {})
+    g = dh.plan_asks("p", list(_qs().values()), {})["asks"][0]
+    pq = dh.person_question(g, {})
     assert pq["answer"] is None and pq["picked_option"] is None
     now = datetime.now(timezone.utc)
     with pytest.raises(ValueError):
-        dh.make_answer("p", "c", q, "9'-9\"", user_id="u", name="N", role="pm", now=now)
-    a = dh.make_answer("p", "c", q, "o1", user_id="u", name="Ann", role="pm", now=now)
-    assert a["picked_text"] == "9'-8\"" and a["answered_by_name"] == "Ann" and a["answered_by_role"] == "Project Manager"
-    assert dh.applied(q, {q["id"]: a}) is a
-    assert dh.applied(dict(q, input_hash="other"), {q["id"]: a}) is None      # the drawings changed: not applied
-    ns = dh.make_answer("p", "c", q, dh.NOT_SURE, user_id="u", name="Ann", role="pm", now=now)
-    assert dh.applied(q, {q["id"]: ns}) is None
+        dh.make_answer("p", "c", g, "9'-9\"", user_id="u", name="N", role="pm", now=now)
+    ns = dh.make_answer("p", "c", g, dh.NOT_SURE, user_id="u", name="Ann", role="pm", now=now)
+    assert dh.applied(_qs()["1st floor"], {ns["_id"]: ns}) is None
 
 
-def _pick(floor="2nd floor"):
+def test_square_feet_for_a_settled_floor_carry_the_arithmetic_and_both_sheets():
+    qs = list(_qs().values())
     types = dh.full_height_types(LEGEND)
-    qs = dh.build_questions("p", LEVELS, dh.slab_facts(SLABS), types)["questions"]
-    q = next(x for x in qs if x["floor"] == floor)
-    a = dh.make_answer("p", "c", q, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 18, tzinfo=timezone.utc))
-    return types, qs, {q["id"]: a}
-
-
-def test_square_feet_only_after_a_pick_with_the_arithmetic_and_the_label():
-    types, qs, answers = _pick()
     w = {"item": "Wall type P1A", "wall_type": "P1A", "level": "SECOND FLOOR PLAN", "track": "t", "sheet": "A-102",
          "gross_lf": 100.0, "net_lf": 90.0}
-    assert dh.wall_square_feet([w], qs, {}, types) == []                     # never before an answer
-    got = {g["basis"]: g for g in dh.wall_square_feet([w], qs, answers, types)}
+    got = {g["basis"]: g for g in dh.wall_square_feet([w], qs, {}, types)}          # no answer needed: the structural plan settled it
     h = 9 + 8 / 12
     assert got["Framing wall area (full height)"]["qty"] == round(100 * h, 2)
     board = got["Sheetrock board (full height, as the assembly prints it)"]
-    assert board["qty"] == round(90 * h * (2 + 2), 2)                        # ONE number: 2 layers side 1 + 2 layers side 2
-    assert "x (2 layer(s) side 1 + 2 layer(s) side 2)" in board["arithmetic"] and "= 3,480.00 SF" in board["arithmetic"]
-    assert len(got) == 2                                                       # framing + one sheetrock line, no pair
-    assert "height picked by Ann, Project Manager, Dec 18, 2026, from the drawings' options" in got["Framing wall area (full height)"]["note"]
-    other = dict(w, level="FIRST FLOOR PLAN")
-    assert dh.wall_square_feet([other], qs, answers, types) == []            # another floor has no pick
-    unmeasured = dh.wall_square_feet([dict(w, gross_lf=None, net_lf=None)], qs, answers, types)
+    assert board["qty"] == round(90 * h * 4, 2) and "= 3,480.00 SF" in board["arithmetic"]
+    note = got["Framing wall area (full height)"]["note"]
+    assert "A-302.00" in note and "S-202.00" in note and "worked out from the drawings" in note and "picked by" not in note
+    assert dh.wall_square_feet([dict(w, level="FIRST FLOOR PLAN")], qs, {}, types) == []     # asked, never answered
+    unmeasured = dh.wall_square_feet([dict(w, gross_lf=None, net_lf=None)], qs, {}, types)
     assert all(g["qty"] is None and g["state"] == dh.WAITING for g in unmeasured)
+    # a floor in conflict makes no square feet at all
+    a = _pick_doc(qs[1], 115.5)
+    assert dh.wall_square_feet([w], qs, {a["_id"]: a}, types) == []
 
 
-def test_takeoff_lines_carry_a_pick_and_everything_else_stays_refused():
-    types, qs, answers = _pick()
-    deck = {"questions": qs, "answers": answers, "types": types}
+def test_square_feet_after_a_pick_still_say_who_picked():
+    qs = list(_qs().values())
+    types = dh.full_height_types(LEGEND)
+    first = _qs()["1st floor"]
+    a = dh.make_answer("p", "c", dh.plan_asks("p", qs, {})["asks"][0], "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 18, tzinfo=timezone.utc))
+    w = {"item": "Wall type P1A", "wall_type": "P1A", "level": "FIRST FLOOR PLAN", "track": "t", "sheet": "A-102", "gross_lf": 100.0, "net_lf": 90.0}
+    got = dh.wall_square_feet([w], qs, {a["_id"]: a}, types)
+    assert all("height picked by Ann, Project Manager, Dec 18, 2026, from the drawings' options" in g["note"] for g in got)
+    assert first["level_token"] == "FLOOR_1"
+
+
+def test_takeoff_lines_carry_the_settled_height_and_everything_else_stays_refused():
+    qs = list(_qs().values())
+    types = dh.full_height_types(LEGEND)
+    deck = {"questions": qs, "answers": {}, "types": types}
     a = {"gross": 100.0, "net": 90.0, "n": 1, "file": "AR.pdf", "page": 3}
     k = ("the filed set", "filed", "A-102", "SECOND FLOOR PLAN", "P1A")
     lines, refused = [], []
     T._square_feet({k: a}, lines, refused, None, (), {}, deck)
     assert sorted(l.basis for l in lines) == ["Framing wall area (full height)",
                                               "Sheetrock board (full height, as the assembly prints it)"] and all(l.unit == "SF" for l in lines)
-    assert not refused
+    assert all("worked out from the drawings (floor to floor less the structural slab)" in l.method for l in lines) and not refused
     lines, refused = [], []
     T._square_feet({k: a}, lines, refused, None, (), {}, None)               # no deck input: as before
     assert not lines and {r.reason for r in refused} == {T.SF_REFUSED}
+    k1 = (k[0], k[1], k[2], "FIRST FLOOR PLAN", "P1A")                         # asked, not answered: refused
     lines, refused = [], []
-    T._square_feet({k: dict(a)}, lines, refused, None, (), {}, {"questions": qs, "answers": {}, "types": types})
+    T._square_feet({k1: dict(a)}, lines, refused, None, (), {}, deck)
     assert not lines and len(refused) == 2
     k2 = (k[0], k[1], k[2], k[3], "P9")                                      # a wall type the legend does not run to the deck
     lines, refused = [], []
@@ -166,7 +255,7 @@ def test_takeoff_lines_carry_a_pick_and_everything_else_stays_refused():
     assert not lines and len(refused) == 2
 
 
-def test_the_walls_headline_says_how_many_floors_have_a_picked_height():
+def test_the_walls_headline_says_how_many_floors_have_a_known_height():
     from lib import plan_takeoff_plain as PL
     nc = [PL.NotChecked("filed", "Walls", "Wall square feet: the wall height comes from the ceiling height", 3, "gap")]
     p = PL.Plain([], nc, None)
@@ -174,3 +263,37 @@ def test_the_walls_headline_says_how_many_floors_have_a_picked_height():
     assert walls(None) == PL.tallies(p)[0]["text"] and "heights picked" not in walls(None)    # nothing asked: unchanged
     assert walls({"picked": 0, "floors": 9}).endswith("; heights picked for 0 of 9 floors.")
     assert walls({"picked": 1, "floors": 1}).endswith("; heights picked for 1 of 1 floor.")
+    assert walls({"picked": 2, "settled": 3, "waiting": 1, "floors": 6}).endswith(
+        "; heights known for 5 of 6 floors (3 from the structural plans, 2 picked); 1 still need an answer.")
+
+
+# ── the contradiction: the structural slab against the architect's, grouped ──
+
+def test_the_slab_contradiction_is_one_item_per_difference_not_one_per_floor():
+    from lib import plan_disagree as D
+    rows = SLABS + [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-203.00", "4TH FLOOR FRAMING PLAN", page="s203"),
+                    rec('SLAB THICKNESS AT FLOOR, U.O.N.: 10"', "S-205.00", "ROOF FRAMING PLAN", page="s205", tier="vision_read"),
+                    rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB | UL DESIGN: UL DESIGN #D502 | FIRE RATING: 4 HR RATED',
+                        "A-401.00", rt="schedule", tier="schedule_cell", page="a401")]
+    facts = dh.slab_facts(rows)
+    lv = dict(LEVELS, intervals=LEVELS["intervals"] + [IV("3RD FLOOR", "4TH FLOOR", 124, "FLOOR_3", "FLOOR_4")])
+    items = D.slab_findings(lv, facts)
+    assert len(items) == 2                                   # floors 3 and 4 together; the roof apart
+    fl, roof = items
+    assert fl["kind"] == D.KIND_SLAB and fl["sentence"].startswith('Slab thickness: the structural plans say 8" on floors 3 and 4 (S-202.00 and S-203.00).')
+    assert 'The architect\'s floor assembly says 8.5" on A-401.00.' in fl["sentence"] and 'The app uses the structural 8".' in fl["sentence"]
+    assert "Ask the engineer or architect to correct one of them." in fl["sentence"]
+    assert 'A fact to check: the architect\'s 4 hour fire-rated floor assembly (UL design D502) is described with the 8.5" slab.' in fl["sentence"]
+    assert "should" not in fl["sentence"] and "pass" not in fl["sentence"]       # a fact, not an opinion
+    assert 'the structural plans say 10" on the roof' in roof["sentence"] and "read from the picture of the sheet, not its text" in roof["sentence"]
+    assert "does not use the structural 10\" by itself" in roof["sentence"] and "a person is asked" in roof["sentence"]
+    assert [p["sheet"] for p in fl["places"]] == ["S-202.00", "S-203.00", "A-401.00"] and fl["places"][-1]["role"] == "flagged"
+    assert fl["key"] != roof["key"]
+
+
+def test_no_contradiction_where_the_sheets_agree_or_only_one_prints_a_figure():
+    from lib import plan_disagree as D
+    agree = [r for r in SLABS if "8.5" not in r["quote"]] + [rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 8" IN-CAST MONOLITHIC SLAB', rt="schedule", tier="schedule_cell", page="a401")]
+    assert D.slab_findings(LEVELS, dh.slab_facts(agree)) == []
+    assert D.slab_findings(LEVELS, dh.slab_facts([r for r in SLABS if r["sheet_number"] != "S-202.00"])) == []   # no structural figure: nothing to contradict
+    assert D.slab_findings(None, dh.slab_facts(SLABS)) == []

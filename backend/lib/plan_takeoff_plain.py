@@ -850,7 +850,14 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
                 line += f". Left out: {left}"
             if tname == TRADE_NAME["Walls"] and heights and heights.get("floors"):
                 # lib.plan_deck_height: the full-height wall heights a person picked from the drawings' options
-                line += f"; heights picked for {heights.get('picked', 0)} of {_plural(heights['floors'], 'floor', 'floors')}"
+                n_set, n_wait = heights.get("settled", 0), heights.get("waiting", 0)
+                if n_set or n_wait:
+                    # the structural plans settle the slab on some floors; others are picked by a person or still wait for one
+                    line += (f"; heights known for {heights.get('picked', 0) + n_set} of {_plural(heights['floors'], 'floor', 'floors')}"
+                             f" ({n_set} from the structural plans, {heights.get('picked', 0)} picked)"
+                             + (f"; {n_wait} still need an answer" if n_wait else ""))
+                else:
+                    line += f"; heights picked for {heights.get('picked', 0)} of {_plural(heights['floors'], 'floor', 'floors')}"
             out.append({"trade": tname, "set": k, "text": pre + line + ".", "counted": len(exact), "of": total,
                         "unit": "types", "at_least": len(least)})
         t = area_totals(p, k)

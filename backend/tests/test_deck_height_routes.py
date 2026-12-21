@@ -20,6 +20,7 @@ import sys
 import unittest
 from fractions import Fraction
 from pathlib import Path
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 BACKEND = Path(__file__).resolve().parent.parent
@@ -59,8 +60,18 @@ def _db():
 
 
 def _built(slabs):
+    from lib import plan_disagree
     types = dh.full_height_types(U.LEGEND)
-    return dh.build_questions(str(PROJ), U.LEVELS, dh.slab_facts(slabs), types), types
+    facts = dh.slab_facts(slabs)
+    built = dh.build_questions(str(PROJ), U.LEVELS, facts, types)
+    built["contradictions"] = plan_disagree.slab_findings(U.LEVELS, facts)
+    return built, types
+
+
+def _ask_id(slabs=U.SLABS):
+    """The id of the one question the drawings leave open (floors that offer the same heights are ONE question)."""
+    built, _types = _built(slabs)
+    return dh.plan_asks(str(PROJ), built["questions"], {})["asks"][0]["id"]
 
 
 class Harness:
@@ -111,19 +122,23 @@ class WhoMayAsk(unittest.TestCase):
             h = Harness()
             r = run(h.send(who, "GET", "deck-height-questions"))
             self.assertEqual(r.status_code, 200, (who, r.text[:200]))
-            qs = r.json()["questions"]
-            self.assertEqual([q["floor"] for q in qs], ["1st floor", "2nd floor", "7th floor"])
+            body = r.json()
+            qs = body["questions"]
+            # the 2nd floor is settled by the structural plan (nobody is asked); the 1st and 7th offer the same heights: ONE question
+            self.assertEqual([q["floor"] for q in qs], ["floors 1 and 7"])
+            self.assertEqual([s["floor"] for s in body["settled"]], ["2nd floor"])
+            self.assertIn("worked out from the drawings", body["settled"][0]["how"])
             self.assertTrue(all(q["answer"] is None for q in qs))                        # nothing picked by default
-            a = run(h.send(who, "POST", f"deck-height-questions/{qs[1]['id']}/answer", json={"choice": "o1"}))
+            a = run(h.send(who, "POST", f"deck-height-questions/{qs[0]['id']}/answer", json={"choice": "o1"}))
             self.assertEqual(a.status_code, 200, (who, a.text[:200]))
-            self.assertEqual(a.json()["picked"], "9'-8\"")
+            self.assertEqual(a.json()["picked"], "9'-7 1/2\"")
             self.assertIn("height picked by", a.json()["provenance"])
             doc = h.db[dh.COLLECTION].docs[0]
-            self.assertEqual((doc["answered_by_name"], doc["picked_inches"]), (who.title(), 116.0))
+            self.assertEqual((doc["answered_by_name"], doc["picked_inches"], doc["floor_keys"]), (who.title(), 115.5, ["FLOOR_1", "FLOOR_7"]))
         for who in ("superintendent", "cp"):
             h = Harness()
             self.assertEqual(run(h.send(who, "GET", "deck-height-questions")).status_code, 403, who)
-            qid = _built(U.SLABS)[0]["questions"][1]["id"]
+            qid = _ask_id()
             r = run(h.send(who, "POST", f"deck-height-questions/{qid}/answer", json={"choice": "o1"}))
             self.assertEqual(r.status_code, 403, who)
             self.assertEqual(h.db[dh.COLLECTION].docs, [])                               # nothing stored
@@ -131,12 +146,20 @@ class WhoMayAsk(unittest.TestCase):
 
     def test_an_answer_outside_the_offered_options_is_422_and_stores_nothing(self):
         h = Harness()
-        qid = run(h.send("admin", "GET", "deck-height-questions")).json()["questions"][1]["id"]
+        qid = run(h.send("admin", "GET", "deck-height-questions")).json()["questions"][0]["id"]
         for bad in ("9'-9\"", "o9", "116", ""):
             r = run(h.send("admin", "POST", f"deck-height-questions/{qid}/answer", json={"choice": bad}))
             self.assertEqual(r.status_code, 422, (bad, r.text[:150]))
         self.assertEqual(h.db[dh.COLLECTION].docs, [])
         self.assertEqual(run(h.send("admin", "POST", f"deck-height-questions/nope/answer", json={"choice": "o1"})).status_code, 409)
+
+    def test_a_floor_the_structural_plan_settles_cannot_be_answered(self):
+        h = Harness()
+        built, _t = _built(U.SLABS)
+        settled_id = next(q["id"] for q in built["questions"] if q["state"] == "settled")
+        r = run(h.send("admin", "POST", f"deck-height-questions/{settled_id}/answer", json={"choice": "o1"}))
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(h.db[dh.COLLECTION].docs, [])
 
 
 class WhenTheDrawingsChange(unittest.TestCase):
@@ -144,19 +167,18 @@ class WhenTheDrawingsChange(unittest.TestCase):
     def test_a_changed_drawing_keeps_the_answer_but_no_longer_applies_it_and_asks_again(self):
         h = Harness()
         qs = run(h.send("admin", "GET", "deck-height-questions")).json()["questions"]
-        run(h.send("admin", "POST", f"deck-height-questions/{qs[1]['id']}/answer", json={"choice": "o1"}))
+        run(h.send("admin", "POST", f"deck-height-questions/{qs[0]['id']}/answer", json={"choice": "o1"}))
         again = run(h.again("admin", "GET", "deck-height-questions")).json()["questions"]
-        self.assertEqual(again[1]["answer"], "yes")
-        self.assertEqual(again[1]["picked_option"], "o1")
-        # the drawings change: the 3rd floor plan now prints 9" - and the plan_records of the project change with it
-        h.slabs = [dict(r, quote=r["quote"].replace('8"', '9"')) if r["sheet_number"] == "S-202.00" else r for r in U.SLABS]
+        self.assertEqual([q["answer"] for q in again], ["yes", "yes"])                    # floors 1 and 7, answered by the one answer
+        # the drawings change: the architect's slab now prints 9" - and the plan_records of the project change with it
+        h.slabs = [dict(r, quote=r["quote"].replace('8.5"', '9"')) if r["record_type"] == "schedule" else r for r in U.SLABS]
         h.db["plan_records"].docs.append({"_id": ObjectId(), "project_id": str(PROJ), "quote": "y", "created_at": "2026-12-18"})
         after = run(h.again("admin", "GET", "deck-height-questions")).json()["questions"]
-        self.assertEqual(after[1]["answer"], None)                                       # asked again
-        self.assertNotEqual(after[1]["id"], again[1]["id"])
+        self.assertEqual([q["answer"] for q in after], [None])                            # asked again, once
+        self.assertNotEqual(after[0]["id"], qs[0]["id"])
         self.assertEqual(len(h.db[dh.COLLECTION].docs), 1)                                # the old answer is kept
-        self.assertEqual(h.db[dh.COLLECTION].docs[0]["picked_inches"], 116.0)
-        self.assertEqual(run(h.again("admin", "POST", f"deck-height-questions/{again[1]['id']}/answer", json={"choice": "o1"})).status_code, 409)
+        self.assertEqual(h.db[dh.COLLECTION].docs[0]["picked_inches"], 115.5)
+        self.assertEqual(run(h.again("admin", "POST", f"deck-height-questions/{qs[0]['id']}/answer", json={"choice": "o1"})).status_code, 409)
 
     def test_the_questions_are_read_once_per_drawings_fingerprint(self):
         h = Harness()
@@ -167,21 +189,60 @@ class WhenTheDrawingsChange(unittest.TestCase):
         run(h.again("admin", "GET", "deck-height-questions"))
         self.assertEqual(h.builds, 2)
 
-    def test_the_same_as_button_appears_for_identical_options_and_is_stored_as_this_floors_answer(self):
+
+class AStoredPickThatTheStructuralPlanContradicts(unittest.TestCase):
+
+    def _stored(self, h, inches):
+        h.db[dh.COLLECTION].docs.append({"_id": "old-1", "project_id": str(PROJ), "answer": dh.PICK, "picked_inches": inches,
+                                         "picked_text": "9'-7 1/2\"", "level_token": "FLOOR_2", "level": "2ND FLOOR", "floor": "2nd floor",
+                                         "input_hash": "older", "answered_by_name": "Roy", "answered_by_role": "Admin",
+                                         "answered_at": datetime(2026, 12, 20, tzinfo=timezone.utc)})
+
+    def test_both_are_shown_nothing_is_applied_and_the_stored_pick_is_untouched(self):
         h = Harness()
-        h.slabs = [r for r in U.SLABS if r["sheet_number"] != "S-202.00"]               # every floor offers the same heights
-        qs = run(h.send("admin", "GET", "deck-height-questions")).json()["questions"]
-        self.assertTrue(all(q["same_as"] is None for q in qs))                           # nothing answered yet
-        run(h.again("admin", "POST", f"deck-height-questions/{qs[0]['id']}/answer", json={"choice": "o1"}))
-        qs = run(h.again("admin", "GET", "deck-height-questions")).json()["questions"]
-        sa = qs[1]["same_as"]
-        self.assertIsNotNone(sa)
-        self.assertEqual(sa["label"], "Same as the 1st floor (9'-7 1/2\")")
-        r = run(h.again("pm_full", "POST", f"deck-height-questions/{qs[1]['id']}/answer",
-                        json={"choice": sa["option_id"], "same_as": sa["floor"]}))
-        self.assertEqual(r.status_code, 200)
-        mine = [d for d in h.db[dh.COLLECTION].docs if d["_id"] == qs[1]["id"]][0]
-        self.assertEqual((mine["answered_by_name"], mine["same_as_floor"], mine["floor"]), ("Pm_Full", "1st floor", "2nd floor"))
+        self._stored(h, 115.5)
+        body = run(h.send("admin", "GET", "deck-height-questions")).json()
+        conflict = next(q for q in body["questions"] if q["conflict"])
+        self.assertEqual([o["label"] for o in conflict["options"]], ["9'-8\"", "9'-7 1/2\""])
+        self.assertIn("neither height is used", conflict["where"])
+        self.assertEqual(body["settled"], [])                                               # the 2nd floor is NOT shown as settled
+        self.assertEqual(h.db[dh.COLLECTION].docs[0]["picked_inches"], 115.5)
+        r = run(h.again("admin", "POST", f"deck-height-questions/{conflict['id']}/answer", json={"choice": "o1"}))
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertEqual(len(h.db[dh.COLLECTION].docs), 2)                                  # the old pick is kept beside the new answer
+        after = run(h.again("admin", "GET", "deck-height-questions")).json()
+        self.assertEqual([s["floor"] for s in after["settled"]], ["2nd floor"])
+        self.assertFalse(any(q["conflict"] for q in after["questions"]))
+
+    def test_a_pick_equal_to_the_structural_plan_is_kept_and_nothing_is_asked(self):
+        h = Harness()
+        self._stored(h, 116.0)
+        body = run(h.send("admin", "GET", "deck-height-questions")).json()
+        self.assertEqual([s["floor"] for s in body["settled"]], ["2nd floor"])
+        self.assertIn("stays on record", body["settled"][0]["how"])
+        self.assertFalse(any(q["conflict"] for q in body["questions"]))
+        self.assertEqual(h.db[dh.COLLECTION].docs[0]["picked_inches"], 116.0)
+
+
+class TheContradictionIsListedWithItsPlaces(unittest.TestCase):
+
+    def test_the_slab_difference_is_one_finding_with_places(self):
+        h = Harness()
+        with patch.object(server, "_spot_health_docs", lambda pid: _async([])):
+            r = run(h.send("admin", "GET", "drawing-disagreements"))
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        body = r.json()
+        self.assertEqual(body["state"], "found")
+        self.assertEqual(body["count"], 1)
+        f = body["findings"][0]
+        self.assertEqual(f["kind"], "drawings_disagree_slab")
+        self.assertIn('the structural plans say 8" on floor 3', f["sentence"])
+        self.assertIn("8.5", f["sentence"])
+        self.assertEqual([p["sheet"] for p in f["places"]][0], "S-202.00")
+
+
+async def _async(v):
+    return v
 
 
 if __name__ == "__main__":

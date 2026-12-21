@@ -88524,9 +88524,11 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
     failed = any(d.get("kind") == pd.KIND_UNREAD for d in docs)
     order = {k: i for i, k in enumerate(pd.FINDING_KINDS)}
     found.sort(key=lambda d: (order.get(d.get("kind"), 9), str(d.get("sheet")), str(d.get("subject"))))
-    if not docs:
+    slab = await _slab_contradictions(str(project_id))     # computed from the stored text rows, not stored
+    found = slab + found
+    if not docs and not slab:
         state = "not_read"
-    elif failed:
+    elif failed and not slab:
         state = "unread"
     elif found:
         state = "found"
@@ -88546,6 +88548,41 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
                          for d in found]}
 
 
+async def _slab_contradictions(pid: str) -> List[dict]:
+    """The slab thickness the structural plans print against the architect's (lib.plan_disagree.slab_findings), as findings.
+    Read only; its own failure leaves the stored findings as they were."""
+    try:
+        inp = await _deck_inputs(pid)
+        return list(inp["built"].get("contradictions") or [])
+    except Exception:
+        logger.exception("slab contradictions failed for %s", pid)
+        return []
+
+
+async def _slab_place_crop(pid: str, place: dict) -> dict:
+    """The picture of one place of a slab contradiction: the sheet cut round the printed words, boxed (as the deck-height crops)."""
+    from lib import plan_deck_height as dh
+    from lib.plan_page import open_page as _open_page
+    _items, _page_of, files = await _spot_current_items(pid)
+    try:
+        path = await _spot_pdf(files, place["file_id"], place.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+
+    def _render():
+        pg = _open_page(path, int(place["page_number"]))
+        try:
+            return dh.render_crop_info(pg, place.get("needle") or place.get("printed") or "", False, place.get("context") or [])
+        finally:
+            pg.close()
+    png, boxed = await asyncio.to_thread(_render)
+    from PIL import Image as _Image
+    import io as _io
+    w, h = _Image.open(_io.BytesIO(png)).size
+    return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+            "width": w, "height": h, "sheet": place.get("sheet"), "printed": place.get("printed"), "boxed": boxed}
+
+
 @api_router.get("/projects/{project_id}/drawing-disagreements/{key}/{n}/crop",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def drawing_disagreement_crop(project_id: str, key: str, n: int,
@@ -88555,6 +88592,9 @@ async def drawing_disagreement_crop(project_id: str, key: str, n: int,
     from lib import plan_disagree as pd
     from lib.plan_page import open_page
     pid = str(project_id)
+    slab = next((d for d in await _slab_contradictions(pid) if d.get("key") == key), None)
+    if slab is not None and 0 <= n < len(slab.get("places") or []):
+        return await _slab_place_crop(pid, slab["places"][n])
     doc = next((d for d in await _spot_health_docs(pid)
                 if d.get("key") == key and d.get("kind") in pd.FINDING_KINDS), None)
     places = (doc or {}).get("places") or []
@@ -88680,7 +88720,7 @@ async def _deck_build(pid: str):
     page_ids = await _current_record_page_ids(pid, retrieval=True)
     rows: List[dict] = []
     if page_ids:
-        rx = r"SLAB\s+THICKNE|UNDERSIDE\s+OF|FLOOR\s+TYPE|\bSL-?\d\b"
+        rx = r"SLAB\s+THICKNE|UNDERSIDE\s+OF|FLOOR\s+TYPE|\bSL-?\d\b|\d\s*[\"\u201d]\s*THK"
         hit = await db[PLAN_RECORDS].find(
             {"project_id": pid, "page_id": {"$in": page_ids}, "quote": {"$regex": rx, "$options": "i"}},
             {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
@@ -88702,7 +88742,15 @@ async def _deck_build(pid: str):
         logger.exception("deck height: level read failed for %s", pid)
     types = dh.full_height_types(rows)
     facts = dh.slab_facts(rows)
-    return dh.build_questions(pid, levels, facts, types), types, facts
+    built = dh.build_questions(pid, levels, facts, types)
+    try:
+        # the slab the structural plans print against the architect's (lib.plan_disagree.slab_findings): computed, never stored
+        from lib import plan_disagree as _pdis
+        built["contradictions"] = _pdis.slab_findings(levels, facts)
+    except Exception:
+        logger.exception("slab contradictions failed for %s", pid)
+        built["contradictions"] = []
+    return built, types, facts
 
 
 @api_router.get("/projects/{project_id}/deck-height-questions",
@@ -88713,17 +88761,26 @@ async def list_deck_height_questions(project_id: str, current_user=Depends(get_p
     `square_feet` is empty until somebody picks (lib.plan_deck_height)."""
     from lib import plan_deck_height as dh
     inp = await _deck_inputs(str(project_id))
-    qs = inp["built"]["questions"]
-    out, prev = [], None
-    for i, q in enumerate(qs, 1):
-        out.append(dh.person_question(q, inp["answers"], i, len(qs), prev))
-        a = dh.applied(q, inp["answers"])
-        if a:
-            prev = (q, a)
+    plan = dh.plan_asks(str(project_id), inp["built"]["questions"], inp["answers"])
+    shown = plan["asks"] + [q for q, _r in plan["answered"]]
+    out = [dh.person_question(q, inp["answers"], i, len(shown)) for i, q in enumerate(shown, 1)]
+    # the floors the structural plans settle: nobody is asked; each says how its height was worked out
+    settled = [{"floor": q["floor"], "height": r["answer"]["picked_text"], "how": r["answer"]["provenance"]}
+               for q, r in plan["settled"]]
     return {"state": "ready" if out else ("none" if inp["built"].get("why_none") else "done"),
-            "questions": out, "not_asked": inp["built"]["not_asked"], "why_none": inp["built"]["why_none"],
+            "questions": out, "settled": settled, "not_asked": inp["built"]["not_asked"], "why_none": inp["built"]["why_none"],
             "types": dh.type_names(inp["types"]),
             "ceiling_height_note": dh.NO_CEILING_HEIGHT}
+
+
+def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[dict]:
+    """A floor question a person may answer, or one of the questions plan_asks makes (a group of floors that offer the same
+    heights, a stored pick that differs from the structural plan), by id. A floor the structural plans settle is not asked."""
+    for q in inp["built"]["questions"]:
+        if q["id"] == question_id and q.get("state") != "settled":
+            return q
+    plan = dh.plan_asks(str(pid), inp["built"]["questions"], inp["answers"])
+    return next((a for a in plan["asks"] if a["id"] == question_id), None)
 
 
 @api_router.get("/projects/{project_id}/deck-height-questions/{question_id}/crop",
@@ -88737,7 +88794,7 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
     from lib import plan_deck_height as dh
     pid = str(project_id)
     inp = await _deck_inputs(pid)
-    q = next((x for x in inp["built"]["questions"] if x["id"] == question_id), None)
+    q = _deck_question_by_id(pid, inp, question_id, dh)
     if q is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
     if part == "slab":
@@ -88803,7 +88860,7 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
                             detail="the platform operator does not answer a project's drawing questions")
     pid = str(project_id)
     inp = await _deck_inputs(pid)
-    q = next((x for x in inp["built"]["questions"] if x["id"] == question_id), None)
+    q = _deck_question_by_id(pid, inp, question_id, dh)
     if q is None:
         raise HTTPException(status_code=409, detail="that question is no longer open")
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
@@ -88818,6 +88875,7 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
         k: v for k, v in doc.items() if k != "_id"}}, upsert=True)
     await audit_log("plan_deck_height_answered", who, "plan_deck_height", question_id,
                     {"project_id": pid, "floor": q["floor"], "answer": doc["answer"],
+                     "group": bool(q.get("group")), "against_structural_in": q.get("against_structural_in"),
                      "picked_inches": doc["picked_inches"], "input_hash": q["input_hash"]})
     return {"id": question_id, "answer": "yes" if doc["answer"] == dh.PICK else "not_sure",
             "picked": doc["picked_text"], "provenance": dh.provenance(doc) if doc["answer"] == dh.PICK else ""}
@@ -88848,7 +88906,11 @@ async def _deck_height_progress(project_id: str) -> Optional[dict]:
         logger.exception("deck height progress failed for %s", project_id)
         return None
     qs = inp["built"]["questions"]
-    return {"picked": sum(1 for q in qs if dh.applied(q, inp["answers"])), "floors": len(qs)} if qs else None
+    states = [dh.resolve(q, inp["answers"])["state"] for q in qs]
+    return {"picked": sum(1 for x in states if x in ("picked", "corroborated", "decided")),
+            "settled": sum(1 for x in states if x == "settled"),
+            "waiting": sum(1 for x in states if x in ("conflict", "ask")),
+            "floors": len(qs)} if qs else None
 
 
 # ══════════════════════════════════════════════════════════════════════════

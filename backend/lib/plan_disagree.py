@@ -713,6 +713,126 @@ def unread(error: BaseException) -> dict:
             "detail": f"the check of the drawings against themselves did not run: {type(error).__name__}"}
 
 
+# ── check 3: the slab thickness, structural plans against the architect's assemblies ─────────────
+
+#: computed from the stored text rows each time (lib.plan_deck_height facts), never stored: the list route adds these to
+#: what the last reading stored
+KIND_SLAB = "drawings_disagree_slab"
+
+
+def _slab_level_words(tokens: Sequence[str], names: Dict[str, str]) -> str:
+    """"floors 3 and 4", "floors 2 to 7", "the roof", "the bulkhead roof"."""
+    nums = sorted(int(t[6:]) for t in tokens if re.fullmatch(r"FLOOR_\d+", t))
+    rest = [names.get(t) or t.title() for t in tokens if not re.fullmatch(r"FLOOR_\d+", t)]
+    parts = []
+    if nums:
+        runs: List[List[int]] = []
+        for n in nums:
+            if runs and n == runs[-1][-1] + 1:
+                runs[-1].append(n)
+            else:
+                runs.append([n])
+        txt = [f"{r[0]} to {r[-1]}" if len(r) >= 3 else " and ".join(str(x) for x in r) if len(r) == 2 else str(r[0]) for r in runs]
+        parts.append(("floor " if len(nums) == 1 else "floors ") + (txt[0] if len(txt) == 1 else ", ".join(txt[:-1]) + " and " + txt[-1]))
+    parts += ["the " + r.lower() for r in rest]
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _fraction_text(x: float) -> str:
+    from fractions import Fraction
+    f = Fraction(x).limit_denominator(16)
+    return str(int(f)) if f.denominator == 1 else f"{float(f):g}"
+
+
+def _slab_place(f: dict, role: str) -> dict:
+    printed = re.sub(r"\s+", " ", str(f.get("needle") or f.get("quote") or "")).strip()[:90]
+    return {"sheet": f.get("sheet"), "file_id": str(f.get("file_id")), "file_hash": f.get("file_hash"),
+            "page_number": f.get("page_number"), "box": None, "printed": printed, "role": role,
+            "needle": f.get("needle") or "", "context": f.get("context") or [],
+            "what": f"On {f.get('sheet')} it says: {printed}"
+                    + ("" if str(f.get("tier") or "") not in ("vision_read", "vision", "ocr_grid_cell", "ocr_freeform", "ocr")
+                       else " (read from the picture of the sheet)")}
+
+
+def slab_findings(levels: Optional[dict], facts: Sequence[dict]) -> List[dict]:
+    """Where the STRUCTURAL plans print one slab thickness and the ARCHITECT's assemblies print another, grouped: one item
+    per real difference (structural figure, architect figures), listing every floor it holds on - never one per floor. Also
+    where two structural sheets name the same level with different thicknesses. Pure: the facts are
+    lib.plan_deck_height.slab_facts and the levels its derive_levels / levels_from_record. The sentence says which figure
+    the app uses (lib.plan_deck_height: the structural one, once it is proven from the sheet's own text), and, as a fact to
+    check and never as an opinion, what fire rating the architect's assembly prints with its slab."""
+    from lib import plan_deck_height as dh
+    if not levels or not levels.get("intervals"):
+        return []
+    groups: Dict[tuple, dict] = {}
+    names: Dict[str, str] = {}
+    for iv in levels["intervals"]:
+        if str(iv.get("from") or "").upper() in dh.f2f.NOT_A_STOREY:
+            continue
+        tok = str(iv.get("to_token") or iv.get("to") or "")
+        names[tok] = "bulkhead roof" if dh._above_kind(iv) == "bulkhead" else ("roof" if dh._above_kind(iv) == "roof" else str(iv.get("to") or tok))
+        kind = dh._above_kind(iv)
+        sv, arch = dh.structural_view(iv, facts), dh.architect_view(iv, facts)
+        for x in sv:
+            diff = [a for a in arch if abs(a["slab_in"] - x["slab_in"]) > 1e-6]
+            if diff:
+                k = ("arch", kind, x["slab_in"], tuple(a["slab_in"] for a in diff))
+                g = groups.setdefault(k, {"tokens": [], "x": x, "diff": diff, "agree": [], "kind": kind})
+                g["tokens"].append(tok)
+                g["agree"] += [a for a in arch if a not in diff and a not in g["agree"]]
+                # every floor of the group brings its own structural sheet (S-202 for one, S-203 for the next)
+                g["x"] = dict(g["x"], sheets=list(dict.fromkeys(g["x"]["sheets"] + x["sheets"])),
+                              facts=g["x"]["facts"] + [f for f in x["facts"] if f not in g["x"]["facts"]],
+                              others=g["x"]["others"] + [o for o in x["others"] if o not in g["x"]["others"]])
+                g["diff"] = [dict(d0, sheets=list(dict.fromkeys(d0["sheets"] + a0["sheets"])),
+                                  facts=d0["facts"] + [f for f in a0["facts"] if f not in d0["facts"]])
+                             for d0 in g["diff"] for a0 in diff if abs(a0["slab_in"] - d0["slab_in"]) < 1e-6]
+        if len(sv) > 1:
+            k = ("struct", kind, tuple(x["slab_in"] for x in sv))
+            g = groups.setdefault(k, {"tokens": [], "sv": sv, "kind": kind})
+            g["tokens"].append(tok)
+    items: List[dict] = []
+    for k, g in groups.items():
+        tokens = list(dict.fromkeys(g["tokens"]))
+        where = _slab_level_words(tokens, names)
+        what = {"floor": "floor assembly", "roof": "roof assembly", "bulkhead": "bulkhead roof assembly"}.get(g["kind"], "assembly")
+        if k[0] == "struct":
+            sv = g["sv"]
+            vals = " and ".join(f'{_fraction_text(x["slab_in"])}" ({sheets_phrase(x["sheets"])})' for x in sv)
+            sentence = (f"Slab thickness: two structural sheets give different thicknesses for the slab on {where}: {vals}. "
+                        f"The app does not pick one for you. Ask the engineer to correct one of them.")
+            places = [_slab_place(f, "flagged" if i else "other") for i, x in enumerate(sv) for f in x["facts"][:1]][:MAX_PLACES]
+            subject = f"{g['kind']}:S:" + "/".join(_fraction_text(x["slab_in"]) for x in sv) + ":" + ",".join(tokens)
+            items.append(_item(KIND_SLAB, sv[0]["sheets"][0], subject, "", sentence, places))
+            continue
+        x, diff = g["x"], g["diff"]
+        S = _fraction_text(x["slab_in"])
+        pic = x["picture"] and not x["proof"]
+        s_sheets = sheets_phrase(x["sheets"]) + (", read from the picture of the sheet, not its text" if x["picture"] else "")
+        sent = [f'Slab thickness: the structural plans say {S}" on {where} ({s_sheets}).']
+        for o in x["others"]:
+            sent.append(f'{o["sheet"]} also prints {_fraction_text(o["inches"])}" for part of the slab, so {S}" is not claimed for that part.')
+        sent.append("The architect's " + what + " says " + " and ".join(
+            f'{_fraction_text(a["slab_in"])}" on {sheets_phrase(a["sheets"])}' for a in diff) + ".")
+        for a in g["agree"]:
+            sent.append(f'The architect\'s detail on {sheets_phrase(a["sheets"])} says {_fraction_text(a["slab_in"])}", the same as the structural {S}".')
+        sent.append(f'The app does not use the structural {S}" by itself, because it was read from a picture: a person is asked.'
+                    if pic else f'The app uses the structural {S}".')
+        sent.append("Ask the engineer or architect to correct one of them.")
+        for a in diff:
+            fr = a.get("fire")
+            if fr:
+                bits = (f"{fr['hours']} hour fire-rated " if fr.get("hours") else "fire-rated ")
+                sent.append(f"A fact to check: the architect's {bits}{what}" + (f" (UL design {fr['ul']})" if fr.get("ul") else "")
+                            + f' is described with the {_fraction_text(a["slab_in"])}" slab.')
+        places = ([_slab_place(f, "other") for f in x["facts"][:2]]
+                  + [_slab_place(f, "flagged") for a in diff for f in a["facts"][:1]])[:MAX_PLACES]
+        subject = f"{g['kind']}:{S}:" + "/".join(_fraction_text(a["slab_in"]) for a in diff) + ":" + ",".join(tokens)
+        items.append(_item(KIND_SLAB, x["sheets"][0], subject, "", " ".join(sent), places))
+    items.sort(key=lambda i: (i["subject"].split(":")[0] != "floor", i["subject"]))
+    return items
+
+
 # ── the picture ────────────────────────────────────────────────────────────
 
 CROP_MIN_W, CROP_MIN_H = 270.0, 187.5
