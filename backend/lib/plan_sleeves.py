@@ -555,6 +555,46 @@ def plan_scales(tracks: Sequence[Tuple[str, List[dict]]], page_ids: Iterable[str
     return out
 
 
+NOTE_PHRASE = "approximate location of"
+
+
+def sheet_facts(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any], page_ids: Iterable[str],
+                *, note_phrase: str = NOTE_PHRASE) -> Dict[str, Any]:
+    """{"dates": {page id: [dates printed on the sheet]}, "notes": [{"text", "sheet", "page_id", "track"}]} for the
+    clash report: the printed dates of the named sheets (never a claim about which date governs) and the plumbing
+    set's general note that says where pipes are only approximately drawn (the whole paragraph, read from the
+    first plumbing sheet that prints `note_phrase`). Never raises; a sheet that will not open is left out."""
+    want = {str(i) for i in page_ids}
+    dates: Dict[str, List[str]] = {}
+    notes: List[dict] = []
+    for track, pages in tracks:
+        for p in pages:
+            pid = str(p.get("page_id"))
+            is_p = str(p.get("sheet_number") or "").upper().startswith("P-")
+            need_note = is_p and not notes
+            if pid not in want and not need_note:
+                continue
+            try:
+                pg = open_page(p)
+            except Exception:
+                continue
+            try:
+                if pid in want:
+                    dates[pid] = sheet_dates(pg.words)
+                if need_note and any(note_phrase.split()[0] in str(w[0]).lower() for w in pg.words):
+                    n = read_note(pg.directed_word_boxes, note_phrase)
+                    if n:
+                        notes.append({"text": n["text"], "sheet": p.get("sheet_number"), "page_id": pid, "track": track})
+            except Exception:
+                pass
+            finally:
+                try:
+                    pg.close()
+                except Exception:
+                    pass
+    return {"dates": dates, "notes": notes}
+
+
 REDRAW_COL = re.compile(r"CON[-_ ]*COL|^S[-_ ]*COL[-_ ]*CON", re.I)
 REDRAW_WALL = re.compile(r"WALCO|SHEAR[-_ ]*WAL", re.I)
 REDRAW_SOURCE = "sleeve_sheet_redraw"
@@ -729,6 +769,57 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
 
 
 _DATE = re.compile(r"^\d{1,2}/\d{1,2}/\d{4}$")
+#: a date printed without its slashes ("9192025"): month, day, year, and nothing else
+_DATE_BARE = re.compile(r"^(1[0-2]|[1-9])(0[1-9]|[12]\d|3[01])(20\d\d)$")
+
+
+def sheet_dates(words) -> List[str]:
+    """The dates printed on a sheet, as month/day/year, each as the sheet prints it. A date the font prints
+    without its slashes is restored ONLY when digits alone read as a real date ("9192025" -> 9/19/2025). The
+    sheet is not asked which of its dates is the issue date: all are returned, sorted."""
+    out = set()
+    for w in words:
+        t = str(w[0] if isinstance(w, (tuple, list)) else w.get("text")).strip()
+        if _DATE.match(t):
+            out.add(t)
+        else:
+            m = _DATE_BARE.match(t)
+            if m:
+                out.add(f"{m.group(1)}/{m.group(2)}/{m.group(3)}")
+    return sorted(out, key=lambda d: (d.split("/")[2], int(d.split("/")[0]), int(d.split("/")[1])))
+
+
+def _revision_dates(words) -> List[str]:
+    return sheet_dates(words)
+
+
+def read_note(boxes, phrase: str) -> Optional[Dict[str, Any]]:
+    """The whole paragraph (a general note) of the text line that holds `phrase`, from the page's directed word
+    boxes: the lines in the same column, joined while the gap between neighbouring lines is under 1.6 line
+    heights. {"text", "lines", "bbox"} or None when no line holds the phrase. The paragraph's start (its
+    letter) may be a line of its own and is kept when it sits at the head of the paragraph."""
+    from lib.plan_scale import text_lines
+    L = list(text_lines(list(boxes)))
+    hit = next((x for x in L if phrase.lower() in x["text"].lower()), None)
+    if hit is None:
+        return None
+    x0 = hit["bbox"][0]
+    col = sorted((x for x in L if abs(x["bbox"][0] - x0) <= 40.0 or x is hit),
+                 key=lambda x: (x["bbox"][1] + x["bbox"][3]) / 2)
+    i = next(k for k, x in enumerate(col) if x is hit)
+    h = max(hit["bbox"][3] - hit["bbox"][1], 1.0)
+
+    def gap(a, b):
+        return b["bbox"][1] - a["bbox"][3]
+    lo = hi = i
+    while lo > 0 and gap(col[lo - 1], col[lo]) <= 1.6 * h and not re.match(r"^[A-Z]\.\s*$|^\d+\.\s", col[lo]["text"].strip()):
+        lo -= 1
+    while hi < len(col) - 1 and gap(col[hi], col[hi + 1]) <= 1.6 * h and not re.match(r"^[A-Z]\.\s|^\d+\.\s", col[hi + 1]["text"].strip()):
+        hi += 1
+    part = col[lo:hi + 1]
+    return {"text": " ".join(x["text"].strip() for x in part), "lines": [x["text"].strip() for x in part],
+            "bbox": [min(x["bbox"][0] for x in part), min(x["bbox"][1] for x in part),
+                     max(x["bbox"][2] for x in part), max(x["bbox"][3] for x in part)]}
 
 
 def _revision_dates(words) -> List[str]:
@@ -737,7 +828,7 @@ def _revision_dates(words) -> List[str]:
                    if _DATE.match(str(w[0] if isinstance(w, (tuple, list)) else w.get("text")))})
 
 
-__all__ = ["plan_scales", "read_redraw", "redraw_rows", "REDRAW_SOURCE", "EMIT_VERSION", "RECORD_SLEEVE", "RECORD_SHEET", "LEGEND_NAMES", "ROUND_SYSTEMS", "OPENING_SYSTEMS",
+__all__ = ["sheet_facts", "sheet_dates", "read_note", "plan_scales", "read_redraw", "redraw_rows", "REDRAW_SOURCE", "EMIT_VERSION", "RECORD_SLEEVE", "RECORD_SHEET", "LEGEND_NAMES", "ROUND_SYSTEMS", "OPENING_SYSTEMS",
            "read_legend", "is_sleeve_sheet", "title_of_page", "floors_of_title", "read_sheet", "page_scale",
            "ScaledPage", "a_plans_by_floor", "candidate_pages", "sleeve_rows", "sheet_row",
            "read_sleeve_sheets", "parse_opening_size", "parse_round_size", "NOT_UNIT"]

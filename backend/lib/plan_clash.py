@@ -1460,7 +1460,8 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
 
 def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
                 tol_in: float = TOL_IN, sleeves: Iterable[dict] = (), scales: Optional[Dict[str, float]] = None,
-                sleeve_sheets: Iterable[dict] = (), redraw: Iterable[dict] = ()) -> Dict[str, Any]:
+                sleeve_sheets: Iterable[dict] = (), redraw: Iterable[dict] = (),
+                facts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """THE ENTRY POINT THE ROUTE AND THE PASS USE.
 
     A project with no concrete structure row and no sleeve row goes through `_check_gated_steel`, which is exactly
@@ -1484,7 +1485,7 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
                   and (r.get("track"), _a_page_id(r)) in conc_keys]
     plumb_steel = [r for r in plumbing if not any(r is c for c in plumb_conc)]
     res = _check_gated_steel(steel, plumb_steel, pages, tol_in=tol_in)
-    cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw)
+    cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw, facts=facts)
     nc = list(res["not_checked"]) + list(cx["not_checked"])
     for sr in sleeve_sheets:
         if sr.get("status") != "read":
@@ -1593,6 +1594,11 @@ def item_view(it: dict) -> Dict[str, Any]:
             (e.get("what"), str(e.get("system")), str(e.get("size")), round(float(e.get("x", 0)) / 12.0), round(float(e.get("y", 0)) / 12.0))
             for e in it.get("entries") or []))))
         extra["floor"] = it.get("floor")
+        from lib import plan_clash_concrete as _X
+        extra["spot"] = _X.build_spot(it)
+        extra["evidence"] = it.get("evidence")
+        extra["story"] = _X.story(it)
+        extra["floors_text"] = floors_words([it.get("floor")]) if it.get("floor") else ""
     return {**extra, "id": it.get("flag_id"), "level": it.get("level"), "track": it.get("track"),
             "a": d["a"], "b": d["b"], "where": d["where"], "status": _status_of(it),
             "label": it.get("label"), "note": note, "kind": kind, "overlap_in": it.get("overlap_in"),
@@ -1685,6 +1691,10 @@ def group_same_place(items: List[dict]) -> List[dict]:
         out = [o for o in out if o is first or o not in lst[1:]]
     for it in out:
         it.pop("same_place_key", None)
+        if it.get("story"):
+            ft = it.get("floors_text") or "this floor"
+            it["story"] = [x.replace("{floors}", ft) for x in it["story"]]
+            it["story"] = [x[:1].upper() + x[1:] for x in it["story"]]
     return out
 
 

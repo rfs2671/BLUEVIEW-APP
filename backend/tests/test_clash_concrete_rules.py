@@ -216,23 +216,45 @@ class Gate(unittest.TestCase):
 
 
 class Differences(unittest.TestCase):
-    def test_riser_with_no_sleeve_is_a_difference_not_a_clash(self):
-        r = run([struct("column", box(300, 300, 20, 20))], [stack(110, 110)],
-                [sleeve(500, 500, 4)])
-        d = [i for i in r["inconsistencies"] if i["kind"] == "riser_sleeve_difference"]
-        self.assertEqual(len(d), 1)
-        self.assertIn("no sleeve near riser SS-1", d[0]["message"])
+    def _diffs(self, r):
+        return [i for i in r["inconsistencies"] if i["kind"] == "riser_sleeve_difference"]
+
+    def test_a_riser_group_with_no_sleeve_is_one_difference_item_not_a_clash(self):
+        r = run([struct("column", box(300, 300, 20, 20))], [stack(110, 110)], [sleeve(500, 500, 4)])
+        groups = [i for i in self._diffs(r) if i["difference"] == "no_sleeve"]
+        self.assertEqual(len(groups), 1)
+        self.assertIn("no sleeve at 1 drawn pipe", groups[0]["message"])
         self.assertEqual(r["flags"], [])
 
-    def test_sleeve_set_away_from_its_riser(self):
-        r = run([struct("column", box(300, 300, 20, 20))], [stack(110, 110)], [sleeve(110 + 3.0 * 1.125 * 4, 110, 4)])
-        d = [i for i in r["inconsistencies"] if i["kind"] == "riser_sleeve_difference"]
-        self.assertEqual(len(d), 1)
-        self.assertIn("set 12 in from riser", d[0]["message"])
-
-    def test_sleeve_on_its_riser_is_no_difference(self):
+    def test_a_sleeve_within_12_in_matches_and_nothing_is_listed_one_by_one(self):
         r = run([struct("column", box(300, 300, 20, 20))], [stack(110, 110)], [sleeve(111, 110, 4)])
-        self.assertEqual([i for i in r["inconsistencies"] if i["kind"] == "riser_sleeve_difference"], [])
+        self.assertEqual([i for i in self._diffs(r) if i["difference"] == "no_sleeve"], [])
+        summ = [i for i in self._diffs(r) if i["difference"] == "summary"][0]
+        self.assertEqual(summ["counts"]["matched"], 1)
+
+    def test_one_summary_line_per_floor_not_one_line_per_pipe(self):
+        rs = [stack(100 + 20 * k, 110, tag=f"S-{k}") for k in range(8)]
+        r = run([struct("column", box(900, 900, 20, 20))], rs, [sleeve(100 + 20 * k, 110, 4) for k in range(8)])
+        self.assertEqual(len(self._diffs(r)), 1)
+        self.assertEqual(self._diffs(r)[0]["counts"]["matched"], 8)
+
+    def test_a_riser_in_concrete_is_a_flag_with_both_drawings_dates_and_no_governing_claim(self):
+        s = sleeve(500, 500, 4)
+        s["revision_dates"] = ["11/13/2024"]
+        sk = stack(110, 110)
+        r = C.check_gated([struct("column", box(100, 100, 20, 20))], [sk], PAGES, sleeves=[s], scales=SCALES,
+                          facts={"dates": {"p3": ["9/19/2025"]}, "notes": [{"text": "APPROXIMATE LOCATION OF PIPING", "sheet": "P-201"}]})
+        ev = r["flags"][0]["evidence"]
+        self.assertEqual(ev["plumbing_dates"], ["9/19/2025"])
+        self.assertEqual(ev["sleeve_dates"], ["11/13/2024"])
+        self.assertTrue(ev["none_within_match"])
+        txt = C.describe(r["flags"][0])["detail"].lower()
+        self.assertIn("shows no sleeve", txt)
+        self.assertIn("9/19/2025", txt)
+        self.assertIn("11/13/2024", txt)
+        self.assertIn("does not say which one governs", txt)
+        for bad in ("overrides", "supersedes", "is wrong", "is right", "outdated", "obsolete"):
+            self.assertNotIn(bad, txt)
 
 
 class SteelUnchanged(unittest.TestCase):

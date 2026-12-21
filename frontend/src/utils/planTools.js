@@ -188,6 +188,8 @@ export function normalizeClash(body) {
       basis: String(i.pair_basis || ''),
       // CONCRETE: a pipe drawn as a symbol has no confirmed size, and a plan drawn once can stand for several floors.
       floorsText: typeof i.floors_text === 'string' ? i.floors_text : '',
+      story: Array.isArray(i.story) ? i.story.map(String).filter(Boolean) : [],
+      spot: i.spot && typeof i.spot === 'object' && Array.isArray(i.spot.wall) ? i.spot : null,
       sizeConfirmed: i.size_confirmed === false ? false : null,
       typical: Array.isArray(i.typical_floors) ? i.typical_floors.map(String) : [],
     }));

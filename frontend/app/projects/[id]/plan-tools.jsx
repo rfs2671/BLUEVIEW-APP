@@ -20,6 +20,7 @@ import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
+import ClashSpot from '../../../src/components/ClashSpot';
 import ReadingProgress from '../../../src/components/ReadingProgress';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
@@ -364,6 +365,14 @@ function ProblemRow({ item, colors }) {
       <View style={[styles.grow, styles.problemBody]}>
         <Text style={[styles.problemLine, { color: colors.text.primary }]}>{meetsLine(item)}</Text>
         <Text style={[styles.small, { color: colors.text.secondary }]}>{whereWords(item)}</Text>
+        {item.story && item.story.length ? (
+          <View style={styles.gap2}>
+            {item.story.map((t, k) => (
+              <Text key={`st${k}`} style={[styles.small, { color: colors.text.primary }]}>{t}</Text>
+            ))}
+          </View>
+        ) : null}
+        {item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null}
         <View style={styles.rowWrap}>
           <StatusPill tone={flag ? 'warn' : 'info'}>{clashStatusLabel(item.status)}</StatusPill>
           {rows.length ? (
