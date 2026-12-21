@@ -1,0 +1,222 @@
+"""The 3D model draws the building the plans were read as: every wall row, doors only where a swing is drawn.
+
+Held here (synthetic geometry only, no PDF, no database):
+  - EVERY wall row the app read is a node: unproven, window and skewed walls too, each with its own status and
+    plain words; a skewed wall is its own rotated shape, never the box round it;
+  - walls are trimmed where they overlap, nothing is added;
+  - a door is drawn only where the drawing shows a swing at a gap; a gap with no swing is an opening, never a
+    door; a gap that is neither is left alone; a leaf lying along its own gap is not a swing;
+  - a door's hinge side and swing side are the drawn ones; its height says where it came from;
+  - nothing here reads or changes a takeoff quantity (the module only READS wall rows).
+"""
+import math
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from lib import plan_model3d as M  # noqa: E402
+from tests import test_plan_model3d as T  # noqa: E402
+
+
+def _build(extra_walls=(), door_rows=(), mutate=None):
+    W, S, K, A = T.rows()
+    W = list(W) + list(extra_walls)
+    if mutate:
+        mutate(W)
+    return M.build_track("filed", wall_rows=W, structure_rows=S, stack_rows=K, area_rows=A,
+                         level_record=T.LEVELS, registrations=T.REGS, door_rows=list(door_rows))
+
+
+def _walls_of(m, level="FLOOR_2"):
+    return [e for e in m["elements"] if e["kind"] == "wall" and e["level"] == level]
+
+
+class EveryWallReadIsDrawn(unittest.TestCase):
+    def test_an_unproven_wall_is_drawn_and_says_its_length_is_not_confirmed(self):
+        extra = [T.wall(9, "FLOOR_2", (400, 300, 700, 310), status="unproven", typ=None)]
+        m = _build(extra)
+        got = [e for e in _walls_of(m) if e["status"] == "unproven"]
+        self.assertEqual(len(got), 1)
+        self.assertIn("length not confirmed", got[0]["read_text"])
+        js, _b = M.read_glb(m["glb"])
+        self.assertIn("wall_read", [x["name"] for x in js["materials"]])
+
+    def test_a_window_band_is_drawn_as_a_window(self):
+        m = _build([T.wall(8, "FLOOR_2", (400, 400, 520, 408), status="window", typ=None)])
+        got = [e for e in _walls_of(m) if e["status"] == "window"]
+        self.assertEqual(len(got), 1)
+        js, _b = M.read_glb(m["glb"])
+        self.assertIn("window", [x["name"] for x in js["materials"]])
+
+    def test_every_wall_row_is_a_node_or_a_named_refusal(self):
+        extra = [T.wall(7, "FLOOR_2", (400, 300, 700, 310), status="unproven", typ=None),
+                 T.wall(8, "FLOOR_2", (400, 400, 520, 408), status="window", typ=None)]
+        m = _build(extra)
+        c = m["rows"]["walls"]
+        self.assertEqual(c["drawn"] + c["refused"], c["rows"])
+        self.assertEqual(c["rows"], len(T.rows()[0]) + 2)
+
+    def test_a_skewed_wall_is_its_own_rotated_shape_not_its_box(self):
+        th = math.radians(5.0)
+        c, s = math.cos(th), math.sin(th)
+        base = [(0.0, 0.0), (200.0, 0.0), (200.0, 8.0), (0.0, 8.0)]
+        quad = [[500 + x * c - y * s, 500 + x * s + y * c] for x, y in base]
+        row = T.wall(6, "FLOOR_2", (500, 500, 700, 520), typ=None, status="untyped")
+        row["payload"]["quads"] = [quad]
+        m = _build([row])
+        el = [e for e in m["elements"] if e["id"].endswith(str(row["_id"]))]
+        self.assertEqual(len(el), 1)
+        js, b = M.read_glb(m["glb"])
+        n = [x for x in M.element_nodes(js) if x["extras"]["id"] == el[0]["id"]][0]
+        lo, hi = M.node_bounds(js, n)
+        # the true shape is 200 pt long and 8 pt thick: its box is wider than that in the cross direction
+        self.assertLess(hi[2] - lo[2], 20.0 / 18.0 + 0.05 + 200 * math.sin(th) / 18.0)
+        self.assertGreater(hi[2] - lo[2], 200 * math.sin(th) / 18.0 - 0.01)
+
+    def test_overlapping_walls_are_trimmed_and_nothing_is_added(self):
+        extra = [T.wall(5, "FLOOR_2", (100, 100, 1180, 118), status="unproven", typ=None),      # the same place again
+                 T.wall(4, "FLOOR_2", (1100, 100, 1300, 118), status="unproven", typ=None)]     # runs on past a corner
+        m = _build(extra)
+
+        js, _b = M.read_glb(m["glb"])
+        ids = {e["id"] for e in _walls_of(m) if not e.get("above_opening")}
+
+        def area(nodes):
+            tot = 0.0
+            for n in nodes:
+                lo, hi = M.node_bounds(js, n)
+                tot += (hi[0] - lo[0]) * (hi[2] - lo[2])
+            return tot
+        src = [T.wall(1, "FLOOR_2", (100, 100, 1180, 118)), T.wall(2, "FLOOR_2", (100, 730, 1180, 748)),
+               T.wall(3, "FLOOR_2", (100, 100, 118, 748)), *extra]
+        # nothing outside the union of what was read: the drawn area is the union, not the sum
+        union = M._union_area([tuple(r["payload"]["rect"]) for r in src]) / 18.0 ** 2
+        drawn = area([n for n in M.element_nodes(js) if n["extras"]["id"] in ids])
+        self.assertLessEqual(drawn, union + 1e-6)
+        self.assertGreater(drawn, union * 0.999)
+        self.assertTrue(any("not drawn twice" in str(x) for x in m["refused_detail"]))
+
+
+class DoorsWhereSwingsAreDrawn(unittest.TestCase):
+    PPI = 13.5 / 12.0
+
+    def _walls(self):
+        return [(0, 100, 100, 106), (140.5, 100, 240, 106)]
+
+    def _leaf(self, h, ang, length, sep=1.0):
+        ux, uy = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        nx, ny = -uy * sep / 2, ux * sep / 2
+        e = (h[0] + ux * length, h[1] + uy * length)
+        out = []
+        for sg in (1, -1):
+            a, b = (h[0] + sg * nx, h[1] + sg * ny), (e[0] + sg * nx, e[1] + sg * ny)
+            out.append({"items": [("l", a, b)], "colour": (0, 0, 0), "width": 0.43, "filled": False,
+                        "rect": (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))})
+        return out
+
+    def _line(self, a, b):
+        return {"items": [("l", a, b)], "colour": (0, 0, 0), "width": 0.5, "filled": False,
+                "rect": (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))}
+
+    def test_a_drawn_swing_at_a_gap_is_a_door_with_the_drawn_hinge_and_side(self):
+        from lib import plan_doors as PD
+        r = PD.find_doors(self._leaf((100, 103), 60, 40.5), self._walls(), self.PPI)
+        self.assertEqual(len(r["doors"]), 1)
+        d = r["doors"][0]
+        self.assertEqual(d["hinge"], "a0")                  # hinged on the low end: where the leaf starts
+        self.assertEqual(d["swing_side"], 1)                # swings toward larger y: where the leaf points
+        self.assertAlmostEqual(d["width_in"], 36.0, delta=0.5)
+        self.assertEqual(r["openings"], [])
+
+    def test_the_other_hinge_and_the_other_side_are_read_as_drawn(self):
+        from lib import plan_doors as PD
+        r = PD.find_doors(self._leaf((140.5, 103), 120, 40.5), self._walls(), self.PPI)
+        self.assertEqual(len(r["doors"]), 1)
+        self.assertEqual(r["doors"][0]["hinge"], "a1")
+        r = PD.find_doors(self._leaf((100, 103), -60, 40.5), self._walls(), self.PPI)
+        self.assertEqual(r["doors"][0]["swing_side"], -1)
+
+    def test_a_gap_with_no_swing_is_an_opening_never_a_door(self):
+        from lib import plan_doors as PD
+        caps = [self._line((100, 100), (100, 106)), self._line((140.5, 100), (140.5, 106))]
+        r = PD.find_doors(caps, self._walls(), self.PPI)
+        self.assertEqual(r["doors"], [])
+        self.assertEqual(len(r["openings"]), 1)
+        self.assertEqual(r["openings"][0]["kind"], "opening")
+
+    def test_a_gap_with_a_swing_this_reader_cannot_place_is_not_an_opening_either(self):
+        from lib import plan_doors as PD
+        caps = [self._line((100, 100), (100, 106)), self._line((140.5, 100), (140.5, 106))]
+        arc = {"items": [("c", (140.5, 103 + 40.5), (125, 103 + 45), (110, 103 + 30), (100, 103 + 0.0))],
+               "colour": (0, 0, 0), "width": 0.3, "filled": False, "rect": (100, 103, 140.5, 144.0)}
+        leaf = self._line((100, 106), (100, 146))             # a leaf drawn square to the wall, from an end
+        for extra in (arc, leaf):
+            r = PD.find_doors(caps + [extra], self._walls(), self.PPI)
+            self.assertEqual(r["openings"], [])
+
+    def test_a_gap_that_is_neither_is_left_alone(self):
+        from lib import plan_doors as PD
+        r = PD.find_doors([], [(0, 100, 100, 106), (300, 100, 400, 106)], self.PPI)
+        self.assertEqual((r["doors"], r["openings"]), ([], []))
+
+    def test_a_leaf_lying_along_its_gap_or_the_wrong_length_is_not_a_door(self):
+        from lib import plan_doors as PD
+        self.assertEqual(PD.find_doors(self._leaf((100, 103), 5, 40.5), self._walls(), self.PPI)["doors"], [])
+        self.assertEqual(PD.find_doors(self._leaf((100, 103), 60, 20.0), self._walls(), self.PPI)["doors"], [])
+
+    def _door_row(self, **door):
+        d = {"kind": "door", "axis": "h", "c": 103.0, "t": 6.0, "a0": 100.0, "a1": 140.5, "frame_deg": 0.0,
+             "hinge": "a0", "swing_side": 1, "open_deg": 60.0, "leaf_free": [120.25, 138.07], "width_in": 36.0,
+             "leaf_in": 36.0, "leaves": 1, "swing": "drawn", "arc": False}
+        d.update(door)
+        return {"record_type": M.RECORD_DOORS, "track": "filed", "page_id": "p2", "sheet_number": "A-2",
+                "level": "FLOOR_2", "doors": [d], "openings": []}
+
+    def test_the_model_draws_a_door_node_with_the_contract_extras_and_a_header(self):
+        m = _build(door_rows=[self._door_row()])
+        doors = [e for e in m["elements"] if e["kind"] == "door"]
+        self.assertEqual(len(doors), 1)
+        e = doors[0]
+        self.assertEqual(e["swing"], "drawn")
+        self.assertEqual(e["width_in"], 36.0)
+        self.assertEqual((e["sheet"], e["level"]), ("A-2", "FLOOR_2"))
+        self.assertIn("not confirmed", e["height_status"])          # no printed height: one nominal, said so
+        heads = [x for x in _walls_of(m) if x.get("above_opening")]
+        self.assertEqual(len(heads), 1)
+        self.assertGreater(heads[0]["z_bottom_ft"], e["z_bottom_ft"])
+        js, _b = M.read_glb(m["glb"])
+        self.assertIn("door", [x["name"] for x in js["materials"]])
+
+    def test_a_printed_door_height_is_used_and_cited(self):
+        m = _build(door_rows=[self._door_row(height_in=84.0)])
+        e = [x for x in m["elements"] if x["kind"] == "door"][0]
+        self.assertIn("as printed", e["height_status"])
+        self.assertAlmostEqual(e["z_top_ft"] - e["z_bottom_ft"], 7.0, places=2)
+
+    def test_an_opening_node_has_a_width_and_no_leaf(self):
+        row = self._door_row()
+        row["openings"] = [{"kind": "opening", "axis": "h", "c": 103.0, "t": 6.0, "a0": 100.0, "a1": 140.5,
+                            "width_in": 36.0}]
+        row["doors"] = []
+        m = _build(door_rows=[row])
+        ops = [e for e in m["elements"] if e["kind"] == "opening"]
+        self.assertEqual(len(ops), 1)
+        self.assertEqual(ops[0]["width_in"], 36.0)
+        self.assertEqual([e for e in m["elements"] if e["kind"] == "door"], [])
+
+
+class VersionAndReading(unittest.TestCase):
+    def test_the_model_version_moved(self):
+        self.assertEqual(M.MODEL_VERSION, 4)
+
+    def test_the_door_step_only_reads_wall_rows(self):
+        src = open(M.__file__, encoding="utf8").read()
+        body = src[src.index("def door_rows("):src.index("def _door_elements(")]
+        for banned in ("status\"] =", "wall_rows.append", "payload\"][", ".update(status"):
+            self.assertNotIn(banned, body)
+
+
+if __name__ == "__main__":
+    unittest.main()

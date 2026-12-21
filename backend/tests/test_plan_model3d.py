@@ -325,7 +325,7 @@ class Stairs(unittest.TestCase):
     of one stack must agree within). Otherwise nothing is drawn and the stair is named in the refused list."""
 
     def test_the_version_says_the_file_can_now_hold_stairs(self):
-        self.assertEqual(M.MODEL_VERSION, 3)
+        self.assertGreaterEqual(M.MODEL_VERSION, 3)      # 3 added stairs; 4 (doors, every wall read) keeps them
 
     def test_the_tolerance_is_the_registration_one_not_a_new_number(self):
         from lib import plan_registration as R
