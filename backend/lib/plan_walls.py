@@ -878,7 +878,7 @@ WALLS_VERSION = 1
 #: and shear walls are read from their stipple; columns, rails drawn under a room label and free-standing fixtures are kept
 #: OUT of the walls (the oracle_proof row lists them: columns, not_walls); a door at a corner is bridged by its size
 #: label. 1 (implicit, no key): everything before.
-UNLAYERED_VERSION = 2
+UNLAYERED_VERSION = 3
 #: payload.kind of a row
 WALL, REFUSED_VIEWPORT, REFUSED_SHEET, UNATTACHED_TAG = (
     "wall", "refused_viewport", "refused_sheet", "unattached_tag")
@@ -939,7 +939,11 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),
                            "measured_type": w.get("measured_type"), "type_note": w.get("type_note"),
                            "unlayered_version": UNLAYERED_VERSION}
-                          if result.get("source") else {})))
+                          if result.get("source") else {}),
+                       # a painted set (plan_walls_ink): what kind of body the paint drew, and what is in doubt about it
+                       **({"wall_kind": w["kind"], "type_by": w.get("type_by"), "stub": w.get("stub"),
+                           "free_ends": w.get("free_ends") or [], "furring_of": w.get("furring_of"),
+                           "room_check": w.get("room_check")} if w.get("kind") else {})))
     for o in result.get("oracle") or []:
         # layerless drawings only: what the room-area oracle found on this drawing
         rs = [x for x in o.get("rooms") or [] if x.get("oracle")]
@@ -957,6 +961,7 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        # what the reader found and kept OUT of the walls (a picture shows it, a count never includes it)
                        unlayered_version=UNLAYERED_VERSION, pt_per_in=o.get("pt_per_in"),
                        columns=[c["rect"] for c in result.get("columns") or [] if c.get("viewport") == o.get("viewport")],
+                       paint=next((p_ for p_ in result.get("paint") or [] if p_.get("viewport") == o.get("viewport")), None),
                        not_walls=[n for n in result.get("not_walls") or [] if n.get("viewport") == o.get("viewport")],
                        window_openings=[c["rect"] for c in result.get("window_openings") or [] if c.get("viewport") == o.get("viewport")],
                        why=(f"{by.get('matched', 0)} of {len(rs)} rooms printed twice on the sheet close and "

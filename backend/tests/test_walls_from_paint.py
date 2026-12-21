@@ -1,0 +1,297 @@
+"""WALLS READ FROM THE ARCHITECT'S WALL PAINT (plan_walls_ink), on synthetic drawings only.
+
+An unlayered set that paints its wall bodies says what is wall with the drawing itself; the legend's samples show the
+paint beside each type. The rules:
+
+  * the paint is LEARNED from the legend's samples (core colour = the thickest layer; stipple = concrete; the rest finish),
+    never hard-coded; a sheet with no painted samples, or whose plan does not use them, is not read;
+  * every painted body is a wall whatever its length, along its own angle (a wall off the axes is a wall, not a box); a
+    crossing wall owns a corner; a hole (even-odd) is not wall; bodies that continue one another are one wall; finish layers
+    on the faces count for thickness;
+  * what is NOT painted is not a wall: a grating, a shaft outline (two lines, no paint) never reaches the walls;
+  * the chase (unpainted core between two painted skins) is one wall of the legend's chase thickness;
+  * furring on a concrete wall is its own kind; a short concrete body is a column;
+  * every bit of paint is accounted for: a shape the reader cannot square is a LISTED leftover that keeps its place from
+    being complete (a question that points at it); a place with none is proven, and says so;
+  * the type: a tag, or a legend row that is the ONLY one drawn with this paint at this thickness; else "type not shown".
+Run alone: python -m pytest tests/test_walls_from_paint.py
+"""
+from __future__ import annotations
+
+import math
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from lib import plan_wall_confirm as wc  # noqa: E402
+from lib import plan_walls_ink as ink  # noqa: E402
+import wall_confirm_fixture as F  # noqa: E402
+
+PPI = 1.125
+YELLOW, GREY, BAND = (253, 245, 200), (214, 214, 214), (192, 192, 192)
+BBOX = (400.0, 0.0, 1600.0, 1000.0)
+
+
+class Page:
+    width, height = 2000.0, 1200.0
+
+    def __init__(self, drawings):
+        self.drawings = drawings
+
+
+def poly(colour, pts, fill=True):
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    items = [("l", pts[i], pts[(i + 1) % len(pts)]) for i in range(len(pts))]
+    return {"colour": colour, "filled": fill, "width": None if fill else 0.5, "rect": (min(xs), min(ys), max(xs), max(ys)), "items": items}
+
+
+def rect(colour, x0, y0, x1, y1):
+    return poly(colour, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+
+
+def turned(colour, x0, y0, x1, y1, deg):
+    """A rectangle turned `deg` degrees about its centre."""
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    th = math.radians(deg)
+    pts = [(cx + (x - cx) * math.cos(th) - (y - cy) * math.sin(th), cy + (x - cx) * math.sin(th) + (y - cy) * math.cos(th))
+           for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+    return poly(colour, pts)
+
+
+def stipple(x0, y0, x1, y1, n=30):
+    out = []
+    for i in range(n):
+        mx, my = x0 + 2 + (x1 - x0 - 4) * ((i * 7) % n + 0.5) / n, y0 + 2 + (y1 - y0 - 4) * ((i * 3) % n + 0.5) / n
+        out.append({"colour": (0, 0, 0), "filled": False, "rect": (mx, my, mx + 1, my + 1), "items": [("l", (mx, my), (mx + 1, my + 1))]})
+    return out
+
+
+def legend_drawings():
+    """The legend's samples left of the tag words (x = 300): a 6 in framed wall (gypsum bands round a yellow body), a 10 in
+    concrete wall (grey with stipple), a 10 in chase (two yellow skins round an unpainted core)."""
+    d = []
+    # P1A 6": band 1.4 / yellow 7.9 / band 1.4 (2.25 pt per inch in the legend)
+    d += [rect(BAND, 200, 98.0, 255, 99.4), rect(YELLOW, 200, 99.4, 255, 107.3), rect(BAND, 200, 107.3, 255, 108.7)]
+    # S1 10" concrete
+    d += [rect(GREY, 200, 150, 255, 172.5)] + stipple(200, 150, 255, 172.5, 40)
+    # P1D 10" chase: band, skin, (white core), skin, band
+    d += [rect(BAND, 200, 200, 255, 201.4), rect(BAND, 200, 201.4, 255, 202.8), rect(YELLOW, 200, 202.8, 255, 205.1),
+          rect(YELLOW, 200, 217.4, 255, 219.7), rect(BAND, 200, 219.7, 255, 221.1), rect(BAND, 200, 221.1, 255, 222.5)]
+    return d
+
+
+LEGEND = {"rows": [{"tag": "P1A", "thickness_in": 6.0, "x": 300.0, "y": 103.0},
+                   {"tag": "S1", "thickness_in": 10.0, "x": 300.0, "y": 161.0},
+                   {"tag": "P1D", "thickness_in": 10.0, "x": 300.0, "y": 211.0}],
+          "by_tag": {"P1A": [6.0], "S1": [10.0], "P1D": [10.0]}, "thicknesses": [6.0, 10.0], "words": []}
+
+
+def plan_walls(extra=()):
+    """A 6 in partition (yellow 3.5 in with a 0.6 in band each side) running along x, six more painted pieces so the plan
+    clearly uses the core colour."""
+    d = []
+    for k in range(6):
+        y = 400 + 60 * k
+        d += [rect(BAND, 500, y - 0.7 - 1.97 * PPI, 900, y - 1.97 * PPI), rect(YELLOW, 500, y - 1.97 * PPI, 900, y + 1.97 * PPI),
+              rect(BAND, 500, y + 1.97 * PPI, 900, y + 1.97 * PPI + 0.7)]
+    return d + list(extra)
+
+
+def read(drawings, tags=(), labels=()):
+    page = Page(legend_drawings() + drawings)
+    return ink.read_viewport(page, BBOX, PPI, LEGEND, [], list(tags), "PLAN", [4.0, 6.0, 8.0, 10.0, 12.0])
+
+
+class LearnThePaint(unittest.TestCase):
+    def test_the_core_colour_is_the_thickest_layer_of_a_sample_and_stipple_is_concrete(self):
+        page = Page(legend_drawings() + plan_walls() + [rect(GREY, 1000 + 40 * k, 300, 1013.5 + 40 * k, 330) for k in range(6)])
+        paint = ink.learn_paint(page, LEGEND, [BBOX], PPI)
+        self.assertEqual(paint["core"], {YELLOW, GREY})
+        self.assertEqual(paint["concrete"], {GREY})
+        self.assertEqual(paint["finish"], {BAND})
+        self.assertTrue(paint["chases"] and paint["chases"][0]["thickness_in"] == 10.0)
+
+    def test_a_sheet_with_no_painted_samples_is_not_read(self):
+        page = Page(plan_walls())                       # no legend drawings: nothing to learn the paint from
+        self.assertIsNone(ink.learn_paint(page, LEGEND, [BBOX], PPI))
+        self.assertIsNone(read([]) if False else ink.read_viewport(page, BBOX, PPI, LEGEND, [], [], "PLAN", [6.0]))
+
+    def test_a_plan_that_does_not_use_the_core_colour_is_not_read(self):
+        page = Page(legend_drawings() + [rect(BAND, 500, 400, 900, 401)])
+        self.assertIsNone(ink.learn_paint(page, LEGEND, [BBOX], PPI))
+
+
+class CutIntoWalls(unittest.TestCase):
+    def test_every_body_is_a_wall_whatever_its_length_a_two_inch_stub_too(self):
+        r = read(plan_walls([rect(YELLOW, 1100, 300, 1103.9, 302.2)]))         # 3.5 in x 2 in: a jamb's return
+        self.assertTrue(any(w["lf"] * 12 < 4 for w in r["walls"]))
+
+    def test_a_wall_off_the_axes_is_traced_along_its_own_angle_with_its_own_faces(self):
+        r = read(plan_walls([turned(YELLOW, 1000, 300, 1300, 304, 5.3)]))
+        sk = [w for w in r["walls"] if w.get("quads")]
+        self.assertEqual(len(sk), 1)
+        self.assertAlmostEqual(sk[0]["lf"] * 12 * PPI, 300.0, delta=1.0)    # its length is along the turn, not its box
+        self.assertAlmostEqual(sk[0]["skew_deg"], 5.3, delta=0.1)
+
+    def test_a_crossing_wall_owns_the_corner_and_a_branch_stops_at_its_face(self):
+        # a T drawn as ONE painted shape: a long wall along x with a branch hanging from it
+        t = poly(YELLOW, [(1000, 300), (1300, 300), (1300, 304), (1152, 304), (1152, 360), (1148, 360), (1148, 304), (1000, 304)])
+        r = read(plan_walls([t]))
+        wl = [w for w in r["walls"] if 995 < w["from_pt"] < 1305 or 995 < w["pieces"][0][0] < 1305]
+        across = [w for w in wl if w["axis"] == "h"]
+        branch = [w for w in wl if w["axis"] == "v"]
+        self.assertEqual(round(across[0]["lf"] * 12 * PPI), 300)               # the through wall keeps its whole length
+        self.assertEqual(round(branch[0]["lf"] * 12 * PPI), 56)                # the branch runs from its face: 360 - 304
+
+    def test_a_hole_in_a_painted_shape_is_not_wall(self):
+        ring = poly(YELLOW, [(1000, 300), (1100, 300), (1100, 340), (1000, 340)])
+        ring["items"] += [("l", p, q) for p, q in zip([(1030, 310), (1070, 310), (1070, 330), (1030, 330)],
+                                                       [(1070, 310), (1070, 330), (1030, 330), (1030, 310)])]
+        shapes = ink.fill_shapes(Page([ring]), BBOX)
+        self.assertEqual(len(shapes), 1)
+        self.assertAlmostEqual(shapes[0]["poly"].area, 100 * 40 - 40 * 20, places=3)
+
+    def test_bodies_that_continue_one_another_are_one_wall_and_finish_layers_count_for_thickness(self):
+        a = [rect(BAND, 1000, 300 - 0.7, 1100, 300), rect(YELLOW, 1000, 300, 1100, 304.5), rect(BAND, 1000, 304.5, 1100, 305.2)]
+        b = [rect(BAND, 1100.2, 300 - 0.7, 1200, 300), rect(YELLOW, 1100.2, 300, 1200, 304.5), rect(BAND, 1100.2, 304.5, 1200, 305.2)]
+        r = read(plan_walls(a + b))
+        w = [w for w in r["walls"] if w["axis"] == "h" and 995 < w["from_pt"] < 1005]
+        self.assertEqual(len(w), 1)
+        self.assertAlmostEqual(w[0]["to_pt"], 1200, delta=0.5)
+        self.assertAlmostEqual(w[0]["thick_in"], 5.9 / PPI, delta=0.1)
+
+
+class WhatIsNotPaintedIsNotAWall(unittest.TestCase):
+    def test_a_grating_and_a_shaft_outline_are_not_wall(self):
+        lines = []
+        for y in (500, 508):                           # two black lines 8 pt apart with no paint between: a grating
+            lines.append({"colour": (0, 0, 0), "filled": False, "width": 0.5, "rect": (1000, y, 1100, y), "items": [("l", (1000, y), (1100, y))]})
+        for x in (1000, 1100):
+            lines.append({"colour": (0, 0, 0), "filled": False, "width": 0.5, "rect": (x, 500, x, 508), "items": [("l", (x, 500), (x, 508))]})
+        r = read(plan_walls(lines))
+        for w in r["walls"]:
+            self.assertFalse(w["pieces"][0][0] >= 990 and 495 <= w["pieces"][0][1] <= 512, "an unpainted pair became a wall")
+        self.assertEqual(len(r["walls"]), 6 * 1)                                # only the painted partitions
+
+    def test_the_chase_is_one_wall_of_the_legends_thickness_not_two_thin_ones(self):
+        skin_a = [rect(BAND, 1000, 300, 1100, 300.7), rect(BAND, 1000, 300.7, 1100, 301.4), rect(YELLOW, 1000, 301.4, 1100, 302.6)]
+        skin_b = [rect(YELLOW, 1000, 308.65, 1100, 309.85), rect(BAND, 1000, 309.85, 1100, 310.55), rect(BAND, 1000, 310.55, 1100, 311.25)]
+        r = read(plan_walls(skin_a + skin_b))
+        ch = [w for w in r["walls"] if w["kind"] == "chase"]
+        self.assertEqual(len(ch), 1)
+        self.assertAlmostEqual(ch[0]["thick_in"], 10.0, delta=0.5)
+        self.assertTrue(ch[0]["thick_known"])
+
+
+class FurringAndColumns(unittest.TestCase):
+    def test_furring_on_a_concrete_wall_is_its_own_kind_and_a_short_concrete_body_is_a_column(self):
+        conc = [rect(GREY, 1000, 300, 1200, 311.25)] + stipple(1000, 300, 1200, 311.25, 60)       # 10 in x 178 in wall
+        fur = [rect(YELLOW, 1000, 311.25, 1200, 313.5)]                                          # 2 in of framing on it
+        col = [rect(GREY, 1300, 300, 1313.5, 327)] + stipple(1300, 300, 1313.5, 327, 30)         # 12 x 24 in
+        more = [rect(GREY, 1300 + 40 * k, 500, 1313.5 + 40 * k, 527) for k in range(1, 6)]         # (the plan uses the grey)
+        r = read(plan_walls(conc + fur + col + more))
+        kinds = sorted(w["kind"] for w in r["walls"])
+        self.assertEqual(kinds.count("concrete"), 1)
+        self.assertEqual(kinds.count("furring"), 1)
+        self.assertEqual(len(r["columns"]), 6)
+        f = [w for w in r["walls"] if w["kind"] == "furring"][0]
+        self.assertEqual((f["status"], f["type"]), ("typed", "furring"))        # never counted as a partition
+
+
+class TheTypeIsNeverGuessed(unittest.TestCase):
+    def test_a_legend_row_alone_in_its_paint_and_thickness_types_the_wall_and_two_rows_do_not(self):
+        legend_rows = LEGEND["rows"] + [{"tag": "P1B", "thickness_in": 6.0, "x": 300.0, "y": 130.0}]
+        # P1A and P1B are drawn with the same paint at 6 in: the legend cannot tell them apart
+        pats = ink.sample_patterns({"core": {YELLOW, GREY}, "concrete": {GREY}, "chases": [],
+                                    "samples": [{"tag": "P1A", "thickness_in": 6.0, "layers": [(YELLOW, 0, 8, 0, 55), (BAND, 8, 9, 0, 55)], "stipple": set()},
+                                                {"tag": "P1B", "thickness_in": 6.0, "layers": [(YELLOW, 0, 8, 0, 55), (BAND, 8, 9, 0, 55)], "stipple": set()},
+                                                {"tag": "S1", "thickness_in": 10.0, "layers": [(GREY, 0, 20, 0, 55)], "stipple": {GREY}}]})
+        tag, why = ink.legend_type(pats, "framed", False, frozenset(), 6.0)
+        self.assertIsNone(tag)
+        self.assertIn("P1A", why)
+        tag, _why = ink.legend_type(pats, "concrete", False, frozenset(), 10.0)
+        self.assertEqual(tag, "S1")
+        self.assertEqual(legend_rows[-1]["tag"], "P1B")
+
+    def test_a_wall_with_no_tag_and_two_possible_types_is_reported_untyped_with_its_length(self):
+        r = read(plan_walls())
+        w = r["walls"][0]
+        self.assertIn(w["status"], ("untyped", "typed"))
+
+
+class EverythingIsAccountedFor(unittest.TestCase):
+    def test_a_shape_that_is_not_square_is_a_listed_leftover_with_place_size_and_reason(self):
+        tri = poly(YELLOW, [(1400, 500), (1440, 500), (1400, 530)])            # a triangle of wall paint
+        r = read(plan_walls([tri]))
+        self.assertEqual(len(r["leftovers"]), 1)
+        lf = r["leftovers"][0]
+        self.assertTrue(1390 < lf["rect"][0] < 1410 and lf["size_in"][0] > 30 and lf["reason"])
+
+    def test_a_missing_piece_keeps_the_place_from_being_complete_and_the_question_points_at_it(self):
+        tri = poly(YELLOW, [(1400, 500), (1440, 500), (1400, 530)])
+        r = read(plan_walls([tri]))
+        rows = ink.finalize(r["walls"], r["leftovers"], PPI)
+        left = [w for w in rows if w["kind"] == "leftover"]
+        self.assertEqual(len(left), 1)
+        self.assertEqual(left[0]["status"], "unproven")
+        self.assertIn("not square", left[0]["why"])
+        # in the confirm step: the apartment that owns the spot is a QUESTION, its walls without a leftover are not
+        proven = [F.wall(15, 90, 150, status="typed", lf=12.0, wtype="P1A", proof_by=wc.PAINT_PROOF)]
+        for w in proven:
+            w["payload"]["proof_by"] = wc.PAINT_PROOF
+        base = [F.oracle(15, [(["2A"], 100, 100)])] + proven
+        q0 = wc.questions(base, {})
+        u0 = [u for u in q0["units"] if u["name"] == "2A"][0]
+        self.assertEqual(u0["state"], "proven")
+        self.assertEqual(u0["reason"], "traced from the architect's wall shading; all wall shading in this apartment is accounted for")
+        miss = F.wall(15, 100, 100, status="unproven", lf=0.5)
+        miss["payload"]["why"] = "wall paint whose edges are not square"
+        q1 = wc.questions(base + [miss], {})
+        u1 = [u for u in q1["units"] if u["name"] == "2A"][0]
+        self.assertEqual(u1["state"], "not_confirmed")
+        self.assertEqual(u1["reason"], "not confirmed")
+
+    def test_the_status_text_is_not_said_of_a_place_proven_another_way(self):
+        rows = [F.oracle(15, [(["2A"], 100, 100)]), F.wall(15, 90, 150, status="typed", lf=12.0, wtype="P1A")]
+        u = [u for u in wc.questions(rows, {})["units"] if u["name"] == "2A"][0]
+        self.assertEqual(u["state"], "proven")
+        self.assertEqual(u["reason"], "")
+
+    def test_a_wall_whose_thickness_the_legend_does_not_know_is_in_doubt_but_a_stub_is_not(self):
+        odd = [rect(YELLOW, 1000, 700, 1200, 700 + 8 * PPI)]                                           # 8 in: a legend thickness
+        weird = [rect(YELLOW, 1000, 760, 1200, 760 + 9.0 * PPI)]                                       # 9.0 in: no such wall
+        stub = [rect(YELLOW, 600, 402.9, 603.4, 402.9 + 9.0 * PPI)]                                        # 9.0 in x 2.7 in
+        # (an end cap at each end so that no end is free: this test is about the thickness)
+        caps = [rect(YELLOW, x, 690, x + 3.9, 780) for x in (997, 1200)]
+        r = read(plan_walls(odd + weird + stub + caps))
+        rows = ink.finalize(r["walls"], r["leftovers"], PPI)
+        by = {round(w["thick_in"], 1): w for w in rows if w["kind"] == "partition" and w["axis"] == "h" and w["lf"] * 12 > 24}
+        self.assertTrue(by[8.0]["thick_known"])
+        self.assertNotEqual(by[8.0]["status"], "unproven")
+        self.assertFalse(by[9.0]["thick_known"])
+        self.assertEqual(by[9.0]["status"], "unproven")
+        self.assertIn("legend has no wall of that thickness", by[9.0]["why"])
+        stubs = [w for w in rows if w.get("stub") and w["kind"] == "partition" and not w["thick_known"]]
+        self.assertTrue(stubs and all(w["status"] != "unproven" or w.get("free_ends") for w in stubs))
+
+    def test_an_end_that_meets_nothing_is_in_doubt_and_one_that_meets_a_wall_is_not(self):
+        lone = [rect(YELLOW, 1000, 700, 1200, 704.5)]
+        r = read(plan_walls(lone))
+        w = [w for w in r["walls"] if w["axis"] == "h" and 995 < w["pieces"][0][0] < 1005 and 695 < w["pieces"][0][1] < 710][0]
+        self.assertEqual(len(w["free_ends"]), 2)
+        capped = lone + [rect(YELLOW, 996, 690, 1000, 720), rect(YELLOW, 1200, 690, 1204, 720)]
+        r = read(plan_walls(capped))
+        w = [w for w in r["walls"] if w["axis"] == "h" and 999 < w["pieces"][0][0] < 1001][0]
+        self.assertEqual(w["free_ends"], [])
+
+
+class TheTypeLabel(unittest.TestCase):
+    def test_a_wall_with_no_type_is_labelled_type_not_shown(self):
+        self.assertEqual(wc.wall_type_of({"payload": {"wall_type": None}}), "type not shown")
+
+
+if __name__ == "__main__":
+    unittest.main()

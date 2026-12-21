@@ -111,7 +111,7 @@ class TheTakeoff(unittest.TestCase):
         t = wc.takeoff(rows, a)
         f2 = next(f for f in t["floors"] if f["sheet"] == "A-15")
         self.assertEqual(f2["state"], "complete")
-        self.assertEqual(f2["lf_by_type"], {"P1A": 42.0, "P1B": 20.0, "W1": 50.0, "no wall type": 5.0})
+        self.assertEqual(f2["lf_by_type"], {"P1A": 42.0, "P1B": 20.0, "W1": 50.0, "type not shown": 5.0})
         self.assertAlmostEqual(f2["lf_total"], 117.0)
         text = "\n".join(wc.takeoff_text(t))
         self.assertIn("2nd floor: 117.0 LF of wall in all", text)

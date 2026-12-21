@@ -321,6 +321,8 @@ def split_concrete(bodies: Sequence[Tuple[float, float, float, float]], ppi: flo
 #: "STAIRS 68SF" figures, and one of them was proven by an 11'-11" dimension string.)
 LABEL_CLEAR_PT = 14.0
 LABEL_RULE = True
+#: a sheet whose legend samples are painted and whose plan paints its walls is read from the paint (plan_walls_ink)
+INK = True
 
 
 def drop_through_labels(pieces: Sequence[Any], figures: Sequence[Tuple[float, float]]):
@@ -1084,6 +1086,7 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
             thick.append((float(m.group(1)), (b[2] + b[4]) / 2, b[1]))
     by_tag: Dict[str, List[float]] = defaultdict(list)
     words = []
+    rows = []
     for b in ltr:
         if not is_wall_tag(b[0]):
             continue
@@ -1093,9 +1096,10 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
         if cand:
             by_tag[norm_tag(b[0])].append(cand[0][1])
             words.append((round(x, 1), round(y, 1)))
+            rows.append({"tag": norm_tag(b[0]), "thickness_in": cand[0][1], "x": round(x, 1), "y": round(y, 1)})
     by_tag = {k: sorted(set(v)) for k, v in by_tag.items()}
     return {"by_tag": dict(sorted(by_tag.items())),
-            "thicknesses": sorted({t for v in by_tag.values() for t in v}), "words": words}
+            "thicknesses": sorted({t for v in by_tag.values() for t in v}), "words": words, "rows": rows}
 
 
 # ── the tags ───────────────────────────────────────────────────────────────
@@ -1717,7 +1721,18 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         out["short_pieces"] += [{"axis": q.axis, "rect": [round(z, 1) for z in q.rect()],
                                  "length_in": round(q.length / ppi, 1)} for q in short]
         tags_on: Dict[int, List[str]] = defaultdict(list)
+        ink = None
+        if INK:
+            from lib import plan_walls_ink as pink
+            ink = pink.read_viewport(page, bbox, ppi, legend, boxes,
+                                     [t for ti, t in enumerate(tags) if ti not in claimed
+                                      and bbox[0] <= t["x"] <= bbox[2] and bbox[1] <= t["y"] <= bbox[3]],
+                                     v.title, legend_in)
         for ti, t in enumerate(tags):
+            if ink is not None:
+                if bbox[0] <= t["x"] <= bbox[2] and bbox[1] <= t["y"] <= bbox[3]:
+                    claimed.add(ti)
+                continue
             if ti in claimed:
                 continue
             x0, y0, x1, y1 = bbox
@@ -1755,6 +1770,11 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                                              min(pieces[i].a for i in runs[r]))):
             for part, types in pw.split_types(runs[r], pieces, joints, tags_on):
                 walls.append(pw._wall(part, types, pieces, joints, ends, ppi, v, space, tags_on))
+        old_walls = walls
+        if ink is not None:
+            walls = ink["walls"]
+            out["unattached"] += ink["unattached"]
+            out["columns"] += ink["columns"]
         # the proof: printed rooms closed by these walls
         # the fill itself closes a room too (a window's jamb, a skewed wall's body): added AFTER the
         # doorways are found, so a jamb cap beside a gap does not hide the gap
@@ -1797,8 +1817,21 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             out["window_openings"].append({"rect": [round(z, 1) for z in r_], "width_in": width_in, "viewport": v.title})
         occ = copy.copy(grid)
         occ.a = grid.a.copy()
-        for p_ in pieces:
-            occ.rect(p_.rect())
+        if ink is not None:
+            occ.a[:] = False
+            grid_q = []
+            for w_ in walls:
+                for k_, r_ in enumerate(w_["pieces"]):
+                    if w_.get("quads"):
+                        grid_q.append(w_["quads"][k_])
+                    else:
+                        occ.rect(r_)
+            occ.polys(grid_q)
+            for c_ in ink["columns"]:
+                occ.rect(c_["rect"])
+        else:
+            for p_ in pieces:
+                occ.rect(p_.rect())
         marks = [(str(m["name"] or ""), float(m["at"][0]), float(m["at"][1])) for m in meas["rooms"] if m.get("at")]
         marks += [(m["name"], m["x"], m["y"]) for m in out["shaft_marks"]]
         for w in walls:
@@ -1814,6 +1847,13 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             if w.pop("_window", False):
                 w["status"], w["why"], w["proof_by"], w["proof_share"] = WINDOW, WINDOW_WHY, None, 0.0
                 w["viewport"] = v.title
+                continue
+            if ink is not None:
+                # PAINTED SET: the wall is proven by its paint; the printed rooms are a second check, kept beside it
+                w["viewport"] = v.title
+                if not w.get("quads") and w["kind"] != "leftover":
+                    s2 = _proof_share(w, ppi, grid, meas["matched_mask"] | meas["once_mask"])
+                    w["room_check"] = round(s2, 3)
                 continue
             share = _proof_share(w, ppi, grid, meas["matched_mask"])
             w["proof_by"] = "rooms printed twice" if share >= PROOF_SHARE else None
@@ -1855,7 +1895,29 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 w["type_note"] = (f"{w['type']} is listed in the legend {len(ts)} times with different thicknesses "
                                   f"({', '.join(f'{t:g}' for t in ts)}\"): its thickness and assembly are refused as "
                                   "ambiguous; the length is measured")
-        if FIXTURE_RULE:
+        if ink is not None:
+            from lib import plan_walls_ink as pink
+            pink.finalize(walls, ink["leftovers"], ppi)
+            acc = pink.accounting(ink, walls, ppi)
+            out.setdefault("paint", []).append({"viewport": v.title, "account": acc,
+                                                "core": sorted(ink["paint"]["core"]), "concrete": sorted(ink["paint"]["concrete"]),
+                                                "finish": sorted(ink["paint"]["finish"]),
+                                                "leftovers": ink["leftovers"]})
+            # a pair of lines the old reading traced that carries no wall paint is not a wall: listed, never proven
+            from shapely.geometry import Polygon as _P
+            from shapely.ops import unary_union as _u
+            cores = ink["paint"]["core"]
+            pp = [s_["poly"] for s_ in ink["tr"]["inside"] if s_["colour"] in cores]
+            pu = _u([q.buffer(1.0) for q in pp]) if pp else None
+            for w_ in old_walls:
+                for k_, r_ in enumerate(w_["pieces"]):
+                    q_ = _P(w_["quads"][k_]) if w_.get("quads") else _P([(r_[0], r_[1]), (r_[2], r_[1]), (r_[2], r_[3]), (r_[0], r_[3])])
+                    if q_.area > 0 and (pu is None or q_.intersection(pu).area / q_.area < 0.1) and w_.get("lf", 0) * 12 >= 6:
+                        out["not_walls"].append({"axis": w_["axis"], "rect": [round(z, 1) for z in r_], "viewport": v.title,
+                                                 "lf": round(w_["lf"], 2),
+                                                 "why": "a pair of lines the drawing's faces make that carries no wall paint "
+                                                        "between them: a grating, a shaft outline, a rail, a counter, not a wall"})
+        elif FIXTURE_RULE:
             walls, fixtures = drop_fixtures(walls, [q for w_ in walls if w_["status"] == WINDOW for q in w_["pieces"]] + list(ccols))
             out["not_walls"] += [{"axis": w_["axis"], "rect": [min(r[0] for r in w_["pieces"]), min(r[1] for r in w_["pieces"]),
                                                               max(r[2] for r in w_["pieces"]), max(r[3] for r in w_["pieces"])],

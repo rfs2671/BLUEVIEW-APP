@@ -86,7 +86,7 @@ def wall_type_of(r: Dict[str, Any]) -> str:
     """The type a wall is counted under: the tag's type, else the type measured for a wall the drawings could
     not prove (a person confirms the length; the type is the tag's, never guessed), else "no wall type"."""
     p = _p(r)
-    return str(p.get("wall_type") or p.get("measured_type") or "no wall type")
+    return str(p.get("wall_type") or p.get("measured_type") or "type not shown")
 
 
 def geometry_hash(pieces: Iterable[Dict[str, Any]]) -> str:
@@ -215,6 +215,7 @@ def pieces_of(w: Dict[str, Any], page_number: Any = None, file_hash: Any = None)
              **({"open_air": airs[i]} if i < len(airs) and not quads else {}),
              "id": f"{rid}#{i}", "row": rid, "i": i, "rect": q, "lf": lf * ln[i] / tot, "axis": axis,
              "thick_in": float(p.get("thick_in") or 0), "status": w.get("status"), "type": wall_type_of(w),
+             "proof_by": p.get("proof_by"), "wall_kind": p.get("wall_kind"),
              "file_hash": file_hash if file_hash is not None else w.get("file_hash"),
              "page_number": page_number if page_number is not None else w.get("page_number")} for i, q in enumerate(rects)]
 
@@ -513,12 +514,27 @@ def group_questions(units: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return sorted(qs, key=lambda u: (-u["lf_unproven"], u["id"]))
 
 
+#: what a painted set's walls say they were proven by (plan_walls_ink.PROOF_BY)
+PAINT_PROOF = "the architect's wall shading"
+
+
+def paint_text(u: Dict[str, Any]) -> str:
+    """The status line of a place proven by the architect's wall shading, or "" for any other proof. TRUE only when every
+    wall piece of the place is proven by the paint and none is in doubt (an unproven piece makes the place a question, and
+    this is not asked of it): the shading of the place is accounted for."""
+    pcs = [pc for pc in u.get("pieces") or [] if pc.get("status") != "window"]
+    if not pcs or any(pc.get("status") == "unproven" or pc.get("proof_by") != PAINT_PROOF for pc in pcs):
+        return ""
+    where = "this apartment" if u.get("kind") == APARTMENT else "the corridor, stairs and outer walls"
+    return f"traced from the architect's wall shading; all wall shading in {where} is accounted for"
+
+
 def state_of(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     """{state, reason, answer, stale} for one unit. proven: nothing to ask. confirmed: a `yes` bound to the walls shown.
     missing: a `no` bound to them. not_confirmed: no answer, `not sure`, or an answer given about walls that have
     since changed (`stale`)."""
     if not u["needs_answer"]:
-        return {"state": PROVEN, "reason": "", "answer": None, "stale": False}
+        return {"state": PROVEN, "reason": paint_text(u), "answer": None, "stale": False}
     a = answers.get(u["id"])
     if a and a.get("geometry_hash") == u["geometry_hash"]:
         if a.get("answer") == YES:

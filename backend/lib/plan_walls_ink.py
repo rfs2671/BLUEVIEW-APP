@@ -1,0 +1,1101 @@
+"""Walls read from the architect's WALL PAINT (unlayered sets that paint their wall bodies).
+
+Baily 3846 prints no layers, but its architect fills every wall body: framed walls in one colour, concrete in a grey
+with stipple, and the legend on the sheet's left edge draws each wall type's section in the same paint beside the
+type's tag and thickness. So the drawing itself says what is wall.
+
+  1. LEARN THE PAINT (learn_paint). The fills inside the legend's wall samples, matched with the thickness printed on
+     each type's row. Nothing is hard-coded: a colour is the wall BODY when the plan's own shapes in it are thick (a
+     finish layer, the 5/8 in gypsum band, is thin), CONCRETE when its sample carries stipple. A sheet whose legend has
+     no painted samples, or whose plan does not use them, is not read here: it returns None and everything stays as it
+     was.
+  2. TRACE (trace_bodies). Every body-paint shape is cut into the rectangles it is made of, in the frame of its own
+     edges (so a wall drawn off the axes is a wall, not a box), and a crossing wall owns a corner. Bodies that continue
+     one another are one wall; the finish layers on the faces count for thickness.
+  3. ACCOUNT (account). Every bit of body paint inside the plan is owned: by a wall, furring, a column, a window's
+     part, or listed as a leftover with its place, size and reason.
+
+Pure of the database and of R2. Nothing here writes.
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+#: a fill drawn in white (or the page's own colour) is no paint
+WHITE = (255, 255, 255)
+#: a colour is a wall BODY when the median short side of its shapes on the plan is at least this many inches
+#: (the gypsum band is 5/8 in; the thinnest legend wall is 4 in)
+BODY_MEDIAN_IN = 1.5
+#: a legend sample sits left of its tag; a fill within this many points of the tag's row is that row's
+SAMPLE_ROW_PT = 22.0
+#: stipple marks a sample must hold for its fill to be CONCRETE
+STIPPLE_MARKS = 12
+#: vertices closer than this snap together (points); also the gap two touching faces may have
+SNAP_PT = 0.2
+#: edges within this many degrees of the frame's two directions are "square"
+SQUARE_DEG = 1.5
+#: a body shape under this many square points is a speck of paint (no wall, no leftover)
+MIN_AREA_PT2 = 0.05
+
+
+def _subpaths(d) -> List[List[Tuple[float, float]]]:
+    """The closed subpaths (point lists) of one drawing: a break is an item that does not start where the last ended."""
+    subs: List[List[Tuple[float, float]]] = []
+    cur: List[Tuple[float, float]] = []
+    for it in d["items"]:
+        a, b = it[1], it[-1]
+        if cur and math.dist(cur[-1], a) > 0.05:
+            subs.append(cur)
+            cur = []
+        if not cur:
+            cur.append((float(a[0]), float(a[1])))
+        if it[0] == "c":
+            # a curve is read by its control polygon's chord ends (walls are not curved; a round column is not a wall)
+            cur.append((float(it[2][0]), float(it[2][1])))
+            cur.append((float(it[3][0]), float(it[3][1])))
+        cur.append((float(b[0]), float(b[1])))
+    if cur:
+        subs.append(cur)
+    return [s for s in subs if len(s) >= 3]
+
+
+def fill_shapes(page, bbox: Sequence[float]) -> List[Dict[str, Any]]:
+    """Every filled path of `page` inside `bbox` as shapely polygons: [{colour, poly, rect}]. EVEN-ODD: a subpath inside
+    another subpath of the same path is a hole (the path's fill rule is not kept by the page reader; a hole is what both
+    rules give for the nested outlines a drawing program writes). A path that is also stroked reports its stroke colour,
+    so its fill is unknown and it is not read."""
+    from shapely.geometry import Polygon
+    out: List[Dict[str, Any]] = []
+    x0, y0, x1, y1 = bbox
+    for d in page.drawings:
+        c = d.get("colour")
+        if not d.get("filled") or d.get("width") is not None or not c or len(c) != 3:
+            continue
+        r = d["rect"]
+        if r[2] < x0 or r[0] > x1 or r[3] < y0 or r[1] > y1:
+            continue
+        polys = []
+        for s in _subpaths(d):
+            p = Polygon(s)
+            if not p.is_valid:
+                p = p.buffer(0)
+            if p.is_empty or p.area < MIN_AREA_PT2:
+                continue
+            polys.append(p)
+        if not polys:
+            continue
+        polys.sort(key=lambda p: -p.area)
+        shells: List[Any] = []
+        for p in polys:
+            holder = None
+            for sh in shells:
+                if sh.contains(p.representative_point()):
+                    holder = sh
+                    break
+            if holder is None:
+                shells.append(p)
+            else:
+                shells[shells.index(holder)] = holder.difference(p)
+        for sh in shells:
+            geoms = list(sh.geoms) if sh.geom_type == "MultiPolygon" else [sh]
+            for g in geoms:
+                if not g.is_empty and g.area >= MIN_AREA_PT2:
+                    out.append({"colour": tuple(int(v) for v in c), "poly": g, "rect": g.bounds})
+    return out
+
+
+def _short_side_in(poly, ppi: float) -> float:
+    r = poly.minimum_rotated_rectangle
+    if r.geom_type != "Polygon":
+        return 0.0
+    xs = list(r.exterior.coords)
+    return min(math.dist(xs[0], xs[1]), math.dist(xs[1], xs[2])) / ppi
+
+
+def _marks_in(marks: np.ndarray, r: Sequence[float]) -> int:
+    if not len(marks):
+        return 0
+    return int(((marks[:, 0] >= r[0]) & (marks[:, 0] <= r[2]) & (marks[:, 1] >= r[1]) & (marks[:, 1] <= r[3])).sum())
+
+
+def _stippled(poly, marks: np.ndarray) -> bool:
+    """True when at least STIPPLE_MARKS stipple marks lie inside the shape's own area, 0.8 pt in from its edge (a gypsum
+    band is dashed along its own line, which is not stipple; a furring frame around concrete does not own the concrete's marks)."""
+    import shapely
+    if not len(marks):
+        return False
+    inner = poly.buffer(-0.8)
+    if inner.is_empty:
+        return False
+    x0, y0, x1, y1 = inner.bounds
+    sel = marks[(marks[:, 0] >= x0) & (marks[:, 0] <= x1) & (marks[:, 1] >= y0) & (marks[:, 1] <= y1)]
+    if len(sel) < STIPPLE_MARKS:
+        return False
+    return int(shapely.contains_xy(inner, sel[:, 0], sel[:, 1]).sum()) >= STIPPLE_MARKS
+
+
+def legend_samples(legend: Dict[str, Any], shapes: Sequence[Dict[str, Any]], marks: np.ndarray) -> List[Dict[str, Any]]:
+    """One sample per legend row: [{tag, thickness_in, x, y, layers: [(colour, top, bottom)], stipple: {colour}}]. A
+    sample is the paint left of the row's tag word and on its row (the section the architect drew). A colour is
+    STIPPLED in a sample when its own shape holds at least STIPPLE_MARKS of the sheet's stipple marks."""
+    rows = list(legend.get("rows") or [])
+    out = []
+    ys = sorted(r["y"] for r in rows)
+    for row in rows:
+        x, y = row["x"], row["y"]
+        gaps = [abs(y - o) for o in ys if abs(y - o) > 1.0]
+        half = min(SAMPLE_ROW_PT, (min(gaps) / 2 if gaps else SAMPLE_ROW_PT))
+        layers, stip = [], set()
+        for s in shapes:
+            r = s["rect"]
+            if s["colour"] == WHITE:
+                continue
+            cy = (r[1] + r[3]) / 2
+            if r[2] > x - 4 or r[0] < x - 140 or abs(cy - y) > half:
+                continue
+            layers.append((s["colour"], r[1], r[3], r[0], r[2]))
+            # (marks well INSIDE the shape: a gypsum band is dashed along its own line, which is not stipple)
+            if _stippled(s["poly"], marks):
+                stip.add(s["colour"])
+        if layers:
+            out.append({"x": x, "y": y, "layers": layers, "stipple": stip, "tag": row["tag"],
+                        "thickness_in": row["thickness_in"]})
+    return out
+
+
+def stipple_marks(page) -> np.ndarray:
+    """Centres of the tiny black unfilled marks that draw concrete's stipple."""
+    pts = [((d["rect"][0] + d["rect"][2]) / 2, (d["rect"][1] + d["rect"][3]) / 2)
+           for d in page.drawings
+           if d.get("colour") == (0, 0, 0) and not d.get("filled") and len(d["items"]) <= 3
+           and d["rect"][2] - d["rect"][0] < 5 and d["rect"][3] - d["rect"][1] < 5]
+    return np.array(pts, dtype=float).reshape(-1, 2)
+
+
+def _thickness_pt(poly) -> float:
+    """2 * area / perimeter: the thickness of a strip, and of a frame (a ring) of strips - not its outer size."""
+    per = poly.length
+    return 2.0 * poly.area / per if per > 0 else 0.0
+
+
+def learn_paint(page, legend: Dict[str, Any], plan_boxes: Sequence[Sequence[float]], ppi: float,
+                shapes: Optional[Sequence[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
+    """The set's wall paint, read from the legend's samples: {"core": {colour}, "concrete": {colour}, "finish": {colour},
+    "samples": [...], "scale": legend points per inch} or None.
+
+    CORE: the colour that is the thickest layer of a legend sample (the stud or masonry body - a framed wall's
+    yellow, a concrete wall's grey); a stippled colour is CONCRETE. FINISH: every other colour the samples use (the 5/8 in
+    gypsum bands, the stucco layers). None when the sheet has no painted legend samples or the plan never uses a core
+    colour: its walls are not painted and nothing here applies."""
+    if not (legend.get("rows") and plan_boxes):
+        return None
+    whole = [0.0, 0.0, float(page.width), float(page.height)]
+    allsh = list(shapes) if shapes is not None else fill_shapes(page, whole)
+    marks = stipple_marks(page)
+    samples = legend_samples(legend, allsh, marks)
+    samples = [sm for sm in samples if sm["layers"]]
+    if not samples:
+        return None
+    by_shape = {}
+    for s in allsh:
+        by_shape.setdefault(s["colour"], []).append(s)
+    core, concrete = set(), set()
+    scales = []
+    for sm in samples:
+        best = None
+        for (c, top, bot, x0, x1) in sm["layers"]:
+            shp = next((s for s in allsh if s["colour"] == c and abs(s["rect"][1] - top) < 1e-6 and abs(s["rect"][3] - bot) < 1e-6
+                        and abs(s["rect"][0] - x0) < 1e-6), None)
+            t = _thickness_pt(shp["poly"]) if shp else bot - top
+            if best is None or t > best[0]:
+                best = (t, c)
+        if best:
+            core.add(best[1])
+        concrete |= sm["stipple"]
+        tops = [l[1] for l in sm["layers"]]
+        bots = [l[2] for l in sm["layers"]]
+        if sm.get("thickness_in"):
+            scales.append((max(bots) - min(tops)) / sm["thickness_in"])
+    core |= concrete
+    inplan = [s for s in allsh if any(b[0] <= (s["rect"][0] + s["rect"][2]) / 2 <= b[2] and b[1] <= (s["rect"][1] + s["rect"][3]) / 2 <= b[3] for b in plan_boxes)]
+    used = {s["colour"] for s in inplan}
+    # (a core colour the plan draws in a handful of shapes only is not how this set paints its walls)
+    core = {c for c in core if sum(1 for s in inplan if s["colour"] == c) >= 5}
+    if not core:
+        return None
+    colours = {l[0] for sm in samples for l in sm["layers"]} & used
+    # A wall type drawn WITHOUT paint between two painted skins (Baily's 10 in chase: yellow skin, white core, yellow skin)
+    # is read off its sample: the sample's core-coloured layers fall in two clusters with a gap of unpainted section between.
+    chases = []
+    for sm in samples:
+        cl = sorted((l[1], l[2]) for l in sm["layers"] if l[0] in core and l[0] not in concrete)
+        if len(cl) >= 2:
+            gaps = [b[0] - a[1] for a, b in zip(cl, cl[1:])]
+            tot = max(l[2] for l in sm["layers"]) - min(l[1] for l in sm["layers"])
+            if gaps and max(gaps) >= 0.2 * tot and sm.get("thickness_in"):
+                scale_ = (max(l[2] for l in sm["layers"]) - min(l[1] for l in sm["layers"])) / sm["thickness_in"]
+                first = [l for l in sm["layers"] if l[0] in core and l[0] not in concrete]
+                top_ = min(l[1] for l in sm["layers"])
+                skin = (min(l[2] for l in first) - top_) / scale_ if scale_ else 0.0
+                chases.append({"tag": sm["tag"], "thickness_in": sm["thickness_in"], "gap_pt": max(gaps),
+                               "skin_in": round(skin, 2), "scale": scale_})
+    return {"core": core, "concrete": concrete & core, "finish": colours - core, "samples": samples,
+            "scale": float(np.median(scales)) if scales else None, "chases": chases}
+
+
+# -- cutting a shape into the rectangles it is made of -----------------------
+
+def _frame_angle(poly) -> Optional[float]:
+    """The turn (degrees, in [-45, 45)) that puts the shape's longest edge on an axis, or None when the shape is not
+    square in that frame (an edge more than SQUARE_DEG off both directions, apart from short bevels)."""
+    ring = list(poly.exterior.coords)
+    edges = []
+    for a, b in zip(ring[:-1], ring[1:]):
+        L = math.dist(a, b)
+        if L > 1e-6:
+            edges.append((L, math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))))
+    if not edges:
+        return None
+    L0, a0 = max(edges)
+    th = ((a0 + 45.0) % 90.0) - 45.0
+    tot = sum(L for L, _a in edges)
+    bad = 0.0
+    for L, a in edges:
+        off = abs(((a - th + 45.0) % 90.0) - 45.0)
+        if off > SQUARE_DEG:
+            bad += L
+    if bad > 0.08 * tot:
+        return None
+    return th
+
+
+def _rot(pts, th_deg: float, back: bool = False):
+    th = math.radians(-th_deg if not back else th_deg)
+    co, si = math.cos(th), math.sin(th)
+    return [(x * co - y * si, x * si + y * co) for x, y in pts]
+
+
+def _snap(vals: Sequence[float], tol: float) -> List[float]:
+    out: List[float] = []
+    for v in sorted(vals):
+        if out and v - out[-1] <= tol:
+            continue
+        out.append(v)
+    return out
+
+
+def cut_rectangles(poly) -> Optional[Tuple[float, List[Tuple[str, float, float, float, float]]]]:
+    """(turn, [(axis, u0, n0, u1, n1)]) in the frame turned by `turn` degrees: the rectangles `poly` is made of, or None
+    when the shape is not square. A cell grid on every vertex coordinate; each cell goes to the wall whose run through it
+    is a THROUGH run (cells on both sides of it), else to the longer run: so a crossing wall owns the corner it crosses.
+    Cells of one owner merge into rectangles; `axis` is the owner's direction (the run is along x for "h")."""
+    th = _frame_angle(poly)
+    if th is None:
+        return None
+    from shapely.geometry import Polygon, box
+    shell = _rot(list(poly.exterior.coords), th)
+    holes = [_rot(list(h.coords), th) for h in poly.interiors]
+    P = Polygon(shell, holes)
+    if not P.is_valid:
+        P = P.buffer(0)
+    if P.is_empty or P.geom_type != "Polygon":
+        return th, []
+    xs = _snap([p[0] for p in P.exterior.coords] + [p[0] for h in P.interiors for p in h.coords], SNAP_PT)
+    ys = _snap([p[1] for p in P.exterior.coords] + [p[1] for h in P.interiors for p in h.coords], SNAP_PT)
+    nx, ny = len(xs) - 1, len(ys) - 1
+    if nx < 1 or ny < 1:
+        return th, []
+    ins = np.zeros((ny, nx), bool)
+    for j in range(ny):
+        for i in range(nx):
+            cx, cy = (xs[i] + xs[i + 1]) / 2, (ys[j] + ys[j + 1]) / 2
+            ins[j, i] = P.contains(box(xs[i] + 1e-6, ys[j] + 1e-6, xs[i + 1] - 1e-6, ys[j + 1] - 1e-6)) or P.intersection(
+                box(xs[i], ys[j], xs[i + 1], ys[j + 1])).area >= 0.9 * (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j])
+    wx = np.diff(xs)
+    wy = np.diff(ys)
+    own = np.zeros((ny, nx), np.int8)            # 1 = along x ("h"), 2 = along y ("v")
+    for j in range(ny):
+        for i in range(nx):
+            if not ins[j, i]:
+                continue
+            i0 = i
+            while i0 > 0 and ins[j, i0 - 1]:
+                i0 -= 1
+            i1 = i
+            while i1 < nx - 1 and ins[j, i1 + 1]:
+                i1 += 1
+            j0 = j
+            while j0 > 0 and ins[j0 - 1, i]:
+                j0 -= 1
+            j1 = j
+            while j1 < ny - 1 and ins[j1 + 1, i]:
+                j1 += 1
+            Lh, Lv = wx[i0:i1 + 1].sum(), wy[j0:j1 + 1].sum()
+            # the LONGER run through the cell owns it (a crossing wall owns the corner it crosses; in an L the longer arm
+            # does); equal runs: the one with cells on both sides (through), then the horizontal
+            if abs(Lh - Lv) > 1e-6:
+                own[j, i] = 1 if Lh > Lv else 2
+            else:
+                thr_h, thr_v = (i0 < i and i < i1), (j0 < j and j < j1)
+                own[j, i] = 2 if (thr_v and not thr_h) else 1
+    rects: List[Tuple[str, float, float, float, float]] = []
+    done = np.zeros((ny, nx), bool)
+    for kind in (1, 2):
+        # grow rectangles of owner `kind`: first along the run, then across with identical extent
+        for j in range(ny):
+            for i in range(nx):
+                if own[j, i] != kind or done[j, i]:
+                    continue
+                if kind == 1:
+                    i1 = i
+                    while i1 + 1 < nx and own[j, i1 + 1] == 1 and not done[j, i1 + 1]:
+                        i1 += 1
+                    j1 = j
+                    while j1 + 1 < ny and all(own[j1 + 1, k] == 1 and not done[j1 + 1, k] for k in range(i, i1 + 1)):
+                        j1 += 1
+                    # (a run that is wider than the next row's: only identical extents merge; the rest stay rows)
+                else:
+                    j1 = j
+                    while j1 + 1 < ny and own[j1 + 1, i] == 2 and not done[j1 + 1, i]:
+                        j1 += 1
+                    i1 = i
+                    while i1 + 1 < nx and all(own[k, i1 + 1] == 2 and not done[k, i1 + 1] for k in range(j, j1 + 1)):
+                        i1 += 1
+                done[j:j1 + 1, i:i1 + 1] = True
+                rects.append(("h" if kind == 1 else "v", xs[i], ys[j], xs[i1 + 1], ys[j1 + 1]))
+    return th, rects
+
+
+# -- the bodies ---------------------------------------------------------------
+
+#: a wall direction within this many degrees of an axis is ON the axis (the drawing program's rounding)
+AXIS_SNAP_DEG = 0.25
+#: two bodies continue one another when their faces agree within this many points and they touch or overlap along the wall
+JOIN_FACE_PT = 0.6
+JOIN_GAP_PT = 0.6
+#: a finish layer lies on a wall's face when its near face is within this many points of the wall's face
+LAYER_GAP_PT = 0.5
+#: ... and it counts for the wall where it covers at least this share of the wall's length
+LAYER_SHARE = 0.3
+#: ... up to this many layers each side
+LAYER_MAX = 3
+#: a legend thickness matches a measured one within this many inches
+THICK_MATCH_IN = 0.75
+#: a concrete body whose long side is under this many inches is a column / pier, never wall length
+COLUMN_MAX_IN = 36.0
+#: a body this many thicknesses long or longer is a wall run; a shorter squat concrete block is a pier up to PIER_MAX_IN
+WALL_RATIO = 3.0
+PIER_MAX_IN = 60.0
+#: furring is paint of the framed colour lying on a concrete body's face, no thicker than this
+FURRING_MAX_IN = 5.0
+
+
+def _ang_of(th: float, ax: str) -> float:
+    a = (th + (90.0 if ax == "v" else 0.0)) % 180.0
+    for t in (0.0, 90.0, 180.0):
+        if abs(a - t) < AXIS_SNAP_DEG:
+            return 0.0 if t in (0.0, 180.0) else 90.0
+    return a
+
+
+def _corners(th: float, u0, n0, u1, n1):
+    return _rot([(u0, n0), (u1, n0), (u1, n1), (u0, n1)], th, back=True)
+
+
+def _proj(quad, ang: float):
+    """(u0, u1, n0, n1): `quad` in the frame whose +u runs along direction `ang` (degrees); n across."""
+    if ang in (0.0, 90.0):
+        xs = [p[0] for p in quad]
+        ys = [p[1] for p in quad]
+        return (min(xs), max(xs), min(ys), max(ys)) if ang == 0.0 else (min(ys), max(ys), min(xs), max(xs))
+    co, si = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+    us = [x * co + y * si for x, y in quad]
+    ns = [-x * si + y * co for x, y in quad]
+    return min(us), max(us), min(ns), max(ns)
+
+
+def _unproj(ang: float, u0, u1, n0, n1):
+    if ang == 0.0:
+        return [(u0, n0), (u1, n0), (u1, n1), (u0, n1)]
+    if ang == 90.0:
+        return [(n0, u0), (n0, u1), (n1, u1), (n1, u0)]
+    co, si = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+    return [(u * co - n * si, u * si + n * co) for u, n in ((u0, n0), (u1, n0), (u1, n1), (u0, n1))]
+
+
+def cut_shapes(shapes: Sequence[Dict[str, Any]], colours: Sequence[Tuple[int, int, int]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(rects, odd): every shape of `colours` cut into rectangles. A rect: {colour, ang, quad, u0, u1, n0, n1, area, src}.
+    `odd`: shapes that are not square in any frame ({colour, poly}): listed, never guessed at."""
+    rects, odd = [], []
+    want = set(colours)
+    for k, s in enumerate(shapes):
+        if s["colour"] not in want:
+            continue
+        got = cut_rectangles(s["poly"])
+        if got is None:
+            odd.append({"colour": s["colour"], "poly": s["poly"]})
+            continue
+        th, rs = got
+        for ax, u0, n0, u1, n1 in rs:
+            q = _corners(th, u0, n0, u1, n1)
+            ang = _ang_of(th, ax)
+            if (u1 - u0) * (n1 - n0) < MIN_AREA_PT2:
+                continue
+            pu0, pu1, pn0, pn1 = _proj(q, ang)
+            rects.append({"colour": s["colour"], "ang": ang, "quad": q, "u0": pu0, "u1": pu1, "n0": pn0, "n1": pn1,
+                          "area": (u1 - u0) * (n1 - n0), "src": k})
+    return rects, odd
+
+
+def join_bodies(rects: Sequence[Dict[str, Any]]) -> List[List[int]]:
+    """Index groups of bodies that continue one another: same direction (within AXIS_SNAP_DEG for the axes, 0.5 degree
+    otherwise), same colour, both faces within JOIN_FACE_PT, and touching or overlapping along the wall."""
+    n = len(rects)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    order = sorted(range(n), key=lambda i: (rects[i]["colour"], round(rects[i]["ang"], 0), rects[i]["n0"]))
+    by: Dict[Tuple[Any, int], List[int]] = defaultdict(list)
+    for i in range(n):
+        by[(rects[i]["colour"], int(round(rects[i]["ang"])) % 180)].append(i)
+    for (_c, _a), ids in by.items():
+        ids.sort(key=lambda i: rects[i]["n0"])
+        for x, i in enumerate(ids):
+            ri = rects[i]
+            for j in ids[x + 1:]:
+                rj = rects[j]
+                if rj["n0"] - ri["n0"] > JOIN_FACE_PT:
+                    break
+                if abs(ri["ang"] - rj["ang"]) > 0.5 and not (ri["ang"] in (0.0, 90.0) and rj["ang"] == ri["ang"]):
+                    continue
+                if abs(ri["n1"] - rj["n1"]) > JOIN_FACE_PT:
+                    continue
+                if min(ri["u1"], rj["u1"]) - max(ri["u0"], rj["u0"]) >= -JOIN_GAP_PT:
+                    parent[find(i)] = find(j)
+    groups: Dict[int, List[int]] = defaultdict(list)
+    for i in range(n):
+        groups[find(i)].append(i)
+    return list(groups.values())
+
+
+# -- the walls ---------------------------------------------------------------
+
+def _union_len(iv: Sequence[Tuple[float, float]]) -> float:
+    tot, cur = 0.0, None
+    for a, b in sorted(iv):
+        if cur is None or a > cur[1]:
+            if cur:
+                tot += cur[1] - cur[0]
+            cur = [a, b]
+        else:
+            cur[1] = max(cur[1], b)
+    if cur:
+        tot += cur[1] - cur[0]
+    return tot
+
+
+def _swatch_box(legend: Dict[str, Any]) -> Optional[Tuple[float, float, float, float]]:
+    rows = legend.get("rows") or []
+    if not rows:
+        return None
+    return (min(r["x"] for r in rows) - 160.0, min(r["y"] for r in rows) - 40.0,
+            max(r["x"] for r in rows) - 4.0, max(r["y"] for r in rows) + 40.0)
+
+
+def _face_layers(piece: Dict[str, Any], finish: Dict[int, List[Dict[str, Any]]]) -> Tuple[float, float, List[Tuple[float, float, Any]]]:
+    """(layer thickness on the low face, on the high face, [(u0, u1, colour)] of the layers used): the finish layers lying
+    face to face with this body, outward, up to LAYER_MAX each side, each covering LAYER_SHARE of the body's length."""
+    ang = int(round(piece["ang"])) % 180
+    cands = [r for k in (ang - 1, ang, ang + 1) for r in finish.get(k % 180, ())
+             if abs(r["ang"] - piece["ang"]) <= 0.5 or (r["ang"] == piece["ang"])]
+    L = piece["u1"] - piece["u0"]
+    out = []
+    used = []
+    for side in (0, 1):
+        edge = piece["n0"] if side == 0 else piece["n1"]
+        tot = 0.0
+        for _k in range(LAYER_MAX):
+            best = None
+            for r in cands:
+                near = r["n1"] if side == 0 else r["n0"]
+                if abs(near - edge) > LAYER_GAP_PT:
+                    continue
+                ov = min(piece["u1"], r["u1"]) - max(piece["u0"], r["u0"])
+                if ov >= LAYER_SHARE * L and (best is None or ov > best[0]):
+                    best = (ov, r)
+            if best is None:
+                break
+            r = best[1]
+            th = r["n1"] - r["n0"]
+            tot += th
+            edge = r["n0"] if side == 0 else r["n1"]
+            used.append((r["u0"], r["u1"], r["colour"]))
+            cands = [c for c in cands if c is not r]
+        out.append(tot)
+    return out[0], out[1], used
+
+
+def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes: Sequence[Dict[str, Any]],
+          legend: Dict[str, Any], viewport: str = "") -> Dict[str, Any]:
+    """Every body of wall paint inside `bbox` as walls: {"walls", "furring", "columns", "leftovers", "paint_pt2",
+    "owned_pt2", "finish_pt2", "chases"}. See the module note. `walls` are plan_walls-shaped dicts (status UNTYPED here:
+    the caller attaches tags and the legend's types and marks the walls in doubt)."""
+    swatch = _swatch_box(legend)
+    inside = []
+    for s in shapes:
+        r = s["rect"]
+        cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+        if not (bbox[0] <= cx <= bbox[2] and bbox[1] <= cy <= bbox[3]):
+            continue
+        if swatch and swatch[0] <= cx <= swatch[2] and swatch[1] <= cy <= swatch[3]:
+            continue
+        inside.append(s)
+    core = sorted(paint["core"])
+    finish = sorted(paint["finish"])
+    crects, odd = cut_shapes(inside, core)
+    frects, _fodd = cut_shapes(inside, finish)
+    fby: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+    for r in frects:
+        fby[int(round(r["ang"])) % 180].append(r)
+    groups = join_bodies(crects)
+    concrete_c = paint["concrete"]
+    runs = []
+    for g in groups:
+        rs = [crects[i] for i in g]
+        ang = rs[0]["ang"]
+        # the run's faces: the thickness-weighted mean of its pieces' (they agree within JOIN_FACE_PT)
+        n0 = float(np.mean([r["n0"] for r in rs]))
+        n1 = float(np.mean([r["n1"] for r in rs]))
+        pieces = []
+        for r in rs:
+            l0, l1, used = _face_layers(r, fby)
+            pieces.append({"u0": r["u0"], "u1": r["u1"], "n0": r["n0"], "n1": r["n1"], "l0": l0, "l1": l1, "layers": used,
+                           "area": r["area"]})
+        runs.append({"ang": ang, "colour": rs[0]["colour"], "concrete": rs[0]["colour"] in concrete_c, "n0": n0, "n1": n1,
+                     "pieces": pieces, "area": sum(r["area"] for r in rs),
+                     "u0": min(r["u0"] for r in rs), "u1": max(r["u1"] for r in rs)})
+    return {"runs": runs, "odd": odd, "crects": crects, "frects": frects, "inside": inside}
+
+
+# -- classify the runs --------------------------------------------------------
+
+def _run_thick_pt(run) -> Tuple[float, float]:
+    """(body thickness, thickness with finish layers) in points, length-weighted."""
+    ps = run["pieces"]
+    tot = sum(p["u1"] - p["u0"] for p in ps) or 1.0
+    body = sum((p["n1"] - p["n0"]) * (p["u1"] - p["u0"]) for p in ps) / tot
+    full = sum((p["n1"] - p["n0"] + p["l0"] + p["l1"]) * (p["u1"] - p["u0"]) for p in ps) / tot
+    return body, full
+
+
+def _poly_of(run, piece, with_layers: bool = True):
+    from shapely.geometry import Polygon
+    n0 = piece["n0"] - (piece["l0"] if with_layers else 0.0)
+    n1 = piece["n1"] + (piece["l1"] if with_layers else 0.0)
+    return Polygon(_unproj(run["ang"], piece["u0"], piece["u1"], n0, n1))
+
+
+def _lies_on(a_run, a_piece, b_run, b_piece) -> bool:
+    """True when `a_piece` lies face to face on `b_piece` (same direction, a face of one on a face of the other, and the
+    pieces overlap along at least LAYER_SHARE of a's length)."""
+    if abs(a_run["ang"] - b_run["ang"]) > 0.5:
+        return False
+    ov = min(a_piece["u1"], b_piece["u1"]) - max(a_piece["u0"], b_piece["u0"])
+    if ov < LAYER_SHARE * (a_piece["u1"] - a_piece["u0"]):
+        return False
+    return (abs(a_piece["n0"] - b_piece["n1"]) <= LAYER_GAP_PT or abs(a_piece["n1"] - b_piece["n0"]) <= LAYER_GAP_PT)
+
+
+def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float) -> Dict[str, Any]:
+    """Sort the runs: {"walls": [run], "furring": [run], "columns": [run], "chases": [(run, run)], "fields": [run]}.
+    COLUMN: a concrete body shorter than COLUMN_MAX_IN, or squat (under WALL_RATIO thicknesses) up to PIER_MAX_IN.
+    FURRING: a framed body no thicker than FURRING_MAX_IN lying face to face on a concrete body. CHASE: two thin framed
+    bodies, parallel, overlapping, whose outer faces are a chase type's thickness apart (the unpainted section between
+    them is the chase)."""
+    runs = tr["runs"]
+    cols, conc, fields, framed = [], [], [], []
+    for r in runs:
+        body, full = _run_thick_pt(r)
+        L_in = (r["u1"] - r["u0"]) / ppi
+        t_in = body / ppi
+        if r["concrete"]:
+            if L_in < COLUMN_MAX_IN or (L_in < WALL_RATIO * t_in and L_in <= PIER_MAX_IN):
+                cols.append(r)
+            elif L_in < WALL_RATIO * t_in:
+                fields.append(r)
+            else:
+                conc.append(r)
+        else:
+            framed.append(r)
+    # furring
+    furring, rest = [], []
+    cc = conc + cols
+    for r in framed:
+        body, _full = _run_thick_pt(r)
+        on = None
+        if body / ppi <= FURRING_MAX_IN:
+            for c in cc:
+                if any(_lies_on(r, p, c, q) for p in r["pieces"] for q in c["pieces"]):
+                    on = c
+                    break
+        if on is not None:
+            r["furring_of"] = on
+            furring.append(r)
+        else:
+            rest.append(r)
+    # chases
+    chases, used = [], set()
+    ch = paint.get("chases") or []
+    if ch:
+        for i, a in enumerate(rest):
+            if i in used or a["concrete"]:
+                continue
+            ta = _run_thick_pt(a)[1] / ppi
+            if ta > 3.5:
+                continue
+            for j in range(i + 1, len(rest)):
+                if j in used:
+                    continue
+                b = rest[j]
+                if abs(a["ang"] - b["ang"]) > 0.5 or _run_thick_pt(b)[1] / ppi > 3.5:
+                    continue
+                # outer faces of the pair, across
+                lo = min(a["n0"], b["n0"])
+                hi = max(a["n1"], b["n1"])
+                ua0, ua1, ub0, ub1 = a["u0"], a["u1"], b["u0"], b["u1"]
+                ov = min(ua1, ub1) - max(ua0, ub0)
+                if ov < 0.5 * min(ua1 - ua0, ub1 - ub0) or ov <= 0:
+                    continue
+                outer = (hi - lo) / ppi
+                # finish layers outside count as part of the chase's section
+                outer_full = outer + (a["pieces"][0]["l0"] if a["n0"] <= b["n0"] else b["pieces"][0]["l0"]) / ppi \
+                    + (a["pieces"][0]["l1"] if a["n1"] >= b["n1"] else b["pieces"][0]["l1"]) / ppi
+                if any(abs(outer_full - c["thickness_in"]) <= 1.25 for c in ch):
+                    chases.append((a, b))
+                    used.add(i)
+                    used.add(j)
+                    break
+    walls = [r for k, r in enumerate(rest) if k not in used]
+    return {"walls": walls, "furring": furring, "columns": cols, "chases": chases, "fields": fields, "concrete": conc}
+
+
+# -- wall rows ----------------------------------------------------------------
+
+#: a wall end meets something when another body (a wall, a column, furring) lies within this many points beyond it
+END_REACH_PT = 2.5
+#: a chase skin faces another painted body within this many inches
+CHASE_REACH_IN = 16.0
+#: ... or when a printed door / window size label stands within this many inches of it (an opening's jamb)
+OPENING_REACH_IN = 66.0
+
+
+def _face_pieces(run) -> List[Tuple[float, float, float, float]]:
+    return [(p["u0"], p["u1"], p["n0"] - p["l0"], p["n1"] + p["l1"]) for p in run["pieces"]]
+
+
+def _row(kind: str, ang: float, faces: Sequence[Tuple[float, float, float, float]], ppi: float, viewport: str,
+         thick_in: float, **extra) -> Dict[str, Any]:
+    """One plan_walls-shaped wall dict from pieces given as (u0, u1, n0, n1) in the frame of direction `ang`."""
+    from lib.plan_walls import UNTYPED
+    rects, quads = [], []
+    for u0, u1, n0, n1 in faces:
+        q = _unproj(ang, u0, u1, n0, n1)
+        xs, ys = [p[0] for p in q], [p[1] for p in q]
+        rects.append([round(min(xs), 1), round(min(ys), 1), round(max(xs), 1), round(max(ys), 1)])
+        quads.append([[round(x, 1), round(y, 1)] for x, y in q])
+    skew = ang not in (0.0, 90.0)
+    ax = "h" if ang == 0.0 else "v" if ang == 90.0 else ("v" if (max(r[3] - r[1] for r in rects) > max(r[2] - r[0] for r in rects)) else "h")
+    lf = round(_union_len([(f[0], f[1]) for f in faces]) / ppi / 12, 2)
+    along = [(r[1], r[3]) if ax == "v" else (r[0], r[2]) for r in rects]
+    across = [(r[0] + r[2]) / 2 if ax == "v" else (r[1] + r[3]) / 2 for r in rects]
+    w = {"axis": ax, "center_pt": round(sum(across) / len(across), 1), "from_pt": round(min(a for a, _b in along), 1),
+         "to_pt": round(max(b for _a, b in along), 1), "thick_in": round(thick_in, 2), "pieces": rects,
+         "drawn_lf": lf, "joint_lf": 0.0, "opening_lf": 0.0, "lf": lf, "tags": [], "viewport": viewport,
+         "status": UNTYPED, "type": None, "why": "no wall-type tag reaches this wall", "kind": kind}
+    if skew:
+        w["quads"] = quads
+        w["skew_deg"] = round(ang, 2)
+    w.update(extra)
+    return w
+
+
+def sample_patterns(paint: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """[{tag, thickness_in, kind, furring, finish}] one per legend row: the pattern of its section. kind: concrete (a
+    stippled colour), chase (a sample the chase rule found), else framed; furring: concrete with a framed core layer on
+    it; finish: the finish colours it uses besides the commonest (the plain gypsum band)."""
+    core, concrete = paint["core"], paint["concrete"]
+    cnt: Dict[Any, int] = defaultdict(int)
+    for sm in paint["samples"]:
+        for c in {l[0] for l in sm["layers"]} - core:
+            cnt[c] += 1
+    plain = max(cnt, key=lambda c: cnt[c]) if cnt else None
+    chase_rows = {(c["tag"], c["thickness_in"]) for c in paint.get("chases") or []}
+    out = []
+    for sm in paint["samples"]:
+        cols = {l[0] for l in sm["layers"]}
+        kind = "concrete" if cols & concrete else "chase" if (sm["tag"], sm["thickness_in"]) in chase_rows else "framed"
+        out.append({"tag": sm["tag"], "thickness_in": sm["thickness_in"], "kind": kind,
+                    "furring": bool(cols & concrete and cols & (core - concrete)),
+                    "finish": frozenset(cols - core - ({plain} if plain else set()))})
+    return out
+
+
+def legend_type(patterns: Sequence[Dict[str, Any]], kind: str, furring: bool, finish: frozenset, thick_in: float) -> Tuple[Optional[str], str]:
+    """(tag, why) when exactly one legend type has this paint pattern at this thickness; (None, why) otherwise."""
+    cand = {p["tag"] for p in patterns
+            if p["kind"] == kind and p["furring"] == furring and p["finish"] == finish
+            and abs(p["thickness_in"] - thick_in) <= THICK_MATCH_IN}
+    if len(cand) == 1:
+        return next(iter(cand)), "its paint and thickness are drawn for this one type in the legend"
+    if not cand:
+        return None, "no legend type is drawn with this paint at this thickness"
+    return None, "the legend draws " + ", ".join(sorted(cand)) + " with this same paint at this thickness"
+
+
+def _attach(tag: Dict[str, Any], polys: Sequence[Any]) -> Tuple[Optional[int], str]:
+    """(index of the wall the tag names, how) or (None, why not): a leader ends in the wall's body or crosses it; no
+    leader, the diamond touches it. Any direction (a skewed wall too)."""
+    from shapely.geometry import LineString, box
+    if tag.get("leader"):
+        px, py, qx, qy = tag["leader"]
+        from shapely.geometry import Point
+        end = Point(qx, qy).buffer(1.0)
+        hits = [i for i, p in enumerate(polys) if p.intersects(end)]
+        if len(hits) == 1:
+            return hits[0], "leader ends in it"
+        if len(hits) > 1:
+            return None, f"its leader ends in {len(hits)} walls"
+        ln = LineString([(px, py), (qx, qy)])
+        hits = [i for i, p in enumerate(polys) if p.intersects(ln)]
+        if len(hits) == 1:
+            return hits[0], "leader crosses it"
+        return None, (f"its leader reaches {len(hits)} walls" if hits else "its leader reaches no wall")
+    x0, y0, x1, y1 = tag["box"]
+    b = box(x0, y0, x1, y1)
+    hits = [i for i, p in enumerate(polys) if p.intersects(b)]
+    if len(hits) == 1:
+        return hits[0], "diamond on it"
+    return None, f"no leader, and the diamond touches {len(hits)} walls"
+
+
+def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any], ppi: float, viewport: str,
+              tags: Sequence[Dict[str, Any]], opening_labels: Sequence[Tuple[float, float, float]],
+              legend_in: Sequence[float]) -> Dict[str, Any]:
+    """Rows for every classified run -> {"walls": [...], "columns": [rect], "unattached": [...], "leftovers": [...]}.
+    A wall is PROVEN by its paint (status typed / untyped, proof_by says so); one whose thickness the legend does not know,
+    or one end of which meets nothing and no opening, is UNPROVEN, with the place and the reason."""
+    from lib.plan_walls import TYPED, UNTYPED, AMBIGUOUS
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+    from shapely.geometry import Polygon
+    pats = sample_patterns(paint)
+    ents = []                      # (row dict, run, polygons)
+    for r in cl["walls"]:
+        body, full = _run_thick_pt(r)
+        ents.append(("partition", r, full / ppi))
+    for r in cl["concrete"]:
+        body, full = _run_thick_pt(r)
+        ents.append(("concrete", r, body / ppi))
+    for r in cl["furring"]:
+        body, full = _run_thick_pt(r)
+        ents.append(("furring", r, full / ppi))
+    rows, polys_of, runs_of = [], [], []
+    for kind, r, t_in in ents:
+        faces = _face_pieces(r)
+        w = _row(kind, r["ang"], faces, ppi, viewport, t_in)
+        rows.append(w)
+        runs_of.append(r)
+        polys_of.append([Polygon(_unproj(r["ang"], *f[:2], f[2], f[3])) for f in faces])
+    for a, b in cl["chases"]:
+        faces = []
+        for r in (a, b):
+            faces += _face_pieces(r)
+        lo = min(f[2] for f in faces)
+        hi = max(f[3] for f in faces)
+        u0 = min(f[0] for f in faces)
+        u1 = max(f[1] for f in faces)
+        ov0, ov1 = max(a["u0"], b["u0"]), min(a["u1"], b["u1"])
+        full = [(ov0, ov1, lo, hi)]
+        w = _row("chase", a["ang"], full, ppi, viewport, (hi - lo) / ppi)
+        rows.append(w)
+        runs_of.append(a)
+        polys_of.append([Polygon(_unproj(a["ang"], ov0, ov1, lo, hi))])
+        ents.append(("chase", a, (hi - lo) / ppi))
+    # furring belongs to a wall
+    for w, (kind, r, _t) in zip(rows, ents):
+        w["furring_of"] = None
+    idx_of_run = {id(r): i for i, r in enumerate(runs_of)}
+    for i, (kind, r, _t) in enumerate(ents[:len(rows)]):
+        if kind == "furring":
+            j = idx_of_run.get(id(r.get("furring_of")))
+            rows[i]["furring_of"] = j
+    # thickness the legend knows / type
+    allpoly = [unary_union(p) for p in polys_of]
+    unattached = []
+    tagged: Dict[int, List[str]] = defaultdict(list)
+    for t in tags:
+        i, how = _attach(t, allpoly)
+        if i is None:
+            unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1), "why": how})
+            continue
+        want = (legend.get("by_tag") or {}).get(t["text"])
+        got = rows[i]["thick_in"]
+        if rows[i]["kind"] == "furring":
+            continue
+        if want and not any(abs(got - w_) <= THICK_SNAP_IN + 0.25 for w_ in want):
+            # (a concrete wall's legend thickness may be with its furring)
+            fur = sum(rows[k]["thick_in"] for k, rr in enumerate(rows) if rr.get("furring_of") == i)
+            if not any(abs(got + fur - w_) <= THICK_SNAP_IN + 0.25 for w_ in want):
+                unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
+                                   "why": f"the legend gives {t['text']} as {'/'.join(f'{w_:g}' for w_ in want)}\" and the wall "
+                                          f"it reaches measures {got:.1f}\""})
+                continue
+        tagged[i].append(t["text"])
+    # an end meets something
+    allp = []
+    meta = []
+    for i, ps in enumerate(polys_of):
+        for k, p in enumerate(ps):
+            allp.append(p)
+            meta.append(i)
+    for c in cl["columns"] + cl["fields"]:
+        for p in _face_pieces(c):
+            allp.append(Polygon(_unproj(c["ang"], p[0], p[1], p[2], p[3])))
+            meta.append(-1)
+    tree = STRtree(allp)
+    from shapely.geometry import box as _box
+    for i, (kind, r, t_in) in enumerate(ents):
+        w = rows[i]
+        if kind == "furring":
+            continue
+        ends_free = []
+        for pi, f in enumerate(_face_pieces(r) if kind != "chase" else [(min(x["u0"] for x in r["pieces"]), max(x["u1"] for x in r["pieces"]), 0, 0)]):
+            pass
+    # end test on the wall as a whole (its extremes along the wall)
+    for i, (kind, r, t_in) in enumerate(ents):
+        w = rows[i]
+        if kind in ("furring",):
+            continue
+        faces = [(f.get("u0"),) for f in []]
+        fp = polys_of[i]
+        us = []
+        for f in (_face_pieces(r) if kind != "chase" else []):
+            us.append(f)
+        if kind == "chase":
+            continue
+        u_lo = min(f[0] for f in us)
+        u_hi = max(f[1] for f in us)
+        n_lo = min(f[2] for f in us)
+        n_hi = max(f[3] for f in us)
+        free = []
+        for end, u in (("start", u_lo), ("end", u_hi)):
+            sl = [f for f in us if abs((f[0] if end == "start" else f[1]) - u) < 1e-6]
+            n0 = min(f[2] for f in sl)
+            n1 = max(f[3] for f in sl)
+            probe = Polygon(_unproj(r["ang"], u - END_REACH_PT if end == "start" else u - 0.3,
+                                    u + 0.3 if end == "start" else u + END_REACH_PT, n0 - 0.6, n1 + 0.6))
+            hit = False
+            for j in tree.query(probe):
+                if meta[j] == i:
+                    continue
+                if allp[j].intersects(probe):
+                    hit = True
+                    break
+            if hit:
+                continue
+            cx, cy = probe.centroid.x, probe.centroid.y
+            if any(math.hypot(lx - cx, ly - cy) <= OPENING_REACH_IN * ppi + max(0.0, wid * ppi / 2) for lx, ly, wid in opening_labels):
+                continue
+            free.append((end, round(cx, 1), round(cy, 1)))
+        w["free_ends"] = free
+    # fill each row's type / doubt
+    for i, (kind, r, t_in) in enumerate(ents):
+        w = rows[i]
+        fur_in = sum(rows[k]["thick_in"] for k, rr in enumerate(rows) if rr.get("furring_of") == i)
+        known = any(abs(t_in - x) <= THICK_MATCH_IN for x in legend_in) or (fur_in and any(abs(t_in + fur_in - x) <= THICK_MATCH_IN for x in legend_in))
+        if not known and kind == "partition" and paint.get("chases"):
+            # a chase skin: the legend draws the chase as two skins of this thickness round an unpainted core; the skin
+            # stands within CHASE_REACH_IN of a painted body that faces it (the other skin, or the wall it is built against)
+            sk = [c["skin_in"] for c in paint["chases"]]
+            if any(abs(t_in - x) <= 0.5 for x in sk):
+                fp = polys_of[i]
+                r_ = r
+                probe = unary_union([Polygon(_unproj(r_["ang"], pc["u0"], pc["u1"], pc["n0"] - CHASE_REACH_IN * ppi, pc["n1"] + CHASE_REACH_IN * ppi))
+                                     for pc in r_["pieces"]])
+                for j in tree.query(probe):
+                    if meta[j] != i and meta[j] >= 0 and rows[meta[j]]["kind"] != "furring" and allp[j].intersects(probe):
+                        known = True
+                        w["skin"] = True
+                        break
+        w["thick_known"] = bool(known)
+        w["legend_thick_in"] = None
+        used_f = frozenset(c for p in r["pieces"] for _u0, _u1, c in p["layers"]) - frozenset([None])
+        ts = sorted(set(tagged.get(i, [])))
+        if kind == "furring":
+            w["status"], w["type"], w["why"], w["type_by"] = TYPED, "furring", "", "paint"
+            w["type_note"] = "furring painted on a concrete wall: its own kind, not a partition"
+            continue
+        if len(ts) == 1:
+            w["status"], w["type"], w["why"] = TYPED, ts[0], ""
+            w["tags"] = ts
+            w["type_by"] = "tag"
+        elif len(ts) > 1:
+            w["status"], w["type"], w["why"], w["tags"] = AMBIGUOUS, None, "tags of different types: " + ", ".join(ts), ts
+        else:
+            plain = {l for l in used_f}
+            finish = frozenset(c for c in used_f) - frozenset(_plain(paint))
+            tag, why = legend_type(pats, kind if kind != "partition" else "framed", bool(fur_in), finish, t_in + fur_in)
+            if tag:
+                w["status"], w["type"], w["why"], w["type_by"] = TYPED, tag, "", "legend"
+                w["type_note"] = why
+                w["tags"] = []
+            else:
+                w["type_why"] = why
+    return {"rows": rows, "ents": ents, "unattached": unattached, "polys": polys_of}
+
+
+def _plain(paint: Dict[str, Any]):
+    cnt: Dict[Any, int] = defaultdict(int)
+    for sm in paint["samples"]:
+        for c in {l[0] for l in sm["layers"]} - paint["core"]:
+            cnt[c] += 1
+    return [max(cnt, key=lambda c: cnt[c])] if cnt else []
+
+
+THICK_SNAP_IN = 0.75
+
+
+# -- the whole drawing --------------------------------------------------------
+
+#: a wall shorter than this (inches) is a STUB (a jamb's return, a piece between windows): its thickness is the jamb
+#: detail's, not a wall type's, so a legend thickness is not asked of it; its paint, its place and its ends are
+STUB_MAX_IN = 24.0
+#: a leftover this small (longest side, inches) is a rounding of the drawing program and does not stop a place being complete
+SPECK_IN = 1.0
+PROOF_BY = "the architect's wall shading"
+
+
+def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any], boxes: Sequence[tuple],
+                  tags: Sequence[Dict[str, Any]], viewport: str, legend_in: Sequence[float],
+                  shapes: Optional[Sequence[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
+    """The painted reading of one drawing, or None when the sheet's walls are not painted (no legend samples with paint,
+    or a plan that does not use the core colour): then nothing here applies and the caller keeps its own reading.
+
+    -> {"walls", "columns", "unattached", "leftovers", "paint", "account", "furring"} - see trace / classify / wall_rows."""
+    from lib import plan_walls_rooms as rooms
+    allsh = list(shapes) if shapes is not None else fill_shapes(page, [0.0, 0.0, float(page.width), float(page.height)])
+    paint = learn_paint(page, legend, [bbox], ppi, allsh)
+    if paint is None:
+        return None
+    tr = trace(page, bbox, ppi, paint, allsh, legend, viewport)
+    if not tr["runs"]:
+        return None
+    cl = classify(tr, paint, ppi)
+    res = wall_rows(cl, paint, legend, ppi, viewport, tags, rooms.opening_labels(boxes), legend_in)
+    rows = res["rows"]
+    for w in rows:
+        w["proof_by"] = PROOF_BY
+        w["proof_share"] = 1.0
+        w["stub"] = w["kind"] != "furring" and w["lf"] * 12.0 < STUB_MAX_IN
+    # leftovers: paint that no wall, column, furring or chase owns, each with place, size and reason
+    left = []
+    for o in tr["odd"]:
+        x0, y0, x1, y1 = o["poly"].bounds
+        left.append({"rect": [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)], "viewport": viewport,
+                     "area_pt2": round(o["poly"].area, 2), "size_in": [round((x1 - x0) / ppi, 1), round((y1 - y0) / ppi, 1)],
+                     "reason": "wall paint whose edges are not square to one direction (a curve or a diagonal): not read as a wall"})
+    for f in cl["fields"]:
+        for p in _face_pieces(f):
+            q = _unproj(f["ang"], *p)
+            xs, ys = [a for a, _b in q], [b for _a, b in q]
+            left.append({"rect": [round(min(xs), 1), round(min(ys), 1), round(max(xs), 1), round(max(ys), 1)], "viewport": viewport,
+                         "area_pt2": round((p[1] - p[0]) * (p[3] - p[2]), 2),
+                         "size_in": [round((p[1] - p[0]) / ppi, 1), round((p[3] - p[2]) / ppi, 1)],
+                         "reason": "a concrete block too big for a pier and too squat for a wall"})
+    cols = []
+    for c in cl["columns"]:
+        for p in c["pieces"]:
+            q = _unproj(c["ang"], p["u0"], p["u1"], p["n0"], p["n1"])
+            xs, ys = [a for a, _b in q], [b for _a, b in q]
+            cols.append({"rect": [round(min(xs), 1), round(min(ys), 1), round(max(xs), 1), round(max(ys), 1)], "viewport": viewport,
+                         "why": "a concrete body too short to be a wall run: a column or pier, not wall length"})
+    return {"walls": rows, "columns": cols, "unattached": res["unattached"], "leftovers": left, "paint": paint, "tr": tr,
+            "cl": cl}
+
+
+def finalize(rows: List[Dict[str, Any]], leftovers: List[Dict[str, Any]], ppi: float) -> List[Dict[str, Any]]:
+    """Mark the walls in DOUBT unproven (status UNPROVEN, `measured_status` / `measured_type` keep what was read) and add a
+    row for every leftover that is bigger than a speck. A wall is in doubt when its thickness is no legend thickness (a stub
+    is not asked), or when an end of it meets nothing - no wall, column, furring, window or door opening. Window
+    walls (status window) are the window's. Returns the rows."""
+    from lib.plan_walls import UNTYPED
+    UNPROVEN = "unproven"
+    for w in rows:
+        if w["status"] == "window" or w["kind"] == "furring" and False:
+            continue
+        why = []
+        if w["kind"] != "furring" and not w.get("thick_known") and not w.get("stub"):
+            why.append(f"it is drawn {w['thick_in']:g}\" thick and the legend has no wall of that thickness")
+        if w.get("free_ends"):
+            why.append("an end of it meets no wall, column, window or door opening")
+        if why:
+            w["measured_status"], w["measured_type"] = w["status"], w.get("type")
+            w["status"] = UNPROVEN
+            w["why"] = "; ".join(why)
+            w["proof_by"] = None
+            w["proof_share"] = 0.0
+    for lf in leftovers:
+        if max(lf["size_in"]) <= SPECK_IN:
+            continue
+        r = lf["rect"]
+        rows.append({"axis": "h" if r[2] - r[0] >= r[3] - r[1] else "v", "center_pt": round((r[1] + r[3]) / 2, 1),
+                     "from_pt": r[0], "to_pt": r[2], "thick_in": round(min(lf["size_in"]), 2), "pieces": [r],
+                     "drawn_lf": round(max(lf["size_in"]) / 12.0, 2), "joint_lf": 0.0, "opening_lf": 0.0,
+                     "lf": round(max(lf["size_in"]) / 12.0, 2), "tags": [], "viewport": lf["viewport"],
+                     "status": UNPROVEN, "type": None, "why": lf["reason"], "kind": "leftover", "thick_known": False,
+                     "proof_by": None, "proof_share": 0.0, "stub": False})
+    return rows
+
+
+def accounting(read: Dict[str, Any], rows: Sequence[Dict[str, Any]], ppi: float) -> Dict[str, Any]:
+    """What became of the wall paint: total core-paint area on the plan, the share lying under the FINAL walls' faces
+    (geometry, not bookkeeping), the leftovers."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    tr = read["tr"]
+    paint_polys = []
+    cores = read["paint"]["core"]
+    for s in tr["inside"]:
+        if s["colour"] in cores:
+            paint_polys.append(s["poly"])
+    total = sum(p.area for p in paint_polys)
+    quads = []
+    for w in rows:
+        if w.get("kind") == "leftover":
+            continue
+        for k, r in enumerate(w["pieces"]):
+            q = (w.get("quads") or [None] * len(w["pieces"]))[k]
+            quads.append(Polygon(q) if q else Polygon([(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]))
+    for c in read["columns"]:
+        r = c["rect"]
+        quads.append(Polygon([(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]))
+    cover = unary_union([q.buffer(0.4) for q in quads]) if quads else None
+    under = 0.0
+    if cover is not None:
+        for p in paint_polys:
+            under += p.intersection(cover).area
+    left = read["leftovers"]
+    big = [l for l in left if max(l["size_in"]) > SPECK_IN]
+    return {"paint_pt2": round(total, 1), "under_walls_pt2": round(under, 1),
+            "share": round(under / total, 4) if total else 1.0,
+            "leftovers": len(left), "leftovers_over_speck": len(big),
+            "leftover_pt2": round(sum(l["area_pt2"] for l in left), 2)}
