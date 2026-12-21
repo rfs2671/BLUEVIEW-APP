@@ -559,6 +559,9 @@ def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes
         if swatch and swatch[0] <= cx <= swatch[2] and swatch[1] <= cy <= swatch[3]:
             continue
         inside.append(s)
+    # (a concrete colour is wall paint only where it carries the stipple: the same grey fills a table's header cells)
+    marks = stipple_marks(page)
+    inside = [s for s in inside if s["colour"] not in paint["concrete"] or _stippled(s["poly"], marks)]
     core = sorted(paint["core"])
     finish = sorted(paint["finish"])
     crects, odd = cut_shapes(inside, core)
@@ -685,7 +688,56 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float) -> Dict[str,
                     used.add(j)
                     break
     walls = [r for k, r in enumerate(rest) if k not in used]
+    walls = _stack_strips(walls, paint, ppi)
     return {"walls": walls, "furring": furring, "columns": cols, "chases": chases, "fields": fields, "concrete": conc}
+
+
+def _stack_strips(walls: List[Dict[str, Any]], paint: Dict[str, Any], ppi: float) -> List[Dict[str, Any]]:
+    """An outside wall is drawn as strips of framed paint lying face to face (Baily's 12 in wall: an 8.5 in body and a 3.5 in
+    strip). Two framed strips whose faces touch, along nearly the same length, are ONE wall when together they are a
+    thickness of 10 in or more that the legend draws and neither is. The overlap is the wall; a tail of the longer strip
+    stays a wall of its own."""
+    legend_t = [sm["thickness_in"] for sm in paint["samples"] if sm.get("thickness_in")]
+    out = list(walls)
+    done = True
+    while done:
+        done = False
+        for i, a in enumerate(out):
+            for j, b in enumerate(out):
+                if i == j or abs(a["ang"] - b["ang"]) > 0.5 or abs(a["n1"] - b["n0"]) > LAYER_GAP_PT or a["concrete"] or b["concrete"]:
+                    continue
+                ov0, ov1 = max(a["u0"], b["u0"]), min(a["u1"], b["u1"])
+                La, Lb = a["u1"] - a["u0"], b["u1"] - b["u0"]
+                if ov1 - ov0 < 0.9 * min(La, Lb):
+                    continue
+                ta, tb = _run_thick_pt(a)[1], _run_thick_pt(b)[1]
+                tot = (ta + tb) / ppi
+                if tot < 10.0 or not any(abs(tot - x) <= THICK_MATCH_IN for x in legend_t):
+                    continue
+                if any(abs(ta / ppi - x) <= THICK_MATCH_IN for x in legend_t) and any(abs(tb / ppi - x) <= THICK_MATCH_IN for x in legend_t) \
+                        and min(ta, tb) / ppi >= 5.5:
+                    continue
+                pa = a["pieces"][0]
+                pb = b["pieces"][0]
+                merged = {"ang": a["ang"], "colour": a["colour"], "concrete": False, "n0": a["n0"], "n1": b["n1"],
+                          "pieces": [{"u0": ov0, "u1": ov1, "n0": a["n0"], "n1": b["n1"], "l0": pa["l0"], "l1": pb["l1"],
+                                      "layers": pa["layers"] + pb["layers"], "area": 0.0}],
+                          "area": a["area"] + b["area"], "u0": ov0, "u1": ov1}
+                rest_ = [x for k, x in enumerate(out) if k not in (i, j)]
+                for r_ in (a, b):
+                    for lo, hi in ((r_["u0"], ov0), (ov1, r_["u1"])):
+                        if hi - lo > 0.5:
+                            t_ = dict(r_)
+                            t_["pieces"] = [dict(p_, u0=max(p_["u0"], lo), u1=min(p_["u1"], hi)) for p_ in r_["pieces"] if min(p_["u1"], hi) - max(p_["u0"], lo) > 0.5]
+                            if t_["pieces"]:
+                                t_["u0"], t_["u1"] = lo, hi
+                                rest_.append(t_)
+                out = rest_ + [merged]
+                done = True
+                break
+            if done:
+                break
+    return out
 
 
 # -- wall rows ----------------------------------------------------------------

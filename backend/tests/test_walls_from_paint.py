@@ -146,6 +146,15 @@ class CutIntoWalls(unittest.TestCase):
         self.assertEqual(round(across[0]["lf"] * 12 * PPI), 300)               # the through wall keeps its whole length
         self.assertEqual(round(branch[0]["lf"] * 12 * PPI), 56)                # the branch runs from its face: 360 - 304
 
+    def test_a_grey_without_stipple_is_a_table_cell_not_concrete(self):
+        cell = [rect(GREY, 1000, 100, 1300, 114)]                                      # a header row filled in the concrete grey
+        more = [rect(GREY, 1300 + 40 * k, 500, 1313.5 + 40 * k, 527) for k in range(6)]
+        for k in range(6):
+            more += stipple(1300 + 40 * k, 500, 1313.5 + 40 * k, 527, 30)
+        r = read(plan_walls(cell + more))
+        self.assertFalse([w for w in r["walls"] if w["pieces"][0][1] < 150])
+        self.assertFalse([l for l in r["leftovers"] if l["rect"][1] < 150])
+
     def test_a_hole_in_a_painted_shape_is_not_wall(self):
         ring = poly(YELLOW, [(1000, 300), (1100, 300), (1100, 340), (1000, 340)])
         ring["items"] += [("l", p, q) for p, q in zip([(1030, 310), (1070, 310), (1070, 330), (1030, 330)],
@@ -192,6 +201,8 @@ class FurringAndColumns(unittest.TestCase):
         fur = [rect(YELLOW, 1000, 311.25, 1200, 313.5)]                                          # 2 in of framing on it
         col = [rect(GREY, 1300, 300, 1313.5, 327)] + stipple(1300, 300, 1313.5, 327, 30)         # 12 x 24 in
         more = [rect(GREY, 1300 + 40 * k, 500, 1313.5 + 40 * k, 527) for k in range(1, 6)]         # (the plan uses the grey)
+        for k in range(1, 6):
+            more += stipple(1300 + 40 * k, 500, 1313.5 + 40 * k, 527, 30)
         r = read(plan_walls(conc + fur + col + more))
         kinds = sorted(w["kind"] for w in r["walls"])
         self.assertEqual(kinds.count("concrete"), 1)
