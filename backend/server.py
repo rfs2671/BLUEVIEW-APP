@@ -88475,7 +88475,8 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                         "left": open_n,
                         "places_open": ranked["open_spots"],
                         "read_by_app": [{"group_id": g["_id"], "sheet": g.get("sheet_number"), "tag": g.get("tag"),
-                                         "says": psq.read_by_app_sentence(g)} for g in superseded],
+                                         "says": psq.read_by_app_sentence(g)}
+                                        for g in sorted(superseded, key=lambda x: psq.floor_order_key(psq.floor_name(x.get("sheet_title"), x.get("sheet_number"))))],
                         # the places the app could not read and nobody has answered yet (asked or not): the number the
                         # screen may say, and the takeoff lists them
                         "unread_places": psq.unread_places(live),

@@ -444,5 +444,28 @@ class APlaceInAGroupIsCutCloseAndTheCountsAreTrue(unittest.TestCase):
         self.assertEqual(Q.questions_for(ordered, in_batch=batch), [])
 
 
+class FloorsAreListedInBuildingOrder(unittest.TestCase):
+    def test_floor_range_words_only_joins_a_run_with_no_gap(self):
+        self.assertEqual(Q.floor_range_words("5th, 6th, 7th floor"), "5th to 7th floor")
+        self.assertEqual(Q.floor_range_words("5th, 6th, 8th floor"), "5th, 6th, 8th floor")
+        self.assertEqual(Q.floor_range_words("2nd floor"), "2nd floor")
+        self.assertEqual(Q.floor_range_words("Roof"), "Roof")
+
+    def test_the_group_lists_its_floors_in_order_whatever_order_they_came_in(self):
+        gs = [_group(5), _group(3), _group(4)]
+        ordered, batch = _ordered(gs)
+        many = [q for q in Q.questions_for(ordered, in_batch=batch) if q["kind"] == "spot_group"]
+        for q in many:
+            order = [m["floor"] for m in q["members"]]
+            keys = [Q.floor_order_key(f) for f in order]
+            self.assertEqual(keys, sorted(keys), order)
+            self.assertEqual(q["where"].split(": ", 1)[1], ", ".join(dict.fromkeys(order)))
+
+    def test_the_sentence_to_a_person_whose_answers_were_kept_says_a_range_of_floors_as_a_range(self):
+        g = _group(5)
+        g = dict(g, sheet_title="5th, 6th, 7th floor")
+        self.assertIn("on the 5th to 7th floor:", Q.read_by_app_sentence(g))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -24,7 +24,7 @@ import {
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
-  isGroupQuestion, expandGroup, leftWords, unreadWords, dropReadByApp,
+  isGroupQuestion, expandGroup, leftWords, unreadWords, dropReadByApp, readByAppLines,
 } from '../../../src/utils/planQuestions';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
@@ -114,6 +114,27 @@ const WORD = { yes: 'Yes', no: 'No', not_sure: 'Not sure' };
 
 // ASK ONCE: every place of a group question, one picture each with its floor under it. A place is cut CLOSE (the tag, the
 // door beside it and the size printed along it, readable on a phone); a tap on a picture opens it large.
+// What the app now reads by itself: one short line per tag, the per-floor sentences behind a tap.
+function ReadByApp({ summary, sub, colors }) {
+  const [open, setOpen] = useState({});
+  const lines = readByAppLines(summary);
+  if (!lines.length) return null;
+  return (
+    <View>
+      {lines.map((l) => (
+        <View key={l.tag}>
+          <Text style={[styles.small, sub]}>{l.line}</Text>
+          {l.details.length ? (
+            <Pressable accessibilityRole="button" accessibilityLabel={`More detail about ${l.tag}`}
+              onPress={() => setOpen((o) => ({ ...o, [l.tag]: !o[l.tag] }))}
+              style={{ minHeight: 44, justifyContent: 'center' }}>
+              <Text style={[styles.small, { color: colors.text.primary, fontWeight: '700' }]}>{open[l.tag] ? 'Less detail' : 'More detail'}</Text>
+            </Pressable>) : null}
+          {open[l.tag] ? l.details.map((d) => <Text key={d} style={[styles.small, sub]}>{d}</Text>) : null}
+        </View>))}
+    </View>);
+}
+
 function GroupPictures({ q, loadPic, phone, colors }) {
   const [pics, setPics] = useState({});
   const members = (q && q.members) || [];
@@ -451,6 +472,7 @@ export default function PlanQuestionsScreen() {
         </View>
         <Text style={[styles.body2, sub]}>{words.body}</Text>
         {words.extra ? <Text style={[styles.body2, sub]}>{words.extra}</Text> : null}
+        <ReadByApp summary={data.summary} sub={sub} colors={colors} />
         <PlanButton big variant="primary" title="Back to Takeoff & Model" onPress={() => router.back()} />
       </GlassCard>);
   }
@@ -545,8 +567,7 @@ export default function PlanQuestionsScreen() {
       {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
       {q.finishes ? <Text style={[styles.small, sub]}>{q.finishes} {SAVE_NOTE}</Text> : <Text style={[styles.small, sub]}>{SAVE_NOTE}</Text>}
       {unsure ? <Text style={[styles.small, sub]}>"Not sure" leaves that count unconfirmed. It is asked again later.</Text> : null}
-      {((data.summary && data.summary.read_by_app) || []).map((r) => (
-        <Text key={`${r.sheet}:${r.tag}`} style={[styles.small, sub]}>{r.says}</Text>))}
+      <ReadByApp summary={data.summary} sub={sub} colors={colors} />
     </View>);
 
   // ── the deck-height choices (a height is picked, not yes or no) ───────────

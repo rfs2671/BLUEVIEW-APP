@@ -591,7 +591,7 @@ def read_by_app_sentence(group: Dict[str, Any], read_n: Optional[int] = None) ->
     spots = group.get("spots") or []
     yes = len([s for s in spots if s.get("answer") == YES])
     c = _completeness(group)
-    floor = floor_name(group.get("sheet_title"), group.get("sheet_number"))
+    floor = floor_range_words(floor_name(group.get("sheet_title"), group.get("sheet_number")))
     said = f"{yes} yes" + (", and \"some are missing\" to the last question" if c == NO else "")
     return (f"{group['tag']} on the {floor}: the app now reads every one itself from the tag outline and the drawing's "
             f"text, so nobody has to count them. Your answers ({said}) are kept on record and not changed.")
@@ -1094,6 +1094,26 @@ def _plural(noun: str, n: int) -> str:
     return noun if n == 1 else noun + "s"
 
 
+def floor_order_key(name: Any) -> Tuple[int, str]:
+    """Floors are listed in building order (2nd, 3rd, 5th to 7th): by the first floor number the name carries; a name
+    with none (a roof, a cellar) goes last, in the order it came."""
+    m = re.search(r"(\d+)\s*(?:st|nd|rd|th)\b", str(name or ""), re.I)
+    return (int(m.group(1)) if m else 10 ** 6, "")
+
+
+def floor_range_words(name: Any) -> str:
+    """'5th, 6th, 7th floor' -> '5th to 7th floor' when the numbers run on without a gap; anything else is left as it is."""
+    t = str(name or "")
+    m = re.match(r"^((?:\d+(?:st|nd|rd|th))(?:,\s*\d+(?:st|nd|rd|th))+)\s+(floors?)$", t, re.I)
+    if not m:
+        return t
+    parts = re.findall(r"\d+(?:st|nd|rd|th)", m.group(1), re.I)
+    nums = [int(re.match(r"\d+", x).group(0)) for x in parts]
+    if len(parts) < 3 or nums != list(range(nums[0], nums[0] + len(nums))):
+        return t
+    return f"{parts[0]} to {parts[-1]} {m.group(2)}"
+
+
 def _place_label(floor: str, i: int, floors: Sequence[str]) -> str:
     """The words under one picture of a group: the floor, and which place on it when the floor has more than one."""
     same = [k for k, f in enumerate(floors) if f == floor]
@@ -1163,10 +1183,11 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
             if cid in done:
                 continue
             done.add(cid)
+            members = sorted(members, key=lambda ms: floor_order_key(floor_name(ms[0].get("sheet_title"), ms[0].get("sheet_number"))))
             singles = [_single_spot(m, sp, info_of[m["_id"]]) for m, sp in members]
             tag, noun = g["tag"], g.get("noun") or "item"
             n = len(members)
-            floors = [floor_name(m.get("sheet_title"), m.get("sheet_number")) for m, _sp in members]
+            floors = [floor_range_words(floor_name(m.get("sheet_title"), m.get("sheet_number"))) for m, _sp in members]
             covered = bool(s.get("hidden_by"))
             out.append({
                 "kind": "spot_group", "group_id": cid, "spot_id": cid, "tag": tag, "sheet": None,
@@ -1191,7 +1212,8 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
             if cid in done:
                 continue
             done.add(cid)
-            floors = [floor_name(m.get("sheet_title"), m.get("sheet_number")) for m in mem]
+            mem = sorted(mem, key=lambda m: floor_order_key(floor_name(m.get("sheet_title"), m.get("sheet_number"))))
+            floors = [floor_range_words(floor_name(m.get("sheet_title"), m.get("sheet_number"))) for m in mem]
             tag = g["tag"]
             cw = complete_text(g)
             out.append({

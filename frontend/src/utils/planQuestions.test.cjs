@@ -159,7 +159,15 @@ ok(M.leftWords([{ kind: 'wall_confirm', answer: null }, { kind: 'deck_height', a
 ok(!/by itself/.test(M.leftWords(list)) && !/read all/i.test(JSON.stringify(M.doneWords({ summary: { unread_places: 3 } }))), 'the screen never says the app read all the other tags');
 ok(M.unreadWords({ unread_places: 4 }) === 'The app could not read 4 tags by itself. The takeoff lists them.' && M.unreadWords({ unread_places: 1 }).includes('1 tag by itself') && M.unreadWords({}) === '' && M.unreadWords(null) === '', 'it says how many tags could not be read, and nothing when none');
 ok(M.doneWords({ summary: { unread_places: 2, not_asked: [] } }).extra.includes('could not read 2 tags'), 'the done screen says the same');
-ok(M.doneWords({ summary: { unread_places: 0, read_by_app: [{ says: 'G2 on the 3rd floor: the app now reads every one itself.' }] } }).extra === 'G2 on the 3rd floor: the app now reads every one itself.', 'the done screen says which tags the app now reads itself, and nothing about tags it could not read when none');
+ok(M.doneWords({ summary: { unread_places: 0, read_by_app: [{ tag: 'G2', says: 'G2 on the 3rd floor: x.' }] } }).extra === '', 'the done screen text holds nothing per floor');
+const rl = M.readByAppLines({ read_by_app: [{ tag: 'G2', says: 'G2 on the 2nd floor: a' }, { tag: 'G2', says: 'G2 on the 3rd floor: b' }, { tag: 'G2', says: 'G2 on the 5th to 7th floor: c' }, { tag: 'S36', says: 'S36 on the 2nd floor: d' }] });
+ok(rl.length === 2 && rl[0].line === 'The app now reads the G2 doors by itself. Your earlier answers are kept on record.', 'one short line per tag, however many floors');
+ok(rl[0].details.length === 3 && rl[0].details[0].includes('2nd') && rl[0].details[2].includes('5th to 7th'), 'the per-floor sentences are kept for More detail, in the server order');
+ok(rl[1].tag === 'S36' && rl[1].details.length === 1, 'the same rule for any tag');
+ok(M.readByAppLines({}).length === 0, 'nothing read by the app, no line');
+const jsxSrc = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'app', 'projects', '[id]', 'plan-questions.jsx'), 'utf8');
+ok(jsxSrc.includes('<ReadByApp summary={data.summary}') && jsxSrc.split('<ReadByApp summary').length === 3 && jsxSrc.includes('More detail'), 'both screens use the one short line with a More detail tap');
+ok(!/read_by_app\) \|\| \[\]\)\.map\(\(r\) => \(/.test(jsxSrc), 'the screen no longer prints a sentence per floor');
 const sup = M.dropReadByApp([{ kind: 'spot_group', group_id: 'gA', members: [{ group_id: 'gA' }, { group_id: 'gB' }] }, { kind: 'spot_group', group_id: 'gC', members: [{ group_id: 'gC' }] }, { kind: 'complete', group_id: 'gB' }], { read_by_app: [{ group_id: 'gA' }, { group_id: 'gB' }] });
 ok(sup.length === 1 && sup[0].group_id === 'gC', 'a tag the app now reads is never asked (a stale or mixed list cannot ask it)');
 ok(M.dropReadByApp(list, { read_by_app: [] }) === list, 'nothing read by the app, nothing dropped');

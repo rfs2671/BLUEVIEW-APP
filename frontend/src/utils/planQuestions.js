@@ -216,6 +216,22 @@ export function preparingShare(progress) {
   return total ? Math.min(1, (Number(p.pages_done) || 0) / total) : 0;
 }
 
+/** What the app now reads by itself, said ONCE per tag however many floors it covers: one short line, and the per-floor
+ *  sentences (the server's `says`, in building order) kept for a "More detail" tap. */
+export function readByAppLines(summary) {
+  const by = new Map();
+  for (const r of ((summary && summary.read_by_app) || [])) {
+    if (!r || !r.tag) continue;
+    if (!by.has(r.tag)) by.set(r.tag, []);
+    if (r.says) by.get(r.tag).push(r.says);
+  }
+  return [...by.entries()].map(([tag, details]) => ({
+    tag,
+    line: `The app now reads the ${tag} doors by itself. Your earlier answers are kept on record.`,
+    details,
+  }));
+}
+
 /** The screen when nothing is left to ask. */
 export function doneWords(data) {
   const notAsked = ((data && data.summary && data.summary.not_asked) || []).length;
@@ -228,8 +244,7 @@ export function doneWords(data) {
       notAsked ? `${notAsked} count${notAsked === 1 ? '' : 's'} could not be turned into a question here, `
         + 'so the app leaves it unconfirmed.' : '',
       unreadWords(data && data.summary),
-      ...(((data && data.summary && data.summary.read_by_app) || []).map((r) => r.says).filter(Boolean)),
-    ].filter(Boolean).join('\n\n'),
+    ].filter(Boolean).join(' '),
   };
 }
 
