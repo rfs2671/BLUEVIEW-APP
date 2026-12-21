@@ -10,6 +10,7 @@ independent, so lib.plan_set_health.missing_references now reads them in worker 
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -136,6 +137,54 @@ class SetHealthReadsPagesInWorkers(unittest.TestCase):
         t = time.time()
         self.assertEqual(self._run(2), serial)
         self.assertLess(time.time() - t, 5.5)
+
+    def _no_children_left(self):
+        import multiprocessing
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            if not multiprocessing.active_children():
+                return True
+            time.sleep(0.2)
+        return False
+
+    def test_no_worker_process_is_left_after_a_normal_finish(self):
+        self._run(2)
+        self.assertTrue(self._no_children_left(), "worker processes outlived the stage")
+
+    def test_no_worker_process_is_left_after_a_fallback(self):
+        import concurrent.futures as cf
+        real = cf.ProcessPoolExecutor.submit
+        cf.ProcessPoolExecutor.submit = lambda pool, fn, *a, **k: real(pool, time.sleep, 30)   # stuck workers
+        self.addCleanup(setattr, cf.ProcessPoolExecutor, "submit", real)
+        from lib import plan_set_health as H
+        old = H._PAGE_TIMEOUT_S
+        H._PAGE_TIMEOUT_S = 1
+        self.addCleanup(setattr, H, "_PAGE_TIMEOUT_S", old)
+        self._run(2)
+        self.assertTrue(self._no_children_left(), "a stuck worker was left running after the fallback")
+
+    def test_a_fallback_keeps_the_pages_that_finished(self):
+        import concurrent.futures as cf
+        from lib import plan_set_health as H
+        serial = self._run(0)
+        self.PP._WORDS.clear()
+        stuck_path = self.paths[3]
+        real = cf.ProcessPoolExecutor.submit
+
+        def one_stuck(pool, fn, *a, **k):
+            if a and a[0] == stuck_path:
+                return real(pool, time.sleep, 30)
+            return real(pool, fn, *a, **k)
+        cf.ProcessPoolExecutor.submit = one_stuck
+        self.addCleanup(setattr, cf.ProcessPoolExecutor, "submit", real)
+        old = H._PAGE_TIMEOUT_S
+        H._PAGE_TIMEOUT_S = 3
+        self.addCleanup(setattr, H, "_PAGE_TIMEOUT_S", old)
+        parses = self._count_parent_parses()
+        got = self._run(2)
+        self.assertEqual(got, serial)
+        self.assertGreaterEqual(len(parses), 1)
+        self.assertLess(len(parses), 6, "the pages the workers finished were read again")
 
 
 if __name__ == "__main__":

@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 COLLECTION = "plan_set_health"
@@ -178,9 +179,11 @@ def _page_bubble_refs(path: str, page_number: int, cached_words=None, cache_dir=
     """ONE PAGE'S CALLOUT-BUBBLE SHEET STEMS, read in a worker process: exactly what the serial loop of
     `missing_references` does for a page it opened itself (PlanPage -> directed_words, drawings ->
     bubble_references). Returns (stems or None when the page could not be read, the page's RAW words when
-    this worker had to parse them, else None). A page's words are a pdfplumber parse of its whole content
+    this worker had to parse them else None, seconds this page took). A page's words are a pdfplumber parse of its whole content
     stream - pure Python, one core - which is what made this stage take minutes; the words the parent
     already holds (lib.plan_page._WORDS) are handed in so a hit is still a hit."""
+    import time
+    t0 = time.perf_counter()
     from lib import plan_page as _pp
     key = _pp._words_key(path, page_number)
     if cached_words is not None:
@@ -201,7 +204,7 @@ def _page_bubble_refs(path: str, page_number: int, cached_words=None, cache_dir=
     if cached_words is None and stems is not None:
         got = _pp._WORDS.get(key)
         fresh = list(got) if got is not None else None
-    return stems, fresh
+    return stems, fresh, time.perf_counter() - t0
 
 
 def _worker_count(n_pages: int) -> int:
@@ -223,7 +226,9 @@ def _worker_count(n_pages: int) -> int:
 
 _MAX_WORKERS = 12
 #: a page read that has not come back in this long means the pool is stuck: the serial loop reads them all
-_PAGE_TIMEOUT_S = 900
+_PAGE_TIMEOUT_S = 300
+#: and the whole worker read may take no longer than this, then what is unread goes to the serial loop
+_STAGE_CEILING_S = 1500
 _MIN_PAGES_FOR_WORKERS = 4
 
 
@@ -246,6 +251,10 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
         return None
     futures: List[Any] = []
     keys: List[Any] = []
+    out: List[Any] = []
+    started = time.monotonic()
+    slowest = (0.0, None)
+    failed = None
     try:
         for p in pages:
             pg = None
@@ -265,27 +274,85 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
                         pass
             if not isinstance(path, str) or number is None:
                 logger.info("set_health bubble read: serial (the page objects are not PlanPages)")
+                _stop_pool(pool)
                 return None                     # not a PlanPage: only the serial loop knows how to read it
             number = int(number)
             key = _pp._words_key(path, number)
             keys.append(key)
             futures.append(pool.submit(_page_bubble_refs, path, number, _pp._WORDS.get(key), cache_dir))
-        out: List[Any] = []
-        for f, key in zip(futures, keys):
+        for i, (f, key) in enumerate(zip(futures, keys)):
             if f is None:
                 out.append(None)
                 continue
-            stems, fresh = f.result(timeout=_PAGE_TIMEOUT_S)
+            if failed is None:
+                left = _STAGE_CEILING_S - (time.monotonic() - started)
+                try:
+                    stems, fresh, took = f.result(timeout=max(1.0, min(_PAGE_TIMEOUT_S, left)))
+                except Exception as e:           # a worker died, hung, or the ceiling passed
+                    failed = e
+            if failed is not None:               # keep every page that DID finish; the rest are read serially
+                got = _finished(f)
+                if got is None:
+                    out.append(UNREAD)
+                    continue
+                stems, fresh, took = got
+            if took > slowest[0]:
+                slowest = (took, i)
             if fresh is not None:
-                _pp._WORDS.put(key, fresh)     # the cache the serial loop would have filled
+                _pp._WORDS.put(key, fresh)      # the cache the serial loop would have filled
             out.append(stems)
-        logger.info("set_health bubble read: %d worker processes, %d pages", workers, len(pages))
+        if failed is None:
+            logger.info("set_health bubble read: %d worker processes, %d pages, slowest page %.1fs (index %s), "
+                        "%.1fs in all", workers, len(pages), slowest[0], slowest[1], time.monotonic() - started)
+            _stop_pool(pool, wait=True)
+        else:
+            n_left = sum(1 for o in out if o is UNREAD)
+            logger.warning("set_health bubble read: a worker failed (%r); %d of %d pages read by workers, "
+                           "the other %d are read serially", failed, len(pages) - n_left, len(pages), n_left)
+            _stop_pool(pool)
         return out
-    except Exception as e:
-        logger.warning("set_health bubble read: serial after a worker failure (%r); every page is re-read", e)
-        return None                             # a worker died, or spawn failed: the serial loop reads them all
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)   # never wait on a stuck worker
+    except BaseException:
+        _stop_pool(pool)
+        raise
+
+
+class _Unread:
+    def __repr__(self):
+        return "UNREAD"
+
+
+#: a page whose worker read did not finish: the serial loop reads it
+UNREAD = _Unread()
+
+
+def _finished(f):
+    """A future's result if it is already done and clean, else None."""
+    try:
+        if f.done() and not f.cancelled() and f.exception() is None:
+            return f.result()
+    except Exception:
+        pass
+    return None
+
+
+def _stop_pool(pool, wait: bool = False) -> None:
+    """End the pool and every worker process IT started (never another process): on a normal finish they have
+    nothing left to do and are joined; after a failure a stuck worker is terminated, not left holding RAM and CPU."""
+    procs = list((getattr(pool, "_processes", None) or {}).values())   # started lazily: read them now
+    try:
+        pool.shutdown(wait=wait, cancel_futures=True)
+    except Exception:
+        pass
+    for pr in procs:
+        try:
+            if pr.is_alive():
+                if wait:
+                    pr.join(timeout=10)
+                if pr.is_alive():
+                    pr.terminate()
+            pr.join(timeout=10)
+        except Exception:
+            pass
 
 
 def missing_references(pages: Sequence[dict], present: Set[str],
@@ -311,7 +378,7 @@ def missing_references(pages: Sequence[dict], present: Set[str],
         src = p.get("sheet_number") or f"{p.get('file_name')} p{p.get('page_number')}"
         own = sheet_stem(p.get("sheet_number"))
         refs = dict(text_references(p.get("raw_text") or ""))
-        if prefetched is not None:
+        if prefetched is not None and prefetched[n - 1] is not UNREAD:
             for s in prefetched[n - 1] or ():
                 refs.setdefault(s, "callout bubble")
         elif open_page is not None:
