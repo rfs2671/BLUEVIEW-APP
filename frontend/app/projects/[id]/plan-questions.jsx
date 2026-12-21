@@ -501,6 +501,7 @@ export default function PlanQuestionsScreen() {
           ))}
         </View>
       ))}
+      {phone ? null : <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />}
       {q.provenance ? <Text style={[styles.small, sub]}>Answered: {q.provenance}.</Text> : null}
     </View>) : null;
 

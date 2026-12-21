@@ -821,6 +821,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
+          // the "Saved" line takes the count's place in the top bar for a moment after an answer: wait for the count
+          await page.waitForFunction(() => /0 of 3 answered/.test(document.body.innerText || ''), null, { timeout: 5000 }).catch(() => null);
           const wt = await page.evaluate(() => document.body.innerText || '');
           for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '0 of 3 answered', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure', 'Make the picture bigger']) {
             if (!wt.includes(w)) errors.push(`wall question did not show: ${w}`);
