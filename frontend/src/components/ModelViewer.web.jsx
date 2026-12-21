@@ -608,6 +608,27 @@ const ModelViewer = forwardRef(function ModelViewer(
       // ── the room names, where the plans print them ─────────────────────
       // The model holds a box for each printed room area (the label's place, not the room). The box is not drawn; its words are,
       // beside where it sits, and only as many as fit without sitting on each other.
+      // A short leader under a tag, so a name is tied to the place it names: a line down from the tag and a dot on the place.
+      const addPointer = (el) => {
+        const line = document.createElement('div');
+        line.style.cssText = 'position:absolute;top:100%;width:0;height:12px;border-left:2px solid;margin-left:-1px;';
+        const dot = document.createElement('div');
+        dot.style.cssText = 'position:absolute;top:100%;width:8px;height:8px;border-radius:4px;margin-left:-4px;margin-top:10px;';
+        el.appendChild(line); el.appendChild(dot);
+        return { line, dot };
+      };
+      const aimPointer = (ptr, ax, tagX, tagY, tagH, ay, t) => {
+        const d = Math.max(ay - (tagY + tagH), 2);
+        ptr.line.style.left = `${Math.round(ax - tagX)}px`; ptr.line.style.height = `${Math.round(d)}px`; ptr.line.style.borderColor = t.line;
+        ptr.dot.style.left = `${Math.round(ax - tagX)}px`; ptr.dot.style.marginTop = `${Math.round(d - 4)}px`; ptr.dot.style.background = t.fg;
+      };
+      const namesNote = document.createElement('div');
+      namesNote.setAttribute('data-testid', 'names-note');
+      namesNote.style.cssText = 'position:absolute;left:8px;bottom:8px;display:none;pointer-events:none;font:600 16px/20px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;'
+        + 'padding:4px 10px;border-radius:10px;border:1.5px solid;max-width:calc(100% - 16px);';
+      namesNote.style.background = themeRef.current.bg; namesNote.style.color = themeRef.current.fg; namesNote.style.borderColor = themeRef.current.line;
+      host.appendChild(namesNote);
+      let namesNoteOn = false;
       const roomTags = [];
       {
         const cands = [];
@@ -628,7 +649,8 @@ const ModelViewer = forwardRef(function ModelViewer(
             + 'font:700 16px/20px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:1px 7px;border-radius:9px;'
             + 'border:1.5px solid;will-change:transform;';
           host.appendChild(el);
-          roomTags.push({ el, x: t.x, y: t.y, z: t.z, slot: t.slot, w: Math.min(t.text.length * 9.6 + 20, 200), on: false, text: t.text, tier: t.tier });
+          const ptr = addPointer(el);
+          roomTags.push({ ptr, el, x: t.x, y: t.y, z: t.z, slot: t.slot, w: Math.min(t.text.length * 9.6 + 20, 200), on: false, text: t.text, tier: t.tier });
         }
       }
 
@@ -653,6 +675,9 @@ const ModelViewer = forwardRef(function ModelViewer(
         host.appendChild(el);
         labels.push(el);
       }
+      const labelFull = floors.map((f) => floorName(f));
+      const labelShort = labelFull.map((t) => t.replace(/ floor$/i, ''));
+      const labelSlim = new Uint8Array(NF);
 
       // ── a "Stair 1" tag beside each stair marker ───────────────────────
       const stairTags = stairList.map((q) => {
@@ -663,8 +688,9 @@ const ModelViewer = forwardRef(function ModelViewer(
           + 'font:700 16px/20px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:3px 10px;border-radius:10px;'
           + 'border:2px solid;will-change:transform,opacity;';
         host.appendChild(el);
+        const ptr = addPointer(el);
         const b = new THREE.Box3().setFromObject(q.mesh);
-        return { el, q, x: (b.min.x + b.max.x) / 2, y: (b.min.y + b.max.y) / 2, z: (b.min.z + b.max.z) / 2, on: false, slot: slotOf.get(q.level), sx: -1e9, sy: 0 };
+        return { ptr, ax: 0, ay: 0, el, q, x: (b.min.x + b.max.x) / 2, y: (b.min.y + b.max.y) / 2, z: (b.min.z + b.max.z) / 2, on: false, slot: slotOf.get(q.level), sx: -1e9, sy: 0 };
       });
 
       // ── current values (what is on screen now), and where they are going ─
@@ -770,7 +796,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         if (top) dist = topFitDistance(s.x, s.y, s.z, vf, camera.aspect, 0.9);
         else {
           const corners = boxCorners(box);
-          const fill = stack ? (tall ? 0.45 : 0.7) : 0.95;
+          const fill = stack ? (tall ? 0.72 : 0.7) : 0.95;
           const along = fitDistance(corners, c, dir0, vf, camera.aspect, fill);
           const q = viewDirection(v, az + Math.PI / 2, stack, tall);
           const across = fitDistance(corners, c, { x: q.x, y: q.y, z: q.z }, vf, camera.aspect, fill);
@@ -806,7 +832,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         const vd = viewDirection(v, az, stack, tall);
         dir.set(vd.x, vd.y, vd.z);
         toTarget.copy(c);
-        if (stack) { toTarget.x += Math.cos(az) * r * 0.3; toTarget.z -= Math.sin(az) * r * 0.3; }
+        if (stack) { const sh = tall ? 0.12 : 0.3; toTarget.x += Math.cos(az) * r * sh; toTarget.z -= Math.sin(az) * r * sh; }
         toPos.copy(toTarget).addScaledVector(dir, dist);
         return true;
       };
@@ -896,7 +922,9 @@ const ModelViewer = forwardRef(function ModelViewer(
           const a = cLab * cAlpha[i];
           const el = labels[i];
           if (a < 0.02) { if (labelOn[i]) { el.style.display = 'none'; labelOn[i] = 0; } continue; }
-          if (!labelOn[i]) { el.style.display = 'block'; labelOn[i] = 1; labelW[i] = el.offsetWidth; }
+          // beside a stack on a small picture the names are short ("3rd"), so the building can be larger
+          const slim = W.w < 600 && nShown > 1 ? 1 : 0;
+          if (!labelOn[i] || slim !== labelSlim[i]) { el.style.display = 'block'; labelOn[i] = 1; labelSlim[i] = slim; el.textContent = slim ? labelShort[i] : labelFull[i]; labelW[i] = el.offsetWidth; }
           const b = floorBox[i];
           const ym = (b.min.y + b.max.y) / 2 + cOff[i];
           proj.set((b.min.x + b.max.x) / 2, ym, (b.min.z + b.max.z) / 2).project(camera);
@@ -932,11 +960,15 @@ const ModelViewer = forwardRef(function ModelViewer(
           if (!show[k]) { if (g.on) { g.el.style.display = 'none'; g.on = false; } continue; }
           if (!g.on) { g.el.style.display = 'block'; g.on = true; g.el.style.background = t.bg; g.el.style.color = t.fg; g.el.style.borderColor = t.line; }
           proj.set(g.x, g.y + cOff[g.slot], g.z).project(camera);
-          const x = Math.min(Math.max((proj.x * 0.5 + 0.5) * W.w + 12, 4), W.w - 90);
-          const y = Math.min(Math.max((-proj.y * 0.5 + 0.5) * W.h, 16), W.h - 16);
+          const ax = (proj.x * 0.5 + 0.5) * W.w;
+          const ay = (-proj.y * 0.5 + 0.5) * W.h;
+          const gw = g.el.offsetWidth || 80;
+          const x = Math.min(Math.max(ax - gw / 2, 4), W.w - gw - 4);
+          const y = Math.min(Math.max(ay - 40, 4), W.h - 30);
           g.el.style.opacity = a.toFixed(2);
-          g.el.style.transform = `translate(${Math.round(x)}px,${Math.round(y - 12)}px)`;
-          g.sx = x + 40; g.sy = y;
+          g.el.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
+          aimPointer(g.ptr, ax, x, y, 26, ay, t);
+          g.sx = ax; g.sy = ay - 27;
         }
       };
 
@@ -946,19 +978,21 @@ const ModelViewer = forwardRef(function ModelViewer(
         const t = themeRef.current;
         const items = [];
         const owners = [];
+        let aptTotal = 0;
         if (namesOn && namesWant) {
           for (let k = 0; k < stairTags.length; k++) if (stairTags[k].sx > -1e8) { items.push({ x: stairTags[k].sx, y: stairTags[k].sy, w: 96, h: 28, rank: 5000 }); owners.push(-1 - k); }
           for (let k = 0; k < roomTags.length; k++) {
             const g = roomTags[k];
             if (cAlpha[g.slot] < 0.95) continue;
+            if (g.tier === 0) aptTotal++;
             if (g.tier === 2 && !zoomedIn()) continue;      // a room name printed over and over shows only when the picture is zoomed in
             proj.set(g.x, g.y + cOff[g.slot] + 0.6, g.z).project(camera);
             if (proj.z > 1 || proj.x < -1 || proj.x > 1 || proj.y < -1 || proj.y > 1) continue;
-            items.push({ x: (proj.x * 0.5 + 0.5) * W.w, y: (-proj.y * 0.5 + 0.5) * W.h, w: g.w, h: 26, rank: g.tier * 100000 + g.text.length * 100 + k });
+            items.push({ ax: (proj.x * 0.5 + 0.5) * W.w, ay: (-proj.y * 0.5 + 0.5) * W.h, x: (proj.x * 0.5 + 0.5) * W.w, y: (-proj.y * 0.5 + 0.5) * W.h - 27, w: g.w, h: 26, rank: g.tier * 100000 + g.text.length * 100 + k });
             owners.push(k);
           }
         }
-        const keep = pickLabels(items, W.w < 600 ? 7 : 60, 6);
+        const keep = pickLabels(items, W.w < 600 ? 10 : 60, 6);
         const shown = new Set();
         for (let j = 0; j < items.length; j++) {
           if (owners[j] >= 0 && keep.has(j)) shown.add(owners[j]);
@@ -976,7 +1010,14 @@ const ModelViewer = forwardRef(function ModelViewer(
           const x = Math.min(Math.max(items[j].x - g.w / 2, 3), W.w - g.w - 3);
           const y = Math.min(Math.max(items[j].y - 13, 3), W.h - 29);
           g.el.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
+          aimPointer(g.ptr, items[j].ax, x, y, 26, items[j].ay, t);
         }
+        // Not every apartment fits on a small picture: say so, so nobody thinks one is missing.
+        let aptShown = 0;
+        for (let j = 0; j < items.length; j++) if (owners[j] >= 0 && keep.has(j) && roomTags[owners[j]].tier === 0) aptShown++;
+        const hid = namesOn && namesWant && aptTotal > aptShown;
+        if (hid) namesNote.textContent = `${aptShown} of ${aptTotal} apartment names shown. Zoom in to see the rest.`;
+        if (hid !== namesNoteOn) { namesNoteOn = hid; namesNote.style.display = hid ? 'block' : 'none'; }
       };
 
       // ── a stair glowing: its real outline and its tread lines, on every floor it connects ──
