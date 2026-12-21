@@ -92,7 +92,10 @@ ok(/Split floors apart|splitLabel/.test(web) && /aboveLabel/.test(web) && /Tap a
 const frameBody = web.slice(web.indexOf('frameCb = (now)'), web.indexOf('// ── picking'));
 const stepBody = web.slice(web.indexOf('const applyLook'), web.indexOf('// ── turning by button'));
 ok(!/new THREE\./.test(frameBody + stepBody) && !/\.clone\(\)/.test(frameBody + stepBody) && !/BufferGeometry|computeBoundingBox/.test(frameBody + stepBody), 'nothing is built or cloned while the picture moves');
-ok(/\.attach\(m\)/.test(web) && !/mergeGeometries|geometry\.setAttribute\(/.test(web), 'parts are regrouped by floor once; no geometry is rebuilt');
+ok(/mergeGeometries\(geos, false\)/.test(web) && !/mergeGeometries|setAttribute\(/.test(frameBody + stepBody), 'parts are merged by floor and look once, at load; nothing is merged or rebuilt while the picture moves');
+const rs = A.viewReducer({ floor: 'FLOOR_3', split: true, above: true, kind: 'wall' }, { type: 'reset', floor: 'FLOOR_1' });
+ok(rs.floor === 'FLOOR_1' && !rs.split && !rs.above && rs.kind === null && A.viewReducer(rs, { type: 'reset' }).floor === null, 'Start over lands on the opening floor (a heap of every floor is not the start)');
+ok(A.targetsFor({ floor: null, split: true, above: false, kind: null }, ['FLOOR_1', 'FLOOR_2'], [0, 13]).ghost === 0 && A.targetsFor({ floor: null, split: false, above: false, kind: null }, ['FLOOR_1', 'FLOOR_2'], [0, 13]).ghost === 1, 'floors pulled apart are solid; only floors stacked together are see-through');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
