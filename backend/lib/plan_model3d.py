@@ -67,12 +67,20 @@ log = logging.getLogger(__name__)
 COLLECTION = "plan_model3d"
 RECORD_REGISTRATION = "model3d_registration"
 RECORD_UNAVAILABLE = "model3d_unavailable"
+#: one row per architectural plan page: the doors and openings read off its drawn swings (`door_rows`, lib.plan_doors)
+RECORD_DOORS = "model3d_doors"
 #: 2 (2026-12-15): the file can hold STAIR shafts (kind "stair"), drawn only where two floors' stored
 #: rows prove one stair at one registered position (stair_shafts). The model is built per request and
 #: served no-store, so nothing cached has to rebuild; a file made before this simply has no stairs.
 #: 3 (2026-12-16): a stair read from the drawing (lib.plan_stairs) is drawn as its real footprint, with its
 #: tread lines as a second node of kind "stair treads"; a label-only stair keeps the thin marker.
-MODEL_VERSION = 3
+#: 4 (2026-12-21): every wall row the app read is drawn, not only the ones whose length a printed room area proves:
+#: an unproven wall keeps its own status ("unproven", material wall_read), a window band its own ("window"), and a
+#: wall drawn off the axes is drawn as its true rotated shape. Walls are trimmed where they overlap. Doors (kind
+#: "door") are drawn at a gap in the walls only where the plan draws a swing there; a gap with no swing and no
+#: wall drawn across it is an "opening". Both come from the page's own drawing (`door_rows`), stored in this
+#: collection; a project whose pass ran before this has walls drawn the new way and no doors until it runs again.
+MODEL_VERSION = 4
 
 TRACK_LABELS = {"filed": "Filed set", "post_co": "Owner's set after the CO"}
 
@@ -93,6 +101,13 @@ COLOURS: Dict[str, Tuple[float, float, float, float]] = {
     "area": (0.55, 0.80, 0.95, 0.45),
     "stair": (0.50, 0.30, 0.12, 0.45),
     "stair_treads": (0.18, 0.10, 0.04, 1.0),
+    # a wall read from the drawing whose length no printed room area confirms; a window band; a door leaf; an opening
+    "wall_read": (0.92, 0.80, 0.62, 1.0),
+    "window": (0.55, 0.75, 0.95, 0.55),
+    "door": (0.55, 0.34, 0.14, 1.0),
+    "opening": (0.30, 0.78, 0.45, 0.55),
+    "column": (0.62, 0.62, 0.66, 1.0),
+    "apartment": (0.30, 0.45, 0.80, 0.35),
 }
 #: A wall is coloured by its type, one plain hue per type (walls are grey,
 #: untyped walls a lighter grey); the node keeps the type as text.
@@ -108,7 +123,8 @@ PLAIN = {"wall": "wall", "shear_wall": "shear wall", "braced_frame": "braced fra
          "bearing_wall": "bearing wall", "post": "structural post", "beam": "beam", "header": "header",
          "joist_bay": "joist bay", "hold_down": "hold-down zone", "stack": "plumbing stack",
          "area": "area label", "stack_tag": "stack tag", "stair": "stair",
-         "stair_treads": "stair treads"}
+         "stair_treads": "stair treads", "door": "door", "opening": "opening",
+         "column": "column", "apartment": "apartment label"}
 
 
 def plain(kind: str) -> str:
@@ -364,13 +380,14 @@ class Mesh:
             self.nrm.append(tuple(float(x) for x in n))
         self.idx += [k, k + 1, k + 2, k, k + 2, k + 3]
 
-    def box(self, x0, x1, y0, y1, z0, z1):
+    def box(self, x0, x1, y0, y1, z0, z1, bottom: bool = True):
         """glTF axes: x east, y up, z south."""
         P = lambda x, y, z: (x, y, z)  # noqa: E731
         self.quad(P(x1, y0, z0), P(x1, y0, z1), P(x1, y1, z1), P(x1, y1, z0), (1, 0, 0))
         self.quad(P(x0, y0, z0), P(x0, y0, z1), P(x0, y1, z1), P(x0, y1, z0), (-1, 0, 0))
         self.quad(P(x0, y1, z0), P(x1, y1, z0), P(x1, y1, z1), P(x0, y1, z1), (0, 1, 0))
-        self.quad(P(x0, y0, z0), P(x1, y0, z0), P(x1, y0, z1), P(x0, y0, z1), (0, -1, 0))
+        if bottom:      # a wall's underside rests on the floor below: never seen, so a wall leaves it out
+            self.quad(P(x0, y0, z0), P(x1, y0, z0), P(x1, y0, z1), P(x0, y0, z1), (0, -1, 0))
         self.quad(P(x0, y0, z1), P(x1, y0, z1), P(x1, y1, z1), P(x0, y1, z1), (0, 0, 1))
         self.quad(P(x0, y0, z0), P(x1, y0, z0), P(x1, y1, z0), P(x0, y1, z0), (0, 0, -1))
 
@@ -445,23 +462,36 @@ def write_glb(elements: Sequence[dict], meshes: Sequence[Mesh], *, name: str,
     """glTF 2.0 binary: one node per element (name and extras say what it is),
     grouped under one "LAYER <kind>" node per kind, one material per kind.
     Units feet; X east, Y up (the printed elevation), Z south."""
-    blob = bytearray()
-    views: List[dict] = []
+    # three shared buffer views (positions, normals, indices); every mesh's accessor is an offset into one of them.
+    # (One view per accessor tripled the file's JSON: with a node for every wall read, that was most of its size.)
+    parts = {34962: bytearray(), 34963: bytearray(), 1: bytearray()}     # positions+normals share one; indices another
     accessors: List[dict] = []
 
     def add(arr: np.ndarray, target: int, ctype: int, typ: str, with_bounds: bool) -> int:
-        while len(blob) % 4:
-            blob.append(0)
-        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": int(arr.nbytes), "target": target})
-        blob.extend(arr.tobytes())
-        acc = {"bufferView": len(views) - 1, "componentType": ctype, "count": int(len(arr)), "type": typ}
+        part = parts[34963] if target == 34963 else parts[34962]
+        while len(part) % 4:
+            part.append(0)
+        acc = {"bufferView": 0 if target == 34962 else 1, "byteOffset": len(part), "componentType": ctype,
+               "count": int(len(arr)), "type": typ}
+        part.extend(arr.tobytes())
         if with_bounds:
             acc["min"] = [float(x) for x in arr.min(0)]
             acc["max"] = [float(x) for x in arr.max(0)]
         accessors.append(acc)
         return len(accessors) - 1
 
-    kinds = sorted({e["kind"] for e in elements})
+    def mat_key(e) -> str:
+        """The material a node is drawn in: by kind; a wall by what the app can say of it - a window band, a
+        wall whose length is not confirmed, a typed wall, an untyped one."""
+        if e["kind"] != "wall":
+            return e["kind"]
+        if e.get("status") == "window":
+            return "window"
+        if e.get("status") == "unproven":
+            return "wall_read"
+        return "wall" if e.get("wall_type") else "wall_untyped"
+
+    kinds = sorted({mat_key(e) for e in elements} - {"wall_untyped"})
     materials = []
     for k in kinds:
         r, g, b, a = COLOURS.get(k, (0.7, 0.7, 0.7, 1.0))
@@ -476,6 +506,7 @@ def write_glb(elements: Sequence[dict], meshes: Sequence[Mesh], *, name: str,
     materials.append({"name": "wall_untyped", "pbrMetallicRoughness": {
         "baseColorFactor": list(WALL_UNTYPED), "metallicFactor": 0.0, "roughnessFactor": 0.9},
         "doubleSided": True})
+    mat_of["wall_untyped"] = untyped_mat
 
     nodes: List[dict] = []
     meshes_j: List[dict] = []
@@ -483,11 +514,12 @@ def write_glb(elements: Sequence[dict], meshes: Sequence[Mesh], *, name: str,
     for e, m in zip(elements, meshes):
         pos = np.array(m.pos, dtype="<f4")
         nrm = np.array(m.nrm, dtype="<f4")
-        idx = np.array(m.idx, dtype="<u4")
+        small = len(m.pos) < 65536
+        idx = np.array(m.idx, dtype="<u2" if small else "<u4")
         ap = add(pos, 34962, 5126, "VEC3", True)
         an = add(nrm, 34962, 5126, "VEC3", False)
-        ai = add(idx, 34963, 5125, "SCALAR", False)
-        mi = untyped_mat if (e["kind"] == "wall" and not e.get("wall_type")) else mat_of[e["kind"]]
+        ai = add(idx, 34963, 5123 if small else 5125, "SCALAR", False)
+        mi = mat_of[mat_key(e)]
         meshes_j.append({"name": e["name"], "primitives": [{
             "attributes": {"POSITION": ap, "NORMAL": an}, "indices": ai, "material": mi}]})
         nodes.append({"name": e["name"], "mesh": len(meshes_j) - 1, "extras": e["extras"]})
@@ -499,6 +531,12 @@ def write_glb(elements: Sequence[dict], meshes: Sequence[Mesh], *, name: str,
         layer_ids.append(len(nodes) - 1)
     nodes.append({"name": name, "children": layer_ids, "extras": extras})
     root = len(nodes) - 1
+    blob = bytearray(parts[34962])
+    while len(blob) % 4:
+        blob.append(0)
+    views = [{"buffer": 0, "byteOffset": 0, "byteLength": len(parts[34962]), "target": 34962},
+             {"buffer": 0, "byteOffset": len(blob), "byteLength": len(parts[34963]), "target": 34963}]
+    blob.extend(parts[34963])
     js = {"asset": {"version": "2.0", "generator": f"lib.plan_model3d v{MODEL_VERSION}", "extras": extras},
           "scene": 0, "scenes": [{"name": name, "nodes": [root]}], "nodes": nodes, "meshes": meshes_j,
           "materials": materials, "accessors": accessors, "bufferViews": views,
@@ -564,6 +602,8 @@ def _sheet_of(row: dict) -> str:
 def _level_of(row: dict) -> Optional[str]:
     from lib import plan_walls
     rt = row.get("record_type")
+    if rt == RECORD_DOORS:
+        return row.get("level")
     if rt == "structure":
         return row.get("level")
     if rt == "stack":
@@ -631,6 +671,81 @@ class _Refusals:
         return out
 
 
+
+#: what a node says about a wall whose length is not confirmed, in plain words
+WALL_STATUS_NOTE = {
+    "unproven": "wall read from the drawing - length not confirmed",
+    "window": "a window band read from the drawing - not a wall",
+}
+#: walls are placed in this order; where two overlap, the one placed first keeps the overlap
+_WALL_ORDER = {"typed": 0, "untyped": 1, "unproven": 2, "window": 3}
+#: a leftover strip of a trimmed wall narrower than this (points) is a sliver and is dropped
+_SLIVER_PT = 0.35
+
+
+def _rect_minus(r, b):
+    """The pieces of rectangle `r` outside rectangle `b` (up to four, no overlap between them)."""
+    x0, y0, x1, y1 = r
+    bx0, by0, bx1, by1 = b
+    if bx0 >= x1 or bx1 <= x0 or by0 >= y1 or by1 <= y0:
+        return [r]
+    out = []
+    if bx0 > x0:
+        out.append((x0, y0, bx0, y1))
+    if bx1 < x1:
+        out.append((bx1, y0, x1, y1))
+    mx0, mx1 = max(x0, bx0), min(x1, bx1)
+    if by0 > y0:
+        out.append((mx0, y0, mx1, by0))
+    if by1 < y1:
+        out.append((mx0, by1, mx1, y1))
+    return out
+
+
+def _trim_walls(elements: List[dict], refused: "_Refusals") -> None:
+    """Walls overlap where they meet (a corner is two pieces that both cover it, a run is read in pieces): drawn
+    as they are, two boxes share the same faces and flicker. Each level's walls are placed in the order typed,
+    untyped, unproven, window; a wall keeps what the walls placed before it do not already cover. Only ever
+    TAKES AWAY overlap: nothing is extended, nothing is added, no wall is moved. A wall wholly covered by earlier
+    ones is not drawn and is listed under what was left out, naming why. Walls drawn off the axes keep their
+    own shape."""
+    by_level: Dict[Any, List[dict]] = defaultdict(list)
+    for i, e in enumerate(elements):
+        if e["kind"] == "wall":
+            by_level[(e["level"], e["z0"])].append((i, e))
+    drop = set()
+    for _k, items in by_level.items():
+        placed: List[Tuple[float, float, float, float]] = []
+        for i, e in sorted(items, key=lambda t: (_WALL_ORDER.get(t[1].get("status"), 1.5), t[0])):
+            kept: List[tuple] = []
+            for sh in e["shapes"]:
+                if sh[0] != "rect":
+                    kept.append(sh)
+                    continue
+                r = (min(sh[1], sh[3]), min(sh[2], sh[4]), max(sh[1], sh[3]), max(sh[2], sh[4]))
+                pieces = [r]
+                for b in placed:
+                    if not any(b[0] < q[2] and b[2] > q[0] and b[1] < q[3] and b[3] > q[1] for q in pieces):
+                        continue
+                    nxt = []
+                    for q in pieces:
+                        nxt += _rect_minus(q, b)
+                    pieces = [q for q in nxt if q[2] - q[0] >= _SLIVER_PT and q[3] - q[1] >= _SLIVER_PT]
+                    if not pieces:
+                        break
+                for q in pieces:
+                    kept.append(("rect",) + q)
+                    placed.append(q)
+            if not kept:
+                drop.add(i)
+                refused.add("wall", _rid(e["row"]), e["sheet"], e["level"],
+                            "wholly covered by other walls read at the same place: not drawn twice", "wall")
+                continue
+            e["shapes"] = kept
+    if drop:
+        elements[:] = [e for i, e in enumerate(elements) if i not in drop]
+
+
 def floors_problem(rg: Optional[dict]) -> Optional[str]:
     """Why a registration stored on a row does not meet the shared confidence
     floors (plan_registration_confidence), or None. Re-reads the floors on the
@@ -653,7 +768,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 stack_rows: Sequence[dict], area_rows: Sequence[dict],
                 level_record: Optional[dict], registrations: Sequence[dict],
                 wall_height: Optional[dict] = None, label: Optional[str] = None,
-                floor_to_floor: Optional[dict] = None, stair_rows: Sequence[dict] = ()) -> Dict[str, Any]:
+                floor_to_floor: Optional[dict] = None, stair_rows: Sequence[dict] = (),
+                door_rows: Sequence[dict] = ()) -> Dict[str, Any]:
     """One track's model: {"track", "label", "status": "ready"|"refused",
     "reason", "elements": [...], "refused": [...] (grouped), "refused_detail":
     [...], "counts": {kind: n}, "rows": {...}, "heights_basis", "glb": bytes}.
@@ -666,11 +782,15 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                            "rows": {}, "heights_basis": "", "glb": None, "levels": {},
                            "registrations": [],
                            "stairs": {"candidates": 0, "shafts": 0, "refused": 0, "tread_nodes": 0}}
-    # a wall read from a layerless drawing whose rooms did not prove it is a length nobody
-    # can stand behind: it is not modelled (plan_walls_unlayered, status "unproven")
-    walls = [r for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall"
-             and r.get("status") not in ("unproven", "window")
-             and not (r.get("payload") or {}).get("quads")]       # a wall drawn off the axes has no axis box to extrude
+    # EVERY wall the app read is drawn. A wall read from a layerless drawing whose length no printed room area
+    # proves keeps its own status ("unproven"): it is on the drawing, only its LENGTH is not confirmed, and it is
+    # drawn in its own material and says so. A window band keeps "window". A wall drawn off the axes is drawn as
+    # its own rotated shape (never the box round it). Nothing here is a quantity: no takeoff reads this file.
+    walls = [r for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall"]
+    # wall rows the door step read as free-standing concrete columns: the stored row is a wall and stays one; only
+    # the model's node says "column"
+    col_keys = {(str(r.get("page_id")), tuple(round(float(v), 1) for v in c))
+                for r in door_rows if r.get("record_type") == RECORD_DOORS for c in (r.get("columns") or [])}
     structure = [r for r in structure_rows if r.get("record_type") == "structure"]
     stacks = [r for r in stack_rows if r.get("record_type") == "stack"]
     areas = [r for r in area_rows if r.get("record_type") == "area"]
@@ -783,7 +903,14 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         if not got:
             continue
         dx, dy, _ppf, li, level = got
-        shapes = [("rect",) + rect_pts(*pc, dx, dy) for pc in p.get("pieces") or [p.get("rect")] if pc]
+        if p.get("quads"):
+            shapes = []
+            for qd in p["quads"]:
+                poly = [(x - dx, y - dy) for x, y in qd]
+                if len(poly) >= 3 and _is_convex(poly):
+                    shapes.append(("prism", poly))
+        else:
+            shapes = [("rect",) + rect_pts(*pc, dx, dy) for pc in p.get("pieces") or [p.get("rect")] if pc]
         if not shapes:
             refused.add("wall", _rid(w), _sheet_of(w), level, "the row stores no geometry", "wall")
             continue
@@ -792,10 +919,24 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             hs = f"printed wall height {printed_h_in:g} in ({', '.join(wall_h.get('sheets') or [])})"
         else:
             z0, z1, hs = li["bottom"], li["top"], ltl
-        elements.append({"row": w, "kind": "wall", "shapes": shapes, "z0": z0, "z1": z1,
-                         "level": level, "sheet": _sheet_of(w), "status": w.get("status"),
-                         "height_status": hs, "wall_type": p.get("wall_type"),
-                         "label": f"{p.get('wall_type') or 'untyped'} wall", "ppf": ppf})
+        _pcs = p.get("pieces") or [p.get("rect")]
+        is_col = len(_pcs) == 1 and bool(_pcs[0]) and not p.get("quads") and (
+            str(w.get("page_id")), tuple(round(float(v), 1) for v in _pcs[0])) in col_keys
+        wall_el = {"row": w, "kind": "column" if is_col else "wall", "shapes": shapes, "z0": z0, "z1": z1,
+                   "level": level, "sheet": _sheet_of(w), "status": w.get("status"),
+                   "height_status": hs, "wall_type": p.get("wall_type"),
+                   "label": "column" if is_col else f"{p.get('wall_type') or 'untyped'} wall", "ppf": ppf}
+        note = WALL_STATUS_NOTE.get(w.get("status"))
+        extra = {"read_text": note} if note else {}
+        if is_col:
+            extra["read_text"] = ("free-standing concrete column: a closed rectangle drawn with concrete hatch, "
+                                  "standing clear of other walls")
+        if p.get("quads"):
+            extra["shape"] = "drawn off the axes: its own rotated shape"
+        if extra:
+            wall_el["extra"] = extra
+        elements.append(wall_el)
+    _trim_walls(elements, refused)
     # structure ------------------------------------------------------------
     for s in structure:
         kind = s.get("element")
@@ -891,6 +1032,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                              "tag": a.get("unit"), "label": f"area {a.get('unit') or (a.get('payload') or {}).get('name') or ''}".strip(),
                              "ppf": ppf, **({"rid": f"{_rid(a)}@{level}", "extra": {"typical_note": note}} if note else {})})
 
+    # doors and openings: read off each plan's drawn swings (door_rows), drawn where the walls have a gap --------------
+    _door_elements(elements, door_rows, refused, place, lv, printed_h_in, ltl, wall_h)
+    _spread_typical(elements, lv)
     if not elements:
         res.update(reason="no element could be placed: " + "; ".join(
             f"{g['what']}: {g['why']}" for g in refused.grouped()[:3]),
@@ -1093,7 +1237,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         for sh in e["shapes"]:
             if sh[0] == "rect":
                 _, a, b, c, d = sh
-                m.box(fx(min(a, c)), fx(max(a, c)), y0, y1, fz(min(b, d)), fz(max(b, d)))
+                m.box(fx(min(a, c)), fx(max(a, c)), y0, y1, fz(min(b, d)), fz(max(b, d)), bottom=e["kind"] != "wall")
             elif sh[0] == "circle":
                 _, cx, cy, r = sh
                 m.cylinder(fx(cx), fz(cy), r / ppf, y0, y1)
@@ -1136,7 +1280,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         manifest.append({k: e["extras"][k] for k in ("id", "kind", "sheet", "level", "status", "height_status",
                                                       "label", "tag", "z_bottom_ft", "z_top_ft", "height_confirmed",
                                                       "level_to", "stair_no", "stair_id", "tread_lines", "run_from", "run_to",
-                                                      "run_sheets", "outline_read", "read_text", "proven_by", "typical_note") if k in e["extras"]})
+                                                      "run_sheets", "outline_read", "read_text", "proven_by", "typical_note",
+                                                      "width_in", "swing", "swing_side", "hinge", "open_deg", "leaves",
+                                                      "above_opening", "shape") if k in e["extras"]})
     gmeta = {"track": track, "track_label": label, "units": "feet (1 scene unit = 1 ft)",
              "axes": "glTF X=east, Y=up (printed elevation, ft), Z=south; origin at the base level's south-west corner",
              "tracks_never_summed": True, "model_version": MODEL_VERSION,
@@ -1499,7 +1645,7 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
               area_rows: Sequence[dict], level_records: Dict[str, Optional[dict]],
               registrations: Sequence[dict], wall_heights: Optional[Dict[str, dict]] = None,
               labels: Optional[Dict[str, str]] = None, floor_to_floor: Optional[dict] = None,
-              stair_rows: Sequence[dict] = ()) -> Dict[str, Dict[str, Any]]:
+              stair_rows: Sequence[dict] = (), door_rows: Sequence[dict] = ()) -> Dict[str, Dict[str, Any]]:
     """{track: build_track(...)} for every track that has a stored row. The
     tracks are built from their own rows only: a row is never read for a
     track that does not carry it. `level_records` / `wall_heights`: by track."""
@@ -1517,7 +1663,8 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
             area_rows=[r for r in area_rows if track_of(r) == t],
             level_record=(level_records or {}).get(t), registrations=registrations,
             wall_height=(wall_heights or {}).get(t), label=(labels or {}).get(t),
-            floor_to_floor=floor_to_floor, stair_rows=[r for r in stair_rows if track_of(r) == t])
+            floor_to_floor=floor_to_floor, stair_rows=[r for r in stair_rows if track_of(r) == t],
+            door_rows=[r for r in door_rows if track_of(r) == t])
     return out
 
 
@@ -1633,6 +1780,252 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
     return out
 
 
+
+# ══════════════════════════════════════════════════════════════════════════
+# doors and openings
+# ══════════════════════════════════════════════════════════════════════════
+
+#: a door leaf is drawn this thick (feet): 1 3/4 in
+DOOR_LEAF_THICK_FT = 1.75 / 12.0
+#: an opening is marked on the floor by a strip this high (feet)
+OPENING_MARK_FT = 0.05
+DOOR_HEIGHT_PRINTED = "door height {h:g} in, as printed beside the door ({sheet})"
+DOOR_HEIGHT_NOMINAL = "nominal door height {h:g} in - " + HEIGHT_NOT_CONFIRMED
+OPENING_HEIGHT_NOMINAL = "nominal opening height {h:g} in - " + HEIGHT_NOT_CONFIRMED
+_SIDE_WORDS = {"h": {1: "south", -1: "north"}, "v": {1: "east", -1: "west"}}
+
+
+def _clean(v, nd=2):
+    if isinstance(v, float):
+        return round(v, nd)
+    if isinstance(v, (list, tuple)):
+        return [_clean(x, nd) for x in v]
+    if isinstance(v, dict):
+        return {k: _clean(x, nd) for k, x in v.items()}
+    return v
+
+
+def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project_id: str,
+              company_id: Optional[str]) -> List[dict]:
+    """THE PASS STEP FOR DOORS: for each architectural plan page that has wall rows, read the doors and openings
+    the page DRAWS (lib.plan_doors) against the walls that were read from it, and store one row per page. Reads
+    the wall rows, never writes them: no wall status, length or quantity changes here. A page whose scale is not
+    one printed scale, or that cannot be read, stores a row that says so and no door.
+    Heavy (it reads the PDFs); the glyph pass holds the pages open."""
+    from lib import plan_doors as PD
+    by_page: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
+    for r in rows:
+        if r.get("record_type") == "wall" and (r.get("payload") or {}).get("kind") == "wall":
+            track = r.get("track") or (r.get("payload") or {}).get("track")
+            if track and r.get("page_id"):
+                by_page[(str(track), str(r["page_id"]))].append(r)
+    pages = level_pages(rows)
+    out: List[dict] = []
+    for (track, pid), wrs in sorted(by_page.items(), key=lambda kv: (kv[0][0], str(kv[1][0].get("sheet_number")))):
+        pg = pages.get((track, pid))
+        first = wrs[0]
+        base = {"record_type": RECORD_DOORS, "model_version": MODEL_VERSION, "project_id": str(project_id),
+                "company_id": company_id, "track": track, "page_id": pid, "sheet_number": first.get("sheet_number"),
+                "sheet_title": first.get("sheet_title"), "file_name": first.get("file_name"),
+                "level": _level_of(first), "doors": [], "openings": [], "refused": None}
+        tl = (first.get("payload") or {}).get("typical_levels")
+        if tl:
+            base["typical_levels"] = list(tl)
+        scales = {round(points_per_foot((w.get("payload") or {}).get("scale_text")) or 0.0, 6) for w in wrs} - {0.0}
+        if pg is None or len(scales) != 1:
+            base["refused"] = "the page's walls print no single scale" if pg is not None else "the page is not an openable plan page"
+            out.append(base)
+            continue
+        ppf = next(iter(scales))
+        ppi = ppf / 12.0
+        rects = [tuple(pc) for w in wrs if not (w["payload"].get("quads")) for pc in (w["payload"].get("pieces") or [w["payload"].get("rect")]) if pc]
+        quads = [q for w in wrs for q in (w["payload"].get("quads") or [])]
+        try:
+            op = open_page(pg)
+            try:
+                boxes = op.directed_word_boxes
+                labels = PD.opening_size_labels(boxes)
+                drawings = op.drawings
+                got = PD.find_doors(drawings, rects, ppi, labels, PD.skew_frames(quads))
+                pieces = [(k, [tuple(pc) for pc in (w["payload"].get("pieces") or [w["payload"].get("rect")]) if pc])
+                          for k, w in enumerate(wrs) if not w["payload"].get("quads")]
+                # a column is named by its rectangle (the rows have no ids yet at this point of the pass)
+                by_k = dict(pieces)
+                got["columns"] = [[round(v, 2) for v in by_k[k][0]] for k in PD.free_columns(pieces, drawings, ppi)]
+                got["apartments"] = PD.apartment_boxes(boxes)
+            finally:
+                op.close()
+        except Exception as e:      # a page that cannot be read says so; it never sinks the pass
+            log.exception("plan doors %s failed: %r", pid, e)
+            base["refused"] = f"the page's drawing could not be read: {type(e).__name__}"
+            out.append(base)
+            continue
+        base.update(pt_per_ft=ppf, doors=_clean(got["doors"]), openings=_clean(got["openings"]),
+                    windows=_clean(got.get("windows") or []), columns=list(got.get("columns") or []),
+                    apartments=_clean(got.get("apartments") or []), leaf_panels=got["leaves"])
+        out.append(base)
+    return out
+
+
+_SPREAD_KINDS = ("wall", "column", "door", "opening", "apartment")
+
+
+def _spread_typical(elements: List[dict], lv: dict) -> None:
+    """One plan titled for several floors is shown on EVERY floor its title names (the same rule the area labels
+    follow): each wall, header, window, column, door, opening and apartment label read off it is drawn again on
+    each named floor, raised to that floor's level, with the same note. Floors the title does not name get
+    nothing. A row drawn on three floors is still one row (the row counts see it once). An apartment box that
+    lists one name per floor in order ("5M,6M,7M") gives each floor its own name."""
+    out: List[dict] = []
+    for e in elements:
+        row = e["row"]
+        tl = (row.get("payload") or {}).get("typical_levels") or row.get("typical_levels")
+        if e["kind"] not in _SPREAD_KINDS or not tl or not all(str(n).strip().isdigit() for n in tl):
+            continue
+        floors = [f"FLOOR_{int(str(n).strip())}" for n in tl]
+        if len(floors) < 2:
+            continue
+        note = TYPICAL_NOTE.format(names=", ".join(str(int(str(n).strip())) for n in tl))
+        base_level = e["level"]
+        rid = e.get("rid") or _rid(row)
+        names = None
+        if e["kind"] == "apartment":
+            parts = [x.strip() for x in str(e.get("label") or "").split(",")]
+            if len(parts) == len(floors) and all(x[:1].isdigit() and int(re.match(r"\d+", x).group()) == int(f.split("_")[1])
+                                                 for x, f in zip(parts, floors)):
+                names = dict(zip(floors, parts))
+        e["extra"] = dict(e.get("extra") or {}, typical_note=note)
+        e["rid"] = f"{rid}@{base_level}"
+        if names and base_level in names:
+            e["label"] = names[base_level]
+        for f in floors:
+            if f == base_level or f not in lv["levels"] or base_level not in lv["levels"]:
+                continue
+            dz = lv["levels"][f]["bottom"] - lv["levels"][base_level]["bottom"]
+            c = dict(e)
+            c["level"] = f
+            c["z0"] = e["z0"] + dz
+            c["z1"] = None if e.get("z1") is None else e["z1"] + dz
+            c["rid"] = f"{rid}@{f}"
+            c["extra"] = dict(e["extra"])
+            if names:
+                c["label"] = names[f]
+            out.append(c)
+    elements.extend(out)
+
+
+def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_Refusals", place, lv: dict,
+                   printed_h_in, ltl: str, wall_h: dict) -> None:
+    """Add the door, opening and header elements (in the base frame's points, like every element) for each stored
+    door row whose page is placed. A door is its leaf, drawn open at the angle the plan draws it, hinged on the
+    end the plan hinges it on, opening to the side the plan opens it to; above it the wall is drawn up to the
+    wall's top so a doorway reads as a doorway. Height: the printed one when a size label beside the door gives
+    it, otherwise one nominal height, said to be not confirmed."""
+    from lib import plan_doors as PD
+    for row in door_rows:
+        if row.get("record_type") != RECORD_DOORS or not (row.get("doors") or row.get("openings") or row.get("windows")
+                                                          or row.get("apartments")):
+            continue
+        got = place(row, "door")
+        if not got:
+            continue
+        dx, dy, ppf, li, level = got
+        sheet = _sheet_of(row)
+        if printed_h_in:
+            wall_top = li["bottom"] + printed_h_in / 12.0
+        else:
+            wall_top = li["top"]
+        # apartment names printed in boxes (not where the area rows already label the same name on this level)
+        have = {str(e.get("tag")) for e in elements if e["kind"] == "area" and e.get("level") == level}
+        for n, a in enumerate(row.get("apartments") or []):
+            if a["name"] in have:
+                continue
+            x0, y0, x1, y1 = (a["x0"] - dx, a["y0"] - dy, a["x1"] - dx, a["y1"] - dy)
+            elements.append({"row": row, "kind": "apartment", "shapes": [("flat", [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])],
+                             "z0": li["bottom"], "z1": None, "level": level, "sheet": sheet, "ppf": ppf, "derived": True,
+                             "status": "printed", "rid": f"apt:{row.get('page_id')}:{n}", "label": a["name"],
+                             "height_status": "the printed box's position at the floor line",
+                             "extra": {"read_text": "apartment name as printed in its box on the plan"}})
+        for n, d in enumerate(row.get("windows") or []):
+            a0, a1, c, t = float(d["a0"]), float(d["a1"]), float(d["c"]), float(d["t"])
+            ax = d["axis"]
+            xa, ya, xb, yb = ((a0, c - t / 2, a1, c + t / 2) if ax == "h" else (c - t / 2, a0, c + t / 2, a1))
+            elements.append({"row": row, "kind": "wall", "shapes": [("rect", xa - dx, ya - dy, xb - dx, yb - dy)],
+                             "z0": li["bottom"], "z1": wall_top, "level": level, "sheet": sheet, "ppf": ppf,
+                             "derived": True, "status": "window", "wall_type": None, "rid": f"win:{row.get('page_id')}:{n}",
+                             "height_status": ltl, "label": "window",
+                             "extra": {"width_in": round(float(d.get("width_in") or 0), 1), "above_opening": False,
+                                       "read_text": "window read where sash lines are drawn across a gap in the wall - display only"}})
+        for kind, items in (("door", row.get("doors") or []), ("opening", row.get("openings") or [])):
+            for n, d in enumerate(items):
+                th = float(d.get("frame_deg") or 0.0)
+                _f, back = PD._frame_fns(th)
+                ax = d["axis"]
+                a0, a1, c, t = float(d["a0"]), float(d["a1"]), float(d["c"]), float(d["t"])
+
+                def pos(a, cc):
+                    x, y = back((a, cc) if ax == "h" else (cc, a))
+                    return (x - dx, y - dy)
+
+                def box(aa0, aa1, cc0, cc1):
+                    pts = [pos(aa0, cc0), pos(aa1, cc0), pos(aa1, cc1), pos(aa0, cc1)]
+                    if th == 0.0:
+                        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+                        return ("rect", min(xs), min(ys), max(xs), max(ys))
+                    return ("prism", pts)
+
+                rid = f"{kind}:{row.get('page_id')}:{n}"
+                width_in = float(d.get("width_in") or (a1 - a0) / ppf * 12.0)
+                if kind == "door":
+                    if d.get("height_in"):
+                        h_in = float(d["height_in"])
+                        hs = DOOR_HEIGHT_PRINTED.format(h=h_in, sheet=sheet)
+                    else:
+                        h_in, hs = PD.NOMINAL_DOOR_IN, DOOR_HEIGHT_NOMINAL.format(h=PD.NOMINAL_DOOR_IN)
+                else:
+                    h_in, hs = PD.NOMINAL_DOOR_IN, OPENING_HEIGHT_NOMINAL.format(h=PD.NOMINAL_DOOR_IN)
+                top = min(li["bottom"] + h_in / 12.0, wall_top)
+                base_el = {"row": row, "level": level, "sheet": sheet, "ppf": ppf, "derived": True}
+                if kind == "door":
+                    leaves = int(d.get("leaves") or 1)
+                    hinges = ["a0", "a1"] if d.get("hinge") == "both" else [d.get("hinge") or "a0"]
+                    L = (a1 - a0) / max(len(hinges), 1)
+                    phi = math.radians(min(max(float(d.get("open_deg") or 0.0), 8.0), 85.0))
+                    side = 1 if int(d.get("swing_side") or 1) > 0 else -1
+                    ht = DOOR_LEAF_THICK_FT * ppf / 2.0
+                    shapes = []
+                    for hg in hinges:
+                        ha, sg = (a0, 1) if hg == "a0" else (a1, -1)
+                        ea, ec = ha + sg * L * math.cos(phi), c + side * L * math.sin(phi)
+                        ux, uy = ea - ha, ec - c
+                        ln = math.hypot(ux, uy) or 1.0
+                        nx, ny = -uy / ln * ht, ux / ln * ht
+                        shapes.append(("prism", [pos(ha + nx, c + ny), pos(ea + nx, ec + ny),
+                                                 pos(ea - nx, ec - ny), pos(ha - nx, c - ny)]))
+                    hinge_word = {"a0": "low end of the gap", "a1": "high end of the gap", "both": "both ends (a pair)"}[d.get("hinge") or "a0"]
+                    elements.append({**base_el, "kind": "door", "shapes": shapes, "z0": li["bottom"], "z1": top,
+                                     "status": "swing drawn", "height_status": hs, "rid": rid, "label": "door",
+                                     "extra": {"width_in": round(width_in, 1), "swing": "drawn",
+                                               "swing_side": _SIDE_WORDS[ax][side], "open_deg": d.get("open_deg"),
+                                               "hinge": d.get("hinge"), "hinge_text": hinge_word, "leaves": leaves,
+                                               "arc_drawn": bool(d.get("arc")),
+                                               "read_text": ("door read from the drawn swing; " + hs)}})
+                else:
+                    elements.append({**base_el, "kind": "opening", "shapes": [box(a0, a1, c - t / 2, c + t / 2)],
+                                     "z0": li["bottom"], "z1": li["bottom"] + OPENING_MARK_FT, "status": "gap read",
+                                     "height_status": hs, "rid": rid, "label": "opening",
+                                     "extra": {"width_in": round(width_in, 1),
+                                               "read_text": "a gap between two wall ends with no swing drawn: an opening, not a door"}})
+                if top < wall_top - 0.05:
+                    elements.append({**base_el, "kind": "wall", "shapes": [box(a0, a1, c - t / 2, c + t / 2)],
+                                     "z0": top, "z1": wall_top, "status": "unproven", "wall_type": None,
+                                     "height_status": ltl if not printed_h_in else
+                                     f"printed wall height {printed_h_in:g} in ({', '.join(wall_h.get('sheets') or [])})",
+                                     "rid": "head:" + rid, "label": f"wall above a {kind}",
+                                     "extra": {"above_opening": True,
+                                               "read_text": f"wall above a {kind}: drawn over the gap between the wall ends - length not confirmed"}})
+
+
 def _reg_row(track, page, base, is_base, *, usable=False, dx=None, dy=None, reg=None, refused=None,
              project_id, company_id) -> dict:
     reg = reg or {}
@@ -1657,6 +2050,6 @@ def unavailable(error: BaseException, when, *, project_id: str) -> dict:
             "error": f"{type(error).__name__}: {error}"[:500], "at": when}
 
 
-__all__ = ["COLLECTION", "RECORD_REGISTRATION", "floors_problem", "RECORD_UNAVAILABLE", "points_per_foot", "resolve_levels",
+__all__ = ["COLLECTION", "RECORD_REGISTRATION", "RECORD_DOORS", "door_rows", "floors_problem", "RECORD_UNAVAILABLE", "points_per_foot", "resolve_levels",
            "printed_wall_heights", "read_floor_to_floor", "check_floor_to_floor", "build_track", "build_all", "summary", "registration_rows", "write_glb",
            "read_glb", "element_nodes", "node_bounds", "level_pages", "unavailable"]

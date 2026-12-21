@@ -69376,15 +69376,23 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         from lib import plan_model3d as _model3d
         if progress is not None:
             progress.server_stage("model3d")
+        cid3 = next((p.get("company_id") for _t, ps in by_track for p in ps
+                     if p.get("company_id")), None)
         try:
-            cid3 = next((p.get("company_id") for _t, ps in by_track for p in ps
-                         if p.get("company_id")), None)
             model3d = await asyncio.to_thread(
                 _model3d.registration_rows, list(walls) + list(areas) + list(stacks) + list(structure),
                 open_page, project_id=pid, company_id=cid3)
         except Exception as e:
             logger.exception("plan model3d %s failed: %r", pid, e)
             model3d = [_model3d.unavailable(e, datetime.now(timezone.utc), project_id=pid)]
+        # The doors and openings each plan page DRAWS (lib.plan_doors), read against the walls just read. Stored in
+        # the same collection as the registrations; READS the wall rows and never writes them, so no wall status,
+        # length, takeoff or clash changes. A failure writes nothing and never sinks the pass.
+        try:
+            model3d += await asyncio.to_thread(
+                _model3d.door_rows, list(walls), open_page, project_id=pid, company_id=cid3)
+        except Exception as e:
+            logger.exception("plan model3d doors %s failed: %r", pid, e)
         # CLASH (lane CLASH, lib.plan_clash): plumbing against the frames just read, from the
         # in-memory rows (the S->A residual is on the run's pairs, not on any stored row). Pairs
         # are admitted only by printed title level (check_gated). Own collection; a failure
@@ -89253,7 +89261,8 @@ async def _model3d_inputs(pid: str) -> dict:
     walls, struct, stacks, areas = (await rows(WALLS), await rows(STRUCT), await rows(STACKS), await rows(AREAS))
     stairs = await rows(_ps.COLLECTION) if _ps.enabled() else []
     regs = await rows(_m3.COLLECTION, {"record_type": _m3.RECORD_REGISTRATION})
-    for coll in (walls, struct, stacks, areas, stairs, regs):
+    doors = await rows(_m3.COLLECTION, {"record_type": _m3.RECORD_DOORS})
+    for coll in (walls, struct, stacks, areas, stairs, regs, doors):
         for r in coll:
             r["_id"] = str(r.get("_id"))
     levels: Dict[str, Optional[dict]] = {}
@@ -89281,7 +89290,7 @@ async def _model3d_inputs(pid: str) -> dict:
     except Exception as e:
         logger.warning("model3d floor-to-floor setting unreadable for %s: %r", pid, e)
     return {"walls": walls, "structure": struct, "stacks": stacks, "areas": areas, "stairs": stairs,
-            "registrations": regs, "levels": levels, "wall_heights": heights, "floor_to_floor": ftf}
+            "registrations": regs, "doors": doors, "levels": levels, "wall_heights": heights, "floor_to_floor": ftf}
 
 
 async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
@@ -89291,7 +89300,7 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],
         wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"),
-        stair_rows=inp.get("stairs") or [])
+        stair_rows=inp.get("stairs") or [], door_rows=inp.get("doors") or [])
 
 
 @api_router.get("/projects/{project_id}/plan-model3d",
