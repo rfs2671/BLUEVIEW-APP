@@ -617,11 +617,12 @@ const ModelViewer = forwardRef(function ModelViewer(
         el.appendChild(line); el.appendChild(dot);
         return { line, dot };
       };
-      const aimPointer = (ptr, ax, tagX, tagY, tagH, ay, t) => {
+      // A child sits inside the tag's border: `bw` is that border, so the dot lands on the place to the pixel.
+      const aimPointer = (ptr, ax, tagX, tagY, tagH, ay, t, bw) => {
         const d = Math.max(ay - (tagY + tagH), 2);
-        ptr.line.style.top = `${tagH}px`; ptr.dot.style.top = `${Math.round(tagH + d - 4)}px`;
-        ptr.line.style.left = `${Math.round(ax - tagX)}px`; ptr.line.style.height = `${Math.round(d)}px`; ptr.line.style.borderColor = t.line;
-        ptr.dot.style.left = `${Math.round(ax - tagX)}px`; ptr.dot.style.background = t.fg;
+        ptr.line.style.top = `${(tagH - bw).toFixed(1)}px`; ptr.dot.style.top = `${(tagH + d - 4 - bw).toFixed(1)}px`;
+        ptr.line.style.left = `${(ax - tagX - bw).toFixed(1)}px`; ptr.line.style.height = `${d.toFixed(1)}px`; ptr.line.style.borderColor = t.line;
+        ptr.dot.style.left = `${(ax - tagX - bw).toFixed(1)}px`; ptr.dot.style.background = t.fg;
       };
       const namesNote = document.createElement('div');
       namesNote.setAttribute('data-testid', 'names-note');
@@ -967,12 +968,13 @@ const ModelViewer = forwardRef(function ModelViewer(
           const x = Math.min(Math.max(ax - gw / 2, 4), W.w - gw - 4);
           const y = Math.min(Math.max(ay - 40, 4), W.h - 30);
           g.el.style.opacity = a.toFixed(2);
-          g.el.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
-          aimPointer(g.ptr, ax, x, y, 30, ay, t);
+          g.el.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
+          aimPointer(g.ptr, ax, x, y, 30, ay, t, 2);
           g.sx = ax; g.sy = ay - 27;
         }
       };
 
+      const OBSTACLE = -1e6;
       const zoomedIn = () => lastFitDist > 0 && camera.position.distanceTo(controls.target) < lastFitDist * 0.6;
       // The room names that fit: each is kept only if it clears the names already kept and the stair tags.
       const placeRoomNames = () => {
@@ -981,6 +983,14 @@ const ModelViewer = forwardRef(function ModelViewer(
         const owners = [];
         let aptTotal = 0;
         if (namesOn && namesWant) {
+          // Where a name must never sit: under the floor's name in the corner, and under the "named. Zoom in." note.
+          let anyApt = false;
+          for (let k = 0; k < roomTags.length; k++) if (roomTags[k].tier === 0 && cAlpha[roomTags[k].slot] >= 0.95) { anyApt = true; break; }
+          let chipW = 0; let chips = 0;
+          for (let i = 0; i < NF; i++) if (labelOn[i] && cLab * cAlpha[i] >= 0.02) { chips++; chipW = Math.max(chipW, labelW[i]); }
+          if (chips !== 1) chipW = 0;
+          if (chipW > 0) { items.push({ x: 10 + chipW / 2, y: 27, w: chipW + 8, h: 40, rank: -2 }); owners.push(OBSTACLE); }
+          if (anyApt) { items.push({ x: W.w / 2, y: W.h - 22, w: W.w - 8, h: 36, rank: -2 }); owners.push(OBSTACLE); }
           for (let k = 0; k < stairTags.length; k++) if (stairTags[k].sx > -1e8) { items.push({ x: stairTags[k].sx, y: stairTags[k].sy, w: 96, h: 28, rank: 5000 }); owners.push(-1 - k); }
           for (let k = 0; k < roomTags.length; k++) {
             const g = roomTags[k];
@@ -998,7 +1008,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         for (let j = 0; j < items.length; j++) {
           if (owners[j] >= 0 && keep.has(j)) shown.add(owners[j]);
           // a stair tag that would sit on another stair tag steps aside: one stair's name at a time is enough to read
-          if (owners[j] < 0 && !keep.has(j)) { const g = stairTags[-1 - owners[j]]; if (g.on) { g.el.style.display = 'none'; g.on = false; } }
+          if (owners[j] < 0 && owners[j] > OBSTACLE && !keep.has(j)) { const g = stairTags[-1 - owners[j]]; if (g.on) { g.el.style.display = 'none'; g.on = false; } }
         }
         for (let k = 0; k < roomTags.length; k++) {
           const g = roomTags[k];
@@ -1010,8 +1020,8 @@ const ModelViewer = forwardRef(function ModelViewer(
           const g = roomTags[owners[j]];
           const x = Math.min(Math.max(items[j].x - g.w / 2, 3), W.w - g.w - 3);
           const y = Math.min(Math.max(items[j].y - 13, 3), W.h - 29);
-          g.el.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
-          aimPointer(g.ptr, items[j].ax, x, y, 26, items[j].ay, t);
+          g.el.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
+          aimPointer(g.ptr, items[j].ax, x, y, 25, items[j].ay, t, 1.5);
         }
         // Not every apartment fits on a small picture: say so, so nobody thinks one is missing.
         let aptShown = 0;
@@ -1073,6 +1083,10 @@ const ModelViewer = forwardRef(function ModelViewer(
         if (stepAnim(now)) more = true;
         if (stepTurn(now)) more = true;
         if (pulse) { stepPulse(now); more = true; }
+        // Projecting needs the camera's CURRENT matrix. Three refreshes it only inside render(), which comes after the names are placed, so
+        // without this every name was placed with the previous frame's camera and a move that ends in a jump left them wrong.
+        // (The suite's stale switch turns this off, to measure what the bug did.)
+        if (!(stats && window.__mvStale)) camera.updateMatrixWorld();
         placeLabels();
         placeStairTags();
         placeRoomNames();
@@ -1134,6 +1148,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         if (moved > TAP_SLOP_PX) return;
         const r = dom.getBoundingClientRect();
         ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+        camera.updateMatrixWorld();
         ray.setFromCamera(ndc, camera);
         // Raycaster does not skip hidden objects: only the shown ones are asked.
         const hit = ray.intersectObjects(pickables, false)[0];
@@ -1273,6 +1288,7 @@ const ModelViewer = forwardRef(function ModelViewer(
           const b = new THREE.Box3().setFromObject(g.mesh);
           b.getCenter(proj);
           g.mesh.updateWorldMatrix(true, false);
+          camera.updateMatrixWorld();
           proj.project(camera);
           const r = dom.getBoundingClientRect();
           return { x: r.left + ((proj.x * 0.5 + 0.5) * r.width), y: r.top + ((-proj.y * 0.5 + 0.5) * r.height) };
@@ -1290,6 +1306,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       if (stats) {
         // Only a point where THAT part is what a tap would hit (a door leaf can stand behind a wall): sampled over the part's box on screen.
         window.__mvPartAt = (kind) => {
+          camera.updateMatrixWorld();
           const r = dom.getBoundingClientRect();
           for (const pt of parts) {
             if (pt.legendKind !== kind || pt.slot >= NF || cAlpha[pt.slot] < 0.5) continue;
@@ -1340,11 +1357,34 @@ const ModelViewer = forwardRef(function ModelViewer(
       const first = viewRef.current;
       ctl.setView(first, { instant: true, resetAzimuth: true });
       if (stats) {
+        // TEST HOOK ONLY: for every name on the picture, how far its dot is from a FRESH projection of the place it names, and whether
+        // it sits under the floor's name or the note. Measured from the page's own elements, so it sees what a person sees.
+        window.__mvNames = () => {
+          camera.updateMatrixWorld();
+          const hr = host.getBoundingClientRect();
+          const rectOf = (el) => { const r = el.getBoundingClientRect(); return { l: r.left - hr.left, t: r.top - hr.top, r: r.right - hr.left, b: r.bottom - hr.top }; };
+          const hit = (a, b) => a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
+          const chip = []; for (let i = 0; i < NF; i++) if (labelOn[i]) chip.push(rectOf(labels[i]));
+          const note = namesNote.style.display !== 'none' ? rectOf(namesNote) : null;
+          const out = [];
+          const one = (g, kind, wx, wy, wz) => {
+            if (!g.on) return;
+            proj.set(wx, wy, wz).project(camera);
+            const ax = (proj.x * 0.5 + 0.5) * W.w; const ay = (-proj.y * 0.5 + 0.5) * W.h;
+            const d = rectOf(g.ptr.dot); const box = rectOf(g.el);
+            out.push({ text: g.el.firstChild ? g.el.firstChild.textContent : '', kind, err: Math.hypot((d.l + d.r) / 2 - ax, (d.t + d.b) / 2 - ay),
+              underChip: chip.some((c) => hit(box, c)), underNote: !!note && hit(box, note) });
+          };
+          for (const g of roomTags) one(g, 'name', g.x, g.y + cOff[g.slot] + 0.6, g.z);
+          for (const g of stairTags) one(g, 'stair', g.x, g.y + cOff[g.slot], g.z);
+          return out;
+        };
         window.__mvInfo = () => ({
           calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries,
           drawnMeshes: drawn.length, parts: parts.length, floors: NF, parseMs, buildMs,
           // how much of the picture the shown floor covers (the box's corners on screen), for the smoke
           fill: (() => {
+            camera.updateMatrixWorld();
             let x0 = 1e9; let x1 = -1e9; let y0 = 1e9; let y1 = -1e9;
             const v = new THREE.Vector3();
             for (let i = 0; i < NF; i++) {

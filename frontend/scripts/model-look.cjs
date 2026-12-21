@@ -161,6 +161,19 @@ function modelAnswer() {
         return { frames: s.length, jsMedianMs: js.length ? js[Math.floor(js.length / 2)] : null, info };
       });
       console.log(JSON.stringify({ tag: TAG, w: W, h: H, theme: THEME, loadReadyMs: readyMs, ...m }));
+    } else if (cmd === 'stale') {
+      await page.evaluate(() => { window.__mvStale = true; });   // the viewer skips its camera refresh: reproduces the old placement
+    } else if (cmd === 'rm') {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+    } else if (cmd === 'resize') {
+      const [rw, rh] = rest.split('x').map(Number);
+      await page.setViewportSize({ width: rw, height: rh });
+      await page.waitForTimeout(900);
+    } else if (cmd === 'names') {
+      await page.waitForTimeout(1200);
+      const n = await page.evaluate(() => (window.__mvNames ? window.__mvNames() : null));
+      if (!n) console.log(`NAMES ${rest}: no measure hook`);
+      else console.log(`NAMES ${rest}: ${n.length} names, max error ${n.length ? Math.max(...n.map((x) => x.err)).toFixed(1) : '0'} px, under the floor chip ${n.filter((x) => x.underChip).length}, under the note ${n.filter((x) => x.underNote).length}${n.length ? ` [${n.map((x) => `${x.text}:${x.err.toFixed(0)}`).join(' ')}]` : ''}`);
     } else if (cmd === 'gl') {
       // draw calls in ONE frame: poke the picture (a wheel turn redraws it) and read what the GL saw between two clears
       const r = await page.evaluate(() => { const c = document.querySelector('[data-testid="model-canvas"]').getBoundingClientRect(); return { x: c.left + c.width / 2, y: c.top + c.height / 2 }; });

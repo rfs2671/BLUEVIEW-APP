@@ -180,5 +180,7 @@ ok(W.legendRows(new Map([['column', '#aaa'], ['wall', '#bbb']])).some((r) => r.l
 ok(/addPointer\(el\)/.test(web) && /aimPointer\(g\.ptr/.test(web), 'every name on the picture has a short leader line down to the place it names');
 ok(/apartments named\. Zoom in\./.test(web) && /names-note/.test(web), 'when not every apartment name fits, the picture says how many are shown');
 ok(/labelShort/.test(web) && /W\.w < 600 && nShown > 1/.test(web), 'beside a stack on a small picture the floor names are short');
+ok(/camera\.updateMatrixWorld\(\);\s*\n\s*placeLabels\(\);/.test(web), 'the camera\'s matrix is refreshed BEFORE names are placed (three only does it inside render, so names were a frame late)');
+ok(/OBSTACLE/.test(web) && /W\.h - 22/.test(web), 'no name sits under the floor\'s name or the apartments note');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

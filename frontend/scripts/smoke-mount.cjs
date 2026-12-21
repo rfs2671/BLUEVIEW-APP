@@ -634,6 +634,21 @@ async function modelLookChecks(page, errors, phone, theme) {
     if (first.info.calls > 24) errors.push(`${tag}: ${first.info.calls} draw calls for one floor of ${V3_PARTS.length} parts (want 24 or fewer: parts are merged per floor and look)`);
     if (first.info.drawnMeshes >= first.info.parts) errors.push(`${tag}: ${first.info.drawnMeshes} meshes for ${first.info.parts} parts: nothing was merged`);
   }
+  // THE NAMES ARE ON THEIR PLACES: each name's dot is within 2px of a fresh projection of the place it names, and no name sits under the
+  // floor's name or the note. (Names used to be placed with the PREVIOUS frame's camera: on a phone's first open they were 74px off.)
+  const checkNames = async (when) => {
+    await page.waitForTimeout(900);
+    const n = await page.evaluate(() => (window.__mvNames ? window.__mvNames() : null));
+    if (!n) { errors.push(`${tag}: no name-position measure (${when})`); return; }
+    if (!n.length) errors.push(`${tag}: no names on the picture (${when})`);
+    const worst = n.reduce((m, x) => (x.err > m.err ? x : m), { err: 0, text: '' });
+    if (worst.err > 2) errors.push(`${tag}: the name "${worst.text}" is ${worst.err.toFixed(1)}px from the place it names (${when}; want 2px or less)`);
+    for (const x of n) {
+      if (x.underChip) errors.push(`${tag}: the name "${x.text}" sits under the floor's name (${when})`);
+      if (x.underNote) errors.push(`${tag}: the name "${x.text}" sits under the apartments note (${when})`);
+    }
+  };
+  await checkNames('first open');
   // 1. THE NAMES ARE THE APARTMENTS, once each. A room word printed all over the floor ("Bathroom") is not shown by default.
   const shown = first.rooms.map((r) => r.t);
   for (const apt of ['1A', '1B', '1C']) if (!shown.includes(apt)) errors.push(`${tag}: the apartment name ${apt} is not on the floor (shows: ${shown.join(', ') || 'nothing'})`);
@@ -688,6 +703,7 @@ async function modelLookChecks(page, errors, phone, theme) {
     await page.click(`[role="radio"][aria-label="${chip}"]`).catch(() => null);
     await page.waitForTimeout(1500);
     const names = await page.evaluate(() => [...document.querySelectorAll('[data-testid="room-name"]')].filter((e) => getComputedStyle(e).display !== 'none').map((e) => e.textContent));
+    await checkNames(`on the ${chip}`);
     if (!names.includes(want2) || names.some((t) => /,/.test(t))) errors.push(`${tag}: on the ${chip} the apartment should be named "${want2}" alone (shows: ${names.join(', ') || 'nothing'})`);
   }
   // THE OLD SHAPE opens too: the city-filed set is a model made before windows and doors existed (no kinds at all).
@@ -908,12 +924,13 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
     const VIEW_W = Number(process.env.SMOKE_VIEWPORT_WIDTH) || 1280;
     const PHONE = VIEW_W <= 500;   // a phone-sized run: a touch screen, and the phone checks below apply
     const ctx = await browser.newContext({ viewport: { width: VIEW_W, height: Number(process.env.SMOKE_VIEWPORT_HEIGHT) || 900 }, hasTouch: PHONE, isMobile: PHONE });
-    await ctx.addInitScript(([t, u, th]) => {
+    await ctx.addInitScript(([t, u, th, stale]) => {
       localStorage.setItem('blueview_token', t);
       localStorage.setItem('blueview_user', u);
       localStorage.setItem('blueview_theme', th);
       window.__mvStats = [];   // the viewer's frame counter and test hooks (draw calls, where a part is on screen)
-    }, [JWT, JSON.stringify(USER), theme]);
+      window.__mvStale = !!stale;   // CONTROL RUN ONLY: the viewer skips its camera refresh, as it did before the names were measured
+    }, [JWT, JSON.stringify(USER), theme, process.env.SMOKE_STALE_CAMERA === '1']);
 
     for (const route of ROUTES) {
       if (ONLY_ROUTE && !route.includes(ONLY_ROUTE)) continue;
