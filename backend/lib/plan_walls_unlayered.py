@@ -242,6 +242,8 @@ def read_evidence(page, bbox: Sequence[float]) -> Evidence:
 CONCRETE_COLUMN_MAX_IN = 36.0
 #: a wall body's length must be this many times its thickness
 CONCRETE_WALL_RATIO = 3.0
+#: a squat body (under 3 thicknesses long, or not a legend thickness) up to this long is a pier; a bigger one is a field
+CONCRETE_PIER_MAX_IN = 60.0
 
 
 def concrete_bodies(page, bbox: Sequence[float]) -> List[Tuple[float, float, float, float]]:
@@ -284,10 +286,12 @@ def split_concrete(bodies: Sequence[Tuple[float, float, float, float]], ppi: flo
         w, h = c - a, e - b
         ax = "h" if w >= h else "v"
         t_in, l_in = min(w, h) / ppi, max(w, h) / ppi
-        if l_in < CONCRETE_COLUMN_MAX_IN or l_in < CONCRETE_WALL_RATIO * t_in:
+        if l_in < CONCRETE_COLUMN_MAX_IN:
             columns.append((a, b, c, e))
             continue
-        if not any(abs(t_in - x) <= THICK_SNAP_IN for x in legend_in):
+        if l_in < CONCRETE_WALL_RATIO * t_in or not any(abs(t_in - x) <= THICK_SNAP_IN for x in legend_in):
+            if l_in <= CONCRETE_PIER_MAX_IN:               # a squat pier: no wall length; a large stippled field is neither
+                columns.append((a, b, c, e))
             continue
         runs_.append((ax, (b, e) if ax == "h" else (a, c), (a, c) if ax == "h" else (b, e)))
     runs_.sort(key=lambda r: (r[0], round(r[1][0]), r[2][0]))
@@ -1624,6 +1628,10 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         pieces = dedupe_pieces(full, ppi) if EXTENDED else full
         if CONCRETE:
             pieces, col_drop = drop_columns(pieces, ccols)
+            # (only those standing in the plan: the wall pieces' extent, plus a margin - not the sheet's legend and notes)
+            ex = [min(q.rect()[0] for q in pieces) - 60, min(q.rect()[1] for q in pieces) - 60,
+                  max(q.rect()[2] for q in pieces) + 60, max(q.rect()[3] for q in pieces) + 60] if pieces else bbox
+            ccols = [c_ for c_ in ccols if ex[0] <= c_[0] and c_[2] <= ex[2] and ex[1] <= c_[1] and c_[3] <= ex[3]]
             out["columns"] += [{"rect": [round(z, 1) for z in c_], "viewport": v.title,
                                 "why": "a stippled concrete body too short to be a wall run: a column or pier, not wall length"}
                                for c_ in ccols]
