@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -1493,3 +1493,50 @@ def by_thickness(walls: Sequence[Dict[str, Any]], legend: Dict[str, Any]) -> Lis
         out.append({"kind": kind, "thickness_in": t, "lf": round(sum(lfs), 1), "pieces": len(lfs),
                     "legend": [{"tag": r["tag"], "says": r.get("text", "")} for r in cands]})
     return out
+
+
+#: a room NAME is a rule for the type only when at least this many walls the drawing TAGGED stand beside it and every one of
+#: them has the same type
+ROOM_RULE_MIN = 3
+
+
+def _room_names(w: Dict[str, Any]) -> set:
+    out = set()
+    for lk in w.get("looks") or []:
+        for side in lk:
+            if side and isinstance(side[0], str) and side[0].strip():
+                out.add(re.sub(r"[#\d\s]+$", "", side[0].strip().upper()))
+    return out
+
+
+def infer_by_room(floors: Sequence[Sequence[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """MEASURED from the drawing's own tags, never assumed: for each room name, the types of the TAGGED partitions that stand
+    beside a room of that name, over every floor. A name with at least ROOM_RULE_MIN tagged walls, all of one type, is a rule
+    of this set (Baily: every tagged wall beside STAIRS is P1B): an untyped partition of the same thickness beside that name
+    takes the type, said so with the count. Names that disagree among themselves on a wall, or whose tagged walls differ,
+    type nothing. -> [{"room", "type", "n", "typed"}] the rules found."""
+    tagged: Dict[str, Counter] = defaultdict(Counter)
+    thick: Dict[str, List[float]] = defaultdict(list)
+    for fl in floors:
+        for w in fl:
+            if w.get("kind") == "partition" and w.get("type_by") == "tag" and w.get("proof_by") == PROOF_BY:
+                for n in _room_names(w):
+                    tagged[n][w["type"]] += 1
+                    thick[n].append(w["thick_in"])
+    rules = {n: (next(iter(c)), sum(c.values())) for n, c in tagged.items() if len(c) == 1 and sum(c.values()) >= ROOM_RULE_MIN}
+    found = []
+    typed = Counter()
+    for fl in floors:
+        for w in fl:
+            if not _eligible(w) or w.get("type") or w.get("kind") != "partition":
+                continue
+            hit = {rules[n][0]: n for n in _room_names(w) if n in rules and abs(w["thick_in"] - float(np.median(thick[n]))) <= THICK_MATCH_IN}
+            if len(hit) != 1:
+                continue
+            t, n = next(iter(hit.items()))
+            w["status"], w["type"], w["why"], w["type_by"] = "typed", t, "", "room rule"
+            w["type_note"] = f"every one of the {rules[n][1]} walls the drawing tags beside a room named {n} is {t}; this {w['thick_in']:.0f} inch wall stands beside one"
+            typed[n] += 1
+    for n, (t, k) in sorted(rules.items()):
+        found.append({"room": n, "type": t, "n": k, "typed": typed[n]})
+    return found

@@ -803,6 +803,7 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
     if len(painted) > 1:
         from lib import plan_walls_ink
         plan_walls_ink.infer_across_floors([r["walls"] for r in painted])
+        plan_walls_ink.infer_by_room([r["walls"] for r in painted])
         from lib import plan_walls_unlayered
         for r in painted:
             plan_walls_unlayered.retotal(r)

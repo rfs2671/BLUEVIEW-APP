@@ -458,6 +458,22 @@ class TheTypeTheDrawingItselfGives(unittest.TestCase):
         h = [[fake_wall(a=100, b=300, typ="P2", by="tag")], [fake_wall(a=100, b=340)]]
         self.assertEqual(ink.infer_across_floors(h)[0], 0)
 
+    def test_a_room_name_is_a_rule_only_when_every_tagged_wall_beside_it_agrees_and_there_are_enough(self):
+        def tw(rooms, typ, thick=6.0, by="tag"):
+            w = fake_wall(thick=thick, typ=typ, by=by)
+            w["looks"] = [[[rooms, 0.0, 0.0], []]]
+            return w
+        tagged = [tw("STAIRS", "P1B") for _ in range(3)] + [tw("BATHROOM", "P2"), tw("BATHROOM", "P3"), tw("BATHROOM", "P2")] \
+            + [tw("LAUNDRY ROOM", "P1A"), tw("LAUNDRY ROOM", "P1A")]
+        stairs, bath, laundry, thin = tw("STAIRS", None, by=None), tw("BATHROOM", None, by=None), tw("LAUNDRY ROOM", None, by=None), tw("STAIRS", None, thick=4.0, by=None)
+        rules = ink.infer_by_room([tagged + [stairs, bath, laundry, thin]])
+        self.assertEqual((stairs["type"], stairs["type_by"]), ("P1B", "room rule"))
+        self.assertIn("3 walls", stairs["type_note"])
+        self.assertIsNone(bath["type"])                      # the tagged walls beside bathrooms disagree
+        self.assertIsNone(laundry["type"])                   # two is not enough
+        self.assertIsNone(thin["type"])                      # not the tagged walls' thickness
+        self.assertEqual([r["room"] for r in rules], ["STAIRS"])
+
     def test_feet_by_thickness_quote_the_legend_entries_of_that_thickness(self):
         legend = {"rows": [{"tag": "P2", "thickness_in": 4.0, "text": 'PROPOSED 4" UNRATED'},
                            {"tag": "P3", "thickness_in": 4.0, "text": 'PROPOSED 4" UNRATED - MOLD RESIST.'},
