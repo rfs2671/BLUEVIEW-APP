@@ -573,6 +573,14 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
     { id: 's', a: 'a', b: 'b', status: 'flag', story: ['On floor 2, a pipe is inside a wall.', '', 'Ask the engineer.'],
       spot: { w_in: 100, h_in: 80, wall: [[0, 0], [10, 0], [10, 80], [0, 80]], pipes: [{ x: 5, y: 40, r: 1 }], sleeves: [] } },
     { id: 't', a: 'a', b: 'b', status: 'flag', spot: { wall: 'x' } }] });
+  const pl2 = M.normalizeClash({ status: 'ready', summary: { headline: '1 place needs an engineer, 2 to check on site' }, items: [
+    { id: 'e', a: 'x', b: 'y', status: 'flag', title: '4 pipes drawn inside a concrete wall', place: 'Apartment 3F, near the room printed as KITCHEN', per_floor: [{ floor: '3', sheet: 'A-103', text: '4 drawn inside the wall' }] },
+    { id: 'w', a: 'x', b: 'y', status: 'within_tolerance', title: '1 duct opening drawn touching a concrete wall', place: 'Near BATHROOM' }] });
+  const grp = M.groupByFloor(pl2.items);
+  ok(pl2.summary.headline.startsWith('1 place needs an engineer') && grp.length === 2 && /^Needs an engineer/.test(grp[0].label) && /^Check on site/.test(grp[1].label)
+     && M.meetsLine(pl2.items[0]) === '4 pipes drawn inside a concrete wall' && /^Apartment 3F/.test(M.whereWords(pl2.items[0]))
+     && M.itemDetails(pl2.items[0]).some((r) => r.label === 'Floor 3 (A-103)'),
+    'concrete: places read engineer first then check-on-site, with a plain title, a place in words and the per-floor facts behind More detail');
   ok(sp.items[0].story.length === 2 && sp.items[0].spot && sp.items[0].spot.pipes.length === 1 && sp.items[1].spot === null && sp.items[1].story.length === 0,
     'concrete: the plain-words story and the picture of the spot reach the screen; a malformed picture is dropped, not drawn');
 }

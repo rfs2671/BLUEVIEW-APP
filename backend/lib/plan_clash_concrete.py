@@ -56,6 +56,7 @@ the registration residual reads "within drawing tolerance, verify on site".
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -619,6 +620,33 @@ def _riser_evidence(things: Sequence[dict], sleeves: Sequence[dict], floor: str,
             "note": notes[0] if notes else None}
 
 
+def _attach_surroundings(item: dict, elements: Sequence[dict], labels: Sequence[dict], ppi: float) -> None:
+    """What stands around the spot, for the picture and for the words: the other concrete within ~10 ft (outlines) and the
+    room names printed within ~16 ft on the architectural plan. Geometry only; no drawing is kept."""
+    ents = [e for e in item.get("entries") or []]
+    pts = [(e["x"], e["y"]) for e in ents if "x" in e] + [p_ for e in ents for p_ in (e.get("points") or [])]
+    if not pts:
+        return
+    cx = sum(p_[0] for p_ in pts) / len(pts)
+    cy = sum(p_[1] for p_ in pts) / len(pts)
+    R = 120.0 * ppi
+    own = (item.get("frame") or {}).get("polygon_a")
+    ctx = []
+    for e in elements:
+        pa = e.get("polygon_a")
+        if not pa or pa == own:
+            continue
+        xs_, ys_ = [q[0] for q in pa], [q[1] for q in pa]
+        if min(xs_) <= cx + R and max(xs_) >= cx - R and min(ys_) <= cy + R and max(ys_) >= cy - R:
+            ctx.append({"element": e.get("element"), "polygon": [[round(q[0], 1), round(q[1], 1)] for q in pa]})
+    item["context"] = ctx[:10]
+    near = sorted(({"text": l["text"], "x": l["x"], "y": l["y"], "d_ft": math.hypot(l["x"] - cx, l["y"] - cy) / ppi / 12.0}
+                   for l in labels), key=lambda l: l["d_ft"])
+    item["labels"] = ([l for l in near if l["d_ft"] <= 16.0 and not l["text"].startswith(("APT", "UNIT"))][:5]
+                      + [l for l in near if l["text"].startswith(("APT", "UNIT")) and l["d_ft"] <= 40.0][:1])
+    item["centre_pt"] = [round(cx, 1), round(cy, 1)]
+
+
 def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[dict],
                    pages: Iterable[dict], *, scales: Optional[Dict[str, float]] = None,
                    redraw: Sequence[dict] = (), facts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -700,6 +728,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             elements = floor_real if real_els else [e for e in redraw_els if str(e.get("level")) == fl]
             using_redraw = bool(elements) and not real_els
             in_struct: List[dict] = []
+            n0f, n0t = len(flags), len(tol_items)
             my_sleeves = _sleeve_things([r for r in sl_by.get(key, []) if str(r.get("floor")) == fl])
             sheet_in = sorted({str(t["sheet"]) for t in my_sleeves if t.get("sheet")})
             ck: List[str] = []
@@ -845,6 +874,9 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             if risers and my_sleeves:
                 rd = riser_sleeve_differences(risers, my_sleeves, fl, typical, a_ref, track, ppi, in_structure=in_struct)
                 differences += [rd["summary"]] + rd["groups"]
+            labels_here = (facts.get("labels") or {}).get(str(a_pid)) or []
+            for it_ in flags[n0f:] + tol_items[n0t:]:
+                _attach_surroundings(it_, elements, labels_here, ppi)
             coverage.append(_coverage_row(track, a_ref, fl, typical, ck, nc, cnt))
     # a plan with nothing near any structure is simply absent from the flags
     for it in flags + tol_items:
@@ -882,7 +914,7 @@ def riser_sleeve_differences(risers: Sequence[dict], sleeves: Sequence[dict], fl
     NOT LISTED ONE BY ONE: a riser within 12 in of a sleeve (matched); one 12 to 30 in away (counted on the floor's
     summary line); a riser in or touching a column or wall (its own flag item carries the sleeve evidence).
     LISTED: a riser GROUP (one tag, drawn as 1 to 5 circles) none of whose circles has a sleeve of its systems within
-    12 in and none of which is in structure, one item per group. A sleeve with no riser is never listed: a floor has
+    30 in (a sleeve in the next chase is counted, not listed) and none of which is in structure, one item per group. A sleeve with no riser is never listed: a floor has
     many fixture-drain sleeves with no riser tag."""
     rnd = [s for s in sleeves if s.get("kind") == "round"]
     in_ids = {id(x) for x in in_structure}
@@ -916,8 +948,8 @@ def riser_sleeve_differences(risers: Sequence[dict], sleeves: Sequence[dict], fl
                 counts["none_within_30"] += 1
             if d_in is not None and (best_g is None or d_in < best_g):
                 best_g = d_in
-        if any_struct or (best_g is not None and best_g <= MATCH_IN):
-            continue
+        if any_struct or (best_g is not None and best_g <= NEAR_MAX_IN):
+            continue                       # matched, or a sleeve in the next chase: counted on the summary only
         counts["groups_listed"] += 1
         rz0 = g[0]
         tag = rz0.get("tag_id") or "a riser group with its tag unread"
@@ -929,7 +961,8 @@ def riser_sleeve_differences(risers: Sequence[dict], sleeves: Sequence[dict], fl
             "record_type": "clash_inconsistency", "emit_version": C.EMIT_VERSION, "kind": KIND_DIFF_SLEEVE,
             "label": "drawings differ: verify", "concrete": True, "difference": "no_sleeve", "track": track,
             "level": level_name(floor), "floor": floor, "typical_floors": list(typical), "a_sheet": a_ref,
-            "group_key": repr(gk),
+            "group_key": repr(gk), "centre_pt": [round(cx, 1), round(cy, 1)], "systems": sysnames, "pipes": len(g),
+            "nearest_in": None if best_g is None else round(best_g, 1),
             "flag_id": C._flag_id(KIND_DIFF_SLEEVE, track, (a_ref or {}).get("page_id"), floor, repr(gk), round(cx, 1), round(cy, 1)),
             "message": f"no sleeve at {len(g)} drawn pipe{'s' if len(g) != 1 else ''} ({', '.join(sysnames) or 'kind not told'}) on {floor_words(floor)}",
             "detail": (f"Plumbing drawing {rz0.get('plumbing_sheet')} draws {len(g)} pipe{'s' if len(g) != 1 else ''} "
@@ -965,7 +998,11 @@ def structure_differences(structure: Sequence[dict], scales: Dict[str, float], i
     for r in structure:
         if r.get("element") not in SOLID or not r.get("polygon_a"):
             continue
+        if (r.get("attrs") or {}).get("drawn_as") == "below":
+            continue                      # a column drawn dashed from the floor beneath is not this floor's concrete
         by[_a_key(r)]["redraw" if (r.get("attrs") or {}).get("source") == REDRAW_SOURCE else "real"].append(r)
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
     out = []
     jobs = []
     for key, d in by.items():
@@ -973,6 +1010,13 @@ def structure_differences(structure: Sequence[dict], scales: Dict[str, float], i
             continue
         for lv in sorted({str(r.get("level")) for r in d["redraw"]}):
             jobs.append((key, {"real": d["real"], "redraw": [r for r in d["redraw"] if str(r.get("level")) == lv]}, lv))
+
+    def poly(r):
+        try:
+            g = Polygon(r["polygon_a"])
+            return g if g.is_valid else g.buffer(0)
+        except Exception:
+            return None
     for key, d, lv in jobs:
         ppi = _ppi(scales, key[1])
         if ppi is None:
@@ -980,59 +1024,78 @@ def structure_differences(structure: Sequence[dict], scales: Dict[str, float], i
         a_ref = C._sheet((d["real"][0].get("a_sheet")))
         floors = [lv]
         for elem in SOLID:
-            R = [r for r in d["real"] if r["element"] == elem]
-            W = [r for r in d["redraw"] if r["element"] == elem]
+            R = [(r, poly(r)) for r in d["real"] if r["element"] == elem]
+            W = [(r, poly(r)) for r in d["redraw"] if r["element"] == elem]
+            R = [(r, g) for r, g in R if g is not None and g.area > 0]
+            W = [(r, g) for r, g in W if g is not None and g.area > 0]
             if not R and not W:
                 continue
-            for src, other, tag_src, tag_other in ((W, R, "sleeve sheet", "structural sheet"),
-                                                   (R, W, "structural sheet", "sleeve sheet")):
-                for r in src:
-                    c = _centre(r["polygon_a"])
-                    near = min((math.hypot(c[0] - _centre(o["polygon_a"])[0], c[1] - _centre(o["polygon_a"])[1])
-                                for o in other), default=None)
-                    if near is not None and near / ppi <= SAME_ELEMENT_IN:
+            # THE UNION OF FOOTPRINTS: a core the structural sheet draws as six limbs and the sleeve sheet as two
+            # whole cores is the same concrete. A member is a difference only where the other sheet's concrete covers
+            # less than 90% of it.
+            uR = unary_union([g for _r, g in R]) if R else None
+            uW = unary_union([g for _r, g in W]) if W else None
+            for src, other_u, tag_src, tag_other in ((W, uR, "sleeve sheet", "structural sheet"), (R, uW, "structural sheet", "sleeve sheet")):
+                for r, g in src:
+                    cov = 0.0 if other_u is None else g.intersection(other_u).area / g.area
+                    if cov >= 0.9:
                         continue
-                    msg = f"{_STRUCT_WORD[elem]} on the {tag_src} but not on the {tag_other}"
-                    fl = floors[0] if len(floors) == 1 else None
+                    c = _centre(r["polygon_a"])
+                    bx = g.bounds
+                    dims = f"{(bx[2] - bx[0]) / ppi:.0f} x {(bx[3] - bx[1]) / ppi:.0f} in"
+                    msg = (f"{_STRUCT_WORD[elem]} drawn on the {tag_src} that the {tag_other} does not cover" if cov < 0.1 else
+                           f"{_STRUCT_WORD[elem]} drawn on the {tag_src} only {cov * 100:.0f}% covered by the {tag_other}")
+                    fl = floors[0]
                     out.append({"record_type": "clash_inconsistency", "emit_version": C.EMIT_VERSION,
                                 "kind": KIND_DIFF_STRUCT, "label": "drawings differ: verify", "concrete": True,
-                                "track": key[0], "level": level_name(fl) if fl else None, "floor": fl,
-                                "typical_floors": floors if len(floors) > 1 else [], "a_sheet": a_ref,
+                                "track": key[0], "level": level_name(fl), "floor": fl,
+                                "typical_floors": [], "a_sheet": a_ref,
                                 "flag_id": C._flag_id(KIND_DIFF_STRUCT, key, lv, elem, tag_src, round(c[0], 1), round(c[1], 1)),
                                 "message": msg,
-                                "detail": (f"a {_STRUCT_WORD[elem]} is drawn on the {tag_src} at plan point ({c[0]:.0f}, {c[1]:.0f}) "
-                                           + ("with no " + _STRUCT_WORD[elem] + f" within {SAME_ELEMENT_IN:g} in of it on the {tag_other}"
-                                              if near is None or True else "")
-                                           + ". The two sheets may differ in date: a difference to verify, not a clash"),
+                                "detail": (f"a {_STRUCT_WORD[elem]} about {dims} is drawn on the {tag_src} at plan point ({c[0]:.0f}, {c[1]:.0f}); "
+                                           f"the {tag_other}'s concrete covers {cov * 100:.0f}% of it (the union of all its columns and walls is compared, "
+                                           "so a wall drawn in several pieces on one sheet and whole on the other is not a difference). "
+                                           "The two sheets may differ in date: a difference to verify, not a clash"),
+                                "centre": [round(c[0], 1), round(c[1], 1)], "dims": dims, "element": elem,
                                 "frame": {"label": _element_name(r), "name": _element_name(r)},
                                 "plumbing": {"sheet_number": None}})
     return _summarise_structure_differences(out)
 
 
 def _summarise_structure_differences(items: List[dict]) -> List[dict]:
-    """One line per floor, not one per column or wall: a floor where the two drawings differ in 20 places must not
-    bury the list. The places stay in the row's `places` (kind, which sheet draws it, plan point)."""
-    by: Dict[Tuple, List[dict]] = defaultdict(list)
+    """One line per MEMBER, not per floor: the same column or wall missing or short on several floors (same place within
+    30 pt) is one row with its floors. The places stay in the row's `places`."""
+    clusters: List[List[dict]] = []
     for it in items:
-        by[(it["track"], it.get("level"), (it.get("a_sheet") or {}).get("page_id"))].append(it)
+        for cl in clusters:
+            f = cl[0]
+            if (f["track"], f["element"], (f.get("a_sheet") or {}).get("page_id")) == (it["track"], it["element"], (it.get("a_sheet") or {}).get("page_id")) \
+                    or True:
+                if f["element"] == it["element"] and f["message"].split(" drawn")[0] == it["message"].split(" drawn")[0] \
+                        and math.hypot(f["centre"][0] - it["centre"][0], f["centre"][1] - it["centre"][1]) <= 30:
+                    cl.append(it)
+                    break
+        else:
+            clusters.append([it])
     out = []
-    for (track, lv, _pid), grp in by.items():
-        counts: Dict[str, int] = defaultdict(int)
-        for it in grp:
-            counts[it["message"]] += 1
-        first = grp[0]
-        fl = first.get("floor")
-        parts = [f"{n} {m}" for m, n in sorted(counts.items())]
-        out.append(dict(first,
-                        message=f"{floor_words(fl) if fl else 'this floor'}: the structural sheet and the sleeve sheet draw the concrete differently ("
-                                + "; ".join(parts) + ")",
-                        detail=("Counted here, not listed one by one, so the list stays short. Where the two sheets draw a column or a wall "
-                                f"and the other does not (nothing of the same kind within {SAME_ELEMENT_IN:g} in), it is a difference between "
-                                "two drawings to verify, not a clash"),
-                        difference="structure_summary", counts=dict(counts),
-                        places=[{"message": it["message"], "detail": it["detail"]} for it in grp],
-                        flag_id=C._flag_id(KIND_DIFF_STRUCT, "summary", track, lv)))
+    for cl in clusters:
+        first = cl[0]
+        fls = [str(x.get("floor")) for x in cl]
+        out.append(dict(first, message=first["message"] + (f" ({floor_words_list(fls)})"),
+                        floors=fls, places=[{"floor": x.get("floor"), "detail": x["detail"]} for x in cl],
+                        flag_id=C._flag_id(KIND_DIFF_STRUCT, "member", first["track"], first["element"], round(first["centre"][0] / 30), round(first["centre"][1] / 30), first["message"][:20])))
     return out
+
+
+def floor_words_list(fls: Sequence[str]) -> str:
+    nums = sorted({int(x.split("_")[-1]) for x in fls if x.split("_")[-1].isdigit()})
+    rest = sorted({x for x in fls if not x.split("_")[-1].isdigit()})
+    parts = []
+    if nums:
+        parts.append((f"floors {nums[0]} to {nums[-1]}" if len(nums) > 2 and nums == list(range(nums[0], nums[-1] + 1))
+                      else ("floor " if len(nums) == 1 else "floors ") + " and ".join(map(str, nums))))
+    parts += ["the " + x.lower() for x in rest]
+    return " and ".join(parts)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1129,7 +1192,7 @@ def build_spot(flag: dict) -> Optional[dict]:
     around = ev.get("sleeves_around") or []
     xs = [e["x"] for e in ents] + [p_[0] for r in runs_pt for p_ in r]
     ys = [e["y"] for e in ents] + [p_[1] for r in runs_pt for p_ in r]
-    pad = 30.0 * ppi
+    pad = 55.0 * ppi
     x0, x1, y0, y1 = min(xs) - pad, max(xs) + pad, min(ys) - pad, max(ys) + pad
     for s_ in around:
         x0, x1, y0, y1 = min(x0, s_["x"] - s_["r"]), max(x1, s_["x"] + s_["r"]), min(y0, s_["y"] - s_["r"]), max(y1, s_["y"] + s_["r"])
@@ -1142,6 +1205,9 @@ def build_spot(flag: dict) -> Optional[dict]:
     return {"w_in": round((x1 - x0) / ppi, 1), "h_in": round((y1 - y0) / ppi, 1),
             "wall": [tr(px, py) for px, py in poly], "what": fr.get("element"), "source": src,
             "sleeve_sheet": bool(ev.get("sleeves_on_floor", 1)) if ev else src == "sleeve",
+            "context": [{"element": c_.get("element"), "polygon": [tr(px, py) for px, py in c_["polygon"]]} for c_ in (flag.get("context") or [])],
+            "labels": [dict(zip(("x", "y"), tr(l_["x"], l_["y"])), text=l_["text"]) for l_ in (flag.get("labels") or [])
+                       if x0 <= l_["x"] <= x1 and y0 <= l_["y"] <= y1],
             "pipes": mine if src == "riser" else [],
             "runs": [[tr(px, py) for px, py in r] for r in runs_pt],
             "sleeves": (mine if src == "sleeve" else []) + [
@@ -1226,3 +1292,250 @@ __all__ = ["CONCRETE", "ELEMENTS", "CONCRETE_KINDS", "KIND_V_COLUMN", "KIND_V_WA
            "KIND_DIFF_SLEEVE", "KIND_DIFF_STRUCT", "CONCRETE_LIMITS", "REDRAW_SOURCE", "REDRAW_NOTE", "split_structure",
            "is_concrete_row", "gate", "check_concrete", "vertical_entry", "riser_sleeve_differences",
            "structure_differences", "describe_concrete", "build_spot", "story", "floors_of", "level_name", "floor_words"]
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 7. Places: one spot, one item (the reader's list)
+# ══════════════════════════════════════════════════════════════════════════
+
+PLACE_MERGE_PT = 60.0          # centres of the same group on two sheets differ by registration: a few points to a few tens
+_THING = {"shear_wall": "a concrete wall", "column": "a concrete column", "beam": "a concrete beam"}
+
+
+def _floor_rank(f: Any) -> int:
+    f = str(f)
+    return int(f) if f.isdigit() else 99
+
+
+def _geo_of(it: dict) -> dict:
+    fr = it.get("frame") or {}
+    ents = [e for e in it.get("entries") or []]
+    what = sorted({str(e.get("what")) for e in ents if e.get("what") not in (None, "pipe run")})
+    kinds = sorted({str(x) for x in ((it.get("evidence") or {}).get("per_pipe") and
+                                     [s_ for pp in it["evidence"]["per_pipe"] for s_ in (pp.get("systems") or [])]) or []})
+    src = "run" if any(e.get("points") for e in ents) and not any("x" in e for e in ents) else \
+        ("sleeve" if it.get("source") == "sleeve" else "riser")
+    return {"source": src, "element": fr.get("element"), "whats": what, "c": it.get("centre_pt"), "n": len(ents),
+            "kinds": kinds, "run_pts": [p_ for e in ents for p_ in (e.get("points") or [])[:1] + (e.get("points") or [])[-1:]],
+            "riser_pts": [(e["x"], e["y"]) for e in ents if "x" in e], "labels": it.get("labels") or [],
+            "sleeve_sizes": sorted({str(e.get("size") or e.get("printed_text") or "") for e in ents if e.get("what") == "sleeve"} - {""}),
+            "tag": fr.get("label")}
+
+
+def _list_words(xs: Sequence[str]) -> str:
+    xs = [x for x in xs if x]
+    return xs[0] if len(xs) == 1 else (", ".join(xs[:-1]) + " and " + xs[-1] if xs else "")
+
+
+_PLURAL = {"pipe hole (sleeve)": "pipe holes (sleeves)", "opening for a duct": "openings for a duct", "duct opening": "duct openings"}
+
+
+def _count_words(lo: int, hi: int, noun: str) -> str:
+    pl = _PLURAL.get(noun, noun + "s")
+    return f"{lo} {noun}" if lo == hi == 1 else (f"{lo} {pl}" if lo == hi else f"{lo} to {hi} {pl}")
+
+
+def _where_place(rep: dict, members: Sequence[dict]) -> str:
+    alll = rep.get("labels") or []
+    apt = next((l for l in alll if l["text"].startswith(("APT", "UNIT"))), None)
+    labs = [l for l in alll if l is not apt]
+    sheets = []
+    for m in members:
+        sn = m.get("a_sheet_no") or ""
+        sn = re.sub(r"\.00$", "", str(sn))
+        if sn and sn not in sheets:
+            sheets.append(sn)
+    sh = f" (plan sheets {sheets[0]} to {sheets[-1]})" if len(sheets) > 1 else (f" (plan sheet {sheets[0]})" if sheets else "")
+    per = []
+    for m in sorted(members, key=lambda m: _floor_rank(m.get("floor"))):
+        a_ = next((l for l in (m.get("labels") or []) if l["text"].startswith(("APT", "UNIT"))), None)
+        if a_:
+            per.append((str(m.get("floor")), a_["text"].split()[-1]))
+    if len({a_ for _f, a_ in per}) > 1:
+        aw = "Apartments " + ", ".join(f"{a_} (floor {f_})" for f_, a_ in per[:8]) + ", "
+    else:
+        aw = f"Apartment {apt['text'].split()[-1]}, " if apt else ""
+    if labs:
+        l = labs[0]
+        t_ = f"{aw}near the room printed as {l['text']} ({l['d_ft']:.0f} ft away on the plan){sh}"
+        return t_[:1].upper() + t_[1:]
+    if apt:
+        return f"{aw}on the plan{sh}"
+    return f"On the plan{sh}; no room name is printed within 16 ft of it"
+
+
+def merge_places(items: List[dict], floors_words) -> List[dict]:
+    """Concrete items of the same place (same structural member in plan, same group, within PLACE_MERGE_PT) over all
+    floors become ONE item; per-floor facts go to `per_floor`. Any floor a flag makes the item a flag; the detail says which
+    floors are less certain. A ceiling run that starts at the same circles belongs to that item."""
+    keep, conc = [], []
+    for it in items:
+        (conc if it.get("_geo") else keep).append(it)
+    clusters: List[List[dict]] = []
+    for it in sorted(conc, key=lambda i: (i["_geo"]["source"] == "run", i["status"] == "within_tolerance", _floor_rank(i.get("floor")))):
+        g = it["_geo"]
+        home = None
+        for cl in clusters:
+            f = cl[0]["_geo"]
+            if f["source"] == "run" or g["source"] == "run":
+                if g["source"] == "run" and f["source"] != "run" and f["element"] == g["element"] and cl[0].get("track") == it.get("track") \
+                        and any(math.hypot(a[0] - p_[0], a[1] - p_[1]) <= 14 for a in f["riser_pts"] for p_ in g["run_pts"]):
+                    cl.append(it); home = cl; break
+                if g["source"] == "run" and f["source"] == "run" and f["element"] == g["element"] and f["c"] and g["c"] \
+                        and math.hypot(f["c"][0] - g["c"][0], f["c"][1] - g["c"][1]) <= PLACE_MERGE_PT and cl[0].get("track") == it.get("track"):
+                    cl.append(it); home = cl; break
+                continue
+            if (f["source"], f["element"], tuple(f["whats"]), cl[0].get("track")) == (g["source"], g["element"], tuple(g["whats"]), it.get("track")) \
+                    and f["c"] and g["c"] and math.hypot(f["c"][0] - g["c"][0], f["c"][1] - g["c"][1]) <= PLACE_MERGE_PT:
+                cl.append(it); home = cl; break
+        if home is None:
+            clusters.append([it])
+    out = list(keep)
+    for cl in clusters:
+        out.append(_one_place(cl, floors_words))
+    return out
+
+
+def _one_place(cl: List[dict], floors_words) -> dict:
+    base = [m for m in cl if m["_geo"]["source"] != "run"] or cl
+    runs = [m for m in cl if m["_geo"]["source"] == "run"] if base is not cl else []
+    base = sorted(base, key=lambda m: _floor_rank(m.get("floor")))
+    flag_m = [m for m in base if m["status"] != "within_tolerance"]
+    rep = (flag_m or base)[0]
+    g = rep["_geo"]
+    status = "flag" if flag_m else "within_tolerance"
+    floors = sorted({str(m.get("floor")) for m in base}, key=_floor_rank)
+    ft = floors_words(floors)
+    thing = _THING.get(g["element"], "concrete")
+    n_lo = min(m["_geo"]["n"] for m in base)
+    n_hi = max(m["_geo"]["n"] for m in base)
+    kinds = sorted({k for m in base for k in m["_geo"]["kinds"]})
+    inside = status == "flag"
+    story: List[str] = []
+    per_floor = []
+    for m in base:
+        mf = m["status"] != "within_tolerance"
+        per_floor.append({"floor": str(m.get("floor")), "sheet": re.sub(r"\.00$", "", str(m.get("a_sheet_no") or "")),
+                          "text": (f"{m['_geo']['n']} drawn with the middle of the circle inside the wall" if mf else
+                                   f"{m['_geo']['n']} drawn touching the wall as drawn, within drawing tolerance") if g["source"] == "riser" else
+                          (f"{m['_geo']['n']} drawn {'inside' if mf else 'touching'} the {_THING.get(g['element'], 'concrete').replace('a concrete ', '')}" +
+                           ("" if mf else ", within the width of one drawn line"))})
+    less = sorted({str(m.get("floor")) for m in base if m["status"] == "within_tolerance"}, key=_floor_rank) if flag_m else []
+    ev = dict(rep.get("evidence") or {})
+    ev["sleeve_dates"] = sorted({d for m in base for d in ((m.get("evidence") or {}).get("sleeve_dates") or [])})
+    ev["plumbing_dates"] = sorted({d for m in base for d in ((m.get("evidence") or {}).get("plumbing_dates") or [])})
+    if not ev.get("note"):
+        ev["note"] = next(((m.get("evidence") or {}).get("note") for m in base if (m.get("evidence") or {}).get("note")), None)
+    if g["source"] == "riser":
+        pipes = _count_words(n_lo, n_hi, "pipe")
+        title = f"{pipes} drawn {'inside' if inside else 'right against'} {thing}"
+        s1 = f"On {ft}, the plumbing drawing draws {pipes}" + (f" ({_list_words(kinds)})" if kinds else "") + \
+             (f" inside {thing}." if inside else f" right against {thing}: the circles touch the concrete line as drawn.")
+        story.append(s1)
+        if kinds:
+            story.append(f"They are the {_list_words(kinds)} pipes of one riser group (the drawing does not say which circle is which).")
+        if inside:
+            have = [m for m in base if (m.get("evidence") or {}).get("sleeves_on_floor", 1) and (m.get("evidence") or {}).get("none_within_match")]
+            nosheet = [str(m.get("floor")) for m in base if not (m.get("evidence") or {}).get("sleeves_on_floor", 1)]
+            if have:
+                hf = floors_words(sorted({str(m.get("floor")) for m in have}, key=_floor_rank))
+                story.append(f"On {hf}, the sleeve drawing (the engineer's drawing of the holes through the floors; "
+                             f"{_dates_text((ev.get('sleeve_dates') or []))}) shows no hole there. The plumbing drawing is dated "
+                             f"{' and '.join(ev.get('plumbing_dates') or ['(no date found)'])} (it varies by sheet). Both dates are shown as printed; this does not say which one governs.")
+            if nosheet:
+                story.append(f"There is no sleeve drawing for {floors_words(nosheet)} to compare with.")
+            story.append("The two drawings do not agree, or a pipe is drawn in the wrong place. Confirm with the engineer which is right.")
+            if ev.get("note") and ev["note"].get("text"):
+                story.append("The plumbing notes say pipe positions are only approximate (\"the general arrangement and the approximate location of "
+                             "equipment, fixtures, piping\") and may be adjusted in the field: a pipe's drawn place is as drawn, not as built.")
+        else:
+            story.append("They touch the concrete as drawn, within the width of one drawn line. Probably fine: verify on site.")
+        if less:
+            story.append(f"Less certain on {floors_words(less)}: there the circles only touch the wall as drawn, within the drawing's tolerance.")
+        if runs:
+            for rm in runs:
+                story.append(f"On {floors_words([str(rm.get('floor'))])}, a pipe hung under the ceiling starts at these same pipes and runs away from the wall; it does not cross it.")
+    elif g["source"] == "sleeve":
+        opening = g["whats"] == ["opening"]
+        noun = "opening for a duct" if opening else "pipe hole (sleeve)"
+        title = f"{_count_words(n_lo, n_hi, noun) if not opening else _count_words(n_lo, n_hi, 'duct opening')} drawn {'inside' if inside else 'touching'} {thing}"
+        story.append(f"On {ft}, the sleeve drawing puts {_count_words(n_lo, n_hi, noun)} {'inside' if inside else 'touching'} {thing}" +
+                     ("." if inside else " as drawn (a gap of less than an inch)."))
+        if g["element"] == "beam":
+            story.append("The sleeve drawing does not draw this beam at all; it is on the structural plan. A hole through a beam needs the engineer's approval.")
+        story.append("Confirm with the engineer." if inside else "It touches the concrete as drawn, within the width of one drawn line. Probably fine: verify on site.")
+        if less:
+            story.append(f"Less certain on {floors_words(less)}: there it only touches as drawn.")
+    else:     # a ceiling run on its own
+        title = f"A pipe hung under the ceiling drawn {'across' if inside else 'right at'} {thing}"
+        story.append(f"On {ft}, a pipe hung under the ceiling is drawn {'crossing' if inside else 'ending at'} {thing}.")
+        if inside:
+            story.append("A pipe cannot pass through concrete: it needs a hole made through it (a sleeve), or a different route. Ask the engineer.")
+        else:
+            story.append("It touches the concrete as drawn, within the drawing's tolerance. Probably fine: verify on site.")
+    place = _where_place(rep, base)
+    c = rep.get("centre_pt") or g["c"]
+    detail_where = rep.get("where_feet")
+    it = dict(rep)
+    it.update({"status": status, "floors": floors, "floors_text": ft, "title": title, "place": place, "story": story,
+               "per_floor": per_floor, "less_certain_floors": less,
+               "level": re.sub(r"[^A-Z0-9]+", "_", ft.upper()).strip("_"), "ids": [m["id"] for m in cl],
+               "spot": next((m.get("spot") for m in ([m for m in flag_m] + base) if m.get("spot")), None)})
+    it["a"], it["b"] = title, place
+    it["where"] = place
+    it["note"] = " ".join(story)
+    for k in ("_geo",):
+        it.pop(k, None)
+    return it
+
+
+def _dates_text_plain(d):  # pragma: no cover
+    return ", ".join(d) if d else "no date found"
+
+
+def merge_inconsistencies(inc: Sequence[dict], floors_words) -> List[dict]:
+    """The "drawings disagree" lines for the reader: ONE summary line for the building (riser against sleeve counts added
+    over the floors); riser groups with no sleeve within 30 in merged over floors by place and kinds; structure members as
+    stored (already one per member). Returns [{"id", "level", "track", "where", "note"}]."""
+    out: List[dict] = []
+    summ = [r for r in inc if r.get("difference") == "summary"]
+    if summ:
+        keys = ("risers", "matched", "set_away_12_to_30", "none_within_30", "in_structure", "groups_listed")
+        tot = {k: sum((r.get("counts") or {}).get(k, 0) for r in summ) for k in keys}
+        fl = floors_words(sorted({str(r.get("floor")).replace("FLOOR_", "") for r in summ}, key=_floor_rank))
+        out.append({"id": "riser-sleeve-summary", "level": None, "track": summ[0].get("track"), "where": fl,
+                    "note": (f"Pipes against the sleeve drawing, {fl}, counted over all floors: {tot['risers']} drawn pipes; "
+                             f"{tot['matched']} have a sleeve of their kind within {MATCH_IN:g} in; {tot['set_away_12_to_30']} have one "
+                             f"{MATCH_IN:g} to {NEAR_MAX_IN:g} in away (the next chase over: the plumbing notes say pipe places are approximate, "
+                             f"so this is counted, not listed); {tot['none_within_30']} have none within {NEAR_MAX_IN:g} in; "
+                             f"{tot['in_structure']} are in or touching concrete and are listed above. Two drawings differ: nothing here is a clash")})
+    groups = [r for r in inc if r.get("difference") == "no_sleeve"]
+    cl: List[List[dict]] = []
+    for r in groups:
+        for c in cl:
+            f = c[0]
+            if f.get("systems") == r.get("systems") and math.hypot(f["centre_pt"][0] - r["centre_pt"][0], f["centre_pt"][1] - r["centre_pt"][1]) <= PLACE_MERGE_PT:
+                c.append(r)
+                break
+        else:
+            cl.append([r])
+    for c in cl:
+        f = c[0]
+        fls = sorted({str(x.get("floor")).replace("FLOOR_", "") for x in c}, key=_floor_rank)
+        ns = [x["nearest_in"] for x in c if x.get("nearest_in") is not None]
+        near = ("no sleeve of those kinds is drawn on those floors" if not ns else
+                (f"the nearest sleeve of those kinds is about {min(ns) / 12:.0f} feet away" if round(min(ns) / 12) == round(max(ns) / 12) else
+                 f"the nearest sleeve of those kinds is {min(ns) / 12:.0f} to {max(ns) / 12:.0f} feet away"))
+        kinds = _list_words(f.get("systems") or []) or "kind not told"
+        out.append({"id": f.get("flag_id"), "level": None, "track": f.get("track"),
+                    "where": f"{floors_words(fls)}",
+                    "note": (f"{_count_words(f.get('pipes', 0), max(x.get('pipes', 0) for x in c), 'drawn pipe')} ({kinds}) on {floors_words(fls)}: "
+                             f"the sleeve drawing shows no sleeve within {NEAR_MAX_IN:g} in; {near}. The pipe's drawn place is approximate "
+                             "(plumbing general note), so the sleeve may be in the next chase, or missing, or the pipe may not go through this slab. "
+                             "Two drawings differ: confirm with the engineer")})
+    for r in inc:
+        if r.get("difference") in ("summary", "no_sleeve"):
+            continue
+        out.append({"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),
+                    "where": f"{(r.get('a_sheet') or {}).get('sheet_number')}", "note": (r.get("message") or "") + ": " + (r.get("detail") or "")})
+    return out

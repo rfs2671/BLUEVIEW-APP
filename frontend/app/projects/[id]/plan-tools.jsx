@@ -403,6 +403,9 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
   const sens = clash.summary && clash.summary.sensitivity ? marginLine(clash.summary.sensitivity) : '';
   return (
     <View style={styles.panelBody}>
+      {clash.summary && clash.summary.headline ? (
+        <Text style={[styles.problemLine, { color: colors.text.primary }]}>{clash.summary.headline}</Text>
+      ) : null}
       {mine.length === 0 ? (
         <Text style={[styles.body2, { color: colors.text.primary }]}>
           {`Nothing found for the ${trackLabel(set).toLowerCase()}.`}

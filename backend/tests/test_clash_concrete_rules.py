@@ -289,14 +289,24 @@ class CombinedBaily(unittest.TestCase):
         self.assertTrue(spot["sleeve_sheet"])
         self.assertEqual(len(spot["sleeves"]), 1)
 
-    def test_structure_differences_are_one_line_per_floor(self):
+    def test_structure_differences_are_one_line_per_member_across_floors(self):
         from lib import plan_clash_concrete as X
-        one = {"track": "t", "level": "FLOOR_3", "floor": "3", "a_sheet": {"page_id": "a3"}, "message": "column on the structural sheet but not on the sleeve sheet",
-               "detail": "d", "record_type": "clash_inconsistency", "kind": X.KIND_DIFF_STRUCT}
-        out = X._summarise_structure_differences([dict(one), dict(one), dict(one)])
-        self.assertEqual(len(out), 1)
-        self.assertIn("3 column on the structural sheet", out[0]["message"])
-        self.assertEqual(len(out[0]["places"]), 3)
+        def one(fl, x):
+            return {"track": "t", "level": f"FLOOR_{fl}", "floor": f"FLOOR_{fl}", "a_sheet": {"page_id": "a3"}, "element": "column", "centre": [x, 50.0],
+                    "message": "column drawn on the structural sheet only 80% covered by the sleeve sheet", "detail": "d",
+                    "record_type": "clash_inconsistency", "kind": X.KIND_DIFF_STRUCT}
+        out = X._summarise_structure_differences([one(3, 100.0), one(4, 103.0), one(5, 101.0), one(5, 400.0)])
+        self.assertEqual(len(out), 2)
+        self.assertEqual(sorted(len(o["places"]) for o in out), [1, 3])
+
+    def test_a_core_drawn_in_pieces_and_whole_is_not_a_structure_difference(self):
+        from lib import plan_clash_concrete as X
+        real = [dict(struct("shear_wall", box(100 + 20 * k, 100, 20, 60)), level="FLOOR_3") for k in range(3)]
+        redraw = [dict(struct("shear_wall", box(100, 100, 60, 60)), level="FLOOR_3", attrs={"material": "concrete", "source": X.REDRAW_SOURCE, "drawn_as": "at_level"})]
+        idx = {"a3": A3}
+        self.assertEqual(X.structure_differences(real + redraw, SCALES, idx), [])
+        redraw2 = [dict(redraw[0], polygon_a=box(100, 100, 30, 60))]
+        self.assertEqual(len(X.structure_differences(real + redraw2, SCALES, idx)), 1)
 
     def test_a_ceiling_run_hits_no_beam_and_the_floor_says_beam_depth_is_not_checked(self):
         pr = {"record_type": "pipe_segments", "track": "t", "plumbing_page_id": "p3", "plumbing_sheet": "P-103", "a_sheet": dict(A3),
@@ -306,6 +316,47 @@ class CombinedBaily(unittest.TestCase):
         self.assertEqual(r["flags"] + r["within_tolerance"], [])
         text = " ".join(" ".join(c.get("not_checked", [])) for c in r["coverage"])
         self.assertIn("beams of the floor above", text)
+
+
+class OnePlaceOneItem(unittest.TestCase):
+    """The reader's list is places, not floor-by-floor rows."""
+
+    def _payload(self):
+        # the same riser group in the same wall on floors 3 and 5-7, circles a few points apart between sheets, one more circle on floor 3
+        rows = [struct("shear_wall", box(100, 100, 20, 80))]
+        rows += [dict(struct("shear_wall", box(100, 100, 20, 80), a=A5, s=("s5", "S-204")), level=f"FLOOR_{n}") for n in (5, 6, 7)]
+        pl = [stack(110, 120, tag=None), stack(110, 126, tag=None), stack(110, 132, tag=None),
+              stack(111, 121, a=A5, p=("p5", "P-105"), tag=None), stack(111, 127, a=A5, p=("p5", "P-105"), tag=None)]
+        r = C.check_gated(rows, pl, PAGES, sleeves=[sleeve(400, 400, 4)], scales=SCALES, redraw=[])
+        return C.route_payload(C.pass_rows(r, project_id="p", company_id="c", now=__import__("datetime").datetime(2026, 1, 1, tzinfo=__import__("datetime").timezone.utc)))
+
+    def test_the_same_group_on_floors_3_and_5_to_7_is_one_item_with_its_floors(self):
+        pl = self._payload()
+        self.assertEqual(len([i for i in pl["items"] if i["status"] == "flag"]), 1)
+        it = [i for i in pl["items"] if i["status"] == "flag"][0]
+        self.assertEqual(sorted(it["floors"]), ["3", "5", "6", "7"])
+        self.assertEqual(len(it["per_floor"]), 4)
+
+    def test_the_headline_counts_places_and_the_engineer_items_come_first(self):
+        pl = self._payload()
+        self.assertEqual(pl["summary"]["headline"], "1 place needs an engineer")
+        st = [i["status"] for i in pl["items"]]
+        self.assertEqual(st, sorted(st, key=lambda s_: 0 if s_ == "flag" else 1))
+
+    def test_no_jargon_in_the_title_and_a_within_tolerance_item_never_says_a_pipe_cannot_pass(self):
+        pl = self._payload()
+        for it in pl["items"]:
+            words = (it["title"] + " " + it["place"] + " ".join(it["story"])).lower()
+            for bad in ("system not told", "meets concrete", "centre depth", "registration residual", "(filed)"):
+                self.assertNotIn(bad, words)
+            if it["status"] != "flag":
+                self.assertNotIn("cannot pass", words)
+
+    def test_the_union_of_footprints_is_compared_and_a_dashed_column_below_is_not_a_difference(self):
+        from lib import plan_clash_concrete as X
+        real = [dict(struct("column", box(100, 100, 20, 20)), level="FLOOR_3", attrs={"material": "concrete", "drawn_as": "below"})]
+        redraw = [dict(struct("column", box(500, 500, 20, 20)), level="FLOOR_3", attrs={"material": "concrete", "source": X.REDRAW_SOURCE, "drawn_as": "at_level"})]
+        self.assertEqual(X.structure_differences(real + redraw, SCALES, {"a3": A3}), [])
 
 
 class SteelUnchanged(unittest.TestCase):

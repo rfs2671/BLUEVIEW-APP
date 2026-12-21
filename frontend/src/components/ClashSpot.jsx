@@ -6,7 +6,7 @@
  */
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import Svg, { Polygon, Circle, Rect, Polyline } from 'react-native-svg';
+import Svg, { Polygon, Circle, Rect, Polyline, Text as SvgText } from 'react-native-svg';
 
 const MIN_PIPE_R = 2.2;       // inches; a drawn pipe is a few tenths of an inch at the drawing's scale: drawn larger to be seen
 const MIN_RING_R = 1.6;
@@ -25,6 +25,12 @@ export default function ClashSpot({ spot, colors }) {
     <View style={styles.wrap} accessible accessibilityLabel={`Picture of the spot: ${pipes.length} pipe marks on a ${what}`}>
       <Svg width="100%" viewBox={`0 0 ${spot.w_in} ${spot.h_in}`} style={{ aspectRatio: spot.w_in / spot.h_in, maxHeight: 260 }}>
         <Rect x="0" y="0" width={spot.w_in} height={spot.h_in} fill="#FFFFFF" stroke="#CCCCCC" strokeWidth="0.6" />
+        {(Array.isArray(spot.context) ? spot.context : []).map((c, i) => (
+          <Polygon key={`c${i}`} points={(c.polygon || []).map((q) => `${q[0]},${q[1]}`).join(' ')} fill="#E4E4E4" stroke="#C4C4C4" strokeWidth="0.5" />
+        ))}
+        {(Array.isArray(spot.labels) ? spot.labels : []).map((l, i) => (
+          <SvgText key={`l${i}`} x={l.x} y={l.y} fontSize="7" fill="#8A8A8A" textAnchor="middle">{l.text}</SvgText>
+        ))}
         <Polygon points={pts} fill="#B9B9B9" stroke="#555555" strokeWidth="0.8" />
         {rings.map((r, i) => (
           <Circle key={`s${i}`} cx={r.x} cy={r.y} r={Math.max(r.r, MIN_RING_R)} fill="none" stroke="#1E8E3E" strokeWidth="1.2" />
@@ -45,8 +51,12 @@ export default function ClashSpot({ spot, colors }) {
         ) : null}
         {noSheet && !isSleeve ? null : (
           <View style={styles.row}><View style={[styles.sw, { backgroundColor: '#FFFFFF', borderColor: '#1E8E3E', borderRadius: 8 }]} />
-            <Text style={[styles.t, { color: grey }]}>{isSleeve ? 'Holes on the sleeve drawing (the one in question is in the concrete)' : rings.length ? 'Holes on the sleeve drawing' : 'No hole drawn here on the sleeve drawing'}</Text></View>
+            <Text style={[styles.t, { color: grey }]}>{isSleeve ? 'Holes on the sleeve drawing (the one in question touches or is in the concrete)' : rings.length ? 'Holes on the sleeve drawing' : 'No hole drawn here on the sleeve drawing'}</Text></View>
         )}
+        {Array.isArray(spot.labels) && spot.labels.length ? (
+          <View style={styles.row}><View style={[styles.sw, { backgroundColor: '#FFFFFF', borderColor: '#C4C4C4' }]} />
+            <Text style={[styles.t, { color: grey }]}>Room names and other concrete, in light grey, to find the spot</Text></View>
+        ) : null}
       </View>
     </View>
   );

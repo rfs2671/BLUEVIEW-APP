@@ -1598,6 +1598,10 @@ def item_view(it: dict) -> Dict[str, Any]:
         extra["spot"] = _X.build_spot(it)
         extra["evidence"] = it.get("evidence")
         extra["story"] = _X.story(it)
+        extra["_geo"] = _X._geo_of(it)
+        extra["a_sheet_no"] = (it.get("a_sheet") or {}).get("sheet_number")
+        extra["centre_pt"] = it.get("centre_pt")
+        extra["labels"] = it.get("labels") or []
         extra["floors_text"] = floors_words([it.get("floor")]) if it.get("floor") else ""
     return {**extra, "id": it.get("flag_id"), "level": it.get("level"), "track": it.get("track"),
             "a": d["a"], "b": d["b"], "where": d["where"], "status": _status_of(it),
@@ -1658,6 +1662,9 @@ def group_same_place(items: List[dict]) -> List[dict]:
     """CONCRETE items only: the same things in the same place on several floors are ONE line for the reader,
     with `floors` naming them ("floors 2 to 7"). The per-floor rows stay in the stored data (each is still its own
     document); only this payload is merged. Steel items, and any concrete item alone in its place, pass through."""
+    if any(i.get("_geo") for i in items):
+        from lib import plan_clash_concrete as _X
+        return _X.merge_places(items, floors_words)
     out: List[dict] = []
     groups: Dict[str, List[dict]] = {}
     for it in items:
@@ -1698,8 +1705,47 @@ def group_same_place(items: List[dict]) -> List[dict]:
     return out
 
 
+def _order_items(items: List[dict]) -> List[dict]:
+    """Engineer items first, then check on site; inside each, the lower floors first."""
+    def k(i):
+        fl = i.get("floors") or [str(i.get("floor"))]
+        return (0 if i.get("status") != STATUS_WITHIN else 1, min((int(f) if str(f).isdigit() else 99) for f in fl), str(i.get("title") or ""))
+    return sorted(items, key=k)
+
+
+def _headline(items: List[dict]) -> Optional[str]:
+    if not any(i.get("floors") for i in items):
+        return None
+    e = sum(1 for i in items if i["status"] != STATUS_WITHIN)
+    t = len(items) - e
+    pl = lambda n: f"{n} place{'s' if n != 1 else ''}"
+    parts = []
+    if e:
+        parts.append(f"{pl(e)} need{'s' if e == 1 else ''} an engineer")
+    if t:
+        parts.append(f"{t} to check on site")
+    return ", ".join(parts) or "nothing to check"
+
+
+def _inconsistency_lines(inc: List[dict]) -> List[dict]:
+    if any(r.get("concrete") for r in inc):
+        from lib import plan_clash_concrete as _X
+        return _X.merge_inconsistencies(sorted(inc, key=_flag_order), floors_words)
+    return [{"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),
+             "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} {r.get('level')} ({r.get('track')})",
+             "note": r.get("message") + ": " + r.get("detail", "")} for r in sorted(inc, key=_flag_order)]
+
+
 def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     """GET /api/projects/{id}/plan-clash from the stored rows (see the route contract)."""
+    out = _route_payload(rows)
+    h = _headline(out.get("items") or []) if out.get("status") == "ready" else None
+    if h:
+        out["summary"]["headline"] = h
+    return out
+
+
+def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     rows = list(rows)
     summ = next((r for r in rows if r.get("record_type") == "clash_summary"), None)
     fail = next((r for r in rows if r.get("record_type") == "clash_failed"), None)
@@ -1727,22 +1773,20 @@ def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     cov = [r for r in rows if r.get("record_type") == "clash_coverage"]
     shs = [r for r in rows if r.get("record_type") == "clash_sleeve_sheet"]
     items = group_same_place([item_view(r) for r in sorted(flags + tol, key=_flag_order)])
+    items = _order_items(items)
     sm = summ.get("summary") or {}
     out_nc = [{"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
                "track": n.get("track"), "level": n.get("level")} for n in nc] + list(summ.get("limits") or STANDING_LIMITS)
     return {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
             "summary": {"flags": sum(1 for i in items if i["status"] != STATUS_WITHIN) if any(i.get("floors") for i in items) else len(flags),
                         "within_tolerance": sum(1 for i in items if i["status"] == STATUS_WITHIN) if any(i.get("floors") for i in items) else len(tol),
-                        "drawing_inconsistencies": len(inc), "not_checked": len(out_nc),
+                        "drawing_inconsistencies": len(_inconsistency_lines(inc)), "not_checked": len(out_nc),
                         "sensitivity": (sm.get("sensitivity") or {}).get("text") if (
                             (sm.get("sensitivity") or {}).get("flag_entries_worst_case") or
                             (sm.get("sensitivity") or {}).get("tolerance_entries_that_would_flip_to_flags") or
                             "concrete" not in sm) else None},
             "items": items,
-            "inconsistencies": [{"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),
-                                 "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} {r.get('level')} "
-                                          f"({r.get('track')})", "note": r.get("message") + ": " + r.get("detail", "")}
-                                for r in sorted(inc, key=_flag_order)],
+            "inconsistencies": _inconsistency_lines(inc),
             "not_checked": out_nc,
             **({"coverage_common": _common_not_checked(cov), "coverage": [{"level": r.get("level"), "floor": r.get("floor"), "typical_floors": r.get("typical_floors") or [],
                               "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} ({r.get('track')})",

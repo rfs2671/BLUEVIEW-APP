@@ -555,6 +555,50 @@ def plan_scales(tracks: Sequence[Tuple[str, List[dict]]], page_ids: Iterable[str
     return out
 
 
+ROOM_WORDS = {"BATHROOM", "KITCHEN", "LIVING", "BEDROOM", "CORRIDOR", "LOBBY", "CLOSET", "STAIR", "VESTIBULE", "ELEVATOR", "HALL",
+              "LAUNDRY", "TRASH", "BIKE", "ELEC", "ELECTRIC", "MECH", "MECHANICAL", "UTILITY", "ENTRY", "FOYER", "DINING", "OFFICE",
+              "STORAGE", "SUPER", "GYM", "LOUNGE", "RECREATION", "PANTRY", "TERRACE", "BALCONY", "COURT", "COURTYARD", "METER", "BOILER",
+              "VEST", "FOYER", "WC", "TOILET", "LIBRARY", "STUDIO", "RESIDENTIAL", "COMMUNITY", "PLAYROOM", "FITNESS", "SHAFT", "DUCT"}
+
+
+def sheet_labels(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any], page_ids: Iterable[str]) -> Dict[str, List[dict]]:
+    """{page id: [{"text", "x", "y"}]}: the room names printed on the named plans (a printed room word with the words that
+    follow it on its line, e.g. "BATHROOM 38SF"), in the plan's own point frame. Used to say where a spot is, never to
+    decide anything. Never raises; a page that will not open is left out."""
+    want = {str(i) for i in page_ids}
+    out: Dict[str, List[dict]] = {}
+    for _t, pages in tracks:
+        for p in pages:
+            pid = str(p.get("page_id"))
+            if pid not in want or pid in out:
+                continue
+            try:
+                pg = open_page(p)
+                try:
+                    words = list(pg.words)
+                finally:
+                    pg.close()
+            except Exception:
+                continue
+            labs = []
+            for i, (t, x, y) in enumerate(words):
+                if str(t).upper() in ("APT", "APT.", "UNIT"):
+                    nxt = sorted(((x2, str(t2)) for t2, x2, y2 in words if abs(y2 - y) <= 3 and 0 < x2 - x <= 90), key=lambda a: a[0])[:2]
+                    if nxt and any(re.fullmatch(r"\d{1,2}[A-Z]{1,2}", n_[1].upper()) for n_ in nxt):
+                        labs.append({"text": " ".join([str(t).upper().rstrip(".")] + [n_[1].upper() for n_ in nxt]), "x": round(float(x), 1), "y": round(float(y), 1)})
+                    continue
+                if str(t).upper() not in ROOM_WORDS:
+                    continue
+                parts = [str(t).upper()]
+                cx = x
+                for t2, x2, y2 in words:
+                    if abs(y2 - y) <= 3 and 0 < x2 - cx <= 70 and re.fullmatch(r"[A-Z][A-Z/&.-]{2,}|\d+\s?SF", str(t2).upper()) and len(parts) < 3:
+                        parts.append(str(t2).upper()); cx = x2
+                labs.append({"text": " ".join(parts), "x": round(float(x), 1), "y": round(float(y), 1)})
+            out[pid] = labs
+    return out
+
+
 NOTE_PHRASE = "approximate location of"
 
 
@@ -828,7 +872,7 @@ def _revision_dates(words) -> List[str]:
                    if _DATE.match(str(w[0] if isinstance(w, (tuple, list)) else w.get("text")))})
 
 
-__all__ = ["sheet_facts", "sheet_dates", "read_note", "plan_scales", "read_redraw", "redraw_rows", "REDRAW_SOURCE", "EMIT_VERSION", "RECORD_SLEEVE", "RECORD_SHEET", "LEGEND_NAMES", "ROUND_SYSTEMS", "OPENING_SYSTEMS",
+__all__ = ["sheet_labels", "sheet_facts", "sheet_dates", "read_note", "plan_scales", "read_redraw", "redraw_rows", "REDRAW_SOURCE", "EMIT_VERSION", "RECORD_SLEEVE", "RECORD_SHEET", "LEGEND_NAMES", "ROUND_SYSTEMS", "OPENING_SYSTEMS",
            "read_legend", "is_sleeve_sheet", "title_of_page", "floors_of_title", "read_sheet", "page_scale",
            "ScaledPage", "a_plans_by_floor", "candidate_pages", "sleeve_rows", "sheet_row",
            "read_sleeve_sheets", "parse_opening_size", "parse_round_size", "NOT_UNIT"]

@@ -188,6 +188,10 @@ export function normalizeClash(body) {
       basis: String(i.pair_basis || ''),
       // CONCRETE: a pipe drawn as a symbol has no confirmed size, and a plan drawn once can stand for several floors.
       floorsText: typeof i.floors_text === 'string' ? i.floors_text : '',
+      title: typeof i.title === 'string' ? i.title : '',
+      place: typeof i.place === 'string' ? i.place : '',
+      perFloor: Array.isArray(i.per_floor) ? i.per_floor.filter((p) => p && typeof p === 'object').map((p) => ({ floor: String(p.floor || ''), sheet: String(p.sheet || ''), text: String(p.text || '') })) : [],
+      lessCertain: Array.isArray(i.less_certain_floors) ? i.less_certain_floors.map(String) : [],
       story: Array.isArray(i.story) ? i.story.map(String).filter(Boolean) : [],
       spot: i.spot && typeof i.spot === 'object' && Array.isArray(i.spot.wall) ? i.spot : null,
       sizeConfirmed: i.size_confirmed === false ? false : null,
@@ -198,7 +202,7 @@ export function normalizeClash(body) {
     status: 'ready',
     reason: null,
     computedAt: madeOnIso(b),
-    summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0,
+    summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0, headline: typeof s.headline === 'string' ? s.headline : '',
                sensitivity: typeof s.sensitivity === 'string' ? s.sensitivity : '' },
     items,
     inconsistencies: (Array.isArray(b.inconsistencies) ? b.inconsistencies : [])
@@ -543,6 +547,7 @@ export function toCheckLine(flags) {
 
 /** Where an item is, in words: its floor and the place, without the drawing sheet (that is a detail). */
 export function whereWords(item) {
+  if (item && item.place) return plain(item.place);
   const where = plain(item && item.where)
     .replace(/,?\s*\bsheets?\s+[A-Z0-9][A-Z0-9.\-]*/gi, '')
     .replace(/\s+/g, ' ').trim().replace(/^[,;\s]+|[,;\s]+$/g, '');
@@ -551,6 +556,7 @@ export function whereWords(item) {
 
 /** "Duct D-1 meets Beam B-4". */
 export function meetsLine(item) {
+  if (item && item.title) return plain(item.title);
   const a = plain(item && item.a).trim();
   const b = plain(item && item.b).trim();
   if (a && b) return `${a} meets ${b}`;
@@ -561,7 +567,10 @@ export function meetsLine(item) {
 export function itemDetails(item) {
   const rows = [];
   const i = item || {};
-  if (i.where) rows.push({ label: 'Where', value: plain(i.where) });
+  if (i.title && i.perFloor && i.perFloor.length) {
+    for (const p of i.perFloor) rows.push({ label: `Floor ${p.floor}${p.sheet ? ` (${p.sheet})` : ''}`, value: plain(p.text) });
+  }
+  if (i.where && !i.title) rows.push({ label: 'Where', value: plain(i.where) });
   if (i.overlapIn != null && i.overlapIn > 0) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
   if (i.sheets && i.sheets.length) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
   if (i.basis) rows.push({ label: 'Based on', value: plain(i.basis) });
@@ -576,6 +585,13 @@ export function itemDetails(item) {
  * come first. [{ level, label, items }]
  */
 export function groupByFloor(items) {
+  if ((items || []).length && items.every((i) => i.title)) {
+    // PLACES: engineer items first, then the ones to check on site; no floor headings (each place lists its own floors)
+    const eng = items.filter((i) => i.status === CLASH_STATUS.flag);
+    const site = items.filter((i) => i.status !== CLASH_STATUS.flag);
+    return [eng.length ? { level: null, label: `Needs an engineer (${eng.length})`, items: eng } : null,
+            site.length ? { level: null, label: `Check on site (${site.length})`, items: site } : null].filter(Boolean);
+  }
   const by = new Map();
   for (const it of items || []) {
     const key = it.level == null ? '' : it.level;

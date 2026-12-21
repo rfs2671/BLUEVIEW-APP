@@ -69436,6 +69436,9 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                     clash_facts = await asyncio.to_thread(
                         _sleeves.sheet_facts, by_track,
                         open_page, {str(r.get("plumbing_page_id")) for r in stacks if r.get("plumbing_page_id")})
+                    clash_facts["labels"] = await asyncio.to_thread(
+                        _sleeves.sheet_labels, by_track, open_page,
+                        {str(r.get("arch_page_id") or (r.get("a_sheet") or {}).get("page_id")) for r in stacks if r.get("arch_page_id") or r.get("a_sheet")})
                 except Exception as e:
                     logger.exception("plan clash facts %s failed: %r", pid, e)
                 clash_res = await asyncio.to_thread(
