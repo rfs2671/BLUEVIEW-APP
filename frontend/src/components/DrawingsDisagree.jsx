@@ -16,6 +16,9 @@ import {
 // place on the drawing. The server writes the sentences (backend lib/plan_disagree.py); this only shows them.
 // For somebody who has never used an app: every word 16 points or more, every tap 48 or more.
 
+// A figure and its unit (15.00 SF) never break across two lines.
+const glueUnits = (t) => String(t || '').replace(/(\d) (LF|SF)\b/g, '$1\u00A0$2');
+
 function Picture({ projectId, findingKey, place }) {
   const { colors } = useTheme();
   const [img, setImg] = useState({ state: 'loading', uri: '', width: 0, height: 0 });
@@ -48,7 +51,7 @@ function Finding({ projectId, f }) {
   const places = f.places || [];
   return (
     <View style={[styles.finding, { backgroundColor: wash }]}>
-      <Text selectable style={[styles.sentence, { color: colors.text.primary }]}>{f.sentence}</Text>
+      <Text selectable style={[styles.sentence, { color: colors.text.primary }]}>{glueUnits(f.sentence)}</Text>
       {places.length ? (
         <PlanButton title={pictureButton(open, places.length)} onPress={() => setOpen((o) => !o)}
                     hint={`${pictureButton(open, places.length)}: ${f.sentence}`} />

@@ -137,8 +137,9 @@ function TradeLine({ line, colors }) {
   const rest = (head ? line.slice(i + 2) : line).replace(/(\d) (LF|SF)\b/g, '$1\u00A0$2');
   return (
     <View style={[styles.tradeLine, { backgroundColor: wash }]}>
-      {head ? <Text style={[styles.tradeHead, { color: colors.text.primary }]}>{head}</Text> : null}
-      <Text selectable style={[styles.small, { color: colors.text.primary }]}>{rest}</Text>
+      <Text selectable style={[styles.small, { color: colors.text.primary }]}>
+        {head ? <Text style={styles.tradeHead}>{`${head}: `}</Text> : null}{rest}
+      </Text>
     </View>
   );
 }
@@ -836,8 +837,8 @@ const styles = StyleSheet.create({
   label: { fontSize: 18, fontWeight: '700' },
   gap2: { gap: 2, marginBottom: spacing.sm },
   tradeLines: { gap: spacing.sm },
-  tradeLine: { borderRadius: 12, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, gap: 2 },
-  tradeHead: { fontSize: 17, lineHeight: 24, fontWeight: '800' },
+  tradeLine: { borderRadius: 12, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  tradeHead: { fontWeight: '800' },
   offlineBar: { borderRadius: 14, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, marginBottom: spacing.md, minHeight: 48 },
   switchBlock: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md, marginTop: spacing.sm, marginBottom: spacing.md },
   switchTrack: { flexGrow: 1, maxWidth: 520 },
