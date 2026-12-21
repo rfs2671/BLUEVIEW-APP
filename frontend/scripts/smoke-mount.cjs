@@ -503,6 +503,22 @@ const DOB_SCREEN_MUST_SHOW = ['3A88489', '3A88492', 'NO ROOF PROTECTION', 'Compl
 
 const PLAN_TOOLS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools.json'), 'utf8'));
 const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model.glb'));
+// The newer shape of the model (windows, doors with an open leaf, openings, lighter walls, room names, a stair run): INVENTED, made by
+// fixtures/make_model_v3.py. The "latest drawings" set (the one the screen opens) is this; the "city-filed" set stays the OLD shape, so
+// both a model made before windows and doors existed and one made after are opened by the same viewer.
+const PLAN_TOOLS_GLB_V3 = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model_v3.glb'));
+// What the invented file holds, read from the file itself: the viewer's numbers are checked against these, never against a constant.
+function glbParts(buf) {
+  const j = JSON.parse(buf.slice(20, 20 + buf.readUInt32LE(12)).toString('utf8'));
+  return j.nodes.filter((n) => n.mesh != null).map((n) => n.extras || {});
+}
+const V3_PARTS = glbParts(PLAN_TOOLS_GLB_V3);
+const v3Count = (level, f) => V3_PARTS.filter((x) => x.level === level && f(x)).length;
+const V3_WALLS = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status !== 'window');
+const V3_LIGHT = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status === 'unproven');
+const V3_DOORS = (level) => v3Count(level, (x) => x.kind === 'door');
+const V3_COLUMNS = (level) => v3Count(level, (x) => x.kind === 'column');
+const V3_WINDOWS = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status === 'window');
 // a 2x2 grey PNG for the picture of a question: what matters is that the screen mounts and shows it
 // An INVENTED floor plan (grey neighbours, one apartment in blue), portrait like a real apartment crop: a phone has to show it big.
 const WALL_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'pq_wall_plan.png')).toString('base64');
@@ -584,6 +600,124 @@ async function phoneChecks(page, route, errors) {
     if (!g.close) errors.push('phone: the opened 3D building has no Close button');
     if (g.touch !== 'pan-y') errors.push(`phone: the 3D picture traps the page scroll on a touch screen (touch-action: ${g.touch})`);
   }
+}
+
+// ── THE 3D BUILDING, AS IT LOOKS (the opened viewer, on the invented newer-shape model) ─────────────────────────────
+//
+// Roy on the real model: "3d looks awful, doors opening aren't by doors, looks like a big mess". The mount smoke said the canvas drew;
+// nothing said what was on it. Each check below is one thing a person sees, was measured FAILING on main (see the PR) and passes now:
+// the building opens on ONE floor, not a heap of all of them; the lighter-walls note is on the first screen; the counts on screen are
+// the counts IN THE FILE; a door is a door only where the file says kind "door"; room names do not pile on each other; a tap says
+// what the part is and which drawing it is on; a floor is a few draw calls, not one per wall.
+async function modelLookChecks(page, errors, phone, theme) {
+  const tag = `3D building [${theme}${phone ? ', phone' : ''}]`;
+  await page.waitForFunction(() => !(document.body.innerText || '').includes('Loading the building'), null, { timeout: 30000 }).catch(() => null);
+  await page.waitForTimeout(600);
+  const L1 = 'FLOOR_1';
+  const first = await page.evaluate(() => {
+    const body = document.body.innerText || '';
+    const on = [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.textContent || '').trim());
+    const rooms = [...document.querySelectorAll('[data-testid="room-name"]')].filter((e) => getComputedStyle(e).display !== 'none')
+      .map((e) => { const r = e.getBoundingClientRect(); return { t: e.textContent, l: r.left, t0: r.top, r: r.right, b: r.bottom }; });
+    const info = window.__mvInfo ? window.__mvInfo() : null;
+    const cv = document.querySelector('[data-testid="model-canvas"]');
+    const cr = cv ? cv.getBoundingClientRect() : null;
+    return { body, on, rooms, info, stageH: cr ? cr.height : 0, vh: window.innerHeight };
+  });
+  if (first.on.join() !== '1st floor') errors.push(`${tag}: it opens on "${first.on.join() || 'nothing'}", not on the 1st floor alone`);
+  const note = 'Lighter walls: read from the drawing, length not confirmed';
+  if (!first.body.includes(`${note}. ${V3_LIGHT(L1)} on this floor.`)) errors.push(`${tag}: the lighter-walls note with the file's count (${V3_LIGHT(L1)}) is not on the first screen`);
+  for (const w of ['Doors', 'Windows', 'Openings in walls (no door drawn)', note]) if (!first.body.includes(w)) errors.push(`${tag}: the legend lacks "${w}"`);
+  if (/Where a room's area is printed/.test(first.body)) errors.push(`${tag}: the legend still lists the printed-area boxes as a colour`);
+  if (!first.info) errors.push(`${tag}: no draw-call counter (the viewer's test hook is missing)`);
+  else {
+    if (first.info.calls > 24) errors.push(`${tag}: ${first.info.calls} draw calls for one floor of ${V3_PARTS.length} parts (want 24 or fewer: parts are merged per floor and look)`);
+    if (first.info.drawnMeshes >= first.info.parts) errors.push(`${tag}: ${first.info.drawnMeshes} meshes for ${first.info.parts} parts: nothing was merged`);
+  }
+  // THE NAMES ARE ON THEIR PLACES: each name's dot is within 2px of a fresh projection of the place it names, and no name sits under the
+  // floor's name or the note. (Names used to be placed with the PREVIOUS frame's camera: on a phone's first open they were 74px off.)
+  const checkNames = async (when) => {
+    await page.waitForTimeout(900);
+    const n = await page.evaluate(() => (window.__mvNames ? window.__mvNames() : null));
+    if (!n) { errors.push(`${tag}: no name-position measure (${when})`); return; }
+    if (!n.length) errors.push(`${tag}: no names on the picture (${when})`);
+    const worst = n.reduce((m, x) => (x.err > m.err ? x : m), { err: 0, text: '' });
+    if (worst.err > 2) errors.push(`${tag}: the name "${worst.text}" is ${worst.err.toFixed(1)}px from the place it names (${when}; want 2px or less)`);
+    for (const x of n) {
+      if (x.underChip) errors.push(`${tag}: the name "${x.text}" sits under the floor's name (${when})`);
+      if (x.underNote) errors.push(`${tag}: the name "${x.text}" sits under the apartments note (${when})`);
+    }
+  };
+  await checkNames('first open');
+  // 1. THE NAMES ARE THE APARTMENTS, once each. A room word printed all over the floor ("Bathroom") is not shown by default.
+  const shown = first.rooms.map((r) => r.t);
+  for (const apt of ['1A', '1B', '1C']) if (!shown.includes(apt)) errors.push(`${tag}: the apartment name ${apt} is not on the floor (shows: ${shown.join(', ') || 'nothing'})`);
+  const said = new Set();
+  for (const t of shown) { if (said.has(t)) errors.push(`${tag}: the name "${t}" is shown more than once on the floor`); said.add(t); }
+  if (shown.some((t) => /bathroom|kitchenette/i.test(t))) errors.push(`${tag}: a room name printed over and over is shown by default (${shown.join(', ')})`);
+  // 2. A PHONE'S PICTURE IS THE FLOOR'S SHAPE: the floor covers most of its width and height, with no empty dark bands.
+  if (phone && first.info && !first.info.fill) errors.push(`${tag}: the viewer does not measure how much of the picture the floor covers`);
+  if (phone && first.info && first.info.fill && (first.info.fill.w < 0.85 || first.info.fill.h < 0.7)) {
+    errors.push(`${tag}: the floor covers ${Math.round(first.info.fill.w * 100)}% of the picture's width and ${Math.round(first.info.fill.h * 100)}% of its height (want 85% and 70%)`);
+  }
+  // 5. THE STRUCTURE (framing, beams) is muted until asked for, and there is a button to ask.
+  if (!first.body.includes('Show the structure in colour')) errors.push(`${tag}: no button to show the structure in colour`);
+  // 4. COLUMNS have their own look: a legend line, a tap sentence, a count in the caption, and are never counted as walls.
+  if (!first.body.includes('Columns (concrete)')) errors.push(`${tag}: the legend has no line for columns`);
+  for (let i = 0; i < first.rooms.length; i++) for (let j = i + 1; j < first.rooms.length; j++) {
+    const a = first.rooms[i]; const b = first.rooms[j];
+    if (a.l < b.r && b.l < a.r && a.t0 < b.b && b.t0 < a.b) errors.push(`${tag}: room names "${a.t}" and "${b.t}" sit on each other`);
+  }
+  // A TAP says what it is and which drawing it is on. A door: only from the part of kind "door".
+  const tapSays = async (kind) => {
+    await page.evaluate(() => document.querySelector('[data-testid="model-canvas"]').scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(150);
+    const at = await page.evaluate((k) => (window.__mvPartAt ? window.__mvPartAt(k) : null), kind);
+    if (!at) return null;
+    if (!at) return null;
+    await page.mouse.click(at.x, at.y);
+    await page.waitForTimeout(250);
+    // the tapped part's card, not the standing lighter-walls note that shares the live-region marking
+    return page.evaluate(() => [...document.querySelectorAll('[aria-live]')].map((e) => e.innerText)
+      .filter((t) => !/^Lighter walls: read from the drawing, length not confirmed\. \d+ (on this floor|in the building)\.$/.test(t)).join(' | '));
+  };
+  const door = await tapSays('door');
+  if (!door || !/^Door, (3 ft|2 ft 10 in) wide, 1st floor\. The open door is shown the way the drawing draws it\./.test(door.split(' | ').find((t) => /^Door/.test(t)) || '')
+      || !/Drawing A-101\.00\./.test(door)) errors.push(`${tag}: tapping a door did not say "Door, <width> wide, 1st floor ... Drawing A-101.00." (got: ${String(door).slice(0, 160)})`);
+  const gap = await tapSays('opening');
+  if (!gap || !/Opening in a wall, 4 ft wide, 1st floor\. No door is drawn here\./.test(gap) || /^Door/.test(gap)) errors.push(`${tag}: tapping a gap did not say it is an opening with no door (got: ${String(gap).slice(0, 160)})`);
+  const col = await tapSays('column');
+  if (!col || !/Column, 1st floor\. Drawing A-101\.00\./.test(col)) errors.push(`${tag}: tapping a column did not say "Column, 1st floor. Drawing A-101.00." (got: ${String(col).slice(0, 160)})`);
+  const lw = await tapSays('lighter wall');
+  if (!lw || !/Lighter wall: read from the drawing, length not confirmed\./.test(lw) || !/Drawing A-101\.00\./.test(lw)) errors.push(`${tag}: tapping a lighter wall did not say why it is lighter and which drawing (got: ${String(lw).slice(0, 160)})`);
+  // THE TOUR counts what is in the file, floor by floor, and never makes a door of a gap.
+  await page.getByText('Take the tour', { exact: true }).first().click().catch(() => null);
+  await page.waitForFunction(() => (document.body.innerText || '').includes('1st floor:'), null, { timeout: 8000 }).catch(() => null);
+  const cap = await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].map((e) => e.innerText).join(' | '));
+  const want = `1st floor: ${V3_WALLS(L1)} walls, ${V3_DOORS(L1)} doors, ${V3_WINDOWS(L1)} windows, ${V3_COLUMNS(L1)} columns`;
+  if (!cap.includes(want)) errors.push(`${tag}: the tour's first caption should say "${want}" (the file's own counts); it said "${cap.slice(0, 160)}"`);
+  await page.getByText('Stop tour', { exact: true }).first().click().catch(() => null);
+  await page.waitForTimeout(300);
+  // A printed box that serves two floors reads "2M,3M": each floor shows only its own.
+  for (const [chip, want2] of [['2nd floor', '2M'], ['3rd floor', '3M']]) {
+    await page.click(`[role="radio"][aria-label="${chip}"]`).catch(() => null);
+    await page.waitForTimeout(1500);
+    const names = await page.evaluate(() => [...document.querySelectorAll('[data-testid="room-name"]')].filter((e) => getComputedStyle(e).display !== 'none').map((e) => e.textContent));
+    await checkNames(`on the ${chip}`);
+    if (!names.includes(want2) || names.some((t) => /,/.test(t))) errors.push(`${tag}: on the ${chip} the apartment should be named "${want2}" alone (shows: ${names.join(', ') || 'nothing'})`);
+  }
+  // THE OLD SHAPE opens too: the city-filed set is a model made before windows and doors existed (no kinds at all).
+  await page.getByText('City-filed drawings', { exact: true }).first().click().catch(() => null);
+  await page.waitForFunction(() => (document.body.innerText || '').includes('Loading the building') === false
+    && [...document.querySelectorAll('[role="radio"]')].some((e) => e.getAttribute('aria-checked') === 'true'), null, { timeout: 20000 }).catch(() => null);
+  await page.waitForTimeout(600);
+  const old = await page.evaluate(() => ({
+    on: [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.textContent || '').trim()),
+    body: document.body.innerText || '',
+    canvas: !!document.querySelector('[data-testid="model-canvas"]'),
+  }));
+  if (!old.canvas || old.on.join() !== '1st floor') errors.push(`${tag}: the older-shaped model did not open on the 1st floor (opened on "${old.on.join()}")`);
+  if (/(^|\n)(Doors|Windows)(\n|$)|Lighter walls: read from/.test(old.body)) errors.push(`${tag}: the older-shaped model (no doors, no windows) is shown with doors, windows or lighter walls`);
 }
 
 const PENDING_DELETION = {
@@ -689,7 +823,7 @@ function apiHandler(req, res) {
   // The Takeoff & Model reads, BEFORE the generic /api/projects match below.
   else if (/\/plan-model3d\/(filed|post_co)\.glb(\?|$)/.test(url)) {
     res.writeHead(200, { ...cors, 'Content-Type': 'model/gltf-binary' });
-    return res.end(PLAN_TOOLS_GLB);
+    return res.end(/post_co\.glb/.test(url) ? PLAN_TOOLS_GLB_V3 : PLAN_TOOLS_GLB);
   }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
@@ -790,11 +924,13 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
     const VIEW_W = Number(process.env.SMOKE_VIEWPORT_WIDTH) || 1280;
     const PHONE = VIEW_W <= 500;   // a phone-sized run: a touch screen, and the phone checks below apply
     const ctx = await browser.newContext({ viewport: { width: VIEW_W, height: Number(process.env.SMOKE_VIEWPORT_HEIGHT) || 900 }, hasTouch: PHONE, isMobile: PHONE });
-    await ctx.addInitScript(([t, u, th]) => {
+    await ctx.addInitScript(([t, u, th, stale]) => {
       localStorage.setItem('blueview_token', t);
       localStorage.setItem('blueview_user', u);
       localStorage.setItem('blueview_theme', th);
-    }, [JWT, JSON.stringify(USER), theme]);
+      window.__mvStats = [];   // the viewer's frame counter and test hooks (draw calls, where a part is on screen)
+      window.__mvStale = !!stale;   // CONTROL RUN ONLY: the viewer skips its camera refresh, as it did before the names were measured
+    }, [JWT, JSON.stringify(USER), theme, process.env.SMOKE_STALE_CAMERA === '1']);
 
     for (const route of ROUTES) {
       if (ONLY_ROUTE && !route.includes(ONLY_ROUTE)) continue;
@@ -1074,6 +1210,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           });
           if (!after.canvas) errors.push('Takeoff & Model: the 3D viewer drew no canvas after the 3D card was tapped (is WebGL available to this Chromium?)');
           if (after.buttons.length) errors.push(`Takeoff & Model 3D did not show: ${after.buttons.join(', ')}`);
+          await modelLookChecks(page, errors, PHONE, theme);
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-${theme}.png`), fullPage: true });
           }

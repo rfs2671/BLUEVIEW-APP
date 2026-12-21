@@ -28,7 +28,7 @@ ok(T.floorCaption('FLOOR_1', C3.get('FLOOR_1')) === '1st floor: 14 walls, 6 post
 ok(T.floorCaption('FLOOR_2', C3.get('FLOOR_2')) === '2nd floor: 12 walls, 1 post', 'caption: one is "1 post", not "1 posts"');
 ok(T.floorCaption('FLOOR_3', counts({ 'area label': 4 })) === '3rd floor', 'caption: a floor with nothing named says only its name (labels are not counted as parts)');
 ok(T.floorCaption('ROOF', counts({ wall: 3 })) === 'Roof: 3 walls', 'caption: the roof is "Roof"');
-ok(T.partsLine(counts({ wall: 10, 'structural post': 4, stair: 1, 'shear wall': 2, beam: 9 })) === '10 walls, 4 posts, 1 stair', 'caption: at most three kinds, in a fixed order, so it stays one short line');
+ok(T.partsLine(counts({ wall: 10, 'structural post': 4, stair: 1, 'shear wall': 2, beam: 9 })) === '10 walls, 4 posts, 1 stair, 2 shear walls', 'caption: at most four kinds, in a fixed order, so it stays one short line');
 ok(T.partsLine(counts({ 'plumbing stack': 3, 'shear wall': 1 })) === '1 shear wall, 3 pipe runs', 'caption: other kinds in plain words');
 ok(T.partsLine(counts({ post: 2, 'structural post': 3 })) === '5 posts', 'caption: two names for a post are one count');
 ok(T.partsLine(null) === '' && T.partsLine(new Map()) === '', 'caption: no counts, no parts line');
@@ -196,9 +196,9 @@ const walled = T.buildTour(F4, new Map(), [], false, '', W.notDrawnLines(NOT_DRA
 ok(!/whole building/.test(walled[walled.length - 1].caption) && /4 floors\. Walls are not drawn: these drawings have no wall layers/.test(walled[walled.length - 1].caption), `a model without walls does not end "the whole building": "${walled[walled.length - 1].caption}"`);
 const both = T.buildTour(F4, new Map(), [], false, W.missingLevelsList(MISSING), W.notDrawnLines(NOT_DRAWN).join(' '));
 ok(/Not in this model: 5th floor, 6th floor, 7th floor and roof\. Walls are not drawn/.test(both[both.length - 1].caption), 'missing levels and missing walls are both said at the end');
-ok(W.whatIsHere(['stair', 'stair treads', 'area label']) === "What you can see: the stairs and the places where the plans print a room's area." && W.whatIsHere([]) === '', 'what IS in the model is said too');
+ok(W.whatIsHere(['stair', 'stair treads', 'area label']) === 'What you can see: the stairs and the room names the plans print.' && W.whatIsHere([]) === '', 'what IS in the model is said too');
 ok(!/walls/.test(W.whatIsHere(['stair'])) && /walls/.test(W.whatIsHere(['wall', 'stair'])), 'walls are named as seen only when the model holds some');
-ok(/where a room's area is printed/i.test(W.legendRows(new Map([['area label', '#abc']]))[0].label), 'the legend does not call a printed label a room');
+ok(W.legendRows(new Map([['area label', '#abc']])).length === 0 && W.legendRows(new Map([['wall', '#abc'], ['area label', '#abc']])).length === 1, 'a printed-area box is not painted, so the legend has no colour row for it (its words are on the picture)');
 ok(/no wall layers/.test('x') === false && /table, not on the room/.test(W.whyText('the figure is printed in the apartment table, which has no position in the room: not drawn')), 'the table-figure refusal is plain');
 ok(/notDrawn=\{track\.notDrawn\}/.test(read('app/projects/[id]/plan-tools.jsx')) && /notDrawnLines\(notDrawn\)/.test(webSrc) && /whatIsHere\(/.test(webSrc), 'the screen hands what is not drawn to the viewer, which says it above the building');
 
@@ -206,6 +206,6 @@ ok(!/Not in this model[^\n]*per level/.test(webSrc) && !/\{missingRows\.map\(\(r
 ok(/^Not in this model: 5th floor, 6th floor, 7th floor and roof\. The drawings show these levels\./.test(W.missingLevelsLine(MISSING)) && !/could not be read in/.test(W.missingLevelsLine(MISSING)), 'the one line does not claim a reason that is not true of every level');
 
 ok(W.tappedLine('Room area', 'FLOOR_5', 'typical floor - drawn once, shown on floors 5, 6, 7') === 'Room area, 5th floor. Typical floor - drawn once, shown on floors 5, 6, 7.' && W.tappedLine('Room area', 'FLOOR_2') === 'Room area, 2nd floor', 'a part on a typical floor says it is drawn once and shown on each');
-ok(/typical=\{track\.typical\}/.test(read('app/projects/[id]/plan-tools.jsx')) && /tappedLine\(part\.name, ex\.level, ex\.typical_note\)/.test(webSrc) && /share one plan|typical\.map|Array\.isArray\(typical\)/.test(webSrc), 'the viewer says which floors share one plan and says so on a tap');
+ok(/typical=\{track\.typical\}/.test(read('app/projects/[id]/plan-tools.jsx')) && /tapSentence\(ex, part\.name, inchesWords\)/.test(webSrc) && /share one plan|typical\.map|Array\.isArray\(typical\)/.test(webSrc), 'the viewer says which floors share one plan and says so on a tap');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
