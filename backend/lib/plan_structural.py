@@ -1391,6 +1391,89 @@ def _page_ref(p: dict) -> dict:
                                   "sheet_number", "sheet_title", "file_hash")}
 
 
+def _level_rank(level: str) -> Optional[int]:
+    m = re.match(r"^FLOOR_(\d+)$", str(level))
+    if m:
+        return int(m.group(1))
+    return 10 ** 6 if str(level) == "ROOF" else None
+
+
+#: a member drawn as stopping under a slab is kept only when the floor beneath draws it solid
+#: with this much of its footprint in common (S sheets share one frame, so no registration)
+BELOW_IOU_MIN = 0.6
+
+
+def _iou(pa, pb, step: float = 0.5) -> float:
+    lo = np.minimum(np.min(pa, axis=0), np.min(pb, axis=0))
+    hi = np.maximum(np.max(pa, axis=0), np.max(pb, axis=0))
+    nx = max(int((hi[0] - lo[0]) / step), 2)
+    ny = max(int((hi[1] - lo[1]) / step), 2)
+    if nx * ny > 400000:
+        step = math.sqrt((hi[0] - lo[0]) * (hi[1] - lo[1]) / 400000.0)
+        nx, ny = max(int((hi[0] - lo[0]) / step), 2), max(int((hi[1] - lo[1]) / step), 2)
+    gx, gy = np.meshgrid(np.linspace(lo[0], hi[0], nx), np.linspace(lo[1], hi[1], ny))
+    pts = np.stack([gx.ravel(), gy.ravel()], 1)
+    from lib import plan_structural_concrete as SC
+    ia = SC.inside([tuple(q) for q in pa], pts)
+    ib = SC.inside([tuple(q) for q in pb], pts)
+    u = int((ia | ib).sum())
+    return float((ia & ib).sum()) / u if u else 0.0
+
+
+def _corroborate_below(staged: List[tuple]) -> None:
+    """(Only the concrete reader's rows: the layered reader's `below` walls are its own business.)
+    A concrete member drawn DASHED (it stops under this slab) is real only when the floor
+    beneath draws the same member solid. Without a floor beneath (the first floor's slab on
+    grade) or without a match it is dropped and counted in the pair's `skipped`, never stored:
+    a hatched dashed body along a property line is not proof of a wall."""
+    by_rank: Dict[int, tuple] = {}
+    for item in staged:
+        for lv in item[4]:
+            r = _level_rank(lv)
+            if r is not None:
+                by_rank[r] = item
+    ranks = sorted(by_rank)
+    for item in staged:
+        got = item[7]
+        below = {id(e) for e in got["elements"]
+                 if (e.get("attrs") or {}).get("material") == "concrete"
+                 and (e.get("attrs") or {}).get("drawn_as") == "below"}
+        if not below:
+            continue
+        mine = min((r for r in (_level_rank(lv) for lv in item[4]) if r is not None), default=None)
+        beneath = None
+        if mine is not None:
+            lower = [r for r in ranks if r < mine]
+            if lower:
+                beneath = by_rank[max(lower)]
+        keep, skipped = [], list(got.get("skipped") or [])
+        for e in got["elements"]:
+            if id(e) not in below:
+                keep.append(e)
+                continue
+            ok = False
+            if beneath is not None:
+                for f in beneath[7]["elements"]:
+                    if (f["element"] == e["element"] and (f.get("attrs") or {}).get("material") == "concrete"
+                            and (f.get("attrs") or {}).get("drawn_as") == "at_level"):
+                        if _iou(e["polygon"], f["polygon"]) >= BELOW_IOU_MIN:
+                            ok = True
+                            break
+            if ok:
+                e["attrs"] = dict(e["attrs"], corroborated_by=beneath[1].get("sheet_number"))
+                keep.append(e)
+            else:
+                xs = [p[0] for p in e["polygon"]]
+                ys = [p[1] for p in e["polygon"]]
+                skipped.append({"what": f"{e['element']} drawn as stopping under this slab",
+                                "why": ("the floor beneath (%s) does not draw it solid" % beneath[1].get("sheet_number"))
+                                if beneath is not None else "there is no floor beneath in this set to draw it solid",
+                                "at": [round((min(xs) + max(xs)) / 2, 1), round((min(ys) + max(ys)) / 2, 1)]})
+        got["elements"][:] = keep
+        got["skipped"] = skipped
+
+
+
 def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
               track: Optional[str] = None, borrowed_from: Optional[str] = None) -> Dict[str, Any]:
     """Every structural element of one drawing track, as rows. `pages` are
@@ -1426,6 +1509,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                "schedule_rows": len(schedule)}
     for r in pairing["refused"]:
         summary["refused"].append({"sheet": r["page"].get("sheet_number"), "reason": r["reason"]})
+    staged: List[tuple] = []
     for pr in pairing["pairs"]:
         s, a, lv = pr["s"], pr["a"], pr["level"]
         levels = pr.get("levels") or [lv]
@@ -1448,11 +1532,13 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             if basis:
                 rg["basis"] = basis
             got = read_structure(spg)
-            wc = wall_check(got["elements"], asheet, rg)
         finally:
             spg.close()
             apg.close()
-        rg = with_wall_check(rg, wc)
+        staged.append((pr, s, a, lv, levels, typical, rg, got, asheet))
+    _corroborate_below(staged)
+    for pr, s, a, lv, levels, typical, rg, got, asheet in staged:
+        rg = with_wall_check(rg, wall_check(got["elements"], asheet, rg))
         els = got["elements"]
         els += hold_down_zones(els, [{"text": h["text"], "detail": h["detail"], "sheet": h["sheet"]}
                                      for h in hold_notes])

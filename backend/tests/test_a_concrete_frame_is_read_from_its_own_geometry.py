@@ -125,6 +125,17 @@ def column_at(x, y, w_in=12, d_in=24):
     return [rect_path(x, y, x + w, y + d)] + speckle(x, y, x + w, y + d)
 
 
+def below_box(x0, y0, w, h, hairline=True):
+    """A hatched box whose outline is a dashed hairline: a member that stops under this slab."""
+    d = []
+    for (a, b) in (((x0, y0), (x0 + w, y0)), ((x0 + w, y0), (x0 + w, y0 + h)),
+                   ((x0 + w, y0 + h), (x0, y0 + h)), ((x0, y0 + h), (x0, y0))):
+        for t0, t1 in ((0.0, 0.3), (0.4, 0.7), (0.8, 1.0)):
+            d.append(_d([("l", (a[0] + t0 * (b[0] - a[0]), a[1] + t0 * (b[1] - a[1])),
+                          (a[0] + t1 * (b[0] - a[0]), a[1] + t1 * (b[1] - a[1])))], width=0.12))
+    return d + hatch(x0, y0, w, h)
+
+
 def by_kind(res):
     out = {}
     for e in res["elements"]:
@@ -189,7 +200,9 @@ class Members(NeedsReader):
         x, y = 500.0, 500.0
         u = [(x, y), (x + W, y), (x + W, y + H), (x + W - t, y + H), (x + W - t, y + t), (x + t, y + t),
              (x + t, y + H), (x, y + H)]
-        d = [poly_path(u)] + speckle(x, y, x + W, y + H, 40)
+        # the texture lies IN the limbs and the web, as drawn (not in the empty middle of the U)
+        d = ([poly_path(u)] + speckle(x, y, x + W, y + t, 20) + speckle(x, y, x + t, y + H, 12)
+             + speckle(x + W - t, y, x + W, y + H, 12))
         walls = by_kind(SC.read_concrete(FakePage(d))).get("shear_wall") or []
         self.assertEqual(len(walls), 3)
         self.assertEqual(sorted(w["attrs"]["length_in"] for w in walls), [108.0, 108.0, 288.0])
@@ -206,6 +219,28 @@ class Members(NeedsReader):
         self.assertEqual(res["elements"], [])
         self.assertEqual(len(res["skipped"]), 1)
         self.assertIn("neither a column", res["skipped"][0]["why"])
+
+    def test_a_band_that_encloses_other_members_is_not_itself_a_member(self):
+        # an edge-of-slab strip drawn textured, with a shear wall box inside it: the wall is read,
+        # the strip around it is refused and counted
+        wall = (100.0, 100.0, 100.0 + 164 * PPI, 100.0 + 10 * PPI)
+        band = (100.0, 99.0, 100.0 + 567 * PPI, 99.0 + 12 * PPI)
+        d = [rect_path(*band)] + speckle(*band, 40) + [rect_path(*wall)] + speckle(*wall, 20)
+        res = SC.read_concrete(FakePage(d))
+        walls = by_kind(res).get("shear_wall") or []
+        self.assertEqual([(w["attrs"]["length_in"]) for w in walls], [164.0])
+        self.assertTrue(any("encloses" in k["why"] for k in res["skipped"]))
+
+    def test_a_limb_of_an_outline_with_no_texture_of_its_own_is_not_a_wall(self):
+        # an L-shaped outline: the long limb is textured, the short one (a stair's step) is not
+        t = 12 * PPI
+        x, y, W = 300.0, 300.0, 288 * PPI
+        L = [(x, y), (x + W, y), (x + W, y + t), (x + 40 * PPI, y + t), (x + 40 * PPI, y + 90 * PPI), (x, y + 90 * PPI)]
+        d = [poly_path(L)] + speckle(x, y, x + W, y + t, 30)
+        res = SC.read_concrete(FakePage(d))
+        walls = by_kind(res).get("shear_wall") or []
+        self.assertEqual([w["attrs"]["length_in"] for w in walls], [288.0])
+        self.assertTrue(any("texture" in k["why"] for k in res["skipped"]))
 
     def test_no_scale_means_no_sizes_and_nothing_guessed(self):
         res = SC.read_concrete(FakePage(column_at(100, 100), words=[]))
@@ -232,6 +267,27 @@ class Openings(NeedsReader):
 
     def test_a_rectangle_without_diagonals_is_not(self):
         self.assertEqual(SC.read_concrete(FakePage(self._opening(diagonals=False)))["elements"], [])
+
+    def test_a_stepped_stair_outline_is_one_opening_never_a_wall(self):
+        # two offset flights drawn as ONE stepped outline with a diagonal across each half
+        x, y = 200.0, 200.0
+        S = [(x, y), (x + 150, y), (x + 150, y + 45), (x + 160, y + 45), (x + 160, y + 100),
+             (x + 10, y + 100), (x + 10, y + 55), (x, y + 55)]
+        d = [poly_path(S, width=1.02)]
+        for a, b in (((x + 5, y + 5), (x + 70, y + 40)), ((x + 145, y + 5), (x + 85, y + 40)),
+                     ((x + 15, y + 60), (x + 80, y + 95)), ((x + 155, y + 60), (x + 95, y + 95))):
+            d.append(_d([("l", a, b)], width=0.72))
+        res = SC.read_concrete(FakePage(d))
+        kinds = by_kind(res)
+        self.assertEqual(len(kinds.get("slab_opening") or []), 1)
+        self.assertFalse(kinds.get("shear_wall"))
+        self.assertEqual(kinds["slab_opening"][0]["attrs"]["stepped_outline"], 8)
+
+    def test_a_stepped_outline_with_no_diagonals_is_not_an_opening(self):
+        x, y = 200.0, 200.0
+        S = [(x, y), (x + 150, y), (x + 150, y + 45), (x + 160, y + 45), (x + 160, y + 100),
+             (x + 10, y + 100), (x + 10, y + 55), (x, y + 55)]
+        self.assertEqual(SC.read_concrete(FakePage([poly_path(S, width=1.02)]))["elements"], [])
 
 
 class Dashed(NeedsReader):
@@ -272,6 +328,26 @@ class Dashed(NeedsReader):
         x0, y0, w, h = 500.0, 500.0, 12 * PPI, 24 * PPI
         d = hatch(x0, y0, w, h)
         self.assertEqual(SC.read_concrete(FakePage(d))["elements"], [])
+
+    def test_a_hatched_body_around_a_solid_member_is_not_one_member(self):
+        # a long hatched dashed strip (a facade body) with a textured shear wall inside it
+        L, T = 567 * PPI, 12 * PPI
+        wall = (130.0, 100.0, 130.0 + 164 * PPI, 100.0 + 10 * PPI)
+        d = below_box(100.0, 99.0, L, T) + [rect_path(*wall)] + speckle(*wall, 20)
+        res = SC.read_concrete(FakePage(d))
+        self.assertEqual([e["attrs"]["drawn_as"] for e in res["elements"]], ["at_level"])
+        self.assertTrue(any("hatched body" in k["why"] for k in res["skipped"]))
+
+    def test_a_beam_may_bear_on_a_column_that_stops_under_the_slab(self):
+        # two dashed lines, no end drawn, starting on the top face of a hatched column below
+        cw, ch = 12 * PPI, 24 * PPI
+        x0, y0 = 500.0, 700.0
+        L = 257.0                                    # the last dash ends ON the column face
+        d = below_box(x0, y0, cw, ch)
+        d += dashed_line(x0, y0 - L, x0, y0, 7, 3) + dashed_line(x0 + cw, y0 - L, x0 + cw, y0, 7, 3)
+        beams = by_kind(SC.read_concrete(FakePage(d))).get("beam") or []
+        self.assertEqual(len(beams), 1)
+        self.assertEqual(beams[0]["attrs"]["bears_on"], "column")
 
 
 class Typical(unittest.TestCase):
@@ -411,6 +487,56 @@ class RunTrack(NeedsReader):
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["placement"], rows[0]["polygon_a"]), ("refused", None))
         self.assertIn("too few corners", rows[0]["refused"])
+
+    def _two_floors(self, upper_extra, lower_extra, floors=("3RD", "4TH")):
+        pages = Typical._pages([f"{floors[0]} FLOOR FRAMING PLAN", f"{floors[1]} FLOOR FRAMING PLAN"],
+                               [f"PROPOSED {floors[0]} FLOOR PLAN", f"PROPOSED {floors[1]} FLOOR PLAN"], s0=2, a0=3)
+        lower = FakePage(column_at(100, 100) + lower_extra)
+        upper = FakePage(column_at(100, 100) + upper_extra)
+        by_sn = {"S-202.00": lower, "S-203.00": upper}
+        reg = {"dx": 10.0, "dy": -5.0, "usable": True, "anchors": 3000, "best_peak_anchors": 3000,
+               "second_peak_anchors": 600, "margin": 5.0, "second_peak": (0.0, 0.0), "corners_arch": 3100,
+               "corners_other": 3100, "anchor_fraction": 0.96, "refused": None}
+        ok = {"wall_share_best": 0.9, "wall_share_second": 0.2, "wall_length_pt": 100.0, "ok": True, "why": None}
+        with patch.object(ST.PS, "load_sheet", return_value={"att": [], "segs": [], "corners": []}), \
+                patch.object(ST, "register_pair", return_value=dict(reg)), \
+                patch.object(ST, "wall_check", return_value=ok), \
+                patch("lib.plan_structural_concrete.underlay_sheet", return_value=None), \
+                patch("lib.plan_structural_concrete.dark_ink_points", return_value=[]):
+            return ST.run_track(pages, lambda p: by_sn.get(p["sheet_number"], FakePage([])), track="filed")
+
+    def test_a_member_drawn_as_stopping_under_the_slab_needs_the_floor_beneath_to_draw_it_solid(self):
+        wall_w, wall_t = 164 * PPI, 10 * PPI
+        below_wall = below_box(300.0, 300.0, wall_w, wall_t)
+        solid_wall = [rect_path(300.0, 300.0, 300.0 + wall_w, 300.0 + wall_t)] + speckle(300.0, 300.0, 300.0 + wall_w, 300.0 + wall_t, 20)
+        res = self._two_floors(upper_extra=below_wall, lower_extra=solid_wall)
+        upper = [r for r in res["rows"] if r["level"] == "FLOOR_4"]
+        self.assertEqual([(r["element"], r["attrs"]["drawn_as"]) for r in upper if r["element"] == "shear_wall"],
+                         [("shear_wall", "below")])
+        self.assertEqual([r["attrs"]["corroborated_by"] for r in upper if r["element"] == "shear_wall"], ["S-202.00"])
+
+    def test_a_below_member_the_floor_beneath_does_not_draw_is_dropped_and_counted(self):
+        below_wall = below_box(300.0, 300.0, 164 * PPI, 10 * PPI)
+        res = self._two_floors(upper_extra=below_wall, lower_extra=[])
+        self.assertFalse([r for r in res["rows"] if r["element"] == "shear_wall"])
+        skipped = [p for p in res["summary"]["pairs"] if p["level"] == "FLOOR_4"][0]["skipped"]
+        self.assertTrue(any("does not draw it solid" in k["why"] for k in skipped))
+
+    def test_the_lowest_floor_has_no_floor_beneath_so_a_below_member_is_dropped(self):
+        below_wall = below_box(300.0, 300.0, 164 * PPI, 10 * PPI)
+        res = self._two_floors(upper_extra=[], lower_extra=below_wall)
+        self.assertFalse([r for r in res["rows"] if r["element"] == "shear_wall"])
+        skipped = [p for p in res["summary"]["pairs"] if p["level"] == "FLOOR_3"][0]["skipped"]
+        self.assertTrue(any("no floor beneath" in k["why"] for k in skipped))
+
+    def test_the_layered_readers_below_walls_are_left_alone(self):
+        # 588's cold-formed set draws its own `below` walls: only the concrete reader's are corroborated
+        wall = {"element": "wall", "polygon": [(0, 0), (9, 0), (9, 1), (0, 1)], "attrs": {"drawn_as": "below"}}
+        got = {"elements": [wall], "skipped": None}
+        staged = [({}, {"sheet_number": "S-106.00"}, {}, "ROOF", ["ROOF"], False, {}, got, None)]
+        ST._corroborate_below(staged)
+        self.assertEqual(got["elements"], [wall])
+        self.assertIsNone(got["skipped"])
 
 
 class Dispatch(NeedsReader):
