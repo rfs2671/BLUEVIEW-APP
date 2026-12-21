@@ -1950,7 +1950,13 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
             a0, a1, c, t = float(d["a0"]), float(d["a1"]), float(d["c"]), float(d["t"])
             ax = d["axis"]
             xa, ya, xb, yb = ((a0, c - t / 2, a1, c + t / 2) if ax == "h" else (c - t / 2, a0, c + t / 2, a1))
-            elements.append({"row": row, "kind": "wall", "shapes": [("rect", xa - dx, ya - dy, xb - dx, yb - dy)],
+            th = float(d.get("frame_deg") or 0.0)
+            if th:
+                _f, back = PD._frame_fns(th)
+                wshape = ("prism", [(back(q)[0] - dx, back(q)[1] - dy) for q in ((xa, ya), (xb, ya), (xb, yb), (xa, yb))])
+            else:
+                wshape = ("rect", xa - dx, ya - dy, xb - dx, yb - dy)
+            elements.append({"row": row, "kind": "wall", "shapes": [wshape],
                              "z0": li["bottom"], "z1": wall_top, "level": level, "sheet": sheet, "ppf": ppf,
                              "derived": True, "status": "window", "wall_type": None, "rid": f"win:{row.get('page_id')}:{n}",
                              "height_status": ltl, "label": "window",
