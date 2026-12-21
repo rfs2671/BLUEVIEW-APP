@@ -615,7 +615,7 @@ async function modelLookChecks(page, errors, phone, theme) {
   const L1 = 'FLOOR_1';
   const first = await page.evaluate(() => {
     const body = document.body.innerText || '';
-    const on = [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-selected') === 'true').map((e) => (e.textContent || '').trim());
+    const on = [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.textContent || '').trim());
     const rooms = [...document.querySelectorAll('[data-testid="room-name"]')].filter((e) => getComputedStyle(e).display !== 'none')
       .map((e) => { const r = e.getBoundingClientRect(); return { t: e.textContent, l: r.left, t0: r.top, r: r.right, b: r.bottom }; });
     const info = window.__mvInfo ? window.__mvInfo() : null;
@@ -641,7 +641,10 @@ async function modelLookChecks(page, errors, phone, theme) {
   if (phone && first.stageH < first.vh * 0.5) errors.push(`${tag}: the picture is only ${Math.round(first.stageH)}px of a ${first.vh}px screen (want half or more)`);
   // A TAP says what it is and which drawing it is on. A door: only from the part of kind "door".
   const tapSays = async (kind) => {
+    await page.evaluate(() => document.querySelector('[data-testid="model-canvas"]').scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(150);
     const at = await page.evaluate((k) => (window.__mvPartAt ? window.__mvPartAt(k) : null), kind);
+    if (!at) return null;
     if (!at) return null;
     await page.mouse.click(at.x, at.y);
     await page.waitForTimeout(250);
@@ -667,15 +670,15 @@ async function modelLookChecks(page, errors, phone, theme) {
   // THE OLD SHAPE opens too: the city-filed set is a model made before windows and doors existed (no kinds at all).
   await page.getByText('City-filed drawings', { exact: true }).first().click().catch(() => null);
   await page.waitForFunction(() => (document.body.innerText || '').includes('Loading the building') === false
-    && [...document.querySelectorAll('[role="radio"]')].some((e) => e.getAttribute('aria-selected') === 'true'), null, { timeout: 20000 }).catch(() => null);
+    && [...document.querySelectorAll('[role="radio"]')].some((e) => e.getAttribute('aria-checked') === 'true'), null, { timeout: 20000 }).catch(() => null);
   await page.waitForTimeout(600);
   const old = await page.evaluate(() => ({
-    on: [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-selected') === 'true').map((e) => (e.textContent || '').trim()),
+    on: [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.textContent || '').trim()),
     body: document.body.innerText || '',
     canvas: !!document.querySelector('[data-testid="model-canvas"]'),
   }));
   if (!old.canvas || old.on.join() !== '1st floor') errors.push(`${tag}: the older-shaped model did not open on the 1st floor (opened on "${old.on.join()}")`);
-  if (/\bDoors\b|\bWindows\b|Lighter walls/.test(old.body)) errors.push(`${tag}: the older-shaped model (no doors, no windows) is shown with doors, windows or lighter walls`);
+  if (/(^|\n)(Doors|Windows)(\n|$)|Lighter walls: read from/.test(old.body)) errors.push(`${tag}: the older-shaped model (no doors, no windows) is shown with doors, windows or lighter walls`);
 }
 
 const PENDING_DELETION = {

@@ -125,7 +125,7 @@ function FloorChips({ options, value, onChange, label }) {
       {options.map((o) => {
         const on = o.key === value;
         return (
-          <Pressable key={o.key} onPress={() => onChange(o.key)} accessibilityRole="radio" accessibilityState={{ selected: on }}
+          <Pressable key={o.key} onPress={() => onChange(o.key)} accessibilityRole="radio" accessibilityState={{ selected: on }} aria-checked={on}
                      accessibilityLabel={o.label}
                      style={[styles.chip, { backgroundColor: on ? colors.primary : wash, borderColor: on ? colors.primary : colors.border.medium }]}>
             <Text style={[styles.chipText, { color: on ? colors.onPrimary : colors.text.primary }]}>{o.label}</Text>
@@ -536,6 +536,8 @@ const ModelViewer = forwardRef(function ModelViewer(
         const kind = pt.legendKind;
         if (kind == null) continue;
         if (pt.style === 'area' && !roomName(pt.extras)) continue;
+        // The piece of wall OVER a door or gap is drawn with the walls but is not a wall: it is never counted as one.
+        if (pt.extras.above_opening === true) continue;
         const hex = LOOK[pt.style] ? LOOK[pt.style].side : pt.fileColor ? `#${pt.fileColor.getHexString()}` : '#aaaaaa';
         noteKind('', kind, hex);
         if (pt.lvl != null) noteKind(pt.lvl, kind, hex);

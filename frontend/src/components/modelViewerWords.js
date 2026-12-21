@@ -281,6 +281,7 @@ export function tapSentence(ex, name, inches) {
   }
   if (kind === 'window' || (kind === 'wall' && status === 'window')) return `Window${wide(x.width_in)}${where}.${unconfirmed}${tail}`;
   if (kind === 'opening') return `Opening in a wall${wide(x.width_in)}${where}. No door is drawn here.${tail}`;
+  if (kind === 'wall' && x.above_opening === true) return `Wall above a door or opening${where}. It is the part over the gap, not a wall of its own.${tail}`;
   if (kind === 'wall') {
     if (status === 'unproven') return `Wall${where}. Lighter wall: read from the drawing, length not confirmed.${unconfirmed}${tail}`;
     const type = x.wall_type || (status === 'typed' && x.tag) || '';

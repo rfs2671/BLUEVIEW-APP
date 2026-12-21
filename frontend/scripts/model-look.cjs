@@ -149,6 +149,8 @@ function modelAnswer() {
       const [fx, fy] = rest.split(',').map(Number);
       const r = await page.evaluate(() => { const c = document.querySelector('[data-testid="model-canvas"]').getBoundingClientRect(); return { x: c.left, y: c.top, w: c.width, h: c.height }; });
       await page.mouse.click(r.x + r.w * fx, r.y + r.h * fy);
+    } else if (cmd === 'radios') {
+      console.log(JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('[role="radio"]')].map((e) => [e.textContent, [...e.attributes].map((a) => a.name + '=' + a.value).join(' ')]))));
     } else if (cmd === 'text') {
       console.log(await page.evaluate(() => document.body.innerText || ''));
     } else if (cmd === 'metrics') {
