@@ -1034,6 +1034,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
 
     # doors and openings: read off each plan's drawn swings (door_rows), drawn where the walls have a gap --------------
     _door_elements(elements, door_rows, refused, place, lv, printed_h_in, ltl, wall_h)
+    _spread_typical(elements, lv)
     if not elements:
         res.update(reason="no element could be placed: " + "; ".join(
             f"{g['what']}: {g['why']}" for g in refused.grouped()[:3]),
@@ -1864,6 +1865,53 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
                     apartments=_clean(got.get("apartments") or []), leaf_panels=got["leaves"])
         out.append(base)
     return out
+
+
+_SPREAD_KINDS = ("wall", "column", "door", "opening", "apartment")
+
+
+def _spread_typical(elements: List[dict], lv: dict) -> None:
+    """One plan titled for several floors is shown on EVERY floor its title names (the same rule the area labels
+    follow): each wall, header, window, column, door, opening and apartment label read off it is drawn again on
+    each named floor, raised to that floor's level, with the same note. Floors the title does not name get
+    nothing. A row drawn on three floors is still one row (the row counts see it once). An apartment box that
+    lists one name per floor in order ("5M,6M,7M") gives each floor its own name."""
+    out: List[dict] = []
+    for e in elements:
+        row = e["row"]
+        tl = (row.get("payload") or {}).get("typical_levels") or row.get("typical_levels")
+        if e["kind"] not in _SPREAD_KINDS or not tl or not all(str(n).strip().isdigit() for n in tl):
+            continue
+        floors = [f"FLOOR_{int(str(n).strip())}" for n in tl]
+        if len(floors) < 2:
+            continue
+        note = TYPICAL_NOTE.format(names=", ".join(str(int(str(n).strip())) for n in tl))
+        base_level = e["level"]
+        rid = e.get("rid") or _rid(row)
+        names = None
+        if e["kind"] == "apartment":
+            parts = [x.strip() for x in str(e.get("label") or "").split(",")]
+            if len(parts) == len(floors) and all(x[:1].isdigit() and int(re.match(r"\d+", x).group()) == int(f.split("_")[1])
+                                                 for x, f in zip(parts, floors)):
+                names = dict(zip(floors, parts))
+        e["extra"] = dict(e.get("extra") or {}, typical_note=note)
+        e["rid"] = f"{rid}@{base_level}"
+        if names and base_level in names:
+            e["label"] = names[base_level]
+        for f in floors:
+            if f == base_level or f not in lv["levels"] or base_level not in lv["levels"]:
+                continue
+            dz = lv["levels"][f]["bottom"] - lv["levels"][base_level]["bottom"]
+            c = dict(e)
+            c["level"] = f
+            c["z0"] = e["z0"] + dz
+            c["z1"] = None if e.get("z1") is None else e["z1"] + dz
+            c["rid"] = f"{rid}@{f}"
+            c["extra"] = dict(e["extra"])
+            if names:
+                c["label"] = names[f]
+            out.append(c)
+    elements.extend(out)
 
 
 def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_Refusals", place, lv: dict,

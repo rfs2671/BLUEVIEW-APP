@@ -487,7 +487,7 @@ def _find_in_frame(drawings, wall_rects, ppi, theta, lines) -> Dict[str, Any]:
     doors = _one_per_gap(doors)
     openings = _openings(walls, ppi, drawings, doors, (), lines) if lines is not None else []
     # a window's jambs are often wall-fill pieces or a concrete pier the wall reader did not keep as a wall
-    windows = _windows(_Walls(bodies), ppi, drawings, doors, lines) if lines is not None else []
+    windows = _windows(_Walls([b for b in bodies if min(b[2] - b[0], b[3] - b[1]) >= 3.0]), ppi, drawings, doors, lines) if lines is not None else []
     return {"doors": doors, "openings": openings, "windows": windows, "leaves": len(leaves), "leaves_unplaced": unplaced}
 
 
@@ -837,14 +837,14 @@ def _windows(walls: _Walls, ppi: float, drawings: Sequence[dict], doors: Sequenc
             if lines.across(op["axis"], op["a0"], c0, c1) < 0.6 or lines.across(op["axis"], op["a1"], c0, c1) < 0.6:
                 continue
             mid = ((op["a0"] + op["a1"]) / 2, op["c"]) if op["axis"] == "h" else (op["c"], (op["a0"] + op["a1"]) / 2)
-            if _wall_fill_at(drawings, mid, ppi):
+            if _wall_fill_at(drawings, mid, ppi, tan_only=True):
                 continue
-            # the sash lines: distinct strokes along the wall, each over >= 85% of the gap
+            # the sash lines: distinct strokes along the wall, each over more than half of the gap (the frame is narrower than the gap between the wall ends)
             L = lines._of(op["axis"])
             m = (L[:, 0] >= c0 - 0.8) & (L[:, 0] <= c1 + 0.8)
             span = op["a1"] - op["a0"]
             offs = sorted({round(float(y), 1) for y, lo, hi in L[m]
-                           if min(hi, op["a1"]) - max(lo, op["a0"]) >= 0.85 * span})
+                           if min(hi, op["a1"]) - max(lo, op["a0"]) >= 0.55 * span})
             n_lines = 0
             last = None
             for y in offs:
@@ -925,7 +925,7 @@ def free_columns(wall_pieces: Sequence[Tuple[Any, Sequence[Tuple[float, float, f
     return out
 
 
-def _wall_fill_at(drawings: Sequence[dict], p, ppi: float) -> bool:
+def _wall_fill_at(drawings: Sequence[dict], p, ppi: float, tan_only: bool = False) -> bool:
     """Is a filled body (a wall's fill, a column) drawn over this point? A gap with a drawn body across
     it is a wall nobody read, not an opening."""
     for d in drawings:
@@ -941,6 +941,8 @@ def _wall_fill_at(drawings: Sequence[dict], p, ppi: float) -> bool:
             continue
         # a pale fill: wall fill (tan), concrete grey, white would be the paper itself
         if min(c) >= 250:
+            continue
+        if tan_only and c[0] - c[2] <= 20:       # a window's own frame and sill are grey: only a wall's tan counts
             continue
         if _point_in_items(p, d["items"]):
             return True

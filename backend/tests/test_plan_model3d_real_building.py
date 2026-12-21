@@ -311,5 +311,44 @@ class NewReadings(unittest.TestCase):
         self.assertEqual(sum(1 for e in m["elements"] if e["kind"] == "column"), 1)
 
 
+class TypicalPlanOnEveryNamedFloor(unittest.TestCase):
+    def _m(self, tl):
+        w = T.wall(7, "FLOOR_2", (300, 300, 320, 330), typ=None, status="untyped")
+        w["payload"]["typical_levels"] = tl
+        row = {"record_type": M.RECORD_DOORS, "track": "filed", "page_id": "p2", "sheet_number": "A-2",
+               "level": "FLOOR_2", "doors": [], "openings": [], "typical_levels": tl,
+               "windows": [{"kind": "window", "axis": "h", "c": 109.0, "t": 18.0, "a0": 400.0, "a1": 467.5,
+                            "width_in": 60.0, "sash_lines": 6}],
+               "columns": [], "apartments": [{"name": "2M,3M", "x0": 500.0, "y0": 500.0, "x1": 560.0, "y1": 520.0}]}
+        return _build([w], door_rows=[row]), w
+
+    def test_each_kind_is_drawn_on_every_named_floor_and_nowhere_else(self):
+        m, _w = self._m(["2", "3"])
+        for lvl in ("FLOOR_2", "FLOOR_3"):
+            kinds = {(e["kind"], e["status"]) for e in m["elements"] if e["level"] == lvl and e["sheet"] == "A-2"}
+            self.assertIn(("wall", "untyped"), kinds, lvl)
+            self.assertIn(("wall", "window"), kinds, lvl)
+            self.assertIn(("apartment label", "printed"), kinds, lvl)
+        self.assertFalse([e for e in m["elements"] if e["level"] == "FLOOR_1" and e["sheet"] == "A-2"])
+        self.assertEqual(len({e["id"] for e in m["elements"]}), len(m["elements"]), "ids stay unique")
+        top = {e["level"]: e["z_bottom_ft"] for e in m["elements"] if e["sheet"] == "A-2" and e["kind"] == "wall"
+               and e["status"] == "untyped"}
+        self.assertGreater(top["FLOOR_3"], top["FLOOR_2"])
+        self.assertTrue(all("typical floor" in e["typical_note"] for e in m["elements"]
+                            if e["sheet"] == "A-2" and (e["kind"] == "apartment label" or e["status"] in ("window", "untyped")
+                                                        and e.get("label") != "untyped wall" or e["id"].endswith(("@FLOOR_2", "@FLOOR_3")))))
+
+    def test_the_apartment_name_for_each_floor_and_the_row_count_stays_one(self):
+        m, _w = self._m(["2", "3"])
+        names = {e["level"]: e["label"] for e in m["elements"] if e["kind"] == "apartment label"}
+        self.assertEqual(names, {"FLOOR_2": "2M", "FLOOR_3": "3M"})
+        self.assertEqual(m["rows"]["walls"]["drawn"] + m["rows"]["walls"]["refused"], m["rows"]["walls"]["rows"])
+
+    def test_a_plan_with_no_typical_list_is_drawn_once(self):
+        m, _w = self._m(None)
+        self.assertEqual([e["level"] for e in m["elements"] if e["kind"] == "apartment label"], ["FLOOR_2"])
+        self.assertFalse([e for e in m["elements"] if e["level"] == "FLOOR_3" and e["sheet"] == "A-2"])
+
+
 if __name__ == "__main__":
     unittest.main()
