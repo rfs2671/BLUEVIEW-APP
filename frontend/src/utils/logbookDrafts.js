@@ -383,6 +383,99 @@ export const photoIdFromUri = (uri) => {
  *  never about the network. */
 export const PHOTO_PRECONDITION = 'PHOTO_PRECONDITION';
 
+/**
+ * A PHOTO UPLOAD THAT STOPS MOVING IS ABANDONED, NOT WAITED OUT.
+ *
+ * Field case: one Android phone held POST /logbook-photo open for 143 s with
+ * 49,994 bytes sent, then hung up; its siblings on good signal took well under
+ * a second. The 60 s axios `timeout` is not a watchdog: on React Native it is
+ * handed to OkHttp as a CALL timeout (NetworkingModule.kt sendRequestInternal
+ * -> clientBuilder.callTimeout), and the base client sets connect/read/write
+ * timeouts to 0 (OkHttpClientProvider.kt). OkHttp 4.9.2 reports a call-timeout
+ * expiry as InterruptedIOException, while RN only flags a timeout when the
+ * exception class is exactly SocketTimeoutException (ResponseUtil.onRequestError),
+ * so it surfaces as a generic network error, and nothing on the JS side bounds a
+ * stall that the OS does not report. This puts a bound we own on it.
+ *
+ * TWO CLOCKS:
+ *  - STALL: no upload progress event for PHOTO_STALL_MS. RN emits
+ *    `didSendNetworkData` for every request body (NetworkingModule
+ *    wrapRequestBodyWithProgressEmitter), surfaced by axios's xhr adapter as
+ *    onUploadProgress. HONEST LIMIT: that counts bytes handed to the socket,
+ *    not bytes the server acknowledged, so on a dead link it goes quiet only
+ *    once the OS send buffer is full. That is still the signature of the field
+ *    case (a few tens of KB, then nothing).
+ *  - After every byte has been handed over the stall clock is replaced by a
+ *    longer RESPONSE wait (the server then stores the object).
+ *  - HARD CAP on the whole attempt regardless of progress.
+ *
+ * On trip the request is aborted (AbortController) AND the returned promise is
+ * rejected independently, so an adapter that ignores the signal cannot hang the
+ * caller. The error has no `response`, so both retry paths (the draft drain in
+ * uploadPendingActivityPhotos and filedPhotoQueue.shouldQueueError) treat it as
+ * a deferral: the photo keeps its local uri and `upload_pending`, and the next
+ * drain re-sends it. The upload key is derived from ids, so a re-send overwrites
+ * the same object.
+ */
+export const PHOTO_STALL_MS = 20000;
+export const PHOTO_RESPONSE_WAIT_MS = 45000;
+export const PHOTO_HARD_CAP_MS = 90000;
+
+export async function postPhotoWithWatchdog(url, form, config, opts = {}) {
+  const stallMs = opts.stallMs || PHOTO_STALL_MS;
+  const responseMs = opts.responseWaitMs || PHOTO_RESPONSE_WAIT_MS;
+  const hardMs = opts.hardCapMs || PHOTO_HARD_CAP_MS;
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  let reason = null;
+  let stallTimer = null;
+  let hardTimer = null;
+  let rejectTripped = () => {};
+  const tripped = new Promise((_, reject) => { rejectTripped = reject; });
+  tripped.catch(() => {});  // never an unhandled rejection when the post wins
+  const trip = (why, ms) => {
+    if (reason) return;
+    reason = why;
+    if (ctl) { try { ctl.abort(); } catch (e) { /* abort is best effort */ } }
+    rejectTripped(Object.assign(
+      new Error(`photo upload ${why} (${ms}ms) - abandoned, will retry`),
+      { code: 'ECONNABORTED', stalled: true, stallReason: why },
+    ));
+  };
+  const arm = (ms) => {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => trip('stalled', ms), ms);
+  };
+  arm(stallMs);
+  hardTimer = setTimeout(() => trip('hard cap', hardMs), hardMs);
+  const onUploadProgress = (ev) => {
+    if (reason) return;
+    const sentAll = Boolean(ev && ev.total > 0 && ev.loaded >= ev.total);
+    arm(sentAll ? responseMs : stallMs);
+  };
+  try {
+    return await Promise.race([
+      apiClient.post(url, form, {
+        ...config,
+        onUploadProgress,
+        ...(ctl ? { signal: ctl.signal } : {}),
+      }),
+      tripped,
+    ]);
+  } catch (e) {
+    // The abort we caused rejects the post too; report OUR error either way.
+    if (reason && !(e && e.stalled)) {
+      throw Object.assign(
+        new Error(`photo upload ${reason} - abandoned, will retry`),
+        { code: 'ECONNABORTED', stalled: true, stallReason: reason },
+      );
+    }
+    throw e;
+  } finally {
+    clearTimeout(stallTimer);
+    clearTimeout(hardTimer);
+  }
+}
+
 export async function uploadCapturePhoto({ projectId, logbookId, activityId, photoId, uri }) {
   if (!projectId || !photoId || !uri) {
     throw Object.assign(new Error('uploadCapturePhoto needs projectId, photoId and uri'),
@@ -406,7 +499,7 @@ export async function uploadCapturePhoto({ projectId, logbookId, activityId, pho
   // The header dance dropboxAPI.uploadFile already documents: on web axios
   // must be allowed to set its own boundary, on native it must not
   // JSON-stringify the FormData.
-  const response = await apiClient.post(
+  const response = await postPhotoWithWatchdog(
     `/api/projects/${projectId}/logbook-photo`, form,
     {
       timeout: 60000,
@@ -469,7 +562,7 @@ export async function appendPhotoToFiledLog({ logbookId, activityId, photoId, ur
   }
   let response;
   try {
-    response = await apiClient.post(
+    response = await postPhotoWithWatchdog(
       `/api/logbooks/${logbookId}/activity-photo`, form,
       {
         timeout: 60000,

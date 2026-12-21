@@ -504,6 +504,8 @@ const DOB_SCREEN_MUST_SHOW = ['3A88489', '3A88492', 'NO ROOF PROTECTION', 'Compl
 const PLAN_TOOLS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools.json'), 'utf8'));
 const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model.glb'));
 // a 2x2 grey PNG for the picture of a question: what matters is that the screen mounts and shows it
+// An INVENTED floor plan (grey neighbours, one apartment in blue), portrait like a real apartment crop: a phone has to show it big.
+const WALL_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'pq_wall_plan.png')).toString('base64');
 const SPOT_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNkYGD4z8DAwMgAAAMABAEBkB4FAAAAAElFTkSuQmCC';
 const PLAN_TOOLS_MUST_SHOW = ['3 quick questions would finish the D36 counts for the whole building', 'Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what to order.', '3D building',
   'See the building floor by floor.', 'Problems to check', 'Places where pipes run through a steel brace or wall.',
@@ -529,6 +531,60 @@ const PLAN_TOOLS_BAILY = ['Nothing could be counted from these drawings yet.',
   'Drawings read on Dec 3'];
 const PLAN_TOOLS_BAILY_NEVER = /Ready: |The drawings do not print|could not finish the problem check/;
 const PLAN_TOOLS_NEVER = /\b(rows?|stored|clash list|computed|glyph|registration|track|post_co|basis)\b/i;
+
+// ── THE PHONE CHECKS (Takeoff & Model, a phone-sized run only) ──────────────────────────────────────────────────
+//
+// Roy: on his phone the screen is "broken and unpleasant to use". Each property below is one thing a thumb notices; each
+// was measured FAILING before the fix (see the PR) and passes after. A run at 1280 wide skips them.
+async function phoneChecks(page, route, errors) {
+  const a = await page.evaluate(() => {
+    const out = { overflow: document.documentElement.scrollWidth - window.innerWidth, small: [], tiny: [], clipped: [] };
+    for (const el of document.querySelectorAll('body *')) {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+      if (own) {
+        if (parseFloat(cs.fontSize) < 16) out.small.push(`${cs.fontSize} "${el.textContent.trim().slice(0, 30)}"`);
+        if (r.right > window.innerWidth + 1 || r.left < -1) out.clipped.push(el.textContent.trim().slice(0, 30));
+      }
+      if (el.getAttribute('role') === 'button' || el.tagName === 'BUTTON') {
+        if (r.width < 48 || r.height < 48) out.tiny.push(`${Math.round(r.width)}x${Math.round(r.height)} "${(el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 30)}"`);
+      }
+    }
+    return out;
+  });
+  if (a.overflow > 0) errors.push(`phone: the page scrolls sideways by ${a.overflow}px`);
+  if (a.clipped.length) errors.push(`phone: text runs off the screen edge: ${a.clipped.slice(0, 3).join(' | ')}`);
+  if (a.small.length) errors.push(`phone: text under 16px: ${a.small.slice(0, 3).join(' | ')}`);
+  if (a.tiny.length) errors.push(`phone: buttons under 48x48: ${[...new Set(a.tiny)].slice(0, 4).join(' | ')}`);
+  // A figure and its unit never split across two lines (1,525.8 LF is one thing).
+  const body = await page.evaluate(() => document.body.innerText || '');
+  if (/\d,?\d* (LF|SF)\b/.test(body)) errors.push('phone: a figure and its LF/SF unit can break across two lines');
+  if (route === '/projects/p1/plan-tools?pt=unread') {
+    // The one thing to do is on the first screen, whole.
+    const b = await page.getByRole('button', { name: /^Read the drawings/ }).first().boundingBox();
+    const vh = page.viewportSize().height;
+    if (!b || b.y < 0 || b.y + b.height > vh) errors.push(`phone: "Read the drawings" is not fully on the first screen: ${JSON.stringify(b)}`);
+  }
+  if (route === '/projects/p1/plan-tools') {
+    // The opened 3D building sits right under its card (not pages away), can be closed there, and does not trap the page scroll.
+    const g = await page.evaluate(() => {
+      const els = [...document.querySelectorAll('*')];
+      const leaf = (t) => els.find((e) => e.children.length === 0 && (e.textContent || '').trim() === t && e.getBoundingClientRect().height > 0);
+      const tile = leaf('Close the 3D building'); const head = leaf('The building');
+      const cv = document.querySelector('[data-testid="model-canvas"]');
+      const close = els.find((e) => e.getAttribute('role') === 'button' && (e.getAttribute('aria-label') || '') === 'Close' && e.getBoundingClientRect().height > 0);
+      return { tileBottom: tile ? tile.getBoundingClientRect().bottom : null, headTop: head ? head.getBoundingClientRect().top : null,
+               touch: cv ? getComputedStyle(cv).touchAction : null, close: !!close };
+    });
+    if (g.tileBottom == null || g.headTop == null) errors.push('phone: could not find the 3D card and its opened panel');
+    else if (g.headTop - g.tileBottom > 200) errors.push(`phone: the opened 3D building is ${Math.round(g.headTop - g.tileBottom)}px below its card (want under 200)`);
+    if (!g.close) errors.push('phone: the opened 3D building has no Close button');
+    if (g.touch !== 'pan-y') errors.push(`phone: the 3D picture traps the page scroll on a touch screen (touch-action: ${g.touch})`);
+  }
+}
 
 const PENDING_DELETION = {
   count: 4,
@@ -648,10 +704,11 @@ function apiHandler(req, res) {
   else if (/\/wall-questions\/[^/]+\/crop(\?|$)/.test(url)) {
     body = process.env.SMOKE_WALL_IMAGE
       ? { image: 'data:image/png;base64,' + fs.readFileSync(process.env.SMOKE_WALL_IMAGE).toString('base64'), width: 1093, height: 1322, geometry_hash: 'abc123' }
-      : { image: SPOT_PNG, width: 900, height: 625, geometry_hash: 'abc123' };
+      : { image: WALL_PNG, width: 800, height: 960, geometry_hash: 'abc123' };
   }
   else if (/\/wall-questions\/[^/]+\/answer(\?|$)/.test(url)) {
     // keep what was posted, so the smoke can check the optional taps ride only on a No
+    if (seen.wallFail) { res.writeHead(seen.wallFail, cors); return res.end(JSON.stringify({ detail: 'stub' })); }   // a 409 (walls changed) or a 403, on demand
     let raw = '';
     req.on('data', (c) => { raw += c; });
     req.on('end', () => { try { (seen.wallPosts = seen.wallPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
@@ -730,7 +787,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
   let checked = 0;
 
   for (const theme of THEMES) {
-    const ctx = await browser.newContext({ viewport: { width: Number(process.env.SMOKE_VIEWPORT_WIDTH) || 1280, height: Number(process.env.SMOKE_VIEWPORT_HEIGHT) || 900 } });
+    const VIEW_W = Number(process.env.SMOKE_VIEWPORT_WIDTH) || 1280;
+    const PHONE = VIEW_W <= 500;   // a phone-sized run: a touch screen, and the phone checks below apply
+    const ctx = await browser.newContext({ viewport: { width: VIEW_W, height: Number(process.env.SMOKE_VIEWPORT_HEIGHT) || 900 }, hasTouch: PHONE, isMobile: PHONE });
     await ctx.addInitScript(([t, u, th]) => {
       localStorage.setItem('blueview_token', t);
       localStorage.setItem('blueview_user', u);
@@ -755,6 +814,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       page.on('console', (m) => {
         if (m.type() !== 'error') return;
         const t = m.text();
+        if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
       });
 
@@ -817,6 +877,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
+          // the "Saved" line takes the count's place in the top bar for a moment after an answer: wait for the count
+          await page.waitForFunction(() => /0 of 3 answered/.test(document.body.innerText || ''), null, { timeout: 5000 }).catch(() => null);
           const wt = await page.evaluate(() => document.body.innerText || '');
           for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '0 of 3 answered', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure', 'Make the picture bigger']) {
             if (!wt.includes(w)) errors.push(`wall question did not show: ${w}`);
@@ -832,7 +894,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const seen = r ? Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0)) : 0;
             const bottomOf = (starts) => { const t = [...document.querySelectorAll('div,span')].find((e) => e.children.length === 0 && (e.textContent || '').startsWith(starts));
               if (!t) return null; let n = t; for (let i = 0; i < 6 && n.parentElement; i++) { if (n.getBoundingClientRect().height >= 40) break; n = n.parentElement; } return n.getBoundingClientRect().bottom; };
-            const yb = bottomOf('Yes'); const nb = bottomOf('No, some');
+            // the answer buttons are found as BUTTONS: a big "Yes," followed by plain words is two text pieces in one button
+            const btnBottom = (re) => { const b = [...document.querySelectorAll('[role="button"]')].find((e) => re.test(e.getAttribute('aria-label') || '')); return b ? b.getBoundingClientRect().bottom : null; };
+            const yb = btnBottom(/^Yes/) ?? bottomOf('Yes'); const nb = btnBottom(/^No, some/) ?? bottomOf('No, some');
             return { vh, vw, picSeen: seen, picW: r ? r.width : 0, picH: r ? r.height : 0, qTop: qr ? qr.top : null, yesBottom: yb, noBottom: nb, scrolled: window.scrollY };
           });
           // a wide short picture (the stub) is as big as it can be when it spans the screen's width
@@ -840,6 +904,42 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (!(first.qTop !== null && first.qTop < first.vh - 24)) errors.push(`wall question: the question does not start on the first screen (${JSON.stringify(first)})`);
           // on a phone BOTH Yes and No are on the first screen: a first screen that hides No pushes people to Yes
           if (first.vw < 768 && !(first.yesBottom !== null && first.yesBottom <= first.vh && first.noBottom !== null && first.noBottom <= first.vh)) errors.push(`wall question: the Yes and No buttons are not both on the first screen (${JSON.stringify(first)})`);
+          // THE PHONE (under 768 wide): what a person who answers dozens in one sitting needs on every screen.
+          if (first.vw < 768) {
+            const ph = await page.evaluate(() => {
+              const vw = window.innerWidth; const vh = window.innerHeight; const body = document.body.innerText || '';
+              const img = [...document.querySelectorAll('img')].find((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40);
+              const ir = img ? img.getBoundingClientRect() : null;
+              const btn = (re) => { const b = [...document.querySelectorAll('[role="button"]')].find((e) => re.test(e.getAttribute('aria-label') || e.innerText || '')); return b ? b.getBoundingClientRect() : null; };
+              const y = btn(/^Yes, all walls/); const n = btn(/^No, some are/);
+              const taps = [...document.querySelectorAll('[role="button"]')].map((b) => b.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0 && r.top < vh && r.bottom > 0);
+              const small = [...document.querySelectorAll('div,span')].filter((e) => e.children.length === 0 && (e.textContent || '').trim() && e.getBoundingClientRect().height > 0 && parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => `${e.textContent.trim().slice(0, 24)}@${getComputedStyle(e).fontSize}`);
+              return { vw, vh, scrollW: document.documentElement.scrollWidth, picW: ir ? ir.width : 0, picInside: !!ir && ir.left >= -1 && ir.right <= vw + 1,
+                       step: (body.match(/Question \d+ of \d+/) || [null])[0],
+                       yes: y && { l: y.left, r: y.right, w: y.width, h: y.height, t: y.top, b: y.bottom }, no: n && { l: n.left, r: n.right, w: n.width, h: n.height, t: n.top, b: n.bottom },
+                       tooSmallTaps: taps.filter((r) => r.height < 44 || r.width < 44).length, small };
+            });
+            // 90% of the width at 390x844 and wider; a 375x812 phone is shorter, so 85% there
+            if (!(ph.picW >= (ph.vw >= 390 ? 0.9 : 0.85) * ph.vw && ph.picInside)) errors.push(`phone: the picture is under 90% (85% on a 375 phone) of the width (${JSON.stringify({ picW: ph.picW, vw: ph.vw })})`);
+            if (ph.scrollW > ph.vw + 1) errors.push(`phone: the page scrolls sideways (${ph.scrollW} > ${ph.vw})`);
+            if (!ph.step) errors.push('phone: no "Question N of M" on the screen');
+            if (!(ph.yes && ph.no && ph.yes.l >= 0 && ph.no.r <= ph.vw && ph.yes.t >= 0 && ph.no.t >= 0 && ph.yes.b <= ph.vh && ph.no.b <= ph.vh)) errors.push(`phone: Yes and No are not both fully on the screen (${JSON.stringify({ yes: ph.yes, no: ph.no, vh: ph.vh })})`);
+            if (ph.yes && ph.no && !(Math.abs(ph.yes.w - ph.no.w) <= 1 && Math.abs(ph.yes.h - ph.no.h) <= 1 && Math.abs(ph.yes.t - ph.no.t) <= 1)) errors.push(`phone: Yes and No are not the same size, side by side (${JSON.stringify({ yes: ph.yes, no: ph.no })})`);
+            if (ph.yes && ph.no && !(ph.yes.h >= 56 && ph.yes.w >= 120)) errors.push('phone: the Yes/No buttons are small');
+            if (ph.tooSmallTaps) errors.push(`phone: ${ph.tooSmallTaps} tap target(s) on the first screen are under 44 points`);
+            if (ph.small.length) errors.push(`phone: words under 16px: ${ph.small.slice(0, 4).join(' | ')}`);
+            // the picture opens bigger, and Bigger makes it bigger
+            await page.getByText('Make the picture bigger', { exact: true }).first().click();
+            await page.waitForTimeout(500);
+            const bigA = await page.evaluate(() => { const i = [...document.querySelectorAll('img')].filter((x) => (x.src || '').startsWith('data:image')).map((x) => x.getBoundingClientRect().width); return Math.max(0, ...i); });
+            await page.getByText('Bigger', { exact: true }).first().click();
+            await page.waitForTimeout(400);
+            const bigB = await page.evaluate(() => { const i = [...document.querySelectorAll('img')].filter((x) => (x.src || '').startsWith('data:image')).map((x) => x.getBoundingClientRect().width); return Math.max(0, ...i); });
+            if (!(bigB > bigA && bigA >= ph.vw - 20)) errors.push(`phone: the big view did not open or Bigger did not enlarge (${bigA} -> ${bigB})`);
+            if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-zoomed-${theme}.png`), fullPage: false });
+            await page.getByText('Close', { exact: true }).first().click();
+            await page.waitForTimeout(400);
+          }
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-question-${theme}.png`), fullPage: false });
           }
@@ -851,10 +951,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-tap-${theme}.png`), fullPage: false });
           }
+          if (!/Question \d+ of \d+/.test(tt)) errors.push('the follow-up after No lost the "Question N of M" place');
           for (const w of ['Tap where a wall is missing', 'optional', 'No places marked yet.', 'Skip']) {
             if (!tt.includes(w)) errors.push(`the follow-up after No did not show: ${w}`);
           }
           if (!(seen.wallPosts.length === 1 && seen.wallPosts[0].answer === 'no' && !('missing_taps' in seen.wallPosts[0]))) errors.push(`the No was not saved first, alone: ${JSON.stringify(seen.wallPosts)}`);
+          await page.waitForTimeout(700);   // let the picture settle at its size before it is measured and tapped
           const box = await page.locator('[aria-label="The drawing. Tap on a wall the blue lines miss."]').first().boundingBox();
           if (!box) errors.push('the follow-up has no picture to tap');
           else {
@@ -870,6 +972,34 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const sent = seen.wallPosts[1];
             if (!(sent && sent.answer === 'no' && Array.isArray(sent.missing_taps) && sent.missing_taps.length === 1
                   && sent.missing_taps[0].x > 0.3 && sent.missing_taps[0].x < 0.5)) errors.push(`the tap was not sent as a fraction of the picture: ${JSON.stringify(sent)}`);
+            // it moved on by itself to question 2, and says so
+            const nx = await page.evaluate(() => document.body.innerText || '');
+            if (!/Question 2 of 3/.test(nx)) errors.push('the next question did not open by itself after the places were sent ("Question 2 of 3")');
+            // a 409 (the walls changed since the picture) is SAID, inside the screen, and the question stays
+            seen.wallFail = 409;
+            await page.getByText('Yes, all walls are there', { exact: false }).first().click();
+            await page.waitForTimeout(900);
+            seen.wallFail = 0;
+            const er = await page.evaluate(() => {
+              const e = [...document.querySelectorAll('div,span')].find((x) => x.children.length === 0 && /walls of .* changed/.test(x.textContent || ''));
+              const r = e ? e.getBoundingClientRect() : null;
+              return { text: e ? e.textContent : null, onScreen: !!r && r.top >= 0 && r.bottom <= window.innerHeight, body: document.body.innerText || '' };
+            });
+            if (!er.text) errors.push('a 409 on an answer was not said on the screen');
+            else if (!er.onScreen) errors.push('a 409 on an answer is said below the first screen');
+            if (!/Question 2 of 3/.test(er.body)) errors.push('after a 409 the question did not stay');
+            // the notice never sits on the picture or on any button, and the top bar still says which question this is
+            const ov = await page.evaluate(() => {
+              const al = [...document.querySelectorAll('[role="alert"]')].find((x) => /walls of .* changed/.test(x.textContent || '')); if (!al) return { none: true };
+              const a = al.getBoundingClientRect();
+              const hit = (r) => r.width > 0 && r.height > 0 && a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top;
+              const imgs = [...document.querySelectorAll('img')].filter((i) => i.getBoundingClientRect().width > 150 && hit(i.getBoundingClientRect())).length;   // the drawing itself (not a sliver of the app shell)
+              const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => !al.contains(b) && hit(b.getBoundingClientRect())).length;
+              const R = (r) => [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)];
+              return { imgs, btns, alert: R(a), pics: [...document.querySelectorAll('img')].filter((i) => hit(i.getBoundingClientRect())).map((i) => R(i.getBoundingClientRect())) };
+            });
+            if (ov.none) errors.push('the 409 notice has no alert role');
+            else if (ov.imgs || ov.btns) errors.push(`the 409 notice overlaps the picture or a button (${JSON.stringify(ov)})`);
           }
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
@@ -948,6 +1078,19 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-${theme}.png`), fullPage: true });
           }
         }
+        // A PARTIAL LIST'S WARNING COMES BEFORE ITS DOWNLOADS, at every width: nobody orders from a partial list unread.
+        if (route === '/projects/p1/plan-tools' || route === '/projects/p1/plan-tools?pt=baily') {
+          const w = await page.evaluate(() => {
+            const els = [...document.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().height > 0);
+            const warn = els.filter((e) => /^(Part of this could be counted|Nothing could be counted from these drawings yet)/.test((e.innerText || '').trim()) && e.children.length <= 2)
+              .map((e) => e.getBoundingClientRect()).sort((x, y) => (x.height - y.height))[0];
+            const xl = els.find((e) => e.getAttribute('role') === 'button' && /^Download Excel/.test(e.getAttribute('aria-label') || ''));
+            return { warnBottom: warn ? warn.bottom : null, dlTop: xl ? xl.getBoundingClientRect().top : null };
+          });
+          if (w.warnBottom == null || w.dlTop == null) errors.push('Quantities: could not find the partial-list warning and Download Excel');
+          else if (w.warnBottom > w.dlTop) errors.push(`Quantities: the warning (bottom ${Math.round(w.warnBottom)}) sits below Download Excel (top ${Math.round(w.dlTop)}); it must come first`);
+        }
+        if (PHONE && route.startsWith('/projects/p1/plan-tools')) await phoneChecks(page, route, errors);
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.
         const denied = await page.evaluate((panels) => {
           const body = document.body.innerText || '';

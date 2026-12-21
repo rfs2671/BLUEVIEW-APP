@@ -1310,6 +1310,21 @@ async def compute_borough_actuarial_hazard(
 # ── Step 3 — fit_project_panel (sklearn) ──────────────────────────
 
 
+def _features_all_measured(feats: Dict[str, Any]) -> bool:
+    """True when every STATE_VECTOR_FEATURES entry is a finite number (None, a missing key,
+    NaN, inf and non-numbers are all "not measured")."""
+    for k in STATE_VECTOR_FEATURES:
+        v = feats.get(k)
+        if v is None:
+            return False
+        try:
+            if not math.isfinite(float(v)):
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
 async def fit_project_panel(
     db,
     project: Dict[str, Any],
@@ -1357,6 +1372,24 @@ async def fit_project_panel(
         if r.get("outcome_violation_d_to_d_plus_7") is not None
         and isinstance(r.get("x_features"), dict)
     ]
+    # Drop rows with a feature that was never measured. schedule_position_ratio is
+    # stored as None for a cohort member whose BIN has no Initial Permit in
+    # socrata_permits_historical (or whose cohort has no duration data); float(None)
+    # raised here and sank the whole nightly refit. None means UNKNOWN, not 0.0 and
+    # not a made-up mean: either would put a number in the training matrix that no
+    # drawing, permit or complaint ever produced and move every fitted coefficient,
+    # mu and sigma. The live path already treats the same None as "no information"
+    # (_substitute_panel_mu_for_nones), which equals z = 0 against the mean of the rows
+    # that WERE measured, so the model is fitted on exactly the rows it can be asked
+    # about. A missing key is the same case, not a silent 0.0.
+    _n_before = len(train_rows)
+    train_rows = [r for r in train_rows if _features_all_measured(r["x_features"])]
+    if len(train_rows) != _n_before:
+        logger.info(
+            "[pr15b] fit_project_panel skipped %d of %d training rows for %s: "
+            "a state-vector feature was None, missing or not finite (%d rows used)",
+            _n_before - len(train_rows), _n_before, project_id, len(train_rows),
+        )
     if len(train_rows) < 30:
         logger.info(
             "[pr15b] fit_project_panel insufficient training rows "
