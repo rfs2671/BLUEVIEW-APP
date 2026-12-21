@@ -968,7 +968,7 @@ def _attach(tag: Dict[str, Any], polys: Sequence[Any]) -> Tuple[Optional[int], s
 
 
 #: a closing line lies this near the end of the body, across at least this share of its thickness
-CAP_NEAR_PT = 1.0
+CAP_NEAR_PT = 1.5
 CAP_SHARE = 0.8
 
 
@@ -995,11 +995,14 @@ def _closed_end(edges: np.ndarray, ang: float, u: float, n0: float, n1: float) -
     covering CAP_SHARE of the thickness. (An end cut off by something drawn over it has no such line.)"""
     if not len(edges):
         return False
-    co, si = math.cos(math.radians(ang)), math.sin(math.radians(ang))
-    ua = edges[:, 0] * co + edges[:, 1] * si
-    na = -edges[:, 0] * si + edges[:, 1] * co
-    ub = edges[:, 2] * co + edges[:, 3] * si
-    nb = -edges[:, 2] * si + edges[:, 3] * co
+    if ang == 90.0:                       # (the vertical frame: along = y, across = x, as _unproj has it)
+        ua, na, ub, nb = edges[:, 1], edges[:, 0], edges[:, 3], edges[:, 2]
+    else:
+        co, si = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        ua = edges[:, 0] * co + edges[:, 1] * si
+        na = -edges[:, 0] * si + edges[:, 1] * co
+        ub = edges[:, 2] * co + edges[:, 3] * si
+        nb = -edges[:, 2] * si + edges[:, 3] * co
     ok = (np.abs(ua - u) <= CAP_NEAR_PT) & (np.abs(ub - u) <= CAP_NEAR_PT)
     if not ok.any():
         return False

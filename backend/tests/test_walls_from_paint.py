@@ -398,6 +398,15 @@ class OnlyAnEndCutOffIsAQuestion(unittest.TestCase):
         w = [w for w in r["walls"] if w["axis"] == "h" and 999 < w["pieces"][0][0] < 1001 and 695 < w["pieces"][0][1] < 710][0]
         self.assertEqual(len(w["free_ends"]), 1)
 
+    def test_the_closing_line_of_a_vertical_wall_counts_too(self):
+        lone = [rect(YELLOW, 1000, 700, 1004.5, 900)]
+        r = read(plan_walls(lone + [line(1000, 700.4, 1004.5, 700.4), line(1000, 899.8, 1004.5, 899.8)]))
+        w = [w for w in r["walls"] if w["axis"] == "v" and 995 < w["pieces"][0][0] < 1005][0]
+        self.assertEqual(w["free_ends"], [])
+        r = read(plan_walls(lone))
+        w = [w for w in r["walls"] if w["axis"] == "v" and 995 < w["pieces"][0][0] < 1005][0]
+        self.assertEqual(len(w["free_ends"]), 2)
+
     def test_a_short_stub_with_open_ends_is_not_asked(self):
         stub = [rect(YELLOW, 1000, 700, 1020, 704.5)]                         # 18 in
         r = read(plan_walls(stub))
