@@ -88260,6 +88260,11 @@ def psq_cover(*a, **k):
     return _psq.cover_of(*a, **k)
 
 
+def psq_look(*a, **k):
+    from lib import plan_spot_questions as _psq
+    return _psq.look_of(*a, **k)
+
+
 def psq_uncounted(*a, **k):
     from lib import plan_spot_questions as _psq
     return _psq.uncounted_places(*a, **k)
@@ -88284,6 +88289,7 @@ def _spot_read_page(path: str, page_number: int, tags: List[str]) -> Dict[str, d
                                   pair_pt=getattr(pts, "PAIR_PT", 12.0))
             places = list(miss.get(t, [])) + list(other)
             out[t] = {"read": read, "unseated": miss.get(t, []),
+                      "looks": [(x, y, psq_look(pg.drawings, x, y)) for x, y in places],
                       "covers": [(x, y, c) for x, y in places
                                  for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],
                       "other": other}
@@ -88347,6 +88353,30 @@ async def _spot_prepare(pid: str) -> dict:
             await db[psq.COLLECTION].update_one({"_id": doc["_id"]}, {"$set": {
                 k: v for k, v in doc.items() if k != "_id" and k != "created_at"}})
         done += 1
+    # BACKFILL WHAT A PLACE LOOKS LIKE (ask once) on groups made before it was read. Only the `look` of each place is
+    # written, one field each; no answer, no status and no count is touched.
+    need: Dict[Tuple[str, int], List[dict]] = {}
+    for d in have.values():
+        if d.get("status") == psq.READY and d.get("spots") and any("look" not in sp for sp in d["spots"]) \
+                and psq.refusal_current(d, items):
+            need.setdefault((str(d.get("file_id")), int(d.get("page_number") or 0)), []).append(d)
+    for (fid, pno), docs_ in sorted(need.items()):
+        try:
+            path = await _spot_pdf(files, fid, docs_[0].get("file_hash"))
+            live = await asyncio.to_thread(_spot_read_page, path, pno, sorted({str(d["tag"]) for d in docs_}))
+        except Exception as e:
+            logger.warning("spot questions: looks of page %s p%s not read: %r", fid, pno, e)
+            continue
+        for d in docs_:
+            looks = [(float(x), float(y), lk) for x, y, lk in (live.get(str(d["tag"])) or {}).get("looks") or []]
+            sets = {}
+            for i, sp in enumerate(d["spots"]):
+                if "look" in sp:
+                    continue
+                lk = next((lk for x, y, lk in looks if abs(x - sp["x"]) < 6 and abs(y - sp["y"]) < 6), None)
+                sets[f"spots.{i}.look"] = lk
+            if sets:
+                await db[psq.COLLECTION].update_one({"_id": d["_id"], "project_id": pid}, {"$set": sets})
     return {"pages": done, "groups": sum(len(w) for w in todo.values())}
 
 
@@ -88398,46 +88428,25 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     pid = str(project_id)
     now = datetime.now(timezone.utc)
     groups = await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)
-    live = [g for g in groups if g.get("status") != psq.VOID]
-    blockers = await _spot_blockers(pid) if (live and pid not in _SPOT_RUNNING) else {}
     items = psq.refusal_items(await _spot_health_docs(pid))
+    live_all = [g for g in groups if g.get("status") != psq.VOID]
+    # A GROUP WHOSE REFUSAL IS GONE IS NOT ASKED. When a later reading of the drawings counts the tag itself the pass no
+    # longer refuses it, and the answers given for the old refusal are kept on record and applied to nothing (the app's
+    # own count stands). Said plainly on the screen, never silently overridden.
+    superseded = [g for g in live_all if g.get("status") == psq.READY and items and not psq.refusal_current(g, items)]
+    gone = {g["_id"] for g in superseded}
+    live = [g for g in live_all if g["_id"] not in gone]
+    blockers = await _spot_blockers(pid) if (live and pid not in _SPOT_RUNNING) else {}
     # what answering EVERYTHING would finish: a tag with a refusal nobody can put to a person,
     # or a sheet nobody read, never reaches a whole-building total
     finish = psq.would_finish(live, blockers, items)
-    ranked = psq.rank(live, {**blockers, **finish["blocked"]})
-    batch = set(ranked["batch"])
-    by_id = {g["group"]["_id"]: g for g in ranked["ordered"]}
-    questions: List[dict] = []
-    for gid in [g["group"]["_id"] for g in ranked["ordered"] if g["group"]["_id"] in batch]:
-        info = by_id[gid]
-        g = info["group"]
-        what = (f"the {psq.floor_name(g.get('sheet_title'), g.get('sheet_number'))} count of {g['tag']}")
-        if info["finishes_building"]:
-            what += f" and the whole-building total of {g['tag']}"
-        for s in g["spots"]:
-            words = psq.question_text(g, s)
-            questions.append({
-                "kind": "spot", "group_id": gid, "spot_id": s["id"], "tag": g["tag"], "sheet": g.get("sheet_number"),
-                "floor": psq.floor_name(g.get("sheet_title"), g.get("sheet_number")),
-                "question": words["question"], "where": words["where"], "help": words["help"],
-                "callout": words.get("callout") or "", "hidden": bool(s.get("hidden_by")),
-                "buttons": {"yes": words["yes"], "no": words["no"], "not_sure": words["not_sure"]},
-                "answer": s.get("answer"),
-                "finishes": f"Answering these finishes {what}.",
-                "building_blocked_by": info["building_blocked_by"]})
-        cw = psq.complete_text(g)
-        questions.append({
-            "kind": "complete", "group_id": gid, "spot_id": psq.COMPLETE, "tag": g["tag"],
-            "sheet": g.get("sheet_number"), "floor": psq.floor_name(g.get("sheet_title"), g.get("sheet_number")),
-            "question": cw["question"], "where": cw["where"], "help": cw["help"],
-            "buttons": {"yes": cw["yes"], "no": cw["no"], "not_sure": cw["not_sure"]},
-            "answer": (g.get("completeness") or {}).get("answer"),
-            "finishes": (f"This last look is what lets {what} count: a count is only as good as its list of places."),
-            "building_blocked_by": info["building_blocked_by"]})
+    ranked = psq.rank(live, {**blockers, **finish["blocked"]}, batch=psq.BATCH_ASK_ONCE)
+    questions: List[dict] = psq.questions_for(ranked["ordered"], in_batch=ranked["batch"])
     for i, q in enumerate(questions, 1):
         q["number"], q["of"] = i, len(questions)
     pending = [g for g in groups if g.get("status") == psq.PENDING]
-    open_n = ranked["open_spots"]
+    # the screen counts QUESTIONS (a group of places that look the same is one), not places
+    open_n = len([q for q in questions if q.get("answer") not in ("yes", "no")])
     asked_for = {(g.get("track"), g.get("sheet_number"), g.get("tag")) for g in live}
     more = any((str(i.get("track") or "filed"), str(i["sheet"]), str(i["subject"])) not in asked_for
                for i in items)
@@ -88457,6 +88466,10 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
             "summary": {"open": open_n, "banner": banner,
                         "would_finish": {"building": finish["building"], "floors_only": finish["floors_only"]}, "more_to_prepare": bool(more and not pending),
                         "groups": len([g for g in live if g.get("status") == psq.READY]),
+                        "left": open_n,
+                        "places_open": ranked["open_spots"],
+                        "read_by_app": [{"sheet": g.get("sheet_number"), "tag": g.get("tag"),
+                                         "says": psq.read_by_app_sentence(g)} for g in superseded],
                         "not_asked": [{"sheet": g.get("sheet_number"), "tag": g.get("tag"),
                                        "why": g.get("unmatched_reason")} for g in live
                                       if g.get("status") in (psq.UNMATCHED, psq.UNASKABLE)]}}
@@ -88620,6 +88633,67 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
                     "reset_completeness": bool(spot_id != psq.COMPLETE and (g.get("completeness") or {}).get("answer")),
                     "provenance": psq.provenance(new) if psq.state(new) == "complete" else ""}
     raise HTTPException(status_code=409, detail="that question is no longer open")
+
+
+class SpotAnswerMany(BaseModel):
+    answer: Literal["yes", "no", "not_sure"]
+    members: List[Dict[str, str]]
+
+
+@api_router.post("/projects/{project_id}/spot-questions/answer-many",
+                 dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def answer_spot_questions_many(project_id: str, body: SpotAnswerMany,
+                                     current_user=Depends(get_project_admin_user)):
+    """ASK ONCE: one answer for places that look the same (lib.plan_spot_questions.spot_clusters). Every place still gets
+    its OWN stored answer - who, role, when - marked `via: group` with how many places the one answer covered. All or
+    nothing on the question's own terms: a member that is no longer open (answered meanwhile, drawing changed) makes the
+    call 409 before anything is written, so one answer never lands on a place the person did not see."""
+    from lib import plan_spot_questions as psq
+    if is_platform_operator(current_user):
+        raise HTTPException(status_code=403,
+                            detail="the platform operator does not answer a project's drawing questions")
+    pid = str(project_id)
+    members = [m for m in body.members if m.get("group_id") and m.get("spot_id")]
+    if not (2 <= len(members) <= 60):
+        raise HTTPException(status_code=422, detail="a group answer covers 2 to 60 places")
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    role = str((current_user or {}).get("role") or "")
+    coll = db[psq.COLLECTION]
+    by_group: Dict[str, List[str]] = {}
+    for m in members:
+        by_group.setdefault(m["group_id"], []).append(m["spot_id"])
+    docs = {gid: await coll.find_one({"_id": gid, "project_id": pid}) for gid in by_group}
+    now = datetime.now(timezone.utc)
+    news: Dict[str, dict] = {}
+    for gid, spots in by_group.items():
+        g = docs[gid]
+        if not g or g.get("status") != psq.READY:
+            raise HTTPException(status_code=409, detail="that question is no longer open")
+        for sid in spots:
+            if sid != psq.COMPLETE and any(sp.get("id") == sid and sp.get("answer") in (psq.YES, psq.NO)
+                                           for sp in g.get("spots") or []):
+                raise HTTPException(status_code=409, detail="that question is no longer open")
+        cur = g
+        for sid in spots:
+            cur = psq.answer_spot(cur, sid, body.answer, user_id=who, name=name, role=role, now=now,
+                                  via=psq.VIA_GROUP, group_size=len(members))
+            if cur is None:
+                raise HTTPException(status_code=409, detail="that question is no longer open")
+        news[gid] = cur
+    for gid, new in news.items():
+        res = await coll.update_one({"_id": gid, "project_id": pid, "status": psq.READY,
+                                     "updated_at": docs[gid].get("updated_at")},
+                                    {"$set": {"spots": new["spots"], "completeness": new.get("completeness"),
+                                              "updated_at": now}})
+        if not getattr(res, "matched_count", 0):
+            raise HTTPException(status_code=409, detail="that question is no longer open")
+        await audit_log("plan_spot_answered", who, "plan_spot_question", gid,
+                        {"project_id": pid, "spots": by_group[gid], "answer": body.answer, "tag": docs[gid].get("tag"),
+                         "sheet": docs[gid].get("sheet_number"), "page_hash": docs[gid].get("page_hash"),
+                         "via": psq.VIA_GROUP, "group_size": len(members)})
+    return {"answered": len(members), "answer": body.answer,
+            "groups": {gid: psq.state(new) for gid, new in news.items()}}
 
 
 # ══════════════════════════════════════════════════════════════════════════

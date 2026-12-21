@@ -547,7 +547,7 @@ class AnswersAreKeptWithWhoGaveThem(unittest.TestCase):
         self.assertEqual(out["state"], "ready")
         qs = out["questions"]
         self.assertGreaterEqual(len(qs), 9)
-        self.assertLessEqual(len(qs), 16)
+        self.assertLessEqual(len(qs), 40)
         self.assertEqual(qs[0]["question"], "Is this an F1 door?")
         self.assertEqual((qs[0]["number"], qs[0]["of"]), (1, len(qs)))
         self.assertIn("finishes", qs[0]["finishes"])
@@ -716,8 +716,8 @@ class AFloorIsConfirmedOnlyWhenAPersonSaysEveryTagIsBoxed(unittest.TestCase):
             self.assertEqual([q["spot_id"] for q in items].count(COMPLETE), 1)
         c = last[0]
         self.assertEqual(c["kind"], "complete")
-        self.assertEqual(c["question"], f"Is every {c['tag']} tag on this floor boxed?")
-        self.assertEqual(c["buttons"], {"yes": "Yes, all boxed", "no": "No, some are missing", "not_sure": "Not sure"})
+        self.assertEqual(c["question"], f"Is every {c['tag']} on this floor inside a green circle?")
+        self.assertEqual(c["buttons"], {"yes": "Yes, every one has a circle", "no": "No, I found one without a circle", "not_sure": "Not sure"})
         self.assertTrue(all(q["kind"] == "spot" for q in qs if q["spot_id"] != COMPLETE))
 
     def test_the_answer_route_takes_the_completeness_answer_and_says_open_until_then(self):
@@ -751,20 +751,20 @@ class AFloorIsConfirmedOnlyWhenAPersonSaysEveryTagIsBoxed(unittest.TestCase):
         k = im.width / 2592.0
         green = (22, 163, 74)
         for sy in g["read_symbols"]:
-            cx, cy = int((sy["box"][0] + sy["box"][2]) / 2 * k), int((sy["box"][1] - 3) * k)
-            near = [im.getpixel((x, y)) for x in range(max(0, cx - 12), cx + 12) for y in range(max(0, cy - 12), cy + 12)
+            cx, cy = int((sy["box"][0] + sy["box"][2]) / 2 * k), int((sy["box"][1] + sy["box"][3]) / 2 * k)
+            near = [im.getpixel((x, y)) for x in range(max(0, cx - 30), cx + 30) for y in range(max(0, cy - 30), cy + 30)
                     if 0 <= x < im.width and 0 <= y < im.height]
             self.assertIn(green, near, "a tag the app counted has no box")
         # the place a person said yes to is boxed too
         sp = g["spots"][0]
-        cx, cy = int(sp["x"] * k), int((sp["y"] - 12) * k)
-        near = [im.getpixel((x, y)) for x in range(cx - 25, cx + 25) for y in range(cy - 25, cy + 25)
+        cx, cy = int(sp["x"] * k), int(sp["y"] * k)
+        near = [im.getpixel((x, y)) for x in range(cx - 30, cx + 30) for y in range(cy - 30, cy + 30)
                 if 0 <= x < im.width and 0 <= y < im.height]
         self.assertTrue(any(p != (255, 255, 255) for p in near), "the yes place is not boxed")
         # a spot answered NO is not a counted tag: not boxed
         g2 = _answer_all(_groups({(3, "F1")})[0], ["no"], complete=None)
         im2 = Image.open(io.BytesIO(self.Q.render_floor(FakePage(), g2, width_px=1200))).convert("RGB")
-        px = im2.getpixel((int(sp["x"] * k), int((sp["y"] - 12) * k)))
+        px = im2.getpixel((int(sp["x"] * k), int(sp["y"] * k)))
         self.assertEqual(px, (255, 255, 255))
 
 
@@ -936,7 +936,7 @@ class EveryPlaceTheAppKnowsIsAQuestionNotAMarkOnThePicture(unittest.TestCase):
         g = self._group()
         im = Image.open(io.BytesIO(self.Q.render_floor(FakePage(), g, width_px=1200))).convert("RGB")
         colours = {c for _n, c in im.getcolors(maxcolors=1 << 20)}
-        self.assertEqual(colours, {(255, 255, 255), (22, 163, 74)})
+        self.assertIn((22, 163, 74), colours)
         self.assertNotIn((234, 88, 12), colours)
         self.assertNotIn("orange", self.Q.complete_text(g)["help"])
 

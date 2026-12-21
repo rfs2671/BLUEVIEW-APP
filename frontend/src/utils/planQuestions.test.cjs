@@ -140,5 +140,26 @@ ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps\)/.test(screen) && /fin
   'the screen saves the No first, then offers the taps with a Skip');
 ok(/if \(isWallQuestion\(q\) && value === 'no'\)/.test(screen), 'only a No on a wall question goes to the follow-up');
 ok(/MARKER = 48/.test(read('src/components/TapPicture.jsx')), 'the markers are big (48pt)');
+
+// ── ASK ONCE: places that look the same are one question ────────────────────
+const grp = { kind: 'spot_group', group_id: 'many-1', spot_id: 'many-1', question: 'Are all 3 of these G2 doors?', number: 2, of: 4,
+  members: [{ group_id: 'g3', spot_id: 'a' }, { group_id: 'g4', spot_id: 'b' }, { group_id: 'g5', spot_id: 'c' }],
+  singles: [{ kind: 'spot', group_id: 'g3', spot_id: 'a', number: 2, of: 4 }, { kind: 'spot', group_id: 'g4', spot_id: 'b', number: 2, of: 4 },
+    { kind: 'spot', group_id: 'g5', spot_id: 'c', number: 2, of: 4 }] };
+const list = [{ kind: 'spot', answer: 'yes', number: 1, of: 4 }, grp, { kind: 'complete_group', answer: null, number: 3, of: 4 }, { kind: 'complete', answer: null, number: 4, of: 4 }];
+ok(M.isGroupQuestion(grp) && M.isGroupQuestion(list[2]) && !M.isGroupQuestion(list[0]) && !M.isGroupQuestion(null), 'a group question is told from a single one');
+const exp = M.expandGroup(list, 1);
+ok(exp.length === 6 && exp[1].group_id === 'g3' && exp[3].group_id === 'g5' && exp[4].kind === 'complete_group', '"No, let me look one by one" puts the places in, one each, in place');
+ok(exp.every((x, i) => x.number === i + 1 && x.of === 6), 'the numbers are given again so "Question 3 of 6" stays true');
+ok(M.expandGroup(list, 0) === list, 'expanding a single question changes nothing');
+ok(M.leftWords(list) === '3 questions left. The app read all the other tags by itself.', 'says how many are left and that the app read the rest');
+ok(M.leftWords([{ kind: 'spot', answer: 'yes' }]) === 'No questions left here.' && /^1 question left\./.test(M.leftWords([{ kind: 'spot', answer: null }])), 'one left is singular, none left says so');
+ok(M.leftWords([{ kind: 'wall_confirm', answer: null }, { kind: 'deck_height', answer: null }]) === 'No questions left here.', 'walls and heights are counted on their own');
+const scrOnce = read('app/projects/[id]/plan-questions.jsx');
+ok(/spotAnswerMany\(projectId, q\.members, value\)/.test(scrOnce) && /isGroupQuestion\(q\) && value === 'no'/.test(scrOnce), 'the screen sends one answer for a group and does not save "look one by one"');
+ok(/if \(isFloorQuestion\(q\)\) return planToolsAPI\.spotCrop/.test(scrOnce), 'the whole-floor picture is never kept from before an answer');
+ok(/!isFloorQuestion\(questions\[to\]\)/.test(scrOnce), 'the whole-floor picture is never fetched ahead of the last answer');
+ok(/spot-questions\/answer-many/.test(read('src/utils/api.js')), 'the group answer call is wired');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -2174,6 +2174,13 @@ export const planToolsAPI = {
       `/api/projects/${projectId}/spot-questions/${groupId}/${spotId}/crop`, { timeout: 60000 });
     return response.data;
   },
+  // ASK ONCE: one answer for places that look the same. members: [{ group_id, spot_id }]. Each place keeps its own stored answer.
+  spotAnswerMany: async (projectId, members, answer) => {
+    const response = await apiClient.post(
+      `/api/projects/${projectId}/spot-questions/answer-many`,
+      { answer, members: members.map((m) => ({ group_id: m.group_id, spot_id: m.spot_id })) });
+    return response.data;
+  },
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings'
   // own heights as the choices. { state, questions: [{ kind: 'deck_height', options: [{id,label,detail}] }] }
   deckQuestions: async (projectId) => {

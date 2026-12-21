@@ -24,6 +24,7 @@ import {
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
+  isGroupQuestion, expandGroup, leftWords,
 } from '../../../src/utils/planQuestions';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
@@ -110,6 +111,36 @@ function Notice({ tone, children, style }) {
 }
 
 const WORD = { yes: 'Yes', no: 'No', not_sure: 'Not sure' };
+
+// ASK ONCE: every place of a group question, one picture each with its floor under it. Each picture opens bigger when tapped.
+function GroupPictures({ q, fetchCrop, phone, colors }) {
+  const [pics, setPics] = useState({});
+  const members = (q && q.members) || [];
+  useEffect(() => {
+    let live = true;
+    setPics({});
+    members.forEach((m) => {
+      fetchCrop({ kind: q.kind === 'complete_group' ? 'complete' : 'spot', group_id: m.group_id, spot_id: m.spot_id })
+        .then((r) => { if (live) setPics((p) => ({ ...p, [`${m.group_id}/${m.spot_id}`]: { uri: r.image, w: r.width, h: r.height, state: 'ok' } })); })
+        .catch(() => { if (live) setPics((p) => ({ ...p, [`${m.group_id}/${m.spot_id}`]: { uri: '', w: 0, h: 0, state: 'failed' } })); });
+    });
+    return () => { live = false; };
+  }, [q && q.group_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <View style={styles.groupGrid}>
+      {members.map((m) => {
+        const pic = pics[`${m.group_id}/${m.spot_id}`] || { state: 'loading' };
+        return (
+          <View key={`${m.group_id}/${m.spot_id}`} style={[styles.groupCell, { width: phone ? '48.5%' : members.length === 2 ? '48.5%' : '32%' }]}>
+            <ZoomPicture uri={pic.uri} state={pic.state} width={pic.w || 0} height={pic.h || 0}
+              startZoom={q.kind === 'complete_group' ? 2 : 1}
+              bigName="Make the picture bigger" noBigButton
+              label={`${m.floor}: ${q.kind === 'complete_group' ? 'the whole floor' : `the place where the drawing prints ${q.tag}`}`} />
+            <Text style={[styles.groupCap, { color: colors.text.primary }]}>{m.label || m.floor}</Text>
+          </View>);
+      })}
+    </View>);
+}
 
 export default function PlanQuestionsScreen() {
   const router = useRouter();
@@ -204,6 +235,12 @@ export default function PlanQuestionsScreen() {
 
   // One picture per question and per set of walls: a drawing that was read again has new walls, so it is fetched again.
   const fetchCrop = useCallback((q) => {
+    // a group question has no picture of its own: its members' pictures are fetched one by one (GroupPictures)
+    if (isGroupQuestion(q)) return Promise.resolve({ image: '', width: 0, height: 0 });
+    // The whole-floor picture shows the places answered yes so far: it is NEVER kept from before an answer, or fetched ahead
+    // (a picture fetched while the last place was still open showed 3 green boxes for 4 places, and "some are missing" was
+    // the honest answer to it). Every other picture is a fixed spot and can be kept.
+    if (isFloorQuestion(q)) return planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
     const k = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
     let p = crops.current.get(k);
     if (!p) {
@@ -234,16 +271,32 @@ export default function PlanQuestionsScreen() {
   useEffect(() => {
     if (!q || !allowed || image.state !== 'ok') return;
     const to = nextToAnswer(questions, index + 1);
-    if (to >= 0 && to !== index) fetchCrop(questions[to]).catch(() => null);
+    if (to >= 0 && to !== index && !isFloorQuestion(questions[to])) fetchCrop(questions[to]).catch(() => null);
   }, [image.state, index]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const answer = useCallback(async (value, sameAs) => {
     if (!q || saving) return;
+    if (isGroupQuestion(q) && value === 'no') {
+      // "No, let me look one by one": nothing is saved; the places are asked one at a time instead
+      setNoteFor('');
+      setData((d) => ({ ...d, questions: expandGroup(d.questions, index) }));
+      return;
+    }
     const choice = value;
     setSaving(true);
     setSavingKey(String(value));
     setNoteFor('');
     try {
+      if (isGroupQuestion(q)) {
+        // ASK ONCE: one answer, stored on every place of the group with who and when. The list is read again so the
+        // floors that now match (their places all answered) become one question too.
+        await planToolsAPI.spotAnswerMany(projectId, q.members, value);
+        setSaved({ text: `Saved for all ${q.members.length}: ${WORD[value] || ''}.`, n: Date.now() });
+        startedFor.current = '';
+        await load();
+        setIndex(0);
+        return;
+      }
       const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
           : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
@@ -409,13 +462,13 @@ export default function PlanQuestionsScreen() {
   const following = wall && follow && follow.id === q.id && image.state === 'ok';
   // "Question 5 of 72": the walls count among themselves, the other questions among themselves (as before)
   const heading = wall ? `Question ${Math.max(1, walls.findIndex((x) => x.id === q.id) + 1)} of ${walls.length}` : progressWords(index, others.length);
-  const answeredWords = wall ? wallProgressWords(questions) : '';
+  const answeredWords = wall ? wallProgressWords(questions) : (deck ? '' : leftWords(questions));
   const share = wall ? wallProgressShare(questions) : progressShare(others);
   const here = image.key === `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
   const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
   const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
     : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.'
-      : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
+      : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a big green circle.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
   const bigName = isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger';
   const yesNo = !deck;                  // a wall, tag or whole-floor question: Yes / No / Not sure. A deck question picks a height.
 
@@ -428,7 +481,8 @@ export default function PlanQuestionsScreen() {
   const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
 
-  const picture = (
+  const group = isGroupQuestion(q);
+  const picture = group ? (<GroupPictures q={q} fetchCrop={fetchCrop} phone={phone} colors={colors} />) : (
     <ZoomPicture ref={zoomRef} maxHeight={picHeight} fitWidth={phone ? fitW : undefined} title={q.question}
       uri={here ? image.uri : ''}
       state={here ? image.state : 'loading'}
@@ -465,7 +519,7 @@ export default function PlanQuestionsScreen() {
       {phone ? (
         <View style={styles.whereRow}>
           <Text style={[styles.wherePhone, styles.grow, sub]}>{q.where}</Text>
-          {here && image.state === 'ok' ? (
+          {here && image.state === 'ok' && !group ? (
             <Pressable onPress={() => zoomRef.current && zoomRef.current.open()} accessibilityRole="button" accessibilityLabel={bigName}
                        style={({ pressed }) => [styles.zoomBtn, { backgroundColor: colors.glass.backgroundHover, borderColor: colors.glass.border }, pressed && { opacity: 0.8 }]}>
               <Search size={22} color={colors.text.primary} strokeWidth={2.4} />
@@ -484,6 +538,8 @@ export default function PlanQuestionsScreen() {
       {q.stale ? <Text style={[styles.small, sub]}>The drawings were read again and these walls changed since the last answer, so you are asked again.</Text> : null}
       {q.finishes ? <Text style={[styles.small, sub]}>{q.finishes} {SAVE_NOTE}</Text> : <Text style={[styles.small, sub]}>{SAVE_NOTE}</Text>}
       {unsure ? <Text style={[styles.small, sub]}>"Not sure" leaves that count unconfirmed. It is asked again later.</Text> : null}
+      {((data.summary && data.summary.read_by_app) || []).map((r) => (
+        <Text key={`${r.sheet}:${r.tag}`} style={[styles.small, sub]}>{r.says}</Text>))}
     </View>);
 
   // ── the deck-height choices (a height is picked, not yes or no) ───────────
@@ -636,7 +692,7 @@ export default function PlanQuestionsScreen() {
           <View style={styles.sidePic}>{pictureCard}</View>
           <View style={styles.sideAsk}>{asking}</View>
         </View>
-      ) : (<View>{pictureCard}{asking}</View>)}
+      ) : group ? (<View>{asking}{pictureCard}</View>) : (<View>{pictureCard}{asking}</View>)}
     </View>);
 }
 
@@ -676,6 +732,9 @@ const styles = StyleSheet.create({
   buttons: { gap: spacing.sm, marginVertical: spacing.md },
   optionBox: { gap: spacing.xs, marginBottom: spacing.sm },
   extras: { gap: spacing.sm, marginTop: spacing.md },
+  groupGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 },
+  groupCell: { marginBottom: 6 },
+  groupCap: { fontSize: 16, lineHeight: 22, fontWeight: '700', marginTop: 2 },
   // answers
   answers: { gap: spacing.sm },
   pairRow: { flexDirection: 'row', gap: spacing.sm },

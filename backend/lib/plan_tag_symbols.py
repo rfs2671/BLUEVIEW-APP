@@ -42,6 +42,8 @@ MIN_SYMBOL_PT = 5.0
 MAX_TEXT = 12
 #: two symbols with the same text whose centres are this close are one drawn twice
 DUP_PT = 2.0
+#: a ring crossed by other lines is looked for again among the pieces this close to the label (points)
+TIGHT_PT = 8.0
 #: grid bubbles: this many same-size circles in a line
 GRID_MIN = 4
 
@@ -271,7 +273,9 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
     covered = {id(wb) for wb in boxes if any(
         s_["box"][0] - 0.5 <= (wb[1] + wb[3]) / 2 <= s_["box"][2] + 0.5 and
         s_["box"][1] - 0.5 <= (wb[2] + wb[4]) / 2 <= s_["box"][3] + 0.5 for s_ in out)}
-    out += _ring_symbols(page.drawings, [wb for wb in boxes if id(wb) not in covered])
+    rings = _ring_symbols(page.drawings, [wb for wb in boxes if id(wb) not in covered])
+    out += [r_ for r_ in rings if not r_.get("tight")]
+    out += _drop_overlaps([r_ for r_ in rings if r_.get("tight")], out)
     # one outline drawn twice (fill and stroke as two paths) is one symbol
     out.sort(key=lambda s: (s["text"], s["x"], s["y"]))
     dedup: List[Dict[str, Any]] = []
@@ -387,6 +391,41 @@ def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
                 near.update(grid.get((ix, iy), ()))
         near = [k for k in near if pieces[k]["r"][0] <= x1 + 16 and pieces[k]["r"][2] >= x0 - 16
                 and pieces[k]["r"][1] <= y1 + 16 and pieces[k]["r"][3] >= y0 - 16]
+        got = _ring_of(pieces, near, wb, allw, seen_boxes, closed=False)
+        if got is None:
+            # A RING CROSSED BY A WALL LINE (Baily's balcony-door tags: an oval whose curve a jamb line ends on, so
+            # the touching pieces join the oval to a hundred other lines and no ring is left). Look again at ONLY
+            # the pieces that lie wholly within TIGHT_PT of the label, and accept a ring only when it CLOSES: every
+            # end of every piece in it meets another piece's end. A wall line that merely ends on it is not in it.
+            tight = [k for k in near if pieces[k]["r"][0] >= x0 - TIGHT_PT and pieces[k]["r"][2] <= x1 + TIGHT_PT
+                     and pieces[k]["r"][1] >= y0 - TIGHT_PT and pieces[k]["r"][3] <= y1 + TIGHT_PT]
+            got = _ring_of(pieces, tight, wb, allw, seen_boxes, closed=True) if len(tight) >= 2 else None
+        if got:
+            out.append(got)
+    return out
+
+
+def _drop_overlaps(found, kept) -> List[Dict[str, Any]]:
+    """The symbols of `found` that stand where no symbol of `kept` (or an earlier one of `found`) already is: a ring
+    found by the second, tight look that overlaps another symbol is that symbol drawn again (a tag's own outline
+    and the lines round it), never a second tag."""
+    def hit(a, b):
+        return min(a[2], b[2]) - max(a[0], b[0]) > 0.5 and min(a[3], b[3]) - max(a[1], b[1]) > 0.5
+    out: List[Dict[str, Any]] = []
+    for s_ in found:
+        # the SAME tag drawn again: a bigger box that merely holds this label among other words (Baily: a rect round
+        # '36" x G2 100"') is not the tag and does not hide it
+        if any(hit(s_["box"], o["box"]) and o["text"] == s_["text"] for o in list(kept) + out):
+            continue
+        out.append(s_)
+    return out
+
+
+def _ring_of(pieces, near, wb, allw, seen_boxes, *, closed: bool):
+    """The tag symbol (or None) round the label word `wb` made of the pieces `near` (the ring search of
+    _ring_symbols for one word). `closed`: the ring must close (every piece end meets another end)."""
+    x0, y0, x1, y1 = wb[1], wb[2], wb[3], wb[4]
+    if True:
         parent = {k: k for k in near}
 
         def find(a):
@@ -419,6 +458,8 @@ def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
             ks = [k for k in ks if not _loose(k)]
             if len(ks) < 2:
                 continue
+            if closed and not _closes(pieces, ks, cells):
+                continue
             rs = [pieces[k]["r"] for k in ks]
             bx = (min(r[0] for r in rs), min(r[1] for r in rs), max(r[2] for r in rs), max(r[3] for r in rs))
             w, h = bx[2] - bx[0], bx[3] - bx[1]
@@ -439,18 +480,32 @@ def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
                 continue
             key = tuple(round(v) for v in bx)
             if key in seen_boxes:
-                break
+                return None
             seen_boxes.add(key)
             # every word inside the ring is its label ("S" and "36" are one tag)
             inside = [w2 for w2 in allw if bx[0] - 0.5 <= (w2[1] + w2[3]) / 2 <= bx[2] + 0.5
                       and bx[1] - 0.5 <= (w2[2] + w2[4]) / 2 <= bx[3] + 0.5]
             text = _join(inside)
             if not text or len(text) > MAX_TEXT or not any(c.isdigit() for c in text):
-                break
-            out.append({"text": text, "x": (bx[0] + bx[2]) / 2, "y": (bx[1] + bx[3]) / 2,
-                        "box": tuple(bx), "shape": shape, "table": False})
-            break
-    return out
+                return None
+            res = {"text": text, "x": (bx[0] + bx[2]) / 2, "y": (bx[1] + bx[3]) / 2,
+                   "box": tuple(bx), "shape": shape, "table": False}
+            if closed:
+                res["tight"] = True                 # found by the second look: checked against the others
+            return res
+    return None
+
+
+def _closes(pieces, ks, cells) -> bool:
+    """True when both path ends of every piece in `ks` meet an end of ANOTHER piece of `ks` (within 0.5 pt): a ring with
+    no loose end."""
+    ks = set(ks)
+    for k in ks:
+        # the two ends of the piece's own path (its inner joints touch only itself)
+        for e in (pieces[k]["ends"][0], pieces[k]["ends"][-1]):
+            if not ((_touching(cells, e) & ks) - {k}):
+                return False
+    return True
 
 
 def _is_dark(colour) -> bool:

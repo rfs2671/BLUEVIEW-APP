@@ -77,6 +77,9 @@ PERSON_SAYS = "confirmed by a person from the drawing"
 #: the places it found.
 COMPLETE = "complete"
 
+#: an answer given once for a set of places that look the same (stored on each place, `via`)
+VIA_GROUP = "group"
+
 #: the words a typical-floor sheet's provenance ends with (operator ruling 2026-12-17)
 TYPICAL_SAYS = "typical floor \u2013 answered once, counted for floors {floors}"
 
@@ -87,8 +90,15 @@ ORDINAL_BASE = 900000
 #: floor's count needs every one of its spots)
 BATCH = 10
 
+#: the list the screen is given holds this many places at most: places that look the same are asked ONCE, and that
+#: only works when they are in the same list (the same spot on several floors)
+BATCH_ASK_ONCE = 60
+
 #: the crop is this many drawing points wide and high round the spot
 CROP_W, CROP_H = 270.0, 187.5
+
+#: a counted place on the whole-floor picture is ringed at this radius (drawing points)
+FLOOR_RING_PT = 40.0
 
 ROLE_NAMES = {"admin": "Admin", "owner": "Owner", "pm": "Project Manager",
               "sm": "Site Manager"}
@@ -243,13 +253,20 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
     reads = [{"x": round(float(s["x"]), 2), "y": round(float(s["y"]), 2),
               "box": [round(float(v), 2) for v in s["box"]], "shape": s.get("shape")}
              for s in live.get("read") or []]
+    looks = [(float(x), float(y), list(lk)) for x, y, lk in live.get("looks") or []]
+
+    def _look(x, y):
+        for lx, ly, lk in looks:
+            if abs(lx - x) < 6 and abs(ly - y) < 6:
+                return lk
+        return None
     spots = [{"id": spot_id(gid, x, y), "x": round(float(x), 2), "y": round(float(y), 2),
-              "answer": None} for x, y in live.get("unseated") or []]
+              "answer": None, "look": _look(float(x), float(y))} for x, y in live.get("unseated") or []]
     # every printed place the text layer knows that nothing counted and the pass did not refuse on is a
     # question too (a tag buried under a dimension string): the floor picture never carries an unlabelled
     # mark for a person to notice. They are asked after the pass's own places.
     extra = [{"id": spot_id(gid, x, y), "x": round(float(x), 2), "y": round(float(y), 2),
-              "answer": None, "extra": True} for x, y in live.get("other") or []]
+              "answer": None, "extra": True, "look": _look(float(x), float(y))} for x, y in live.get("other") or []]
     covers = [(float(c[0]), float(c[1]), str(c[2])) for c in live.get("covers") or []]
     n_unseated = len(spots)
     spots = spots + [e for e in extra if all(e["id"] != t["id"] for t in spots)]
@@ -322,7 +339,8 @@ def open_items(group: Dict[str, Any]) -> int:
 
 
 def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, name: str,
-                role: str, now: datetime) -> Optional[Dict[str, Any]]:
+                role: str, now: datetime, via: Optional[str] = None,
+                group_size: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """The group with one question answered (a copy), or None when the group is
     not a READY one, the question is not in it, or the answer is not one of the
     three. `spot` is a spot's id, or COMPLETE for "is every tag on this floor
@@ -334,6 +352,10 @@ def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, 
         return None
     out = dict(group, spots=[dict(s) for s in group.get("spots") or []])
     who = dict(answered_by=str(user_id), answered_by_name=name, answered_by_role=role, answered_at=now)
+    if via:
+        # ONE ANSWER FOR MANY MATCHING PLACES (ask once): every place still gets its own stored answer with who and
+        # when; this says it came from a group answer, and how many places that one answer covered
+        who.update(via=via, group_size=int(group_size or 0))
     if spot == COMPLETE:
         if any(s.get("answer") not in ANSWERS for s in out["spots"]):
             return None
@@ -388,6 +410,9 @@ def provenance(group: Dict[str, Any]) -> str:
     lv = [str(x) for x in group.get("typical_levels") or []]
     if len(lv) > 1:
         out += " (" + TYPICAL_SAYS.format(floors=", ".join(lv)) + ")"
+    many = [sp for sp in group.get("spots") or [] if sp.get("via") == VIA_GROUP and sp.get("answer") == YES]
+    if many:
+        out += f" (one answer covered {max(int(sp.get('group_size') or 0) for sp in many)} matching places)"
     cov = [sp for sp in group.get("spots") or [] if sp.get("answer") == YES and sp.get("hidden_by")]
     if cov:
         names = []
@@ -408,6 +433,154 @@ def confirmed_count(group: Dict[str, Any]) -> Optional[int]:
         return None
     return len(group.get("read_symbols") or []) + sum(
         1 for s in group.get("spots") or [] if s.get("answer") == YES)
+
+
+# ── what a place LOOKS like, so places that look the same are asked once ─────
+
+#: the window round a place, in drawing points, and the grid its drawn lines are quantised on
+LOOK_RX, LOOK_RY, LOOK_CELL = 36.0, 30.0, 2.0
+#: two places look the same when this share of their drawn marks match within one grid cell, both ways (same_look)
+LOOK_SAME = 0.9
+#: a place with fewer marks than this has nothing to compare: it is never grouped
+LOOK_MIN = 12
+
+
+def look_of(drawings: Sequence[Dict[str, Any]], x: float, y: float) -> List[int]:
+    """What the drawing looks like round (x, y): every drawn line in the window LOOK_RX x LOOK_RY, sampled every
+    2 pt along its length and put on a LOOK_CELL grid RELATIVE TO THE PLACE (so the same detail stacked on another
+    floor, a few points off, gives the same marks). Walls, door leaves, swings, the tag's own outline: all of it,
+    in every colour. The text of the page is not part of it (a different room label must not split a group; the
+    group key carries the tag and what covers it). Sorted, unique integers; [] when the window holds nothing."""
+    import math
+    out = set()
+    x0, x1, y0, y1 = x - LOOK_RX, x + LOOK_RX, y - LOOK_RY, y + LOOK_RY
+    for d in drawings:
+        r = d.get("rect")
+        if not r or r[2] < x0 or r[0] > x1 or r[3] < y0 or r[1] > y1:
+            continue
+        for it in d["items"]:
+            if it[0] == "l":
+                p, q = it[1], it[2]
+            elif it[0] == "c":
+                p, q = it[1], it[4]
+            else:
+                continue
+            ln = math.dist(p, q)
+            if ln > 600:
+                continue
+            n = int(ln / 2.0) + 1
+            for k in range(n + 1):
+                t = k / n
+                px, py = p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t
+                if x0 <= px <= x1 and y0 <= py <= y1:
+                    out.add((int(round((px - x) / LOOK_CELL)) + 64) * 256 + int(round((py - y) / LOOK_CELL)) + 64)
+    return sorted(out)
+
+
+def _near(marks: set) -> set:
+    """`marks` and every mark one grid cell (2 pt) away in any direction: the tolerance two drawn details are compared at."""
+    out = set()
+    for v in marks:
+        for dx in (-256, 0, 256):
+            for dy in (-1, 0, 1):
+                out.add(v + dx + dy)
+    return out
+
+
+def same_look(a: Optional[Sequence[int]], b: Optional[Sequence[int]]) -> bool:
+    """True when two places look the same: at least LOOK_SAME of the first's marks lie within one grid cell (2 pt) of a
+    mark of the second AND the other way round (the lower of the two counts), so a detail drawn a point or two off still matches but a
+    door leaf, a swing or a wall that one place has and the other lacks does not. A place with too few marks to compare
+    is never the same as anything."""
+    if not a or not b or len(a) < LOOK_MIN or len(b) < LOOK_MIN:
+        return False
+    sa, sb = set(a), set(b)
+    na, nb = _near(sa), _near(sb)
+    fa = len(sa & nb) / float(len(sa))
+    fb = len(sb & na) / float(len(sb))
+    return min(fa, fb) >= LOOK_SAME
+
+
+def open_spots(group: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The places of a READY group not yet answered yes or no (an answered place keeps its answer and is never asked again)."""
+    return [s for s in group.get("spots") or [] if s.get("answer") not in (YES, NO)] if group.get("status") == READY else []
+
+
+def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str, Any], Dict[str, Any]]]]:
+    """The open places of `groups` that can be asked ONCE: lists of (group, spot) of the same tag and noun, the same
+    cover, and the SAME LOOK (same_look against the cluster's first place), two places or more. Never across
+    different looks, never a place that is unaskable, never one with no look read. The order is the order of
+    the groups given (the ranking)."""
+    seeds: List[Dict[str, Any]] = []
+    for g in groups:
+        for sp in open_spots(g):
+            if sp.get("unaskable") or not sp.get("look"):
+                continue
+            key = (g.get("track") or "filed", g["tag"], g.get("noun"), str(sp.get("hidden_by") or ""))
+            for c in seeds:
+                if c["key"] == key and same_look(c["look"], sp["look"]):
+                    c["members"].append((g, sp))
+                    break
+            else:
+                seeds.append({"key": key, "look": sp["look"], "members": [(g, sp)]})
+    return [c["members"] for c in seeds if len(c["members"]) >= 2]
+
+
+def cluster_id(members: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]]) -> str:
+    return "many-" + hashlib.sha1("|".join(sorted(f"{g['_id']}/{sp['id']}" for g, sp in members)).encode("utf-8")).hexdigest()[:16]
+
+
+def complete_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """The groups whose last question ("is every tag on this floor circled?") can be asked ONCE: the same tag, every
+    place answered, the same number of places and counted symbols, and every place of one looks like a place of the
+    other (matched one to one). Two groups or more. A group with a place that has no look read is never grouped."""
+    ready = [g for g in groups if g.get("status") == READY and g.get("spots") and
+             all(s.get("answer") in ANSWERS for s in g["spots"]) and _completeness(g) is None]
+    out: List[List[Dict[str, Any]]] = []
+    used: set = set()
+    for i, g in enumerate(ready):
+        if i in used or any(not s.get("look") for s in g["spots"]):
+            continue
+        mine = [g]
+        for j in range(i + 1, len(ready)):
+            h = ready[j]
+            if j in used or h["tag"] != g["tag"] or (h.get("track") or "filed") != (g.get("track") or "filed") \
+                    or len(h["spots"]) != len(g["spots"]) or len(h.get("read_symbols") or []) != len(g.get("read_symbols") or []) \
+                    or any(not s.get("look") for s in h["spots"]):
+                continue
+            left = list(h["spots"])
+            ok = True
+            for s in g["spots"]:
+                m = next((t for t in left if same_look(s["look"], t["look"])), None)
+                if m is None:
+                    ok = False
+                    break
+                left.remove(m)
+            if ok:
+                mine.append(h)
+                used.add(j)
+        if len(mine) >= 2:
+            out.append(mine)
+    return out
+
+
+def refusal_current(group: Dict[str, Any], items: Sequence[Dict[str, Any]]) -> bool:
+    """True while the pass still refuses what the group was made for (same sheet, tag, set and words). When the pass
+    has since READ the tag itself, the refusal is gone and the group is not asked (it stays on record)."""
+    return any(str(i.get("sheet")) == str(group.get("sheet_number")) and str(i.get("subject")) == str(group.get("tag"))
+               and str(i.get("track") or "filed") == str(group.get("track") or "filed")
+               and str(i.get("detail") or "") == str(group.get("refusal_detail") or "") for i in items)
+
+
+def read_by_app_sentence(group: Dict[str, Any], read_n: Optional[int] = None) -> str:
+    """What to tell the people whose answers a later reading made unnecessary. Their answers are kept; none is changed."""
+    spots = group.get("spots") or []
+    yes = len([s for s in spots if s.get("answer") == YES])
+    c = _completeness(group)
+    floor = floor_name(group.get("sheet_title"), group.get("sheet_number"))
+    said = f"{yes} yes" + (", and \"some are missing\" to the last question" if c == NO else "")
+    return (f"{group['tag']} on the {floor}: the app now reads every one itself from the tag outline and the drawing's "
+            f"text, so nobody has to count them. Your answers ({said}) are kept on record and not changed.")
 
 
 # ── what a person is asked: few, ranked by what they finish ─────────────────
@@ -526,12 +699,11 @@ def complete_text(group: Dict[str, Any]) -> Dict[str, str]:
     typ = (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
            if len(lv) > 1 else "")
     return {
-        "question": f"Is every {tag} tag on this floor boxed?",
+        "question": f"Is every {tag} on this floor inside a green circle?",
         "where": f"{where} (sheet {group.get('sheet_number')})",
-        "help": (f"Every {tag} that is counted has a green box" +
-                 f". Make the picture bigger and look over the whole floor. If you can find a {tag} with no green "
-                 f"box, answer \"No\".{typ}"),
-        "yes": "Yes, all boxed", "no": "No, some are missing", "not_sure": "Not sure",
+        "help": (f"Every {tag} that is counted has a big green circle on it. Make the picture bigger and look over "
+                 f"the whole floor. If you can find a {tag} with no green circle round it, answer \"No\".{typ}"),
+        "yes": "Yes, every one has a circle", "no": "No, I found one without a circle", "not_sure": "Not sure",
     }
 
 
@@ -866,25 +1038,158 @@ def render_floor(page: Any, group: Dict[str, Any], *, width_px: int = 3200) -> b
     how a tag the printed-text counter missed shows up. `page` is a
     lib.plan_page.PlanPage."""
     from io import BytesIO
-    from PIL import ImageDraw
+    from PIL import Image, ImageDraw
     clip = (0.0, 0.0, float(page.width), float(page.height))
     dpi = max(24, int(72 * width_px / page.width))
     img = page.render(clip, dpi)
     k = img.width / page.width
     d = ImageDraw.Draw(img)
     green = (22, 163, 74)
-    w = max(3, int(round(k * 3.2)))
+    # A COUNTED PLACE MUST BE SEEN ON A PHONE. The sheet is 2592 pt wide and a phone shows it about 380 px wide, so a
+    # 36 pt box with a 4 px line came out 5 px wide with a hairline (the operator saw 3 or 4 of them as nothing and said
+    # "some are missing"). A counted place is a ring FLOOR_RING_PT round it, a thick line, and a green wash inside.
+    w = max(6, int(round(k * 6.0)))
+    over = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    od = ImageDraw.Draw(over)
 
-    def box(b):
-        x0, y0, x1, y1 = b[0] * k, b[1] * k, b[2] * k, b[3] * k
+    def ring(cx, cy):
+        r = FLOOR_RING_PT * k
+        x0, y0, x1, y1 = (cx * k - r, cy * k - r, cx * k + r, cy * k + r)
+        od.ellipse((x0, y0, x1, y1), fill=green + (70,))
         for i in range(w):
-            d.rectangle((x0 - i, y0 - i, x1 + i, y1 + i), outline=green)
+            d.ellipse((x0 - i, y0 - i, x1 + i, y1 + i), outline=green)
     for s in group.get("read_symbols") or []:
         b = s["box"]
-        box((b[0] - 4, b[1] - 4, b[2] + 4, b[3] + 4))
+        ring((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
     for s in group.get("spots") or []:
         if s.get("answer") == YES:
-            box((s["x"] - 18, s["y"] - 11, s["x"] + 18, s["y"] + 11))
+            ring(s["x"], s["y"])
+    img = Image.alpha_composite(img.convert("RGBA"), over).convert("RGB")
     buf = BytesIO()
     img.save(buf, "PNG", optimize=True)
     return buf.getvalue()
+
+
+# ── the questions as the screen lists them ───────────────────────────────────
+
+def _plural(noun: str, n: int) -> str:
+    return noun if n == 1 else noun + "s"
+
+
+def _place_label(floor: str, i: int, floors: Sequence[str]) -> str:
+    """The words under one picture of a group: the floor, and which place on it when the floor has more than one."""
+    same = [k for k, f in enumerate(floors) if f == floor]
+    return floor if len(same) == 1 else f"{floor}, place {same.index(i) + 1}"
+
+
+def _single_spot(g: Dict[str, Any], s: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    words = question_text(g, s)
+    what = f"the {floor_name(g.get('sheet_title'), g.get('sheet_number'))} count of {g['tag']}"
+    if info.get("finishes_building"):
+        what += f" and the whole-building total of {g['tag']}"
+    return {
+        "kind": "spot", "group_id": g["_id"], "spot_id": s["id"], "tag": g["tag"], "sheet": g.get("sheet_number"),
+        "floor": floor_name(g.get("sheet_title"), g.get("sheet_number")),
+        "question": words["question"], "where": words["where"], "help": words["help"],
+        "callout": words.get("callout") or "", "hidden": bool(s.get("hidden_by")),
+        "buttons": {"yes": words["yes"], "no": words["no"], "not_sure": words["not_sure"]},
+        "answer": s.get("answer"),
+        "finishes": f"Answering these finishes {what}.",
+        "building_blocked_by": info.get("building_blocked_by") or []}
+
+
+def _single_complete(g: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    cw = complete_text(g)
+    what = f"the {floor_name(g.get('sheet_title'), g.get('sheet_number'))} count of {g['tag']}"
+    if info.get("finishes_building"):
+        what += f" and the whole-building total of {g['tag']}"
+    return {
+        "kind": "complete", "group_id": g["_id"], "spot_id": COMPLETE, "tag": g["tag"],
+        "sheet": g.get("sheet_number"), "floor": floor_name(g.get("sheet_title"), g.get("sheet_number")),
+        "question": cw["question"], "where": cw["where"], "help": cw["help"],
+        "buttons": {"yes": cw["yes"], "no": cw["no"], "not_sure": cw["not_sure"]},
+        "answer": (g.get("completeness") or {}).get("answer"),
+        "finishes": f"This last look is what lets {what} count: a count is only as good as its list of places.",
+        "building_blocked_by": info.get("building_blocked_by") or []}
+
+
+def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
+    """THE LIST THE SCREEN SHOWS, ASKING EACH THING ONCE. `ordered`: rank()'s ordered groups
+    ({"group", "finishes_building", "building_blocked_by"}), most useful first. Places that look the same (same tag,
+    same cover, same drawn surroundings: spot_clusters) become ONE question with every picture; the floors whose last
+    question matches (complete_clusters) become one too. A place already answered is shown as it was (its own answer
+    stands), and a group's own places are never merged with a different look. Each group question carries `singles`, the
+    individual questions, for "No, let me look one by one"."""
+    keep = set(in_batch) if in_batch is not None else None
+    infos = [i for i in ordered if keep is None or i["group"]["_id"] in keep]
+    groups = [i["group"] for i in infos]
+    info_of = {i["group"]["_id"]: i for i in infos}
+    cl_of: Dict[Tuple[str, str], List[Tuple[Dict[str, Any], Dict[str, Any]]]] = {}
+    for members in spot_clusters(groups):
+        for g, sp in members:
+            cl_of[(g["_id"], sp["id"])] = members
+    cc_of: Dict[str, List[Dict[str, Any]]] = {}
+    for mem in complete_clusters(groups):
+        for g in mem:
+            cc_of[g["_id"]] = mem
+    out: List[Dict[str, Any]] = []
+    done: set = set()
+    for info in infos:
+        g = info["group"]
+        for s in g.get("spots") or []:
+            members = cl_of.get((g["_id"], s["id"]))
+            if not members:
+                out.append(_single_spot(g, s, info))
+                continue
+            cid = cluster_id(members)
+            if cid in done:
+                continue
+            done.add(cid)
+            singles = [_single_spot(m, sp, info_of[m["_id"]]) for m, sp in members]
+            tag, noun = g["tag"], g.get("noun") or "item"
+            n = len(members)
+            floors = [floor_name(m.get("sheet_title"), m.get("sheet_number")) for m, _sp in members]
+            covered = bool(s.get("hidden_by"))
+            out.append({
+                "kind": "spot_group", "group_id": cid, "spot_id": cid, "tag": tag, "sheet": None,
+                "floor": ", ".join(dict.fromkeys(floors)),
+                "question": (f"Is there {article(noun)} {noun} at each of these {n} places?" if covered
+                             else f"Are all {n} of these {tag} {_plural(noun, 2)}?"),
+                "where": f"{n} places that look the same: " + ", ".join(dict.fromkeys(floors)),
+                "help": (f"Each picture is a different place on the drawings, and they all look the same. The yellow box "
+                         f"marks the printed {tag}. If every one is {article(tag)} {tag} {noun}, answer Yes once for all of them. "
+                         f"If any looks different, answer No and you will be shown them one at a time."),
+                "callout": "", "hidden": covered,
+                "buttons": {"yes": "Yes, all of them", "no": "No, let me look one by one", "not_sure": "Not sure"},
+                "answer": None, "members": [{"group_id": m["_id"], "spot_id": sp["id"], "floor": f, "sheet": m.get("sheet_number"),
+                                             "label": _place_label(f, i, floors)}
+                                            for i, ((m, sp), f) in enumerate(zip(members, floors))],
+                "singles": singles,
+                "finishes": f"One answer settles {n} places of {tag}.",
+                "building_blocked_by": info.get("building_blocked_by") or []})
+        mem = cc_of.get(g["_id"])
+        if mem and (g.get("completeness") or {}).get("answer") is None:
+            cid = "all-" + hashlib.sha1("|".join(sorted(m["_id"] for m in mem)).encode("utf-8")).hexdigest()[:16]
+            if cid in done:
+                continue
+            done.add(cid)
+            floors = [floor_name(m.get("sheet_title"), m.get("sheet_number")) for m in mem]
+            tag = g["tag"]
+            cw = complete_text(g)
+            out.append({
+                "kind": "complete_group", "group_id": cid, "spot_id": cid, "tag": tag, "sheet": None,
+                "floor": ", ".join(floors),
+                "question": f"Is every {tag} on these {len(mem)} floors inside a green circle?",
+                "where": ", ".join(floors),
+                "help": (f"Each picture is a whole floor. Every {tag} the app counted has a big green circle on it. "
+                         f"Make a picture bigger and look. If you can find a {tag} with no circle round it on any floor, answer \"No\"."),
+                "buttons": {"yes": cw["yes"], "no": "No, let me look one floor at a time", "not_sure": cw["not_sure"]},
+                "answer": None,
+                "members": [{"group_id": m["_id"], "spot_id": COMPLETE, "floor": f, "sheet": m.get("sheet_number")}
+                            for m, f in zip(mem, floors)],
+                "singles": [_single_complete(m, info_of[m["_id"]]) for m in mem],
+                "finishes": "One look settles these floors' lists of places.",
+                "building_blocked_by": info.get("building_blocked_by") or []})
+        elif not mem:
+            out.append(_single_complete(g, info))
+    return out

@@ -102,6 +102,28 @@ export function sameAsFor(questions, index) {
 
 export const isFloorQuestion = (q) => !!q && q.kind === 'complete';
 
+// ── ASK ONCE: places that look the same are one question with every picture ──
+export const isGroupQuestion = (q) => !!q && (q.kind === 'spot_group' || q.kind === 'complete_group');
+
+/** "No, let me look one by one": the group question is replaced by its own single questions (nothing is saved by this).
+ * The numbers are given again so "Question 3 of 9" stays true. */
+export function expandGroup(questions, index) {
+  const qs = Array.isArray(questions) ? questions : [];
+  const q = qs[index];
+  if (!isGroupQuestion(q) || !Array.isArray(q.singles) || !q.singles.length) return qs;
+  const out = [...qs.slice(0, index), ...q.singles, ...qs.slice(index + 1)];
+  return out.map((x, i) => (x.number ? { ...x, number: i + 1, of: out.length } : x));
+}
+
+/** How many questions are left among the tag and floor questions (not the walls), and one plain sentence that says the
+ * app read everything else itself. */
+export function leftWords(questions) {
+  const open = (Array.isArray(questions) ? questions : []).filter((x) => !isWallQuestion(x) && !isDeckQuestion(x)
+    && x.answer !== 'yes' && x.answer !== 'no').length;
+  if (!open) return 'No questions left here.';
+  return `${open} question${open === 1 ? '' : 's'} left. The app read all the other tags by itself.`;
+}
+
 // ── the wall questions (backend lib/plan_wall_confirm.py): "Do the blue lines cover every wall inside apartment 3M?" ──
 export const isWallQuestion = (q) => !!q && q.kind === 'wall_confirm';
 
