@@ -943,7 +943,7 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        # a painted set (plan_walls_ink): what kind of body the paint drew, and what is in doubt about it
                        **({"wall_kind": w["kind"], "type_by": w.get("type_by"), "stub": w.get("stub"),
                            "free_ends": w.get("free_ends") or [], "furring_of": w.get("furring_of"),
-                           "room_check": w.get("room_check")} if w.get("kind") else {})))
+                           "room_check": w.get("room_check"), "thick_note": w.get("thick_note"), "thick_by": w.get("thick_by")} if w.get("kind") else {})))
     for o in result.get("oracle") or []:
         # layerless drawings only: what the room-area oracle found on this drawing
         rs = [x for x in o.get("rooms") or [] if x.get("oracle")]

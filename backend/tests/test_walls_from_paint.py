@@ -274,7 +274,7 @@ class EverythingIsAccountedFor(unittest.TestCase):
     def test_a_wall_whose_thickness_the_legend_does_not_know_is_in_doubt_but_a_stub_is_not(self):
         odd = [rect(YELLOW, 1000, 700, 1200, 700 + 8 * PPI)]                                           # 8 in: a legend thickness
         weird = [rect(YELLOW, 1000, 760, 1200, 760 + 9.0 * PPI)]                                       # 9.0 in: no such wall
-        stub = [rect(YELLOW, 600, 402.9, 603.4, 402.9 + 9.0 * PPI)]                                        # 9.0 in x 2.7 in
+        stub = [rect(YELLOW, 600, 402.9, 600 + 5.0 * PPI, 402.9 + 9.0 * PPI)]                              # 5.0 in x 9 in
         # (an end cap at each end so that no end is free: this test is about the thickness)
         caps = [rect(YELLOW, x, 690, x + 3.9, 780) for x in (997, 1200)]
         r = read(plan_walls(odd + weird + stub + caps))
@@ -283,8 +283,9 @@ class EverythingIsAccountedFor(unittest.TestCase):
         self.assertTrue(by[8.0]["thick_known"])
         self.assertNotEqual(by[8.0]["status"], "unproven")
         self.assertFalse(by[9.0]["thick_known"])
-        self.assertEqual(by[9.0]["status"], "unproven")
-        self.assertIn("legend has no wall of that thickness", by[9.0]["why"])
+        # ONE painted body with clear ends and an odd thickness: its length is proven, only the TYPE is not shown (no question)
+        self.assertNotEqual(by[9.0]["status"], "unproven")
+        self.assertEqual(by[9.0]["thick_note"], "thickness drawn 9.0 inches, no such type in the legend")
         stubs = [w for w in rows if w.get("stub") and w["kind"] == "partition" and not w["thick_known"]]
         self.assertTrue(stubs and all(w["status"] != "unproven" or w.get("free_ends") for w in stubs))
 
@@ -297,6 +298,43 @@ class EverythingIsAccountedFor(unittest.TestCase):
         r = read(plan_walls(capped))
         w = [w for w in r["walls"] if w["axis"] == "h" and 999 < w["pieces"][0][0] < 1001][0]
         self.assertEqual(w["free_ends"], [])
+
+
+class ThicknessIsATypeMatterNotALengthDoubt(unittest.TestCase):
+    CAPS = [rect(YELLOW, x, 690, x + 3.9, 780) for x in (997, 1200)]
+
+    def rows(self, extra):
+        r = read(plan_walls(extra + self.CAPS))
+        return ink.finalize(r["walls"], r["leftovers"], PPI), r
+
+    def test_a_wall_thicker_than_any_the_legend_draws_is_still_in_doubt(self):
+        rows, _r = self.rows([rect(YELLOW, 1000, 700, 1200, 700 + 30.0 * PPI)])
+        big = [w for w in rows if w["kind"] == "partition" and w["axis"] == "h" and w["thick_in"] > 25]
+        self.assertTrue(big and all(w["status"] == "unproven" and "thicker than any wall" in w["why"] for w in big))
+
+    def test_a_big_grey_fill_beside_a_wall_is_no_layer_of_it(self):
+        # a 12 in grey block (a drop soffit) against a 6 in wall: the wall stays 6 in, the block is no thickness of it
+        wall = [rect(BAND, 1000, 700 - 0.7, 1200, 700), rect(YELLOW, 1000, 700, 1200, 700 + 3.5 * PPI), rect(BAND, 1000, 700 + 3.5 * PPI, 1200, 700 + 3.5 * PPI + 0.7)]
+        soffit = [rect(BAND, 1000, 700 + 3.5 * PPI + 0.7, 1200, 700 + 3.5 * PPI + 0.7 + 12 * PPI)]
+        r = read(plan_walls(wall + soffit + self.CAPS))
+        w = [w for w in r["walls"] if w["axis"] == "h" and 999 < w["pieces"][0][0] < 1001 and 695 < w["pieces"][0][1] < 706][0]
+        self.assertLess(w["thick_in"], 7.0)
+
+    def test_a_thin_painted_strip_against_a_wall_is_a_layer_of_its_section_not_a_wall(self):
+        body = rect(YELLOW, 1000, 700, 1200, 700 + 8 * PPI)
+        strip = rect(YELLOW, 1000, 700 + 8 * PPI, 1200, 700 + 8.5 * PPI)
+        r = read(plan_walls([body, strip] + self.CAPS))
+        ws = [w for w in r["walls"] if w["axis"] == "h" and 999 < w["pieces"][0][0] < 1001 and 695 < w["pieces"][0][1] < 720]
+        self.assertEqual(len(ws), 1)
+        self.assertAlmostEqual(ws[0]["thick_in"], 8.5, delta=0.1)
+
+    def test_a_tag_whose_legend_word_names_the_thickness_makes_it_known(self):
+        w4 = [rect(YELLOW, 1000, 700, 1200, 700 + 6.9 * PPI)]   # 6.9 in: 0.9 from the legend's 6 in, beyond the plain match
+        tag = {"text": "P1A", "x": 1100.0, "y": 760.0, "leader": [1100.0, 760.0, 1100.0, 700 + 3.0 * PPI], "diamond": [1090, 750, 1110, 770]}
+        r = read(plan_walls(w4 + self.CAPS), tags=[tag])
+        w = [w for w in r["walls"] if w["axis"] == "h" and 999 < w["pieces"][0][0] < 1001 and 695 < w["pieces"][0][1] < 720][0]
+        self.assertTrue(w["thick_known"])
+        self.assertEqual(w["type"], "P1A")
 
 
 class TheTypeLabel(unittest.TestCase):

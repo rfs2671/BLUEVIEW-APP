@@ -183,6 +183,10 @@ def _thickness_pt(poly) -> float:
     return 2.0 * poly.area / per if per > 0 else 0.0
 
 
+#: the thinnest limit on a finish layer's thickness (see learn_paint)
+FINISH_FLOOR_IN = 3.0
+
+
 def learn_paint(page, legend: Dict[str, Any], plan_boxes: Sequence[Sequence[float]], ppi: float,
                 shapes: Optional[Sequence[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
     """The set's wall paint, read from the legend's samples: {"core": {colour}, "concrete": {colour}, "finish": {colour},
@@ -244,8 +248,17 @@ def learn_paint(page, legend: Dict[str, Any], plan_boxes: Sequence[Sequence[floa
                 skin = (min(l[2] for l in first) - top_) / scale_ if scale_ else 0.0
                 chases.append({"tag": sm["tag"], "thickness_in": sm["thickness_in"], "gap_pt": max(gaps),
                                "skin_in": round(skin, 2), "scale": scale_})
+    scale_ = float(np.median(scales)) if scales else None
+    # how thick a finish layer of each colour is drawn in the legend (median of its samples): a body of that colour more than
+    # twice as thick (and over FINISH_FLOOR_IN) is no layer of a wall (a drop soffit's grey, a shaft): it is not added to a wall
+    finish_max = {}
+    if scale_:
+        for c in colours - core:
+            ts = [(l[2] - l[1]) / scale_ for sm in samples for l in sm["layers"] if l[0] == c]
+            if ts:
+                finish_max[c] = max(2.0 * float(np.median(ts)), FINISH_FLOOR_IN)
     return {"core": core, "concrete": concrete & core, "finish": colours - core, "samples": samples,
-            "scale": float(np.median(scales)) if scales else None, "chases": chases}
+            "scale": scale_, "chases": chases, "finish_max_in": finish_max}
 
 
 # -- cutting a shape into the rectangles it is made of -----------------------
@@ -566,6 +579,8 @@ def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes
     finish = sorted(paint["finish"])
     crects, odd = cut_shapes(inside, core)
     frects, _fodd = cut_shapes(inside, finish)
+    fmax = paint.get("finish_max_in") or {}
+    frects = [r for r in frects if (r["n1"] - r["n0"]) <= fmax.get(r["colour"], 1e9) * ppi]
     fby: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
     for r in frects:
         fby[int(round(r["ang"])) % 180].append(r)
@@ -586,7 +601,21 @@ def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes
         runs.append({"ang": ang, "colour": rs[0]["colour"], "concrete": rs[0]["colour"] in concrete_c, "n0": n0, "n1": n1,
                      "pieces": pieces, "area": sum(r["area"] for r in rs),
                      "u0": min(r["u0"] for r in rs), "u1": max(r["u1"] for r in rs)})
-    return {"runs": runs, "odd": odd, "crects": crects, "frects": frects, "inside": inside}
+    # A framed strip thinner than SLIVER_IN against, or inside, a thicker framed body is a LAYER of that body's section (the
+    # exterior wall's 0.5 in strip, a drawn edge), never a wall of its own: its thickness goes to the body it lies on.
+    slivers = [r for r in runs if not r["concrete"] and _is_sliver(r, runs, ppi)]
+    if slivers:
+        sl_ids = {id(r) for r in slivers}
+        runs = [r for r in runs if id(r) not in sl_ids]
+        for r in slivers:
+            for p_ in r["pieces"]:
+                fby[int(round(r["ang"])) % 180].append({"ang": r["ang"], "colour": r["colour"], "u0": p_["u0"], "u1": p_["u1"],
+                                                        "n0": p_["n0"], "n1": p_["n1"], "area": p_["area"]})
+        for r in runs:
+            for p_ in r["pieces"]:
+                l0, l1, used = _face_layers({"ang": r["ang"], "u0": p_["u0"], "u1": p_["u1"], "n0": p_["n0"], "n1": p_["n1"]}, fby)
+                p_["l0"], p_["l1"], p_["layers"] = l0, l1, used
+    return {"runs": runs, "odd": odd, "crects": crects, "frects": frects, "inside": inside, "slivers": slivers}
 
 
 # -- classify the runs --------------------------------------------------------
@@ -618,6 +647,39 @@ def _lies_on(a_run, a_piece, b_run, b_piece) -> bool:
     return (abs(a_piece["n0"] - b_piece["n1"]) <= LAYER_GAP_PT or abs(a_piece["n1"] - b_piece["n0"]) <= LAYER_GAP_PT)
 
 
+#: a painted strip thinner than this (framed) / this (concrete) lying against, or inside, another painted body of its family
+#: is a SLIVER of that body's paint (a drawn edge of the wall's own shape), not a wall and not a column
+SLIVER_IN = 2.0
+SLIVER_CONCRETE_IN = 3.0
+
+
+def _beside(a, b) -> bool:
+    """Run `a` lies against or inside run `b`: the same direction, across-faces within LAYER_GAP_PT of touching or overlapping,
+    and at least half of a's length alongside b."""
+    if abs(a["ang"] - b["ang"]) > 0.5:
+        return False
+    if a["n1"] < b["n0"] - LAYER_GAP_PT or a["n0"] > b["n1"] + LAYER_GAP_PT:
+        return False
+    ov = min(a["u1"], b["u1"]) - max(a["u0"], b["u0"])
+    return ov >= 0.5 * (a["u1"] - a["u0"])
+
+
+def _is_sliver(r, runs, ppi: float) -> bool:
+    body, full = _run_thick_pt(r)
+    lim = SLIVER_CONCRETE_IN if r["concrete"] else SLIVER_IN
+    if body / ppi >= lim:
+        return False
+    # (the other body has to be a real one: thicker than the sliver, of the same family)
+    for o in runs:
+        if o is r or o["concrete"] != r["concrete"]:
+            continue
+        if _run_thick_pt(o)[0] <= body:
+            continue
+        if _beside(r, o):
+            return True
+    return False
+
+
 def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float) -> Dict[str, Any]:
     """Sort the runs: {"walls": [run], "furring": [run], "columns": [run], "chases": [(run, run)], "fields": [run]}.
     COLUMN: a concrete body shorter than COLUMN_MAX_IN, or squat (under WALL_RATIO thicknesses) up to PIER_MAX_IN.
@@ -626,7 +688,11 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float) -> Dict[str,
     them is the chase)."""
     runs = tr["runs"]
     cols, conc, fields, framed = [], [], [], []
+    slivers = list(tr.get("slivers", ()))
     for r in runs:
+        if r["concrete"] and _is_sliver(r, runs, ppi):
+            slivers.append(r)
+            continue
         body, full = _run_thick_pt(r)
         L_in = (r["u1"] - r["u0"]) / ppi
         t_in = body / ppi
@@ -682,14 +748,15 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float) -> Dict[str,
                 # finish layers outside count as part of the chase's section
                 outer_full = outer + (a["pieces"][0]["l0"] if a["n0"] <= b["n0"] else b["pieces"][0]["l0"]) / ppi \
                     + (a["pieces"][0]["l1"] if a["n1"] >= b["n1"] else b["pieces"][0]["l1"]) / ppi
-                if any(abs(outer_full - c["thickness_in"]) <= 1.25 for c in ch):
+                if any(abs(outer_full - c["thickness_in"]) <= CHASE_OUTER_IN for c in ch):
                     chases.append((a, b))
                     used.add(i)
                     used.add(j)
                     break
     walls = [r for k, r in enumerate(rest) if k not in used]
     walls = _stack_strips(walls, paint, ppi)
-    return {"walls": walls, "furring": furring, "columns": cols, "chases": chases, "fields": fields, "concrete": conc}
+    return {"walls": walls, "furring": furring, "columns": cols, "chases": chases, "fields": fields, "concrete": conc,
+            "slivers": slivers}
 
 
 def _stack_strips(walls: List[Dict[str, Any]], paint: Dict[str, Any], ppi: float) -> List[Dict[str, Any]]:
@@ -746,6 +813,8 @@ def _stack_strips(walls: List[Dict[str, Any]], paint: Dict[str, Any], ppi: float
 END_REACH_PT = 2.5
 #: a chase skin faces another painted body within this many inches
 CHASE_REACH_IN = 16.0
+#: the legend's chase and the chase drawn differ by this much at most (the skins are drawn a little thicker than the sample's)
+CHASE_OUTER_IN = 2.0
 #: ... or when a printed door / window size label stands within this many inches of it (an opening's jamb)
 OPENING_REACH_IN = 66.0
 
@@ -894,6 +963,7 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
     allpoly = [unary_union(p) for p in polys_of]
     unattached = []
     tagged: Dict[int, List[str]] = defaultdict(list)
+    tag_thick = set()              # walls whose tag names a legend thickness that the wall measures about
     for t in tags:
         i, how = _attach(t, allpoly)
         if i is None:
@@ -903,15 +973,18 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
         got = rows[i]["thick_in"]
         if rows[i]["kind"] == "furring":
             continue
-        if want and not any(abs(got - w_) <= THICK_SNAP_IN + 0.25 for w_ in want):
+        tol_ = CHASE_OUTER_IN if rows[i]["kind"] == "chase" else THICK_SNAP_IN + 0.25
+        if want and not any(abs(got - w_) <= tol_ for w_ in want):
             # (a concrete wall's legend thickness may be with its furring)
             fur = sum(rows[k]["thick_in"] for k, rr in enumerate(rows) if rr.get("furring_of") == i)
-            if not any(abs(got + fur - w_) <= THICK_SNAP_IN + 0.25 for w_ in want):
+            if not any(abs(got + fur - w_) <= tol_ for w_ in want):
                 unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
                                    "why": f"the legend gives {t['text']} as {'/'.join(f'{w_:g}' for w_ in want)}\" and the wall "
                                           f"it reaches measures {got:.1f}\""})
                 continue
         tagged[i].append(t["text"])
+        if want:
+            tag_thick.add(i)
     # an end meets something
     allp = []
     meta = []
@@ -974,11 +1047,17 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
         w = rows[i]
         fur_in = sum(rows[k]["thick_in"] for k, rr in enumerate(rows) if rr.get("furring_of") == i)
         known = any(abs(t_in - x) <= THICK_MATCH_IN for x in legend_in) or (fur_in and any(abs(t_in + fur_in - x) <= THICK_MATCH_IN for x in legend_in))
+        if not known and rows[i]["kind"] == "chase" and any(abs(t_in - c["thickness_in"]) <= CHASE_OUTER_IN for c in paint.get("chases") or []):
+            known = True
+        if not known and i in tag_thick:
+            # the tag's own word names the thickness (attached only when the wall measures about that)
+            known = True
+            w["thick_by"] = "tag"
         if not known and kind == "partition" and paint.get("chases"):
             # a chase skin: the legend draws the chase as two skins of this thickness round an unpainted core; the skin
             # stands within CHASE_REACH_IN of a painted body that faces it (the other skin, or the wall it is built against)
             sk = [c["skin_in"] for c in paint["chases"]]
-            if any(abs(t_in - x) <= 0.5 for x in sk):
+            if any(abs(t_in - x) <= 1.0 for x in sk):
                 fp = polys_of[i]
                 r_ = r
                 probe = unary_union([Polygon(_unproj(r_["ang"], pc["u0"], pc["u1"], pc["n0"] - CHASE_REACH_IN * ppi, pc["n1"] + CHASE_REACH_IN * ppi))
@@ -1033,6 +1112,8 @@ THICK_SNAP_IN = 0.75
 STUB_MAX_IN = 24.0
 #: a leftover this small (longest side, inches) is a rounding of the drawing program and does not stop a place being complete
 SPECK_IN = 1.0
+#: a body thicker than this (the thickest wall of the legend + a few inches) is not read as a wall of an odd thickness
+THICK_MAX_IN = 14.0
 PROOF_BY = "the architect's wall shading"
 
 
@@ -1058,6 +1139,7 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
         w["proof_by"] = PROOF_BY
         w["proof_share"] = 1.0
         w["stub"] = w["kind"] != "furring" and w["lf"] * 12.0 < STUB_MAX_IN
+        w["thick_cap"] = max(legend_in) + 2.0 if legend_in else THICK_MAX_IN
     # leftovers: paint that no wall, column, furring or chase owns, each with place, size and reason
     left = []
     for o in tr["odd"]:
@@ -1096,7 +1178,14 @@ def finalize(rows: List[Dict[str, Any]], leftovers: List[Dict[str, Any]], ppi: f
             continue
         why = []
         if w["kind"] != "furring" and not w.get("thick_known") and not w.get("stub"):
-            why.append(f"it is drawn {w['thick_in']:g}\" thick and the legend has no wall of that thickness")
+            note = f"thickness drawn {w['thick_in']:.1f} inches, no such type in the legend"
+            if w["thick_in"] > w.get("thick_cap", THICK_MAX_IN):
+                # (thicker than any wall the legend draws: not read as one wall of an odd thickness)
+                why.append(f"it is drawn {w['thick_in']:g}\" thick, thicker than any wall in the legend")
+            else:
+                # one painted body with its ends clear: its LENGTH is proven; only its TYPE is not shown
+                w["thick_note"] = note
+                w["thick_unlisted"] = True
         if w.get("free_ends"):
             why.append("an end of it meets no wall, column, window or door opening")
         if why:
@@ -1140,6 +1229,9 @@ def accounting(read: Dict[str, Any], rows: Sequence[Dict[str, Any]], ppi: float)
     for c in read["columns"]:
         r = c["rect"]
         quads.append(Polygon([(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]))
+    for sl in read["cl"].get("slivers", ()):
+        for f in _face_pieces(sl):
+            quads.append(Polygon(_unproj(sl["ang"], *f[:2], f[2], f[3])))
     cover = unary_union([q.buffer(0.4) for q in quads]) if quads else None
     under = 0.0
     if cover is not None:
@@ -1149,5 +1241,6 @@ def accounting(read: Dict[str, Any], rows: Sequence[Dict[str, Any]], ppi: float)
     big = [l for l in left if max(l["size_in"]) > SPECK_IN]
     return {"paint_pt2": round(total, 1), "under_walls_pt2": round(under, 1),
             "share": round(under / total, 4) if total else 1.0,
+            "slivers": len(read["cl"].get("slivers", ())),
             "leftovers": len(left), "leftovers_over_speck": len(big),
             "leftover_pt2": round(sum(l["area_pt2"] for l in left), 2)}

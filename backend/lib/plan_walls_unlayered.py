@@ -1644,6 +1644,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         # lines of the kind the bands need), and the columns it draws the same way. The walls are read as pieces; the
         # columns never are (they are listed in out["columns"]).
         cwalls, ccols = split_concrete(concrete_bodies(page, bbox), ppi, legend_in) if CONCRETE else ([], [])
+        old_cols_k = []
         # (a stippled sill or head inside a printed window's opening is the window's, not a concrete wall)
         wl0 = window_labels(boxes)
         cwalls = [q for q in cwalls if not in_window(q.rect(), wl0, ppi)]
@@ -1697,9 +1698,11 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             ex = [min(q.rect()[0] for q in pieces) - 60, min(q.rect()[1] for q in pieces) - 60,
                   max(q.rect()[2] for q in pieces) + 60, max(q.rect()[3] for q in pieces) + 60] if pieces else bbox
             ccols = [c_ for c_ in ccols if ex[0] <= c_[0] and c_[2] <= ex[2] and ex[1] <= c_[1] and c_[3] <= ex[3]]
-            out["columns"] += [{"rect": [round(z, 1) for z in c_], "viewport": v.title,
-                                "why": "a stippled concrete body too short to be a wall run: a column or pier, not wall length"}
-                               for c_ in ccols]
+            old_cols = [{"rect": [round(z, 1) for z in c_], "viewport": v.title,
+                         "why": "a stippled concrete body too short to be a wall run: a column or pier, not wall length"}
+                        for c_ in ccols]
+            out["columns"] += old_cols
+            old_cols_k = old_cols
             out["columns_dropped"] = out.get("columns_dropped", 0) + len(col_drop)
         faces = {ax: list(faces[ax]) + list(faces_x[ax]) for ax in ("h", "v")} if EXTENDED else faces
         # a stub about as long as it is thick (a door jamb's return, a column, a post) is not a wall run: it joins the
@@ -1774,6 +1777,11 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         if ink is not None:
             walls = ink["walls"]
             out["unattached"] += ink["unattached"]
+            # (the painted reading lists its own columns: the stippled bodies the old reading listed are the same bodies, and
+            # its bounding boxes of turned ones read as slivers beside the walls)
+            for c_ in old_cols_k:
+                if c_ in out["columns"]:
+                    out["columns"].remove(c_)
             out["columns"] += ink["columns"]
         # the proof: printed rooms closed by these walls
         # the fill itself closes a room too (a window's jamb, a skewed wall's body): added AFTER the
