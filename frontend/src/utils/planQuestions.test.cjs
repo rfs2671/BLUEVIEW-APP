@@ -154,7 +154,11 @@ ok(exp.every((x, i) => x.number === i + 1 && x.of === 6), 'the numbers are given
 ok(M.expandGroup(list, 0) === list, 'expanding a single question changes nothing');
 ok(M.leftWords(list) === '3 questions left', 'says how many are left, as the one number on the screen');
 ok(M.leftWords([{ kind: 'spot', answer: 'yes' }]) === 'No questions left' && M.leftWords([{ kind: 'spot', answer: null }]) === '1 question left', 'one left is singular, none left says so');
-ok(M.leftWords([{ kind: 'wall_confirm', answer: null }, { kind: 'deck_height', answer: null }]) === 'No questions left', 'walls and heights are counted on their own');
+// ONE number for the whole flow: tags, floors, heights and walls together; answered yes/no is not shown again and is not counted;
+// "not sure" is shown again and stays counted
+const flow = [{ kind: 'spot', answer: null }, { kind: 'complete', answer: null }, { kind: 'deck_height', answer: 'yes' }, { kind: 'deck_height', answer: null }, { kind: 'wall_confirm', answer: null }, { kind: 'wall_confirm', answer: 'not_sure' }];
+ok(M.leftWords(flow) === '5 questions left', 'heights and walls count with the tags; an answered height is not counted');
+ok(M.leftWords(M.withAnswer(flow, 0, 'yes')) === '4 questions left' && M.leftWords(M.withAnswer(flow, 0, 'not_sure')) === '5 questions left', 'an answer takes one off; "not sure" is shown again so the number does not move, and never goes up');
 // ROUND 2: one number, and only what is true
 ok(!/by itself/.test(M.leftWords(list)) && !/read all/i.test(JSON.stringify(M.doneWords({ summary: { unread_places: 3 } }))), 'the screen never says the app read all the other tags');
 ok(M.unreadWords({ unread_places: 4 }) === 'The app could not read 4 tags by itself. The takeoff lists them.' && M.unreadWords({ unread_places: 1 }).includes('1 tag by itself') && M.unreadWords({}) === '' && M.unreadWords(null) === '', 'it says how many tags could not be read, and nothing when none');
@@ -175,7 +179,7 @@ const scrOnce = read('app/projects/[id]/plan-questions.jsx');
 ok(/spotAnswerMany\(projectId, q\.members, value\)/.test(scrOnce) && /isGroupQuestion\(q\) && value === 'no'/.test(scrOnce), 'the screen sends one answer for a group and does not save "look one by one"');
 ok(/if \(isFloorQuestion\(q\)\) return planToolsAPI\.spotCrop/.test(scrOnce), 'the whole-floor picture is never kept from before an answer');
 ok(/loadPic=\{\(m\) => planToolsAPI\.spotCrop\(projectId, m\.group_id, m\.spot_id, q\.kind === 'spot_group'\)/.test(scrOnce) && /\/crop\$\{tight \? '\?tight=true' : ''\}/.test(read('src/utils/api.js')), 'a place in a group is cut close (the tag, the door and its size)');
-ok(/deck \? progressWords\(index, others\.length\) : leftWords\(questions\)/.test(scrOnce) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');
+ok(/const heading = leftWords\(questions\)/.test(scrOnce) && !/progressWords\(index/.test(scrOnce) && !/wallProgressWords\(questions\)/.test(scrOnce.replace(/import[\s\S]*?from/, '')) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');
 ok(/!isFloorQuestion\(questions\[to\]\)/.test(scrOnce), 'the whole-floor picture is never fetched ahead of the last answer');
 ok(/spot-questions\/answer-many/.test(read('src/utils/api.js')), 'the group answer call is wired');
 

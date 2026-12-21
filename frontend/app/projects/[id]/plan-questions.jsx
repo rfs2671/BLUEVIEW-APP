@@ -20,9 +20,9 @@ import { spacing } from '../../../src/styles/theme';
 import { withAlpha } from '../../../src/styles/semanticColors';
 import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
-  progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
+  progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
-  isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
+  isWallQuestion, mergeWalls, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
   isGroupQuestion, expandGroup, leftWords, unreadWords, dropReadByApp, readByAppLines,
 } from '../../../src/utils/planQuestions';
@@ -34,7 +34,7 @@ import {
 // gave it, their role and the date. Words 16 points or more; every tap 48 or taller.
 //
 // ON A PHONE (under 768 wide) a person may answer dozens in one sitting, so the screen never scrolls to reach an answer:
-//   top    Back, "Question 5 of 72", Help, the bar
+//   top    Back, "5 questions left", Help, the bar
 //   middle the question and the picture, made as big as the screen allows (the page scrolls only for the extras)
 //   bottom the answers, pinned: Yes and No side by side and the same in every way, then "Go back one question" and "Not sure"
 // An answer moves on by itself to the next question (its picture is already fetched), a line says it was saved, and
@@ -481,17 +481,14 @@ export default function PlanQuestionsScreen() {
   const unsure = unsureCount(questions);
   const deck = isDeckQuestion(q);
   const wall = isWallQuestion(q);
-  const others = questions.filter((x) => !isWallQuestion(x));     // the wall questions count on their own ("12 of 64 answered")
-  const walls = questions.filter(isWallQuestion);
   const sameAs = deck ? (sameAsFor(questions, index) || q.same_as) : null;
   const side = wall && isDesktop;       // a wall question on a laptop: the picture beside the question, both on the first screen
   const following = wall && follow && follow.id === q.id && image.state === 'ok';
-  // "Question 5 of 72": the walls count among themselves, the other questions among themselves (as before)
-  // ONE number for the tag and floor questions: how many are left, as the person sees them (never also "Question 1 of 6")
-  const heading = wall ? `Question ${Math.max(1, walls.findIndex((x) => x.id === q.id) + 1)} of ${walls.length}`
-    : deck ? progressWords(index, others.length) : leftWords(questions);
-  const answeredWords = wall ? wallProgressWords(questions) : (deck ? '' : unreadWords(data.summary));
-  const share = wall ? wallProgressShare(questions) : progressShare(others);
+  // ONE number for every question of the flow (tags, floors, heights and walls): how many are still to be shown. Never also
+  // "Question 1 of 6" or "12 of 64 answered".
+  const heading = leftWords(questions);
+  const answeredWords = unreadWords(data.summary);
+  const share = progressShare(questions);
   const here = image.key === `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
   const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
   const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`

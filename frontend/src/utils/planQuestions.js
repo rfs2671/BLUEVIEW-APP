@@ -115,15 +115,17 @@ export function expandGroup(questions, index) {
   return out.map((x, i) => (x.number ? { ...x, number: i + 1, of: out.length } : x));
 }
 
-/** How many tag and floor questions (not the walls, not the deck heights) still wait for an answer, counted as the person
- * sees them: a group of places that look the same is ONE question. */
+/** How many questions this person will still be shown before the done screen: tags, floors, heights and walls together,
+ * as the person sees them (a group of places that look the same is ONE question). A question already answered yes or no
+ * is not shown again and is not counted. A "Not sure" IS shown again (the flow comes back to it after the others), so it
+ * stays counted: the number goes down with every answer and never up, except when "No, let me look one by one" splits a
+ * group into its places (then it says the new number). */
 export function openCount(questions) {
-  return (Array.isArray(questions) ? questions : []).filter((x) => !isWallQuestion(x) && !isDeckQuestion(x)
-    && x.answer !== 'yes' && x.answer !== 'no').length;
+  return (Array.isArray(questions) ? questions : []).filter((x) => x.answer !== 'yes' && x.answer !== 'no').length;
 }
 
-/** The ONE number a person sees at the top: "4 questions left". It is the count of questions still to answer, the one the
- * screen shows, so it can never disagree with a "Question 1 of 6" beside it (there is no such second number). */
+/** The ONE number a person sees at the top, on every kind of question of this flow: "4 questions left". There is no
+ * "Question 1 of 6" and no "12 of 64 answered" beside it. */
 export function leftWords(questions) {
   const open = openCount(questions);
   if (!open) return 'No questions left';
