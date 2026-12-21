@@ -305,8 +305,8 @@ class APieceIsAnApartmentsOnlyIfAFaceLooksOntoItsRoom(unittest.TestCase):
     def test_a_building_laundry_room_is_not_an_apartments_room(self):
         # 2P's plan prints "LAUNDRY ROOM 157SF / OCCUPANT LOAD" - the building's. A wall that faces only it is the core's.
         rows = self.rows([])
-        rows[0]["payload"]["room_marks"].append({"name": "LAUNDRY ROOM", "x": 100, "y": 130})
-        rows[1]["payload"]["looks"] = [[["LAUNDRY ROOM", 100, 130], []]]
+        rows[0]["payload"]["room_marks"].append({"name": "LAUNDRY ROOM", "x": 100, "y": 170})
+        rows[1]["payload"]["looks"] = [[["LAUNDRY ROOM", 100, 170], []]]
         self.assertEqual(sorted(u["name"] for u in wc.questions(rows, {})["units"]), ["core"])
 
 
@@ -409,16 +409,18 @@ class ThePictureDrawsExactlyTheCountedPieces(unittest.TestCase):
 
             def render(self, clip, dpi):
                 return Image.new("RGB", (int((clip[2] - clip[0]) * dpi / 72), int((clip[3] - clip[1]) * dpi / 72)), (255, 255, 255))
-        png, w, h = wc.render_crop(Page(), u, others)
+        info = {}
+        png, w, h = wc.render_crop(Page(), u, others, info=info)
         from io import BytesIO
         img = Image.open(BytesIO(png)).convert("RGB")
         mine = u["pieces"]
         theirs = [pc for o in others for pc in o["pieces"] if pc["id"] not in {m["id"] for m in mine}]
         clip = wc.crop_clip(wc.runs(mine), Page.width, Page.height)
         k = w / (clip[2] - clip[0])
+        top = info["top"]                                   # the name lives in a strip ABOVE the drawing
 
         def at(rect):
-            return img.getpixel((int(((rect[0] + rect[2]) / 2 - clip[0]) * k), int(((rect[1] + rect[3]) / 2 - clip[1]) * k)))
+            return img.getpixel((int(((rect[0] + rect[2]) / 2 - clip[0]) * k), top + int(((rect[1] + rect[3]) / 2 - clip[1]) * k)))
         for pc in mine:
             self.assertEqual(at(pc["rect"]), wc.BLUE, pc["id"])                   # every counted piece is blue
         for pc in theirs:

@@ -254,6 +254,62 @@ def bridges(pieces: Sequence[Any], ppi: float, grid: "Grid", max_gap_in: float =
     return out
 
 
+def perp_bridges(pieces: Sequence[Any], ppi: float, grid: "Grid", labels: Sequence[Tuple[float, float, float]],
+                 max_gap_in: float = DOORWAY_MAX_IN, taken: Sequence[Tuple[float, float, float, float]] = ()):
+    """[(axis, a0, a1, c0, c1, thick)] - the doorways that stand at a CORNER: a free end of a piece (nothing of the
+    walls drawn just past it) looks along its own line at the SIDE of a piece of the other axis (a partition that stops
+    short of the bathroom wall it would meet, the door being the gap), across 0.3 pt to `max_gap_in`, and a size label
+    (36" x 84") stands beside the gap naming a width within LABEL_WIDTH_TOL_IN of it. Each label is spent on its nearest
+    gap, each end once. Nothing is guessed: with no label there is no bridge. `taken` are (x0, y0, x1, y1) boxes of
+    bridges already made (collinear doorways): an end inside one is not bridged again."""
+    out = []
+    claimed: Dict[int, Tuple[Tuple[float, float], Any]] = {}
+    cand = []
+    for i, p in enumerate(pieces):
+        c = (p.s + p.e) / 2
+        for side, al in (("a", p.a), ("b", p.b)):
+            d = -1.5 if side == "a" else 1.5
+            px, py = (al + d, c) if p.axis == "h" else (c, al + d)
+            r, cc = grid.cell(px, py)
+            if 0 <= r < grid.h and 0 <= cc < grid.w and grid.a[r, cc]:
+                continue                                    # something is drawn just past the end: not a free end
+            for q in pieces:
+                if q.axis == p.axis or not (q.a - 0.5 <= c <= q.b + 0.5):
+                    continue
+                near = q.s if side == "b" else q.e         # the face of q that the end looks at
+                g = (near - al) if side == "b" else (al - near)
+                if not (0.3 < g <= max_gap_in * ppi):
+                    continue
+                cand.append((g, i, side, al, near, c, p.e - p.s, p.axis))
+    cand.sort()
+    used_end = set()
+    for g, i, side, al, near, c, t, ax in cand:
+        if (i, side) in used_end:
+            continue
+        a0, a1 = (al, near) if side == "b" else (near, al)
+        mx, my = ((a0 + a1) / 2, c) if ax == "h" else (c, (a0 + a1) / 2)
+        if any(bx0 - 1 <= mx <= bx2 + 1 and by0 - 1 <= my <= by2 + 1 for bx0, by0, bx2, by2 in taken):
+            continue
+        gin = g / ppi
+        best = None
+        for li, (lx, ly, w) in enumerate(labels):
+            d = math.hypot(lx - mx, ly - my)
+            if d <= g / 2 + LABEL_REACH_PT and abs(gin - w) <= LABEL_WIDTH_TOL_IN and (best is None or d < best[0]):
+                best = (d, li)
+        if best is None:
+            continue
+        li = best[1]
+        if li in claimed and claimed[li][0] <= (best[0], 0):
+            continue
+        claimed[li] = ((best[0], 0), (ax, a0, a1, c, c, t, (i, side)))
+    for _k, (ax, a0, a1, c0, c1, t, endkey) in claimed.values():
+        if endkey in used_end:
+            continue
+        used_end.add(endkey)
+        out.append((ax, a0, a1, c0, c1, t))
+    return out
+
+
 def _edges(m) -> int:
     a = m.astype(np.int8)
     return int(np.abs(np.diff(a, axis=0)).sum() + np.abs(np.diff(a, axis=1)).sum()

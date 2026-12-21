@@ -872,8 +872,13 @@ def render(page, result: Dict[str, Any], path: str, *, title: str = "", dpi: int
 #: search never ranks it and the eval's record baseline does not move.
 COLLECTION = "plan_walls"
 RECORD_TYPE = "wall"
-#: 1 (2026-10-28): first version.
+#: 1 (2026-10-28): first version. Rows of a LAYERED set carry this and nothing else; they are unchanged.
 WALLS_VERSION = 1
+#: Rows of a LAYERLESS set (source "unlayered") also carry `unlayered_version`. 2 (2026-12-21): the concrete stair, elevator
+#: and shear walls are read from their stipple; columns, rails drawn under a room label and free-standing fixtures are kept
+#: OUT of the walls (the oracle_proof row lists them: columns, not_walls); a door at a corner is bridged by its size
+#: label. 1 (implicit, no key): everything before.
+UNLAYERED_VERSION = 2
 #: payload.kind of a row
 WALL, REFUSED_VIEWPORT, REFUSED_SHEET, UNATTACHED_TAG = (
     "wall", "refused_viewport", "refused_sheet", "unattached_tag")
@@ -931,7 +936,8 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),
                        why=w.get("why") or "",
                        **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),
-                           "measured_type": w.get("measured_type"), "type_note": w.get("type_note")}
+                           "measured_type": w.get("measured_type"), "type_note": w.get("type_note"),
+                           "unlayered_version": UNLAYERED_VERSION}
                           if result.get("source") else {})))
     for o in result.get("oracle") or []:
         # layerless drawings only: what the room-area oracle found on this drawing
@@ -944,9 +950,14 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        dimension_strings_agreeing=(o.get("dimensions") or {}).get("agree"),
                        apartments=o.get("apartments") or [],
                        # where each printed room's label stands: a wall belongs to the apartment of the room it bounds
-                       room_marks=[{"name": x["name"], "x": x["at"][0], "y": x["at"][1]}
+                       room_marks=[{"name": x["name"], "x": x["at"][0], "y": x["at"][1], "value": x.get("value")}
                                    for x in (o.get("rooms") or []) if x.get("at")],
                        shaft_marks=list(result.get("shaft_marks") or []),
+                       # what the reader found and kept OUT of the walls (a picture shows it, a count never includes it)
+                       unlayered_version=UNLAYERED_VERSION, pt_per_in=o.get("pt_per_in"),
+                       columns=[c["rect"] for c in result.get("columns") or [] if c.get("viewport") == o.get("viewport")],
+                       not_walls=[n for n in result.get("not_walls") or [] if n.get("viewport") == o.get("viewport")],
+                       window_openings=[c["rect"] for c in result.get("window_openings") or [] if c.get("viewport") == o.get("viewport")],
                        why=(f"{by.get('matched', 0)} of {len(rs)} rooms printed twice on the sheet close and "
                             "match their printed area within 2%; a wall length is kept only beside such a room, or where a "
                             "chain of printed dimensions that agree with the drawing spans it end to end")))

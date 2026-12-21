@@ -88957,13 +88957,17 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
         raise HTTPException(status_code=409, detail="that question is no longer open, or its walls changed since the picture was made")
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
-    doc = wc.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
-                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
-                         missing_taps=[(round(t.x, 4), round(t.y, 4)) for t in (body.missing_taps or [])]
-                         if body.answer == wc.NO else None)
-    await db[wc.COLLECTION].update_one({"project_id": pid, "question_id": question_id}, {"$set": doc}, upsert=True)
+    # ONE ANSWER PER PLACE: a question that covers identical apartments stores an answer for each (marked as from a group)
+    docs = wc.make_group_answers(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
+                                 role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
+                                 missing_taps=[(round(t.x, 4), round(t.y, 4)) for t in (body.missing_taps or [])]
+                                 if body.answer == wc.NO else None)
+    for doc in docs:
+        await db[wc.COLLECTION].update_one({"project_id": pid, "question_id": doc["question_id"]}, {"$set": doc}, upsert=True)
+    doc = next(d for d in docs if d["question_id"] == question_id)
     await audit_log("plan_wall_confirmed", who, "plan_wall_answers", question_id,
-                    {"project_id": pid, "answer": body.answer, "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"]})
+                    {"project_id": pid, "answer": body.answer, "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"],
+                     "places": [d["question_id"] for d in docs]})
     return {"id": question_id, "answer": body.answer, "provenance": wc.provenance(doc) if body.answer == wc.YES else "",
             "reason": "" if body.answer == wc.YES else wc.REASON[wc.MISSING if body.answer == wc.NO else wc.NOT_CONFIRMED]}
 
