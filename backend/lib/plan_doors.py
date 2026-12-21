@@ -816,13 +816,20 @@ def _windows(walls: _Walls, ppi: float, drawings: Sequence[dict], doors: Sequenc
             if op is None:
                 continue
             pj = op["partner"]
-            if walls.ax[pj] != op["axis"]:
-                continue
             t = max(walls.thickness(ji), walls.thickness(pj))
-            rp = walls.r[pj]
-            cp = (rp[1] + rp[3]) / 2 if op["axis"] == "h" else (rp[0] + rp[2]) / 2
-            if abs(cp - op["c"]) > LINE_TOL_T * t:
+            if t < 11.5:       # a window is in an outside wall (a foot thick), never a thin partition or a chase
                 continue
+            rp = walls.r[pj]
+            if walls.ax[pj] == op["axis"]:
+                cp = (rp[1] + rp[3]) / 2 if op["axis"] == "h" else (rp[0] + rp[2]) / 2
+                if abs(cp - op["c"]) > LINE_TOL_T * t:
+                    continue
+            else:
+                # the window ends at a cross wall (a corner or a T): the cross wall's face is the gap's far end,
+                # and it must cover the whole wall line
+                lo, hi = (rp[1], rp[3]) if op["axis"] == "h" else (rp[0], rp[2])
+                if not (lo <= op["c"] - t / 2 + 1.0 and hi >= op["c"] + t / 2 - 1.0):
+                    continue
             gin = (op["a1"] - op["a0"]) / ppi
             if not (WINDOW_GAP_IN[0] <= gin <= WINDOW_GAP_IN[1]):
                 continue
@@ -837,11 +844,14 @@ def _windows(walls: _Walls, ppi: float, drawings: Sequence[dict], doors: Sequenc
             if lines.across(op["axis"], op["a0"], c0, c1) < 0.6 or lines.across(op["axis"], op["a1"], c0, c1) < 0.6:
                 continue
             mid = ((op["a0"] + op["a1"]) / 2, op["c"]) if op["axis"] == "h" else (op["c"], (op["a0"] + op["a1"]) / 2)
-            if _wall_fill_at(drawings, mid, ppi, tan_only=True):
+            pts = [(op["a0"] + f * (op["a1"] - op["a0"]), op["c"]) for f in (0.2, 0.35, 0.5, 0.65, 0.8)]
+            pts = pts if op["axis"] == "h" else [(y, x) for x, y in pts]
+            if sum(1 for q in pts if _wall_fill_at(drawings, q, ppi, tan_only=True)) >= 1:
                 continue
             # the sash lines: distinct strokes along the wall, each over more than half of the gap (the frame is narrower than the gap between the wall ends)
             L = lines._of(op["axis"])
-            m = (L[:, 0] >= c0 - 0.8) & (L[:, 0] <= c1 + 0.8)
+            tb = min(t, 14.5)          # the frame lies in the wall's own thickness, not in a thick block beside it
+            m = (L[:, 0] >= op["c"] - tb / 2 - 0.8) & (L[:, 0] <= op["c"] + tb / 2 + 0.8)
             span = op["a1"] - op["a0"]
             offs = sorted({round(float(y), 1) for y, lo, hi in L[m]
                            if min(hi, op["a1"]) - max(lo, op["a0"]) >= 0.55 * span})
