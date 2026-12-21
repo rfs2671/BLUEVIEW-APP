@@ -254,7 +254,7 @@ ok(!BANNED.test(helperWords.replace(/did not finish/g, '')), 'the helper wording
 ok(/Drawings disagree with each other/.test(screen) && /What we could not check/.test(screen) 
   && /Which drawings\?/.test(screen) && /refused=\{track\.refused\}/.test(screen)
   && /More detail/.test(screen) && /Takeoff &amp; Model/.test(screen), 'the plain words Roy asked for are on the screen');
-ok(/\{seen3d && cardM\.canOpen \?/.test(screen) && /useEffect\(\(\) => \{ if \(openCard === '3d'\) setSeen3d\(true\)/.test(screen),
+ok(/seen3d && cardM\.canOpen \?/.test(screen) && /useEffect\(\(\) => \{ if \(openCard === '3d'\) setSeen3d\(true\)/.test(screen),
   'the 3D viewer (and so three and the model file) mounts only after the 3D card is opened');
 ok(/useState\(false\);\s*\n\s*useEffect\(\(\) => \{ if \(openCard/.test(screen) && !/<ModelViewer[\s\S]{0,40}$/.test(screen.split('return (\n    <AnimatedBackground>')[0]),
   'nothing mounts the viewer before the screen has chosen what to show');
@@ -529,7 +529,7 @@ ok(!/RuntimeError|ValueError|step produced/.test(M.plainReasonRows([{ what: 'x',
 ok(/officeText\(reading\.technical\)/.test(scrU), 'ux 5: the last-reading detail is cleaned too');
 ok(/Collapsible title=\{`What we could not check[\s\S]{0,200}<\/ResultTile>/.test(scrU) && !/afterTiles\}>/.test(scrU),
   'ux 5: "What we could not check" sits inside the Problems card');
-ok(/backWord: \{[^}]*minWidth: 56/.test(scrU) && /backWord: \{[^}]*minHeight: 48/.test(scrU), 'ux 5: the Back word is at least 44 wide and high');
+ok(Number((/backWord: \{[^}]*minWidth: (\d+)/.exec(scrU) || [])[1]) >= 56 && Number((/backWord: \{[^}]*minHeight: (\d+)/.exec(scrU) || [])[1]) >= 48, 'ux 5: the Back word is at least 44 wide and high');
 ok(/could not be checked/.test(M.downloadsWhy({ online: true, load: 'failed' })) && !/Ready after/.test(M.downloadsWhy({ online: true, load: 'failed' }))
   && !/Ready after/.test(M.downloadsWhy({ online: false, load: 'ok' })) && !/Ready after/.test(M.downloadsWhy({ online: true, load: 'loading' })), 'ux 5: when the check failed or you are offline, downloads do not say "Ready after the drawings are read"');
 

@@ -532,6 +532,60 @@ const PLAN_TOOLS_BAILY = ['Nothing could be counted from these drawings yet.',
 const PLAN_TOOLS_BAILY_NEVER = /Ready: |The drawings do not print|could not finish the problem check/;
 const PLAN_TOOLS_NEVER = /\b(rows?|stored|clash list|computed|glyph|registration|track|post_co|basis)\b/i;
 
+// ── THE PHONE CHECKS (Takeoff & Model, a phone-sized run only) ──────────────────────────────────────────────────
+//
+// Roy: on his phone the screen is "broken and unpleasant to use". Each property below is one thing a thumb notices; each
+// was measured FAILING before the fix (see the PR) and passes after. A run at 1280 wide skips them.
+async function phoneChecks(page, route, errors) {
+  const a = await page.evaluate(() => {
+    const out = { overflow: document.documentElement.scrollWidth - window.innerWidth, small: [], tiny: [], clipped: [] };
+    for (const el of document.querySelectorAll('body *')) {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+      if (own) {
+        if (parseFloat(cs.fontSize) < 16) out.small.push(`${cs.fontSize} "${el.textContent.trim().slice(0, 30)}"`);
+        if (r.right > window.innerWidth + 1 || r.left < -1) out.clipped.push(el.textContent.trim().slice(0, 30));
+      }
+      if (el.getAttribute('role') === 'button' || el.tagName === 'BUTTON') {
+        if (r.width < 48 || r.height < 48) out.tiny.push(`${Math.round(r.width)}x${Math.round(r.height)} "${(el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 30)}"`);
+      }
+    }
+    return out;
+  });
+  if (a.overflow > 0) errors.push(`phone: the page scrolls sideways by ${a.overflow}px`);
+  if (a.clipped.length) errors.push(`phone: text runs off the screen edge: ${a.clipped.slice(0, 3).join(' | ')}`);
+  if (a.small.length) errors.push(`phone: text under 16px: ${a.small.slice(0, 3).join(' | ')}`);
+  if (a.tiny.length) errors.push(`phone: buttons under 48x48: ${[...new Set(a.tiny)].slice(0, 4).join(' | ')}`);
+  // A figure and its unit never split across two lines (1,525.8 LF is one thing).
+  const body = await page.evaluate(() => document.body.innerText || '');
+  if (/\d,?\d* (LF|SF)\b/.test(body)) errors.push('phone: a figure and its LF/SF unit can break across two lines');
+  if (route === '/projects/p1/plan-tools?pt=unread') {
+    // The one thing to do is on the first screen, whole.
+    const b = await page.getByRole('button', { name: /^Read the drawings/ }).first().boundingBox();
+    const vh = page.viewportSize().height;
+    if (!b || b.y < 0 || b.y + b.height > vh) errors.push(`phone: "Read the drawings" is not fully on the first screen: ${JSON.stringify(b)}`);
+  }
+  if (route === '/projects/p1/plan-tools') {
+    // The opened 3D building sits right under its card (not pages away), can be closed there, and does not trap the page scroll.
+    const g = await page.evaluate(() => {
+      const els = [...document.querySelectorAll('*')];
+      const leaf = (t) => els.find((e) => e.children.length === 0 && (e.textContent || '').trim() === t && e.getBoundingClientRect().height > 0);
+      const tile = leaf('Close the 3D building'); const head = leaf('The building');
+      const cv = document.querySelector('[data-testid="model-canvas"]');
+      const close = els.find((e) => e.getAttribute('role') === 'button' && (e.getAttribute('aria-label') || '') === 'Close' && e.getBoundingClientRect().height > 0);
+      return { tileBottom: tile ? tile.getBoundingClientRect().bottom : null, headTop: head ? head.getBoundingClientRect().top : null,
+               touch: cv ? getComputedStyle(cv).touchAction : null, close: !!close };
+    });
+    if (g.tileBottom == null || g.headTop == null) errors.push('phone: could not find the 3D card and its opened panel');
+    else if (g.headTop - g.tileBottom > 200) errors.push(`phone: the opened 3D building is ${Math.round(g.headTop - g.tileBottom)}px below its card (want under 200)`);
+    if (!g.close) errors.push('phone: the opened 3D building has no Close button');
+    if (g.touch !== 'pan-y') errors.push(`phone: the 3D picture traps the page scroll on a touch screen (touch-action: ${g.touch})`);
+  }
+}
+
 const PENDING_DELETION = {
   count: 4,
   items: [
@@ -733,7 +787,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
   let checked = 0;
 
   for (const theme of THEMES) {
-    const ctx = await browser.newContext({ viewport: { width: Number(process.env.SMOKE_VIEWPORT_WIDTH) || 1280, height: Number(process.env.SMOKE_VIEWPORT_HEIGHT) || 900 } });
+    const VIEW_W = Number(process.env.SMOKE_VIEWPORT_WIDTH) || 1280;
+    const PHONE = VIEW_W <= 500;   // a phone-sized run: a touch screen, and the phone checks below apply
+    const ctx = await browser.newContext({ viewport: { width: VIEW_W, height: Number(process.env.SMOKE_VIEWPORT_HEIGHT) || 900 }, hasTouch: PHONE, isMobile: PHONE });
     await ctx.addInitScript(([t, u, th]) => {
       localStorage.setItem('blueview_token', t);
       localStorage.setItem('blueview_user', u);
@@ -1022,6 +1078,19 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-${theme}.png`), fullPage: true });
           }
         }
+        // A PARTIAL LIST'S WARNING COMES BEFORE ITS DOWNLOADS, at every width: nobody orders from a partial list unread.
+        if (route === '/projects/p1/plan-tools' || route === '/projects/p1/plan-tools?pt=baily') {
+          const w = await page.evaluate(() => {
+            const els = [...document.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().height > 0);
+            const warn = els.filter((e) => /^(Part of this could be counted|Nothing could be counted from these drawings yet)/.test((e.innerText || '').trim()) && e.children.length <= 2)
+              .map((e) => e.getBoundingClientRect()).sort((x, y) => (x.height - y.height))[0];
+            const xl = els.find((e) => e.getAttribute('role') === 'button' && /^Download Excel/.test(e.getAttribute('aria-label') || ''));
+            return { warnBottom: warn ? warn.bottom : null, dlTop: xl ? xl.getBoundingClientRect().top : null };
+          });
+          if (w.warnBottom == null || w.dlTop == null) errors.push('Quantities: could not find the partial-list warning and Download Excel');
+          else if (w.warnBottom > w.dlTop) errors.push(`Quantities: the warning (bottom ${Math.round(w.warnBottom)}) sits below Download Excel (top ${Math.round(w.dlTop)}); it must come first`);
+        }
+        if (PHONE && route.startsWith('/projects/p1/plan-tools')) await phoneChecks(page, route, errors);
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.
         const denied = await page.evaluate((panels) => {
           const body = document.body.innerText || '';

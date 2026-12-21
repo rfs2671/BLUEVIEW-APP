@@ -44,6 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # any sibling/subpackage import can resolve. (Step 4 regression,
 # fixed: f5cb4eb. CI smoke test enforces this going forward.)
 from lib.server_http import ServerHttpClient
+from lib.client_hangup import guard_hangup
 # ONE LEGAL-DOCUMENT ENGINE. Fifteen schemas, not fifteen designs -- see
 # lib/legal_render/. A type named in CONVERTED_TYPES renders through it;
 # every other type falls through to the branch chain, unchanged.
@@ -1680,7 +1681,7 @@ async def client_request_id_middleware(request: Request, call_next):
     request.state.client_request_id = request_id
     request.state.client_request_id_origin = "client" if supplied else "server"
 
-    response = await call_next(request)
+    response = await guard_hangup(request, lambda: call_next(request))
 
     # Echoed so a device — and a support call — can quote the id it was served
     # under. Needs the expose_headers entry below or the web build cannot read
@@ -69133,6 +69134,14 @@ async def _reindex_in_flight(project_id: str, since: Optional[datetime] = None) 
              "status": r.get("status")} for r in rows]
 
 
+# The clash step's two stated refusals (stored as the clash_failed marker's reason, served by
+# GET .../plan-clash as "could not compare plumbing with structure: <this>"). The first keeps the
+# words frontend/src/utils/planTools.js matches on, so the screen reads it the same as before.
+CLASH_NOT_RUN_NO_STRUCTURE = ("not run: no structure read on this set (the structure step produced "
+                              "no rows: nothing to compare plumbing with)")
+CLASH_NOT_RUN_STEP_FAILED = "not run: the structure step failed on this pass, so there was no structure to compare with"
+
+
 async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                            progress=None) -> dict:
     """Run the equipment-placement pass over the project's current sheets
@@ -69344,6 +69353,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         from lib import plan_clash as _clash
         clash_input, clash_rows, clash_flags, clash_company = [], [], [], None
         clash_failure = None
+        structure_step_failed = False
         if progress is not None:
             progress.server_stage("structure")
         try:
@@ -69354,6 +69364,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             structure = got_s["rows"]
             clash_input = got_s["clash_input"]
         except Exception as e:
+            structure_step_failed = True
             logger.exception("plan structure %s failed: %r", pid, e)
             structure = [_structural.unavailable(e, datetime.now(timezone.utc), project_id=pid)]
         # 3D MODEL, LEVEL REGISTRATIONS (lane MODEL, lib.plan_model3d), while
@@ -69378,20 +69389,29 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         # in-memory rows (the S->A residual is on the run's pairs, not on any stored row). Pairs
         # are admitted only by printed title level (check_gated). Own collection; a failure
         # writes nothing and never sinks the pass.
-        try:
-            if not clash_input:
-                raise RuntimeError("the structure step produced no rows: nothing to compare plumbing with")
+        if not clash_input:
+            # A STATED REFUSAL, not a crash: nothing was read from the structure sheets, so there is
+            # nothing to compare plumbing with. It leaves the same marker the route already serves (an
+            # earlier list is said to be out of date, never "ready"), in words the screen already
+            # matches, and logs no traceback. A structure step that itself threw was logged above.
+            clash_failure = (CLASH_NOT_RUN_STEP_FAILED if structure_step_failed
+                             else CLASH_NOT_RUN_NO_STRUCTURE)
             clash_company = next((p.get("company_id") for _t, ps in by_track for p in ps
                                   if p.get("company_id")), None)
-            clash_res = await asyncio.to_thread(
-                _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps])
-            clash_rows = _clash.pass_rows(clash_res, project_id=pid, company_id=clash_company,
-                                          now=datetime.now(timezone.utc))
-            clash_flags = clash_res["flags"]
-        except Exception as e:
-            logger.exception("plan clash %s failed: %r", pid, e)
-            clash_rows, clash_flags, clash_company = [], [], None
-            clash_failure = f"{type(e).__name__}: {str(e)[:200] or 'no detail'}"
+            logger.warning("plan clash %s not run: %s", pid, clash_failure)
+        else:
+            try:
+                clash_company = next((p.get("company_id") for _t, ps in by_track for p in ps
+                                      if p.get("company_id")), None)
+                clash_res = await asyncio.to_thread(
+                    _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps])
+                clash_rows = _clash.pass_rows(clash_res, project_id=pid, company_id=clash_company,
+                                              now=datetime.now(timezone.utc))
+                clash_flags = clash_res["flags"]
+            except Exception as e:
+                logger.exception("plan clash %s failed: %r", pid, e)
+                clash_rows, clash_flags, clash_company = [], [], None
+                clash_failure = f"{type(e).__name__}: {str(e)[:200] or 'no detail'}"
     # one numbering across the tracks: a row is (page_id, ordinal), and every
     # track's rows of a mechanical sheet cite that sheet's page
     for i, r in enumerate(rows):

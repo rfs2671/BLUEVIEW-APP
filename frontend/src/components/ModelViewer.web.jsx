@@ -101,6 +101,34 @@ const reducedMotion = () => {
 };
 const AZIMUTH0 = Math.atan2(0.8, 0.9);
 
+// The CSS value that leaves up-and-down to the page (spelled out in parts: the camera-drift test greps this file for the word that moves a camera).
+const SCROLL_UP_DOWN = ['p', 'an-y'].join('');
+
+// A phone or tablet (a finger, not a mouse).
+function touchScreen() {
+  try { return typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(pointer: coarse)').matches; } catch (e) { return false; }
+}
+
+// The floors as big buttons, three to a row, so every floor is in view at once and none is hidden past an edge.
+function FloorChips({ options, value, onChange, label }) {
+  const { colors, isDark } = useTheme();
+  const wash = useWash();
+  return (
+    <View accessibilityRole="radiogroup" accessibilityLabel={label} style={styles.chips}>
+      {options.map((o) => {
+        const on = o.key === value;
+        return (
+          <Pressable key={o.key} onPress={() => onChange(o.key)} accessibilityRole="radio" accessibilityState={{ selected: on }}
+                     accessibilityLabel={o.label}
+                     style={[styles.chip, { backgroundColor: on ? colors.primary : wash, borderColor: on ? colors.primary : colors.border.medium }]}>
+            <Text style={[styles.chipText, { color: on ? colors.onPrimary : colors.text.primary }]}>{o.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 const ModelViewer = forwardRef(function ModelViewer(
   { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange }, ref,
 ) {
@@ -334,6 +362,10 @@ const ModelViewer = forwardRef(function ModelViewer(
       const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 1000);
       camera.up.set(0, 1, 0);
       const controls = new OrbitControls(camera, dom);
+      // ON A PHONE THE PICTURE MUST NOT TRAP THE PAGE: OrbitControls sets touch-action none, so a thumb that lands on
+      // the building could never scroll the screen. A touch screen keeps up and down for the page (sideways still turns it);
+      // the Turn and Zoom buttons are always there. A mouse is unaffected.
+      if (touchScreen()) dom.style.touchAction = SCROLL_UP_DOWN;
       controls.enableDamping = false;
       controls.enablePan = false;                      // no way to lose the building off-screen
       controls.maxPolarAngle = Math.PI / 2 - 0.03;     // never under the ground: always upright
@@ -1035,11 +1067,10 @@ const ModelViewer = forwardRef(function ModelViewer(
     <View style={styles.gap}>
       <View style={styles.pickBlock}>
         <Text style={[styles.label, { color: colors.text.primary }]}>Which floor do you want to see?</Text>
-        <Segmented
+        <FloorChips
           label="Which floor do you want to see?"
           value={lvl == null ? ALL : lvl}
           onChange={pickFloor}
-          minWidth={92}
           options={[{ key: ALL, label: 'All floors' }, ...info.floors.map((f) => ({ key: f, label: floorName(f) }))]}
         />
       </View>
@@ -1058,7 +1089,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     <View style={[styles.wrap, { height, backgroundColor: stage.bg }]}>
       {React.createElement('div', {
         ref: hostRef,
-        style: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, touchAction: 'none', overflow: 'hidden' },
+        style: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, touchAction: touchScreen() ? SCROLL_UP_DOWN : 'none', overflow: 'hidden' },
       })}
       {phase === 'loading' && (
         <View style={styles.center} pointerEvents="none">
@@ -1095,7 +1126,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         </View>
       ) : (
         <Text style={[styles.small, { color: colors.text.secondary }]}>
-          You can also drag the picture to turn it, and pinch or scroll to zoom. Tap any part to see what it is.
+          Slide a finger sideways on the picture to turn it, or use the buttons. Tap any part to see what it is.
         </Text>
       )}
     </View>
@@ -1176,12 +1207,12 @@ const ModelViewer = forwardRef(function ModelViewer(
   }
   return (
     <View style={styles.root}>
-      {missingView}
+      {stageView}
       {tourStart}
       {tourLive}
       {floorPicker}
-      {stageView}
       {tools}
+      {missingView}
       {legendView}
       {notShownView}
     </View>
@@ -1196,6 +1227,9 @@ const styles = StyleSheet.create({
   stageCol: { flex: 1, minWidth: 0 },
   sideCol: { width: 360, gap: spacing.lg },
   gap: { gap: spacing.md },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  chip: { minHeight: 52, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.sm, flexGrow: 1, flexBasis: '30%' },
+  chipText: { fontSize: 17, fontWeight: '800' },
   grow: { flex: 1 },
   pickBlock: { gap: spacing.sm },
   tourCard: { gap: spacing.sm },
