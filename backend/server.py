@@ -44,6 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # any sibling/subpackage import can resolve. (Step 4 regression,
 # fixed: f5cb4eb. CI smoke test enforces this going forward.)
 from lib.server_http import ServerHttpClient
+from lib.client_hangup import guard_hangup
 # ONE LEGAL-DOCUMENT ENGINE. Fifteen schemas, not fifteen designs -- see
 # lib/legal_render/. A type named in CONVERTED_TYPES renders through it;
 # every other type falls through to the branch chain, unchanged.
@@ -1680,7 +1681,7 @@ async def client_request_id_middleware(request: Request, call_next):
     request.state.client_request_id = request_id
     request.state.client_request_id_origin = "client" if supplied else "server"
 
-    response = await call_next(request)
+    response = await guard_hangup(request, lambda: call_next(request))
 
     # Echoed so a device — and a support call — can quote the id it was served
     # under. Needs the expose_headers entry below or the web build cannot read

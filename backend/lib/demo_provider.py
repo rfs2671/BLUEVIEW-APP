@@ -172,6 +172,7 @@ READ_METHODS = frozenset({"GET", "HEAD"})
 # The demo's one project. `lib/demo` owns the value; it is re-read from there
 # rather than re-typed, because a second spelling of an id is a second thing
 # that can drift.
+from lib.client_hangup import guard_hangup  # noqa: E402
 from lib.demo import DEMO_PROJECT_ID  # noqa: E402  (imported with its subject)
 
 
@@ -945,6 +946,10 @@ def make_middleware(*, jwt_secret: Optional[str],
 
     class DemoReadProviderMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request, call_next):
+            return await guard_hangup(
+                request, lambda: self._answer(request, call_next))
+
+        async def _answer(self, request, call_next):
             answer = await evaluate(
                 method=request.method,
                 path=request.url.path,
