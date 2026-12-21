@@ -76,6 +76,12 @@ if __name__ == "__main__":
 '''
 
 
+def _say(msg):
+    """Shown in the pytest warnings summary, so a quiet CI log (-q) still carries it."""
+    import warnings
+    warnings.warn("set_health workers: " + msg, UserWarning, stacklevel=2)
+
+
 def _uvicorn_script():
     """The `uvicorn` console script - the Dockerfile CMD runs this, not `python -m uvicorn` (a different __main__).
     Missing is a FAILURE: a skipped test proves nothing about the layout."""
@@ -128,9 +134,9 @@ class WorkersStartLightUnderUvicorn(unittest.TestCase):
         got = self._serve()
         self.assertEqual(sorted(map(tuple, got["items"])), sorted((f"S-10{i}", f"A-9{i}1") for i in range(6)))
         self.assertTrue(got["probes"])
-        print("uvicorn:", _uvicorn_script(), "python:", sys.version.split()[0], "CI:", os.environ.get("CI"))
+        _say("uvicorn: %s python: %s CI: %s" % (_uvicorn_script(), sys.version.split()[0], os.environ.get("CI")))
         for pr in got["probes"]:
-            print("worker pid=%s __main__ file=%s rss_mb=%s server=%s backend.server=%s lib.plan_set_health=%s" % (
+            _say("worker pid=%s __main__ file=%s rss_mb=%s server=%s backend.server=%s lib.plan_set_health=%s" % (
                 pr["pid"], pr["main"], round(pr["rss"] / 1e6) if pr["rss"] else None, pr["server"],
                 pr["backend_server"], pr["plan_set_health"]))
         for pr in got["probes"]:
