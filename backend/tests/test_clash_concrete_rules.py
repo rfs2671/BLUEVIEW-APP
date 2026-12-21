@@ -146,8 +146,8 @@ class TouchesAsDrawn(unittest.TestCase):
             self.assertEqual(len(pl["items"]), 1, g)
             it = pl["items"][0]
             self.assertEqual(it["status"], C.STATUS_WITHIN)
-            self.assertIn("verify on site", it["note"])
-            self.assertIn("touches the concrete as drawn", it["note"])
+            self.assertIn("Measure before drilling or pouring", it["note"])
+            self.assertIn("Drawn touching the concrete", it["note"])
 
     def test_a_gap_over_one_line_is_not_listed_as_touching(self):
         r, pl = self._item(1.5)
@@ -374,3 +374,91 @@ def C_KIND(k):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoundThreeWording(unittest.TestCase):
+    """Layout, place words, the picture and the not-checked list (round 3)."""
+
+    def _member(self, labels, apts, poly=None):
+        poly = poly or [[100, 100], [112, 100], [112, 190], [100, 190]]
+        return {"frame": {"polygon_a": poly}, "scale_pt_per_in": 1.125, "labels": labels, "apts": apts, "centre_pt": [106, 185]}
+
+    def test_a_corridor_between_the_spot_and_the_nearest_apartment_label_names_no_apartment(self):
+        from lib import plan_clash_concrete as X
+        # a bedroom beside the wall; the nearest "APT # 4I" is printed across a corridor, 120 pt from the bedroom's name
+        sd = X._sides_of(self._member(
+            [{"text": "BEDROOM 117SF", "x": 60.0, "y": 120.0}, {"text": "CORRIDOR 280SF", "x": 60.0, "y": 230.0}],
+            [{"text": "APT # 4I", "x": 60.0, "y": 350.0}]))
+        self.assertEqual([b["apt"] for b in sd["by"]], [None, None])
+        words = X.side_phrase(sd, "wall")
+        self.assertNotIn("4I", words)
+        self.assertIn("Bedroom", words)
+
+    def test_a_living_room_with_its_apartment_printed_in_it_is_named_and_two_labels_are_not_guessed(self):
+        from lib import plan_clash_concrete as X
+        living = {"text": "LIVING KITCHEN", "x": 60.0, "y": 150.0}
+        one = X._sides_of(self._member([living], [{"text": "APT # 4M", "x": 70.0, "y": 170.0}]))
+        self.assertEqual(one["by"][0]["apt"], "4M")
+        two = X._sides_of(self._member([living], [{"text": "APT # 4M", "x": 70.0, "y": 170.0}, {"text": "APT # 4L", "x": 40.0, "y": 150.0}]))
+        self.assertIsNone(two["by"][0]["apt"])
+        bath = X._sides_of(self._member([{"text": "BATHROOM 43SF", "x": 60.0, "y": 150.0}], [{"text": "APT # 4M", "x": 60.0, "y": 160.0}]))
+        self.assertIsNone(bath["by"][0]["apt"])          # a bathroom is never given an apartment from a label
+
+    def test_stair_wall_only_when_the_stair_is_near_and_no_corridor_wall(self):
+        from lib import plan_clash_concrete as X
+        near = X._sides_of(self._member([{"text": "STAIRS 69SF", "x": 150.0, "y": 140.0}, {"text": "CORRIDOR 280SF", "x": 60.0, "y": 150.0}], []))
+        self.assertEqual(near["kind"], "stair wall")
+        far = X._sides_of(self._member([{"text": "STAIRS 69SF", "x": 112 + 15.0 * 13.5, "y": 140.0}, {"text": "CORRIDOR 280SF", "x": 60.0, "y": 150.0}], []))
+        self.assertIsNone(far["kind"])
+        self.assertNotIn("Stairs", X.side_phrase(near, "wall"))
+
+    def test_the_title_names_gas_and_the_count_says_the_floors_that_differ(self):
+        from lib import plan_clash_concrete as X
+        self.assertEqual(X.pipes_title_words(["cold water", "gas", "hot water return"]), "Gas and water pipes")
+        self.assertEqual(X.pipes_title_words(["cold water", "hot water", "sanitary", "vent"]), "Water, drain and vent pipes")
+        base = [{"floor": "1", "_geo": {"n": 2}}] + [{"floor": str(f), "_geo": {"n": 3}} for f in range(2, 8)] + [{"floor": "roof", "_geo": {"n": 5}}]
+        words, extra = X._pipe_count_words(base)
+        self.assertEqual(words, "3 pipes (2 on the 1st floor)")
+        self.assertIn("5 circles", extra)
+
+    def test_the_ground_floor_does_not_name_the_rooms_of_a_building_high_place(self):
+        from lib import plan_clash_concrete as X
+        order = [m["floor"] for m in X._typical_first([{"floor": "roof"}, {"floor": "1"}, {"floor": "3"}, {"floor": "2"}])]
+        self.assertEqual(order, ["2", "3", "1", "roof"])
+
+    def test_first_level_is_at_most_two_short_sentences_and_a_site_item_says_the_one_line(self):
+        pl = OnePlaceOneItem._payload(OnePlaceOneItem())
+        for it in pl["items"]:
+            self.assertLessEqual(len(it["story"]), 2)
+            self.assertTrue(it["detail"])
+            self.assertNotIn("probably fine", (it["note"] + " ".join(it["story"])).lower())
+            self.assertNotIn("sheet", it["place"].lower())
+        from lib import plan_clash_concrete as X
+        self.assertEqual(X.SITE_SENTENCE, "Drawn touching the concrete, less than an inch either way. Measure before drilling or pouring.")
+
+    def test_not_checked_is_plain(self):
+        from lib import plan_clash_concrete as X
+        out = X.plain_not_checked([{"what": "sleeve sheet ROOF FLOOR SLEEVES", "why": "0 architectural plans are titled for floor roof", "level": "ROOF"},
+                                   {"what": "rebar", "why": "reinforcing steel is not read from the drawings"}])
+        text = " ".join(o["what"] + " " + o["why"] for o in out)
+        self.assertNotIn("SLEEVES", text)
+        self.assertNotIn("titled", text)
+        self.assertIn("the roof", text)
+
+    def test_the_picture_tints_the_concrete_outlines_the_member_and_rings_the_pipes(self):
+        from PIL import Image
+        from lib import plan_clash_concrete as X
+        crop = {"box": [0, 0, 100, 100], "member": [[40, 10], [60, 10], [60, 90], [40, 90]], "tint": [[[70, 10], [90, 10], [90, 40], [70, 40]]],
+                "marks": [[50, 50, 2.25]], "runs": []}
+        img = X.draw_crop(Image.new("RGB", (100, 100), "white"), crop, 72)
+        self.assertNotEqual(img.getpixel((80, 25)), (255, 255, 255))      # tinted neighbour
+        self.assertNotEqual(img.getpixel((50, 30)), (255, 255, 255))      # the member
+        self.assertEqual(img.getpixel((5, 95)), (255, 255, 255))          # elsewhere untouched
+        self.assertEqual(X.build_crop({"frame": {}, "a_sheet": {}, "entries": []}), None)
+
+    def test_the_crop_route_carries_the_same_access_rule_as_the_list(self):
+        src = open(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "server.py"), encoding="utf-8").read()
+        i = src.index('"/projects/{project_id}/plan-clash/{item_id}/crop"')
+        head = src[i:i + 400]
+        self.assertIn("require_project_access", head)
+        self.assertIn("get_project_admin_user", head)

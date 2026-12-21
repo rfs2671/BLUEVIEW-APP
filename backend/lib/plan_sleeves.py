@@ -558,7 +558,7 @@ def plan_scales(tracks: Sequence[Tuple[str, List[dict]]], page_ids: Iterable[str
 ROOM_WORDS = {"BATHROOM", "KITCHEN", "LIVING", "BEDROOM", "CORRIDOR", "LOBBY", "CLOSET", "STAIR", "VESTIBULE", "ELEVATOR", "HALL",
               "LAUNDRY", "TRASH", "BIKE", "ELEC", "ELECTRIC", "MECH", "MECHANICAL", "UTILITY", "ENTRY", "FOYER", "DINING", "OFFICE",
               "STORAGE", "SUPER", "GYM", "LOUNGE", "RECREATION", "PANTRY", "TERRACE", "BALCONY", "COURT", "COURTYARD", "METER", "BOILER",
-              "VEST", "FOYER", "WC", "TOILET", "LIBRARY", "STUDIO", "RESIDENTIAL", "COMMUNITY", "PLAYROOM", "FITNESS", "SHAFT", "DUCT"}
+              "VEST", "FOYER", "WC", "KITCHENETTE", "STAIRS", "ELEVATORS", "BICYCLE", "REFUSE", "TOILET", "LIBRARY", "STUDIO", "RESIDENTIAL", "COMMUNITY", "PLAYROOM", "FITNESS", "SHAFT", "DUCT"}
 
 
 def sheet_labels(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any], page_ids: Iterable[str]) -> Dict[str, List[dict]]:

@@ -21,6 +21,7 @@ import ModelViewer from '../../../src/components/ModelViewer';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ClashSpot from '../../../src/components/ClashSpot';
+import ZoomPicture from '../../../src/components/ZoomPicture';
 import ReadingProgress from '../../../src/components/ReadingProgress';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
@@ -31,7 +32,7 @@ import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
 import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
-  clashStatusLabel, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
+  clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
@@ -354,7 +355,27 @@ function LeftOut({ info, colors }) {
 
 // One place two things meet. A flag has an amber bar down its left edge and a pill that says what to do; a
 // within-tolerance line is the same row, quiet.
-function ProblemRow({ item, colors }) {
+// The real plan cut round the place (concrete tinted, member outlined, pipes ringed), served like the drawing questions' pictures;
+// when no page image can be served the sketch drawn from the item's own numbers stands in.
+function PlacePicture({ projectId, item, colors }) {
+  const [img, setImg] = useState({ state: item.hasCrop && projectId ? 'loading' : 'failed', uri: '', width: 0, height: 0 });
+  useEffect(() => {
+    if (!item.hasCrop || !projectId) return undefined;
+    let live = true;
+    planToolsAPI.clashCrop(projectId, item.id)
+      .then((r) => { if (live) setImg({ state: 'ok', uri: r.image, width: r.width, height: r.height }); })
+      .catch(() => { if (live) setImg({ state: 'failed', uri: '', width: 0, height: 0 }); });
+    return () => { live = false; };
+  }, [projectId, item.id, item.hasCrop]);
+  if (img.state === 'failed') return item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null;
+  return (
+    <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height}
+                 label="The plan at this place. The concrete is orange, the member is outlined in red and the pipes are ringed in pink."
+                 bigName="Make the picture bigger" />
+  );
+}
+
+function ProblemRow({ item, colors, projectId }) {
   const [open, setOpen] = useState(false);
   const wash = useWash();
   const flag = item.status !== CLASH_STATUS.withinTolerance;
@@ -365,6 +386,7 @@ function ProblemRow({ item, colors }) {
       <View style={[styles.grow, styles.problemBody]}>
         <Text style={[styles.problemLine, { color: colors.text.primary }]}>{meetsLine(item)}</Text>
         <Text style={[styles.small, { color: colors.text.secondary }]}>{whereWords(item)}</Text>
+        {item.title ? <PlacePicture projectId={projectId} item={item} colors={colors} /> : (item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null)}
         {item.story && item.story.length ? (
           <View style={styles.gap2}>
             {item.story.map((t, k) => (
@@ -372,9 +394,8 @@ function ProblemRow({ item, colors }) {
             ))}
           </View>
         ) : null}
-        {item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null}
         <View style={styles.rowWrap}>
-          <StatusPill tone={flag ? 'warn' : 'info'}>{clashStatusLabel(item.status)}</StatusPill>
+          <StatusPill tone={flag ? 'warn' : 'info'}>{item.title ? placeStatusLabel(item.status) : clashStatusLabel(item.status)}</StatusPill>
           {rows.length ? (
             <PlanButton title={open ? 'Hide detail' : 'More detail'} variant="plain" onPress={() => setOpen((o) => !o)}
                         style={styles.detailsTap} />
@@ -394,7 +415,7 @@ function ProblemRow({ item, colors }) {
   );
 }
 
-function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
+function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectId }) {
   const [shown, setShown] = useState(PAGE);
   useEffect(() => { setShown(PAGE); }, [set]);
   const mine = filterClash(clash.items, { track: set });
@@ -417,7 +438,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
           {g.items.map((i, n) => (
             <View key={i.id}>
               {n > 0 ? <Rule colors={colors} /> : null}
-              <ProblemRow item={i} colors={colors} />
+              <ProblemRow item={i} colors={colors} projectId={projectId} />
             </View>
           ))}
         </View>
@@ -684,7 +705,7 @@ export default function ProjectPlanToolsScreen() {
       <OpenPanel title="Problems to check" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<AlertTriangle size={26} color={colors.state.attention} />}>
         <ProblemsPanel clash={clash} set={activeSet} colors={colors}
-                       onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} />
+                       onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} projectId={projectId} />
       </OpenPanel>
     </View>
   ) : null;
@@ -798,7 +819,7 @@ export default function ProjectPlanToolsScreen() {
               <ResultTile
                 icon={(c) => <AlertTriangle size={26} color={c} />}
                 title="Problems to check"
-                meaning="Places where pipes run through a steel brace or wall."
+                meaning={problemsMeaning(clash)}
                 card={cardP}
                 detail={firstTime ? '' : cardP.detail}
                 note={dateNote(cardP)}

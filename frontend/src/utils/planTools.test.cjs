@@ -583,6 +583,24 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
     'concrete: places read engineer first then check-on-site, with a plain title, a place in words and the per-floor facts behind More detail');
   ok(sp.items[0].story.length === 2 && sp.items[0].spot && sp.items[0].spot.pipes.length === 1 && sp.items[1].spot === null && sp.items[1].story.length === 0,
     'concrete: the plain-words story and the picture of the spot reach the screen; a malformed picture is dropped, not drawn');
+  // ROUND 3: concrete card wording, two counts, the pill, the detail rows and the picture flag; steel wording unchanged
+  const pl3 = M.normalizeClash({ status: 'ready', summary: {}, items: [
+    { id: 'e', a: 'x', b: 'y', status: 'flag', title: 'Gas and water pipes drawn inside a concrete wall', place: 'Stair wall, by Corridor.',
+      story: ['3 pipes (2 on the 1st floor); the sleeve drawing shows no hole here.', 'Ask the engineer and the plumber which drawing is right.'],
+      detail: [{ label: 'Floors', value: 'Floors 1 to 7 and the roof.' }], crop: { page_id: 'p1' } },
+    { id: 'w', a: 'x', b: 'y', status: 'within_tolerance', title: '1 duct opening drawn touching a concrete wall', place: 'Wall, by Bathroom.' }] });
+  const card3 = M.problemsCard({ load: 'ok', clash: pl3, set: null, now: new Date('2026-12-21T00:00:00Z'), finished: true });
+  ok(card3.badge === '1 for an engineer, 1 to check on site' && M.problemsMeaning(pl3) === 'Places where pipes or holes meet concrete.',
+    'concrete card: both counts and the concrete wording');
+  const steel3 = M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 's', a: 'a', b: 'b', status: 'flag' }] });
+  ok(M.problemsMeaning(steel3) === 'Places where pipes run through a steel brace or wall.'
+     && M.problemsCard({ load: 'ok', clash: steel3, set: null, now: new Date(), finished: true }).badge === '1 to check',
+    'steel card wording is unchanged');
+  ok(M.placeStatusLabel('within_tolerance') === 'Check on site' && !/fine/i.test(M.placeStatusLabel('within_tolerance')) && M.placeStatusLabel('flag') === 'Needs an engineer',
+    'concrete pill never says "probably fine"');
+  ok(pl3.items[0].hasCrop === true && pl3.items[1].hasCrop === false && pl3.items[0].story.length === 2
+     && M.itemDetails(pl3.items[0])[0].label === 'Floors',
+    'concrete: the picture flag, two sentences on the first level, the rest behind More detail');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

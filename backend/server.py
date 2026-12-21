@@ -89383,6 +89383,55 @@ async def get_plan_clash(project_id: str, current_user=Depends(get_project_admin
     return await _clash_payload(project_id)
 
 
+_CLASH_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+@api_router.get("/projects/{project_id}/plan-clash/{item_id}/crop",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depends(get_project_admin_user)):
+    """The picture of one concrete clash item: the real architectural plan cut round the place, the concrete tinted, the member
+    outlined and the pipes or holes ringed. Same access rule as the list and the drawing questions' crops (admin and PM/SM only);
+    base64 in JSON like theirs. 404 when the item has no plan to cut (the screen then draws its own sketch)."""
+    from lib import plan_clash_concrete as _X
+    from lib.plan_page import open_page as _open_page
+    pid = str(project_id)
+    payload = await _clash_payload(pid)
+    it = next((i for i in payload.get("items") or [] if str(i.get("id")) == item_id), None)
+    crop = (it or {}).get("crop")
+    if not crop:
+        raise HTTPException(status_code=404, detail="no drawing to show for this item")
+    ck = (pid, item_id, repr(crop["box"]), crop["page_id"])
+    if ck in _CLASH_CROPS:
+        _CLASH_CROPS.move_to_end(ck)
+        return _CLASH_CROPS[ck]
+    tracks, files = await _glyph_pages(pid)
+    page = next((p for _t, ps in tracks for p in ps if str(p.get("_id") or p.get("page_id")) == str(crop["page_id"])), None)
+    if page is None:
+        raise HTTPException(status_code=404, detail="the drawing page is not part of this project's current set")
+    try:
+        path = await _spot_pdf(files, page["file_id"], page.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    dpi = 110
+
+    def _render():
+        pg = _open_page(path, int(page["page_number"]))
+        try:
+            img = pg.render(tuple(crop["box"]), dpi)
+        finally:
+            pg.close()
+        out = _X.draw_crop(img, crop, dpi)
+        import io as _io
+        buf = _io.BytesIO()
+        out.save(buf, format="PNG")
+        return buf.getvalue(), out.size
+    png, (w, h) = await asyncio.to_thread(_render)
+    out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
+           "sheet": crop.get("sheet")}
+    _lru_put(_CLASH_CROPS, ck, out, 64)
+    return out
+
+
 @api_router.get("/projects/{project_id}/plan-clash.xlsx",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_admin_user)):

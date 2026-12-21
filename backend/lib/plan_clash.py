@@ -1596,6 +1596,7 @@ def item_view(it: dict) -> Dict[str, Any]:
         extra["floor"] = it.get("floor")
         from lib import plan_clash_concrete as _X
         extra["spot"] = _X.build_spot(it)
+        extra["crop"] = _X.build_crop(it)
         extra["evidence"] = it.get("evidence")
         extra["story"] = _X.story(it)
         extra["_geo"] = _X._geo_of(it)
@@ -1742,6 +1743,8 @@ def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     h = _headline(out.get("items") or []) if out.get("status") == "ready" else None
     if h:
         out["summary"]["headline"] = h
+        from lib import plan_clash_concrete as _X
+        out["not_checked"] = _X.plain_not_checked(out.get("not_checked") or [])
     return out
 
 

@@ -193,6 +193,8 @@ export function normalizeClash(body) {
       perFloor: Array.isArray(i.per_floor) ? i.per_floor.filter((p) => p && typeof p === 'object').map((p) => ({ floor: String(p.floor || ''), sheet: String(p.sheet || ''), text: String(p.text || '') })) : [],
       lessCertain: Array.isArray(i.less_certain_floors) ? i.less_certain_floors.map(String) : [],
       story: Array.isArray(i.story) ? i.story.map(String).filter(Boolean) : [],
+      detail: Array.isArray(i.detail) ? i.detail.filter((d) => d && typeof d === 'object').map((d) => ({ label: String(d.label || ''), value: String(d.value || '') })) : [],
+      hasCrop: !!(i.crop && typeof i.crop === 'object' && i.crop.page_id),
       spot: i.spot && typeof i.spot === 'object' && Array.isArray(i.spot.wall) ? i.spot : null,
       sizeConfirmed: i.size_confirmed === false ? false : null,
       typical: Array.isArray(i.typical_floors) ? i.typical_floors.map(String) : [],
@@ -246,6 +248,17 @@ export function startPart(prev) {
 }
 
 // ── the words ────────────────────────────────────────────────────────────────
+
+/** The pill on a concrete place (an item that has a title): never "probably fine". */
+export function placeStatusLabel(status) {
+  return status === CLASH_STATUS.withinTolerance ? 'Check on site' : 'Needs an engineer';
+}
+
+/** What the Problems card says it is about: concrete places say so; the steel wording stays as it was. */
+export function problemsMeaning(clash) {
+  const concrete = clash && Array.isArray(clash.items) && clash.items.some((i) => i.title);
+  return concrete ? 'Places where pipes or holes meet concrete.' : 'Places where pipes run through a steel brace or wall.';
+}
 
 export function clashStatusLabel(status) {
   return status === CLASH_STATUS.withinTolerance ? 'Probably fine, check on site' : 'An engineer should look at this one';
@@ -567,6 +580,9 @@ export function meetsLine(item) {
 export function itemDetails(item) {
   const rows = [];
   const i = item || {};
+  if (i.title && i.detail && i.detail.length) {
+    for (const d of i.detail) rows.push({ label: d.label, value: plain(d.value) });
+  }
   if (i.title && i.perFloor && i.perFloor.length) {
     for (const p of i.perFloor) rows.push({ label: `Floor ${p.floor}${p.sheet ? ` (${p.sheet})` : ''}`, value: plain(p.text) });
   }
@@ -1031,6 +1047,12 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const when = shortDate(clash.computedAt, now);
   const note = when ? `Updated ${when}` : '';
   if (mine.length === 0) return { tone: 'none', badge: 'None found', note, canOpen: true, count: 0 };
+  if (mine.every((i) => i.title)) {
+    // CONCRETE: two counts, the ones for an engineer and the ones to measure on site
+    const { withinTolerance } = countClash(mine);
+    const parts = [flags ? `${flags} for an engineer` : '', withinTolerance ? `${withinTolerance} to check on site` : ''].filter(Boolean);
+    return { tone: flags > 0 ? 'warn' : 'none', badge: parts.join(', ') || 'Nothing to check', note, canOpen: true, count: flags };
+  }
   return { tone: flags > 0 ? 'warn' : 'none', badge: toCheckLine(flags), note, canOpen: true, count: flags };
 }
 
