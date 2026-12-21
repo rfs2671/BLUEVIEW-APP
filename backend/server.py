@@ -88270,16 +88270,22 @@ def psq_uncounted(*a, **k):
     return _psq.uncounted_places(*a, **k)
 
 
-def _spot_read_page(path: str, page_number: int, tags: List[str]) -> Dict[str, dict]:
+def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional[dict] = None) -> Dict[str, dict]:
     """A new read of one page: per tag, the symbols that read as it and the
-    places the text layer prints it with no symbol round them."""
+    places the text layer prints it with no symbol round them. `fams`: the
+    schedules' families, which give the sizes a covered tag is proven by (the
+    pass's own proof, lib.plan_covered_tags), so a place the pass counts is
+    never asked."""
     from lib import plan_tag_symbols as pts
+    from lib import plan_openings as _openings
     from lib.plan_page import open_page
     pg = open_page(path, page_number)
     try:
         got = pts.tag_symbols(pg)
         if got.get("why"):
             return {}
+        if fams:
+            got = _openings.with_covered_tags(pg, got, fams, {t: n for n, f in fams.items() for t in f["tags"]})
         miss = pts.unseated_labels(pg, got["symbols"], tags)
         words, _note = pts.word_frame(pg)
         out: Dict[str, dict] = {}
@@ -88339,7 +88345,7 @@ async def _spot_prepare(pid: str) -> dict:
         try:
             page = work[0][1]
             path = await _spot_pdf(files, fid, page.get("file_hash"))
-            live = await asyncio.to_thread(_spot_read_page, path, pno, sorted({str(w[0]["subject"]) for w in work}))
+            live = await asyncio.to_thread(_spot_read_page, path, pno, sorted({str(w[0]["subject"]) for w in work}), ofams)
         except Exception as e:
             logger.warning("spot questions: page %s p%s not read: %r", fid, pno, e)
             live = {}
@@ -88363,7 +88369,7 @@ async def _spot_prepare(pid: str) -> dict:
     for (fid, pno), docs_ in sorted(need.items()):
         try:
             path = await _spot_pdf(files, fid, docs_[0].get("file_hash"))
-            live = await asyncio.to_thread(_spot_read_page, path, pno, sorted({str(d["tag"]) for d in docs_}))
+            live = await asyncio.to_thread(_spot_read_page, path, pno, sorted({str(d["tag"]) for d in docs_}), ofams)
         except Exception as e:
             logger.warning("spot questions: looks of page %s p%s not read: %r", fid, pno, e)
             continue
@@ -88468,8 +88474,11 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                         "groups": len([g for g in live if g.get("status") == psq.READY]),
                         "left": open_n,
                         "places_open": ranked["open_spots"],
-                        "read_by_app": [{"sheet": g.get("sheet_number"), "tag": g.get("tag"),
+                        "read_by_app": [{"group_id": g["_id"], "sheet": g.get("sheet_number"), "tag": g.get("tag"),
                                          "says": psq.read_by_app_sentence(g)} for g in superseded],
+                        # the places the app could not read and nobody has answered yet (asked or not): the number the
+                        # screen may say, and the takeoff lists them
+                        "unread_places": psq.unread_places(live),
                         "not_asked": [{"sheet": g.get("sheet_number"), "tag": g.get("tag"),
                                        "why": g.get("unmatched_reason")} for g in live
                                       if g.get("status") in (psq.UNMATCHED, psq.UNASKABLE)]}}
@@ -88487,7 +88496,7 @@ async def prepare_spot_questions(project_id: str, current_user=Depends(get_proje
 
 @api_router.get("/projects/{project_id}/spot-questions/{group_id}/{spot_id}/crop",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
+async def spot_question_crop(project_id: str, group_id: str, spot_id: str, tight: bool = False,
                              current_user=Depends(get_project_admin_user)):
     """The picture for one question: the exact spot cut from the drawing, the
     printed tag in a yellow box, the tags already counted in green. As base64
@@ -88510,7 +88519,7 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
     def _render():
         pg = open_page(path, int(g["page_number"]))
         try:
-            return psq.render_floor(pg, g) if spot_id == psq.COMPLETE else psq.render_crop(pg, g, spot)
+            return psq.render_floor(pg, g) if spot_id == psq.COMPLETE else psq.render_crop(pg, g, spot, tight=tight)
         finally:
             pg.close()
     png = await asyncio.to_thread(_render)

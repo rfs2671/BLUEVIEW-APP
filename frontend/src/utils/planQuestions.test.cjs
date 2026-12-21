@@ -152,12 +152,22 @@ const exp = M.expandGroup(list, 1);
 ok(exp.length === 6 && exp[1].group_id === 'g3' && exp[3].group_id === 'g5' && exp[4].kind === 'complete_group', '"No, let me look one by one" puts the places in, one each, in place');
 ok(exp.every((x, i) => x.number === i + 1 && x.of === 6), 'the numbers are given again so "Question 3 of 6" stays true');
 ok(M.expandGroup(list, 0) === list, 'expanding a single question changes nothing');
-ok(M.leftWords(list) === '3 questions left. The app read all the other tags by itself.', 'says how many are left and that the app read the rest');
-ok(M.leftWords([{ kind: 'spot', answer: 'yes' }]) === 'No questions left here.' && /^1 question left\./.test(M.leftWords([{ kind: 'spot', answer: null }])), 'one left is singular, none left says so');
-ok(M.leftWords([{ kind: 'wall_confirm', answer: null }, { kind: 'deck_height', answer: null }]) === 'No questions left here.', 'walls and heights are counted on their own');
+ok(M.leftWords(list) === '3 questions left', 'says how many are left, as the one number on the screen');
+ok(M.leftWords([{ kind: 'spot', answer: 'yes' }]) === 'No questions left' && M.leftWords([{ kind: 'spot', answer: null }]) === '1 question left', 'one left is singular, none left says so');
+ok(M.leftWords([{ kind: 'wall_confirm', answer: null }, { kind: 'deck_height', answer: null }]) === 'No questions left', 'walls and heights are counted on their own');
+// ROUND 2: one number, and only what is true
+ok(!/by itself/.test(M.leftWords(list)) && !/read all/i.test(JSON.stringify(M.doneWords({ summary: { unread_places: 3 } }))), 'the screen never says the app read all the other tags');
+ok(M.unreadWords({ unread_places: 4 }) === 'The app could not read 4 tags by itself. The takeoff lists them.' && M.unreadWords({ unread_places: 1 }).includes('1 tag by itself') && M.unreadWords({}) === '' && M.unreadWords(null) === '', 'it says how many tags could not be read, and nothing when none');
+ok(M.doneWords({ summary: { unread_places: 2, not_asked: [] } }).extra.includes('could not read 2 tags'), 'the done screen says the same');
+ok(M.doneWords({ summary: { unread_places: 0, read_by_app: [{ says: 'G2 on the 3rd floor: the app now reads every one itself.' }] } }).extra === 'G2 on the 3rd floor: the app now reads every one itself.', 'the done screen says which tags the app now reads itself, and nothing about tags it could not read when none');
+const sup = M.dropReadByApp([{ kind: 'spot_group', group_id: 'gA', members: [{ group_id: 'gA' }, { group_id: 'gB' }] }, { kind: 'spot_group', group_id: 'gC', members: [{ group_id: 'gC' }] }, { kind: 'complete', group_id: 'gB' }], { read_by_app: [{ group_id: 'gA' }, { group_id: 'gB' }] });
+ok(sup.length === 1 && sup[0].group_id === 'gC', 'a tag the app now reads is never asked (a stale or mixed list cannot ask it)');
+ok(M.dropReadByApp(list, { read_by_app: [] }) === list, 'nothing read by the app, nothing dropped');
 const scrOnce = read('app/projects/[id]/plan-questions.jsx');
 ok(/spotAnswerMany\(projectId, q\.members, value\)/.test(scrOnce) && /isGroupQuestion\(q\) && value === 'no'/.test(scrOnce), 'the screen sends one answer for a group and does not save "look one by one"');
 ok(/if \(isFloorQuestion\(q\)\) return planToolsAPI\.spotCrop/.test(scrOnce), 'the whole-floor picture is never kept from before an answer');
+ok(/loadPic=\{\(m\) => planToolsAPI\.spotCrop\(projectId, m\.group_id, m\.spot_id, q\.kind === 'spot_group'\)/.test(scrOnce) && /\/crop\$\{tight \? '\?tight=true' : ''\}/.test(read('src/utils/api.js')), 'a place in a group is cut close (the tag, the door and its size)');
+ok(/deck \? progressWords\(index, others\.length\) : leftWords\(questions\)/.test(scrOnce) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');
 ok(/!isFloorQuestion\(questions\[to\]\)/.test(scrOnce), 'the whole-floor picture is never fetched ahead of the last answer');
 ok(/spot-questions\/answer-many/.test(read('src/utils/api.js')), 'the group answer call is wired');
 

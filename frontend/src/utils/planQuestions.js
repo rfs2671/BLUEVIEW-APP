@@ -115,13 +115,38 @@ export function expandGroup(questions, index) {
   return out.map((x, i) => (x.number ? { ...x, number: i + 1, of: out.length } : x));
 }
 
-/** How many questions are left among the tag and floor questions (not the walls), and one plain sentence that says the
- * app read everything else itself. */
-export function leftWords(questions) {
-  const open = (Array.isArray(questions) ? questions : []).filter((x) => !isWallQuestion(x) && !isDeckQuestion(x)
+/** How many tag and floor questions (not the walls, not the deck heights) still wait for an answer, counted as the person
+ * sees them: a group of places that look the same is ONE question. */
+export function openCount(questions) {
+  return (Array.isArray(questions) ? questions : []).filter((x) => !isWallQuestion(x) && !isDeckQuestion(x)
     && x.answer !== 'yes' && x.answer !== 'no').length;
-  if (!open) return 'No questions left here.';
-  return `${open} question${open === 1 ? '' : 's'} left. The app read all the other tags by itself.`;
+}
+
+/** The ONE number a person sees at the top: "4 questions left". It is the count of questions still to answer, the one the
+ * screen shows, so it can never disagree with a "Question 1 of 6" beside it (there is no such second number). */
+export function leftWords(questions) {
+  const open = openCount(questions);
+  if (!open) return 'No questions left';
+  return `${open} question${open === 1 ? '' : 's'} left`;
+}
+
+/** What is true about the tags the app could not read, and nothing else: how many places it could not read and that the
+ * takeoff lists them. Said only when the server says there are some (`summary.unread_places`). */
+export function unreadWords(summary) {
+  const n = Number(summary && summary.unread_places) || 0;
+  if (!n) return '';
+  return `The app could not read ${n} tag${n === 1 ? '' : 's'} by itself. The takeoff lists them.`;
+}
+
+/** A tag the app now reads itself is never asked: any question about a tag in `summary.read_by_app` is dropped (the server
+ * does not send one; this keeps a stale list or a mixed fixture from asking about a tag and saying nobody has to count it). */
+export function dropReadByApp(questions, summary) {
+  const done = new Set(((summary && summary.read_by_app) || []).map((r) => r.group_id).filter(Boolean));
+  if (!done.size) return Array.isArray(questions) ? questions : [];
+  return (Array.isArray(questions) ? questions : []).filter((q) => {
+    const ids = q && q.members ? q.members.map((m) => m.group_id) : [q && q.group_id];
+    return !ids.every((g) => done.has(g));
+  });
 }
 
 // ── the wall questions (backend lib/plan_wall_confirm.py): "Do the blue lines cover every wall inside apartment 3M?" ──
@@ -198,8 +223,13 @@ export function doneWords(data) {
     title: 'All done. Thank you.',
     body: 'Your answers are saved with your name and the date. The counts they finish now say '
       + '"confirmed by a person from the drawing".',
-    extra: notAsked ? `${notAsked} count${notAsked === 1 ? '' : 's'} could not be turned into a question here, `
-      + 'so the app leaves it unconfirmed.' : '',
+    // one paragraph each: what could not be turned into a question, what could not be read, then each tag the app now reads
+    extra: [
+      notAsked ? `${notAsked} count${notAsked === 1 ? '' : 's'} could not be turned into a question here, `
+        + 'so the app leaves it unconfirmed.' : '',
+      unreadWords(data && data.summary),
+      ...(((data && data.summary && data.summary.read_by_app) || []).map((r) => r.says).filter(Boolean)),
+    ].filter(Boolean).join('\n\n'),
   };
 }
 

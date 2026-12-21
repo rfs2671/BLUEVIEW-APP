@@ -164,12 +164,13 @@ def _other_forms(name: str, s: Dict[str, Any], tags: List[str]) -> Dict[str, Any
     if tags:
         return {"tags": tags, "form": s.get("form") or "header", "proof": bool(s.get("form")),
                 "qty": s.get("qty") or {}, "numeric": [], "why_not": None,
-                **({"shapes": dict(s.get("shapes") or {})} if s.get("shapes") else {})}
+                **({"shapes": dict(s.get("shapes") or {})} if s.get("shapes") else {}),
+                **({"sizes": dict(s.get("sizes") or {})} if s.get("sizes") else {})}
     if s.get("form"):                                   # read off the sheet's own text
         marks = [m for m in (s.get("marks") or []) if psm.LABEL.match(m) and any(c.isdigit() for c in m)]
         return {"tags": marks, "form": s["form"], "proof": True, "qty": s.get("qty") or {},
                 "numeric": [], "why_not": None if marks else "no mark on the sheet",
-                "shapes": dict(s.get("shapes") or {})}
+                "shapes": dict(s.get("shapes") or {}), "sizes": dict(s.get("sizes") or {})}
     why_no = psm.may_infer(name, s.get("tier"))
     if why_no:
         return {"tags": [], "form": None, "proof": False, "qty": {}, "numeric": [], "why_not": why_no}
@@ -382,6 +383,7 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
 
     marks: Dict[str, Dict[str, List[str]]] = {}
     shapes: Dict[str, Dict[str, str]] = {"door": {}, "window": {}}
+    sizes: Dict[str, Dict[str, Any]] = {"door": {}, "window": {}}
     by_ocr: set = set()
     sheets: Dict[str, str] = {}
     notes: List[str] = []
@@ -418,6 +420,12 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
             notes.append(f"{where}: not read ({type(e).__name__})")
             continue
         votes = pts.shape_votes(syms, read["marks"])
+        try:
+            from lib import plan_covered_tags as pcov
+            sz = pcov.schedule_sizes(boxes, syms, read["marks"])
+        except Exception as e:                      # a size is only ever extra proof
+            log.exception("schedule sizes on %s not read: %r", where, e)
+            sz = {}
         for m in read["marks"]:
             kind = read["kinds"].get(m)
             if kind is None:
@@ -433,6 +441,8 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
             v = votes.get(m) or {}
             if len(v) == 1:
                 shapes[kind][m] = next(iter(v))
+            if m in sz:
+                sizes[kind][m] = list(sz[m])
             sheets.setdefault(kind, p.get("sheet_number") or title)
     out = []
     for kind, by_sheet in marks.items():
@@ -444,6 +454,7 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
                         "form": "panels_ocr" if set(by_sheet) <= by_ocr else "panels_text",
                         "marks": ms, "qty": {},
                         "shapes": {m: shapes[kind][m] for m in ms if m in shapes[kind]},
+                        "sizes": {m: sizes[kind][m] for m in ms if m in sizes[kind]},
                         "read_from": sorted(by_sheet)})
     return out, notes
 
@@ -551,6 +562,43 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
     return health
 
 
+def with_covered_tags(page, got: Dict[str, Any], fams: Dict[str, Dict[str, Any]],
+                      family_of: Dict[str, str]) -> Dict[str, Any]:
+    """`got` with the covered tags of lib.plan_covered_tags proven and added to its symbols (a new dict: the page's cached
+    read is left as it is). A place is tried when the text layer prints a mark of a schedule that gave it a size and NO
+    symbol that would be counted stands there (none at all, a symbol in a shape the schedule does not draw it in, or one
+    that read as a table row). A proven place replaces the uncounted symbol it stood on. Nothing is added otherwise."""
+    sizes = {t: tuple(v) for f in fams.values() for t, v in (f.get("sizes") or {}).items() if t in family_of}
+    if not sizes or got.get("why"):
+        return got
+    try:
+        from lib import plan_covered_tags as pcov
+        from lib import plan_spot_questions as psq
+        from lib import plan_tag_symbols as pts
+        mine = {t: f.get("shapes", {}).get(t) for f in fams.values() for t in f["tags"]}
+        good = [s for s in got["symbols"] if not s.get("table") and not s.get("grid") and s["shape"] == mine.get(s["text"])]
+        places: Dict[str, List[Tuple[float, float]]] = {}
+        for t, ws in pts.printed_places(page, sorted(sizes), tables=True).items():
+            for x, y in ws:
+                if not any(s["text"] == t and s["box"][0] - 3 <= x <= s["box"][2] + 3
+                           and s["box"][1] - 3 <= y <= s["box"][3] + 3 for s in good):
+                    places.setdefault(t, []).append((x, y))
+        if not places:
+            return got
+        proven = pcov.prove(page, good, places, sizes, cover_of=psq.cover_of)
+        if not proven["symbols"]:
+            return got
+        for s in proven["symbols"]:
+            s["shape"] = mine.get(s["text"]) or s["shape"]
+        gone = [s for s in got["symbols"] if any(
+            s["text"] == p["text"] and s["box"][0] - 3 <= p["x"] <= s["box"][2] + 3
+            and s["box"][1] - 3 <= p["y"] <= s["box"][3] + 3 for p in proven["symbols"])]
+        return dict(got, symbols=[s for s in got["symbols"] if not any(s is g for g in gone)] + proven["symbols"])
+    except Exception as e:                          # extra proof only: a failure leaves the place refused, as before
+        log.exception("covered tags not proven: %r", e)
+        return got
+
+
 def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, str], units,
                       unplaced_reason: Optional[str]) -> Dict[str, Any]:
     """floor_records for a plan with no door/window layers: one RESOLVED row
@@ -563,6 +611,7 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
     WHAT THIS DOES NOT PROVE: an opening that has no tag. The row says it
     counts a tag, and the pass records the limit as set health."""
     got = tag_symbols_of(page)
+    got = with_covered_tags(page, got, fams, family_of)
     recs: Dict[str, List[Dict[str, Any]]] = {n: [] for n in fams}
     orphans: List[Dict[str, Any]] = []
     if got["why"]:
@@ -594,6 +643,9 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
             continue
         how = (f"{COUNT_CONFIRMED_NOTE if LAYERLESS_COUNT_CONFIRMED else 'counted, not confirmed; placement not proven'}: counted from its {s['shape']} tag symbol (this PDF draws "
                f"no door/window layers, so the opening itself is not drawn separately)")
+        if s.get("covered"):
+            how = (f"{COUNT_CONFIRMED_NOTE if LAYERLESS_COUNT_CONFIRMED else 'counted, not confirmed; placement not proven'}: "
+                   f"{s['how']}")
         if s.get("ocr"):
             how += (f"; its label is drawn as outlines, not text, and was read by OCR "
                     f"('{s['ocr_read']}', several renderings agreeing); some tags on the sheet may be unread, so this is a minimum")
@@ -601,7 +653,7 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
                           "label_text": t, "symbol_at": (s["x"], s["y"]),
                           "symbol_bbox": tuple(s["box"]), "at_arch": None, "tag": t, "unit": None,
                           "glyph_status": (ptal.RESOLVED if LAYERLESS_COUNT_CONFIRMED else ptal.UNREAD),
-                          "placement": "refused", "count_confirmed": LAYERLESS_COUNT_CONFIRMED, "count_basis": "tag_symbol_ocr" if s.get("ocr") else "tag_symbol",
+                          "placement": "refused", "count_confirmed": LAYERLESS_COUNT_CONFIRMED, "count_basis": "tag_symbol_ocr" if s.get("ocr") else "tag_symbol_covered" if s.get("covered") else "tag_symbol",
                           "how": how, "reason": f"{why}; {how}"})
     # EVERY PRINTED LABEL IS ACCOUNTED FOR, or the count is refused: a tag drawn
     # under a dimension string or half under another symbol is in the text layer
@@ -620,6 +672,28 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
     except Exception as e:                              # never silently count without the check
         log.exception("layerless label cross-check failed: %r", e)
         short = {t: -1 for rs in recs.values() for r_ in rs for t in [r_.get("tag")] if t}
+    # EVERY PRINTED PLACE IS COUNTED OR THE COUNT IS REFUSED: a printed label whose symbol exists but is not counted (it
+    # read as a table row, or in a shape the schedule does not draw the tag in) leaves the total short with nothing
+    # refused. The records are compared with the text layer's own count of the printed places.
+    short_printed: Dict[str, Dict[str, int]] = {}
+    try:
+        printed = pts.printed_places(page, sorted(family_of))
+        have: Dict[str, int] = {}
+        for rs in recs.values():
+            for r_ in rs:
+                have[r_["tag"]] = have.get(r_["tag"], 0) + 1
+        # a clean symbol of the label in ANOTHER shape is the wall type the schedule does not count (a diamond W1):
+        # the label is accounted for, as it always was
+        for s_ in list(got["symbols"]) + ocr["symbols"]:
+            if (not s_.get("table") and not s_.get("grid") and s_["text"] in printed
+                    and mine.get(s_["text"]) and mine.get(s_["text"]) != s_["shape"]):
+                have[s_["text"]] = have.get(s_["text"], 0) + 1
+        for t, ws in printed.items():
+            if t not in short and len(ws) > have.get(t, 0) and short.get(t) != -1:
+                short[t] = len(ws) - have.get(t, 0)
+                short_printed[t] = {"symbols_read": have.get(t, 0), "printed": len(ws)}
+    except Exception as e:                              # never silently count without the check
+        log.exception("printed-places cross-check failed: %r", e)
     refused: List[Dict[str, Any]] = []
     numbers: Dict[str, Dict[str, Any]] = {}
     if short:
@@ -640,6 +714,7 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
         numbers = {t: {"symbols_read": read.get(t, 0),
                        "printed": (read.get(t, 0) + n + tiled.get(t, 0)) if n >= 0 else None}
                    for t, n in short.items()}
+        numbers.update(short_printed)
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
             "tag_symbols": True, "count_refused": refused, "count_numbers": numbers,
             "ocr_read": len(ocr["symbols"]), "ocr_unread": ocr["unread"],

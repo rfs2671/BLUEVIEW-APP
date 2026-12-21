@@ -93,6 +93,26 @@ def _g2(cx, cy):
     return ("G2", cx - 3.2, cy - 4.4, cx + 3.2, cy + 4.3, "btt")
 
 
+class ADimensionStringIsNotATagSymbol(unittest.TestCase):
+    """Round 2: the second look read 8'-8" as a symbol on Baily A-102 and A-103 (a measurement between wall pieces
+    that close round it)."""
+
+    def test_a_dimension_in_a_closed_run_of_wall_is_not_read(self):
+        word = ("8'-8\"", 2361.0 - 3.2, 335.0 - 4.4, 2361.0 + 3.2, 335.0 + 4.3, "btt")
+        got = pts._ring_symbols(_oval(2361.0, 335.0), [word])
+        self.assertEqual(got, [], "a measurement was read as a tag symbol")
+
+    def test_a_tag_in_the_same_outline_still_is(self):
+        got = pts._ring_symbols(_oval(2361.0, 335.0), [_g2(2361.0, 335.0)])
+        self.assertEqual([s["text"] for s in got], ["G2"])
+
+    def test_the_marks(self):
+        for t in ("8'-8\"", "36\"", "2'-0\"4\"", "1'-0\u2033"):
+            self.assertTrue(pts._is_dimension(t), t)
+        for t in ("G2", "S36", "D36", "F1", "W-3", "A1"):
+            self.assertFalse(pts._is_dimension(t), t)
+
+
 class AnOvalTagCrossedByAWallLineIsRead(unittest.TestCase):
     def test_the_oval_is_a_tag_even_when_a_wall_line_ends_on_it(self):
         got = pts._ring_symbols(_oval(2361.0, 335.0), [_g2(2361.0, 335.0)])
@@ -369,6 +389,59 @@ class TheFloorPictureCanBeSeenOnAPhone(unittest.TestCase):
                       if 0 <= x < small.width and 0 <= y < small.height]
             greenish = [p for p in patch_ if p[1] > p[0] + 40 and p[1] > p[2] + 40]
             self.assertGreaterEqual(len(greenish), 40, "a counted place is a hairline on a phone, not a ring")
+
+
+# ── round 2: a place in a group is cut close, and the screen says only what is true ──────────────────────────────
+
+class APlaceInAGroupIsCutCloseAndTheCountsAreTrue(unittest.TestCase):
+    class FakePage:
+        width, height = 2592.0, 1728.0
+
+        def render(self, clip, dpi):
+            from PIL import Image
+            return Image.new("RGB", (int((clip[2] - clip[0]) * dpi / 72), int((clip[3] - clip[1]) * dpi / 72)), (255, 255, 255))
+
+    def test_the_close_crop_is_a_third_the_width_so_the_tag_the_door_and_its_size_are_big_on_a_phone(self):
+        wide = Q.crop_box(2592, 1728, 1300, 800)
+        tight = Q.crop_box(2592, 1728, 1300, 800, tight=True)
+        self.assertGreaterEqual(wide[2] - wide[0], 2.5 * (tight[2] - tight[0]))
+        self.assertLessEqual(tight[2] - tight[0], 100.0)
+        # the door leaf (36 in = 40 pt at 3/16") and the tag fit in it
+        self.assertGreaterEqual(tight[2] - tight[0], 90.0)
+
+    def test_the_close_picture_puts_each_printed_point_on_more_pixels(self):
+        from PIL import Image
+        g = _group(3, tag="G2", places=((2361.0, 335.0),))
+        far = Image.open(io.BytesIO(Q.render_crop(self.FakePage(), g, g["spots"][0], width_px=700))).size
+        near_png = Q.render_crop(self.FakePage(), g, g["spots"][0], width_px=700, tight=True)
+        near = Image.open(io.BytesIO(near_png)).size
+        px_per_pt_far = far[0] / (Q.CROP_W)
+        px_per_pt_near = near[0] / (Q.TIGHT_W)
+        self.assertGreater(px_per_pt_near, 2.5 * px_per_pt_far)
+
+    def test_the_crop_route_takes_a_tight_flag(self):
+        src = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
+        self.assertIn("tight: bool = False", src.split("async def spot_question_crop")[1][:300])
+        self.assertIn("psq.render_crop(pg, g, spot, tight=tight)", src)
+
+    def test_unread_places_counts_only_places_nobody_answered_in_groups_still_asked_or_unaskable(self):
+        a = _group(3, tag="D36")
+        b = dict(_group(4, tag="D36"), status=Q.UNASKABLE)
+        c = dict(_group(5, tag="D36"), status=Q.UNMATCHED)
+        a = Q.answer_spot(a, a["spots"][0]["id"], "yes", user_id="u", name="Roy", role="admin", now=NOW)
+        self.assertEqual(Q.unread_places([a, b, c]), 1 + 2, "answered places, and groups that are not asked, are not counted")
+
+    def test_the_server_summary_carries_the_number_and_the_group_ids_the_screen_needs(self):
+        src = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
+        body = src.split("async def list_spot_questions")[1].split("@api_router.post")[0]
+        self.assertIn('"unread_places": psq.unread_places(live)', body)
+        self.assertIn('"read_by_app": [{"group_id": g["_id"]', body)
+
+    def test_a_group_read_by_the_app_is_not_in_the_questions(self):
+        gs = [_group(3), _group(4)]
+        gone = {gs[0]["_id"], gs[1]["_id"]}
+        ordered, batch = _ordered([g for g in gs if g["_id"] not in gone])
+        self.assertEqual(Q.questions_for(ordered, in_batch=batch), [])
 
 
 if __name__ == "__main__":

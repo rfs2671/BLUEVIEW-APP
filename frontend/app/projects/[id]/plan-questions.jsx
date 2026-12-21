@@ -24,7 +24,7 @@ import {
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
-  isGroupQuestion, expandGroup, leftWords,
+  isGroupQuestion, expandGroup, leftWords, unreadWords, dropReadByApp,
 } from '../../../src/utils/planQuestions';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
@@ -112,21 +112,24 @@ function Notice({ tone, children, style }) {
 
 const WORD = { yes: 'Yes', no: 'No', not_sure: 'Not sure' };
 
-// ASK ONCE: every place of a group question, one picture each with its floor under it. Each picture opens bigger when tapped.
-function GroupPictures({ q, fetchCrop, phone, colors }) {
+// ASK ONCE: every place of a group question, one picture each with its floor under it. A place is cut CLOSE (the tag, the
+// door beside it and the size printed along it, readable on a phone); a tap on a picture opens it large.
+function GroupPictures({ q, loadPic, phone, colors }) {
   const [pics, setPics] = useState({});
   const members = (q && q.members) || [];
   useEffect(() => {
     let live = true;
     setPics({});
     members.forEach((m) => {
-      fetchCrop({ kind: q.kind === 'complete_group' ? 'complete' : 'spot', group_id: m.group_id, spot_id: m.spot_id })
+      loadPic(m)
         .then((r) => { if (live) setPics((p) => ({ ...p, [`${m.group_id}/${m.spot_id}`]: { uri: r.image, w: r.width, h: r.height, state: 'ok' } })); })
         .catch(() => { if (live) setPics((p) => ({ ...p, [`${m.group_id}/${m.spot_id}`]: { uri: '', w: 0, h: 0, state: 'failed' } })); });
     });
     return () => { live = false; };
   }, [q && q.group_id]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
+    <View>
+    <Text style={[styles.groupCap, { color: colors.text.secondary, textAlign: 'left', marginBottom: 6 }]}>Tap a picture to see it bigger.</Text>
     <View style={styles.groupGrid}>
       {members.map((m) => {
         const pic = pics[`${m.group_id}/${m.spot_id}`] || { state: 'loading' };
@@ -139,6 +142,7 @@ function GroupPictures({ q, fetchCrop, phone, colors }) {
             <Text style={[styles.groupCap, { color: colors.text.primary }]}>{m.label || m.floor}</Text>
           </View>);
       })}
+    </View>
     </View>);
 }
 
@@ -205,7 +209,7 @@ export default function PlanQuestionsScreen() {
     await load();
   }, [projectId, load]);
 
-  const questions = (data && data.questions) || [];
+  const questions = dropReadByApp((data && data.questions) || [], data && data.summary);
   const q = questions[index] || null;
   const scrollRef = useRef(null);
   const win = useWindowDimensions();
@@ -461,8 +465,10 @@ export default function PlanQuestionsScreen() {
   const side = wall && isDesktop;       // a wall question on a laptop: the picture beside the question, both on the first screen
   const following = wall && follow && follow.id === q.id && image.state === 'ok';
   // "Question 5 of 72": the walls count among themselves, the other questions among themselves (as before)
-  const heading = wall ? `Question ${Math.max(1, walls.findIndex((x) => x.id === q.id) + 1)} of ${walls.length}` : progressWords(index, others.length);
-  const answeredWords = wall ? wallProgressWords(questions) : (deck ? '' : leftWords(questions));
+  // ONE number for the tag and floor questions: how many are left, as the person sees them (never also "Question 1 of 6")
+  const heading = wall ? `Question ${Math.max(1, walls.findIndex((x) => x.id === q.id) + 1)} of ${walls.length}`
+    : deck ? progressWords(index, others.length) : leftWords(questions);
+  const answeredWords = wall ? wallProgressWords(questions) : (deck ? '' : unreadWords(data.summary));
   const share = wall ? wallProgressShare(questions) : progressShare(others);
   const here = image.key === `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
   const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
@@ -482,7 +488,8 @@ export default function PlanQuestionsScreen() {
   const prevThere = index > 0;
 
   const group = isGroupQuestion(q);
-  const picture = group ? (<GroupPictures q={q} fetchCrop={fetchCrop} phone={phone} colors={colors} />) : (
+  const picture = group ? (<GroupPictures q={q} phone={phone} colors={colors}
+    loadPic={(m) => planToolsAPI.spotCrop(projectId, m.group_id, m.spot_id, q.kind === 'spot_group')} />) : (
     <ZoomPicture ref={zoomRef} maxHeight={picHeight} fitWidth={phone ? fitW : undefined} title={q.question}
       uri={here ? image.uri : ''}
       state={here ? image.state : 'loading'}

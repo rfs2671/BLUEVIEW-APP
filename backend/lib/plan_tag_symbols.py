@@ -31,6 +31,7 @@ returned, never a guess).
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -270,9 +271,11 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
     # an outline drawn as several separate dark pieces (Baily's rounded door
     # tags: two flat sides and two end caps) is a symbol when the pieces join
     # into a ring around a word
+    # a word is spoken for by a symbol that reads as a TAG; a "symbol" round a dimension or a note ('36"X84"84"',
+    # '1.5HR.FRSC36' - a leaf swing and a fire-door callout drawn as one outline) holds words, it does not own them
     covered = {id(wb) for wb in boxes if any(
         s_["box"][0] - 0.5 <= (wb[1] + wb[3]) / 2 <= s_["box"][2] + 0.5 and
-        s_["box"][1] - 0.5 <= (wb[2] + wb[4]) / 2 <= s_["box"][3] + 0.5 for s_ in out)}
+        s_["box"][1] - 0.5 <= (wb[2] + wb[4]) / 2 <= s_["box"][3] + 0.5 for s_ in out if _tag_like(s_["text"]))}
     rings = _ring_symbols(page.drawings, [wb for wb in boxes if id(wb) not in covered])
     out += [r_ for r_ in rings if not r_.get("tight")]
     out += _drop_overlaps([r_ for r_ in rings if r_.get("tight")], out)
@@ -488,12 +491,32 @@ def _ring_of(pieces, near, wb, allw, seen_boxes, *, closed: bool):
             text = _join(inside)
             if not text or len(text) > MAX_TEXT or not any(c.isdigit() for c in text):
                 return None
+            if closed and _is_dimension(text):
+                # THE SECOND LOOK READS TAGS, NOT DIMENSIONS: Baily's 8'-8" (A-102, A-103) sits between wall pieces that
+                # close round it; a string with a foot or inch mark is a measurement whoever drew a box round it
+                return None
             res = {"text": text, "x": (bx[0] + bx[2]) / 2, "y": (bx[1] + bx[3]) / 2,
                    "box": tuple(bx), "shape": shape, "table": False}
             if closed:
                 res["tight"] = True                 # found by the second look: checked against the others
             return res
     return None
+
+
+_DIMENSION_MARK = re.compile("['\"\u2019\u201d\u2032\u2033]")
+
+
+_TAG_LIKE = re.compile(r"^[A-Za-z]{0,3}-?\d{1,3}[A-Za-z]?$")
+
+
+def _tag_like(text: str) -> bool:
+    """A mark as schedules print it: up to three letters, then digits, then at most one letter (S36, D1, W-3, 12A)."""
+    return bool(_TAG_LIKE.match(text or ""))
+
+
+def _is_dimension(text: str) -> bool:
+    """A measurement (8'-8", 36"): it carries a foot or inch mark, which no tag mark does."""
+    return bool(_DIMENSION_MARK.search(text or ""))
 
 
 def _closes(pieces, ks, cells) -> bool:
@@ -591,6 +614,44 @@ def shape_votes(symbols: Sequence[Dict[str, Any]], marks: Sequence[str]) -> Dict
 # ── every printed label is accounted for ─────────────────────────────────────
 
 PAIR_PT = 14.0
+
+
+def _print_hits(boxes, mark: str):
+    """Every word box where the text layer prints `mark`: as one word, or a letter word beside a digit word."""
+    letters = mark.rstrip("0123456789")
+    digits = mark[len(letters):]
+    hits = [w for w in boxes if w[0] == mark]
+    if letters and digits:
+        for a in boxes:
+            if a[0] != letters:
+                continue
+            ax, ay = (a[1] + a[3]) / 2, (a[2] + a[4]) / 2
+            for b in boxes:
+                if b is not a and b[0] == digits and abs((b[1] + b[3]) / 2 - ax) < PAIR_PT \
+                        and abs((b[2] + b[4]) / 2 - ay) < PAIR_PT:
+                    hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
+    return hits
+
+
+def printed_places(page, marks: Sequence[str], *, tables: bool = False) -> Dict[str, List[Tuple[float, float]]]:
+    """mark -> where the text layer prints it OUTSIDE a table row, symbol or no symbol: every printed place, the number a
+    count of the mark must match. `tables` keeps the places the table test calls a row too: a tag under a long dimension
+    line reads as a table row (Baily A-102 S36 at 1206,425), so a proof of a hidden tag must be able to look at them."""
+    boxes, _note = word_frame(page)
+    if not boxes:
+        return {}
+    try:
+        from lib.plan_light_fixtures import _h_rules, in_table_row
+        rules = _h_rules(page.drawings)
+    except Exception:
+        rules, in_table_row = [], None
+    out: Dict[str, List[Tuple[float, float]]] = {}
+    for mark in marks:
+        for w in _print_hits(boxes, mark):
+            if not tables and in_table_row and rules and in_table_row((w[0], w[1], w[2], w[3], w[4], "ltr"), rules):
+                continue
+            out.setdefault(mark, []).append(((w[1] + w[3]) / 2, (w[2] + w[4]) / 2))
+    return out
 
 
 def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str]

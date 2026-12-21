@@ -96,6 +96,9 @@ BATCH_ASK_ONCE = 60
 
 #: the crop is this many drawing points wide and high round the spot
 CROP_W, CROP_H = 270.0, 187.5
+#: the CLOSE crop of one place in a group picture (ask once): the tag, the door beside it and the size printed along it,
+#: in a window small enough to read on a phone two to a row
+TIGHT_W, TIGHT_H = 96.0, 66.0
 
 #: a counted place on the whole-floor picture is ringed at this radius (drawing points)
 FLOOR_RING_PT = 40.0
@@ -572,6 +575,17 @@ def refusal_current(group: Dict[str, Any], items: Sequence[Dict[str, Any]]) -> b
                and str(i.get("detail") or "") == str(group.get("refusal_detail") or "") for i in items)
 
 
+def unread_places(groups: Sequence[Dict[str, Any]]) -> int:
+    """How many printed places the app could not read and nobody has answered: every place of a group that is asked
+    (READY) or that cannot be asked (UNASKABLE) and has no answer. A group whose refusal is gone is not in `groups`.
+    This is the only number the screen may give for "tags the app could not read"."""
+    n = 0
+    for g in groups:
+        if g.get("status") in (READY, UNASKABLE):
+            n += sum(1 for sp in g.get("spots") or [] if sp.get("answer") not in ("yes", "no"))
+    return n
+
+
 def read_by_app_sentence(group: Dict[str, Any], read_n: Optional[int] = None) -> str:
     """What to tell the people whose answers a later reading made unnecessary. Their answers are kept; none is changed."""
     spots = group.get("spots") or []
@@ -928,19 +942,22 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
 
 # ── the crop: the exact spot, the printed tag highlighted ───────────────────
 
-def crop_box(page_w: float, page_h: float, x: float, y: float) -> Tuple[float, float, float, float]:
-    x0 = min(max(0.0, x - CROP_W / 2), max(0.0, page_w - CROP_W))
-    y0 = min(max(0.0, y - CROP_H / 2), max(0.0, page_h - CROP_H))
-    return (x0, y0, min(page_w, x0 + CROP_W), min(page_h, y0 + CROP_H))
+def crop_box(page_w: float, page_h: float, x: float, y: float, *, tight: bool = False
+            ) -> Tuple[float, float, float, float]:
+    cw, ch = (TIGHT_W, TIGHT_H) if tight else (CROP_W, CROP_H)
+    x0 = min(max(0.0, x - cw / 2), max(0.0, page_w - cw))
+    y0 = min(max(0.0, y - ch / 2), max(0.0, page_h - ch))
+    return (x0, y0, min(page_w, x0 + cw), min(page_h, y0 + ch))
 
 
-def render_crop(page: Any, group: Dict[str, Any], spot: Dict[str, Any], *, width_px: int = 900) -> bytes:
+def render_crop(page: Any, group: Dict[str, Any], spot: Dict[str, Any], *, width_px: int = 900,
+                tight: bool = False) -> bytes:
     """A PNG of the spot: `page` is a lib.plan_page.PlanPage. The place asked
     about is a thick yellow box; tags the app already counted in the same view
     are green. Nothing else is drawn on the drawing."""
     from io import BytesIO
     from PIL import ImageDraw
-    clip = crop_box(page.width, page.height, spot["x"], spot["y"])
+    clip = crop_box(page.width, page.height, spot["x"], spot["y"], tight=tight)
     dpi = max(72, int(72 * width_px / (clip[2] - clip[0])))
     img = page.render(clip, dpi)
     k = img.width / (clip[2] - clip[0])
@@ -954,8 +971,9 @@ def render_crop(page: Any, group: Dict[str, Any], spot: Dict[str, Any], *, width
     for s in group.get("read_symbols") or []:
         b = s["box"]
         if clip[0] - 20 <= (b[0] + b[2]) / 2 <= clip[2] + 20 and clip[1] - 20 <= (b[1] + b[3]) / 2 <= clip[3] + 20:
-            rect((b[0] - 3, b[1] - 3, b[2] + 3, b[3] + 3), (22, 163, 74), 4)
-            _chip(d, img, ((b[0] - 3 - clip[0]) * k, (b[1] - 3 - clip[1]) * k, (b[2] + 3 - clip[0]) * k, (b[3] + 3 - clip[1]) * k))
+            rect((b[0] - 3, b[1] - 3, b[2] + 3, b[3] + 3), (22, 163, 74), 3 if tight else 4)
+            if not tight:
+                _chip(d, img, ((b[0] - 3 - clip[0]) * k, (b[1] - 3 - clip[1]) * k, (b[2] + 3 - clip[0]) * k, (b[3] + 3 - clip[1]) * k))
     sx, sy = spot["x"], spot["y"]
     rect((sx - 17, sy - 10, sx + 17, sy + 10), (250, 204, 21), 6)
     rect((sx - 21, sy - 14, sx + 21, sy + 14), (120, 53, 15), 2)
