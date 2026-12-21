@@ -280,9 +280,9 @@ class APieceIsAnApartmentsOnlyIfAFaceLooksOntoItsRoom(unittest.TestCase):
     """3H's elevator shafts: the partition between two unlabelled boxes stands beside 3H's name and its living room, and by
     nearness it was 3H's. A wall is an apartment's only when one of its long faces looks directly onto that apartment's room."""
 
-    def rows(self, looks):
+    def rows(self, looks, lf=10.0):
         rows = [F.oracle(15, [(["2A"], 100, 100), (["2B"], 100, 330)]),
-                F.wall(15, 80, 120, status="unproven", lf=10.0, measured="P1A", w=40)]       # 20 pt from 2A's tag
+                F.wall(15, 80, 120, status="unproven", lf=lf, measured="P1A", w=40)]       # 20 pt from 2A's tag
         rows[0]["payload"]["room_marks"] = [{"name": "LIVING ROOM", "x": 100, "y": 150}, {"name": "BEDROOM #1", "x": 100, "y": 330}]
         rows[1]["payload"]["looks"] = [looks]
         return rows
@@ -290,8 +290,12 @@ class APieceIsAnApartmentsOnlyIfAFaceLooksOntoItsRoom(unittest.TestCase):
     def names(self, looks):
         return sorted(u["name"] for u in wc.questions(self.rows(looks), {})["units"])
 
-    def test_a_piece_between_two_unlabelled_boxes_is_the_cores_however_near_an_apartments_label(self):
-        self.assertEqual(self.names([[], []]), ["core"])
+    def test_a_long_piece_between_two_unlabelled_boxes_is_the_cores_however_near_an_apartments_label(self):
+        self.assertEqual(sorted(u["name"] for u in wc.questions(self.rows([[], []], lf=20.0), {})["units"]), ["core"])
+
+    def test_a_short_thin_piece_with_nothing_labelled_either_side_is_the_nearest_apartments_closet_wall(self):
+        # (a kitchenette back, a closet end: blue in the CORRIDOR's picture they would be a wrong answer to ask about)
+        self.assertEqual(self.names([[], []]), ["2A"])
 
     def test_a_face_that_looks_onto_a_room_of_the_apartment_makes_it_the_apartments(self):
         self.assertEqual(self.names([["LIVING ROOM", 100, 150], []]), ["2A"])

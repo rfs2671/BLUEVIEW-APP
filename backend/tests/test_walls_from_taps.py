@@ -78,6 +78,60 @@ class Concrete(unittest.TestCase):
         self.assertEqual((kept, dropped), ([beside], [on]))
 
 
+class RoundTwo(unittest.TestCase):
+    """Lead review of PR 1134: the stair/elevator concrete was fragmented by the dedupe, a long parking wall painted as
+    strips was never read, an outer wall 10 in thick was asked in an apartment only, and closets were blue in the corridor."""
+    LEGEND = [4.0, 6.0, 8.0, 10.0, 12.0]
+
+    def test_the_whole_body_replaces_the_fragments_the_dedupe_left_of_the_same_band(self):
+        body_wall = Piece("v", 1737, 1750.5, 848.7, 948.6)
+        fragments = [Piece("v", 1737, 1750.5, 856.0, 948.6), Piece("v", 1737, 1750.5, 849.8, 852.6)]
+        leaf = Piece("v", 1732.5, 1737, 858.5, 954.8)          # a finish layer BESIDE the body: another wall, it stays
+        other_axis = Piece("h", 1737, 2014, 948.6, 962.1)
+        got = U.concrete_first(fragments + [leaf, other_axis], [body_wall])
+        self.assertEqual([(p.axis, p.s, p.a, p.b) for p in got],
+                         [("v", 1732.5, 858.5, 954.8), ("h", 1737, 948.6, 962.1), ("v", 1737, 848.7, 948.6)])
+
+    def test_a_long_wall_painted_as_strips_in_one_path_is_read_strip_by_strip_and_the_strips_join(self):
+        strips = [(537.3, 51.8, 803.9, 63.1), (988.9, 51.8, 1931.8, 63.1), (2148.0, 51.8, 2349.6, 63.1)]
+        d = {"colour": (214, 214, 214), "filled": True, "rect": (537.3, 51.8, 2349.6, 63.1),
+             "items": [("re", s_) for s_ in strips]}
+        ds = [d]
+        for i in range(180):
+            mx = 540 + i * 10
+            ds.append({"colour": (0, 0, 0), "filled": False, "rect": (mx, 57, mx + 1, 58), "items": [("l", (mx, 57), (mx + 1, 58))]})
+        bodies = U.concrete_bodies(Page(ds), (0, 0, 3000, 1000))
+        self.assertEqual(sorted(bodies), sorted(strips))
+
+    def test_a_face_onto_open_air_is_the_outside_and_one_onto_a_closet_is_not(self):
+        occ = R.Grid((0, 0, 400, 300))
+        occ.rect((100, 100, 300, 110.5))                    # the facade wall
+        occ.rect((100, 150, 104.5, 190))                    # a closet end 40 pt below it ...
+        occ.rect((100, 190, 160, 194.5))
+        face_only = [[], ["LIVING ROOM", 200, 150]]         # up: nothing printed; down: a room
+        self.assertEqual(U.piece_open_air((100, 100, 300, 110.5), "h", occ, PPI, face_only), [True, False])
+        blocked = [[], []]                                  # a wall stands 8 ft away on the low side
+        occ2 = R.Grid((0, 0, 400, 300))
+        occ2.rect((100, 100, 130, 104.5))
+        occ2.rect((100, 130, 130, 134.5))
+        self.assertEqual(U.piece_open_air((100, 100, 130, 104.5), "h", occ2, PPI, blocked), [True, False])
+
+    def test_an_outer_wall_with_an_open_face_is_in_the_corridors_question_and_the_apartments(self):
+        rows = party_rows()
+        rows[2]["payload"]["open_air"] = [[True, False]]                      # 2A's wall at y 300: its low face is open air
+        us = {u["kind"]: u for u in wc.questions(rows, {})["units"]}
+        self.assertIn(300, [pc["rect"][1] for pc in us["core"]["pieces"]])
+        self.assertIn(300, [pc["rect"][1] for pc in us["apartment"]["pieces"]])
+
+    def test_a_closet_wall_is_the_apartments_and_not_blue_in_the_corridor(self):
+        rows = [F.oracle(15, [(["2A"], 100, 100)]), F.wall(15, 80, 120, status="unproven", lf=4.0, measured="P1A", w=40)]
+        rows[0]["payload"]["room_marks"] = [{"name": "LIVING ROOM", "x": 100, "y": 150}]
+        rows[1]["payload"]["looks"] = [[[], []]]
+        self.assertEqual([u["kind"] for u in wc.questions(rows, {})["units"]], ["apartment"])
+        rows[1]["payload"]["lf"] = 20.0
+        self.assertEqual([u["kind"] for u in wc.questions(rows, {})["units"]], ["core"])
+
+
 class NotWalls(unittest.TestCase):
     def test_a_band_through_a_printed_room_figure_is_no_wall(self):
         rail = Piece("h", 724, 733, 1771, 1933)

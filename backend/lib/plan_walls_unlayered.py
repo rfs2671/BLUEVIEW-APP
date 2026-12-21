@@ -265,15 +265,22 @@ def concrete_bodies(page, bbox: Sequence[float]) -> List[Tuple[float, float, flo
         if not (bbox[0] <= (a + c2) / 2 <= bbox[2] and bbox[1] <= (b + e) / 2 <= bbox[3]):
             continue
         rs = subpath_rects(d)
-        if len(rs) != 1:
+        if not rs:
             continue
-        ra, rb, rc, re_ = rs[0]
-        if (rc - ra) * (re_ - rb) < 0.95 * (c2 - a) * (e - b):
-            continue
-        if min(rc - ra, re_ - rb) < 3.0:                 # a hairline strip is a face, not a body
-            continue
-        if int(((marks[:, 0] >= a) & (marks[:, 0] <= c2) & (marks[:, 1] >= b) & (marks[:, 1] <= e)).sum()) >= CONCRETE_MARKS:
-            out.append((float(a), float(b), float(c2), float(e)))
+        # ONE rectangle, or several (a long wall painted as 2-3 strips in one path, Baily's parking-level walls: the gaps
+        # between the strips are other bodies). Each strip is a body of its own and must hold the stipple itself; a
+        # path of several subpaths whose strips are not rectangles (an L has a bounding box that is mostly air) is not read.
+        for r_ in rs:
+            ra, rb, rc, re_ = r_
+            if min(rc - ra, re_ - rb) < 3.0:                 # a hairline strip is a face, not a body
+                continue
+            if len(rs) == 1 and (rc - ra) * (re_ - rb) < 0.95 * (c2 - a) * (e - b):
+                continue
+            if len(rs) > 1 and len(d["items"]) > 6 * len(rs):
+                continue
+            n_in = int(((marks[:, 0] >= ra) & (marks[:, 0] <= rc) & (marks[:, 1] >= rb) & (marks[:, 1] <= re_)).sum())
+            if n_in >= CONCRETE_MARKS:
+                out.append((float(ra), float(rb), float(rc), float(re_)))
     return out
 
 
@@ -349,6 +356,23 @@ def drop_fixtures(walls: Sequence[Dict[str, Any]], extra: Sequence[Sequence[floa
         if not any(touches(r, q) for r in mine for j, q in allr if j != i) and not any(touches(r, q) for r in mine for q in extra):
             gone.add(i)
     return ([w for i, w in enumerate(walls) if i not in gone], [w for i, w in enumerate(walls) if i in gone])
+
+
+def concrete_first(pieces: Sequence[Any], cwalls: Sequence[Any]) -> List[Any]:
+    """The stippled body IS the wall: every other reading of the same band (a leaf, a fragment between the stipple's own
+    outline strokes, a twin the dedupe kept instead of the whole body) is replaced by the body, once, whole. A piece
+    that only touches the body (a parallel finish layer beside it) is another wall and stays."""
+    out = []
+    for p in pieces:
+        gone = False
+        for c in cwalls:
+            if p.axis == c.axis and min(p.e, c.e) - max(p.s, c.s) >= 0.5 * min(p.t, c.t) \
+                    and min(p.b, c.b) - max(p.a, c.a) > 0:
+                gone = True
+                break
+        if not gone:
+            out.append(p)
+    return out + list(cwalls)
 
 
 def drop_columns(pieces: Sequence[Any], columns: Sequence[Tuple[float, float, float, float]]):
@@ -1193,6 +1217,40 @@ def piece_looks(rect, axis, occ, marks, ppi):
     return out
 
 
+OPEN_AIR_FT = 10.0
+
+
+def piece_open_air(rect, axis, occ, ppi, looks):
+    """[lo, hi]: True for a long face that looks onto NO printed room (see piece_looks) and onto clear space for OPEN_FT feet
+    or off the drawn plan: a facade, a courtyard wall. A closet, a chase or a shaft face meets a wall within a few feet."""
+    x0, y0, x1, y1 = rect
+    horiz = axis == "h"
+    a0, a1 = (x0, x1) if horiz else (y0, y1)
+    faces = ((y0, -1.0), (y1, 1.0)) if horiz else ((x0, -1.0), (x1, 1.0))
+    reach = OPEN_AIR_FT * 12.0 * ppi
+    out = []
+    for (c, sign), lk in zip(faces, looks):
+        if lk:
+            out.append(False)
+            continue
+        clear = 0
+        for f in LOOK_SAMPLES:
+            along = a0 + (a1 - a0) * f
+            d, ok = LOOK_RIM_PT + 5.0, True        # (past the wall's own rim: the raster rounds it out a few points)
+            while d <= reach:
+                px, py = (along, c + sign * d) if horiz else (c + sign * d, along)
+                r, cc = occ.cell(px, py)
+                if not (0 <= r < occ.h and 0 <= cc < occ.w):
+                    break
+                if occ.a[r, cc]:
+                    ok = False
+                    break
+                d += 2.0
+            clear += ok
+        out.append(clear >= 2)
+    return out
+
+
 def in_window(rect: Sequence[float], labels: Sequence[Tuple[float, float, float, str]], ppi: float) -> bool:
     """True when the centre of `rect` is inside a printed window's opening (mark_windows' test)."""
     cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
@@ -1626,6 +1684,8 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                     for ax, a0, a1, c0, c1, t in br]
         # (the rooms above were closed by the base pieces; from here on, the walls that are COUNTED)
         pieces = dedupe_pieces(full, ppi) if EXTENDED else full
+        if CONCRETE and cwalls:
+            pieces = concrete_first(pieces, cwalls)
         if CONCRETE:
             pieces, col_drop = drop_columns(pieces, ccols)
             # (only those standing in the plan: the wall pieces' extent, plus a margin - not the sheet's legend and notes)
@@ -1738,6 +1798,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         for w in walls:
             if not w.get("quads"):
                 w["looks"] = [piece_looks(q, w["axis"], occ, marks, ppi) for q in w["pieces"]]
+                w["open_air"] = [piece_open_air(q, w["axis"], occ, ppi, lk) for q, lk in zip(w["pieces"], w["looks"])]
         drop_legend_swatches(walls, legend.get("words") or [])
         out["oracle"].append({"viewport": v.title, "rooms": meas["rooms"], "apartments": apartment_marks(boxes, bbox),
                               "pt_per_in": round(ppi, 4),

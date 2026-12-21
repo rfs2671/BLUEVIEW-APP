@@ -43,6 +43,9 @@ APARTMENT_REACH_PT = 330.0
 #: a wall at least this thick is an outer wall (Baily's exterior walls are 11" to 13"; the 10" P1D party walls and the
 #: legend's 4"/6"/8" partitions are thinner and belong to the apartments they border)
 OUTER_IN = 10.5
+#: a short thin piece whose faces look onto no printed room, no common room and no open air is a closet or chase wall
+CLOSET_MAX_LF = 12.0
+CLOSET_MAX_IN = 6.5
 
 PROVEN, CONFIRMED, MISSING, NOT_CONFIRMED = "proven", "confirmed", "missing", "not_confirmed"
 REASON = {MISSING: "a person said walls are missing", NOT_CONFIRMED: "not confirmed"}
@@ -206,8 +209,10 @@ def pieces_of(w: Dict[str, Any], page_number: Any = None, file_hash: Any = None)
     rid = str(w.get("_id") or w.get("id") or "")
     quads = p.get("quads") or []                      # a wall drawn off the axes: its four corners (the rect is only its bounding box)
     looks = p.get("looks") or []                      # what each long face looks onto (see plan_walls_unlayered.piece_looks)
+    airs = p.get("open_air") or []                    # which long face looks onto open air (a facade): plan_walls_unlayered.piece_open_air
     return [{**({"quad": [list(map(float, c)) for c in quads[i]]} if i < len(quads) else {}),
              **({"looks": looks[i]} if i < len(looks) and not quads else {}),
+             **({"open_air": airs[i]} if i < len(airs) and not quads else {}),
              "id": f"{rid}#{i}", "row": rid, "i": i, "rect": q, "lf": lf * ln[i] / tot, "axis": axis,
              "thick_in": float(p.get("thick_in") or 0), "status": w.get("status"), "type": wall_type_of(w),
              "file_hash": file_hash if file_hash is not None else w.get("file_hash"),
@@ -333,6 +338,18 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
                 # included. A face that looks onto a printed common room (a corridor, a stair, a lobby, a shaft) puts the
                 # wall in the core's question as well as in the apartment's.
                 onto_core = any(_is_common_label(f) for f in pc["looks"])
+                # A FACE ONTO OPEN AIR IS THE BUILDING'S OUTSIDE: the wall is the outer wall of the core's question too
+                # (and stays in the apartment that owns the room behind it).
+                facade = any(pc.get("open_air") or [])
+                if owners and facade:
+                    onto_core = True
+                if (not owners and not onto_core and not facade and all(len(f) == 0 for f in pc["looks"])
+                        and pc["lf"] <= CLOSET_MAX_LF and pc["thick_in"] <= CLOSET_MAX_IN):
+                    # no room the apartments own, no common room, no open air: a closet, a chase, a kitchenette back. It is
+                    # the apartment whose room stands nearest (within reach); only a wall with no apartment near is the core's.
+                    near_own = sorted((_near_rect(rx, ry, pc["rect"]), n) for rx, ry, n in room_owner)
+                    if near_own and near_own[0][0] <= ROOM_REACH_PT:
+                        owners = [near_own[0][1]]
                 if owners:
                     pc["n_units"] = len(owners) + (1 if onto_core else 0)
                     for n in owners:
@@ -984,4 +1001,5 @@ def note_for(unit: Dict[str, Any], outer_near: bool) -> str:
                 if outer_near else "Grey walls: a name beside one is the apartment that is asked about it")
     return ("Blue = every wall of the corridor, stairs, elevators and the outside, including the ones apartments share. "
             "Outside walls are blue straight through windows and columns: a wall is measured along its face and the "
-            "openings are taken out later. Grey = inside an apartment, asked on its own.")
+            "openings are taken out later. A facade drawn at an angle is the exception: it is shown piece by piece, "
+            "with a gap at each window. Grey = inside an apartment, asked on its own.")
