@@ -698,6 +698,25 @@ class ATypeThatTheLegendCallsExteriorNeverGoesInsideAndConcreteTakesNoTypeByThic
         # a tag of the SAME type as the inferred one changes nothing
         self.assertIsNone(ink.type_from_unattached_tags(w, "framed", 6.0, "P1D", [{"text": "P1D", "x": 250.0, "y": 520.0}], [(250.0, 520.0, 2)], []))
 
+    def test_only_a_tag_drawn_in_the_wall_type_symbol_counts_as_a_wall_tag(self):
+        leg = {"by_tag": {"P1D": [6.0], "W1": [12.0]}}
+        self.assertTrue(ink.is_wall_type_symbol({"text": "P1D", "box": [0, 0, 13, 13]}, leg))
+        self.assertTrue(ink.is_wall_type_symbol({"text": "W-1", "box": [0, 0, 14, 13]}, leg))
+        self.assertFalse(ink.is_wall_type_symbol({"text": "W1", "box": [0, 0, 32, 13]}, leg))        # an elongated hexagon: a window mark
+        self.assertTrue(ink.is_wall_type_symbol({"text": "P1G", "box": [0, 0, 23, 24]}, leg))        # a type the plan tags and the legend does not print
+        self.assertFalse(ink.is_wall_type_symbol({"text": "RM 12", "box": [0, 0, 13, 13]}, leg))     # a room number
+        self.assertFalse(ink.is_wall_type_symbol({"text": "P1D", "box": [0, 0, 80, 80]}, leg))       # a bubble or callout, not the symbol
+
+    def test_a_window_mark_never_blocks_or_attaches(self):
+        mark = {"text": "W2", "x": 250.0, "y": 520.0, "box": [235.0, 514.0, 267.0, 526.0]}
+        leg = {"by_tag": {"W2": [10.0]}}
+        self.assertFalse(ink.is_wall_type_symbol(mark, leg))
+
+    def test_a_tag_stands_beside_only_the_wall_it_is_nearest_to(self):
+        self.assertEqual(ink.walls_a_tag_stands_beside([(27.0, 3), (30.0, 5), (45.0, 7)]), [(27.0, 3), (30.0, 5)])
+        self.assertEqual(ink.walls_a_tag_stands_beside([(10.0, 1), (27.0, 3)]), [(10.0, 1)])      # a nearer wall owns it
+        self.assertEqual(ink.walls_a_tag_stands_beside([(70.0, 1)]), [])
+
     def test_a_tag_naming_a_type_the_legend_does_not_list_still_types_a_concrete_wall(self):
         conc = [rect(GREY, 1000, 300, 1200, 311.25)] + stipple(1000, 300, 1200, 311.25, 60)
         more = [rect(GREY, 1300 + 40 * k, 500, 1313.5 + 40 * k, 527) for k in range(1, 6)]

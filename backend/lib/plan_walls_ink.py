@@ -1105,7 +1105,8 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
     for t in tags:
         i, how = _attach(t, allpoly)
         if i is None:
-            unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1), "why": how})
+            unattached.append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1), "why": how,
+                               "box": [round(v, 1) for v in (t.get("box") or ())]})
             continue
         want = (legend.get("by_tag") or {}).get(t["text"])
         got = rows[i]["thick_in"]
@@ -1185,12 +1186,14 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
     # INFERRED for a wall such a tag of another type stands beside; and when the tag stands beside ONE wall only and the
     # legend row it names is that wall's kind and thickness, it is taken as that wall's own tag, said so.
     from shapely.geometry import Point
-    loose_tags = [u for u in unattached if not str(u.get("why") or "").startswith("the legend gives") and norm_tag_text(u["text"])]
+    loose_tags = [u for u in unattached if not str(u.get("why") or "").startswith("the legend gives") and is_wall_type_symbol(u, legend)]
     tag_walls: Dict[int, List[Tuple[float, int]]] = {}
     for j, u in enumerate(loose_tags):
         pt = Point(u["x"], u["y"])
-        tag_walls[j] = sorted((allpoly[k].distance(pt), k) for k in range(len(rows)) if rows[k]["kind"] != "furring"
-                              and allpoly[k].distance(pt) <= TAG_NEAR_PT)
+        ds = sorted((allpoly[k].distance(pt), k) for k in range(len(rows)) if rows[k]["kind"] != "furring")
+        # a tag stands beside the wall it is NEAREST to (and any other within NEAREST_TIE_PT of that): a tag across a room, with
+        # other walls closer to it, belongs to one of those
+        tag_walls[j] = walls_a_tag_stands_beside(ds)
     near_free: Dict[int, List[int]] = defaultdict(list)
     for j, lst in tag_walls.items():
         for _d, k in lst:
@@ -1526,6 +1529,35 @@ def touching_overlap_ft(walls: Sequence[Dict[str, Any]], ppi: float) -> float:
 
 
 INFERRED_BY = ("legend", "legend thickness", "same line", "other floor", "room rule")
+
+
+#: a tag stands beside the wall it is nearest to, and any other wall no more than this much farther (points)
+NEAREST_TIE_PT = 6.0
+
+
+def walls_a_tag_stands_beside(ds: Sequence[Tuple[float, int]]) -> List[Tuple[float, int]]:
+    """`ds`: (distance, wall) of every wall, nearest first. The walls a tag with no leader stands beside: the nearest, if within
+    TAG_NEAR_PT, and any other within NEAREST_TIE_PT of it."""
+    if not ds or ds[0][0] > TAG_NEAR_PT:
+        return []
+    return [(d, k) for d, k in ds if d <= TAG_NEAR_PT and d <= ds[0][0] + NEAREST_TIE_PT]
+
+
+_WALL_TAG_WORD = re.compile(r"^(?:[WPSC]|CMU|FW)\d{1,2}[A-Z]?$")
+
+
+def is_wall_type_symbol(u: Dict[str, Any], legend: Dict[str, Any]) -> bool:
+    """Only a tag drawn in the legend's WALL TYPE symbol (the square-ish diamond, of a type the legend lists) is a wall tag. A
+    window or door mark (an elongated hexagon, a mark with no diamond), a room number, a grid bubble or a callout is not."""
+    # (the plan may tag a type the legend does not print - P1G, W3 - so the test is the word and the SHAPE, not the legend's list)
+    if not _WALL_TAG_WORD.match(norm_tag_text(u.get("text"))):
+        return False
+    b = u.get("box") or ()
+    if len(b) == 4:
+        w, h = b[2] - b[0], b[3] - b[1]
+        if w <= 0 or h <= 0 or max(w, h) > 40.0 or max(w, h) / min(w, h) > 1.8:
+            return False
+    return True
 
 
 def norm_tag_text(text: str) -> str:
