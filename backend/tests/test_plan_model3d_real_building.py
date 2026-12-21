@@ -218,5 +218,98 @@ class VersionAndReading(unittest.TestCase):
             self.assertNotIn(banned, body)
 
 
+def _L(a, b, w=0.5, colour=(0, 0, 0)):
+    return {"items": [("l", a, b)], "colour": colour, "width": w, "filled": False,
+            "rect": (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))}
+
+
+class NewReadings(unittest.TestCase):
+    PPI = 13.5 / 12.0
+
+    def test_a_leaf_longer_than_its_gap_is_not_a_door(self):
+        from lib import plan_doors as PD
+        walls = [(0, 100, 100, 106), (121.0, 100, 240, 106)]          # a gap of 21 pt = 18.7 in
+        ux, uy = math.cos(math.radians(60)), math.sin(math.radians(60))
+        leaf = []
+        for sg in (1, -1):
+            a = (100 + sg * -0.5 * uy, 103 + sg * 0.5 * ux)
+            b = (a[0] + ux * 40.5, a[1] + uy * 40.5)
+            leaf.append(_L(a, b, 0.43))
+        self.assertEqual(PD.find_doors(leaf, walls, self.PPI)["doors"], [])
+
+    def test_a_door_swung_a_quarter_turn_is_read_only_with_its_arc(self):
+        from lib import plan_doors as PD
+        walls = [(0, 100, 100, 106), (140.5, 100, 240, 106)]
+        leaf = [_L((100.8, 103), (100.8, 143.5), 0.43), _L((99.2, 103), (99.2, 143.5), 0.43)]     # square to the wall
+        self.assertEqual(PD.find_doors(leaf, walls, self.PPI)["doors"], [])                      # no arc: a fixture's lines
+        arc = []
+        for i in range(14):                                                                      # a quarter circle round the hinge
+            a0, a1 = math.radians(i * 90 / 14), math.radians((i + 1) * 90 / 14)
+            arc.append(_L((100 + 40.5 * math.cos(a0), 103 + 40.5 * math.sin(a0)),
+                          (100 + 40.5 * math.cos(a1), 103 + 40.5 * math.sin(a1)), 0.24))
+        r = PD.find_doors(leaf + arc, walls, self.PPI)
+        self.assertEqual(len(r["doors"]), 1)
+        self.assertGreaterEqual(r["doors"][0]["open_deg"], 87.0)
+
+    def test_the_burners_of_a_range_are_not_a_swing(self):
+        from lib import plan_doors as PD
+        walls = [(0, 100, 100, 106), (121.0, 100, 240, 106)]
+        leaf = [_L((100.8, 103), (100.8, 119.0), 0.43), _L((99.2, 103), (99.2, 119.0), 0.43)]
+        ring = [_L((100 + 16 * math.cos(i * 0.45), 103 + 16 * math.sin(i * 0.45)),
+                   (100 + 16 * math.cos(i * 0.45 + 0.45), 103 + 16 * math.sin(i * 0.45 + 0.45)), 0.24) for i in range(4)]
+        self.assertEqual(PD.find_doors(leaf + ring, walls, self.PPI)["doors"], [])
+
+    def test_a_window_is_read_only_where_sash_lines_are_drawn(self):
+        from lib import plan_doors as PD
+        walls = [(0, 100, 100, 106), (167.5, 100, 300, 106)]            # a 60 in gap
+        caps = [_L((100, 100), (100, 106)), _L((167.5, 100), (167.5, 106))]
+        sash = [_L((100, y), (167.5, y), 0.3) for y in (100.2, 101.8, 104.2, 105.8)]
+        self.assertEqual(len(PD.find_doors(caps + sash, walls, self.PPI)["windows"]), 1)
+        self.assertEqual(PD.find_doors(caps, walls, self.PPI)["windows"], [])           # no sash lines: not a window
+
+    def test_a_free_standing_concrete_rectangle_is_a_column_and_a_wall_on_a_wall_is_not(self):
+        from lib import plan_doors as PD
+        body = {"items": [("l", (0, 0), (20, 0))], "colour": (200, 200, 200), "filled": True, "width": None,
+                "rect": (100, 100, 120, 130)}
+        marks = [{"items": [("l", (101 + i, 101 + j), (101.5 + i, 101 + j))], "colour": (0, 0, 0), "filled": False,
+                  "width": 0.2, "rect": (101 + i, 101 + j, 101.5 + i, 101 + j)} for i in range(0, 16, 4) for j in range(0, 24, 6)]
+        free = [("a", [(102, 102, 118, 128)])]
+        self.assertEqual(PD.free_columns(free, [body] + marks, self.PPI), ["a"])
+        touching = free + [("b", [(118, 100, 300, 110)])]
+        self.assertEqual(PD.free_columns(touching, [body] + marks, self.PPI), [])
+        self.assertEqual(PD.free_columns(free, [body], self.PPI), [])                   # no hatch: stays a wall
+
+    def test_apartment_names_come_from_the_printed_boxes_only(self):
+        from lib import plan_doors as PD
+        boxes = [("APT", 100.0, 50.0, 118.0, 58.0, "ltr"), ("#", 120.0, 50.0, 125.0, 58.0, "ltr"),
+                 ("5M,6M,7M", 100.0, 62.0, 140.0, 70.0, "ltr"),
+                 ("APT", 10.0, 300.0, 28.0, 308.0, "ltr"), ("3O", 30.0, 300.0, 40.0, 308.0, "ltr")]    # a table row: no "#"
+        got = PD.apartment_boxes(boxes)
+        self.assertEqual([g["name"] for g in got], ["5M,6M,7M"])
+        self.assertEqual(PD.apartment_boxes([]), [])
+
+    def test_the_model_has_column_window_and_apartment_nodes_and_the_wall_row_is_unchanged(self):
+        extra = [T.wall(6, "FLOOR_2", (300, 300, 320, 330), typ=None, status="untyped")]
+        W, S, K, A = T.rows()
+        row = {"record_type": M.RECORD_DOORS, "track": "filed", "page_id": "p2", "sheet_number": "A-2",
+               "level": "FLOOR_2", "doors": [], "openings": [],
+               "windows": [{"kind": "window", "axis": "h", "c": 109.0, "t": 18.0, "a0": 400.0, "a1": 467.5,
+                            "width_in": 60.0, "sash_lines": 6}],
+               "columns": [str(extra[0]["_id"])],
+               "apartments": [{"name": "2M", "x0": 500.0, "y0": 500.0, "x1": 560.0, "y1": 520.0}]}
+        before = [dict(r, payload=dict(r["payload"])) for r in extra]
+        m = _build(extra, door_rows=[row])
+        kinds = {e["kind"] for e in m["elements"]}
+        self.assertTrue({"column", "apartment label"} <= kinds)
+        js, _b = M.read_glb(m["glb"])
+        self.assertTrue(any(n["extras"]["kind"] == "wall" and n["extras"]["status"] == "window"
+                            and n["extras"].get("read_text", "").startswith("window") for n in M.element_nodes(js)))
+        apt = [n for n in M.element_nodes(js) if n["extras"]["kind"] == "apartment label"][0]
+        self.assertEqual((apt["extras"]["label"], apt["extras"]["level"], apt["extras"]["sheet"]), ("2M", "FLOOR_2", "A-2"))
+        self.assertEqual(extra[0]["status"], before[0]["status"])                          # the stored row is untouched
+        self.assertEqual(extra[0]["payload"], before[0]["payload"])
+        self.assertEqual(sum(1 for e in m["elements"] if e["kind"] == "column"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -39,12 +39,14 @@ LEAF_THICK_IN = (0.1, 2.6)
 #: leaf panel is a little shorter than the door it belongs to
 HINGE_REACH_IN = 16.0
 #: a doorway is a gap this wide (inches); a leaf's gap may be a little wider
-DOOR_GAP_IN = (18.0, 120.0)
+DOOR_GAP_IN = (14.0, 120.0)
 #: a door is drawn open at most this far from closed (degrees), and its leaf is about the width of its gap
 MAX_OPEN_DEG = 85.0
 #: a leaf drawn within this many degrees of its own gap is not a swing: it is the glass of a window or a sash line
 MIN_OPEN_DEG = 15.0
-LEAF_TO_GAP = (0.75, 2.4)
+#: how far (points) a leaf's hinge end may lie off the end of its jamb piece: a door frame draws a small cap past the wall end
+HINGE_TOL_PT = 6.0
+LEAF_TO_GAP = (0.9, 2.4)
 OPENING_GAP_IN = (24.0, 96.0)
 #: a leaf drawn this close to an axis is a wall piece, not a swung leaf (degrees)
 AXIS_SNAP_DEG = 3.0
@@ -71,7 +73,7 @@ def _inside(p, r, tol) -> bool:
 
 # ── leaves ─────────────────────────────────────────────────────────────────
 
-def leaf_pairs(drawings: Sequence[dict], ppi: float, theta: float = 0.0) -> List[Dict[str, Any]]:
+def leaf_pairs(drawings: Sequence[dict], ppi: float, theta: float = 0.0, square: bool = False) -> List[Dict[str, Any]]:
     """The door leaves drawn open: a leaf is two dark parallel lines a leaf's thickness apart, standing at an
     angle to both axes of the frame. A door drawn open a full quarter turn stands square to
     its wall: it cannot be told from the thin line pairs of a fixture or a cabinet, so it is not read here. `theta` turns the frame
@@ -98,7 +100,8 @@ def leaf_pairs(drawings: Sequence[dict], ppi: float, theta: float = 0.0) -> List
                 continue
             a, b = fr(it[1]), fr(it[2])
             ang = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 180.0
-            if min(ang % 90.0, 90.0 - ang % 90.0) < AXIS_SNAP_DEG:
+            on_axis = min(ang % 90.0, 90.0 - ang % 90.0) < AXIS_SNAP_DEG
+            if on_axis != square:           # `square`: only the leaves standing square to their wall (a quarter turn)
                 continue
             lines.append((a, b, ang, ln))
     # neighbours by a coarse grid over the line middles: a leaf's two edges lie within a few points of each other
@@ -234,7 +237,8 @@ def body_rects(drawings: Sequence[dict], max_pt: float, theta: float = 0.0) -> L
         c = d.get("colour")
         if not (d.get("filled") and c and len(c) == 3):
             continue
-        if not bool(_is_tan(np.array([[c]], dtype=np.uint8))[0, 0]):
+        # wall fill (tan) or the dark grey of a fire-rated door frame / jamb block (equal channels, dark)
+        if not (bool(_is_tan(np.array([[c]], dtype=np.uint8))[0, 0]) or (c[0] == c[1] == c[2] and c[0] <= 140)):
             continue
         its = []
         ok = True
@@ -299,7 +303,7 @@ def _partner(rects: Sequence[Sequence[float]], ax: str, sign: int, h_a: float, h
                 continue
             t = w
             c0, c1, a_lo, a_hi = r[0], r[2], r[1], r[3]
-        if not (c0 - 0.6 * t <= h_c <= c1 + 0.6 * t):
+        if abs(h_c - (c0 + c1) / 2) > t / 2 + 3.0:         # the hinge sits ON this wall's line (its jamb face)
             continue
         near = a_lo if sign > 0 else a_hi
         g = (near - h_a) * sign
@@ -381,6 +385,7 @@ def _find_in_frame(drawings, wall_rects, ppi, theta, lines) -> Dict[str, Any]:
     fr, back = _frame_fns(theta)
     walls = _Walls(wall_rects)
     leaves = leaf_pairs(drawings, ppi, theta)
+    square_leaves = leaf_pairs(drawings, ppi, theta, square=True)
     bodies = [r for r in walls.r] + body_rects(drawings, 90.0 * ppi, theta)
     doors: List[Dict[str, Any]] = []
     unplaced: List[Dict[str, Any]] = []
@@ -394,10 +399,10 @@ def _find_in_frame(drawings, wall_rects, ppi, theta, lines) -> Dict[str, Any]:
                     best, bd = r, d
         return best
 
-    for q in leaves:
+    for q, sq in [(q, False) for q in leaves] + [(q, True) for q in square_leaves]:
         A, B = q["a"], q["b"]
         mid = ((A[0] + B[0]) / 2, (A[1] + B[1]) / 2)
-        ja, jb = body_hit(A, 3.2), body_hit(B, 3.2)
+        ja, jb = body_hit(A, HINGE_TOL_PT), body_hit(B, HINGE_TOL_PT)
         # the leaf stands on a jamb at ONE end; the other end swings free in the room
         if (ja is None) == (jb is None):
             if ja is None:
@@ -418,15 +423,44 @@ def _find_in_frame(drawings, wall_rects, ppi, theta, lines) -> Dict[str, Any]:
             k = 0 if ax == "h" else 1
             sign = 1 if lead[k] > 0 else -1       # the closed leaf lies this way along the axis
             dev = math.degrees(math.acos(min(1.0, abs(lead[k]))))
-            if dev > MAX_OPEN_DEG or dev < MIN_OPEN_DEG:
+            if sq:
+                if dev < 87.0 or theta != 0.0:      # a square leaf is square to the wall axis it hangs in
+                    continue
+                arc = _quarter_arc(drawings, hp, free, leaf_len, ppi)
+                if arc is None:
+                    continue
+                sign = 1 if arc[k] > 0 else -1       # the swing is drawn on the closed side
+            elif dev > MAX_OPEN_DEG or dev < MIN_OPEN_DEG:
                 continue
             j_lo, j_hi = (jr[0], jr[2]) if ax == "h" else (jr[1], jr[3])
             h_a = j_hi if sign > 0 else j_lo      # the jamb's face toward the opening
-            got = _partner(bodies, ax, sign, h_a, hp[1 - k], ppi)
+            if sq:
+                # the door is as wide as its leaf; the wall it closes against ends within a frame's width of there
+                got = None
+                for r2 in bodies:
+                    lo2, hi2, c0, c1 = (r2[0], r2[2], r2[1], r2[3]) if ax == "h" else (r2[1], r2[3], r2[0], r2[2])
+                    if not (c0 - 3.0 <= hp[1 - k] <= c1 + 3.0):
+                        continue
+                    e = lo2 if sign > 0 else hi2
+                    if abs(e - (h_a + sign * leaf_len)) <= 0.6 * leaf_len and (e - h_a) * sign > 0.5 * leaf_len:
+                        d2 = abs(e - (h_a + sign * leaf_len))
+                        if got is None or d2 < got[2]:
+                            got = (leaf_len, r2, d2)
+                if got is None:
+                    continue
+                got = got[:2]
+            else:
+                got = _partner(bodies, ax, sign, h_a, hp[1 - k], ppi)
             if got is None:
                 continue
             g, pr = got
             if not (LEAF_TO_GAP[0] <= g / leaf_len <= LEAF_TO_GAP[1]):
+                continue
+            # the leaf's hinge end sits ON the wall line the door is in (its jamb face), not a wall's width off it:
+            # a leaf standing 17 pt from the wall it was matched to belongs to another wall
+            tp = min(pr[2] - pr[0], pr[3] - pr[1])
+            cp = (pr[1] + pr[3]) / 2 if ax == "h" else (pr[0] + pr[2]) / 2
+            if abs(hp[1 - k] - cp) > tp / 2 + 3.0:
                 continue
             score = dev + 0.002 * g
             if best is None or score < best[0]:
@@ -452,7 +486,9 @@ def _find_in_frame(drawings, wall_rects, ppi, theta, lines) -> Dict[str, Any]:
                       "arc": _arc_seen(drawings, back((hx, hy)), g, ppi)})
     doors = _one_per_gap(doors)
     openings = _openings(walls, ppi, drawings, doors, (), lines) if lines is not None else []
-    return {"doors": doors, "openings": openings, "leaves": len(leaves), "leaves_unplaced": unplaced}
+    # a window's jambs are often wall-fill pieces or a concrete pier the wall reader did not keep as a wall
+    windows = _windows(_Walls(bodies), ppi, drawings, doors, lines) if lines is not None else []
+    return {"doors": doors, "openings": openings, "windows": windows, "leaves": len(leaves), "leaves_unplaced": unplaced}
 
 
 def _one_per_gap(doors: List[dict]) -> List[dict]:
@@ -474,38 +510,87 @@ def _one_per_gap(doors: List[dict]) -> List[dict]:
     keep = []
     for d in out:
         r = d["width_in"] / max(d["leaf_in"], 0.1)
-        lo, hi = (1.7, 2.4) if d["leaves"] == 2 else (0.8, 1.3)
+        lo, hi = (1.7, 2.4) if d["leaves"] == 2 else (0.9, 1.3)
         widest = 72.0 if d["leaves"] == 2 else 48.0          # wider than that is a window or a storefront, not this
-        if lo <= r <= hi and d["width_in"] <= widest:
+        # a single leaf is the door; the gap between the jambs is the leaf plus the frames (up to 10 in in all)
+        single_ok = d["leaves"] == 1 and d["leaf_in"] * 0.9 <= d["width_in"] <= d["leaf_in"] + 10.0
+        if (single_ok or lo <= r <= hi and d["leaves"] == 2) and d["width_in"] <= widest:
             keep.append(d)
     return keep
 
 
-def _arc_seen(drawings: Sequence[dict], hinge, radius: float, ppi: float) -> bool:
-    """Is the leaf's swing arc drawn: at least three pieces of thin line whose ends both lie on the
-    circle round the hinge (radius = the opening, within a few inches)."""
-    tol = max(1.6, 2.5 * ppi)
-    n = 0
-    hx, hy = hinge
-    lim = radius + 12.0
+_SEG_CACHE: Dict[str, Any] = {"key": None, "val": None}
+
+
+def _segments(drawings: Sequence[dict]):
+    """Every thin unfilled stroke or curve of the page as arrays (cached for the page last asked about):
+    (x0, y0, x1, y1, width, box long side, length). What a swing arc or a stipple is made of."""
+    key = (id(drawings), len(drawings))
+    if _SEG_CACHE["key"] == key:
+        return _SEG_CACHE["val"]
+    rows = []
     for d in drawings:
-        if d.get("filled") or d.get("width", 1) > 0.5:
+        if d.get("filled"):
+            continue
+        w = d.get("width") or 0.0
+        if w > 0.6:
             continue
         x0, y0, x1, y1 = d["rect"]
-        if x1 < hx - lim or x0 > hx + lim or y1 < hy - lim or y0 > hy + lim:
-            continue
-        if max(x1 - x0, y1 - y0) > 12.0:
-            continue
+        long_side = max(x1 - x0, y1 - y0)
         for it in d["items"]:
-            if it[0] != "l":
-                continue
-            a, b = it[1], it[2]
-            if abs(math.dist(a, hinge) - radius) <= tol and abs(math.dist(b, hinge) - radius) <= tol \
-                    and math.dist(a, b) >= 0.5:
-                n += 1
-        if n >= 3:
-            return True
-    return n >= 3
+            if it[0] in ("l", "c"):
+                a, b = it[1], it[-1]
+                rows.append((a[0], a[1], b[0], b[1], w, long_side, math.dist(a, b)))
+    arr = np.array(rows, dtype=float).reshape(-1, 7)
+    _SEG_CACHE["key"], _SEG_CACHE["val"] = key, arr
+    return arr
+
+
+def _on_circle(arr, hinge, radius: float, tol: float):
+    """Mask of the segments whose two ends both lie on the circle round `hinge`."""
+    hx, hy = hinge
+    d0 = np.hypot(arr[:, 0] - hx, arr[:, 1] - hy)
+    d1 = np.hypot(arr[:, 2] - hx, arr[:, 3] - hy)
+    return (np.abs(d0 - radius) <= tol) & (np.abs(d1 - radius) <= tol)
+
+
+def _arc_seen(drawings: Sequence[dict], hinge, radius: float, ppi: float) -> bool:
+    """Is the leaf's swing arc drawn: at least three pieces of thin line (each short: a dashed arc) whose ends
+    both lie on the circle round the hinge (radius = the opening, within a few inches)."""
+    arr = _segments(drawings)
+    if not len(arr):
+        return False
+    tol = max(1.6, 2.5 * ppi)
+    m = _on_circle(arr, hinge, radius, tol) & (arr[:, 4] <= 0.5) & (arr[:, 5] <= 12.0) & (arr[:, 6] >= 0.5)
+    return int(m.sum()) >= 3
+
+
+def _quarter_arc(drawings: Sequence[dict], hinge, tip, radius: float, ppi: float):
+    """Is a quarter-turn swing drawn: pieces of thin line or curve whose ends lie on the circle round the hinge
+    (radius = the leaf), starting at the leaf's tip and running about a quarter turn to the closed position?
+    Returns the mean direction of the arc from the hinge (which side the door closes to), or None."""
+    arr = _segments(drawings)
+    if not len(arr) or radius < 30.0 * ppi:
+        return None
+    tol = max(1.8, 2.8 * ppi)
+    hx, hy = hinge
+    m = _on_circle(arr, hinge, radius, tol) & (arr[:, 6] >= 2.5)
+    if not m.any():
+        return None
+    a = arr[m]
+    phi = math.atan2(tip[1] - hy, tip[0] - hx)
+    pts = np.concatenate([a[:, 0:2], a[:, 2:4]]) - np.array([hx, hy])
+    ang = np.degrees(np.arctan2(pts[:, 1], pts[:, 0]) - phi)
+    ang = np.abs((ang + 180.0) % 360.0 - 180.0)
+    keep = ang <= 115.0          # past the closed position: another mark on that circle, not this swing
+    ang, pts = ang[keep], pts[keep]
+    # a real swing is a long run of pieces over a leaf's length: the burners of a range and the small circles of
+    # fixtures are short and draw no run over a quarter turn
+    if len({int(round(v / 6.0)) for v in ang}) < 10:
+        return None
+    if not (ang.min() <= 15.0 and 70.0 <= ang.max() <= 110.0 and int(((ang >= 25.0) & (ang <= 65.0)).sum()) >= 2):
+        return None
+    return (float(pts[:, 0].mean()), float(pts[:, 1].mean()))
 
 
 def opening_size_labels(boxes: Sequence[tuple]) -> List[Tuple[float, float, float, float]]:
@@ -714,6 +799,125 @@ def _stroke_along(a, b, ends) -> bool:
     sx, sy = b[0] - a[0], b[1] - a[1]
     sl = math.hypot(sx, sy) or 1.0
     return abs((sx * ux + sy * uy) / sl) > 0.97
+
+
+WINDOW_GAP_IN = (20.0, 150.0)
+
+
+def _windows(walls: _Walls, ppi: float, drawings: Sequence[dict], doors: Sequence[dict],
+             lines: "_Lines") -> List[dict]:
+    """Windows at a gap between two facing wall ends in line: the gap has both ends finished and SASH LINES drawn
+    through it - four or more strokes along the wall, each running over nearly the whole gap - and no wall fill, no
+    door. A gap with no sash line is a doorway or a space nobody read, never a window."""
+    out, seen = [], set()
+    for ji in range(len(walls.r)):
+        for sign in (1, -1):
+            op = _opening_from_end(walls, ji, sign, ppi)
+            if op is None:
+                continue
+            pj = op["partner"]
+            if walls.ax[pj] != op["axis"]:
+                continue
+            t = max(walls.thickness(ji), walls.thickness(pj))
+            rp = walls.r[pj]
+            cp = (rp[1] + rp[3]) / 2 if op["axis"] == "h" else (rp[0] + rp[2]) / 2
+            if abs(cp - op["c"]) > LINE_TOL_T * t:
+                continue
+            gin = (op["a1"] - op["a0"]) / ppi
+            if not (WINDOW_GAP_IN[0] <= gin <= WINDOW_GAP_IN[1]):
+                continue
+            key = (op["axis"], round(op["a0"] / 3), round(op["a1"] / 3), round(op["c"] / 3))
+            if key in seen:
+                continue
+            seen.add(key)
+            if any(d["axis"] == op["axis"] and abs(d["c"] - op["c"]) < 1.5 * t
+                   and abs(d["a0"] - op["a0"]) < 3 and abs(d["a1"] - op["a1"]) < 3 for d in doors):
+                continue
+            c0, c1 = op["c"] - t / 2, op["c"] + t / 2
+            if lines.across(op["axis"], op["a0"], c0, c1) < 0.6 or lines.across(op["axis"], op["a1"], c0, c1) < 0.6:
+                continue
+            mid = ((op["a0"] + op["a1"]) / 2, op["c"]) if op["axis"] == "h" else (op["c"], (op["a0"] + op["a1"]) / 2)
+            if _wall_fill_at(drawings, mid, ppi):
+                continue
+            # the sash lines: distinct strokes along the wall, each over >= 85% of the gap
+            L = lines._of(op["axis"])
+            m = (L[:, 0] >= c0 - 0.8) & (L[:, 0] <= c1 + 0.8)
+            span = op["a1"] - op["a0"]
+            offs = sorted({round(float(y), 1) for y, lo, hi in L[m]
+                           if min(hi, op["a1"]) - max(lo, op["a0"]) >= 0.85 * span})
+            n_lines = 0
+            last = None
+            for y in offs:
+                if last is None or y - last >= 0.6:
+                    n_lines += 1
+                    last = y
+            if n_lines < 4:         # a window draws its frame, sash and sill: four lines or more
+                continue
+            out.append({"kind": "window", "axis": op["axis"], "c": op["c"], "t": t, "a0": op["a0"], "a1": op["a1"],
+                        "width_in": round(gin, 1), "sash_lines": n_lines})
+    return out
+
+
+COLUMN_MAX_IN = 60.0
+
+
+def apartment_boxes(boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
+    """The apartment names a plan prints in boxes, "APT # 2M": from the page's own text layer, an "APT" word with
+    a "#" word beside it and a name word (digits and letters, "2M", or "5M,6M,7M" on a typical plan) beside or just
+    under. [{"name", "x0", "y0", "x1", "y1"}] in page points (the box round those words). A page that prints
+    none gives none: no name is ever guessed."""
+    words = [b for b in boxes if len(b) >= 6 and b[5] == "ltr"]
+    out, seen = [], set()
+    for a in words:
+        if str(a[0]).upper() != "APT":
+            continue
+        hs = [b for b in words if b[0] == "#" and abs(b[2] - a[2]) < 4 and 0 < b[1] - a[1] < 40]
+        if not hs:
+            continue
+        h = min(hs, key=lambda b: b[1])
+        names = [b for b in words if re.fullmatch(r"[0-9]{1,2}[A-Z](,[0-9]{1,2}[A-Z])*", str(b[0]))
+                 and -4 < b[2] - a[2] < 18 and a[1] - 15 < b[1] < h[3] + 60]
+        if not names:
+            continue
+        n = min(names, key=lambda b: (b[2] - a[2]) + abs(b[1] - h[3]) * 0.1)
+        key = (n[0], round(a[1]), round(a[2]))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"name": str(n[0]), "x0": min(a[1], n[1]), "y0": min(a[2], n[2]),
+                    "x1": max(h[3], n[3]), "y1": max(a[4], n[4])})
+    return out
+
+
+def free_columns(wall_pieces: Sequence[Tuple[Any, Sequence[Tuple[float, float, float, float]]]],
+                 drawings: Sequence[dict], ppi: float) -> List[Any]:
+    """The ids of wall rows that are free-standing concrete columns: a row of ONE small rectangle (no side over
+    5 ft) that lies inside a closed concrete body drawn with its stipple (CONCRETE hatch), with no other wall piece
+    touching it. A piece that does not meet all of that stays a wall. [(row id, [rect, ...])] -> [row id, ...]"""
+    bodies = [b for b in _concrete_bodies(drawings) if max(b[2] - b[0], b[3] - b[1]) <= COLUMN_MAX_IN * ppi]
+    if not bodies:
+        return []
+    out = []
+    pieces = [(i, r) for i, rs in wall_pieces for r in rs]
+    for rid, rs in wall_pieces:
+        if len(rs) != 1:
+            continue
+        r = rs[0]
+        if max(r[2] - r[0], r[3] - r[1]) > COLUMN_MAX_IN * ppi:
+            continue
+        cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+        body = next((b for b in bodies if b[0] - 1.0 <= cx <= b[2] + 1.0 and b[1] - 1.0 <= cy <= b[3] + 1.0
+                     and (min(r[2], b[2]) - max(r[0], b[0])) * (min(r[3], b[3]) - max(r[1], b[1]))
+                     >= 0.6 * (r[2] - r[0]) * (r[3] - r[1])), None)
+        if body is None:
+            continue
+        # free of other walls: nothing else touches the body's outline
+        grown = (body[0] - 1.5, body[1] - 1.5, body[2] + 1.5, body[3] + 1.5)
+        if any(i != rid and q[0] < grown[2] and q[2] > grown[0] and q[1] < grown[3] and q[3] > grown[1]
+               for i, q in pieces):
+            continue
+        out.append(rid)
+    return out
 
 
 def _wall_fill_at(drawings: Sequence[dict], p, ppi: float) -> bool:

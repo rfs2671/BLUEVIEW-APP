@@ -106,6 +106,8 @@ COLOURS: Dict[str, Tuple[float, float, float, float]] = {
     "window": (0.55, 0.75, 0.95, 0.55),
     "door": (0.55, 0.34, 0.14, 1.0),
     "opening": (0.30, 0.78, 0.45, 0.55),
+    "column": (0.62, 0.62, 0.66, 1.0),
+    "apartment": (0.30, 0.45, 0.80, 0.35),
 }
 #: A wall is coloured by its type, one plain hue per type (walls are grey,
 #: untyped walls a lighter grey); the node keeps the type as text.
@@ -121,7 +123,8 @@ PLAIN = {"wall": "wall", "shear_wall": "shear wall", "braced_frame": "braced fra
          "bearing_wall": "bearing wall", "post": "structural post", "beam": "beam", "header": "header",
          "joist_bay": "joist bay", "hold_down": "hold-down zone", "stack": "plumbing stack",
          "area": "area label", "stack_tag": "stack tag", "stair": "stair",
-         "stair_treads": "stair treads", "door": "door", "opening": "opening"}
+         "stair_treads": "stair treads", "door": "door", "opening": "opening",
+         "column": "column", "apartment": "apartment label"}
 
 
 def plain(kind: str) -> str:
@@ -784,6 +787,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # drawn in its own material and says so. A window band keeps "window". A wall drawn off the axes is drawn as
     # its own rotated shape (never the box round it). Nothing here is a quantity: no takeoff reads this file.
     walls = [r for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall"]
+    # wall rows the door step read as free-standing concrete columns: the stored row is a wall and stays one; only
+    # the model's node says "column"
+    col_ids = {str(i) for r in door_rows if r.get("record_type") == RECORD_DOORS for i in (r.get("columns") or [])}
     structure = [r for r in structure_rows if r.get("record_type") == "structure"]
     stacks = [r for r in stack_rows if r.get("record_type") == "stack"]
     areas = [r for r in area_rows if r.get("record_type") == "area"]
@@ -912,12 +918,16 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             hs = f"printed wall height {printed_h_in:g} in ({', '.join(wall_h.get('sheets') or [])})"
         else:
             z0, z1, hs = li["bottom"], li["top"], ltl
-        wall_el = {"row": w, "kind": "wall", "shapes": shapes, "z0": z0, "z1": z1,
+        is_col = str(w.get("_id")) in col_ids
+        wall_el = {"row": w, "kind": "column" if is_col else "wall", "shapes": shapes, "z0": z0, "z1": z1,
                    "level": level, "sheet": _sheet_of(w), "status": w.get("status"),
                    "height_status": hs, "wall_type": p.get("wall_type"),
-                   "label": f"{p.get('wall_type') or 'untyped'} wall", "ppf": ppf}
+                   "label": "column" if is_col else f"{p.get('wall_type') or 'untyped'} wall", "ppf": ppf}
         note = WALL_STATUS_NOTE.get(w.get("status"))
         extra = {"read_text": note} if note else {}
+        if is_col:
+            extra["read_text"] = ("free-standing concrete column: a closed rectangle drawn with concrete hatch, "
+                                  "standing clear of other walls")
         if p.get("quads"):
             extra["shape"] = "drawn off the axes: its own rotated shape"
         if extra:
@@ -1829,8 +1839,14 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
         try:
             op = open_page(pg)
             try:
-                labels = PD.opening_size_labels(op.directed_word_boxes)
-                got = PD.find_doors(op.drawings, rects, ppi, labels, PD.skew_frames(quads))
+                boxes = op.directed_word_boxes
+                labels = PD.opening_size_labels(boxes)
+                drawings = op.drawings
+                got = PD.find_doors(drawings, rects, ppi, labels, PD.skew_frames(quads))
+                pieces = [(str(w.get("_id")), [tuple(pc) for pc in (w["payload"].get("pieces") or [w["payload"].get("rect")]) if pc])
+                          for w in wrs if not w["payload"].get("quads")]
+                got["columns"] = PD.free_columns(pieces, drawings, ppi)
+                got["apartments"] = PD.apartment_boxes(boxes)
             finally:
                 op.close()
         except Exception as e:      # a page that cannot be read says so; it never sinks the pass
@@ -1839,7 +1855,8 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
             out.append(base)
             continue
         base.update(pt_per_ft=ppf, doors=_clean(got["doors"]), openings=_clean(got["openings"]),
-                    leaf_panels=got["leaves"])
+                    windows=_clean(got.get("windows") or []), columns=list(got.get("columns") or []),
+                    apartments=_clean(got.get("apartments") or []), leaf_panels=got["leaves"])
         out.append(base)
     return out
 
@@ -1853,7 +1870,8 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
     it, otherwise one nominal height, said to be not confirmed."""
     from lib import plan_doors as PD
     for row in door_rows:
-        if row.get("record_type") != RECORD_DOORS or not (row.get("doors") or row.get("openings")):
+        if row.get("record_type") != RECORD_DOORS or not (row.get("doors") or row.get("openings") or row.get("windows")
+                                                          or row.get("apartments")):
             continue
         got = place(row, "door")
         if not got:
@@ -1864,6 +1882,27 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
             wall_top = li["bottom"] + printed_h_in / 12.0
         else:
             wall_top = li["top"]
+        # apartment names printed in boxes (not where the area rows already label the same name on this level)
+        have = {str(e.get("tag")) for e in elements if e["kind"] == "area" and e.get("level") == level}
+        for n, a in enumerate(row.get("apartments") or []):
+            if a["name"] in have:
+                continue
+            x0, y0, x1, y1 = (a["x0"] - dx, a["y0"] - dy, a["x1"] - dx, a["y1"] - dy)
+            elements.append({"row": row, "kind": "apartment", "shapes": [("flat", [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])],
+                             "z0": li["bottom"], "z1": None, "level": level, "sheet": sheet, "ppf": ppf, "derived": True,
+                             "status": "printed", "rid": f"apt:{row.get('page_id')}:{n}", "label": a["name"],
+                             "height_status": "the printed box's position at the floor line",
+                             "extra": {"read_text": "apartment name as printed in its box on the plan"}})
+        for n, d in enumerate(row.get("windows") or []):
+            a0, a1, c, t = float(d["a0"]), float(d["a1"]), float(d["c"]), float(d["t"])
+            ax = d["axis"]
+            xa, ya, xb, yb = ((a0, c - t / 2, a1, c + t / 2) if ax == "h" else (c - t / 2, a0, c + t / 2, a1))
+            elements.append({"row": row, "kind": "wall", "shapes": [("rect", xa - dx, ya - dy, xb - dx, yb - dy)],
+                             "z0": li["bottom"], "z1": wall_top, "level": level, "sheet": sheet, "ppf": ppf,
+                             "derived": True, "status": "window", "wall_type": None, "rid": f"win:{row.get('page_id')}:{n}",
+                             "height_status": ltl, "label": "window",
+                             "extra": {"width_in": round(float(d.get("width_in") or 0), 1), "above_opening": False,
+                                       "read_text": "window read where sash lines are drawn across a gap in the wall - display only"}})
         for kind, items in (("door", row.get("doors") or []), ("opening", row.get("openings") or [])):
             for n, d in enumerate(items):
                 th = float(d.get("frame_deg") or 0.0)
