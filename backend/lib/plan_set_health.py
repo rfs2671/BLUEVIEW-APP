@@ -60,6 +60,7 @@ EF-1 and EF-2.
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -160,6 +161,18 @@ def bubble_references(words: Iterable[Tuple], drawings: Iterable[dict]) -> Set[s
     return out
 
 
+logger = logging.getLogger(__name__)
+
+
+def _make_pool(workers: int):
+    """The worker pool: spawn (never fork - the parent is a multi-threaded server holding libpdfium and a few GB),
+    each worker started fresh with only this module's imports (lib.plan_page, pdfplumber, pypdfium2)."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    return ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
+                               max_tasks_per_child=16)
+
+
 def _page_bubble_refs(path: str, page_number: int, cached_words=None, cache_dir=None):
     """ONE PAGE'S CALLOUT-BUBBLE SHEET STEMS, read in a worker process: exactly what the serial loop of
     `missing_references` does for a page it opened itself (PlanPage -> directed_words, drawings ->
@@ -219,14 +232,14 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
     to a worker."""
     workers = _worker_count(len(pages))
     if workers < 2 or len(pages) < _MIN_PAGES_FOR_WORKERS:
+        logger.info("set_health bubble read: serial (workers=%d, pages=%d: %s)", workers, len(pages),
+                    "SET_HEALTH_WORKERS or the core count allows fewer than 2" if workers < 2 else "too few pages")
         return None
-    import multiprocessing
-    from concurrent.futures import ProcessPoolExecutor
     from lib import plan_page as _pp
     try:
-        pool = ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
-                                   max_tasks_per_child=16)
-    except Exception:
+        pool = _make_pool(workers)
+    except Exception as e:
+        logger.warning("set_health bubble read: serial (the worker pool could not start: %r)", e)
         return None
     futures: List[Any] = []
     keys: List[Any] = []
@@ -248,6 +261,7 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
                     except Exception:
                         pass
             if not isinstance(path, str) or number is None:
+                logger.info("set_health bubble read: serial (the page objects are not PlanPages)")
                 return None                     # not a PlanPage: only the serial loop knows how to read it
             number = int(number)
             key = _pp._words_key(path, number)
@@ -262,8 +276,10 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
             if fresh is not None:
                 _pp._WORDS.put(key, fresh)     # the cache the serial loop would have filled
             out.append(stems)
+        logger.info("set_health bubble read: %d worker processes, %d pages", workers, len(pages))
         return out
-    except Exception:
+    except Exception as e:
+        logger.warning("set_health bubble read: serial after a worker failure (%r); every page is re-read", e)
         return None                             # a worker died, or spawn failed: the serial loop reads them all
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
