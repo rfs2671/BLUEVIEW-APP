@@ -29,7 +29,8 @@ export const READ_MS = 2500;          // with motion reduced, a stair is shown t
 
 // The parts a floor caption names, in the order they are named; at most this many are said.
 const CAPTION_KINDS = [
-  ['wall', 'wall'], ['structural post', 'post'], ['post', 'post'], ['stair', 'stair'], ['shear wall', 'shear wall'],
+  ['wall', 'wall'], ['door', 'door'], ['window', 'window'], ['opening', 'opening'],
+  ['structural post', 'post'], ['post', 'post'], ['stair', 'stair'], ['shear wall', 'shear wall'],
   ['braced frame', 'steel brace'], ['bearing wall', 'load-bearing wall'], ['plumbing stack', 'pipe run'],
   ['beam', 'beam'], ['header', 'header'],
 ];
@@ -41,7 +42,7 @@ function plural(noun, n) {
   return `${noun}s`;
 }
 
-/** "14 walls". `post` and `structural post` are one thing in words. */
+/** "14 walls". `post` and `structural post` are one thing in words. A door is only ever counted from parts whose kind is "door". */
 export function countPhrase(noun, n) {
   return `${n} ${plural(noun, n)}`;
 }

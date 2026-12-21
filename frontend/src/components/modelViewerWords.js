@@ -6,6 +6,7 @@
  * ("shear wall", "structural post", "hold-down zone", "FLOOR_3"). Here those
  * become the words a person who has never opened a drawing would use.
  */
+import { LIGHTER_WALLS_LEGEND } from './modelViewerLook';
 
 function ordinal(n) {
   const k = n % 100;
@@ -35,6 +36,10 @@ export const STAIR_LABEL = 'Stairs (as the drawings show them)';
 // them. `key` is the model's own plain name for the kind (lower case).
 const LEGEND = [
   { key: 'wall', label: 'Walls' },
+  { key: 'lighter wall', label: LIGHTER_WALLS_LEGEND },
+  { key: 'window', label: 'Windows' },
+  { key: 'door', label: 'Doors' },
+  { key: 'opening', label: 'Openings in walls (no door drawn)' },
   { key: 'shear wall', label: 'Shear walls (extra-strong walls)' },
   { key: 'braced frame', label: 'Steel braces' },
   { key: 'bearing wall', label: 'Walls that hold up the floors above' },
@@ -47,7 +52,6 @@ const LEGEND = [
   { key: 'plumbing stack', label: 'Pipes going up through floors' },
   { key: 'stair', label: STAIR_LABEL },
   { key: 'stair treads', label: STAIR_LABEL },
-  { key: 'area label', label: 'Where a room\'s area is printed' },
 ];
 
 function legendKey(kind) {
@@ -74,7 +78,8 @@ export function legendRows(found) {
   }
   // A kind this list does not know is shown in its own words, never hidden.
   for (const [kind, color] of found) {
-    if (seen.has(kind) || !legendKey(kind)) continue;
+    // A printed-area label is not painted (it is a label's box, not a room): its words are on the picture, so no colour row.
+    if (seen.has(kind) || !legendKey(kind) || legendKey(kind) === 'area label') continue;
     const t = legendKey(kind);
     rows.push({ label: t.charAt(0).toUpperCase() + t.slice(1), color, kinds: [kind] });
   }
@@ -86,6 +91,7 @@ const NOUNS = [
   [/structural posts?|posts?/, 'post'], [/beams?/, 'beam'], [/headers?/, 'header'],
   [/joist bays?/, 'floor-framing area'], [/hold-down zones?/, 'anchor spot'],
   [/plumbing stacks?/, 'pipe run'], [/stairs?/, 'stair'], [/area labels?/, 'room label'], [/stack tags?/, 'pipe tag'],
+  [/doors?/, 'door'], [/windows?/, 'window'], [/openings?/, 'opening'],
   [/walls?/, 'wall'],
 ];
 
@@ -185,10 +191,11 @@ export function whatIsHere(kinds) {
   const have = new Set([...(kinds || [])].map((k) => legendKey(k)));
   const parts = [];
   if (have.has('stair') || have.has('stair treads')) parts.push('the stairs');
-  if (have.has('area label')) parts.push("the places where the plans print a room's area");
-  if (have.has('wall') || have.has('shear wall') || have.has('bearing wall') || have.has('braced frame')) parts.push('walls');
+  if (have.has('wall') || have.has('lighter wall') || have.has('shear wall') || have.has('bearing wall') || have.has('braced frame')) parts.push('walls');
+  if (have.has('window') || have.has('door') || have.has('opening')) parts.push([have.has('door') ? 'doors' : '', have.has('window') ? 'windows' : '', have.has('opening') ? 'openings' : ''].filter(Boolean).join(' and '));
   if (have.has('structural post') || have.has('post') || have.has('beam') || have.has('header')) parts.push('posts and beams');
   if (have.has('plumbing stack')) parts.push('pipes');
+  if (have.has('area label')) parts.push('the room names the plans print');
   if (!parts.length) return '';
   const said = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
   return `What you can see: ${said}.`;
@@ -238,4 +245,47 @@ export function legendNote(label, count, level) {
   const name = String(label).replace(/\s*\(.*\)\s*$/, '');
   const where = level == null ? 'in the whole building' : `on the ${floorName(level).toLowerCase() === 'roof' ? 'roof' : floorName(level).replace(/^./, (c) => c.toLowerCase())}`;
   return count > 0 ? `${name}: ${count} ${where}.` : `${name}: none ${where}.`;
+}
+
+// ── a tap on a part: what it is, where, and which drawing it is on ───────────────────────────────────────────────────
+function sheetSaid(sheet) {
+  const t = String(sheet == null ? '' : sheet).trim();
+  return t ? `Drawing ${t}.` : '';
+}
+const cap1 = (t) => String(t).replace(/^./, (c) => c.toUpperCase());
+
+/**
+ * What a tap on a part says, in plain words, from the part's own extras. Never a door unless the part's kind is "door".
+ * `name` is the generic name for kinds that have no sentence of their own (the app's plainPart name); `inches` turns
+ * 36 into "3 ft" (the app's length words). Every sentence names the floor and the drawing when the model carries them.
+ *   "Door, 3 ft wide, 2nd floor. The open door is shown the way the drawing draws it. Drawing A-102.00."
+ */
+export function tapSentence(ex, name, inches) {
+  const x = ex && typeof ex === 'object' ? ex : {};
+  const kind = legendKey(x.kind || x.class);
+  const status = legendKey(x.status);
+  const where = x.level ? `, ${floorName(x.level)}` : '';
+  const note = x.typical_note ? ` ${cap1(String(x.typical_note).trim().replace(/\.$/, ''))}.` : '';
+  const sheet = sheetSaid(x.sheet);
+  const tail = `${note}${sheet ? ` ${sheet}` : ''}`;
+  const wide = (w) => {
+    const n = Number(w);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const t = typeof inches === 'function' ? inches(n) : `${n} in`;
+    return t ? `, ${t} wide` : '';
+  };
+  const unconfirmed = x.height_confirmed === false ? ' Its height is not confirmed.' : '';
+  if (kind === 'door') {
+    const swing = x.swing === 'drawn' ? ' The open door is shown the way the drawing draws it.' : '';
+    return `Door${wide(x.width_in)}${where}.${swing}${unconfirmed}${tail}`;
+  }
+  if (kind === 'window' || (kind === 'wall' && status === 'window')) return `Window${wide(x.width_in)}${where}.${unconfirmed}${tail}`;
+  if (kind === 'opening') return `Opening in a wall${wide(x.width_in)}${where}. No door is drawn here.${tail}`;
+  if (kind === 'wall') {
+    if (status === 'unproven') return `Wall${where}. Lighter wall: read from the drawing, length not confirmed.${unconfirmed}${tail}`;
+    const type = x.wall_type || (status === 'typed' && x.tag) || '';
+    const lead = type ? `Wall of type ${type}${where}.` : `Wall${where}. Its type is not stated.`;
+    return `${lead}${unconfirmed}${tail}`;
+  }
+  return `${tappedLine(name || 'Part of the building', x.level, '')}.${tail}`;
 }
