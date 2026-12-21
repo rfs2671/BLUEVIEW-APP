@@ -350,5 +350,109 @@ class TypicalPlanOnEveryNamedFloor(unittest.TestCase):
         self.assertFalse([e for e in m["elements"] if e["level"] == "FLOOR_3" and e["sheet"] == "A-2"])
 
 
+class SymbolWindowsAndArcDoors(unittest.TestCase):
+    PPI = 13.5 / 12.0
+
+    def _frame(self, a0, a1, y0=100.0, y1=114.0):
+        caps = [_L((a0, y0), (a0, y1)), _L((a1, y0), (a1, y1))]
+        sash = [_L((a0, y), (a1, y), 0.3) for y in (y0 + 4.2, y0 + 5.8, y0 + 8.2, y0 + 9.8)]
+        return caps + sash
+
+    def test_a_window_is_read_by_its_own_lines_with_a_label_and_a_wall_end_on_one_side(self):
+        from lib import plan_doors as PD
+        walls = [(0, 100, 100, 114)]                                  # the wall ends at the frame's left edge, nothing is read on its right
+        draw = self._frame(100, 167.5)
+        label = [(130.0, 140.0, 60.0, 60.0)]
+        got = PD.find_doors(draw, walls, self.PPI, label)["windows"]
+        self.assertEqual(len(got), 1)
+        self.assertAlmostEqual(got[0]["width_in"], 59.6, delta=1.0)
+        self.assertEqual(PD.find_doors(draw, walls, self.PPI, [])["windows"], [])      # no label, one side only: not read
+
+    def test_the_lines_of_a_wall_piece_over_its_fill_are_not_a_window(self):
+        from lib import plan_doors as PD
+        walls = [(0, 100, 100, 114), (167.5, 100, 300, 114)]
+        tan = {"items": [("l", (100, 100), (167.5, 100)), ("l", (167.5, 100), (167.5, 114)), ("l", (167.5, 114), (100, 114)),
+                         ("l", (100, 114), (100, 100))], "colour": (252, 243, 200), "filled": True, "width": None,
+               "rect": (100, 100, 167.5, 114)}
+        got = PD.find_doors(self._frame(100, 167.5) + [tan], walls, self.PPI, [(130.0, 140.0, 60.0, 60.0)])["windows"]
+        self.assertEqual(got, [])
+
+    def test_a_door_drawn_only_by_its_arc_is_read_with_its_label_and_jambs(self):
+        from lib import plan_doors as PD
+        R = 40.5
+        walls = [(0, 100, 100, 114), (140.5, 100, 300, 114)]
+        pts = [(100 + R * math.cos(math.radians(i * 90 / 14)), 107 + R * math.sin(math.radians(i * 90 / 14))) for i in range(15)]
+        arc = [{"items": [("l", pts[i], pts[i + 1]) for i in range(14)], "colour": (0, 0, 0), "width": 0.24, "filled": False,
+                "rect": (100, 107, 140.5, 147.5)}]                    # one drawn path, as a CAD arc is
+        got = PD.find_doors(arc, walls, self.PPI, [(115.0, 150.0, 36.0, 84.0)])["doors"]
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0].get("from_arc_label"))
+        self.assertEqual(PD.find_doors(arc, walls, self.PPI, [])["doors"], [])         # no label: not read
+
+    def test_a_leaf_whose_second_jamb_is_a_frame_drawn_in_lines_is_read_with_its_label_and_arc(self):
+        from lib import plan_doors as PD
+        R = 40.5
+        walls = [(0, 100, 100, 114)]
+        ux, uy = math.cos(math.radians(60)), math.sin(math.radians(60))
+        leaf = []
+        for sg in (1, -1):
+            a = (100 - sg * 0.9 * uy, 107 + sg * 0.9 * ux)
+            leaf.append(_L(a, (a[0] + ux * R, a[1] + uy * R), 0.43))
+        arc = [_L((100 + R * math.cos(math.radians(i * 6)), 107 + R * math.sin(math.radians(i * 6))),
+                  (100 + R * math.cos(math.radians((i + 1) * 6)), 107 + R * math.sin(math.radians((i + 1) * 6))), 0.24) for i in range(10)]
+        frame = [_L((140.5, 100), (140.5, 114))]
+        lab = [(120.0, 130.0, 36.0, 84.0)]
+        self.assertEqual(len(PD.find_doors(leaf + arc + frame, walls, self.PPI, lab)["doors"]), 1)
+        self.assertEqual(PD.find_doors(leaf + arc + frame, walls, self.PPI, [])["doors"], [])
+        self.assertEqual(PD.find_doors(leaf + frame, walls, self.PPI, lab)["doors"], [])   # no drawn arc: not a swung door
+
+
+class ALeafMustAgreeWithItsOpening(unittest.TestCase):
+    """The numbers of one door must agree: a leaf is as long as the opening is wide (half of it in a pair) and its
+    free end is a leaf's length from its hinge. Two unequal readings of one gap are not a pair of doors."""
+    PPI = 1.125
+
+    def _door(self, hinge, leaf_in, free, a0=100.0, a1=140.0, leaves=1):
+        return {"kind": "door", "axis": "h", "c": 107.0, "t": 14.0, "a0": a0, "a1": a1, "hinge": hinge, "swing_side": 1,
+                "open_deg": 30.0, "leaf_free": list(free), "width_in": (a1 - a0) / self.PPI, "leaf_in": leaf_in,
+                "leaves": leaves, "swing": "drawn", "arc": True, "_ppi": self.PPI}
+
+    def test_a_short_jamb_detail_beside_the_real_leaf_is_not_a_second_door_leaf(self):
+        from lib import plan_doors as PD
+        real = self._door("a0", 34.3, (100 + 34.3 * 1.125 * math.cos(math.radians(30)), 107 + 34.3 * 1.125 * math.sin(math.radians(30))))
+        stub = self._door("a1", 17.4, (140.0 - 17.4 * 1.125 * 0.2, 107 + 17.4 * 1.125 * 0.97))
+        got = PD._one_per_gap([stub, real])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["leaves"], 1)
+        self.assertEqual(got[0]["hinge"], "a0")
+        self.assertEqual(got[0]["leaf_in"], 34.3)
+
+    def test_two_equal_leaves_hinged_at_both_ends_are_still_a_pair(self):
+        from lib import plan_doors as PD
+        a = self._door("a0", 17.8, (118.0, 125.0))
+        b = self._door("a1", 17.8, (122.0, 125.0))
+        got = PD._one_per_gap([a, b])
+        self.assertEqual((len(got), got[0]["leaves"], got[0]["hinge"]), (1, 2, "both"))
+
+    def test_a_leaf_whose_free_end_is_not_a_leaf_length_from_its_hinge_is_refused(self):
+        from lib import plan_doors as PD
+        d = self._door("a1", 34.3, (100.0, 107.0 + 20.0))         # hinge at 140: its free end is 49 pt away, a leaf is 38.6
+        d["leaf_free"] = [60.0, 107.0 + 20.0]                      # 82 pt from the hinge: a different line altogether
+        self.assertEqual(PD._one_per_gap([d]), [])
+
+    def test_an_arc_read_door_states_where_its_leaf_ends_not_zero(self):
+        from lib import plan_doors as PD
+        R = 40.5
+        walls = [(0, 100, 100, 114), (140.5, 100, 300, 114)]
+        pts = [(100 + R * math.cos(math.radians(i * 90 / 14)), 107 + R * math.sin(math.radians(i * 90 / 14))) for i in range(15)]
+        arc = [{"items": [("l", pts[i], pts[i + 1]) for i in range(14)], "colour": (0, 0, 0), "width": 0.24, "filled": False,
+                "rect": (100, 107, 140.5, 147.5)}]
+        d = PD.find_doors(arc, walls, self.PPI, [(115.0, 150.0, 36.0, 84.0)])["doors"][0]
+        self.assertNotEqual(d["leaf_free"], [0.0, 0.0])
+        self.assertNotIn("_ppi", d)
+        hx = d["a0"] if d["hinge"] == "a0" else d["a1"]
+        self.assertAlmostEqual(math.hypot(d["leaf_free"][0] - hx, d["leaf_free"][1] - d["c"]), R, delta=3.0)
+
+
 if __name__ == "__main__":
     unittest.main()

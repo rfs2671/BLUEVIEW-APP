@@ -922,7 +922,7 @@ class TypicalFloorSheet(unittest.TestCase):
 
     def test_the_model_says_in_one_sentence_that_the_floors_share_one_plan(self):
         m = self.build()
-        self.assertEqual(m["typical"], ["Floors 2, 3 share one plan, A-T: it is drawn once and shown on each of them."])
+        self.assertEqual(m["typical"], ["Floors 2, 3 share one plan, A-T: it is one drawing, shown on each of them."])
         self.assertEqual(M.summary({"filed": m}, "p1")["tracks"][0]["typical"], m["typical"])
 
     def test_the_rows_are_counted_once_however_many_floors_they_stand_on(self):

@@ -353,14 +353,17 @@ def find_doors(drawings: Sequence[dict], wall_rects: Sequence[Sequence[float]], 
     Returns {"doors": [...], "openings": [...], "leaves": n_leaf_panels, "leaves_unplaced": [...]};
     a door or opening carries `frame_deg` (0 = the page's own axes) and its numbers are in that frame."""
     lines = _Lines(drawings)
-    res = _find_in_frame(drawings, wall_rects, ppi, 0.0, lines)
+    res = _find_in_frame(drawings, wall_rects, ppi, 0.0, lines, labels)
     for th, rects in sorted((skewed or {}).items()):
-        got = _find_in_frame(drawings, rects, ppi, th, None)
+        got = _find_in_frame(drawings, rects, ppi, th, None, labels)
         res["doors"] += got["doors"]
+        res["windows"] += got["windows"]
         res["leaves"] += got["leaves"]
         res["leaves_unplaced"] += got["leaves_unplaced"]
     # a leaf seen in two frames is one door: keep the frame whose walls it stands in (the first found)
     res["doors"] = _dedupe_frames(res["doors"], ppi)
+    for d_ in res["doors"]:
+        d_.pop("_ppi", None)
     _attach_labels(res["doors"], labels, ppi)
     return res
 
@@ -381,12 +384,13 @@ def _dedupe_frames(doors: List[dict], ppi: float) -> List[dict]:
     return out
 
 
-def _find_in_frame(drawings, wall_rects, ppi, theta, lines) -> Dict[str, Any]:
+def _find_in_frame(drawings, wall_rects, ppi, theta, lines, labels=()) -> Dict[str, Any]:
     fr, back = _frame_fns(theta)
     walls = _Walls(wall_rects)
     leaves = leaf_pairs(drawings, ppi, theta)
     square_leaves = leaf_pairs(drawings, ppi, theta, square=True)
     bodies = [r for r in walls.r] + body_rects(drawings, 90.0 * ppi, theta)
+    labels_fr = [(*fr((lb[0], lb[1])), lb[2], lb[3]) for lb in labels]
     doors: List[Dict[str, Any]] = []
     unplaced: List[Dict[str, Any]] = []
 
@@ -434,9 +438,9 @@ def _find_in_frame(drawings, wall_rects, ppi, theta, lines) -> Dict[str, Any]:
                 continue
             j_lo, j_hi = (jr[0], jr[2]) if ax == "h" else (jr[1], jr[3])
             h_a = j_hi if sign > 0 else j_lo      # the jamb's face toward the opening
-            if sq:
+            def by_leaf_width(h_a=h_a):
                 # the door is as wide as its leaf; the wall it closes against ends within a frame's width of there
-                got = None
+                got_ = None
                 for r2 in bodies:
                     lo2, hi2, c0, c1 = (r2[0], r2[2], r2[1], r2[3]) if ax == "h" else (r2[1], r2[3], r2[0], r2[2])
                     if not (c0 - 3.0 <= hp[1 - k] <= c1 + 3.0):
@@ -444,13 +448,35 @@ def _find_in_frame(drawings, wall_rects, ppi, theta, lines) -> Dict[str, Any]:
                     e = lo2 if sign > 0 else hi2
                     if abs(e - (h_a + sign * leaf_len)) <= 0.6 * leaf_len and (e - h_a) * sign > 0.5 * leaf_len:
                         d2 = abs(e - (h_a + sign * leaf_len))
-                        if got is None or d2 < got[2]:
-                            got = (leaf_len, r2, d2)
+                        if got_ is None or d2 < got_[2]:
+                            got_ = (leaf_len, r2, d2)
+                return None if got_ is None else got_[:2]
+            if sq:
+                got = by_leaf_width()
                 if got is None:
                     continue
-                got = got[:2]
             else:
                 got = _partner(bodies, ax, sign, h_a, hp[1 - k], ppi)
+                if got is None and dev >= 28.0 and min(jr[2] - jr[0], jr[3] - jr[1]) >= 6.0 and any(math.hypot(lb[0] - mid[0], lb[1] - mid[1]) < 45.0 and DOOR_HEIGHT_IN[0] <= lb[3] <= DOOR_HEIGHT_IN[1]
+                                       and abs(lb[2] - leaf_len / ppi) <= 4.0 for lb in labels_fr):
+                    # a printed door size label beside the leaf names its width: the leaf's length is the gap and the
+                    # frame, sidelight or concrete edge at that distance is the second jamb
+                    got = by_leaf_width() or by_leaf_width(hp[k])     # (a jamb running on past the hinge: measure from the hinge)
+                    if got is None and lines is not None:
+                        # no filled body there: a window or sidelight frame drawn as lines across the wall line
+                        cc = hp[1 - k]
+                        for step in range(0, 14):
+                            for ofs in ((step,) if step == 0 else (step, -step)):
+                                e = h_a + sign * (leaf_len + ofs)
+                                if lines.across(ax, e, cc - 6.0, cc + 6.0, tol=0.9) >= 0.5:
+                                    pr_ = (e - 1.0, cc - 6.0, e + 1.0, cc + 6.0) if ax == "h" else (cc - 6.0, e - 1.0, cc + 6.0, e + 1.0)
+                                    got = (abs(e - h_a), pr_)
+                                    break
+                            if got is not None:
+                                break
+                    # the swing's arc must be drawn too: a slanted wall's hatch is not a leaf
+                    if got is not None and not _arc_seen(drawings, back(hp), got[0], ppi):
+                        got = None
             if got is None:
                 continue
             g, pr = got
@@ -483,11 +509,22 @@ def _find_in_frame(drawings, wall_rects, ppi, theta, lines) -> Dict[str, Any]:
                       "hinge": hinge_at, "swing_side": side, "open_deg": open_deg,
                       "leaf_free": [round(free[0], 2), round(free[1], 2)],
                       "width_in": round(gap_in, 1), "leaf_in": round(leaf_len / ppi, 1), "leaves": 1, "swing": "drawn",
-                      "arc": _arc_seen(drawings, back((hx, hy)), g, ppi)})
+                      "arc": _arc_seen(drawings, back((hx, hy)), g, ppi), "_ppi": ppi})
     doors = _one_per_gap(doors)
+    if labels:
+        doors += _arc_doors(drawings, bodies, ppi, theta, labels, doors, lines if lines is not None else _Lines(drawings, theta))
+        doors = _one_per_gap(doors)
     openings = _openings(walls, ppi, drawings, doors, (), lines) if lines is not None else []
     # a window's jambs are often wall-fill pieces or a concrete pier the wall reader did not keep as a wall
-    windows = _windows(_Walls([b for b in bodies if min(b[2] - b[0], b[3] - b[1]) >= 3.0]), ppi, drawings, doors, lines) if lines is not None else []
+    wb = _Walls([b for b in bodies if min(b[2] - b[0], b[3] - b[1]) >= 3.0])
+    windows = _symbol_windows(wb, ppi, drawings, lines if lines is not None else _Lines(drawings, theta), labels, theta,
+                              [b for b in bodies[len(walls.r):] if min(b[2] - b[0], b[3] - b[1]) >= 8.0])
+    if lines is not None:
+        # the gap-forming reading stays for a window whose own drawing the symbol reading did not take
+        for g in _windows(wb, ppi, drawings, doors, lines):
+            if not any(w["axis"] == g["axis"] and abs(w["c"] - g["c"]) <= 9.0
+                       and min(w["a1"], g["a1"]) - max(w["a0"], g["a0"]) > 0.3 * (g["a1"] - g["a0"]) for w in windows):
+                windows.append(g)
     return {"doors": doors, "openings": openings, "windows": windows, "leaves": len(leaves), "leaves_unplaced": unplaced}
 
 
@@ -501,8 +538,14 @@ def _one_per_gap(doors: List[dict]) -> List[dict]:
         if same is None:
             out.append(d)
         elif same["hinge"] != d["hinge"]:
-            same["leaves"] = 2
-            same["hinge"] = "both"
+            # two leaves hinged at the two ends are a pair only if they are the same length; otherwise they
+            # are two readings of one door (a real leaf and a jamb detail): keep the one that is as long as the
+            # opening is wide
+            if abs(same["leaf_in"] - d["leaf_in"]) <= 0.2 * max(same["leaf_in"], d["leaf_in"]):
+                same["leaves"] = 2
+                same["hinge"] = "both"
+            elif abs(d["leaf_in"] - d["width_in"]) < abs(same["leaf_in"] - same["width_in"]):
+                out[out.index(same)] = d
         # same hinge: the same leaf seen twice - nothing to add
     # a door leaf is as long as the door is wide: one leaf must be about the gap's width, each of a pair about
     # half of it. A leaf that is far off either is not this gap's door (a window sash, a fixture line, the wrong
@@ -514,8 +557,15 @@ def _one_per_gap(doors: List[dict]) -> List[dict]:
         widest = 72.0 if d["leaves"] == 2 else 48.0          # wider than that is a window or a storefront, not this
         # a single leaf is the door; the gap between the jambs is the leaf plus the frames (up to 10 in in all)
         single_ok = d["leaves"] == 1 and d["leaf_in"] * 0.9 <= d["width_in"] <= d["leaf_in"] + 10.0
-        if (single_ok or lo <= r <= hi and d["leaves"] == 2) and d["width_in"] <= widest:
-            keep.append(d)
+        if not ((single_ok or lo <= r <= hi and d["leaves"] == 2) and d["width_in"] <= widest):
+            continue
+        # a door's own numbers must agree: from its hinge the free end of the leaf is a leaf's length away
+        if d["leaves"] == 1 and d.get("leaf_free"):
+            hx, hy = (d["a0"] if d["hinge"] == "a0" else d["a1"], d["c"]) if d["axis"] == "h" else (d["c"], d["a0"] if d["hinge"] == "a0" else d["a1"])
+            lf = d["leaf_free"]
+            if abs(math.hypot(lf[0] - hx, lf[1] - hy) - d["leaf_in"] * d.get("_ppi", 1.125)) > 0.2 * d["leaf_in"] * d.get("_ppi", 1.125) + 4.0:
+                continue
+        keep.append(d)
     return keep
 
 
@@ -656,8 +706,10 @@ def _attach_labels(doors: List[dict], labels, ppi: float) -> None:
 class _Lines:
     """The dark axis-aligned strokes of a page, as arrays: what a wall's faces and end caps are drawn with."""
 
-    def __init__(self, drawings: Sequence[dict]):
+    def __init__(self, drawings: Sequence[dict], theta: float = 0.0):
         H, V = [], []
+        fr = _frame_fns(theta)[0] if theta else None
+        tol = 0.4 if theta else 0.15
         for d in drawings:
             if d.get("filled"):
                 continue
@@ -667,10 +719,10 @@ class _Lines:
             for it in d["items"]:
                 if it[0] != "l":
                     continue
-                (x0, y0), (x1, y1) = it[1], it[2]
-                if abs(y1 - y0) < 0.15 and abs(x1 - x0) >= 0.3:
+                (x0, y0), (x1, y1) = (fr(it[1]), fr(it[2])) if fr else (it[1], it[2])
+                if abs(y1 - y0) < tol and abs(x1 - x0) >= 0.3:
                     H.append((y0, min(x0, x1), max(x0, x1)))
-                elif abs(x1 - x0) < 0.15 and abs(y1 - y0) >= 0.3:
+                elif abs(x1 - x0) < tol and abs(y1 - y0) >= 0.3:
                     V.append((x0, min(y0, y1), max(y0, y1)))
         self.h = np.array(H, dtype=float).reshape(-1, 3)
         self.v = np.array(V, dtype=float).reshape(-1, 3)
@@ -802,6 +854,301 @@ def _stroke_along(a, b, ends) -> bool:
 
 
 WINDOW_GAP_IN = (20.0, 150.0)
+
+
+WINDOW_BUNDLE_IN = (24.0, 110.0)
+
+
+def _merged_rows(L, gap: float = 2.6):
+    """Strokes along one axis, merged per cross-coordinate (rounded to 0.3 pt) into runs: [(c, lo, hi)]."""
+    rows: Dict[float, List[Tuple[float, float]]] = {}
+    for c, lo, hi in L:
+        rows.setdefault(round(float(c) / 0.3) * 0.3, []).append((float(lo), float(hi)))
+    out = []
+    for c, segs in rows.items():
+        segs.sort()
+        lo, hi = segs[0]
+        for a, b in segs[1:]:
+            if a <= hi + gap:
+                hi = max(hi, b)
+            else:
+                out.append((c, lo, hi))
+                lo, hi = a, b
+        out.append((c, lo, hi))
+    return out
+
+
+def _window_bundles(lines: "_Lines", ppi: float) -> List[dict]:
+    """The window symbol itself: four or more strokes along a wall, in one wall's thickness, that start and end
+    together (a frame's two edges, its sash and sill lines). It is the same drawing wherever a window is, so
+    it is found by its own lines, not by the wall pieces round it: [{"axis","c","a0","a1","n"}], a0 < a1 the
+    frame's own length."""
+    out = []
+    lo_in, hi_in = WINDOW_BUNDLE_IN
+    for axis in ("h", "v"):
+        rows = [r for r in _merged_rows(lines._of(axis)) if lo_in * ppi <= r[2] - r[1] <= hi_in * ppi]
+        rows.sort(key=lambda r: (r[1], r[0]))
+        used = set()
+        for i, (c, lo, hi) in enumerate(rows):
+            if i in used:
+                continue
+            grp = [j for j, (c2, lo2, hi2) in enumerate(rows)
+                   if abs(c2 - c) <= 9.0 and abs(lo2 - lo) <= 5.0 and abs(hi2 - hi) <= 5.0]
+            cs = sorted({round(rows[j][0], 1) for j in grp})
+            distinct = []
+            for v in cs:
+                if not distinct or v - distinct[-1] >= 0.6:
+                    distinct.append(v)
+            if len(distinct) < 4:
+                continue
+            used.update(grp)
+            los = sorted(rows[j][1] for j in grp)
+            his = sorted(rows[j][2] for j in grp)
+            a0, a1 = los[len(los) // 2], his[len(his) // 2]
+            cc = (min(distinct) + max(distinct)) / 2
+            out.append({"axis": axis, "c": cc, "a0": a0, "a1": a1, "n": len(distinct),
+                        "cspan": max(distinct) - min(distinct)})
+    return out
+
+
+
+def _fill_share(fills: Sequence[Sequence[float]], bd: dict) -> float:
+    """Share (0..1) of the frame `bd`'s length, along its wall line, that wall-fill rectangles cover."""
+    segs = []
+    for rect in fills:
+        if bd["axis"] == "h":
+            if not (rect[1] <= bd["c"] + 3.0 and rect[3] >= bd["c"] - 3.0):
+                continue
+            lo, hi = rect[0], rect[2]
+        else:
+            if not (rect[0] <= bd["c"] + 3.0 and rect[2] >= bd["c"] - 3.0):
+                continue
+            lo, hi = rect[1], rect[3]
+        lo, hi = max(lo, bd["a0"]), min(hi, bd["a1"])
+        if hi > lo:
+            segs.append((lo, hi))
+    segs.sort()
+    cov, cur = 0.0, bd["a0"]
+    for lo, hi in segs:
+        lo = max(lo, cur)
+        if hi > lo:
+            cov += hi - lo
+            cur = hi
+    return cov / max(bd["a1"] - bd["a0"], 1e-6)
+
+
+def _fit_circle(p1, p2, p3):
+    ax, ay = p1
+    bx, by = p2
+    cx, cy = p3
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-6:
+        return None
+    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay) + (cx * cx + cy * cy) * (ay - by)) / d
+    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx) + (cx * cx + cy * cy) * (bx - ax)) / d
+    return (ux, uy), math.hypot(ax - ux, ay - uy)
+
+
+ARC_DEBUG: Optional[list] = None
+
+
+def _dbg(*a) -> None:
+    if ARC_DEBUG is not None:
+        ARC_DEBUG.append(a)
+
+
+def _arc_doors(drawings: Sequence[dict], bodies: Sequence[Sequence[float]], ppi: float, theta: float,
+               labels: Sequence[Tuple[float, float, float, float]], taken: Sequence[dict],
+               lines: Optional["_Lines"] = None) -> List[dict]:
+    """A door whose swing is drawn as a quarter-circle arc but whose leaf is not drawn as two lines (a glazed
+    entrance, a door beside a sidelight): the arc's radius is the leaf, its centre is the hinge, and the frame is
+    the second jamb. Taken ONLY where a printed door size label beside it names the same width (so the arc is a
+    door's, not a fixture's), a jamb stands at the hinge AND at the closed end, and no door was read there
+    already. [door dicts] in the frame of `theta`."""
+    import random
+    fr, back = _frame_fns(theta)
+    arr = _segments(drawings)
+    if not len(arr):
+        return []
+    out: List[dict] = []
+    taken_c = [_centre_page(d) for d in taken]
+    rng = random.Random(7)
+    for (lx, ly, w_in, h_in) in labels:
+        if not (DOOR_HEIGHT_IN[0] <= h_in <= DOOR_HEIGHT_IN[1] and 24.0 <= w_in <= 72.0):
+            continue
+        if any(math.hypot(lx - tx, ly - ty) < 45.0 for tx, ty in taken_c):
+            continue
+        raw = []
+        votes: Dict[Tuple[int, int], List[Tuple[float, float, float]]] = {}
+        for d_ in drawings:
+            if d_.get("filled") or (d_.get("width") or 0.0) > 0.6:
+                continue
+            rc = d_["rect"]
+            if rc[2] < lx - 95 or rc[0] > lx + 95 or rc[3] < ly - 95 or rc[1] > ly + 95 or max(rc[2] - rc[0], rc[3] - rc[1]) > 120:
+                continue
+            path: List[Tuple[float, float]] = []
+            for it in d_["items"]:
+                if it[0] != "l" or math.dist(it[1], it[2]) < 2.0:
+                    path = []
+                    continue
+                a_, b_ = fr(it[1]), fr(it[2])
+                raw += [a_, b_]
+                if path and math.dist(path[-1], a_) < 0.3:
+                    path.append(b_)
+                else:
+                    path = [a_, b_]
+                if len(path) >= 3:
+                    cr = _fit_circle(path[-3], path[-2], path[-1])
+                    if cr and (w_in - 5.0) * ppi <= cr[1] <= (w_in + 5.0) * ppi:
+                        votes.setdefault((round(cr[0][0] / 2.0), round(cr[0][1] / 2.0)), []).append((cr[0][0], cr[0][1], cr[1]))
+        pts = list({(round(x, 1), round(y, 1)) for x, y in raw})
+        if len(pts) < 12 or not votes:
+            continue
+        P = np.array(pts)
+        best = None
+        for (kx, ky), _v in votes.items():
+            vs = [q for dx_ in (-1, 0, 1) for dy_ in (-1, 0, 1) for q in votes.get((kx + dx_, ky + dy_), [])]
+            if len(vs) < 5:
+                continue
+            cx = float(np.median([q[0] for q in vs]))
+            cy = float(np.median([q[1] for q in vs]))
+            if math.dist(back((cx, cy)), (lx, ly)) > 70.0:       # a door's own label stands beside its door
+                continue
+            R = float(np.median([q[2] for q in vs]))
+            dd = np.abs(np.hypot(P[:, 0] - cx, P[:, 1] - cy) - R)
+            n = int((dd <= 1.5).sum())
+            if best is None or n > best[0]:
+                best = (n, cx, cy, R, dd <= 1.5)
+        if best is None or best[0] < 12:
+            _dbg(lx, ly, 'fit', best and best[0])
+            continue
+        n, cx, cy, R, m = best
+        ang = np.degrees(np.arctan2(P[m][:, 1] - cy, P[m][:, 0] - cx)) % 360.0
+        # the quarter turn: points on the circle fill the 90 degrees between two axis directions, with points at
+        # both of its ends, and almost none past them (other marks on the same circle lie further round)
+        def near_deg(a_, b_):
+            return abs(((a_ - b_) + 180.0) % 360.0 - 180.0)
+        qbest = None
+        for q in range(4):
+            lo_ = q * 90.0
+            inside = [v for v in ang if 0.0 <= (v - lo_) % 360.0 <= 90.0 + 8.0 or (v - lo_) % 360.0 >= 352.0]
+            if len({int(((v - lo_) % 360.0) // 10) for v in inside if (v - lo_) % 360.0 <= 98.0}) < 7:
+                continue
+            e0 = any(near_deg(v, lo_) <= 14.0 for v in ang)
+            e1 = any(near_deg(v, lo_ + 90.0) <= 14.0 for v in ang)
+            if not (e0 and e1):
+                continue
+            n_in = sum(1 for v in ang if (v - lo_) % 360.0 <= 98.0 or (v - lo_) % 360.0 >= 352.0)
+            if qbest is None or n_in > qbest[0]:
+                qbest = (n_in, q)
+        if qbest is None:
+            _dbg(lx, ly, 'span', len(ang))
+            continue
+        ends = [qbest[1], (qbest[1] + 1) % 4]
+        dirs = {0: (1, 0), 1: (0, 1), 2: (-1, 0), 3: (0, -1)}
+
+        def jamb_at(pt, tol=9.0):
+            for b in bodies:
+                if b[0] - tol <= pt[0] <= b[2] + tol and b[1] - tol <= pt[1] <= b[3] + tol:
+                    return b
+            return None
+        hinge_b = jamb_at((cx, cy), 8.0)
+        if hinge_b is None:
+            _dbg(lx, ly, 'hinge jamb', cx, cy)
+            continue
+        cands = []
+        for q_gap, q_open in ((ends[0], ends[1]), (ends[1], ends[0])):
+            g = dirs[q_gap]
+            far = (cx + g[0] * R, cy + g[1] * R)
+            fb = jamb_at(far)
+            if fb is None and lines is not None:
+                # a glazed frame: no wall body at the closed end, but its mullion or frame end is drawn across the line
+                ax_ = "h" if g[1] == 0 else "v"
+                a_far, c_ = (far[0], cy) if ax_ == "h" else (far[1], cx)
+                if lines.across(ax_, a_far, c_ - 5.0, c_ + 5.0, tol=2.5) >= 0.3:
+                    fb = (far[0] - 1.0, far[1] - 1.0, far[0] + 1.0, far[1] + 1.0)
+            if fb is not None and fb is not hinge_b and not (
+                    min(fb[2], hinge_b[2]) - max(fb[0], hinge_b[0]) > 1.0 and min(fb[3], hinge_b[3]) - max(fb[1], hinge_b[1]) > 1.0):
+                cands.append((q_gap, q_open, fb))       # (the hinge's own wall running on is not the far jamb)
+        if len(cands) != 1:
+            _dbg(lx, ly, 'far jamb', len(cands), ends, cx, cy, R)
+            continue               # no jamb at either closed end, or both ends look alike: not read
+        q_gap, q_open, fb = cands[0]
+        g, o = dirs[q_gap], dirs[q_open]
+        ax = "h" if g[1] == 0 else "v"
+        sign = g[0] + g[1]
+        c = cy if ax == "h" else cx
+        h_a = cx if ax == "h" else cy
+        a0, a1 = (h_a, h_a + R) if sign > 0 else (h_a - R, h_a)
+        side = (o[1] if ax == "h" else o[0])
+        t = float(min(hinge_b[2] - hinge_b[0], hinge_b[3] - hinge_b[1]))
+        out.append({"kind": "door", "axis": ax, "c": c, "t": min(max(t, 6.0), 20.0), "a0": a0, "a1": a1, "frame_deg": theta,
+                    "hinge": "a0" if sign > 0 else "a1", "swing_side": 1 if side > 0 else -1, "open_deg": 90.0,
+                    "leaf_free": [round(cx + o[0] * R, 2), round(cy + o[1] * R, 2)], "width_in": round(R / ppi, 1), "leaf_in": round(R / ppi, 1), "leaves": 1,
+                    "swing": "drawn", "arc": True, "from_arc_label": True, "_ppi": ppi, "height_in": h_in, "width_label_in": w_in})
+    return out
+
+
+
+def _symbol_windows(walls: "_Walls", ppi: float, drawings: Sequence[dict], lines: "_Lines",
+                    labels: Sequence[Tuple[float, float, float, float]], theta: float = 0.0,
+                    fills: Sequence[Sequence[float]] = ()) -> List[dict]:
+    """Windows found by their own drawing (a frame's edges, sash and sill lines: `_window_bundles`), then
+    accepted only where the wall stops on BOTH sides of the frame (an outside wall piece, a foot thick, ends
+    at each edge: a pier, a frame, a cross wall), or where a printed window size label beside it agrees with its
+    width AND the wall stops on one side. Never over a wall's tan fill. Display only."""
+    out = []
+    bundles = _window_bundles(lines, ppi)
+    wlabels = [lb for lb in labels if lb[3] <= 72.0]
+    fr, back = _frame_fns(theta)
+
+    def stops(bd, end):
+        pos = bd["a0"] if end == 0 else bd["a1"]
+        for r_ in walls.r:
+            t = min(r_[2] - r_[0], r_[3] - r_[1])
+            if t < 11.5:
+                continue
+            if bd["axis"] == "h":
+                if not (r_[1] - 1 <= bd["c"] <= r_[3] + 1):
+                    continue
+                e0, e1 = r_[0], r_[2]
+            else:
+                if not (r_[0] - 1 <= bd["c"] <= r_[2] + 1):
+                    continue
+                e0, e1 = r_[1], r_[3]
+            if (end == 0 and abs(e1 - pos) <= 9.0) or (end == 1 and abs(e0 - pos) <= 9.0):
+                return t
+        return None
+
+    for bd in bundles:
+        if bd["cspan"] > 15.0:
+            continue
+        w_in = (bd["a1"] - bd["a0"]) / ppi
+        mid = ((bd["a0"] + bd["a1"]) / 2, bd["c"]) if bd["axis"] == "h" else (bd["c"], (bd["a0"] + bd["a1"]) / 2)
+        mid_pg = back(mid)
+        s0, s1 = stops(bd, 0), stops(bd, 1)
+        lab = any(math.dist(back((lb[0], lb[1])) if False else (lb[0], lb[1]), mid_pg) < 45.0 and abs(lb[2] - w_in) <= 6.0
+                  for lb in wlabels)
+        if not ((s0 and s1) or (lab and (s0 or s1))):
+            continue
+        # a run of wall fill (a tan body) lying along the frame's own length is a wall piece, not a window
+        span = bd["a1"] - bd["a0"]
+        if _fill_share(fills, bd) >= 0.5:
+            continue
+        out.append({"kind": "window", "axis": bd["axis"], "c": bd["c"], "t": float(s0 or s1 or 13.5),
+                    "a0": bd["a0"], "a1": bd["a1"], "width_in": round(w_in, 1), "sash_lines": bd["n"],
+                    "frame_deg": theta})
+    # one window per frame: the widest of overlapping ones on one wall line
+    out.sort(key=lambda x: -(x["a1"] - x["a0"]))
+    keep: List[dict] = []
+    for x in out:
+        if any(k["axis"] == x["axis"] and abs(k["c"] - x["c"]) <= 9.0
+               and min(k["a1"], x["a1"]) - max(k["a0"], x["a0"]) > 0.5 * min(k["a1"] - k["a0"], x["a1"] - x["a0"])
+               for k in keep):
+            continue
+        keep.append(x)
+    return keep
+
 
 
 def _windows(walls: _Walls, ppi: float, drawings: Sequence[dict], doors: Sequence[dict],
@@ -944,7 +1291,7 @@ def _wall_fill_at(drawings: Sequence[dict], p, ppi: float, tan_only: bool = Fals
         x0, y0, x1, y1 = d["rect"]
         if not (x0 <= p[0] <= x1 and y0 <= p[1] <= y1):
             continue
-        if (x1 - x0) * (y1 - y0) > 4000 * ppi * ppi:
+        if not tan_only and (x1 - x0) * (y1 - y0) > 4000 * ppi * ppi:     # a long run of wall fill still counts as a wall
             continue
         c = d.get("colour")
         if not c or len(c) != 3:
