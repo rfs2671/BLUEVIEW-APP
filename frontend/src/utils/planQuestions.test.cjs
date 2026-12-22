@@ -108,7 +108,7 @@ ok(M.sameAsFor(two, 1).label === "Same as the 1st floor (9'-8\")" && M.sameAsFor
 ok(M.sameAsFor(two, 0) === null && M.sameAsFor(two, 2) === null, 'no shortcut for the first floor, or when the choices differ, or the previous floor is not answered');
 ok(M.sameAsFor([two[0], { ...two[1], answer: 'yes' }], 1) === null, 'a floor that is already answered has no shortcut');
 const scr = read('app/projects/[id]/plan-questions.jsx');
-ok(/answer\(sameAs\.option_id, sameAs\.floor\)/.test(scr) && /deckAnswer\(projectId, q\.id, value, sameAs, q\.proposal \? \(q\.rev \|\| 0\) : null\)/.test(scr) && scr.indexOf('sameAs ? (') < scr.indexOf('q.options.map'),
+ok(/answer\(sameAs\.option_id, sameAs\.floor\)/.test(scr) && /deckAnswer\(projectId, q\.id, value, sameAs, q\.proposal \? \(q\.rev \|\| 0\) : null\)/.test(scr) && scr.indexOf('sameAs ? (') < scr.indexOf('q.options.map', scr.indexOf('const deckBlock')),
   'the shortcut is a big first button that sends the same choice for this floor, above the full list');
 
 // ── the wall questions (backend lib/plan_wall_confirm.py): one per apartment, "12 of 64 answered" ──

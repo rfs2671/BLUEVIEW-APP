@@ -549,6 +549,36 @@ const PLAN_TOOLS_BAILY = ['Nothing could be counted from these drawings yet.',
 const PLAN_TOOLS_BAILY_NEVER = /Ready: |The drawings do not print|could not finish the problem check/;
 const PLAN_TOOLS_NEVER = /\b(rows?|stored|clash list|computed|glyph|registration|track|post_co|basis)\b/i;
 
+// ── THE SLAB QUESTION (Roy's ruling 2026-12-22: the structural slab decides, so the question asks the SLAB) ───────────────
+// What an old person who never used an app needs: the title asks the thickness, two short lines say why, the long reasons are behind a
+// tap, the first picture is a STRUCTURAL sheet, and the answer buttons are on the first screen without scrolling.
+async function slabAskChecks(page, errors, tag, whyText) {
+  const g = await page.evaluate(() => {
+    const body = document.body.innerText || '';
+    const btns = [...document.querySelectorAll('[role="button"]')];
+    const label = (e) => (e.getAttribute('aria-label') || e.textContent || '').trim();
+    const first = btns.find((e) => /^\d+(\.\d+)?" slab$/.test(label(e)));
+    const back = btns.find((e) => /Go back one question/.test(label(e)));
+    const lead = [...document.querySelectorAll('div,span')].find((e) => e.children.length === 0 && /^The app could not be sure/.test((e.textContent || '').trim()));
+    const pic = [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label')).find((l) => /^Sheet [A-Z]-\d/.test(l || ''));
+    return { body, vh: window.innerHeight, first: first && first.getBoundingClientRect().bottom, dockTop: back ? back.getBoundingClientRect().top : window.innerHeight,
+             lead: lead ? lead.textContent.trim() : null, pic: pic || null };
+  });
+  if (!/: how thick is the slab\?/.test(g.body)) errors.push(`${tag}: the title does not ask the slab thickness`);
+  if (/full-height walls there/.test(g.body)) errors.push(`${tag}: the title still asks the wall height`);
+  if (!g.lead) errors.push(`${tag}: the two short lines are missing`);
+  else if (g.lead.split(/(?<=\.)\s+/).length > 2 || g.lead.length > 110) errors.push(`${tag}: the explanation is longer than two short lines: ${g.lead}`);
+  if (g.body.includes(whyText)) errors.push(`${tag}: the long reasons are showing before "Why is the app asking?" is tapped`);
+  if (!g.body.includes('Why is the app asking?')) errors.push(`${tag}: no "Why is the app asking?" tap`);
+  if (!g.pic || !/^Sheet S-/.test(g.pic)) errors.push(`${tag}: the first picture is not a structural sheet (${g.pic})`);
+  if (g.first === null || g.first === undefined || g.first > g.dockTop - 4) errors.push(`${tag}: no thickness button is on the first screen without scrolling (${g.first} vs ${g.dockTop})`);
+  await page.getByText('Why is the app asking?', { exact: true }).first().click().catch(() => null);
+  await page.waitForTimeout(400);
+  const after = await page.evaluate(() => document.body.innerText || '');
+  if (!after.includes(whyText)) errors.push(`${tag}: tapping "Why is the app asking?" did not show the reasons`);
+  await page.getByText('Hide', { exact: true }).first().click().catch(() => null);
+}
+
 // ── THE PHONE CHECKS (Takeoff & Model, a phone-sized run only) ──────────────────────────────────────────────────
 //
 // Roy: on his phone the screen is "broken and unpleasant to use". Each property below is one thing a thumb notices; each
@@ -1034,17 +1064,20 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `real-confirm-floors-2-3-sheet-S-203-${theme}.png`), fullPage: true });
           await page.getByText('No, that is not right', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(1500);
+          // the very next screen is the ask for those floors (no clicking through): "then how thick is it?"
+          const nowNo = await page.evaluate(() => document.body.innerText || '');
+          if (!/Floors 1 to 6: how thick is the slab\?/.test(nowNo) || !nowNo.includes('You said 8" was not right.')) errors.push('real: after a No the next screen is not the ask for those floors');
           await grab('real-after-no-first-screen');
-          if (!(await until(/The app read 8" slab \(S-202.00 and S-203.00\)/))) errors.push('real: after a No the ask did not show what the app read');
           await page.waitForTimeout(1500);
           await grab('real-after-no-ask');
+          await slabAskChecks(page, errors, 'real ask', 'The app read 8" slab (S-202.00 and S-203.00)');
           if (!(await until(/The 7th floor: 10" slab, read from S-205.00. Correct\?/))) errors.push('real: the 7th floor confirm question never showed');
           await page.waitForTimeout(1500);
           await grab('real-confirm-7th-floor');
         } else if (route === '/projects/p1/plan-questions') {
           await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a D36 door?'), null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Question 1 of 6', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
+          for (const w of ['Question 1 of 7', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
             if (!t.includes(w)) errors.push(`quick questions did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`quick questions show jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
@@ -1082,8 +1115,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.waitForTimeout(500);
           }
           const pt = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Floors 5 and 6: 8" slab, read from S-202.00 and S-203.00. Correct?', "Yes, 8\" slab", 'No, that is not right', 'See it on sheet S-202.00',
-            'See it on sheet S-203.00', "Then the full-height walls are 9'-8\" (floor to floor 10'-4\").", 'Nothing is counted until you confirm it']) {
+          for (const w of ['Floors 5 and 6: 8" slab, read from S-202.00 and S-203.00. Correct?', "Yes, 8\" slab", 'No, that is not right', 'See it on sheet S-203.00',
+            'See it on sheet A-501.00', "Then the full-height walls are 9'-8\" (floor to floor 10'-4\").", 'Nothing is counted until you confirm it']) {
             if (!pt.includes(w)) errors.push(`confirm question did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(pt)) errors.push(`confirm question shows jargon: ${(pt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
@@ -1095,6 +1128,15 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
           await page.getByText('Yes, 8" slab', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(600);
+          // the ask for the thickness (what is asked when the app could not be sure, or after a No)
+          for (let i = 0; i < 4; i += 1) {
+            const now = await page.evaluate(() => document.body.innerText || '');
+            if (/: how thick is the slab\?/.test(now)) break;
+            await page.waitForTimeout(500);
+          }
+          await page.waitForTimeout(1200);
+          await slabAskChecks(page, errors, 'slab ask', 'its slab note could not be read; here it is');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-slab-ask-${theme}.png`), fullPage: false });
           // the wall questions come last (biggest first): "Not sure" through what is left to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');

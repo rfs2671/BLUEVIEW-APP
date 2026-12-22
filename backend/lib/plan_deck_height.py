@@ -1788,6 +1788,41 @@ def _app_read(members: Sequence[Dict[str, Any]]) -> Optional[str]:
     return "; ".join(f"{t} ({names(sorted(v, key=_sheet_key))})" for t, v in by.items())
 
 
+def _rejected(members: Sequence[Dict[str, Any]]) -> Optional[str]:
+    """The thicknesses a person said no to, for the ask that follows: '8"' (or '8" and 10"')."""
+    seen = list(dict.fromkeys(t.replace(" slab", "") for m in members for t, _s in (m.get("app_read_parts") or [])))
+    return None if not seen else (seen[0] if len(seen) == 1 else ", ".join(seen[:-1]) + " and " + seen[-1])
+
+
+def _pictures(q: Dict[str, Any], unread: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The pictures of a slab question, in the order a person should look: the structural sheets first (those whose note the app could
+    not read, then the structural notes it did read), the architect's detail last. Each is a crop-route address: part, n, k."""
+    out: List[Dict[str, Any]] = []
+    seen = set()
+
+    def add(part, n, k, sheet, structural, label):
+        key = (part, str(sheet), label)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append({"part": part, "n": n, "k": k, "sheet": str(sheet), "structural": bool(structural), "label": label})
+    for i, u in enumerate(unread):
+        if u.get("structural", True):
+            add("unread", i, 0, u["sheet"], True, "its slab note could not be read")
+    for oi, o in enumerate(q["options"]):
+        for k, f in enumerate(o.get("facts") or []):
+            if f.get("structural"):
+                add("slab", oi, k, f["sheet"], True, f"{_trim(Fraction(o['slab_in']).limit_denominator(16))}\" slab" if o.get("slab_in") else "")
+    for i, u in enumerate(unread):
+        if not u.get("structural", True):
+            add("unread", i, 0, u["sheet"], False, "its slab note could not be read")
+    for oi, o in enumerate(q["options"]):
+        for k, f in enumerate(o.get("facts") or []):
+            if not f.get("structural"):
+                add("slab", oi, k, f["sheet"], False, f"{_trim(Fraction(o['slab_in']).limit_denominator(16))}\" slab" if o.get("slab_in") else "")
+    return out
+
+
 def group_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     first = members[0]
     keys = [floor_key(m) for m in members]
@@ -1799,7 +1834,7 @@ def group_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[s
             "section_sheet": first.get("section_sheet"), "options": _merge_options(members), "types": first["types"],
             "member_ids": [m["id"] for m in members],
             "unread_structural": _union_unread(members), "f2f_picture": any(m.get("f2f_picture") for m in members),
-            "app_read": _app_read(members)}
+            "app_read": _app_read(members), "rejected": _rejected(members)}
 
 
 def confirm_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
@@ -1960,7 +1995,7 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
                 cur = max(ms, key=lambda m: str(m.get("answered_at") or ""))
     n_opt = len(q["options"])
     unread = q.get("unread_structural") or []
-    confirm = n_opt == 1 and not q.get("conflict") and not q.get("proposal")
+    confirm = n_opt == 1 and not q.get("conflict") and not q.get("proposal") and not q.get("rejected")
     has_struct = any(f.get("structural") for o in q["options"] for f in o.get("facts") or [])
     if q.get("proposal"):
         sl = _trim(Fraction(str(q["proposal_slab_in"])).limit_denominator(16))
@@ -2030,6 +2065,17 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
     if q.get("f2f_picture"):
         where = (f"The {q['floor_to_floor']} floor to floor was read from the picture of the section"
                  + (f" ({q['section_sheet']})" if q.get("section_sheet") else "") + ", not its text layer: check it against the drawing. " + where)
+    # THE SLAB ASK (Roy's ruling: the structural slab decides, so the question asks the SLAB): the thicknesses are the buttons, each with
+    # the wall height it gives in small words; two short lines say why it is asked; the long reasons sit behind a tap ("why").
+    slab_ask = (n_opt >= 2 or bool(q.get("rejected"))) and not q.get("conflict") and not q.get("proposal")
+    why = ""
+    if slab_ask:
+        many_ = len(q.get("floor_keys") or []) > 1
+        scope_ = q["floor"] if many_ else _the(q["floor"])
+        question = f"{scope_[:1].upper() + scope_[1:]}: how thick is the slab?"
+        why = where
+        where = "The app could not be sure from the drawings." + (f" You said {q['rejected']} was not right." if q.get("rejected") else "")
+        help_ = "Look at the yellow box, then tap the thickness it says. Not sure leaves it open; nothing is counted until you answer."
 
     def detail(o):
         lead = {"structural": "Structural plan: ", "pick": "Your earlier pick: ", "proposal": "What the app read: "}.get(o.get("role"), "")
@@ -2041,13 +2087,16 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         "types": "" if q.get("proposal") else type_names(t),
         "layers": ("" if q.get("proposal") else " / ".join(sorted({f"{x['layers_side1']} layer(s) on side 1 + {x.get('layers_side2') or 0} on side 2"
                                       for x in t if x.get("layers_side1")})) if layers else ""),
-        "options": [{"id": o["id"], "label": ((("Yes, " if o.get("role") == "proposal" else "") + f"{_trim(Fraction(o['slab_in']).limit_denominator(16))}\" slab") if q.get("proposal") else o["text"]),
-                     "detail": ("" if q.get("proposal") else detail(o)),
+        "options": [{"id": o["id"], "label": ((("Yes, " if o.get("role") == "proposal" else "") + f"{_trim(Fraction(o['slab_in']).limit_denominator(16))}\" slab") if q.get("proposal")
+                                              else (f"{_trim(Fraction(o['slab_in']).limit_denominator(16))}\" slab" if slab_ask and o.get("slab_in") is not None else o["text"])),
+                     "detail": ("" if q.get("proposal") else (((f"Walls would be {o['text']} tall." + _tier_note(o.get("facts") or []) if o.get("slab_in") is not None else "Your earlier answer, kept.")) if slab_ask else detail(o))),
                      "sheets": o["sheets"], "proposed": o.get("role") == "proposal"} for o in q["options"]],
         "confirm": confirm,
         "unread": [{"sheet": u["sheet"], "label": f"See the {'structural plan' if u.get('structural', True) else 'sheet'} {u['sheet']}"} for u in unread],
         "buttons": {"not_sure": "No, that is not right" if q.get("proposal") else "Not sure"},
         "proposal": bool(q.get("proposal")),
+        "slab_ask": slab_ask, "why": why, "rejected": q.get("rejected") or None, "floor_keys": list(q.get("floor_keys") or []),
+        "pictures": (_pictures(q, unread) if (slab_ask or q.get("proposal")) else []),
         "rev": (int(answers[q["id"]].get("rev") or 1) if q["id"] in answers else 0),
         "same_as": None,
         "answer": "yes" if (cur and cur.get("answer") == PICK) else ("not_sure" if cur else None),
@@ -2180,6 +2229,60 @@ def render_crop(page: Any, needle: str, wall: bool, context: Sequence[str] = (),
     return render_crop_info(page, needle, wall, context, width_px=width_px)[0]
 
 
+def _locate_note(page: Any, clip: Tuple[float, float, float, float], needle: str) -> Optional[Tuple[bytes, bool]]:
+    """A note drawn as strokes has no words in the text layer, so its place is found by reading the zoomed notes box with the local OCR
+    (lib.plan_ocr, RapidOCR: optional, nothing leaves the machine): the picture is then CENTRED on the note's head line and its value
+    line below it, boxed in yellow. None when the OCR is not there or does not find the head: the caller shows the plain zoom."""
+    try:
+        from lib import plan_ocr
+        eng = plan_ocr._load()
+        if eng is None:
+            return None
+        import numpy as np
+        from io import BytesIO
+        from PIL import Image, ImageDraw
+        clip = (max(0.0, clip[0]), max(0.0, clip[1]), min(float(page.width), clip[2]), min(float(page.height), clip[3]))
+        dpi = max(72, int(72 * 1100 / max(1.0, clip[2] - clip[0])))
+        img = page.render(clip, dpi)
+        res, _t = eng(np.asarray(img.convert("RGB")))
+        items = []
+        for it in (res or []):
+            xs = [float(p[0]) for p in it[0]]
+            ys = [float(p[1]) for p in it[0]]
+            items.append((str(it[1]), min(xs), min(ys), max(xs), max(ys)))
+        head = re.sub(r"\s+", " ", needle.upper()).strip()
+        head = " ".join(head.split()[:2]) or "SLAB THICKNESS"
+        hits = [i for i in items if head in re.sub(r"\s+", " ", i[0].upper())]
+        if len(hits) != 1:
+            return None                                    # none, or two heads: never guess which one is this note
+        h = hits[0]
+        lh = max(1.0, h[4] - h[2])
+        below = [i for i in items if i is not h and i[2] >= h[4] - 0.3 * lh and i[2] - h[4] < 1.6 * lh
+                 and i[3] < h[3] + 6 * lh and i[1] < h[3]]
+        value = min(below, key=lambda i: i[2]) if below else None
+        x0, y0 = min(h[1], value[1] if value else h[1]), h[2]
+        x1, y1 = max(h[3], value[3] if value else h[3]), (value[4] if value else h[4])
+        pad = 0.5 * lh
+        d = ImageDraw.Draw(img)
+        for i in range(6):
+            d.rectangle((x0 - pad - i, y0 - pad - i, x1 + pad + i, y1 + pad + i), outline=(250, 204, 21))
+        d.rectangle((x0 - pad - 7, y0 - pad - 7, x1 + pad + 7, y1 + pad + 7), outline=(120, 53, 15))
+        # centre the picture on the note: a window of the note plus a line's height above and below
+        cy = (y0 + y1) / 2
+        half = (y1 - y0) / 2 + 1.6 * lh + pad
+        top, bot = max(0, int(cy - half)), min(img.height, int(cy + half))
+        if bot - top < 60:
+            return None
+        left, right = max(0, int(x0 - pad - 2.5 * lh)), min(img.width, int(x1 + pad + 2.5 * lh))
+        out = img.crop((left, top, right, bot))
+        buf = BytesIO()
+        out.save(buf, "PNG", optimize=True)
+        return buf.getvalue(), True
+    except Exception:
+        return None
+
+
+
 def render_crop_info(page: Any, needle: str, wall: bool, context: Sequence[str] = (), *, width_px: int = 1100
                      , region: Optional[Sequence[float]] = None) -> Tuple[bytes, bool]:
     """A PNG of the part of the drawing the question is made from, the printed words boxed in yellow. `page`: a
@@ -2196,6 +2299,9 @@ def render_crop_info(page: Any, needle: str, wall: bool, context: Sequence[str] 
             break
     if hit is None and region:
         clip = tuple(float(v) for v in region)       # a zoom on the note's box (stored position), not the whole sheet
+        located = _locate_note(page, clip, needle)
+        if located is not None:
+            return located
     elif hit is None:
         clip = (0.0, 0.0, float(page.width), float(page.height))
     elif wall:

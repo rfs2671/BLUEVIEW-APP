@@ -91,7 +91,7 @@ def test_4_a_no_becomes_the_ordinary_ask_showing_what_the_app_read():
     g = next(a for a in plan["asks"] if "FLOOR_2" in a["floor_keys"])
     assert not g.get("proposal") and g["app_read"] == '8" slab (S-202.00 and S-203.00)'
     pq = dh.person_question(g, ans, 1, 1)
-    assert "The app read" in pq["where"] and "not used" in pq["where"]
+    assert "The app read" in pq["why"] and "not used" in pq["why"] and 'You said 8" was not right.' in pq["where"]
     # then a person's pick settles it, and it stays a pick
     p = dh.make_answer("P", "c", g, "o1", user_id="u", name="Ann", role="pm", now=NOW + timedelta(hours=1))
     both = {**ans, p["_id"]: p}
@@ -185,7 +185,8 @@ def test_10_a_no_over_the_route_turns_the_floors_into_the_ordinary_ask():
     assert r.status_code == 200
     after = R.run(h.again("admin", "GET", "deck-height-questions")).json()["questions"]
     assert not [x for x in after if x["proposal"] and x["id"] == q["id"]]
-    assert any("The app read" in x["where"] for x in after)
+    ask = next(x for x in after if "The app read" in x["why"])
+    assert 'You said 8" was not right.' in ask["where"] and "The app read" not in ask["where"]
 
 
 def test_11_the_yes_button_answers_the_question_asked():
@@ -207,3 +208,68 @@ def test_12_the_first_picture_of_a_proposal_is_a_sheet_it_was_read_from():
     two = next(a for a in dh.plan_asks("P", qs, {})["asks"] if a.get("proposal") and len(a["floor_keys"]) == 2)
     o = two["options"][0]
     assert o["sheets"][:2] == ["S-202.00", "S-203.00"] and [str(f["sheet"]) for f in o["facts"]] == o["sheets"]
+
+
+def _ask_after_no():
+    qs = built(ROWS + [rec('8" THICK ON SITE-POURED CONCRETE SLAB', "A-501.00", "DETAILS", rt="text", page="a501"),
+                       rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB', "A-401.00", "FLOOR ASSEMBLIES", rt="schedule", tier="schedule_cell", page="a401")])
+    two = next(a for a in dh.plan_asks("P", qs, {})["asks"] if a.get("proposal") and len(a["floor_keys"]) == 2)
+    n = dh.make_answer("P", "c", two, dh.NOT_SURE, user_id="u", name="Ann", role="pm", now=NOW)
+    ans = {n["_id"]: n}
+    g = next(a for a in dh.plan_asks("P", qs, ans)["asks"] if "FLOOR_2" in a["floor_keys"])
+    return dh.person_question(g, ans, 1, 1)
+
+
+def test_13_the_ask_after_a_no_asks_the_slab_in_two_short_lines():
+    pq = _ask_after_no()
+    assert pq["slab_ask"] is True and pq["question"].endswith(": how thick is the slab?") and "full-height" not in pq["question"]
+    assert pq["where"] == 'The app could not be sure from the drawings. You said 8" was not right.'
+    assert len(pq["where"].split(". ")) <= 2 and "The app read" in pq["why"]
+    labels = [o["label"] for o in pq["options"]]
+    assert all(l.endswith('" slab') for l in labels), labels
+    assert all(o["detail"].startswith("Walls would be ") for o in pq["options"])
+    assert pq["buttons"]["not_sure"] == "Not sure"
+
+
+def test_14_the_pictures_are_structural_first_and_the_architect_last():
+    pq = _ask_after_no()
+    pics = pq["pictures"]
+    assert pics and pics[0]["structural"] is True
+    flags = [p["structural"] for p in pics]
+    assert flags == sorted(flags, reverse=True), pics            # every structural picture before any architect one
+    assert "A-401.00" in {p["sheet"] for p in pics if not p["structural"]} and pics[-1]["structural"] is False
+    # each address opens the picture it names
+    for p in pics:
+        assert p["part"] in ("slab", "unread") and isinstance(p["n"], int) and isinstance(p["k"], int)
+
+
+def test_15_a_note_drawn_as_strokes_is_located_by_the_local_ocr_or_the_plain_zoom_stays():
+    from lib import plan_ocr
+    from unittest.mock import patch
+
+    class Page:
+        width, height = 2000.0, 1000.0
+
+        def render(self, clip, dpi):
+            from PIL import Image
+            return Image.new("RGB", (1100, 700), (255, 255, 255))
+    with patch.object(plan_ocr, "_load", lambda: None):
+        assert dh._locate_note(Page(), (0, 0, 400, 300), "SLAB THICKNESS") is None        # no engine: the caller shows the plain zoom
+
+    def engine(_img):
+        box = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+        return [(box(100, 300, 700, 340), "SLAB THICKNESS AT FLOOR, U.O.N.:", 0.99), (box(150, 345, 200, 385), '8"', 0.99),
+                (box(100, 40, 400, 80), "SEE PLAN", 0.99)], 0.0
+    with patch.object(plan_ocr, "_load", lambda: engine):
+        got = dh._locate_note(Page(), (0, 0, 400, 300), "SLAB THICKNESS")
+    assert got is not None and got[1] is True
+    from PIL import Image
+    from io import BytesIO
+    h = Image.open(BytesIO(got[0])).height
+    assert 150 < h < 400                                                                    # a window round the note, not the whole zoom
+    # two heads on the zoom: never guess which one is this note
+    def two(_img):
+        box = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+        return [(box(100, 300, 700, 340), "SLAB THICKNESS AT FLOOR", 0.9), (box(100, 500, 700, 540), "SLAB THICKNESS AT ROOF", 0.9)], 0.0
+    with patch.object(plan_ocr, "_load", lambda: two):
+        assert dh._locate_note(Page(), (0, 0, 400, 300), "SLAB THICKNESS") is None

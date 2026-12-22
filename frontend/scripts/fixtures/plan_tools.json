@@ -252,6 +252,7 @@
         "floor": "floors 5 and 6",
         "proposal": true,
         "rev": 0,
+        "pictures": [{"part": "slab", "n": 0, "k": 0, "sheet": "S-202.00", "structural": true, "label": "8\" slab"}, {"part": "slab", "n": 0, "k": 1, "sheet": "S-203.00", "structural": true, "label": "8\" slab"}, {"part": "slab", "n": 0, "k": 2, "sheet": "A-501.00", "structural": false, "label": "8\" slab"}],
         "question": "Floors 5 and 6: 8\" slab, read from S-202.00 and S-203.00. Correct?",
         "where": "Then the full-height walls are 9'-8\" (floor to floor 10'-4\"). Nothing is counted until you confirm it.",
         "help": "Look at the yellow box. Yes if it says that thickness. If it says another thickness, tap that one. No if you cannot tell.",
@@ -276,6 +277,35 @@
         "picked_option": null,
         "provenance": "",
         "finishes": "Until you answer, no wall square feet are shown for floors 5 and 6.",
+        "same_as": null
+      },
+      {
+        "kind": "deck_height",
+        "group_id": "deck",
+        "spot_id": "dk4",
+        "id": "dk4",
+        "tag": "",
+        "sheet": "S-201.00",
+        "floor": "floors 1 to 4",
+        "slab_ask": true,
+        "rejected": "8\"",
+        "floor_keys": ["FLOOR_1", "FLOOR_2", "FLOOR_3", "FLOOR_4"],
+        "question": "Floors 1 to 4: how thick is the slab?",
+        "where": "The app could not be sure from the drawings. You said 8\" was not right.",
+        "why": "The app read 8\" slab (S-202.00 and S-203.00); you said that is not right, so it is not used. The structural plan S-201.00 covers these floors but its slab note could not be read; here it is.",
+        "help": "Look at the yellow box, then tap the thickness it says. Not sure leaves it open; nothing is counted until you answer.",
+        "types": "",
+        "layers": "",
+        "pictures": [{"part": "unread", "n": 0, "k": 0, "sheet": "S-201.00", "structural": true, "label": "its slab note could not be read"}, {"part": "slab", "n": 0, "k": 0, "sheet": "S-202.00", "structural": true, "label": "8\" slab"}, {"part": "slab", "n": 1, "k": 0, "sheet": "A-401.00", "structural": false, "label": "8.5\" slab"}],
+        "options": [
+          {"id": "o1", "label": "8\" slab", "detail": "Walls would be 9'-8\" tall.", "sheets": ["S-202.00"], "proposed": false},
+          {"id": "o2", "label": "8.5\" slab", "detail": "Walls would be 9'-7 1/2\" tall.", "sheets": ["A-401.00"], "proposed": false}
+        ],
+        "buttons": {"not_sure": "Not sure"},
+        "answer": null,
+        "picked_option": null,
+        "provenance": "",
+        "finishes": "Until you answer, no wall square feet are shown for floors 1 to 4.",
         "same_as": null
       }
     ]

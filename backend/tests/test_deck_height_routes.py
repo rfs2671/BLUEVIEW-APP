@@ -357,7 +357,7 @@ class AConflictAnsweredStaysOpenableAndKeepsItsAcknowledgement(unittest.TestCase
         keep = next(o["id"] for o in c["options"] if o["detail"].startswith("Your earlier pick"))
         self.assertEqual(self._answer(h, c["id"], keep).status_code, 200)
         floor2 = next(q for q in run(h.again("admin", "GET", "deck-height-questions")).json()["questions"] if q["floor"] == "2nd floor")
-        same = next((o["id"] for o in floor2["options"] if o["label"] == "9'-7 1/2\""), None)
+        same = next((o["id"] for o in floor2["options"] if o["label"] == "9'-7 1/2\"" or "Walls would be 9'-7 1/2\" tall." in o["detail"]), None)
         self.assertIsNotNone(same, floor2["options"])
         self.assertEqual(self._answer(h, floor2["id"], same).status_code, 200)
         after = run(h.again("admin", "GET", "deck-height-questions")).json()

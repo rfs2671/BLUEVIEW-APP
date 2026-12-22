@@ -45,6 +45,11 @@ def test_slab_on_grade_is_never_a_floors_slab():
     assert kinds == {("floor", 8.0), ("floor", 8.5), ("roof", 8.5)}
 
 
+def _shows_height(opt, height):
+    """A pick button names the height (a conflict, a single height) or, on a slab question, the slab with the height in its small words."""
+    return opt["label"] == height or f"Walls would be {height} tall." in opt["detail"]
+
+
 def _qs(slabs=SLABS, types=None):
     return {q["floor"]: q for q in dh.build_questions("p", LEVELS, dh.slab_facts(slabs), types or dh.full_height_types(LEGEND))["questions"]}
 
@@ -631,7 +636,7 @@ def _check(rows, answers_kind, lv=LEVELS, tok="FLOOR_2"):
     for pq in s["pqs"]:
         if pq["answer"] == "yes" and s["fq"] and pq["floor"] == s["fq"]["floor"]:
             opt = next((o for o in pq["options"] if o["id"] == pq["picked_option"]), None)
-            assert opt is not None and opt["label"] == dh.f2f.feet_inches(Fraction(H).limit_denominator(16)), ("buttons", pq["picked_option"], [(o["id"], o["label"]) for o in pq["options"]], H)
+            assert opt is not None and _shows_height(opt, dh.f2f.feet_inches(Fraction(H).limit_denominator(16))), ("buttons", pq["picked_option"], [(o["id"], o["label"]) for o in pq["options"]], H)
     return s
 
 
@@ -718,7 +723,7 @@ def test_a_saved_answer_comes_back_as_saved_after_a_reload_for_every_kind_of_que
                 if fq.get("group") or fq.get("conflict") or fq["floor"] not in floors:
                     continue
                 opt = next((o for o in pq["options"] if o["id"] == pq["picked_option"]), None)
-                if pq["answer"] != "yes" or not opt or opt["label"] != dh.f2f.feet_inches(Fraction(inches).limit_denominator(16)):
+                if pq["answer"] != "yes" or not opt or not _shows_height(opt, dh.f2f.feet_inches(Fraction(inches).limit_denominator(16))):
                     bad.append((label, "buttons", fq["floor"], pq["answer"], pq["picked_option"]))
         else:
             # Not sure: the question is still listed, as not_sure with no height - or the structural plan settles the floor
