@@ -456,7 +456,7 @@ def tokens_of(title: Any) -> List[str]:
     return list(parse(title)["tokens"])
 
 
-_PLAN_WORDS = re.compile(r"\b(?:PLANS?|FRAMING|SLABS?)\b")
+_PLAN_WORDS = re.compile(r"\b(?:PLANS?|FRAMING)\b")
 _ROLE_NOUNS = [("section", r"\bSECTIONS?\b"), ("elevation", r"\bELEVATIONS?\b"), ("schedule", r"\bSCHEDULES?\b"),
                ("detail", r"\bDETAILS?\b"), ("notes", r"\bNOTES?\b"), ("diagram", r"\bDIAGRAMS?\b|\bRISERS?\b"),
                ("other", r"\bLEGENDS?\b|\bINDEX\b|\bCOVER\b|\bGENERAL\b")]
@@ -473,6 +473,8 @@ def sheet_role(title: Any) -> str:
     for role, rx in _ROLE_NOUNS:
         if re.search(rx, t):
             return role
+    if re.search(r"\bSLABS?\b", t):
+        return "plan"                      # "2ND FLOOR SLAB": a slab sheet that names no noun of another kind
     p = parse(t)
     if p["status"] in ("named", "typical", "unparsed") or p["other_levels"]:
         rest = re.sub(r"[^A-Z]+", " ", re.sub(r"\d+(?:ST|ND|RD|TH)|\d+", " ", t))
