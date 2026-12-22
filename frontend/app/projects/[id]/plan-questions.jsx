@@ -135,17 +135,30 @@ function ReadByApp({ summary, sub, colors }) {
     </View>);
 }
 
+// Many places are small pictures, three across (all of them there by scrolling; a tap opens one large): one tall strip of
+// forty is too long to look through on a phone.
+function groupCellWidth(n, phone) {
+  if (n <= 4) return phone || n === 2 ? '48.5%' : '32%';
+  return phone ? '31.5%' : '19%';
+}
+
 function GroupPictures({ q, loadPic, phone, colors }) {
   const [pics, setPics] = useState({});
   const members = (q && q.members) || [];
   useEffect(() => {
     let live = true;
     setPics({});
-    members.forEach((m) => {
+    // a few at a time: a question may hold dozens of places
+    let at = 0;
+    const next = () => {
+      if (!live || at >= members.length) return;
+      const m = members[at]; at += 1;
       loadPic(m)
         .then((r) => { if (live) setPics((p) => ({ ...p, [`${m.group_id}/${m.spot_id}`]: { uri: r.image, w: r.width, h: r.height, state: 'ok' } })); })
-        .catch(() => { if (live) setPics((p) => ({ ...p, [`${m.group_id}/${m.spot_id}`]: { uri: '', w: 0, h: 0, state: 'failed' } })); });
-    });
+        .catch(() => { if (live) setPics((p) => ({ ...p, [`${m.group_id}/${m.spot_id}`]: { uri: '', w: 0, h: 0, state: 'failed' } })); })
+        .then(next);
+    };
+    for (let k = 0; k < 4; k += 1) next();
     return () => { live = false; };
   }, [q && q.group_id]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
@@ -155,7 +168,7 @@ function GroupPictures({ q, loadPic, phone, colors }) {
       {members.map((m) => {
         const pic = pics[`${m.group_id}/${m.spot_id}`] || { state: 'loading' };
         return (
-          <View key={`${m.group_id}/${m.spot_id}`} style={[styles.groupCell, { width: phone ? '48.5%' : members.length === 2 ? '48.5%' : '32%' }]}>
+          <View key={`${m.group_id}/${m.spot_id}`} style={[styles.groupCell, { width: groupCellWidth(members.length, phone) }]}>
             <ZoomPicture uri={pic.uri} state={pic.state} width={pic.w || 0} height={pic.h || 0}
               startZoom={q.kind === 'complete_group' ? 2 : 1}
               bigName="Make the picture bigger" noBigButton
@@ -759,7 +772,7 @@ const styles = StyleSheet.create({
   buttons: { gap: spacing.sm, marginVertical: spacing.md },
   optionBox: { gap: spacing.xs, marginBottom: spacing.sm },
   extras: { gap: spacing.sm, marginTop: spacing.md },
-  groupGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 },
+  groupGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-start', gap: 8 },
   groupCell: { marginBottom: 6 },
   groupCap: { fontSize: 16, lineHeight: 22, fontWeight: '700', marginTop: 2 },
   // answers

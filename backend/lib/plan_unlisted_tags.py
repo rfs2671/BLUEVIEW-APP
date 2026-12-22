@@ -5,7 +5,11 @@ a tag drawn exactly like the scheduled S36 and S24, but the door schedule (A-402
 takeoff is not acceptable, and counting them as if the schedule listed them is not honest. The count is its OWN row, and
 the schedule's silence is said beside it.
 
-A page's unlisted mark is PROVEN only when ALL of these hold:
+One other case is counted, with its size as "not shown" (2026-12-22, W1A): EVERY printed place of the mark is a READ
+TAG SYMBOL (its own outline round the word, not a table row, not a gridline bubble, not a legend key), in one shape, and
+the drawing prints no two different sizes at them. Nothing is claimed about the size.
+
+Otherwise a page's unlisted mark is PROVEN only when ALL of these hold:
 
   1  the mark has the shape of the schedule's tags on that sheet (the pass's own orphan test: same letters, same shape
      as a proven tag) - never the shape of a wall type or a note;
@@ -113,8 +117,11 @@ def prove_page(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
     for t, ws in pts.printed_places(page, list(marks), tables=True).items():
         want[t] = list(ws)
     if not ppi:
-        return {m: {"printed": len(want[m]), "proven": 0, "size": None, "places": [],
-                    "why": "the plan prints no single scale"} for m in marks}
+        out = {m: {"printed": len(want[m]), "proven": 0, "size": None, "places": [],
+                   "why": "the plan prints no single scale"} for m in marks}
+        for m in marks:
+            out[m] = _read_tags_only(page, symbols, m, want[m], lambda _x, _y: None) or out[m]
+        return out
     leaves = PD.leaf_pairs(page.drawings, ppi)
     labels = PD.opening_size_labels(boxes)
 
@@ -174,7 +181,46 @@ def prove_page(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
             why = "its places are drawn in different shapes (one tag shape is the rule: a mixed set is not one kind of tag)"
         out[m] = {"printed": n, "proven": len(mine), "size": next(iter(sz)) if len(sz) == 1 and not why else None,
                   "places": [(s["x"], s["y"], tuple(s["box"])) for s in mine] if not why else [], "why": why}
+        if why:
+            out[m] = _read_tags_only(page, symbols, m, want[m], label_size) or out[m]
     return out
+
+
+def _read_tags_only(page, symbols: Sequence[Dict[str, Any]], mark: str, places, label_size) -> Optional[Dict[str, Any]]:
+    """The proof that needs no size: EVERY printed place of the mark is a read tag symbol of its own, all in one shape, none
+    in a schedule or a legend, none on the layer of another kind of tag, and no two different sizes are printed at them.
+    None when any part fails."""
+    from lib import plan_openings as op
+    if not places:
+        return None
+    regions = pts.proven_schedule_regions(page)
+    used: List[int] = []
+    shapes, sizes, out = set(), set(), []
+    for x, y in places:
+        hit = next((i for i, s in enumerate(symbols)
+                    if i not in used and s.get("text") == mark and not s.get("table") and not s.get("grid")
+                    and s.get("shape") and s["shape"] != "rect"
+                    and s["box"][0] - 3 <= x <= s["box"][2] + 3 and s["box"][1] - 3 <= y <= s["box"][3] + 3), None)
+        if (hit is None or pts.in_proven_region((mark, x, y, x, y, "ltr"), regions) or op._is_legend_key(page, x, y)
+                or op._on_another_kind_of_tag_layer(page, x, y)):
+            return None
+        used.append(hit)
+        shapes.add(symbols[hit]["shape"])
+        sizes.add(label_size(x, y))
+        out.append((float(x), float(y), tuple(symbols[hit]["box"])))
+    if len(shapes) != 1 or len(sizes - {None}) > 1:
+        return None
+    return {"printed": len(places), "proven": len(places), "size": None, "places": out, "why": None}
+
+
+def one_size(proofs) -> Tuple[bool, Optional[Tuple[float, float]]]:
+    """(countable, size) for one mark over its sheets: two different printed sizes are not one tag; a sheet that prints no
+    size leaves the size not shown."""
+    sizes = [tuple(p["size"]) if p.get("size") else None for p in proofs]
+    known = {s for s in sizes if s}
+    if len(known) > 1:
+        return False, None
+    return True, (next(iter(known)) if known and None not in sizes else None)
 
 
 # ── ONE source for the building number and its words (takeoff row and the disagreement item) ────────────────
@@ -210,8 +256,13 @@ def floors_phrase(levels) -> str:
     return "the floors read"
 
 
-def sentence(tag: str, size, total: int, levels, kind: str = "door") -> str:
-    w, h = size
+def size_words(size) -> str:
+    if not size:
+        return "size not shown"
     n = lambda v: int(v) if float(v).is_integer() else v
-    return (f"{tag} ({n(w)} x {n(h)}): {total} {kind}s on {floors_phrase(levels)}, not in the {kind} schedule. "
+    return f"{n(size[0])} x {n(size[1])}"
+
+
+def sentence(tag: str, size, total: int, levels, kind: str = "door") -> str:
+    return (f"{tag} ({size_words(size)}): {total} {kind}s on {floors_phrase(levels)}, not in the {kind} schedule. "
             f"Ask the architect for the type before ordering.")

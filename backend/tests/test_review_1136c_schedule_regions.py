@@ -313,9 +313,9 @@ def _shared_label_page(diamonds=3, windows=2, draw_diamonds=True):
 WIN = {"WINDOW SCHEDULE": {"tags": ["W2"], "shapes": {"W2": "hexagon"}, "form": "panels_text"}}
 
 
-def test_a_wall_type_diamond_that_shares_the_window_label_is_accounted_for_not_refused():
+def test_a_wall_type_diamond_that_shares_the_window_label_is_asked_never_counted_and_never_excused():
     counted, refused = run(_shared_label_page(), "W2", WIN)
-    assert counted == 2 and not refused, (counted, refused)           # the windows are counted, the wall-type diamonds are not, no refusal
+    assert counted == 0 and refused == {"W2"}, (counted, refused)     # a person says the diamonds are not windows
 
 
 def test_a_shared_label_whose_diamond_is_not_read_stays_in_the_census_and_refuses():

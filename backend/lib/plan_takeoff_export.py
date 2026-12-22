@@ -737,10 +737,10 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
     a count of tags proven on the drawings, and says so."""
     if not items or any(not (h.get("proven") and h["proven"].get("count")) for h in items):
         return False
-    sizes = {tuple(h["proven"]["size"]) for h in items}
-    if len(sizes) != 1:
+    from lib import plan_unlisted_tags as _pun
+    ok, printed_size = _pun.one_size([h["proven"] for h in items])
+    if not ok:
         return False
-    w, h_ = next(iter(sizes))
     book = ob.tracks.get(t)
     if book is None:
         return False
@@ -763,7 +763,7 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
             if not k:
                 return False
             floors.append((book.titles.get(k) or k, n, rows))
-    size = f"{_num(w)} x {_num(h_)}"
+    size = f"{_num(printed_size[0])} x {_num(printed_size[1])}" if printed_size else "size not shown"
     from lib import plan_unlisted_tags as _pun
     rows_of = {sh: [r for r in records if r.get("record_type") == "glyph" and r.get("sheet_number") == sh
                     and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"
@@ -773,7 +773,7 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
         return False
     item = f"{kind.capitalize()}s left out of the list"
     note = UNLISTED_NOTE.format(kind=kind)
-    shown = f"{S._type_name(tag)} ({size} in)"
+    shown = f"{S._type_name(tag)} ({size} in)" if printed_size else f"{S._type_name(tag)} ({size})"
     for lvl, n, rows in floors:
         sheets, src = _source(rows, ctx.sources)
         ctx.out.append(Line(DOORS_WINDOWS, item, shown, FLOOR, lvl, n, "ea", label, sheets, src,

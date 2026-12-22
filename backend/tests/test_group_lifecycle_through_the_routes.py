@@ -63,10 +63,10 @@ class World:
     # ---- the pass: its health item and its rows
     @property
     def gone(self):
-        return len(self.read) == 4
+        return len(self.read) == 4 and not self.k           # a place the pass does not count keeps the refusal
 
     def numbers(self):
-        return len(self.read) + self.k, 4 + self.k
+        return len(self.read), 4 + self.k                  # nothing is credited: a wrong-shape mark is a place to ask
 
     def sync(self):
         d = self.db
@@ -98,7 +98,7 @@ class World:
     def drawing(self):
         """The page the real reader (server._spot_read_page) is given: a word for every printed place, a rectangle symbol round
         each place the pass reads, and k symbols of the WRONG shape (a hexagon, the schedule draws D36 in a rectangle) that
-        the pass accounts for and never counts."""
+        the pass never counts and asks about ("another kind of mark"): the person looking says it is not one."""
         def w(t, cx, cy):
             return (t, cx - 4, cy - 3, cx + 4, cy + 3, "ltr")
         accounted = [(1500.0 + 40 * j, 600.0) for j in range(self.k)]
@@ -205,9 +205,12 @@ class World:
             return
         user = self.rng.choice(USERS)
         ans = self.rng.choice(["yes", "yes", "no", "not_sure"])
+        wrong = {sp["id"] for sp in g["spots"] if sp["x"] >= 1490}     # the wrong-shape mark: a person never calls it a tag
         ids = [sp["id"] for sp in g["spots"]] + [Q.COMPLETE]
         pick = self.rng.sample(ids, 2) if many and len(ids) >= 2 else [self.rng.choice(ids)]
         stale = self.snap and self.rng.random() < 0.5
+        if ans == "yes" and wrong & set(pick):
+            ans = "no"
         seen = {sid: ((self.snap.get(sid, "") if stale else Q.answer_stamp(g, sid))) for sid in pick}
         replaced = Q.page_hash(self.hash, 15) != g.get("page_hash")
         would_conflict = any(seen[sid] != Q.answer_stamp(g, sid) for sid in pick)
@@ -240,6 +243,8 @@ class World:
         user = self.rng.choice(USERS)
         for sp in list(g["spots"]):
             ans = self.rng.choice(["yes", "yes", "yes", "no"])
+            if sp["x"] >= 1490:
+                ans = "no"
             g = self.group()
             try:
                 self.run(server.answer_spot_question(T.PID, g["_id"], sp["id"], server.SpotAnswer(

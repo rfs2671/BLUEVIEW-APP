@@ -832,10 +832,19 @@ function apiHandler(req, res) {
     // server before that was fixed (the group comes back with no answer): the control that shows this step can fail.
     let raw = '';
     req.on('data', (c) => { raw += c; });
-    req.on('end', () => { try { if (seen.grp) seen.grp.answered = JSON.parse(raw).answer; } catch (e) { /* not json */ } });
+    req.on('end', () => {
+      try {
+        if (seen.grp) seen.grp.answered = JSON.parse(raw).answer;
+        if (seen.aside) { const b = JSON.parse(raw); seen.aside.answered = b.answer; seen.aside.members = (b.members || []).length; }
+      } catch (e) { /* not json */ }
+    });
     body = { answered: 2, answer: 'not_sure', groups: {} };
   }
-  else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
+  else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) {
+    body = process.env.SMOKE_SPOT_IMAGE
+      ? { image: 'data:image/png;base64,' + fs.readFileSync(process.env.SMOKE_SPOT_IMAGE).toString('base64'), width: 900, height: 700 }
+      : { image: SPOT_PNG, width: 900 };
+  }
   else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) {
     if (seen.flow) {
       const m = url.match(/spot-questions\/([^/]+)\/([^/]+)\/answer/);
@@ -849,6 +858,19 @@ function apiHandler(req, res) {
   // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
+  // a SET-ASIDE question with dozens of places ("these look like wall-type marks, not window tags")
+  else if (/\/spot-questions(\?|$)/.test(url) && seen.aside) {
+    const members = Array.from({ length: 41 }, (_, i) => ({ group_id: `am${i}`, spot_id: `as${i}`, floor: `floor ${1 + (i % 6)}`,
+      sheet: `A-10${i % 6}.00`, label: `W${1 + (i % 2)} ${i + 1}` }));
+    const group = { kind: 'spot_group', group_id: 'aside-1', spot_id: 'aside-1', tag: 'W1, W2', sheet: null, floor: 'floors 1 to 6',
+      set_aside: 'other_kind', question: 'These 41 look like wall-type marks, not window tags. Right?', where: '41 places: floors 1 to 6',
+      help: 'Each yellow box marks what the app set aside. Look at every picture. Answer Yes only if NONE of them is a real tag.',
+      callout: '', hidden: false, not_sure_opens_singles: true, answer: null, members, singles: [], finishes: 'One answer settles 41 places.',
+      buttons: { yes: 'Yes, none of them is a tag', no: 'No, let me look one by one', not_sure: 'Not sure: show me one at a time' },
+      building_blocked_by: [] };
+    body = { ...PLAN_TOOLS.spot_questions, questions: seen.aside.answered ? [] : [group],
+      summary: { ...PLAN_TOOLS.spot_questions.summary, open: seen.aside.answered ? 0 : 1 } };
+  }
   else if (/\/spot-questions(\?|$)/.test(url) && seen.grp) {
     const mem = (n) => ({ group_id: `gm${n}`, spot_id: `sm${n}`, floor: `${n}nd floor`, sheet: `A-10${n}.00`, label: `${n}nd floor` });
     const group = { kind: 'spot_group', group_id: 'many-1', spot_id: 'many-1', tag: 'D36', sheet: null, floor: '2nd floor, 3rd floor',
@@ -1237,6 +1259,34 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const g1 = await page.evaluate(() => document.body.innerText || '');
           if (!g1.includes('Is this a G2 door?') || g1.includes('Are all 2 of these D36 doors?')) errors.push('after "Not sure" on the group the next question was not a different one');
           seen.grp = null;
+          // MANY PLACES SET ASIDE: every picture is there by scrolling, several across, the answers stay on the screen.
+          seen.aside = { answered: '' };
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.waitForFunction(() => (document.body.innerText || '').includes('These 41 look like'), null, { timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(2500);
+          const layout = () => page.evaluate(() => {
+            const imgs = [...document.querySelectorAll('img')].filter((i) => (i.src || '').startsWith('data:image')).map((i) => i.getBoundingClientRect()).filter((r) => r.width > 40);
+            const top = imgs.length ? Math.min(...imgs.map((r) => Math.round(r.top))) : 0;
+            const btn = (re) => { const b = [...document.querySelectorAll('[role="button"]')].find((e) => re.test(e.getAttribute('aria-label') || e.innerText || '')); const r = b && b.getBoundingClientRect(); return r ? { t: r.top, b: r.bottom, h: r.height } : null; };
+            return { vh: window.innerHeight, scrollW: document.documentElement.scrollWidth, vw: window.innerWidth, pictures: imgs.length,
+                     across: imgs.filter((r) => Math.abs(Math.round(r.top) - top) <= 2).length, yes: btn(/^Yes, none of them/), no: btn(/^No, let me look/),
+                     last: (document.body.innerText || '').includes('W1 41') };
+          });
+          const a = await layout();
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `set-aside-top-${theme}.png`), fullPage: false });
+          if (!a.last) errors.push('set aside: not all 41 places are on the page');
+          if (a.vw < 768 && a.across !== 3) errors.push(`set aside: ${a.across} pictures across on a phone, 3 expected (${a.pictures} pictures)`);
+          if (a.vw < 768 && !(a.yes && a.no && a.yes.t >= 0 && a.yes.b <= a.vh && a.no.b <= a.vh)) errors.push(`set aside: Yes and No are not on the screen (${JSON.stringify({ yes: a.yes, no: a.no, vh: a.vh })})`);
+          if (a.scrollW > a.vw + 1) errors.push('set aside: the page scrolls sideways');
+          await page.getByText('W1 41', { exact: true }).first().scrollIntoViewIfNeeded().catch(() => null);
+          await page.waitForTimeout(600);
+          const b = await layout();
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `set-aside-end-${theme}.png`), fullPage: false });
+          if (a.vw < 768 && !(a.yes && b.yes && Math.abs(a.yes.t - b.yes.t) <= 1)) errors.push('set aside: the answers move when the pictures scroll');
+          await page.getByText('Yes, none of them is a tag', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(1200);
+          if (!(seen.aside.answered === 'yes' && seen.aside.members === 41)) errors.push(`set aside: Yes did not save all 41 places (${JSON.stringify(seen.aside)})`);
+          seen.aside = null;
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);

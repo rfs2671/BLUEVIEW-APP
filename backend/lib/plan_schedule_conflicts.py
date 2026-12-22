@@ -393,7 +393,8 @@ def unlisted_items(health: Iterable[Dict[str, Any]], rows: Iterable[Dict[str, An
     for (track, tag), hs in sorted(by.items()):
         if any(not (h.get("proven") and h["proven"].get("count")) for h in hs):
             continue
-        if len({tuple(h["proven"]["size"]) for h in hs}) != 1:
+        ok, size = pun.one_size([h["proven"] for h in hs])
+        if not ok:
             continue
         per_sheet = {str(h.get("sheet")): int(h["proven"]["count"]) for h in hs}
         levels_of = {sh: pun.sheet_levels([r for r in rows if r.get("sheet_number") == sh
@@ -403,7 +404,7 @@ def unlisted_items(health: Iterable[Dict[str, Any]], rows: Iterable[Dict[str, An
             continue
         levels = sorted({lv for v in levels_of.values() for lv in v}, key=lambda x: (len(x), x))
         noun = (kind_of or {}).get(tag) or "door"
-        sentence = pun.sentence(tag, hs[0]["proven"]["size"], pun.building_total(per_sheet, levels_of), levels, noun)
+        sentence = pun.sentence(tag, size, pun.building_total(per_sheet, levels_of), levels, noun)
         sheets = sorted(per_sheet)
         places = []
         for h in hs[:2]:
