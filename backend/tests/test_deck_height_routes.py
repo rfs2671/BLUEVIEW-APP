@@ -450,6 +450,36 @@ class RetrievalFetchesEverySpellingTheParsersAccept(unittest.TestCase):
         self.assertTrue(_re.search(rx, legend, _re.I))
 
 
+class AReachedRetrievalCapRefusesInsteadOfBuildingOnPartOfTheData(unittest.TestCase):
+    """Reaching the cap must never leave a build made from whichever records the query happened to return first."""
+
+    def _build(self, cap, n_extra):
+        db = AsyncFakeDB()
+        rows = [U.rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")]
+        rows += [U.rec(f'{8 + i}" CONCRETE SLAB', "S-202.00", "3RD FLOOR FRAMING PLAN", rt="text", page="s202") for i in range(n_extra)]
+        for r in rows:
+            db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(PROJ)))
+
+        async def pages(pid, retrieval=False):
+            return ["s202"]
+
+        async def no_levels(*a, **k):
+            return None
+        with patch.object(server, "db", db), patch.object(server, "_current_record_page_ids", pages), \
+                patch.object(server, "_level_evidence", no_levels), patch.object(server, "LEVEL_EVIDENCE_MAX", cap):
+            return run(server._deck_build(str(PROJ)))
+
+    def test_at_the_cap_it_builds_and_over_it_it_refuses_honestly(self):
+        built, _t, facts = self._build(cap=10, n_extra=4)                      # 5 records, cap 10: all read
+        self.assertTrue(any(f["sheet"] == "S-202.00" for f in facts))
+        built, _t, facts = self._build(cap=5, n_extra=4)                       # exactly the cap: all read
+        self.assertTrue(any(f["sheet"] == "S-202.00" for f in facts))
+        built, _t, facts = self._build(cap=3, n_extra=4)                       # more than the cap: no partial build
+        self.assertEqual(built["questions"], [])
+        self.assertEqual(facts, [])
+        self.assertIn("too many", built["why_none"])
+
+
 class TheListCarriesTheFindingsExtraDetail(unittest.TestCase):
     """Codex 3: slab_findings() puts the printed fire rating and a local-thickness exception in `more`; the list route
     must pass it on, or the screen's "tap to expand" shows nothing."""

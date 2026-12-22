@@ -88725,13 +88725,17 @@ async def _deck_build(pid: str):
     from lib import plan_deck_height as dh
     page_ids = await _current_record_page_ids(pid, retrieval=True)
     rows: List[dict] = []
+    truncated = False
     if page_ids:
-        # built from the parsers' own patterns (lib.plan_deck_height.retrieval_regex): every spelling a parser reads is fetched,
+        # built from the parsers'' own patterns (lib.plan_deck_height.retrieval_regex): every spelling a parser reads is fetched,
         # including the REINFORCEMENT LEGEND schedule that holds the structural notes box's position (the picture's zoom)
         rx = dh.retrieval_regex()
+        # One more than the cap is asked for: reaching the cap means the query returned SOME of the records in an order nobody
+        # chose, so the build is refused (below) rather than made from whichever records came first.
         hit = await db[PLAN_RECORDS].find(
             {"project_id": pid, "page_id": {"$in": page_ids}, "quote": {"$regex": rx, "$options": "i"}},
-            {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
+            {"_id": 0, "embedding": 0}).limit(LEVEL_EVIDENCE_MAX + 1).to_list(LEVEL_EVIDENCE_MAX + 1)
+        truncated = len(hit) > LEVEL_EVIDENCE_MAX
         pages = sorted({str(r.get("page_id")) for r in hit
                         if re.search(r"UNDERSIDE\s+OF|\bSL-?\d\b", str(r.get("quote") or ""), re.I)})
         rows = sorted(hit, key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
@@ -88740,9 +88744,17 @@ async def _deck_build(pid: str):
             have = {(str(r.get("page_id")), r.get("ordinal"), r.get("source")) for r in rows}
             more = await db[PLAN_RECORDS].find(
                 {"project_id": pid, "page_id": {"$in": pages}, "record_type": "text"},
-                {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
+                {"_id": 0, "embedding": 0}).limit(LEVEL_EVIDENCE_MAX + 1).to_list(LEVEL_EVIDENCE_MAX + 1)
+            truncated = truncated or len(more) > LEVEL_EVIDENCE_MAX
             rows += sorted((r for r in more if (str(r.get("page_id")), r.get("ordinal"), r.get("source")) not in have),
                            key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
+    if page_ids and truncated:
+        logger.warning("deck height: %s has more than %d slab/height records; no questions are built", pid, LEVEL_EVIDENCE_MAX)
+        built = dh.build_questions(pid, None, [], [])
+        built["why_none"] = (f"the drawings hold too many slab and wall-type lines to read safely (more than {LEVEL_EVIDENCE_MAX}); "
+                             f"no wall heights are asked or applied from a partial read")
+        built["levels"], built["facts"] = None, []
+        return built, [], []
     levels = None
     try:
         lv = await _level_evidence(pid, False)
