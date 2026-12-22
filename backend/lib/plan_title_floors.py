@@ -23,6 +23,7 @@ The grammar (each rule has a test):
 """
 from __future__ import annotations
 
+import functools
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
@@ -57,7 +58,16 @@ _AFTER_ORD = frozenset({"FRAMING", "STRUCTURAL", "SLAB", "PLAN", "PLANS", "SIMIL
 _LV = "\u00a7LV:"
 _LB = "\u00a7LB:"
 _OK, _DIM, _UNK = "\u00a7OK", "\u00a7DIM", "\u00a7UNK"
-_STREET = r"(?:STREET|ST|AVENUE|AVE|ROAD|RD|BOULEVARD|BLVD|PLACE|PL|DRIVE|DR|LANE|WAY|COURT|CT|BROADWAY|PARKWAY|PKWY)"
+_STREET = r"(?:STREET|AVENUE|ROAD|BOULEVARD|PLACE|DRIVE|LANE|COURT|PARKWAY)"          # full words only: ST / PL / AVE are floors' neighbours too
+_AFTER_SEP = re.compile(r"(?:[,&/+;-]|\bAND\b|\bTO\b|\bTHRU\b|\bTHROUGH\b)\s*$")
+
+
+def _street(m):
+    """A street address is a full form (ordinal + STREET/AVENUE/PLACE/ROAD ...) and never right after a list or range separator: there it
+    is the next item of a list of floors, which the grammar then reads (and rejects, no FLOOR word)."""
+    if _AFTER_SEP.search(m.string[:m.start()]):
+        return m.group(0)
+    return " " + _OK + " "
 
 
 def _suffix(n: int) -> str:
@@ -86,7 +96,7 @@ _PRE = [
     (re.compile(r"[\u2013\u2014\u2212]"), "-"),
     (re.compile(r"@"), " AT "),
     # a street address: 4TH STREET, 2ND AVE
-    (re.compile(r"\b\d{1,3}(?:ST|ND|RD|TH)\s+" + _STREET + r"\b"), " " + _OK + " "),
+    (re.compile(r"\b\d{1,3}(?:ST|ND|RD|TH)\s+" + _STREET + r"\b"), _street),
     # ordinal words: FIRST..FIFTEENTH
     (re.compile(r"\b(" + "|".join(_ORD_WORDS) + r")\b"), lambda m: f" {_ORD_WORDS[m.group(1)]}{_suffix(_ORD_WORDS[m.group(1)])} "),
     (re.compile(r"\bMEZZ(?:ANINE)?\b\.?"), " \u00a7LV:MEZZANINE "),
@@ -121,8 +131,13 @@ _TOK = re.compile(
     r"|(?P<junk>[^\s.:'\"\u2019\u201c\u201d])")
 
 
+MAX_TITLE = 200
+
+
 def _tokens(title: Any) -> List[tuple]:
-    t = re.sub(r"\s+", " ", str(title or "").upper()).strip()
+    if len(str(title or "")) > MAX_TITLE:
+        return [("junk", "TOO_LONG")]
+    t = re.sub(r"\s+", " ", str(title or "").replace("\u00a7", " ").upper()).strip()      # the internal sentinel is never input
     for rx, rep in _PRE:
         t = rx.sub(rep, t)
     out: List[tuple] = []
@@ -407,6 +422,37 @@ def _gate(toks: Sequence[tuple], nfloors: int, other_level: bool) -> Optional[st
             return "a plain number that is not the one level after FLOOR or LEVEL"
         if any(t[0] in ("roof", "bulk", "lvl", "lab") for t in toks) or other_level:
             return "a plain floor number beside another level"
+    # every ordinal belongs to a chain that ends at a FLOOR word ("2ND/3RD FLOOR", "5TH THRU 7TH FLOOR") or follows one ("FLOOR (3RD)");
+    # a bare ordinal ("2ND PLAN", "FRAMING PLAN - 2ND", "2ND & 3RD") has no witness
+    def _chain(i: int) -> List[int]:
+        """the indices of the ordinals of the chain that starts at ordinal i (separators: one list/range token, or the Oxford pair , &)"""
+        out = [i]
+        while True:
+            e = out[-1]
+            if e + 2 < n and toks[e + 1][0] in ("list", "range") and toks[e + 2][0] == "ord":
+                out.append(e + 2)
+            elif e + 3 < n and toks[e + 1][0] == "list" and toks[e + 2][0] == "list" and toks[e + 3][0] == "ord":
+                out.append(e + 3)
+            else:
+                return out
+    covered: set = set()
+    for i, t in enumerate(toks):
+        if t[0] != "ord" or not t[2] or i in covered:
+            continue
+        members = _chain(i)
+        covered.update(members)
+        e = members[-1]
+        prev_floor = (i > 0 and toks[i - 1][0] == "floor") or (i > 1 and toks[i - 1][0] == "lp" and toks[i - 2][0] == "floor")
+        if not (e + 1 < n and toks[e + 1][0] == "floor") and not prev_floor:
+            return "an ordinal with no FLOOR word (2ND PLAN, FRAMING PLAN - 2ND)"
+    # two levels of their own joined by a slash (BASEMENT/CELLAR) are two names for one level or two levels: not read
+    for i, t in enumerate(toks):
+        if t == ("list", "/") and 0 < i < n - 1 and toks[i - 1][0] == "lvl" and toks[i + 1][0] == "lvl":
+            return "two levels of their own joined by a slash"
+    # FOUNDATION beside a list or range joins another level: never silently dropped
+    for i, t in enumerate(toks):
+        if t == ("word", "FOUNDATION") and any(0 <= j < n and toks[j][0] in ("list", "range") and toks[j] != ("range", "-") for j in (i - 1, i + 1)):
+            return "FOUNDATION joined to another level"
     # one naming system: FLOOR family (2ND FLOOR, FLOOR 3) or LEVEL family (LEVEL 3); LEVEL n may be FLOOR n-1
     fams = set()
     for i, t in enumerate(toks):
@@ -463,6 +509,16 @@ _FLOORISH = re.compile(
 
 
 def _parse(title: Any) -> Dict[str, Any]:
+    """parse(): memoised on the title text (coverage, tokens_of and the callers each parse the same title); a copy is returned."""
+    d = _parse_cached(title if isinstance(title, str) else str(title or ""))
+    return {**d, "tokens": list(d["tokens"]), "other_levels": list(d["other_levels"]), "unparsed": list(d["unparsed"]),
+            "partial_tokens": list(d["partial_tokens"])}
+
+
+def _parse_uncached(title: Any) -> Dict[str, Any]:
+    if len(str(title or "")) > MAX_TITLE:
+        return {"status": "unparsed", "tokens": [], "other_levels": [], "unparsed": ["title too long"], "partial_tokens": [], "production": None}
+    title = str(title or "").replace("\u00a7", " ")
     toks = _tokens(title)
     floors: set = set()
     levels: set = set()
@@ -703,8 +759,14 @@ def _parse(title: Any) -> Dict[str, Any]:
     if (floors or levels or roof or bulk) and not unparsed and any(t[0] == "word" and t[1] in ("CEILING", "CLG", "CEILINGS") for t in toks):
         other.append("CEILING")                               # a ceiling plan names no slab, whatever the word order
         floors, levels, roof, bulk = set(), set(), False, False
-    tokens = ([f"FLOOR_{x}" for x in sorted(floors)] + (["ROOF"] if roof else []) + (["BULKHEAD"] if bulk else [])
+    fam = "LEVEL" if any(t[0] == "floor" and t[1] == "LEVEL" for t in toks) else "FLOOR"
+    tokens = ([f"{fam}_{x}" for x in sorted(floors)] + (["ROOF"] if roof else []) + (["BULKHEAD"] if bulk else [])
               + sorted(levels, key=lambda x: (_LVL_ORDER.index(x) if x in _LVL_ORDER else 9, x)))
+    production = None
+    if tokens and not unparsed:
+        production = _production(title, tokens)
+        if production is None:
+            unparsed.append("no declared production accepts this title")
     if unparsed:
         status, tokens_out = "unparsed", []
     elif tokens:
@@ -726,11 +788,60 @@ def _parse(title: Any) -> Dict[str, Any]:
         status, tokens_out = "unparsed", []
     else:
         status, tokens_out = "none", []
-        if _FLOORISH.search(re.sub(r"\s+", " ", str(title or "").upper())):
+        raw_up = str(title or "").upper()
+        if any(t[0] == "ord" and t[2] for t in toks) and (re.search(r"\b\d{1,2}(?:ST|ND|RD|TH)\b", raw_up) or _sheet_role(title) == "plan" or len(raw_up.split()) <= 3):
+            status = "unparsed"                  # an ordinal that no FLOOR word explains: never "no floors"
+            unparsed.append("an ordinal with no FLOOR word")
+        elif _FLOORISH.search(re.sub(r"\s+", " ", str(title or "").upper())):
             status = "unparsed"                  # it names a level in a form that is not read: never "no floors"
             unparsed.append("a level written in a form that is not read")
     return {"status": status, "tokens": tokens_out, "other_levels": sorted(set(other)), "unparsed": unparsed,
-            "partial_tokens": tokens if unparsed else []}
+            "partial_tokens": tokens if unparsed else [], "production": production if status == "named" else None}
+
+
+#: the productions that can ACCEPT a level expression: a title is "named" only when at least one of these matches it, and the result
+#: carries their ids ("production"). Declared in PRODUCTIONS with their witness counts.
+LEVEL_PRODUCTIONS = ("ordinal + FLOOR", "ordinal word + FLOOR", "range with a hyphen", "range with TO / THRU", "list with & / AND",
+                     "list with commas", "list with /", "Oxford comma list", "ROOF", "BULKHEAD", "MEZZANINE", "CELLAR / BASEMENT / SUB-CELLAR (a level of its own, never a range end, never numbered)",
+                     "PENTHOUSE / PH / UNDERGROUND", "FLOOR n / LEVEL n (the one level of the title)")
+
+
+_LEVEL_RX: List[tuple] = []
+
+
+def _production(title: Any, tokens: Sequence[str]) -> Optional[str]:
+    if not _LEVEL_RX:
+        # acceptance patterns: the witnessed patterns, widened so an ordinal WORD joins a list or range the way a numeral does
+        wide = {
+            "range with a hyphen": r"\b" + _ORDF + r"(?:\s*FLOORS?)?\s*-\s*" + _ORDF + r"\b",
+            "list with commas": r"\b" + _ORDF + r"\s*,\s*" + _ORDF + r"\b",
+            "list with /": r"\b" + _ORDF + r"\s*/\s*" + _ORDF + r"\b",
+            "Oxford comma list": r",\s*(?:&|AND)\s*" + _ORDF + r"\b",
+            "BULKHEAD": r"\bBULKH?EADS?\b",                      # the tokenizer reads the one misspelling a real title prints (BULKEAD)
+        }
+        _LEVEL_RX.extend((name, re.compile(wide.get(name, PRODUCTION_PATTERNS[name]))) for name in LEVEL_PRODUCTIONS)
+    t = re.sub(r"\s+", " ", str(title or "").replace("\u00a7", " ").upper()).strip()
+    hit = [name for name, rx in _LEVEL_RX if rx.search(t)]
+    # EVERY kind of level the title names needs a production of its own kind among the hits (a roof's production cannot accept a floor)
+    floor_prods = {"ordinal + FLOOR", "ordinal word + FLOOR", "range with a hyphen", "range with TO / THRU", "list with & / AND", "list with commas",
+                   "list with /", "Oxford comma list", "FLOOR n / LEVEL n (the one level of the title)"}
+    cel = {n for n in LEVEL_PRODUCTIONS if n.startswith("CELLAR")}
+    kinds = {"ROOF": {"ROOF"}, "BULKHEAD": {"BULKHEAD"}, "MEZZANINE": {"MEZZANINE"}, "CELLAR": cel, "BASEMENT": cel, "SUBCELLAR": cel}
+    for tk in tokens:
+        need = floor_prods if tk.split("_")[0] in ("FLOOR", "LEVEL") else kinds.get(tk)
+        if need is not None and not (need & set(hit)):
+            return None
+    return "; ".join(hit) if hit else None
+
+
+def same_floor(a: str, b: str) -> tuple:
+    """(same | different | unknown, reason) for two level tokens. FLOOR n and LEVEL n are different naming systems and may be offset by
+    one on a given building, so across the two families the answer is unknown and a caller refuses."""
+    a, b = str(a), str(b)
+    fa, fb = a.split("_")[0], b.split("_")[0]
+    if {fa, fb} == {"FLOOR", "LEVEL"}:
+        return "unknown", "levels and floors may be offset"
+    return ("same", "") if a == b else ("different", "")
 
 
 def _area(title: Any) -> Optional[str]:
@@ -742,6 +853,9 @@ def _area(title: Any) -> Optional[str]:
     if len(toks[-1][1]) == 1 and not (len(toks) >= 2 and toks[-2] == ("range", "-")):
         return None
     return toks[-1][1]
+
+
+_parse_cached = functools.lru_cache(maxsize=4096)(_parse_uncached)
 
 
 def _tokens_of(title: Any) -> List[str]:
@@ -759,7 +873,7 @@ _PLANISH_2 = frozenset({"FRAMING", "STRUCTURAL", "REINFORCING", "REINF", "LAYOUT
 def _purpose(title: Any) -> str:
     """"secondary" when the title says what the plan is for (FIRE SEPARATION, LIFE SAFETY, SMOKE, OCCUPANCY, EGRESS, ACCESSIBILITY, KEY, or a SITE plan with no floor), else "primary". SITE joined with a floor is primary.
     It never changes which floors the title covers; a caller that pairs a sheet with the plan of a level prefers a primary one."""
-    words = set(re.findall(r"[A-Z]+", str(title or "").upper()))
+    words = set(re.findall(r"[A-Z]+", str(title or "")[:MAX_TITLE].upper()))
     found = words & PURPOSE_WORDS
     if not found:
         return "primary"
@@ -777,7 +891,7 @@ def _sheet_role(title: Any) -> str:
       section / elevation / schedule / detail / notes / diagram   the first such noun when there is no PLAN word
       "unsure"   it names a level but also words we do not know: a caller treats it as a plan it cannot place (never "other")
       "other"    it names no level and says nothing of a plan"""
-    t = re.sub(r"\bFRMG\b", "FRAMING", re.sub(r"\bPLN\b", "PLAN", re.sub(r"\s+", " ", str(title or "").upper()).strip()))
+    t = re.sub(r"\bFRMG\b", "FRAMING", re.sub(r"\bPLN\b", "PLAN", re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip()))
     words = set(re.findall(r"[A-Z]+", t))
     mod = re.search(r"\bPLANS?\s+(DETAIL|SECTION|ELEVATION|SCHEDULE|NOTE|DIAGRAM)S?\b", t)
     if mod:
@@ -871,11 +985,11 @@ PRODUCTION_PATTERNS: Dict[str, str] = {
     "TYP. beside two or more floors": r"\bTYP(?:ICAL)?\b",
     "MECHANICAL ROOF (a level of its own)": r"\bMECHANICAL\s+ROOF\b",
     "CEILING plan": r"\b(?:CEILINGS?|CLG)\b",
-    "street address": r"\b\d{1,3}(?:ST|ND|RD|TH)\s+(?:STREET|ST|AVENUE|AVE|ROAD|RD)\b",
+    "street address": r"\b\d{1,3}(?:ST|ND|RD|TH)\s+(?:STREET|AVENUE|ROAD)\b",
     "page count (n OF m)": r"\b\d+\s+OF\s+\d+\b",
     "unit count": r"\b\d+[\s-]?(?:BEDROOMS?|BDRMS?|BR|BEDS?|BAYS?|UNITS?|APTS?|CARS?|STALLS?|SPACES?|PEOPLE|PERSON|STORIES|STORY|STOREYS?|BLDGS?|BUILDINGS?)\b",
     "inch dimension": r"\b\d+(?:\s*-?\s*\d+/\d+)?\s*(?:[\"\u201d]|''|\bIN\b|\bINCH(?:ES)?\b|\bFT\b|\bFEET\b|\bSF\b|\bPSF\b|\bPSI\b)",
-    "FLOOR n / LEVEL n (the one level of the title)": r"\b(?:FLOORS?|LEVELS?)\s*\d",
+    "FLOOR n / LEVEL n (the one level of the title)": r"\b(?:FLOORS?|LEVELS?)[\s.]*\d{1,2}(?!\d|ST|ND|RD|TH)",
     "bare TYPICAL FLOOR": r"\bTYP(?:ICAL)?\.?\s+FLOORS?\b",
     "area qualifier as the last word": r"[-\s](?:" + "|".join(sorted(AREA_QUALIFIERS)) + r")$",
     "PARTIAL / ENLARGED word": r"\b(?:PARTIAL|ENLARGED)\b",
@@ -911,11 +1025,15 @@ def _coverage(title: Any) -> tuple:
     PART of them (an area qualifier, PARTIAL, ENLARGED, PART n OF m, n OF m). `unknown`: the title cannot settle it (not read, names no
     level, a bare TYPICAL FLOOR): a caller that needs a whole floor refuses both partial and unknown."""
     p = parse(title)
-    t = re.sub(r"\s+", " ", str(title or "").upper()).strip()
+    t = re.sub(r"\s+", " ", str(title or "")[:MAX_TITLE].upper()).strip()
+    if re.search(r"\bKEY\s+PLANS?\b", t):
+        return "unknown", "the sheet carries a key plan, so the floor may be split"
     if p["status"] == "unparsed":
         return "unknown", "the title is not read: " + (p["unparsed"][0] if p["unparsed"] else "unreadable")
     if p["status"] != "named":
         return "unknown", "the title names no floor or roof we model (" + p["status"] + ")"
+    if re.search(r"\bKEY\s+PLANS?\b", t):
+        return "unknown", "the sheet carries a key plan, so the floor may be split"
     a = area(title)
     if a:
         return "partial", f"the area qualifier {a}"
