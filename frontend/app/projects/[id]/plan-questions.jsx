@@ -301,8 +301,9 @@ export default function PlanQuestionsScreen() {
 
   const answer = useCallback(async (value, sameAs) => {
     if (!q || saving) return;
-    if (isGroupQuestion(q) && value === 'no') {
+    if (isGroupQuestion(q) && value === 'no' && !q.all_or_none) {
       // "No, let me look one by one": nothing is saved; the places are asked one at a time instead
+      // (a TABLE question - q.all_or_none - is the exception: its No is "these are table rows", saved for every entry)
       setNoteFor('');
       setData((d) => ({ ...d, questions: expandGroup(d.questions, index) }));
       return;

@@ -860,6 +860,7 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
     tags = read_tags(page)
     legend = [t for t in tags if t["legend"]]
     tags = [t for t in tags if not t["legend"]]
+    tags = split_stacked_tags(page, tags, family_of)
     unreadable = [t for t in tags if not t["text"]]
     orphans = [t for t in tags if t["text"] and t["text"] not in family_of]
     named = [t for t in tags if t["text"] in family_of]
@@ -995,6 +996,37 @@ def _on_another_kind_of_tag_layer(page, x: float, y: float) -> bool:
     return False
 
 
+def split_stacked_tags(page, tags: List[Dict[str, Any]], family_of: Dict[str, str]) -> List[Dict[str, Any]]:
+    """TWO OR MORE OF THE SET'S OWN MARKS PRINTED IN ONE TAG OUTLINE (W1 and W2 overlapped: the outline's joined text reads
+    "WW12"). A CLOSED RULE: when the outline's text holds EXACTLY the characters of two or more scheduled marks - the printed
+    places of those marks inside the outline, nothing else - each mark counts one place at that outline. Any other joined text
+    stays as it was (no scheduled tag: asked, never guessed)."""
+    odd = [t for t in tags if t["text"] and t["text"] not in family_of and len(t["text"]) >= 2]
+    if not odd or not _has_word_boxes(page):
+        return tags
+    try:
+        from collections import Counter
+        from lib import plan_tag_symbols as pts
+        printed = pts.printed_places(page, sorted(family_of))
+    except Exception as e:                           # a failure leaves the text as it was: not counted, asked
+        log.exception("stacked tags not split: %r", e)
+        return tags
+    out: List[Dict[str, Any]] = []
+    for t in tags:
+        if t not in odd:
+            out.append(t)
+            continue
+        b = t["box"]
+        here = [(m, x, y) for m, ws in printed.items() for x, y in ws
+                if b[0] - 0.5 <= x <= b[2] + 0.5 and b[1] - 0.5 <= y <= b[3] + 0.5]
+        if len(here) >= 2 and Counter(t["text"]) == Counter("".join(m for m, _x, _y in here)):
+            for m, x, y in sorted(here, key=lambda r: (r[1], r[2])):
+                out.append(dict(t, text=m, x=x, y=y, stacked=True))
+        else:
+            out.append(t)
+    return out
+
+
 def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, str], recs: Dict[str, List[Dict[str, Any]]],
                    legend: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     """THE CENSUS GUARD ON THE LAYERED PATH (the same rule as layerless_records: no silent undercount, on every path). The census
@@ -1019,6 +1051,7 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
             return b and b[0] - pad <= x <= b[2] + pad and b[1] - pad <= y <= b[3] + pad
         mine = {t: f.get("shapes", {}).get(t) for f in fams.values() for t in f["tags"]}
         syms = None
+        grid: List[Dict[str, Any]] = []
         table: Dict[str, Dict[str, int]] = {}
         refused: List[Dict[str, Any]] = []
         numbers: Dict[str, Dict[str, Any]] = {}
@@ -1043,7 +1076,12 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
                     credited += 1
                     continue
                 if syms is None:
-                    syms = [s_ for s_ in tag_symbols_of(page).get("symbols", []) if not s_.get("table") and not s_.get("grid")]
+                    allsyms = tag_symbols_of(page).get("symbols", [])
+                    syms = [s_ for s_ in allsyms if not s_.get("table") and not s_.get("grid")]
+                    grid = [s_ for s_ in allsyms if s_.get("grid")]
+                if any(s_["text"] == t and inside(x, y, s_["box"]) for s_ in grid):
+                    credited += 1              # a gridline bubble: a column letter, not an opening
+                    continue
                 if mine.get(t) and any(s_["text"] == t and s_["shape"] not in ("rect", mine[t]) and inside(x, y, s_["box"])
                                        for s_ in syms):
                     credited += 1              # a clean outline of ANOTHER shape (a wall type's diamond): not this schedule's opening
