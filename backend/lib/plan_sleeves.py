@@ -615,7 +615,7 @@ def sheet_facts(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[d
         for p in pages:
             pid = str(p.get("page_id"))
             is_p = str(p.get("sheet_number") or "").upper().startswith("P-")
-            need_note = is_p and not notes
+            need_note = is_p and not any(n_.get("track") == track for n_ in notes)       # the note is read for EACH track
             if pid not in want and not need_note:
                 continue
             try:

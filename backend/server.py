@@ -69444,7 +69444,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 except Exception as e:
                     logger.exception("plan clash facts %s failed: %r", pid, e)
                 try:
-                    clash_facts.update(await asyncio.to_thread(_clash.opening_facts, by_track, open_page))
+                    clash_facts["openings"] = (await asyncio.to_thread(_clash.opening_facts, by_track, open_page))["by_track"]
                 except Exception as e:
                     logger.exception("plan clash opening notes %s failed: %r", pid, e)
                 clash_res = await asyncio.to_thread(

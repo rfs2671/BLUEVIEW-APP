@@ -206,7 +206,9 @@ export function normalizeClash(body) {
     reason: null,
     computedAt: madeOnIso(b),
     summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0, headline: typeof s.headline === 'string' ? s.headline : '',
-               sensitivity: typeof s.sensitivity === 'string' ? s.sensitivity : '' },
+               sensitivity: typeof s.sensitivity === 'string' ? s.sensitivity : '',
+               headlineByTrack: s.headline_by_track && typeof s.headline_by_track === 'object' ? s.headline_by_track : null,
+               sensitivityByTrack: s.sensitivity_by_track && typeof s.sensitivity_by_track === 'object' ? s.sensitivity_by_track : null },
     items,
     inconsistencies: (Array.isArray(b.inconsistencies) ? b.inconsistencies : [])
       .filter((i) => i && typeof i === 'object')
@@ -552,6 +554,18 @@ export function coverageFor(clash, set) {
 /** What could not be checked for ONE set: that set's own entries plus those that name no set (the standing limits). */
 export function limitsFor(clash, set) {
   return ((clash && clash.notChecked) || []).filter((r) => !r.track || !set || r.track === set);
+}
+
+/** The headline and the sensitivity line of ONE set. With two sets the server sends one of each per set (the all-sets ones add the two
+ *  sets' counts); a list with one set shows its own as before. */
+export function summaryFor(clash, set) {
+  const s = (clash && clash.summary) || {};
+  const hb = s.headlineByTrack;
+  const sb = s.sensitivityByTrack;
+  return {
+    headline: hb && set ? (typeof hb[set] === 'string' ? hb[set] : '') : (s.headline || ''),
+    sensitivity: sb && set ? (typeof sb[set] === 'string' ? sb[set] : '') : (s.sensitivity || ''),
+  };
 }
 
 export function filterClash(items, { track, level } = {}) {

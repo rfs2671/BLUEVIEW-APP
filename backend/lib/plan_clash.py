@@ -1507,6 +1507,11 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     res["summary"]["reclassified_stacks"] = len(res["inconsistencies"]) - len(cx["differences"])
     res["summary"]["pairs_refused"] = sum(1 for n in nc if "pair" in str(n.get("what")) or n.get("what") == "sleeve sheet")
     res["summary"]["sensitivity"] = sensitivity(res)
+    trs = sorted({str(f.get("track")) for f in res["flags"] + res["within_tolerance"]})
+    if len(trs) > 1:                    # the screen shows one set at a time: its own sensitivity line, not the two sets' counts added
+        res["summary"]["sensitivity_by_track"] = {
+            t: sensitivity({"flags": [f for f in res["flags"] if str(f.get("track")) == t],
+                            "within_tolerance": [f for f in res["within_tolerance"] if str(f.get("track")) == t]}) for t in trs}
     res["summary"]["concrete"] = {
         "flags": sum(1 for f in res["flags"] if f.get("concrete")),
         "within_tolerance": sum(1 for f in res["within_tolerance"] if f.get("concrete")),
@@ -1838,6 +1843,12 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
                                   for r in shs]} if (cov or shs) else {})}
     if pd:
         payload["summary"]["plan_differences"] = sum(1 for i in items if i["status"] == STATUS_DIFF)
+    tr_ = sorted({str(i.get("track")) for i in items if i.get("track") is not None})
+    if len(tr_) > 1 and any(i.get("floors") for i in items):       # concrete lists only: a steel list's payload is unchanged
+        payload["summary"]["headline_by_track"] = {t: _headline([i for i in items if str(i.get("track")) == t]) for t in tr_}
+        sbt = sm.get("sensitivity_by_track") or {}
+        payload["summary"]["sensitivity_by_track"] = {t: (v or {}).get("text") for t, v in sbt.items()
+                                                      if (v or {}).get("flag_entries_worst_case") or (v or {}).get("tolerance_entries_that_would_flip_to_flags")}
     return payload
 
 
@@ -1988,21 +1999,22 @@ def opening_facts(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[
     (the size the engineer says is generally not shown on the structural plan)}. Never raises; nothing found = nothing said."""
     from lib import plan_structure_vs_arch as V
     from lib import plan_clash_concrete as X
-    out: Dict[str, Any] = {"notes": [], "approval_note": None, "small_opening": None}
-    try:
-        pages, seen = [], set()
-        for _t, ps in tracks:
-            for p in ps:
+    out: Dict[str, Any] = {"by_track": {}}
+    for t, ps in tracks:
+        one: Dict[str, Any] = {"notes": [], "approval_note": None, "small_opening": None}
+        try:
+            pages, seen = [], set()
+            for p in ps:                                   # one sheet number once WITHIN a track; the two tracks are read apart
                 sn = str(p.get("sheet_number") or "")
                 if _NOTE_SHEET.match(sn) and sn not in seen:
                     seen.add(sn)
                     pages.append(p)
-        allp = [p for _t, ps in tracks for p in ps]
-        out["notes"] = V.find_opening_notes(pages, open_page, allp)
-        out["approval_note"] = X.member_approval_note(out["notes"])
-        out["small_opening"] = X.small_opening_limit(allp)
-    except Exception:
-        pass
+            one["notes"] = V.find_opening_notes(pages, open_page, list(ps))
+            one["approval_note"] = X.member_approval_note(one["notes"])
+            one["small_opening"] = X.small_opening_limit(list(ps))
+        except Exception:
+            pass
+        out["by_track"][t] = one
     return out
 
 
@@ -2022,8 +2034,9 @@ def plan_differences(results: Dict[str, Any], tracks: Sequence[Tuple[str, List[d
         by_no = {str(p.get("sheet_number") or ""): p for p in pages}
         sec = next((p for sn, p in by_no.items() if sn.upper().startswith("S-402")), None)
         npg = [p for sn, p in by_no.items() if _NOTE_SHEET.match(sn)]
-        out = V.check(res, open_page, sections_page=sec, notes_pages=npg, notes=facts.get("notes"), index_rows=pages)
-        views += X.plan_difference_views(out, t, facts.get("small_opening"))
+        mine = X.opening_for(facts, t)
+        out = V.check(res, open_page, sections_page=sec, notes_pages=npg, notes=mine.get("notes"), index_rows=pages)
+        views += X.plan_difference_views(out, t, mine.get("small_opening"))
     return views
 
 

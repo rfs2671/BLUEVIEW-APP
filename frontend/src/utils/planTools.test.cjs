@@ -625,6 +625,13 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   ok(M.limitsFor(two, 'post_co').length === 1 && M.limitsFor(two, 'filed').length === 2, 'limits: a set\'s own plus the standing ones');
   const one = M.normalizeClash({ status: 'ready', summary: {}, items: [], coverage: [{ level: 'FLOOR_2', checked: ['x'], not_checked: [] }], coverage_common: ['rebar'] });
   ok(M.coverageFor(one, 'filed').coverage.length === 1 && M.coverageFor(one, 'filed').common[0] === 'rebar', 'coverage: a list with no track looks as before');
+  // the headline and the sensitivity line belong to a set too
+  const hs = M.normalizeClash({ status: 'ready', items: [], summary: { headline: 'all', headline_by_track: { filed: 'A for filed', post_co: 'B for post' },
+    sensitivity: 'both', sensitivity_by_track: { filed: 'S filed' } } });
+  ok(M.summaryFor(hs, 'filed').headline === 'A for filed' && M.summaryFor(hs, 'post_co').headline === 'B for post'
+     && M.summaryFor(hs, 'filed').sensitivity === 'S filed' && M.summaryFor(hs, 'post_co').sensitivity === '', 'summary: the headline and sensitivity line are the chosen set\'s own');
+  const h1 = M.normalizeClash({ status: 'ready', items: [], summary: { headline: 'only', sensitivity: 's' } });
+  ok(M.summaryFor(h1, 'filed').headline === 'only' && M.summaryFor(h1, 'filed').sensitivity === 's', 'summary: one track looks as before');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

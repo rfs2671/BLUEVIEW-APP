@@ -33,7 +33,7 @@ import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
-  coverageFor, limitsFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
+  coverageFor, limitsFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
@@ -421,13 +421,14 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
   const mine = filterClash(clash.items, { track: set });
   const groups = pageGroups(groupByFloor(mine), shown);
   const disagree = filterClash(clash.inconsistencies, { track: set });
-  const sens = clash.summary && clash.summary.sensitivity ? marginLine(clash.summary.sensitivity) : '';
+  const sum = summaryFor(clash, set);
+  const sens = sum.sensitivity ? marginLine(sum.sensitivity) : '';
   const cov = coverageFor(clash, set);
   const limits = limitsFor(clash, set);
   return (
     <View style={styles.panelBody}>
-      {clash.summary && clash.summary.headline ? (
-        <Text style={[styles.problemLine, { color: colors.text.primary }]}>{clash.summary.headline}</Text>
+      {sum.headline ? (
+        <Text style={[styles.problemLine, { color: colors.text.primary }]}>{sum.headline}</Text>
       ) : null}
       {mine.length === 0 ? (
         <Text style={[styles.body2, { color: colors.text.primary }]}>

@@ -587,6 +587,17 @@ def _coverage_row(track, a_sheet, floor, typical, checked: List[str], not_checke
             "not_checked": not_checked, "counts": counts}
 
 
+def _says_approximate(note: Optional[dict]) -> bool:
+    """True when this note's own words say pipe positions are only approximate (what the screen quotes it for)."""
+    t = " ".join(str((note or {}).get("text") or "").upper().split())
+    return "APPROXIMATE LOCATION" in t and "PIPING" in t
+
+
+def opening_for(facts: Optional[Dict[str, Any]], track: Any) -> dict:
+    """The structural opening facts ({"notes", "approval_note", "small_opening"}) of ONE track; {} when that track has none."""
+    return ((facts or {}).get("openings") or {}).get(track) or {}
+
+
 def _riser_evidence(things: Sequence[dict], sleeves: Sequence[dict], floor: str, ppi: float, facts: Dict[str, Any]) -> dict:
     """What the two drawings show at a riser group that stands in or touches concrete: the plumbing sheet and its
     printed dates, the sleeve sheet and its printed dates, and, for each drawn pipe, the nearest sleeve of its
@@ -605,7 +616,11 @@ def _riser_evidence(things: Sequence[dict], sleeves: Sequence[dict], floor: str,
         best = min(pool, key=lambda s_: _dist(t, s_), default=None)
         per.append({"systems": t.get("systems") or [], "nearest_sleeve_in": None if best is None else round(_dist(t, best) / ppi, 1),
                     "nearest_sleeve_system": None if best is None else best.get("system")})
-    notes = list(facts.get("notes") or [])
+    # the plumbing set's general note, of THIS group's track, and only one that says what the screen will quote it for: the facts' `notes`
+    # are plumbing notes (the structural sheets' opening notes live under `openings`, per track)
+    trk = next((r.get("track") for r in rows if r.get("track") is not None), None)
+    notes = [n_ for n_ in (facts.get("notes") or []) if (n_.get("track") is None or trk is None or n_.get("track") == trk)
+             and _says_approximate(n_)]
     if things:
         cx = sum(t["footprint_arch"]["x"] for t in things) / len(things)
         cy = sum(t["footprint_arch"]["y"] for t in things) / len(things)
@@ -883,7 +898,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             coverage.append(_coverage_row(track, a_ref, fl, typical, ck, nc, cnt))
     # a plan with nothing near any structure is simply absent from the flags
     for it in flags + tol_items:
-        it["approval"] = facts.get("approval_note")
+        it["approval"] = opening_for(facts, it.get("track")).get("approval_note")
     # structure differences (the sleeve sheet's redraw against the structural sheets)
     differences += structure_differences(g["structure"], scales, idx)
     return {"flags": flags, "within_tolerance": tol_items, "differences": differences, "not_checked": not_checked,
@@ -1655,7 +1670,7 @@ def _one_place(cl: List[dict], floors_words) -> dict:
                            "Both dates are as printed; this does not say which one governs."})
         if nosheet:
             detail.append({"label": "No sleeve drawing", "value": f"There is none for {floors_words(nosheet)} to compare with."})
-        if inside and ev.get("note") and ev["note"].get("text"):
+        if inside and _says_approximate(ev.get("note")):
             detail.append({"label": "Positions are approximate", "value": "The plumbing notes say pipe positions are only approximate "
                            "(\"the general arrangement and the approximate location of equipment, fixtures, piping\") and may be adjusted in the field."})
         if less:
@@ -1844,7 +1859,7 @@ def _fold_lone_columns(items: List[dict]) -> List[dict]:
     for k, i in enumerate(items):
         if k == pos:
             out.append(grp)
-        elif i.get("element") == "column" and i.get("differences") == ["different_size"] and not i.get("hits") \
+        elif i.get("element") == "column" and i.get("differences") == ["different_size"] and not i.get("hits") and i.get("rank", 9) >= 6 \
                 and "marked on the picture" in (i.get("place") or "") and i.get("struct_in") and i.get("arch_in"):
             grp["members"].append({"struct_in": i["struct_in"], "arch_in": i["arch_in"], "floors": i["floors"][:1], "differences": ["larger"],
                                    "shift_in": i.get("shift_in"), "place": "marked on the picture", "hits": []})
@@ -2012,7 +2027,9 @@ def plain_not_checked(entries: Sequence[Any]) -> List[dict]:
                     row = {"what": what, "why": why}
                     break
         row = row or {"what": w, "why": str(e.get("why") or "")}
-        k = (row["what"], row["why"])
+        if e.get("track"):
+            row["track"] = e["track"]                       # a line of one set is never merged into, or shown for, the other
+        k = (row["what"], row["why"], row.get("track"))
         if k not in seen:
             seen.add(k)
             out.append(row)

@@ -1535,11 +1535,14 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
         g = max(abs(s_[0] - a_[0]), abs(s_[1] - a_[1])) if s_ and a_ else 99.0
         return max(g, i.get("shift_in") or 0.0)
     minor = [i for i in items if i["element"] == "column" and size_gap(i) < MINOR_IN
-             and not any(h["what"] in ("exit door", "door", "opening", "window", "parking stall") for h in i["hits"])]
+             and not any(h["what"] in ("exit door", "door", "opening", "window", "parking stall", "parking stall line") for h in i["hits"])]
     items = [i for i in items if i not in minor]
     out["minor"] = [{"sentence": _col_first(i), "floors": i["floors"], "picture": i["pictures"][0], "detail": _col_detail(i)} for i in minor]
     cols = [i for i in items if i["element"] == "column"]
-    park_cols = [i for i in cols if i["hits"] and any(h["what"] in ("parking stall", "parking stall line") for h in i["hits"])]
+    # only a column whose WORST hit is a parking stall or stall line becomes part of the parking item (always rank 4, no door evidence):
+    # a column that also reaches an exit door, a door, an opening, a window or a room keeps its own item and its rank, never downgraded
+    park_cols = [i for i in cols if i["hits"] and any(h["what"] in ("parking stall", "parking stall line") for h in i["hits"])
+                 and _rank(i["hits"]) >= _RANK["parking stall"]]
     for pk in out.get("parking", []):
         if not pk["spaces"] and not [c for c in park_cols if not any(h["what"] == "parking stall" for h in c["hits"])]:
             continue

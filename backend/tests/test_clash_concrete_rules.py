@@ -521,7 +521,7 @@ class PlanDifferencesAndNotes(unittest.TestCase):
         from lib import plan_clash as C_
         rows = [struct("shear_wall", box(100, 100, 20, 80))]
         pl = [stack(110, 120, tag=None), stack(110, 126, tag=None)]
-        r = C_.check_gated(rows, pl, PAGES, sleeves=[sleeve(400, 400, 4)], scales=SCALES, redraw=[], facts={"approval_note": ap})
+        r = C_.check_gated(rows, pl, PAGES, sleeves=[sleeve(400, 400, 4)], scales=SCALES, redraw=[], facts={"openings": {"t": {"approval_note": ap}}})
         out = C_.route_payload(C_.pass_rows(r, project_id="p", company_id="c", now=__import__("datetime").datetime(2026, 1, 1, tzinfo=__import__("datetime").timezone.utc)))
         flag = [i for i in out["items"] if i["status"] == "flag"][0]
         self.assertEqual(len(flag["story"]), 2)
@@ -746,3 +746,128 @@ class CodexThirdRound(unittest.TestCase):
         out = self._payload([self._cov("filed", "2", ["rebar", "heights"]), self._cov("filed", "3", ["rebar"])])
         self.assertEqual(out["coverage_common"], ["rebar"])
         self.assertNotIn("coverage_common_by_track", out)
+
+
+class CodexFourthRound(unittest.TestCase):
+    """Two kinds of note (the plumbing set's "approximate location" note, the structural sheets' opening notes) live under separate keys, and
+    every fact belongs to ITS track."""
+
+    PLUMB = {"text": "G. THE DRAWINGS INDICATE AND THE SPECIFICATIONS DESCRIBE THE GENERAL ARRANGEMENT AND THE APPROXIMATE LOCATION OF EQUIPMENT, FIXTURES, PIPING, ETC.",
+             "sheet": "P-001", "track": "t"}
+    STRUCT = {"text": "NO OPENINGS SHALL BE MADE IN ANY STRUCTURAL MEMBER WITHOUT THE WRITTEN APPROVAL OF THE ENGINEER.", "sheet": "S-101.00", "note": "3", "track": "t"}
+
+    def _detail(self, facts):
+        import datetime as dt
+        r = C.check_gated([struct("shear_wall", box(100, 100, 20, 80))], [stack(110, 120, tag=None), stack(110, 126, tag=None)], PAGES,
+                          sleeves=[sleeve(400, 400, 4)], scales=SCALES, redraw=[], facts=facts)
+        out = C.route_payload(C.pass_rows(r, project_id="p", company_id="c", now=dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)))
+        flag = [i for i in out["items"] if i["status"] == "flag"][0]
+        return {d["label"]: d["value"] for d in flag["detail"]}, flag
+
+    def test_the_approximate_position_quote_needs_the_plumbing_note_itself(self):
+        d, _ = self._detail({"notes": [self.STRUCT]})                      # a structural note where the plumbing note should be
+        self.assertNotIn("Positions are approximate", d)
+        d, _ = self._detail({"notes": [self.PLUMB]})
+        self.assertIn("Positions are approximate", d)
+
+    def test_the_two_kinds_of_note_are_separate_keys_and_the_approval_is_per_track(self):
+        ap = {"sheet": "S-101.00", "note": "3", "text": self.STRUCT["text"], "source": "printed text"}
+        d, flag = self._detail({"notes": [self.PLUMB], "openings": {"t": {"approval_note": ap}}})
+        self.assertIn("Positions are approximate", d)                       # the plumbing note was not replaced by the opening facts
+        self.assertIn("Needs the engineer's written approval (S-101 note 3).", flag["story"])
+        d, flag = self._detail({"notes": [self.PLUMB], "openings": {"other_track": {"approval_note": ap}}})
+        self.assertNotIn("Needs the engineer's written approval (S-101 note 3).", flag["story"])      # another track's note is not this track's
+
+    def test_opening_facts_are_read_per_track_and_a_sheet_number_in_both_tracks_is_read_in_both(self):
+        from lib import plan_structure_vs_arch as V
+        seen = []
+        orig = V.find_opening_notes
+        txt = {"filed": "NO OPENINGS SHALL BE MADE IN ANY STRUCTURAL MEMBER WITHOUT THE WRITTEN APPROVAL OF THE ENGINEER.", "post_co": None}
+
+        def fake(pages, open_page, allp):
+            tr = pages[0]["_t"]
+            seen.append(tr)
+            return [{"sheet": "S-101.00", "note": "3", "text": txt[tr]}] if txt[tr] else []
+        V.find_opening_notes = fake
+        try:
+            tracks = [("filed", [{"sheet_number": "S-101.00", "_t": "filed"}]), ("post_co", [{"sheet_number": "S-101.00", "_t": "post_co"}])]
+            out = C.opening_facts(tracks, lambda p: None)
+        finally:
+            V.find_opening_notes = orig
+        self.assertEqual(sorted(seen), ["filed", "post_co"])
+        self.assertIsNotNone(out["by_track"]["filed"]["approval_note"])
+        self.assertIsNone(out["by_track"]["post_co"]["approval_note"])
+
+    def test_the_small_opening_limit_is_each_tracks_own(self):
+        rows = lambda ft: [{"sheet_number": "S-101.00", "notes": f"5. OPENING {ft}\ufffd\ufffd0\ufffd AND LESS ON A SIDE ARE GENERALLY NOT SHOWN ON THE STRUCTURAL DRAWINGS."}]
+        from lib import plan_structure_vs_arch as V
+        orig = V.find_opening_notes
+        V.find_opening_notes = lambda pages, op, allp: []
+        try:
+            out = C.opening_facts([("filed", rows(1)), ("post_co", rows(2))], lambda p: None)
+        finally:
+            V.find_opening_notes = orig
+        self.assertEqual(out["by_track"]["filed"]["small_opening"]["limit_in"], 12)
+        self.assertEqual(out["by_track"]["post_co"]["small_opening"]["limit_in"], 24)
+
+    def test_the_plumbing_note_is_read_for_each_track(self):
+        from lib import plan_sleeves as S
+        class Pg:
+            words = [("approximate", 0, 0, 1, 1)]
+            directed_word_boxes = []
+            def close(self): pass
+        orig = S.read_note
+        S.read_note = lambda boxes, phrase: {"text": "THE APPROXIMATE LOCATION OF PIPING"}
+        try:
+            out = S.sheet_facts([("filed", [{"page_id": "p1", "sheet_number": "P-001"}]), ("post_co", [{"page_id": "p2", "sheet_number": "P-001"}])],
+                                lambda p: Pg(), set())
+        finally:
+            S.read_note = orig
+        self.assertEqual(sorted(n["track"] for n in out["notes"]), ["filed", "post_co"])
+
+    def test_the_note_a_risers_evidence_carries_is_its_tracks(self):
+        other = dict(self.PLUMB, track="elsewhere", text="THE APPROXIMATE LOCATION OF PIPING in the other set")
+        d, flag = self._detail({"notes": [other]})
+        self.assertNotIn("Positions are approximate", d)                    # the only note found belongs to another track
+
+
+class CodexFifthSweep(unittest.TestCase):
+    """The sweep for dropped track identity and for severity lost in a merge."""
+
+    def test_not_checked_lines_keep_their_track_and_two_tracks_are_not_merged(self):
+        from lib import plan_clash_concrete as X
+        e = lambda t: {"what": "sleeve sheet ROOF FLOOR SLEEVES", "why": "x", "level": "ROOF", "track": t}
+        out = X.plain_not_checked([e("filed"), e("post_co")])
+        self.assertEqual(sorted(o.get("track") for o in out), ["filed", "post_co"])
+
+    def _two_tracks(self):
+        import datetime as dt
+        rows = [struct("shear_wall", box(100, 100, 20, 80))]
+        rows2 = [dict(r, track="u") for r in rows]
+        pl = [stack(110, 120, tag=None), stack(110, 126, tag=None)]
+        pl2 = [dict(p, track="u") for p in pl]
+        r = C.check_gated(rows + rows2, pl + pl2, PAGES, sleeves=[sleeve(400, 400, 4)], scales=SCALES, redraw=[])
+        out = C.route_payload(C.pass_rows(r, project_id="p", company_id="c", now=dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)))
+        return r, out
+
+    def test_the_headline_and_the_sensitivity_line_are_per_track(self):
+        r, out = self._two_tracks()
+        tr = sorted({i["track"] for i in out["items"]})
+        self.assertEqual(tr, ["t", "u"])
+        self.assertEqual(sorted(out["summary"]["headline_by_track"]), ["t", "u"])
+        self.assertEqual(sorted(r["summary"]["sensitivity_by_track"]), ["t", "u"])
+
+    def test_one_track_has_no_per_track_lines(self):
+        import datetime as dt
+        r = C.check_gated([struct("shear_wall", box(100, 100, 20, 80))], [stack(110, 120, tag=None)], PAGES, sleeves=[sleeve(400, 400, 4)], scales=SCALES, redraw=[])
+        out = C.route_payload(C.pass_rows(r, project_id="p", company_id="c", now=dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)))
+        self.assertNotIn("headline_by_track", out["summary"])
+        self.assertNotIn("sensitivity_by_track", r["summary"])
+
+    def test_a_lone_column_of_another_size_with_a_rank_below_six_is_not_folded_into_the_group(self):
+        from lib import plan_clash_concrete as X
+        grp = {"element": "column_group", "kind_text": "larger", "floors": ["FLOOR_1"], "members": [{}], "detail": []}
+        col = {"element": "column", "differences": ["different_size"], "floors": ["FLOOR_1"], "hits": [], "place": "marked on the picture",
+               "struct_in": [24, 24], "arch_in": [10, 26], "rank": 3}
+        out = X._fold_lone_columns([grp, col])
+        self.assertIn(col, out)

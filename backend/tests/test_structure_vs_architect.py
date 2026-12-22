@@ -574,3 +574,28 @@ def test_a_long_concrete_body_on_a_stall_line_is_a_wall_or_slab_edge_not_a_colum
     out = run([first] + [col_row("FLOOR_1", 900 + 60 * i, 900, 12, 24) for i in range(3)], pg)
     pk = [i for i in out["items"] if i["element"] == "parking"]
     assert pk and pk[0]["spaces"] and all(q["arch_clear_in"] > 95 for q in pk[0]["spaces"])
+
+
+def test_a_column_on_a_stall_line_that_also_blocks_an_exit_door_is_never_downgraded_to_a_parking_item(monkeypatch):
+    """A column that overlaps an exit door AND a stall line keeps its door rank and its door evidence: it is not replaced by the parking
+    item (always rank 4, no hits)."""
+    orig = V.hits_of
+
+    def with_door(c, arch, ppi):
+        return list(orig(c, arch, ppi)) + [{"what": "exit door", "label": "FE2", "width_in": 36.0, "clear_opening_overlap_in": 5.0, "polygon": None}]
+    monkeypatch.setattr(V, "hits_of", with_door)
+    first = col_row("FLOOR_1", 540, 520, 20, 30)
+    rows = [first] + [col_row("FLOOR_1", 900 + 60 * i, 900, 12, 24) for i in range(3)]
+    pg = stall_page([body(540 + 4 * PPI, 520 + 3 * PPI, 12, 24)] + [body(900 + 60 * i, 900, 12, 24) for i in range(3)])
+    out = run(rows, pg)
+    doors = [i for i in out["items"] if i["element"] == "column" and any(h["what"] == "exit door" for h in i["hits"])]
+    assert len(doors) == 1 and doors[0]["rank"] == 1
+    assert min(i["rank"] for i in out["items"]) <= 1
+
+
+def test_a_small_difference_on_a_stall_line_is_not_dropped_behind_the_detail(monkeypatch):
+    """The 'behind the detail' rule says away from doors, openings AND parking; a column whose only hit is a stall line is parking too."""
+    monkeypatch.setattr(V, "hits_of", lambda c, a, p: [{"what": "parking stall line", "label": None, "polygon": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]}])
+    first = col_row("FLOOR_1", 400, 600, 12, 24)
+    out = run(four(first=first), page_for(body(400, 600, 10, 26)))
+    assert out["minor"] == []
