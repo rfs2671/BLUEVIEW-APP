@@ -618,7 +618,8 @@ def turned(direction) -> bool:
 
 
 #: the words a schedule's tag column may be headed with (punctuation and case ignored: "NO.", "No", "DOOR NO.")
-SCHEDULE_HEADS = frozenset({"TAG", "TAGS", "MARK", "MARKS", "NO", "NUMBER", "NUM", "TYPE", "SYMBOL", "ID"})
+SCHEDULE_HEADS = frozenset({"TAG", "TAGS", "MARK", "MARKS", "NO", "NUMBER", "NUM", "TYPE", "SYMBOL", "ID",
+                           "#", "ROOM", "ITEM", "REF", "CODE", "DESIGNATION"})   # "ROOM #" (a light-and-air table), "ITEM"...
 TITLE_WORDS = frozenset({"SCHEDULE", "SCHEDULES"})
 TITLE_KINDS = frozenset({"LEGEND", "TABLE"})      # only as "<something> LEGEND" / "<something> TABLE"
 TITLE_REACH_PT = 160.0            # how far below its title a schedule's head row may stand
@@ -627,7 +628,8 @@ RULE_CHAIN_PT = 45.0              # the most one rule may stand below the last a
 
 
 def _norm_word(t) -> str:
-    return re.sub(r"[^A-Z0-9]", "", str(t).upper())
+    t = str(t).upper().strip()
+    return "#" if t == "#" else re.sub(r"[^A-Z0-9]", "", t)
 
 
 def proven_schedule_regions(page) -> List[Dict[str, Any]]:

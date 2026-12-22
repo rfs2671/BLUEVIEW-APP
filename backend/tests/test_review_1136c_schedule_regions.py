@@ -247,3 +247,30 @@ def test_a_misflagged_table_symbol_is_refused_by_the_census_guard():
     with patch.object(op, "tag_symbols_of", lambda pg: {"symbols": [dict(s) for s in syms], "why": None}):
         counted, refused = run(page)
     assert refused == {"D3"} and counted == 0, (counted, refused)
+
+
+# ── 588 audit: a ruled "ROOM # / AREA SF." table (light and air) lists A2, B1, D1 as ROOM numbers, not tags ─────────────
+
+@pytest.mark.parametrize("head", [["ROOM", "#"], ["#"], ["ITEM"], ["REF"]])
+def test_a_ruled_table_headed_ROOM_number_is_a_proven_region_so_its_room_numbers_are_not_tags(head):
+    ws, dr = [], []
+    x, y = 100, 500
+    hx = x
+    for part in head:
+        ws.append(word(part, hx, y, hx + 8 * len(part), y + 6))
+        hx += 8 * len(part) + 3
+    ws.append(word("AREA", x + 80, y, x + 110, y + 6))
+    ys = [y - 6, y + 12, y + 30, y + 48, y + 66]
+    for i, ry in enumerate(ys[1:-1]):
+        ws += [word("A2", x + 2, ry + 3, x + 14, ry + 9), word("96", x + 80, ry + 3, x + 90, ry + 9)]
+    for by in ys:
+        dr.append(line(x - 10, by, x + 200, by))
+    for vx in (x - 10, x + 70, x + 200):
+        dr.append(line(vx, ys[0], vx, ys[-1]))
+    for cx, cy in [(300, 100), (700, 200)]:
+        w_, d_ = tag(cx, cy, "A2")
+        ws += w_
+        dr += d_
+    fams = {"WINDOW SCHEDULE": {"tags": ["A2"], "shapes": {"A2": "hexagon"}, "form": "panels_text"}}
+    counted, refused = run(mkpage(ws, dr), "A2", fams)
+    assert counted == 2 and not refused, (head, counted, refused)
