@@ -48,7 +48,7 @@ NOT_FLOOR_NOUNS = frozenset({"BUILDING", "BLDG", "TOWER", "PHASE", "AREA", "UNIT
                              "NUMBER", "ANNEX", "BLOCK", "LOT", "SECTION", "DETAIL", "GRID", "LINE", "SCHEME", "OPTION", "REV",
                              "REVISION", "BAY", "SUITE", "APT", "APARTMENT", "ROOM", "STAIR", "ELEVATOR", "SK"})
 #: levels we do not model, named on their own
-LEVEL_NOUNS = frozenset({"MEZZANINE", "PENTHOUSE", "PH", "UNDERGROUND"})        # the ones with a witness; CELLAR, BASEMENT, GROUND ... are unparsed
+LEVEL_NOUNS = frozenset({"MEZZANINE", "PENTHOUSE", "PH", "UNDERGROUND"})        # the ones with a witness; GROUND, ATTIC ... are unparsed (CELLAR/BASEMENT/SUB-CELLAR are levels of their own: see the pre-pass)
 #: words after a floor ordinal that keep it a floor
 _AFTER_ORD = frozenset({"FRAMING", "STRUCTURAL", "SLAB", "PLAN", "PLANS", "SIMILAR", "SIM", "TYPICAL", "TYP", "FLOORS", "SLABS"})
 
@@ -90,6 +90,10 @@ _PRE = [
     # ordinal words: FIRST..FIFTEENTH
     (re.compile(r"\b(" + "|".join(_ORD_WORDS) + r")\b"), lambda m: f" {_ORD_WORDS[m.group(1)]}{_suffix(_ORD_WORDS[m.group(1)])} "),
     (re.compile(r"\bMEZZ(?:ANINE)?\b\.?"), " \u00a7LV:MEZZANINE "),
+    # CELLAR / BASEMENT / SUB-CELLAR: levels of their own, a constant of the trade (nearly every New York building has a cellar)
+    (re.compile(r"\bSUB[- ]?CELLAR\b"), " \u00a7LV:SUBCELLAR "),
+    (re.compile(r"\bCELLAR\b"), " \u00a7LV:CELLAR "),
+    (re.compile(r"\bBASEMENT\b"), " \u00a7LV:BASEMENT "),
     # a page count
     (re.compile(r"\b(?:(?:SHEET|PAGE|PG|PART)\s+)?\d+\s+OF\s+\d+\b"), " " + _OK + " "),
     # a unit count
@@ -448,7 +452,7 @@ def _gate(toks: Sequence[tuple], nfloors: int, other_level: bool) -> Optional[st
 
 #: a title that names a level in a form we do not read must never be "none" (no floors): these are those forms
 _FLOORISH = re.compile(
-    r"\b(?:CELLAR|BASEMENT|SUB-?CELLAR|SUB-?BASEMENT|GROUND|ATTIC|PODIUM)\b"
+    r"\b(?:SUB-?BASEMENT|GROUND|ATTIC|PODIUM)\b"
     r"|\b(?:LOWER|UPPER|STREET|TOP|SUB|GRADE)\s+(?:LEVELS?|FLOORS?)\b"
     r"|\b[A-Z]+(?:TEENTH|IETH)(?:[- ][A-Z]+)?\s+(?:FLOORS?|LEVELS?)\b|\b(?:TWENTY|THIRTY|FORTY|FIFTY)[- ][A-Z]+\s+(?:FLOORS?|LEVELS?)\b"
     r"|\b(?:[A-Z]+\s+)?STOR(?:Y|EY|IES)\b"
@@ -762,7 +766,7 @@ def _purpose(title: Any) -> str:
     if found == {"SITE"}:
         # a sheet that joins a floor with SITE draws the whole floor plus the site (ruling): primary. A bare SITE PLAN is not a floor plan.
         p = parse(title)
-        return "primary" if p["status"] == "named" and any(t.startswith("FLOOR_") for t in p["tokens"]) else "secondary"
+        return "primary" if p["status"] == "named" and any(t.startswith("FLOOR_") or t == "ROOF" for t in p["tokens"]) else "secondary"
     return "secondary"
 
 
@@ -833,6 +837,7 @@ PRODUCTIONS: Dict[str, tuple] = {
     "BULKHEAD": (5, "witnessed"),
     "closed-set qualifier before BULKHEAD": (1, "witnessed"),
     "MEZZANINE": (7, "witnessed"),
+    "CELLAR / BASEMENT / SUB-CELLAR (a level of its own, never a range end, never numbered)": (0, "a constant of the trade: nearly every New York building has a cellar"),
     "PENTHOUSE / PH / UNDERGROUND": (6, "witnessed"),
     "purpose word": (32, "witnessed"),
     "TYP. beside two or more floors": (11, "witnessed"),
@@ -860,6 +865,7 @@ PRODUCTION_PATTERNS: Dict[str, str] = {
     "BULKHEAD": r"\bBULKHEADS?\b",
     "closed-set qualifier before BULKHEAD": r"\b(?:MECHANICAL|MECH|ELEVATOR|ELEV|STAIR)\s+BULKHEAD\b",
     "MEZZANINE": r"\bMEZZ(?:ANINE)?\b",
+    "CELLAR / BASEMENT / SUB-CELLAR (a level of its own, never a range end, never numbered)": r"\b(?:SUB[- ]?CELLAR|CELLAR|BASEMENT)\b",
     "PENTHOUSE / PH / UNDERGROUND": r"\b(?:PENTHOUSE|PH|UNDERGROUND)\b",
     "purpose word": r"\b(?:" + "|".join(sorted(PURPOSE_WORDS)) + r")\b",
     "TYP. beside two or more floors": r"\bTYP(?:ICAL)?\b",
@@ -889,7 +895,7 @@ _DELETED_FORMS = {
     "date": r"\b\d{1,2}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*(?:\d{4}|\d{2})\b",
     "scale": r"\d\s*[\"']?\s*=\s*\d",
     "sheet number": r"\b[A-Z]{1,3}-\d{1,3}(?:\.\d{1,2})?\b",
-    "cellar/basement level": r"\b(?:CELLAR|BASEMENT|SUB-?CELLAR|SUB-?BASEMENT|GROUND|ATTIC|PODIUM)\b",
+    "cellar/basement level": r"\b(?:SUB-?BASEMENT|GROUND|ATTIC|PODIUM)\b",
     "AT ROOF": r"\bAT\s+(?:ROOF|BULKHEAD)\b|@",
 }
 
