@@ -312,10 +312,18 @@ def column_with(board=None, walls=()):
 
 class BoardOnAColumnAndItsFaces(unittest.TestCase):
     def test_board_that_stays_on_the_column_is_its_wrap_and_board_that_runs_past_is_furring(self):
-        r = T.read(T.plan_walls(column_with(board=(0.0, 24.0, -1.5, 0.0))))
+        # board is 1/2 in to 1-1/4 in (two layers of 5/8 in; ruling 2026-12-22)
+        r = T.read(T.plan_walls(column_with(board=(0.0, 24.0, -1.25, 0.0))))
         self.assertEqual([w for w in r["walls"] if w["kind"] == "furring"], [])
         c = columns_at(r, 1012 * 1.0, 300 + 6 * PPI)[0]
         self.assertAlmostEqual(c["wrapped_in"], 24.0, delta=0.3)
+        # a 1-1/2 in piece on the face is framing or fill, not board: not wrap, not wall, and it covers the face
+        r = T.read(T.plan_walls(column_with(board=(0.0, 24.0, -1.5, 0.0))))
+        self.assertEqual([w for w in r["walls"] if w["kind"] == "furring"], [])
+        c = columns_at(r, 1012 * 1.0, 300 + 6 * PPI)[0]
+        self.assertAlmostEqual(c["wrapped_in"], 0.0, delta=0.05)
+        self.assertAlmostEqual(c["exposed_in"], 72.0 - 24.0, delta=0.3)
+        self.assertEqual(c["face_framed"], 1)
         r = T.read(T.plan_walls(column_with(board=(0.0, 60.0, -1.5, 0.0))))
         fur = [w for w in r["walls"] if w["kind"] == "furring"]
         self.assertEqual(len(fur), 1)
