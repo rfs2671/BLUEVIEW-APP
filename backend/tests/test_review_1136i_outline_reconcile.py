@@ -166,3 +166,12 @@ def test_legend_entries_of_different_outlines_are_one_question():
     gs = [group_of("W1", "A-101.00", "FIRST FLOOR PLAN", [(300.0, 200.0)], [(300.0, 200.0, WALL)]),
           group_of("W2", "A-102.00", "SECOND FLOOR PLAN", [(600.0, 200.0)], [(600.0, 200.0, dict(WALL, shape="other"))])]
     assert len(questions(gs)) == 2
+
+
+def test_a_different_shape_is_asked_about_not_asserted():
+    info = {}
+    m = {"_id": "g", "tag": "D3", "noun": "door", "sheet_title": "PROPOSED 2ND FLOOR PLAN", "sheet_number": "A-102"}
+    spots = [dict(id=f"s{i}", aside={"reason": "other_shape", "shape": "0.45.90.135", "layer": ""}) for i in range(3)]
+    q = psq._aside_question("c", [(m, sp) for sp in spots], [], info)
+    assert q["question"] == "Are these 3 door tags?"
+    assert q["buttons"]["yes"].startswith("No, none") and q["buttons"]["no"].startswith("Yes")

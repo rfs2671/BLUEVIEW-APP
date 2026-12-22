@@ -1696,17 +1696,29 @@ def _aside_question(cid: str, members, singles, info) -> Dict[str, Any]:
     one, several = _aside_words(a["reason"], a["shape"], a["layer"], noun_)
     tags = ", ".join(dict.fromkeys(m["tag"] for m, _sp in members))
     lead = f"These {n} look like {several}" if n > 1 else f"This looks like {one}"
+    question = f"{lead}. Right?"
+    help_ = ("Each yellow box marks what the app set aside. Look at every picture. Answer Yes only if NONE of them is a real "
+             "tag; they are then left out of the count. If any of them is a tag, or you cannot tell, you are shown "
+             "them one at a time.")
+    buttons = {"yes": "Yes, none of them is a tag", "no": "No, let me look one by one",
+               "not_sure": "Not sure: show me one at a time"}
+    if a["reason"] == "other_shape":
+        # ONLY WHAT WAS READ is stated (the shape differs); what the places ARE is asked, not guessed. The stored meaning is
+        # the set-aside question's: its first button is "none of them is a tag"
+        question = f"Are these {n} {noun_} tags?" if n > 1 else f"Is this a {noun_} tag?"
+        help_ = (f"The schedule draws its {noun_} tags in another shape. Look at every picture. Answer No only if NONE of them "
+                 f"is a tag; they are then left out of the count. If any of them is a tag, or you cannot tell, you are shown "
+                 f"them one at a time.")
+        buttons = {"yes": f"No, none of them is a {noun_} tag", "no": "Yes, or some are: let me look one by one",
+                   "not_sure": "Not sure: show me one at a time"}
     return {
         "kind": "spot_group", "group_id": cid, "spot_id": cid, "tag": tags, "sheet": None,
         "floor": ", ".join(dict.fromkeys(floors)), "set_aside": a["reason"],
-        "question": f"{lead}. Right?",
+        "question": question,
         "where": f"{n} place{'s' if n != 1 else ''}: " + ", ".join(dict.fromkeys(floors)),
-        "help": ("Each yellow box marks what the app set aside. Look at every picture. Answer Yes only if NONE of them is a real "
-                 "tag; they are then left out of the count. If any of them is a tag, or you cannot tell, you are shown "
-                 "them one at a time."),
+        "help": help_,
         "callout": "", "hidden": False,
-        "buttons": {"yes": "Yes, none of them is a tag", "no": "No, let me look one by one",
-                    "not_sure": "Not sure: show me one at a time"},
+        "buttons": buttons,
         "not_sure_opens_singles": True, "answer": None,
         "members": [{"group_id": m["_id"], "spot_id": sp["id"], "seen": answer_stamp(m, sp["id"]),
                      "floor": f, "sheet": m.get("sheet_number"), "label": f"{m['tag']} {i + 1}"}
