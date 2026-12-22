@@ -596,6 +596,7 @@ class TheStructuralPlanDecides(unittest.TestCase):
         sk = [{"what": "concrete outline", "why": w, "at": [600 + 200 * k + 30.0, 800 - 20.0]}
               for k, w in enumerate(("not rectilinear in any one rotation", "could not be split into rectangles",
                                      "the sheet prints no single scale: sizes unknown"))]
+        sk.append(dict(sk[0]))                                  # the reader can list one outline twice: counted once
         r = build(wall_rows=rows, structure_rows=[s_col(1000, 500), track(sk, dx=30.0, dy=-20.0)])
         self.assertEqual(count_lines(r), [])
         self.assertIn("the structural read skipped 3 outlines it could not measure", refused_counts(r)[0].reason)

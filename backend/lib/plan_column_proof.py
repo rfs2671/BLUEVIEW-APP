@@ -177,8 +177,11 @@ def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, D
                 if not at or rg.get("dx") is None or rg.get("dy") is None:
                     pg.setdefault("skipped_unplaced", []).append({**e, "sheet": sh})
                     continue
+                xy = (float(at[0]) - float(rg["dx"]), float(at[1]) - float(rg["dy"]))
+                if any(math.dist(xy, o["at"]) < 0.5 and o["why"] == (e.get("why") or "") for o in pg.get("skipped") or []):
+                    continue                     # one outline the reader listed twice (S-203 on Baily)
                 pg.setdefault("skipped", []).append({"what": e.get("what"), "why": e.get("why") or "", "sheet": sh,
-                                                     "at": (float(at[0]) - float(rg["dx"]), float(at[1]) - float(rg["dy"]))})
+                                                     "at": xy})
     for pg in pages.values():
         pg.pop("seen", None)
         pg["sheets"] = sorted(pg["sheets"])
