@@ -675,8 +675,8 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
         log.exception("layerless label cross-check failed: %r", e)
         short = {t: -1 for rs in recs.values() for r_ in rs for t in [r_.get("tag")] if t}
     # EVERY PRINTED PLACE IS COUNTED OR THE COUNT IS REFUSED - THE CENSUS GUARD (the one check every path goes through): the
-    # text layer's census of the mark (every standalone word equal to it) MINUS the places inside PROVEN schedule regions
-    # (pts.proven_schedule_regions, the only table test) is compared with the records counted. A printed label whose symbol
+    # text layer's census of the mark (EVERY standalone word equal to it on the sheet: nothing is left out as a table row) is
+    # compared with the records counted, exactly. A printed label whose symbol
     # exists but is not counted (it was flagged a table's, or is in a shape the schedule does not draw the tag in) leaves the
     # total short: more printed than counted refuses the mark, so any future misfire of a table test is a question, never a
     # silent undercount.
@@ -714,14 +714,6 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
             if t not in short:
                 short[t] = n
                 short_printed[t] = {"symbols_read": have.get(t, 0), "printed": len(printed.get(t, [])), "counted_not_printed": n}
-        # A COLUMN THAT READS LIKE A SCHEDULE'S AND IS NOT PROVEN ONE (distinct marks stacked one a row apart, no title, no
-        # grid): the words may be its rows or a plan's tags, and nothing here can tell - the mark is refused, never counted
-        for t, where in pts.schedule_like_places(page, sorted(family_of)).items():
-            # (a place already accounted for by being a PROVEN row is not in `printed`, so only census places are looked at)
-            where = [w_ for w_ in where if any(abs(w_[0] - px) < 6 and abs(w_[1] - py) < 6 for px, py in printed.get(t, []))]
-            if where and t not in short:
-                short[t] = len(where)
-                short_printed[t] = {"symbols_read": have.get(t, 0), "printed": len(printed.get(t, [])), "schedule_like": len(where)}
         for t, ws in printed.items():
             if t not in short and len(ws) > have.get(t, 0) and short.get(t) != -1:
                 short[t] = len(ws) - have.get(t, 0)

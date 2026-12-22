@@ -303,3 +303,228 @@ def test_a_column_of_distinct_marks_with_no_title_and_no_grid_refuses_the_mark_i
         words2 += w_
         draws2 += d_
     assert run(mkpage(words2, draws2)) == (4, set())
+
+
+# ── F4 (fifth review): "not sure" on a re-decided no, through the route ──────────────────────────────────────────
+
+def test_F4_not_sure_on_a_redecided_no_is_unsure_through_the_route_not_swallowed():
+    import asyncio
+    import test_review_1136c_rev_and_dispute as RD
+    from lib import plan_spot_questions as Q
+    import server
+    db, d, first = RD._disputed_group()
+
+    def post(ans):
+        cur = RD._stored(db, d["_id"])
+        with patch.object(server, "db", db), patch.object(server, "audit_log", RD._noaudit):
+            return asyncio.run(server.answer_spot_question(RD.T.PID, d["_id"], first["id"],
+                               server.SpotAnswer(answer=ans, seen=Q.answer_stamp(cur, first["id"])), current_user=RD.B))
+    post("no")                                                   # shown both readings: no again (re-decided)
+    g = RD._stored(db, d["_id"])
+    for s_ in g["spots"]:
+        if s_.get("answer") not in ("yes", "no"):
+            g = Q.answer_spot(g, s_["id"], "yes", user_id="u", name="n", role="pm", now=RD.NOW)
+    g = Q.answer_spot(g, Q.COMPLETE, "yes", user_id="u", name="n", role="pm", now=RD.NOW)
+    stored = RD._stored(db, d["_id"])
+    stored.update(spots=g["spots"], completeness=g["completeness"], rev=g["rev"])
+    assert Q.confirmed_count(stored) is not None
+    post("not_sure")
+    after = RD._stored(db, d["_id"])
+    s = next(x for x in after["spots"] if x["id"] == first["id"])
+    assert s["answer"] == "not_sure", s["answer"]
+    assert Q.confirmed_count(after) is None and Q.state(after) != "complete"
+
+
+# ── FIFTH review (F1-F3): nothing on a plan sheet is excluded automatically; a table-like place is ASKED ───────────
+
+F2 = {"DOOR SCHEDULE": {"tags": ["D3", "D4"], "shapes": {"D3": "hexagon", "D4": "hexagon"}, "form": "panels_text"},
+      "WINDOW SCHEDULE": {"tags": ["W2"], "shapes": {"W2": "hexagon"}, "form": "panels_text"}}
+
+
+def _runall(page, fams):
+    with patch.object(op, "ocr_symbols_of", lambda p_, f_: {"symbols": [], "unread": [], "other": []}):
+        res = op.layerless_records(page, fams, {t: n for n, f in fams.items() for t in f["tags"]}, None, None)
+    counted = {}
+    for rs in res["records"].values():
+        for r in rs:
+            counted[r["tag"]] = counted.get(r["tag"], 0) + 1
+    return counted, {x["tag"] for x in res.get("count_refused") or []}
+
+
+def _toilet(planks, read_symbol=True):
+    words, draws = [], []
+    for cx, cy in [(300, 100), (600, 250)]:
+        w_, d_ = tag(cx, cy, w=18, h=14)
+        words += w_
+        draws += d_
+    x1 = 760 if planks else 660
+    for k in range(6):
+        draws.append(line(480, 390 + 36 * k, x1, 390 + 36 * k))
+        if not planks:
+            draws.append(line(480 + 36 * k, 390, 480 + 36 * k, 570))
+    if planks:
+        draws += [line(480, 380, 480, 580), line(760, 380, 760, 580)]
+    words += [word("TOILET", 510, 400, 546, 406), word("ROOM", 556, 400, 582, 406), word("105", 561, 440, 576, 446),
+              word("CORRIDOR", 800 if planks else 700, 440, 840 if planks else 740, 446)]
+    w_, d_ = tag(570, 480, w=18, h=14)
+    words += w_
+    if read_symbol:
+        draws += d_
+    return mkpage(words, draws)
+
+
+@pytest.mark.parametrize("planks", [False, True])
+@pytest.mark.parametrize("read_symbol", [True, False])
+def test_F1_a_door_tag_in_a_tiled_or_planked_room_is_counted_or_asked_never_dropped(planks, read_symbol):
+    counted, refused = run(_toilet(planks, read_symbol))
+    assert counted == 3 or "D3" in refused, (planks, read_symbol, counted, refused)
+    assert not (counted and counted != 3)
+
+
+def _unit_note(note):
+    words, draws = [], []
+    for (cx, cy, m) in [(300, 100, "D3"), (900, 150, "D4"), (1000, 600, "W2")]:
+        w_, d_ = tag(cx, cy, m, w=18, h=14)
+        words += w_
+        draws += d_
+    if note:
+        words += [word("DOOR", 520, 300, 544, 306), word("SCHEDULE:", 548, 300, 596, 306), word("SEE", 600, 300, 616, 306),
+                  word("A-601", 620, 300, 646, 306)]
+    words += [word("UNIT", 556, 390, 580, 397), word("2A", 584, 390, 596, 397)]
+    for i, m in enumerate(["D3", "W2", "D4"]):
+        w_, d_ = tag(568, 425 + 30 * i, m, w=18, h=14)
+        words += w_
+        draws += d_
+    return mkpage(words, draws)
+
+
+@pytest.mark.parametrize("note", [False, True])
+def test_F2_three_distinct_tags_under_a_unit_label_are_counted_exactly_or_asked(note):
+    counted, refused = _runall(_unit_note(note), F2)
+    real = {"D3": 2, "D4": 2, "W2": 2}
+    for m, n in real.items():
+        assert counted.get(m, 0) == n or m in refused, (note, m, counted, refused)
+        assert counted.get(m, 0) in (0, n)
+
+
+def _hex_schedule(centred, ruled, heading, title=True, rows=("D3", "D10", "D11")):
+    words, draws = [], []
+    for cx, cy, m in [(300, 100, "D3"), (600, 300, "D10"), (400, 700, "D11")]:
+        ww = 4.5 * len(m)
+        words += [word(m, cx - ww / 2, cy - 3, cx + ww / 2, cy + 3), word("BEDROOM", cx + 40, cy - 3, cx + 70, cy + 3)]
+        draws.append(hexagon(cx, cy, 18, 14))
+    X, Y = 900, 500
+    if title:
+        words += [word("DOOR", X, Y - 40, X + 24, Y - 30), word("SCHEDULE", X + 28, Y - 40, X + 80, Y - 30)]
+    words += [word("MARK", X + 8, Y, X + 36, Y + 6), word("SIZE", X + 80, Y, X + 100, Y + 6), word("TYPE", X + 160, Y, X + 180, Y + 6)]
+    cx, pitch = X + 22, 24
+    marks = (["EXTERIOR"] if heading else []) + list(rows)
+    for i, m in enumerate(marks):
+        ry = Y + pitch * (i + 1)
+        if m == "EXTERIOR":
+            words.append(word("EXTERIOR", X + 2, ry, X + 42, ry + 6))
+            continue
+        ww = 4.5 * len(m)
+        x0 = cx - ww / 2 if centred else X + 12
+        words += [word(m, x0, ry, x0 + ww, ry + 6), word("3'-0\"X7'-0\"", X + 80, ry, X + 120, ry + 6), word("A", X + 160, ry, X + 166, ry + 6)]
+        draws.append(hexagon(x0 + ww / 2, ry + 3, 18, 14))
+    if ruled:
+        top = Y - 6
+        ys = [top] + [Y + pitch * (i + 1) - 9 for i in range(len(marks) + 1)]
+        for by in ys:
+            draws.append(line(X - 10, by, X + 300, by))
+        for vx in (X - 10, X + 60, X + 140, X + 300):
+            draws.append(line(vx, top, vx, ys[-1]))
+    return mkpage(words, draws)
+
+
+@pytest.mark.parametrize("centred", [False, True])
+@pytest.mark.parametrize("ruled", [False, True])
+@pytest.mark.parametrize("heading", [False, True])
+@pytest.mark.parametrize("title", [False, True])
+def test_F3_a_door_schedule_whose_marks_are_drawn_in_the_tag_hexagon_is_never_counted_as_tags(centred, ruled, heading, title):
+    fams = {"DOOR SCHEDULE": {"tags": ["D3", "D10", "D11"], "shapes": {m: "hexagon" for m in ("D3", "D10", "D11")}, "form": "panels_text"}}
+    counted, refused = _runall(_hex_schedule(centred, ruled, heading, title), fams)
+    for m in ("D3", "D10", "D11"):
+        assert counted.get(m, 0) == 1 or m in refused, (m, counted, refused)
+        assert counted.get(m, 0) in (0, 1), "a schedule row was counted as a door"
+
+
+# ── the property: tables of EVERY kind on a plan sheet, exact or asked ──────────────────────────────────────────────
+
+def _table_sheet(seed):
+    rnd = random.Random(seed)
+    words, draws = [], []
+    real = 0
+    spots = [(300, 100), (620, 260), (210, 640), (900, 180)]
+    rnd.shuffle(spots)
+    for cx, cy in spots[:rnd.randint(2, 4)]:
+        w_, d_ = tag(cx, cy, around=rnd.random() < 0.5)
+        words += w_
+        draws += d_
+        real += 1
+    kind = rnd.choice(["none", "ruled", "unruled", "untitled", "centred", "heading", "tiny", "tile", "planks", "note-list", "keynotes"])
+    X, Y = rnd.choice([850, 1000]), rnd.choice([420, 520])
+    if kind in ("ruled", "unruled", "untitled", "centred", "heading", "tiny"):
+        rows = 1 if kind == "tiny" and rnd.random() < 0.5 else 2 if kind == "tiny" else rnd.randint(3, 6)
+        ws, dr, ys = schedule(head=rnd.choice(HEADS), rows=rows, pitch=rnd.choice([14, 20, 30]),
+                              title=None if kind in ("untitled", "ruled") else "DOOR SCHEDULE", ruled=(kind == "ruled"), x=X, y=Y)
+        if kind == "centred":
+            ws = [(t, x0 + 6, y0, x1 + 6, y1, d) if t not in ("SIZE", "TYPE", "FINISH", "DOOR", "SCHEDULE") and x0 < X + 20 else (t, x0, y0, x1, y1, d)
+                  for t, x0, y0, x1, y1, d in ws]
+        if rnd.random() < 0.6:
+            for ry in ys:
+                dr.append(hexagon(X + 8, ry + 3, 20, 14))
+        if kind == "heading":
+            ws.append(word("EXTERIOR", X + 2, Y + 10, X + 42, Y + 16))
+        words += ws
+        draws += dr
+    elif kind in ("tile", "planks"):
+        for k in range(6):
+            draws.append(line(480, 390 + 36 * k, 760, 390 + 36 * k))
+            if kind == "tile":
+                draws.append(line(480 + 36 * k, 390, 480 + 36 * k, 570))
+        words += [word("TOILET", 510, 400, 546, 406), word("105", 561, 440, 576, 446)]
+        w_, d_ = tag(570, 480, around=False)
+        words += w_
+        if rnd.random() < 0.7:
+            draws += d_
+        real += 1
+    elif kind == "note-list":
+        words += [word(t, 400 + 50 * k, 160, 440 + 50 * k, 166) for k, t in enumerate(["DOOR", "SCHEDULE:", "SEE", "A-601"])]
+        words += [word("UNIT", 556, 390, 580, 397), word("2A", 584, 390, 596, 397)]
+        for i in range(3):
+            w_, d_ = tag(568, 425 + 30 * i, "D3", w=18, h=14)
+            words += w_
+            draws += d_
+            real += 1
+    elif kind == "keynotes":
+        for i in range(4):
+            words += [word("NO." if i == 0 else str(i), 40, 700 + 14 * i, 56, 706 + 14 * i), word("PROVIDE", 70, 700 + 14 * i, 110, 706 + 14 * i)]
+    return mkpage(words, draws), real, kind
+
+
+@pytest.mark.parametrize("seed", range(160))
+def test_any_table_on_a_plan_sheet_gives_an_exact_count_or_a_question_never_a_wrong_confirmed_count(seed):
+    page, real, kind = _table_sheet(seed)
+    counted, refused = run(page)
+    assert counted == real or "D3" in refused, (seed, kind, counted, real, refused)
+    assert counted in (0, real), (seed, kind, counted, real)
+
+
+# ── a table-like place is ASKED as "a tag on the plan, or a row in a table?" ───────────────────────────────────────
+
+def test_a_table_like_place_is_asked_as_a_tag_or_a_table_row():
+    import test_a_person_confirms_what_the_drawing_read_cannot_settle as T
+    from lib import plan_spot_questions as Q
+    lv, tag, read, printed = T.REFUSED[0]
+    live = T._live(lv, tag, read, printed)
+    live["tables"] = [live["unseated"][0]]
+    item = T._health(lv, tag, read, printed)
+    g = Q.build_group(T.PID, item, T._page(lv), T.FAMILY, live, now=T.NOW, company_id=T.CID)
+    flagged = [s for s in g["spots"] if s.get("table_like")]
+    assert len(flagged) == 1 and flagged[0]["x"] == live["unseated"][0][0]
+    text = Q.question_text(g, flagged[0])
+    assert "or a row in a table" in text["question"] and "row in a table" in text["no"]
+    plain = [s for s in g["spots"] if not s.get("table_like")]
+    assert all("table" not in Q.question_text(g, s)["question"] for s in plain)

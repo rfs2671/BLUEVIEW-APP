@@ -5,7 +5,7 @@
 For each mutant a fresh pytest process loads the mutant as a plugin (QMUTANT=<name>) and runs the question-flow test files with
 the lifecycle property test at 200 seeds (one mutant needs seed 48). A mutant is CAUGHT when that run FAILS. A control run with no
 mutant must pass first, or the table means nothing. Exit code 0 only when the control passes and every mutant is caught.
-Not part of CI (14 pytest runs); run it after touching lib/plan_spot_questions.py or the question tests."""
+Not part of CI (15 pytest runs); run it after touching lib/plan_spot_questions.py or the question tests."""
 import glob
 import os
 import re

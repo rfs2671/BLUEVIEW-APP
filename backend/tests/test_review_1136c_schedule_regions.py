@@ -157,14 +157,16 @@ def test_a_table_with_no_title_and_no_grid_is_NOT_proven_so_its_rows_are_refused
 
 @pytest.mark.parametrize("ruled", [False, True])
 @pytest.mark.parametrize("head", ["TAG", "NO.", "NUMBER"])
-def test_a_schedule_row_on_the_plan_sheet_is_not_a_printed_place_but_the_real_tags_beside_it_are(ruled, head):
+def test_a_schedule_row_on_the_plan_sheet_is_a_printed_place_that_is_asked_about_never_dropped(ruled, head):
     ws, dr, _ys = schedule(head=head, rows=4, ruled=ruled, title=None if ruled else "DOOR SCHEDULE")
     for cx, cy in [(300, 100), (700, 200), (700, 300)]:
         w_, d_ = tag(cx, cy)
         ws += w_
         dr += d_
     counted, refused = run(mkpage(ws, dr))
-    assert counted == 3 and not refused, (counted, refused)
+    # THE ROW IS A CENSUS PLACE (nothing on a plan sheet is dropped automatically): three read tags + one row nobody counted
+    # is refused and ASKED ("a tag on the plan, or a row of a table?"), never confirmed at 3
+    assert refused == {"D3"} and counted == 0, (counted, refused)
 
 
 # ── property test: any layout, many spacings: never a silent undercount ────
@@ -226,10 +228,13 @@ def _layout(seed, table):
 
 @pytest.mark.parametrize("table", [None, "titled", "ruled"])
 @pytest.mark.parametrize("seed", range(25))
-def test_any_layout_counts_every_tag_and_excludes_every_proven_schedule_row(seed, table):
+def test_any_layout_is_counted_exactly_or_asked_and_a_table_on_the_sheet_is_always_asked(seed, table):
     page, real = _layout(seed, table)
     counted, refused = run(page)
-    assert counted == real and not refused, (seed, table, counted, real, refused)
+    if table is None:
+        assert counted == real and not refused, (seed, table, counted, real, refused)
+    else:                           # the table's D3 row is a printed place: asked, never dropped and never counted
+        assert refused == {"D3"} and counted == 0, (seed, table, counted, real, refused)
 
 
 @pytest.mark.parametrize("seed", range(25))
@@ -259,7 +264,7 @@ def test_a_misflagged_table_symbol_is_refused_by_the_census_guard():
 # ── 588 audit: a ruled "ROOM # / AREA SF." table (light and air) lists A2, B1, D1 as ROOM numbers, not tags ─────────────
 
 @pytest.mark.parametrize("head", [["ROOM", "#"], ["#"], ["ITEM"], ["REF"]])
-def test_a_ruled_table_headed_ROOM_number_is_a_proven_region_so_its_room_numbers_are_not_tags(head):
+def test_a_ruled_table_headed_ROOM_number_is_a_table_like_region_so_its_room_numbers_are_asked_about(head):
     ws, dr = [], []
     x, y = 100, 500
     hx = x
@@ -280,7 +285,7 @@ def test_a_ruled_table_headed_ROOM_number_is_a_proven_region_so_its_room_numbers
         dr += d_
     fams = {"WINDOW SCHEDULE": {"tags": ["A2"], "shapes": {"A2": "hexagon"}, "form": "panels_text"}}
     counted, refused = run(mkpage(ws, dr), "A2", fams)
-    assert counted == 2 and not refused, (head, counted, refused)
+    assert counted == 0 and refused == {"A2"}, (head, counted, refused)
 
 
 # ── 588 audit: families that SHARE a label (wall type W2 is a diamond, window W2 is a hexagon) ────────────────────────────

@@ -1,4 +1,4 @@
-"""THE QUESTION FLOW'S MUTANTS: thirteen small breakages of lib.plan_spot_questions, each of which some test must catch.
+"""THE QUESTION FLOW'S MUTANTS: fourteen small breakages of lib.plan_spot_questions, each of which some test must catch.
 
 A guard that no mutant can make fail is a guard that cannot fail. Each `mut_*` function breaks ONE rule (it patches the module
 in place); tests/run_question_mutants.py runs the real test files once per mutant and fails when a mutant survives.
@@ -7,6 +7,7 @@ session start. Test code only: nothing here is imported by the product."""
 import os
 
 from lib import plan_spot_questions as Q
+from lib import plan_tag_symbols as pts
 
 orig = {k: getattr(Q, k) for k in ("write_conflict", "no_clashes", "raw_refusals", "unparseable_refusals", "current_reader",
                                    "rebuild_reason", "build_group", "refresh_group", "answer_spot")}
@@ -83,10 +84,31 @@ def mut_no_clash_asked_never():
     Q.dispute_question = lambda *a, **k: None
 
 
+def mut_automatic_exclusion_on_a_plan_sheet():
+    """the census drops every place that stands in a table-like region (what the table test used to do)"""
+    o = pts.printed_places
+
+    def pp(page, marks, **k):
+        out = o(page, marks, **k)
+        regions = pts.proven_schedule_regions(page)
+        return {m: [p for p in ps if not any(r["x0"] <= p[0] <= r["x1"] and r["y0"] <= p[1] <= r["y1"] for r in regions)]
+                for m, ps in out.items()}
+    pts.printed_places = pp
+    ou = pts.unseated_labels
+
+    def ul(page, symbols, marks):
+        out = ou(page, symbols, marks)
+        regions = pts.proven_schedule_regions(page)
+        return {m: [p for p in ps if not any(r["x0"] <= p[0] <= r["x1"] and r["y0"] <= p[1] <= r["y1"] for r in regions)]
+                for m, ps in out.items()}
+    pts.unseated_labels = lambda *a, **k: {m: v for m, v in ul(*a, **k).items() if v}
+    pts.table_like_places = lambda *a, **k: {}      # (the third place a table-like word was refused from)
+
+
 MUTANTS = [mut_stale_write, mut_no_loses, mut_unparseable_is_gone, mut_old_reader_trusted, mut_wrong_shape_counted,
            mut_unmatched_sticks, mut_stale_flag_survives, mut_earlier_no_asked_fresh,
            mut_redecided_ungated, mut_not_sure_drops_dispute, mut_dispute_flag_ignored, mut_dispute_never_flagged,
-           mut_no_clash_asked_never]
+           mut_no_clash_asked_never, mut_automatic_exclusion_on_a_plan_sheet]
 BY_NAME = {m.__name__: m for m in MUTANTS}
 
 

@@ -351,23 +351,26 @@ def _roof_sheet(rows=2, with_rules=True):
     return page, syms
 
 
-def test_baily_a106_schedule_rows_on_the_plan_sheet_are_not_printed_places_of_the_mark():
+def test_baily_a106_schedule_rows_on_the_plan_sheet_are_printed_places_that_are_asked_about():
+    """NOTHING ON A PLAN SHEET IS DROPPED AUTOMATICALLY: the smoke-vent table's two W0 rows are census places (4 printed: 2 tags
+    + 2 rows), they stand in a table-like region, and the question flow offers them ("a tag on the plan, or a row of a table?")"""
     page, syms = _roof_sheet()
-    assert len(pts.printed_places(page, ["W0"])["W0"]) == 2, "the schedule's W0 rows are counted as printed places"
-    assert pts.unseated_labels(page, syms, ["W0"]) == {}
-    assert pts.table_like_plan_hits(page, syms, ["W0"]) == {}
+    assert len(pts.printed_places(page, ["W0"])["W0"]) == 4
+    assert len(pts.unseated_labels(page, syms, ["W0"])["W0"]) == 2
     words, _n = pts.word_frame(page)
-    assert Q.uncounted_places(words, "W0", [s["box"] for s in syms], [], regions=pts.proven_schedule_regions(page)) == []
+    rows = [b for b in words if b[0] == "W0" and b[2] > 400]
+    assert len(rows) == 2 and all(pts.table_place(b, pts.proven_schedule_regions(page)) for b in rows)
 
 
-def test_baily_a106_the_roof_is_counted_at_two_not_refused():
+def test_baily_a106_the_roof_is_asked_not_confirmed_at_two():
     page, syms = _roof_sheet()
     fams = {"WINDOW SCHEDULE": {"tags": ["W0", "W1"], "shapes": {"W0": "hex", "W1": "hex"}, "form": "panels_text"}}
     with patch.object(op, "tag_symbols_of", lambda pg: {"symbols": [dict(s) for s in syms], "why": None}), \
             patch.object(op, "ocr_symbols_of", lambda pg, f: {"symbols": [], "unread": [], "other": []}):
         got = op.layerless_records(page, fams, {"W0": "WINDOW SCHEDULE", "W1": "WINDOW SCHEDULE"}, None, None)
-    assert "W0" not in {c["tag"] for c in got.get("count_refused") or []}, got.get("count_numbers")
-    assert sum(1 for r in got["records"]["WINDOW SCHEDULE"] if r["tag"] == "W0") == 2
+    assert "W0" in {c["tag"] for c in got.get("count_refused") or []}, got.get("count_numbers")
+    assert got["count_numbers"]["W0"]["printed"] == 4 and got["count_numbers"]["W0"]["symbols_read"] == 2
+    assert not got["records"]["WINDOW SCHEDULE"] or all(r["tag"] != "W0" for r in got["records"]["WINDOW SCHEDULE"])
 
 
 def test_baily_a106_a_symbol_in_the_schedule_column_is_a_table_symbol_and_a_plan_tag_with_a_head_above_is_not():
@@ -376,7 +379,7 @@ def test_baily_a106_a_symbol_in_the_schedule_column_is_a_table_symbol_and_a_plan
     sched_w0 = next(b for b in boxes if b[0] == "W0" and b[2] > 400)
     plan_w0 = next(b for b in boxes if b[0] == "W0" and b[2] < 200)
     regions = pts.proven_schedule_regions(page)
-    assert pts.table_place(sched_w0, regions) and not pts.table_place(plan_w0, regions)
+    assert pts.table_place(sched_w0, regions) and not pts.table_place(plan_w0, regions)       # a HINT: both stay in the census
     # a plan tag with a "TAG" word somewhere above it in its column but no row of words beside it is still a tag on the plan
     lone = SimpleNamespace(directed_word_boxes=[("TAG", 92, 50, 108, 56, "ltr"), ("W0", 92, 97, 108, 103, "ltr")], drawings=[],
                            _box=(0, 0, 1000, 800), width=1000.0, height=800.0, rotation=0, close=lambda: None)

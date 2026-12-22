@@ -57,7 +57,9 @@ class ATurnedTagIsNotATableRow(unittest.TestCase):
             ("B36", CX - 8, CY + 8.5, CX + 8, CY + 12.5, "ltr"), ("3070", CX + 30, CY + 8.5, CX + 50, CY + 12.5, "ltr"),
             ("3070", CX + 30, CY - 3, CX + 50, CY + 3, "ltr")]
         got = pts.printed_places(page, ["S36"])
-        self.assertEqual(got.get("S36", []), [], "a proven schedule's row must still be dropped")
+        self.assertEqual(len(got.get("S36", [])), 1, "a schedule's row is a census place: asked about, never dropped")
+        regions = pts.proven_schedule_regions(page)
+        self.assertTrue(pts.table_place(("S36", CX - 8, CY - 3, CX + 8, CY + 3, "ltr"), regions), "but it is flagged table-like")
 
     def test_a_turned_tag_with_no_symbol_is_unseated_so_the_count_is_refused(self):
         page = _page()
