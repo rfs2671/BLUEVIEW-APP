@@ -1,0 +1,475 @@
+"""One title-floor parser (lib.plan_title_floors): what levels a sheet title names.
+
+Three kinds of test:
+  * named cases: every reviewed failure and each grammar rule, with its title written out
+  * a corpus of REAL sheet titles from three projects, kept as a hash of the title text -> the reading a person checked by
+    hand (no title text is committed)
+  * a grammar property test over prefixes, ordinals, separators, ranges, SIMILAR clauses and qualifiers
+"""
+import hashlib
+import itertools
+import re
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from lib import plan_title_floors as P  # noqa: E402
+
+
+def tok(title):
+    return P.parse(title)["tokens"]
+
+
+def fl(*ns):
+    return [f"FLOOR_{n}" for n in ns]
+
+
+NAMED = [
+    # a number that follows a non-floor noun is not a floor
+    ("BUILDING 1 - 6TH FLOOR FRAMING PLAN", fl(6)), ("TOWER 2 - 5TH FLOOR FRAMING PLAN", fl(5)),
+    ("PHASE 2 - 3RD FLOOR FRAMING PLAN", fl(3)), ("AREA 3 - 4TH FLOOR", fl(4)), ("UNIT 4 - 2ND FLOOR", fl(2)),
+    ("WING 2 - 3RD FLOOR", fl(3)), ("S-1 - 6TH FLOOR FRAMING", fl(6)), ("S-102 3RD FLOOR FRAMING PLAN", fl(3)),
+    ("BLDG 3 - 6TH FLOOR", fl(6)),
+    # "/" lists
+    ("2ND/3RD FLOOR FRAMING PLAN", fl(2, 3)), ("CELLAR/1ST FLOOR FRAMING PLAN", fl(1)), ("2ND FLR./3RD FLR.", fl(2, 3)),
+    ("ROOF/BULKHEAD FRAMING PLAN", ["ROOF", "BULKHEAD"]), ("PROPOSED TYP.2ND/3RD FLOOR", fl(2, 3)),
+    # ranges are inclusive, floor word on one end or both
+    ("2ND FLOOR THRU 6TH FLOOR FRAMING PLAN", fl(2, 3, 4, 5, 6)), ("2ND FL.-6TH FL. FRAMING PLAN", fl(2, 3, 4, 5, 6)),
+    ("2ND THRU 6TH FLOOR", fl(2, 3, 4, 5, 6)), ("2ND - 6TH FLOOR", fl(2, 3, 4, 5, 6)), ("3RD TO 7TH FLOOR", fl(3, 4, 5, 6, 7)),
+    ("FLOOR 2-6", fl(2, 3, 4, 5, 6)), ("FLOORS 3 & 5-7", fl(3, 5, 6, 7)), ("LEVELS 2 THRU 5", fl(2, 3, 4, 5)),
+    ("LVL 3-5 FRAMING", fl(3, 4, 5)), ("LEVEL 02 FRAMING PLAN", fl(2)), ("FRAMING PLAN - LEVELS 3, 4 & 5", fl(3, 4, 5)),
+    ("5TH, 6TH, & 7TH FLOOR PLAN", fl(5, 6, 7)), ("FIRST & SECOND FLOOR PLANS", fl(1, 2)),
+    ("1ST FLOOR AND 2ND THRU 3RD FLOOR PLAN", fl(1, 2, 3)), ("3RD-7TH & ROOF FRAMING PLAN", fl(3, 4, 5, 6, 7) + ["ROOF"]),
+    ("TYPICAL FLOOR (3-7) FRAMING PLAN", fl(3, 4, 5, 6, 7)),
+    # SIMILAR / TYP add floors
+    ("3RD FLOOR (4TH-6TH SIMILAR) FRAMING PLAN", fl(3, 4, 5, 6)), ("2ND FLOOR (4TH SIM.) FRAMING PLAN", fl(2, 4)),
+    ("TYP. 3RD-6TH FLR FRAMING PLAN", fl(3, 4, 5, 6)),
+    # a roof with a DESCRIBING word is the roof
+    ("STRUCTURAL ROOF FRAMING PLAN", ["ROOF"]), ("TYPICAL ROOF FRAMING PLAN", ["ROOF"]), ("PARTIAL ROOF FRAMING PLAN", ["ROOF"]),
+    ("MAIN ROOF FRAMING PLAN", ["ROOF"]), ("FRAMING PLAN AT ROOF", ["ROOF"]), ("FRAMING PLAN @ ROOF", ["ROOF"]),
+    ("ROOF FRAMING PLAN", ["ROOF"]), ("S-101 ROOF FRAMING PLAN", ["ROOF"]), ("5TH FLR & ROOF FRAMING PLAN", fl(5) + ["ROOF"]),
+    ("PLUMBING - ROOF PLAN", ["ROOF"]),
+    # a roof with an own-level word is that level, not the roof
+    ("BULKHEAD ROOF FRAMING PLAN", ["BULKHEAD"]), ("STAIR BULKHEAD ROOF FRAMING", ["BULKHEAD"]),
+    ("BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN", ["BULKHEAD"]), ("LOW ROOF & BULKHEAD FRAMING PLAN", ["BULKHEAD"]),
+    ("UPPER ROOF & ROOF FRAMING PLAN", ["ROOF"]), ("7TH FLOOR / LOW ROOF FRAMING PLAN", fl(7)),
+    ("ROOF AND BULKHEAD ROOF FRAMING PLAN", ["ROOF", "BULKHEAD"]),
+    # a drawing scale is not a floor
+    ("2ND FLOOR FRAMING PLAN 1/8\"=1'-0\"", fl(2)), ("3RD FLOOR FRAMING PLAN 3/16\" = 1'-0\"", fl(3)),
+]
+OTHER = ["LOW ROOF FRAMING PLAN", "PH ROOF FRAMING PLAN", "MECH ROOF FRAMING PLAN", "UPPER ROOF FRAMING PLAN", "PENTHOUSE ROOF FRAMING",
+         "CELLAR FLOOR FRAMING PLAN", "MEZZANINE FRAMING PLAN", "GROUND FLOOR FRAMING PLAN"]
+NONE = ["FOUNDATION PLAN", "FLOOR PLAN", "FLOOR SCHEDULES", "WALLS AND FLOOR SCHEDULE", "TYPICAL DETAILS", "EAST 176TH STREET ELEVATION",
+        "GENERAL NOTES", "EAST 4TH STREET FRAMING", "THE FIRST ONE WRITTEN ABOVE"]
+UNPARSED = ["6TH-2ND FLOOR FRAMING PLAN", "2ND FLOOR TO ROOF COLUMN SCHEDULE", "FIRST UNDERGROUND FLOOR PLAN",
+            "BUILDING A ROOF FRAMING PLAN", "70TH-90TH FLOOR FRAMING PLAN"]
+
+
+class Named(unittest.TestCase):
+    def test_every_named_title(self):
+        bad = [(t, tok(t), want) for t, want in NAMED if tok(t) != want]
+        self.assertEqual(bad, [])
+
+    def test_a_level_we_do_not_model_is_other_not_a_floor(self):
+        for t in OTHER:
+            p = P.parse(t)
+            self.assertEqual((p["status"], p["tokens"]), ("other", []), t)
+
+    def test_a_title_naming_no_level_is_none(self):
+        for t in NONE:
+            self.assertEqual(P.parse(t)["status"], "none", t)
+
+    def test_a_title_that_names_a_level_it_cannot_read_is_unparsed_never_silently_empty(self):
+        for t in UNPARSED:
+            p = P.parse(t)
+            self.assertEqual((p["status"], p["tokens"]), ("unparsed", []), t)
+            self.assertTrue(p["unparsed"], t)
+
+    def test_a_bare_typical_floor_is_typical_and_takes_the_floors_no_other_sheet_names(self):
+        parsed = {"S-1": P.parse("TYPICAL FLOOR FRAMING PLAN"), "S-2": P.parse("2ND FLOOR FRAMING PLAN"),
+                  "S-3": P.parse("ROOF FRAMING PLAN")}
+        self.assertEqual(parsed["S-1"]["status"], "typical")
+        got = P.derive_typical(parsed, fl(2, 3, 4, 5))
+        self.assertEqual(got, {"S-1": fl(3, 4, 5)})
+        # nothing else named, or every floor named elsewhere: not derivable
+        self.assertEqual(P.derive_typical({"S-1": parsed["S-1"]}, fl(2, 3)), {"S-1": None})
+        self.assertEqual(P.derive_typical({"S-1": parsed["S-1"], "S-2": P.parse("2ND-3RD FLOOR")}, fl(2, 3)), {"S-1": None})
+
+
+CORPUS = {
+    "008b75d9764c": "none|",
+    "01db5711542f": "none|",
+    "031016d0e7f1": "named|1,2,3",
+    "043c373f1da1": "none|",
+    "05c47dd3b72d": "none|",
+    "06415ce94c6b": "named|1",
+    "06e6a3cfc330": "none|",
+    "079227d2e888": "named|4",
+    "086b80ce87b6": "named|1",
+    "086f1ecfead1": "none|",
+    "08ba6f9ae97a": "other|",
+    "09ed9e4b021a": "none|",
+    "0b4bfdd15d8b": "none|",
+    "0b7af19dd8d5": "none|",
+    "0b8f101330f6": "none|",
+    "0c02ab36d855": "named|4",
+    "0cb34eb488f3": "named|3",
+    "0eabc7b12304": "none|",
+    "0ebd7d17534d": "none|",
+    "108339f04202": "none|",
+    "10f068f38972": "none|",
+    "115cb610bfdd": "none|",
+    "1359aba0432c": "named|4",
+    "15d058c65fc7": "named|ROOF",
+    "168757ac7ce0": "none|",
+    "16ecac965377": "named|4",
+    "1757696f8f85": "none|",
+    "17bf1834e1e5": "named|2",
+    "180a62f424c8": "none|",
+    "18fbc1882bb7": "none|",
+    "1933d4d1d457": "named|1",
+    "19fd39824b81": "none|",
+    "1a201c2e90a6": "none|",
+    "1ae4d2ef90ed": "none|",
+    "1d66e43d8e5e": "none|",
+    "1e487fee7321": "none|",
+    "1ef12a9d81ce": "none|",
+    "22ae779165d8": "none|",
+    "235b222fbd71": "none|",
+    "24ae6f82988e": "none|",
+    "26442a5448f5": "named|4",
+    "268d138fb970": "none|",
+    "283978da4538": "named|4",
+    "28eddfe62ca9": "named|4",
+    "295da73fee61": "none|",
+    "296ff0339f27": "none|",
+    "2af1c91e8790": "named|3",
+    "2b0201a0b1f8": "none|",
+    "2b0e6318e0c2": "none|",
+    "2d569abdbad2": "named|4",
+    "2e3e11b6f5e8": "named|ROOF",
+    "2e425ba38edd": "named|3",
+    "2e4546e2aa3b": "none|",
+    "2f58690d3709": "none|",
+    "2fe3780a3891": "none|",
+    "2fec4a2c7adb": "none|",
+    "303894cc7948": "none|",
+    "312a3580a0cc": "named|4",
+    "315de3627496": "none|",
+    "3245f4f6ab15": "named|1,2,3",
+    "32f1ecec72b7": "named|4",
+    "333c98e7786d": "none|",
+    "36eac85b6bd8": "none|",
+    "383d2e17af76": "none|",
+    "384b0f8f0543": "none|",
+    "3bb4651dc20c": "named|ROOF",
+    "3bdc1a4a5a9e": "named|2",
+    "3d51d895479d": "none|",
+    "3e56d255c9cb": "none|",
+    "3ebf43559c02": "none|",
+    "3f7fe5c7d3ef": "none|",
+    "3fdb6b1bbd78": "named|3",
+    "403a6aa6930b": "none|",
+    "41dc7e09429d": "named|1",
+    "42c131e9ca98": "named|3",
+    "42e5644e8d90": "none|",
+    "42ee9972b841": "none|",
+    "4552ded60dd3": "none|",
+    "46455f534e3a": "none|",
+    "4649427679ce": "named|ROOF",
+    "481bd0cd3a75": "none|",
+    "496ac5a055b6": "none|",
+    "49c165682af9": "named|4",
+    "4b81aaf7e5cd": "none|",
+    "4d5e7067f92f": "none|",
+    "516174a75e2d": "none|",
+    "52016d940b71": "named|3",
+    "52af1fe44090": "none|",
+    "52e40f070706": "named|2",
+    "5419e55792e2": "named|1",
+    "5432d6275245": "named|5,6,7",
+    "55110792055f": "named|ROOF",
+    "552d32b6f6aa": "named|2",
+    "5708b2e707f1": "none|",
+    "581e1a1c3b6a": "named|3",
+    "592f742a4394": "named|3",
+    "5a013895da18": "named|1,2",
+    "5a5526fd4c11": "named|BULKHEAD",
+    "5ae60839446d": "none|",
+    "5b335a9f38b3": "other|",
+    "5bd42053feb4": "named|2",
+    "5d9b1487775a": "none|",
+    "5ef255b6cae0": "none|",
+    "5f5abfd867e9": "named|2",
+    "5fd112a9c03b": "none|",
+    "610c70146620": "named|ROOF",
+    "611fc2a6e13c": "none|",
+    "61c0ff171b96": "named|2",
+    "6241b4d68cfa": "none|",
+    "62fc486ae095": "none|",
+    "638db13ee8dc": "named|3,4",
+    "64122c648644": "none|",
+    "642b273ca074": "none|",
+    "65873e3574fe": "named|5,6,7",
+    "66229128a65a": "none|",
+    "668aba5a8cab": "other|",
+    "66990c5c57bd": "none|",
+    "6760a64a9ae9": "none|",
+    "6760db0bed67": "other|",
+    "6c321bda50d3": "none|",
+    "6d23a16989a8": "named|3",
+    "6d8a721abeb1": "named|1",
+    "71c3292399dd": "none|",
+    "728d316d09a7": "none|",
+    "75489987b8c6": "none|",
+    "7552301baba3": "named|1",
+    "7869def1dc54": "none|",
+    "78a111f76020": "none|",
+    "78ddcf80a6d6": "none|",
+    "793fdd36b6f0": "none|",
+    "799fda17654c": "none|",
+    "79efa1487017": "none|",
+    "7b1e91580114": "named|7",
+    "7b90c3124710": "named|ROOF,BULKHEAD",
+    "7bfda3b678fb": "none|",
+    "7ce2c69d0767": "other|",
+    "7f145ac96873": "unparsed|",
+    "7f54450727df": "named|ROOF",
+    "80040f216ff8": "other|",
+    "800b6145d443": "named|1",
+    "82961bd0c5c6": "none|",
+    "83e778554fee": "none|",
+    "843078ea1711": "none|",
+    "846f19b4da51": "none|",
+    "8768940d81ac": "none|",
+    "877a1d70edc4": "named|1",
+    "87fb511b6451": "none|",
+    "898d5222c8e1": "other|",
+    "89f8d673bde0": "named|5,6,7",
+    "8a12536e5ad3": "none|",
+    "8a32d158490e": "none|",
+    "8a7a57b3dadb": "none|",
+    "8a972f05de14": "none|",
+    "8a9894ccbeb5": "none|",
+    "8abf6416aeb3": "named|ROOF,BULKHEAD",
+    "8c7b28f83d97": "named|2",
+    "8d1d6ab62c4a": "named|1,2,3",
+    "8ddb8fed6942": "none|",
+    "8ef3bcac2fa1": "none|",
+    "8f3db8a2eadb": "none|",
+    "8fca39289e9e": "none|",
+    "8ff43bf22775": "none|",
+    "9026eb554f21": "named|1",
+    "90ad11338150": "none|",
+    "9120423983b0": "none|",
+    "920e6bcf8600": "none|",
+    "928f3128f75c": "named|5,6,7",
+    "92c79e05ac9d": "none|",
+    "99f725911a76": "none|",
+    "9a15cbc471f2": "none|",
+    "9a9f9c3be962": "none|",
+    "9ade2682d140": "named|1",
+    "9afdf27d157e": "named|4",
+    "9da5cb2d1598": "none|",
+    "a0aa8481fd22": "named|4",
+    "a20e3a826733": "none|",
+    "a22e4a42644f": "named|2,3",
+    "a37f66a42336": "none|",
+    "a5678ee4acbf": "named|6",
+    "a57265e48a50": "other|",
+    "a75fd5b2b620": "named|BULKHEAD",
+    "aaf983579a79": "named|2",
+    "ab67ea8dfd7e": "none|",
+    "ab853d5130a1": "none|",
+    "ac574e5f403b": "none|",
+    "ac6e1755c88f": "none|",
+    "acd1a78dba63": "none|",
+    "adda609f83e7": "none|",
+    "ae41f444757f": "named|3",
+    "af69cda5c0ff": "none|",
+    "afb5d602208e": "none|",
+    "b0c641dba46f": "none|",
+    "b23ee53b30f6": "none|",
+    "b2ee3c7e7317": "none|",
+    "b4558dde7f90": "none|",
+    "b61d5d2274cf": "none|",
+    "b80ac59a5946": "none|",
+    "bb7733847014": "named|4",
+    "bc8b0c586a26": "none|",
+    "bcdfc9ecd73f": "none|",
+    "c1c561dc1a5d": "named|2",
+    "c203fa36e450": "none|",
+    "c52abd7bbb79": "none|",
+    "c703cc7f0bc4": "none|",
+    "c8b0048fa00a": "named|2",
+    "cb7d19ba0bca": "none|",
+    "ccc170516eaa": "named|ROOF",
+    "cde172207bcb": "named|4",
+    "ce6f6ce461c2": "none|",
+    "d0274daf7df1": "none|",
+    "d0626be9bb95": "named|3",
+    "d33fc2912609": "none|",
+    "d491c541d314": "none|",
+    "d5d1df0134d1": "none|",
+    "d97a2c775869": "none|",
+    "db3974b59b3d": "none|",
+    "dbf24aface76": "none|",
+    "dd175f87a0f7": "none|",
+    "de8bc97fe4ee": "none|",
+    "dfda98d7a6ce": "named|BULKHEAD",
+    "e0c2b0703c0c": "named|2",
+    "e105715aa952": "none|",
+    "e11e8224d3e8": "none|",
+    "e144960b8c0b": "none|",
+    "e1fbfc4c0d6f": "none|",
+    "e3f19288dd31": "none|",
+    "e48d24ceb774": "none|",
+    "e57dc046f6b6": "named|ROOF",
+    "e663d58bcdc3": "none|",
+    "e66428f72906": "none|",
+    "e69fc18a6972": "none|",
+    "e8ccef1d62d4": "none|",
+    "e959730faa80": "none|",
+    "ebb514b719f1": "none|",
+    "ebb8ac3e5953": "none|",
+    "ecb81c2cfc5f": "none|",
+    "edd8b5785cdc": "named|3",
+    "f17bb017c622": "none|",
+    "f23b02dcd50e": "none|",
+    "f267b51fd84f": "other|",
+    "f282c59354aa": "named|ROOF",
+    "f406d916644f": "named|4",
+    "f452f5630611": "none|",
+    "f4568be137d1": "named|4,BULKHEAD",
+    "f54a1630242b": "named|4",
+    "f787d5e3577e": "named|ROOF",
+    "f80c95228bf7": "named|ROOF",
+    "f82cfff66ae3": "named|5,6,7",
+    "f99aeff44e83": "none|",
+    "fe8574dd7ec5": "named|5,6,7",
+    "ff87666b4435": "none|",
+}
+
+
+class RealTitles(unittest.TestCase):
+    """251 sheet titles from three real projects (architect, structural, MEP): the reading of each was checked by hand."""
+
+    def test_every_real_title_reads_as_checked(self):
+        # the titles themselves are not committed: titles live in the project dumps, which the test reads when they exist
+        import json
+        import os
+        d = os.environ.get("PLAN_TITLE_DUMPS", "C:/Users/asddd/bv-worktrees/ship/heldout_pdfs/dump")
+        files = sorted(Path(d).glob("*.json")) if Path(d).is_dir() else []
+        if not files:
+            self.skipTest("no project dumps here")
+        seen = {}
+        from bson import json_util
+        for f in files:
+            try:
+                doc = json_util.loads(f.read_text(encoding="utf8"))
+            except Exception:
+                continue
+            for p in (doc.get("document_page_index") or []) if isinstance(doc, dict) else []:
+                t = p.get("sheet_title")
+                if t and len(t) <= 120:
+                    seen[hashlib.sha1(re.sub(r"\s+", " ", t.upper()).strip().encode()).hexdigest()[:12]] = t
+        bad = []
+        hit = 0
+        for h, t in seen.items():
+            if h in CORPUS:
+                hit += 1
+                p = P.parse(t)
+                got = p["status"] + "|" + ",".join(x.replace("FLOOR_", "") for x in p["tokens"])
+                if got != CORPUS[h]:
+                    bad.append((h, got, CORPUS[h]))
+        self.assertGreater(hit, 100)
+        self.assertEqual(bad, [])
+
+    def test_the_corpus_has_every_shape_we_checked(self):
+        self.assertGreater(len(CORPUS), 240)
+        kinds = {v.split("|")[0] for v in CORPUS.values()}
+        self.assertTrue({"named", "other", "none", "unparsed"} <= kinds, kinds)
+
+
+ORDS = {1: "1ST", 2: "2ND", 3: "3RD", 4: "4TH", 5: "5TH", 6: "6TH", 7: "7TH", 8: "8TH", 9: "9TH", 10: "10TH", 11: "11TH", 12: "12TH"}
+WORDS = {1: "FIRST", 2: "SECOND", 3: "THIRD", 4: "FOURTH", 5: "FIFTH", 6: "SIXTH"}
+FLOORW = ["FLOOR", "FLR", "FLR.", "FL.", "FL"]
+NOUNS = ["BUILDING", "TOWER", "PHASE", "AREA", "UNIT", "WING", "BLDG", "S-1", "SK-2", "A-301.00"]
+SUFFIX = ["FRAMING PLAN", "PLAN", "SLAB PLAN", "- PART A", "STRUCTURAL PLAN"]
+
+
+class Grammar(unittest.TestCase):
+    def test_prefix_noun_numbers_are_never_floors(self):
+        n = 0
+        for noun, k, sep, a, fw, suf in itertools.product(NOUNS, (1, 2, 3, 9), (" - ", "-", " "), (4, 6, 8), FLOORW, SUFFIX):
+            title = f"{noun} {k}{sep}{ORDS[a]} {fw} {suf}" if not noun[0] in "SA" or "-" not in noun else f"{noun}{sep}{ORDS[a]} {fw} {suf}"
+            self.assertEqual(tok(title), fl(a), title)
+            n += 1
+        self.assertGreater(n, 1000)
+
+    def test_ranges_are_inclusive_with_the_floor_word_on_either_or_both_ends(self):
+        n = 0
+        for a, b, sep, fw, both in itertools.product(range(1, 8), range(1, 12), (" - ", "-", " TO ", " THRU ", " THROUGH "), FLOORW, (0, 1, 2)):
+            if b <= a:
+                continue
+            first = f"{ORDS[a]} {fw}" if both == 2 else ORDS[a]
+            second = f"{ORDS[b]} {fw}" if both else f"{ORDS[b]} {fw}"
+            title = f"{first}{sep}{second} FRAMING PLAN"
+            self.assertEqual(tok(title), fl(*range(a, b + 1)), title)
+            n += 1
+        self.assertGreater(n, 500)
+
+    def test_a_backwards_range_names_nothing_and_says_so(self):
+        for a, b in itertools.permutations(range(2, 8), 2):
+            if a > b:
+                p = P.parse(f"{ORDS[a]}-{ORDS[b]} FLOOR FRAMING PLAN")
+                self.assertEqual((p["status"], p["tokens"]), ("unparsed", []))
+
+    def test_lists_name_exactly_the_floors_listed_in_any_separator_and_order(self):
+        for combo in itertools.combinations(range(1, 9), 3):
+            for sep in (", ", " & ", " AND ", "/", ", & ", ", AND "):
+                title = sep.join(ORDS[c] for c in combo) + " FLOOR FRAMING PLAN"
+                self.assertEqual(tok(title), fl(*combo), title)
+            # word ordinals
+        for a, b in itertools.combinations(range(1, 7), 2):
+            self.assertEqual(tok(f"{WORDS[a]} & {WORDS[b]} FLOOR FRAMING PLAN"), fl(a, b))
+
+    def test_floor_word_first_takes_plain_numbers_and_never_a_noun_number(self):
+        for a, b in itertools.combinations(range(2, 10), 2):
+            for fw in ("FLOORS", "LEVELS", "LEVEL", "FLOOR", "LVL"):
+                self.assertEqual(tok(f"{fw} {a}-{b} FRAMING PLAN"), fl(*range(a, b + 1)), (fw, a, b))
+                self.assertEqual(tok(f"{fw} {a} & {b} FRAMING PLAN"), fl(a, b), (fw, a, b))
+                self.assertEqual(tok(f"BUILDING 2 - {fw} {a}-{b} FRAMING PLAN"), fl(*range(a, b + 1)), (fw, a, b))
+
+    def test_similar_clauses_add_their_floors(self):
+        for a, b, c, w in itertools.product(range(1, 4), range(4, 7), range(6, 9), ("SIMILAR", "SIM.", "SIM", "TYP.", "TYPICAL")):
+            self.assertEqual(tok(f"{ORDS[a]} FLOOR ({ORDS[b]}-{ORDS[c]} {w}) FRAMING PLAN"), fl(a, *range(b, c + 1)))
+            self.assertEqual(tok(f"{ORDS[a]} FLOOR ({ORDS[b]} {w}) FRAMING PLAN"), fl(a, b))
+
+    def test_roof_qualifiers_in_both_directions(self):
+        describing = ["STRUCTURAL", "TYPICAL", "PARTIAL", "MAIN", "TYP."]
+        own = ["BULKHEAD", "LOW", "UPPER", "MECH", "MECHANICAL", "PENTHOUSE", "ELEVATOR", "STAIR", "SETBACK", "PH"]
+        for q in describing:
+            self.assertEqual(tok(f"{q} ROOF FRAMING PLAN"), ["ROOF"], q)
+        self.assertEqual(tok("FRAMING PLAN AT ROOF"), ["ROOF"])
+        for q in own:
+            t = tok(f"{q} ROOF FRAMING PLAN")
+            self.assertNotIn("ROOF", t, q)
+            self.assertEqual(t, ["BULKHEAD"] if q == "BULKHEAD" else [], q)
+        for after in ("TERRACE", "PENTHOUSE"):
+            self.assertNotIn("ROOF", tok(f"ROOF {after} FRAMING PLAN"), after)
+        # a qualifier on either side of a roof in a list leaves the plain roof alone
+        self.assertEqual(tok("LOW ROOF & ROOF FRAMING PLAN"), ["ROOF"])
+        self.assertEqual(tok("ROOF & LOW ROOF FRAMING PLAN"), ["ROOF"])
+
+    def test_the_output_order_is_floors_then_roof_then_bulkhead(self):
+        self.assertEqual(tok("BULKHEAD, ROOF & 3RD-4TH FLOOR FRAMING PLAN"), fl(3, 4) + ["ROOF", "BULKHEAD"])
+
+    def test_case_spacing_and_dash_style_do_not_matter(self):
+        self.assertEqual(tok("  3rd  \u2013 5th   floor  framing plan "), fl(3, 4, 5))
+        self.assertEqual(tok("3RD\u20145TH FLOOR"), fl(3, 4, 5))
+
+
+if __name__ == "__main__":
+    unittest.main()
