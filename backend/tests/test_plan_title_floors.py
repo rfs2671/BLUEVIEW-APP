@@ -971,6 +971,12 @@ class AreaQualifiers(unittest.TestCase):
         for t in ("1ST - EAST - 3RD FLOOR PLAN", "1ST, EAST, 2ND FLOOR", "1ST EAST 2ND FLOOR", "2ND FLOOR - EAST 3RD", "1ST FLOOR - EAST - 2ND FLOOR"):
             self.assertNotEqual(P.parse(t)["status"], "named", t)
 
+    def test_at_most_one_area_word_and_never_inside_a_list(self):
+        for t in ("EAST & WEST 2ND & 3RD FLOOR", "EAST 2ND & WEST 3RD FLOOR", "1ST FLOOR PLAN - EAST & WEST", "1ST FLOOR PLAN - EAST, WEST",
+                  "2ND & EAST 3RD FLOOR PLAN", "1ST FLOOR EAST PLAN - WEST", "NORTH EAST 1ST FLOOR PLAN", "2ND, 3RD FLOOR PLAN - EAST / WEST"):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+        self.assertEqual(tok("1ST FLOOR PLAN - NORTHEAST"), fl(1))
+
     def test_the_vocabulary_lists_the_closed_set(self):
         self.assertEqual(set(P.AREA_QUALIFIERS), {"NORTH", "SOUTH", "EAST", "WEST", "N", "S", "E", "W", "NE", "NW", "SE", "SW", "NORTHEAST", "NORTHWEST",
                                                   "SOUTHEAST", "SOUTHWEST"})

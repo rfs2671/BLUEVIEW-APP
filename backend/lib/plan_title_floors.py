@@ -337,6 +337,14 @@ _STRICT = re.compile(r"(?:" + _EXPR + r")(?:\((?:" + _SIM2 + r"M|M" + _SIM2 + r"
 def _strict(toks: Sequence[tuple], nfloors: int = 0) -> Optional[str]:
     """None when the title holds EXACTLY ONE floor expression of the closed grammar, else the reason it does not."""
     n = len(toks)
+    # an area qualifier (EAST ...) may appear at most once, and never inside a list or range of levels
+    areas = [i for i, t in enumerate(toks) if t[0] == "word" and t[1] in AREA_QUALIFIERS]
+    if len(areas) > 1:
+        return "more than one area qualifier"
+    for i in areas:
+        for j in (i - 1, i + 1):
+            if 0 <= j < n and toks[j][0] in ("list", "range") and toks[j] != ("range", "-"):
+                return "an area qualifier inside a list"
     attached_f = set()
     for i, t in enumerate(toks):
         if t[0] == "floor" and ((i + 1 < n and toks[i + 1][0] == "ord") or (i > 0 and toks[i - 1][0] == "ord")
