@@ -431,3 +431,15 @@ def test_a_newer_not_sure_on_one_floor_withdraws_the_older_group_pick_for_that_f
     back = dh.make_answer("p", "c", first, "o1", user_id="u", name="Bob", role="pm", now=datetime(2026, 12, 22, tzinfo=timezone.utc))
     answers[back["_id"]] = back
     assert dh.applied(first, answers)["picked_inches"] == 115.5
+
+
+def test_a_group_answered_not_sure_comes_back_as_not_sure_after_a_reload():
+    """Codex 5: plan_asks rebuilds the same group; its saved Not sure must fill `answer` (the screen counts it as unsure)."""
+    g = dh.plan_asks("p", list(_qs().values()), {})["asks"][0]
+    assert g["group"]
+    ns = dh.make_answer("p", "c", g, dh.NOT_SURE, user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 21, tzinfo=timezone.utc))
+    answers = {ns["_id"]: ns}
+    g2 = dh.plan_asks("p", list(_qs().values()), answers)["asks"][0]
+    assert g2["id"] == g["id"]
+    assert dh.person_question(g2, answers)["answer"] == "not_sure"
+    assert dh.person_question(g2, {})["answer"] is None

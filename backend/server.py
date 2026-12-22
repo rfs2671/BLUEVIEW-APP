@@ -88783,7 +88783,21 @@ def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[
         if q["id"] == question_id and (q.get("state") != "settled" or dh.resolve(q, inp["answers"])["state"] != "settled"):
             return q
     plan = dh.plan_asks(str(pid), inp["built"]["questions"], inp["answers"])
-    return next((a for a in plan["asks"] if a["id"] == question_id), None)
+    hit = next((a for a in plan["asks"] if a["id"] == question_id), None)
+    if hit is not None:
+        return hit
+    # A group the screen has already presented and a person has answered: its floors left `asks` for `answered`, but the
+    # screen keeps the question (Back changes the answer, its drawing opens). Rebuild it from the floors the answer was
+    # given for; the id is a hash of the drawings' readings, so it matches only while the drawings are unchanged.
+    ans = inp["answers"].get(question_id)
+    if ans and ans.get("group"):
+        keys = set(ans.get("floor_keys") or [])
+        members = [q for q in inp["built"]["questions"] if dh.floor_key(q) in keys and q.get("state") != "settled"]
+        if members:
+            g = dh.group_question(str(pid), members)
+            if g["id"] == question_id:
+                return g
+    return None
 
 
 @api_router.get("/projects/{project_id}/deck-height-questions/{question_id}/crop",

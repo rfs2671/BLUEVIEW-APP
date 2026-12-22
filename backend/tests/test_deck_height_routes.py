@@ -296,6 +296,24 @@ class TheContradictionIsListedWithItsPlaces(unittest.TestCase):
         self.assertEqual([p["sheet"] for p in f["places"]][0], "S-202.00")
 
 
+class AGroupAlreadyAnsweredStaysOpenable(unittest.TestCase):
+    """Codex 4: the screen keeps a group question it has presented; going Back to change its saved answer, or opening its
+    slab drawing, must work while the drawings are unchanged (and be refused once they change)."""
+
+    def test_the_group_answer_can_be_changed_and_its_drawing_opened(self):
+        h = Harness()
+        gid = run(h.send("admin", "GET", "deck-height-questions")).json()["questions"][0]["id"]
+        self.assertEqual(run(h.again("admin", "POST", f"deck-height-questions/{gid}/answer", json={"choice": "o1"})).status_code, 200)
+        r = run(h.again("admin", "POST", f"deck-height-questions/{gid}/answer", json={"choice": "not_sure"}))
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        c = AQuestionTheScreenListsAsAnsweredCanBeOpenedAndChanged._crop(self, h, gid)
+        self.assertEqual(c.status_code, 200, c.text[:200])
+        # the drawings change: the group is not the one the drawings pose any more
+        h.slabs = [dict(r_, quote=r_["quote"].replace('8.5"', '9"')) if r_["record_type"] == "schedule" else r_ for r_ in U.SLABS]
+        h.db["plan_records"].docs.append({"_id": ObjectId(), "project_id": str(PROJ), "quote": "y", "created_at": "2026-12-18"})
+        self.assertEqual(run(h.send("admin", "POST", f"deck-height-questions/{gid}/answer", json={"choice": "o1"})).status_code, 409)
+
+
 class TheListCarriesTheFindingsExtraDetail(unittest.TestCase):
     """Codex 3: slab_findings() puts the printed fire rating and a local-thickness exception in `more`; the list route
     must pass it on, or the screen's "tap to expand" shows nothing."""

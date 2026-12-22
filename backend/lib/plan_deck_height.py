@@ -933,6 +933,10 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
     layers = sorted({x["layers_per_side"] for x in t if x.get("layers_per_side")})
     sheets = sorted({str(x["sheet"]) for x in t if x.get("sheet")})
     cur = None
+    if q.get("group"):
+        a0 = answers.get(q["id"])      # a saved "Not sure" for this very group (a pick moves its floors to `answered`)
+        if a0 and a0.get("input_hash") == q["input_hash"] and a0.get("answer") == NOT_SURE:
+            cur = a0
     if not q.get("group") and not q.get("conflict"):
         r = resolve(q, answers)
         cur = r["answer"] if r["state"] in ("picked", "corroborated", "decided") else None
