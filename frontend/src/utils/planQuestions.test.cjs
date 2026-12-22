@@ -87,7 +87,7 @@ ok(/deckAnswer\(projectId, q\.id, value, sameAs, q\.evidence, q\.floor_revs\)/.t
 
 // ROY'S RULING (2026-12-22): a slab thickness is always confirmed. The proposal question carries the revision it was read at,
 // a No reads the list again (those floors are now asked), and a stale answer (409) is told to the person.
-ok(/q\.proposal && value !== 'yes'/.test(read('app/projects/[id]/plan-questions.jsx')) && /body\.evidence = evidence/.test(read('src/utils/api.js')) && /body\.floor_revs = floorRevs/.test(read('src/utils/api.js')),
+ok(/q\.one_figure && choice === 'not_sure'/.test(read('app/projects/[id]/plan-questions.jsx')) && /body\.evidence = evidence/.test(read('src/utils/api.js')) && /body\.floor_revs = floorRevs/.test(read('src/utils/api.js')),
   'a No on a proposed height reads the list again, and an answer echoes what the screen showed');
 const said = (code, detail) => M.failWords({ response: { status: 409, data: { code, detail } } });
 ok(said('drawings_changed', 'x') === M.DRAWINGS_CHANGED && said('answered_by_other', 'Someone else just answered this. Ann.') === 'Someone else just answered this. Ann.'
@@ -171,5 +171,11 @@ ok(/q\.general_line/.test(screen) && /q\.also_line/.test(screen) && /q\.also_not
 ok(!/deckCrop\(projectId, q\.id, 'wall'/.test(screen), 'no deck question asks for the wall drawing');
 const side = screen.slice(screen.indexOf('const showSlab'), screen.indexOf('const header'));
 ok(/sideSeq\.current \+= 1/.test(side) && !/[^e]seq\.current/.test(side), 'the pictures a button opens are counted apart from the question picture');
+// ONE template for one figure: the same Yes, No, Not sure, in that order; No and Not sure are not the same answer
+ok((block.match(/q\.one_figure \? \(\s*<View style=\{styles\.buttons\}/g) || []).length === 1 && block.indexOf('title={q.buttons.no}') > 0
+  && block.indexOf('title={q.buttons.no}') < block.indexOf("answer('unsure')") && /title=\{q\.buttons\.no\}[^\n]*answer\('not_sure'\)/.test(block),
+  'a one-figure question has Yes, then No, then Not sure, and Not sure turns nothing down');
+ok(/phone && slabQ \? null : notesBlock/.test(screen) && block.indexOf('phone ? notesBlock : null') > block.indexOf("answer('unsure')"),
+  'on a phone the notes of a slab question sit under its answers');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

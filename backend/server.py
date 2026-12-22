@@ -88694,7 +88694,7 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
 # ══════════════════════════════════════════════════════════════════════════
 
 class DeckHeightAnswer(BaseModel):
-    choice: str          # "o1".."oN" (an offered height), "kept:<inches>" (a height a person kept) or "not_sure"
+    choice: str          # "o1".."oN" (an offered height), "kept:<inches>" (a height a person kept), "not_sure" or "unsure"
     same_as: Optional[str] = None   # the floor whose answer the "Same as the ..." button repeated (kept with the answer)
     #: what the screen showed, echoed back (lib.plan_deck_height.person_question): a save without them is refused
     evidence: Optional[str] = None
@@ -89094,7 +89094,7 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
         return refuse("answered_by_other", "Someone else just answered this. Look at the question again.")
     rows = [e for e in doc["floors"] if e["key"] in body.floor_revs]
     row = rows[0]
-    picked = body.choice != dh.NOT_SURE
+    picked = body.choice not in (dh.NOT_SURE, dh.UNSURE)
     if changed:
         await audit_log("plan_deck_height_answered", who, "plan_deck_height", question_id,
                         {"project_id": pid, "floors": sorted(body.floor_revs), "answer": dh.PICK if picked else dh.NOT_SURE,

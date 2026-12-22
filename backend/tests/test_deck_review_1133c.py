@@ -168,7 +168,7 @@ def test_a8_a_derived_typical_floor_is_asked_with_the_typical_sheet_never_settle
         assert by[tok]["state"] == "ask" and by[tok]["settled"] is None, tok
     asks = dh.plan_asks("P", [q for q in b["questions"] if q["state"] == "ask"], {})["asks"]
     p = dh.person_question(asks[0], {})
-    assert p["question"].startswith("The typical framing plan S-103 prints 6\"; is it the plan for ")
+    assert p["question"] == 'Floors 2 to 5: 6" slab, read from the typical framing plan S-103. Correct?'
     assert p["confirm"] is True
 
 
@@ -188,9 +188,9 @@ def test_c7_a_picture_floor_to_floor_with_a_structural_slab_says_why_not_no_stru
     lv = dict(levels(iv(2, 3, inches=144)), proof=False)
     b = dh.build_questions("P", lv, dh.slab_facts(recs), TYPES)
     p = dh.person_question(dh.plan_asks("P", b["questions"], {})["asks"][0], {})
-    assert "No structural slab" not in p["where"]
-    assert "read from the picture of the section (A-301)" in p["where"] and "structural slab is printed" in p["where"]
-    assert "8\"" in p["where"] and "S-103" in p["where"]
+    assert "No structural slab" not in p["where"] + p["question"]
+    assert "read from the picture of the section (A-301)" in p["read_note"] and "picture" not in p["where"]
+    assert "8\" slab" in p["question"] and "S-103" in p["question"]
 
 
 def test_c8_no_doubled_article():

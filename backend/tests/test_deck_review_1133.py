@@ -452,7 +452,7 @@ def test_s2_the_question_says_so_shows_that_sheet_and_never_offers_only_the_arch
     ask = [a for a in dh.plan_asks("P", built["questions"], {})["asks"] if a.get("unread_structural")]
     assert ask, "the open floors carry the unread sheet"
     p = dh.person_question(ask[0], {})
-    assert "The structural plan S-204 covers these floors but its slab note could not be read; here it is." in p["where"]
+    assert "The structural plan S-204 covers these floors but its slab note could not be read; here it is." in p["unread_note"]
     assert "No structural slab the app can use is printed" not in p["where"]
     assert [u["sheet"] for u in p["unread"]] == ["S-204"] and p["unread"][0]["label"].startswith("See the structural plan S-204")
     # a question no unread sheet touches does not say it
@@ -483,7 +483,7 @@ def test_s2_the_crop_route_shows_the_unread_sheet_zoomed_on_its_notes_box():
     h = H()
     listed = R.run(h.send("admin", "GET", "deck-height-questions")).json()
     q = next(x for x in listed["questions"] if x["unread"])
-    assert "could not be read" in q["where"]
+    assert "could not be read" in q["unread_note"]
     seen = {}
     from io import BytesIO
     from PIL import Image
@@ -518,9 +518,9 @@ def test_s3_a_question_with_one_option_is_asked_as_a_confirmation_not_a_pick():
     b = dh.build_questions("P", lv, dh.slab_facts(recs), TYPES)
     assert len(b["questions"]) == 1 and len(b["questions"][0]["options"]) == 1
     p = dh.person_question(b["questions"][0], {})
-    assert p["confirm"] is True and p["question"].endswith("Is that right?")
-    assert "8\"" in p["question"] and "S-206" in p["question"] and "8'-0\"" in p["question"] and "read from the picture" in p["question"]
-    assert p["options"][0]["label"] == "8'-0\""          # the saved answer reloads under the same label
+    assert p["confirm"] is True and p["question"].endswith("Correct?")
+    assert "8\" slab" in p["question"] and "S-206" in p["question"] and "8'-0\"" in p["where"] and "from a picture" in p["read_note"]
+    assert "picture" not in p["question"] + p["where"] and p["options"][0]["label"] == 'Yes, 8" slab'
     multi = dh.person_question(dh.build_questions("P", levels(iv(3, 4)), dh.slab_facts(_unread_case()[0]), TYPES)["questions"][0], {})
     assert multi["confirm"] is False
 

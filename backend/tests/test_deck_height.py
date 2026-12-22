@@ -45,9 +45,11 @@ def test_slab_on_grade_is_never_a_floors_slab():
     assert kinds == {("floor", 8.0), ("floor", 8.5), ("roof", 8.5)}
 
 
-def _shows_height(opt, height):
-    """A pick button names the height (a conflict, a single height) or, on a slab question, the slab with the height in its small words."""
-    return opt["label"] == height or f"Walls would be {height} tall." in opt["detail"]
+def _shows_height(opt, height, pq=None):
+    """A pick button names the height (a conflict) or, on a slab question, the slab with the height in its small words; on a
+    one-figure screen the height is in the one line above the buttons."""
+    return (opt["label"] == height or f"Walls would be {height} tall." in opt["detail"]
+            or bool(pq and pq["one_figure"] and f"walls are {height} (" in pq["where"]))
 
 
 def _qs(slabs=SLABS, types=None):
@@ -127,8 +129,9 @@ def test_floors_with_no_structural_figure_are_asked_ONCE_for_all_that_offer_the_
     assert g["group"] and g["floor_keys"] == ["1ST FLOOR#1", "7TH FLOOR#1"] and g["floor"] == "floors 1 and 7"
     pq = dh.person_question(g, {}, 1, 1)
     # ONE height is all the drawings give for them: a confirmation, not a pick (on the production path, through plan_asks)
-    assert pq["confirm"] is True and pq["question"].startswith("The drawings print one slab for floors 1 and 7") and pq["question"].endswith("Is that right?")
-    assert [o["label"] for o in pq["options"]] == ["9'-7 1/2\""]
+    assert pq["confirm"] is True and pq["question"] == 'Floors 1 and 7: 8.5" slab, read from A-401.00. Correct?'
+    assert pq["where"].startswith("Then the full-height walls are 9'-7 1/2\" (floor to floor ")
+    assert [o["label"] for o in pq["options"]] == ['Yes, 8.5" slab']
     a = dh.make_answer("p", "c", g, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 21, tzinfo=timezone.utc))
     assert a["floor_keys"] == ["1ST FLOOR#1", "7TH FLOOR#1"] and a["group"]
     ans = {a["_id"]: a}
@@ -637,7 +640,7 @@ def _check(rows, answers_kind, lv=LEVELS, tok="FLOOR_2"):
     for pq in s["pqs"]:
         if pq["answer"] == "yes" and s["fq"] and pq["floor"] == s["fq"]["floor"]:
             opt = next((o for o in pq["options"] if o["id"] == pq["picked_option"]), None)
-            assert opt is not None and _shows_height(opt, dh.f2f.feet_inches(Fraction(H).limit_denominator(16))), ("buttons", pq["picked_option"], [(o["id"], o["label"]) for o in pq["options"]], H)
+            assert opt is not None and _shows_height(opt, dh.f2f.feet_inches(Fraction(H).limit_denominator(16)), pq), ("buttons", pq["picked_option"], [(o["id"], o["label"]) for o in pq["options"]], H)
     return s
 
 
@@ -724,7 +727,7 @@ def test_a_saved_answer_comes_back_as_saved_after_a_reload_for_every_kind_of_que
                 if fq.get("group") or fq.get("conflict") or fq["floor"] not in floors:
                     continue
                 opt = next((o for o in pq["options"] if o["id"] == pq["picked_option"]), None)
-                if pq["answer"] != "yes" or not opt or not _shows_height(opt, dh.f2f.feet_inches(Fraction(inches).limit_denominator(16))):
+                if pq["answer"] != "yes" or not opt or not _shows_height(opt, dh.f2f.feet_inches(Fraction(inches).limit_denominator(16)), pq):
                     bad.append((label, "buttons", fq["floor"], pq["answer"], pq["picked_option"]))
         else:
             # Not sure: the question is still listed, as not_sure with no height - or the structural plan settles the floor

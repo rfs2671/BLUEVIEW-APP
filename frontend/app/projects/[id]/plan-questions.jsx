@@ -256,7 +256,7 @@ export default function PlanQuestionsScreen() {
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.evidence, q.floor_revs)
           : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
-      if (isDeckQuestion(q) && q.proposal && value !== 'yes') {
+      if (isDeckQuestion(q) && q.one_figure && choice === 'not_sure') {   // the No button; "Not sure" sends 'unsure'
         // A No to the app's reading: those floors are now ASKED (with what the app read shown), so the list is read again.
         // ... and the next thing shown is that ask ("then how thick is it?"), not question 1
         const d = await load();
@@ -471,8 +471,9 @@ export default function PlanQuestionsScreen() {
   // The picture's height on a phone: what is left of the middle part under the question's words, never less than 28% of the
   // screen. A deck question has its choices under the picture, so it takes a third of the screen and the page scrolls.
   const avail = vp > 0 ? vp - askH - 2 * 8 - 6 : win.height * 0.4;
-  const extraLines = deck ? (q.changed ? 0.09 : 0) + (q.notes_line || q.general_line || q.also_line ? 0.07 : 0) + (q.notes_line && q.general_line ? 0.06 : 0) : 0;
-  const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.proposal || q.slab_ask ? 0.43 : 0.36) - extraLines)) : Math.round(Math.max(win.height * 0.28, avail));
+  const slabQ = deck && (q.one_figure || q.slab_ask);
+  const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + (slabQ ? 0.07 : (q.notes_line || q.general_line || q.also_line ? 0.07 : 0) + (q.notes_line && q.general_line ? 0.06 : 0));
+  const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines)) : Math.round(Math.max(win.height * 0.28, avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
   const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
@@ -548,6 +549,7 @@ export default function PlanQuestionsScreen() {
     </View>) : null;
   const notesBlock = q && (counted || q.also_line) ? (
     <View>
+      {opened && q.read_note ? <Text style={[styles.small, sub]}>{q.read_note}</Text> : null}
       {counted ? (
         <PlanButton variant="plain" title={opened ? 'Hide the other slab notes' : (q.notes_line || q.general_line)} disabled={saving}
                     onPress={() => openNotes()} />) : null}
@@ -574,7 +576,7 @@ export default function PlanQuestionsScreen() {
         </View>
       ) : <Text style={[styles.where, sub]}>{q.where}</Text>}
       {q.changed ? <Text style={[phone ? styles.wherePhone : styles.where, text]}>{q.changed}</Text> : null}
-      {notesBlock}
+      {phone && slabQ ? null : notesBlock}
       {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
       {phone && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {phone && myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
@@ -589,20 +591,21 @@ export default function PlanQuestionsScreen() {
     </View>);
 
   // ── the deck-height choices (a height is picked, not yes or no) ───────────
-  // A SLAB QUESTION (a proposal to confirm, or an ask for the thickness): the answers come first, right under the picture, the
+  // A SLAB QUESTION (one figure to confirm, or an ask for the thickness): the answers come first, right under the picture, the
   // sheets it was read from after them (structural first), and the long reasons behind "Why is the app asking?".
-  const slabQ = deck && (q.proposal || q.slab_ask);
+  const whyText = q.slab_ask ? q.why : q.read_note && !counted ? q.read_note : '';
   const pics = (slabQ && q.pictures) || [];
   const proposalBlock = slabQ ? (
     <View style={styles.buttons}>
-      {q.proposal ? (
+      {q.one_figure ? (
         <View style={styles.buttons}>
           {q.options.filter((o) => o.proposed).map((o) => (
             <View key={o.id} style={styles.optionBox}>
               {q.earlier_option === o.id ? <Text style={[styles.small, styles.earlier, sub]}>Your earlier answer.</Text> : null}
               <PlanButton big variant="primary" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
             </View>))}
-          <PlanButton big variant="tonal" title={q.buttons.not_sure} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} />
+          <PlanButton big variant="tonal" title={q.buttons.no} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} />
+          <PlanButton big variant="plain" title={q.buttons.not_sure} busy={saving && savingKey === 'unsure'} disabled={saving} onPress={() => answer('unsure')} />
           {q.options.filter((o) => !o.proposed).map((o) => (
             <PlanButton key={o.id} big variant="tonal" title={`It is ${o.label}`} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />))}
         </View>) : (
@@ -615,6 +618,19 @@ export default function PlanQuestionsScreen() {
             </View>))}
           <PlanButton big variant="tonal" title={q.buttons.not_sure} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} />
         </View>)}
+      {phone ? notesBlock : null}
+      {q.unread_note ? <Text style={[styles.small, sub]}>{q.unread_note}</Text> : null}
+      {q.one_figure ? (q.unread || []).map((u, ui) => (
+        <View key={`unread:${ui}`}>
+          <PlanButton variant="plain" title={u.label} disabled={saving} onPress={() => showUnread(ui)} />
+          {slab.option === `unread:${ui}` ? (
+            <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
+              <ZoomPicture uri={slab.uri} state={slab.state} width={slab.width || 0} height={slab.height || 0}
+                           startZoom={1} bigName="Make the picture bigger"
+                           label={`The plan ${u.sheet}. Its slab note could not be read by the app: look for the slab thickness note in the box on the right.`} />
+            </GlassCard>) : null}
+        </View>
+      )) : null}
       {pics.slice(1).map((p, i) => {
         const key = `pic:${i + 1}`;
         return (
@@ -628,11 +644,12 @@ export default function PlanQuestionsScreen() {
               </GlassCard>) : null}
           </View>);
       })}
-      {q.slab_ask && q.why ? (
+      {whyText ? (
         <View>
           <PlanButton variant="plain" title={whyFor === q.id ? 'Hide' : 'Why is the app asking?'} onPress={() => setWhyFor(whyFor === q.id ? '' : q.id)} />
-          {whyFor === q.id ? <Text style={[styles.small, sub]}>{q.why}</Text> : null}
+          {whyFor === q.id ? <Text style={[styles.small, sub]}>{whyText}</Text> : null}
         </View>) : null}
+      {q.one_figure && q.types ? <Text style={[styles.small, sub]}>Walls this is about: {q.types}.{q.layers ? ` Board: ${q.layers}.` : ''}</Text> : null}
       {q.provenance ? <Text style={[styles.small, sub]}>Answered: {q.provenance}.</Text> : null}
     </View>) : null;
 
@@ -754,7 +771,7 @@ export default function PlanQuestionsScreen() {
               <View style={styles.pairRow}>
                 <AnswerButton small text="Go back one question" disabled={saving || !prevThere} onPress={goBack} grow={1.5}
                               icon={(c) => <ArrowLeft size={18} color={c} strokeWidth={2.4} />} />
-                {q.proposal || q.slab_ask ? null : <AnswerButton small text={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} busy={saving && savingKey === 'not_sure'} />}
+                {q.one_figure || q.slab_ask ? null : <AnswerButton small text={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} busy={saving && savingKey === 'not_sure'} />}
               </View>)}
           </View>
         </SafeAreaView>

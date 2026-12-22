@@ -72,6 +72,7 @@ COLLECTION = "plan_deck_height_answers"
 
 PICK, NOT_SURE = "pick", "not_sure"
 ANSWERS = (PICK, NOT_SURE)
+UNSURE = "unsure"      # "Not sure" where the screen also has "No": nothing is turned down
 
 #: the reason a ceiling-height wall stays refused (ruling 2026-12-15)
 NO_CEILING_HEIGHT = "the drawings print no ceiling height"
@@ -1888,13 +1889,25 @@ def note_figures(u: Dict[str, Any], prefixes: Iterable[str] = ()) -> List[float]
     return [v for x in _units(u) for v in thickness_figures(x, prefixes)]
 
 
+def _own_bubbles(text: str, sheet: str) -> str:
+    """`text` without the drawing-mark numbers beside the note's OWN sheet number: 1-2 digits before it when they follow an
+    inch mark, O.C., PSI or PLAN ('... PSI. 1 S-202'), and 1-2 digits after it at the very end of the note ('... S-401 3')."""
+    m = re.match(r"\s*([A-Z]{1,3})\s?-?\s?(\d+)(\.\d+)?", sheet.upper())
+    if not m:
+        return text
+    own = rf"(?<![A-Z]){m.group(1)}\s?-?\s?{m.group(2)}(?:{re.escape(m.group(3) or '.00')})?(?![\d]|\.\d)"
+    text = re.sub(rf'(["\u201d\u2033]|(?<![A-Z])[O0]\.? ?C\b\.?|(?<![A-Z])PSI\b\.?|(?<![A-Z])PLAN\b)(\s*)(?<![\d.#@/-])\d{{1,2}}(?=\s+{own})',
+                  r"\1 ; ", text, flags=re.I)
+    return re.sub(rf"({own})\s+\d{{1,2}}\s*$", r"\1 ;", text, flags=re.I)
+
+
 def _note_numbers(u: Dict[str, Any], prefixes: Iterable[str]) -> List[str]:
     """the unmarked numbers of a listed note: its own list numbers and the extractor's table name aside"""
     text = _TABLE_NAME.sub(" ", str(u.get("full") or u.get("quote") or ""))
     own = ""
     if "*" in (u.get("tokens") or []) and TF.sheet_role(str(u.get("title") or "")) != "plan":
         own = str(u.get("sheet") or "")                      # a general or details sheet
-    return unmarked_numbers(_LIST_NUMBER.sub(" ", text), prefixes=prefixes, bubble_of=own)
+    return unmarked_numbers(_LIST_NUMBER.sub(" ", _own_bubbles(text, str(u.get("sheet") or ""))), prefixes=prefixes, bubble_of=own)
 
 
 def _says_only(u: Dict[str, Any], values: Sequence[float], prefixes: Iterable[str]) -> bool:
@@ -2146,6 +2159,7 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
     saves it only if the stored revision is still `doc`'s (and calls again if not). `evidence` and `floor_revs` are what the screen
     showed. A retry of a save that happened returns the document unchanged. Raises Refused and writes nothing otherwise."""
     have = {e["key"]: e for e in (doc or {}).get("floors") or []}
+    sent, unsure_only = choice, choice == UNSURE      # UNSURE: "Not sure" on a one-figure screen, which also has a No
     rows_ = [have.get(k) for k in floor_revs]
     if floor_revs and all(e and e.get("sent_question") == question_id and e.get("unsure_by" if e.get("unsure") else "answered_by") == str(user_id)
                           and e.get("choice") == choice
@@ -2160,6 +2174,7 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
         e = have.get(k)
         if int((e or {}).get("rev") or 0) != int(rev):
             raise Refused("answered_by_other", "Someone else just answered this. " + (answer_words(e) if e else "Look at the question again."))
+    choice = NOT_SURE if unsure_only else choice
     pick = None
     if choice != NOT_SURE:
         pick = next((o for o in members[0]["options"] if o["id"] == choice), None)
@@ -2178,9 +2193,13 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
         prior = r.get("pick")
         q = dict(m, options=[o for o in m["options"] if pick is None or o["id"] != pick["id"]] + ([pick] if pick else []))
         if pick is None:
-            st = m.get("settled")
-            if st:
+            st, one = m.get("settled"), _only_slab(m)
+            if unsure_only:
+                pass
+            elif st:
                 q = dict(q, rejected_in=st["inches"], rejected_slab_in=st["slab_in"])
+            elif one and r["state"] != "conflict":
+                q = dict(q, rejected_in=one["inches"], rejected_slab_in=one["slab_in"])
         elif r["state"] == "conflict":
             st = m.get("settled")
             q = dict(q, against_structural_in=st["inches"] if st else (m.get("struct") or [{}])[0].get("deck_in"))
@@ -2193,7 +2212,7 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
             row = dict({kk: vv for kk, vv in prior.items() if kk not in ("_id", "key")}, unsure=True, unsure_by=str(user_id),
                        unsure_by_name=name or "a team member", unsure_by_role=role_name(role), unsure_at=now, updated_at=now, rev=row["rev"])
         row.pop("_id", None)
-        have[k] = dict(row, key=k, floor_keys=[k], level_token=None, level=None, from_rev=int(floor_revs[k]), choice=choice,
+        have[k] = dict(row, key=k, floor_keys=[k], level_token=None, level=None, from_rev=int(floor_revs[k]), choice=sent,
                        sent_question=question_id, sent_evidence=evidence, sent_floors=sorted(floor_revs), write=write)
     return {"_id": floors_doc_id(project_id), "project_id": str(project_id), "company_id": company_id, "kind": FLOORS_KIND,
             "rev": write, "floors": [have[k] for k in sorted(have)], "updated_at": now}, True
@@ -2299,6 +2318,12 @@ def _struct_words(q: Dict[str, Any]) -> str:
                      f"({x['text']} high)" + ("" if x["proof"] and not x.get("picture") or x.get("second") else ", read from the picture of the sheet") for x in xs)
 
 
+def _only_slab(q: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """the one option of a question the drawings give one slab figure for (the screen asks Yes / No / Not sure), else None"""
+    o = q.get("options") or []
+    return o[0] if len(o) == 1 and o[0].get("slab_in") is not None else None
+
+
 def resolve(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     """What stands for one floor: {"state", "answer", "pick"}. `answer` is what the takeoff applies (None: nothing is).
       propose     the structural plans' height, NOT applied: a person confirms it (Roy's ruling: nothing settles silently)
@@ -2343,6 +2368,12 @@ def resolve(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, 
                     _eq(newest.get("rejected_proposal_in"), st["inches"]) or _eq(newest.get("rejected_slab_in"), st["slab_in"])):
                 return out("ask", rejected=newest)
             return out("propose")
+        one = _only_slab(q)
+        if one is not None:
+            said = [a for a in _mine(q, answers, rejections=True) if a.get("answer") == PICK or a.get("rejected_slab_in") is not None]
+            newest = max(said, key=lambda a: str(a.get("updated_at") or a.get("answered_at") or "")) if said else None
+            if newest is not None and newest.get("answer") == NOT_SURE and _eq(newest.get("rejected_slab_in"), one["slab_in"]):
+                return out("ask", rejected=newest)
         return out("ask")
     if st:
         if _eq(pick["picked_inches"], st["inches"]):
@@ -2635,10 +2666,11 @@ def plan_asks(project_id: Any, questions: Sequence[Dict[str, Any]], answers: Dic
         elif r["state"] == "propose":
             proposals.append(q)
         elif r["state"] == "ask":
-            if r.get("rejected") is not None and q.get("settled"):
+            read = q.get("settled") or _only_slab(q)
+            if r.get("rejected") is not None and read:
                 q = dict(q, rejected_in=r["rejected"].get("rejected_proposal_in"), rejected_slab_in=r["rejected"].get("rejected_slab_in"),
                          rejected_write=r["rejected"].get("write") or r["rejected"].get("_id"),
-                         app_read_parts=[(f"{_trim(Fraction(q['settled']['slab_in']).limit_denominator(16))}\" slab", list(q['settled']['sheets']))])
+                         app_read_parts=[(f"{_trim(Fraction(str(read['slab_in'])).limit_denominator(16))}\" slab", list(read['sheets']))])
             need.append(q)
         else:
             answered.append((q, r))
@@ -2795,6 +2827,14 @@ def _why_asked(q: Dict[str, Any], unread: Sequence[Dict[str, Any]]) -> str:
     return " ".join(out) or "The app could not be sure from the drawings."
 
 
+def _one_figure(floor: str, slab: Any, sheets: str, wall: str, floor_to_floor: str, typical: bool = False) -> Tuple[str, str]:
+    """THE screen for one slab figure (a structural proposal, or the only figure the drawings print): (heading, the one line)."""
+    short = re.sub(r" \([^)]*\)", "", floor).replace("roof level", "roof").replace("and the bulkhead", "and bulkhead")
+    return (f"{short[:1].upper() + short[1:]}: {_trim(Fraction(str(slab)).limit_denominator(16))}\" slab, read from "
+            f"{'the typical framing plan ' if typical else ''}{sheets}. Correct?",
+            f"Then the full-height walls are {wall} (floor to floor {floor_to_floor}). Nothing is counted until you confirm it.")
+
+
 def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int = 0, of: int = 0,
                     prev: Optional[Tuple[Dict[str, Any], Dict[str, Any]]] = None) -> Dict[str, Any]:
     """The plain question: the drawings' options as big buttons, "Not sure", the sheets it comes from. A floor, a group of
@@ -2829,16 +2869,15 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
     unread = q.get("unread_structural") or []
     confirm = n_opt == 1 and not q.get("conflict") and not q.get("proposal") and not q.get("rejected")
     has_struct = any(f.get("structural") for o in q["options"] for f in o.get("facts") or [])
+    one_figure = bool(q.get("proposal")) or (confirm and q["options"][0].get("slab_in") is not None)
     if q.get("proposal"):
-        sl = _trim(Fraction(str(q["proposal_slab_in"])).limit_denominator(16))
         srcs = q.get("proposal_sheets") or []
         names = srcs[0] if len(srcs) == 1 else ", ".join(srcs[:-1]) + " and " + srcs[-1] if srcs else "the structural plans"
         o0 = next((o for o in q["options"] if o.get("role") == "proposal"), q["options"][0])
-        question = f"{q['floor'][:1].upper() + q['floor'][1:]}: {sl}\" slab, read from {names}. Correct?"
-        where = (f"Then the full-height walls are {o0['text']} (floor to floor {q['floor_to_floor']}). "
-                 f"Nothing is counted until you confirm it.")
+        question, where = _one_figure(q["floor"], q["proposal_slab_in"], names, o0["text"], q["floor_to_floor"])
         finishes = "Until you answer, no wall square feet are shown for " + q["floor"] + "."
-        help_ = "Look at the yellow box. Yes if it says that thickness. If it says another thickness, tap that one. No if you cannot tell."
+        help_ = ("Look at the yellow box. Yes if it says that thickness. No if it says another one. "
+                 "Not sure leaves it open; nothing is counted until you answer.")
     elif q.get("conflict"):
         pk = q["pick"]
         question = f"The structural plan and your earlier pick do not agree on {_the(q['floor'])}. Which height do you want?"
@@ -2874,29 +2913,28 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         finishes = f"Until you pick, no wall square feet are shown for {_the(q['floor'])}."
         help_ = "Pick the one the engineer confirms. Each is the floor-to-floor less a slab thickness the drawings print."
 
-    if confirm:
+    read_note = ""
+    if confirm and one_figure:
         # ONE height is all the drawings give: that is not a choice, it is a figure to confirm
         o = q["options"][0]
-        proof = all(is_proof(f) for f in o.get("facts") or []) if o.get("facts") else True
+        facts_ = o.get("facts") or []
         shown = _cite_sheets_plain(o)
         scope = q["floor"] if (q.get("group") and len(q.get("floor_keys") or []) > 1) else _the(q["floor"])
-        question = (f"The drawings print one slab for {scope}: {_trim(Fraction(str(o['slab_in'])))}\" ({shown}"
-                    + ("" if proof else ", read from the picture") + f"). The full-height walls there would be {o['text']}. Is that right?")
-        help_ = "Tap the height if the drawing says so. Tap Not sure to leave it open; nothing is counted until you do."
-
-    typ = [f for o in q["options"] for f in o.get("facts") or [] if f.get("proposed")]
-    if confirm and typ and all(f.get("proposed") for f in q["options"][0].get("facts") or []):
-        # a bare TYPICAL plan's floors are derived: ask with the typical sheet, never settle
-        o = q["options"][0]
-        sh = ", ".join(dict.fromkeys(str(f["sheet"]) for f in o["facts"]))
-        scope = q["floor"] if (q.get("group") and len(q.get("floor_keys") or []) > 1) else _the(q["floor"])
-        question = (f"The typical framing plan {sh} prints {_trim(Fraction(str(o['slab_in'])))}\"; is it the plan for {scope}? "
-                    f"The full-height walls there would be {o['text']}.")
+        typical = bool(facts_) and all(f.get("proposed") for f in facts_)     # a bare TYPICAL plan's floors are derived
+        question, where = _one_figure(scope, o["slab_in"], shown, o["text"], q["floor_to_floor"], typical)
+        help_ = ("Look at the yellow box. Yes if it says that thickness. No if it says another one. "
+                 "Not sure leaves it open; nothing is counted until you answer.")
+        if not all(is_proof(f) for f in facts_):
+            read_note = f"The app read the thickness on {shown} from a picture of the sheet, not from its text. Check it against the drawing."
     if q.get("app_read"):
         where = f"The app read {q['app_read']}; you said that is not right, so it is not used. " + where
     if q.get("f2f_picture"):
-        where = (f"The {q['floor_to_floor']} floor to floor was read from the picture of the section"
-                 + (f" ({q['section_sheet']})" if q.get("section_sheet") else "") + ", not its text layer: check it against the drawing. " + where)
+        said = (f"The {q['floor_to_floor']} floor to floor was read from the picture of the section"
+                + (f" ({q['section_sheet']})" if q.get("section_sheet") else "") + ", not its text layer: check it against the drawing.")
+        if one_figure:                # one line on the screen: how a figure was read is behind the notes tap
+            read_note = f"{read_note} {said}".strip()
+        else:
+            where = f"{said} {where}"
     # THE SLAB ASK (Roy's ruling: the structural slab decides, so the question asks the SLAB): the thicknesses are the buttons, each with
     # the wall height it gives in small words; two short lines say why it is asked; the long reasons sit behind a tap ("why").
     slab_ask = (n_opt >= 2 or bool(q.get("rejected"))) and not q.get("conflict") and not q.get("proposal")
@@ -2928,17 +2966,22 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         "tag": "", "sheet": ", ".join(sheets), "floor": q["floor"],
         "question": question, "where": where, "help": help_,
         "types": "" if q.get("proposal") else type_names(t),
+        "one_figure": one_figure, "read_note": read_note,
+        #: a plan that could not be read is said under the answers (not behind a tap), with the button that shows it
+        "unread_note": _unread_words(unread) if one_figure and unread else "",
         "layers": ("" if q.get("proposal") else " / ".join(sorted({f"{x['layers_side1']} layer(s) on side 1 + {x.get('layers_side2') or 0} on side 2"
                                       for x in t if x.get("layers_side1")})) if layers else ""),
-        "options": [{"id": o["id"], "label": ((f"Yes, {_inch_words(o['slab_in'])} slab" if o.get("role") == "proposal" else slab_label(o)) if q.get("proposal")
+        "options": [{"id": o["id"], "label": ((f"Yes, {_inch_words(o['slab_in'])} slab" if o.get("role") == "proposal" or not q.get("proposal")
+                                               else slab_label(o)) if one_figure
                                               else (slab_label(o) if slab_ask and o.get("slab_in") is not None else o["text"])),
-                     "detail": ("" if q.get("proposal") else (((f"Walls would be {o['text']} tall." if o.get("slab_in") is not None else "Your earlier answer, kept.")) if slab_ask else detail(o))),
-                     "sheets": o["sheets"], "proposed": o.get("role") == "proposal"} for o in shown_options],
+                     "detail": ("" if one_figure else (((f"Walls would be {o['text']} tall." if o.get("slab_in") is not None else "Your earlier answer, kept.")) if slab_ask else detail(o))),
+                     "sheets": o["sheets"], "proposed": o.get("role") == "proposal" or (one_figure and not q.get("proposal"))} for o in shown_options],
         "confirm": confirm,
         "unread": [{"sheet": u["sheet"], "label": f"See the {'structural plan' if u.get('structural', True) else 'sheet'} {u['sheet']}"} for u in unread],
         #: what the answer must echo back (write_answer): the hash of what this screen shows, and each floor's revision
         "evidence": question_evidence(q), "floor_revs": {k: int((e or {}).get("rev") or 0) for k, e in zip(keys, entries)},
-        "buttons": {"not_sure": "No, that is not right" if q.get("proposal") else "Not sure"},
+        #: "no" saves `not_sure` (the figure is turned down: the floor is then asked); "Not sure" beside it saves UNSURE
+        "buttons": dict({"not_sure": "Not sure"}, **({"no": "No, that is not right"} if one_figure else {})),
         "proposal": bool(q.get("proposal")),
         # what changed since an earlier answer, and that answer (shown beside it, never applied)
         "changed": _changed_words(q), "earlier_option": _earlier_option(q),

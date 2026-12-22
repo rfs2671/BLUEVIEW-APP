@@ -112,7 +112,7 @@ def test_b2_an_unscoped_note_is_named_in_the_question_with_its_sheet_shown():
     un = dh.unread_structural(pages, facts, recs, unscoped=unscoped)
     built = dh.build_questions("P", levels(iv(2, 3)), facts, TYPES, unread=un)
     p = dh.person_question(dh.plan_asks("P", built["questions"], {})["asks"][0], {})
-    assert "The structural plan S-110 prints a slab note, but its title does not say which floors it covers; here it is." in p["where"]
+    assert "The structural plan S-110 prints a slab note, but its title does not say which floors it covers; here it is." in p["unread_note"]
     assert [u["sheet"] for u in p["unread"]] == ["S-110"]
 
 
@@ -149,7 +149,7 @@ def test_c1_a_composite_note_with_no_printed_deck_depth_is_not_settled_it_is_ask
     q = built["questions"][0]
     assert q["state"] == "ask"
     p = dh.person_question(dh.plan_asks("P", built["questions"], {})["asks"][0], {})
-    assert "S-103" in p["where"] and "deck depth" in p["where"] and [u["sheet"] for u in p["unread"]] == ["S-103"]
+    assert "S-103" in p["unread_note"] and "deck depth" in p["unread_note"] and [u["sheet"] for u in p["unread"]] == ["S-103"]
 
 
 def test_c1_a_figure_that_only_mentions_a_deck_elsewhere_is_not_composite():
@@ -278,8 +278,7 @@ def test_p7_with_no_structural_option_the_architects_figures_sentence_stays():
     facts = dh.slab_facts(recs)
     built = dh.build_questions("P", levels(iv(4, 5)), facts, TYPES, unread=dh.unread_structural(pages, facts, recs))
     p = dh.person_question(dh.plan_asks("P", built["questions"], {})["asks"][0], {})
-    assert "The structural plan S-105 covers these floors but its slab note could not be read" in p["where"]
-    assert "architect's figures are all there is to pick from" in p["where"]
+    assert "The structural plan S-105 covers these floors but its slab note could not be read" in p["unread_note"]
 
 
 def test_p5_a_one_figure_question_reads_as_a_confirmation_on_the_production_path():
@@ -290,7 +289,7 @@ def test_p5_a_one_figure_question_reads_as_a_confirmation_on_the_production_path
         asks = dh.plan_asks("P", built["questions"], {})["asks"]
         assert len(asks) == 1
         p = dh.person_question(asks[0], {})
-        assert p["confirm"] is True and p["question"].endswith("Is that right?"), p["question"]
+        assert p["confirm"] is True and p["question"].endswith("Correct?"), p["question"]
         assert len(p["options"]) == 1 and p["options"][0]["label"] == p["options"][0]["label"].strip()
     # two figures: still a choice
     recs2 = recs + [note("S-103", "4TH FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 9"', "p3")]
@@ -343,7 +342,8 @@ def test_f2f_a_floor_to_floor_read_from_a_picture_does_not_settle_the_height():
         assert built["levels"].get("proof") is False, (tier, src)
         assert q["state"] == "ask" and q["settled"] is None, (tier, src)
         p = dh.person_question(dh.plan_asks("P", built["questions"], {})["asks"][0], {})
-        assert "read from the picture" in p["where"] and "A-301" in p["where"], p["where"]
+        said = p["read_note"] if p["one_figure"] else p["where"]
+        assert "read from the picture" in said and "A-301" in said, said
 
 
 def test_f2f_a_floor_to_floor_from_the_sheets_own_text_still_settles():

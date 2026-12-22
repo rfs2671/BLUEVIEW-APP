@@ -1046,9 +1046,29 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             }
             return false;
           };
-          // the first slab question also lists the notes of the sheets that cover every floor
-          if (await until(/general slab notes? for every floor/)) {
+          // every slab question shows its first answer in full without scrolling (read before anything is tapped on it)
+          const firstVisible = async (tag) => {
+            const g = await page.evaluate(() => {
+              const btns = [...document.querySelectorAll('[role="button"]')];
+              const label = (e) => (e.getAttribute('aria-label') || e.textContent || '').trim();
+              const first = btns.find((e) => /^(Yes, )?\d+(\.\d+)?" slab( \(.*\))?$|^\d+'-\d/.test(label(e)));
+              const back = btns.find((e) => /Go back one question/.test(label(e)));
+              const r = first && first.getBoundingClientRect();
+              return { top: r && r.top, bottom: r && r.bottom, dockTop: back ? back.getBoundingClientRect().top : window.innerHeight };
+            });
+            if (g.bottom === undefined || g.bottom === null || g.top < 0 || g.bottom > g.dockTop) errors.push(`${tag} (${theme}): the first answer is not fully on the screen ${JSON.stringify(g)}`);
+          };
+          const conflict = REAL_DECK.before.questions.some((q) => q.conflict);
+          if (conflict) {
+            if (!(await until(/do not agree on the 2nd floor/))) errors.push('real: the conflict question never showed');
             await page.waitForTimeout(1500);
+            await firstVisible('real conflict');
+            await grab('real-conflict');
+          }
+          // the first slab question also lists the notes of the sheets that cover every floor
+          if (await until(/how thick is the slab\?[\s\S]*general slab notes? for every floor/)) {
+            await page.waitForTimeout(1500);
+            await firstVisible('real floors 1 and 4 to 6');
             await grab('real-first-closed');
             await page.getByText(/(other|general) slab notes? (on these sheets|for every floor)/).first().click().catch(() => null);
             await page.waitForTimeout(2000);
@@ -1059,13 +1079,30 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.getByText(/^Also on these sheets:/).first().scrollIntoViewIfNeeded().catch(() => null);
             await grab('real-first-also');
           }
-          // the roof question (one height only): it opens on the slab note too
-          if (await until(/print one slab for the roof level/)) {
+          // the roof question (one figure): the same screen as a proposal
+          if (!(await until(/The roof and bulkhead: 8" slab, read from S-206\.00\. Correct\?/))) errors.push('real: the roof question never showed');
+          else {
             await page.waitForTimeout(1500);
+            await firstVisible('real roof');
+            const roof = await page.evaluate(() => document.body.innerText || '');
+            for (const w of ['Then the full-height walls are 8\'-0" (floor to floor 8\'-8"). Nothing is counted until you confirm it.', 'Yes, 8" slab', 'No, that is not right', 'Not sure']) if (!roof.includes(w)) errors.push(`real roof: did not show ${w}`);
+            if (/read the thickness on|from a picture/.test(roof)) errors.push('real roof: how the figure was read shows before the notes tap');
+            const order = ['Yes, 8" slab', 'No, that is not right', 'Not sure', 'Walls this is about'].map((w) => roof.indexOf(w));
+            if (order.some((x, i) => x < 0 || (i && x <= order[i - 1]))) errors.push(`real roof: wrong order ${order}`);
             await grab('real-roof');
+            await page.getByText(/(other|general) slab notes? (on these sheets|for every floor)/).first().click().catch(() => null);
+            await page.waitForTimeout(1500);
+            if (!(await page.evaluate(() => document.body.innerText || '')).includes('from a picture of the sheet')) errors.push('real roof: the notes tap does not say it was read from the picture');
           }
+          if (conflict) {
+            if (!(await until(/The 7th floor: 10" slab, read from S-205.00. Correct\?/))) errors.push('real: the 7th floor confirm question never showed');
+            await page.waitForTimeout(1500);
+            await firstVisible('real 7th floor');
+            await grab('real-confirm-7th-floor');
+          } else {
           if (!(await until(/Floors 2 and 3: 8" slab, read from S-202.00 and S-203.00. Correct\?/))) errors.push('real: the floors 2 and 3 confirm question never showed');
           await page.waitForTimeout(1500);
+          await firstVisible('real floors 2 and 3');
           const geo = await page.evaluate(() => {
             const b = (re) => { const e = [...document.querySelectorAll('[role="button"]')].find((x) => re.test(x.getAttribute('aria-label') || x.textContent || '')); return e && e.getBoundingClientRect(); };
             const img = [...document.querySelectorAll('img')].find((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40);
@@ -1108,7 +1145,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await slabAskChecks(page, errors, 'real ask', 'The app read 8" slab (S-202.00 and S-203.00)');
           if (!(await until(/The 7th floor: 10" slab, read from S-205.00. Correct\?/))) errors.push('real: the 7th floor confirm question never showed');
           await page.waitForTimeout(1500);
+          await firstVisible('real 7th floor');
           await grab('real-confirm-7th-floor');
+          }
         } else if (route === '/projects/p1/plan-questions') {
           // wait for the PICTURE too: the question's words are on screen before its picture arrives, and "Make the picture bigger"
           // is drawn only once it has (waiting for the words alone failed now and then on a loaded machine)

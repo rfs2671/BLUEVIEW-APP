@@ -60,7 +60,7 @@ def test_2_one_confirm_question_per_distinct_thickness_with_every_source():
     pq = dh.person_question(two, {}, 1, 2)
     assert pq["proposal"] is True and pq["question"].endswith("Correct?") and '8" slab' in pq["question"]
     assert "S-202.00 and S-203.00" in pq["question"] and pq["options"][0]["proposed"] is True
-    assert pq["buttons"]["not_sure"].startswith("No")
+    assert pq["buttons"] == {"no": "No, that is not right", "not_sure": "Not sure"}
     assert pq["options"][0]["sheets"] == ["S-202.00", "S-203.00"]          # a picture button for EVERY note the height was read from
     assert len({a["id"] for a in conf}) == len(conf)                       # never the same look twice
     # the ids are stable between two builds of the same drawings
