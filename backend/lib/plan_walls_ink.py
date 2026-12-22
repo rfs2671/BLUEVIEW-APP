@@ -862,6 +862,31 @@ def _lies_on(a_run, a_piece, b_run, b_piece) -> bool:
     return (abs(a_piece["n0"] - b_piece["n1"]) <= LAYER_GAP_PT or abs(a_piece["n1"] - b_piece["n0"]) <= LAYER_GAP_PT)
 
 
+def _on_a_column_face(r: Dict[str, Any], c: Dict[str, Any], ppi: float) -> bool:
+    """Board run `r` lies on ANY face of column body `c` (review of #1134, 2026-12-22): it runs along that face (within
+    0.5 degree of the face's own direction - a column's end faces run square to its long sides), touches it from outside
+    (within LAYER_GAP_PT), overlaps it along at least LAYER_SHARE of the board's length, and does not run on past either
+    corner by more than a furring's thickness. The column's frame and the board's are the faces' frame, nothing else."""
+    u0, u1, n0, n1 = column_body(c)
+    cq = _unproj(c["ang"], u0, u1, n0, n1)
+    rq = [q for p in r["pieces"] for q in _unproj(r["ang"], p["u0"], p["u1"], p["n0"], p["n1"])]
+    reach = FURRING_MAX_IN * ppi
+    for turn in (0.0, 90.0):
+        fa = (c["ang"] + turn) % 180.0
+        d = abs((r["ang"] - fa + 90.0) % 180.0 - 90.0)
+        if d > 0.5:
+            continue
+        cu0, cu1, cn0, cn1 = _proj(cq, fa)
+        ru0, ru1, rn0, rn1 = _proj(rq, fa)
+        if not (abs(rn0 - cn1) <= LAYER_GAP_PT or abs(rn1 - cn0) <= LAYER_GAP_PT):
+            continue
+        if min(ru1, cu1) - max(ru0, cu0) < LAYER_SHARE * (ru1 - ru0):
+            continue
+        if ru0 >= cu0 - reach and ru1 <= cu1 + reach:
+            return True
+    return False
+
+
 #: a painted strip thinner than this (framed) / this (concrete) lying against, or inside, another painted body of its family
 #: is a SLIVER of that body's paint (a drawn edge of the wall's own shape), not a wall and not a column
 SLIVER_IN = 2.0
@@ -1128,12 +1153,15 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float, tags: Sequen
         body, _full = _run_thick_pt(r)
         on = None
         if body / ppi <= FURRING_MAX_IN:
-            for c in cc:
-                if any(_lies_on(r, p, c, q) for p in r["pieces"] for q in c["pieces"]):
-                    on = c
-                    break
-        if on is not None and id(on) in col_ids and r["u0"] >= on["u0"] - FURRING_MAX_IN * ppi \
-                and r["u1"] <= on["u1"] + FURRING_MAX_IN * ppi:
+            # board on any face of a column, at that face's angle, is its wrap (an end face runs square to the long sides)
+            on = next((c for c in cols if _on_a_column_face(r, c, ppi)), None)
+            if on is None:
+                for c in cc:
+                    if any(_lies_on(r, p, c, q) for p in r["pieces"] for q in c["pieces"]):
+                        on = c
+                        break
+        if on is not None and id(on) in col_ids and (_on_a_column_face(r, on, ppi) or (
+                r["u0"] >= on["u0"] - FURRING_MAX_IN * ppi and r["u1"] <= on["u1"] + FURRING_MAX_IN * ppi)):
             # board on a column face that does not run on past the column (its corner wraps by no more than a furring's
             # thickness): the column's wrap
             r["wrap_of"] = on

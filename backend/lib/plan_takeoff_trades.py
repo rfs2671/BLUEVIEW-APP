@@ -1091,6 +1091,10 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
     proof = _cp.decide(wall_rows, structure_rows)
     meth = ("the structural plan's columns registered to the architect's floor plan, inside the drawing, each at the "
             "structural plan's size + verified viewport scale; corroborated by the architect's painted concrete bodies")
+    # what every column total of a track lacks (review of #1134: a refused floor, or a structural column outside the
+    # drawing, never drops out of a total silently) and, per (track, item), how many columns the faces are for
+    track_missing: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
+    of_cols: Dict[Tuple[str, str], List[int]] = defaultdict(lambda: [0, 0])
     for pk, fl in sorted(proof["pages"].items(), key=lambda kv: str(kv[0])):
         rep = fl["rep"]
         rp = rep.get("payload") or {}
@@ -1102,6 +1106,24 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
         typ = tuple(_typical_levels(rep))
         src = _src(sheet, rep.get("file_name"), rep.get("page_number"))
         loc = dict(level=level, sheet=sheet, track=label, source=src, typical=typ)
+        mult = len(typ) or 1
+        if fl["reason"]:
+            track_missing[label].append((f"floor refused: {fl['reason']}", sheet))
+        outside = fl.get("outside") or []
+        out_say = ""
+        if outside:
+            by_sh: Dict[str, int] = defaultdict(int)
+            for s in outside:
+                by_sh[str(s.get("sheet") or "the structural plan")] += 1
+            out_say = "; ".join(f"{sh_} shows {_cp._n(n_, 'column')} outside the drawing's box: not counted"
+                                for sh_, n_ in sorted(by_sh.items()))
+            at = "; ".join(f"({s['centre'][0]:.0f}, {s['centre'][1]:.0f})" for s in outside[:6]) + \
+                ("; ..." if len(outside) > 6 else "")
+            refused.append(TLine(trade=CONCRETE, item="Columns outside the drawing", detail=f"{out_say} (at {at})",
+                                 basis="Count", qty=None, unit="ea", method=meth,
+                                 evidence=f"structural columns registered to this sheet outside every drawing's box",
+                                 status=REFUSED, reason=out_say, **loc))
+            track_missing[label].append((f"{_cp._n(len(outside), 'structural column')} outside the drawing's box", sheet))
         # the bodies the architect paints that are not columns
         pieces: Dict[tuple, Dict[str, Any]] = {}
         for r, why in fl["pieces"]:
@@ -1132,6 +1154,11 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
                                  basis=COLUMN_CONTRADICTION, qty=None, unit="ea", method=meth,
                                  evidence="a free-standing concrete body read from the architect's paint", status=REFUSED,
                                  reason=a["sentence"], **loc))
+        for a in fl.get("at_skipped") or []:
+            refused.append(TLine(trade=CONCRETE, item="Column the structural reader could not measure", detail=a["sentence"],
+                                 basis=COLUMN_CONTRADICTION, qty=None, unit="ea", method=meth,
+                                 evidence="a concrete body read from the architect's paint, at an outline the structural "
+                                          "reader skipped", status=REFUSED, reason=a["sentence"], **loc))
         groups: Dict[str, Dict[str, Any]] = {}
         for s in fl["columns"]:
             g = groups.setdefault(_cp.size_words(s["size_in"]), {"cols": [], "a": s["size_in"]})
@@ -1171,8 +1198,11 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
                 refused.append(TLine(trade=CONCRETE, detail=said, basis="Count", qty=None, unit="ea", evidence=ev,
                                      status=REFUSED, reason=fl["sentence"], **common))
                 continue
+            of_cols[(label, item)][0] += N * mult
+            of_cols[(label, item)][1] += M * mult
             lines.append(TLine(trade=CONCRETE, detail=said, basis="Count", qty=float(M), unit="ea", evidence=ev,
-                               status=VERIFIED, **common))
+                               status=VERIFIED, note=(out_say + "; not counted here: check") if out_say else "",
+                               **common))
             lines.append(TLine(trade=CONCRETE, detail=said, basis="Around (LF, formwork length)", qty=_r2(per_ft), unit="LF",
                                evidence=ev, status=VERIFIED, **common))
             if N:
@@ -1212,8 +1242,15 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
     for ln in lines:
         by[(ln.trade, ln.track, ln.item, ln.basis)].append(ln)
     for (trade, track, item, basis), ls in sorted(by.items()):
+        miss = []
+        n_, m_ = of_cols.get((track, item), (0, 0))
+        if basis in ("Faces left exposed (LF)", "Wrap SF (faces shown wrapped x height)") and n_ < m_:
+            miss.append(f"for {n_} of {m_} columns: the faces of the {m_ - n_} the architect's drawing does not match "
+                        f"are not in it")
+        if track_missing.get(track):
+            miss.append("not in it (column floors this figure cannot say): " + _group_missing(track_missing[track]))
         totals.append(Total(trade, item, basis, track, _r2(sum((l.qty or 0) * (len(l.typical) or 1) for l in ls)),
-                            ls[0].unit, len(ls), ""))
+                            ls[0].unit, len(ls), "; ".join(miss)))
     return Result(lines, refused, totals, [])
 
 

@@ -58,6 +58,12 @@ def structure(rows):
                     "registration": {"dx": 1.0, "dy": 0.0, "usable": True, "anchors": 3000, "margin": 5.0,
                                      "anchor_fraction": 0.9, "rms_in": 0.5, "max_in": 1.0, "verdict": "usable",
                                      "a_sheet": {k: r[k] for k in ("page_id", "file_id", "page_number", "sheet_number")}}})
+    # the pass's track row: what the structural reader skipped on each page (none here)
+    pairs = {r["page_id"]: {"s": "S-201", "a": r["sheet_number"], "skipped": [],
+                            "a_sheet": {k: r[k] for k in ("page_id", "file_id", "page_number", "sheet_number")},
+                            "s_sheet": {"sheet_number": "S-201"}, "registration": {"dx": 1.0, "dy": 0.0, "usable": True}}
+             for r in rows}
+    out.append({"record_type": "structure_track", "track": "filed", "pairs": list(pairs.values())})
     return out
 
 

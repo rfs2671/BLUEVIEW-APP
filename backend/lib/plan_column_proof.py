@@ -151,10 +151,59 @@ def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, D
             continue
         pg["seen"].add(sig)
         pg["columns"].append({"poly": poly, "centre": _centre(poly), "label": r.get("label") or "", "sheet": s})
+    # what the structural reader SKIPPED (lib.plan_structural.track_row: each pair's `skipped`, {what, why, at} with `at` in
+    # the S sheet's frame; A = S - (dx, dy), plan_structural.to_arch): every outline that could be a column, placed on the
+    # architectural page its pair registered to
+    for r in structure_rows or []:
+        if r.get("record_type") != "structure_track":
+            continue
+        for p in r.get("pairs") or []:
+            names = _key_page(p.get("a_sheet") or {})
+            if not names or p.get("skipped") is None:
+                continue
+            k = next((alias[n] for n in names if n in alias), names[0])
+            for n in names:
+                alias.setdefault(n, k)
+            pg = pages.setdefault(k, {"columns": [], "residual_pt": None, "reg_ok": True, "reg_why": "",
+                                      "not_stored": NOT_STORED, "sheets": [], "names": set()})
+            pg["names"].update(names)
+            pg["skips_stored"] = True
+            rg = p.get("registration") or {}
+            sh = (p.get("s_sheet") or {}).get("sheet_number") or p.get("s") or ""
+            for e in p["skipped"]:
+                if not could_be_a_column(e):
+                    continue
+                at = e.get("at")
+                if not at or rg.get("dx") is None or rg.get("dy") is None:
+                    pg.setdefault("skipped_unplaced", []).append({**e, "sheet": sh})
+                    continue
+                pg.setdefault("skipped", []).append({"what": e.get("what"), "why": e.get("why") or "", "sheet": sh,
+                                                     "at": (float(at[0]) - float(rg["dx"]), float(at[1]) - float(rg["dy"]))})
     for pg in pages.values():
         pg.pop("seen", None)
         pg["sheets"] = sorted(pg["sheets"])
     return pages
+
+
+#: WHAT THE STRUCTURAL READER SKIPPED THAT IS NO COLUMN - a closed vocabulary (lib.plan_structural_concrete,
+#: plan_structural): a part of an outline (too thin, no texture of its own), a member drawn as stopping under this slab, a
+#: dashed or hatched box or pair (drawn below), an opening, an outline that encloses other members (a band, an envelope) or
+#: whose measured size is neither a column's nor a wall's. Anything else it skipped - an outline it could not measure (not
+#: rectilinear, not splittable, no single scale) or a reason not on this list - COULD be a column.
+_SKIP_NOT_COLUMN_WHAT = ("concrete outline part", "hatched dashed box", "open dashed pair", "dashed rectangle",
+                         "dashed rectangles", "opening")
+
+
+SKIPS_NOT_STORED = "the structural reader's skipped outlines are not stored yet"
+
+
+def could_be_a_column(e: Dict[str, Any]) -> bool:
+    what, why = str(e.get("what") or ""), str(e.get("why") or "")
+    if what.startswith(_SKIP_NOT_COLUMN_WHAT) or what.endswith("drawn as stopping under this slab"):
+        return False
+    if what == "concrete outline" and (why.startswith("it encloses") or " is neither a column " in why):
+        return False
+    return True
 
 
 def _grown_covers(poly, pt, grow: float) -> bool:
@@ -228,6 +277,9 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
     names_of: Dict[tuple, set] = defaultdict(set)
     ppis: Dict[tuple, Optional[float]] = {}
     concrete: Dict[tuple, List[List[tuple]]] = defaultdict(list)
+    #: each drawing on the sheet: its box and the scale its rows carry (one structural column is sized by the drawing it
+    #: stands in, never by another drawing's scale on the same sheet)
+    views: Dict[tuple, Dict[str, Dict[str, Any]]] = defaultdict(dict)
     for r in wall_rows or []:
         p = r.get("payload") or {}
         if (r.get("record_type") or "wall") != "wall" or not p.get("unlayered_version"):
@@ -242,6 +294,10 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
             ppis[k] = pt_per_inch(p.get("scale_text"))
         if p.get("viewport_box") and p["viewport_box"] not in boxes[k]:
             boxes[k].append(p["viewport_box"])
+        if p.get("viewport_box"):
+            v = views[k].setdefault(repr((str(p.get("viewport") or ""), [round(float(z), 1) for z in p["viewport_box"]])),
+                                    {"box": p["viewport_box"], "scales": set()})
+            v["scales"].add(str(p.get("scale_text") or ""))
         rows_k = by_page.setdefault(k, [])
         if p.get("kind") == "wall" and p.get("wall_kind") == "concrete":
             # a concrete wall's body, piece by piece (a skewed wall's pieces are its quads): the architect's concrete MASS
@@ -260,7 +316,7 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
         sh = "/".join(pg["sheets"]) if pg and pg["sheets"] else "the structural plan"
         fl = {"sheet": str(reps[k].get("sheet_number") or ""), "confirmed": False, "reason": "", "sentence": "",
               "structural_sheets": list(pg["sheets"]) if pg else [], "rep": reps[k], "has_plan": pg is not None,
-              "columns": [], "architect_only": [], "pieces": []}
+              "columns": [], "architect_only": [], "at_skipped": [], "pieces": []}
         floors[k] = fl
         bodies = []
         for r in rows:
@@ -270,22 +326,38 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
                 continue
             bodies.append({"row": r, "quad": q, "centre": _centre(q), "size_in": sorted(float(v) for v in p.get("size_in")),
                            "stands": p.get("stands"), "in_wall": p.get("stands") == STANDS_IN_WALL,
-                           "printed": bool(p.get("printed_size"))})
-        # the structural columns inside the drawing, at their own size
+                           "printed": bool(p.get("printed_size")), "ppi": pt_per_inch(p.get("scale_text"))})
+        # the structural columns inside the drawing, each at its own size by the scale of the drawing it stands in; those
+        # outside every drawing's box are listed (never dropped); one in no proven scale (or in two drawings of different
+        # scales) cannot be sized
         bx = boxes.get(k) or []
-        if pg is not None and ppi:
+        fl["outside"], fl["unscaled"], fl["skipped"] = [], [], []
+        if pg is not None:
             for s in pg["columns"]:
                 if bx and not _in_box(s["centre"], bx):
+                    fl["outside"].append(s)
                     continue
+                inn = [v for v in views.get(k, {}).values() if _in_box(s["centre"], [v["box"]])]
+                sps = {pt_per_inch(t) for v in inn for t in v["scales"]} if inn else {None}
+                if len(sps) != 1 or None in sps:
+                    fl["unscaled"].append(s)
+                    continue
+                sp = sps.pop()
                 a, b = _sides_pt(s["poly"])
-                fl["columns"].append({**s, "size_in": [a / ppi, b / ppi], "perimeter_in": 2.0 * (a + b) / ppi,
+                fl["columns"].append({**s, "size_in": [a / sp, b / sp], "perimeter_in": 2.0 * (a + b) / sp, "ppi": sp,
                                       "short_pt": a, "long_pt": b, "match": None, "contradiction": None})
+            fl["skipped"] = [e for e in pg.get("skipped") or [] if not bx or _in_box(e["at"], bx)]
+            fl["skipped_unplaced"] = list(pg.get("skipped_unplaced") or [])
         cols = fl["columns"]
         # the floor's refusals that come before any matching
         if pg is None:
             fl["reason"] = "no structural plan is registered to this floor: the column count comes from the structural plan"
-        elif not ppi:
-            fl["reason"] = f"no verified scale recorded on the drawing's rows ({reps[k]['payload'].get('scale_text') or 'blank'})"
+        elif fl["unscaled"] or (not cols and not ppi):
+            n_u = len(fl["unscaled"])
+            fl["reason"] = (f"scale of this drawing not proven: {_n(n_u, 'column')} of the structural plan stand in a "
+                            f"drawing whose scale is not verified, or in two drawings of different scales"
+                            if n_u else f"scale of this drawing not proven "
+                                        f"({reps[k]['payload'].get('scale_text') or 'blank'})")
         elif not pg["reg_ok"]:
             fl["reason"] = f"the structural plan's registration on this floor is not confident ({pg['reg_why']})"
         elif not bx:
@@ -293,6 +365,9 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
                             "cannot be counted inside it: read the plan again")
         elif any(b["stands"] is None for b in bodies):
             fl["reason"] = WHY_NOT_READ
+        elif not pg.get("skips_stored"):
+            fl["reason"] = (f"{_n(len(cols), 'column')} on the structural plan ({sh}); {SKIPS_NOT_STORED}: what its reader "
+                            f"could not measure is not on the structure rows, so a column it skipped would go uncounted")
         elif pg["not_stored"] or pg["residual_pt"] is None:
             fl["reason"] = (f"{_n(len(cols), 'column')} on the structural plan ({sh}); {pg['not_stored'] or NOT_STORED}: "
                             f"its registration residual to this drawing is not on the structure rows, so the architect's "
@@ -375,7 +450,7 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
                 if bi in got_b:
                     continue
                 d = math.dist(b["centre"], s["centre"])
-                if d <= (s["long_pt"] + max(b["size_in"]) * ppi) / 2.0:
+                if d <= (s["long_pt"] + max(b["size_in"]) * s["ppi"]) / 2.0:
                     pairs.append((d, bi, j))
         near: Dict[int, int] = {}
         used = set()
@@ -390,7 +465,7 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
                 continue
             b = bodies[near[j]] if j in near else None
             nothing += b is None
-            s["contradiction"] = _drawn_differently(s, b, ppi, s.get("sheet") or sh)
+            s["contradiction"] = _drawn_differently(s, b, s["ppi"], s.get("sheet") or sh)
             s["near"] = b["row"] if b else None
         # FREE-STANDING is touching nothing: no wall (the row's `stands`) and no other concrete body the architect paints
         # (two bodies that touch are one concrete mass drawn in parts - an L, a column with a fill on its face - never a
@@ -403,6 +478,14 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
                 verdicts[id(r)] = {"role": "matched", "why": ""}
             elif bi in used:
                 verdicts[id(r)] = {"role": "drawn differently", "why": ""}
+            elif not b["in_wall"] and any(polys[bi].distance(Point(e["at"])) <= max(b["size_in"]) * (b["ppi"] or 1.0) / 2.0
+                                          for e in fl["skipped"]):
+                e = min(fl["skipped"], key=lambda e: polys[bi].distance(Point(e["at"])))
+                x, y = b["centre"]
+                sent = (f"{e['sheet'] or sh} has an outline here its reader could not measure ({e['why']}); the architect "
+                        f"draws a {size_words(b['size_in'])} column at ({x:.0f}, {y:.0f}) on the sheet. " + ENGINEER)
+                fl["at_skipped"].append({"row": r, "sentence": sent})
+                verdicts[id(r)] = {"role": "at a skipped outline", "why": sent}
             elif not b["in_wall"] and ((b["stands"] == STANDS_FREE and bi not in touches) or b["printed"]):
                 x, y = b["centre"]
                 sent = (f"the architect draws a {size_words(b['size_in'])} column at ({x:.0f}, {y:.0f}) on the sheet that "
@@ -418,7 +501,12 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
         standing = [b for b in bodies if not b["in_wall"]]
         k_diff = sum(1 for s in cols if s["match"] is None and s.get("near") is not None)
         k_only = len(fl["architect_only"])
-        if crowded:
+        k_skip = len(fl["skipped"]) + len(fl["skipped_unplaced"])
+        if k_skip:
+            whys = sorted({str(e.get("why") or e.get("what") or "") for e in fl["skipped"] + fl["skipped_unplaced"]})
+            fl["reason"] = (f"the structural read skipped {_n(k_skip, 'outline')} it could not measure ({'; '.join(whys)}): "
+                            f"structural columns may be missing from the read")
+        elif crowded:
             i, j = crowded[0]
             fl["reason"] = (f"two columns of the structural plan stand closer together than they can be told apart (at "
                             f"({cols[i]['centre'][0]:.0f}, {cols[i]['centre'][1]:.0f}) and ({cols[j]['centre'][0]:.0f}, "
@@ -440,6 +528,8 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
             said += f", {nothing} not drawn by the architect"
         if k_only:
             said += f", {k_only} drawn by the architect only"
+        if k_skip:
+            said += f", {_n(k_skip, 'outline')} the structural reader could not measure"
         if fl["reason"]:
             fl["sentence"] = f"{said}: {fl['reason']}: check"
             continue
