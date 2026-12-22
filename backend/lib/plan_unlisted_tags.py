@@ -84,6 +84,39 @@ def prove_page(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
     # table row or a grid bubble) is a tag, as for every other mark: it needs no door geometry. Its size is the label
     # printed nearest it. Only the places with NO symbol (an outline half hidden) go to the covered-tag proof, whose
     # door check is strict (the door reader must read the door).
+    # A WORD OF THE TEXT LAYER that is exactly the mark counts as a tag with NO outline read (ruling 2026-12-21; the
+    # outline is supporting evidence only) when: it stands on its own (not in a line of ordinary words), it is in no
+    # table row, no table or grid symbol stands on it, the size label printed nearest it is near and unambiguous, and no
+    # other tag (any mark, read symbol or printed word) takes the same label. No door geometry is needed.
+    plain = {m: [(round(x, 1), round(y, 1)) for x, y in ws]
+             for m, ws in pts.printed_places(page, list(marks), tables=False).items()}
+    tag_at = [((s["box"][0] + s["box"][2]) / 2, (s["box"][1] + s["box"][3]) / 2) for s in symbols
+              if not s.get("table") and not s.get("grid") and (s.get("text") in sizes or s.get("text") in marks)]
+    tag_at += [(x, y) for ws in want.values() for x, y in ws]
+
+    def nearest_label(x, y):
+        ds = sorted((math.hypot(lx - x, ly - y), i) for i, (lx, ly, _w, _h) in enumerate(labels))
+        return ds[0][1] if ds and ds[0][0] <= NEAR_IN * ppi else None
+
+    def word_tag(m, x, y):
+        if (round(x, 1), round(y, 1)) not in plain.get(m, []):
+            return None
+        own = pcov._words_at(boxes, m, x, y)
+        if not own or pcov._in_a_note(boxes, own, x, y):
+            return None
+        if any(s.get("text") == m and (s.get("table") or s.get("grid"))
+               and s["box"][0] - 3 <= x <= s["box"][2] + 3 and s["box"][1] - 3 <= y <= s["box"][3] + 3 for s in symbols):
+            return None
+        sz = label_size(x, y)
+        li = nearest_label(x, y)
+        if sz is None or li is None:
+            return None
+        claims = {(round(tx, 1), round(ty, 1)) for tx, ty in tag_at if nearest_label(tx, ty) == li}
+        if len({c for c in claims if math.hypot(c[0] - x, c[1] - y) > 6.0}) > 0:
+            return None                         # another tag takes the same label
+        return {"text": m, "x": float(x), "y": float(y), "printed_size": list(sz),
+                "box": (min(w[1] for w in own), min(w[2] for w in own), max(w[3] for w in own), max(w[4] for w in own))}
+
     read_syms, rest = [], {}
     for m, ws in want.items():
         for x, y in ws:
@@ -92,6 +125,10 @@ def prove_page(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
             sz_ = label_size(x, y) if hit is not None else None
             if hit is not None and sz_ is not None:
                 read_syms.append({"text": m, "x": float(x), "y": float(y), "box": tuple(hit["box"]), "printed_size": list(sz_)})
+                continue
+            word = None if hit is not None else word_tag(m, x, y)
+            if word is not None:
+                read_syms.append(word)
             else:
                 rest.setdefault(m, []).append((x, y))
     res = pcov.prove(page, list(symbols), rest, dict(sizes), boxes=boxes, ppi=ppi, cover_of=cover_of, size_of=size_of) \

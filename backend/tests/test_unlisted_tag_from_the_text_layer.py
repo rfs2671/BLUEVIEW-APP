@@ -58,10 +58,50 @@ class TextLayerTagCounts(unittest.TestCase):
             self.assertIsNotNone(r["why"], (kw, r))
             self.assertEqual(r["proven"], 0)
 
-    def test_a_covered_place_beside_two_parallel_lines_and_a_size_label_stays_unproven(self):
-        page, _ws = T.scene(visible=False, walls=False)           # the outline is half hidden, the "door" is on no wall
+
+def _prove_words(places, boxes, table_places=(), page=None):
+    """prove_page on a page with NO outline and NO door at all: only the text layer speaks."""
+    def printed(_page, marks, tables=False):
+        return {"S18": [p for p in places if tables or p not in table_places]}
+    with mock.patch.object(pts, "printed_places", side_effect=printed), \
+            mock.patch.object(U.pcov, "page_ppi", return_value=T.PPI):
+        return U.prove_page(page or T.Page([]), [], ["S18"], {"S36": (36.0, 84.0)}, boxes=boxes, cover_of=None)["S18"]
+
+
+class TextLayerWordCounts(unittest.TestCase):
+    """Roy 2026-12-21: a text-layer word that is exactly the mark counts as a tag when it stands on its own, its own size
+    label is near, it is in no table, and no other tag claims that label. The outline is supporting evidence only."""
+
+    def test_a_word_with_its_label_and_no_outline_counts(self):
+        r = _prove_words([PLACE], _words())
+        self.assertIsNone(r["why"], r)
+        self.assertEqual((r["proven"], r["size"]), (1, (18.0, 84.0)))
+
+    def test_see_s18_inside_a_note_does_not_count(self):
+        ws = _words() + [("SEE", PLACE[0] - 3, PLACE[1] + 8, PLACE[0] + 3, PLACE[1] + 20, "btt")]
+        r = _prove_words([PLACE], ws)
+        self.assertIsNotNone(r["why"], r)
+
+    def test_a_word_with_no_size_label_does_not_count(self):
+        r = _prove_words([PLACE], [w for w in _words() if w[0] in ("S", "18") and w[5] == "btt"])
+        self.assertIsNotNone(r["why"], r)
+
+    def test_a_word_inside_a_table_does_not_count(self):
+        r = _prove_words([PLACE], _words(), table_places=[PLACE])
+        self.assertIsNotNone(r["why"], r)
+
+    def test_a_place_the_word_rule_refuses_still_meets_the_strict_door_check(self):
+        """A table-row place with only two parallel lines and a size label beside it: no word tag, no door the reader reads."""
+        page, _ws = T.scene(visible=False, walls=False)
         with mock.patch.object(U.pcov, "reference_size", return_value=(19.0, 8.0)):
-            r = _prove(page, [])
+            r = _prove_words([PLACE], _words(), table_places=[PLACE], page=page)
+        self.assertIsNotNone(r["why"], r)
+        self.assertEqual(r["proven"], 0)
+
+    def test_two_tags_fighting_over_one_label_do_not_count(self):
+        q = (PLACE[0] + 10, PLACE[1] + 30)
+        ws = _words() + [("S", q[0] - 3, q[1] + 1, q[0] + 3, q[1] + 6, "btt"), ("18", q[0] - 3, q[1] - 8, q[0] + 3, q[1], "btt")]
+        r = _prove_words([PLACE, q], ws)
         self.assertIsNotNone(r["why"], r)
         self.assertEqual(r["proven"], 0)
 
