@@ -990,3 +990,26 @@ class CodexEighthRound(unittest.TestCase):
         self.assertEqual(X.crop_key("p", "i", crop), X.crop_key("p", "i", same))
         self.assertNotEqual(X.crop_key("p", "i", crop), X.crop_key("p", "i", moved))
         self.assertNotEqual(X.crop_key("p", "i", crop), X.crop_key("p", "j", crop))
+
+
+class CodexJoinedColumn(unittest.TestCase):
+    """A column the architect draws joined into a wall is never reported as "within the size limit" or as a size difference."""
+
+    def test_the_joined_note_says_nothing_was_compared_and_two_notes_do_not_share_an_id(self):
+        from lib import plan_clash_concrete as X
+        joined = {"sentence": "3rd floor, by KITCHENETTE (22 SF): a 12x24 column that the architect draws joined into a wall strip: its size cannot "
+                              "be told from the wall, so it is not compared. Check on site if its size matters.",
+                  "floors": ["FLOOR_3"], "picture": None, "detail": []}
+        small = dict(joined, sentence="1st floor: 12x24 against 11x24. The two plans differ: ask the engineer and the architect.")
+        v = X.plan_difference_views({"applicable": True, "items": [], "minor": [joined, small]}, "filed", None)
+        self.assertEqual(len(v), 2)
+        self.assertEqual(len({x["id"] for x in v}), 2)
+        self.assertEqual(v[0]["title"], "Column the architect draws joined into a wall: size not compared")
+        self.assertEqual(v[1]["title"], "Column drawn a little differently on the two plans")
+        import datetime as dt
+        rows = [{"record_type": "clash_summary", "status": "ready", "emit_version": C.EMIT_VERSION, "computed_at": dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)}] + \
+               [dict(x, record_type="clash_plan_difference") for x in v]
+        out = C.route_payload(rows)
+        lines = {l["id"]: l["note"] for l in out["inconsistencies"]}
+        self.assertEqual(sum("no size was compared" in n for n in lines.values()), 1)
+        self.assertEqual(sum("within the drawings' own size limit" in n for n in lines.values()), 1)

@@ -1959,6 +1959,8 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
                 title = "Column drawn in another place or turned"
             elif "not_drawn" in it["differences"]:
                 title = "Column the architect does not draw"
+            elif it["differences"] == ["joined"]:
+                title = "Column the architect draws joined into a wall: size not compared"
             else:
                 title = "Column drawn a different size"
             story = (sents[:2] if len(sents) >= 2 else sents + [_ASK_BOTH])[:2]
@@ -2011,11 +2013,13 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
                                   "title": title, "place": place, "story": story[:2], "detail": detail, "per_floor": [], "less_certain_floors": [],
                                   "floors": fl, "floors_text": ft, "crop": _crop_of_picture(pic), "sheets": [it["sheets"]["architectural"]],
                                   "label": None, "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": "structure against architect"}))
-    for m in out.get("minor") or []:
+    for n_, m in enumerate(out.get("minor") or []):
         ft = V._floors_text(m["floors"])
         sent = m["sentence"].split(": ", 1)[-1].replace(" " + _ASK_BOTH, "")
-        views.append(_plain_json({"id": f"plandiff-{track}-minor", "level": None, "track": track, "status": "plan_note", "kind": V.KIND,
-                                  "title": "Column drawn a little differently on the two plans", "a": "Column drawn a little differently",
+        joined = "not compared" in m["sentence"]
+        ttl = "Column the architect draws joined into a wall: size not compared" if joined else "Column drawn a little differently on the two plans"
+        views.append(_plain_json({"id": f"plandiff-{track}-minor" + (f"-{n_ + 1}" if n_ else ""), "level": None, "track": track, "status": "plan_note", "kind": V.KIND,
+                                  "title": ttl, "a": ttl, "joined": joined,
                                   "place": f"Column. {ft[:1].upper() + ft[1:]}.", "where": f"Column. {ft}", "b": "",
                                   "story": [sent[:1].upper() + sent[1:], _ASK_BOTH],
                                   "detail": ([{"label": "Plans", "value": "; ".join(m.get("detail", [])[:8])}] if m.get("detail") else []) +

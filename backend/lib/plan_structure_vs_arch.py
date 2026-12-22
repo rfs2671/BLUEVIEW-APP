@@ -671,8 +671,11 @@ def compare_member(member: dict, bodies: Sequence[dict], lim: dict, ppi: float) 
             if dc > lim["shift_in"] + max(abs(ds), abs(dl)) / 2.0:
                 diffs.append("shifted")
     elif float(ex.sum()) * unit > max(band, 0.08 * s_area):
-        diffs.append("larger")                            # drawn joined into a wall strip: coverage only
+        # drawn joined into a wall strip: the architect's column cannot be told from the wall it touches, so NO size is measured and none
+        # is claimed (coverage alone cannot say "bigger": the same drawing covers 86 percent whether the column is bigger or the strip ends short)
+        diffs.append("joined")
         out["arch_joined"] = True
+        out["uncovered_pct"] = round(100.0 * float(ex.sum()) * unit / max(s_area, 1e-9))
     out["differences"] = diffs or ["same"]
     if float(ex.sum()) * unit > band or "gap" in diffs:
         out["_excess_mask"] = (X, Y, ex)
@@ -1091,7 +1094,7 @@ def _reach_text(h: dict) -> str:
     return "It reaches a parking stall line"
 
 
-_PRIMARY = ["not_drawn", "turned", "different_size", "larger", "smaller", "shifted"]
+_PRIMARY = ["not_drawn", "turned", "different_size", "larger", "smaller", "shifted", "joined"]
 
 
 def _primary(diffs: Sequence[str]) -> str:
@@ -1131,6 +1134,11 @@ def _col_first(it: dict) -> str:
     s_, a_ = it["struct_in"], it["arch_in"]
     if "not_drawn" in d:
         return f"{where}: the structural plan draws a {_fmt(s_)} column; the architect draws no concrete there. {ASK}"
+    if d == ["joined"]:
+        door_ = next((h for h in it["hits"] if h["what"] in ("exit door", "door", "opening", "window")), None)
+        nm_ = "" if not door_ else " near the " + (door_["what"] if door_["label"] in (None, door_["what"]) else f"{door_['what']} {door_['label']}")
+        return (f"{where}: a {_fmt(s_)} column{nm_} that the architect draws joined into a wall strip: its size cannot be told from the wall, "
+                f"so it is not compared. Check on site if its size matters.")
     if "turned" in d:
         return (f"{where}: drawn {_fmt(s_)}, turned a quarter turn, and about {_inches(it['shift_in'] or 0)} inches away from where "
                 f"the architect draws it ({_fmt(a_)}). {ASK}")
@@ -1543,7 +1551,7 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
         s_, a_ = i["struct_in"], i["arch_in"]
         g = max(abs(s_[0] - a_[0]), abs(s_[1] - a_[1])) if s_ and a_ else 99.0
         return max(g, i.get("shift_in") or 0.0)
-    minor = [i for i in items if i["element"] == "column" and size_gap(i) < MINOR_IN
+    minor = [i for i in items if i["element"] == "column" and (size_gap(i) < MINOR_IN or i["differences"] == ["joined"])
              and not any(h["what"] in ("exit door", "door", "opening", "window", "parking stall", "parking stall line") for h in i["hits"])]
     items = [i for i in items if i not in minor]
     out["minor"] = [{"sentence": _col_first(i), "floors": i["floors"], "picture": i["pictures"][0], "detail": _col_detail(i)} for i in minor]
@@ -1600,6 +1608,7 @@ def summarize(members: Sequence[dict], not_on_framing: Sequence[dict] = (), mino
     word = {"larger": "larger on the structural plan", "smaller": "smaller on the structural plan",
             "turned": "turned (the long side runs the other way)", "shifted": "shifted",
             "different_size": "a different size on the two plans", "not_drawn": "not drawn by the architect",
+            "joined": "drawn by the architect joined into a wall strip (size not compared)",
             "core": "differ from the architect's concrete"}
     out = []
     for (lv, el, d), n in sorted(cnt.items(), key=lambda kv: (_lv_key(kv[0][0]), kv[0][1], kv[0][2])):
@@ -1615,7 +1624,8 @@ def summarize(members: Sequence[dict], not_on_framing: Sequence[dict] = (), mino
                        f"{_floor_name(lv)} plan and {'is' if n == 1 else 'are'} not on the framing plan as columns or shear walls; "
                        f"this is not counted as a disagreement.")
     for m in minor:
-        out.append("Behind the detail, under 4 inches and away from doors, wall openings and parking: " + m["sentence"])
+        out.append(("Behind the detail, not compared: " if "not compared" in m["sentence"] else
+                    "Behind the detail, under 4 inches and away from doors, wall openings and parking: ") + m["sentence"])
     return out
 
 

@@ -685,3 +685,31 @@ def test_two_sheets_on_one_page_at_different_scales_are_read_at_their_own_scale(
     d, w = legend()
     V.check({"rows": rows, "summary": {"pairs": []}}, lambda ref: Page(d, w))
     assert sorted(seen) == [1.0, 2.0]
+
+
+def _joined_page():
+    """The architect draws the column joined into an L-shaped wall strip that covers all of it but its last 3.5 in: no body of its own."""
+    d, w = legend()
+    x0, y0 = 400.0, 600.0
+    pts = [(x0, y0 - 30 * PPI), (x0 + 60 * PPI, y0 - 30 * PPI), (x0 + 60 * PPI, y0 - 18 * PPI), (x0 + 12 * PPI, y0 - 18 * PPI),
+           (x0 + 12 * PPI, y0 + 20.5 * PPI), (x0, y0 + 20.5 * PPI)]
+    return Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(1, 4)] + [poly_shape(pts, CONC)], w)
+
+
+def test_a_column_the_architect_draws_joined_into_a_wall_strip_gets_no_size_claim():
+    """The architect's column cannot be told from the wall it touches, so no size is measured: it is not "larger", it is a note."""
+    out = run(four(), _joined_page())
+    assert [i for i in out["items"] if i["element"] == "column"] == []
+    assert [m for m in out["members"] if "larger" in m["differences"]] == []
+    note = [m for m in out["minor"]]
+    assert len(note) == 1 and "joined into a wall strip" in note[0]["sentence"] and "not compared" in note[0]["sentence"]
+    assert any(s_.startswith("Behind the detail, not compared: ") and "joined into a wall strip" in s_ for s_ in out["summary"])
+
+
+def test_a_joined_column_that_reaches_a_door_stays_an_item_that_makes_no_size_claim(monkeypatch):
+    monkeypatch.setattr(V, "hits_of", lambda c, a, p: [{"what": "door", "label": "D1", "width_in": 36.0, "clear_opening_overlap_in": 5.0,
+                                                       "frame_overlap_sqin": 1.0, "swing_overlap_sqin": 1.0, "polygon": None}])
+    out = run(four(), _joined_page())
+    it = [i for i in out["items"] if i["element"] == "column"]
+    assert len(it) == 1 and "joined into a wall strip" in it[0]["sentence"] and "not compared" in it[0]["sentence"]
+    assert "larger" not in it[0]["differences"]

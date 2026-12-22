@@ -1831,7 +1831,9 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
             "items": items,
             "inconsistencies": _inconsistency_lines(inc) + [
                 {"id": n_["id"], "level": None, "track": n_.get("track"), "where": n_["place"],
-                 "note": f"{n_['title']}: " + " ".join(n_["story"][:1]) + " This is within the drawings' own size limit, so it is counted here and not listed above."}
+                 "note": f"{n_['title']}: " + " ".join(n_["story"][:1]) + (" This is counted here and not listed above: the architect's column cannot be separated from the wall, so no size was compared."
+                                                                      if n_.get("joined") else
+                                                                      " This is within the drawings' own size limit, so it is counted here and not listed above.")}
                 for n_ in notes_],
             "not_checked": out_nc,
             **({**_coverage_parts(cov),
