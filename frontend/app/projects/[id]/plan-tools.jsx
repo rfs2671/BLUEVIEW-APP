@@ -33,7 +33,7 @@ import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
-  runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
+  coverageFor, limitsFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
@@ -422,6 +422,8 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
   const groups = pageGroups(groupByFloor(mine), shown);
   const disagree = filterClash(clash.inconsistencies, { track: set });
   const sens = clash.summary && clash.summary.sensitivity ? marginLine(clash.summary.sensitivity) : '';
+  const cov = coverageFor(clash, set);
+  const limits = limitsFor(clash, set);
   return (
     <View style={styles.panelBody}>
       {clash.summary && clash.summary.headline ? (
@@ -462,17 +464,17 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
           ))}
         </Collapsible>
       ) : null}
-      {clash.coverage && clash.coverage.length ? (
-        <Collapsible title={`What was checked on each floor (${clash.coverage.length})`} colors={colors}>
-          {clash.coverageCommon && clash.coverageCommon.length ? (
+      {cov.coverage.length ? (
+        <Collapsible title={`What was checked on each floor (${cov.coverage.length})`} colors={colors}>
+          {cov.common.length ? (
             <View style={styles.gap2}>
               <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>On every floor</Text>
-              {clash.coverageCommon.map((t, k) => (
+              {cov.common.map((t, k) => (
                 <Text key={`m${k}`} style={[styles.small, { color: colors.text.secondary }]}>{`Not checked: ${plain(t)}`}</Text>
               ))}
             </View>
           ) : null}
-          {clash.coverage.map((c) => (
+          {cov.coverage.map((c) => (
             <View key={c.id} style={styles.gap2}>
               <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>
                 {`${levelLabel(c.level)}${c.typical.length > 1 ? ` (same plan for floors ${c.typical.join(', ')})` : ''}`}
@@ -487,10 +489,10 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
           ))}
         </Collapsible>
       ) : null}
-      {clash.notChecked.length || sens ? (
-        <Collapsible title={clash.notChecked.length ? `What we could not check (${clash.notChecked.length})` : 'How sure is this?'}
+      {limits.length || sens ? (
+        <Collapsible title={limits.length ? `What we could not check (${limits.length})` : 'How sure is this?'}
                      colors={colors}>
-          <ReasonRows rows={clash.notChecked} colors={colors} />
+          <ReasonRows rows={limits} colors={colors} />
           {sens ? <Text style={[styles.small, { color: colors.text.primary }]}>{sens}</Text> : null}
         </Collapsible>
       ) : null}

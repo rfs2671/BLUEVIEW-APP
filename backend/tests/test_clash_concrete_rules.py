@@ -691,3 +691,58 @@ class CodexSecondRound(unittest.TestCase):
         i = src.index("async def get_plan_clash_crop")
         body = src[i:i + 4000]
         self.assertIn("_X.render_crop(", body)
+
+
+class CodexThirdRound(unittest.TestCase):
+    """A sleeve sheet (or concrete) on a plan that also has steel must not take that plan's pipes away from the steel check."""
+
+    def _steel(self):
+        from tests import test_clash_pairs_runs_sensitivity as P
+        return P, P.srows(s_max=0.5), P.plumbing(), P.pages()
+
+    def _extra_sleeve(self, P, rows):
+        tr = rows[0]["track"]
+        sl = sleeve(1500.0, 700.0, 4, a=dict(P.T.A_REF, page_id="a103", sheet_title="FOURTH FLOOR PLAN", sheet_number="A-103.00"))
+        sl["track"] = tr
+        return sl
+
+    def test_steel_flags_survive_a_sleeve_sheet_on_the_same_plan(self):
+        P, srows_, plumb, pages_ = self._steel()
+        before = C.check_gated(srows_, plumb, pages_)
+        steel_before = [f for f in before["flags"] + before["within_tolerance"] if not f.get("concrete")]
+        self.assertTrue(steel_before, "the steel fixture must make a steel item")
+        after = C.check_gated(srows_, plumb, pages_, sleeves=[self._extra_sleeve(P, srows_)], scales={"a103": 1.125})
+        steel_after = [f for f in after["flags"] + after["within_tolerance"] if not f.get("concrete")]
+        self.assertEqual(sorted(f["flag_id"] for f in steel_after), sorted(f["flag_id"] for f in steel_before))
+
+    def test_steel_flags_survive_concrete_members_on_the_same_plan(self):
+        P, srows_, plumb, pages_ = self._steel()
+        before = C.check_gated(srows_, plumb, pages_)
+        steel_before = [f for f in before["flags"] + before["within_tolerance"] if not f.get("concrete")]
+        col = struct("column", box(2000, 2000, 20, 20), a=dict(P.T.A_REF, page_id="a103", sheet_title="FOURTH FLOOR PLAN", sheet_number="A-103.00"))
+        col["track"] = srows_[0]["track"]
+        after = C.check_gated(srows_ + [col], plumb, pages_, scales={"a103": 1.125})
+        steel_after = [f for f in after["flags"] + after["within_tolerance"] if not f.get("concrete")]
+        self.assertEqual(sorted(f["flag_id"] for f in steel_after), sorted(f["flag_id"] for f in steel_before))
+
+    def _cov(self, track, floor, nc, checked=("1 columns",)):
+        return {"record_type": "clash_coverage", "emit_version": C.EMIT_VERSION, "track": track, "level": f"FLOOR_{floor}", "floor": floor, "typical_floors": [],
+                "a_sheet": {"sheet_number": f"A-10{floor}"}, "checked": list(checked), "not_checked": list(nc), "counts": {}}
+
+    def _payload(self, cov):
+        import datetime as dt
+        rows = [{"record_type": "clash_summary", "status": "ready", "emit_version": C.EMIT_VERSION, "computed_at": dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)}] + cov
+        return C.route_payload(rows)
+
+    def test_floor_coverage_carries_its_track_and_the_common_lines_are_per_track(self):
+        out = self._payload([self._cov("filed", "2", ["rebar", "heights"]), self._cov("filed", "3", ["rebar"]),
+                             self._cov("post_co", "2", ["heights"]), self._cov("post_co", "3", ["heights", "ducts"])])
+        self.assertEqual(sorted((c["track"], c["floor"]) for c in out["coverage"]), [("filed", "2"), ("filed", "3"), ("post_co", "2"), ("post_co", "3")])
+        self.assertEqual(out["coverage_common_by_track"], {"filed": ["rebar"], "post_co": ["heights"]})
+        f2 = next(c for c in out["coverage"] if c["track"] == "filed" and c["floor"] == "2")
+        self.assertEqual(f2["not_checked"], ["heights"])          # only the lines that are not common to ITS track's floors
+
+    def test_one_track_looks_as_before(self):
+        out = self._payload([self._cov("filed", "2", ["rebar", "heights"]), self._cov("filed", "3", ["rebar"])])
+        self.assertEqual(out["coverage_common"], ["rebar"])
+        self.assertNotIn("coverage_common_by_track", out)

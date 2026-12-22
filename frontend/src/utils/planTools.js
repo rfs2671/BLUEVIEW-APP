@@ -132,7 +132,7 @@ function cleanLevels(l) {
 function cleanReasons(list) {
   return (Array.isArray(list) ? list : [])
     .filter((r) => r && (r.what || r.why))
-    .map((r) => ({ what: String(r.what || ''), why: String(r.why || '') }));
+    .map((r) => ({ what: String(r.what || ''), why: String(r.why || ''), ...(typeof r.track === 'string' && r.track ? { track: r.track } : {}) }));
 }
 
 // ── reading a server answer ──────────────────────────────────────────────────
@@ -216,9 +216,11 @@ export function normalizeClash(body) {
         where: String(i.where || ''), note: String(i.note || '') })),
     notChecked: cleanReasons(b.not_checked),
     coverageCommon: (Array.isArray(b.coverage_common) ? b.coverage_common : []).map(String),
+    coverageCommonByTrack: b.coverage_common_by_track && typeof b.coverage_common_by_track === 'object'
+      ? Object.fromEntries(Object.entries(b.coverage_common_by_track).map(([t, l]) => [t, (Array.isArray(l) ? l : []).map(String)])) : null,
     coverage: (Array.isArray(b.coverage) ? b.coverage : [])
       .filter((c) => c && typeof c === 'object')
-      .map((c, n) => ({ id: `cov-${n}`, level: c.level == null || c.level === '' ? null : String(c.level),
+      .map((c, n) => ({ id: `cov-${n}`, track: typeof c.track === 'string' && c.track ? c.track : null, level: c.level == null || c.level === '' ? null : String(c.level),
         where: String(c.where || ''), typical: Array.isArray(c.typical_floors) ? c.typical_floors.map(String) : [],
         checked: (Array.isArray(c.checked) ? c.checked : []).map(String),
         notChecked: (Array.isArray(c.not_checked) ? c.not_checked : []).map(String) })),
@@ -537,6 +539,21 @@ export function clashTracks(items) {
  * The items for one drawing set and (optionally) one level. A set is always
  * chosen: the two sets are never listed together.
  */
+/** The floor coverage and its common lines for ONE set (a floor of the other set is never shown as this set's). A list whose rows carry
+ *  no track (an older list, or one track) is shown whole. */
+export function coverageFor(clash, set) {
+  const cov = (clash && clash.coverage) || [];
+  const mine = cov.filter((c) => !c.track || !set || c.track === set);
+  const by = clash && clash.coverageCommonByTrack;
+  const common = by && set && Array.isArray(by[set]) ? by[set] : ((clash && clash.coverageCommon) || []);
+  return { coverage: mine, common };
+}
+
+/** What could not be checked for ONE set: that set's own entries plus those that name no set (the standing limits). */
+export function limitsFor(clash, set) {
+  return ((clash && clash.notChecked) || []).filter((r) => !r.track || !set || r.track === set);
+}
+
 export function filterClash(items, { track, level } = {}) {
   return (items || []).filter((i) => (!track || i.track === track)
     && (!level || i.level === level));

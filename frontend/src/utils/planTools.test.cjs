@@ -611,6 +611,20 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
     'plan differences: a section of their own after check on site');
   ok(M.problemsCard({ load: 'ok', clash: pl4, set: null, now: new Date(), finished: true }).badge === '1 for an engineer, 1 to check on site, 1 where the plans differ',
     'plan differences: counted on the card');
+  // coverage belongs to a set: the chosen set shows only its own floors, its own common lines and its own limits
+  const two = M.normalizeClash({ status: 'ready', summary: {}, items: [],
+    coverage: [{ track: 'filed', level: 'FLOOR_2', where: 'A-102 (filed)', checked: ['1 columns'], not_checked: ['heights'] },
+               { track: 'post_co', level: 'FLOOR_2', where: 'A-102 (post_co)', checked: ['3 columns'], not_checked: [] }],
+    coverage_common: [], coverage_common_by_track: { filed: ['rebar'], post_co: ['ducts'] },
+    not_checked: [{ what: 'sleeve sheet', why: 'not read', track: 'filed' }, { what: 'the roof', why: 'standing' }] });
+  const cf = M.coverageFor(two, 'filed');
+  const cp = M.coverageFor(two, 'post_co');
+  ok(two.coverage[0].track === 'filed' && cf.coverage.length === 1 && cf.coverage[0].checked[0] === '1 columns'
+     && cp.coverage.length === 1 && cp.coverage[0].checked[0] === '3 columns', 'coverage: each set shows only its own floors');
+  ok(cf.common[0] === 'rebar' && cp.common[0] === 'ducts' && cf.common.length === 1, 'coverage: the common lines are the chosen set\'s own');
+  ok(M.limitsFor(two, 'post_co').length === 1 && M.limitsFor(two, 'filed').length === 2, 'limits: a set\'s own plus the standing ones');
+  const one = M.normalizeClash({ status: 'ready', summary: {}, items: [], coverage: [{ level: 'FLOOR_2', checked: ['x'], not_checked: [] }], coverage_common: ['rebar'] });
+  ok(M.coverageFor(one, 'filed').coverage.length === 1 && M.coverageFor(one, 'filed').common[0] === 'rebar', 'coverage: a list with no track looks as before');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

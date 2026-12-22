@@ -1484,7 +1484,10 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     conc_keys = ({X._a_key(r) for r in conc} | {X._a_key(r) for r in sleeves} | {X._a_key(r) for r in redraw})
     plumb_conc = [r for r in plumbing if r.get("record_type") in ("pipe_segments", "stack")
                   and (r.get("track"), _a_page_id(r)) in conc_keys]
-    plumb_steel = [r for r in plumbing if not any(r is c for c in plumb_conc)]
+    # a pipe on a plan that ALSO has steel structure is checked against both: the plumbing inputs are not either/or, or adding a sleeve sheet
+    # (or one concrete member) would silently drop the steel clashes that plan used to report
+    steel_keys = {X._a_key(r) for r in steel}
+    plumb_steel = [r for r in plumbing if not any(r is c for c in plumb_conc) or (r.get("track"), _a_page_id(r)) in steel_keys]
     res = _check_gated_steel(steel, plumb_steel, pages, tol_in=tol_in)
     cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw, facts=facts)
     nc = list(res["not_checked"]) + list(cx["not_checked"])
@@ -1638,6 +1641,25 @@ def _when(v: Any) -> Optional[datetime]:
         return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
         return None
+
+
+def _coverage_parts(cov: Sequence[dict]) -> Dict[str, Any]:
+    """The per-floor coverage for the screen, each floor with ITS track, and the lines every floor shares said once PER TRACK (the screen shows
+    one set at a time, so a "checked" line of one set is never read as the other's). One track: `coverage_common` exactly as before."""
+    tracks = sorted({str(r.get("track")) for r in cov})
+    common = {t: _common_not_checked([r for r in cov if str(r.get("track")) == t]) for t in tracks}
+    out: Dict[str, Any] = {"coverage": [
+        {"track": r.get("track"), "level": r.get("level"), "floor": r.get("floor"), "typical_floors": r.get("typical_floors") or [],
+         "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} ({r.get('track')})",
+         "checked": r.get("checked") or [], "not_checked": [x for x in (r.get("not_checked") or []) if x not in common[str(r.get("track"))]],
+         "counts": r.get("counts") or {}}
+        for r in sorted(cov, key=lambda r: (str(r.get('track')), _level_rank(dict(r, concrete=True)), str(r.get('a_sheet'))))]}
+    if len(tracks) > 1:
+        out["coverage_common"] = []
+        out["coverage_common_by_track"] = common
+    else:
+        out["coverage_common"] = common[tracks[0]] if tracks else []
+    return out
 
 
 def _common_not_checked(cov: Sequence[dict]) -> List[str]:
@@ -1807,11 +1829,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
                  "note": f"{n_['title']}: " + " ".join(n_["story"][:1]) + " This is within the drawings' own size limit, so it is counted here and not listed above."}
                 for n_ in notes_],
             "not_checked": out_nc,
-            **({"coverage_common": _common_not_checked(cov), "coverage": [{"level": r.get("level"), "floor": r.get("floor"), "typical_floors": r.get("typical_floors") or [],
-                              "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} ({r.get('track')})",
-                              "checked": r.get("checked") or [], "not_checked": [x for x in (r.get("not_checked") or []) if x not in _common_not_checked(cov)],
-                              "counts": r.get("counts") or {}}
-                             for r in sorted(cov, key=lambda r: (str(r.get('track')), _level_rank(dict(r, concrete=True)), str(r.get('a_sheet'))))],
+            **({**_coverage_parts(cov),
                 "sleeve_sheets": [{"floor": r.get("floor"), "status": r.get("status"), "reason": r.get("reason"),
                                    "sleeves": r.get("sleeve_count"), "by_system": r.get("by_system"),
                                    "sheet": (r.get("sheet") or {}).get("sheet_title"),
