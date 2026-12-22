@@ -472,6 +472,18 @@ def _strict(toks: Sequence[tuple], nfloors: int = 0) -> Optional[str]:
     return None
 
 
+_NUM = r"(?:0?\d{1,2}|[IVX]{1,4}\b|\d{1,2}(?:ST|ND|RD|TH)\b|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH)"
+_FLOOR_FAM = re.compile(r"\b(?:FLOORS?|FLRS?|FL)\.?\s*-?\s*" + _NUM + r"|\b" + _NUM + r"\s+(?:FLOORS?|FLRS?|FL)\b")
+_LEVEL_FAM = re.compile(r"\b(?:LEVELS?|LVLS?)\.?\s*-?\s*" + _NUM + r"|\b" + _NUM + r"\s+(?:LEVELS?|LVLS?)\b|\bL-?0?\d{1,2}\b")
+
+
+def _naming_systems(title: Any) -> int:
+    """How many naming systems the title numbers its floors in: FLOOR family (FLOOR n, FL n, FLR n, 2ND FLOOR) and LEVEL family
+    (LEVEL n, LVL n, L n, 2ND LEVEL). On many buildings LEVEL n is FLOOR n-1, so a range, a list or a pair that mixes them cannot be read."""
+    t = re.sub(r"\s+", " ", str(title or "").upper()).strip()
+    return (1 if _FLOOR_FAM.search(t) else 0) + (1 if _LEVEL_FAM.search(t) else 0)
+
+
 def parse(title: Any) -> Dict[str, Any]:
     toks = _tokens(title)
     floors: set = set()
@@ -702,6 +714,8 @@ def parse(title: Any) -> Dict[str, Any]:
                 break
     if "MECHANICAL ROOF" in other and (floors or levels or roof or bulk):
         unparsed.append("a mechanical roof beside another level")
+    if (floors or levels or roof or bulk) and not unparsed and _naming_systems(title) > 1:
+        unparsed.append("floors and levels named in two systems (FLOOR n and LEVEL n are offset by one on many buildings)")
     if (floors or levels or roof or bulk) and not unparsed:
         why = _strict(toks, len(floors))
         if why:
