@@ -88721,7 +88721,8 @@ async def _deck_build(pid: str):
     page_ids = await _current_record_page_ids(pid, retrieval=True)
     rows: List[dict] = []
     if page_ids:
-        rx = r"SLAB\s+THICKNE|UNDERSIDE\s+OF|FLOOR\s+TYPE|\bSL-?\d\b|\d\s*[\"\u201d]\s*THK"
+        # REINFORCEMENT LEGEND: the schedule that holds the structural notes box's position (the picture's zoom on the note)
+        rx = r"SLAB\s+THICKNE|UNDERSIDE\s+OF|FLOOR\s+TYPE|\bSL-?\d\b|\d\s*[\"\u201d]\s*THK|REINFORCEMENT\s+LEGEND"
         hit = await db[PLAN_RECORDS].find(
             {"project_id": pid, "page_id": {"$in": page_ids}, "quote": {"$regex": rx, "$options": "i"}},
             {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
@@ -88790,6 +88791,15 @@ def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[
     # screen keeps the question (Back changes the answer, its drawing opens). Rebuild it from the floors the answer was
     # given for; the id is a hash of the drawings' readings, so it matches only while the drawings are unchanged.
     ans = inp["answers"].get(question_id)
+    try:
+        return _deck_rebuild_answered(pid, inp, question_id, ans, dh)
+    except Exception:
+        # revised drawings can leave an old answer with nothing to rebuild from: that is "no longer open", never a 500
+        logger.exception("deck height: rebuilding an answered question failed for %s", pid)
+        return None
+
+
+def _deck_rebuild_answered(pid, inp, question_id, ans, dh):
     if ans and ans.get("group"):
         keys = set(ans.get("floor_keys") or [])
         members = [q for q in inp["built"]["questions"] if dh.floor_key(q) in keys and q.get("state") != "settled"]
@@ -88802,8 +88812,8 @@ def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[
     if ans and not ans.get("group") and ans.get("against_structural_in") is not None:
         keys = set(ans.get("floor_keys") or [])
         for q in inp["built"]["questions"]:
-            if dh.floor_key(q) not in keys:
-                continue
+            if dh.floor_key(q) not in keys or not (q.get("settled") or q.get("struct")):
+                continue                  # the drawings no longer print a structural figure for this floor: no conflict
             for o in ans.get("options") or []:
                 c = dh.conflict_question(str(pid), q, {"picked_inches": o["inches"], "picked_text": o["text"], "picked_cite": o.get("cite")})
                 if c["id"] == question_id:

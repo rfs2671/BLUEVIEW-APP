@@ -461,3 +461,29 @@ def test_a_resaved_decided_floor_keeps_its_acknowledgement_until_the_structural_
     s2 = _qs(changed)["2nd floor"]
     assert dh.resolve(s2, both)["state"] == "conflict"
     assert dh.carry_acknowledgement(s2, both) is s2                # nothing is carried onto a changed figure
+
+
+def test_every_line_of_the_disagreement_list_matches_what_resolve_did_for_each_floor_it_names():
+    """Codex 8: 'Used: ...' on a floor means resolve() applied the structural height there. Two floors with the same figures
+    but a different proof must not share a line; asserted as an identity over every floor, in either order."""
+    from lib import plan_disagree as D
+    lv = dict(LEVELS, intervals=LEVELS["intervals"] + [IV("3RD FLOOR", "4TH FLOOR", 124, "FLOOR_3", "FLOOR_4"),
+                                                       IV("4TH FLOOR", "5TH FLOOR", 124, "FLOOR_4", "FLOOR_5")])
+    arch = rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB', rt="schedule", tier="schedule_cell")
+    text8 = lambda n, pg: rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', f"S-20{n}.00", f"{n}TH FLOOR FRAMING PLAN", page=pg)
+    pic8 = lambda n, pg: dict(text8(n, pg), tier="vision_read", source="vision")
+    for rows in ([arch, text8(3, "s3"), pic8(4, "s4"), pic8(5, "s5")], [arch, pic8(3, "s3"), text8(4, "s4"), text8(5, "s5")]):
+        facts = dh.slab_facts(rows)
+        built = dh.build_questions("p", lv, facts, dh.full_height_types(LEGEND))
+        by_tok = {q["level_token"]: q for q in built["questions"]}
+        items = D.slab_findings(lv, facts)
+        named = 0
+        for it in items:
+            toks = it["subject"].rsplit(":", 1)[1].split(",")
+            for iv in lv["intervals"]:
+                if str(iv.get("to_token")) not in toks or iv.get("from_token") not in by_tok:
+                    continue
+                named += 1
+                applied = dh.resolve(by_tok[iv["from_token"]], {})["state"] == "settled"
+                assert it["sentence"].startswith("Used:") == applied, (iv["from_token"], it["sentence"][:80], applied)
+        assert named >= 3, named

@@ -359,6 +359,44 @@ class AConflictAnsweredStaysOpenableAndKeepsItsAcknowledgement(unittest.TestCase
         self.assertEqual(next(q for q in after["questions"] if q["floor"] == "2nd floor")["answer"], "yes")
 
 
+class ARebuildNeverRaises(unittest.TestCase):
+    """Codex 10: revised drawings that drop the structural note must give 409/404 for a conflict (or group) question the
+    screen still holds, never a 500."""
+
+    def test_a_conflict_whose_structural_figure_is_gone_is_refused_not_a_crash(self):
+        h = Harness()
+        c = AConflictAnsweredStaysOpenableAndKeepsItsAcknowledgement._conflict(None, h)
+        keep = next(o["id"] for o in c["options"] if o["detail"].startswith("Your earlier pick"))
+        self.assertEqual(run(h.again("admin", "POST", f"deck-height-questions/{c['id']}/answer", json={"choice": keep})).status_code, 200)
+        h.slabs = [r for r in U.SLABS if r["sheet_number"] != "S-202.00"]           # revised drawings: no structural slab note
+        h.db["plan_records"].docs.append({"_id": ObjectId(), "project_id": str(PROJ), "quote": "y", "created_at": "2026-12-19"})
+        r = run(h.send("admin", "POST", f"deck-height-questions/{c['id']}/answer", json={"choice": keep}))
+        self.assertEqual(r.status_code, 409, r.text[:200])
+        cr = AQuestionTheScreenListsAsAnsweredCanBeOpenedAndChanged._crop(self, h, c["id"])
+        self.assertEqual(cr.status_code, 404, cr.text[:200])
+
+
+class ThePictureNoteKeepsItsNotesBoxThroughTheRealRetrieval(unittest.TestCase):
+    """Codex 9: _deck_build's own queries must fetch the REINFORCEMENT LEGEND schedule of the note's page, or the slab crop
+    shows the whole sheet instead of the zoom (region None)."""
+
+    def test_the_note_has_its_zoom_region_after_the_production_queries(self):
+        db = AsyncFakeDB()
+        for r in (U.ROOF_NOTE, U.GRID):
+            db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(PROJ)))
+
+        async def pages(pid, retrieval=False):
+            return ["s205"]
+
+        async def no_levels(*a, **k):
+            return None
+        with patch.object(server, "db", db), patch.object(server, "_current_record_page_ids", pages), \
+                patch.object(server, "_level_evidence", no_levels):
+            built, _types, facts = run(server._deck_build(str(PROJ)))
+        note = next(f for f in facts if f["sheet"] == "S-205.00")
+        self.assertIsNotNone(note["region"], "the note's notes-box zoom was lost: the legend schedule was not retrieved")
+
+
 class TheListCarriesTheFindingsExtraDetail(unittest.TestCase):
     """Codex 3: slab_findings() puts the printed fire rating and a local-thickness exception in `more`; the list route
     must pass it on, or the screen's "tap to expand" shows nothing."""

@@ -776,8 +776,11 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict]) -> List[dict]:
         for x in sv:
             diff = [a for a in arch if abs(a["slab_in"] - x["slab_in"]) > 1e-6]
             if diff:
-                k = ("arch", kind, x["slab_in"], tuple(a["slab_in"] for a in diff))
-                g = groups.setdefault(k, {"tokens": [], "x": x, "diff": diff, "agree": [], "kind": kind})
+                # only floors the structural plans really settle (ONE structural figure, proven) share a "Used" line with
+                # each other: the line says what lib.plan_deck_height.resolve() does for every floor it names
+                used = len(sv) == 1 and bool(x["proof"])
+                k = ("arch", kind, x["slab_in"], tuple(a["slab_in"] for a in diff), used)
+                g = groups.setdefault(k, {"tokens": [], "x": x, "diff": diff, "agree": [], "kind": kind, "used": used})
                 g["tokens"].append(tok)
                 g["agree"] += [a for a in arch if a not in diff and a not in g["agree"]]
                 # every floor of the group brings its own structural sheet (S-202 for one, S-203 for the next)
@@ -807,7 +810,7 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict]) -> List[dict]:
             continue
         x, diff = g["x"], g["diff"]
         S = _fraction_text(x["slab_in"])
-        settled = bool(x["proof"])
+        settled = g["used"]
         agree = [a for a in g["agree"]]
         who = sheets_phrase(x["sheets"])
         # three short lines: what is used, what disagrees, what to do. The rest is behind the tap (`more`).
