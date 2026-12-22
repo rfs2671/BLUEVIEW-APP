@@ -390,6 +390,19 @@ def _stall_cells(page, bars: Sequence[dict], boxes: Sequence[tuple], ppi: float,
 
 
 COLUMN_MAX_LONG_IN = 48.0
+ROUND_IN_PARKING = "A round column is counted here with its diameter as both sides."
+
+
+def parking_outline(polygon, attrs: Optional[dict]) -> List[List[float]]:
+    """A column's outline as the parking check measures it: its own, and for a round column the square with its diameter
+    as both sides (its full width stands across the space)."""
+    if (attrs or {}).get("shape") != "round":
+        return [list(p) for p in polygon]
+    a = np.array(polygon, dtype=float)
+    x, y = (a[:, 0].min() + a[:, 0].max()) / 2, (a[:, 1].min() + a[:, 1].max()) / 2
+    r = max(a[:, 0].max() - a[:, 0].min(), a[:, 1].max() - a[:, 1].min()) / 2
+    return [[round(float(x - r), 2), round(float(y - r), 2)], [round(float(x + r), 2), round(float(y - r), 2)],
+            [round(float(x + r), 2), round(float(y + r), 2)], [round(float(x - r), 2), round(float(y + r), 2)]]
 
 
 def parking_spaces(arch: dict, struct_polys: Sequence[Sequence[Sequence[float]]], ppi: float, min_loss_in: float = 2.0) -> List[Dict[str, Any]]:
@@ -1294,11 +1307,17 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
     if round_:
         rows = [r for r in rows if (r.get("attrs") or {}).get("shape") != "round"]
         out["not_checked"].append({"why": "a round column is not compared with the architect's concrete (the comparison measures "
-                                          "rectangles only)", "count": len(round_), "levels": sorted({r["level"] for r in round_}, key=_lv_key)})
+                                          "rectangles only); in the parking check it counts with its diameter as both sides", "count": len(round_), "levels": sorted({r["level"] for r in round_}, key=_lv_key)})
     regs = _pair_regs(result.get("summary"))
     by_page: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for r in rows:
         by_page[(r["a_sheet"]["page_id"], r["a_sheet"].get("sheet_number"))].append(r)
+    round_by_page: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
+    for r in round_:
+        if r.get("element") == "column":
+            key_ = (r["a_sheet"]["page_id"], r["a_sheet"].get("sheet_number"))
+            round_by_page[key_].append(r)
+            by_page.setdefault(key_, [])
     arch_cache = arch_cache if arch_cache is not None else {}
     findings: List[dict] = []
     titles = {str(p.get("page_id")): p.get("sheet_title") for p in index_rows}
@@ -1310,15 +1329,17 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
         # other-purpose sheet says nothing about the places it does not show, so no "the architect draws no concrete body here" item
         from lib import plan_sheet_kind as _K
         bad = None
-        for ref in (rs[0]["a_sheet"], rs[0].get("s_sheet")):
+        rounds = round_by_page.get((pid, sheet), [])
+        every = rs + rounds
+        for ref in (every[0]["a_sheet"], every[0].get("s_sheet")):
             n, t = (ref or {}).get("sheet_number"), _title(ref)
             bad = bad or _K.not_whole_why(n, t) or _K.other_purpose_why(n, t)
         if bad:
-            out["not_checked"].append({"sheet": sheet, "levels": sorted({r["level"] for r in rs}), "why": bad})
+            out["not_checked"].append({"sheet": sheet, "levels": sorted({r["level"] for r in every}), "why": bad})
             continue
-        ck = (pid, member_ppi(rs))        # the read depends on the page AND the scale its members fix: two sheets on one page may differ
+        ck = (pid, member_ppi(rs or rounds))        # the read depends on the page AND the scale its members fix: two sheets on one page may differ
         if ck not in arch_cache:
-            pg = open_page(rs[0]["a_sheet"])
+            pg = open_page(every[0]["a_sheet"])
             try:
                 arch_cache[ck] = read_arch(pg, ck[1])
             finally:
@@ -1328,21 +1349,27 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
                     pass
         arch = arch_cache[ck]
         if arch.get("refused"):
-            out["not_checked"].append({"sheet": sheet, "levels": sorted({r["level"] for r in rs}), "why": arch["refused"]})
+            out["not_checked"].append({"sheet": sheet, "levels": sorted({r["level"] for r in every}), "why": arch["refused"]})
             continue
         ppi = arch["ppi"]
         uniq: Dict[str, dict] = {}
+        round_uniq: Dict[str, dict] = {}
+        for r in rounds:
+            round_uniq.setdefault(repr(r["polygon_a"]), {"row": r, "levels": []})["levels"].append(r["level"])
         for r in rs:
             uniq.setdefault(repr(r["polygon_a"]) + r["element"], {"row": r, "levels": []})["levels"].append(r["level"])
         members = [dict(u["row"], levels=u["levels"]) for u in uniq.values()]
-        lim = limits(regs.get(members[0]["levels"][0]), ppi)
+        first = members or [dict(u["row"], levels=u["levels"]) for u in round_uniq.values()]
+        lim = limits(regs.get(first[0]["levels"][0]), ppi)
         out["limits"][sheet] = lim
         if arch.get("stall_cells"):
-            sp = parking_spaces(arch, [m["polygon_a"] for m in members if m["element"] == "column"], ppi)
-            out.setdefault("parking", []).append({"sheet": sheet, "a_sheet": rs[0]["a_sheet"], "floors": sorted({r["level"] for r in rs}, key=_lv_key),
+            squares = [parking_outline(u["row"]["polygon_a"], u["row"].get("attrs")) for u in round_uniq.values()]
+            sp = parking_spaces(arch, [m["polygon_a"] for m in members if m["element"] == "column"] + squares, ppi)
+            out.setdefault("parking", []).append({"sheet": sheet, "a_sheet": every[0]["a_sheet"], "floors": sorted({r["level"] for r in every}, key=_lv_key),
+                                                  "round_columns": len(squares),
                                                   "spaces": sp, "cells": [{"number": c["number"], "polygon": c["polygon"]} for c in arch["stall_cells"]],
                                                   "arch_polygons": [b["polygon"] for b in arch["bodies"] if b["long_in"] <= COLUMN_MAX_LONG_IN],
-                                                  "struct_polygons": [m["polygon_a"] for m in members if m["element"] == "column"]})
+                                                  "struct_polygons": [m["polygon_a"] for m in members if m["element"] == "column"] + squares})
         zones = []
         for m in [m for m in members if m["element"] == "column"]:
             c = compare_member(m, arch["bodies"], lim, ppi)
@@ -1490,6 +1517,8 @@ def _parking_item(pk: dict, cols: List[dict]) -> dict:
     for c in cols:
         detail.append(f"column {_where(_floors_text(c['floors']).capitalize(), c['place'])}: structural {_fmt(c['struct_in'])}, architect "
                       f"{_fmt(c['arch_in']) if c['arch_in'] else 'joined into a wall strip'}")
+    if pk.get("round_columns"):
+        detail.append(ROUND_IN_PARKING)
     allp = [list(map(list, q["polygon"])) for q in sp]
     polys = pk["struct_polygons"]
     box = _box_of(allp, pad=30.0) if allp else _box_of(polys[:1])

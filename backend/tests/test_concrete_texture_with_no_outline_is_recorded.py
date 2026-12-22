@@ -51,7 +51,7 @@ class TextureWithNoOutline(unittest.TestCase):
     def test_one_with_a_gap_at_a_corner(self):
         self._one_leftover(strokes(square(400, 400, self.W, gap=4.0)) + speckle(400, 400, 400 + self.W, 400 + self.W, 14))
 
-    def test_a_patch_inside_a_region_of_concrete_is_not_recorded_again(self):
+    def test_a_region_of_concrete_longer_than_60_in_does_not_account_for_what_is_inside(self):
         side = 200 * PPI
         region = [rect_path(400, 400, 400 + side, 400 + side)]
         tex = []
@@ -59,7 +59,7 @@ class TextureWithNoOutline(unittest.TestCase):
             for j in range(8):
                 x, y = 400 + side * i / 8, 400 + side * j / 8
                 tex += speckle(x, y, x + side / 8, y + side / 8, 4)
-        self.assertEqual(left(read(region + tex)), [])
+        self.assertTrue(left(read(region + tex)))          # it would hide a column drawn inside it
 
     def test_texture_under_a_big_outline_that_is_mostly_empty_is_still_recorded(self):
         side = 600 * PPI

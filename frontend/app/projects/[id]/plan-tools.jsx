@@ -33,7 +33,7 @@ import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
-  coverageFor, limitsFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
+  coverageFor, limitsFor, unreadFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
@@ -426,14 +426,24 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
   const sens = sum.sensitivity ? marginLine(sum.sensitivity) : '';
   const cov = coverageFor(clash, set);
   const limits = limitsFor(clash, set);
+  const unread = unreadFor(clash, set);
   return (
     <View style={styles.panelBody}>
       {sum.headline ? (
         <Text style={[styles.problemLine, { color: colors.text.primary }]}>{sum.headline}</Text>
       ) : null}
+      {unread.lines.length ? (
+        <View style={styles.gap2}>
+          {unread.lines.map((t) => (
+            <Text key={t} style={[styles.problemLine, { color: colors.status.error }]}>{t}</Text>
+          ))}
+          <Text style={[styles.small, { color: colors.text.primary }]}>This list is not complete. Check those on site.</Text>
+        </View>
+      ) : null}
       {mine.length === 0 ? (
         <Text style={[styles.body2, { color: colors.text.primary }]}>
-          {`Nothing found for the ${trackLabel(set).toLowerCase()}.`}
+          {unread.lines.length ? `Nothing found in what could be read of the ${trackLabel(set).toLowerCase()}.`
+            : `Nothing found for the ${trackLabel(set).toLowerCase()}.`}
         </Text>
       ) : null}
       {groups.map((g) => (
@@ -449,6 +459,18 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
       ))}
       {mine.length > shown ? (
         <PlanButton title={`Show more (${mine.length - shown} left)`} onPress={() => setShown((n) => n + PAGE)} />
+      ) : null}
+      {unread.places.length ? (
+        <Collapsible title={`Check on site: not read (${unread.places.length})`} colors={colors}>
+          {unread.places.map((p, n) => (
+            <View key={p.id} style={styles.gap2}>
+              {n > 0 ? <Rule colors={colors} /> : null}
+              <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>{plain(p.what)}</Text>
+              <Text style={[styles.small, { color: colors.text.secondary }]}>{plain(p.why)}</Text>
+              <PlacePicture projectId={projectId} item={p} colors={colors} />
+            </View>
+          ))}
+        </Collapsible>
       ) : null}
       <View style={styles.panelFoot}>
         <PlanButton title="Download this list (Excel)" onPress={onDownload} busy={sheet.busy} disabled={!online}

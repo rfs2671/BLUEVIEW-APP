@@ -231,7 +231,14 @@ export function normalizeClash(body) {
         level: i.level == null || i.level === '' ? null : String(i.level),
         track: typeof i.track === 'string' ? i.track : null,
         where: String(i.where || ''), note: String(i.note || '') })),
-    notChecked: cleanReasons(b.not_checked),
+    // Places where the drawing has concrete the app could not read, and a pipe or sleeve crosses it: each with its picture.
+    notChecked: cleanReasons((Array.isArray(b.not_checked) ? b.not_checked : []).filter((r) => !(r && r.crop && r.id))),
+    unreadPlaces: (Array.isArray(b.not_checked) ? b.not_checked : [])
+      .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
+      .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
+        hasCrop: true, cropKey: cropFingerprint(r.crop), spot: null })),
+    unreadLines: (Array.isArray(s.unread_lines) ? s.unread_lines : []).filter((u) => u && u.text)
+      .map((u) => ({ track: typeof u.track === 'string' ? u.track : null, text: String(u.text) })),
     coverageCommon: (Array.isArray(b.coverage_common) ? b.coverage_common : []).map(String),
     coverageCommonByTrack: b.coverage_common_by_track && typeof b.coverage_common_by_track === 'object'
       ? Object.fromEntries(Object.entries(b.coverage_common_by_track).map(([t, l]) => [t, (Array.isArray(l) ? l : []).map(String)])) : null,
@@ -581,6 +588,13 @@ export function summaryFor(clash, set) {
     headline: hb && set ? (typeof hb[set] === 'string' ? hb[set] : '') : (s.headline || ''),
     sensitivity: sb && set ? (typeof sb[set] === 'string' ? sb[set] : '') : (s.sensitivity || ''),
   };
+}
+
+/** "S-200: 5 concrete shapes could not be read", for ONE set. A list with any of these is not complete. */
+export function unreadFor(clash, set) {
+  const mine = (r) => !r.track || !set || r.track === set;
+  return { lines: ((clash && clash.unreadLines) || []).filter(mine).map((u) => u.text),
+    places: ((clash && clash.unreadPlaces) || []).filter(mine) };
 }
 
 export function filterClash(items, { track, level } = {}) {
@@ -1099,15 +1113,18 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const { flags } = countClash(mine);
   const when = shortDate(clash.computedAt, now);
   const note = when ? `Updated ${when}` : '';
-  if (mine.length === 0) return { tone: 'none', badge: 'None found', note, canOpen: true, count: 0 };
+  // concrete the app could not read is said beside the count: the list is never shown as complete or clean over it
+  const unread = unreadFor(clash, set).lines.length ? 'some concrete not read' : '';
+  const beside = (badge) => [badge, unread].filter(Boolean).join(', ');
+  if (mine.length === 0) return { tone: unread ? 'warn' : 'none', badge: beside(unread ? 'Nothing found yet' : 'None found'), note, canOpen: true, count: 0 };
   if (mine.every((i) => i.title)) {
     // CONCRETE: two counts, the ones for an engineer and the ones to measure on site
     const { withinTolerance, planDifferences } = countClash(mine);
     const parts = [flags ? `${flags} for an engineer` : '', withinTolerance ? `${withinTolerance} to check on site` : '',
                    planDifferences ? `${planDifferences} where the plans differ` : ''].filter(Boolean);
-    return { tone: flags > 0 ? 'warn' : 'none', badge: parts.join(', ') || 'Nothing to check', note, canOpen: true, count: flags };
+    return { tone: flags > 0 || unread ? 'warn' : 'none', badge: beside(parts.join(', ') || (unread ? '' : 'Nothing to check')), note, canOpen: true, count: flags };
   }
-  return { tone: flags > 0 ? 'warn' : 'none', badge: toCheckLine(flags), note, canOpen: true, count: flags };
+  return { tone: flags > 0 || unread ? 'warn' : 'none', badge: beside(unread && !flags ? '' : toCheckLine(flags)), note, canOpen: true, count: flags };
 }
 
 // ── the takeoff ──────────────────────────────────────────────────────────────

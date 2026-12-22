@@ -178,7 +178,8 @@ class ARoundColumnIsNotComparedAsARectangle(unittest.TestCase):
         row = {"element": "column", "level": "FLOOR_2", "label": "S-201 column", "attrs": {"shape": "round", "diameter_in": 24.0, "material": "concrete", "drawn_as": "at_level"},
                "placement": "placed",
                "polygon_a": [[0, 0], [1, 0], [1, 1]], "s_sheet": {"sheet_number": "S-201"}, "a_sheet": {"page_id": "a", "sheet_number": "A-102"}}
-        out = VA.check({"rows": [row], "summary": {"pairs": []}}, lambda ref: self.fail("opened a drawing"), index_rows=[])
+        # the plan is opened for the parking check only (a round column counts there); it is still not compared
+        out = VA.check({"rows": [row], "summary": {"pairs": []}}, lambda ref: FakePage([]), index_rows=[])
         self.assertEqual(out["items"], [])
         self.assertTrue(any("round column" in (n.get("why") or "") for n in out["not_checked"]), out["not_checked"])
 

@@ -633,6 +633,160 @@ def _thing_label(t: dict) -> dict:
 
 
 # ══════════════════════════════════════════════════════════════════════════
+# 3b. Concrete the reader saw and could not read: never silent
+# ══════════════════════════════════════════════════════════════════════════
+
+UNREAD_WHAT = "concrete not read"
+UNREAD_WHY = "Concrete here the app could not read. Check on site."
+
+
+def _plain_sheet_no(ref: Optional[dict]) -> str:
+    return re.sub(r"\.00$", "", str((ref or {}).get("sheet_number") or "")) or "a structural sheet"
+
+
+def unread_areas(skips: Sequence[dict]) -> Tuple[Dict[Tuple, List[dict]], List[dict]]:
+    """(by (track, architect page), sheet counts) of the shapes the structural reader could not read. `skips` is one entry
+    per plan pair: {"track", "s_sheet", "a_sheet", "levels", "registration", "viewport", "members", "skipped"}, the shapes and
+    members in the STRUCTURAL sheet's points. An area is placed on the architect plan only when the pair registered; its
+    sheet counts it either way."""
+    from lib import plan_skips as PK
+    from lib import plan_structural as S
+    by: Dict[Tuple, List[dict]] = defaultdict(list)
+    counts: Dict[Tuple, List[List[float]]] = {}
+    for pr in skips or ():
+        track = pr.get("track")
+        a_pid = _pid(pr.get("a_sheet"))
+        sheet = _plain_sheet_no(pr.get("s_sheet"))
+        reg = pr.get("registration") or {}
+        settled = PK.settle_skips(pr.get("members") or [], pr.get("skipped") or [], pr.get("viewport"))
+        # a patch of texture inside a long shape that is tested cell by cell is that shape's own texture: said once
+        cells = [b for k in settled if k["class"] == PK.BIG and k.get("textured", True) for b in k.get("tex") or []]
+        for k in settled:
+            box = k.get("box")
+            if k.get("why") == "concrete texture with no closed outline" and box and all(
+                    any(c[0] - 1.0 <= x <= c[2] + 1.0 and c[1] - 1.0 <= y <= c[3] + 1.0 for c in cells)
+                    for x, y in PK._samples(PK.skip_shape(k))[::15] + [(box[0], box[1]), (box[2], box[3])]):
+                continue
+            textured = k.get("textured", True)
+            if not (k["class"] == PK.UNREAD or (k["class"] == PK.BIG and textured)):
+                continue
+            seen = counts.setdefault((track, sheet), [])
+            if not box or not any(PK._iou(box, b) >= 0.7 for b in seen):
+                seen.append(box or [0.0, 0.0, 0.0, 0.0])
+            shape = PK.skip_shape(k)
+            if not textured or shape is None or not a_pid:
+                continue
+            placed = S.to_arch(shape, dict(reg, usable=reg.get("usable")))
+            if placed is None:
+                continue
+            tex = [S.to_arch([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], reg) for b in k.get("tex") or []]
+            by[(track, a_pid)].append({"polys": tex or [placed], "shape": placed, "levels": set(pr.get("levels") or []),
+                                       "s_view": C._margin_view(reg), "s_sheet": pr.get("s_sheet"),
+                                       "a_sheet": pr.get("a_sheet"), "pad_in": TEXTURE_PAD_IN if tex else 0.0})
+    rows = [{"track": t, "sheet": sh, "count": len(v)} for (t, sh), v in sorted(counts.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))]
+    return by, rows
+
+
+#: a cell of texture in a long shape is widened by this: the dots of a concrete fill stand apart
+TEXTURE_PAD_IN = 6.0
+
+
+def unread_line(row: dict) -> str:
+    n = row["count"]
+    return f"{row['sheet']}: {n} concrete shape{'s' if n != 1 else ''} could not be read"
+
+
+def _crosses(pt, r: float, polys) -> bool:
+    return any(C.point_in_poly(pt, p) or C.boundary_dist(pt, p) <= r for p in polys)
+
+
+def _along(points: Sequence[Sequence[float]], step: float = 1.0):
+    for (ax, ay), (bx, by) in zip(points, points[1:]):
+        n = max(int(math.hypot(bx - ax, by - ay) / step), 1)
+        for i in range(n + 1):
+            yield (ax + (bx - ax) * i / n, ay + (by - ay) * i / n)
+
+
+def unread_hits(areas: Sequence[dict], floor: str, things: Sequence[dict], pipe_rows: Sequence[dict], elements: Sequence[dict],
+                flagged: set, ppi: float) -> List[Tuple[dict, dict]]:
+    """[(area, hit)] for every riser, sleeve and pipe run that crosses concrete the app could not read and is not already
+    listed against a member at that place. A hit is {"label", "marks": [[x, y, r]], "run": [points] or None}."""
+    # the members a run is compared with (one drawn below is not: a run over it was never looked at)
+    solid = [e["polygon_a"] for e in elements if e.get("element") in ("column", "shear_wall")
+             and (e.get("attrs") or {}).get("drawn_as") != "below"]
+    out: List[Tuple[dict, dict]] = []
+    for z in areas:
+        if level_name(floor) not in z["levels"]:
+            continue
+        for t in things:
+            fp = t.get("footprint_arch") or {}
+            if id(t) in flagged:
+                continue
+            if fp.get("type") == "circle" or not fp.get("polygon"):
+                if fp.get("x") is None:
+                    continue
+                pt, r = (fp["x"], fp["y"]), float(fp.get("r") or 0.0)
+            else:
+                xs, ys = [q[0] for q in fp["polygon"]], [q[1] for q in fp["polygon"]]
+                pt = (sum(xs) / len(xs), sum(ys) / len(ys))
+                r = min(max(xs) - min(xs), max(ys) - min(ys)) / 2
+            res = _scaled_residual(t.get("registration"), z["s_view"], ppi)
+            tol = r + ((res or {}).get("residual_in") or 0.0) * ppi + z["pad_in"] * ppi
+            if _crosses(pt, tol, z["polys"]):
+                what = "riser" if t.get("source") == "riser" else ("opening" if t.get("kind") == "opening" else "sleeve")
+                sheet = t.get("plumbing_sheet") or t.get("sheet")
+                name = " ".join(str(v) for v in (t.get("system"), what, t.get("tag_id")) if v and v != "unknown")
+                out.append((z, {"label": f"{name} ({sheet})" if sheet else name, "marks": [[pt[0], pt[1], r or 2.25]], "run": None}))
+        for prow in pipe_rows:
+            res = _scaled_residual(prow.get("registration") and C._margin_view(prow["registration"]), z["s_view"], ppi)
+            tol = ((res or {}).get("residual_in") or 0.0) * ppi + z["pad_in"] * ppi
+            for _kind, _i, pts, system in C._pieces(prow):
+                if min(C.path_poly_dist(pts, p) for p in z["polys"]) > tol:
+                    continue
+                # what lies inside a column or wall that was read is that member's business (flagged above, or a riser there)
+                inside_ = [q for q in _along(pts, 0.5) if _crosses(q, tol, z["polys"])]
+                if inside_ and all(any(C.point_in_poly(q, m) for m in solid) for q in inside_):
+                    continue
+                name = f"{system} pipe" if system and system != "unknown" else "pipe"
+                out.append((z, {"label": f"{name} ({prow.get('plumbing_sheet')})", "marks": [],
+                                "run": [[round(q[0], 2), round(q[1], 2)] for q in pts]}))
+    return out
+
+
+def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales: Dict[str, float], floors_words) -> List[dict]:
+    """One "not checked" item per place, over all the floors it stands on."""
+    out = []
+    for (track, a_pid, cx, cy), f in sorted(found.items(), key=lambda kv: tuple(str(v) for v in kv[0])):
+        z, floors = f["z"], sorted(f["floors"], key=lambda v: (not str(v).isdigit(), int(v) if str(v).isdigit() else 0, str(v)))
+        ppi = _ppi(scales, a_pid) or PT_PER_INCH
+        x = sum(q[0] for q in z["shape"]) / len(z["shape"])
+        y = sum(q[1] for q in z["shape"]) / len(z["shape"])
+        marks = f["marks"][:12]
+        runs = f["runs"][:24]
+        pts = [(m[0], m[1]) for m in marks]
+        for run_ in runs:
+            pts += [q for q in _along(run_, 4.0) if _crosses(q, 24.0 * ppi, z["polys"])]
+        if pts:                                  # the picture is cut where the crossing is, not at the middle of a big slab
+            x, y = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+        near = sorted(((math.hypot(l["x"] - x, l["y"] - y) / ppi, l["text"]) for l in (labels.get(str(a_pid)) or [])
+                       if not l["text"].startswith(("APT", "UNIT"))))
+        a_ref = z["a_sheet"] or {}
+        place = (f"near {near[0][1]}, " if near and near[0][0] <= 192.0 else "") + f"plan {_plain_sheet_no(a_ref)}"
+        hw, hh = CROP_HALF_PT
+        crop = {"page_id": str(a_pid), "sheet": _plain_sheet_no(a_ref),
+                "box": [round(x - hw, 1), round(y - hh, 1), round(x + hw, 1), round(y + hh, 1)],
+                "member": [[round(q[0], 1), round(q[1], 1)] for q in z["shape"]], "tint": [], "hits": [],
+                "marks": [[round(v, 2) for v in m] for m in marks], "runs": [[[round(q[0], 1), round(q[1], 1)] for q in r] for r in runs]}
+        crosses = sorted(f["labels"])
+        item = C._not_checked(UNREAD_WHAT, floors_words(floors), track, level_name(floors[0]), C._sheet(a_ref), UNREAD_WHY,
+                              material=CONCRETE, floors=floors, floors_text=floors_words(floors), place=place,
+                              crosses=crosses, crop=crop, structural_sheet=_plain_sheet_no(z["s_sheet"]))
+        item["id"] = C._flag_id("unread", track, a_pid, cx, cy)
+        out.append(item)
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════════════
 # 4. The check
 # ══════════════════════════════════════════════════════════════════════════
 
@@ -813,8 +967,11 @@ def _attach_surroundings(item: dict, elements: Sequence[dict], labels: Sequence[
 
 def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[dict],
                    pages: Iterable[dict], *, scales: Optional[Dict[str, float]] = None,
-                   redraw: Sequence[dict] = (), facts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                   redraw: Sequence[dict] = (), facts: Optional[Dict[str, Any]] = None,
+                   skips: Sequence[dict] = ()) -> Dict[str, Any]:
     """{"flags", "within_tolerance", "differences", "not_checked", "coverage", "refused_pairs"} for the concrete rows.
+    `skips` are the shapes the structural reader could not read, per plan pair (unread_areas): every riser, sleeve and run is
+    also tested against them, and a crossing is a "not checked" item, never a flag.
     `structure` are the concrete rows, `plumbing` the rows on the same plans, `sleeves` plan_sleeves' rows,
     `redraw` the structure read from the sleeve sheets (used only where no structural sheet is placed)."""
     scales = dict(scales or {})
@@ -857,11 +1014,13 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                 "the plumbing sheet's pipes are not placed on an architectural plan: "
                 + str(r.get("placement_refused") or "no placement"), plumbing_sheet=r.get("plumbing_sheet"),
                 material=CONCRETE))
-    keys = sorted(set(els) | set(prow_by) | set(sl_by), key=lambda k: (str(k[0]), str(k[1])))
+    unread_by, unread_sheets = unread_areas(skips)
+    found: Dict[Tuple, dict] = {}
+    keys = sorted(set(els) | set(prow_by) | set(sl_by) | set(unread_by), key=lambda k: (str(k[0]), str(k[1])))
     for key in keys:
         track, a_pid = key
         a_ref = None
-        for src in (els.get(key) or []) + (prow_by.get(key) or []) + (sl_by.get(key) or []):
+        for src in (els.get(key) or []) + (prow_by.get(key) or []) + (sl_by.get(key) or []) + (unread_by.get(key) or []):
             if src.get("a_sheet"):
                 a_ref = C._sheet(src["a_sheet"])
                 break
@@ -892,6 +1051,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             elements = floor_real if real_els else [e for e in redraw_els if str(e.get("level")) == fl]
             using_redraw = bool(elements) and not real_els
             in_struct: List[dict] = []
+            listed: set = set()
             n0f, n0t = len(flags), len(tol_items)
             my_sleeves = _sleeve_things([r for r in sl_by.get(key, []) if str(r.get("floor")) == fl])
             sheet_in = sorted({str(t["sheet"]) for t in my_sleeves if t.get("sheet")})
@@ -975,6 +1135,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                             if not part:
                                 continue
                             things_hit = [p_.pop("_thing") for p_ in part]
+                            listed.update(id(t_) for t_ in things_hit)
                             rs = [p_.get("residual") for p_ in part]
                             res0 = None if any(r_ is None for r_ in rs) else min(rs, key=lambda r_: r_["residual_in"])
                             for p_ in part:
@@ -1038,6 +1199,24 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             if risers and my_sleeves:
                 rd = riser_sleeve_differences(risers, my_sleeves, fl, typical, a_ref, track, ppi, in_structure=in_struct)
                 differences += [rd["summary"]] + rd["groups"]
+            # ── concrete the reader could not read: what crosses it is not checked, by name ──
+            areas = unread_by.get(key) or []
+            for z, hit in unread_hits(areas, fl, list(risers) + my_sleeves, pipe_rows, elements, listed, ppi):
+                xs_, ys_ = [q[0] for q in z["shape"]], [q[1] for q in z["shape"]]
+                f = found.setdefault((track, a_pid, round((min(xs_) + max(xs_)) / 8), round((min(ys_) + max(ys_)) / 8)),
+                                     {"z": z, "floors": set(), "labels": set(), "marks": [], "runs": []})
+                f["floors"].add(fl)
+                f["labels"].add(hit["label"])
+                f["marks"] += [m for m in hit["marks"] if m not in f["marks"]]
+                if hit["run"] and hit["run"] not in f["runs"]:
+                    f["runs"].append(hit["run"])
+            here: Dict[str, int] = defaultdict(int)
+            for z in areas:
+                if level_name(fl) in z["levels"]:
+                    here[_plain_sheet_no(z["s_sheet"])] += 1
+            for row_ in unread_sheets:
+                if row_["track"] == track and row_["sheet"] in here:
+                    nc.insert(0, unread_line(row_) + ": a pipe or sleeve crossing one is listed to check on site")
             labels_here = (facts.get("labels") or {}).get(str(a_pid)) or []
             for it_ in flags[n0f:] + tol_items[n0t:]:
                 _attach_surroundings(it_, elements, labels_here, ppi)
@@ -1047,8 +1226,9 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
         it["approval"] = opening_for(facts, it.get("track")).get("approval_note")
     # structure differences (the sleeve sheet's redraw against the structural sheets)
     differences += structure_differences(g["structure"], scales, idx)
+    not_checked += unread_items(found, facts.get("labels") or {}, scales, C.floors_words)
     return {"flags": flags, "within_tolerance": tol_items, "differences": differences, "not_checked": not_checked,
-            "coverage": coverage, "gate": g}
+            "coverage": coverage, "gate": g, "unread_sheets": unread_sheets}
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -2309,6 +2489,9 @@ def plain_not_checked(entries: Sequence[Any]) -> List[dict]:
     for e in entries:
         e = e if isinstance(e, dict) else {"what": str(e), "why": ""}
         w = str(e.get("what") or "")
+        if e.get("id") and e.get("crop"):
+            out.append(dict(e))                                    # one place each, with its own picture: never merged
+            continue
         row = None
         if w.startswith("sleeve sheet"):
             row = {"what": f"The sleeve drawing for {_level_plain(e.get('level'))}",

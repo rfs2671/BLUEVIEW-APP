@@ -69352,6 +69352,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         from lib import plan_structural as _structural
         from lib import plan_clash as _clash
         clash_input, clash_rows, clash_flags, clash_company = [], [], [], None
+        clash_skips: list = []
         clash_failure = None
         structure_step_failed = False
         structure_results: Dict[str, Any] = {}
@@ -69364,6 +69365,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                                             project_id=pid, company_id=cid)
             structure = got_s["rows"]
             clash_input = got_s["clash_input"]
+            clash_skips = got_s.get("skips") or []
             structure_results = got_s.get("results") or {}
         except Exception as e:
             structure_step_failed = True
@@ -69451,6 +69453,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                     _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps],
                     sleeves=sleeve_read["sleeves"], scales=clash_scales,
                     sleeve_sheets=sleeve_read["sheets"], redraw=sleeve_read["redraw"], facts=clash_facts,
+                    skips=clash_skips,
                     pair_refusals=[dict(r, track=t) for t, _res in structure_results.items()
                                    for r in ((_res.get("summary") or {}).get("refused") or [])])
                 # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list;
@@ -89411,7 +89414,8 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
     from lib.plan_page import open_page as _open_page
     pid = str(project_id)
     payload = await _clash_payload(pid)
-    it = next((i for i in payload.get("items") or [] if str(i.get("id")) == item_id), None)
+    it = next((i for i in [*(payload.get("items") or []), *(payload.get("not_checked") or [])]    # a place not read has one too
+               if str(i.get("id")) == item_id), None)
     crop = (it or {}).get("crop")
     if not crop:
         raise HTTPException(status_code=404, detail="no drawing to show for this item")

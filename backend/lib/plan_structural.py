@@ -1558,6 +1558,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             pair_summary.update(typical=True, levels=levels)
         if got.get("skipped") is not None:
             pair_summary["skipped"] = got["skipped"]
+        if got.get("viewport"):
+            pair_summary["viewport"] = got["viewport"]
         summary["pairs"].append(pair_summary)
         for floor in levels:
             for e in els:

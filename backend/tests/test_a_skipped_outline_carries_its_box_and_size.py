@@ -20,12 +20,12 @@ class SkippedEntries(unittest.TestCase):
         self.assertEqual(k["box"], [100.0, 100.0, round(100 + w, 1), round(100 + h, 1)])
         self.assertEqual(k["size_in"], [36.0, 152.0])
 
-    def test_a_band_that_encloses_members_carries_box_and_size(self):
+    def test_a_member_dropped_for_standing_inside_another_carries_box_and_size(self):
         wall = (100.0, 100.0, 100.0 + 164 * PPI, 100.0 + 10 * PPI)
         band = (100.0, 99.0, 100.0 + 567 * PPI, 99.0 + 12 * PPI)
         d = [rect_path(*band)] + speckle(*band, 40) + [rect_path(*wall)] + speckle(*wall, 20)
-        k = [k for k in SC.read_concrete(FakePage(d))["skipped"] if "encloses" in k["why"]][0]
-        self.assertEqual(k["size_in"], [567.0, 12.0])
+        k = [k for k in SC.read_concrete(FakePage(d))["skipped"] if "inside a column or wall" in k["why"]][0]
+        self.assertEqual(k["size_in"], [164.0, 10.0])
         self.assertEqual(len(k["box"]), 4)
 
     def test_without_a_verified_scale_size_is_none_never_a_guess(self):

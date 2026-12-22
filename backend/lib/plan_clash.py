@@ -1542,7 +1542,8 @@ def _rows_off_the_plan(pairs: Dict[Tuple, dict], bad: set, refused: List[dict], 
 def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
                 tol_in: float = TOL_IN, sleeves: Iterable[dict] = (), scales: Optional[Dict[str, float]] = None,
                 sleeve_sheets: Iterable[dict] = (), redraw: Iterable[dict] = (),
-                facts: Optional[Dict[str, Any]] = None, pair_refusals: Iterable[dict] = ()) -> Dict[str, Any]:
+                facts: Optional[Dict[str, Any]] = None, pair_refusals: Iterable[dict] = (),
+                skips: Iterable[dict] = ()) -> Dict[str, Any]:
     """THE ENTRY POINT THE ROUTE AND THE PASS USE. `pair_refusals` are the structure pairing's own refusals
     ([{"track", "sheet", "reason"}], run_track's summary "refused"): every one reaches not_checked with its reason, never dropped.
 
@@ -1555,7 +1556,7 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     default); `sleeve_sheets` are plan_sleeves' sheet rows (what each sheet read, or why not); `redraw` the structure
     redrawn on the sleeve sheets, used only on a plan no structural sheet is placed on."""
     res = _check_gated_core(structure, plumbing, pages, tol_in=tol_in, sleeves=sleeves, scales=scales, sleeve_sheets=sleeve_sheets,
-                            redraw=redraw, facts=facts)
+                            redraw=redraw, facts=facts, skips=list(skips or ()))
     extra = [_not_checked("structure pair", str(r.get("sheet") or "a structural sheet"), r.get("track"), None, None,
                           "the structural sheet is not paired with an architect plan: " + str(r.get("reason")), basis="refused")
              for r in pair_refusals or ()]
@@ -1569,7 +1570,7 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
 def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
                       tol_in: float = TOL_IN, sleeves: Iterable[dict] = (), scales: Optional[Dict[str, float]] = None,
                       sleeve_sheets: Iterable[dict] = (), redraw: Iterable[dict] = (),
-                      facts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                      facts: Optional[Dict[str, Any]] = None, skips: Sequence[dict] = ()) -> Dict[str, Any]:
     from lib import plan_clash_concrete as X
     structure = list(structure)
     steel, conc = X.split_structure(structure)
@@ -1597,11 +1598,11 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
                for k, h in held.items()]
     if held_nc:
         out = _check_gated_core(structure, plumbing, pages, tol_in=tol_in, sleeves=sleeves, scales=scales, sleeve_sheets=sleeve_sheets,
-                          redraw=redraw, facts=facts)
+                          redraw=redraw, facts=facts, skips=skips)
         out["not_checked"] = list(out["not_checked"]) + held_nc
         out["summary"]["not_checked"] = len(out["not_checked"])
         return out
-    if not conc and not sleeves and not redraw:
+    if not conc and not sleeves and not redraw and not skips:
         return _check_gated_steel(structure, plumbing, pages, tol_in=tol_in)
     pages = list(pages)
     plumbing = list(plumbing)
@@ -1613,7 +1614,13 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
     steel_keys = {X._a_key(r) for r in steel}
     plumb_steel = [r for r in plumbing if not any(r is c for c in plumb_conc) or (r.get("track"), _a_page_id(r)) in steel_keys]
     res = _check_gated_steel(steel, plumb_steel, pages, tol_in=tol_in)
-    cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw, facts=facts)
+    if skips:
+        conc_keys |= {(p_.get("track"), str((p_.get("a_sheet") or {}).get("page_id"))) for p_ in skips}
+        plumb_conc = [r for r in plumbing if r.get("record_type") in ("pipe_segments", "stack")
+                      and (r.get("track"), _a_page_id(r)) in conc_keys]
+        plumb_steel = [r for r in plumbing if not any(r is c for c in plumb_conc) or (r.get("track"), _a_page_id(r)) in steel_keys]
+        res = _check_gated_steel(steel, plumb_steel, pages, tol_in=tol_in)
+    cx = X.check_concrete(conc, plumb_conc, sleeves, pages, scales=scales, redraw=redraw, facts=facts, skips=skips)
     nc = list(res["not_checked"]) + list(cx["not_checked"])
     for sr in sleeve_sheets:
         if sr.get("status") != "read":
@@ -1644,6 +1651,8 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
         "sleeves_read": sum(1 for r in sleeves),
         "sleeve_sheets_read": sum(1 for r in sleeve_sheets if r.get("status") == "read"),
         "sleeve_sheets_refused": sum(1 for r in sleeve_sheets if r.get("status") != "read")}
+    if cx.get("unread_sheets"):
+        res["summary"]["unread_sheets"] = cx["unread_sheets"]
     lim = list(STANDING_LIMITS) if steel else []
     seen = {l["what"] for l in lim}
     res["limits"] = lim + [l for l in X.CONCRETE_LIMITS if l["what"] not in seen]
@@ -1908,6 +1917,16 @@ def _inconsistency_lines(inc: List[dict]) -> List[dict]:
              "note": r.get("message") + ": " + r.get("detail", "")} for r in sorted(inc, key=_flag_order)]
 
 
+def _unread_view(n: dict) -> Dict[str, Any]:
+    """One place of concrete the app could not read, as the list shows it: its floors, its place, what crosses it and the
+    picture's box."""
+    where = ", ".join(x for x in (n.get("floors_text"), n.get("place")) if x)
+    crosses = ", ".join(n.get("crosses") or [])
+    return {"what": "Concrete the app could not read" + (f": {where}" if where else ""),
+            "why": str(n.get("reason") or "") + (f" Crosses it on the drawing: {crosses}." if crosses else ""),
+            "track": n.get("track"), "level": n.get("level"), "id": n.get("id"), "crop": n.get("crop")}
+
+
 def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     """GET /api/projects/{id}/plan-clash from the stored rows (see the route contract)."""
     out = _route_payload(rows)
@@ -1956,7 +1975,8 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     pd = [i for i in pd if i["status"] != "plan_note"]
     items = [i for i in pd if i["status"] == STATUS_FLAG] + items + [i for i in pd if i["status"] != STATUS_FLAG]
     sm = summ.get("summary") or {}
-    out_nc = [{"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
+    out_nc = [_unread_view(n) if n.get("what") == "concrete not read" else
+              {"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
                "track": n.get("track"), "level": n.get("level")} for n in nc] + list(summ.get("limits") or STANDING_LIMITS)
     payload = {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
             "summary": {"flags": sum(1 for i in items if i["status"] == STATUS_FLAG) if any(i.get("floors") for i in items) else len(flags),
@@ -1982,6 +2002,9 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
                                    "plan_pick": r.get("plan_pick"),
                                    "scale_note_matches_drawing": r.get("scale_note_matches_drawing")}
                                   for r in shs]} if (cov or shs) else {})}
+    if sm.get("unread_sheets"):
+        from lib import plan_clash_concrete as _X
+        payload["summary"]["unread_lines"] = [{"track": r.get("track"), "text": _X.unread_line(r)} for r in sm["unread_sheets"]]
     if pd:
         payload["summary"]["plan_differences"] = sum(1 for i in items if i["status"] == STATUS_DIFF)
     tr_ = sorted({str(i.get("track")) for i in items if i.get("track") is not None})
@@ -2033,7 +2056,7 @@ def plain_items(payload: Dict[str, Any]) -> List[tuple]:
 
 def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str) -> None:
     from openpyxl.styles import Font, PatternFill
-    from lib.plan_takeoff_plain import SET_NAME, SET_ORDER
+    from lib.plan_takeoff_plain import SET_NAME, SET_ORDER, which_set
     ws.title = "Problems to check"
     items = plain_items(payload)
     sets = [k for k in SET_ORDER if any(i[0] == k for i in items)]
@@ -2045,6 +2068,10 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
     ws.append(["Note", "Pipes that run through walls that hold the building up. An engineer decides; this list only points."])
     for r in range(2, 6):
         ws.cell(row=r, column=1).font = Font(bold=True)
+    for u in (payload.get("summary") or {}).get("unread_lines") or []:
+        ws.append(["Not all read", f"{u['text']} ({SET_NAME[which_set(u.get('track'))]}). This list is not complete."])
+        for col in (1, 2):
+            ws.cell(row=ws.max_row, column=col).font = Font(bold=True, color="8A1C1C")
     ws.append([])
     if payload.get("status") != "ready":
         ws.append([payload.get("reason") or "Nothing has been checked yet."])
@@ -2061,6 +2088,12 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
             if act == ACTION_ENGINEER:
                 ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")
         ws.append([])
+    places = [n for n in payload.get("not_checked") or [] if n.get("crop")]
+    if places:
+        ws.append(["Check on site: concrete the app could not read"])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
+        for n in places:
+            ws.append([SET_NAME[which_set(n.get("track"))], n["what"].split(": ", 1)[-1], n["why"]])
     for col, w in zip("ABCD", (26, 46, 46, 32)):
         ws.column_dimensions[col].width = w
 
@@ -2127,8 +2160,28 @@ def structure_pass(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable
         rows += S.rows_for_store(res.get("rows") or [], project_id=project_id, company_id=company_id)
         rows.append(S.track_row(t, res, project_id=project_id, company_id=company_id))
         clash_in += with_s_residuals(res.get("rows") or [], (res.get("summary") or {}).get("pairs") or [])
-    return {"rows": rows, "clash_input": clash_in, "results": out,
+    return {"rows": rows, "clash_input": clash_in, "results": out, "skips": skipped_shapes(out),
             "by_track": {t: len((out.get(t) or {}).get("rows") or []) for t, _ in tracks}}
+
+
+def skipped_shapes(results: Dict[str, dict]) -> List[dict]:
+    """One entry per plan pair that has shapes the structural reader did not read: what check_gated tests the plumbing and
+    sleeves against. `members` are the pair's own read elements, in the structural sheet's points like the shapes."""
+    from lib import plan_clash_concrete as X
+    out: List[dict] = []
+    for t, res in (results or {}).items():
+        rows = (res or {}).get("rows") or []
+        for p in ((res or {}).get("summary") or {}).get("pairs") or []:
+            if not p.get("skipped"):
+                continue
+            sid, aid = (p.get("s_sheet") or {}).get("page_id"), (p.get("a_sheet") or {}).get("page_id")
+            members = [{"element": r.get("element"), "polygon": r["polygon_s"]} for r in rows
+                       if r.get("polygon_s") and (r.get("s_sheet") or {}).get("page_id") == sid
+                       and (r.get("a_sheet") or {}).get("page_id") == aid]
+            out.append({"track": t, "s_sheet": p.get("s_sheet") or {"sheet_number": p.get("s")}, "a_sheet": p.get("a_sheet"),
+                        "levels": [str(v) for v in (p.get("levels") or [p.get("level")])], "registration": p.get("registration"),
+                        "viewport": p.get("viewport"), "members": members, "skipped": p["skipped"]})
+    return out
 
 
 def structural_note_pages(pages: Sequence[dict]) -> List[dict]:
