@@ -158,18 +158,16 @@ def plan_area(title: Any) -> Optional[str]:
     return a.lower().replace("+", " and ") if a else None
 
 
-_PARTIAL_WORDS = re.compile(r"\bPARTIAL\b|\bENLARGED\b|\b\d+\s*OF\s*\d+\b|\b\d+\s*/\s*\d+\b", re.I)
-
-
 def coverage_of(title: Any) -> str:
-    """"whole" or "partial": whether a plan's title says it shows the whole floor. plan_title_floors.coverage() once it exists, else its
-    area() plus the words that make a plan part of a floor (PARTIAL, ENLARGED, "1 OF 2", "1/2")."""
+    """"whole", "partial" or "unknown": plan_title_floors.coverage(title), the ONE list. "unknown" (a title the parser does not read) is
+    treated as not whole by every caller, with its reason: a plan that cannot be shown to cover the whole floor is not compared as it."""
     from lib import plan_title_floors as TF
-    fn = getattr(TF, "coverage", None)
-    if fn:
-        got = fn(title)
-        return "whole" if got in ("whole", None) else "partial"
-    return "partial" if (TF.area(title) or _PARTIAL_WORDS.search(str(title or ""))) else "whole"
+    return TF.coverage(title)[0]
+
+
+def coverage_why(title: Any) -> str:
+    from lib import plan_title_floors as TF
+    return TF.coverage(title)[1]
 
 
 def not_whole_why(sheet: Any, title: Any) -> Optional[str]:
@@ -177,7 +175,11 @@ def not_whole_why(sheet: Any, title: Any) -> Optional[str]:
     refusal (never None for a sheet that is: no plan of a floor (demolition, life-safety ... titles), only part of its floor, or made for
     another purpose)."""
     name = sheet or "a sheet"
-    if coverage_of(title) == "partial":
+    cov = coverage_of(title)
+    if cov == "unknown" and str(title or "").strip():
+        return (f"{name} ({title!r}) is not shown to be a plan of the whole floor ({coverage_why(title)}): not checked, no architect plan "
+                "is known to cover this place")
+    if cov == "partial":
         a = plan_area(title)
         part = f"the {a} part of the floor" if a else "only part of its floor"
         return (f"{name} ({title!r}) shows {'only ' + part if a else part}: not checked, no architect plan covers this place "
