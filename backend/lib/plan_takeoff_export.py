@@ -787,6 +787,86 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
     return True
 
 
+def _level_words(levels) -> str:
+    """"floors 2 to 4", "floor 1 and cellar", ... : every floor named, in order."""
+    nums = sorted({int(x) for x in levels if str(x).isdigit()})
+    named = list(dict.fromkeys(str(x) for x in levels if not str(x).isdigit()))
+    parts = []
+    if nums:
+        run = len(nums) > 2 and nums == list(range(nums[0], nums[-1] + 1))
+        parts.append(f"floors {nums[0]} to {nums[-1]}" if run else
+                     ("floor " if len(nums) == 1 else "floors ") + ", ".join(str(n) for n in nums))
+    parts += [x if len(x) > 20 else f"the {x.lower()}" for x in named]
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """A SCHEDULED DOOR OR WINDOW MARK WITH NO TAG ON A FLOOR is said once per mark for the whole set, never as a confirmed 0
+    and never as a question: "D1 is in the door schedule, but no D1 door tag was found on floors 2 to 4." A floor whose count
+    is still refused is not "not found" (it has its own line). A person who answered every place "not a tag" is said too."""
+    from lib import plan_spot_questions as _Q
+    for t, book in ob.tracks.items():
+        label = ob.labels.get(t) or S._FILED_LABEL
+        mine = [h for h in records if h.get("record_type") == "set_health"
+                and str(h.get("track") or S._FILED) == str(t or S._FILED)]
+        rows_all = book_rows(book)
+        refused_k = S._refused_floors(book)
+        floors = {}
+        for k in {S._row_floor(r) for r in rows_all if S._row_floor(r)} - refused_k:
+            on_k = [r for r in rows_all if S._row_floor(r) == k]
+            lv = S._title_level(book.titles.get(k)) if book.titles.get(k) else None
+            floors[k] = (_typical_of(on_k) or [str(lv if lv is not None else k)],
+                         {str(r.get("sheet_number") or "") for r in on_k})
+        for name, fam in sorted(book.families.items()):
+            up = name.upper()
+            noun = "door" if "DOOR" in up else "window" if "WINDOW" in up else ""
+            if not noun:
+                continue
+            for tag in fam.tags:
+                rows_t = [r for r in fam.rows if r.get("label") == tag]
+                still = {str(h.get("sheet") or "") for h in mine
+                         if h.get("kind") == _TAG_COUNT_REFUSED and str(h.get("subject")) == tag}
+                looked = [h for h in mine if h.get("kind") == _Q.NONE_FOUND and str(h.get("subject")) == tag]
+                # A CONFIRMED 0 (a person looked, the sheet reconciles, nothing read): a floor line of 0, with who looked
+                zeros = [h for h in mine if h.get("kind") == _Q.NONE_CONFIRMED and str(h.get("subject")) == tag]
+                zero_levels = set()
+                for h in zeros:
+                    for lv in h.get("levels") or []:
+                        if str(lv) in zero_levels:
+                            continue
+                        zero_levels.add(str(lv))
+                        level = _floor_word(str(lv)) if len(h.get("levels") or []) > 1 else str(h.get("sheet_title") or h.get("sheet"))
+                        said = f"0 on {_level_words([str(lv)])}, checked by {h.get('by') or 'a person'}"
+                        ctx.out.append(Line(DOORS_WINDOWS, name, S._type_name(tag), FLOOR, level, 0, "ea", label,
+                                            str(h.get("sheet") or ""), "", said, said, ""))
+                missing = [lv for k, (lvs, sheets) in floors.items()
+                           if not any(S._row_floor(r) == k for r in rows_t) and not (sheets & still) for lv in lvs]
+                seen = [str(lv) for h in looked for lv in h.get("levels") or []]
+                missing = [lv for lv in dict.fromkeys(missing + seen) if lv not in zero_levels]
+                # a whole schedule with nothing located already says so ("no located symbols"): the statement is for a mark
+                # whose schedule's tags WERE read somewhere, or that somebody or the pass looked for by name
+                if not missing or not (fam.rows or seen or zeros or still):
+                    continue
+                shown = S._type_name(tag)
+                words = f"{shown} is in the {noun} schedule, but no {shown} {noun} tag was found on {_level_words(missing)}."
+                if seen:
+                    words += f" A person checked the places where it is printed on {_level_words(seen)}: none is a tag."
+                counted = [i for i, ln in enumerate(ctx.out) if ln.trade == DOORS_WINDOWS and ln.item == name
+                           and ln.tag == shown and ln.set_label == label]
+                if counted:
+                    # said on the counted line: a refused line here would take the floors that WERE counted out of the total
+                    for i in [j for j in counted if ctx.out[j].scope == BUILDING] or counted:
+                        ctx.out[i] = ctx.out[i]._replace(check=_join_check(ctx.out[i].check, words))
+                    continue
+                hit = next((i for i, ln in enumerate(ctx.refused) if ln.trade == DOORS_WINDOWS and ln.item == name
+                            and ln.tag == shown and ln.scope == BUILDING and ln.set_label == label), None)
+                if hit is None:
+                    ctx.refused.append(Line(DOORS_WINDOWS, name, shown, BUILDING, "", None, "ea", label, "", "", "", "", words))
+                else:
+                    old = ctx.refused[hit]
+                    ctx.refused[hit] = old._replace(reason=_join_check(old.reason, words))
+
+
 def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
     """A door or window tag the plans print that no schedule lists (set health `plan_tag_not_in_schedule`,
     Baily S18, the closet doors): one refused Doors & windows line per tag, never silence. It carries no count
@@ -1026,6 +1106,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         _book_lines(ctx, book, set_label=ob.labels.get(t) or S._FILED_LABEL,
                     sets=len(ob.tracks), trade_of=lambda f: DOORS_WINDOWS)
     _opening_health_lines(ctx, records, ob)
+    _not_found_lines(ctx, records, ob)
     _unscheduled_tag_lines(ctx, records, ob)
     _ambiguous_lines(ctx, records, ob)
     _unread_schedule_lines(ctx, records)

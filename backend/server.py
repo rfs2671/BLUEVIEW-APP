@@ -88146,7 +88146,9 @@ async def amend_plan_set_question(project_id: str, question_id: str, body: PlanS
 #             the gate, the takeoff, the plain page and the chat all see it.
 
 class SpotAnswer(BaseModel):
-    answer: Literal["yes", "no", "not_sure"]
+    # WHAT THE BUTTON SAID (psq.VERDICTS), sent by the screen and stored as sent: never worked out here from the words
+    verdict: Optional[str] = None
+    shown: Optional[str] = None     # the question as it was shown (the list's `shown`: wording kind + its places)
     seen: Optional[str] = None      # what the person's screen showed for this question (the list's `seen`)
 
 
@@ -88185,10 +88187,10 @@ async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict
     try:
         groups = await db[psq.COLLECTION].find(
             {"project_id": str(pid), "status": {"$in": [psq.READY, psq.UNASKABLE]}}).to_list(2000)
-        # (the count-apply reads exactly psq.COUNT_FIELDS of each group; the takeoff's cache key hashes the same fields)
+        # (the takeoff's cache key hashes each group whole: whatever the count-apply reads is in it)
         groups += await db[psq.COLLECTION].find(
             {"project_id": str(pid), "status": psq.UNMATCHED, "person_no_overruled": {"$exists": True}}).to_list(2000)
-        groups = [g for g in groups if g.get("status") == psq.UNASKABLE or psq.confirmed_count(g)
+        groups = [g for g in groups if g.get("status") == psq.UNASKABLE or psq.confirmed_count(g) is not None
                   or any(sp.get("answer") == psq.NO for sp in list(g.get("spots") or []) + list(g.get("earlier_spots") or []))]
         if not groups:
             return records
@@ -88809,11 +88811,17 @@ async def drawing_disagreement_crop(project_id: str, key: str, n: int,
             "width": w, "height": h, "sheet": place.get("sheet"), "printed": place.get("printed")}
 
 
-async def _spot_write_answers(pid: str, members: List[Dict[str, Any]], answer: str, current_user: dict, *,
-                              via: Optional[str] = None) -> Tuple[Dict[str, dict], Dict[str, dict]]:
+_SPOT_STALE_SCREEN = "This screen is out of date. Reload it (or update the app), then answer again."
+_SPOT_CHANGED = "This question changed since it was shown. Look at it again, then answer."
+
+
+async def _spot_write_answers(pid: str, members: List[Dict[str, Any]], current_user: dict, *, shown: Optional[str],
+                              many: bool, via: Optional[str] = None) -> Tuple[Dict[str, dict], Dict[str, dict]]:
     """THE ONE WRITE every answer goes through (the single-answer route, the group answer, any other writer).
 
-    `members`: [{"group_id", "spot_id", "seen"}] - `seen` is what the person's screen showed for that question (the
+    `members`: [{"group_id", "spot_id", "seen", "verdict"}] - `verdict` is what the button said for that place, stored
+    as sent; `shown` is the hash of the question as it was shown, and must still be that question (wording kind and exact
+    places, from the groups as stored: psq.posted_kind), else 409. `seen` is what the person's screen showed for that question (the
     list's `seen`: psq.answer_stamp). Before anything is written each member is checked by psq.write_conflict: its group
     is asked, its drawing is the current one, and the stored answer is the one the person saw. Any failure is a 409 that
     says why, and NOTHING is written. The write is all or nothing across the groups: a compare-and-set on each group's
@@ -88823,6 +88831,8 @@ async def _spot_write_answers(pid: str, members: List[Dict[str, Any]], answer: s
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
     role = str((current_user or {}).get("role") or "")
+    if not shown or any(not m.get("verdict") for m in members):
+        raise HTTPException(status_code=409, detail=_SPOT_STALE_SCREEN)
     coll = db[psq.COLLECTION]
     by_group: Dict[str, List[Dict[str, Any]]] = {}
     for m in members:
@@ -88836,6 +88846,8 @@ async def _spot_write_answers(pid: str, members: List[Dict[str, Any]], answer: s
         docs = {gid: await coll.find_one({"_id": gid, "project_id": pid}) for gid in by_group}
         now = datetime.now(timezone.utc)
         news: Dict[str, dict] = {}
+        stored: Dict[str, str] = {}          # "group/place" -> the answer its verdict means
+        posted = psq.posted_kind(docs, members, many=many)
         for gid, ms in by_group.items():
             g = docs[gid]
             cur_ = page_of.get((str((g or {}).get("track") or "filed"), str((g or {}).get("sheet_number")))) if g else None
@@ -88851,8 +88863,15 @@ async def _spot_write_answers(pid: str, members: List[Dict[str, Any]], answer: s
                 why = psq.write_conflict(g, m["spot_id"], m.get("seen"), cur_hash, dispute=in_dispute)
                 if why:
                     raise HTTPException(status_code=409, detail=why)
+                # THE QUESTION THE PERSON SAW is the one being answered: its wording kind and exactly its places
+                if posted is None or psq.shown_hash(*posted) != shown:
+                    raise HTTPException(status_code=409, detail=_SPOT_CHANGED)
+                table = psq.FLOOR_ANSWER if m["spot_id"] == psq.COMPLETE else psq.PLACE_ANSWER
+                if m["verdict"] not in psq.VERDICTS[posted[0].split(":")[0]].values() or m["verdict"] not in table:
+                    raise HTTPException(status_code=422, detail="that is not one of this question's buttons")
+                answer = stored[f"{gid}/{m['spot_id']}"] = table[m["verdict"]]
                 cur = psq.answer_spot(cur, m["spot_id"], answer, user_id=who, name=name, role=role, now=now,
-                                      via=via, group_size=(len(members) if via else None),
+                                      via=via, group_size=(len(members) if via else None), verdict=m["verdict"],
                                       dispute=(True if in_dispute else None))
                 if cur is None:
                     raise HTTPException(status_code=409, detail="that question is no longer open")
@@ -88883,7 +88902,8 @@ async def _spot_write_answers(pid: str, members: List[Dict[str, Any]], answer: s
                 g = docs[gid]
                 await audit_log("plan_spot_answered", who, "plan_spot_question", gid,
                                 {"project_id": pid, "spots": [m["spot_id"] for m in by_group[gid]], "spot": by_group[gid][0]["spot_id"],
-                                 "answer": answer, "tag": g.get("tag"), "sheet": g.get("sheet_number"),
+                                 "answer": stored.get(f"{gid}/{by_group[gid][0]['spot_id']}"),
+                                 "verdict": by_group[gid][0]["verdict"], "tag": g.get("tag"), "sheet": g.get("sheet_number"),
                                  "page_hash": g.get("page_hash"),
                                  **({"via": via, "group_size": len(members)} if via else {})})
             return news, docs
@@ -88902,9 +88922,14 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
         raise HTTPException(status_code=403,
                             detail="the platform operator does not answer a project's drawing questions")
     pid = str(project_id)
-    news, before = await _spot_write_answers(pid, [{"group_id": group_id, "spot_id": spot_id, "seen": body.seen}], body.answer, current_user)
+    if body.verdict == psq.V_ONE_BY_ONE:         # "show me one at a time": nothing to store
+        return {"group_id": group_id, "spot_id": spot_id, "answer": None, "opened": True}
+    news, before = await _spot_write_answers(
+        pid, [{"group_id": group_id, "spot_id": spot_id, "seen": body.seen, "verdict": body.verdict}], current_user,
+        shown=body.shown, many=False)
     new = news[group_id]
-    return {"group_id": group_id, "spot_id": spot_id, "answer": body.answer,
+    return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict,
+            "answer": (psq.FLOOR_ANSWER if spot_id == psq.COMPLETE else psq.PLACE_ANSWER)[body.verdict],
             "state": psq.state(new), "count": psq.confirmed_count(new),
             "seen": psq.answer_stamp(new, spot_id),
             # a spot's new answer takes the floor's "every tag is boxed" back
@@ -88913,7 +88938,7 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
 
 
 class SpotAnswerMany(BaseModel):
-    answer: Literal["yes", "no", "not_sure"]
+    shown: Optional[str] = None
     members: List[Dict[str, str]]
 
 
@@ -88934,8 +88959,11 @@ async def answer_spot_questions_many(project_id: str, body: SpotAnswerMany,
     members = [m for m in body.members if m.get("group_id") and m.get("spot_id")]
     if not (1 <= len(members) <= 60):
         raise HTTPException(status_code=422, detail="a group answer covers 1 to 60 places")
-    news, _before = await _spot_write_answers(pid, members, body.answer, current_user, via=psq.VIA_GROUP)
-    return {"answered": len(members), "answer": body.answer,
+    if all(m.get("verdict") == psq.V_ONE_BY_ONE for m in members):
+        return {"answered": 0, "opened": True, "groups": {}}
+    news, _before = await _spot_write_answers(pid, members, current_user, shown=body.shown, many=True,
+                                              via=psq.VIA_GROUP)
+    return {"answered": len(members),
             "groups": {gid: psq.state(new) for gid, new in news.items()}}
 
 
@@ -89437,9 +89465,8 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     questions = await db[_psq.COLLECTION].find(by_project).to_list(2000)
     # A PERSON'S ANSWERS CHANGE THE LIST (lib.plan_spot_questions): every answer is an input
     from lib import plan_spot_questions as _spq
-    # the very fields the count-apply reads (psq.COUNT_FIELDS): the floor-complete answer, an earlier no, the read symbols
-    # and the rest can never be missing from the key
-    spots = (await db[_spq.COLLECTION].find(by_project, {k: 1 for k in _spq.COUNT_FIELDS}).to_list(5000)
+    # each group WHOLE: a hand-kept list of fields falls behind what the count-apply reads, and then serves a stale list
+    spots = (await db[_spq.COLLECTION].find(by_project).to_list(5000)
              if with_answers else [])
     # A PERSON'S PICKED WALL HEIGHT makes wall square feet (lib.plan_deck_height): every pick is an input
     from lib import plan_deck_height as _dhh

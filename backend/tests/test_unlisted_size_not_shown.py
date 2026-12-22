@@ -75,3 +75,29 @@ def test_a_layered_plan_that_prints_it_once_more_with_no_outline_is_not_proven()
     pg = tags(extra_words=[_w("D9", 300, 400), _w("D9", 800, 600)], extra_draws=[_hex(300, 400)])
     _n, _r, got = run(pg, FAMS)
     assert "D9" not in got.get("unlisted", {})
+
+
+def _size(cx, cy, w_in, h_in=80):
+    """a printed size label 36" x 80" centred at (cx, cy), and the sheet's scale note"""
+    return [word(f'{w_in}"', cx - 16, cy - 3, cx - 6, cy + 3), word("x", cx - 2, cy - 3, cx + 2, cy + 3),
+            word(f'{h_in}"', cx + 6, cy - 3, cx + 16, cy + 3)]
+
+
+def _scale():
+    return [word("SCALE:", 40, 760, 70, 766), word('1/4"', 73, 760, 90, 766), word("=", 93, 760, 98, 766),
+            word("1'-0\"", 101, 760, 125, 766)]
+
+
+def _layered(a_in, b_in):
+    words = [_w("D9", 300, 400), _w("D9", 500, 400)] + _size(300, 424, a_in) + _size(500, 424, b_in) + _scale()
+    pg = tags(extra_words=words, extra_draws=[_hex(300, 400), _hex(500, 400)])
+    return run(pg, FAMS)[2].get("unlisted", {})
+
+
+def test_a_layered_plan_with_one_printed_size_beside_its_tags_is_still_proven():
+    assert _layered(36, 36)["D9"]["proven"] == 2
+
+
+def test_a_layered_plan_that_prints_two_sizes_for_one_unlisted_mark_refuses_it():
+    got = _layered(36, 30).get("D9")
+    assert got is None, got

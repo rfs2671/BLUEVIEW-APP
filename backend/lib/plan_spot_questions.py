@@ -55,6 +55,10 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 COLLECTION = "plan_spot_questions"
 KIND = "tag_count_refused"
+#: set health: a person answered every place "not a tag", the sheet reconciles and the app read none: a confirmed 0
+NONE_CONFIRMED = "tag_zero_confirmed_by_person"
+#: set health: the same, but the sheet does not reconcile: the mark is "not found" there, never counted as 0
+NONE_FOUND = "tag_none_found_by_person"
 
 YES, NO, NOT_SURE = "yes", "no", "not_sure"
 ANSWERS = (YES, NO, NOT_SURE)
@@ -303,7 +307,10 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
                 sp["table_like"] = True
                 if tbox:
                     sp["table_box"] = tbox
-                    sp.pop("aside", None)          # a table's rows are asked as a table
+                    # ONE OWNER PER PLACE: a set-aside reason that was read (legend, another kind's mark, part of a word) keeps
+                    # the place; "a different shape" of a table cell is the cell itself, so that place is the table's
+                    if (sp.get("aside") or {}).get("reason") == "other_shape":
+                        sp.pop("aside")
                 break
         for cx, cy, cover in covers:
             if abs(cx - sp["x"]) < 6 and abs(cy - sp["y"]) < 6:
@@ -360,20 +367,102 @@ def _completeness(group: Dict[str, Any]) -> Optional[str]:
 
 
 def needs_completeness(group: Dict[str, Any]) -> bool:
-    """Is "is every tag on this floor circled?" still a question for this floor? Not when both sides of the sheet reconcile (every
+    """Is "is every tag on this floor circled?" still a question for this floor? Never when NOTHING is circled (no tag the app
+    read and no yes from a person: the mark is then "not found", or a confirmed 0: confirmed_count). Excusing places never
+    skips it by itself. Not when both sides of the sheet reconcile (every
     printed place is counted or a spot a person answers, and every outline of the schedule's shape holds a printed mark:
     plan_openings.outlines_reconciled), nor when every place in doubt is one the app set aside as not looking like a tag and no
     person has said it is one: nothing was found missing."""
-    if group.get("outlines_reconciled"):
-        return False
-    spots = group.get("spots") or []
-    return not spots or not all(s.get("aside") and s.get("answer") in (None, NO) for s in spots)
+    return not group.get("outlines_reconciled") and bool(circled_count(group))
+
+
+def circled_count(group: Dict[str, Any]) -> int:
+    """How many places the floor picture would circle: the symbols the app read (not the ones withdrawn) and a person's yes."""
+    return len(group.get("read_symbols") or []) - len(withdrawn_reads(group)) + len(_counted_yes(group))
+
+
+def held_back(group: Dict[str, Any]) -> bool:
+    """A question that DEPENDS on a set-aside place waits for it: "is every tag circled?" is not asked while this floor has a
+    place in a set-aside question nobody has answered."""
+    return any(is_set_aside(group, sp) for sp in group.get("spots") or [])
+
+
+# ── WHAT A BUTTON SAYS ──────────────────────────────────────────────────────
+# Every button of every question carries an explicit VERDICT. The server stores the verdict it is sent; it never works out
+# what a "yes" meant from the words, the set-aside reason or the group's state. A place is stored in `answer` as
+# yes = "tag" and no = "not a tag" (the only meaning an earlier stored row ever had, so none is rewritten).
+
+V_TAG, V_NOT_TAG, V_UNSURE, V_ONE_BY_ONE = "tag", "not_a_tag", "not_sure", "open_one_by_one"
+V_ALL_MARKED, V_MISSING = "all_marked", "tag_missing"
+PLACE_ANSWER = {V_TAG: YES, V_NOT_TAG: NO, V_UNSURE: NOT_SURE}
+FLOOR_ANSWER = {V_ALL_MARKED: YES, V_MISSING: NO, V_UNSURE: NOT_SURE}
+#: {wording kind (up to its colon): {button: verdict}}
+VERDICTS = {
+    "single": {"yes": V_TAG, "no": V_NOT_TAG, "not_sure": V_UNSURE},
+    "same": {"yes": V_TAG, "no": V_ONE_BY_ONE, "not_sure": V_UNSURE},
+    "table": {"yes": V_TAG, "no": V_NOT_TAG, "not_sure": V_ONE_BY_ONE},
+    "aside": {"yes": V_NOT_TAG, "no": V_ONE_BY_ONE, "not_sure": V_ONE_BY_ONE},
+    "floor": {"yes": V_ALL_MARKED, "no": V_MISSING, "not_sure": V_UNSURE},
+    "floors": {"yes": V_ALL_MARKED, "no": V_ONE_BY_ONE, "not_sure": V_UNSURE},
+}
+
+
+def single_kind(sp: Dict[str, Any]) -> str:
+    return "single:hidden" if sp.get("hidden_by") else "single:table" if sp.get("table_like") else "single:plain"
+
+
+def group_kind(members: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]]) -> str:
+    """THE ONE TEST of what a question about several places is worded as. The builder words it by this and the answer path
+    checks what the person was shown by it."""
+    if all(is_set_aside(g, sp) for g, sp in members):
+        return "aside:" + ",".join(sorted({str(sp["aside"].get("reason")) for _g, sp in members}))
+    first = members[0][1]
+    if first.get("table_box") and all(sp.get("table_box") and same_table(sp["table_box"], first["table_box"])
+                                      for _g, sp in members) and not any(is_set_aside(g, sp) for g, sp in members):
+        return "table"
+    return "same:hidden" if first.get("hidden_by") else "same:plain"
+
+
+def shown_hash(kind: str, places: Iterable[Tuple[Any, Any]]) -> str:
+    """A question as it was shown: its wording kind and exactly the places (group, place) it was about."""
+    text = kind + "|" + "|".join(sorted(f"{g}/{s}" for g, s in places))
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:20]
+
+
+def floor_places(groups: Sequence[Dict[str, Any]]) -> List[Tuple[str, str]]:
+    """What a floor question was about: each floor's places."""
+    return [(str(g["_id"]), str(sp["id"])) for g in groups for sp in g.get("spots") or []]
+
+
+def _stamp(q: Dict[str, Any], kind: str, places: Iterable[Tuple[Any, Any]]) -> Dict[str, Any]:
+    q["shown"] = shown_hash(kind, places)
+    q["verdicts"] = dict(VERDICTS[kind.split(":")[0]])
+    return q
+
+
+def posted_kind(groups: Dict[str, Dict[str, Any]], members: Sequence[Dict[str, Any]], *, many: bool
+                ) -> Optional[Tuple[str, List[Tuple[str, str]]]]:
+    """(wording kind, places) of the question a post says it answers, from the groups AS STORED - the same functions the
+    builder words it by - or None when the posted members are not one question."""
+    if not members or any(groups.get(m["group_id"]) is None for m in members):
+        return None
+    if all(m["spot_id"] == COMPLETE for m in members):
+        gs = [groups[g] for g in dict.fromkeys(m["group_id"] for m in members)]
+        return ("floors" if many else "floor"), floor_places(gs)
+    pairs = []
+    for m in members:
+        g = groups[m["group_id"]]
+        sp = next((x for x in g.get("spots") or [] if x.get("id") == m["spot_id"]), None)
+        if sp is None:
+            return None
+        pairs.append((g, sp))
+    return (group_kind(pairs) if many else single_kind(pairs[0][1])), [(g["_id"], sp["id"]) for g, sp in pairs]
 
 
 def is_set_aside(group: Dict[str, Any], sp: Dict[str, Any]) -> bool:
     """This open place is asked in a set-aside question ("these look like wall-type marks, not window tags. Right?"), where a
     group's YES means "none of them is a tag"."""
-    return bool(sp.get("aside")) and not (sp.get("table_like") or sp.get("unaskable") or sp.get("hidden_by")) \
+    return bool(sp.get("aside")) and not sp.get("unaskable") \
         and sp.get("answer") is None and not any(sp.get("id") == d.get("id") for d in disputed_spots(group))
 
 
@@ -431,11 +520,11 @@ def open_items(group: Dict[str, Any]) -> int:
     """Questions still to ask of a group: spots not answered yes or no, and the
     completeness question unless it was answered yes or no."""
     n = len([s for s in group.get("spots") or [] if s.get("answer") not in (YES, NO)]) + len(disputed_spots(group))
-    return n + (0 if _completeness(group) in (YES, NO) or not needs_completeness(group) else 1)
+    return n + (0 if _completeness(group) in (YES, NO) or not needs_completeness(group) or held_back(group) else 1)
 
 
 def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, name: str,
-                role: str, now: datetime, via: Optional[str] = None,
+                role: str, now: datetime, via: Optional[str] = None, verdict: Optional[str] = None,
                 group_size: Optional[int] = None, dispute: Optional[bool] = None) -> Optional[Dict[str, Any]]:
     """The group with one question answered (a copy), or None when the group is
     not a READY one, the question is not in it, or the answer is not one of the
@@ -449,6 +538,8 @@ def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, 
     out = dict(group, spots=[dict(s) for s in group.get("spots") or []])
     out["rev"] = int(group.get("rev") or 0) + 1
     who = dict(answered_by=str(user_id), answered_by_name=name, answered_by_role=role, answered_at=now, rev=out["rev"])
+    if verdict:
+        who["verdict"] = verdict        # what the button said, stored as sent
     if via:
         # ONE ANSWER FOR MANY MATCHING PLACES (ask once): every place still gets its own stored answer with who and
         # when; this says it came from a group answer, and how many places that one answer covered
@@ -461,8 +552,6 @@ def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, 
         return out
     for s in out["spots"]:
         if s["id"] == spot:
-            if via == VIA_GROUP and answer == YES and is_set_aside(group, s):
-                answer = NO      # "Yes, right" to a set-aside question: none of these is a tag (whatever app build sent it)
             # `dispute`: the caller knows the place is in dispute (the pass's own rows count it: server._spot_no_clashes);
             # otherwise it is one when a symbol the app read stands on it (disputed_spots).
             in_dispute = (bool(dispute) if dispute is not None
@@ -600,6 +689,8 @@ def confirmed_count(group: Dict[str, Any]) -> Optional[int]:
     printed = int(group.get("printed_n") or 0)
     if printed and n > printed:
         return None                 # never more confirmed than the text layer prints
+    if n == 0 and not (group.get("outlines_reconciled") and any(sp.get("answer") == NO for sp in group.get("spots") or [])):
+        return None                 # nothing found is not 0 unless a person looked and the sheet reconciles
     return n
 
 
@@ -699,8 +790,9 @@ TABLE_BOX_TOL_PT = 12.0
 
 
 def same_table(a: Sequence[float], b: Sequence[float]) -> bool:
-    """two table boxes are the SAME TABLE (drawn on this floor and the next): every edge within TABLE_BOX_TOL_PT, on x AND y"""
-    return len(a) == 4 and len(b) == 4 and all(abs(float(p) - float(q)) <= TABLE_BOX_TOL_PT for p, q in zip(a, b))
+    """two table boxes are the SAME TABLE (drawn on this floor and the next): the same columns and the same top, each within
+    TABLE_BOX_TOL_PT. The bottom may differ: the next floor's copy has a row more or less."""
+    return len(a) == 4 and len(b) == 4 and all(abs(float(a[i]) - float(b[i])) <= TABLE_BOX_TOL_PT for i in (0, 1, 2))
 
 
 def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str, Any], Dict[str, Any]]]]:
@@ -715,7 +807,8 @@ def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str,
     tables: List[Dict[str, Any]] = []
     for g in groups:
         for sp in open_spots(g):
-            if sp.get("table_box") and sp.get("table_like") and not sp.get("unaskable") and not any(sp is d for d in disputed_spots(g)):
+            if sp.get("table_box") and sp.get("table_like") and not sp.get("unaskable") and not is_set_aside(g, sp) \
+                    and not any(sp is d for d in disputed_spots(g)):
                 for c in tables:
                     if c["track"] == (g.get("track") or "filed") and same_table(c["box"], sp["table_box"]):
                         c["members"].append((g, sp))
@@ -762,7 +855,7 @@ def complete_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Dict[str, A
     """The groups whose last question ("is every tag on this floor circled?") can be asked ONCE: the same tag, every
     place answered, the same number of places and counted symbols, and every place of one looks like a place of the
     other (matched one to one). Two groups or more. A group with a place that has no look read is never grouped."""
-    ready = [g for g in groups if g.get("status") == READY and g.get("spots") and
+    ready = [g for g in groups if g.get("status") == READY and g.get("spots") and not held_back(g) and
              all(s.get("answer") in ANSWERS for s in g["spots"]) and _completeness(g) is None and needs_completeness(g)]
     out: List[List[Dict[str, Any]]] = []
     used: set = set()
@@ -978,14 +1071,6 @@ def dispute_question(group: Dict[str, Any], clash: Dict[str, Any], info: Optiona
 
 #: every field an answer write sets on a group (and puts back, whole, when a later group of the same call fails)
 WRITE_FIELDS = ("spots", "completeness", "earlier_completeness", "rev", "updated_at")
-
-#: EVERY field of a group that decides what the takeoff counts (apply_to_records, confirmed_count, located_records,
-#: provenance read nothing else). The takeoff's cache key hashes exactly these, so the two cannot drift apart.
-COUNT_FIELDS = ("_id", "status", "track", "sheet_number", "sheet_title", "tag", "file_hash", "page_number", "page_hash",
-                "refusal_detail", "read_symbols", "spots", "earlier_spots", "completeness", "typical_levels",
-                "printed_n", "unaskable_n", "person_no_overruled")
-
-
 def unread_places(groups: Sequence[Dict[str, Any]]) -> int:
     """How many printed places the app could not read and nobody has answered: every place of a group that is asked
     (READY) or that cannot be asked (UNASKABLE) and has no answer. A group whose refusal is gone is not in `groups`.
@@ -1372,7 +1457,10 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
                         and str(x.get("detail") or "") == g["refusal_detail"]):
                     recs[i] = dict(x, detail=f"{x['detail']}. {sentence}")
             continue
-        if g.get("status") != READY or not current_reader(g) or confirmed_count(g) is None or not confirmed_count(g):
+        if g.get("status") != READY or not current_reader(g) or state(g) != "complete":
+            continue
+        nothing = not circled_count(g)
+        if confirmed_count(g) is None and not nothing:
             continue
         page = pages.get((g.get("file_hash"), int(g.get("page_number") or 0)))
         if page is None or page_hash(g.get("file_hash"), g.get("page_number")) != g.get("page_hash"):
@@ -1382,6 +1470,20 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
                   and str(x.get("track") or "filed") == g["track"]
                   and str(x.get("detail") or "") == g["refusal_detail"]), None)
         if h is None:
+            continue
+        if nothing:
+            # EVERY PLACE ANSWERED "not a tag" AND NOTHING READ: the refusal is answered. A confirmed 0 only when the sheet
+            # reconciles; otherwise "not found" on this floor (lib.plan_takeoff_export._not_found_lines)
+            zero = confirmed_count(g)
+            recs = [x for x in recs if x is not h]
+            recs.append({"record_type": "set_health", "kind": NONE_CONFIRMED if zero == 0 else NONE_FOUND,
+                         "sheet": g["sheet_number"], "subject": g["tag"], "track": g["track"], "family": g.get("family"),
+                         "levels": op._title_levels(g), "sheet_title": g.get("sheet_title"),
+                         "by": ", ".join(dict.fromkeys(str(p[0]) for p in people(g))),
+                         "detail": f"{g['tag']} on {g['sheet_number']}: a person checked the places printed there; none is a tag"})
+            if zero == 0:
+                applied.append({"group": g["_id"], "sheet": g["sheet_number"], "tag": g["tag"], "count": 0,
+                                "provenance": provenance(g)})
             continue
         cen = next((c for c in recs if c.get("record_type") == S.GLYPH_CENSUS and c.get("kind") == "family"
                     and c.get("scope") == S.OPENING and str(c.get("track") or "filed") == g["track"]
@@ -1639,7 +1741,7 @@ def _single_spot(g: Dict[str, Any], s: Dict[str, Any], info: Dict[str, Any]) -> 
     what = f"the {floor_name(g.get('sheet_title'), g.get('sheet_number'))} count of {g['tag']}"
     if info.get("finishes_building"):
         what += f" and the whole-building total of {g['tag']}"
-    return {
+    return _stamp({
         "kind": "spot", "group_id": g["_id"], "spot_id": s["id"], "tag": g["tag"], "sheet": g.get("sheet_number"),
         "floor": floor_name(g.get("sheet_title"), g.get("sheet_number")),
         "question": words["question"], "where": words["where"], "help": words["help"],
@@ -1650,7 +1752,7 @@ def _single_spot(g: Dict[str, Any], s: Dict[str, Any], info: Dict[str, Any]) -> 
         **({"dispute": {"earlier_answer": NO, "by": s.get("answered_by_name"), "at": str(s.get("answered_at") or "")}}
            if is_disputed(g, s) else {}),
         "finishes": f"Answering these finishes {what}.",
-        "building_blocked_by": info.get("building_blocked_by") or []}
+        "building_blocked_by": info.get("building_blocked_by") or []}, single_kind(s), [(g["_id"], s["id"])])
 
 
 def _single_complete(g: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
@@ -1658,14 +1760,14 @@ def _single_complete(g: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     what = f"the {floor_name(g.get('sheet_title'), g.get('sheet_number'))} count of {g['tag']}"
     if info.get("finishes_building"):
         what += f" and the whole-building total of {g['tag']}"
-    return {
+    return _stamp({
         "kind": "complete", "group_id": g["_id"], "spot_id": COMPLETE, "tag": g["tag"],
         "sheet": g.get("sheet_number"), "floor": floor_name(g.get("sheet_title"), g.get("sheet_number")),
         "question": cw["question"], "where": cw["where"], "help": cw["help"],
         "buttons": {"yes": cw["yes"], "no": cw["no"], "not_sure": cw["not_sure"]},
         "answer": (g.get("completeness") or {}).get("answer"), "seen": answer_stamp(g, COMPLETE),
         "finishes": f"This last look is what lets {what} count: a count is only as good as its list of places.",
-        "building_blocked_by": info.get("building_blocked_by") or []}
+        "building_blocked_by": info.get("building_blocked_by") or []}, "floor", floor_places([g]))
 
 
 def _aside_words(reason: str, shape: str, layer: str, noun_: str) -> Tuple[str, str]:
@@ -1711,7 +1813,7 @@ def _aside_question(cid: str, members, singles, info) -> Dict[str, Any]:
                  f"them one at a time.")
         buttons = {"yes": f"No, none of them is a {noun_} tag", "no": "Yes, or some are: let me look one by one",
                    "not_sure": "Not sure: show me one at a time"}
-    return {
+    return _stamp({
         "kind": "spot_group", "group_id": cid, "spot_id": cid, "tag": tags, "sheet": None,
         "floor": ", ".join(dict.fromkeys(floors)), "set_aside": a["reason"],
         "question": question,
@@ -1725,7 +1827,8 @@ def _aside_question(cid: str, members, singles, info) -> Dict[str, Any]:
                     for i, ((m, sp), f) in enumerate(zip(members, floors))],
         "singles": singles,
         "finishes": f"One answer settles {n} place{'s' if n != 1 else ''}.",
-        "building_blocked_by": info.get("building_blocked_by") or []}
+        "building_blocked_by": info.get("building_blocked_by") or []},
+        group_kind(members), [(m["_id"], sp["id"]) for m, sp in members])
 
 
 def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
@@ -1766,16 +1869,16 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
             n = len(members)
             floors = [floor_range_words(floor_name(m.get("sheet_title"), m.get("sheet_number"))) for m, _sp in members]
             covered = bool(s.get("hidden_by"))
-            if all(sp_.get("aside") and not sp_.get("table_like") for _m, sp_ in members) and s.get("answer") is None:
+            kind = group_kind(members)
+            places = [(m["_id"], sp_["id"]) for m, sp_ in members]
+            if kind.startswith("aside"):
                 out.append(_aside_question(cid, members, singles, info))
                 continue
-            is_table = bool(s.get("table_box")) and all(sp_.get("table_box") and same_table(sp_["table_box"], s["table_box"])
-                                                        for _m, sp_ in members)
-            if is_table:
+            if kind == "table":
                 names = ", ".join(dict.fromkeys(m["tag"] for m, _sp in members))
                 where_ = ", ".join(dict.fromkeys(floor_range_words(floor_name(m.get("sheet_title"), m.get("sheet_number")))
                                                  for m, _sp in members))
-                out.append({
+                out.append(_stamp({
                     "kind": "spot_group", "group_id": cid, "spot_id": cid, "tag": names, "sheet": None, "floor": where_,
                     "table_rows": True,
                     "question": f"Are these {n} entries ({names}) tags on the plan, or rows of one table?",
@@ -1793,9 +1896,9 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
                                 for i, (m, sp_) in enumerate(members)],
                     "singles": singles,
                     "finishes": f"One answer settles {n} entries.",
-                    "building_blocked_by": info.get("building_blocked_by") or []})
+                    "building_blocked_by": info.get("building_blocked_by") or []}, kind, places))
                 continue
-            out.append({
+            out.append(_stamp({
                 "kind": "spot_group", "group_id": cid, "spot_id": cid, "tag": tag, "sheet": None,
                 "floor": ", ".join(dict.fromkeys(floors)),
                 "question": (f"Is there {article(noun)} {noun} at each of these {n} places?" if covered
@@ -1815,7 +1918,7 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
                                             for i, ((m, sp), f) in enumerate(zip(members, floors))],
                 "singles": singles,
                 "finishes": f"One answer settles {n} places of {tag}.",
-                "building_blocked_by": info.get("building_blocked_by") or []})
+                "building_blocked_by": info.get("building_blocked_by") or []}, kind, places))
         mem = cc_of.get(g["_id"])
         if mem and (g.get("completeness") or {}).get("answer") is None:
             cid = "all-" + hashlib.sha1("|".join(sorted(m["_id"] for m in mem)).encode("utf-8")).hexdigest()[:16]
@@ -1826,7 +1929,7 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
             floors = [floor_range_words(floor_name(m.get("sheet_title"), m.get("sheet_number"))) for m in mem]
             tag = g["tag"]
             cw = complete_text(g)
-            out.append({
+            out.append(_stamp({
                 "kind": "complete_group", "group_id": cid, "spot_id": cid, "tag": tag, "sheet": None,
                 "floor": ", ".join(floors),
                 "question": f"Is every {tag} on these {len(mem)} floors inside a green circle?",
@@ -1840,7 +1943,7 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
                             for m, f in zip(mem, floors)],
                 "singles": [_single_complete(m, info_of[m["_id"]]) for m in mem],
                 "finishes": "One look settles these floors' lists of places.",
-                "building_blocked_by": info.get("building_blocked_by") or []})
-        elif not mem and (needs_completeness(g) or (g.get("completeness") or {}).get("answer") is not None):
+                "building_blocked_by": info.get("building_blocked_by") or []}, "floors", floor_places(mem)))
+        elif not mem and not held_back(g) and (needs_completeness(g) or (g.get("completeness") or {}).get("answer") is not None):
             out.append(_single_complete(g, info))
     return out

@@ -215,10 +215,14 @@ def questions(groups):
     return psq.questions_for(ranked)
 
 
-def answer_all(groups, q, answer):
+def answer_all(groups, q, button):
+    """press one button of a group question: what is stored is the verdict that button carries"""
+    verdict = q["verdicts"][button]
+    answer = psq.PLACE_ANSWER[verdict]
     for m in q["members"]:
         i = next(i for i, g in enumerate(groups) if g["_id"] == m["group_id"])
-        groups[i] = psq.answer_spot(groups[i], m["spot_id"], answer, via="group", group_size=len(q["members"]), **WHO)
+        groups[i] = psq.answer_spot(groups[i], m["spot_id"], answer, via="group", group_size=len(q["members"]), verdict=verdict,
+                                    **WHO)
     return groups
 
 
@@ -239,7 +243,7 @@ def test_a_different_look_is_its_own_question():
 
 
 def test_nothing_is_confirmed_until_a_person_says_so_and_their_yes_excuses_exactly_those_places():
-    gs = two_floors()
+    gs = [dict(g, outlines_reconciled=True) for g in two_floors()]       # nothing tag-shaped on the sheet is unaccounted
     assert [psq.confirmed_count(g) for g in gs] == [None, None]
     q = questions(gs)[0]
     gs = answer_all(gs, q, psq.YES)              # "yes, right": none of them is a tag

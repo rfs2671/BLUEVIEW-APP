@@ -23,6 +23,9 @@ Synthetic fixtures only: the repo is public, no drawing is committed.
 """
 from __future__ import annotations
 
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import spot_post
 import asyncio
 import io
 import math
@@ -312,7 +315,7 @@ class TheRoutes(unittest.TestCase):
         members = [{"group_id": g["_id"], "spot_id": g["spots"][0]["id"]} for g in gs]
         with patch.object(server, "db", db), patch.object(server, "audit_log", _noop):
             out = asyncio.run(server.answer_spot_questions_many(
-                PID, server.SpotAnswerMany(answer="yes", members=members), current_user=MARIA))
+                PID, spot_post.many(server, db, members, "yes"), current_user=MARIA))
         self.assertEqual(out["answered"], 2)
         stored = {d["_id"]: d for d in db["plan_spot_questions"].docs}
         for g, m in zip(gs, members):
@@ -331,7 +334,7 @@ class TheRoutes(unittest.TestCase):
         with patch.object(server, "db", db), patch.object(server, "audit_log", _noop):
             with self.assertRaises(HTTPException) as cm:
                 asyncio.run(server.answer_spot_questions_many(
-                    PID, server.SpotAnswerMany(answer="yes", members=members), current_user=MARIA))
+                    PID, spot_post.many(server, db, members, "yes"), current_user=MARIA))
         self.assertEqual(cm.exception.status_code, 409)
         first = next(d for d in db["plan_spot_questions"].docs if d["_id"] == gs[0]["_id"])
         self.assertIsNone(first["spots"][0]["answer"])

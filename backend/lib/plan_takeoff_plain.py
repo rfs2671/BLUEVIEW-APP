@@ -71,6 +71,10 @@ FLOORS = ("1", "2", "3", "4", "Mezz", "Roof")      # the usual order; the column
 PLACEMENT_CAVEAT = "count confirmed from tag symbols; placement not proven"
 _PERSON_SAYS = re.compile(r"counted by [^;:]+: confirmed by a person from the drawing(?: \(typical floor[^)]*\))?")
 _COVERED_SAYS = re.compile(r"door type \S+ from the drawing's own text \(covered on the printed sheet\); door confirmed by [^;:()]*[^;:() ]")
+#: a scheduled mark not found on some floors (lib.plan_takeoff_export._not_found_lines): the app's own sentences, said whole
+_NOT_FOUND = re.compile(r"\S+ is in the (?:door|window) schedule, but no \S+ (?:door|window) tag was found on [^;]+?\."
+                        r"(?: A person checked the places where it is printed on [^;]+?: none is a tag\.)?")
+_ZERO = re.compile(r"0 on [^;]+?, checked by [^;]+")
 NOT_COUNTED = "Not counted for the whole building"
 NOT_COUNTED_CELL = "not counted"
 
@@ -196,6 +200,9 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     raw = str(reason or "")
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
+    said = _NOT_FOUND.search(raw)
+    if said:
+        return said.group(0)
     m = re.search(r"\((DOOR|WINDOW) SCHEDULE\): in the schedule, but not counted - .*no plan prints it", raw)
     if m:
         noun = m.group(1).lower()
@@ -566,6 +573,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         # A COUNT A PERSON MADE FROM THE DRAWING says so, with who (lib.plan_spot_questions)
         said = list(dict.fromkeys(m for ln in lns for m in (
             _PERSON_SAYS.findall(str(getattr(ln, "check", "") or "")) + _COVERED_SAYS.findall(str(getattr(ln, "check", "") or "")))))
+        said += list(dict.fromkeys(m for ln in lns for rx in (_NOT_FOUND, _ZERO)
+                                   for m in rx.findall(str(getattr(ln, "check", "") or ""))))
         if said:
             cav = "; ".join(x for x in [cav] + said if x)
         # A TAG THE SCHEDULE DOES NOT LIST, counted from the plans (lib.plan_takeoff_export._unlisted_counted)

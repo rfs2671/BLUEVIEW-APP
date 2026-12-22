@@ -136,7 +136,7 @@ def test_property_reconciled_means_every_drawn_tag_outline_holds_its_printed_mar
 
 def test_a_reconciled_floor_is_not_asked_whole_and_an_unreconciled_one_is():
     for flag, extra in ((True, 0), (False, 1)):
-        g = dict(group_of("D3", "A-101.00", "FIRST FLOOR PLAN", [(300.0, 200.0)], []), outlines_reconciled=flag)
+        g = dict(group_of("D3", "A-101.00", "FIRST FLOOR PLAN", [(300.0, 200.0)], [], read=[(100.0, 100.0)]), outlines_reconciled=flag)
         qs = questions([g])
         assert len(qs) == 1 + extra, [q["question"] for q in qs]
         g = psq.answer_spot(g, g["spots"][0]["id"], psq.YES, **WHO)
