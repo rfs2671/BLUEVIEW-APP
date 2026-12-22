@@ -1,34 +1,37 @@
-"""WHEN A PAINTED CONCRETE BODY IS ON THE COLUMN COUNT (ruling 2026-12-22).
+"""THE COLUMNS OF A FLOOR: THE STRUCTURAL PLAN DECIDES, THE ARCHITECT'S DRAWING CORROBORATES (rulings 2026-12-22).
 
-A count on the column line is a confirmed number, so a body read from the architect's paint (a plan_walls COLUMN row) is ON
-it only when it is PROVEN a column:
+The count and the size of the columns on a floor are the STRUCTURAL plan's: its columns registered to the architect's floor
+plan (lib.plan_structural, the clash lane's S~A pairing by title floor: each structural row is placed on ONE architectural page,
+`a_sheet`, in that page's frame, `polygon_a`), drawn at this level, inside the painted drawing's box. Each is one column at its
+own size; its formwork is its perimeter x the height. (The slab ruling of 2026-12-21, applied to columns: the structural plan
+decides, an architect's mismatch is a contradiction.)
 
-  A   it stands free, or stands out past the faces of every wall it touches (the row's `stands`, plan_walls_ink.stands: a
-      body that lies within a wall's thickness is that wall's end or a piece of it), AND at least one of
-      (i)  it REGISTERS to a column of the structural plan of the same floor. The structural rows (lib.plan_structural, the
-           clash lane's S~A pairing by title floor) are placed on ONE architectural page each (`a_sheet`) in that page's
-           frame (`polygon_a`); a structural column drawn at this level and placed on this very page registers to the body
-           when each outline holds the other's centre, both outlines grown by the registration's tolerance: the pair's
-           worst anchor residual (`max_in`, in the shared rule's 1/4 in = 1 ft units: x REG_PT_PER_IN points) plus half
-           the two pens (plan_structure_vs_arch.limits: the structural outline's pen and the architect's fill edge). A
-           registration that is not confident (plan_takeoff_trades.registration_ok) or that records no residual matches
-           nothing: then (i) cannot prove a column and the reason is said;
-      (ii) its size is printed on the drawing as a column size (the row's `printed_size`,
-           plan_walls_ink.printed_column_sizes: a size beside a column word, never a door's or a window's).
-      Anything else is a "concrete piece, check on site", with the reason, and never on the count.
+The floor is CONFIRMED only when the architect's drawing corroborates the structural read. Every structural column is either
+  (a) MATCHED to a concrete body the architect paints (a plan_walls COLUMN row that does not lie within a wall's thickness:
+      plan_walls_ink.stands), its size allowed to differ. A match is tight: each outline, grown by the registration's
+      tolerance (the pair's worst anchor residual `max_in` x REG_PT_PER_IN plus half the two pens), holds the other's centre,
+      AND the centres lie within the larger of (the residual + half the structural pen) and a quarter of the column's short
+      side; or
+  (b) NAMED as a contradiction: "S-202 draws a 12" x 30" column here; the architect draws 12" x 24" turned 90°, shifted
+      13 in. Engineer to confirm." - the nearest body the architect paints there (any, a wall's end included), or "the
+      architect draws no column here".
+A body the architect paints free-standing (touching no wall and no other concrete body), or whose size the drawing prints as a column size
+(plan_walls_ink.printed_column_sizes), that no structural column matches, is a contradiction too: "the architect draws a
+column the structural plan does not show". Every other body no structural column matches is a "concrete piece, check on site".
 
-  B   THE CENSUS, per architectural page: the columns on the count against the structural plan's columns placed on that page
-      inside the painted drawing's box. It is confirmed only when the numbers are equal AND every structural column there is
-      one of the columns on the count. Else the count is not confirmed and says "N columns read, the structural plan shows
-      M, check"; with no structural plan registered to the page it says that, and is not confirmed either.
-
-  A structural column registered to a body the architect draws a different size (by more than the two pens) is the same
-  column - the count holds - but the size, and with it the length around and the areas, is not confirmed: that is said.
+The floor is REFUSED when: no structural plan is registered to it; its registration is not confident, or records no residual
+("registration not stored yet": the stored structure rows do not carry it until the clash lane writes it); the drawing's box
+is not on the rows, or a row predates this rule ("read the plan again"); the scale is not verified; two structural columns
+stand closer together than the match tolerance (neither can be matched); two or more bodies the architect draws free-standing
+are not on the structural plan, or the structural plan reads no column inside a drawing where the architect paints bodies
+("structural columns may be missing from the read"); or the architect draws nothing at two or more structural columns ("the
+structural read may hold columns that are not there").
 
 Pure: rows in, verdicts out. Nothing here reads a drawing.
 """
 from __future__ import annotations
 
+import itertools
 import math
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -42,13 +45,11 @@ ARCH_EDGE_PT = 0.24
 
 PIECE = "concrete piece, check on site"
 WHY_IN_WALL = "it lies within the thickness of a wall it touches: that wall's end or a piece of it"
-WHY_NO_STRUCTURE = ("no structural plan is registered to this floor, and its size is not printed on the drawing as a "
-                    "column size")
-WHY_NO_MATCH = ("no column of the structural plan of this floor stands at its place (within the registration's residual), "
-                "and its size is not printed on the drawing as a column size")
-WHY_NO_RESIDUAL = ("the structural plan's registration on this floor records no residual, so its columns cannot be matched "
-                   "within it; and its size is not printed on the drawing as a column size")
+WHY_NO_STRUCTURE = "no structural plan is registered to this floor to say whether it is a column"
+WHY_NO_MATCH = "no column of the structural plan of this floor stands at its place, and it is not free-standing"
+WHY_FLOOR_REFUSED = "the floor's columns are not confirmed (see the floor's column line)"
 WHY_NOT_READ = "the stored row does not say where it stands against the walls (read before this rule): read the plan again"
+ENGINEER = "Engineer to confirm."
 
 
 def _key_page(d: Dict[str, Any]) -> List[tuple]:
@@ -61,14 +62,35 @@ def _key_page(d: Dict[str, Any]) -> List[tuple]:
     return out
 
 
+#: the registration fields a stored structure row carries (lib.plan_structural.run_track, the clash lane, #1137 e8e0b3f2):
+#: row["registration"] = {..., "rms_in", "max_in", "a_sheet", "verdict"}; verdict is "usable", a refusal reason, or
+#: "not registered"; rms_in / max_in are None (never 0) when the pair did not register. A row stored before them has no
+#: "verdict" (or no "registration" at all): its registration is NOT STORED YET, and proves nothing.
+USABLE = "usable"
+NOT_STORED = "registration not stored yet"
+
+
+def stored_registration(reg: Any) -> Tuple[str, Optional[float], str]:
+    """(state, residual in points, why) of a stored structure row's registration: state "usable" (the verdict is usable
+    AND the worst anchor residual `max_in` is recorded), "not stored" (a row written before the fields, or a usable verdict
+    with no residual) or "refused" (the verdict, or the takeoff's own confidence floors, refuse it)."""
+    from lib.plan_takeoff_trades import registration_ok
+    if not isinstance(reg, dict) or "verdict" not in reg:
+        return "not stored", None, NOT_STORED
+    if reg.get("verdict") != USABLE:
+        return "refused", None, f"registration verdict: {reg.get('verdict') or 'not registered'}"
+    ok, why = registration_ok(reg)
+    if not ok:
+        return "refused", None, why
+    if reg.get("max_in") is None:
+        return "not stored", None, NOT_STORED + " (the usable registration records no residual)"
+    return USABLE, float(reg["max_in"]) * REG_PT_PER_IN, ""
+
+
 def residual_pt(reg: Optional[Dict[str, Any]]) -> Optional[float]:
-    """A registration's worst anchor residual in points of the architectural page, or None when it records none."""
-    reg = reg or {}
-    if reg.get("max_in") is not None:
-        return float(reg["max_in"]) * REG_PT_PER_IN
-    if reg.get("rms_in") is not None:
-        return 2.0 * float(reg["rms_in"]) * REG_PT_PER_IN
-    return None
+    """A stored registration's worst anchor residual in points of the architectural page, or None when it is not usable
+    or records none (stored_registration)."""
+    return stored_registration(reg)[1]
 
 
 def _centre(pts) -> Tuple[float, float]:
@@ -84,14 +106,14 @@ def _sides_pt(pts) -> Tuple[float, float]:
 
 
 def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, Dict[str, Any]]:
-    """The structural columns placed on each architectural page: {page name: {"columns": [{"poly", "centre", "label",
-    "sheet"}], "residual_pt", "reg_ok", "reg_why", "sheets"}}. One column once, however many floors a typical structural
-    plan gives it. A column drawn below this level (dashed: it stops under this slab) is not this floor's."""
-    from lib.plan_takeoff_trades import registration_ok
+    """The structural plan registered to each architectural page (any of its rows placed there) and its columns placed on
+    it: {page name: {"columns": [{"poly", "centre", "label", "sheet"}], "residual_pt", "reg_ok", "reg_why", "not_stored",
+    "sheets"}}. One column once, however many floors a typical structural plan gives it. A column drawn below this level
+    (dashed: it stops under this slab) is not this floor's."""
     pages: Dict[tuple, Dict[str, Any]] = {}
     alias: Dict[tuple, tuple] = {}
     for r in structure_rows or []:
-        if r.get("record_type") not in (None, "structure") or r.get("element") != "column":
+        if r.get("record_type") not in (None, "structure"):
             continue
         a = r.get("a_sheet") or {}
         names = _key_page(a)
@@ -101,18 +123,19 @@ def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, D
         for n in names:
             alias.setdefault(n, k)
         pg = pages.setdefault(k, {"columns": [], "seen": set(), "residual_pt": None, "reg_ok": True, "reg_why": "",
-                                  "sheets": set(), "names": set()})
+                                  "not_stored": "", "sheets": set(), "names": set()})
         pg["names"].update(names)
         s = (r.get("s_sheet") or {}).get("sheet_number")
         if s:
             pg["sheets"].add(str(s))
-        ok, why = registration_ok(r.get("registration"))
-        if not ok:
+        state, res, why = stored_registration(r.get("registration"))
+        if state == "refused":
             pg["reg_ok"], pg["reg_why"] = False, why
-        res = residual_pt(r.get("registration"))
-        if res is not None:
+        elif state == "not stored":
+            pg["not_stored"] = why
+        elif res is not None:
             pg["residual_pt"] = max(pg["residual_pt"] or 0.0, res)
-        if r.get("placement") != "placed" or not r.get("polygon_a") \
+        if r.get("element") != "column" or r.get("placement") != "placed" or not r.get("polygon_a") \
                 or (r.get("attrs") or {}).get("drawn_as", "at_level") != "at_level":
             continue
         poly = [[float(x), float(y)] for x, y in r["polygon_a"]]
@@ -136,21 +159,67 @@ def _in_box(pt, boxes) -> bool:
     return any(b and b[0] <= pt[0] <= b[2] and b[1] <= pt[1] <= b[3] for b in boxes)
 
 
-def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
-    """-> {"columns": {id(row): verdict}, "pages": {page name: census}}.
+def _long_axis_deg(pts) -> float:
+    """The direction of an outline's long side, degrees in [0, 180)."""
+    from shapely.geometry import Polygon
+    c = list(Polygon([tuple(map(float, p)) for p in pts]).minimum_rotated_rectangle.exterior.coords)
+    e = max(((c[0], c[1]), (c[1], c[2])), key=lambda e: math.dist(*e))
+    return math.degrees(math.atan2(e[1][1] - e[0][1], e[1][0] - e[0][0])) % 180.0
 
-    verdict: {"on_count", "proof" ("structural" | "printed" | None), "why", "structural": {"label", "sheet", "size_in"} | None,
-              "size_differs": bool}
-    census:  {"sheet", "read" (on the count), "structural" (M, or None), "confirmed", "sentence", "unmatched" (structural
-              columns in the box that no column on the count is)}"""
+
+def _iw(x: float) -> str:
+    """A size in inches as a column is named: to the half inch."""
+    return f'{round(float(x) * 2.0) / 2.0:g}"'
+
+
+def size_words(size_in) -> str:
+    a, b = sorted(float(v) for v in size_in)
+    return f"{_iw(a)} x {_iw(b)}"
+
+
+def match_tol_pt(short_pt: float, residual: float) -> float:
+    """How far apart two centres may be and still be one column: the larger of the residual plus half the structural pen,
+    and a quarter of the column's short side (points)."""
+    return max(residual + STRUCT_PEN_PT / 2.0, 0.25 * short_pt)
+
+
+def _drawn_differently(s: Dict[str, Any], body: Optional[Dict[str, Any]], ppi: float, sheet: str) -> str:
+    here = f"{sheet or 'The structural plan'} draws a {size_words(s['size_in'])} column here; the architect draws "
+    if body is None:
+        return here + "no column here. " + ENGINEER
+    q = body["quad"]
+    a = size_words(body["size_in"])
+    turn = abs(_long_axis_deg(q) - _long_axis_deg(s["poly"])) % 180.0
+    turned = min(turn, 180.0 - turn) > 45.0 and abs(body["size_in"][0] - body["size_in"][1]) > 1.0
+    d_in = math.dist(_centre(q), s["centre"]) / ppi
+    out = a + (" turned 90°" if turned else "")
+    if d_in >= 0.5:
+        out += f", shifted {round(d_in):g} in"
+    elif not turned and size_words(body["size_in"]) == size_words(s["size_in"]):
+        out += ", shifted under 1 in"
+    if body.get("in_wall"):
+        out += ", within a wall's thickness (a wall's end, not a column)"
+    return here + out + ". " + ENGINEER
+
+
+def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+    """-> {"columns": {id(row): {"role": "matched" | "drawn differently" | "architect only" | "piece", "why"}},
+           "pages": {page name: floor}}.
+
+    floor: {"sheet", "confirmed", "reason" (why refused, "" when confirmed), "sentence" (the floor's column sentence),
+            "structural_sheets", "rep" (a wall row of the page), "has_plan",
+            "columns": [{"label", "sheet", "centre", "size_in" (sorted, inches), "perimeter_in", "match" (wall row | None),
+                         "contradiction" (sentence | None)}],
+            "architect_only": [{"row", "sentence"}], "pieces": [(row, why)]}"""
     from lib.plan_takeoff_trades import pt_per_inch
-    from lib.plan_walls_ink import STANDS_IN_WALL
+    from lib.plan_walls_ink import FACE_REACH_PT, STANDS_FREE, STANDS_IN_WALL
     S = structure_by_page(structure_rows)
     alias = {n: k for k, pg in S.items() for n in pg["names"]}
     by_page: Dict[tuple, List[Dict[str, Any]]] = defaultdict(list)
+    reps: Dict[tuple, Dict[str, Any]] = {}
     boxes: Dict[tuple, List[List[float]]] = defaultdict(list)
-    sheet_of: Dict[tuple, str] = {}
     names_of: Dict[tuple, set] = defaultdict(set)
+    ppis: Dict[tuple, Optional[float]] = {}
     for r in wall_rows or []:
         p = r.get("payload") or {}
         if (r.get("record_type") or "wall") != "wall" or not p.get("unlayered_version"):
@@ -160,123 +229,188 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
             continue
         k = names[0]
         names_of[k].update(names)
-        sheet_of[k] = str(r.get("sheet_number") or "")
+        reps.setdefault(k, r)
+        if p.get("scale_text") and not ppis.get(k):
+            ppis[k] = pt_per_inch(p.get("scale_text"))
         if p.get("viewport_box") and p["viewport_box"] not in boxes[k]:
             boxes[k].append(p["viewport_box"])
         rows_k = by_page.setdefault(k, [])
         if p.get("kind") == "column" and p.get("perimeter_in") is not None:
             rows_k.append(r)
     verdicts: Dict[int, Dict[str, Any]] = {}
-    census: Dict[tuple, Dict[str, Any]] = {}
+    floors: Dict[tuple, Dict[str, Any]] = {}
     for k, rows in by_page.items():
         sk = next((alias[n] for n in [k] + sorted(names_of[k]) if n in alias), None)
         pg = S.get(sk) if sk is not None else None
-        ppi = None
+        ppi = ppis.get(k)
+        sh = "/".join(pg["sheets"]) if pg and pg["sheets"] else "the structural plan"
+        fl = {"sheet": str(reps[k].get("sheet_number") or ""), "confirmed": False, "reason": "", "sentence": "",
+              "structural_sheets": list(pg["sheets"]) if pg else [], "rep": reps[k], "has_plan": pg is not None,
+              "columns": [], "architect_only": [], "pieces": []}
+        floors[k] = fl
+        bodies = []
         for r in rows:
-            ppi = ppi or pt_per_inch((r.get("payload") or {}).get("scale_text"))
-        tol = None
-        if pg is not None and pg["reg_ok"] and pg["residual_pt"] is not None:
-            tol = pg["residual_pt"] + (STRUCT_PEN_PT + ARCH_EDGE_PT) / 2.0
-        # every structural column against every standing body: each outline holds the other's centre (grown by `tol`)
-        cands = []
-        if tol is not None:
-            for i, r in enumerate(rows):
-                p = r["payload"]
-                q = p.get("quad") or []
-                if len(q) < 3:
-                    continue
-                c = _centre(q)
-                for j, s in enumerate(pg["columns"]):
-                    if _grown_covers(s["poly"], c, tol) and _grown_covers(q, s["centre"], tol):
-                        cands.append((math.dist(c, s["centre"]), i, j))
-        cands.sort()
-        got_r: Dict[int, int] = {}
-        got_s: Dict[int, int] = {}
-        for _d, i, j in cands:
-            if i in got_r or j in got_s:
-                continue
-            got_r[i], got_s[j] = j, i
-        n_on = 0
-        for i, r in enumerate(rows):
             p = r["payload"]
-            st = p.get("stands")
-            v = {"on_count": False, "proof": None, "why": "", "structural": None, "size_differs": False}
-            if i in got_r:
-                s = pg["columns"][got_r[i]]
-                sz = None
-                if ppi:
-                    a, b = _sides_pt(s["poly"])
-                    sz = [round(a / ppi, 1), round(b / ppi, 1)]
-                v["structural"] = {"label": s["label"], "sheet": s["sheet"], "size_in": sz}
-                if sz and ppi:
-                    tol_in = (STRUCT_PEN_PT + ARCH_EDGE_PT) / ppi
-                    mine = sorted(float(x) for x in p.get("size_in") or (0.0, 0.0))
-                    v["size_differs"] = abs(sz[0] - mine[0]) > tol_in or abs(sz[1] - mine[1]) > tol_in
-            if st is None:
-                v["why"] = WHY_NOT_READ
-            elif st == STANDS_IN_WALL:
-                v["why"] = WHY_IN_WALL
-            elif i in got_r:
-                v.update(on_count=True, proof="structural")
-            elif p.get("printed_size"):
-                v.update(on_count=True, proof="printed")
-            elif pg is None:
-                v["why"] = WHY_NO_STRUCTURE
-            elif tol is None:
-                v["why"] = WHY_NO_RESIDUAL if pg["reg_ok"] else (
-                    f"the structural plan's registration on this floor is not confident ({pg['reg_why']}); and its size is "
-                    "not printed on the drawing as a column size")
-            else:
-                v["why"] = WHY_NO_MATCH
-            if v["on_count"]:
-                n_on += 1
-            verdicts[id(r)] = v
-        # B: the census
+            q = p.get("quad") or []
+            if len(q) < 3:
+                continue
+            bodies.append({"row": r, "quad": q, "centre": _centre(q), "size_in": sorted(float(v) for v in p.get("size_in")),
+                           "stands": p.get("stands"), "in_wall": p.get("stands") == STANDS_IN_WALL,
+                           "printed": bool(p.get("printed_size"))})
+        # the structural columns inside the drawing, at their own size
         bx = boxes.get(k) or []
-        sheet = sheet_of.get(k, "")
-        read = _n(n_on, "column") + " read"
+        if pg is not None and ppi:
+            for s in pg["columns"]:
+                if bx and not _in_box(s["centre"], bx):
+                    continue
+                a, b = _sides_pt(s["poly"])
+                fl["columns"].append({**s, "size_in": [a / ppi, b / ppi], "perimeter_in": 2.0 * (a + b) / ppi,
+                                      "short_pt": a, "long_pt": b, "match": None, "contradiction": None})
+        cols = fl["columns"]
+        # the floor's refusals that come before any matching
         if pg is None:
-            c = {"sheet": sheet, "read": n_on, "structural": None, "confirmed": False, "unmatched": [], "has_plan": False,
-                 "sentence": f"{read}; no structural plan is registered to this floor to check the count against: check"}
+            fl["reason"] = "no structural plan is registered to this floor: the column count comes from the structural plan"
+        elif not ppi:
+            fl["reason"] = f"no verified scale recorded on the drawing's rows ({reps[k]['payload'].get('scale_text') or 'blank'})"
         elif not pg["reg_ok"]:
-            c = {"sheet": sheet, "read": n_on, "structural": None, "confirmed": False, "unmatched": [], "has_plan": True,
-                 "sentence": f"{read}; the structural plan's registration on this floor is not confident ({pg['reg_why']}), "
-                             f"so its columns cannot be counted on this drawing: check"}
+            fl["reason"] = f"the structural plan's registration on this floor is not confident ({pg['reg_why']})"
         elif not bx:
-            c = {"sheet": sheet, "read": n_on, "structural": None, "confirmed": False, "unmatched": [], "has_plan": True,
-                 "sentence": f"{read}; the stored rows do not say where the drawing is on the sheet, so the structural plan's "
-                             f"columns cannot be counted inside it: read the plan again"}
-        else:
-            inside = [j for j, s in enumerate(pg["columns"]) if _in_box(s["centre"], bx)]
-            on_ids = {i for i, r in enumerate(rows) if verdicts[id(r)]["on_count"]}
-            unmatched = [j for j in inside if not (j in got_s and got_s[j] in on_ids)]
-            M = len(inside)
-            sh = "/".join(pg["sheets"]) or "the structural plan"
-            ok = n_on == M and not unmatched
-            if ok:
-                sent = f"{read}; the structural plan ({sh}) shows {M}, each one of them"
-            elif n_on == M:
-                sent = (f"{read}, the structural plan shows {M}, but {len(unmatched)} of its columns stand where no column "
-                        f"is read: check")
+            fl["reason"] = ("the stored rows do not say where the drawing is on the sheet, so the structural plan's columns "
+                            "cannot be counted inside it: read the plan again")
+        elif any(b["stands"] is None for b in bodies):
+            fl["reason"] = WHY_NOT_READ
+        elif pg["not_stored"] or pg["residual_pt"] is None:
+            fl["reason"] = (f"{_n(len(cols), 'column')} on the structural plan ({sh}); {pg['not_stored'] or NOT_STORED}: "
+                            f"its registration residual to this drawing is not on the structure rows, so the architect's "
+                            f"drawing cannot corroborate them")
+        if fl["reason"]:
+            # the floor is refused before any matching: with no structural plan the bodies are all there is to show, so
+            # each is listed; else the floor's own line says why and the bodies are not listed one by one
+            for b in bodies:
+                why = WHY_IN_WALL if b["in_wall"] else WHY_NO_STRUCTURE if pg is None else WHY_FLOOR_REFUSED
+                if pg is None:
+                    fl["pieces"].append((b["row"], why))
+                verdicts[id(b["row"])] = {"role": "piece", "why": why}
+            fl["sentence"] = fl["reason"] + ": check"
+            continue
+        res = pg["residual_pt"]
+        grow = res + (STRUCT_PEN_PT + ARCH_EDGE_PT) / 2.0
+        # two structural columns closer than the match tolerance cannot be told apart: neither is matched
+        crowded = []
+        for i, j in itertools.combinations(range(len(cols)), 2):
+            d = math.dist(cols[i]["centre"], cols[j]["centre"])
+            if d <= max(match_tol_pt(cols[i]["short_pt"], res), match_tol_pt(cols[j]["short_pt"], res)):
+                crowded.append((i, j))
+        # (a) the tight match: one to one, nearest first, never a body within a wall's thickness
+        cands = []
+        for bi, b in enumerate(bodies):
+            if b["in_wall"]:
+                continue
+            for j, s in enumerate(cols):
+                d = math.dist(b["centre"], s["centre"])
+                if d <= match_tol_pt(s["short_pt"], res) and _grown_covers(s["poly"], b["centre"], grow) \
+                        and _grown_covers(b["quad"], s["centre"], grow):
+                    cands.append((d, bi, j))
+        got_b: Dict[int, int] = {}
+        for _d, bi, j in sorted(cands):
+            if bi in got_b or cols[j]["match"] is not None:
+                continue
+            got_b[bi] = j
+            cols[j]["match"] = bodies[bi]["row"]
+        # (b) every unmatched structural column is named, with the nearest body the architect paints there (any)
+        pairs = []
+        for j, s in enumerate(cols):
+            if s["match"] is not None:
+                continue
+            for bi, b in enumerate(bodies):
+                if bi in got_b:
+                    continue
+                d = math.dist(b["centre"], s["centre"])
+                if d <= (s["long_pt"] + max(b["size_in"]) * ppi) / 2.0:
+                    pairs.append((d, bi, j))
+        near: Dict[int, int] = {}
+        used = set()
+        for _d, bi, j in sorted(pairs):
+            if bi in used or j in near:
+                continue
+            near[j] = bi
+            used.add(bi)
+        nothing = 0
+        for j, s in enumerate(cols):
+            if s["match"] is not None:
+                continue
+            b = bodies[near[j]] if j in near else None
+            nothing += b is None
+            s["contradiction"] = _drawn_differently(s, b, ppi, s.get("sheet") or sh)
+            s["near"] = b["row"] if b else None
+        # FREE-STANDING is touching nothing: no wall (the row's `stands`) and no other concrete body the architect paints
+        # (two bodies that touch are one concrete mass drawn in parts - an L, a column with a fill on its face - never a
+        # column the structural plan forgot)
+        from shapely.geometry import Polygon
+        polys = [Polygon([tuple(map(float, p)) for p in b["quad"]]) for b in bodies]
+        touches = {bi for bi in range(len(bodies)) for bj in range(len(bodies))
+                   if bi != bj and polys[bi].distance(polys[bj]) <= FACE_REACH_PT}
+        for bi, b in enumerate(bodies):
+            r = b["row"]
+            if bi in got_b:
+                verdicts[id(r)] = {"role": "matched", "why": ""}
+            elif bi in used:
+                verdicts[id(r)] = {"role": "drawn differently", "why": ""}
+            elif not b["in_wall"] and ((b["stands"] == STANDS_FREE and bi not in touches) or b["printed"]):
+                x, y = b["centre"]
+                sent = (f"the architect draws a {size_words(b['size_in'])} column at ({x:.0f}, {y:.0f}) on the sheet that "
+                        f"{sh} does not show" + (" (its size is printed on the drawing)" if b["printed"] else "") +
+                        ". " + ENGINEER)
+                fl["architect_only"].append({"row": r, "sentence": sent})
+                verdicts[id(r)] = {"role": "architect only", "why": sent}
             else:
-                sent = f"{read}, the structural plan shows {M}, check"
-            c = {"sheet": sheet, "read": n_on, "structural": M, "confirmed": ok, "sentence": sent, "has_plan": True,
-                 "structural_sheets": pg["sheets"],
-                 "unmatched": [{"label": pg["columns"][j]["label"], "centre": [round(v, 1) for v in pg["columns"][j]["centre"]]}
-                               for j in unmatched]}
-        census[k] = c
-    return {"columns": verdicts, "pages": census}
+                why = WHY_IN_WALL if b["in_wall"] else WHY_NO_MATCH
+                fl["pieces"].append((r, why))
+                verdicts[id(r)] = {"role": "piece", "why": why}
+        # the floor
+        standing = [b for b in bodies if not b["in_wall"]]
+        k_diff = sum(1 for s in cols if s["match"] is None and s.get("near") is not None)
+        k_only = len(fl["architect_only"])
+        if crowded:
+            i, j = crowded[0]
+            fl["reason"] = (f"two columns of the structural plan stand closer together than they can be told apart (at "
+                            f"({cols[i]['centre'][0]:.0f}, {cols[i]['centre'][1]:.0f}) and ({cols[j]['centre'][0]:.0f}, "
+                            f"{cols[j]['centre'][1]:.0f}) on the sheet): neither is matched")
+        elif not cols and standing:
+            fl["reason"] = (f"structural columns may be missing from the read: the structural plan ({sh}) shows no column "
+                            f"inside this drawing, and the architect draws {_n(len(standing), 'concrete body', 'concrete bodies')} "
+                            f"standing out of the walls")
+        elif k_only >= 2:
+            fl["reason"] = (f"structural columns may be missing from the read: the architect draws {k_only} free-standing "
+                            f"columns the structural plan ({sh}) does not show")
+        elif nothing >= 2:
+            fl["reason"] = (f"the structural read may hold columns that are not there: the architect draws nothing at "
+                            f"{nothing} of its columns")
+        said = f"{_n(len(cols), 'column')} (structural, {sh})"
+        if k_diff:
+            said += f", {k_diff} drawn differently by the architect"
+        if nothing:
+            said += f", {nothing} not drawn by the architect"
+        if k_only:
+            said += f", {k_only} drawn by the architect only"
+        if fl["reason"]:
+            fl["sentence"] = f"{said}: {fl['reason']}: check"
+            continue
+        fl["confirmed"] = bool(cols)
+        fl["sentence"] = said if cols else f"no column on the structural plan ({sh}) or the architect's drawing"
+    return {"columns": verdicts, "pages": floors}
 
 
-def _n(n: int, word: str) -> str:
-    return f"{n} {word}{'' if n == 1 else 's'}"
+def _n(n: int, word: str, plural: Optional[str] = None) -> str:
+    return f"{n} {word if n == 1 else (plural or word + 's')}"
 
 
 def page_of(row: Dict[str, Any]) -> Optional[tuple]:
-    """The page name `decide` keys a wall row's census by."""
+    """The page name `decide` keys a wall row's floor by."""
     names = _key_page(row)
     return names[0] if names else None
 
 
-__all__ = ["REG_PT_PER_IN", "STRUCT_PEN_PT", "ARCH_EDGE_PT", "PIECE", "WHY_IN_WALL", "WHY_NO_STRUCTURE", "WHY_NO_MATCH",
-           "WHY_NO_RESIDUAL", "WHY_NOT_READ", "residual_pt", "structure_by_page", "decide", "page_of"]
+__all__ = ["USABLE", "NOT_STORED", "stored_registration", "REG_PT_PER_IN", "STRUCT_PEN_PT", "ARCH_EDGE_PT", "PIECE", "ENGINEER", "WHY_IN_WALL", "WHY_NO_STRUCTURE",
+           "WHY_NO_MATCH", "WHY_FLOOR_REFUSED", "WHY_NOT_READ", "residual_pt", "structure_by_page", "decide", "page_of",
+           "size_words", "match_tol_pt"]

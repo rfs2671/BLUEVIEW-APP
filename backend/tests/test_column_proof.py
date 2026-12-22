@@ -1,13 +1,15 @@
-"""A COLUMN IS ON THE COUNT ONLY WHEN IT IS PROVEN (ruling 2026-12-22; lib.plan_column_proof, plan_walls_ink.stands,
-plan_takeoff_trades.column_lines). Synthetic drawings and rows only.
+"""THE STRUCTURAL PLAN DECIDES THE COLUMNS; THE ARCHITECT'S DRAWING CORROBORATES THEM (rulings 2026-12-22;
+lib.plan_column_proof, plan_walls_ink.stands, plan_takeoff_trades.column_lines). Synthetic drawings and rows only.
 
-  A  a painted concrete body is a column only if it stands free, or stands out past the faces of every wall it touches,
-     AND (i) it registers to a column of the structural plan of the same floor (each outline holds the other's centre, grown
-     by the registration's residual), or (ii) its size is printed on the drawing as a column size. Anything else is a
-     "concrete piece, check on site" and never on the count.
-  B  the census, per floor: the columns on the count against the structural plan's columns inside the drawing. Different,
-     or no structural plan: "N columns read, the structural plan shows M, check", not confirmed.
-  A column filled as two bodies is one column.
+  The count and size per floor are the registered structural plan's columns inside the architect's drawing: each one
+  column at its own size, formwork = its perimeter x the height. The floor is confirmed when every structural column is
+  matched to a body the architect draws (the size may differ) or named as a contradiction ("S-201 draws a 12 x 30 column
+  here; the architect draws 12 x 24 turned 90°. Engineer to confirm."). A free-standing body the structural plan does not
+  show is a contradiction too; two of them, a structural plan with no column where the architect draws bodies, or two
+  structural columns the architect draws nothing at, refuse the floor. Faces and wrap are the architect's geometry: matched
+  columns only, "for N of M columns". A match is tight: each outline holds the other's centre AND the centres lie within the
+  larger of the residual plus half the structural pen and a quarter of the column's short side.
+  Where a body stands against the walls, and a column filled as two bodies is one column.
 Run alone: python -m pytest tests/test_column_proof.py
 """
 from __future__ import annotations
@@ -158,7 +160,7 @@ class AColumnSizePrintedOnTheDrawing(unittest.TestCase):
                 self.assertEqual(ink.printed_size_of([b, a], printed) is not None, hit is not None)
 
 
-# ── the takeoff: on the count only when proven; the census ─────────────────
+# ── the takeoff: the structural plan decides the count; the architect corroborates it ──
 
 def quad_at(cx, cy, size, deg=0.0):
     a, b = size[1] * PPI / 2.0, size[0] * PPI / 2.0
@@ -166,25 +168,40 @@ def quad_at(cx, cy, size, deg=0.0):
     return [[round(cx + u * co - v * si, 2), round(cy + u * si + v * co, 2)] for u, v in ((-a, -b), (a, -b), (a, b), (-a, b))]
 
 
-def col_row(cx, cy, size=(12.0, 24.0), stands="free", printed=None, cid=0, page=PAGE, box=BOX):
+def col_row(cx, cy, size=(12.0, 24.0), stands="free", printed=None, cid=0, page=PAGE, box=BOX, deg=0.0, exposed=None,
+            wrapped=0.0):
     per = 2 * (size[0] + size[1])
-    q = quad_at(cx, cy, size)
+    q = quad_at(cx, cy, size, deg)
     return {**page, "_id": f"c{cid}", "record_type": "wall", "status": W.MEASURED, "ordinal": cid,
             "payload": {"kind": W.COLUMN, "track": "filed", "drawing_track": "filed", "material": "concrete",
-                        "size_in": sorted(size), "perimeter_in": per, "exposed_in": per, "wrapped_in": 0.0, "faces": [],
+                        "size_in": sorted(size), "perimeter_in": per, "exposed_in": per if exposed is None else exposed,
+                        "wrapped_in": wrapped, "faces": [],
                         "rect": [min(p[0] for p in q), min(p[1] for p in q), max(p[0] for p in q), max(p[1] for p in q)],
                         "quad": q, "viewport": "PLAN", "scale_text": SCALE, "viewport_box": box,
                         "stands": stands, "stands_why": "", "printed_size": printed, "unlayered_version": 6}}
 
 
-def s_col(cx, cy, size=(12.0, 24.0), max_in=1.0, usable=True, drawn_as="at_level", page=PAGE, sheet="S-201"):
-    reg = {"usable": usable, "anchors": 3000, "best_peak_anchors": 3000, "margin": 5.0, "anchor_fraction": 0.9}
-    if max_in is not None:
-        reg["max_in"] = max_in
-    return {"record_type": "structure", "element": "column", "placement": "placed", "polygon_a": quad_at(cx, cy, size),
+def stored_reg(page=PAGE, max_in=1.0, usable=True, verdict=None):
+    """A structure row's registration as the clash lane stores it (lib.plan_structural.run_track, #1137 e8e0b3f2): the
+    pass's fields plus rms_in / max_in (None, never 0, when not registered), the A page and the verdict."""
+    ok = usable and max_in is not None
+    return {"dx": 1.2 if ok else None, "dy": -0.4 if ok else None, "anchors": 3000, "best_peak_anchors": 3000,
+            "second_peak_anchors": 300, "margin": 5.0, "wall_share_best": 0.8, "wall_share_second": 0.1, "usable": usable,
+            "corners_arch": 3000, "corners_other": 3100, "anchor_fraction": 0.9,
+            "rms_in": (max_in / 2.0 if max_in is not None else None), "max_in": max_in,
             "a_sheet": {k: page[k] for k in ("page_id", "file_id", "file_name", "page_number", "sheet_number")},
-            "s_sheet": {"sheet_number": sheet, "page_number": 5}, "label": f"{sheet} column", "level": "FLOOR_2",
-            "attrs": {"material": "concrete", "drawn_as": drawn_as}, "registration": reg, "track": "filed"}
+            "verdict": verdict or ("usable" if usable else "too few corners")}
+
+
+def s_col(cx, cy, size=(12.0, 24.0), max_in=1.0, usable=True, drawn_as="at_level", page=PAGE, sheet="S-201", deg=0.0,
+          element="column", reg="stored"):
+    if reg == "stored":
+        reg = stored_reg(page, max_in, usable)
+    return {"record_type": "structure", "element": element, "placement": "placed", "polygon_a": quad_at(cx, cy, size, deg),
+            "a_sheet": {k: page[k] for k in ("page_id", "file_id", "file_name", "page_number", "sheet_number")},
+            "s_sheet": {"sheet_number": sheet, "page_number": 5}, "label": f"{sheet} {element}", "level": "FLOOR_2",
+            "attrs": {"material": "concrete", "drawn_as": drawn_as}, "track": "filed",
+            **({"registration": reg} if reg is not None else {})}
 
 
 def count_lines(r):
@@ -195,130 +212,272 @@ def pieces(r):
     return [l for l in r.refused if l.item.startswith("Concrete piece")]
 
 
-def checks(r):
+def contradictions(r):
+    return [l for l in r.refused if l.basis == TT.COLUMN_CONTRADICTION]
+
+
+def refused_counts(r):
     return [l for l in r.refused if l.trade == TT.CONCRETE and l.basis == "Count" and not l.item.startswith("Concrete piece")]
 
 
-class OnTheCountOnlyWhenProven(unittest.TestCase):
-    def test_a_free_standing_column_registered_to_the_structural_plan_is_counted_and_confirmed(self):
-        r = TT.build(wall_rows=[col_row(1000, 500)], structure_rows=[s_col(1000.6, 500.4)])
-        n = count_lines(r)
-        self.assertEqual([(l.qty, l.status) for l in n], [(1.0, TT.VERIFIED)])
-        self.assertIn("registered to a column of S-201", n[0].evidence)
-        self.assertIn("the structural plan (S-201) shows 1", n[0].evidence)
+def faces(r, status=None):
+    out = [l for l in list(r.lines) + list(r.refused) if l.basis == "Faces left exposed (LF)"]
+    return [l for l in out if status is None or l.status == status]
+
+
+#: the match tolerance of a column: the larger of the residual plus half the structural pen, and a quarter of its short side
+def match_tol_pt(short_in, max_in=1.0):
+    return max(max_in * 1.5 + 1.02 / 2.0, 0.25 * short_in * PPI)
+
+
+class TheStructuralPlanDecides(unittest.TestCase):
+    def test_the_count_and_the_size_come_from_the_structural_plan(self):
+        # two columns: one drawn the same on both plans, one the structural plan draws 16 x 24 where the architect draws
+        # 12 x 24 (orange: the same column, S's size)
+        rows = [col_row(1000, 500, exposed=40.0), col_row(1200, 500, cid=1, exposed=30.0)]
+        S = [s_col(1000.6, 500.4), s_col(1200, 500, size=(16.0, 24.0))]
+        r = TT.build(wall_rows=rows, structure_rows=S)
+        self.assertEqual(sorted((l.item, l.qty, l.status) for l in count_lines(r)),
+                         [('Columns 12" x 24" concrete', 1.0, TT.VERIFIED), ('Columns 16" x 24" concrete', 1.0, TT.VERIFIED)])
+        around = {l.item: l.qty for l in r.lines if l.basis == "Around (LF, formwork length)"}
+        self.assertEqual(around, {'Columns 12" x 24" concrete': 6.0, 'Columns 16" x 24" concrete': round(80 / 12, 2)})
+        f = {l.item: l.qty for l in faces(r, TT.VERIFIED)}
+        self.assertEqual(f, {'Columns 12" x 24" concrete': round(40 / 12, 2), 'Columns 16" x 24" concrete': 2.5})
+        for l in count_lines(r):
+            self.assertIn("2 columns (structural, S-201)", l.evidence)
+        self.assertEqual(contradictions(r), [])
         self.assertEqual(pieces(r), [])
+        self.assertEqual(refused_counts(r), [])
 
-    def test_a_wall_corner_offcut_with_no_structural_column_at_its_place_is_a_concrete_piece(self):
-        # Baily p14's east corner: an 8 x 26 at the top of an 8 in concrete wall, standing out of it; the structural plan
-        # draws its columns elsewhere
-        rows = [col_row(1000, 500), col_row(1200, 700, size=(8.0, 26.0), stands=ink.STANDS_OUT, cid=1)]
-        r = TT.build(wall_rows=rows, structure_rows=[s_col(1000, 500)])
-        self.assertEqual([(l.item, l.qty, l.status) for l in count_lines(r)], [('Columns 12" x 24" concrete', 1.0, TT.VERIFIED)])
-        p = pieces(r)
-        self.assertEqual(len(p), 1)
-        self.assertEqual(p[0].item, 'Concrete piece 8" x 26"')
-        self.assertTrue(p[0].reason.startswith(PIECE) and "no column of the structural plan" in p[0].reason, p[0].reason)
+    def test_formwork_is_the_structural_perimeter_times_the_picked_height(self):
+        import test_deck_height as DH
+        types, qs, answers = DH._pick("2nd floor")
+        r = TT.build(wall_rows=[col_row(1000, 500)], structure_rows=[s_col(1000, 500, size=(16.0, 24.0))],
+                     deck_height={"questions": qs, "answers": answers, "types": types})
+        fw = [l for l in r.lines if l.basis == "Formwork SF (around x height)"]
+        self.assertEqual([l.qty for l in fw], [round(80 / 12 * (9 + 8 / 12), 2)])
 
-    def test_a_body_within_a_walls_thickness_is_never_counted_even_where_the_structural_plan_draws_a_column(self):
-        r = TT.build(wall_rows=[col_row(1000, 500, size=(7.0, 20.0), stands=ink.STANDS_IN_WALL)],
-                     structure_rows=[s_col(1000, 500, size=(7.0, 20.0))])
-        self.assertEqual(count_lines(r), [])
-        self.assertEqual(len(pieces(r)), 1)
-        self.assertIn("within the thickness of a wall", pieces(r)[0].reason)
-        self.assertEqual([l.reason for l in checks(r)], ["0 columns read, the structural plan shows 1, check"])
-
-    def test_a_return_leg_read_from_the_paint_is_a_piece_and_the_floor_says_check(self):
-        # an 8 in concrete wall turning a 26 in leg at its end (deeper than the wall is thick: on 9f35a373 a column)
-        d = body(1000, 300, 60.0, 0.0, 8.0, 0.0) + body(1000 + 68 * PPI, 300, 26.0, 0.0, 8.0, 90.0)
-        read = T.read(T.plan_walls(d + more_columns()))
-        result = {"walls": [], "columns": read["columns"], "viewports": [{"title": "PLAN", "scale": SCALE, "bbox": BOX}]}
-        rows = [r for r in W.wall_rows(result, PAGE, track="filed") if r["payload"]["kind"] == W.COLUMN]
-        leg = [r for r in rows if r["payload"]["rect"][0] < 1200]
-        self.assertEqual(len(leg), 1)
-        s_elsewhere = [s_col(1300 + 40 * k + 6.75, 813.5) for k in range(1, 6)] + [s_col(700, 700)]
-        r = TT.build(wall_rows=rows, structure_rows=s_elsewhere)
-        self.assertEqual([p.item for p in pieces(r)], ['Concrete piece 8" x 26"'])
-        self.assertTrue(all(l.status != TT.VERIFIED for l in r.lines if l.trade == TT.CONCRETE and l.basis == "Count"))
-        self.assertEqual({l.reason for l in r.refused if l.item.startswith("Columns")},
-                         {"5 columns read, the structural plan shows 6, check"})
-
-    def test_a_registration_miss_is_a_piece_and_the_floor_says_check(self):
-        # the structural column stands 30 in away: beyond the residual, so the body is not proven
-        r = TT.build(wall_rows=[col_row(1000, 500)], structure_rows=[s_col(1000 + 30 * PPI, 500)])
-        self.assertEqual(count_lines(r), [])
-        self.assertEqual(len(pieces(r)), 1)
-        self.assertEqual([l.reason for l in checks(r)], ["0 columns read, the structural plan shows 1, check"])
-
-    def test_a_printed_column_size_proves_the_column_but_with_no_structural_plan_the_count_is_not_confirmed(self):
-        pr = {"text": '12" X 24" CONC. COLUMN', "size_in": [12.0, 24.0]}
-        r = TT.build(wall_rows=[col_row(1000, 500, printed=pr), col_row(1100, 500, cid=1, printed=pr)])
-        self.assertEqual(count_lines(r), [])
-        self.assertEqual(pieces(r), [])
-        c = [l for l in r.refused if l.item == 'Columns 12" x 24" concrete' and l.basis == "Count"]
+    def test_a_turned_column_is_counted_at_the_structural_size_and_named_a_contradiction(self):
+        # Baily, every floor (1407, 1064): the structural plan draws a 12 x 30 standing north-south, the architect a 12 x 24
+        # lying east-west, centres 13 in apart
+        rows = [col_row(1000 - 13 * PPI, 500, exposed=50.0), col_row(1300, 500, cid=1)]
+        S = [s_col(1000, 500, size=(12.0, 30.0), deg=90.0), s_col(1300, 500)]
+        r = TT.build(wall_rows=rows, structure_rows=S)
+        self.assertEqual(sorted((l.item, l.qty, l.status) for l in count_lines(r)),
+                         [('Columns 12" x 24" concrete', 1.0, TT.VERIFIED), ('Columns 12" x 30" concrete', 1.0, TT.VERIFIED)])
+        for l in count_lines(r):
+            self.assertIn("2 columns (structural, S-201), 1 drawn differently by the architect", l.evidence)
+        c = contradictions(r)
         self.assertEqual(len(c), 1)
-        self.assertIn("2 columns read; no structural plan is registered to this floor", c[0].reason)
+        self.assertIn('S-201 draws a 12" x 30" column here; the architect draws 12" x 24" turned 90°, shifted 13 in', c[0].reason)
+        self.assertTrue(c[0].reason.endswith("Engineer to confirm."), c[0].reason)
+        # faces and wrap need the architect's geometry: the matched column only; the turned one is refused with its reason
+        self.assertEqual([l.item for l in faces(r, TT.VERIFIED)], ['Columns 12" x 24" concrete'])
+        fr = faces(r, TT.REFUSED)
+        self.assertEqual([l.item for l in fr], ['Columns 12" x 30" concrete'])
+        self.assertIn("turned 90°", fr[0].reason)
+        self.assertEqual(pieces(r), [])
 
-    def test_a_registered_column_the_structural_plan_draws_another_size_keeps_its_count_and_refuses_its_lengths(self):
-        r = TT.build(wall_rows=[col_row(1000, 500)], structure_rows=[s_col(1000, 500 + 2.0, size=(16.0, 24.0))])
+    def test_a_shifted_column_is_named_with_its_shift(self):
+        # Baily A-101 (849.8, 1140.5): the structural plan draws the column 12 in north of the architect's
+        r = TT.build(wall_rows=[col_row(1000, 500 + 12 * PPI)], structure_rows=[s_col(1000, 500)])
         self.assertEqual([(l.qty, l.status) for l in count_lines(r)], [(1.0, TT.VERIFIED)])
-        lf = [l for l in r.refused if l.basis == "Around (LF, formwork length)"]
-        self.assertEqual(len(lf), 1)
-        self.assertIn('the structural plan draws 1 of these columns 16" x 24"', lf[0].reason)
-        self.assertFalse([l for l in r.lines if l.basis != "Count" and l.trade == TT.CONCRETE])
+        c = contradictions(r)
+        self.assertEqual(len(c), 1)
+        self.assertIn('S-201 draws a 12" x 24" column here; the architect draws 12" x 24", shifted 12 in', c[0].reason)
+        self.assertEqual(faces(r, TT.VERIFIED), [])
+        self.assertIn("for 0 of 1 columns", faces(r, TT.REFUSED)[0].detail)
 
-    def test_a_registration_with_no_residual_or_not_confident_proves_nothing(self):
-        for s in (s_col(1000, 500, max_in=None), s_col(1000, 500, usable=False)):
-            r = TT.build(wall_rows=[col_row(1000, 500)], structure_rows=[s])
-            self.assertEqual(count_lines(r), [])
-            self.assertEqual(len(pieces(r)), 1)
-            self.assertIn("registration", pieces(r)[0].reason)
+    def test_the_faces_total_says_for_how_many_of_the_columns_it_is(self):
+        rows = [col_row(1000 + 100 * k, 500, cid=k, exposed=24.0) for k in range(3)]
+        S = [s_col(1000 + 100 * k, 500) for k in range(3)] + [s_col(1400, 500)]
+        r = TT.build(wall_rows=rows, structure_rows=S)
+        self.assertEqual([l.qty for l in count_lines(r)], [4.0])
+        f = faces(r, TT.VERIFIED)
+        self.assertEqual([l.qty for l in f], [6.0])
+        self.assertIn("for 3 of 4 columns", f[0].detail)
+        self.assertIn("for 3 of 4 columns", f[0].note)
+        fr = faces(r, TT.REFUSED)
+        self.assertEqual(len(fr), 1)
+        self.assertIn("the architect draws no column here", fr[0].reason)
 
-    def test_property_on_the_count_exactly_when_proven_and_confirmed_exactly_when_the_census_agrees(self):
-        tol_pt = 1.0 * 1.5 + (1.02 + 0.24) / 2.0
+    def test_one_free_standing_body_the_structural_plan_does_not_show_is_a_contradiction_and_two_refuse_the_floor(self):
+        S = [s_col(1000, 500)]
+        one = [col_row(1000, 500), col_row(1300, 700, cid=1)]
+        r = TT.build(wall_rows=one, structure_rows=S)
+        self.assertEqual([(l.qty, l.status) for l in count_lines(r)], [(1.0, TT.VERIFIED)])
+        c = contradictions(r)
+        self.assertEqual(len(c), 1)
+        self.assertIn('the architect draws a 12" x 24" column', c[0].reason)
+        self.assertIn("that S-201 does not show", c[0].reason)
+        self.assertIn("1 drawn by the architect only", count_lines(r)[0].evidence)
+        two = one + [col_row(1400, 800, cid=2, size=(14.0, 14.0))]
+        r = TT.build(wall_rows=two, structure_rows=S)
+        self.assertEqual(count_lines(r), [])
+        self.assertEqual(len(contradictions(r)), 2)
+        rc = refused_counts(r)
+        self.assertEqual(len(rc), 1)
+        self.assertIn("structural columns may be missing from the read", rc[0].reason)
+
+    def test_a_body_touching_another_concrete_body_is_not_free_standing_and_is_a_piece(self):
+        # Baily p14's east corner: a 6.2 x 8 on the end face of an 8 x 26 (an L, two rows); it touches no wall, but it is
+        # part of a concrete mass, not a column the structural plan forgot
+        top = 700 - 13 * PPI - 3.1 * PPI
+        rows = [col_row(1000, 500), col_row(1300, 700, size=(8.0, 26.0), stands=ink.STANDS_OUT, cid=1, deg=90.0),
+                col_row(1300, top, size=(6.2, 8.0), cid=2)]
+        r = TT.build(wall_rows=rows, structure_rows=[s_col(1000, 500)])
+        self.assertEqual(contradictions(r), [])
+        self.assertEqual(sorted(p.item for p in pieces(r)), ['Concrete piece 6" x 8"', 'Concrete piece 8" x 26"'])
+        # the same 6.2 x 8 standing alone is a contradiction
+        r = TT.build(wall_rows=[rows[0], col_row(1300, top - 40, size=(6.2, 8.0), cid=2)], structure_rows=[s_col(1000, 500)])
+        self.assertEqual(len(contradictions(r)), 1)
+
+    def test_a_structural_plan_with_no_column_where_the_architect_draws_bodies_refuses_the_floor(self):
+        # the structural plan is registered to this floor (a beam of it is placed here) and reads no column inside the drawing
+        rows = [col_row(1000, 500), col_row(1300, 700, cid=1, stands=ink.STANDS_OUT)]
+        r = TT.build(wall_rows=rows, structure_rows=[s_col(900, 900, element="beam")])
+        self.assertEqual(count_lines(r), [])
+        rc = refused_counts(r)
+        self.assertEqual(len(rc), 1)
+        self.assertIn("structural columns may be missing from the read", rc[0].reason)
+        self.assertIn("the structural plan (S-201) shows no column inside this drawing", rc[0].reason)
+
+    def test_two_structural_columns_the_architect_does_not_draw_at_all_refuse_the_floor(self):
+        r = TT.build(wall_rows=[col_row(1000, 500)], structure_rows=[s_col(1000, 500), s_col(1300, 700), s_col(1300, 300)])
+        self.assertEqual(count_lines(r), [])
+        self.assertIn("the architect draws nothing at 2 of its columns", refused_counts(r)[0].reason)
+
+    def test_a_wall_corner_offcut_is_a_piece_and_a_body_within_a_wall_is_named_where_the_structural_plan_draws_a_column(self):
+        # Baily p14's east corner: an 8 x 26 at the top of an 8 in concrete wall, standing out of it, no structural column
+        rows = [col_row(1000, 500), col_row(1300, 700, size=(8.0, 26.0), stands=ink.STANDS_OUT, cid=1)]
+        r = TT.build(wall_rows=rows, structure_rows=[s_col(1000, 500)])
+        self.assertEqual([(l.item, l.qty) for l in count_lines(r)], [('Columns 12" x 24" concrete', 1.0)])
+        self.assertEqual([p.item for p in pieces(r)], ['Concrete piece 8" x 26"'])
+        self.assertTrue(pieces(r)[0].reason.startswith(PIECE))
+        self.assertEqual(contradictions(r), [])
+        # a body within a wall's thickness where the structural plan draws a column: the wall's end, never a match
+        r = TT.build(wall_rows=[col_row(1000, 500, size=(7.0, 20.0), stands=ink.STANDS_IN_WALL)],
+                     structure_rows=[s_col(1000, 500, size=(12.0, 20.0))])
+        self.assertEqual([(l.item, l.qty) for l in count_lines(r)], [('Columns 12" x 20" concrete', 1.0)])
+        c = contradictions(r)
+        self.assertEqual(len(c), 1)
+        self.assertIn("within a wall's thickness", c[0].reason)
+        self.assertEqual(pieces(r), [])
+
+    def test_a_registration_not_stored_yet_or_not_usable_keeps_check(self):
+        old = {k: v for k, v in stored_reg().items() if k not in ("rms_in", "max_in", "a_sheet", "verdict")}
+        for why, s in (("a row stored before the fields: no registration key", s_col(1000, 500, reg=None)),
+                       ("a row stored before the fields: a registration with no verdict", s_col(1000, 500, reg=old)),
+                       ("usable, but no residual recorded", s_col(1000, 500, max_in=None))):
+            with self.subTest(why):
+                r = TT.build(wall_rows=[col_row(1000, 500)], structure_rows=[s])
+                self.assertEqual(count_lines(r), [])
+                self.assertIn("check", refused_counts(r)[0].reason)
+                self.assertIn("registration not stored yet", refused_counts(r)[0].reason)
+        for why, s in (("a refusal verdict", s_col(1000, 500, usable=False)),
+                       ("not registered", s_col(1000, 500, reg=stored_reg(max_in=None, usable=False, verdict="not registered")))):
+            with self.subTest(why):
+                r = TT.build(wall_rows=[col_row(1000, 500)], structure_rows=[s])
+                self.assertEqual(count_lines(r), [])
+                self.assertIn("registration on this floor is not confident (registration verdict:", refused_counts(r)[0].reason)
+
+    def test_no_structural_plan_refuses_the_floor_and_lists_the_bodies(self):
+        pr = {"text": '12" X 24" CONC. COLUMN', "size_in": [12.0, 24.0]}
+        r = TT.build(wall_rows=[col_row(1000, 500, printed=pr), col_row(1100, 500, cid=1)])
+        self.assertEqual(count_lines(r), [])
+        self.assertEqual([l.item for l in refused_counts(r)], ["Columns"])
+        self.assertIn("no structural plan is registered to this floor", refused_counts(r)[0].reason)
+        self.assertEqual(sum(int(p.evidence.split()[0]) for p in pieces(r)), 2)
+
+    def test_a_row_read_before_this_rule_says_read_the_plan_again(self):
+        row = col_row(1000, 500, stands=None)
+        r = TT.build(wall_rows=[row], structure_rows=[s_col(1000, 500)])
+        self.assertEqual(count_lines(r), [])
+        self.assertIn("read the plan again", refused_counts(r)[0].reason)
+
+    def test_two_structural_columns_closer_than_the_match_tolerance_refuse_both(self):
+        r = TT.build(wall_rows=[col_row(1000, 500)], structure_rows=[s_col(1000, 500), s_col(1002, 500)])
+        self.assertEqual(count_lines(r), [])
+        self.assertIn("stand closer together than they can be told apart", refused_counts(r)[0].reason)
+
+    def test_property_the_match_is_tight_a_centre_within_the_larger_of_the_residual_and_a_quarter_of_the_short_side(self):
         n = 0
-        stands = (ink.STANDS_FREE, ink.STANDS_OUT, ink.STANDS_IN_WALL, None)
-        offsets = ("no structural plan", 0.0, 0.8 * tol_pt, 1.2 * (24 * PPI / 2.0 + tol_pt))
-        regs = ("confident", "no residual", "not confident")
-        printed = (None, {"text": '12" x 24" COLUMN', "size_in": [12.0, 24.0]})
-        extra_s = (False, True)
-        for st, off, rg, pr, ex in itertools.product(stands, offsets, regs, printed, extra_s):
-            if off == "no structural plan" and (rg != "confident" or ex):
-                continue
-            with self.subTest(stands=st, off=off, reg=rg, printed=bool(pr), extra=ex):
-                row = col_row(1000, 500, stands=st, printed=pr)
-                S = []
-                if off != "no structural plan":
-                    S.append(s_col(1000 + off, 500, max_in=None if rg == "no residual" else 1.0, usable=rg != "not confident"))
-                    if ex:
-                        S.append(s_col(700, 300, max_in=None if rg == "no residual" else 1.0, usable=rg != "not confident"))
-                r = TT.build(wall_rows=[row], structure_rows=S)
-                registered = (off != "no structural plan" and rg == "confident" and off <= tol_pt)
-                proven = st in (ink.STANDS_FREE, ink.STANDS_OUT) and (registered or pr is not None)
-                confirmed = proven and off != "no structural plan" and registered and not ex
-                n_on = 1 if proven else 0
-                cl = count_lines(r)
-                self.assertEqual([l.qty for l in cl], [1.0] if confirmed else [])
-                self.assertEqual(len(pieces(r)), 0 if proven else 1)
-                if not proven:
-                    self.assertTrue(pieces(r)[0].reason.startswith(PIECE))
-                if proven and not confirmed:
-                    c = [l for l in r.refused if l.item == 'Columns 12" x 24" concrete' and l.basis == "Count"]
-                    self.assertEqual(len(c), 1)
-                    self.assertTrue(c[0].reason.endswith("check"), c[0].reason)
-                if off != "no structural plan" and not confirmed:
-                    M = 1 + (1 if ex else 0)
-                    reasons = {l.reason for l in r.refused if l.trade == TT.CONCRETE and l.basis == "Count"
-                               and not l.item.startswith("Concrete piece")}
-                    read = f"{n_on} column{'s' if n_on != 1 else ''} read"
-                    if rg == "not confident":
-                        want = f"{read}; the structural plan's registration on this floor is not confident"
-                    elif n_on != M:
-                        want = f"{read}, the structural plan shows {M}, check"
-                    else:
-                        want = f"{read}, the structural plan shows {M}, but"
-                    self.assertTrue(any(x.startswith(want) for x in reasons), (want, reasons))
-                n += 1
-        self.assertEqual(n, 4 * (1 + 3 * 3 * 2) * 2)
+        for short, long_ in ((8.0, 20.0), (12.0, 24.0), (16.0, 24.0), (24.0, 24.0)):
+            for max_in in (0.5, 1.0, 3.0):
+                tol = match_tol_pt(short, max_in)
+                for frac in (0.0, 0.5, 0.95, 1.05, 1.6, 3.0):
+                    for deg in (0.0, 90.0, 30.0):
+                        with self.subTest(size=(short, long_), max_in=max_in, frac=frac, deg=deg):
+                            d = frac * tol
+                            dx, dy = d * math.cos(math.radians(deg)), d * math.sin(math.radians(deg))
+                            r = TT.build(wall_rows=[col_row(1000 + dx, 500 + dy, size=(short, long_))],
+                                         structure_rows=[s_col(1000, 500, size=(short, long_), max_in=max_in)])
+                            self.assertEqual([l.qty for l in count_lines(r)], [1.0])
+                            matched = frac <= 1.0
+                            self.assertEqual(len(faces(r, TT.VERIFIED)), 1 if matched else 0)
+                            self.assertEqual(len(contradictions(r)), 0 if matched else 1)
+                            n += 1
+        self.assertEqual(n, 4 * 3 * 6 * 3)
+
+    def test_property_the_structural_plan_decides_and_the_architect_corroborates_over_the_shape_space(self):
+        """Every structural column is one column at its own size; each is matched or named; the faces are for the matched
+        ones only; the floor is refused exactly when a trigger holds."""
+        kinds = ("same", "other size", "turned", "shifted", "in wall", "nothing")
+        n = 0
+        for combo in itertools.product(kinds, repeat=2):
+            for a_only in (0, 1, 2):
+                for stored in (True, False):
+                    with self.subTest(combo=combo, a_only=a_only, stored=stored):
+                        rows, S, cid = [], [], 0
+                        sizes = []
+                        for k, kind in enumerate(combo):
+                            x, y = 700 + 300 * k, 400
+                            s_size = (16.0, 24.0) if kind == "other size" else (12.0, 30.0) if kind == "turned" else (12.0, 24.0)
+                            S.append(s_col(x, y, size=s_size, deg=90.0 if kind == "turned" else 0.0,
+                                           max_in=1.0 if stored else None))
+                            sizes.append(s_size)
+                            if kind == "same":
+                                rows.append(col_row(x, y, cid=cid, exposed=36.0))
+                            elif kind == "other size":
+                                rows.append(col_row(x, y, cid=cid, exposed=36.0))
+                            elif kind == "turned":
+                                rows.append(col_row(x - 13 * PPI, y, cid=cid, exposed=36.0))
+                            elif kind == "shifted":
+                                rows.append(col_row(x, y + 12 * PPI, cid=cid, exposed=36.0))
+                            elif kind == "in wall":
+                                rows.append(col_row(x, y, size=(7.0, 20.0), cid=cid, stands=ink.STANDS_IN_WALL))
+                            cid += 1
+                        for j in range(a_only):
+                            rows.append(col_row(800 + 300 * j, 800, size=(14.0, 14.0), cid=cid))
+                            cid += 1
+                        if not rows:
+                            rows.append(col_row(1400, 900, size=(7.0, 20.0), cid=cid, stands=ink.STANDS_IN_WALL))
+                        r = TT.build(wall_rows=rows, structure_rows=S)
+                        matched = sum(1 for k in combo if k in ("same", "other size"))
+                        named_s = len(combo) - matched
+                        nothing = sum(1 for k in combo if k == "nothing")
+                        refused = (not stored) or a_only >= 2 or nothing >= 2
+                        cl = count_lines(r)
+                        if refused:
+                            self.assertEqual(cl, [])
+                            self.assertEqual(len(refused_counts(r)), len({f'{a:g}x{b:g}' for a, b in sizes}) if stored else
+                                             len({f'{a:g}x{b:g}' for a, b in sizes}))
+                            continue
+                        self.assertEqual(sum(l.qty for l in cl), float(len(combo)))
+                        want = {}
+                        for a, b in sizes:
+                            key = f'Columns {a:g}" x {b:g}" concrete'
+                            want[key] = want.get(key, 0) + 1
+                        self.assertEqual({l.item: l.qty for l in cl}, want)
+                        around = sum(l.qty for l in r.lines if l.basis == "Around (LF, formwork length)")
+                        self.assertAlmostEqual(around, sum(2 * (a + b) for a, b in sizes) / 12, delta=0.05)
+                        self.assertEqual(len(contradictions(r)), named_s + a_only)
+                        fv = faces(r, TT.VERIFIED)
+                        self.assertAlmostEqual(sum(l.qty for l in fv), matched * 3.0, delta=0.01)
+                        fr = faces(r, TT.REFUSED)
+                        self.assertEqual(sum(int(l.evidence.split()[0]) for l in fr), named_s)
+                        n += 1
+        self.assertGreater(n, 30)
 
 
 if __name__ == "__main__":

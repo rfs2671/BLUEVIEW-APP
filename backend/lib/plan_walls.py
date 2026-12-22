@@ -881,7 +881,8 @@ WALLS_VERSION = 1
 #: concrete body a wall tag's leader ends in, and a concrete wall's return, are walls; board that stays on a column is its wrap.
 #: 6 (2026-12-22): a column row says where it stands against the walls it touches (`stands`), the column size printed on the
 #: drawing that it is (`printed_size`) and its drawing's box (`viewport_box`); a column filled as two bodies is one column.
-#: Whether it is ON the column count is decided at the takeoff, against the structural plan (lib.plan_column_proof).
+#: The column count and sizes come from the structural plan at the takeoff; these bodies corroborate it
+#: (lib.plan_column_proof).
 #: 1 (implicit, no key): everything before.
 UNLAYERED_VERSION = 6
 

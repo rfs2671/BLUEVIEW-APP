@@ -8,8 +8,8 @@ drawing shows board on. A wall's length stops at its faces. The takeoff gives, p
              else the exposed length says "wrap not shown on the drawing" and there is no wrap SF
 The height is the floor's deck height a person PICKED (lib.plan_deck_height, the walls' own source). With no pick no SF
 is made: the SF lines are refused and say why. Nothing is made from a floor-to-floor.
-Every column here is PROVEN (it stands free and the structural plan registers a column at its place: `structure`), so its
-count is confirmed; what an unproven body and an unconfirmed count do is tests/test_column_proof.py.
+Every column here is one the structural plan draws at its place (`structure`), so its count is confirmed; how the
+structural plan decides and the architect's drawing corroborates is tests/test_column_proof.py.
 Run alone: python -m pytest tests/test_takeoff_columns.py
 """
 from __future__ import annotations
@@ -54,7 +54,10 @@ def structure(rows):
         out.append({"record_type": "structure", "element": "column", "placement": "placed", "polygon_a": p["quad"],
                     "a_sheet": {k: r[k] for k in ("page_id", "file_id", "page_number", "sheet_number")},
                     "s_sheet": {"sheet_number": "S-201"}, "label": "S-201 column", "attrs": {"drawn_as": "at_level"},
-                    "registration": {"usable": True, "anchors": 3000, "margin": 5.0, "anchor_fraction": 0.9, "max_in": 1.0}})
+                    # as the clash lane stores it (lib.plan_structural.run_track, #1137 e8e0b3f2)
+                    "registration": {"dx": 1.0, "dy": 0.0, "usable": True, "anchors": 3000, "margin": 5.0,
+                                     "anchor_fraction": 0.9, "rms_in": 0.5, "max_in": 1.0, "verdict": "usable",
+                                     "a_sheet": {k: r[k] for k in ("page_id", "file_id", "page_number", "sheet_number")}}})
     return out
 
 
