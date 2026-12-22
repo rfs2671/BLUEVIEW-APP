@@ -136,11 +136,8 @@ def floors_of(title: Optional[str]) -> List[str]:
     """The floors a plan's printed title names, as the pass reads them for every plan (plan_structural.title_levels):
     FLOOR_5 -> "5", ROOF -> "roof". A typical plan's title returns every floor it names (5TH-7TH -> 5, 6, 7);
     a title naming no set of floors returns []."""
-    from lib import plan_structural as S
-    out = []
-    for lv in S.title_levels(title) or ():
-        out.append(lv[len("FLOOR_"):] if lv.startswith("FLOOR_") else lv.lower())
-    return out
+    from lib import plan_sheet_kind as K
+    return K.floor_keys(title)
 
 
 def level_name(floor: str) -> str:
@@ -195,12 +192,11 @@ def _a_key(row: dict) -> Tuple[Any, Optional[str]]:
 # 2. The gate: which sheets are the same floor
 # ══════════════════════════════════════════════════════════════════════════
 
-_SHEET_NO = C._PLAN_SHEET
-
-
 def _seq(sheet_number: Optional[str]) -> Optional[Tuple[str, int, int]]:
-    m = _SHEET_NO.match(str(sheet_number or "").strip().upper())
-    return (m.group(1), int(m.group(2)), int(m.group(3))) if m else None
+    """("", series digit, sequence) of a plan sheet number in any lettering (plan_sheet_kind.plan_number)."""
+    from lib import plan_sheet_kind as K
+    pn = K.plan_number(sheet_number)
+    return ("", int(pn[0]), pn[1]) if pn else None
 
 
 def _title(ref: Optional[dict], idx: Dict[str, dict]) -> Optional[str]:
@@ -208,8 +204,17 @@ def _title(ref: Optional[dict], idx: Dict[str, dict]) -> Optional[str]:
     return t if t else (idx.get(str((ref or {}).get("page_id"))) or {}).get("sheet_title")
 
 
+def _fw(title) -> str:
+    """": <why>" when the title parser says why a title that names a level yields no floors (unparsed / not modelled), else ""."""
+    from lib import plan_sheet_kind as K
+    w = K.floors_why(title)
+    return f": {w}" if w else ""
+
+
 def _same_floors(a: Sequence[str], b: Sequence[str]) -> bool:
-    return bool(a) and sorted(a) == sorted(b)
+    """plan_sheet_kind.same_floor on floor keys: equal sets, or one single floor that a compound plan names too."""
+    from lib import plan_sheet_kind as K
+    return K.same_floor([level_name(f) for f in a], [level_name(f) for f in b])
 
 
 def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[dict],
@@ -248,9 +253,9 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
         sf, af = floors_of(_title(s, idx)), floors_of(_title(a, idx))
         why = None
         if not sf:
-            why = f"{s.get('sheet_number')}'s printed title {_title(s, idx)!r} does not name a floor"
+            why = f"{s.get('sheet_number')}'s printed title {_title(s, idx)!r} does not name a floor" + _fw(_title(s, idx))
         elif not af:
-            why = f"{a.get('sheet_number')}'s printed title {_title(a, idx)!r} does not name a floor"
+            why = f"{a.get('sheet_number')}'s printed title {_title(a, idx)!r} does not name a floor" + _fw(_title(a, idx))
         elif not _same_floors(sf, af):
             why = (f"{s.get('sheet_number')} prints floor(s) {', '.join(sf)} ({_title(s, idx)!r}) and "
                    f"{a.get('sheet_number')} prints {', '.join(af)} ({_title(a, idx)!r}): not the same floor(s), "
@@ -320,9 +325,9 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
         if not pp:
             why = f"{d['p_sheet']} is not in the track's index: its printed title cannot be read"
         elif not pf:
-            why = f"{d['p_sheet']}'s printed title {pp.get('sheet_title')!r} does not name a floor"
+            why = f"{d['p_sheet']}'s printed title {pp.get('sheet_title')!r} does not name a floor" + _fw(pp.get("sheet_title"))
         elif not af:
-            why = f"{a.get('sheet_number')}'s printed title {_title(a, idx)!r} does not name a floor"
+            why = f"{a.get('sheet_number')}'s printed title {_title(a, idx)!r} does not name a floor" + _fw(_title(a, idx))
         elif not _same_floors(pf, af):
             why = (f"{d['p_sheet']} prints floor(s) {', '.join(pf)} and {a.get('sheet_number')} prints "
                    f"{', '.join(af)}: not the same floor(s), whatever the registration says")
@@ -407,17 +412,69 @@ def _centre(poly) -> Tuple[float, float]:
     return sum(p[0] for p in poly) / len(poly), sum(p[1] for p in poly) / len(poly)
 
 
-def vertical_entry(thing: dict, poly, ppi: float, residual: Optional[dict]) -> Optional[dict]:
-    """The entry for a riser / sleeve / opening against one polygon, or None when it neither lies in nor
-    touches it. See the module docstring, THE SIZE."""
-    fp = thing["footprint_arch"]
-    confirmed = bool(fp.get("size_confirmed"))
-    # ONE rule for every drawn opening shape (ring, rectangle, polygon): a sleeve or opening IS the shape drawn on the sleeve sheet, so where
-    # it crosses the member is measured from that shape whether or not its printed size could be read, was tagged to a schedule, or
-    # disagrees with the box. The read size only adds the check that the box is the printed size (size_confirmed). A riser is not that:
-    # its circle is a pipe symbol, and it is placed by its centre.
-    drawn = confirmed or thing.get("source") == "sleeve"
+#: the drawn symbol of a printed size may be this much SMALLER than the printed size before the two are said to disagree (a ring drawn
+#: to the pixel, a rounded number), and this much LARGER (the usual drawn clearance: a ring one nominal size up from the pipe, a duct
+#: opening drawn with clearance round the duct). Inches, per dimension. The convention is stated in the sentence that uses it.
+DRAWN_SMALLER_IN = 0.5
+DRAWN_CLEARANCE_IN = 2.0
+
+
+def _g(v: float) -> str:
+    """A size in inches as printed, to the tenth, no rounding away of a real difference (4 and 4.4 stay 4 and 4.4)."""
+    return f"{v:.1f}".rstrip("0").rstrip(".")
+
+
+def _printed_dims(printed: Any, circle: bool) -> Optional[Tuple[float, float]]:
+    """(a, b) the printed size's two dimensions in inches, a <= b; a ring's printed number is its diameter. None when it reads as no size."""
+    try:
+        vals = [float(v) for v in printed] if isinstance(printed, (list, tuple)) else [float(printed)]
+    except (TypeError, ValueError):
+        return None
+    vals = [v for v in vals if v > 0]
+    if not vals:
+        return None
+    if circle:
+        return (vals[0], vals[0])
+    return (min(vals), max(vals)) if len(vals) >= 2 else (vals[0], vals[0])
+
+
+def _drawn_dims(fp: dict, ppi: float) -> Tuple[float, float]:
+    if fp["type"] == "circle":
+        return (2 * fp["r"] / ppi, 2 * fp["r"] / ppi)
+    cs_ = fp.get("polygon") or []
+    wh_ = (fp.get("w"), fp.get("h")) if fp.get("w") and fp.get("h") else (
+        (math.dist(cs_[0], cs_[1]), math.dist(cs_[1], cs_[2])) if len(cs_) >= 3 else (0.0, 0.0))
+    return (min(wh_) / ppi, max(wh_) / ppi)
+
+
+def _printed_footprint(fp: dict, dims: Tuple[float, float], ppi: float) -> Optional[dict]:
+    """The PRINTED size drawn at the drawn symbol's centre, turned as the drawn symbol is turned (the larger printed side on the larger
+    drawn side)."""
+    if fp["type"] == "circle":
+        return dict(fp, r=dims[0] / 2 * ppi, size_confirmed=False)
+    cs_ = fp.get("polygon") or []
+    if len(cs_) < 4:
+        return None
+    cx, cy = fp["x"], fp["y"]
+    e0 = (cs_[1][0] - cs_[0][0], cs_[1][1] - cs_[0][1])
+    e1 = (cs_[2][0] - cs_[1][0], cs_[2][1] - cs_[1][1])
+    l0, l1 = math.hypot(*e0), math.hypot(*e1)
+    if l0 <= 0 or l1 <= 0:
+        return None
+    u0, u1 = (e0[0] / l0, e0[1] / l0), (e1[0] / l1, e1[1] / l1)
+    big0 = l0 >= l1
+    h0 = (dims[1] if big0 else dims[0]) * ppi / 2
+    h1 = (dims[0] if big0 else dims[1]) * ppi / 2
+    poly = [[cx - u0[0] * h0 - u1[0] * h1, cy - u0[1] * h0 - u1[1] * h1], [cx + u0[0] * h0 - u1[0] * h1, cy + u0[1] * h0 - u1[1] * h1],
+            [cx + u0[0] * h0 + u1[0] * h1, cy + u0[1] * h0 + u1[1] * h1], [cx - u0[0] * h0 + u1[0] * h1, cy - u0[1] * h0 + u1[1] * h1]]
+    return dict(fp, polygon=poly, w=2 * h0 if big0 else 2 * h1, h=2 * h1 if big0 else 2 * h0, size_confirmed=False)
+
+
+def _measure(fp: dict, poly, ppi: float, drawn: bool, confirmed: bool) -> Optional[dict]:
+    """How one footprint (a ring or a rectangle) lies against one member polygon, or None when it neither lies in nor touches it."""
     as_drawn = False
+    sym_overlap = None
+    centre_gap = None
     if fp["type"] == "circle":
         cx, cy, r = fp["x"], fp["y"], fp["r"]
         inside = C.point_in_poly((cx, cy), poly)
@@ -440,6 +497,9 @@ def vertical_entry(thing: dict, poly, ppi: float, residual: Optional[dict]) -> O
             depth = round(_in(d, ppi), 2) if inside else 0.0
             touch_only = not inside
             relation = ("centre inside" if inside else "touches by the drawn symbol only")
+            if not inside:                       # the symbol's real overlap, measured: the circle reaches this far into the member
+                sym_overlap = round(_in(max(r - d, 0.0), ppi), 2)
+                centre_gap = round(_in(d, ppi), 2)
         out_gap = None if inside else round(_in(max(d - r, 0.0), ppi), 2)
     else:                                        # an opening: a drawn rectangle
         corners = fp["polygon"]
@@ -458,35 +518,83 @@ def vertical_entry(thing: dict, poly, ppi: float, residual: Optional[dict]) -> O
         relation = ("inside" if confirmed and inside else "centre inside" if inside
                     else "touches as drawn" if as_drawn else "crosses an edge" if overlap and overlap > 0 else "touches")
         out_gap = None if inside else round(_in(gap_pt, ppi), 2)
+    return {"cx": cx, "cy": cy, "inside": inside, "overlap": overlap, "depth": depth, "relation": relation, "as_drawn": as_drawn,
+            "touch_only": touch_only, "out_gap": out_gap, "symbol_overlap_in": sym_overlap, "centre_gap_in": centre_gap}
+
+
+def _severity(m: Optional[dict]) -> float:
+    """How far a measure reaches into the member: its overlap when it has one, else how deep its centre stands; -1 for none."""
+    if m is None:
+        return -1.0
+    return float(m["overlap"] if m["overlap"] is not None else m["depth"] or 0.0) + (0.0 if m["inside"] else 0.0)
+
+
+def vertical_entry(thing: dict, poly, ppi: float, residual: Optional[dict]) -> Optional[dict]:
+    """The entry for a riser / sleeve / opening against one polygon, or None when it neither lies in nor
+    touches it. See the module docstring, THE SIZE.
+
+    A sleeve or opening that prints a size is measured TWICE: as the drawn symbol, and as the printed size placed at the drawn centre
+    (turned as the symbol is). The entry takes the worse of the two (the one that reaches further into the member), and says which."""
+    fp = thing["footprint_arch"]
+    confirmed = bool(fp.get("size_confirmed"))
+    # ONE rule for every drawn opening shape (ring, rectangle, polygon): a sleeve or opening IS the shape drawn on the sleeve sheet, so where
+    # it crosses the member is measured from that shape whether or not its printed size could be read, was tagged to a schedule, or
+    # disagrees with the box. The read size only adds the check that the box is the printed size (size_confirmed). A riser is not that:
+    # its circle is a pipe symbol, and it is placed by its centre.
+    drawn = confirmed or thing.get("source") == "sleeve"
+    m = _measure(fp, poly, ppi, drawn, confirmed)
     disagree = None
+    geometry = "drawn symbol"
     printed = thing.get("printed_size_in")
     if thing.get("source") == "sleeve" and printed and not confirmed and ppi:
-        if fp["type"] == "circle":
-            pr, dr = f'{printed:g}"' if not isinstance(printed, (list, tuple)) else "x".join(f'{v:g}"' for v in printed), f'{2 * fp["r"] / ppi:.0f}" across'
-        else:
-            pr = "x".join(f'{v:g}"' for v in printed) if isinstance(printed, (list, tuple)) else f'{printed:g}"'
-            cs_ = fp.get("polygon") or []
-            wh_ = (fp.get("w"), fp.get("h")) if fp.get("w") and fp.get("h") else (
-                (math.dist(cs_[0], cs_[1]), math.dist(cs_[1], cs_[2])) if len(cs_) >= 3 else (0.0, 0.0))
-            dr = f'{min(wh_) / ppi:.0f}"x{max(wh_) / ppi:.0f}"'
-        disagree = (f"the printed size {pr} and the drawn symbol ({dr}) disagree: the worse of the two is used here; "
-                    "check which is right")
+        pd_ = _printed_dims(printed, fp["type"] == "circle")
+        if pd_:
+            dd_ = _drawn_dims(fp, ppi)
+            fpp = _printed_footprint(fp, pd_, ppi)
+            mp = _measure(fpp, poly, ppi, True, False) if fpp else None
+            if _severity(mp) > _severity(m):
+                m, geometry = mp, "printed size placed at the drawn centre"
+            off = [(a_ - d_) for a_, d_ in zip(pd_, dd_)]           # printed minus drawn, per side (both sorted small to large)
+            if any(o > DRAWN_SMALLER_IN or o < -DRAWN_CLEARANCE_IN for o in off):
+                pr = "x".join(f'{_g(v)}"' for v in pd_) if fp["type"] != "circle" else f'{_g(pd_[0])}"'
+                dr = "x".join(f'{_g(v)}"' for v in dd_) if fp["type"] != "circle" else f'{_g(dd_[0])}" across'
+                disagree = (f"the printed size {pr} and the drawn symbol ({dr}) disagree by more than the usual drawn clearance "
+                            f"(a symbol up to {_g(DRAWN_CLEARANCE_IN)} in larger than the printed size, or {_g(DRAWN_SMALLER_IN)} in smaller, "
+                            f"is read as the same size): where it reaches the {{member}} is measured from the "
+                            + ("printed size placed at the drawn centre, the worse of the two" if geometry != "drawn symbol"
+                               else "drawn symbol, which reaches further than the printed size would")
+                            + "; check which is right")
+    if m is None:
+        return None
+    if disagree and "{member}" in disagree:
+        disagree = disagree.replace("{member}", "member")
+    cx, cy = m["cx"], m["cy"]
+    inside, overlap, depth, relation, as_drawn = m["inside"], m["overlap"], m["depth"], m["relation"], m["as_drawn"]
+    touch_only, out_gap = m["touch_only"], m["out_gap"]
     # the number Roy's rule reads: the overlap when the size is confirmed, else how deep the CENTRE stands
     measure = overlap if overlap is not None else depth
     line_in = _in(DRAWN_LINE_PT, ppi)
     on_line = drawn and (as_drawn or measure <= line_in)
     tol = (touch_only and not drawn) or C.within_tolerance(measure, residual) or on_line
+    sym = m.get("symbol_overlap_in")
+    if touch_only and not drawn:
+        basis = ("the centre is outside the " + "member" + (f" by {m['centre_gap_in']:g} in" if m.get("centre_gap_in") is not None else "")
+                 + (f" and the drawn circle reaches {sym:g} in into it" if sym else "")
+                 + ": a pipe symbol is not the pipe, so no overlap of the pipe is claimed")
+    elif on_line:
+        basis = (f"it touches the concrete as drawn: the gap is under one drawn line, which is {line_in:.1f} in at this scale: "
+                 "verify on site")
+    else:
+        basis = None if not tol else (f"{'overlap' if overlap is not None else 'centre depth'} {measure:g} in is smaller than the "
+                                      f"registration residual {residual['residual_in']:g} in")
     return {"x": round(cx, 2), "y": round(cy, 2), "r_pt": round(fp["r"], 2) if fp["type"] == "circle" else None,
             "polygon": [[round(q[0], 1), round(q[1], 1)] for q in fp["polygon"]] if fp["type"] != "circle" and fp.get("polygon") else None,
             "relation": relation, "centre_inside": bool(inside),
             "centre_depth_in": depth, "gap_in": out_gap, "overlap_in": overlap,
+            "symbol_overlap_in": sym, "centre_gap_in": m.get("centre_gap_in"), "line_in": round(line_in, 2),
+            "measured_from": geometry,
             "size_confirmed": confirmed, "size_disagreement": disagree, "within_tolerance": bool(tol),
-            "tolerance_basis": ("touches by the drawn symbol only: the size is not confirmed, so no overlap is claimed"
-                                if touch_only and not drawn else
-                                ("it touches the concrete as drawn, within the width of one drawn line: verify on site" if on_line else
-                                 None if not tol else
-                                 f"{'overlap' if overlap is not None else 'centre depth'} {measure:g} in is smaller than the "
-                                 f"registration residual {residual['residual_in']:g} in"))}
+            "tolerance_basis": basis}
 
 
 def _pair_residual(t: dict, el: dict, s_view: Optional[dict], ppi: float) -> Optional[dict]:
@@ -1393,7 +1501,8 @@ def _geo_of(it: dict) -> dict:
             "riser_pts": [(e["x"], e["y"]) for e in ents if "x" in e], "labels": it.get("labels") or [],
             "sleeve_sizes": sorted({str(e.get("size") or e.get("printed_text") or "") for e in ents if e.get("what") == "sleeve"} - {""}),
             "tag": fr.get("label"), "sides": _sides_of(it), "ppi": it.get("scale_pt_per_in"),
-            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in")} for e in ents],
+            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in")}
+                         for e in ents],
             "member_c": _centre(fr["polygon_a"]) if fr.get("polygon_a") else None}
 
 
@@ -1580,15 +1689,43 @@ def site_sentence(members: Sequence[dict]) -> str:
     ents = [e for m in members for e in (m.get("entries") or (m.get("_geo") or {}).get("measures") or []) if isinstance(e, dict)]
     ov = max((float(e.get("overlap_in") or 0) for e in ents), default=0.0)
     dp = max((float(e.get("centre_depth_in") or 0) for e in ents if e.get("what") == "riser"), default=0.0)
-    gaps = [float(e["gap_in"]) for e in ents if e.get("gap_in") is not None and not e.get("overlap_in") and not e.get("centre_depth_in")]
-    gp = max(gaps, default=0.0)
     deep = max(ov, dp)
     if deep >= 0.05:
         what = "overlapping the concrete" if ov >= dp else "with the middle of the circle inside the concrete"
         return (f"Drawn {what} by up to {deep:.1f} in, which is within the drawing's own placement error. {SITE_TAIL}")
-    if gp >= 0.05:
-        return f"Drawn about {gp:.1f} in from the concrete, which is closer than the drawing can place it. {SITE_TAIL}"
-    return f"Drawn touching the concrete, within the width of one drawn line. {SITE_TAIL}"
+    touching, away, sym = gap_summary(ents)
+    line = max((float(e["line_in"]) for e in ents if e.get("line_in") is not None), default=None)
+    if away is not None:
+        if touching:
+            return (f"Drawn touching the concrete in some places and about {away:.1f} in from it at the nearest of the others, which is "
+                    f"closer than the drawing can place it. {SITE_TAIL}")
+        return f"Drawn about {away:.1f} in from the concrete, which is closer than the drawing can place it. {SITE_TAIL}"
+    if sym is not None and sym >= 0.05:
+        cg = [float(e["centre_gap_in"]) for e in ents if e.get("centre_gap_in") is not None]
+        return (f"Drawn with the middle of the circle {min(cg):.1f} in outside the concrete and the drawn circle reaching up to {sym:.1f} in into it "
+                f"(a pipe symbol, not the pipe). {SITE_TAIL}" if cg else
+                f"Drawn with the pipe circle reaching up to {sym:.1f} in into the concrete (a pipe symbol, not the pipe). {SITE_TAIL}")
+    return ("Drawn touching the concrete" + (f", with a gap under one drawn line ({line:.1f} in at this scale)" if line else "")
+            + f". {SITE_TAIL}")
+
+
+def _touch_words(ents: Sequence[dict], noun: str) -> str:
+    """"touching the wall, the gap under one drawn line (0.9 in at this scale)" or "about 0.3 in from the wall": from the measured entries."""
+    touching, away, _sym = gap_summary(ents)
+    if away is not None:
+        return f"{'touching, or about ' if touching else 'about '}{away:.1f} in from the {noun}"
+    line = max((float(e["line_in"]) for e in ents if e.get("line_in") is not None), default=None)
+    return f"touching the {noun}" + (f", the gap under one drawn line ({line:.1f} in at this scale)" if line else "")
+
+
+def gap_summary(ents: Sequence[dict]) -> Tuple[int, Optional[float], Optional[float]]:
+    """(how many entries touch, the SMALLEST gap of those that stand off, the largest circle-symbol overlap) from entry measures. The smallest
+    gap, never the largest: a place's closest approach is the number that matters on site."""
+    gaps = [float(e["gap_in"]) for e in ents if e.get("gap_in") is not None and not e.get("overlap_in") and not e.get("centre_depth_in")]
+    touching = sum(1 for g in gaps if g < 0.05)
+    away = [g for g in gaps if g >= 0.05]
+    syms = [float(e["symbol_overlap_in"]) for e in ents if e.get("symbol_overlap_in")]
+    return touching, (min(away) if away else None), (max(syms) if syms else None)
 
 
 def _noun_of(element: Any) -> str:
@@ -1732,8 +1869,8 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         per_floor.append({"floor": str(m.get("floor")), "sheet": re.sub(r"\.00$", "", str(m.get("a_sheet_no") or "")),
                           "text": (f"{m['_geo']['n']} drawn with the middle of the circle inside the wall" if mf else
                                    f"{m['_geo']['n']} drawn touching the wall as drawn, within drawing tolerance") if g["source"] == "riser" else
-                          (f"{m['_geo']['n']} drawn {'inside' if mf else 'touching'} the {noun}" +
-                           ("" if mf else ", within the width of one drawn line"))})
+                          (f"{m['_geo']['n']} drawn inside the {noun}" if mf else
+                           f"{m['_geo']['n']} drawn {_touch_words((m.get('_geo') or {}).get('measures') or [], noun)}")})
     less = sorted({str(m.get("floor")) for m in base if m["status"] == "within_tolerance"}, key=_floor_rank) if flag_m else []
     ev = dict(rep.get("evidence") or {})
     ev["sleeve_dates"] = sorted({d for m in base for d in ((m.get("evidence") or {}).get("sleeve_dates") or [])})
@@ -1775,7 +1912,7 @@ def _one_place(cl: List[dict], floors_words) -> dict:
             detail.append({"label": "Pipe under the ceiling", "value": f"On {floors_words([str(rm.get('floor'))])} a pipe hung under the ceiling "
                            "starts at these same pipes and " + ("is drawn through the wall too (flagged on its own result)." if rflag else
                            (lambda ov_: f"is drawn {ov_:.1f} in into the wall, within the drawing's own placement error." if ov_ >= 0.05
-                            else "only touches the wall as drawn, within the width of one drawn line.")(
+                            else "is " + _touch_words((rm.get("entries") or (rm.get("_geo") or {}).get("measures") or []), "wall") + ".")(
                                max((float(e.get("overlap_in") or 0) for e in (rm.get("entries") or (rm.get("_geo") or {}).get("measures") or [])), default=0.0)))})
             per_floor.append({"floor": str(rm.get("floor")), "sheet": re.sub(r"\.00$", "", str(rm.get("a_sheet_no") or "")),
                               "text": "a pipe hung under the ceiling, drawn " + ("inside" if rflag else "touching") + f" the {noun}"})
@@ -1785,8 +1922,9 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         one = "duct opening" if opening else "pipe hole (sleeve)"
         cnt = _count_words(n_lo, n_hi, "duct opening" if opening else "pipe hole (sleeve)")
         ms_ = [e for m in base for e in ((m.get("_geo") or {}).get("measures") or [])]
-        far_ = max((float(e["gap_in"]) for e in ms_ if e.get("gap_in") is not None and not e.get("overlap_in") and not e.get("centre_depth_in")), default=0.0)
-        near = f"about {far_:.1f} in from" if (not inside and far_ >= 0.05 and not any(e.get("overlap_in") for e in ms_)) else "touching"
+        n_touch, near_gap, _sym = gap_summary(ms_)
+        near = ("touching, or about " + f"{near_gap:.1f} in from" if n_touch else f"about {near_gap:.1f} in from") \
+            if (not inside and near_gap is not None and not any(e.get("overlap_in") for e in ms_)) else "touching"
         title = f"{cnt[:1].upper() + cnt[1:]} drawn {'inside' if inside else near} {thing}"
         if inside:
             story = [f"The sleeve drawing puts {cnt} through {thing}" +
@@ -1870,7 +2008,7 @@ def small_opening_limit(index_rows: Sequence[dict]) -> Optional[dict]:
     for row in index_rows or []:
         raw = row.get("notes")
         from lib import plan_sheet_kind as K
-        if not isinstance(raw, str) or K.discipline_of(row) != "S":
+        if not isinstance(raw, str) or not K.is_discipline(row, "S"):
             continue
         for part in re.split(r"\n(?=\d{1,2}\.)", raw):
             m = re.match(r"^(\d{1,2})\.+\s*(.*)$", part.strip(), re.S)

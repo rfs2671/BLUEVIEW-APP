@@ -2344,7 +2344,7 @@ __all__ = [
 
 def _is_p(page: dict) -> bool:
     from lib import plan_sheet_kind as K
-    return K.discipline_of(page) == "P"
+    return K.is_discipline(page, "P")
 
 
 def sheet_row(track: str, p_page: dict, status: str, reason: str) -> Dict[str, Any]:

@@ -77,72 +77,21 @@ COLLECTION = "plan_structural"
 #: an NCS sheet number: discipline, type digit (1 = plans; plumbing draws its
 #: sanitary plans as 2xx), sequence; the revision suffix is ignored
 # letters, an optional separator, the type digit, the sequence, an optional revision: A-101, A101, A.101, A1.01, A-101.00
-PLAN_SERIES = re.compile(r"^([A-Z]{1,3})[-.\s]?(\d)\.?(\d\d)(?:\.(\d\d))?$")
+from lib import plan_sheet_kind as _K  # noqa: E402  (the one sheet-role module)
+
+PLAN_SERIES = _K.PLAN_NUMBER
 
 
 def title_level(title: Optional[str]) -> Optional[str]:
-    """The ONE level a sheet title names - FLOOR_<n>, MEZZANINE, ROOF,
-    BULKHEAD - or None.
-
-    Read by the closed token table every level reader in this codebase uses
-    (plans.level_suggestion.tokens_in). A numbered floor must ALSO be the
-    title's single printed ordinal (plan_derive.title_ordinal): tokens_in
-    reads "FIRST AND SECOND FLOOR PLANS" as FLOOR_2, which is not one level.
-    Two levels ("ROOF AND BULKHEAD PLAN"), none ("FLOOR PLAN") or a below-
-    grade title ("FIRST UNDERGROUND FLOOR") is None: the sheet refuses."""
-    toks, _ = tokens_in(str(title or ""))
-    if len(toks) != 1:
-        return None
-    lv = toks[0]
-    if lv.startswith("FLOOR_") and title_ordinal(title) != int(lv[6:]):
-        return None
-    return lv
-
-
-_ORD = re.compile(r"\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|"
-                  r"\d{1,2}(?:st|nd|rd|th))\b", re.I)
-_RANGE_SEP = re.compile(r"^\s*(?:-|\u2013|\u2014|TO|THRU|THROUGH)\s*$", re.I)
-_LIST_SEP = re.compile(r"^\s*(?:,|&|AND|,\s*AND|,\s*&)\s*$", re.I)
-#: a typical plan names at most this many floors
-TYPICAL_MAX_FLOORS = 20
+    """The ONE level a sheet title names - FLOOR_<n>, MEZZANINE, ROOF, BULKHEAD - or None. Read by plan_sheet_kind.floors_of, the one
+    grammar. Two levels ("ROOF AND BULKHEAD PLAN"), none ("FLOOR PLAN") or a below-grade title is None: this singular form refuses."""
+    lv = _K.floors_of(title)
+    return lv[0] if len(lv) == 1 else None
 
 
 def title_levels(title: Optional[str]) -> Optional[Tuple[str, ...]]:
-    """The levels a plan title names, as a tuple: ONE level as `title_level` reads it
-    ("4TH FLOOR FRAMING PLAN" -> ("FLOOR_4",)), or the floors a TYPICAL plan names when it
-    prints them: a range ("5TH-7TH FLOOR", "5TH THRU 7TH FLOOR") or a list ("5TH, 6TH & 7TH
-    FLOOR") -> ("FLOOR_5", "FLOOR_6", "FLOOR_7"). Anything else - "TYPICAL FLOOR PLAN" with
-    no floors printed, a roof mixed in, a below-grade word, a gap in a list - is None: the
-    sheet names no set of floors and refuses (operator 2026-12-14: a typical plan counts
-    once per floor its title NAMES)."""
-    lv = title_level(title)
-    if lv:
-        return (lv,)
-    t = str(title or "")
-    from lib import plan_derive as pd
-    if not pd._TITLE_FLOOR_WORD.search(t) or pd._BELOW_GRADE.search(t):
-        return None
-    found = list(_ORD.finditer(t))
-    if len(found) < 2:
-        return None
-    nums = []
-    for m in found:
-        w = m.group(1).lower()
-        nums.append(pd._TITLE_ORDINALS.get(w) or int(re.match(r"\d+", w).group(0)))
-    gaps = [t[a.end():b.start()] for a, b in zip(found, found[1:])]
-    if len(nums) == 2 and _RANGE_SEP.match(gaps[0]):
-        lo, hi = nums
-        if not (1 <= lo < hi <= TYPICAL_MAX_FLOORS):
-            return None
-        floors = list(range(lo, hi + 1))
-    elif all(_LIST_SEP.match(g) for g in gaps) and len(set(nums)) == len(nums):
-        floors = sorted(nums)
-    else:
-        return None
-    toks, _ = tokens_in(t)
-    if toks and set(toks) - {f"FLOOR_{n}" for n in floors}:
-        return None                       # a roof or a mezzanine rides along: not a set of floors
-    return tuple(f"FLOOR_{n}" for n in floors)
+    """The levels a plan title names (plan_sheet_kind.floors_of), as a tuple, or None when it names none / ambiguously."""
+    return _K.floors_of(title) or None
 
 
 def level_text(levels: Sequence[str]) -> str:
@@ -151,10 +100,13 @@ def level_text(levels: Sequence[str]) -> str:
 
 
 def plan_index(sheet_number: Optional[str], series: str = "1") -> Optional[Tuple[str, int]]:
-    """("S", 4) for S-104.00: discipline and position in the `series`xx
-    sheets (1xx plans by default)."""
+    """(discipline letters as printed, position) in the `series`xx sheets of a plan sheet number in any lettering ("S-104.00",
+    "ST-104", "S1.04"); None when it is not one or is of another series."""
+    pn = _K.plan_number(sheet_number)
+    if not pn or pn[0] != series:
+        return None
     m = PLAN_SERIES.match(str(sheet_number or "").strip().upper())
-    return (m.group(1), int(m.group(3))) if m and m.group(2) == series else None
+    return (m.group(1), pn[1])
 
 
 def plan_series(pages: Sequence[dict], disc: str) -> str:
@@ -165,14 +117,14 @@ def plan_series(pages: Sequence[dict], disc: str) -> str:
     schedules and name no floor). 588's S-1xx stay series 1."""
     count: Dict[str, int] = defaultdict(int)
     for p in pages:
-        m = PLAN_SERIES.match(str(p.get("sheet_number") or "").strip().upper())
-        if m and m.group(1) == disc and title_levels(p.get("sheet_title")):
-            count[m.group(2)] += 1
+        pn = _K.plan_number(p.get("sheet_number"))
+        if pn and _K.is_discipline(p, disc) and title_levels(p.get("sheet_title")):
+            count[pn[0]] += 1
     return min(count, key=lambda d: (-count[d], d)) if count else "1"
 
 
 def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
-                  series: str = "1", arch_series: str = "1") -> Dict[str, Any]:
+                  series: str = "1", arch_series: str = "1", allow_compound: bool = True) -> Dict[str, Any]:
     """{"offset": k | None, "pairs": [{"s", "a", "level"}], "refused":
     [{"page", "reason"}]} for every `disc` plan in the track.
 
@@ -195,14 +147,16 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
     pairs exactly as before."""
     plans = defaultdict(list)
     for p in pages:
-        sn = p.get("sheet_number")
-        ix = plan_index(sn, series) if str(sn or "").upper().startswith(disc) else plan_index(sn, arch_series)
-        if ix:
-            plans[ix[0]].append((ix[1], p))
+        pn = _K.plan_number(p.get("sheet_number"))
+        if not pn:
+            continue
+        if _K.is_discipline(p, disc) and pn[0] == series:
+            plans[disc].append((pn[1], p))
+        if disc != arch and _K.is_discipline(p, arch) and pn[0] == arch_series:
+            plans[arch].append((pn[1], p))
     refused: List[dict] = []
-    from lib import plan_sheet_kind as _K
     for p in pages:                       # a plan of this discipline whose number the series rule cannot read is refused BY NAME
-        if (_K.discipline_of(p) in (disc, arch) and _K.floor_plan_info(p)
+        if ((_K.is_discipline(p, disc) or _K.is_discipline(p, arch)) and _K.floor_plan_info(p)
                 and not PLAN_SERIES.match(str(p.get("sheet_number") or "").strip().upper())):
             refused.append({"page": p, "reason": f"{p.get('sheet_number') or 'an unnumbered sheet'} ({p.get('sheet_title')}) is a plan of a level "
                                                  "but its number is not letters, a type digit and a two-digit sequence: it cannot be paired by series"})
@@ -223,11 +177,20 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             continue
         lvs = title_levels(title)
         if lvs is None:
-            refused.append({"page": p, "reason": f"{sn}'s title {title!r} does not name one level"})
+            refused.append({"page": p, "reason": f"{sn}'s title {title!r} does not name one level"
+                                                 + (f": {_K.floors_why(title)}" if _K.floors_why(title) else "")})
             continue
         lv = level_text(lvs)
         cands = a_by_level.get(lvs, [])
+        if not cands and allow_compound:  # a compound plan ("ROOF & MECHANICAL BULKHEAD PLAN") covers the single level it names
+            cands = [c for alv, cs in a_by_level.items() if _K.same_floor(lvs, alv) for c in cs]
         if not cands:
+            comp = [c[1] for alv, cs in a_by_level.items() if _K.same_floor(lvs, alv) for c in cs]
+            if comp:
+                refused.append({"page": p, "reason": f"{sn} ({level_text(lvs)}) has no architectural plan titled that one level; "
+                                f"{comp[0].get('sheet_number')} ({comp[0].get('sheet_title')!r}) names it together with other levels, and a plan of "
+                                "several levels is not paired by the one-level rule (the operator's 2026-10-26 rule); no partner is picked"})
+                continue
             refused.append({"page": p, "reason": f"no architectural plan in this track is titled "
                                                  f"{lv} ({sn} {title!r})"})
             continue
@@ -251,7 +214,7 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
                                                  f"{a.get('sheet_number')}, {k:+d} in the series; the set's "
                                                  f"offset is {offset:+d}"})
         else:
-            pairs.append({"s": s, "a": a, "level": lv, "levels": list(lvs), "typical": len(lvs) > 1})
+            pairs.append({"s": s, "a": a, "level": lv, "levels": list(lvs), "typical": _K.is_typical_levels(lvs)})
     return {"offset": offset, "pairs": pairs, "refused": refused}
 
 
@@ -1513,7 +1476,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
         sn = str(p.get("sheet_number") or "")
         title = str(p.get("sheet_title") or "").upper()
         from lib import plan_sheet_kind as K
-        if K.discipline_of(p) == "S" and "SHEAR WALL" in title and "SCHEDULE" in title:
+        if K.is_discipline(p, "S") and "SHEAR WALL" in title and "SCHEDULE" in title:
             pg = open_page(p)
             try:
                 got = read_shear_wall_schedule(pg)
@@ -1624,8 +1587,7 @@ def structure_note(s_page: dict, track: Optional[str], borrowed_from: Optional[s
 
 
 def _structural_pages(pages: Sequence[dict]) -> List[dict]:
-    from lib import plan_sheet_kind as K
-    return [p for p in pages if K.discipline_of(p) == "S"]
+    return [p for p in pages if _K.is_discipline(p, "S")]
 
 
 def run_tracks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any],

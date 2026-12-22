@@ -434,7 +434,7 @@ class RoundThreeWording(unittest.TestCase):
             self.assertNotIn("probably fine", (it["note"] + " ".join(it["story"])).lower())
             self.assertEqual(re.findall(r"\b(?:sheets?|pages?|titles?)\b", it["place"].lower()), [])
         from lib import plan_clash_concrete as X
-        self.assertEqual(X.site_sentence([]), "Drawn touching the concrete, within the width of one drawn line. Measure before drilling or pouring.")
+        self.assertEqual(X.site_sentence([]), "Drawn touching the concrete. Measure before drilling or pouring.")
         self.assertFalse(hasattr(X, "SITE_SENTENCE"))          # no fixed figure in the words: the sentence is built from the measured numbers
 
     def test_not_checked_is_plain(self):

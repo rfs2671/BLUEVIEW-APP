@@ -1,38 +1,39 @@
-"""Text a PDF prints with glyphs its text layer cannot name, read back without OCR and without a paid call.
+"""Text a PDF prints with glyphs its text layer cannot name, read back from the font's own tables. No OCR, no guess.
 
 A CAD export often sets its numbers in a font whose text layer has no entry for the glyph: the reader (pdfminer
 under pdfplumber) then returns "(cid:631)" for the character instead of "1". One sheet set printed every sleeve size
-that way (the PDF's ToUnicode table listed 18 glyphs, none of them a digit of a size). Two layers read such a glyph,
-in this order, and a glyph neither reads stays "(cid:N)" so the caller can say the text was not read:
+that way (the PDF's ToUnicode table listed 18 glyphs, none of them a digit of a size).
 
-  1. THE FONT'S OWN TABLES (exact). The font program embedded in the PDF has its own cmap (unicode -> glyph id) and,
-     often, glyph names ("one", "zero", "quotedbl"). For a Type0 font whose CIDs are glyph ids (Identity, or a
-     CIDToGIDMap), the glyph id of the cid is looked up backwards in those tables. Nothing is guessed. A glyph id
-     that two embedded fonts of one name give different characters is not read.
+The ONE layer is the font program embedded in the PDF. It carries its own cmap (unicode -> glyph id) and, often, glyph
+names ("one", "zero", "quotedbl"). For a Type0 font whose CIDs are glyph ids (Identity, or a CIDToGIDMap) the glyph id
+of the cid is looked up backwards in those tables. The rules that keep it exact (operator 2026-12-22: a wrong character
+is worse than an unread one):
 
-  2. THE GLYPH'S SHAPE (a match, accepted only when it is unique and clear). For a font with no usable table the glyph
-     is cropped from the rendered page and compared with the same character drawn from reference fonts. Only a
-     single, high-score, high-margin character that is part of a printed size (digits, x, the inch and foot marks)
-     is accepted; anything else, and anything a letter looks as much like, stays unread.
+  * only Unicode cmaps are read: platform 3 encoding 1 or 10, and platform 0. The Macintosh Roman cmap (1,0) is never
+    read (it turns a degree sign into an inverted exclamation mark).
+  * only standard Adobe Glyph List names are read (and uniXXXX / uXXXX names). A name nobody standardised is not read.
+  * a font is identified by its full resource name, subset tag included. A font's tables are never borrowed by another
+    subset of the same base name; when two embedded fonts carry exactly the same full name only the cids both read the
+    same way are kept.
+  * a glyph the tables do not name stays "(cid:N)" so the caller says the text was not read. The shape of a glyph is
+    NEVER used to guess a character.
 
-Pure functions over a pdfplumber page (layer 1) and over a rendered crop (layer 2). No network, no model, no new
-dependency (pdfminer, pypdfium2 and Pillow come with pdfplumber).
+Pure functions over a pdfplumber page. No network, no model, no new dependency.
 """
 from __future__ import annotations
 
 import re
 import struct
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
-
-import numpy as np
+from typing import Any, Dict, List, Optional, Tuple
 
 CID_RE = re.compile(r"^\(cid:(\d+)\)$")
 
-#: glyph names -> the character, for the characters a printed size is made of (and the letters near them)
+#: standard Adobe Glyph List names -> the character, for the characters a printed size is made of. A single letter name
+#: ("x", "X") is its own letter; uniXXXX / uXXXX are read as that code point.
 _NAMES = {"zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7",
-          "eight": "8", "nine": "9", "x": "x", "X": "X", "quotedbl": '"', "quotesingle": "'", "quoteright": "'",
-          "quotedblright": '"', "minute": "'", "second": '"', "hyphen": "-", "minus": "-", "multiply": "x",
-          "period": ".", "comma": ",", "slash": "/", "space": " "}
+          "eight": "8", "nine": "9", "quotedbl": '"', "quotesingle": "'", "minute": "'", "second": '"',
+          "hyphen": "-", "multiply": "x", "period": ".", "comma": ",", "slash": "/", "space": " "}
+_UNI_NAME = re.compile(r"^(?:uni([0-9A-F]{4})|u([0-9A-F]{4,6}))$")
 
 
 # ── 1. the font's own tables ───────────────────────────────────────────────
@@ -68,9 +69,10 @@ def _cmap_gid_to_unicode(data: bytes, tab: Tuple[int, int]) -> Dict[int, int]:
             break
         pid, eid, so = struct.unpack(">HHI", t[4 + 8 * i:12 + 8 * i])
         subs.append((pid, eid, so))
-    rank = {(3, 10): 0, (3, 1): 1, (0, 4): 2, (0, 3): 3, (0, 2): 4, (0, 1): 5, (0, 0): 6, (1, 0): 7}
-    subs = [s for s in subs if (s[0], s[1]) in rank or s[0] == 0]
-    subs.sort(key=lambda s: rank.get((s[0], s[1]), 9))
+    # Unicode cmaps only: (3,10), (3,1), (0,*). Never (1,0) Macintosh Roman, never a symbol or custom encoding.
+    rank = {(3, 10): 0, (3, 1): 1, (0, 4): 2, (0, 3): 3, (0, 2): 4, (0, 1): 5, (0, 0): 6}
+    subs = [s for s in subs if (s[0], s[1]) in rank]
+    subs.sort(key=lambda s: rank[(s[0], s[1])])
     out: Dict[int, int] = {}
     for pid, eid, so in subs[:1]:
         s = t[so:]
@@ -140,6 +142,8 @@ def _post_names(data: bytes, tab: Tuple[int, int]) -> Dict[int, str]:
     for g, i in enumerate(idx):
         if i >= 258 and i - 258 < len(names):
             out[g] = names[i - 258]
+        elif 3 <= i <= 97:
+            out[g] = "uni%04X" % (i + 29)      # the standard Macintosh glyph order: indices 3..97 are ASCII space..tilde, by name
     return out
 
 
@@ -157,8 +161,14 @@ def font_gid_chars(data: bytes) -> Dict[int, str]:
             for g, nm in _post_names(data, tabs["post"]).items():
                 if g not in out:
                     ch = _NAMES.get(nm)
-                    if ch is None and len(nm) == 1 and nm.isalpha():
+                    if ch is None and len(nm) == 1 and nm.isascii() and nm.isalpha():
                         ch = nm
+                    if ch is None:
+                        mu = _UNI_NAME.match(nm)
+                        if mu:
+                            u = int(mu.group(1) or mu.group(2), 16)
+                            if 0x20 <= u < 0x2000:
+                                ch = chr(u)
                     if ch is not None:
                         out[g] = ch
         return out
@@ -166,13 +176,14 @@ def font_gid_chars(data: bytes) -> Dict[int, str]:
         return {}
 
 
-def _strip_subset(name: str) -> str:
-    return re.sub(r"^[A-Z]{6}\+", "", str(name or ""))
+def _full_name(name: Any) -> str:
+    """The font's full resource name, subset tag included ("ABCDEF+Bahnschrift"): the key of its tables."""
+    return str(name or "")
 
 
 def page_font_maps(page) -> Dict[str, Optional[Dict[int, str]]]:
-    """{font name (subset prefix removed): {cid: character}} for the Type0 fonts of a pdfplumber page whose embedded
-    font program can name glyphs. A name carried by two embedded fonts keeps only the cids both read the same way."""
+    """{full font name (subset tag kept): {cid: character}} for the Type0 fonts of a pdfplumber page whose embedded
+    font program can name glyphs. A full name carried by two embedded fonts keeps only the cids both read the same way."""
     from pdfminer.pdftypes import resolve1
     out: Dict[str, Optional[Dict[int, str]]] = {}
     seen: set = set()
@@ -181,7 +192,7 @@ def page_font_maps(page) -> Dict[str, Optional[Dict[int, str]]]:
         font = resolve1(font)
         if not isinstance(font, dict) or str(getattr(resolve1(font.get("Subtype")), "name", "")) != "Type0":
             return
-        base = _strip_subset(getattr(resolve1(font.get("BaseFont")), "name", None) or "")
+        base = _full_name(getattr(resolve1(font.get("BaseFont")), "name", None))
         desc = resolve1(font.get("DescendantFonts"))
         if not desc:
             return
@@ -246,215 +257,11 @@ def decode_chars_by_font(page) -> Dict[str, int]:
     maps = page_font_maps(page)
     for c in todo:
         m = CID_RE.match(c["text"])
-        mp = maps.get(_strip_subset(c.get("fontname")))
+        mp = maps.get(_full_name(c.get("fontname")))
         ch = mp.get(int(m.group(1))) if (m and mp) else None
         if ch is not None:
             c["text"] = ch
             c["glyph_read_by"] = "font tables"
-            stats["read"] += 1
-        else:
-            stats["unread"] += 1
-    return stats
-
-
-# ── 2. the glyph's shape ───────────────────────────────────────────────────
-
-#: what a printed size is made of
-SIZE_CHARS = "0123456789x\"'"
-#: other characters a glyph can be: a glyph these look like as much as a size character stays unread
-DISTRACTORS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwyz-.,:;/()|!"
-#: shapes this alike are not told apart: the digit must clear the others by MARGIN
-MIN_SCORE, MARGIN = 0.68, 0.07
-GRID = 20
-
-
-def _rgb_of(colour) -> Optional[Tuple[int, int, int]]:
-    """A pdfplumber fill colour (gray, rgb or cmyk, 0..1) as 0..255 rgb; None when it is not one of those."""
-    try:
-        c = [float(x) for x in colour]
-    except (TypeError, ValueError):
-        return None
-    if len(c) == 1:
-        c = c * 3
-    elif len(c) == 4:
-        k = c[3]
-        c = [(1 - c[0]) * (1 - k), (1 - c[1]) * (1 - k), (1 - c[2]) * (1 - k)]
-    if len(c) != 3:
-        return None
-    return tuple(int(round(255 * max(0.0, min(1.0, x)))) for x in c)
-
-
-def _ink(img, colour=None) -> np.ndarray:
-    """True where a pixel is ink. With the glyph's own fill colour given, only pixels near that colour (a line of another colour
-    running through the crop is not the glyph); else, or when the colour is near white, every pixel that is not paper."""
-    a = np.asarray(img.convert("RGB"), dtype=np.int16)
-    rgb = _rgb_of(colour) if colour is not None else None
-    if rgb is not None and min(rgb) < 200:
-        return (np.abs(a - np.array(rgb, dtype=np.int16)).max(axis=2)) < 110
-    return (255 - a.min(axis=2)) > 100
-
-
-def _components(ink: np.ndarray) -> List[np.ndarray]:
-    """4-connected components as boolean masks (small crops only)."""
-    try:
-        from scipy import ndimage                       # scikit-learn's own dependency: always present with it
-        lab, n = ndimage.label(ink)
-        return [lab == k for k in range(1, n + 1)]
-    except ImportError:
-        pass
-    h, w = ink.shape
-    seen = np.zeros_like(ink, dtype=bool)
-    out = []
-    for y in range(h):
-        for x in range(w):
-            if ink[y, x] and not seen[y, x]:
-                stack = [(y, x)]
-                seen[y, x] = True
-                ys, xs = [], []
-                while stack:
-                    cy, cx = stack.pop()
-                    ys.append(cy)
-                    xs.append(cx)
-                    for ny, nx in ((cy + 1, cx), (cy - 1, cx), (cy, cx + 1), (cy, cx - 1)):
-                        if 0 <= ny < h and 0 <= nx < w and ink[ny, nx] and not seen[ny, nx]:
-                            seen[ny, nx] = True
-                            stack.append((ny, nx))
-                m = np.zeros_like(ink)
-                m[ys, xs] = True
-                out.append(m)
-    return out
-
-
-def _feature(ink: np.ndarray, *, drop_edge: bool = True) -> Optional[Tuple[np.ndarray, float]]:
-    """(GRID x GRID blurred ink of the glyph's tight box, width/height). Parts that touch the crop's edge are lines
-    running through it, not the glyph: dropped when something is left."""
-    from PIL import Image, ImageFilter
-    if not ink.any():
-        return None
-    comps = _components(ink)
-    if drop_edge and len(comps) > 1:
-        h, w = ink.shape
-        keep = [m for m in comps if not (m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any())]
-        if keep:
-            comps = keep
-    mask = np.zeros_like(ink)
-    for m in comps:
-        mask |= m
-    ys, xs = np.where(mask)
-    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
-    if y1 - y0 < 4 or x1 - x0 < 1:
-        return None
-    sub = (mask[y0:y1, x0:x1] * 255).astype(np.uint8)
-    im = Image.fromarray(sub).resize((GRID, GRID), Image.BILINEAR).filter(ImageFilter.GaussianBlur(1.0))
-    v = np.asarray(im, dtype=float)
-    v -= v.mean()
-    n = np.linalg.norm(v)
-    if n == 0:
-        return None
-    return v / n, (x1 - x0) / (y1 - y0)
-
-
-def reference_fonts(extra: Sequence[str] = ()) -> List[Any]:
-    """PIL fonts the templates are drawn in: Pillow's own bundled font always, and any common font the machine has."""
-    from PIL import ImageFont
-    out = []
-    try:
-        out.append(ImageFont.load_default(size=96))
-    except Exception:
-        pass
-    for nm in list(extra) + ["arial.ttf", "Arial.ttf", "LiberationSans-Regular.ttf", "Helvetica.ttc", "FreeSans.ttf", "NimbusSans-Regular.otf", "cour.ttf"]:
-        try:
-            out.append(ImageFont.truetype(nm, 96))
-        except Exception:
-            continue
-    return out
-
-
-_TEMPLATES: Dict[int, Dict[str, List[Tuple[np.ndarray, float]]]] = {}
-
-
-def templates(fonts: Sequence[Any]) -> Dict[str, List[Tuple[np.ndarray, float]]]:
-    key = id(tuple(fonts))
-    got = _TEMPLATES.get(key)
-    if got is not None:
-        return got
-    from PIL import Image, ImageDraw
-    out: Dict[str, List[Tuple[np.ndarray, float]]] = {}
-    for ch in SIZE_CHARS + DISTRACTORS:
-        for f in fonts:
-            im = Image.new("L", (160, 160), 255)
-            ImageDraw.Draw(im).text((30, 20), ch, font=f, fill=0)
-            ink = np.asarray(im) < 128
-            ft = _feature(ink, drop_edge=False)
-            if ft is not None:
-                out.setdefault(ch, []).append(ft)
-    if len(_TEMPLATES) > 8:
-        _TEMPLATES.clear()
-    _TEMPLATES[key] = out
-    return out
-
-
-def classify_glyph(ink: np.ndarray, fonts: Optional[Sequence[Any]] = None) -> Tuple[Optional[str], Dict[str, Any]]:
-    """(character or None, why): the size character this crop is, when exactly one is clearly it.
-    The score of a character is its best over the reference fonts: the correlation of the glyph with the template, less a
-    penalty for a different width-to-height. It is accepted only when it is a size character, at least MIN_SCORE, and ahead
-    of every other character (digits and letters alike) by MARGIN."""
-    fonts = list(fonts) if fonts is not None else reference_fonts()
-    ft = _feature(ink)
-    if ft is None:
-        return None, {"why": "no glyph ink in the crop"}
-    tp = templates(fonts)
-    v, asp = ft
-    scores = {}
-    for ch, tl in tp.items():
-        best = -1.0
-        for tv, tasp in tl:
-            s = float((v * tv).sum()) - 0.5 * abs(np.log(max(asp, 1e-3) / max(tasp, 1e-3)))
-            best = max(best, s)
-        scores[ch] = best
-    # a capital X and a small x are one character in a size ("12 X 14" = "12 x 14"): they are not told apart, and are read as x
-    if scores.get("X") is not None and scores.get("x") is not None:
-        scores["x"] = max(scores["x"], scores.pop("X"))
-    order = sorted(scores.items(), key=lambda kv: -kv[1])
-    (c1, s1), (c2, s2) = order[0], order[1]
-    why = {"best": c1, "score": round(s1, 3), "runner_up": c2, "runner_score": round(s2, 3)}
-    if c1 not in SIZE_CHARS:
-        return None, dict(why, why=f"it looks most like {c1!r}, which is not part of a printed size")
-    if s1 < MIN_SCORE:
-        return None, dict(why, why="no template matches it well enough")
-    if s1 - s2 < MARGIN:
-        return None, dict(why, why=f"{c1!r} and {c2!r} are too alike to tell apart")
-    return c1, dict(why, why="matched")
-
-
-def shape_dpi(box: Tuple[float, float, float, float]) -> int:
-    """The resolution to cut a glyph at: tall enough that its strokes are many pixels wide whatever the type size (a 2 pt label needs far more
-    dots per inch than a 25 pt one)."""
-    h = max(float(box[3]) - float(box[1]), 0.5)
-    return int(max(300, min(2400, 220.0 * 72.0 / h)))
-
-
-def decode_chars_by_shape(page, render: Callable[[Tuple[float, float, float, float]], Any],
-                          *, fonts: Optional[Sequence[Any]] = None, votes: int = 3, only: Optional[Callable[[dict], bool]] = None
-                          ) -> Dict[str, int]:
-    """Read the chars of a pdfplumber page that still read "(cid:N)" from their shape. `render(box)` returns the page
-    region (x0, top, x1, bottom) in the page's own points as a PIL image. Each (font, cid) is decided once from up to `votes`
-    of its chars, all of which must give the same character; one that disagrees leaves the glyph unread."""
-    todo = [c for c in page.chars if CID_RE.match(str(c.get("text", ""))) and (only is None or only(c))]
-    by: Dict[Tuple[str, str], List[dict]] = {}
-    for c in todo:
-        by.setdefault((_strip_subset(c.get("fontname")), c["text"]), []).append(c)
-    stats = {"classes": len(by), "read": 0, "unread": 0}
-    for key, cs in by.items():
-        got, bad = [], False
-        for c in cs[:votes]:
-            im = render((c["x0"], c["top"], c["x1"], c["bottom"]))
-            ch, _why = classify_glyph(_ink(im, c.get("non_stroking_color")), fonts)
-            got.append(ch)
-        if got and all(g is not None and g == got[0] for g in got):
-            for c in cs:
-                c["text"] = got[0]
-                c["glyph_read_by"] = "glyph shape"
             stats["read"] += 1
         else:
             stats["unread"] += 1

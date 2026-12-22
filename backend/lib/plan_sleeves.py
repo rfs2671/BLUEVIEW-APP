@@ -68,8 +68,8 @@ SWATCH_MIN_W_PT, SWATCH_REACH_PT, SWATCH_DY_PT = 12.0, 140.0, 12.0
 #: a colour matches a swatch within this on every channel
 COLOUR_TOL = 24
 
-#: LAST-RESORT CACHE, never the primary path. A size printed in a glyph the text layer cannot name is read, in order, from the font's own
-#: tables and from the glyph's shape (lib.plan_glyph_text, in the page reader). Only when both have failed and the text still reads
+#: LAST-RESORT CACHE, never the primary path. A size printed in a glyph the text layer cannot name is read from the font's own
+#: tables (lib.plan_glyph_text, in the page reader; never from a glyph's shape). Only when that has failed and the text still reads
 #: "(cid:N)", this table (the glyph ids of ONE font on one set: "1", "0", "8", the inch mark and the x) is tried, and its answer is
 #: used ONLY when the drawn box confirms it (`legacy_size`): glyph ids mean different characters in every font.
 _CID = {"631": "1", "630": "0", "638": "8", "661": '"', "245": "x"}
@@ -198,8 +198,8 @@ def title_of_page(words_boxes: Sequence[tuple]) -> Optional[str]:
 def floors_of_title(title: Optional[str]) -> List[str]:
     """The floors a title names: "3RD FLOOR SLEEVES" -> ["3"], "ROOF FLOOR SLEEVES" -> ["roof"],
     "5TH-7TH FLOOR" -> ["5", "6", "7"]."""
-    from lib.plan_sheet_roles import title_levels
-    return list(title_levels(title))
+    from lib import plan_sheet_kind as K
+    return K.floor_keys(title)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -269,40 +269,6 @@ def _system_for(kind: str, col, legend: Dict[str, Tuple[int, int, int]]) -> Tupl
     return None, "the legend gives this colour to " + " and ".join(hits)
 
 
-MAX_SHAPE_CLASSES = 40
-
-
-def words_with_shapes(page, words: List[Tuple[str, float, float]]) -> Tuple[List[Tuple[str, float, float]], Dict[str, Any]]:
-    """`words` with the glyphs the font tables could not name read from their shape (lib.plan_glyph_text: a unique, high-margin match
-    to a size character, else left unread). Only a page that still has a "(cid:N)" word is touched, and only a page with a file behind it.
-    {"read": n glyph kinds read by shape, "unread": n left unread}."""
-    note = {"read": 0, "unread": 0, "by": None}
-    if not any("(cid:" in w[0] for w in words) or not getattr(page, "path", None):
-        return words, note
-    try:
-        import pdfplumber
-        from lib import plan_glyph_text as GT
-        from lib import plan_page as PP
-        dx, dy = getattr(page, "frame_shift", None) or (0.0, 0.0)
-        with pdfplumber.open(page.path) as pdf:
-            pg = pdf.pages[page.page_number - 1]
-            try:
-                GT.decode_chars_by_font(pg)
-                left = {(c.get("fontname"), c["text"]) for c in pg.chars if str(c.get("text", "")).startswith("(cid:")}
-                if not left or len(left) > MAX_SHAPE_CLASSES:
-                    note["unread"] = len(left)
-                    return words, note
-                st = GT.decode_chars_by_shape(
-                    pg, lambda b: page.render((b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy), GT.shape_dpi(b)))
-                note.update(read=st["read"], unread=st["unread"], by="glyph shape")
-                boxes = PP._word_boxes_by_direction(pg)
-                return [(t, (x0 + x1) / 2 + dx, (top + bottom) / 2 + dy) for t, x0, top, x1, bottom, _d in boxes], note
-            finally:
-                pg.close()
-    except Exception:
-        return words, note
-
-
 def read_sheet(page) -> Dict[str, Any]:
     """Every round sleeve and opening on one sheet, in the SHEET's display points (nothing registered yet):
     {"legend", "sleeves": [...], "skipped": {...}, "refused"}.
@@ -314,7 +280,6 @@ def read_sheet(page) -> Dict[str, Any]:
     counted in `skipped`."""
     drawings = page.drawings
     words = list(page.words)
-    words, glyphs = words_with_shapes(page, words)
     legend = read_legend(words, drawings)
     ent = legend["entries"]
     skipped = {"rings_without_readable_size": 0, "rectangles_without_printed_size": 0,
@@ -385,7 +350,7 @@ def read_sheet(page) -> Dict[str, Any]:
         sleeves.append(dict(s, system=system, system_note=note, printed_text=raw,
                             printed_size_in=list(got) if got else None))
     sleeves.sort(key=lambda s: (round(s["y"]), round(s["x"])))
-    return {"legend": legend, "sleeves": sleeves, "skipped": skipped, "refused": None, "glyphs": glyphs}
+    return {"legend": legend, "sleeves": sleeves, "skipped": skipped, "refused": None}
 
 
 def symbol_scale(read: Dict[str, Any]) -> Dict[str, Any]:
@@ -467,6 +432,11 @@ def a_plans_by_floor(pages: Sequence[dict]) -> Dict[str, List[dict]]:
     scheme, and a title that is a plan of a level), never by one set's numbering (A-1xx)."""
     from lib import plan_sheet_kind as K
     return K.floor_plans_by_floor(pages, "A")[0]
+
+
+def _K_floor_plans(pages: Sequence[dict]):
+    from lib import plan_sheet_kind as K
+    return K.floor_plans_by_floor(pages, "A")
 
 
 def a_plan_picks(pages: Sequence[dict]) -> List[Dict[str, Any]]:
@@ -680,7 +650,7 @@ def sheet_facts(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[d
         for p in pages:
             pid = str(p.get("page_id"))
             from lib import plan_sheet_kind as K
-            is_p = K.discipline_of(p) == "P"          # a plumbing sheet by its number's prefix, whatever the numbering scheme or title
+            is_p = K.is_discipline(p, "P")          # a plumbing sheet by its number's prefix, whatever the numbering scheme or title
             need_note = is_p and not any(n_.get("track") == track for n_ in notes)       # the note is read for EACH track
             if pid not in want and not need_note:
                 continue
@@ -795,7 +765,7 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
     redraw: List[dict] = []
     scales: Dict[str, float] = {}
     for track, pages in tracks:
-        by_floor = a_plans_by_floor(pages)
+        by_floor, picks = _K_floor_plans(pages)
         for p in candidate_pages(pages):
             ref = _page_ref(p)
             try:
@@ -861,6 +831,8 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                                  None if reg.get("usable") else "the sleeve sheet does not register to the plan: "
                                  + str(reg.get("refused")), read, reg, a_scale_pt, s_note,
                                  floors_of_title(a.get("sheet_title")))
+                pick = next((x for x in picks if x["floor"] == floor), None)
+                srow["plan_pick"] = pick["why"] if pick else None            # the choice between two plans of one floor, never silent
                 srow["scale_note_matches_drawing"] = bool(s_note and sym.get("pt_per_in")
                                                           and abs(s_note - sym["pt_per_in"]) < 0.06 * s_note)
                 srow["revision_dates"] = _revision_dates(pg.words)

@@ -1265,7 +1265,8 @@ def sensitivity(result: Dict[str, Any], k: float = SIGMA_K) -> Dict[str, Any]:
 # `check`, so a wrong pair makes neither a flag nor a "within tolerance" item.
 
 # a plan sheet number: discipline letters, an optional separator (A-103, A103, A.103, A 103), series digit, two-digit number, optional .NN
-_PLAN_SHEET = re.compile(r"^([A-Z]{1,3})[-.\s]?(\d)\.?(\d\d)(?:\.(\d\d))?$")
+from lib import plan_sheet_kind as _K  # noqa: E402  (the one sheet-role module)
+_PLAN_SHEET = _K.PLAN_NUMBER
 PAIR_BASIS_P = ("printed title level (P, A) and series offset; no independent drawing check exists "
                 "for a P->A pair: the registration only places it")
 PAIR_BASIS_S = ("printed title level (S, A) and series offset; independent wall check: the S walls "
@@ -1320,8 +1321,20 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
     """{"structure", "plumbing", "refused", "basis"}: the rows whose pair is shown by printed
     level and title, the not_checked entries for the pairs that are not, and for each kept (track,
     A page id) the evidence. See the section comment."""
-    from lib.plan_structural import plan_index, title_level
     idx = _index_by_page(pages)
+
+    def gate_level(title):
+        """The levels of one printed title for a PAIR: one level, or a compound plan's named levels; a typical set of numbered
+        floors is not one level and refuses here as before."""
+        lv = _K.floors_of(title)
+        return None if (not lv or _K.is_typical_levels(lv)) else lv
+
+    def _why(title):
+        w = _K.floors_why(title)
+        return f": {w}" if w else ""
+
+    def lvtext(lv):
+        return ", ".join(lv)
     structure, plumbing = list(structure), list(plumbing)
     refused: List[dict] = []
 
@@ -1344,23 +1357,23 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
         d["rows"].append(r)
     for k, d in spairs.items():
         s, a = d["s"], d["a"]
-        sl, al = title_level(title_of(s)), title_level(title_of(a))
+        sl, al = gate_level(title_of(s)), gate_level(title_of(a))
         why = None
         if sl is None:
-            why = f"{s.get('sheet_number')}'s printed title {title_of(s)!r} does not name one level"
+            why = f"{s.get('sheet_number')}'s printed title {title_of(s)!r} does not name one level" + _why(title_of(s))
         elif al is None:
-            why = f"{a.get('sheet_number')}'s printed title {title_of(a)!r} does not name one level"
-        elif sl != al:
-            why = (f"{s.get('sheet_number')} prints {sl} ({title_of(s)!r}) and {a.get('sheet_number')} "
-                   f"prints {al} ({title_of(a)!r}): not the same floor, whatever the registration says")
-        elif d["row_level"] not in (None, sl):
-            why = f"the row says {d['row_level']} but both titles print {sl}"
-        d.update(level=sl, why=why)
+            why = f"{a.get('sheet_number')}'s printed title {title_of(a)!r} does not name one level" + _why(title_of(a))
+        elif not _K.same_floor(sl, al):
+            why = (f"{s.get('sheet_number')} prints {lvtext(sl)} ({title_of(s)!r}) and {a.get('sheet_number')} "
+                   f"prints {lvtext(al)} ({title_of(a)!r}): not the same floor, whatever the registration says")
+        elif d["row_level"] not in (None, lvtext(sl), *sl):
+            why = f"the row says {d['row_level']} but both titles print {lvtext(sl)}"
+        d.update(level=lvtext(sl) if sl else None, why=why)
     for track in {k[0] for k in spairs}:
         ok = [(k, d) for k, d in spairs.items() if k[0] == track and d["why"] is None]
         offs = {}
         for k, d in ok:
-            i, j = plan_index(d["s"].get("sheet_number")), plan_index(d["a"].get("sheet_number"))
+            i, j = _K.plan_number(d["s"].get("sheet_number")), _K.plan_number(d["a"].get("sheet_number"))
             offs[k] = (i[1] - j[1]) if i and j else None
         majority = _majority([v for v in offs.values()])
         for k, d in ok:
@@ -1405,27 +1418,27 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
         a = d["a"]
         pp = idx.get(k[1]) or {}
         ptitle = pp.get("sheet_title")
-        pl, al = title_level(ptitle), title_level(title_of(a))
+        pl, al = gate_level(ptitle), gate_level(title_of(a))
         why = None
         if not pp:
             why = f"{d['p_sheet']} is not in the track's index: its printed title cannot be read"
         elif pl is None:
-            why = f"{d['p_sheet']}'s printed title {ptitle!r} does not name one level"
+            why = f"{d['p_sheet']}'s printed title {ptitle!r} does not name one level" + _why(ptitle)
         elif al is None:
-            why = f"{a.get('sheet_number')}'s printed title {title_of(a)!r} does not name one level"
-        elif pl != al:
-            why = (f"{d['p_sheet']} prints {pl} ({ptitle!r}) and {a.get('sheet_number')} prints {al} "
+            why = f"{a.get('sheet_number')}'s printed title {title_of(a)!r} does not name one level" + _why(title_of(a))
+        elif not _K.same_floor(pl, al):
+            why = (f"{d['p_sheet']} prints {lvtext(pl)} ({ptitle!r}) and {a.get('sheet_number')} prints {lvtext(al)} "
                    f"({title_of(a)!r}): not the same floor, whatever the registration says")
-        d.update(level=pl, why=why, p_title=ptitle)
+        d.update(level=lvtext(pl) if pl else None, why=why, p_title=ptitle)
     def p_series(d):
-        m = _PLAN_SHEET.match(str(d["p_sheet"] or "").strip().upper())
-        return m.group(2) if m else None
+        pn = _K.plan_number(d["p_sheet"])
+        return pn[0] if pn else None
     for track, digit in {(k[0], p_series(d)) for k, d in ppairs.items()}:
         ok = [(k, d) for k, d in ppairs.items()
               if k[0] == track and d["why"] is None and p_series(d) == digit]
         offs = {}
         for k, d in ok:
-            i, j = plan_index(d["p_sheet"], digit or "2"), plan_index(d["a"].get("sheet_number"))
+            i, j = _K.plan_number(d["p_sheet"]), _K.plan_number(d["a"].get("sheet_number"))
             offs[k] = (i[1] - j[1]) if i and j else None
         majority = _majority(list(offs.values()))
         for k, d in ok:
@@ -1850,6 +1863,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
                                    "sleeves": r.get("sleeve_count"), "by_system": r.get("by_system"),
                                    "sheet": (r.get("sheet") or {}).get("sheet_title"),
                                    "revision_dates": r.get("revision_dates") or [],
+                                   "plan_pick": r.get("plan_pick"),
                                    "scale_note_matches_drawing": r.get("scale_note_matches_drawing")}
                                   for r in shs]} if (cov or shs) else {})}
     if pd:
