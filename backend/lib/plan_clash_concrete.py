@@ -438,7 +438,7 @@ def vertical_entry(thing: dict, poly, ppi: float, residual: Optional[dict]) -> O
         corners = fp["polygon"]
         cx, cy = fp["x"], fp["y"]
         inside = C.point_in_poly((cx, cy), poly)
-        gap_pt = 0.0 if inside else min(C.seg_poly_dist(a, b, poly) for a, b in C._edges(corners))
+        gap_pt = 0.0 if inside else C.poly_poly_dist(corners, poly)       # a member wholly inside the opening overlaps it too
         if gap_pt > DRAWN_LINE_PT or (gap_pt > 0 and not confirmed):
             return None
         as_drawn = gap_pt > 0

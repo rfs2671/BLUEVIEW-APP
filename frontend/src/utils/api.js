@@ -2225,9 +2225,10 @@ export const planToolsAPI = {
     return response.data;
   },
   // The picture of one concrete clash item, cut from the real plan: { image: 'data:image/png;base64,...', width, height, sheet }
-  clashCrop: async (projectId, itemId) => {
+  clashCrop: async (projectId, itemId, version) => {
     const response = await apiClient.get(
-      `/api/projects/${projectId}/plan-clash/${encodeURIComponent(itemId)}/crop`, { timeout: 60000 });
+      `/api/projects/${projectId}/plan-clash/${encodeURIComponent(itemId)}/crop`,
+      { timeout: 60000, params: version ? { v: version } : undefined });
     return response.data;
   },
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.

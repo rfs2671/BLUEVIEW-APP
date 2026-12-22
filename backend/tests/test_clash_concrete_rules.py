@@ -1013,3 +1013,52 @@ class CodexJoinedColumn(unittest.TestCase):
         lines = {l["id"]: l["note"] for l in out["inconsistencies"]}
         self.assertEqual(sum("no size was compared" in n for n in lines.values()), 1)
         self.assertEqual(sum("within the drawings' own size limit" in n for n in lines.values()), 1)
+
+
+class CodexContainment(unittest.TestCase):
+    """Every pair type is tested for A inside B, B inside A, edges crossing, touching and fully apart (no boundary-only blind spot)."""
+
+    COL = [(100.0, 100.0), (120.0, 100.0), (120.0, 120.0), (100.0, 120.0)]
+
+    @staticmethod
+    def _rect(x0, y0, x1, y1):
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+    def _opening(self, corners):
+        cx, cy = _c = (sum(p[0] for p in corners) / 4, sum(p[1] for p in corners) / 4)
+        return {"footprint_arch": {"type": "rect", "polygon": corners, "x": cx, "y": cy, "r": None, "size_confirmed": True}}
+
+    def _circle(self, cx, cy, r):
+        return {"footprint_arch": {"type": "circle", "x": cx, "y": cy, "r": r, "size_confirmed": True}}
+
+    def test_every_pair_type_in_every_relation(self):
+        from lib import plan_clash_concrete as X
+        col = self.COL
+        cases = {
+            # opening (a drawn rectangle) against a concrete member
+            "opening inside member": (self._opening(self._rect(105, 105, 115, 115)), True),
+            "member inside opening, centre outside": (self._opening(self._rect(90, 90, 170, 170)), True),
+            "member inside opening, centre inside": (self._opening(self._rect(90, 90, 130, 130)), True),
+            "opening crossing the member's edge": (self._opening(self._rect(110, 110, 150, 150)), True),
+            "opening touching the member": (self._opening(self._rect(120, 100, 150, 120)), True),
+            "opening apart": (self._opening(self._rect(300, 300, 340, 340)), False),
+            # a round pipe or sleeve against a concrete member
+            "round thing inside member": (self._circle(110, 110, 4), True),
+            "member inside round thing": (self._circle(110, 110, 40), True),
+            "round thing crossing an edge": (self._circle(122, 110, 6), True),
+            "round thing touching": (self._circle(126, 110, 6), True),
+            "round thing apart": (self._circle(300, 300, 5), False),
+        }
+        got = {name: X.vertical_entry(thing, col, 1.0, None) is not None for name, (thing, _w) in cases.items()}
+        self.assertEqual(got, {name: w for name, (_t, w) in cases.items()})
+        ov = X.vertical_entry(cases["member inside opening, centre outside"][0], col, 1.0, None)
+        self.assertGreater(ov["overlap_in"], 0.0)
+        self.assertFalse(ov["within_tolerance"])
+
+    def test_a_run_against_a_member_in_every_relation(self):
+        from lib import plan_clash as C0
+        col = self.COL
+        run = {"inside": [(105, 105), (115, 115)], "through": [(90, 110), (130, 110)], "end inside": [(90, 110), (110, 110)],
+               "touching": [(120, 90), (120, 130)], "apart": [(300, 300), (340, 300)]}
+        got = {k: C0.path_poly_dist(v, col) == 0.0 for k, v in run.items()}
+        self.assertEqual(got, {"inside": True, "through": True, "end inside": True, "touching": True, "apart": False})

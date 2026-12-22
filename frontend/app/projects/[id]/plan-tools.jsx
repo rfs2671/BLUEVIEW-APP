@@ -362,11 +362,12 @@ function PlacePicture({ projectId, item, colors }) {
   useEffect(() => {
     if (!item.hasCrop || !projectId) return undefined;
     let live = true;
-    planToolsAPI.clashCrop(projectId, item.id)
+    setImg({ state: 'loading', uri: '', width: 0, height: 0 });     // a changed picture never shows the old outline while the new one loads
+    planToolsAPI.clashCrop(projectId, item.id, item.cropKey)
       .then((r) => { if (live) setImg({ state: 'ok', uri: r.image, width: r.width, height: r.height }); })
       .catch(() => { if (live) setImg({ state: 'failed', uri: '', width: 0, height: 0 }); });
     return () => { live = false; };
-  }, [projectId, item.id, item.hasCrop]);
+  }, [projectId, item.id, item.hasCrop, item.cropKey]);
   if (img.state === 'failed') return item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null;
   return (
     <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height}

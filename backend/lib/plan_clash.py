@@ -238,6 +238,14 @@ def seg_poly_dist(a, b, poly) -> float:
     return best
 
 
+def poly_poly_dist(corners, poly) -> float:
+    """Polygon to polygon, in display pt: 0 when they overlap in ANY way (an edge crossing, either one wholly inside the other, a shared edge
+    or point), else the shortest gap. A test of one shape's edges against the other's body alone misses the shape that wholly encloses it."""
+    if any(point_in_poly(p, poly) for p in corners) or any(point_in_poly(p, corners) for p in poly):
+        return 0.0
+    return min(seg_poly_dist(a, b, poly) for a, b in _edges(corners))
+
+
 def path_poly_dist(points: Sequence[Sequence[float]], poly) -> float:
     """A polyline (a curved piece as drawn, its points in order) to a
     polygon: 0 when any part of it lies inside or on it."""
@@ -2059,6 +2067,6 @@ __all__ = [
     "KIND_INCONSISTENCY", "KIND_TOLERANCE", "TOLERANCE_LABEL", "RESIDUAL_RULE", "residual_for",
     "within_tolerance", "with_s_residuals", "penetration_depth", "circle_penetration", "AGREE_IN", "TOUCH_IN", "MATCH_PT", "moves_with_stack", "stack_inconsistencies", "inconsistency_message",
     "KINDS", "FRAME_ELEMENTS", "TOL_IN", "check", "check_gated", "pair_gate", "sensitivity", "sigma_bound", "components", "run_riser_counts", "pass_rows", "failure_row", "route_payload", "xlsx_bytes", "enqueue_flags", "structure_pass", "item_view", "STANDING_LIMITS", "frames_by_page", "summarize", "describe", "margins_text",
-    "review_items", "rows_for_store", "point_in_poly", "seg_poly_dist", "path_poly_dist",
+    "review_items", "rows_for_store", "point_in_poly", "seg_poly_dist", "poly_poly_dist", "path_poly_dist",
     "circle_relation", "segs_intersect", "bbox", "inches", "pts",
 ]

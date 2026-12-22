@@ -601,6 +601,16 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   ok(pl3.items[0].hasCrop === true && pl3.items[1].hasCrop === false && pl3.items[0].story.length === 2
      && M.itemDetails(pl3.items[0])[0].label === 'Floors',
     'concrete: the picture flag, two sentences on the first level, the rest behind More detail');
+  // a rerun that moves an outline inside the same box keeps the id and hasCrop: the picture must still be fetched again
+  const mk = (poly) => M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 'c', a: 'x', b: 'y', status: 'flag', title: 't', place: 'p',
+    crop: { page_id: 'p1', box: [0, 0, 100, 100], polygons: { structural_a: poly } } }] }).items[0];
+  const k1 = mk([[1, 1], [5, 1], [5, 5]]); const k1b = mk([[1, 1], [5, 1], [5, 5]]); const k2 = mk([[1, 1], [6, 1], [5, 5]]);
+  ok(k1.hasCrop && k2.hasCrop && k1.id === k2.id && typeof k1.cropKey === 'string' && k1.cropKey !== '' && k1.cropKey === k1b.cropKey && k1.cropKey !== k2.cropKey,
+    'concrete: the crop fingerprint changes when the geometry changes under the same id, and not otherwise');
+  ok(/\[projectId, item\.id, item\.hasCrop, item\.cropKey\]/.test(read('app/projects/[id]/plan-tools.jsx')) && /clashCrop\(projectId, item\.id, item\.cropKey\)/.test(read('app/projects/[id]/plan-tools.jsx')),
+    'concrete: the picture effect depends on, and requests with, the crop fingerprint');
+  ok(M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 'n', a: 'x', b: 'y', status: 'flag', title: 't' }] }).items[0].cropKey === '',
+    'concrete: an item without a crop has no fingerprint');
   // plan differences: their own section last, own count on the card, own pill
   const pl4 = M.normalizeClash({ status: 'ready', summary: {}, items: [
     { id: 'd', a: 'x', b: 'y', status: 'plan_difference', title: 'Parking, 1st floor: bigger columns take room from 10 spaces', place: 'Parking spaces. 1st floor.' },

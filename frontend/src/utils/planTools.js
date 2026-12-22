@@ -92,6 +92,19 @@ export function defaultSet(tracks) {
   return (tracks && tracks[0]) || null;
 }
 
+// A short stable fingerprint of a crop (page, box, outlines, marks): the same geometry always gives the same text.
+function cropFingerprint(crop) {
+  const sorted = (v) => {
+    if (Array.isArray(v)) return v.map(sorted);
+    if (v && typeof v === 'object') return Object.keys(v).sort().reduce((o, k) => { o[k] = sorted(v[k]); return o; }, {});
+    return v;
+  };
+  const text = JSON.stringify(sorted(crop));
+  let h = 5381;
+  for (let n = 0; n < text.length; n += 1) h = ((h * 33) ^ text.charCodeAt(n)) >>> 0;
+  return `${h.toString(36)}-${text.length}`;
+}
+
 function cleanTracks(list) {
   const seen = new Set();
   const out = [];
@@ -196,6 +209,8 @@ export function normalizeClash(body) {
       story: Array.isArray(i.story) ? i.story.map(String).filter(Boolean) : [],
       detail: Array.isArray(i.detail) ? i.detail.filter((d) => d && typeof d === 'object').map((d) => ({ label: String(d.label || ''), value: String(d.value || '') })) : [],
       hasCrop: !!(i.crop && typeof i.crop === 'object' && i.crop.page_id),
+      // the picture's own fingerprint: a rerun that moves an outline keeps the id and hasCrop, so the screen refetches on this
+      cropKey: i.crop && typeof i.crop === 'object' && i.crop.page_id ? cropFingerprint(i.crop) : '',
       spot: i.spot && typeof i.spot === 'object' && Array.isArray(i.spot.wall) ? i.spot : null,
       sizeConfirmed: i.size_confirmed === false ? false : null,
       typical: Array.isArray(i.typical_floors) ? i.typical_floors.map(String) : [],
