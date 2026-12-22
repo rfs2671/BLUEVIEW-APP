@@ -188,6 +188,34 @@ def _kind_of_type(text: str) -> str:
 _RANGE = re.compile(r"\b(\d{1,2})\s*(?:ST|ND|RD|TH)\s*(?:-|TO|THRU|THROUGH|&|AND)\s*(\d{1,2})\s*(?:ST|ND|RD|TH)\b", re.I)
 
 
+def is_structural_sheet(r: Dict[str, Any]) -> bool:
+    """Whether a record is on a STRUCTURAL sheet: its classified discipline (set-health / page index), else the discipline the
+    drafter's sheet-number prefix names. Never the floor title: an architectural floor plan titled for a floor is not a
+    structural plan of that floor."""
+    from lib.plan_text import discipline_from_sheet_number
+    d = str(r.get("discipline") or "").strip()
+    if d and d.lower() != "other":
+        return d.upper() == "ST"
+    return discipline_from_sheet_number(str(r.get("sheet_number") or "")) == "ST"
+
+
+def storey_intervals(levels: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The storeys of a floor-to-floor read, as build_questions and the disagreement list both see them: a pit or datum is not a
+    storey, except that the BASE PLANE is the ground floor (FLOOR_1) when the section marks no 1st floor of its own."""
+    out: List[Dict[str, Any]] = []
+    ivs = (levels or {}).get("intervals") or []
+    has_first = any(i.get("from_token") == "FLOOR_1" for i in ivs)
+    for iv in ivs:
+        if str(iv.get("from") or "").upper() in f2f.NOT_A_STOREY:
+            if str(iv["from"]).upper() in ("BASE PLANE", "BASEPLANE") and not has_first:
+                iv = dict(iv, from_token="FLOOR_1")
+                has_first = True
+            else:
+                continue
+        out.append(iv)
+    return out
+
+
 def slab_tokens_of_title(title: str) -> List[str]:
     """The levels a structural plan's title names - the slabs that plan frames: "3RD FLOOR FRAMING PLAN" -> FLOOR_3,
     "5TH-7TH FLOOR FRAMING PLAN" -> FLOOR_5..FLOOR_7, "ROOF FRAMING PLAN" -> ROOF. [] when the title names none."""
@@ -285,9 +313,12 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
         m = _NOTE.search(q)
         if m:
             toks = slab_tokens_of_title(r.get("sheet_title"))
-            if toks:  # a plan whose title names no floor frames no slab we can place
+            if toks and is_structural_sheet(r):  # a plan whose title names no floor frames no slab we can place
                 add(_inch(m.group("n")), _kind_of_sheet(r.get("sheet_title")), "slab", r, needle=m.group(0), tokens=toks,
                     uon=bool(m.group("uon")), region=zones.get(r.get("page_id")))
+            elif toks:
+                # an architectural plan's own note is the ARCHITECT's figure (like its assembly): never a structural one
+                add(_inch(m.group("n")), _kind_of_sheet(r.get("sheet_title")), "slab", r, needle=m.group(0))
             continue
         ft = _FLOOR_TYPE.search(q)
         ds = _DESC.search(q)
@@ -644,15 +675,7 @@ def build_questions(project_id: Any, levels: Optional[Dict[str, Any]], facts: Se
         return {"questions": [], "not_asked": [],
                 "why_none": "the set prints no floor-to-floor the app can read"}
     qs, skipped = [], []
-    has_first = any(i.get("from_token") == "FLOOR_1" for i in levels["intervals"])
-    for iv in levels["intervals"]:
-        if str(iv.get("from") or "").upper() in f2f.NOT_A_STOREY:
-            # the base plane IS the ground floor when the section marks no 1st floor of its own (588); a pit is never a floor
-            if str(iv["from"]).upper() in ("BASE PLANE", "BASEPLANE") and not has_first:
-                iv = dict(iv, from_token="FLOOR_1")
-                has_first = True
-            else:
-                continue
+    for iv in storey_intervals(levels):
         opts = options_for(iv, facts)
         label = floor_label(iv)
         if not opts:

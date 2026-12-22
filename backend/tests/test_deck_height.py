@@ -557,6 +557,7 @@ _S8B = rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-203.00", "3RD FLOOR FRAMING
 _STRUCT = {"none": [], "one proven": [_T8], "one picture-only": [_P8], "two that agree": [_T8, _S8B], "two that differ": [_T8, _S9]}
 _T8U = rec('SLAB THICKNESS AT FLOOR: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")
 _P8U = dict(_T8, tier="vision_read", source="vision")           # the picture copy says U.O.N., the text copy does not
+_STRUCT["architect plan note only"] = [rec('SLAB THICKNESS AT FLOOR: 8"', "A-103.00", "3RD FLOOR PLAN", page="a103")]
 _STRUCT["same figure, text + picture (picture U.O.N.)"] = [_T8U, _P8U]
 _STRUCT["same figure, text U.O.N. + picture"] = [_T8, dict(_T8U, tier="vision_read", source="vision")]
 _ARCH = {"none": [], "equal": ['8"'], "different": ['8.5"']}
@@ -580,14 +581,14 @@ def _answers_for(kind, floor_q):
     return {a["_id"]: a}
 
 
-def _snapshot(rows, answers_kind):
+def _snapshot(rows, answers_kind, lv=None, tok="FLOOR_2"):
     """Everything a person sees for the 2nd floor and the list, from `rows` in the order given."""
     from lib import plan_disagree as D
-    lv = dict(LEVELS)
+    lv = dict(lv or LEVELS)
     facts = dh.slab_facts(rows)
     built = dh.build_questions("p", lv, facts, dh.full_height_types(LEGEND))
     by_tok = {q["level_token"]: q for q in built["questions"]}
-    fq = by_tok.get("FLOOR_2")
+    fq = by_tok.get(tok)
     answers = _answers_for(answers_kind, fq)
     items = D.slab_findings(lv, facts, built["questions"], answers)
     plan = dh.plan_asks("p", built["questions"], answers)
@@ -596,14 +597,14 @@ def _snapshot(rows, answers_kind):
     return {"fq": fq, "answers": answers, "items": items, "pqs": pqs, "facts": facts, "built": built, "plan": plan}
 
 
-def _check(rows, answers_kind, lv=LEVELS):
-    s = _snapshot(rows, answers_kind)
+def _check(rows, answers_kind, lv=LEVELS, tok="FLOOR_2"):
+    s = _snapshot(rows, answers_kind, lv, tok)
     shown_qs = s["plan"]["asks"] + [q for q, _r in s["plan"]["answered"]]
     _every_button_opens_its_own_sheet(shown_qs + s["built"]["questions"])
     fq, answers = s["fq"], s["answers"]
     applied = dh.resolve(fq, answers)["answer"] if fq else None
     H = float(applied["picked_inches"]) if applied else None
-    iv = next(i for i in lv["intervals"] if i.get("from_token") == "FLOOR_2")
+    iv = next(i for i in dh.storey_intervals(lv) if i.get("from_token") == tok)
     figs = [float(iv["inches"]) - x["slab_in"] for x in dh.structural_view(iv, s["facts"])]
     used_lines = []
     for it in s["items"]:
@@ -616,7 +617,7 @@ def _check(rows, answers_kind, lv=LEVELS):
         assert is_used == want, ("list line", it["sentence"][:110], H, mine)
         used_lines.append(is_used)
     for pq in s["pqs"]:
-        if pq["answer"] == "yes" and pq["floor"] == "2nd floor":
+        if pq["answer"] == "yes" and s["fq"] and pq["floor"] == s["fq"]["floor"]:
             opt = next((o for o in pq["options"] if o["id"] == pq["picked_option"]), None)
             assert opt is not None and opt["label"] == dh.f2f.feet_inches(Fraction(H).limit_denominator(16)), ("buttons", pq["picked_option"], [(o["id"], o["label"]) for o in pq["options"]], H)
     return s
@@ -629,19 +630,21 @@ def _stable(s):
 
 def test_property_list_buttons_and_applied_height_agree_in_every_combination_and_order():
     n = 0
-    for sname, srows in _STRUCT.items():
-        for aname, arch in _ARCH.items():
-            for ans in _ANS:
-                rows = list(srows) + [_arch_row(t) for t in arch]
-                outs = []
-                for order in (rows, rows[::-1]):
-                    try:
-                        outs.append(_stable(_check(order, ans)))
-                    except AssertionError as e:
-                        raise AssertionError(f"{sname} / arch {aname} / {ans}: {e}")
-                assert outs[0] == outs[1], f"order changes the result: {sname} / arch {aname} / {ans}"
-                n += 1
-    assert n == 7 * 3 * 5
+    shapes = ((LEVELS, "FLOOR_2", "3RD"), (BASE_LEVELS, "FLOOR_1", "2ND"))        # a section with a 2nd floor mark, and a BASE PLANE one
+    for lv, tok, above in shapes:
+        for sname, srows in _STRUCT.items():
+            for aname, arch in _ARCH.items():
+                for ans in _ANS:
+                    rows = [dict(r, sheet_title=str(r.get("sheet_title")).replace("3RD", above)) for r in srows] + [_arch_row(t) for t in arch]
+                    outs = []
+                    for order in (rows, rows[::-1]):
+                        try:
+                            outs.append(_stable(_check(order, ans, lv, tok)))
+                        except AssertionError as e:
+                            raise AssertionError(f"{tok} / {sname} / arch {aname} / {ans}: {e}")
+                    assert outs[0] == outs[1], f"order changes the result: {tok} / {sname} / arch {aname} / {ans}"
+                    n += 1
+    assert n == 2 * 8 * 3 * 5
 
 
 # ── the reload property: a saved answer comes back as saved, for every kind of question ──
@@ -795,3 +798,37 @@ def test_every_disagreement_line_cites_exactly_the_sheets_of_every_floor_it_name
             assert {pl["sheet"] for pl in it["places"]} <= want and len(it["places"]) >= 2, (it["sentence"][:80], [pl["sheet"] for pl in it["places"]])
             checked += 1
     assert checked >= 4
+
+
+# ── Codex 20/21: who may settle a floor (the structural plan), and a base plane is the first storey ──
+
+BASE_LEVELS = {"sheet": "A-302.00", "title": "SECTION", "levels": [], "intervals": [
+    IV("BASE PLANE", "2ND FLOOR", 124, None, "FLOOR_2"), IV("2ND FLOOR", "3RD FLOOR", 124, "FLOOR_2", "FLOOR_3")]}
+
+
+def test_an_architectural_floor_plans_slab_note_never_settles_a_floor():
+    arch_note = rec('SLAB THICKNESS AT FLOOR: 8"', "A-103.00", "3RD FLOOR PLAN", page="a103")
+    assembly = SLABS[1]                                                  # the architect's 8.5" assembly
+    q = _qs([arch_note, assembly])["2nd floor"]
+    assert q["state"] == "ask" and q["settled"] is None and q["struct"] == []        # no structural figure: a question
+    assert {o["text"] for o in q["options"]} == {"9'-8\"", "9'-7 1/2\""}
+    # with a structural plan that differs, the structural figure settles and the architect's note is a contradiction
+    both = [arch_note.copy() | {"quote": 'SLAB THICKNESS AT FLOOR: 9"'}, SLABS[0], assembly]
+    s = _qs(both)["2nd floor"]
+    assert s["state"] == "settled" and s["settled"]["slab_in"] == 8.0 and "A-103" not in " ".join(s["settled"]["sheets"])
+    assert "structural" not in s["settled"]["cite"].split("A-103")[-1] if "A-103" in s["settled"]["cite"] else True
+    from lib import plan_disagree as D
+    facts = dh.slab_facts(both)
+    items = D.slab_findings(LEVELS, facts, dh.build_questions("p", LEVELS, facts, dh.full_height_types(LEGEND))["questions"], {})
+    assert any("A-103.00" in it["sentence"] for it in items)
+
+
+def test_a_base_plane_set_lists_its_first_floor_disagreement():
+    from lib import plan_disagree as D
+    rows = [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-201.00", "2ND FLOOR FRAMING PLAN", page="s201"), SLABS[1]]
+    facts = dh.slab_facts(rows)
+    built = dh.build_questions("p", BASE_LEVELS, facts, dh.full_height_types(LEGEND))
+    first = next(q for q in built["questions"] if q["level_token"] == "FLOOR_1")
+    assert first["state"] == "settled"
+    items = D.slab_findings(BASE_LEVELS, facts, built["questions"], {})
+    assert len(items) == 1 and items[0]["sentence"].startswith("Used:") and "floor 2" in items[0]["sentence"], [i["sentence"][:80] for i in items]

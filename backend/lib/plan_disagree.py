@@ -781,9 +781,7 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
     qmap = {str(q.get("level_token") or q.get("level")): q for q in (questions or [])}
     groups: Dict[tuple, dict] = {}
     names: Dict[str, str] = {}
-    for iv in levels["intervals"]:
-        if str(iv.get("from") or "").upper() in dh.f2f.NOT_A_STOREY:
-            continue
+    for iv in dh.storey_intervals(levels):       # the same storeys build_questions asks about (a BASE PLANE is the first)
         tok = str(iv.get("to_token") or iv.get("to") or "")
         names[tok] = "bulkhead roof" if dh._above_kind(iv) == "bulkhead" else ("roof" if dh._above_kind(iv) == "roof" else str(iv.get("to") or tok))
         kind = dh._above_kind(iv)
