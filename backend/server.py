@@ -88985,19 +88985,31 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
         raise HTTPException(status_code=503, detail="the drawing is not available right now")
     from lib.plan_page import open_page as _open_page
 
-    def _render():
+    need: list = []        # filled when the note has no words in the text layer: a located box would sharpen the picture
+
+    def _render(located=None):
         pg = _open_page(path, int(src["page_number"]))
         try:
-            return dh.render_crop_info(pg, needle, part == "wall", context, region=region)
+            return dh.render_crop_info(pg, needle, part == "wall", context, region=region, located=located, need=need)
         finally:
             pg.close()
     png, boxed = await asyncio.to_thread(_render)
+    if need and part in ("slab", "unread"):
+        # ONLY a slab picture asks for this, never the wall drawing. Where the note prints was found by a child process (never the OCR in
+        # this one) and is cached per sheet; the wait is capped, and on a timeout the plain zoom above is what is shown (and not cached).
+        from lib import plan_note_locate as _pnl
+        located = await _pnl.locate(db, path, src.get("file_hash"), src["page_number"], need[0], needle)
+        if located is not None:
+            need.clear()
+            if located.get("box"):
+                png, boxed = await asyncio.to_thread(lambda: _render(located))
     from PIL import Image as _Image
     import io as _io
     w, h = _Image.open(_io.BytesIO(png)).size
     out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
            "boxed": boxed}       # False: the words are not in the sheet's text layer, so the whole sheet is shown unboxed
-    _lru_put(_DECK_CROPS, ck, out, 64)
+    if not need:           # a picture shown only because the locate was not ready is not kept: the next open asks again
+        _lru_put(_DECK_CROPS, ck, out, 64)
     return out
 
 

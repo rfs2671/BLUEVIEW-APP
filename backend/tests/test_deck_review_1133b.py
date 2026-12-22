@@ -240,7 +240,9 @@ def test_p6_the_picture_caption_follows_the_figure_through_every_copy(kw):
         if "S-103" in o["sheets"]:
             assert "read from the picture" in o["cite"] and "read_by" in o["facts"][0]
     p = dh.person_question(ask[0], {})
-    assert any("read from the picture" in o["detail"] for o in p["options"] if "S-103" in o["sheets"])
+    # the button's small text is only the height; HOW it was read is behind "Why is the app asking?" (Roy, 2026-12-22)
+    assert not any("picture" in o["detail"] for o in p["options"])
+    assert "from a picture of the sheet" in p["why"] and "S-103" in p["why"], p["why"]
     # a stored pick that differs from it: the conflict question keeps the caption
     pick = {"picked_inches": 100.0, "picked_text": "8'-4\"", "picked_cite": "x", "answered_by_name": "A", "answered_by_role": "PM", "answered_at": "2026-12-01"}
     c = dh.conflict_question("P", built2["questions"][0], pick)

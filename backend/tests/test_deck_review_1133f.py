@@ -273,3 +273,121 @@ def test_15_a_note_drawn_as_strokes_is_located_by_the_local_ocr_or_the_plain_zoo
         return [(box(100, 300, 700, 340), "SLAB THICKNESS AT FLOOR", 0.9), (box(100, 500, 700, 540), "SLAB THICKNESS AT ROOF", 0.9)], 0.0
     with patch.object(plan_ocr, "_load", lambda: two):
         assert dh._locate_note(Page(), (0, 0, 400, 300), "SLAB THICKNESS") is None
+
+
+def test_16_the_button_text_is_only_the_height_and_how_it_was_read_is_behind_the_tap():
+    rows = [dict(r, tier="vision_read", source="vision") if r["sheet_number"] == "S-202.00" else r for r in ROWS] + [
+        rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB', "A-401.00", "FLOOR ASSEMBLIES", rt="schedule", tier="schedule_cell", page="a401")]
+    qs = built(rows)
+    asks = [a for a in dh.plan_asks("P", qs, {})["asks"] if len(a["options"]) >= 2 and not a.get("proposal")]
+    assert asks
+    for a in asks:
+        pq = dh.person_question(a, {}, 1, 1)
+        for o in pq["options"]:
+            assert o["detail"] in ("Your earlier answer, kept.",) or (o["detail"].startswith("Walls would be ") and o["detail"].endswith(" tall.")), o["detail"]
+        assert "text layer" not in str(pq) and "text layer" not in pq["where"]
+    pq = dh.person_question(next(a for a in asks if any("FLOOR_2" in k for k in a["floor_keys"])), {}, 1, 1)
+    assert "from a picture of the sheet" in pq["why"] and "S-202.00" in pq["why"]
+
+
+# ── the OCR locate is bounded: a child process, cached per sheet, capped wait, slab pictures only ──
+def _run(c):
+    return asyncio.run(c)
+
+
+def _upserting(db, name):
+    """The shared fake ignores upsert=True (Mongo does not): give the collection Mongo's behaviour for the one write the module makes."""
+    col = db[name]
+    plain = col.update_one
+
+    async def upserting(flt, update, upsert=False, **kw):
+        r = await plain(flt, update, **kw)
+        if r.matched_count == 0 and upsert:
+            col.docs.append({**{k: v for k, v in flt.items() if not k.startswith("$")}, **update.get("$set", {})})
+        return r
+    col.update_one = upserting
+    return db
+
+
+def test_17_a_sheet_is_located_once_and_the_answer_is_kept():
+    from lib import plan_note_locate as pnl
+    from tests.async_fake_mongo import AsyncFakeDB
+    db = _upserting(AsyncFakeDB(), "plan_note_boxes")
+    calls = []
+
+    async def child(pdf, page, clip, needle):
+        calls.append((pdf, page))
+        return {"box": [1, 2, 3, 4], "lh": 5.0}
+
+    async def go():
+        with patch.object(pnl, "_child", child):
+            a = await pnl.locate(db, "x.pdf", "h1", 6, (0, 0, 10, 10), "SLAB THICKNESS")
+            b = await pnl.locate(db, "x.pdf", "h1", 6, (0, 0, 10, 10), "SLAB THICKNESS")
+            c = await pnl.locate(db, "x.pdf", "h2", 6, (0, 0, 10, 10), "SLAB THICKNESS")        # another file: its own key
+        return a, b, c
+    a, b, c = _run(go())
+    assert a == b == {"box": [1, 2, 3, 4], "lh": 5.0} and len(calls) == 2
+
+
+def test_18_a_slow_locate_is_capped_and_the_next_open_finds_it_stored():
+    from lib import plan_note_locate as pnl
+    from tests.async_fake_mongo import AsyncFakeDB
+    db = _upserting(AsyncFakeDB(), "plan_note_boxes")
+
+    async def slow(pdf, page, clip, needle):
+        await asyncio.sleep(0.4)
+        return {"box": [1, 2, 3, 4], "lh": 5.0}
+
+    async def go():
+        with patch.object(pnl, "_child", slow), patch.object(pnl, "WAIT_S", 0.05):
+            first = await pnl.locate(db, "x.pdf", "h", 6, (0, 0, 10, 10), "SLAB THICKNESS")     # waited 0.05 s: None (the plain zoom)
+            await asyncio.sleep(0.6)                                                             # the child carried on and stored it
+            second = await pnl.locate(db, "x.pdf", "h", 6, (0, 0, 10, 10), "SLAB THICKNESS")
+        return first, second
+    first, second = _run(go())
+    assert first is None and second == {"box": [1, 2, 3, 4], "lh": 5.0}
+
+
+def test_19_the_crop_route_never_runs_the_ocr_in_the_web_process_and_only_a_slab_picture_asks():
+    """The route renders the plain zoom, asks the child process for the box, and draws it; a wall picture never asks."""
+    from lib import plan_ocr
+    R = _routes()
+    h = R.Harness()
+    q = _first_confirm(R, h)
+    asked = []
+
+    async def fake_locate(db, path, fh, pg, clip, needle):
+        asked.append(needle)
+        return None
+    from io import BytesIO
+    from PIL import Image
+    b = BytesIO()
+    Image.new("RGB", (30, 20), (250, 204, 21)).save(b, "PNG")
+
+    def fake_render(page, needle, wall, context=(), **kw):
+        if not wall and kw.get("region") is not None or not wall:
+            kw["need"].append((0, 0, 1, 1)) if kw.get("need") is not None else None
+        return b.getvalue(), not wall
+
+    class Pg:
+        def close(self):
+            pass
+
+    async def items(_pid):
+        return [], {}, {}
+
+    async def pdf(*a, **k):
+        return "unused.pdf"
+    from lib import plan_note_locate as pnl
+    server = R.server
+
+    def boom():
+        raise AssertionError("the OCR engine must not be loaded in the web process")
+    with patch.object(server, "_spot_current_items", items), patch.object(server, "_spot_pdf", pdf), \
+            patch("lib.plan_page.open_page", lambda *a, **k: Pg()), patch.object(dh, "render_crop_info", fake_render), \
+            patch.object(pnl, "locate", fake_locate), patch.object(plan_ocr, "_load", boom):
+        r = R.run(h.again("admin", "GET", f"deck-height-questions/{q['id']}/crop?part=slab&n=0&k=0"))
+        assert r.status_code == 200 and asked == ["SLAB THICKNESS"] or r.status_code == 200 and len(asked) == 1
+        n = len(asked)
+        r2 = R.run(h.again("admin", "GET", f"deck-height-questions/{q['id']}/crop?part=wall"))
+        assert len(asked) == n                                                   # the wall drawing never asks for a located note

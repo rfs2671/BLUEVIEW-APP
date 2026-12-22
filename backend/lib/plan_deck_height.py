@@ -2074,6 +2074,10 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         scope_ = q["floor"] if many_ else _the(q["floor"])
         question = f"{scope_[:1].upper() + scope_[1:]}: how thick is the slab?"
         why = where
+        # how a figure was read (from a picture, not the sheet's own text) is disclosed here, behind the tap, in plain words
+        pic = sorted({str(f["sheet"]) for o in q["options"] for f in o.get("facts") or [] if not is_proof(f)}, key=_sheet_key)
+        if pic:
+            why += " The app read the thickness on " + ", ".join(pic) + " from a picture of the sheet, so check it against the drawing."
         where = "The app could not be sure from the drawings." + (f" You said {q['rejected']} was not right." if q.get("rejected") else "")
         help_ = "Look at the yellow box, then tap the thickness it says. Not sure leaves it open; nothing is counted until you answer."
 
@@ -2089,7 +2093,7 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
                                       for x in t if x.get("layers_side1")})) if layers else ""),
         "options": [{"id": o["id"], "label": ((("Yes, " if o.get("role") == "proposal" else "") + f"{_trim(Fraction(o['slab_in']).limit_denominator(16))}\" slab") if q.get("proposal")
                                               else (f"{_trim(Fraction(o['slab_in']).limit_denominator(16))}\" slab" if slab_ask and o.get("slab_in") is not None else o["text"])),
-                     "detail": ("" if q.get("proposal") else (((f"Walls would be {o['text']} tall." + _tier_note(o.get("facts") or []) if o.get("slab_in") is not None else "Your earlier answer, kept.")) if slab_ask else detail(o))),
+                     "detail": ("" if q.get("proposal") else (((f"Walls would be {o['text']} tall." if o.get("slab_in") is not None else "Your earlier answer, kept.")) if slab_ask else detail(o))),
                      "sheets": o["sheets"], "proposed": o.get("role") == "proposal"} for o in q["options"]],
         "confirm": confirm,
         "unread": [{"sheet": u["sheet"], "label": f"See the {'structural plan' if u.get('structural', True) else 'sheet'} {u['sheet']}"} for u in unread],
@@ -2229,21 +2233,25 @@ def render_crop(page: Any, needle: str, wall: bool, context: Sequence[str] = (),
     return render_crop_info(page, needle, wall, context, width_px=width_px)[0]
 
 
-def _locate_note(page: Any, clip: Tuple[float, float, float, float], needle: str) -> Optional[Tuple[bytes, bool]]:
-    """A note drawn as strokes has no words in the text layer, so its place is found by reading the zoomed notes box with the local OCR
-    (lib.plan_ocr, RapidOCR: optional, nothing leaves the machine): the picture is then CENTRED on the note's head line and its value
-    line below it, boxed in yellow. None when the OCR is not there or does not find the head: the caller shows the plain zoom."""
+def _clamp_clip(page: Any, clip: Sequence[float]) -> Tuple[float, float, float, float]:
+    return (max(0.0, float(clip[0])), max(0.0, float(clip[1])), min(float(page.width), float(clip[2])), min(float(page.height), float(clip[3])))
+
+
+def locate_note_box(page: Any, clip: Sequence[float], needle: str) -> Optional[Dict[str, Any]]:
+    """WHERE a note drawn as strokes prints on the sheet (it has no words in the text layer): the zoomed notes box is read with the local
+    OCR (lib.plan_ocr, RapidOCR) and the note's head line, with the value line under it, is returned in PAGE points:
+    {"box": [x0, y0, x1, y1], "lh": the head line's height}. None when the OCR is not there, or finds no head, or two heads (never guess).
+    HEAVY (about 1.3 s and 220 MB on a notes box): it is run by lib.plan_note_locate in a child process, never in the web process."""
     try:
         from lib import plan_ocr
         eng = plan_ocr._load()
         if eng is None:
             return None
         import numpy as np
-        from io import BytesIO
-        from PIL import Image, ImageDraw
-        clip = (max(0.0, clip[0]), max(0.0, clip[1]), min(float(page.width), clip[2]), min(float(page.height), clip[3]))
+        clip = _clamp_clip(page, clip)
         dpi = max(72, int(72 * 1100 / max(1.0, clip[2] - clip[0])))
         img = page.render(clip, dpi)
+        k = img.width / max(1e-6, clip[2] - clip[0])
         res, _t = eng(np.asarray(img.convert("RGB")))
         items = []
         for it in (res or []):
@@ -2254,7 +2262,7 @@ def _locate_note(page: Any, clip: Tuple[float, float, float, float], needle: str
         head = " ".join(head.split()[:2]) or "SLAB THICKNESS"
         hits = [i for i in items if head in re.sub(r"\s+", " ", i[0].upper())]
         if len(hits) != 1:
-            return None                                    # none, or two heads: never guess which one is this note
+            return None
         h = hits[0]
         lh = max(1.0, h[4] - h[2])
         below = [i for i in items if i is not h and i[2] >= h[4] - 0.3 * lh and i[2] - h[4] < 1.6 * lh
@@ -2262,12 +2270,28 @@ def _locate_note(page: Any, clip: Tuple[float, float, float, float], needle: str
         value = min(below, key=lambda i: i[2]) if below else None
         x0, y0 = min(h[1], value[1] if value else h[1]), h[2]
         x1, y1 = max(h[3], value[3] if value else h[3]), (value[4] if value else h[4])
+        return {"box": [clip[0] + x0 / k, clip[1] + y0 / k, clip[0] + x1 / k, clip[1] + y1 / k], "lh": lh / k}
+    except Exception:
+        return None
+
+
+def _crop_with_box(page: Any, clip: Sequence[float], located: Dict[str, Any]) -> Optional[Tuple[bytes, bool]]:
+    """The picture CENTRED on a located note (see locate_note_box), boxed in yellow. Pure drawing: no OCR."""
+    try:
+        from io import BytesIO
+        from PIL import ImageDraw
+        clip = _clamp_clip(page, clip)
+        dpi = max(72, int(72 * 1100 / max(1.0, clip[2] - clip[0])))
+        img = page.render(clip, dpi)
+        k = img.width / max(1e-6, clip[2] - clip[0])
+        bx = located["box"]
+        x0, y0, x1, y1 = [(bx[0] - clip[0]) * k, (bx[1] - clip[1]) * k, (bx[2] - clip[0]) * k, (bx[3] - clip[1]) * k]
+        lh = float(located["lh"]) * k
         pad = 0.5 * lh
         d = ImageDraw.Draw(img)
         for i in range(6):
             d.rectangle((x0 - pad - i, y0 - pad - i, x1 + pad + i, y1 + pad + i), outline=(250, 204, 21))
         d.rectangle((x0 - pad - 7, y0 - pad - 7, x1 + pad + 7, y1 + pad + 7), outline=(120, 53, 15))
-        # centre the picture on the note: a window of the note plus a line's height above and below
         cy = (y0 + y1) / 2
         half = (y1 - y0) / 2 + 1.6 * lh + pad
         top, bot = max(0, int(cy - half)), min(img.height, int(cy + half))
@@ -2282,9 +2306,15 @@ def _locate_note(page: Any, clip: Tuple[float, float, float, float], needle: str
         return None
 
 
+def _locate_note(page: Any, clip: Sequence[float], needle: str) -> Optional[Tuple[bytes, bool]]:
+    """locate_note_box + _crop_with_box in one call (tests, and the child's self-check). Never called on the web request path."""
+    located = locate_note_box(page, clip, needle)
+    return None if located is None else _crop_with_box(page, clip, located)
+
 
 def render_crop_info(page: Any, needle: str, wall: bool, context: Sequence[str] = (), *, width_px: int = 1100
-                     , region: Optional[Sequence[float]] = None) -> Tuple[bytes, bool]:
+                     , region: Optional[Sequence[float]] = None, located: Optional[Dict[str, Any]] = None,
+                     need: Optional[List[Any]] = None) -> Tuple[bytes, bool]:
     """A PNG of the part of the drawing the question is made from, the printed words boxed in yellow. `page`: a
     lib.plan_page.PlanPage. `wall`: the wall-type detail (its header, section and tag round the words); else the slab
     thickness' own callout. When the words are not found the whole sheet is drawn, so a picture is always shown."""
@@ -2299,9 +2329,14 @@ def render_crop_info(page: Any, needle: str, wall: bool, context: Sequence[str] 
             break
     if hit is None and region:
         clip = tuple(float(v) for v in region)       # a zoom on the note's box (stored position), not the whole sheet
-        located = _locate_note(page, clip, needle)
-        if located is not None:
-            return located
+        # The words are not in the text layer. Where the note PRINTS in that zoom was found beforehand by lib.plan_note_locate (a child
+        # process, cached per sheet): never by the OCR here. `need` tells the caller a located box would sharpen this picture.
+        if located is not None and located.get("box"):
+            drawn = _crop_with_box(page, clip, located)
+            if drawn is not None:
+                return drawn
+        elif located is None and need is not None:
+            need.append(clip)
     elif hit is None:
         clip = (0.0, 0.0, float(page.width), float(page.height))
     elif wall:
