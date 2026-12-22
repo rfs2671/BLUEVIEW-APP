@@ -985,3 +985,20 @@ class AreaQualifiers(unittest.TestCase):
                 self.assertIn(w, P.VOCABULARY)
             else:
                 self.assertNotIn(w, P.VOCABULARY)
+
+
+class OneNamingSystem(unittest.TestCase):
+    """FLOOR family (FLOOR n / FL n / FLR n / 2ND FLOOR) and LEVEL family (LEVEL n / LVL n / L n): both ends of a range and every member of
+    a list use ONE of them. Mixing is unparsed (LEVEL 3 may be the 2ND FLOOR)."""
+
+    def test_mixing_the_two_families_is_never_named(self):
+        for t in ("FL 1 - LEVEL 3 FRAMING PLAN", "FLOOR 2 - LEVEL 3 FRAMING PLAN", "LEVEL 1 - FL 3 FRAMING PLAN", "FL 2ND - LEVEL 3 FRAMING PLAN",
+                  "FLOOR 2 & LEVEL 3 FRAMING PLAN", "LEVEL 2, FL 4 FRAMING PLAN", "2ND FLOOR - LEVEL 3 FRAMING PLAN", "LEVEL 2 - 3RD FLOOR FRAMING PLAN",
+                  "LVL 2 & FLR 4 FRAMING PLAN", "L3 & 4TH FLOOR FRAMING PLAN", "LEVEL 2 - FLOOR 3 FRAMING PLAN"):
+            self.assertEqual(P.parse(t)["status"], "unparsed", t)
+
+    def test_one_family_still_reads(self):
+        for t, want in (("LEVEL 1 - LEVEL 3 FRAMING PLAN", fl(1, 2, 3)), ("FL 1 - FL 3 FRAMING PLAN", fl(1, 2, 3)), ("LEVEL 2 & 4 FRAMING PLAN", fl(2, 4)),
+                        ("1ST - 3RD FLOOR FRAMING PLAN", fl(1, 2, 3)), ("LEVEL 3 FRAMING PLAN", fl(3)), ("2ND FLOOR & ROOF FRAMING PLAN", fl(2) + ["ROOF"]),
+                        ("LEVEL 2, ROOF & BULKHEAD FRAMING PLAN", fl(2) + ["ROOF", "BULKHEAD"]), ("FLOORS 3 & 5-7 FRAMING PLAN", fl(3, 5, 6, 7))):
+            self.assertEqual(tok(t), want, t)
