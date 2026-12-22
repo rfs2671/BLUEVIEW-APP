@@ -947,3 +947,35 @@ class SixthReview(unittest.TestCase):
         for t, want in (("PLAN DETAILS", "detail"), ("TYPICAL PLAN DETAILS", "detail"), ("3RD FLOOR PLAN SECTIONS", "section"),
                         ("3RD FLOOR FRAMING PLAN & DETAILS", "plan"), ("3RD FLOOR FRAMING PLAN", "plan")):
             self.assertEqual(P.sheet_role(t), want, t)
+
+
+class AreaQualifiers(unittest.TestCase):
+    """A plan split by wing: NORTH/SOUTH/EAST/WEST/NE/NW/SE/SW (and the long corners) after the floor expression or the plan word
+    (optionally after "-"), or before the floor word. It never changes the floor set; area(title) says the plan covers PART of the floor.
+    The single letters N/S/E/W could be grid or unit labels: they count only after a "-" at the very END of the title."""
+
+    def test_an_area_qualifier_never_changes_the_floor_set(self):
+        for t, want, area in (("FIRST FLOOR PLAN - EAST", fl(1), "EAST"), ("FIRST FLOOR PLAN - WEST", fl(1), "WEST"), ("1ST FLOOR EAST PLAN", fl(1), "EAST"),
+                              ("EAST 1ST FLOOR PLAN", fl(1), "EAST"), ("2ND FLOOR FRAMING PLAN NORTHWEST", fl(2), "NORTHWEST"),
+                              ("3RD-5TH FLOOR PLAN - SE", fl(3, 4, 5), "SE"), ("1ST FLOOR PLAN - E", fl(1), "E"), ("ROOF PLAN - NORTH", ["ROOF"], "NORTH"),
+                              ("1ST FLOOR PLAN", fl(1), None)):
+            p = P.parse(t)
+            self.assertEqual((p["status"], p["tokens"]), ("named", want), t)
+            self.assertEqual(P.area(t), area, t)
+
+    def test_single_letters_count_only_after_a_hyphen_at_the_end(self):
+        for t in ("E 1ST FLOOR PLAN", "1ST FLOOR E PLAN", "1ST FLOOR PLAN E", "1ST FLOOR PLAN - E PLAN", "1ST FLOOR PLAN - W - 2ND", "N 2ND FLOOR", "1ST FLOOR (E)"):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+
+    def test_an_area_word_that_could_read_as_a_range_or_a_list_is_unparsed(self):
+        for t in ("1ST - EAST - 3RD FLOOR PLAN", "1ST, EAST, 2ND FLOOR", "1ST EAST 2ND FLOOR", "2ND FLOOR - EAST 3RD", "1ST FLOOR - EAST - 2ND FLOOR"):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+
+    def test_the_vocabulary_lists_the_closed_set(self):
+        self.assertEqual(set(P.AREA_QUALIFIERS), {"NORTH", "SOUTH", "EAST", "WEST", "N", "S", "E", "W", "NE", "NW", "SE", "SW", "NORTHEAST", "NORTHWEST",
+                                                  "SOUTHEAST", "SOUTHWEST"})
+        for w in P.AREA_QUALIFIERS:
+            if len(w) > 1:
+                self.assertIn(w, P.VOCABULARY)
+            else:
+                self.assertNotIn(w, P.VOCABULARY)

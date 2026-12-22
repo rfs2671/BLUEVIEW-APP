@@ -231,6 +231,12 @@ _SIM_WORDS = frozenset({"TYP", "TYPICAL", "SIM", "SIMILAR"})
 PURPOSE_WORDS = frozenset({"SITE", "FIRE", "SEPARATION", "RATED", "SMOKE", "OCCUPANCY", "LIFE", "SAFETY", "EGRESS", "ACCESSIBILITY", "KEY"})
 
 
+#: a plan split by wing: a closed set of area qualifiers. They never change the floor set; `area()` says the plan covers PART of the floor.
+#: The single letters could be grid or unit labels, so they count only after a "-" at the very END of the title.
+AREA_QUALIFIERS = frozenset({"NORTH", "SOUTH", "EAST", "WEST", "N", "S", "E", "W", "NE", "NW", "SE", "SW", "NORTHEAST", "NORTHWEST",
+                             "SOUTHEAST", "SOUTHWEST"})
+_AREA_LONG = frozenset(w for w in AREA_QUALIFIERS if len(w) > 1)
+
 #: a closed set of words that, DIRECTLY before BULKHEAD, are part of that level (no floor, no change to the set)
 BULKHEAD_QUALIFIERS = frozenset({"MECHANICAL", "MECH", "ELEVATOR", "ELEV", "STAIR"})
 
@@ -241,7 +247,7 @@ VOCABULARY = frozenset({
     # a trade or discipline names WHICH plan of a level it is; it never relates one level to another
     "PLUMBING", "MECHANICAL", "HVAC", "ELECTRICAL", "SPRINKLER", "STANDPIPE", "FIRE", "ALARM", "DOMESTIC", "WATER", "GAS",
     "SANITARY", "STORM", "SLEEVES", "SLEEVE", "ALTERNATE", "LIGHTING", "POWER", "PROTECTION", "DEMOLITION", "REINFORCING",
-    "REINF", "LAYOUT", "FRMG", "PLN", "SUPPLY", "RETURN", "EXHAUST", "VENTILATION", "TELECOM", "DATA", "SECURITY"}) | PURPOSE_WORDS
+    "REINF", "LAYOUT", "FRMG", "PLN", "SUPPLY", "RETURN", "EXHAUST", "VENTILATION", "TELECOM", "DATA", "SECURITY"}) | PURPOSE_WORDS | _AREA_LONG
 
 
 
@@ -676,6 +682,9 @@ def parse(title: Any) -> Dict[str, Any]:
             if tk[0] == "word" and tk[1] in PURPOSE_WORDS and any(0 <= j < len(toks) and toks[j][0] == "ord" for j in (idx - 1, idx + 1)):
                 unparsed.append(f"the word {tk[1]} stands beside a number")
                 break
+            if (tk[0] == "word" and tk[1] in AREA_QUALIFIERS and len(tk[1]) == 1 and idx == len(toks) - 1 and idx >= 1
+                    and toks[idx - 1] == ("range", "-")):
+                continue                                           # "1ST FLOOR PLAN - E": a single letter only after a final hyphen
             if tk[0] == "word" and idx not in consumed and tk[1] not in VOCABULARY and tk[1] not in _SIM_WORDS:
                 unparsed.append(f"the word {tk[1]} is not in the vocabulary")
                 break
@@ -713,6 +722,16 @@ def parse(title: Any) -> Dict[str, Any]:
         status, tokens_out = "none", []
     return {"status": status, "tokens": tokens_out, "other_levels": sorted(set(other)), "unparsed": unparsed,
             "partial_tokens": tokens if unparsed else []}
+
+
+def area(title: Any) -> Optional[str]:
+    """The area qualifier of a title (EAST, NORTHWEST ...; two joined with "+") when the plan covers only PART of the floor, else None.
+    A single letter counts only after a hyphen at the very end of the title."""
+    toks = _tokens(title)
+    found = [t[1] for t in toks if t[0] == "word" and t[1] in _AREA_LONG]
+    if toks and len(toks) >= 2 and toks[-1][0] == "word" and toks[-1][1] in AREA_QUALIFIERS and len(toks[-1][1]) == 1 and toks[-2] == ("range", "-"):
+        found.append(toks[-1][1])
+    return "+".join(dict.fromkeys(found)) or None
 
 
 def tokens_of(title: Any) -> List[str]:
