@@ -1169,10 +1169,13 @@ def _stroked_outlines(page, layers, tag: float) -> Tuple[List[Dict[str, Any]], b
         return len(pts_) - 1
 
     found: List[Dict[str, Any]] = []
+    on: Dict[str, List[Dict[str, Any]]] = {}
+    for d in page.drawings:
+        on.setdefault(str(d.get("layer") or ""), []).append(d)
     for layer in layers:
         edges: Dict[Tuple[int, int], None] = {}
-        for d in page.drawings:
-            if str(d.get("layer") or "") != layer or _closed_segments(d):
+        for d in on.get(layer) or []:
+            if _closed_segments(d):
                 continue
             for it in d.get("items") or []:
                 if not it or it[0] not in ("l", "c"):
@@ -1280,7 +1283,17 @@ def outlines_reconciled(page, mark: str, read_at: Sequence[Dict[str, Any]], outl
     # THE SAME FOR AN OUTLINE DRAWN AS SEPARATE STROKES: join them, then hold it to the same test
     drawn_on = layers | {str(d.get("layer") or "") for d in page.drawings
                          if re.search(r"IDEN|TAG", str(d.get("layer") or ""), re.I)}
-    stroked, unjoinable = _stroked_outlines(page, sorted(drawn_on), tag)
+    cache = getattr(page, "_stroked_cache", None)
+    if cache is None:
+        cache = {}
+        try:
+            page._stroked_cache = cache
+        except Exception:
+            pass
+    key = (tuple(sorted(drawn_on)), round(tag, 1))        # one read of a sheet's strokes, however many marks ask
+    if key not in cache:
+        cache[key] = _stroked_outlines(page, key[0], tag)
+    stroked, unjoinable = cache[key]
     if unjoinable:
         return False
     for d in stroked:

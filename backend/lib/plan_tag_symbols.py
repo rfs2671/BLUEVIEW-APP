@@ -1016,6 +1016,16 @@ def schedule_like_places(page, marks: Sequence[str], boxes=None) -> Dict[str, Li
     return out
 
 
+def _is_a_place(page, w, mark: str) -> bool:
+    """A word that is the mark only once normalised: a place for any mark with both a letter and a number ("w1", "(W1)").
+    A BARE letter or number is ordinary writing that way ("a", "1."), so for those it is a place only when a tag's outline
+    is drawn round it."""
+    if str(w[0]) == mark or (re.search(r"[A-Z]", mark) and re.search(r"\d", mark)):
+        return True
+    from lib import plan_openings as op
+    return bool(op.outline_look(page, (w[1] + w[3]) / 2, (w[2] + w[4]) / 2)[0])
+
+
 def printed_places(page, marks: Sequence[str], *, tables: bool = False) -> Dict[str, List[Tuple[float, float]]]:
     """mark -> where the text layer prints it, symbol or no symbol: EVERY printed place on the sheet, the number a count of
     the mark must match. Nothing is left out because it looks like a table row (that is asked about, never assumed); `tables`
@@ -1027,6 +1037,8 @@ def printed_places(page, marks: Sequence[str], *, tables: bool = False) -> Dict[
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
         for w in _print_hits(boxes, mark):
+            if not _is_a_place(page, w, mark):
+                continue
             out.setdefault(mark, []).append(((w[1] + w[3]) / 2, (w[2] + w[4]) / 2))
     return out
 
@@ -1055,7 +1067,7 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
 
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
-        hits = _print_hits(boxes, mark)
+        hits = [w for w in _print_hits(boxes, mark) if _is_a_place(page, w, mark)]
         for w in hits:
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
             if not at_symbol(x, y, mark, False):
