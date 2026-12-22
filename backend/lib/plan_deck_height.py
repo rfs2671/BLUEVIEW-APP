@@ -290,7 +290,7 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     facts: List[Dict[str, Any]] = []
     sl_kind: Dict[str, str] = {}
 
-    def add(inches, kind, what, r, tag="", needle="", tokens=None, uon=False, region=None):
+    def add(inches, kind, what, r, tag="", needle="", tokens=None, uon=False, region=None, structural=False):
         if kind in ("floor", "roof", "bulkhead"):
             full = re.sub(r"\s+", " ", str(r.get("quote") or ""))
             fr, ul = _FIRE.search(full), _UL.search(full)
@@ -301,7 +301,8 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
                           "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
                           "record_type": r.get("record_type"), "region": region,
                           #: the slab levels a structural plan frames (None: an assembly, placed by its type or SL tag)
-                          "slab_tokens": tokens, "sheet_title": r.get("sheet_title"), "uon": bool(uon), "others": [],
+                          #: AUTHORITY (a structural sheet's own note) is kept apart from SCOPE (slab_tokens: the levels it covers)
+                          "structural": bool(structural and tokens), "slab_tokens": tokens, "sheet_title": r.get("sheet_title"), "uon": bool(uon), "others": [],
                           #: an assembly's own fire rating and UL design, as printed with it (a fact, not an opinion)
                           "fire": ({"hours": fr.group(1) if fr else None, "ul": ul.group(1).upper() if ul else None}
                                    if (fr or ul) else None)})
@@ -315,10 +316,11 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
             toks = slab_tokens_of_title(r.get("sheet_title"))
             if toks and is_structural_sheet(r):  # a plan whose title names no floor frames no slab we can place
                 add(_inch(m.group("n")), _kind_of_sheet(r.get("sheet_title")), "slab", r, needle=m.group(0), tokens=toks,
-                    uon=bool(m.group("uon")), region=zones.get(r.get("page_id")))
+                    uon=bool(m.group("uon")), region=zones.get(r.get("page_id")), structural=True)
             elif toks:
                 # an architectural plan's own note is the ARCHITECT's figure (like its assembly): never a structural one
-                add(_inch(m.group("n")), _kind_of_sheet(r.get("sheet_title")), "slab", r, needle=m.group(0))
+                # ... and it applies only to the floors its own title names (scope), never to every floor
+                add(_inch(m.group("n")), _kind_of_sheet(r.get("sheet_title")), "slab", r, needle=m.group(0), tokens=toks)
             continue
         ft = _FLOOR_TYPE.search(q)
         ds = _DESC.search(q)
@@ -406,7 +408,7 @@ def _structural_scope(facts: List[Dict[str, Any]], rows: Sequence[Dict[str, Any]
     candidate, and the general figure is never claimed for it. A plan whose notes all lack U.O.N. keeps them all."""
     by: Dict[Any, List[Dict[str, Any]]] = {}
     for f in facts:
-        if f.get("slab_tokens"):
+        if f.get("structural"):
             by.setdefault(f["page_id"], []).append(f)
     for pid, fs in by.items():
         if any(f["uon"] for f in fs):
@@ -595,7 +597,7 @@ def structural_view(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]]) -> List
     of them is proof (the sheet's own text), and the places the plan notes another thickness (`others`)."""
     by: Dict[Fraction, List[Dict[str, Any]]] = {}
     for f in facts:
-        if f.get("slab_tokens") and fact_applies(f, iv):
+        if f.get("structural") and fact_applies(f, iv):
             by.setdefault(f["inches"], []).append(f)
     out = []
     for t in sorted(by):
@@ -608,7 +610,7 @@ def structural_view(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]]) -> List
         # SECOND SOURCE: another sheet's own text, for the same slab, prints the same thickness. The architect's detail
         # (placed by its SL tag, read from the sheet's text) is read by a different path than the structural note.
         second = [] if own else [str(x) for x in dict.fromkeys(
-            a["sheet"] for a in facts if not a.get("slab_tokens") and fact_applies(a, iv) and is_proof(a)
+            a["sheet"] for a in facts if not a.get("structural") and fact_applies(a, iv) and is_proof(a)
             and a["inches"] == t and str(a["sheet"]) not in sheets)]
         out.append({"slab_in": float(t), "deck_in": float(deck), "text": f2f.feet_inches(deck),
                     "proof": own or bool(second), "second": second, "sheets": sheets,
@@ -620,7 +622,7 @@ def structural_view(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]]) -> List
 def architect_view(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     by: Dict[Fraction, List[Dict[str, Any]]] = {}
     for f in facts:
-        if not f.get("slab_tokens") and fact_applies(f, iv):
+        if not f.get("structural") and fact_applies(f, iv):
             by.setdefault(f["inches"], []).append(f)
     return [{"slab_in": float(t), "sheets": [str(x) for x in dict.fromkeys(f["sheet"] for f in by[t])],
              "fire": min((f["fire"] for f in by[t] if f.get("fire")), key=lambda x: (str(x.get("hours")), str(x.get("ul"))), default=None),

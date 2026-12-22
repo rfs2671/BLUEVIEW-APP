@@ -832,3 +832,57 @@ def test_a_base_plane_set_lists_its_first_floor_disagreement():
     assert first["state"] == "settled"
     items = D.slab_findings(BASE_LEVELS, facts, built["questions"], {})
     assert len(items) == 1 and items[0]["sentence"].startswith("Used:") and "floor 2" in items[0]["sentence"], [i["sentence"][:80] for i in items]
+
+
+# ── Codex 22: a source never affects a floor it does not cover ──
+
+def _foreign_sources():
+    """(label, rows, the levels it covers) - each source printed on a floor that is NOT the floor under test (the 2nd floor,
+    whose slab above is the 3rd floor's)."""
+    out = []
+    for title, covers in (("4TH", {"FLOOR_4"}), ("2ND", {"FLOOR_2"})):
+        t = f"{title} FLOOR FRAMING PLAN"
+        out.append((f"structural text on {title}", [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-901.00", t, page="s901")], covers))
+        out.append((f"structural picture on {title}", [dict(rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-902.00", t, page="s902"),
+                                                           tier="vision_read", source="vision")], covers))
+        out.append((f"architect plan note on {title}", [rec('SLAB THICKNESS AT FLOOR: 8"', "A-903.00", f"{title} FLOOR PLAN", page="a903")], covers))
+    out.append(("architect roof assembly", [rec('FLOOR TYPE: ROOF WITH TERRACE TILES | DESCRIPTION: 8" IN-CAST MONOLITHIC SLAB', "A-904.00",
+                                                 rt="schedule", tier="schedule_cell", page="a904")], {"ROOF"}))
+    return out
+
+
+def _floor_view(rows):
+    from lib import plan_disagree as D
+    facts = dh.slab_facts(rows)
+    built = dh.build_questions("p", LEVELS, facts, dh.full_height_types(LEGEND))
+    q = next((x for x in built["questions"] if x["level_token"] == "FLOOR_2"), None)
+    res = dh.resolve(q, {}) if q else None
+    view = (q and (q["state"], [(o["text"], tuple(o["sheets"])) for o in q["options"]], [x["sheets"] for x in q["struct"]],
+                   res["state"], res["answer"] and res["answer"]["picked_text"]))
+    items = D.slab_findings(LEVELS, facts, built["questions"], {})
+    return view, items
+
+
+def test_a_source_never_affects_a_floor_it_does_not_cover_in_either_record_order():
+    import re as _re
+    bases = {"nothing": [], "structural picture on the 3rd": [dict(rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202"),
+                                                                 tier="vision_read", source="vision")],
+             "structural text on the 3rd": [rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")],
+             "architect assembly only": [SLABS[1]],
+             "architect plan note on the 3rd": [rec('SLAB THICKNESS AT FLOOR: 8"', "A-103.00", "3RD FLOOR PLAN", page="a103")]}
+    n = 0
+    for bname, base in bases.items():
+        for label, src, covers in _foreign_sources():
+            for rows in (base + src, (base + src)[::-1]):
+                with_v, with_items = _floor_view(rows)
+                without_v, without_items = _floor_view(base)
+                assert with_v == without_v, (bname, label, with_v, without_v)
+                foreign = {_re.sub(r"\.00$", "", r["sheet_number"]) + ".00" for r in src}
+                for it in with_items:
+                    toks = set(it["subject"].rsplit(":", 1)[1].split(","))
+                    ivs = [iv for iv in LEVELS["intervals"] if str(iv.get("to_token")) in toks]
+                    # a foreign sheet may be cited only on a line that names a floor the source covers
+                    if not (covers & toks):
+                        assert not (set(_re.findall(r"[A-Z]-\d{3}\.\d\d", it["sentence"])) & foreign), (bname, label, it["sentence"][:140])
+                n += 1
+    assert n == len(bases) * len(_foreign_sources()) * 2
