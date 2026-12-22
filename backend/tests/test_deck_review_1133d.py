@@ -251,9 +251,9 @@ def test_p1_4_a_picture_read_row_whose_ordinal_collides_with_a_text_row_is_seen(
 def test_a_legend_label_with_no_figure_after_it_is_not_a_note():
     facts, un = _facts("3RD FLOOR FRAMING PLAN", "REBAR | SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, U.O.N.: GRADE")
     assert facts == [] and un == []
-    # a digit anywhere after the head makes it a head the template did not read: the record asks
+    # a rebar grade is a digit with no length unit: it is not a figure, the head stays a label
     facts, un = _facts("3RD FLOOR FRAMING PLAN", "REBAR | SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, U.O.N.: GRADE 60")
-    assert facts == [] and [u["why"] for u in un] == ["note"]
+    assert facts == [] and un == []
 
 
 # ── sixth review ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -265,6 +265,27 @@ def test_a_legend_label_with_no_figure_after_it_is_not_a_note():
 def test_s1_every_slab_thickness_occurrence_is_read_or_the_record_asks(text):
     facts, un = _facts("3RD FLOOR FRAMING PLAN", text)
     assert facts == [] and [u["why"] for u in un] == ["note"], text
+
+
+S206 = ('Schedule 1 | REINFORCEMENT LEGEND: AB AT | REBAR DESIGNATION: NO. OF REBAR REBAR SIZE- LOCATION | TOP OF SLAB ELEVATION: SEE PLAN 8\u201d 6000 PSI '
+        '#5@12" 0.C. SLAB BASIC TOP BARS, U.O.N.: #5@12" 0.C. | SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, U.O.N.: ALL SLAB REINFORCEMENT '
+        'U.O.N.: GRADE 60, fy = 60,000 PSI')
+
+
+def test_s1_the_s206_legend_head_with_a_rebar_grade_is_skipped_not_asked():
+    assert dh.read_notes(S206) == []
+
+
+def test_s1_a_number_with_no_unit_in_the_value_slot_asks_because_the_template_cannot_read_it():
+    for text in ('SLAB THICKNESS: 10', 'SLAB THICKNESS AT FLOOR, U.O.N.: 10', 'SLAB THICKNESS = 8.5'):
+        facts, un = _facts("3RD FLOOR FRAMING PLAN", text)
+        assert facts == [] and [u["why"] for u in un] == ["note"], text
+
+
+def test_s1_a_figure_with_a_unit_asks_wherever_it_follows_and_in_every_unit_spelling():
+    for tail in ('10"', "10 IN.", "10 INCHES", "1/2 IN", "0'-10\"", "10 FT", "10\u201d", "9 1/2\"", "\u00bd\""):
+        facts, un = _facts("3RD FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, ALL SLAB REINFORCEMENT, GRADE 60. SEE ' + tail)
+        assert facts == [] and [u["why"] for u in un] == ["note"], tail
 
 
 def test_s1_a_bare_legend_label_with_nothing_numeric_after_it_is_still_skipped():

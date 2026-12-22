@@ -309,6 +309,10 @@ _NOTE_CALLOUT = re.compile(r"(?<![A-Z0-9/])(?:\d{1,2}\s*/\s*S|\d{1,2}\s+S)-\d{1,
 #: what may stand BEFORE the first "SLAB THICKNESS" of a record: nothing, or a note number ("5.", "NOTE 3:", "GENERAL NOTES: 5.")
 _ZERO_DEN = re.compile(r"\d\s*/\s*0+(?![\d.])")
 _NOTE_HEAD = re.compile(r"SLAB\s+THICKNE", re.I)
+#: a FIGURE is a number that carries a length unit (" ' IN INCH(ES) FT FEET, or a fraction followed by one): a rebar grade or a PSI is not
+_FIGURE = re.compile(r"(?:\d|[\u00bc\u00bd\u00be])\s*(?:[\"'\u201d\u2019\u2033\u2032]|(?:IN|INCH|INCHES|FT|FEET|FOOT)\b)", re.I)
+#: a number standing directly in the head's value slot ("SLAB THICKNESS: 10", "... AT FLOOR, U.O.N.: 8.5"): the template cannot read it
+_VALUE_SLOT = re.compile(r"^[A-Z]*\.?\s*(?:AT\s+[A-Z]+)?\s*,?\s*(?:U\.?O\.?N\.?|TYP\.?)?\s*[:=\-]?\s*\(?\s*(?:\d|[\u00bc\u00bd\u00be])", re.I)
 _NOTE_PREFIX = re.compile(r"\s*(?:(?:GENERAL\s+)?NOTES?\s*\d{0,2}\s*[:.)-]?\s*)?(?:\d{1,2}\s*[.:)]\s*)?\s*", re.I)
 _NOTE_TOTAL = re.compile(r"\s*(?P<tot>TOTAL\s*)?\(?\s*(?:(?P<top>" + NUMBER + r")\s*[\"\u201d]\s*(?:[A-Z.]+\s+){0,3}?)?ON\s+(?P<deck>" + NUMBER
                          + r")\s*[\"\u201d]\s*(?:[A-Z.]+\s+){0,3}?DECK\s*\)?\s*\.?\s*$", re.I)
@@ -353,7 +357,8 @@ def read_notes(q: str) -> List[Dict[str, Any]]:
         if not m:
             # a bare legend label has nothing numeric in its value slot; anything numeric after the head that the template does not
             # read ("AT 8TH FLOOR: 10"", "10 IN.", "(TYP.): 10"", "VARIES") makes the WHOLE record ask
-            if re.search(r"[\d\u00bc\u00bd\u00be]", q[a + len(_NOTE_HEAD.match(clause).group(0)):]):
+            after = q[a + len(_NOTE_HEAD.match(clause).group(0)):]
+            if _VALUE_SLOT.match(after) or _FIGURE.search(after):
                 out.append({"at": None, "uon": False, "inches": None, "match": None, "comp": ("ask", "note"),
                             "reason": "a slab thickness note the template does not read"})
             continue

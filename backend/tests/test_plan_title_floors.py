@@ -57,7 +57,7 @@ NAMED = [
     
     
 ]
-DELETED_NO_WITNESS = ['FRAMING PLAN AT ROOF', 'FRAMING PLAN @ ROOF'] + ['2ND FLOOR 3-7-24', '2ND FLOOR 12/15/24', '2ND FLOOR PLAN 12/15/2024', 'LEVEL 4 EL. 45\'-6"', 'LEVEL 4 EL 45.5', 'FLOOR 4 T.O.S. 32', '2ND FLOOR PLAN SCALE 1/8"=1\'-0"', '1/4" = 1\'-0" 3RD FLOOR', 'TWENTY-FIRST FLOOR', 'THIRTY-SECOND FLOOR PLAN', 'TWENTY FIRST FLOOR', 'SIXTEENTH FLOOR', 'TWENTIETH FLOOR PLAN', 'L2', 'L02 FRAMING PLAN', 'FL2', 'FL-2', 'LVL-2', 'LEVEL II', 'LEVEL III', 'FLOOR III FRAMING PLAN', 'SECOND STORY', 'SECOND STOREY', 'FLOOR 2/3', '3RD FLOOR (TYP. 4-7)', '3RD FLOOR TYP. 4-7', 'FLOOR 2 (3-5 SIM)', 'FLOOR 2 (3-5 SIMILAR)', 'CELLAR', 'CELLAR FLOOR FRAMING PLAN', 'SUB-CELLAR', 'BASEMENT', 'LOWER LEVEL', 'LEVEL B1', 'B2 FLOOR PLAN', 'P1 LEVEL', 'P-1 LEVEL', 'LEVEL P-2', 'B-1 LEVEL', 'CELLAR & 1ST FLOOR', '3RD FLOOR FRAMING PLAN SCALE: 1/8" = 1\'-0"', '2ND FLR FRMG PLN', '3RD FLOOR FRAMING PLAN (4TH-6TH SIMILAR)', 'TYP. 3RD-6TH FLR FRAMING PLAN', 'L2', 'L02 FRAMING PLAN', 'B1', 'LEVEL B1', 'P2 LEVEL', 'FLOORS 3 & 5', 'FLOORS 3-5', '3RD FLOOR (4TH-6TH SIMILAR)', '2ND FLOOR (4TH SIM.)', 'TYP. 3RD-6TH FLR FRAMING PLAN'] + ['S-1 - 6TH FLOOR FRAMING', 'S-102 3RD FLOOR FRAMING PLAN', 'CELLAR/1ST FLOOR FRAMING PLAN', '2ND FLR./3RD FLR.', '2ND FL.-6TH FL. FRAMING PLAN', 'FLOOR 2-6', 'FLOORS 3 & 5-7', 'LEVELS 2 THRU 5', 'LVL 3-5 FRAMING', 'FRAMING PLAN - LEVELS 3, 4 & 5', 'TYPICAL FLOOR (3-7) FRAMING PLAN', '3RD FLOOR (4TH-6TH SIMILAR) FRAMING PLAN', '2ND FLOOR (4TH SIM.) FRAMING PLAN', 'TYP. 3RD-6TH FLR FRAMING PLAN', 'TYPICAL ROOF FRAMING PLAN', 'S-101 ROOF FRAMING PLAN', '5TH FLR & ROOF FRAMING PLAN', '3-7 FLOORS FRAMING PLAN', '3 & 5 FLOOR PLAN', 'BUILDING 2 FLOOR PLAN', 'TOWER 3-7 FLOORS', '2ND FLOOR FRAMING PLAN 1/8"=1\'-0"', '3RD FLOOR FRAMING PLAN 3/16" = 1\'-0"', 'GROUND FLOOR FRAMING PLAN']
+DELETED_NO_WITNESS = ['FRAMING PLAN AT ROOF', 'FRAMING PLAN @ ROOF'] + ['2ND FLOOR 3-7-24', '2ND FLOOR 12/15/24', '2ND FLOOR PLAN 12/15/2024', 'LEVEL 4 EL. 45\'-6"', 'LEVEL 4 EL 45.5', 'FLOOR 4 T.O.S. 32', '2ND FLOOR PLAN SCALE 1/8"=1\'-0"', '1/4" = 1\'-0" 3RD FLOOR', 'TWENTY-FIRST FLOOR', 'THIRTY-SECOND FLOOR PLAN', 'TWENTY FIRST FLOOR', 'SIXTEENTH FLOOR', 'TWENTIETH FLOOR PLAN', 'L2', 'L02 FRAMING PLAN', 'FL2', 'FL-2', 'LVL-2', 'LEVEL II', 'LEVEL III', 'FLOOR III FRAMING PLAN', 'SECOND STORY', 'SECOND STOREY', 'FLOOR 2/3', '3RD FLOOR (TYP. 4-7)', '3RD FLOOR TYP. 4-7', 'FLOOR 2 (3-5 SIM)', 'FLOOR 2 (3-5 SIMILAR)', 'LOWER LEVEL', 'LEVEL B1', 'B2 FLOOR PLAN', 'P1 LEVEL', 'P-1 LEVEL', 'LEVEL P-2', 'B-1 LEVEL', '3RD FLOOR FRAMING PLAN SCALE: 1/8" = 1\'-0"', '2ND FLR FRMG PLN', '3RD FLOOR FRAMING PLAN (4TH-6TH SIMILAR)', 'TYP. 3RD-6TH FLR FRAMING PLAN', 'L2', 'L02 FRAMING PLAN', 'B1', 'LEVEL B1', 'P2 LEVEL', 'FLOORS 3 & 5', 'FLOORS 3-5', '3RD FLOOR (4TH-6TH SIMILAR)', '2ND FLOOR (4TH SIM.)', 'TYP. 3RD-6TH FLR FRAMING PLAN'] + ['S-1 - 6TH FLOOR FRAMING', 'S-102 3RD FLOOR FRAMING PLAN', '2ND FLR./3RD FLR.', '2ND FL.-6TH FL. FRAMING PLAN', 'FLOOR 2-6', 'FLOORS 3 & 5-7', 'LEVELS 2 THRU 5', 'LVL 3-5 FRAMING', 'FRAMING PLAN - LEVELS 3, 4 & 5', 'TYPICAL FLOOR (3-7) FRAMING PLAN', '3RD FLOOR (4TH-6TH SIMILAR) FRAMING PLAN', '2ND FLOOR (4TH SIM.) FRAMING PLAN', 'TYP. 3RD-6TH FLR FRAMING PLAN', 'TYPICAL ROOF FRAMING PLAN', 'S-101 ROOF FRAMING PLAN', '5TH FLR & ROOF FRAMING PLAN', '3-7 FLOORS FRAMING PLAN', '3 & 5 FLOOR PLAN', 'BUILDING 2 FLOOR PLAN', 'TOWER 3-7 FLOORS', '2ND FLOOR FRAMING PLAN 1/8"=1\'-0"', '3RD FLOOR FRAMING PLAN 3/16" = 1\'-0"', 'GROUND FLOOR FRAMING PLAN']
 OTHER = ["LOW ROOF FRAMING PLAN", "PH ROOF FRAMING PLAN", "MECH ROOF FRAMING PLAN", "UPPER ROOF FRAMING PLAN", "PENTHOUSE ROOF FRAMING"]
 NONE = ["FOUNDATION PLAN", "FLOOR PLAN", "FLOOR SCHEDULES", "WALLS AND FLOOR SCHEDULE", "TYPICAL DETAILS", "EAST 176TH STREET ELEVATION",
         "GENERAL NOTES", "EAST 4TH STREET FRAMING", "THE FIRST ONE WRITTEN ABOVE"]
@@ -1057,7 +1057,7 @@ class MinimalGrammar(unittest.TestCase):
 
     def test_t7_a_title_that_names_a_level_but_cannot_be_read_is_never_none(self):
         for t in ("FLOOR II-IV FRAMING PLAN", "2 FL", "TYPICAL FLOOR PLAN (4)", "SIXTEENTH FLOOR", "L2", "B1", "SECOND STORY", "LOWER LEVEL",
-                  "LEVEL B1", "B2 FLOOR PLAN", "P1 LEVEL", "BASEMENT PLAN", "GROUND FLOOR PLAN", "TWENTIETH FLOOR PLAN"):
+                  "LEVEL B1", "B2 FLOOR PLAN", "P1 LEVEL", "GROUND FLOOR PLAN", "TWENTIETH FLOOR PLAN"):
             self.assertEqual(P.parse(t)["status"], "unparsed", t)
         for t in ("FLOOR PLAN", "FOUNDATION PLAN", "GENERAL NOTES", "TYPICAL DETAILS"):
             self.assertEqual(P.parse(t)["status"], "none", t)
@@ -1171,12 +1171,12 @@ class SitePurpose(unittest.TestCase):
 
     def test_a_floor_joined_with_site_is_primary(self):
         for t in ("FIRST FLOOR & SITE PLAN", "SITE & FIRST FLOOR PLAN", "FIRST FLOOR - SITE PLAN", "1ST FLOOR & SITE PLAN", "SITE PLAN - 2ND FLOOR",
-                  "SITE & 1ST FLOOR FRAMING PLAN"):
+                  "SITE & 1ST FLOOR FRAMING PLAN", "ROOF & SITE PLAN", "SITE & ROOF PLAN", "ROOF - SITE PLAN"):
             self.assertEqual(P.parse(t)["status"], "named", t)
             self.assertEqual(P.purpose(t), "primary", t)
 
     def test_site_alone_and_every_other_purpose_stay_secondary(self):
-        for t in ("SITE PLAN", "SITE", "ROOF & SITE PLAN", "FIRE SEPARATION PLAN", "1ST FLOOR FIRE SEPARATION PLAN", "1ST FLOOR LIFE SAFETY PLAN",
+        for t in ("SITE PLAN", "SITE", "FIRE SEPARATION PLAN", "1ST FLOOR FIRE SEPARATION PLAN", "1ST FLOOR LIFE SAFETY PLAN",
                   "1ST FLOOR SMOKE CONTROL PLAN", "1ST FLOOR OCCUPANCY PLAN", "1ST FLOOR EGRESS PLAN", "1ST FLOOR ACCESSIBILITY PLAN", "1ST FLOOR KEY PLAN",
                   "1ST FLOOR & SITE LIFE SAFETY PLAN", "1ST FLOOR SITE EGRESS PLAN", "SITE PLAN 1ST FLOOR KEY"):
             self.assertEqual(P.purpose(t), "secondary", t)
@@ -1184,3 +1184,33 @@ class SitePurpose(unittest.TestCase):
     def test_a_plain_floor_plan_is_primary(self):
         for t in ("1ST FLOOR PLAN", "FIRST FLOOR FRAMING PLAN", "ROOF PLAN"):
             self.assertEqual(P.purpose(t), "primary", t)
+
+
+class CellarBasement(unittest.TestCase):
+    """CELLAR, BASEMENT and SUB-CELLAR are levels of their own (a constant of the trade in New York: nearly every building has a cellar,
+    though the corpus has no witness): alone, in & / AND / comma / slash lists; never a range end, never with an ordinal or a number."""
+
+    def test_alone(self):
+        for t, want in (("CELLAR PLAN", ["CELLAR"]), ("CELLAR FLOOR PLAN", ["CELLAR"]), ("BASEMENT FLOOR PLAN", ["BASEMENT"]),
+                        ("BASEMENT PLAN", ["BASEMENT"]), ("SUB-CELLAR PLAN", ["SUBCELLAR"]), ("CELLAR LEVEL PLAN", ["CELLAR"])):
+            r = P.parse(t)
+            self.assertEqual((r["status"], r["tokens"]), ("named", want), t)
+
+    def test_in_lists(self):
+        for t, want in (("CELLAR & 1ST FLOOR PLAN", {"CELLAR", "FLOOR_1"}), ("CELLAR AND 1ST FLOOR PLAN", {"CELLAR", "FLOOR_1"}),
+                        ("CELLAR, 1ST FLOOR & ROOF PLAN", {"CELLAR", "FLOOR_1", "ROOF"}), ("1ST FLOOR & CELLAR PLAN", {"CELLAR", "FLOOR_1"}),
+                        ("BASEMENT & 1ST FLOOR PLAN", {"BASEMENT", "FLOOR_1"}), ("CELLAR & BULKHEAD PLAN", {"CELLAR", "BULKHEAD"})):
+            r = P.parse(t)
+            self.assertEqual((r["status"], set(r["tokens"])), ("named", want), t)
+
+    def test_never_a_range_end_never_ordinal_never_numbered(self):
+        for t in ("CELLAR - 3RD FLOOR PLAN", "CELLAR THRU 2ND FLOOR PLAN", "CELLAR TO 2ND FLOOR PLAN", "1ST FLOOR - CELLAR PLAN", "2ND CELLAR PLAN",
+                  "CELLAR LEVEL 2 PLAN", "CELLAR 2ND FLOOR PLAN", "BASEMENT 2 PLAN", "SUB-BASEMENT PLAN"):
+            self.assertEqual(P.parse(t)["status"], "unparsed", t)
+            self.assertEqual(P.tokens_of(t), [], t)
+
+    def test_the_zero_witness_exception_is_declared_with_its_reason(self):
+        k = [n for n in P.PRODUCTIONS if n.startswith("CELLAR")]
+        self.assertEqual(len(k), 1)
+        self.assertEqual(P.PRODUCTIONS[k[0]][0], 0)
+        self.assertIn("New York", P.PRODUCTIONS[k[0]][1])
