@@ -202,7 +202,8 @@ class TypicalBelow(unittest.TestCase):
                 got_below = [f for f in levels if S._floor_gets(below, f, levels, typical)]
                 got_solid = [f for f in levels if S._floor_gets(solid, f, levels, typical)]
                 self.assertEqual(got_solid, levels)
-                self.assertEqual(got_below, [lowest] if typical else levels, (levels, typical))
+                # ruled (final review): a below-slab member goes to the lowest level of ANY multi-level pair, typical or not
+                self.assertEqual(got_below, [lowest] if len(levels) > 1 else levels, (levels, typical))
 
 
 class StructureDifferenceDirection(unittest.TestCase):
@@ -308,7 +309,7 @@ class NonBaileyLayoutEndToEnd(unittest.TestCase):
     }
     TITLES = {
         "plain": ("THIRD FLOOR PLAN", "3RD FLOOR FRAMING PLAN", "THIRD FLOOR PLUMBING PLAN"),
-        "compound": ("THIRD FLOOR & SITE PLAN", "3RD FLOOR FRAMING PLAN", "THIRD FLOOR PLUMBING & HVAC PLAN"),
+        "compound": ("THIRD FLOOR & HVAC PLAN", "3RD FLOOR FRAMING PLAN", "THIRD FLOOR PLUMBING & HVAC PLAN"),
     }
 
     def _index(self, nums, titles):
@@ -514,7 +515,7 @@ class RealPairingFromSheetMetadata(unittest.TestCase):
 
     def _pages(self, sf, af):
         out = []
-        for i, (st, at) in enumerate([("1ST FLOOR FRAMING PLAN", "1ST FLOOR & SITE PLAN"), ("2ND FLOOR FRAMING PLAN", "2ND FLOOR PLAN"),
+        for i, (st, at) in enumerate([("1ST FLOOR FRAMING PLAN", "1ST FLOOR & HVAC PLAN"), ("2ND FLOOR FRAMING PLAN", "2ND FLOOR PLAN"),
                                       ("3RD FLOOR FRAMING PLAN", "3RD FLOOR PLAN")]):
             out.append({"page_id": f"s{i}", "sheet_number": sf.format(i + 1), "sheet_title": st})
             out.append({"page_id": f"a{i}", "sheet_number": af.format(i + 1), "sheet_title": at})

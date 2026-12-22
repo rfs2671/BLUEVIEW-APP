@@ -118,8 +118,10 @@ def plan_series(pages: Sequence[dict], disc: str) -> str:
     count: Dict[str, int] = defaultdict(int)
     for p in pages:
         pn = _K.plan_number(p.get("sheet_number"))
-        if pn and _K.is_discipline(p, disc) and title_levels(p.get("sheet_title")):
-            count[pn[0]] += 1
+        if (pn and _K.is_discipline(p, disc) and title_levels(p.get("sheet_title"))
+                and not _K.not_whole_why(p.get("sheet_number"), p.get("sheet_title"))
+                and not _K.other_purpose_why(p.get("sheet_number"), p.get("sheet_title"))):
+            count[pn[0]] += 1                # a demolition, partial or fire-separation plan does not make a series
     return min(count, key=lambda d: (-count[d], d)) if count else "1"
 
 
@@ -193,12 +195,17 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             refused.append({"page": p, "reason": f"no architectural plan in this track is titled "
                                                  f"{lv} ({sn} {title!r})"})
             continue
-        whole = [c for c in cands if not _K.plan_area(c[1].get("sheet_title"))]
+        whole = [c for c in cands if not _K.not_whole_why(c[1].get("sheet_number"), c[1].get("sheet_title"))]
         if cands and not whole:
-            refused.append({"page": p, "reason": "; ".join(_K.partial_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in cands)
+            refused.append({"page": p, "reason": "; ".join(_K.not_whole_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in cands)
                             + f"; {sn} ({lv}) is not paired"})
             continue
-        cands = whole
+        plain = [c for c in whole if not _K.other_purpose_why(c[1].get("sheet_number"), c[1].get("sheet_title"))]
+        if whole and not plain:
+            refused.append({"page": p, "reason": "; ".join(_K.other_purpose_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in whole)
+                            + f"; no plain plan of {lv} exists, so {sn} is not paired"})
+            continue
+        cands = plain
         if len(cands) > 1:
             refused.append({"page": p, "reason": f"{len(cands)} architectural plans are titled {lv}: "
                                                  + ", ".join(str(c[1].get('sheet_number')) for c in cands)})
@@ -1368,20 +1375,20 @@ def _page_ref(p: dict) -> dict:
 
 
 def _floor_gets(e: dict, floor: str, levels: Sequence[str], typical: bool) -> bool:
-    """Whether this member's row is written for this floor of a plan. A typical plan (titled for floors 5, 6 and 7) draws its solid members
-    on every named floor, but a member it draws as stopping UNDER the slab is below the lowest named floor only: it is corroborated against
-    the floor beneath that one, and the floors above have their own solid floor beneath, not this member."""
-    if not typical or (e.get("attrs") or {}).get("drawn_as") != "below":
+    """Whether this member's row is written for this level of a plan. A plan that shows several levels (a typical set, or a compound
+    "ROOF & BULKHEAD") draws its solid members on each, but a member it draws as stopping UNDER the slab belongs to the LOWEST level
+    only (typical or not): it is corroborated against the floor beneath that one, and the levels above have their own solid floor beneath."""
+    if len(levels) < 2 or (e.get("attrs") or {}).get("drawn_as") != "below":
         return True
     ranks = [(_level_rank(lv), lv) for lv in levels if _level_rank(lv) is not None]
-    return bool(ranks) and floor == min(ranks)[1]
+    return floor == (min(ranks)[1] if ranks else sorted(levels)[0])
 
 
 def _level_rank(level: str) -> Optional[int]:
     m = re.match(r"^FLOOR_(\d+)$", str(level))
     if m:
         return int(m.group(1))
-    return 10 ** 6 if str(level) == "ROOF" else None
+    return {"ROOF": 10 ** 6, "BULKHEAD": 10 ** 6 + 1}.get(str(level))
 
 
 #: a member drawn as stopping under a slab is kept only when the floor beneath draws it solid

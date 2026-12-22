@@ -69450,7 +69450,9 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 clash_res = await asyncio.to_thread(
                     _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps],
                     sleeves=sleeve_read["sleeves"], scales=clash_scales,
-                    sleeve_sheets=sleeve_read["sheets"], redraw=sleeve_read["redraw"], facts=clash_facts)
+                    sleeve_sheets=sleeve_read["sheets"], redraw=sleeve_read["redraw"], facts=clash_facts,
+                    pair_refusals=[dict(r, track=t) for t, _res in structure_results.items()
+                                   for r in ((_res.get("summary") or {}).get("refused") or [])])
                 # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list;
                 # a failure here leaves it out and never sinks the list
                 try:

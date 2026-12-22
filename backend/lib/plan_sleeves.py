@@ -783,6 +783,12 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                     if title and SLEEVE_TITLE.search(str(title)):
                         sheets.append(sheet_row(ref, None, track, None, "refused", why))
                     continue
+                from lib import plan_sheet_kind as _K0
+                if _K0.coverage_of(title) == "partial":
+                    sheets.append(sheet_row(ref, None, track, None, "refused",
+                                            f"{p.get('sheet_number')} ({title!r}) is a sleeve drawing of only PART of its floor: its holes are "
+                                            "not compared (no hole drawn on it says nothing about the part it does not show)"))
+                    continue
                 floors = floors_of_title(title)
                 if len(floors) != 1:
                     sheets.append(sheet_row(ref, None, track, None, "refused",
@@ -791,12 +797,13 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                 floor = floors[0]
                 cands = by_floor.get(floor, [])
                 from lib import plan_sheet_kind as _KK
-                part = [c for c in cands if _KK.plan_area(c.get("sheet_title"))]
-                if part:
-                    whole = [c for c in cands if c not in part]
+                bad = {id(c): _KK.not_whole_why(c.get("sheet_number"), c.get("sheet_title"))
+                       or _KK.other_purpose_why(c.get("sheet_number"), c.get("sheet_title")) for c in cands}
+                if any(bad.values()):
+                    whole = [c for c in cands if not bad[id(c)]]
                     if len(whole) != 1:
                         sheets.append(sheet_row(ref, None, track, floor, "refused",
-                                                "; ".join(_KK.partial_why(c.get("sheet_number"), c.get("sheet_title")) for c in part)
+                                                "; ".join(w for w in bad.values() if w)
                                                 + f"; the sleeves for floor {floor} are not placed"))
                         continue
                     cands = whole

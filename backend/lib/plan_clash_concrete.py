@@ -206,7 +206,7 @@ def _title(ref: Optional[dict], idx: Dict[str, dict]) -> Optional[str]:
 
 def _pw(sheet, title):
     from lib import plan_sheet_kind as K
-    return K.partial_why(sheet, title)
+    return K.not_whole_why(sheet, title) or K.other_purpose_why(sheet, title)
 
 
 def _nf(sheet, title) -> str:

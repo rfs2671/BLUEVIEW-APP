@@ -158,14 +158,81 @@ def plan_area(title: Any) -> Optional[str]:
     return a.lower().replace("+", " and ") if a else None
 
 
+_PARTIAL_WORDS = re.compile(r"\bPARTIAL\b|\bENLARGED\b|\b\d+\s*OF\s*\d+\b|\b\d+\s*/\s*\d+\b", re.I)
+
+
+def coverage_of(title: Any) -> str:
+    """"whole" or "partial": whether a plan's title says it shows the whole floor. plan_title_floors.coverage() once it exists, else its
+    area() plus the words that make a plan part of a floor (PARTIAL, ENLARGED, "1 OF 2", "1/2")."""
+    from lib import plan_title_floors as TF
+    fn = getattr(TF, "coverage", None)
+    if fn:
+        got = fn(title)
+        return "whole" if got in ("whole", None) else "partial"
+    return "partial" if (TF.area(title) or _PARTIAL_WORDS.search(str(title or ""))) else "whole"
+
+
+def not_whole_why(sheet: Any, title: Any) -> Optional[str]:
+    """THE ONE QUESTION every pairing path asks of every sheet it would compare: is this a plan of a whole floor, made to be compared? Else the
+    refusal (never None for a sheet that is: no plan of a floor (demolition, life-safety ... titles), only part of its floor, or made for
+    another purpose)."""
+    name = sheet or "a sheet"
+    if coverage_of(title) == "partial":
+        a = plan_area(title)
+        part = f"the {a} part of the floor" if a else "only part of its floor"
+        return (f"{name} ({title!r}) shows {'only ' + part if a else part}: not checked, no architect plan covers this place "
+                "(a plan of part of a floor is not compared as the whole floor)")
+    t = str(title or "")
+    if t.strip() and _NOT_A_PLAN.search(t):
+        return f"{name} ({title!r}) is not a plan of a floor ({_NOT_A_PLAN.search(t).group(0).lower()}): not compared"
+    return None
+
+
+def other_purpose_why(sheet: Any, title: Any) -> Optional[str]:
+    """A plan made for another purpose (fire separation, life safety, site, key ...) is not the floor's plan: the reason, else None."""
+    if _secondary(title):
+        return f"{sheet or 'a sheet'} ({title!r}) is a plan made for another purpose ({_purpose_words(title)}): not compared as the floor's plan"
+    return None
+
+
 def partial_why(sheet: Any, title: Any) -> Optional[str]:
-    """The refusal for a sheet that shows only PART of its floor, else None. A partial plan is not compared as if it were the floor: an item
-    outside its extent would read as "no wall here" or as clear. Nothing is compared on it until the item's place is proven inside it."""
-    a = plan_area(title)
-    if not a:
-        return None
-    return (f"{sheet or 'a sheet'} ({title!r}) shows only the {a} part of the floor: not checked, no architect plan covers this place "
-            "(a plan of part of a floor is not compared as the whole floor)")
+    """Kept name: the partial-plan refusal (see `not_whole_why`)."""
+    w = not_whole_why(sheet, title)
+    return w if w and "no architect plan covers this place" in w else None
+
+
+def plan_for(pages: Sequence[dict], discipline: str, level: Any, *, for_items: bool = True) -> Tuple[Optional[dict], Optional[str]]:
+    """(the plan, None) or (None, the reason): THE one function that says which plan of discipline `discipline` stands for `level`
+    ("FLOOR_4", "ROOF", "4"). Every plan must be a whole-floor plan (not_whole_why), the plain plan is preferred to one made for another
+    purpose and a floor with only such plans is refused, and exactly one candidate may remain when `for_items` (items are compared with it).
+    Sheet numbers go through plan_number for every discipline; nothing here knows a prefix or a series."""
+    want = str(level).upper()
+    want = "FLOOR_" + want if want.isdigit() else want
+    cands = []
+    why_not = []
+    for p in pages:
+        if not is_discipline(p, discipline):
+            continue
+        if not plan_number(p.get("sheet_number")):
+            continue
+        lv = floors_of(p.get("sheet_title"))
+        if want not in lv:
+            continue
+        w = not_whole_why(p.get("sheet_number"), p.get("sheet_title"))
+        if w:
+            why_not.append(w)
+            continue
+        cands.append(p)
+    plain = [p for p in cands if not _secondary(p.get("sheet_title"))]
+    if cands and not plain:
+        return None, ("only plans made for another purpose exist for " + want.lower() + ": "
+                      + ", ".join(f"{p.get('sheet_number')} ({_purpose_words(p.get('sheet_title'))})" for p in cands))
+    cands = plain or cands
+    if not cands:
+        return None, ("; ".join(why_not) if why_not else f"no {discipline} plan is titled {want.lower()}")
+    if for_items and len(cands) > 1:
+        return None, f"{len(cands)} plans are titled {want.lower()}: " + ", ".join(str(p.get("sheet_number")) for p in cands)
+    return cands[0], None
 
 
 def floors_why(title: Optional[str]) -> Optional[str]:

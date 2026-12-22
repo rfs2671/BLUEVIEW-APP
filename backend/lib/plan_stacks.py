@@ -1740,7 +1740,6 @@ def tag_system_check(tag: dict) -> List[str]:
 
 #: an NCS sheet number: discipline letter(s), series digit, two-digit
 #: sequence, revision suffix
-_SHEET = re.compile(r"^([A-Z]{1,2})-(\d)(\d\d)(?:\.(\d\d))?$")
 
 
 #: the level of a below-slab plan (ruling 117): not a storey, not a FLOOR_n
@@ -1763,46 +1762,56 @@ def below_slab_title(title: Optional[str]) -> Optional[str]:
 
 
 def title_level(title: Optional[str]) -> Tuple[Optional[str], str]:
-    """(level token, why) - ONE level the title names, or None with why.
-
-    Read by the set's level table (lib.plans.level_suggestion.tokens_in),
-    and a numbered floor must ALSO be the one ordinal plan_derive.
-    title_ordinal reads: tokens_in reads "FIRST & SECOND FLOOR" as the
-    second floor alone, and a title naming two floors is no one level."""
-    from lib.plans.level_suggestion import floor_number, tokens_in
-    from lib.plan_derive import title_ordinal
-    toks, _ = tokens_in(title or "")
-    if not toks:
-        return None, f"title {title!r} names no level"
-    if len(toks) > 1:
-        return None, f"title {title!r} names {len(toks)} levels ({', '.join(sorted(toks))})"
-    tok = toks[0]
-    n = floor_number(tok)
-    if n is not None and title_ordinal(title) != n:
-        from lib.plan_sheet_roles import title_levels
-        nums = [l for l in title_levels(title) if l.isdigit()]
-        more = (f": it is one plan drawn for floors {', '.join(nums)} (a typical floor), and riser "
-                "stacks are not placed from a typical-floor plan yet") if len(nums) > 1 else ""
-        return None, f"title {title!r} does not name one floor{more}"
-    return tok, "parsed"
+    """(level token, why) - ONE level the title names, or None with why. A thin reader of lib.plan_sheet_kind (the ONE title adapter over
+    plan_title_floors): no grammar of its own."""
+    from lib import plan_sheet_kind as K
+    st, lv, why = K.floors_status(title)
+    if st == "named" and len(lv) == 1:
+        return lv[0], "parsed"
+    if st == "named" and K.is_typical_levels(lv):
+        nums = [l[6:] for l in lv if l.startswith("FLOOR_")]
+        return None, (f"title {title!r} does not name one floor: it is one plan drawn for floors {', '.join(nums)} (a typical floor), and "
+                      "riser stacks are not placed from a typical-floor plan yet")
+    if st == "named":
+        return None, f"title {title!r} names {len(lv)} levels ({', '.join(sorted(lv))})"
+    if st in ("other", "unparsed"):
+        return None, K.not_plain_floor(None, title)
+    return None, f"title {title!r} names no level"
 
 
 def typical_floors_of(title: Optional[str]) -> Optional[List[str]]:
-    """The numbered floors a title names when it names TWO OR MORE and nothing
-    else ("5TH, 6TH, & 7TH FLOOR PLAN" -> ["5", "6", "7"]), else None: a title
-    that also names a roof or cellar is no typical floor."""
-    from lib.plan_sheet_roles import title_levels
-    got = title_levels(title or "")
-    return list(got) if len(got) >= 2 and all(str(l).isdigit() for l in got) else None
+    """The numbered floors a title names when it names TWO OR MORE and nothing else ("5TH, 6TH, & 7TH FLOOR PLAN" -> ["5", "6", "7"]),
+    else None. Read through lib.plan_sheet_kind."""
+    from lib import plan_sheet_kind as K
+    st, lv, _why = K.floors_status(title)
+    return [l[6:] for l in lv] if st == "named" and len(lv) >= 2 and all(l.startswith("FLOOR_") for l in lv) else None
 
 
 def _series(num: str) -> Optional[Tuple[str, str, int]]:
-    m = _SHEET.match(str(num or "").strip().upper())
-    return (m.group(1), m.group(2), int(m.group(3))) if m else None
+    """(letters, series digit, sequence) of a plan sheet number, read by lib.plan_sheet_kind.plan_number for every discipline."""
+    from lib import plan_sheet_kind as K
+    pn = K.plan_number(num)
+    m = re.match(r"^\s*([A-Za-z]{1,3})", str(num or ""))
+    return (m.group(1).upper(), pn[0], pn[1]) if pn and m else None
 
 
 def is_plan(page: dict) -> bool:
-    return bool(re.search(r"\bPLANS?\b", str(page.get("sheet_title") or ""), re.I))
+    """A plan sheet by the ONE sheet-role rule (plan_title_floors.sheet_role). An architectural plan must also be a whole-floor plan made
+    for the floor (plan_sheet_kind.not_whole_why / other_purpose_why): pair_by_title_level asks that of every A sheet."""
+    from lib import plan_title_floors as TF
+    return TF.sheet_role(str(page.get("sheet_title") or "")) == "plan"
+
+
+def _K_is_arch(page: dict) -> bool:
+    from lib import plan_sheet_kind as K
+    return K.is_discipline(page, "A")
+
+
+def _K_whole(page: dict) -> Optional[str]:
+    """Why an architectural sheet is not a whole-floor plan to compare against (partial, not a plan, made for another purpose), else None."""
+    from lib import plan_sheet_kind as K
+    return (K.not_whole_why(page.get("sheet_number"), page.get("sheet_title"))
+            or K.other_purpose_why(page.get("sheet_number"), page.get("sheet_title")))
 
 
 def is_riser_diagram(page: dict) -> bool:
@@ -1830,11 +1839,16 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
     ONE architectural plan titled at the first floor (FLOOR_1), or is refused
     when there is not exactly one. It never enters a series' majority."""
     arch_by_level: Dict[str, List[dict]] = defaultdict(list)
+    arch_excluded: List[str] = []
     #: a plan titled for SEVERAL numbered floors ("5TH, 6TH, 7TH FLOOR PLAN"), by those floors
     arch_typical: Dict[Tuple[str, ...], List[dict]] = defaultdict(list)
     for a in arch:
         s = _series(a.get("sheet_number"))
-        if not s or s[1] != "1" or not is_plan(a):
+        if not s or not _K_is_arch(a) or not is_plan(a):
+            continue
+        bad = _K_whole(a)
+        if bad:
+            arch_excluded.append(bad)
             continue
         lvl, _w = title_level(a.get("sheet_title"))
         if lvl:
@@ -1886,7 +1900,8 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
         if len(match) != 1:
             refused.append((p, f"{num}: {len(match)} architectural plans titled at level "
                                f"{lvl}" + (f" ({', '.join(a['sheet_number'] for a in match)})"
-                                           if match else "")))
+                                           if match else "")
+                               + (("; not compared: " + "; ".join(arch_excluded)) if not match and arch_excluded else "")))
             continue
         a = match[0]
         cand[f"{s[0]}-{s[1]}"].append((p, a, s[2] - _series(a["sheet_number"])[2]))
@@ -2500,7 +2515,7 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
     risers = [p for p in p_pages if is_riser_diagram(p) and str(p.get("page_id")) in located]
     pairing: Dict[str, Any] = {}
     for track, pages in tracks:
-        arch = [p for p in pages if str(p.get("sheet_number") or "").upper().startswith("A")]
+        arch = [p for p in pages if _K_is_arch(p)]
         pr = pair_by_title_level(plans, arch)
         pairing[track] = {"series": pr["series"],
                           "pairs": [(p["sheet_number"], a["sheet_number"], o) for p, a, o in pr["pairs"]],

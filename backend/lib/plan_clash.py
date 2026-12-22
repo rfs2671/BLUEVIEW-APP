@@ -167,8 +167,6 @@ MATCH_PT = 0.35
 
 #: lib.plan_stacks.BELOW_SLAB, the level its below-slab rows carry
 BELOW_SLAB_LEVEL = "BELOW_SLAB"
-#: ruling 117: a refusal that names the below-slab plan (rows of an older pass)
-_BELOW_SLAB = re.compile(r"underground|below[- ]slab|cellar", re.I)
 BELOW_SLAB_NOTE = ("below-slab plumbing plan (ruling 117: there is no cellar; the first underground "
                    "floor is not a storey), not checked against a storey's lateral system")
 
@@ -670,8 +668,18 @@ def moves_with_stack(points: Sequence[Sequence[float]], system: Any, info: dict,
     return moved
 
 
-def _below_slab_text(*texts: Any) -> bool:
-    return any(_BELOW_SLAB.search(str(t)) for t in texts if t)
+def _below_slab_text(*texts: Any, row: Optional[dict] = None) -> bool:
+    """A below-slab row is known by its KIND: the level the stack pass stamps on it, or - for rows of an older pass that carry none - the
+    sheet's OWN printed title quoted in its refusal (`title '...UNDERGROUND...' names no level`). A word elsewhere in a refusal ("2
+    architectural plans titled at level CELLAR") is a pairing refusal on an ordinary level and stays in not_checked."""
+    if row and row.get("level") == BELOW_SLAB_LEVEL:
+        return True
+    from lib import plan_stacks as _PS
+    for t in (row.get("placement_refused"), row.get("reason")) if row else ():
+        m = re.search(r"title '([^']*)'", str(t or ""))
+        if m and _PS.below_slab_title(m.group(1)):
+            return True
+    return False
 
 
 def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
@@ -735,7 +743,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
         rt = r.get("record_type")
         if rt == "pipe_segments":
             if r.get("segments") is None and r.get("curves") is None:
-                if _below_slab_text(r.get("placement_refused")):
+                if _below_slab_text(row=r):
                     below_slab(r, "pipes")
                     continue
                 not_checked.append(_not_checked(
@@ -748,7 +756,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
         elif rt == "stack":
             fp = r.get("footprint_arch")
             if not fp:
-                if _below_slab_text(r.get("placement_refused"), r.get("reason")):
+                if _below_slab_text(row=r):
                     below_slab(r, "stacks")
                     continue
                 not_checked.append(_not_checked(
@@ -760,7 +768,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                 continue
             stacks_pages[(r.get("track"), _a_page_id(r))].append(r)
         elif rt == "stack_sheet" and r.get("status") == "failed":
-            if _below_slab_text(r.get("reason")):
+            if _below_slab_text(row=r):
                 below_slab(r, "stacks")
                 continue
             not_checked.append(_not_checked(
@@ -1335,6 +1343,10 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
 
     def lvtext(lv):
         return ", ".join(lv)
+
+    def _gw(ref, title):
+        n = (ref or {}).get("sheet_number")
+        return _K.not_whole_why(n, title) or _K.other_purpose_why(n, title)
     structure, plumbing = list(structure), list(plumbing)
     refused: List[dict] = []
 
@@ -1363,8 +1375,8 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             why = _K.not_plain_floor(s.get('sheet_number'), title_of(s))
         elif al is None:
             why = _K.not_plain_floor(a.get('sheet_number'), title_of(a))
-        elif _K.partial_why(a.get("sheet_number"), title_of(a)) or _K.partial_why(s.get("sheet_number"), title_of(s)):
-            why = _K.partial_why(a.get("sheet_number"), title_of(a)) or _K.partial_why(s.get("sheet_number"), title_of(s))
+        elif _gw(a, title_of(a)) or _gw(s, title_of(s)):
+            why = _gw(a, title_of(a)) or _gw(s, title_of(s))
         elif not _K.same_floor(sl, al):
             why = (f"{s.get('sheet_number')} prints {lvtext(sl)} ({title_of(s)!r}) and {a.get('sheet_number')} "
                    f"prints {lvtext(al)} ({title_of(a)!r}): not the same floor, whatever the registration says")
@@ -1397,9 +1409,10 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
                 d.get("level"), _sheet(d["a"]), "the pair is not shown to be one floor: " + d["why"],
                 rows_held_back=len(d["rows"]), basis="refused"))
     bad_s = {k for k, d in spairs.items() if d["why"]}
+    off_level = _rows_off_the_plan(spairs, bad_s, refused, "structure", lambda d: f"{d['s'].get('sheet_number')} on {d['a'].get('sheet_number')}")
     keep_s = [r for r in structure
               if (r.get("track"), str((r.get("s_sheet") or {}).get("page_id")),
-                  str((r.get("a_sheet") or {}).get("page_id"))) not in bad_s]
+                  str((r.get("a_sheet") or {}).get("page_id"))) not in bad_s and id(r) not in off_level]
 
     # ── P pairs: one decision per (track, P page, A page) ──────────────────
     ppairs: Dict[Tuple, dict] = {}
@@ -1428,8 +1441,8 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             why = _K.not_plain_floor(d['p_sheet'], ptitle)
         elif al is None:
             why = _K.not_plain_floor(a.get('sheet_number'), title_of(a))
-        elif _K.partial_why(a.get("sheet_number"), title_of(a)) or _K.partial_why(d["p_sheet"], ptitle):
-            why = _K.partial_why(a.get("sheet_number"), title_of(a)) or _K.partial_why(d["p_sheet"], ptitle)
+        elif _gw(a, title_of(a)) or _gw({"sheet_number": d["p_sheet"]}, ptitle):
+            why = _gw(a, title_of(a)) or _gw({"sheet_number": d["p_sheet"]}, ptitle)
         elif not _K.same_floor(pl, al):
             why = (f"{d['p_sheet']} prints {lvtext(pl)} ({ptitle!r}) and {a.get('sheet_number')} prints {lvtext(al)} "
                    f"({title_of(a)!r}): not the same floor, whatever the registration says")
@@ -1463,11 +1476,14 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
                 _sheet(d["a"]), "the pair is not shown to be one floor: " + d["why"],
                 rows_held_back=len(d["rows"]), plumbing_sheet=d["p_sheet"], basis="refused"))
     bad_p = {k for k, d in ppairs.items() if d["why"]}
+    off_level_p = _rows_off_the_plan(ppairs, bad_p, refused, "plumbing", lambda d: f"{d['p_sheet']} on {d['a'].get('sheet_number')}",
+                                     rows_key=lambda r: (r.get("track"), str(r.get("plumbing_page_id")),
+                                                         str((r.get("a_sheet") or {}).get("page_id") or r.get("arch_page_id"))))
     keep_p = []
     for r in plumbing:
         a = r.get("a_sheet") or {}
         k = (r.get("track"), str(r.get("plumbing_page_id")), str(a.get("page_id") or r.get("arch_page_id")))
-        if k not in bad_p:
+        if k not in bad_p and id(r) not in off_level_p:
             keep_p.append(r)
     basis: Dict[Tuple, dict] = {}
     for k, d in spairs.items():
@@ -1491,11 +1507,44 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
     return {"structure": keep_s, "plumbing": keep_p, "refused": refused, "basis": basis}
 
 
+def _norm_level(x: Any) -> str:
+    x = str(x).strip().upper()
+    return "FLOOR_" + x if x.isdigit() else x
+
+
+def _rows_off_the_plan(pairs: Dict[Tuple, dict], bad: set, refused: List[dict], what: str, label, rows_key=None) -> set:
+    """THE LEVEL OF EVERY ROW, not the first: a row labelled for a level the paired A plan does not show ("BULKHEAD" on a plan titled
+    ROOF) is not compared; each such (pair, level) is one not_checked entry with the reason and its row count. ids of the held rows."""
+    off: set = set()
+    for k, d in pairs.items():
+        if k in bad or d.get("why"):
+            continue
+        shown = {_norm_level(x) for x in (d.get("al") or ())}
+        if not shown:
+            continue
+        by_level: Dict[str, List[dict]] = defaultdict(list)
+        for r in d["rows"]:
+            lv = r.get("level")
+            if lv in (None, "", BELOW_SLAB_LEVEL) or _norm_level(lv) in shown:
+                continue
+            by_level[_norm_level(lv)].append(r)
+        for lv, rows_ in by_level.items():
+            off.update(id(r) for r in rows_)
+            a = d["a"]
+            refused.append(_not_checked(
+                f"{what} pair", label(d), k[0], lv, _sheet(a),
+                f"the pair is not shown to be one floor: its rows are labelled {lv.lower()}, which {a.get('sheet_number')} "
+                f"({a.get('sheet_title')!r}) does not show: not compared",
+                rows_held_back=len(rows_), basis="refused", **({"plumbing_sheet": d.get("p_sheet")} if what == "plumbing" else {})))
+    return off
+
+
 def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
                 tol_in: float = TOL_IN, sleeves: Iterable[dict] = (), scales: Optional[Dict[str, float]] = None,
                 sleeve_sheets: Iterable[dict] = (), redraw: Iterable[dict] = (),
-                facts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """THE ENTRY POINT THE ROUTE AND THE PASS USE.
+                facts: Optional[Dict[str, Any]] = None, pair_refusals: Iterable[dict] = ()) -> Dict[str, Any]:
+    """THE ENTRY POINT THE ROUTE AND THE PASS USE. `pair_refusals` are the structure pairing's own refusals
+    ([{"track", "sheet", "reason"}], run_track's summary "refused"): every one reaches not_checked with its reason, never dropped.
 
     A project with no concrete structure row and no sleeve row goes through `_check_gated_steel`, which is exactly
     what this function was before concrete: the stored rows of a steel project do not change.
@@ -1505,10 +1554,53 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     paper points per real inch} for every plan the concrete rules measure on (a 3/16" plan is not the 1/4"
     default); `sleeve_sheets` are plan_sleeves' sheet rows (what each sheet read, or why not); `redraw` the structure
     redrawn on the sleeve sheets, used only on a plan no structural sheet is placed on."""
+    res = _check_gated_core(structure, plumbing, pages, tol_in=tol_in, sleeves=sleeves, scales=scales, sleeve_sheets=sleeve_sheets,
+                            redraw=redraw, facts=facts)
+    extra = [_not_checked("structure pair", str(r.get("sheet") or "a structural sheet"), r.get("track"), None, None,
+                          "the structural sheet is not paired with an architect plan: " + str(r.get("reason")), basis="refused")
+             for r in pair_refusals or ()]
+    if extra:
+        res["not_checked"] = list(res["not_checked"]) + extra
+        res["summary"]["not_checked"] = len(res["not_checked"])
+        res["summary"]["pairs_refused"] = res["summary"].get("pairs_refused", 0) + len(extra)
+    return res
+
+
+def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict], *,
+                      tol_in: float = TOL_IN, sleeves: Iterable[dict] = (), scales: Optional[Dict[str, float]] = None,
+                      sleeve_sheets: Iterable[dict] = (), redraw: Iterable[dict] = (),
+                      facts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     from lib import plan_clash_concrete as X
     structure = list(structure)
     steel, conc = X.split_structure(structure)
     sleeves, redraw, sleeve_sheets = list(sleeves or []), list(redraw or []), list(sleeve_sheets or [])
+    # a sleeve sheet (or its redraw of walls and columns) that shows only PART of its floor says nothing about the rest: its rows are
+    # held back, each sheet named once in not_checked (an absent hole there must never read as "no sleeve" or "no wall here")
+    held: Dict[Any, dict] = {}
+    for name, rows_ in (("sleeve", sleeves), ("redraw", redraw)):
+        keep_rows = []
+        for r in rows_:
+            ref = (r.get("sheet") if name == "sleeve" else r.get("s_sheet")) or {}
+            if _K.coverage_of(ref.get("sheet_title")) == "partial":
+                h = held.setdefault((r.get("track"), str(ref.get("page_id")), ref.get("sheet_title")), {"ref": ref, "r": r, "n": 0})
+                h["n"] += 1
+            else:
+                keep_rows.append(r)
+        if name == "sleeve":
+            sleeves = keep_rows
+        else:
+            redraw = keep_rows
+    held_nc = [_not_checked("sleeve sheet", h["ref"].get("sheet_title") or h["ref"].get("sheet_number") or "a sleeve sheet", k[0],
+                            None, _sheet(h["r"].get("a_sheet")),
+                            "the sleeve sheet shows only PART of its floor: not checked, no sleeve or redrawn wall from it is compared "
+                            "(what it does not draw is not shown absent)", material="concrete", rows_held_back=h["n"])
+               for k, h in held.items()]
+    if held_nc:
+        out = _check_gated_core(structure, plumbing, pages, tol_in=tol_in, sleeves=sleeves, scales=scales, sleeve_sheets=sleeve_sheets,
+                          redraw=redraw, facts=facts)
+        out["not_checked"] = list(out["not_checked"]) + held_nc
+        out["summary"]["not_checked"] = len(out["not_checked"])
+        return out
     if not conc and not sleeves and not redraw:
         return _check_gated_steel(structure, plumbing, pages, tol_in=tol_in)
     pages = list(pages)
