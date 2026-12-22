@@ -88294,6 +88294,24 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
             return {}
         if fams:
             got = _openings.with_covered_tags(pg, got, fams, {t: n for n, f in fams.items() for t in f["tags"]})
+        if fams and _openings.is_layered(pg):
+            # A LAYERED PAGE is read the pass's own way (lib.plan_openings.layered_census): the symbols counted are the tag
+            # layer's outlines, the places to ask about are the printed places nothing counted or credited
+            words, _note = pts.word_frame(pg)
+            cen = _openings.layered_places(pg, fams)
+            out: Dict[str, dict] = {}
+            for t in tags:
+                row = cen.get(t) or {}
+                places = [tuple(p_) for p_ in row.get("uncounted_at") or []]
+                out[t] = {"read": list(row.get("read_at") or []), "accounted": [], "unseated": places,
+                          "looks": [(x, y, psq_look(pg.drawings, x, y)) for x, y in places],
+                          "covers": [(x, y, c) for x, y in places
+                                     for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],
+                          "other": [], "tables": [p_ for p_ in places if pts.in_proven_region((t, p_[0], p_[1], p_[0], p_[1], "ltr"),
+                                                                                              pts.proven_schedule_regions(pg))
+                                                  or any(abs(p_[0] - q[0]) < 6 and abs(p_[1] - q[1]) < 6
+                                                         for q in pts.schedule_like_places(pg, [t], boxes=words).get(t, []))]}
+            return out
         miss = pts.unseated_labels(pg, got["symbols"], tags)
         words, _note = pts.word_frame(pg)
         # a place the table test set aside that is NOT a table row (a tag over tile lines) is a printed place the pass
