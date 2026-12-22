@@ -1530,7 +1530,7 @@ def floor_key(q: Dict[str, Any]) -> str:
 
 
 def make_answer(project_id: Any, company_id: Any, q: Dict[str, Any], choice: str, *, user_id: str, name: str,
-                role: str, now, same_as_floor: str = "") -> Dict[str, Any]:
+                role: str, now, same_as_floor: str = "", rev: int = 1) -> Dict[str, Any]:
     """The stored answer document for `choice`: an option id ("o1"..) or "not_sure". Raises ValueError for any
     other value - a height is only ever one of the offered options. `q` is a floor, a GROUP of floors that offer the
     same heights (the answer is kept with each floor's key), or a conflict question (the answer keeps the structural
@@ -1546,6 +1546,10 @@ def make_answer(project_id: Any, company_id: Any, q: Dict[str, Any], choice: str
             "floor_keys": keys, "group": bool(q.get("group")),
             "input_hash": q["input_hash"], "floor_to_floor_in": q["floor_to_floor_in"],
             "against_structural_in": q.get("against_structural_in"),
+            #: a "no" to a proposed height: the height the app read and the person did not accept
+            "rejected_proposal_in": (q.get("proposal_in") if (pick is None and q.get("proposal")) else None),
+            #: the integer revision of this answer: 1 for the first, +1 each time it is changed (a stale save is refused)
+            "rev": int(rev),
             "options": [{k: o[k] for k in ("id", "inches", "text", "cite")} for o in q["options"]],
             "answer": NOT_SURE if pick is None else PICK, "picked_option": None if pick is None else pick["id"],
             "picked_inches": None if pick is None else pick["inches"],
@@ -1583,21 +1587,28 @@ def prior_pick(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Optiona
     The newest answer wins: a later "Not sure" on the floor (or on a group it is in) withdraws the older pick, so none
     stands. (A "Not sure" given to a CONFLICT question - it has `against_structural_in` - withdraws nothing: neither
     height was applied while it was open.)"""
+    mine = _mine(q, answers)
+    if not mine:
+        return None
+    newest = max(mine, key=lambda a: str(a.get("answered_at") or ""))
+    return newest if newest.get("answer") == PICK else None
+
+
+def _mine(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], *, rejections: bool = False) -> List[Dict[str, Any]]:
+    """The stored answers that count for this floor (a pick, or a "Not sure" that withdraws one). With `rejections`, a "Not sure" given to a
+    CONFIRM question (it has `rejected_proposal_in`: the person said no to the proposed height) counts as well."""
     key, tok, lvl = floor_key(q), q.get("level_token"), q.get("level")
     mine = []
     for a in answers.values():
         if a.get("answer") == PICK:
             if not a.get("picked_inches"):
                 continue
-        elif a.get("answer") != NOT_SURE or a.get("against_structural_in") is not None:
+        elif a.get("answer") != NOT_SURE or (a.get("against_structural_in") is not None and not rejections):
             continue
         if (a.get("_id") == q["id"] or key in (a.get("floor_keys") or []) or (tok and a.get("level_token") == tok)
                 or (lvl and not tok and a.get("level") == lvl)):
             mine.append(a)
-    if not mine:
-        return None
-    newest = max(mine, key=lambda a: str(a.get("answered_at") or ""))
-    return newest if newest.get("answer") == PICK else None
+    return mine
 
 
 def _struct_words(q: Dict[str, Any]) -> str:
@@ -1608,7 +1619,8 @@ def _struct_words(q: Dict[str, Any]) -> str:
 
 def resolve(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     """What stands for one floor: {"state", "answer", "pick"}. `answer` is what the takeoff applies (None: nothing is).
-      settled     the structural plans' height (no one asked); a stored pick equal to it stays on record
+      propose     the structural plans' height, NOT applied: a person confirms it (Roy's ruling: nothing settles silently)
+      confirmed   a person said yes to the proposal: the structural plans' height is applied, the pick stays on record
       decided     a person chose AFTER being shown the structural figure and their earlier pick
       corroborated a pick that equals a picture-read structural figure (a second source for it)
       picked      a stored pick that is one of the heights now offered, with no structural figure to hold it against
@@ -1619,14 +1631,20 @@ def resolve(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, 
     sdeck = [x["deck_in"] for x in q.get("struct") or []]
     if st:
         if pick is None:
-            return {"state": "settled", "answer": _from_settled(q, None), "pick": None}
+            # RULING (Roy, 2026-12-22): a slab thickness is ALWAYS confirmed by a person. What the structural plans settle is a PROPOSAL:
+            # nothing is applied (no wall SF) until a person says yes. A "no" turns it into the ordinary ask, showing what the app read.
+            mine = _mine(q, answers, rejections=True)
+            newest = max(mine, key=lambda a: str(a.get("answered_at") or "")) if mine else None
+            if newest is not None and newest.get("answer") == NOT_SURE and _eq(newest.get("rejected_proposal_in"), st["inches"]):
+                return {"state": "ask", "answer": None, "pick": None, "rejected": newest}
+            return {"state": "propose", "answer": None, "pick": None}
         if _eq(pick["picked_inches"], st["inches"]):
-            return {"state": "settled", "answer": _from_settled(q, pick), "pick": pick}
+            return {"state": "confirmed", "answer": _from_settled(q, pick), "pick": pick}
         if _eq(pick.get("against_structural_in"), st["inches"]):
             return {"state": "decided", "answer": _decided(pick, q), "pick": pick}
-        if st.get("second_source"):
-            # two sheets print the same thickness: not a question. The earlier pick stays on record, unchanged.
-            return {"state": "settled", "answer": _from_settled(q, pick), "pick": pick}
+        if any(a.get("answer") == NOT_SURE and _eq(a.get("rejected_proposal_in"), st["inches"]) for a in _mine(q, answers, rejections=True)):
+            # the person said NO to the proposal and then chose a height after being asked: that choice stands (no conflict to ask)
+            return {"state": "picked", "answer": pick, "pick": pick}
         return {"state": "conflict", "answer": None, "pick": pick}
     if pick is None:
         return {"state": "ask", "answer": None, "pick": None}
@@ -1766,7 +1784,26 @@ def group_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[s
             "floor_to_floor_in": first["floor_to_floor_in"], "floor_to_floor": first["floor_to_floor"],
             "section_sheet": first.get("section_sheet"), "options": _merge_options(members), "types": first["types"],
             "member_ids": [m["id"] for m in members],
-            "unread_structural": _union_unread(members), "f2f_picture": any(m.get("f2f_picture") for m in members)}
+            "unread_structural": _union_unread(members), "f2f_picture": any(m.get("f2f_picture") for m in members),
+            "app_read": "; ".join(dict.fromkeys(str(m["app_read"]) for m in members if m.get("app_read"))) or None}
+
+
+def confirm_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """The ONLY new kind of question: the floors whose structural slab the drawings print once and the proof rule would have settled
+    are PROPOSED, and one question per distinct proposed height shows what the app read ("Floors 2 to 3: 8" slab, from S-202 and S-203.
+    Correct?"). Yes = the proposed option; another option = another value; No = Not sure, which turns the floors into the ordinary ask."""
+    g = group_question(project_id, members)
+    st = members[0]["settled"]
+    gid = hashlib.sha1(f"{project_id}|deck_confirm|{'/'.join(sorted(g['floor_keys']))}|{g['input_hash']}|{st['inches']}".encode("utf-8")).hexdigest()[:20]
+    opts = [dict(o) for o in g["options"]]
+    for o in opts:
+        o["role"] = "proposal" if _eq(o["inches"], st["inches"]) else "other"
+    opts.sort(key=lambda o: (0 if o["role"] == "proposal" else 1, -o["inches"]))
+    for i, o in enumerate(opts, 1):
+        o["id"] = f"o{i}"
+    sheets = list(dict.fromkeys(x for m in members for x in m["settled"]["sheets"]))
+    return dict(g, id=gid, options=opts, proposal=True, proposal_in=float(st["inches"]), proposal_slab_in=float(st["slab_in"]),
+                proposal_sheets=sheets, member_ids=[m["id"] for m in members])
 
 
 def conflict_question(project_id: Any, q: Dict[str, Any], pick: Dict[str, Any]) -> Dict[str, Any]:
@@ -1795,21 +1832,29 @@ def plan_asks(project_id: Any, questions: Sequence[Dict[str, Any]], answers: Dic
       answered   floors a stored pick stands for, as before (a pick can still be changed)
       settled    floors the structural plans settle: not asked, listed with how
     Every floor is in exactly one of these."""
-    asks_c, answered, settled, need = [], [], [], []
+    asks_c, answered, settled, need, proposals = [], [], [], [], []
     for q in questions:
         r = resolve(q, answers)
         if r["state"] == "settled":
             settled.append((q, r))
         elif r["state"] == "conflict":
             asks_c.append(conflict_question(project_id, q, r["pick"]))
+        elif r["state"] == "propose":
+            proposals.append(q)
         elif r["state"] == "ask":
+            if r.get("rejected") is not None and q.get("settled"):
+                q = dict(q, app_read=f"{_trim(Fraction(q['settled']['slab_in']).limit_denominator(16))}\" slab ({', '.join(q['settled']['sheets'])})")
             need.append(q)
         else:
             answered.append((q, r))
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for q in need:
         groups.setdefault(q["signature"], []).append(q)
-    asks = asks_c + [group_question(project_id, ms) for ms in groups.values()]
+    # ONE confirm question per (proposed height, the heights offered): the same look is never asked twice
+    confirms: Dict[Any, List[Dict[str, Any]]] = {}
+    for q in proposals:
+        confirms.setdefault((round(float(q["settled"]["inches"]), 3), q["signature"]), []).append(q)
+    asks = asks_c + [group_question(project_id, ms) for ms in groups.values()] + [confirm_question(project_id, ms) for ms in confirms.values()]
     return {"asks": asks, "answered": answered, "settled": settled}
 
 
@@ -1882,7 +1927,7 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
     cur = None
     if not q.get("group") and not q.get("conflict"):
         r = resolve(q, answers)
-        cur = r["answer"] if r["state"] in ("picked", "corroborated", "decided") else None
+        cur = r["answer"] if r["state"] in ("picked", "corroborated", "decided", "confirmed") else None
     if cur is None:
         # a saved "Not sure" for this very question (a floor, a group, or a conflict: the same id comes back on a reload)
         a0 = answers.get(q["id"])
@@ -1895,9 +1940,19 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
                 cur = max(ms, key=lambda m: str(m.get("answered_at") or ""))
     n_opt = len(q["options"])
     unread = q.get("unread_structural") or []
-    confirm = n_opt == 1 and not q.get("conflict")
+    confirm = n_opt == 1 and not q.get("conflict") and not q.get("proposal")
     has_struct = any(f.get("structural") for o in q["options"] for f in o.get("facts") or [])
-    if q.get("conflict"):
+    if q.get("proposal"):
+        sl = _trim(Fraction(str(q["proposal_slab_in"])).limit_denominator(16))
+        srcs = q.get("proposal_sheets") or []
+        names = srcs[0] if len(srcs) == 1 else ", ".join(srcs[:-1]) + " and " + srcs[-1] if srcs else "the structural plans"
+        o0 = next((o for o in q["options"] if o.get("role") == "proposal"), q["options"][0])
+        question = f"{q['floor'][:1].upper() + q['floor'][1:]}: {sl}\" slab, read from {names}. Correct?"
+        where = (f"The structural plan prints {sl}\" for the slab above {q['floor']} ({q['floor_to_floor']} floor to floor), which makes the "
+                 f"full-height walls {o0['text']}. Nothing is counted until you confirm it.")
+        finishes = "Until you answer, no wall square feet are shown for " + q["floor"] + "."
+        help_ = "Tap the first height if the sheet says so. Tap another height if it is another thickness. Tap No if it is not right."
+    elif q.get("conflict"):
         pk = q["pick"]
         question = f"The structural plan and your earlier pick do not agree on {_the(q['floor'])}. Which height do you want?"
         where = (f"Used: neither, until you choose. {pk.get('answered_by_name')} picked {pk['picked_text']} on {when(pk.get('answered_at'))}. "
@@ -1950,12 +2005,14 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         scope = q["floor"] if (q.get("group") and len(q.get("floor_keys") or []) > 1) else _the(q["floor"])
         question = (f"The typical framing plan {sh} prints {_trim(Fraction(str(o['slab_in'])))}\"; is it the plan for {scope}? "
                     f"The full-height walls there would be {o['text']}.")
+    if q.get("app_read"):
+        where = f"The app read {q['app_read']}; you said that is not right, so it is not used. " + where
     if q.get("f2f_picture"):
         where = (f"The {q['floor_to_floor']} floor to floor was read from the picture of the section"
                  + (f" ({q['section_sheet']})" if q.get("section_sheet") else "") + ", not its text layer: check it against the drawing. " + where)
 
     def detail(o):
-        lead = {"structural": "Structural plan: ", "pick": "Your earlier pick: "}.get(o.get("role"), "")
+        lead = {"structural": "Structural plan: ", "pick": "Your earlier pick: ", "proposal": "What the app read: "}.get(o.get("role"), "")
         return lead + o["cite"]
     return {
         "kind": "deck_height", "group_id": "deck", "spot_id": q["id"], "id": q["id"],
@@ -1965,10 +2022,12 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         "layers": (" / ".join(sorted({f"{x['layers_side1']} layer(s) on side 1 + {x.get('layers_side2') or 0} on side 2"
                                       for x in t if x.get("layers_side1")})) if layers else ""),
         "options": [{"id": o["id"], "label": o["text"], "detail": detail(o),
-                     "sheets": o["sheets"]} for o in q["options"]],
+                     "sheets": o["sheets"], "proposed": o.get("role") == "proposal"} for o in q["options"]],
         "confirm": confirm,
         "unread": [{"sheet": u["sheet"], "label": f"See the {'structural plan' if u.get('structural', True) else 'sheet'} {u['sheet']}"} for u in unread],
-        "buttons": {"not_sure": "Not sure"},
+        "buttons": {"not_sure": "No, that is not right" if q.get("proposal") else "Not sure"},
+        "proposal": bool(q.get("proposal")),
+        "rev": (int(answers[q["id"]].get("rev") or 1) if q["id"] in answers else 0),
         "same_as": None,
         "answer": "yes" if (cur and cur.get("answer") == PICK) else ("not_sure" if cur else None),
         # the id of the option that IS the applied height (a stored id belongs to the question it was given on)

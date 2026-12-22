@@ -241,6 +241,42 @@
           "option_id": "o1",
           "label": "Same as the 2nd floor (9'-8\")"
         }
+      },
+      {
+        "kind": "deck_height",
+        "group_id": "deck",
+        "spot_id": "dk3",
+        "id": "dk3",
+        "tag": "",
+        "sheet": "S-202.00",
+        "floor": "floors 5 and 6",
+        "proposal": true,
+        "rev": 0,
+        "question": "Floors 5 and 6: 8\" slab, read from S-202.00 and S-203.00. Correct?",
+        "where": "The structural plan prints 8\" for the slab above floors 5 and 6 (10'-4\" floor to floor), which makes the full-height walls 9'-8\". Nothing is counted until you confirm it.",
+        "help": "Tap the first height if the sheet says so. Tap another height if it is another thickness. Tap No if it is not right.",
+        "types": "P1A (2hr fire rated drywall assembly)",
+        "layers": "2 layer(s) on side 1 + 2 on side 2",
+        "options": [
+          {
+            "id": "o1",
+            "label": "9'-8\"",
+            "proposed": true,
+            "detail": "What the app read: 9'-8\" (10'-4\" floor to floor, 8\" slab per S-202.00 and S-203.00)",
+            "sheets": [
+              "S-202.00",
+              "S-203.00"
+            ]
+          }
+        ],
+        "buttons": {
+          "not_sure": "No, that is not right"
+        },
+        "answer": null,
+        "picked_option": null,
+        "provenance": "",
+        "finishes": "Until you answer, no wall square feet are shown for floors 5 and 6.",
+        "same_as": null
       }
     ]
   },

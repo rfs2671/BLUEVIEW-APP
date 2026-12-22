@@ -88696,6 +88696,7 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
 class DeckHeightAnswer(BaseModel):
     choice: str          # "o1".."oN" (an offered height) or "not_sure"
     same_as: Optional[str] = None   # the floor whose answer the "Same as the ..." button repeated (kept with the answer)
+    rev: Optional[int] = None       # the revision of the stored answer the screen showed: a stale one is refused (409)
 
 
 #: what a drawings fingerprint last built the deck-height questions from: {project_id: (fingerprint, built)}. The read
@@ -88890,7 +88891,7 @@ def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[
     one that was built as settled but whose person chose after seeing both heights (`decided`) is listed as answered, so
     it opens and can be changed: eligibility is the RESOLVED state, not the build-time one."""
     for q in inp["built"]["questions"]:
-        if q["id"] == question_id and (q.get("state") != "settled" or dh.resolve(q, inp["answers"])["state"] != "settled"):
+        if q["id"] == question_id and (q.get("state") != "settled" or dh.resolve(q, inp["answers"])["state"] != "propose"):
             return q
     plan = dh.plan_asks(str(pid), inp["built"]["questions"], inp["answers"])
     hit = next((a for a in plan["asks"] if a["id"] == question_id), None)
@@ -88911,11 +88912,16 @@ def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[
 def _deck_rebuild_answered(pid, inp, question_id, ans, dh):
     if ans and ans.get("group"):
         keys = set(ans.get("floor_keys") or [])
-        members = [q for q in inp["built"]["questions"] if dh.floor_key(q) in keys and q.get("state") != "settled"]
+        members = [q for q in inp["built"]["questions"] if dh.floor_key(q) in keys]
         if members:
             g = dh.group_question(str(pid), members)
             if g["id"] == question_id:
                 return g
+            props = [q for q in members if q.get("settled")]
+            if props:
+                c = dh.confirm_question(str(pid), props)
+                if c["id"] == question_id:
+                    return c
     # A conflict question the person has answered: the screen keeps it (Back changes the answer). Rebuild it from the
     # stored answer - the earlier pick is whichever of the heights the answer was offered that gives this id back.
     if ans and not ans.get("group") and ans.get("against_structural_in") is not None:
@@ -89025,10 +89031,14 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
     q = dh.with_kept_option(q, inp["answers"])       # the height a person kept is an option they can confirm again
     if body.choice != dh.NOT_SURE:
         q = dh.carry_acknowledgement(q, inp["answers"])     # a decided floor's re-save keeps what it was decided against
+    stored = await db[dh.COLLECTION].find_one({"_id": question_id, "project_id": pid})
+    cur_rev = int((stored or {}).get("rev") or (1 if stored else 0))
+    if body.rev is not None and int(body.rev) != cur_rev:
+        raise HTTPException(status_code=409, detail="that question was answered by someone else since you opened it")
     try:
         doc = dh.make_answer(pid, await _project_company_id(pid), q, body.choice, user_id=who, name=name,
                              role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
-                             same_as_floor=body.same_as or "")
+                             same_as_floor=body.same_as or "", rev=cur_rev + 1)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     await db[dh.COLLECTION].update_one({"_id": doc["_id"], "project_id": pid}, {"$set": {
@@ -89037,7 +89047,7 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
                     {"project_id": pid, "floor": q["floor"], "answer": doc["answer"],
                      "group": bool(q.get("group")), "against_structural_in": q.get("against_structural_in"),
                      "picked_inches": doc["picked_inches"], "input_hash": q["input_hash"]})
-    return {"id": question_id, "answer": "yes" if doc["answer"] == dh.PICK else "not_sure",
+    return {"id": question_id, "rev": doc["rev"], "answer": "yes" if doc["answer"] == dh.PICK else "not_sure",
             "picked": doc["picked_text"], "provenance": dh.provenance(doc) if doc["answer"] == dh.PICK else ""}
 
 
@@ -89067,9 +89077,9 @@ async def _deck_height_progress(project_id: str) -> Optional[dict]:
         return None
     qs = inp["built"]["questions"]
     states = [dh.resolve(q, inp["answers"])["state"] for q in qs]
-    return {"picked": sum(1 for x in states if x in ("picked", "corroborated", "decided")),
+    return {"picked": sum(1 for x in states if x in ("picked", "corroborated", "decided", "confirmed")),
             "settled": sum(1 for x in states if x == "settled"),
-            "waiting": sum(1 for x in states if x in ("conflict", "ask")),
+            "waiting": sum(1 for x in states if x in ("conflict", "ask", "propose")),
             "floors": len(qs)} if qs else None
 
 

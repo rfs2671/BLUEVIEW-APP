@@ -132,8 +132,8 @@ def test_r1_a_two_floor_list_does_not_settle_the_floor_between():
     b = dh.build_questions("P", levels(iv(1, 2), iv(2, 3), iv(3, 4), iv(4, 5)), dh.slab_facts(recs), TYPES)
     got = {q["floor"]: dh.resolve(q, {}) for q in b["questions"]}
     # S-202 frames the 2nd and 4th floors' slabs only: the walls under them (the 1st and 3rd floors) are settled, the others are not
-    assert got["1st floor"]["state"] == "settled" and got["3rd floor"]["state"] == "settled"
-    assert all(got[k]["state"] != "settled" for k in ("2nd floor", "4th floor") if k in got)
+    assert got["1st floor"]["state"] == "propose" and got["3rd floor"]["state"] == "propose"
+    assert all(got[k]["state"] not in ("settled", "propose") for k in ("2nd floor", "4th floor") if k in got)
     assert "2nd floor" not in got or got["2nd floor"]["answer"] is None
 
 
@@ -145,7 +145,8 @@ def test_r2_the_bulkhead_slab_is_not_the_roofs():
     b = dh.build_questions("P", lv, facts, TYPES)
     got = {q["floor"]: dh.resolve(q, {}) for q in b["questions"]}
     seventh = got["7th floor"]
-    assert seventh["state"] == "settled" and seventh["answer"]["picked_inches"] == 124 - 10
+    assert seventh["state"] == "propose" and seventh["answer"] is None
+    assert [q for q in b["questions"] if q["floor"] == "7th floor"][0]["settled"]["inches"] == 124 - 10
     assert not [f for f in pdis.slab_findings(lv, facts, b["questions"], {}) if "two structural sheets" in f["sentence"]]
 
 
@@ -283,7 +284,7 @@ def test_r4_with_no_full_height_type_no_line_says_used():
     # with a type, the same drawings DO settle the floor, and the line says so
     built = dh.build_questions("P", lv, facts, TYPES)
     out = pdis.slab_findings(lv, facts, built["questions"], {})
-    assert out[0]["sentence"].startswith("Used")
+    assert out[0]["sentence"].startswith("Not used yet")        # a proposal is not used until a person confirms it
 
 
 def test_a_big_legend_page_is_not_refused_for_its_unrelated_lines():

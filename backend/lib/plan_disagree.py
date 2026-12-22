@@ -810,7 +810,8 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                     own = ap if (ap and not used) else None
                     state = "used" if used else ("own:" + str(ap["picked_text"]) if own else ("conflict" if r["state"] == "conflict" else "asked"))
                 else:
-                    state = "used" if used else "asked"
+                    used = False          # no answers given: a proposal is not "used" until a person confirms it (Roy, 2026-12-22)
+                    state = "asked"
                 k = ("arch", kind, x["slab_in"], tuple(a["slab_in"] for a in diff), state)
                 g = groups.setdefault(k, {"tokens": [], "x": x, "diff": diff, "agree": [], "kind": kind, "used": used,
                                           "state": state, "own": own})

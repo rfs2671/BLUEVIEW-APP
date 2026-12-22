@@ -55,7 +55,7 @@ def _pick_doc(q, inches, name="Roy", against=None, at=datetime(2026, 12, 20, tzi
             "answered_at": at, "input_hash": "from-an-older-reading", "against_structural_in": against}
 
 
-def test_the_structural_plan_settles_the_slab_and_nobody_is_asked():
+def test_the_structural_plan_PROPOSES_the_slab_and_a_person_confirms_it():
     qs = _qs()
     second = qs["2nd floor"]                                   # the slab above it is the 3rd floor's: S-202.00
     assert second["state"] == "settled" and second["settled"]["text"] == "9'-8\"" and second["settled"]["slab_in"] == 8.0
@@ -63,9 +63,11 @@ def test_the_structural_plan_settles_the_slab_and_nobody_is_asked():
     assert "worked out from the drawings" in prov and "10'-4\" floor to floor (A-302.00)" in prov and "S-202.00" in prov
     assert "architect prints 8.5\" (A-401.00)" in prov and "structural figure is used" in prov
     plan = dh.plan_asks("p", list(qs.values()), {})
-    assert [q["floor"] for q, _r in plan["settled"]] == ["2nd floor"]
-    assert all("2nd floor" not in a["floor"] for a in plan["asks"])             # not asked
-    assert dh.applied(second, {})["picked_inches"] == 116.0
+    assert plan["settled"] == []                                                # nothing settles silently (Roy, 2026-12-22)
+    conf = [a for a in plan["asks"] if a.get("proposal")]
+    assert [a["floor"] for a in conf] == ["the 2nd floor"] and dh.applied(second, {}) is None
+    y = dh.make_answer("p", "c", conf[0], "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 22, tzinfo=timezone.utc))
+    assert dh.applied(second, {y["_id"]: y})["picked_inches"] == 116.0 and dh.resolve(second, {y["_id"]: y})["state"] == "confirmed"
 
 
 def test_a_structural_note_read_from_a_picture_never_settles_by_itself():
@@ -114,8 +116,8 @@ def test_two_structural_sheets_that_differ_settle_nothing():
 def test_floors_with_no_structural_figure_are_asked_ONCE_for_all_that_offer_the_same_heights():
     qs = _qs()
     plan = dh.plan_asks("p", list(qs.values()), {})
-    assert len(plan["asks"]) == 1                      # 1st floor and 7th floor offer the same heights: one question
-    g = plan["asks"][0]
+    assert len([a for a in plan["asks"] if not a.get("proposal")]) == 1     # 1st floor and 7th floor offer the same heights: one question
+    g = next(a for a in plan["asks"] if not a.get("proposal"))
     assert g["group"] and g["floor_keys"] == ["FLOOR_1", "FLOOR_7"] and g["floor"] == "floors 1 and 7"
     pq = dh.person_question(g, {}, 1, 1)
     # ONE height is all the drawings give for them: a confirmation, not a pick (on the production path, through plan_asks)
@@ -125,14 +127,14 @@ def test_floors_with_no_structural_figure_are_asked_ONCE_for_all_that_offer_the_
     assert a["floor_keys"] == ["FLOOR_1", "FLOOR_7"] and a["group"]
     ans = {a["_id"]: a}
     assert dh.applied(qs["1st floor"], ans)["picked_inches"] == 115.5 and dh.applied(qs["7th floor"], ans)["picked_inches"] == 115.5
-    assert dh.plan_asks("p", list(qs.values()), ans)["asks"] == []              # one answer covered both
+    assert [a["floor"] for a in dh.plan_asks("p", list(qs.values()), ans)["asks"]] == ["the 2nd floor"]   # one answer covered both; the proposal remains
 
 
 def test_a_stored_pick_equal_to_the_structural_result_is_kept_and_the_structural_result_used():
     second = _qs()["2nd floor"]
     a = _pick_doc(second, 116.0)
     r = dh.resolve(second, {a["_id"]: a})
-    assert r["state"] == "settled" and r["pick"] is a and a["picked_inches"] == 116.0
+    assert r["state"] == "confirmed" and r["pick"] is a and a["picked_inches"] == 116.0
     assert "the 9'-8\" that Roy picked on Dec 20, 2026 is the same, and stays on record" in r["answer"]["provenance"]
 
 
@@ -152,7 +154,7 @@ def test_a_stored_pick_that_differs_is_never_overridden_silently_both_are_shown_
     # choosing the structural height settles it; choosing the earlier pick AFTER seeing both is kept, not asked again
     now = datetime(2026, 12, 21, tzinfo=timezone.utc)
     s_ = dh.make_answer("p", "c", c, "o1", user_id="u", name="Ann", role="pm", now=now)
-    assert dh.resolve(second, {**ans, s_["_id"]: s_})["state"] == "settled"
+    assert dh.resolve(second, {**ans, s_["_id"]: s_})["state"] == "confirmed"
     k_ = dh.make_answer("p", "c", c, "o2", user_id="u", name="Ann", role="pm", now=now)
     r = dh.resolve(second, {**ans, k_["_id"]: k_})
     assert r["state"] == "decided" and r["answer"]["picked_inches"] == 115.5 and "after being shown the structural plan" in r["answer"]["provenance"]
@@ -208,15 +210,19 @@ def test_square_feet_for_a_settled_floor_carry_the_arithmetic_and_both_sheets():
     types = dh.full_height_types(LEGEND)
     w = {"item": "Wall type P1A", "wall_type": "P1A", "level": "SECOND FLOOR PLAN", "track": "t", "sheet": "A-102",
          "gross_lf": 100.0, "net_lf": 90.0}
-    got = {g["basis"]: g for g in dh.wall_square_feet([w], qs, {}, types)}          # no answer needed: the structural plan settled it
+    assert dh.wall_square_feet([w], qs, {}, types) == []                            # a proposal is not counted until a person confirms it
+    conf = dh.plan_asks("p", qs, {})["asks"]
+    y = dh.make_answer("p", "c", next(a for a in conf if a.get("proposal")), "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 22, tzinfo=timezone.utc))
+    ys = {y["_id"]: y}
+    got = {g["basis"]: g for g in dh.wall_square_feet([w], qs, ys, types)}
     h = 9 + 8 / 12
     assert got["Framing wall area (full height)"]["qty"] == round(100 * h, 2)
     board = got["Sheetrock board (full height, as the assembly prints it)"]
     assert board["qty"] == round(90 * h * 4, 2) and "= 3,480.00 SF" in board["arithmetic"]
     note = got["Framing wall area (full height)"]["note"]
     assert "A-302.00" in note and "S-202.00" in note and "worked out from the drawings" in note and "picked by" not in note
-    assert dh.wall_square_feet([dict(w, level="FIRST FLOOR PLAN")], qs, {}, types) == []     # asked, never answered
-    unmeasured = dh.wall_square_feet([dict(w, gross_lf=None, net_lf=None)], qs, {}, types)
+    assert dh.wall_square_feet([dict(w, level="FIRST FLOOR PLAN")], qs, ys, types) == []     # asked, never answered
+    unmeasured = dh.wall_square_feet([dict(w, gross_lf=None, net_lf=None)], qs, ys, types)
     assert all(g["qty"] is None and g["state"] == dh.WAITING for g in unmeasured)
     # a floor in conflict makes no square feet at all
     a = _pick_doc(qs[1], 115.5)
@@ -237,9 +243,15 @@ def test_square_feet_after_a_pick_still_say_who_picked():
 def test_takeoff_lines_carry_the_settled_height_and_everything_else_stays_refused():
     qs = list(_qs().values())
     types = dh.full_height_types(LEGEND)
-    deck = {"questions": qs, "answers": {}, "types": types}
+    deck0 = {"questions": qs, "answers": {}, "types": types}
     a = {"gross": 100.0, "net": 90.0, "n": 1, "file": "AR.pdf", "page": 3}
     k = ("the filed set", "filed", "A-102", "SECOND FLOOR PLAN", "P1A")
+    lines, refused = [], []
+    T._square_feet({k: a}, lines, refused, None, (), {}, deck0)
+    assert not lines and len(refused) == 2                                   # a proposal is never counted
+    y = dh.make_answer("p", "c", next(q_ for q_ in dh.plan_asks("p", qs, {})["asks"] if q_.get("proposal")), "o1", user_id="u", name="Ann", role="pm",
+                       now=datetime(2026, 12, 22, tzinfo=timezone.utc))
+    deck = {"questions": qs, "answers": {y["_id"]: y}, "types": types}
     lines, refused = [], []
     T._square_feet({k: a}, lines, refused, None, (), {}, deck)
     assert sorted(l.basis for l in lines) == ["Framing wall area (full height)",
@@ -283,7 +295,7 @@ def test_the_slab_contradiction_is_one_item_per_difference_not_one_per_floor():
     items = D.slab_findings(lv, facts)
     assert len(items) == 2                                   # floors 3 and 4 together; the roof apart
     fl, roof = items
-    assert fl["kind"] == D.KIND_SLAB and fl["sentence"].startswith('Used: 8" slab on floors 3 and 4, from the structural plans (S-202.00 and S-203.00).')
+    assert fl["kind"] == D.KIND_SLAB and fl["sentence"].startswith('Not used yet: the structural plans say 8" on floors 3 and 4 (S-202.00 and S-203.00)')
     assert 'Disagrees: the architect\'s floor assembly says 8.5" (A-401.00).' in fl["sentence"]
     assert fl["sentence"].endswith("Ask the architect or engineer to correct one.") and len(fl["sentence"].split(". ")) <= 4
     assert 'A fact to check: the architect\'s 4 hour fire-rated floor assembly (UL design D502) is described with the 8.5" slab.' in fl["more"]
@@ -334,18 +346,15 @@ def test_the_picture_read_roof_note_and_the_architects_detail_agree_so_the_7th_f
     q = _seventh([A501_ROOF, A501_SL4])
     assert q["state"] == "settled" and q["settled"]["text"] == "9'-6\"" and q["settled"]["second_source"] == ["A-501.00"]
     assert "the architect's detail (A-501.00) prints the same 10\"" in q["settled"]["provenance"]
-    assert dh.plan_asks("p", [q], {})["asks"] == []
+    assert [a["proposal"] for a in dh.plan_asks("p", [q], {})["asks"]] == [True]        # still confirmed by a person
 
 
-def test_the_earlier_pick_stays_on_record_and_the_note_says_which_height_is_used():
+def test_a_different_earlier_pick_is_never_overridden_even_when_two_sheets_agree():
     q = _seventh([A501_ROOF, A501_SL4])
     a = _pick_doc(q, 115.5)                                     # 9'-7 1/2"
     before = dict(a)
     r = dh.resolve(q, {a["_id"]: a})
-    assert r["state"] == "settled" and r["answer"]["picked_inches"] == 114.0 and r["pick"] is a and a == before
-    assert ("Your earlier answer was 9'-7 1/2\". The structural plan and the architect's detail both say 10\", "
-            "so 9'-6\" is used") in r["answer"]["provenance"]
-    assert dh.plan_asks("p", [q], {a["_id"]: a})["asks"] == []
+    assert r["state"] == "conflict" and r["answer"] is None and r["pick"] is a and a == before     # a person's answer is never silently replaced
 
 
 def test_a_picture_read_figure_with_no_second_source_and_a_different_pick_still_asks():
@@ -834,7 +843,7 @@ def test_a_base_plane_set_lists_its_first_floor_disagreement():
     first = next(q for q in built["questions"] if q["level_token"] == "FLOOR_1")
     assert first["state"] == "settled"
     items = D.slab_findings(BASE_LEVELS, facts, built["questions"], {})
-    assert len(items) == 1 and items[0]["sentence"].startswith("Used:") and "floor 2" in items[0]["sentence"], [i["sentence"][:80] for i in items]
+    assert len(items) == 1 and items[0]["sentence"].startswith("Not used yet:") and "floor 2" in items[0]["sentence"], [i["sentence"][:80] for i in items]
 
 
 # ── Codex 22: a source never affects a floor it does not cover ──

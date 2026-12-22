@@ -978,7 +978,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if (route === '/projects/p1/plan-questions') {
           await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a D36 door?'), null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Question 1 of 5', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
+          for (const w of ['Question 1 of 6', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
             if (!t.includes(w)) errors.push(`quick questions did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`quick questions show jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
@@ -1007,6 +1007,28 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-answered-${theme}.png`), fullPage: true });
           }
+          // ROY'S RULING (2026-12-22): a slab thickness is always confirmed. The app's reading is a PROPOSAL question with the
+          // pictures of the notes it read, a Yes button naming the height, and a No: "Not sure" through the floors to reach it.
+          for (let i = 0; i < 6; i += 1) {
+            const now = await page.evaluate(() => document.body.innerText || '');
+            if (now.includes('Correct?')) break;
+            await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(500);
+          }
+          const pt = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['Floors 5 and 6: 8" slab, read from S-202.00 and S-203.00. Correct?', "Yes, 9'-8\"", 'No, that is not right', 'See it on sheet S-202.00',
+            'See it on sheet S-203.00', 'Nothing is counted until you confirm it']) {
+            if (!pt.includes(w)) errors.push(`confirm question did not show: ${w}`);
+          }
+          if (PLAN_TOOLS_NEVER.test(pt)) errors.push(`confirm question shows jargon: ${(pt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-confirm-${theme}.png`), fullPage: true });
+            await page.getByText('See it on sheet S-203.00', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(700);
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-confirm-picture-${theme}.png`), fullPage: true });
+          }
+          await page.getByText("Yes, 9'-8\"", { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(600);
           // the wall questions come last (biggest first): "Not sure" through what is left to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');

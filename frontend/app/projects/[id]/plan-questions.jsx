@@ -245,12 +245,20 @@ export default function PlanQuestionsScreen() {
     setNoteFor('');
     try {
       const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
-        : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
+        : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.proposal ? (q.rev || 0) : null)
           : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
+      if (isDeckQuestion(q) && q.proposal && value !== 'yes') {
+        // A No to the app's reading: those floors are now ASKED (with what the app read shown), so the list is read again.
+        startedFor.current = '';
+        await load();
+        setIndex(0);
+        setSaved({ text: 'Saved. You will be asked for the height.', n: Date.now() });
+        return;
+      }
       const picked = choice;
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
-      if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
+      if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, rev: (res && res.rev) || x.rev, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
       setSaved({ text: isDeckQuestion(q) ? 'Saved.' : `Saved: ${WORD[value] || ''}.`, n: Date.now() });
       if (isWallQuestion(q) && value === 'no') {
@@ -511,7 +519,7 @@ export default function PlanQuestionsScreen() {
                     onPress={() => answer(sameAs.option_id, sameAs.floor)} />) : null}
       {q.options.map((o, oi) => (
         <View key={o.id} style={styles.optionBox}>
-          <PlanButton big variant={q.picked_option === o.id ? 'primary' : 'primary'} title={o.label} busy={saving}
+          <PlanButton big variant={q.picked_option === o.id ? 'primary' : 'primary'} title={q.proposal && o.proposed ? `Yes, ${o.label}` : o.label} busy={saving}
                       onPress={() => answer(o.id)} />
           <Text style={[styles.small, sub]}>{o.detail}</Text>
           {(o.sheets && o.sheets.length ? o.sheets : ['']).map((sh, k) => (

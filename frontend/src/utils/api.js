@@ -2187,9 +2187,12 @@ export const planToolsAPI = {
     return response.data;
   },
   // choice: an option id ('o1'...) or 'not_sure'
-  deckAnswer: async (projectId, id, choice, sameAs = null) => {
+  // rev: the revision of the stored answer the screen showed (0 = none yet); a stale one is refused (409)
+  deckAnswer: async (projectId, id, choice, sameAs = null, rev = null) => {
+    const body = sameAs ? { choice, same_as: sameAs } : { choice };
+    if (rev !== null && rev !== undefined) body.rev = rev;
     const response = await apiClient.post(
-      `/api/projects/${projectId}/deck-height-questions/${id}/answer`, sameAs ? { choice, same_as: sameAs } : { choice });
+      `/api/projects/${projectId}/deck-height-questions/${id}/answer`, body);
     return response.data;
   },
   // DO THE BLUE LINES COVER EVERY WALL? (backend lib/plan_wall_confirm.py): one question per apartment per drawing, and one
