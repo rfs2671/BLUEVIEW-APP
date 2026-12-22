@@ -250,7 +250,16 @@ def _kind_of_sheet(title: str) -> str:
     return "floor" if "FRAMING" in t else ""
 
 
-def _inch(text: str) -> Fraction:
+def _inch(text: Any) -> Optional[Fraction]:
+    """ONE safe reader of a printed figure, used at every call site: the inches, or None when it is not a figure (a zero denominator,
+    unreadable text). It never raises."""
+    try:
+        return _inch_raw(text)
+    except (ZeroDivisionError, ValueError, TypeError, OverflowError):
+        return None
+
+
+def _inch_raw(text: str) -> Fraction:
     """A printed thickness as inches: 8, 8.5, 8 1/2, 8-1/2, 8½, 1/2, and feet-inches as one figure (1'-2" = 14, 0'-8" = 8).
     Sixteenths at the finest, as the drawings print."""
     t = re.sub(r"\s+", " ", str(text)).strip()
@@ -314,8 +323,10 @@ def _note_reading(text: str, end: int, inches: Fraction):
     m = _NOTE_TOTAL.match(tail)
     if m and (m.group("top") or m.group("tot")):
         deck = _inch(m.group("deck"))
+        top = _inch(m.group("top")) if m.group("top") else Fraction(0)
+        if deck is None or top is None:
+            return ("ask", None)
         if m.group("top"):
-            top = _inch(m.group("top"))
             ok = abs((top + deck) - inches) <= Fraction(1, 16)
         else:                                        # "X" TOTAL ON D" DECK": the total is printed, the deck is printed
             top = inches - deck
@@ -342,16 +353,15 @@ def read_notes(q: str) -> List[Dict[str, Any]]:
         if not m:
             # a bare legend label has nothing numeric in its value slot; anything numeric after the head that the template does not
             # read ("AT 8TH FLOOR: 10"", "10 IN.", "(TYP.): 10"", "VARIES") makes the WHOLE record ask
-            if re.search(r"[\d\u00bc\u00bd\u00be]", clause[len(_NOTE_HEAD.match(clause).group(0)):][:45]):
+            if re.search(r"[\d\u00bc\u00bd\u00be]", q[a + len(_NOTE_HEAD.match(clause).group(0)):]):
                 out.append({"at": None, "uon": False, "inches": None, "match": None, "comp": ("ask", "note"),
                             "reason": "a slab thickness note the template does not read"})
             continue
         if not out and not _NOTE_PREFIX.fullmatch(q[:a]):
             out.append({"at": None, "uon": False, "inches": None, "match": None, "comp": ("ask", ask)})
             continue
-        try:
-            inches = _inch(m.group("n"))
-        except (ZeroDivisionError, ValueError):
+        inches = _inch(m.group("n"))
+        if inches is None:
             out.append({"at": None, "uon": False, "inches": None, "match": None, "comp": ("ask", "note"),
                         "reason": "a fraction with a zero denominator is not a figure"})
             continue
@@ -375,6 +385,8 @@ def _deck_reading(text: str, end: int, inches: Fraction):
     m = _PAREN_RX.match(tail)
     if m:
         top, deck = _inch(m.group("top")), _inch(m.group("deck"))
+        if top is None or deck is None:
+            return ("ask", None)
         return ("sum", {"topping": float(top), "deck": float(deck)}) if abs((top + deck) - inches) <= Fraction(1, 16) else ("ask", None)
     tail = _OTHER_SCOPE.sub(" ", tail)
     clause = tail
@@ -431,29 +443,7 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return slab_facts_ex(records)[0]
 
 
-def slab_facts_safe(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[str]] = None, titles: Optional[Iterable[Dict[str, Any]]] = None):
-    """slab_facts_ex that can never fail a build: if the batch raises, each record is read alone and a record that still raises is
-    listed (why "note") and the rest go on."""
-    rows = [r for r in records if r.get("quote")]
-    tl = list(titles) if titles is not None else None
-    try:
-        return slab_facts_ex(rows, storeys=storeys, titles=tl)
-    except Exception:
-        facts: List[Dict[str, Any]] = []
-        lost_: List[Dict[str, Any]] = []
-        for r in rows:
-            try:
-                f, u = slab_facts_ex([r], storeys=storeys, titles=tl if tl is not None else rows)
-                facts += f
-                lost_ += u
-            except Exception:
-                lost_.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "why": "note", "structural": is_structural_sheet(r),
-                              "quote": _q(r)[:400], "inches": None, "reason": "this line could not be read", "page_id": r.get("page_id"),
-                              "page_number": r.get("page_number"), "file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "region": None})
-        return facts, lost_
-
-
-def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[str]] = None,
+def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[str]] = None,
                   titles: Optional[Iterable[Dict[str, Any]]] = None):
     """Every thickness the set prints for a floor's slab, as {inches, kind: floor|roof|bulkhead, what: slab, sheet,
     tier, tag, slab_tokens, quote}. A floor structure that is not a slab (C-joists) is never an option. Three printed forms, each read where it is printed and nowhere else:
@@ -599,6 +589,9 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
             s_ = _SLAB_IN.search(ds.group(1)) or _SLAB_TOTAL.search(ds.group(1))
             if s_:
                 v_ = _inch(s_.group(1))
+                if v_ is None:
+                    lost(r, "note", None, reason="a fraction with a zero denominator is not a figure")
+                    continue
                 comp = ("total", None) if re.search(r"TOTAL", s_.group(0), re.I) else _deck_reading(ds.group(1), s_.end(), v_)
                 if comp and comp[0] == "ask":
                     lost(r, "deck", v_)
@@ -626,6 +619,8 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
         if _NOTE.search(q) or (_FLOOR_TYPE.search(q) and _DESC.search(q)):
             continue
         t = _inch(_DETAIL_SLAB.search(q).group(1))
+        if t is None:
+            continue
         if re.search(r"BELOW\s+GRADE|ON[\s-]*GRADE|CELLAR|EXISTING", q, re.I):
             continue
         # a detail's callout is placed ONLY by the SL tag drawn beside it, and only where that tag's assembly is one
@@ -676,6 +671,38 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
     return out, unscoped
 
 
+
+def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[str]] = None, titles: Optional[Iterable[Dict[str, Any]]] = None):
+    """The slab facts of a set of records and the records whose figure could not be placed: (facts, unscoped). NEVER raises. If the
+    reading fails for ANY reason, no fact is settled from a partial, cross-record view: every record that prints a slab or height is
+    listed (why "note"), so the floors it touches are asked."""
+    rows = list(records or [])
+    tl = list(titles) if titles is not None else None
+    try:
+        return _slab_facts_impl(rows, storeys=storeys, titles=tl)
+    except Exception:                                           # noqa: BLE001 - total by contract
+        rx = re.compile(retrieval_regex(), re.I)
+        lost_: List[Dict[str, Any]] = []
+        seen = set()
+        for r in rows:
+            try:
+                q = _q(r)
+                if not q or not rx.search(q):
+                    continue
+                key = (r.get("sheet_number"), r.get("page_id"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                lost_.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "why": "note", "structural": is_structural_sheet(r),
+                              "quote": q[:400], "inches": None, "reason": "this record could not be read", "page_id": r.get("page_id"),
+                              "page_number": r.get("page_number"), "file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "region": None})
+            except Exception:                                   # noqa: BLE001
+                continue
+        return [], lost_
+
+
+slab_facts_safe = slab_facts_ex                                # the name the server used: one function, never two meanings
+
 def _structural_scope(facts: List[Dict[str, Any]], rows: Sequence[Dict[str, Any]]) -> None:
     """What a structural plan's general note does and does not cover (in place). On one plan, a note that says U.O.N.
     ("unless otherwise noted") is THE general figure; a thickness note without it, or a '10" THK. SLAB' callout, that
@@ -703,7 +730,7 @@ def _structural_scope(facts: List[Dict[str, Any]], rows: Sequence[Dict[str, Any]
                 continue
             for m in _LOCAL.finditer(q):
                 t = _inch(m.group(1))
-                if t < MIN_SLAB_INCHES:
+                if t is None or t < MIN_SLAB_INCHES:
                     continue
                 for g in fs:
                     if g["inches"] != t and not any(o["quote"] == q[:400] for o in g["others"]):
@@ -766,6 +793,27 @@ def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str,
     return out
 
 
+def unread_structural_safe(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]] = (),
+                           unscoped: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
+    """unread_structural that never raises: on a failure every structural plan sheet is listed as unread, with the reason."""
+    pages = list(pages or [])
+    try:
+        return unread_structural(pages, facts, rows, unscoped=unscoped)
+    except Exception:                                           # noqa: BLE001 - total by contract
+        out: List[Dict[str, Any]] = []
+        for p in pages:
+            try:
+                if not is_structural_sheet(p):
+                    continue
+                pid = p.get("page_id") if p.get("page_id") is not None else p.get("_id")
+                out.append({"sheet": str(p.get("sheet_number") or ""), "title": p.get("sheet_title"), "tokens": ["*"], "why": "unread",
+                            "page_id": str(pid), "file_id": p.get("file_id"), "file_hash": p.get("file_hash"), "page_number": p.get("page_number"),
+                            "region": None, "structural": True, "reason": "this sheet could not be read"})
+            except Exception:                                   # noqa: BLE001
+                continue
+        return out
+
+
 # ── the structural top-of-slab elevations ───────────────────────────────────
 
 _NUM_ORD = r"(?:\d{1,2}(?:ST|ND|RD|TH)|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH)"
@@ -811,7 +859,10 @@ def structural_elevations(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]
         q = _q(r)
         for m in _ELEV.finditer(q):
             key = level_key(m.group("name"))
-            inches = Fraction(int(m.group("ft")) * 12) + _inch(m.group("in"))
+            in_ = _inch(m.group("in"))
+            if in_ is None:
+                continue
+            inches = Fraction(int(m.group("ft")) * 12) + in_
             kind = re.sub(r"[^A-Z]", "", (m.group("kind") or "").upper())[:4]       # STEEL / SLAB / DECK / CONC ...: never mixed
             if kind in ("PARA", "WALL", "BEAM", "FOOT"):
                 continue                                    # a parapet, wall, beam or footing top is not a level's top

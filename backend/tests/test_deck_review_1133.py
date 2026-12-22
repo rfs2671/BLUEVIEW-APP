@@ -69,9 +69,15 @@ def _scope_titles():
         for w in AFTER_WORDS:
             if style == "bare" and struct == [("n", 3)]:
                 continue            # "3 FLOOR": a lone bare number before a floor word may be a count: unparsed, asked (pinned below)
-            yield f"{chain} {w}{tail[0]} FRAMING PLAN", want
+            # the minimal grammar: a bare-number list or range has no witness, and "3RD LEVEL" is deleted (LEVEL n may be FLOOR n-1)
+            yield f"{chain} {w}{tail[0]} FRAMING PLAN", ([] if (style == "bare" or w.startswith("LEVEL")) else want)
         for w in BEFORE_WORDS:
-            yield f"{w} {chain}{tail[0]} FRAMING PLAN", want
+            if style == "bare":
+                one = struct == [("n", 3)] and not tail[0]
+                got = ["FLOOR_3"] if one else []              # FLOOR n / LEVEL n: one plain number as the title's one level
+            else:
+                got = [] if w == "LEVEL" else want            # LEVEL before a suffixed ordinal is deleted
+            yield f"{w} {chain}{tail[0]} FRAMING PLAN", got
 
 
 def test_title_scope_property_every_separator_ordinal_and_floor_word():
@@ -91,7 +97,7 @@ def test_title_scope_property_every_separator_ordinal_and_floor_word():
     ("2ND & 4TH FLOOR FRAMING PLAN", ["FLOOR_2", "FLOOR_4"]),
     ("5TH, 6TH & 7TH FLOOR FRAMING PLAN", ["FLOOR_5", "FLOOR_6", "FLOOR_7"]),
     ("3RD-7TH & ROOF FRAMING PLAN", ["FLOOR_3", "FLOOR_4", "FLOOR_5", "FLOOR_6", "FLOOR_7", "ROOF"]),
-    ("FLOORS 3-7 FRAMING PLAN", ["FLOOR_3", "FLOOR_4", "FLOOR_5", "FLOOR_6", "FLOOR_7"]),
+    ("FLOORS 3-7 FRAMING PLAN", []),                    # a range of bare numbers has no witness: unparsed
     ("2ND FLOOR & 4TH FLOOR FRAMING PLAN", ["FLOOR_2", "FLOOR_4"]),
     ("LEVEL 3 FRAMING PLAN", ["FLOOR_3"]),
     ("3RD-7TH FRAMING PLAN", ["FLOOR_3", "FLOOR_4", "FLOOR_5", "FLOOR_6", "FLOOR_7"]),

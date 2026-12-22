@@ -37,13 +37,20 @@ def _fl(*ns):
 # ── B: the deck path scopes a title with the shared parser, for structural sheets and architect notes ───────────────
 
 TITLE_CASES = [
-    ("S-1 - 6TH FLOOR FRAMING PLAN", _fl(6)),
-    ("STRUCTURAL ROOF FRAMING PLAN", ["ROOF"]), ("TYPICAL ROOF FRAMING PLAN", ["ROOF"]), ("PARTIAL ROOF FRAMING PLAN", ["ROOF"]),
-    ("FRAMING PLAN AT ROOF", ["ROOF"]), ("2ND/3RD FLOOR FRAMING PLAN", _fl(2, 3)), ("CELLAR/1ST FLOOR FRAMING PLAN", _fl(1)),
-    ("2ND FLR./3RD FLR. FRAMING PLAN", _fl(2, 3)), ("2ND FLOOR THRU 6TH FLOOR FRAMING PLAN", _fl(2, 3, 4, 5, 6)),
-    ("2ND FL.-6TH FL. FRAMING PLAN", _fl(2, 3, 4, 5, 6)), ("3RD FLOOR (4TH-6TH SIMILAR) FRAMING PLAN", _fl(3, 4, 5, 6)),
-    ("2ND FLOOR (4TH SIM.) FRAMING PLAN", _fl(2, 4)),
+    ("STRUCTURAL ROOF FRAMING PLAN", ["ROOF"]), ("PARTIAL ROOF FRAMING PLAN", ["ROOF"]), ("2ND/3RD FLOOR FRAMING PLAN", _fl(2, 3)),
+    ("2ND FLOOR THRU 6TH FLOOR FRAMING PLAN", _fl(2, 3, 4, 5, 6)),
 ]
+#: forms with no witness in the corpus are deleted from the title parser: the note is listed as unscoped, never settled
+DELETED_TITLE_CASES = [
+    "S-1 - 6TH FLOOR FRAMING PLAN", "TYPICAL ROOF FRAMING PLAN", "FRAMING PLAN AT ROOF", "CELLAR/1ST FLOOR FRAMING PLAN",
+    "2ND FLR./3RD FLR. FRAMING PLAN", "2ND FL.-6TH FL. FRAMING PLAN", "3RD FLOOR (4TH-6TH SIMILAR) FRAMING PLAN", "2ND FLOOR (4TH SIM.) FRAMING PLAN",
+]
+
+
+@pytest.mark.parametrize("title", DELETED_TITLE_CASES)
+def test_b1_a_note_on_a_deleted_title_form_settles_nothing(title):
+    assert dh.slab_facts([note("S-106", title, NOTE8, "p6")]) == []
+    assert dh.slab_facts([note("A-106", title, NOTE8, "p6", disc="AR")]) == []
 
 
 @pytest.mark.parametrize("title,want", TITLE_CASES)
@@ -68,7 +75,7 @@ def test_b1_a_noun_prefix_is_not_vocabulary_so_the_note_is_listed_never_scoped(t
 
 
 def test_b1_a_transfer_slab_under_a_building_prefix_settles_no_other_floor():
-    recs = [note("S-106", "S-1 - 6TH FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 12"', "p6"),
+    recs = [note("S-106", "6TH FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 12"', "p6"),
             note("A-501", "ASSEMBLIES", 'FLOOR TYPE: TYPICAL FLOOR | DESCRIPTION: 8" CONCRETE SLAB', "pa", disc="AR", rt="schedule")]
     lv = levels(*[iv(n, n + 1) for n in range(1, 7)])
     qs = {q["floor"]: q for q in dh.build_questions("P", lv, dh.slab_facts(recs), TYPES)["questions"]}

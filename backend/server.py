@@ -74367,12 +74367,13 @@ def _with_scoped(extra: List[dict], out: List[dict], asked: str, interp: dict) -
 LEVEL_EVIDENCE_MAX = 5000
 
 
-async def _level_rows(scope: Dict[str, Any]) -> Optional[List[dict]]:
+async def _section_mark_rows(scope: Dict[str, Any]) -> Optional[List[dict]]:
     """THE ONE fetch of the rows a section's level marks are read from (shared by `_level_evidence` and `_deck_levels_are_proof`, so
     the marks the floor-to-floor is derived from and the marks the proof checks can never be two different row sets): every row of
     `scope` that prints a mark in either form, plus the piece BEFORE each bare height (a section's label is two pieces of text),
-    fetched whatever its source. Sorted by (page, ordinal, source, quote): the answer never depends on storage order. None when the
-    cap was reached."""
+    fetched whatever its source. The rows are sorted by (page, ordinal, source, quote) BEFORE anything is sliced, so the answer never
+    depends on storage order. A page's name pieces depend on that page's own rows only, never on another page's. None when a cap is
+    reached: "too many rows, not read", never a silent truncation."""
     rows = await db[PLAN_RECORDS].find(
         {**scope, "$or": [{"quote": {"$regex": plan_floor_to_floor.LEVEL_MARK_QUERY}},
                           {"quote": {"$regex": plan_floor_to_floor.LEVEL_FORM_QUERY}}]},
@@ -74380,14 +74381,23 @@ async def _level_rows(scope: Dict[str, Any]) -> Optional[List[dict]]:
     if len(rows) >= LEVEL_EVIDENCE_MAX:
         return None
     ident = lambda r: (str(r.get("page_id")), r.get("ordinal"), r.get("source"), r.get("quote"))  # noqa: E731
-    lone = [r for r in rows if plan_floor_to_floor.is_bare_height(r.get("quote") or "") and r.get("ordinal") is not None][:400]
-    if lone:
-        have = {ident(r) for r in rows}
-        want = [{"page_id": r.get("page_id"), "ordinal": r["ordinal"] - 1} for r in lone]
-        extra = await db[PLAN_RECORDS].find({"project_id": scope.get("project_id"), "$or": want}, {"_id": 0, "embedding": 0}).to_list(len(want) * 6 + 1)
-        rows += [r for r in extra if ident(r) not in have]
-    return sorted(rows, key=lambda r: (str(r.get("page_id")), r.get("ordinal") if r.get("ordinal") is not None else -1,
-                                       str(r.get("source") or ""), str(r.get("quote") or "")))
+    order = lambda r: (str(r.get("page_id")), r.get("ordinal") if r.get("ordinal") is not None else -1,  # noqa: E731
+                       str(r.get("source") or ""), str(r.get("quote") or ""))
+    rows = sorted(rows, key=order)
+    lone = [r for r in rows if plan_floor_to_floor.is_bare_height(r.get("quote") or "") and r.get("ordinal") is not None]
+    have = {ident(r) for r in rows}
+    added: List[dict] = []
+    for k in range(0, len(lone), 400):                       # the whole set, in fixed-size batches: nothing is left out
+        want = [{"page_id": r.get("page_id"), "ordinal": r["ordinal"] - 1} for r in lone[k:k + 400]]
+        limit = len(want) * 6 + 1
+        extra = await db[PLAN_RECORDS].find({"project_id": scope.get("project_id"), "$or": want}, {"_id": 0, "embedding": 0}).to_list(limit)
+        if len(extra) >= limit:
+            return None
+        for r in extra:
+            if ident(r) not in have:
+                have.add(ident(r))
+                added.append(r)
+    return sorted(rows + added, key=order)
 
 
 async def _level_evidence(project_id: str, ceiling_asked: bool,
@@ -74410,7 +74420,7 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
     if not page_ids:
         return []
     scope = {"project_id": pid, "page_id": {"$in": page_ids}}
-    rows = await _level_rows(scope)
+    rows = await _section_mark_rows(scope)
     if rows is None:
         logger.warning(f"level evidence cap {LEVEL_EVIDENCE_MAX} reached for {pid}; "
                        f"no floor-to-floor derived")
@@ -88740,7 +88750,7 @@ async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) ->
     proof rows is never proof)."""
     from lib import plan_deck_height as dh
     try:
-        rows = await _level_rows({"project_id": pid, "page_id": str(page_id)})
+        rows = await _section_mark_rows({"project_id": pid, "page_id": str(page_id)})
     except Exception:
         logger.exception("deck height: level proof read failed for %s", pid)
         return False
@@ -88824,7 +88834,7 @@ async def _deck_build(pid: str):
     facts, unscoped = dh.slab_facts_safe(rows, storeys=storeys, titles=titles or None)      # a bad note can never fail the build
     # the structural plans (current pages only) that cover floors but print no slab figure anyone could read
     current = {str(i) for i in page_ids}
-    unread = dh.unread_structural([p for p in page_docs if str(p["_id"]) in current], facts, rows, unscoped=unscoped) if page_ids and rows else []
+    unread = dh.unread_structural_safe([p for p in page_docs if str(p["_id"]) in current], facts, rows, unscoped=unscoped) if page_ids and rows else []
     built = dh.build_questions(pid, levels, facts, types, unread=unread)
     # the slab the structural plans print against the architect's is computed at request time from these
     # (lib.plan_disagree.slab_findings): never stored, and worded from the answers as they are then
