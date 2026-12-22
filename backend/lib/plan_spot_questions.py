@@ -365,6 +365,13 @@ def needs_completeness(group: Dict[str, Any]) -> bool:
     return not spots or not all(s.get("aside") and s.get("answer") in (None, NO) for s in spots)
 
 
+def is_set_aside(group: Dict[str, Any], sp: Dict[str, Any]) -> bool:
+    """This open place is asked in a set-aside question ("these look like wall-type marks, not window tags. Right?"), where a
+    group's YES means "none of them is a tag"."""
+    return bool(sp.get("aside")) and not (sp.get("table_like") or sp.get("unaskable") or sp.get("hidden_by")) \
+        and sp.get("answer") is None and not any(sp.get("id") == d.get("id") for d in disputed_spots(group))
+
+
 def state(group: Dict[str, Any]) -> str:
     """open (a spot, or the floor's completeness, not answered), unsure (a spot
     not sure, or the floor NOT confirmed whole) or complete (every spot yes or
@@ -449,6 +456,8 @@ def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, 
         return out
     for s in out["spots"]:
         if s["id"] == spot:
+            if via == VIA_GROUP and answer == YES and is_set_aside(group, s):
+                answer = NO      # "Yes, right" to a set-aside question: none of these is a tag (whatever app build sent it)
             # `dispute`: the caller knows the place is in dispute (the pass's own rows count it: server._spot_no_clashes);
             # otherwise it is one when a symbol the app read stands on it (disputed_spots).
             in_dispute = (bool(dispute) if dispute is not None
@@ -715,8 +724,7 @@ def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str,
     for g in groups:
         for sp in open_spots(g):
             a = sp.get("aside")
-            if not a or sp.get("table_like") or sp.get("unaskable") or sp.get("hidden_by") \
-                    or any(sp is d for d in disputed_spots(g)) or sp.get("answer") is not None:
+            if not is_set_aside(g, sp):
                 continue
             key = (g.get("track") or "filed", a["reason"]) if a["reason"] == "word_piece" else \
                 (g.get("track") or "filed", a["reason"], a["shape"], a["layer"], str(g.get("noun") or ""))
@@ -1695,7 +1703,7 @@ def _aside_question(cid: str, members, singles, info) -> Dict[str, Any]:
         "callout": "", "hidden": False,
         "buttons": {"yes": "Yes, none of them is a tag", "no": "No, let me look one by one",
                     "not_sure": "Not sure: show me one at a time"},
-        "yes_stores": NO, "not_sure_opens_singles": True, "answer": None,
+        "not_sure_opens_singles": True, "answer": None,
         "members": [{"group_id": m["_id"], "spot_id": sp["id"], "seen": answer_stamp(m, sp["id"]),
                      "floor": f, "sheet": m.get("sheet_number"), "label": f"{m['tag']} {i + 1}"}
                     for i, ((m, sp), f) in enumerate(zip(members, floors))],

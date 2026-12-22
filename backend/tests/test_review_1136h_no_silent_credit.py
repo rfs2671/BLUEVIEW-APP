@@ -228,7 +228,7 @@ def test_places_of_one_look_are_one_question_across_marks_and_floors():
     qs = questions(gs)
     assert [q["kind"] for q in qs] == ["spot_group"], [q.get("question") for q in qs]
     q = qs[0]
-    assert len(q["members"]) == 3 and q["set_aside"] == "other_shape" and q["yes_stores"] == psq.NO
+    assert len(q["members"]) == 3 and q["set_aside"] == "other_shape"
     assert q["question"].startswith("These 3 look like") and "window tags" in q["question"] and q["question"].endswith("Right?")
     assert q["not_sure_opens_singles"] is True and len(q["singles"]) == 3
 
@@ -242,7 +242,8 @@ def test_nothing_is_confirmed_until_a_person_says_so_and_their_yes_excuses_exact
     gs = two_floors()
     assert [psq.confirmed_count(g) for g in gs] == [None, None]
     q = questions(gs)[0]
-    gs = answer_all(gs, q, q["yes_stores"])
+    gs = answer_all(gs, q, psq.YES)              # "yes, right": none of them is a tag
+    assert [s["answer"] for g in gs for s in g["spots"]] == [psq.NO] * 3, "a yes to a set-aside question was stored as a tag"
     assert [psq.confirmed_count(g) for g in gs] == [1, 0]
     assert questions(gs) == [], "an excused look was asked again (or a floor question was added for it)"
 
@@ -251,8 +252,8 @@ def test_one_place_a_person_calls_a_tag_brings_the_floor_question_back():
     gs = two_floors()
     q = questions(gs)[0]
     m = q["members"][0]
-    gs = answer_all(gs, dict(q, members=q["members"][1:]), psq.NO)
-    gs = answer_all(gs, dict(q, members=[m]), psq.YES)
+    gs = answer_all(gs, dict(q, members=q["members"][1:]), psq.YES)
+    gs[:] = [psq.answer_spot(g, m["spot_id"], psq.YES, **WHO) if g["_id"] == m["group_id"] else g for g in gs]   # alone: a tag
     g = next(g for g in gs if g["_id"] == m["group_id"])
     assert psq.confirmed_count(g) is None and psq.needs_completeness(g)
     g = psq.answer_spot(g, psq.COMPLETE, "yes", **WHO)
@@ -262,7 +263,7 @@ def test_one_place_a_person_calls_a_tag_brings_the_floor_question_back():
 def test_a_re_read_that_adds_a_place_asks_only_that_place():
     gs = two_floors()
     q = questions(gs)[0]
-    gs = answer_all(gs, q, q["yes_stores"])
+    gs = answer_all(gs, q, psq.YES)
     old = gs[0]
     new = group_of("W1", "A-101.00", "FIRST FLOOR PLAN", [(300.0, 200.0), (500.0, 200.0), (700.0, 200.0)],
                    [(300.0, 200.0, WALL), (500.0, 200.0, WALL), (700.0, 200.0, WALL)], read=[(100.0, 100.0)])
