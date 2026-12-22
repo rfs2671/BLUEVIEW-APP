@@ -438,6 +438,38 @@ class AKeptHeightTheDrawingsNoLongerOfferIsShownAndConfirmable(unittest.TestCase
         self.assertEqual(r.json()["picked"], "9'-9\"")
 
 
+class TheCachedSummaryRebuildsWhenAnswerOrderChanges(unittest.TestCase):
+    """Codex 14: which answer wins is decided by answered_at (and the fields resolve() reads); the takeoff summary cache's
+    fingerprint must move when any of them does, or the cached summary keeps a height the questions no longer apply."""
+
+    def _fp(self, doc_changes):
+        db = AsyncFakeDB()
+        base = {"_id": "g1", "project_id": str(PROJ), "answer": dh.PICK, "input_hash": "h", "picked_inches": 115.5,
+                "picked_text": "9'-7 1/2\"", "floor_keys": ["FLOOR_1"], "level_token": "FLOOR_1", "against_structural_in": None,
+                "answered_at": datetime(2026, 12, 20, tzinfo=timezone.utc)}
+        db[dh.COLLECTION].docs.append(dict(base, **doc_changes))
+        col = db[dh.COLLECTION]
+        plain = col.find
+
+        def projecting(flt=None, proj=None, *a, **k):          # the fake ignores a projection; Mongo does not
+            cur = plain(flt, *a, **k)
+            if proj:
+                keep = [k_ for k_, v in proj.items() if v] + ([] if proj.get("_id") == 0 else ["_id"])
+                cur._docs = [{k_: d[k_] for k_ in keep if k_ in d} for d in cur._docs]
+            return cur
+        col.find = projecting
+        with patch.object(server, "db", db):
+            return run(server._takeoff_summary_fingerprint(str(PROJ)))
+
+    def test_every_field_resolve_reads_moves_the_fingerprint(self):
+        base = self._fp({})
+        self.assertEqual(base, self._fp({}))
+        for change in ({"answered_at": datetime(2026, 12, 21, tzinfo=timezone.utc)}, {"against_structural_in": 116.0},
+                       {"floor_keys": ["FLOOR_1", "FLOOR_7"]}, {"level_token": "FLOOR_7"}, {"picked_text": "9'-9\""},
+                       {"answer": dh.NOT_SURE}, {"picked_inches": 117.0}):
+            self.assertNotEqual(base, self._fp(change), change)
+
+
 async def _async(v):
     return v
 

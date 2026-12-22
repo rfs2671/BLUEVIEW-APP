@@ -88700,7 +88700,9 @@ async def _deck_fingerprint(pid: str) -> str:
     by_project = {"project_id": str(pid)}
     mark = await _coll_mark(PLAN_RECORDS, by_project)
     pages = await db.document_page_index.find(by_project, {"superseded_by": 1, "page_complete": 1}).to_list(50000)
-    return _tc.digest(mark, sorted(_tc.digest(p) for p in pages), _code_sha())
+    # the live files too: which pages are current is read from them (_current_record_page_ids)
+    files = await db.project_files.find(by_project).to_list(5000)
+    return _tc.digest(mark, sorted(_tc.digest(p) for p in pages), sorted(_tc.digest(f) for f in files), _code_sha())
 
 
 async def _deck_inputs(pid: str) -> dict:
@@ -89229,8 +89231,9 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
              if with_answers else [])
     # A PERSON'S PICKED WALL HEIGHT makes wall square feet (lib.plan_deck_height): every pick is an input
     from lib import plan_deck_height as _dhh
-    spots += (await db[_dhh.COLLECTION].find(by_project, {"input_hash": 1, "answer": 1, "picked_inches": 1})
-              .to_list(2000)) if with_answers else []
+    # the WHOLE answer document: which answer wins is decided by answered_at, and resolve() reads the floor keys, the
+    # acknowledged structural figure and the height text too - a projection of a few fields left the cache stale
+    spots += (await db[_dhh.COLLECTION].find(by_project).to_list(2000)) if with_answers else []
     # A PERSON'S WALL CONFIRMATIONS (lib.plan_wall_confirm): every answer is an input
     from lib import plan_wall_confirm as _wcc
     spots += (await db[_wcc.COLLECTION].find(by_project, {"question_id": 1, "answer": 1, "geometry_hash": 1})

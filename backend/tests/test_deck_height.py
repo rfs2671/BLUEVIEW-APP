@@ -555,6 +555,10 @@ _P8 = dict(_T8, tier="vision_read", source="vision")
 _S9 = rec('SLAB THICKNESS AT FLOOR, U.O.N.: 9"', "S-203.00", "3RD FLOOR FRAMING PLAN", page="s203")
 _S8B = rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-203.00", "3RD FLOOR FRAMING PLAN", page="s203")
 _STRUCT = {"none": [], "one proven": [_T8], "one picture-only": [_P8], "two that agree": [_T8, _S8B], "two that differ": [_T8, _S9]}
+_T8U = rec('SLAB THICKNESS AT FLOOR: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")
+_P8U = dict(_T8, tier="vision_read", source="vision")           # the picture copy says U.O.N., the text copy does not
+_STRUCT["same figure, text + picture (picture U.O.N.)"] = [_T8U, _P8U]
+_STRUCT["same figure, text U.O.N. + picture"] = [_T8, dict(_T8U, tier="vision_read", source="vision")]
 _ARCH = {"none": [], "equal": ['8"'], "different": ['8.5"']}
 _ANS = ("none", "not sure", "pick = structural", "pick = architect", "kept own height (not offered)")
 
@@ -635,7 +639,7 @@ def test_property_list_buttons_and_applied_height_agree_in_every_combination_and
                         raise AssertionError(f"{sname} / arch {aname} / {ans}: {e}")
                 assert outs[0] == outs[1], f"order changes the result: {sname} / arch {aname} / {ans}"
                 n += 1
-    assert n == 5 * 3 * 5
+    assert n == 7 * 3 * 5
 
 
 # ── the reload property: a saved answer comes back as saved, for every kind of question ──
@@ -714,3 +718,18 @@ def test_a_saved_answer_comes_back_as_saved_after_a_reload_for_every_kind_of_que
                 if fq["floor"] in floors and dh.resolve(fq, answers)["answer"] is not None and not settled:
                     bad.append((label, "a Not sure counted as a height", fq["floor"]))
     assert not bad, bad
+
+
+def test_equal_thickness_from_text_and_picture_keeps_the_proof_with_and_without_uon_in_both_orders():
+    """Codex 15: only a DIFFERENT thickness is a local exception; the same figure printed twice is one figure and keeps the proof."""
+    arch = SLABS[1]
+    txt = lambda uon: rec('SLAB THICKNESS AT FLOOR' + (', U.O.N.' if uon else '') + ': 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")
+    pic = lambda uon: dict(txt(uon), tier="vision_read", source="vision")
+    results = set()
+    for ut in (False, True):
+        for up in (False, True):
+            for rows in ([txt(ut), pic(up), arch], [pic(up), txt(ut), arch]):
+                facts = dh.slab_facts(rows)
+                qs = {q["floor"]: q for q in dh.build_questions("p", LEVELS, facts, dh.full_height_types(LEGEND))["questions"]}
+                results.add((ut, up, qs["2nd floor"]["state"], tuple(sorted(float(f["inches"]) for f in facts if f["tag"] == ""))))
+    assert {r[2] for r in results} == {"settled"}, results

@@ -350,6 +350,7 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not keep.get("region") and other.get("region"):
             keep["region"] = other["region"]
         keep["others"] = keep["others"] + [o for o in other["others"] if o not in keep["others"]]
+        keep["uon"] = bool(keep.get("uon") or other.get("uon"))
         uniq[k] = keep
     out = sorted(uniq.values(), key=lambda f: (f["kind"], f["inches"], str(f["sheet"])))
     for f in out:
@@ -369,11 +370,13 @@ def _structural_scope(facts: List[Dict[str, Any]], rows: Sequence[Dict[str, Any]
     for pid, fs in by.items():
         if any(f["uon"] for f in fs):
             for f in [f for f in fs if not f["uon"]]:
+                if any(g["uon"] and g["inches"] == f["inches"] for g in fs):
+                    continue                  # the same figure printed again: one figure (its copies merge, the proof is kept)
                 general = [g for g in fs if g["uon"] and g["inches"] != f["inches"]]
                 for g in general:
                     g["others"].append({"inches": float(f["inches"]), "sheet": f["sheet"], "quote": f["quote"]})
                 facts.remove(f)
-            fs = [f for f in fs if f["uon"]]
+            fs = [f for f in fs if f["uon"] or any(g["uon"] and g["inches"] == f["inches"] for g in fs)]
         for r in rows:
             if r.get("page_id") != pid or r.get("record_type") not in ("text", "dimension", "note", "callout"):
                 continue
