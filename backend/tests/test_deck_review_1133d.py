@@ -249,11 +249,13 @@ def test_p1_4_a_picture_read_row_whose_ordinal_collides_with_a_text_row_is_seen(
 
 
 def test_a_legend_label_with_no_figure_after_it_is_not_a_note():
-    facts, un = _facts("3RD FLOOR FRAMING PLAN", "REBAR | SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, U.O.N.: GRADE")
-    assert facts == [] and un == []
-    # a rebar grade is a digit with no length unit: it is not a figure, the head stays a label
-    facts, un = _facts("3RD FLOOR FRAMING PLAN", "REBAR | SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, U.O.N.: GRADE 60")
-    assert facts == [] and un == []
+    # a label is a label only when the rows beside it were READ and print no figure (ninth review: never silently)
+    for text in ("REBAR | SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, U.O.N.: GRADE",
+                 "REBAR | SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, U.O.N.: GRADE 60"):
+        facts, un = dh.slab_facts_ex([note("S-103", "3RD FLOOR FRAMING PLAN", text, "p3")], neighbour_pages=["p3"])
+        assert facts == [] and un == [], text
+        facts, un = _facts("3RD FLOOR FRAMING PLAN", text)
+        assert facts == [] and [u["why"] for u in un] == ["note"], text          # the rows beside it were not read: it asks
 
 
 # ── sixth review ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -428,7 +430,7 @@ def test_s2_a_failure_asks_the_floors_it_touches_and_never_settles_from_a_partia
     with patch.object(dh, "_slab_facts_impl", boom):
         facts, lost_ = dh.slab_facts_ex(recs)
     assert facts == []                                               # not even the readable sheet settles: the batch view failed
-    assert {u["sheet"] for u in lost_} == {"S-103", "S-104"} and all(u["why"] == "note" for u in lost_)
+    assert {u["sheet"] for u in lost_} == {"S-103", "S-104", None} and all(u["why"] == "note" and u["structural"] and u["tokens"] == ["*"] for u in lost_)
 
 
 def test_s2_unread_structural_failing_lists_the_sheet_as_unread_with_the_reason():
@@ -436,7 +438,8 @@ def test_s2_unread_structural_failing_lists_the_sheet_as_unread_with_the_reason(
     from unittest.mock import patch
     with patch.object(dh, "unread_structural", side_effect=RuntimeError("boom")):
         out = dh.unread_structural_safe(pages, [], [])
-    assert out and out[0]["why"] == "unread" and out[0]["tokens"] == ["*"] and "could not be read" in out[0].get("reason", "")
+    # a failed read BLOCKS (why note, every floor): it is never the soft "unread" that lets another sheet settle
+    assert out and out[0]["why"] == "note" and out[0]["structural"] and out[0]["tokens"] == ["*"] and "could not be read" in out[0].get("reason", "")
 
 
 def test_s3_the_helper_does_not_shadow_the_existing_level_rows_and_asks_when_a_cap_is_reached():
@@ -546,7 +549,7 @@ def test_inv1_broad_retrieval_fetches_every_slab_thickness_wording_and_an_unread
 
 
 NON_FIGURES = ["GRADE 60", "GR. 60", "#5 BARS", '#5@12" O.C.', "6000 PSI", "60,000 PSI", "f'c = 4000 PSI", "fy = 60 KSI", "ASTM A615", "ACI 318",
-               "SEE 5/S-501", "S-202", "A-501.00", "DETAIL 5", "NOTE 3", "3."]
+               "SEE 5/S-501", "S-202", "A-501.00", "SEE DETAIL 5", "SEE NOTE 3"]
 FIGURES = ["9", "9-INCH", "8 1/2-INCH", "250MM", "250 MM", "9.5", "09", "9 IN", '9"', "(IN.) 9", "9 1/2", "3/4", "0'-9", "9CM", "9 INCHES"]
 
 
@@ -587,20 +590,21 @@ def test_inv3_a_title_that_names_a_level_the_slab_path_does_not_place_asks_the_w
 
 
 def test_inv3_a_sheet_of_only_a_level_of_its_own_covers_no_storey():
-    for title in ("CELLAR PLAN", "BASEMENT FLOOR PLAN", "MEZZANINE PLAN"):
+    # ... but its note is NEVER dropped (ninth review): the slab above a cellar is the 1st floor's, so that floor asks; any other own level asks all
+    for title, want in (("CELLAR PLAN", ["FLOOR_1"]), ("BASEMENT FLOOR PLAN", ["FLOOR_1"]), ("MEZZANINE PLAN", None)):
         f, u = dh.slab_facts_ex([note("S-001", title, 'SLAB THICKNESS: 6"', "p0")])
-        assert f == [] and u == [], title
+        assert f == [] and [x["tokens"] for x in u] == [want] and u[0]["why"] == "title", title
 
 
 def test_p2_the_failure_fallback_names_the_sheet_and_never_says_no_slab_is_printed():
     recs = [note("S-105", "5TH FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "p5")]
     with patch.object(dh, "_slab_facts_impl", side_effect=RuntimeError("x")):
         b, facts, un = _questions(recs)
-    assert facts == [] and [u["reason"] for u in un] == ["the notes on S-105 could not be read"]
+    assert facts == [] and [u["reason"] for u in un] == ["the notes on S-105 could not be read", "the notes could not be read"]
     assert [x["floor"] for x in b["not_asked"]] == ["4th floor"]
     why = b["not_asked"][0]["why"]
     assert "could not be read" in why and "S-105" in why and "no slab thickness is printed" not in why
-    assert [r["sheet"] for r in b["not_asked"][0]["records"]] == ["S-105"]
+    assert sorted(str(r["sheet"]) for r in b["not_asked"][0]["records"]) == ["", "S-105"]
 
 
 def test_p2_a_dying_cursor_or_titles_iterable_never_raises():
@@ -611,7 +615,7 @@ def test_p2_a_dying_cursor_or_titles_iterable_never_raises():
     facts, un = dh.slab_facts_ex(gen(r))
     assert facts == [] and un
     facts, un = dh.slab_facts_ex([r], titles=gen({"sheet_title": "x"}))
-    assert facts == [] and [u["sheet"] for u in un] == ["S-105"]
+    assert facts == [] and [u["sheet"] for u in un] == ["S-105", None]
 
 
 def test_p2_structural_elevations_never_raises_and_a_huge_figure_is_not_a_figure():

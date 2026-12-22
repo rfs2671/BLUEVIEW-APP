@@ -312,28 +312,174 @@ _NOTE_CALLOUT = re.compile(r"(?<![A-Z0-9/])(?:\d{1,2}\s*/\s*S|\d{1,2}\s+S)-\d{1,
 #: what may stand BEFORE the first "SLAB THICKNESS" of a record: nothing, or a note number ("5.", "NOTE 3:", "GENERAL NOTES: 5.")
 _ZERO_DEN = re.compile(r"\d\s*/\s*0+(?![\d.])")
 _NOTE_HEAD = re.compile(r"SLAB\s+THICKNE", re.I)
-#: A CLOSED LIST of the numbers a legend head may be followed by without being a thickness: after a head the template could not read,
-#: the record may be skipped only if EVERY number after it belongs to one of these known non-dimension forms. Any other number ("9",
-#: "9-INCH", "8 1/2-INCH", "250MM", a "(IN.)" header) is a figure the template did not read: the record asks.
-_NON_FIGURES = [re.compile(p, re.I) for p in (
-    r"\bGR(?:ADE|\.)?\s*\d+\b",                                                        # GRADE 60
-    r"#\s*\d+(?:\s*@\s*\d+(?:\s*[\"\u201d]|\s*IN\b)?(?:\s*[O0]\.?\s*C\.?)?)?",         # #5 bars, #5@12" O.C.
-    r"@\s*\d+\s*[\"\u201d]?\s*(?:[O0]\.?\s*C\.?|EA\b\.?)",                                # @ 12" O.C.
-    r"\b\d[\d,]*(?:\.\d+)?\s*(?:PSI|KSI|PCF|PSF|KIPS?|LBS?)\b",                         # 6000 PSI, 60,000 PSI
-    r"\bF\s*[\'\u2019]?\s*[CYU]\s*=?\s*\d[\d,]*(?:\.\d+)?",                             # f'c = 4000, fy = 60,000
-    r"\b(?:ASTM|ACI|AISC|AWS|CRSI|UL)\s*[A-Z]?-?\s*\d+[\w.\-]*",                         # ASTM A615, ACI 318
-    r"\b[ACD]\s?\d{2,4}(?:-\d+)?\b",                                                   # A615, C150
-    r"\b\d+\s*/\s*[A-Z]{1,3}-?\d+(?:\.\d+)?\b",                                     # 5/S-501
-    r"\b[A-Z]{1,3}-\d+(?:\.\d+)?\b",                                                  # S-202, A-501.00
-    r"\b(?:DETAIL|DTL|SHEET|NOTE|NOTES|TYPE)\s*#?\s*\d+\b",                             # DETAIL 5, NOTE 3
-    r"(?<![\d.])\d{1,2}\s*[.)](?=\s|$)",                                                # a note number "3."
+_OWN_HEAD = re.compile(r"\b(?:STAIRS?|RAMP|LANDINGS?|PIT)\s+$", re.I)
+#: THE ACCOUNTING VOCABULARY. Every number a slab/deck/thickness record prints is either a figure (read, or asked) or consumed by ONE of
+#: these anchored tokens, each a whole printed form with its own shape ("GRADE 60", "#5@12" O.C.", "6000 PSI", "f'c = 4000", "ASTM A615",
+#: "SEE DETAIL 5", "S-202.00"). A bare "C 12", "#8", "10.", "(10)", "TYPE 10", "NOTE 10", "DETAIL 8"" is NOT one: it asks. The first list
+#: is valid beside a thickness head; the second adds the forms a record with no thickness phrase may carry (a scale, an elevation, a
+#: board, a stair's own slab). A note number counts only at the very start of a record (or after a cell bar), before text.
+_NF_HEAD = [(r_, re.compile(p_, re.I)) for r_, p_ in (
+    ("a steel grade", r"\b(?:GRADE|GR)\.?\s*\d{2}\b"),
+    ("a bar size with its spacing", r"#\s*\d{1,2}\s*@\s*\d+(?:\.\d+)?\s*(?:[\"\u201d]|\bIN\b)?\s*(?:[O0]\.?\s*C\.?|EA\b\.?)"),
+    ("a bar size with its count", r"#\s*\d{1,2}\s+(?:BARS?|REBARS?|DOWELS?)\b"),
+    ("a bar spacing", r"@\s*\d+(?:\.\d+)?\s*[\"\u201d]?\s*(?:[O0]\.?\s*C\.?|EA\b\.?)"),
+    ("a strength or load with its unit", r"\b\d[\d,]*(?:\.\d+)?\s*(?:PSI|KSI|PCF|PSF|KIPS?|LBS?)\b"),
+    ("a concrete or steel strength (f'c = n)", r"\bF\s*[\'\u2019]?\s*[CYU]\s*=\s*\d[\d,]*(?:\.\d+)?"),
+    ("a standard (ASTM / ACI ...)", r"\b(?:ASTM|ACI|AISC|AWS|CRSI)\s*[A-Z]?-?\s*\d+[\w.\-]*(?:\s*,\s*(?:TABLE|SECTION|SEC\.?)\s*[\d.]+)?"),
+    ("a detail callout (n/S-501)", r"\b\d+\s*/\s*[A-Z]{1,3}-?\d+(?:\.\d+)?\b"),
+    ("a sheet number", r"(?<![A-Z0-9])[A-Z]{1,2}-\d{3}(?:\.\d{1,2})?(?![\d\"\u201d])"),
+    ("a reference to a detail or note", r"\b(?:SEE|REFER\s+TO|PER)\s+(?:DETAIL|DTL|SHEET|NOTE|NOTES|PLAN|SECTION)\s*#?\s*\d{1,2}\b(?!\s*[\"\u201d]|\s*(?:IN\b|MM\b|CM\b))"),
+    ("a detail bubble beside its sheet", r"(?<![A-Z0-9/])\d{1,2}\s+[A-Z]{1,2}-\d{3}(?:\.\d{1,2})?(?![\d\"\u201d])"),
+    ("a sheet series", r"\b[A-Z]-\d+XX\b"),
+    ("a drawing scale", r"\b\d+(?:\s+\d+/\d+|\s*/\s*\d+)?\s*[\"\u201d]\s*=\s*\d+['\u2019]\s*-?\s*\d*(?:\s*\d+/\d+)?[\"\u201d]?"),
+    ("a steel thickness (mil / gauge)", r"\b\d+(?:\.\d+)?\s*(?:MILS?|GA|GAUGE|GAGE)\b"),
+    ("a board or panel of another material", r"\b\d+(?:\s+\d+)?(?:\s*/\s*\d+)?\s*[\"\u201d]?\s*THICK\s+(?:DRAGONBOARD|GYP(?:SUM)?|GWB|PLYWOOD|SHEATHING|DENSGLASS|CEMENT\s+BOARD)\b"),
+    ("a slab on grade", r"\b\d+(?:\.\d+)?\s*[\"\u201d]?\s*(?:THICK|THK\.?)\s+(?:SOG|S\.O\.G\.|SLAB[- ]ON[- ]GRADE)\b"),
+    ("a rod or bar diameter", r"\b\d+(?:\s*/\s*\d+)?\s*[\"\u201d]?\s*[\u00d8\u2205\u2300]|\b\d+(?:\s*/\s*\d+)?\s*[\"\u201d]?\s*DIA(?:METER)?\b"),
+    ("a stair's, ramp's or pit's own slab", r"\b(?:STAIRS?|RAMP|LANDINGS?|PIT)\s+SLAB\s+THICKNE[A-Z]*\.?(?:\s*[:=]?\s*\d+(?:\.\d+)?(?:\s+\d+/\d+)?\s*[\"\u201d])?"),
 )]
+_NF_EXTRA = [(r_, re.compile(p_, re.I)) for r_, p_ in (
+    ("a length in feet (an elevation, a dimension)", r"\b\d+(?:\.\d+)?['\u2019]\s*(?:-\s*\d+(?:\s+\d+/\d+|\.\d+)?[\"\u201d]?)?"),
+    ("a table, schedule or detail label", r"\b(?:TABLE|SCHEDULE|FIGURE|FIG|DETAIL|DTL|SHEET|NOTE|NOTES|TYPE)\s*#?\s*\d+(?:\.\d+)*\b"),
+    ("an angle", r"\b\d+\s*\u00b0"),
+    ("an ordinal", r"\b\d{1,2}(?:ST|ND|RD|TH)\b"),
+    ("a span fraction (D/2, L/3)", r"\b[A-Z]\s*/\s*\d{1,2}\b"),
+)]
+#: a note number that heads a record ("5.", "NOTE 3:", "GENERAL NOTES: 5.", "2.1.3.") followed by text: counted only at the very start
+_NF_NOTE_NO = re.compile(r"^\s*(?:(?:GENERAL\s+)?NOTES?\s*\d{0,2}\s*[:.)-]?\s*)?(?:\d{1,2}(?:\.\d{1,2}){0,3}\s*[.:)]+\s+(?=[A-Z]))?", re.I)
+_NF_STAIR_T = re.compile(r"\bT\s*=\s*\d+(?:\.\d+)?\s*[\"\u201d]", re.I)
+
+
+def _consume(text: str, extra: bool = False, lead: bool = False) -> Tuple[str, List[str]]:
+    """(what is left of `text`, the reasons consumed): the anchored non-figure tokens are blanked out. `lead`: also the note number at the
+    very start of the record."""
+    t = str(text)
+    why: List[str] = []
+    if lead:
+        m = _NF_NOTE_NO.match(t)
+        if m and re.search(r"\d", m.group(0)):
+            why.append("a note number")
+            t = " " * m.end() + t[m.end():]
+        t = re.sub(r"(?<=\|)\s*\d{1,2}(?:\.\d{1,2}){0,3}\s*[.:)]+\s+(?=[A-Z])", " ", t)
+    if extra and re.search(r"\bSTAIRS?\b", t, re.I) and _NF_STAIR_T.search(t):
+        why.append("a stair's own slab (t = n)")
+        t = _NF_STAIR_T.sub(" ", t)
+    for r_, rx in (_NF_HEAD + (_NF_EXTRA if extra else [])):
+        t2 = rx.sub(" ", t)
+        if t2 != t:
+            why.append(r_)
+            t = t2
+    return t, why
+
+
 def _only_non_figures(after: str) -> bool:
-    """True when every number in `after` belongs to the closed list of known non-dimension forms (so the head is only a label)."""
-    t = str(after)
-    for rx in _NON_FIGURES:
-        t = rx.sub(" ", t)
-    return not re.search(r"[\d\u00bc\u00bd\u00be]", t)
+    """True when every number in `after` belongs to the closed list of anchored non-dimension forms (so the head is only a label)."""
+    return not re.search(r"[\d\u00bc\u00bd\u00be]", _consume(after)[0])
+
+
+#: A record is ACCOUNTED FOR when it ends as a fact, an ask, or "not a slab figure" with a reason from the closed lists above. These decide
+#: the third: a record that mentions SLAB / DECK / TOPPING / THK / THICK and a digit.
+_SLABISH = re.compile(r"SLAB|DECK|TOPPING|\bTHK|THICK", re.I)
+#: the shapes of a number that can BE a thickness: an inch mark / unit, a decimal or fraction, a number beside THK/THICK, "t = n"
+_FIGURE_SHAPED = re.compile(r"\d\s*(?:[\"\u201d]|''|\bIN\b|\bINCH|\bMM\b|\bCM\b|\bTHK|\bTHICK)|\d+\.\d|\d\s*/\s*\d|\b(?:THK|THICK\w*)\W{0,16}[\d\u00bc\u00bd\u00be]|\bT\s*=\s*\d|[\u00bc\u00bd\u00be]", re.I)
+_DIGIT = re.compile(r"[\d\u00bc\u00bd\u00be]")
+
+
+def account_text(q: str) -> Tuple[str, str]:
+    """('figure', '') when the record prints a number that is not consumed by a known non-figure token, else ('non_figure', reason).
+    A record with a thickness phrase (a SLAB THICKNESS head, a slab beside THICK/THK, a callout "n\" THK.", "n\" SLAB") is read STRICTLY:
+    every digit must be consumed. Any other record that merely mentions slab / deck / topping (a legend, a detail title, a reinforcement
+    note) asks only if what is left holds a number shaped like a thickness."""
+    q = str(q or "")
+    strict = bool(_NOTE_HEAD.search(q) or _SLAB_THICK.search(q) or _LOCAL.search(q) or _DETAIL_SLAB.search(q) or _SLAB_IN.search(q)
+                  or _SLAB_TOTAL.search(q))
+    left, why = _consume(q, extra=not strict, lead=True)
+    if not _DIGIT.search(left):
+        return "non_figure", "; ".join(dict.fromkeys(why)) or "no number"
+    if strict or _FIGURE_SHAPED.search(left):
+        return "figure", ""
+    return "non_figure", "no number shaped like a thickness"
+
+
+def is_slab_record(r: Dict[str, Any]) -> bool:
+    """a record the accounting covers: on a structural sheet, a SLAB THICKNESS head (with or without a figure) or any mention of slab / deck /
+    topping / thickness that holds a digit"""
+    q = _q(r)
+    return bool(q) and (bool(_NOTE_HEAD.search(q)) or (bool(_SLABISH.search(q)) and bool(_DIGIT.search(q)))) and is_structural_sheet(r)
+
+
+_CELLAR_FAMILY = frozenset({"CELLAR", "SUBCELLAR", "SUBBASEMENT", "BASEMENT"})
+_ORD_WORD = {"FIRST": 1, "SECOND": 2, "THIRD": 3, "FOURTH": 4, "FIFTH": 5, "SIXTH": 6, "SEVENTH": 7, "EIGHTH": 8, "NINTH": 9, "TENTH": 10}
+
+
+def named_levels(q: str) -> List[str]:
+    """The levels a record's OWN text names ("AT 5TH FLOOR", "3RD-5TH FLOORS", "SECOND FLOOR", "ROOF", "BULKHEAD"), over-inclusive on purpose:
+    a sheet that does not place a record is asked for these levels too."""
+    t = re.sub(r"\s+", " ", str(q or "").upper())
+    nums: set = set()
+    if re.search(r"\bFLOORS?\b|\bFLRS?\b", t):
+        ords = [int(x) for x in re.findall(r"\b(\d{1,2})\s*(?:ST|ND|RD|TH)\b", t)]
+        ords += [_ORD_WORD[w] for w in re.findall(r"\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH)\b", t)]
+        nums.update(ords)
+        for a_, b_ in re.findall(r"\b(\d{1,2})\s*(?:ST|ND|RD|TH)?\s*(?:-|TO|THRU|THROUGH)\s*(\d{1,2})\s*(?:ST|ND|RD|TH)\b", t):
+            if 0 < int(a_) <= int(b_) <= 99:
+                nums.update(range(int(a_), int(b_) + 1))
+        nums.update(int(x) for x in re.findall(r"\bFLOORS?\s*(\d{1,2})\b", t))
+    out = [f"FLOOR_{n}" for n in sorted(nums) if 0 < n < 100]
+    if re.search(r"\bROOF\b", t):
+        out.append("ROOF")
+    if re.search(r"\bBULKHEADS?\b|\bBULKEAD\b", t):
+        out.append("BULKHEAD")
+    return out
+
+
+#: the words a GENERAL thickness head may carry: "SLAB THICKNESS AT FLOOR, U.O.N.:". Any other qualifier ("AT 5TH FLOOR", "AT CORE") names a place.
+_GENERAL_HEAD = re.compile(r"SLAB\s+THICKNE[A-Z]*\.?\s*(?:AT\s+FLOOR)?\s*,?\s*(?:U\.?O\.?N\.?|TYP\.?)?\s*[:=]?\s*(?=$|\||SLAB\b|ALL\b|[A-Z]+\s+CONCRETE\b)", re.I)
+
+
+def corroborated(q: str, page_facts: Sequence[Dict[str, Any]]) -> str:
+    """Why a record that holds an unread figure or an empty head changes nothing, '' when it does: (1) it is a legend LABEL for the general
+    thickness ("SLAB THICKNESS AT FLOOR, U.O.N.:") on a page whose general note was read WITH its figure; (2) every figure it prints is
+    a figure the same page already gave as a fact (a legend column that repeats the note's 8")."""
+    if not page_facts:
+        return ""
+    heads = [m.start() for m in _NOTE_HEAD.finditer(q) if not _OWN_HEAD.search(q[:m.start()])]
+    if heads and not read_notes(q) and any(str(f.get("needle") or "").upper().startswith("SLAB THICKNE") for f in page_facts):
+        if all(_GENERAL_HEAD.match(q[a_:]) or _GENERAL_HEAD.match(re.sub(r"^.*?(?=SLAB\s+THICKNE)", "", q[a_:], flags=re.S)) for a_ in heads):
+            return "a legend label of the general thickness note, read with its figure on this page"
+    left, _w = _consume(q, extra=True, lead=True)
+    have = {Fraction(f["inches"]) for f in page_facts}
+    figs = []
+    for m in re.finditer(r"(" + NUMBER + r")\s*[\"\u201d]", left):
+        v = _inch(m.group(1))
+        figs.append(v)
+    rest = re.sub(r"(" + NUMBER + r")\s*[\"\u201d]", " ", left)
+    if figs and all(v is not None and v in have for v in figs) and not _DIGIT.search(rest):
+        return "every figure it prints is a figure this page gave as a fact"
+    return ""
+
+
+def _is_label_head(q: str) -> bool:
+    """a record whose SLAB THICKNESS head prints no figure of its own (only non-figures, or nothing): its figure may be in another row"""
+    return any(not _OWN_HEAD.search(q[:m.start()]) for m in _NOTE_HEAD.finditer(q)) and not read_notes(q)
+
+
+def label_head_pages(rows: Iterable[Dict[str, Any]]) -> List[Any]:
+    """The pages that hold a structural record whose SLAB THICKNESS head prints no figure: a caller fetches the rows beside them."""
+    return sorted({r.get("page_id") for r in rows if r.get("page_id") is not None and is_structural_sheet(r) and _is_label_head(_q(r))},
+                  key=str)
+
+
+def _beside(head: Dict[str, Any], other: Dict[str, Any]) -> bool:
+    """`other` stands on the head's row to its right, or in the column box just under it"""
+    a, b = _box(head), _box(other)
+    if a is None or b is None:
+        return False
+    h = max(a[3] - a[1], 1.0)
+    w = max(a[2] - a[0], 1.0)
+    if abs((b[1] + b[3]) / 2 - (a[1] + a[3]) / 2) < 0.8 * h and a[2] - 5 <= b[0] <= a[2] + 4 * w:
+        return True
+    return a[3] - 0.6 * h <= b[1] <= a[3] + 3 * h and b[0] <= a[2] + 0.5 * w and b[2] >= a[0] - 0.5 * w
 
 
 #: a number standing directly in the head's value slot ("SLAB THICKNESS: 10", "... AT FLOOR, U.O.N.: 8.5"): the template cannot read it
@@ -376,6 +522,8 @@ def read_notes(q: str) -> List[Dict[str, Any]]:
     heads = [m.start() for m in _NOTE_HEAD.finditer(q)]
     out: List[Dict[str, Any]] = []
     for k, a in enumerate(heads):
+        if _OWN_HEAD.search(q[:a]):
+            continue                          # "STAIR SLAB THICKNESS": a stair's own slab, never a floor's (the accounting names it)
         clause = q[a:(heads[k + 1] if k + 1 < len(heads) else len(q))]
         m = _NOTE.match(clause)
         ask = "deck" if re.search(r"\bDECK|\bDK\b|TOPPING|COMPOSITE", clause, re.I) else "note"
@@ -442,7 +590,7 @@ _RETRIEVAL_EXTRA = (r"UNDERSIDE\s+OF", r"REINFORCEMENT\s+LEGEND")
 
 def retrieval_regex() -> str:
     """One case-insensitive regex (Mongo / PCRE compatible) matching any record a slab or height parser reads."""
-    return "|".join(p.pattern for p in (_NOTE, _NOTE_HEAD, _SLAB_THICK, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG, _SLAB_TOTAL, FULL_HEIGHT, _ELEV)) + "|" + "|".join(_RETRIEVAL_EXTRA)
+    return "|".join(p.pattern for p in (_NOTE, _NOTE_HEAD, _SLAB_THICK, _SLABISH, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG, _SLAB_TOTAL, FULL_HEIGHT, _ELEV)) + "|" + "|".join(_RETRIEVAL_EXTRA)
 
 
 def legend_context_regex() -> str:
@@ -473,8 +621,47 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return slab_facts_ex(records)[0]
 
 
+def _join_label_heads(rows: List[Dict[str, Any]], neighbour_pages: Optional[Iterable[Any]]):
+    """A SLAB THICKNESS head that prints no figure may print it in the NEXT row ("SLAB THICKNESS AT FLOOR, U.O.N.:" then '10"'). Such a head
+    is read WITH the one figure row that stands beside it (to its right on the same line, or in its column box just under it). Never silently
+    a label: if two figure rows stand beside it, or it has no position, or the rows beside it were not fetched (`neighbour_pages`), it asks.
+    Returns (rows with the joined text, {id(row): why it asks})."""
+    fetched = None if neighbour_pages is None else set(neighbour_pages)
+    by_page: Dict[Any, List[Dict[str, Any]]] = {}
+    for r in rows:
+        by_page.setdefault(r.get("page_id"), []).append(r)
+    out: List[Dict[str, Any]] = []
+    force: Dict[int, str] = {}
+    for r in rows:
+        q = _q(r)
+        if not (is_structural_sheet(r) and _is_label_head(q)):
+            out.append(r)
+            continue
+        pg = r.get("page_id")
+        if _box(r) is None:
+            # no position: the row beside it cannot be found, so ANY figure-shaped row on the page may be its value
+            anyfig = [o for o in by_page.get(pg, []) if o is not r and _DIGIT.search(_q(o))
+                      and _FIGURE_SHAPED.search(_consume(_q(o), extra=True, lead=True)[0])]
+            if anyfig or fetched is None or pg not in fetched:
+                force[id(r)] = "the head prints no figure and has no position on the sheet to find the row beside it"
+            out.append(r)
+            continue
+        cands = [o for o in by_page.get(pg, []) if o is not r and _beside(r, o) and _DIGIT.search(_q(o))
+                 and _FIGURE_SHAPED.search(_consume(_q(o), extra=True, lead=True)[0])]
+        if len(cands) == 1:
+            out.append(dict(r, quote=q + " " + _q(cands[0])))
+            continue
+        if len(cands) > 1:
+            force[id(r)] = "more than one row with a figure stands beside the head"
+        elif fetched is None or pg not in fetched:
+            force[id(r)] = "the head prints no figure and the rows beside it were not read"
+        out.append(r)
+    return out, force
+
+
 def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[str]] = None,
-                  titles: Optional[Iterable[Dict[str, Any]]] = None):
+                  titles: Optional[Iterable[Dict[str, Any]]] = None, neighbour_pages: Optional[Iterable[Any]] = None,
+                  ledger: Optional[List[Dict[str, Any]]] = None):
     """Every thickness the set prints for a floor's slab, as {inches, kind: floor|roof|bulkhead, what: slab, sheet,
     tier, tag, slab_tokens, quote}. A floor structure that is not a slab (C-joists) is never an option. Three printed forms, each read where it is printed and nowhere else:
       1. a structural plan's general note: "SLAB THICKNESS AT FLOOR, U.O.N.: 8"" (kind from the plan's title);
@@ -486,6 +673,9 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
     `tier` is how the line was read: "text_layer" or something else (a picture read) - the option says so.
     Slab-on-grade and below-grade slabs are never a floor's slab above."""
     rows = [r for r in records if r.get("quote")]
+    rows, force_ask = _join_label_heads(rows, neighbour_pages)
+    #: id(record) -> "fact" | "ask": the outcome of every record. The ACCOUNTING pass at the end sees all of them.
+    touched: Dict[int, str] = {}
     facts: List[Dict[str, Any]] = []
     sl_kind: Dict[str, str] = {}
     #: notes this function could NOT place on any level, so they are never silently dropped: {why: "title"|"deck", ...}
@@ -509,21 +699,39 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
         if pt["status"] == "named":
             all_toks = TF.tokens_of(r.get("sheet_title"))
             placed = slab_tokens_of_title(r.get("sheet_title"))
-            if len(placed) != len(all_toks) or pt["other_levels"]:
+            if len(placed) != len(all_toks) or pt["other_levels"] or not placed:
                 # the title also names a level the slab path does not place (CELLAR, MEZZANINE, LEVEL 3 ...): the note may be that
-                # level's own slab, so the whole sheet asks. A title that names ONLY such levels covers no storey: correctly no floor.
-                if placed or any(t.startswith("LEVEL_") for t in all_toks):
-                    return [], "title", False
-                return [], None, False
+                # level's own slab, so the whole sheet asks. A title that names ONLY such levels (CELLAR PLAN) is not skipped either:
+                # its note may be the slab above it (ask_tokens names the floor above a cellar).
+                return [], "title", False
             return placed, None, False
         if pt["status"] == "typical":
             got = typical[is_structural_sheet(r)].get((r.get("sheet_number"), r.get("sheet_title")))
             return (got, None, True) if got else ([], "title", False)
-        if pt["status"] == "unparsed" or (pt["status"] == "none" and is_structural_sheet(r)):
+        if pt["status"] == "unparsed" or (pt["status"] in ("none", "other") and is_structural_sheet(r)):
             return [], "title", False
-        return [], None, False                             # a level we do not model (LOW ROOF, PENTHOUSE ...): correctly no floor
+        return [], None, False                             # an architect's sheet that names no level: not a structural slab record
+
+    def ask_tokens(r):
+        """the levels a record this sheet cannot place asks: the floors its title places, the floor above a cellar for a cellar-only plan,
+        else every floor (None); always together with the levels the record's own text names"""
+        title = r.get("sheet_title")
+        pt = TF.parse(title)
+        placed = slab_tokens_of_title(title)
+        if placed:
+            base: Optional[List[str]] = list(placed)
+        elif pt["status"] == "named" and pt["tokens"] and all(t in _CELLAR_FAMILY for t in pt["tokens"]):
+            base = ["FLOOR_1"]
+        else:
+            return None
+        return base + [x for x in named_levels(_q(r)) if x not in base]
 
     def lost(r, why, inches=None, reason=None, tokens=None):
+        touched[id(r)] = "ask"
+        if tokens is None and why in ("note", "deck") and TF.parse(r.get("sheet_title"))["status"] == "named":
+            tokens = slab_tokens_of_title(r.get("sheet_title")) or None
+        if tokens is not None and "*" not in tokens:
+            tokens = list(tokens) + [x for x in named_levels(_q(r)) if x not in tokens]
         key = (r.get("sheet_number"), r.get("page_id"), why)
         if not any((u["sheet"], u["page_id"], u["why"]) == key for u in unscoped):
             unscoped.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "why": why, "tokens": tokens,
@@ -533,6 +741,7 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
 
     def add(inches, kind, what, r, tag="", needle="", tokens=None, uon=False, region=None, structural=False, composite=None, proposed=False, keyed=False):
         if kind in ("floor", "roof", "bulkhead") and inches >= MIN_SLAB_INCHES and inches <= MAX_UNKEYED_INCHES:
+            touched.setdefault(id(r), "fact")
             full = re.sub(r"\s+", " ", str(r.get("quote") or ""))
             fr, ul = _FIRE.search(full), _UL.search(full)
             facts.append({"inches": inches, "kind": kind, "what": what, "sheet": r.get("sheet_number"), "needle": needle,
@@ -563,11 +772,10 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
             toks, why, proposed = scope(r)
             if why or not toks:
                 if why:
-                    placed = slab_tokens_of_title(r.get("sheet_title"))
                     lost(r, why, next((x["inches"] for x in notes if x["inches"] is not None), None),
                          reason=("the title also names a level this reader does not place (cellar, mezzanine, LEVEL n ...): the note may be that level's slab"
                                  if TF.parse(r.get("sheet_title"))["status"] == "named" else None),
-                         tokens=placed or None)
+                         tokens=ask_tokens(r))
                 continue
             bad = next((x for x in notes if x["comp"] and x["comp"][0] == "ask"), None)
             if bad is not None:
@@ -687,19 +895,47 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
                 kind, tag = sl_kind[best[1]], "SL-" + best[1]
         if kind and (r.get("sheet_number"), t, kind) not in seen_assembly:
             add(t, kind, "slab", r, tag, needle=_DETAIL_SLAB.search(q).group(0))
-    # BROAD retrieval, NARROW parsing: a STRUCTURAL record that puts SLAB/DECK/TOPPING beside THICK/THK with a digit, that none of the
-    # readers above takes, is asked (never dropped) when its sheet covers any level
+    # THE ACCOUNTING PASS. Every record on a structural sheet that mentions slab / deck / topping / thickness and holds a digit ends in
+    # exactly one of: a fact; an ask (scoped to the floors the sheet places, plus the floors the record itself names; every floor when the
+    # title cannot be placed); or "not a slab figure" with a reason from the closed lists, and only when every digit is consumed by an
+    # anchored non-figure token. No reader's regex excuses a record: a reader that matched and produced neither a fact nor an ask is
+    # asked here.
     for r in rows:
-        q = _q(r)
-        if not is_structural_sheet(r) or not _SLAB_THICK.search(q) or not re.search(r"\d", q):
+        if not is_slab_record(r):
             continue
-        if any(rx.search(q) for rx in (_NOTE, _NOTE_HEAD, _LOCAL, _DETAIL_SLAB, _SLAB_IN, _SLAB_TOTAL, _SL_TAG, _FLOOR_TYPE, _DESC)):
+        q = _q(r)
+        got = touched.get(id(r))
+        if got:
+            if ledger is not None:
+                ledger.append({"sheet": r.get("sheet_number"), "quote": q, "outcome": got, "reason": ""})
+            continue
+        pf = [f for f in facts if f.get("page_id") == r.get("page_id")]
+        corr = corroborated(q, pf) if pf else ""
+        if corr:
+            touched[id(r)] = "non_figure"
+            if ledger is not None:
+                ledger.append({"sheet": r.get("sheet_number"), "quote": q, "outcome": "non_figure", "reason": corr})
+            continue
+        if id(r) in force_ask:
+            verdict, why_nf = "figure", force_ask[id(r)]
+        else:
+            verdict, why_nf = account_text(q)
+        if verdict == "non_figure":
+            touched[id(r)] = "non_figure"
+            if ledger is not None:
+                ledger.append({"sheet": r.get("sheet_number"), "quote": q, "outcome": "non_figure", "reason": why_nf})
             continue
         toks_u, why_u, _prop = scope(r)
+        reason = force_ask.get(id(r)) or "a slab or deck thickness this reader does not recognize"
         if why_u:
-            lost(r, why_u, reason="a slab or deck thickness this reader does not recognize", tokens=slab_tokens_of_title(r.get("sheet_title")) or None)
-        elif toks_u:
-            lost(r, "note", reason="a slab or deck thickness this reader does not recognize", tokens=toks_u)
+            lost(r, why_u, reason=reason, tokens=ask_tokens(r))
+        else:
+            lost(r, "note", reason=reason, tokens=toks_u)
+        if ledger is not None:
+            ledger.append({"sheet": r.get("sheet_number"), "quote": q, "outcome": "ask", "reason": reason})
+    missing = [r for r in rows if is_slab_record(r) and id(r) not in touched]
+    if missing:
+        raise AssertionError(f"{len(missing)} slab record(s) ended with no outcome")
     _structural_scope(facts, rows)
     # one fact per (inches, kind, sheet, what): the same printed number twice on a sheet is one
     # The record order decides nothing: of two copies the PROVEN one (the sheet's own text) is kept, then the one with a
@@ -727,7 +963,8 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
 
 
 
-def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[str]] = None, titles: Optional[Iterable[Dict[str, Any]]] = None):
+def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[str]] = None, titles: Optional[Iterable[Dict[str, Any]]] = None,
+                  neighbour_pages: Optional[Iterable[Any]] = None):
     """The slab facts of a set of records and the records whose figure could not be placed: (facts, unscoped). NEVER raises. If the
     reading fails for ANY reason (including a cursor that dies while the records are being listed), no fact is settled from a partial,
     cross-record view: every record that prints a slab or height is listed (why "note", "the notes on S-xxx could not be read"), so
@@ -736,7 +973,7 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
     try:
         rows = list(records or [])
         tl = list(titles) if titles is not None else None
-        return _slab_facts_impl(rows, storeys=storeys, titles=tl)
+        return _slab_facts_impl(rows, storeys=storeys, titles=tl, neighbour_pages=neighbour_pages)
     except Exception:                                           # noqa: BLE001 - total by contract
         lost_: List[Dict[str, Any]] = []
         seen = set()
@@ -753,14 +990,14 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
                 if key in seen:
                     continue
                 seen.add(key)
-                lost_.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "why": "note", "structural": is_structural_sheet(r),
-                              "tokens": None, "quote": q[:400], "inches": None,
+                lost_.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "why": "note", "structural": True,
+                              "tokens": ["*"], "quote": q[:400], "inches": None,
                               "reason": f"the notes on {r.get('sheet_number') or 'this sheet'} could not be read", "page_id": r.get("page_id"),
                               "page_number": r.get("page_number"), "file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "region": None})
             except Exception:                                   # noqa: BLE001
                 continue
-        if not lost_:
-            lost_.append({"sheet": None, "title": None, "why": "note", "structural": True, "tokens": None, "quote": "", "inches": None,
+        if True:          # a failed read means EVERY floor asks, even when no retrieved record names a sheet (only architect rows, or none)
+            lost_.append({"sheet": None, "title": None, "why": "note", "structural": True, "tokens": ["*"], "quote": "", "inches": None,
                           "reason": "the notes could not be read", "page_id": None, "page_number": None, "file_id": None, "file_hash": None,
                           "region": None})
         return [], lost_
@@ -811,6 +1048,11 @@ def _plan_base(title: Any) -> str:
     return _PART_TAIL.sub("", t).strip(" -")
 
 
+_DEFAULT_WHY = {"note": "the note says more than one plain slab thickness, or a figure this reader does not recognize",
+                "deck": "a slab on metal deck whose deck depth is not printed", "title": "the sheet's title does not say which floors it covers",
+                "unread": "no slab figure was read from this plan"}
+
+
 def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str, Any]],
                       rows: Sequence[Dict[str, Any]] = (), unscoped: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
     """The sheets a question must NAME and show, because their slab figure is missing or cannot be used:
@@ -846,14 +1088,16 @@ def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str,
             continue                                   # the other PART of a plan whose note was read
         out.append({"sheet": sheet, "title": p.get("sheet_title"), "tokens": toks, "why": "unread", "page_id": str(pid),
                     "file_id": p.get("file_id"), "file_hash": p.get("file_hash"), "page_number": p.get("page_number"),
-                    "region": zones.get(str(pid)) or zones.get(pid), "structural": True})
+                    "region": zones.get(str(pid)) or zones.get(pid), "structural": True, "quote": "",
+                    "reason": "no slab figure was read from this plan"})
     for u in unscoped:
         toks = list(u.get("tokens") or []) or (slab_tokens_of_title(u.get("title")) if u.get("why") in ("deck", "note") else [])
         if u.get("why") in ("deck", "note") and TF.parse(u.get("title"))["status"] == "typical":
             toks = ["*"]
         out.append({"sheet": str(u.get("sheet") or ""), "title": u.get("title"), "tokens": toks or ["*"], "why": u["why"],
                     "page_id": str(u.get("page_id")), "file_id": u.get("file_id"), "file_hash": u.get("file_hash"),
-                    "page_number": u.get("page_number"), "region": u.get("region"), "structural": bool(u.get("structural"))})
+                    "page_number": u.get("page_number"), "region": u.get("region"), "structural": bool(u.get("structural")),
+                    "quote": u.get("quote") or "", "reason": u.get("reason") or _DEFAULT_WHY[u["why"]]})
     out.sort(key=lambda u: (_sheet_key(u["sheet"]), u["page_id"], u["why"]))
     return out
 
@@ -871,11 +1115,14 @@ def unread_structural_safe(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict
                 if not is_structural_sheet(p):
                     continue
                 pid = p.get("page_id") if p.get("page_id") is not None else p.get("_id")
-                out.append({"sheet": str(p.get("sheet_number") or ""), "title": p.get("sheet_title"), "tokens": ["*"], "why": "unread",
+                out.append({"sheet": str(p.get("sheet_number") or ""), "title": p.get("sheet_title"), "tokens": ["*"], "why": "note",
                             "page_id": str(pid), "file_id": p.get("file_id"), "file_hash": p.get("file_hash"), "page_number": p.get("page_number"),
-                            "region": None, "structural": True, "reason": "this sheet could not be read"})
+                            "region": None, "structural": True, "quote": "", "reason": "this sheet could not be read"})
             except Exception:                                   # noqa: BLE001
                 continue
+        if not out:
+            out.append({"sheet": "", "title": None, "tokens": ["*"], "why": "note", "page_id": "", "file_id": None, "file_hash": None,
+                        "page_number": None, "region": None, "structural": True, "quote": "", "reason": "the sheets could not be read"})
         return out
 
 
@@ -1606,7 +1853,7 @@ def _unread_words(unread: Sequence[Dict[str, Any]]) -> str:
             out.append(f"{subj} print{'' if pl else 's'} a slab note, but {'their titles do' if pl else 'its title does'} not say which "
                        f"floors {'they' if pl else 'it'} cover{'' if pl else 's'}; here {'they are' if pl else 'it is'}.")
         elif why == "note":
-            out.append(f"{subj} print{'' if pl else 's'} a slab note that says more than one plain slab thickness (or names another level), "
+            out.append(f"{subj} print{'' if pl else 's'} a slab note that says more than one plain slab thickness (or names another level, or could not be read), "
                        f"so no thickness is taken from {'them' if pl else 'it'}; here {'they are' if pl else 'it is'}.")
         else:
             out.append(f"{subj} print{'' if pl else 's'} a slab on metal deck but not the deck depth, so the slab thickness cannot be "

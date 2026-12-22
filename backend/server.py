@@ -88770,6 +88770,9 @@ async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) ->
     return key(proof_rows) == marks_all
 
 
+DECK_NEIGHBOUR_MAX = 4000
+
+
 async def _deck_build(pid: str):
     from lib import plan_deck_height as dh
     page_ids = await _current_record_page_ids(pid, retrieval=True)
@@ -88777,6 +88780,9 @@ async def _deck_build(pid: str):
     page_docs: List[dict] = []
     src: Dict[str, Any] = {}
     truncated = False
+    #: the pages whose neighbouring rows were fetched, so a SLAB THICKNESS head with no figure of its own can be read WITH the row beside it
+    #: (lib.plan_deck_height._join_label_heads); a head on any other page asks
+    neighbour_pages: set = set()
     if page_ids:
         # built from the parsers'' own patterns (lib.plan_deck_height.retrieval_regex): every spelling a parser reads is fetched,
         # including the REINFORCEMENT LEGEND schedule that holds the structural notes box's position (the picture's zoom)
@@ -88801,6 +88807,20 @@ async def _deck_build(pid: str):
             truncated = truncated or len(more) > LEVEL_EVIDENCE_MAX
             rows += sorted((r for r in more if (str(r.get("page_id")), r.get("ordinal"), r.get("source")) not in have),
                            key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
+        # a SLAB THICKNESS head that prints no figure may print it in the NEXT row: every row of those pages is fetched (a page too big to
+        # list is not marked fetched, so its head asks)
+        try:
+            for hp in dh.label_head_pages(rows):
+                near = await db[PLAN_RECORDS].find({"project_id": pid, "page_id": hp}, {"_id": 0, "embedding": 0}).limit(DECK_NEIGHBOUR_MAX + 1).to_list(DECK_NEIGHBOUR_MAX + 1)
+                if len(near) > DECK_NEIGHBOUR_MAX:
+                    continue
+                have2 = {(str(r.get("page_id")), r.get("ordinal"), r.get("source")) for r in rows}
+                rows += sorted((r for r in near if (str(r.get("page_id")), r.get("ordinal"), r.get("source")) not in have2),
+                               key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
+                neighbour_pages.add(hp)
+        except Exception:                                    # a failed fetch leaves the pages unmarked: their heads ask
+            logger.exception("deck height: neighbour rows failed for %s", pid)
+            neighbour_pages = set()
     if rows:
         # A page read by the vision model (scanned: its text_source is not "vector") has no text layer of its own: nothing it
         # yields is the sheet's own text. Records written since the marker existed say so (`read_by`); older ones are marked
@@ -88831,7 +88851,7 @@ async def _deck_build(pid: str):
     storeys = [iv.get("to_token") for iv in dh.storey_intervals(levels)] if levels else []
     cur_ids = {str(i) for i in page_ids}
     titles = [dict(p, page_id=str(p["_id"])) for p in page_docs if str(p["_id"]) in cur_ids and p.get("sheet_title")]
-    facts, unscoped = dh.slab_facts_safe(rows, storeys=storeys, titles=titles or None)      # a bad note can never fail the build
+    facts, unscoped = dh.slab_facts_safe(rows, storeys=storeys, titles=titles or None, neighbour_pages=neighbour_pages)      # a bad note can never fail the build
     # the structural plans (current pages only) that cover floors but print no slab figure anyone could read
     current = {str(i) for i in page_ids}
     unread = dh.unread_structural_safe([p for p in page_docs if str(p["_id"]) in current], facts, rows, unscoped=unscoped) if page_ids and rows else []
