@@ -1545,6 +1545,12 @@ def merge_places(items: List[dict], floors_words) -> List[dict]:
         home = None
         for cl in clusters:
             f = cl[0]["_geo"]
+            # a place is ONE member seen on several floors: a cluster that already has an item on this floor holds a different member
+            # (two risers or two runs on one floor are two things, whatever the distance between them); only a ceiling run joining its
+            # own riser group below is allowed on the group's floor
+            same_floor = any(str(m.get("floor")) == str(it.get("floor")) for m in cl)
+            if same_floor and not (g["source"] == "run" and f["source"] != "run"):
+                continue
             if f["source"] == "run" or g["source"] == "run":
                 # a run joins a riser group only on a floor the group has AND with the same result there (flag with flag, within
                 # tolerance with within tolerance): a flagged run on another floor, or a flagged run beside a riser that is within
@@ -2095,7 +2101,9 @@ def _merge_inconsistencies_one(inc: Sequence[dict], floors_words) -> List[dict]:
     for r in groups:
         for c in cl:
             f = c[0]
-            if f.get("systems") == r.get("systems") and math.hypot(f["centre_pt"][0] - r["centre_pt"][0], f["centre_pt"][1] - r["centre_pt"][1]) <= PLACE_MERGE_PT:
+            # one place over several floors: two groups on the SAME floor are two places, whatever the distance
+            if f.get("systems") == r.get("systems") and not any(str(x.get("floor")) == str(r.get("floor")) for x in c) \
+                    and math.hypot(f["centre_pt"][0] - r["centre_pt"][0], f["centre_pt"][1] - r["centre_pt"][1]) <= PLACE_MERGE_PT:
                 c.append(r)
                 break
         else:

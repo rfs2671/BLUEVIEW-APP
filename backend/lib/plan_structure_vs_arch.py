@@ -1257,12 +1257,20 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
     rows = [r for r in result.get("rows", []) if r.get("element") in ("column", "shear_wall")
             and r.get("polygon_a") and r.get("placement") == "placed"
             and (r.get("attrs") or {}).get("drawn_as") == "at_level"]
+    # the track-wide switch (applicable) says some sheet is concrete; each ROW decides for itself: a cold-formed steel wall of the same
+    # track is not a concrete member and is never compared with the architect's concrete paint
+    not_concrete = [r for r in rows if (r.get("attrs") or {}).get("material") != "concrete"]
+    rows = [r for r in rows if (r.get("attrs") or {}).get("material") == "concrete"]
     out: Dict[str, Any] = {"applicable": applicable(result.get("rows", [])), "items": [], "summary": [], "not_checked": [],
                            "limits": {}, "members": [], "not_on_framing": []}
     if not out["applicable"]:
         out["not_checked"].append({"why": "the structure of this set is not cast-in-place concrete (steel studs): "
                                           "there are no concrete columns or shear walls to compare with the architect's concrete"})
         return out
+    if not_concrete:
+        out["not_checked"].append({"why": "these framing members are not cast-in-place concrete (steel studs), so there is no concrete to compare with the "
+                                          "architect's concrete", "count": len(not_concrete),
+                                   "levels": sorted({r["level"] for r in not_concrete}, key=_lv_key)})
     regs = _pair_regs(result.get("summary"))
     by_page: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for r in rows:

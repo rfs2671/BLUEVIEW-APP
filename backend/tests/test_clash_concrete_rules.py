@@ -910,3 +910,47 @@ class CodexSixthRound(unittest.TestCase):
         none = dict(base, rank=3, stretches=[{"side": "structural_only", "door_labels": []}])
         self.assertEqual(X.plan_difference_views({"applicable": True, "items": [door], "minor": []}, "filed", None)[0]["status"], "flag")
         self.assertEqual(X.plan_difference_views({"applicable": True, "items": [none], "minor": []}, "filed", None)[0]["status"], "plan_difference")
+
+
+class CodexSeventhRound(unittest.TestCase):
+    """Two distinct members on one floor are never folded into one place; the same member on two floors still is."""
+
+    def _riser(self, floor, x, status="flag"):
+        return {"id": f"r{floor}{x}", "floor": floor, "status": status, "track": "filed", "a_sheet_no": f"A-10{floor}.00", "evidence": {},
+                "_geo": {"source": "riser", "element": "column", "whats": ["sanitary"], "c": (x, 100.0), "n": 1, "kinds": ["sanitary"],
+                         "riser_pts": [(x, 100.0)], "run_pts": [], "sides": None}}
+
+    def _run(self, floor, x):
+        return {"id": f"u{floor}{x}", "floor": floor, "status": "flag", "track": "filed", "a_sheet_no": f"A-10{floor}.00", "evidence": {},
+                "_geo": {"source": "run", "element": "column", "whats": ["run"], "c": (x, 300.0), "n": 1, "kinds": ["sanitary"],
+                         "riser_pts": [], "run_pts": [(x, 300.0)], "sides": None}}
+
+    def test_two_columns_on_one_floor_50_pt_apart_stay_two_items(self):
+        from lib import plan_clash_concrete as X
+        out = X.merge_places([self._riser("3", 100.0), self._riser("3", 150.0)], C.floors_words)
+        self.assertEqual(len(out), 2)
+        self.assertEqual(sorted(i["floors"] for i in out), [["3"], ["3"]])
+
+    def test_two_runs_on_one_floor_50_pt_apart_stay_two_items(self):
+        from lib import plan_clash_concrete as X
+        out = X.merge_places([self._run("3", 100.0), self._run("3", 150.0)], C.floors_words)
+        self.assertEqual(len(out), 2)
+
+    def test_the_same_column_on_two_floors_is_still_one_item_and_two_pairs_stay_two(self):
+        from lib import plan_clash_concrete as X
+        out = X.merge_places([self._riser("3", 100.0), self._riser("4", 102.0)], C.floors_words)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(sorted(out[0]["floors"]), ["3", "4"])
+        out = X.merge_places([self._riser("3", 100.0), self._riser("4", 102.0), self._riser("3", 150.0), self._riser("4", 152.0)], C.floors_words)
+        self.assertEqual(sorted(tuple(sorted(i["floors"])) for i in out), [("3", "4"), ("3", "4")])
+
+    def test_two_no_sleeve_groups_on_one_floor_are_two_lines_and_one_group_over_two_floors_is_one(self):
+        from lib import plan_clash_concrete as X
+
+        def g(floor, x, n, fid):
+            return {"difference": "no_sleeve", "track": "filed", "floor": floor, "systems": ["sanitary"], "centre_pt": (x, 50.0), "pipes": n,
+                    "flag_id": fid, "nearest_in": None}
+        out = X.merge_inconsistencies([g("FLOOR_3", 100.0, 2, "a"), g("FLOOR_3", 140.0, 5, "b")], C.floors_words)
+        self.assertEqual(sorted(l["id"] for l in out), ["a", "b"])
+        out = X.merge_inconsistencies([g("FLOOR_3", 100.0, 2, "a"), g("FLOOR_4", 102.0, 2, "b")], C.floors_words)
+        self.assertEqual(len(out), 1)

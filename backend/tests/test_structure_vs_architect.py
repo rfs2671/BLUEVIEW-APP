@@ -635,3 +635,16 @@ def test_a_stall_line_column_on_a_floor_with_no_parking_entry_keeps_its_own_item
     out = V.check(rows, lambda ref: pg if ref["page_id"] == "A14" else plain)
     assert [i["floors"] for i in out["items"] if i["element"] == "parking"] == [["FLOOR_1"]]
     assert not [i for i in out["items"] if i["element"] == "parking" and "FLOOR_2" in i["floors"]]
+
+
+def test_a_steel_stud_wall_is_never_compared_to_the_architects_concrete_when_the_track_also_has_concrete():
+    """A track with concrete framing on some sheets and cold-formed steel on others: the CFS shear wall is not a concrete core."""
+    rows = four()
+    w = wall_row("FLOOR_1", 200, 300, 12, 120)
+    w["attrs"] = dict(w["attrs"], material="cfs")
+    d, words = legend()
+    pg = Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(4)], words)       # architect draws NO concrete where the steel wall is
+    out = run(rows + [w], pg)
+    assert [i for i in out["items"] if i["element"] == "shear_wall_core"] == []
+    assert out["members"] == [m for m in out["members"] if m["element"] == "column"]
+    assert any("not cast-in-place concrete" in n.get("why", "") and n.get("count") == 1 for n in out["not_checked"])
