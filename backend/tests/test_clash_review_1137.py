@@ -265,7 +265,7 @@ class SheetRoles(unittest.TestCase):
         for name, lay in self.LAYOUTS.items():
             pages = self._pages(lay)
             notes = [p["sheet_number"] for p in C.structural_note_pages(pages)]
-            self.assertEqual(sorted(notes), sorted(lay["notes"]), name)
+            self.assertEqual(sorted(notes), sorted(lay["notes"] + lay["details"]), name)
             secs = [p["sheet_number"] for p in C.wall_section_pages(pages)]
             self.assertIn(lay["details"][0], secs, name)
             self.assertNotIn("S-201", secs)
@@ -292,45 +292,318 @@ class UnknownFont(unittest.TestCase):
 
 
 class NonBaileyLayoutEndToEnd(unittest.TestCase):
-    """The clash path gives the same answer for the same drawing under another numbering scheme and an unreadable font."""
+    """From sheet metadata to items with nothing injected between: the plan sheets come from the index by their numbers and titles
+    (a_plans_by_floor, structural_notes_pages, the plumbing filter), the structural sheet from the REAL series pairing (pair_by_level),
+    the pair gate from the clash code, and an opening whose printed size is set in a font nothing maps."""
 
     REG = {"usable": True, "margin": 4.0, "anchors": 5000, "best_peak_anchors": 900, "second_peak_anchors": 100,
            "corners_arch": 1000, "corners_other": 1000, "anchor_fraction": 0.9, "max_in": 1.0, "rms_in": 0.5,
            "wall_share_best": 0.5, "wall_share_second": 0.1}
     SCHEMES = {
-        "A-1xx": ("A-103", "S-202", "P-103"),
-        "A-2xx": ("A-203", "S-302", "P-203"),
-        "no hyphen": ("A203", "S302", "P203"),
-        "dotted": ("A.203", "S.302", "P.203"),
+        "A-1xx": ("A-10{n}", "S-20{n}", "P-20{n}", "S-001"),
+        "A-2xx": ("A-20{n}", "S-30{n}", "P-30{n}", "S-001"),
+        "no hyphen": ("A10{n}", "S20{n}", "P20{n}", "S001"),
+        "dotted": ("A.10{n}", "S.20{n}", "P.20{n}", "S.001"),
+        "A1.01": ("A1.0{n}", "S2.0{n}", "P2.0{n}", "S0.01"),
+    }
+    TITLES = {
+        "plain": ("THIRD FLOOR PLAN", "3RD FLOOR FRAMING PLAN", "THIRD FLOOR PLUMBING PLAN"),
+        "compound": ("THIRD FLOOR & SITE PLAN", "3RD FLOOR FRAMING PLAN", "THIRD FLOOR PLUMBING & HVAC PLAN"),
     }
 
-    def _run(self, a_no, s_no, p_no):
-        a = {"page_id": "a3", "sheet_number": a_no, "sheet_title": "THIRD FLOOR PLAN"}
-        pages = [dict(a), {"page_id": "s3", "sheet_number": s_no, "sheet_title": "3RD FLOOR FRAMING PLAN"},
-                 {"page_id": "p3", "sheet_number": p_no, "sheet_title": "THIRD FLOOR PLUMBING PLAN"}]
+    def _index(self, nums, titles):
+        a_no, s_no, p_no, notes_no = nums
+        a_t, s_t, p_t = titles
+        pages = []
+        for n in (1, 2, 3):
+            ordn = {1: "FIRST", 2: "SECOND", 3: "THIRD"}[n]
+            sord = {1: "1ST", 2: "2ND", 3: "3RD"}[n]
+            pages.append({"page_id": f"a{n}", "sheet_number": a_no.format(n=n), "sheet_title": a_t.replace("THIRD", ordn)})
+            pages.append({"page_id": f"s{n}", "sheet_number": s_no.format(n=n), "sheet_title": s_t.replace("3RD", sord)})
+            pages.append({"page_id": f"p{n}", "sheet_number": p_no.format(n=n), "sheet_title": p_t.replace("THIRD", ordn)})
+        pages += [{"page_id": "n1", "sheet_number": notes_no, "sheet_title": "GENERAL NOTES"},
+                  {"page_id": "n2", "sheet_number": notes_no[:-1] + "9", "sheet_title": "TYPICAL CONCRETE DETAILS"}]
+        return pages
+
+    def _run(self, nums, titles):
+        from lib import plan_sleeves as SL
+        from lib import plan_stacks as PS
+        from lib import plan_structural as ST
+        pages = self._index(nums, titles)
+        a = SL.a_plans_by_floor(pages)["3"][0]
+        pr = ST.pair_by_level(pages, series=ST.plan_series(pages, "S"), arch_series=ST.plan_series(pages, "A"))
+        pair = next(x for x in pr["pairs"] if x["level"] == "FLOOR_3" or "3" in x["levels"])
+        s = pair["s"]
+        p = next(x for x in pages if PS._is_p(x) and "THIRD" in x["sheet_title"])
+        a_ref = {k: a[k] for k in ("page_id", "sheet_number", "sheet_title")}
+        s_ref = {k: s[k] for k in ("page_id", "sheet_number", "sheet_title")}
         wall = [[100, 0], [113.5, 0], [113.5, 200], [100, 200]]
         st = {"record_type": "structure", "track": "t", "element": "shear_wall", "tag": "SW1", "polygon_a": wall,
-              "attrs": {"material": "concrete", "drawn_as": "at_level"}, "a_sheet": dict(a),
-              "s_sheet": {"page_id": "s3", "sheet_number": s_no}, "registration": dict(self.REG)}
-        riser = {"record_type": "stack", "track": "t", "tag_id": "SS-1", "plumbing_page_id": "p3", "plumbing_sheet": p_no, "a_sheet": dict(a),
-                 "footprint_arch": {"type": "circle", "x": 106.0, "y": 100.0, "r": 3.0}, "pipe_systems": ["sanitary"], "registration": dict(self.REG)}
-        # a duct opening whose printed size is set in a font nothing maps ("(cid:N)"): only its drawn box is evidence
+              "attrs": {"material": "concrete", "drawn_as": "at_level"}, "a_sheet": a_ref, "s_sheet": s_ref, "registration": dict(self.REG)}
+        riser = {"record_type": "stack", "track": "t", "tag_id": "SS-1", "plumbing_page_id": p["page_id"], "plumbing_sheet": p["sheet_number"],
+                 "a_sheet": a_ref, "footprint_arch": {"type": "circle", "x": 106.0, "y": 100.0, "r": 3.0}, "pipe_systems": ["sanitary"],
+                 "registration": dict(self.REG)}
         corners = [[91, 36], [145, 36], [145, 64], [91, 64]]
         op = {"record_type": "sleeve", "track": "t", "floor": "3", "kind": "opening", "system": "water", "printed_text": "(cid:901)x(cid:902)",
-              "printed_size_in": None, "a_sheet": dict(a), "sheet": {"page_id": "sl3", "sheet_number": None}, "registration": dict(self.REG),
+              "printed_size_in": None, "a_sheet": a_ref, "sheet": {"page_id": "sl3", "sheet_number": None}, "registration": dict(self.REG),
               "footprint_arch": {"type": "rect", "x": 118.0, "y": 50.0, "polygon": corners, "size_confirmed": False}}
-        res = C.check_gated([st], [riser], pages, sleeves=[op], scales={"a3": 1.125})
-        return res
+        return C.check_gated([st], [riser], pages, sleeves=[op], scales={a["page_id"]: 1.125}), pr, pages
 
-    def test_the_same_drawing_gives_the_same_flags_under_every_numbering(self):
+    def test_the_same_drawing_gives_the_same_items_under_every_numbering_and_title_style(self):
         got = {}
-        for name, nos in self.SCHEMES.items():
-            res = self._run(*nos)
-            got[name] = (len(res["flags"]), sorted(f.get("kind") for f in res["flags"]), len(res["not_checked"]))
+        for (sn, nums), (tn, titles) in itertools.product(self.SCHEMES.items(), self.TITLES.items()):
+            res, pr, _ = self._run(nums, titles)
+            self.assertEqual(pr["refused"], [], (sn, tn, pr["refused"]))
+            got[(sn, tn)] = (sorted(f.get("kind") for f in res["flags"]), len(res["not_checked"]))
         self.assertEqual(len({str(v) for v in got.values()}), 1, got)
-        self.assertGreaterEqual(next(iter(got.values()))[0], 1, got)
+        self.assertGreaterEqual(len(next(iter(got.values()))[0]), 1, got)
 
-    def test_the_unread_opening_still_flags_where_its_box_crosses_the_wall(self):
-        res = self._run(*self.SCHEMES["A-2xx"])
+    def test_the_unread_opening_still_flags_where_its_drawn_box_crosses_the_wall(self):
+        res, _pr, _ = self._run(self.SCHEMES["A-2xx"], self.TITLES["compound"])
         kinds = [(e.get("what"), e.get("within_tolerance")) for f in res["flags"] for e in f.get("entries") or []]
         self.assertIn(("opening", False), kinds, kinds)
+
+    def test_the_notes_pages_are_found_in_every_numbering(self):
+        for sn, nums in self.SCHEMES.items():
+            notes = sorted(p["sheet_title"] for p in C.structural_note_pages(self._index(nums, self.TITLES["plain"])))
+            self.assertEqual(notes, ["GENERAL NOTES", "TYPICAL CONCRETE DETAILS"], sn)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Second independent review (9a7d7ada): one rule for every opening shape, compound titles, the real pairing, wording from the numbers
+# ══════════════════════════════════════════════════════════════════════════
+
+import itertools  # noqa: E402
+
+WALL = [[100, 0], [113.5, 0], [113.5, 200], [100, 200]]        # 12 in thick at 1.125 pt/in
+PPI = 1.125
+RES = {"rule": "r", "residual_in": 2.67, "p_to_a_max_in": 1.0, "s_to_a_max_in": 1.0, "p_to_a_rms_in": None, "s_to_a_rms_in": None, "scale_note": None}
+
+
+def _shape(kind, cx, half_pt, confirmed):
+    if kind == "ring":
+        return {"type": "circle", "x": cx, "y": 100.0, "r": half_pt, "size_confirmed": confirmed}
+    if kind == "rect":
+        return {"type": "rect", "x": cx, "y": 100.0, "size_confirmed": confirmed,
+                "polygon": [[cx - half_pt, 100 - half_pt], [cx + half_pt, 100 - half_pt], [cx + half_pt, 100 + half_pt], [cx - half_pt, 100 + half_pt]]}
+    # a polygon opening that is not an axis-aligned square: a diamond
+    return {"type": "rect", "x": cx, "y": 100.0, "size_confirmed": confirmed,
+            "polygon": [[cx - half_pt, 100], [cx, 100 - half_pt], [cx + half_pt, 100], [cx, 100 + half_pt]]}
+
+
+class OneRuleForEveryShape(unittest.TestCase):
+    """A sleeve or opening is the shape drawn on the sleeve sheet: a crossing is a flag whatever the shape and whatever happened to its size."""
+
+    def test_a_drawn_crossing_is_a_flag_for_every_shape_and_every_way_the_size_went(self):
+        # relation: centre offset from the wall face x=100, for a 6 in (3.375 pt) half-width: well inside, just inside, just outside (overlap), clear
+        sizes = {"read": ('6"', [6, 6], True), "unread font": ("(cid:901)", None, False), "tagged to a schedule": (None, None, False)}
+        for kind, (sz, (text, printed, conf)) in itertools.product(("ring", "rect", "diamond"), sizes.items()):
+            for cx, expect in ((106.0, "flag"), (100.5, "flag"), (99.0, "flag"), (92.0, None)):
+                thing = {"source": "sleeve", "kind": "round" if kind == "ring" else "opening", "printed_text": text, "printed_size_in": printed,
+                         "footprint_arch": _shape(kind, cx, 3.375, conf)}
+                e = X.vertical_entry(thing, WALL, PPI, RES)
+                if expect is None:
+                    self.assertTrue(e is None or e["gap_in"], (kind, sz, cx, e))
+                    continue
+                self.assertIsNotNone(e, (kind, sz, cx))
+                twin = dict(thing, printed_text='6"', printed_size_in=[6, 6], footprint_arch=_shape(kind, cx, 3.375, True))
+                same = X.vertical_entry(twin, WALL, PPI, RES)
+                # the SAME drawing is judged the same whether its size was read, unreadable or tagged to a schedule
+                self.assertEqual((e["within_tolerance"], e["relation"] if not conf else None, e["overlap_in"]),
+                                 (same["within_tolerance"], e["relation"] if not conf else None, same["overlap_in"]), (kind, sz, cx))
+                if cx in (106.0, 100.5):
+                    self.assertFalse(e["within_tolerance"], (kind, sz, cx, e["tolerance_basis"]))
+
+    def test_a_riser_is_still_placed_by_its_centre(self):
+        thing = {"source": "riser", "footprint_arch": {"type": "circle", "x": 100.5, "y": 100.0, "r": 3.375, "size_confirmed": False}}
+        e = X.vertical_entry(thing, WALL, PPI, RES)
+        self.assertTrue(e["within_tolerance"])             # centre 0.44 in inside, under the residual: as before
+
+    def test_a_label_and_a_box_that_disagree_are_a_finding_of_their_own(self):
+        half = 12 * PPI
+        cx = 100 - 6 * PPI
+        thing = {"source": "sleeve", "kind": "opening", "printed_text": '8"x8"', "printed_size_in": [8, 8],
+                 "footprint_arch": _shape("rect", cx, half, False)}
+        e = X.vertical_entry(thing, WALL, PPI, RES)
+        self.assertFalse(e["within_tolerance"])
+        self.assertIn("disagree", e["size_disagreement"])
+        self.assertIn('8"x8"', e["size_disagreement"])
+        self.assertIn("24", e["size_disagreement"])
+        agree = dict(thing, footprint_arch=_shape("rect", 100 - 3 * PPI, 4 * PPI, True))
+        got = X.vertical_entry(agree, WALL, PPI, RES)
+        self.assertIsNone(got["size_disagreement"])
+
+
+# the title grammar: floor wording x extra qualifiers x separators x numbering styles
+FLOORS = {"FIRST FLOOR": "1", "2ND FLOOR": "2", "THIRD FLOOR": "3", "ROOF": "roof", "CELLAR": "cellar"}
+QUALS = ["", "SITE", "MECHANICAL BULKHEAD", "FOUNDATION", "PLUMBING", "HVAC", "FIRE SEPARATION", "LIFE SAFETY"]
+SEPS = [" & ", " AND ", " / ", " - "]
+NUMBERINGS = ["{L}-1{n:02d}", "{L}1{n:02d}", "{L}.1{n:02d}", "{L}1.{n:02d}", "{L}-1{n:02d}.00"]
+
+
+class SheetRolesGrammar(unittest.TestCase):
+
+    def _titles(self):
+        for fl, q, sep in itertools.product(FLOORS, QUALS, SEPS):
+            yield (f"{fl}{sep}{q} PLAN" if q else f"{fl} PLAN"), FLOORS[fl], q
+
+    def test_a_discipline_comes_from_the_number_whatever_the_title_says(self):
+        from lib import plan_sheet_kind as K
+        for (title, _lv, _q), fmt, (letter, code) in itertools.product(self._titles(), NUMBERINGS, (("P", "P"), ("A", "A"), ("S", "S"), ("M", "M"))):
+            page = {"sheet_number": fmt.format(L=letter, n=3), "sheet_title": title}
+            self.assertEqual(K.discipline_of(page), code, page)
+
+    def test_a_plan_of_a_floor_is_found_whatever_else_the_title_says(self):
+        from lib import plan_sheet_kind as K
+        for title, lv, _q in self._titles():
+            info = K.floor_plan_info({"sheet_number": "A-101", "sheet_title": title})
+            self.assertIsNotNone(info, title)
+            self.assertIn(lv, info["levels"], title)
+
+    def test_stacks_pass_keeps_plumbing_sheets_titled_with_other_trades(self):
+        from lib import plan_stacks as PS
+        for t, fmt in itertools.product(("FIRST FLOOR PLUMBING & HVAC PLAN", "THIRD FLOOR STANDPIPE & PLUMBING PLAN", "ROOF PLUMBING & MECHANICAL PLAN"), NUMBERINGS):
+            self.assertTrue(PS._is_p({"sheet_number": fmt.format(L="P", n=1), "sheet_title": t}), (t, fmt))
+        self.assertFalse(PS._is_p({"sheet_number": "M-101", "sheet_title": "FIRST FLOOR PLUMBING & HVAC PLAN"}))
+
+    def test_compound_titles_are_floor_plans_and_two_plans_of_a_floor_are_not_doubled(self):
+        from lib import plan_sleeves as SL
+        pages = [{"page_id": "1", "sheet_number": "A-101", "sheet_title": "FIRST FLOOR & SITE PLAN"},
+                 {"page_id": "2", "sheet_number": "A-102", "sheet_title": "SECOND FLOOR PLAN"},
+                 {"page_id": "3", "sheet_number": "A-103", "sheet_title": "ROOF & MECHANICAL BULKHEAD PLAN"},
+                 {"page_id": "4", "sheet_number": "A-104", "sheet_title": "CELLAR & FOUNDATION PLAN"},
+                 {"page_id": "5", "sheet_number": "A-002", "sheet_title": "SECOND FLOOR FIRE SEPARATION PLAN"}]
+        got = {k: [p["sheet_number"] for p in v] for k, v in SL.a_plans_by_floor(pages).items()}
+        self.assertEqual(got, {"1": ["A-101"], "2": ["A-102"], "roof": ["A-103"], "bulkhead": ["A-103"], "cellar": ["A-104"]})
+        picks = SL.a_plan_picks(pages)
+        self.assertEqual([(p["floor"], p["kept"], p["set_aside"]) for p in picks], [("2", ["A-102"], ["A-002"])])
+        self.assertIn("plain floor plan", picks[0]["why"])
+
+    def test_two_plain_plans_of_one_floor_are_both_kept(self):
+        from lib import plan_sleeves as SL
+        pages = [{"page_id": "1", "sheet_number": "A-101", "sheet_title": "FIRST FLOOR PLAN - EAST"},
+                 {"page_id": "2", "sheet_number": "A-102", "sheet_title": "FIRST FLOOR PLAN - WEST"}]
+        self.assertEqual(len(SL.a_plans_by_floor(pages)["1"]), 2)
+        self.assertEqual(SL.a_plan_picks(pages), [])
+
+    def test_the_real_set_indexes_read_as_before(self):
+        import json
+        import re
+        from lib import plan_sheet_kind as K, plan_sheet_roles as R
+        idx = __import__("pathlib").Path(os.environ.get("BAILY_INDEX", "C:/Users/asddd/bv-worktrees/ship/out/bailyrun/prod_index_baily.json"))
+        if not idx.exists():
+            self.skipTest("the Baily index file is not on this machine")
+        pages = json.loads(idx.read_text(encoding="utf-8"))["document_page_index"]
+        old = re.compile(r"^A-1\d\d(?:\.\d\d)?$")
+        want = {}
+        for p in pages:
+            if old.match(str(p.get("sheet_number") or "").upper()):
+                for fl in R.title_levels(p.get("sheet_title")):
+                    want.setdefault(fl, []).append(p["sheet_number"])
+        got = {k: [p["sheet_number"] for p in v] for k, v in K.floor_plans_by_floor(pages, "A")[0].items()}
+        self.assertEqual(got, want)
+
+
+class RealPairingFromSheetMetadata(unittest.TestCase):
+    """No injected rows: the pairing runs from sheet numbers and titles, in four numbering styles, with compound titles."""
+
+    STYLES = {"hyphen": ("S-20{}", "A-10{}"), "no hyphen": ("S20{}", "A10{}"), "dotted": ("S.20{}", "A.10{}"), "S2.01": ("S2.0{}", "A1.0{}")}
+
+    def _pages(self, sf, af):
+        out = []
+        for i, (st, at) in enumerate([("1ST FLOOR FRAMING PLAN", "1ST FLOOR & SITE PLAN"), ("2ND FLOOR FRAMING PLAN", "2ND FLOOR PLAN"),
+                                      ("3RD FLOOR FRAMING PLAN", "3RD FLOOR PLAN")]):
+            out.append({"page_id": f"s{i}", "sheet_number": sf.format(i + 1), "sheet_title": st})
+            out.append({"page_id": f"a{i}", "sheet_number": af.format(i + 1), "sheet_title": at})
+        return out
+
+    def test_every_numbering_style_pairs_the_same_three_floors(self):
+        from lib import plan_structural as ST
+        for name, (sf, af) in self.STYLES.items():
+            pages = self._pages(sf, af)
+            res = ST.pair_by_level(pages, series=ST.plan_series(pages, "S"), arch_series=ST.plan_series(pages, "A"))
+            self.assertEqual(len(res["pairs"]), 3, (name, res["refused"]))
+            self.assertEqual(res["refused"], [], name)
+
+    def test_a_number_the_series_rule_cannot_read_is_refused_by_name(self):
+        from lib import plan_structural as ST
+        pages = self._pages("S-20{}", "A-10{}") + [{"page_id": "x", "sheet_number": "S-FRAMING-1", "sheet_title": "4TH FLOOR FRAMING PLAN"}]
+        res = ST.pair_by_level(pages, series="2", arch_series="1")
+        self.assertTrue(any("cannot be paired by series" in r["reason"] for r in res["refused"]), res["refused"])
+
+    def test_the_clash_pair_gate_reads_the_same_numbers(self):
+        for name, (sf, af) in self.STYLES.items():
+            self.assertIsNotNone(C._PLAN_SHEET.match(af.format(1)), name)
+            self.assertIsNotNone(C._PLAN_SHEET.match(sf.format(1)), name)
+
+
+class NotesPages(unittest.TestCase):
+
+    def test_the_approval_note_is_searched_on_every_notes_details_and_schedule_sheet(self):
+        pages = [_pg("S-001", "GENERAL NOTES"), _pg("S-002", "TYPICAL CONCRETE DETAILS"), _pg("S-301", "SHEAR WALL SECTIONS"),
+                 _pg("S-302", "COLUMN SCHEDULE"), _pg("S-303", "LEGEND & ABBREVIATIONS"), _pg("S-201", "1ST FLOOR FRAMING PLAN"),
+                 _pg("A-101", "FIRST FLOOR PLAN"), _pg("S-999", "")]
+        got = sorted(p["sheet_number"] for p in C.structural_note_pages(pages))
+        self.assertEqual(got, ["S-001", "S-002", "S-301", "S-302", "S-303", "S-999"])
+
+
+class SiteSentenceFromTheNumbers(unittest.TestCase):
+    """The words of a 'check on site' item are built from the measured numbers: never 'less than an inch' beside 1.8 in."""
+
+    def _m(self, ov=None, gap=None, depth=None, what="sleeve"):
+        return {"_geo": {"measures": [{"what": what, "overlap_in": ov, "centre_depth_in": depth, "gap_in": gap}]}}
+
+    def test_the_number_in_the_sentence_is_the_number_measured(self):
+        import re
+        for v in (0.05, 0.3, 0.97, 1.0, 1.29, 1.82, 2.34, 5.0, 12.4):
+            t = X.site_sentence([self._m(ov=v)])
+            self.assertEqual(float(re.search(r"by up to ([\d.]+) in", t).group(1)), round(v, 1), t)
+            self.assertNotIn("less than an inch", t)
+            t = X.site_sentence([self._m(gap=v, ov=None)])
+            self.assertEqual(float(re.search(r"about ([\d.]+) in from", t).group(1)), round(v, 1), t)
+            self.assertNotIn("touching", t.split(".")[0])
+        self.assertIn("within the width of one drawn line", X.site_sentence([self._m(ov=0.0, gap=0.0)]))
+        self.assertIn("2.3 in", X.site_sentence([self._m(depth=2.33, what="riser")]))
+
+    def test_the_largest_of_several_numbers_is_the_one_said(self):
+        t = X.site_sentence([self._m(ov=0.4), self._m(ov=1.82), self._m(ov=0.7)])
+        self.assertIn("1.8 in", t)
+
+
+class RunJoinedToAFlaggedRiser(unittest.TestCase):
+    """Codex's finding: a run that starts at a flagged riser's circles is a line of that item, never a 'fine' item of its own."""
+
+    def test_a_mild_run_at_a_flagged_riser_joins_it(self):
+        riser = _item("riser", "1", "flag", W1, 95.0, 100.0, 1.125, tag="W1")
+        riser["_geo"]["riser_pts"] = [(95.0, 100.0), (95.0, 104.0)]
+        run = _item("run", "1", "within_tolerance", W1, 95.0, 100.0, 1.125, tag="W1", run_pts=[(96.0, 100.0), (110.0, 100.0)])
+        run["_geo"]["measures"] = [{"what": "pipe run", "overlap_in": 1.29, "centre_depth_in": None, "gap_in": None}]
+        out = X.merge_places([riser, run], C.floors_words)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["status"], "flag")
+        line = next(d for d in out[0]["detail"] if d["label"] == "Pipe under the ceiling")
+        self.assertIn("1.3 in", line["value"])
+
+    def test_a_flagged_run_beside_a_milder_riser_stays_its_own_item(self):
+        riser = _item("riser", "1", "within_tolerance", W1, 95.0, 100.0, 1.125, tag="W1")
+        riser["_geo"]["riser_pts"] = [(95.0, 100.0)]
+        run = _item("run", "1", "flag", W1, 95.0, 100.0, 1.125, tag="W1", run_pts=[(96.0, 100.0), (110.0, 100.0)])
+        self.assertEqual(len(X.merge_places([riser, run], C.floors_words)), 2)
+
+    def test_a_run_at_the_far_end_of_the_wall_does_not_join(self):
+        riser = _item("riser", "1", "flag", W1, 95.0, 100.0, 1.125, tag="W1")
+        riser["_geo"]["riser_pts"] = [(95.0, 100.0)]
+        run = _item("run", "1", "within_tolerance", W1, 95.0, 100.0, 1.125, tag="W1", run_pts=[(96.0, 200.0), (110.0, 200.0)])
+        self.assertEqual(len(X.merge_places([riser, run], C.floors_words)), 2)
+
+
+class OpeningDrawnAsItIs(unittest.TestCase):
+    def test_the_picture_outlines_an_opening_and_rings_a_circle(self):
+        from lib import plan_clash_concrete as XX
+        corners = [[91, 36], [145, 36], [145, 64], [91, 64]]
+        it = {"frame": {"polygon_a": WALL}, "a_sheet": {"page_id": "a", "sheet_number": "A-103.00"}, "context": [],
+              "entries": [{"x": 118.0, "y": 50.0, "r_pt": None, "polygon": corners, "what": "opening"},
+                          {"x": 100.0, "y": 80.0, "r_pt": 3.0, "polygon": None, "what": "sleeve"}]}
+        cr = XX.build_crop(it)
+        self.assertEqual(cr["hits"], [corners])
+        self.assertEqual(len(cr["marks"]), 1)

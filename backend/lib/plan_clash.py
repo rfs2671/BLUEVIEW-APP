@@ -1265,7 +1265,7 @@ def sensitivity(result: Dict[str, Any], k: float = SIGMA_K) -> Dict[str, Any]:
 # `check`, so a wrong pair makes neither a flag nor a "within tolerance" item.
 
 # a plan sheet number: discipline letters, an optional separator (A-103, A103, A.103, A 103), series digit, two-digit number, optional .NN
-_PLAN_SHEET = re.compile(r"^([A-Z]{1,3})[-.\s]?(\d)(\d\d)(?:\.(\d\d))?$")
+_PLAN_SHEET = re.compile(r"^([A-Z]{1,3})[-.\s]?(\d)\.?(\d\d)(?:\.(\d\d))?$")
 PAIR_BASIS_P = ("printed title level (P, A) and series offset; no independent drawing check exists "
                 "for a P->A pair: the registration only places it")
 PAIR_BASIS_S = ("printed title level (S, A) and series offset; independent wall check: the S walls "
@@ -2001,33 +2001,16 @@ def structure_pass(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable
             "by_track": {t: len((out.get(t) or {}).get("rows") or []) for t, _ in tracks}}
 
 
-# the structural sheets that carry the engineer's notes (general notes, legends, schedules) and the wall sections: found by the discipline of
-# the sheet's number and the words of its title, whatever the set's numbering (S-1xx/S-4xx on one set, S-0xx/S-3xx on the next)
-_NOTE_TITLE = re.compile(r"\b(NOTES?|LEGENDS?|ABBREVIATIONS?|CRITERIA|SCHEDULES?)\b", re.I)
-_SECTION_TITLE = re.compile(r"\b(SECTIONS?|SCHEDULES?|DETAILS?|WALLS?)\b", re.I)
-
-
-def _structural(pages: Sequence[dict], rx) -> List[dict]:
-    from lib.plan_sheet_roles import classify_sheet
-    out, seen = [], set()
-    for p in pages:
-        sn = str(p.get("sheet_number") or "")
-        if sn in seen or classify_sheet(p)["discipline"] != "S" \
-                or not (rx.search(str(p.get("sheet_title") or "")) or not str(p.get("sheet_title") or "").strip()):   # an untitled structural sheet is read too
-            continue
-        seen.add(sn)
-        out.append(p)
-    return out
-
-
 def structural_note_pages(pages: Sequence[dict]) -> List[dict]:
-    """The structural sheets that print notes: one page per sheet number."""
-    return _structural(pages, _NOTE_TITLE)
+    """The structural sheets that may print the engineer's notes: notes, details, typical details, sections, schedules, legends
+    (any numbering scheme; one page per sheet number; an untitled structural sheet too)."""
+    from lib import plan_sheet_kind as K
+    return K.structural_notes_pages(pages)
 
 
 def wall_section_pages(pages: Sequence[dict]) -> List[dict]:
-    """The structural sheets that may draw shear-wall sections (a section, a schedule or a detail sheet)."""
-    return _structural(pages, _SECTION_TITLE)
+    """The structural sheets that may draw shear-wall sections: the same pages (a section, a schedule or a detail sheet)."""
+    return structural_note_pages(pages)
 
 
 def opening_facts(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any]) -> Dict[str, Any]:

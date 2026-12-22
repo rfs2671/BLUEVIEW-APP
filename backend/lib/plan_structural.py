@@ -76,7 +76,8 @@ COLLECTION = "plan_structural"
 
 #: an NCS sheet number: discipline, type digit (1 = plans; plumbing draws its
 #: sanitary plans as 2xx), sequence; the revision suffix is ignored
-PLAN_SERIES = re.compile(r"^([A-Z])-(\d)(\d\d)(?:\.(\d\d))?$")
+# letters, an optional separator, the type digit, the sequence, an optional revision: A-101, A101, A.101, A1.01, A-101.00
+PLAN_SERIES = re.compile(r"^([A-Z]{1,3})[-.\s]?(\d)\.?(\d\d)(?:\.(\d\d))?$")
 
 
 def title_level(title: Optional[str]) -> Optional[str]:
@@ -199,6 +200,12 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
         if ix:
             plans[ix[0]].append((ix[1], p))
     refused: List[dict] = []
+    from lib import plan_sheet_kind as _K
+    for p in pages:                       # a plan of this discipline whose number the series rule cannot read is refused BY NAME
+        if (_K.discipline_of(p) in (disc, arch) and _K.floor_plan_info(p)
+                and not PLAN_SERIES.match(str(p.get("sheet_number") or "").strip().upper())):
+            refused.append({"page": p, "reason": f"{p.get('sheet_number') or 'an unnumbered sheet'} ({p.get('sheet_title')}) is a plan of a level "
+                                                 "but its number is not letters, a type digit and a two-digit sequence: it cannot be paired by series"})
     a_by_level: Dict[Tuple[str, ...], List[Tuple[int, dict]]] = defaultdict(list)
     for i, p in plans.get(arch, []):
         lv = title_levels(p.get("sheet_title"))
@@ -1505,8 +1512,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     for p in pages:
         sn = str(p.get("sheet_number") or "")
         title = str(p.get("sheet_title") or "").upper()
-        from lib.plan_sheet_roles import classify_sheet
-        if classify_sheet(p)["discipline"] == "S" and "SHEAR WALL" in title and "SCHEDULE" in title:
+        from lib import plan_sheet_kind as K
+        if K.discipline_of(p) == "S" and "SHEAR WALL" in title and "SCHEDULE" in title:
             pg = open_page(p)
             try:
                 got = read_shear_wall_schedule(pg)
@@ -1617,8 +1624,8 @@ def structure_note(s_page: dict, track: Optional[str], borrowed_from: Optional[s
 
 
 def _structural_pages(pages: Sequence[dict]) -> List[dict]:
-    from lib.plan_sheet_roles import classify_sheet
-    return [p for p in pages if classify_sheet(p)["discipline"] == "S"]
+    from lib import plan_sheet_kind as K
+    return [p for p in pages if K.discipline_of(p) == "S"]
 
 
 def run_tracks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any],

@@ -148,7 +148,8 @@ class TouchesAsDrawn(unittest.TestCase):
             it = pl["items"][0]
             self.assertEqual(it["status"], C.STATUS_WITHIN)
             self.assertIn("Measure before drilling or pouring", it["note"])
-            self.assertIn("Drawn touching the concrete", it["note"])
+            # the first sentence is built from the measured gap: touching at 0, "about 0.2 in from" at 0.2 (never "touching" a gap)
+            self.assertIn("Drawn touching the concrete" if g == 0.0 else "Drawn about 0.2 in from the concrete", it["note"], g)
 
     def test_a_gap_over_one_line_is_not_listed_as_touching(self):
         r, pl = self._item(1.5)
@@ -433,7 +434,8 @@ class RoundThreeWording(unittest.TestCase):
             self.assertNotIn("probably fine", (it["note"] + " ".join(it["story"])).lower())
             self.assertEqual(re.findall(r"\b(?:sheets?|pages?|titles?)\b", it["place"].lower()), [])
         from lib import plan_clash_concrete as X
-        self.assertEqual(X.SITE_SENTENCE, "Drawn touching the concrete, less than an inch either way. Measure before drilling or pouring.")
+        self.assertEqual(X.site_sentence([]), "Drawn touching the concrete, within the width of one drawn line. Measure before drilling or pouring.")
+        self.assertFalse(hasattr(X, "SITE_SENTENCE"))          # no fixed figure in the words: the sentence is built from the measured numbers
 
     def test_not_checked_is_plain(self):
         from lib import plan_clash_concrete as X

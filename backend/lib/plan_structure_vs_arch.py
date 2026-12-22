@@ -1364,9 +1364,10 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
     sections: List[dict] = []
     seen_pages = set()
     for sp in ([sections_page] if sections_page is not None else []) + list(sections_pages or []):
-        if str(sp.get("page_id")) in seen_pages:
+        pkey = (str(sp.get("page_id")), str(sp.get("file_id") or sp.get("file_name")), str(sp.get("page_number")))
+        if pkey in seen_pages:                 # a page once (an index row may carry no page id: the file and page tell it apart)
             continue
-        seen_pages.add(str(sp.get("page_id")))
+        seen_pages.add(pkey)
         pg = open_page(sp)
         try:
             sheet_ = re.sub(r"\.00$", "", str(sp.get("sheet_number") or "")) or None

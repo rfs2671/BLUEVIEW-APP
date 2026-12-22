@@ -68,9 +68,10 @@ SWATCH_MIN_W_PT, SWATCH_REACH_PT, SWATCH_DY_PT = 12.0, 140.0, 12.0
 #: a colour matches a swatch within this on every channel
 COLOUR_TOL = 24
 
-#: the font prints these glyph ids for the characters a size needs (Baily: "1", "0" and "8", the inch mark and
-#: the x of 12"x14"; each checked against the drawn box, 15.7 x 13.5 pt at 1.125 pt/in = 14 x 12 in). An id not
-#: here makes the size unreadable, never a guess
+#: LAST-RESORT CACHE, never the primary path. A size printed in a glyph the text layer cannot name is read, in order, from the font's own
+#: tables and from the glyph's shape (lib.plan_glyph_text, in the page reader). Only when both have failed and the text still reads
+#: "(cid:N)", this table (the glyph ids of ONE font on one set: "1", "0", "8", the inch mark and the x) is tried, and its answer is
+#: used ONLY when the drawn box confirms it (`legacy_size`): glyph ids mean different characters in every font.
 _CID = {"631": "1", "630": "0", "638": "8", "661": '"', "245": "x"}
 _CID_RE = re.compile(r"\(cid:(\d+)\)")
 
@@ -97,7 +98,17 @@ _ROUND_SIZE = re.compile(r"^\d{1,2}$")
 
 
 def parse_opening_size(text: str) -> Optional[Tuple[int, int]]:
-    """12"x14" -> (12, 14); None when it is not a complete size."""
+    """12"x14" -> (12, 14); None when it is not a complete size (a glyph still reading "(cid:N)" is not read here)."""
+    t = str(text or "").strip()
+    if "(cid:" in t:
+        return None
+    m = _OPENING_SIZE.match(t.replace(" ", ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def legacy_size(text: str) -> Optional[Tuple[int, int]]:
+    """The size the cached glyph table reads from a text that still reads "(cid:N)"; None when the table does not know every glyph.
+    Never used without the drawn box confirming it."""
     t, ok = _decode(str(text or "").strip())
     if not ok:
         return None
@@ -258,6 +269,40 @@ def _system_for(kind: str, col, legend: Dict[str, Tuple[int, int, int]]) -> Tupl
     return None, "the legend gives this colour to " + " and ".join(hits)
 
 
+MAX_SHAPE_CLASSES = 40
+
+
+def words_with_shapes(page, words: List[Tuple[str, float, float]]) -> Tuple[List[Tuple[str, float, float]], Dict[str, Any]]:
+    """`words` with the glyphs the font tables could not name read from their shape (lib.plan_glyph_text: a unique, high-margin match
+    to a size character, else left unread). Only a page that still has a "(cid:N)" word is touched, and only a page with a file behind it.
+    {"read": n glyph kinds read by shape, "unread": n left unread}."""
+    note = {"read": 0, "unread": 0, "by": None}
+    if not any("(cid:" in w[0] for w in words) or not getattr(page, "path", None):
+        return words, note
+    try:
+        import pdfplumber
+        from lib import plan_glyph_text as GT
+        from lib import plan_page as PP
+        dx, dy = getattr(page, "frame_shift", None) or (0.0, 0.0)
+        with pdfplumber.open(page.path) as pdf:
+            pg = pdf.pages[page.page_number - 1]
+            try:
+                GT.decode_chars_by_font(pg)
+                left = {(c.get("fontname"), c["text"]) for c in pg.chars if str(c.get("text", "")).startswith("(cid:")}
+                if not left or len(left) > MAX_SHAPE_CLASSES:
+                    note["unread"] = len(left)
+                    return words, note
+                st = GT.decode_chars_by_shape(
+                    pg, lambda b: page.render((b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy), GT.shape_dpi(b)))
+                note.update(read=st["read"], unread=st["unread"], by="glyph shape")
+                boxes = PP._word_boxes_by_direction(pg)
+                return [(t, (x0 + x1) / 2 + dx, (top + bottom) / 2 + dy) for t, x0, top, x1, bottom, _d in boxes], note
+            finally:
+                pg.close()
+    except Exception:
+        return words, note
+
+
 def read_sheet(page) -> Dict[str, Any]:
     """Every round sleeve and opening on one sheet, in the SHEET's display points (nothing registered yet):
     {"legend", "sleeves": [...], "skipped": {...}, "refused"}.
@@ -269,6 +314,7 @@ def read_sheet(page) -> Dict[str, Any]:
     counted in `skipped`."""
     drawings = page.drawings
     words = list(page.words)
+    words, glyphs = words_with_shapes(page, words)
     legend = read_legend(words, drawings)
     ent = legend["entries"]
     skipped = {"rings_without_readable_size": 0, "rectangles_without_printed_size": 0,
@@ -339,7 +385,7 @@ def read_sheet(page) -> Dict[str, Any]:
         sleeves.append(dict(s, system=system, system_note=note, printed_text=raw,
                             printed_size_in=list(got) if got else None))
     sleeves.sort(key=lambda s: (round(s["y"]), round(s["x"])))
-    return {"legend": legend, "sleeves": sleeves, "skipped": skipped, "refused": None}
+    return {"legend": legend, "sleeves": sleeves, "skipped": skipped, "refused": None, "glyphs": glyphs}
 
 
 def symbol_scale(read: Dict[str, Any]) -> Dict[str, Any]:
@@ -419,15 +465,14 @@ def a_plans_by_floor(pages: Sequence[dict]) -> Dict[str, List[dict]]:
     """{floor: [architectural plan pages whose title names it]}: a typical plan (5TH, 6TH, 7TH FLOOR) is under
     each floor it names. A sheet is an architectural plan by what the set says it is (the discipline of its number, whatever the numbering
     scheme, and a title that is a plan of a level), never by one set's numbering (A-1xx)."""
-    from lib.plan_sheet_roles import classify_sheet
-    out: Dict[str, List[dict]] = defaultdict(list)
-    for p in pages:
-        info = classify_sheet(p)
-        if info["discipline"] != "A" or not info["plan"]:
-            continue
-        for fl in floors_of_title(p.get("sheet_title")):
-            out[fl].append(p)
-    return dict(out)
+    from lib import plan_sheet_kind as K
+    return K.floor_plans_by_floor(pages, "A")[0]
+
+
+def a_plan_picks(pages: Sequence[dict]) -> List[Dict[str, Any]]:
+    """Where a floor had a plain plan and a plan made for another purpose (fire separation, life safety ...), the choice made."""
+    from lib import plan_sheet_kind as K
+    return K.floor_plans_by_floor(pages, "A")[1]
 
 
 def _page_ref(p: dict) -> dict:
@@ -516,7 +561,14 @@ def sleeve_rows(sheet_ref: dict, a_ref: dict, track: Optional[str], floor: str, 
                 "frame": "arch_page_pt", "size_confirmed": ok})
         else:
             w, h = s["w"] * s_scale, s["h"] * s_scale
-            ok, how = _rect_confirmed(w, h, s.get("printed_size_in"), ppi, s.get("printed_text"))
+            printed = s.get("printed_size_in")
+            if not printed and "(cid:" in str(s.get("printed_text") or ""):
+                lg = legacy_size(s.get("printed_text"))
+                if lg and _rect_confirmed(w, h, lg, ppi)[0]:         # the cache counts only when the drawn box agrees with it
+                    printed = list(lg)
+                    base["printed_size_in"] = printed
+                    base["printed_size_basis"] = "cached glyph table, confirmed by the drawn box"
+            ok, how = _rect_confirmed(w, h, printed, ppi, s.get("printed_text"))
             cs = [((x * s_scale) - reg["dx"], (y * s_scale) - reg["dy"]) for x, y in s["corners"]] if usable else None
             base.update(kind="opening", size_check=how, footprint_arch=None if not usable else {
                 "type": "rect", "x": round(ax, 2), "y": round(ay, 2), "w": round(w, 2), "h": round(h, 2),
@@ -627,8 +679,8 @@ def sheet_facts(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[d
     for track, pages in tracks:
         for p in pages:
             pid = str(p.get("page_id"))
-            from lib.plan_sheet_roles import classify_sheet
-            is_p = classify_sheet(p)["discipline"] == "P"          # a plumbing sheet by its number's discipline, whatever the numbering scheme
+            from lib import plan_sheet_kind as K
+            is_p = K.discipline_of(p) == "P"          # a plumbing sheet by its number's prefix, whatever the numbering scheme or title
             need_note = is_p and not any(n_.get("track") == track for n_ in notes)       # the note is read for EACH track
             if pid not in want and not need_note:
                 continue
