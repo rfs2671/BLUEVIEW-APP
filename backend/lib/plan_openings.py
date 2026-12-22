@@ -656,100 +656,13 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
                           "glyph_status": (ptal.RESOLVED if LAYERLESS_COUNT_CONFIRMED else ptal.UNREAD),
                           "placement": "refused", "count_confirmed": LAYERLESS_COUNT_CONFIRMED, "count_basis": "tag_symbol_ocr" if s.get("ocr") else "tag_symbol_covered" if s.get("covered") else "tag_symbol",
                           "how": how, "reason": f"{why}; {how}"})
-    # EVERY PRINTED LABEL IS ACCOUNTED FOR, or the count is refused: a tag drawn
-    # under a dimension string or half under another symbol is in the text layer
-    # but its outline is not read as one (Baily p15: S36 37 read, 43 printed;
-    # D36 9 read, 14 printed). Counting the ones that were read would put a
-    # short number on the sheet.
-    short: Dict[str, int] = {}
-    unseated_at: List[Tuple[float, float]] = []
-    try:
-        from lib import plan_tag_symbols as pts
-        # EVERY SCHEDULED TAG, counted or not: a tag with NO symbol read at all (Baily p16/p17 print
-        # four pill-shaped G2 tags, no symbol read) has no record, so only a check that starts from the
-        # scheduled marks - not from the records - can see it is short.
-        miss = pts.unseated_labels(page, got["symbols"], sorted(family_of))
-        for t, where in miss.items():
-            short[t] = len(where)
-        unseated_at = [p_ for where in miss.values() for p_ in where]
-    except Exception as e:                              # never silently count without the check
-        log.exception("layerless label cross-check failed: %r", e)
-        short = {t: -1 for rs in recs.values() for r_ in rs for t in [r_.get("tag")] if t}
-    # EVERY PRINTED PLACE IS COUNTED OR THE COUNT IS REFUSED - THE CENSUS GUARD (the one check every path goes through): the
-    # text layer's census of the mark (EVERY standalone word equal to it on the sheet: nothing is left out as a table row) is
-    # compared with the records counted, exactly. A printed label whose symbol
-    # exists but is not counted (it was flagged a table's, or is in a shape the schedule does not draw the tag in) leaves the
-    # total short: more printed than counted refuses the mark, so any future misfire of a table test is a question, never a
-    # silent undercount.
-    short_printed: Dict[str, Dict[str, int]] = {}
-    try:
-        printed = pts.printed_places(page, sorted(family_of))
-        have: Dict[str, int] = {}
-        for rs in recs.values():
-            for r_ in rs:
-                have[r_["tag"]] = have.get(r_["tag"], 0) + 1
-        # a clean symbol of the label in ANOTHER shape is the wall type the schedule does not count (a diamond W1):
-        # the label is accounted for, as it always was
-        for s_ in list(got["symbols"]) + ocr["symbols"]:
-            # ... but only where it stands ON a printed place of the census: a symbol with no census word inside it (its word is
-            # in a proven table, say) pays for nothing, so it can never cancel out a window word that has no symbol
-            # (a CLEAN outline only: a box, a pill or a broken outline is no shape the set assigns to another kind of
-            # opening, so a word inside one stays in the census and the mark is refused)
-            if (not s_.get("table") and not s_.get("grid") and s_["text"] in printed and s_["shape"] != "rect"
-                    and mine.get(s_["text"]) and mine.get(s_["text"]) != s_["shape"]
-                    and any(s_["box"][0] - 3 <= px <= s_["box"][2] + 3 and s_["box"][1] - 3 <= py <= s_["box"][3] + 3
-                            for px, py in printed[s_["text"]])):
-                have[s_["text"]] = have.get(s_["text"], 0) + 1
-        # THE GUARD IS TWO-SIDED AND EXACT: a symbol COUNTED for a mark must stand on a place the census holds for it. A
-        # counted symbol whose word the table test took out (a row of a schedule, a cell the schedule reader parsed) is
-        # a count of the schedule, not of the plan: the mark is refused, never confirmed with a number that is too high.
-        over: Dict[str, int] = {}
-        for rs in recs.values():
-            for r_ in rs:
-                t_, bx = r_.get("tag"), r_.get("symbol_bbox")
-                if not t_ or not bx or r_.get("count_basis") != "tag_symbol":
-                    continue
-                if not any(bx[0] - 3 <= px <= bx[2] + 3 and bx[1] - 3 <= py <= bx[3] + 3 for px, py in printed.get(t_, [])):
-                    over[t_] = over.get(t_, 0) + 1
-        for t, n in over.items():
-            if t not in short:
-                short[t] = n
-                short_printed[t] = {"symbols_read": have.get(t, 0), "printed": len(printed.get(t, [])), "counted_not_printed": n}
-        for t, ws in printed.items():
-            if t not in short and len(ws) > have.get(t, 0) and short.get(t) != -1:
-                short[t] = len(ws) - have.get(t, 0)
-                short_printed[t] = {"symbols_read": have.get(t, 0), "printed": len(ws)}
-        # A PRINTED PLACE THE TABLE TEST SET ASIDE BUT THAT IS NOT A TABLE ROW (a tag over tile lines, a symbol flagged as
-        # a table's with no neighbours in its row) is a tag the plan prints: counted by a proof or the count is refused
-        for t, n in pts.table_like_plan_hits(page, list(got["symbols"]) + ocr["symbols"], sorted(family_of), unseated_at).items():
-            if n > 0 and t not in short:
-                short[t] = n
-                short_printed[t] = {"symbols_read": have.get(t, 0), "printed": have.get(t, 0) + n, "table_like": True}
-    except Exception as e:                              # never silently count without the check
-        log.exception("printed-places cross-check failed: %r", e)
-    refused: List[Dict[str, Any]] = []
-    numbers: Dict[str, Dict[str, Any]] = {}
-    if short:
-        for name in recs:
-            recs[name] = [r for r in recs[name] if r.get("tag") not in short]
-        read = {}
-        for sym in list(got["symbols"]) + ocr["symbols"]:
-            if not sym.get("table") and not sym.get("grid"):
-                read[sym["text"]] = read.get(sym["text"], 0) + 1
-        refused = [{"tag": t, "printed_unseated": n} for t, n in sorted(short.items())]
-        # THE PRINTED NUMBER MUST BE TRUE: a tag over floor tile reads as a table row to the table test and is
-        # left out of `read` and of `short`; the plan still prints it (Baily S36: 41 stated, 43 printed)
-        try:
-            tiled = pts.table_like_plan_hits(page, list(got["symbols"]) + ocr["symbols"], [t for t, n in short.items() if n >= 0], unseated_at)
-        except Exception as e:
-            log.exception("table-like tag hits not counted: %r", e)
-            tiled = {}
-        numbers = {t: {"symbols_read": read.get(t, 0),
-                       "printed": (read.get(t, 0) + n + tiled.get(t, 0)) if n >= 0 else None}
-                   for t, n in short.items()}
-        numbers.update(short_printed)
+    # EVERY PRINTED PLACE IS COUNTED OR THE MARK IS REFUSED AND ASKED (the same census guard as the layered path). A tag
+    # drawn under a dimension or half under another symbol, a row the table test set aside, a different shape of the label,
+    # a gridline bubble: each is a place a person settles, never one the app excuses.
+    census = layered_census(page, fams, family_of, recs, [])
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
-            "tag_symbols": True, "count_refused": refused, "count_numbers": numbers,
+            "tag_symbols": True, "count_refused": census["refused"], "count_numbers": census["numbers"],
+            "census": census["table"],
             "ocr_read": len(ocr["symbols"]), "ocr_unread": ocr["unread"],
             "ocr_other": sorted({o["text"] for o in ocr["other"] if o.get("text")})}
 
@@ -1039,6 +952,61 @@ def reads_as_one_mark(text: str, family_of: Dict[str, str]) -> bool:
     return False
 
 
+def _outline_at(page, x: float, y: float) -> Tuple[str, str]:
+    """(shape, layer) of the smallest closed outline round a printed place ("none", "" when there is none): what a place looks
+    like, for grouping the set-aside questions."""
+    from lib import plan_tag_symbols as pts
+    best = None
+    for d in page.drawings:
+        r = d.get("rect")
+        if not r or not (r[0] <= x <= r[2] and r[1] <= y <= r[3]) or max(r[2] - r[0], r[3] - r[1]) > 60:
+            continue
+        segs = _closed_segments(d)
+        if not segs or not _in_outline(x, y, segs):
+            continue
+        area = (r[2] - r[0]) * (r[3] - r[1])
+        if best is None or area < best[0]:
+            best = (area, d)
+    if best is None:
+        return "none", ""
+    d = best[1]
+    return str(pts.shape_of(d.get("items") or [], d["rect"]) or "outline"), str(d.get("layer") or "")
+
+
+def set_aside_of(page, t: str, x: float, y: float, schedule_shape: Optional[str], legend: Sequence[Dict[str, Any]],
+                 syms: Sequence[Dict[str, Any]], marks) -> Optional[Dict[str, str]]:
+    """WHY THE APP THINKS A PRINTED PLACE MAY NOT BE A TAG - a reason to ASK a person about it together with the places that
+    look the same, NEVER a reason to leave it out of the census. None: ask it on its own. A place whose outline has the shape
+    the schedule draws this mark in is never set aside.
+    {"reason": legend|other_kind|grid|other_shape|word_piece, "shape", "layer"}"""
+    from lib import plan_tag_symbols as pts
+    at = [s_ for s_ in syms if s_.get("text") == t and s_["box"][0] - 3 <= x <= s_["box"][2] + 3
+          and s_["box"][1] - 3 <= y <= s_["box"][3] + 3]
+    shape, layer = _outline_at(page, x, y)
+    if at:
+        shape = str(min(at, key=lambda s_: (s_["box"][2] - s_["box"][0]) * (s_["box"][3] - s_["box"][1]))["shape"])
+    if schedule_shape and (shape == schedule_shape or any(s_["shape"] == schedule_shape for s_ in at)):
+        return None
+
+    def out(reason):
+        return {"reason": reason, "shape": shape, "layer": layer}
+    if len(t) == 1:
+        words = _words_of(page)
+        here = [w for w in words if str(w[0]) == t and abs((w[1] + w[3]) / 2 - x) < 2 and abs((w[2] + w[4]) / 2 - y) < 2]
+        if here and not pts._whole_word(here[0], words, marks):
+            return {"reason": "word_piece", "shape": "none", "layer": ""}
+    if any(l.get("text") == t and l["box"][0] - 3 <= x <= l["box"][2] + 3 and l["box"][1] - 3 <= y <= l["box"][3] + 3
+           for l in legend) or _is_legend_key(page, x, y):
+        return out("legend")
+    if _on_another_kind_of_tag_layer(page, x, y):
+        return out("other_kind")
+    if any(s_.get("grid") for s_ in at):
+        return out("grid")
+    if schedule_shape and any(s_["shape"] != schedule_shape for s_ in at):
+        return out("other_shape")
+    return None
+
+
 def split_stacked_tags(page, tags: List[Dict[str, Any]], family_of: Dict[str, str]) -> List[Dict[str, Any]]:
     """TWO OR MORE OF THE SET'S OWN MARKS PRINTED IN ONE TAG OUTLINE (W1 and W2 overlapped: the outline's joined text reads
     "WW12"). A CLOSED RULE: the outline's text is EXACTLY the characters of two or more DISTINCT marks of ONE schedule family,
@@ -1075,14 +1043,13 @@ def split_stacked_tags(page, tags: List[Dict[str, Any]], family_of: Dict[str, st
 
 def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, str], recs: Dict[str, List[Dict[str, Any]]],
                    legend: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """THE CENSUS GUARD ON THE LAYERED PATH (the same rule as layerless_records: no silent undercount, on every path). The census
-    of a scheduled mark is EVERY printed place of it on the sheet (pts.printed_places: nothing is left out as a table row).
-    Each census place is COUNTED (it stands inside the outline of a record read from the tag layer), CREDITED (inside a legend
-    key's outline, or inside a clean outline of another shape than the schedule draws the mark in - the same rule as the
-    layerless path), or UNCOUNTED. A mark with an uncounted place is REFUSED (its records are taken out of the sheet: a short
-    number is never confirmed) and ASKED ("a tag on the plan, or a row in a table?"). A record whose outline holds no census
-    place (a tag layer word the text layer does not print) refuses the mark too. A page that cannot give its words (a test
-    double) is not censused. Returns {"refused", "numbers", "table"}: table is {mark: {counted, census, credited, refused}}."""
+    """THE CENSUS GUARD, on every path (no silent undercount, no silent credit). The census of a scheduled mark is EVERY printed
+    place of it on the sheet (pts.printed_places: nothing is left out). Each place is COUNTED (it stands inside the outline of a
+    record) or UNCOUNTED. NOTHING IS EXCUSED BY A HEURISTIC: a legend row, another kind's mark, a gridline bubble, another
+    shape or a piece of a word only says what to ASK (set_aside_of). A mark with an uncounted place is REFUSED (its records are
+    taken out of the sheet) until a person has answered; so is a record with no printed place under it. A page that cannot give
+    its words (a test double) is not censused. Returns {"refused", "numbers", "table"}: table is {mark: {counted, census,
+    uncounted, uncounted_at, aside: [[x, y, {reason, shape, layer}]], read_at, ...}}."""
     empty = {"refused": [], "numbers": {}, "table": {}}
     if not _has_word_boxes(page) or not family_of:
         return empty
@@ -1097,16 +1064,15 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
             return b and b[0] - pad <= x <= b[2] + pad and b[1] - pad <= y <= b[3] + pad
         mine = {t: f.get("shapes", {}).get(t) for f in fams.values() for t in f["tags"]}
         syms = None
-        grid: List[Dict[str, Any]] = []
         table: Dict[str, Dict[str, int]] = {}
         refused: List[Dict[str, Any]] = []
         numbers: Dict[str, Dict[str, Any]] = {}
         for t in marks:
             rs = [r for rl in recs.values() for r in rl if r.get("tag") == t]
             places = printed.get(t, [])
-            counted = credited = 0
-            uncounted = 0
+            counted = 0
             left: List[Tuple[float, float]] = []
+            aside: List[List[Any]] = []
             boxes = [r.get("label_box") for r in rs]
             used = set()
             for x, y in places:
@@ -1115,43 +1081,30 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
                     used.add(hit)
                     counted += 1
                     continue
-                if any(l.get("text") == t and inside(x, y, l.get("box")) for l in legend):
-                    credited += 1
-                    continue
-                if _is_legend_key(page, x, y) or _on_another_kind_of_tag_layer(page, x, y):
-                    credited += 1
-                    continue
                 if syms is None:
-                    allsyms = tag_symbols_of(page).get("symbols", [])
-                    syms = [s_ for s_ in allsyms if not s_.get("table") and not s_.get("grid")]
-                    grid = [s_ for s_ in allsyms if s_.get("gridline")]
-                if any(s_["text"] == t and inside(x, y, s_["box"]) for s_ in grid):
-                    credited += 1              # a gridline bubble: a column letter, not an opening
-                    continue
-                if mine.get(t) and any(s_["text"] == t and s_["shape"] not in ("rect", mine[t]) and inside(x, y, s_["box"])
-                                       for s_ in syms):
-                    credited += 1              # a clean outline of ANOTHER shape (a wall type's diamond): not this schedule's opening
-                    continue
-                uncounted += 1
+                    syms = tag_symbols_of(page).get("symbols", [])
+                why = set_aside_of(page, t, x, y, mine.get(t), legend, syms, set(marks))
+                if why:
+                    aside.append([x, y, why])
                 left.append((x, y))
-            orphan_recs = len(rs) - len(used)  # a record whose outline holds no printed place of the mark
+            # a record whose outline holds no printed place of the mark (an OCR read has no printed word: not one)
+            orphan_recs = len([i for i, r in enumerate(rs) if i not in used and r.get("count_basis") != "tag_symbol_ocr"])
             if places or rs:
-                table[t] = {"counted": len(rs), "census": len(places), "credited": credited, "uncounted": uncounted,
-                            "records_without_a_printed_place": orphan_recs, "refused": int(bool(uncounted or orphan_recs)),
-                            "uncounted_at": left,
+                table[t] = {"counted": len(rs), "census": len(places), "uncounted": len(left),
+                            "records_without_a_printed_place": orphan_recs, "refused": int(bool(left or orphan_recs)),
+                            "uncounted_at": left, "aside": aside,
                             "read_at": [{"x": float(r["label_at"][0]), "y": float(r["label_at"][1]),
                                          "box": [float(v) for v in r["label_box"]], "shape": mine.get(t) or "rect", "text": t}
                                         for r in rs if r.get("label_at") and r.get("label_box")]}
-            if uncounted or orphan_recs:
-                n = uncounted + orphan_recs
-                refused.append({"tag": t, "printed_unseated": n})
-                numbers[t] = {"symbols_read": len(rs), "printed": len(rs) + uncounted}
+            if left or orphan_recs:
+                refused.append({"tag": t, "printed_unseated": len(left) + orphan_recs})
+                numbers[t] = {"symbols_read": len(rs), "printed": len(rs) + len(left)}
         for t in {r["tag"] for r in refused}:
             for name in recs:
                 recs[name] = [r for r in recs[name] if r.get("tag") != t]
         return {"refused": sorted(refused, key=lambda c: c["tag"]), "numbers": numbers, "table": table}
     except Exception as e:                          # never silently count without the check
-        log.exception("layered census guard failed: %r", e)
+        log.exception("census guard failed: %r", e)
         bad = sorted({r["tag"] for rl in recs.values() for r in rl if r.get("tag")})
         for name in recs:
             recs[name] = [r for r in recs[name] if r.get("tag") not in bad]

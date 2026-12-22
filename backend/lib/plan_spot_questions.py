@@ -109,7 +109,7 @@ ROLE_NAMES = {"admin": "Admin", "owner": "Owner", "pm": "Project Manager",
 _TYPICAL_FLOORS = re.compile(r"titled for floors ([0-9, and]+?):")
 #: bumped when the READER (what a group's places and symbols are built from) changes: every stored group made by an
 #: older reader is rebuilt on the next prepare (answers carried over), so a group is never kept on an old rule
-READER_VERSION = 3
+READER_VERSION = 4
 
 _NUMBERS = re.compile(r"\((\d+) tag symbol\(s\) read, (\d+) printed outside tables")
 
@@ -290,12 +290,20 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
     # never part of the count a person confirms
     accounted_n = len(live.get("accounted") or [])
     spots = spots + [e for e in extra if all(e["id"] != t["id"] for t in spots)]
+    # WHY THE APP THINKS A PLACE MAY NOT BE A TAG: only which places to ask about together. It excuses nothing.
+    asides = [(float(a[0]), float(a[1]), a[2]) for a in live.get("aside") or []]
     for sp in spots:
+        for ax, ay, why in asides:
+            if abs(ax - sp["x"]) < 6 and abs(ay - sp["y"]) < 6:
+                sp["aside"] = {"reason": str(why.get("reason")), "shape": str(why.get("shape") or "none"),
+                               "layer": str(why.get("layer") or "")}
+                break
         for tx, ty, tbox in tables:
             if abs(tx - sp["x"]) < 6 and abs(ty - sp["y"]) < 6:
                 sp["table_like"] = True
                 if tbox:
                     sp["table_box"] = tbox
+                    sp.pop("aside", None)          # a table's rows are asked as a table
                 break
         for cx, cy, cover in covers:
             if abs(cx - sp["x"]) < 6 and abs(cy - sp["y"]) < 6:
@@ -350,6 +358,13 @@ def _completeness(group: Dict[str, Any]) -> Optional[str]:
     return c.get("answer") if isinstance(c, dict) and c.get("answer") in ANSWERS else None
 
 
+def needs_completeness(group: Dict[str, Any]) -> bool:
+    """Is "is every tag on this floor circled?" still a question for this floor? Not when every place in doubt is one the app
+    set aside as not looking like a tag and no person has said it is one: nothing was found missing."""
+    spots = group.get("spots") or []
+    return not spots or not all(s.get("aside") and s.get("answer") in (None, NO) for s in spots)
+
+
 def state(group: Dict[str, Any]) -> str:
     """open (a spot, or the floor's completeness, not answered), unsure (a spot
     not sure, or the floor NOT confirmed whole) or complete (every spot yes or
@@ -359,6 +374,8 @@ def state(group: Dict[str, Any]) -> str:
         return "open"
     if NOT_SURE in ans:
         return "unsure"
+    if not needs_completeness(group):
+        return "complete"
     c = _completeness(group)
     return "open" if c is None else "complete" if c == YES else "unsure"
 
@@ -402,7 +419,7 @@ def open_items(group: Dict[str, Any]) -> int:
     """Questions still to ask of a group: spots not answered yes or no, and the
     completeness question unless it was answered yes or no."""
     n = len([s for s in group.get("spots") or [] if s.get("answer") not in (YES, NO)]) + len(disputed_spots(group))
-    return n + (0 if _completeness(group) in (YES, NO) else 1)
+    return n + (0 if _completeness(group) in (YES, NO) or not needs_completeness(group) else 1)
 
 
 def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, name: str,
@@ -692,6 +709,19 @@ def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str,
                 else:
                     tables.append({"track": g.get("track") or "filed", "box": sp["table_box"], "members": [(g, sp)]})
     taken = {(g["_id"], sp["id"]) for c in tables if len(c["members"]) >= 2 for g, sp in c["members"]}
+    # THE PLACES SET ASIDE, ONE QUESTION FOR EACH LOOK (same reason, outline shape, layer and family; every floor and sheet),
+    # whatever the mark; letters that are pieces of a word are one group. One place is a group too.
+    asides: Dict[Tuple[str, ...], List[Tuple[Dict[str, Any], Dict[str, Any]]]] = {}
+    for g in groups:
+        for sp in open_spots(g):
+            a = sp.get("aside")
+            if not a or sp.get("table_like") or sp.get("unaskable") or sp.get("hidden_by") \
+                    or any(sp is d for d in disputed_spots(g)) or sp.get("answer") is not None:
+                continue
+            key = (g.get("track") or "filed", a["reason"]) if a["reason"] == "word_piece" else \
+                (g.get("track") or "filed", a["reason"], a["shape"], a["layer"], str(g.get("noun") or ""))
+            asides.setdefault(key, []).append((g, sp))
+    taken |= {(g["_id"], sp["id"]) for ms in asides.values() for g, sp in ms}
     for g in groups:
         for sp in open_spots(g):
             if (g["_id"], sp["id"]) in taken:
@@ -705,7 +735,8 @@ def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str,
                     break
             else:
                 seeds.append({"key": key, "look": sp["look"], "members": [(g, sp)]})
-    out_ = [part for c in tables if len(c["members"]) >= 2 for part in split_to_limit(c["members"])]
+    out_ = [part for ms in asides.values() for part in split_to_limit(ms)]
+    out_ += [part for c in tables if len(c["members"]) >= 2 for part in split_to_limit(c["members"])]
     return out_ + [part for c in seeds if len(c["members"]) >= 2 for part in split_to_limit(c["members"])]
 
 
@@ -718,7 +749,7 @@ def complete_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Dict[str, A
     place answered, the same number of places and counted symbols, and every place of one looks like a place of the
     other (matched one to one). Two groups or more. A group with a place that has no look read is never grouped."""
     ready = [g for g in groups if g.get("status") == READY and g.get("spots") and
-             all(s.get("answer") in ANSWERS for s in g["spots"]) and _completeness(g) is None]
+             all(s.get("answer") in ANSWERS for s in g["spots"]) and _completeness(g) is None and needs_completeness(g)]
     out: List[List[Dict[str, Any]]] = []
     used: set = set()
     for i, g in enumerate(ready):
@@ -827,7 +858,8 @@ def refresh_group(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
             sp = dict(prev, look=sp.get("look"), x=sp["x"], y=sp["y"],
                       **({"hidden_by": sp["hidden_by"]} if sp.get("hidden_by") else {}),
                       **({"table_like": True} if sp.get("table_like") else {}),
-                      **({"table_box": sp["table_box"]} if sp.get("table_box") else {}))
+                      **({"table_box": sp["table_box"]} if sp.get("table_box") else {}),
+                      **({"aside": sp["aside"]} if sp.get("aside") else {}))
         spots.append(sp)
     out = dict(new, spots=spots, created_at=old.get("created_at") or new.get("created_at"))
     # A PERSON'S "NO" IS NEVER OVERRIDDEN AND NEVER LOST: when a place somebody said no to is now a symbol the app read, the
@@ -1622,6 +1654,56 @@ def _single_complete(g: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
         "building_blocked_by": info.get("building_blocked_by") or []}
 
 
+def _aside_words(reason: str, shape: str, layer: str, noun_: str) -> Tuple[str, str]:
+    """(one, several): what the app thinks the set-aside places are, in the person's words"""
+    if reason == "word_piece":
+        return "a letter that is part of a word, not a tag", "letters that are parts of words, not tags"
+    if reason == "legend":
+        return f"an entry in a legend (a key to the tags), not a {noun_} tag", f"entries in a legend (a key to the tags), not {noun_} tags"
+    if reason == "grid":
+        return f"a gridline label, not a {noun_} tag", f"gridline labels, not {noun_} tags"
+    if reason == "other_shape":
+        tail = f"drawn in a different shape from the {noun_} tags on the schedule"
+        return f"a mark of another kind, {tail}", f"marks of another kind, {tail}"
+    up = layer.upper()
+    kind = "wall-type " if "WALL" in up else "room " if "ROOM" in up else "keynote " if "KEYNOTE" in up else ""
+    if kind:
+        return f"a {kind}mark, not a {noun_} tag", f"{kind}marks, not {noun_} tags"
+    return f"a mark of another kind, not a {noun_} tag", f"marks of another kind, not {noun_} tags"
+
+
+def _aside_question(cid: str, members, singles, info) -> Dict[str, Any]:
+    """ONE QUESTION FOR ONE LOOK: "These N look like wall-type marks, not window tags. Right?" Yes excuses exactly the
+    places shown (each stored as "not a tag"); No or Not sure opens them one at a time."""
+    g, s = members[0]
+    a = s["aside"]
+    n = len(members)
+    floors = [floor_range_words(floor_name(m.get("sheet_title"), m.get("sheet_number"))) for m, _sp in members]
+    nouns = list(dict.fromkeys(m.get("noun") or "item" for m, _sp in members))
+    noun_ = nouns[0] if len(nouns) == 1 else "door or window"
+    one, several = _aside_words(a["reason"], a["shape"], a["layer"], noun_)
+    tags = ", ".join(dict.fromkeys(m["tag"] for m, _sp in members))
+    lead = f"These {n} look like {several}" if n > 1 else f"This looks like {one}"
+    return {
+        "kind": "spot_group", "group_id": cid, "spot_id": cid, "tag": tags, "sheet": None,
+        "floor": ", ".join(dict.fromkeys(floors)), "set_aside": a["reason"],
+        "question": f"{lead}. Right?",
+        "where": f"{n} place{'s' if n != 1 else ''}: " + ", ".join(dict.fromkeys(floors)),
+        "help": ("Each yellow box marks what the app set aside. Look at every picture. Answer Yes only if NONE of them is a real "
+                 "tag; they are then left out of the count. If any of them is a tag, or you cannot tell, you are shown "
+                 "them one at a time."),
+        "callout": "", "hidden": False,
+        "buttons": {"yes": "Yes, none of them is a tag", "no": "No, let me look one by one",
+                    "not_sure": "Not sure: show me one at a time"},
+        "yes_stores": NO, "not_sure_opens_singles": True, "answer": None,
+        "members": [{"group_id": m["_id"], "spot_id": sp["id"], "seen": answer_stamp(m, sp["id"]),
+                     "floor": f, "sheet": m.get("sheet_number"), "label": f"{m['tag']} {i + 1}"}
+                    for i, ((m, sp), f) in enumerate(zip(members, floors))],
+        "singles": singles,
+        "finishes": f"One answer settles {n} place{'s' if n != 1 else ''}.",
+        "building_blocked_by": info.get("building_blocked_by") or []}
+
+
 def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
     """THE LIST THE SCREEN SHOWS, ASKING EACH THING ONCE. `ordered`: rank()'s ordered groups
     ({"group", "finishes_building", "building_blocked_by"}), most useful first. Places that look the same (same tag,
@@ -1660,6 +1742,9 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
             n = len(members)
             floors = [floor_range_words(floor_name(m.get("sheet_title"), m.get("sheet_number"))) for m, _sp in members]
             covered = bool(s.get("hidden_by"))
+            if all(sp_.get("aside") and not sp_.get("table_like") for _m, sp_ in members) and s.get("answer") is None:
+                out.append(_aside_question(cid, members, singles, info))
+                continue
             is_table = bool(s.get("table_box")) and all(sp_.get("table_box") and same_table(sp_["table_box"], s["table_box"])
                                                         for _m, sp_ in members)
             if is_table:
@@ -1732,6 +1817,6 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
                 "singles": [_single_complete(m, info_of[m["_id"]]) for m in mem],
                 "finishes": "One look settles these floors' lists of places.",
                 "building_blocked_by": info.get("building_blocked_by") or []})
-        elif not mem:
+        elif not mem and (needs_completeness(g) or (g.get("completeness") or {}).get("answer") is not None):
             out.append(_single_complete(g, info))
     return out

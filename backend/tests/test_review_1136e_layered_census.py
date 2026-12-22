@@ -1,8 +1,8 @@
 """SIXTH round: the census guard runs on the LAYERED path too (a PDF whose door/window tags are on A-DOOR-IDEN / A-WINDOW-IDEN).
 
-Counted must equal the census (every printed place of the mark on the sheet, nothing left out as a table row) minus the
-legitimate credits (a legend key, a clean outline of another shape). Otherwise the mark is refused - and asked, never confirmed
-short. Synthetic drawings only. Each test fails on the tree before this change."""
+Counted must equal the census (every printed place of the mark on the sheet, nothing left out). Otherwise the mark is refused
+and asked, never confirmed short. NO CREDIT IS SILENT (seventh review): a legend key or another shape is only set aside, to be
+asked about. Synthetic drawings only. Each test fails on the tree before this change."""
 import random
 import sys
 from pathlib import Path
@@ -88,7 +88,7 @@ def test_a_table_of_marks_on_a_layered_sheet_is_asked_never_dropped_or_counted(r
     assert got["census"]["D3"]["uncounted"] >= 1
 
 
-def test_a_legend_key_is_credited_not_asked():
+def test_a_legend_key_is_set_aside_and_asked_never_credited():
     ws, dr = [], []
     for cx, cy in [(200, 100), (500, 300)]:
         w_, d_ = layered_tag(cx, cy)
@@ -97,10 +97,11 @@ def test_a_legend_key_is_credited_not_asked():
     ws += [word("D3", 994, 697, 1006, 703), word("DOOR", 1030, 697, 1054, 703), word("TAG", 1058, 697, 1078, 703)]
     dr.append(_box(TAGL, 988, 692, 1012, 708))
     n, refused, got = run(page(ws, dr))
-    assert n["D3"] == 2 and not refused and got["census"]["D3"]["credited"] == 1, (n, refused, got["census"])
+    assert refused == {"D3"} and n["D3"] == 0, (n, refused)
+    assert [a[2]["reason"] for a in got["census"]["D3"]["aside"]] == ["legend"], got["census"]
 
 
-def test_a_clean_outline_of_another_shape_is_credited():
+def test_a_clean_outline_of_another_shape_is_set_aside_and_asked():
     ws, dr = [], []
     for cx, cy in [(200, 100), (500, 300)]:
         w_, d_ = layered_tag(cx, cy)
@@ -111,7 +112,8 @@ def test_a_clean_outline_of_another_shape_is_credited():
                       "colour": (0, 0, 0), "width": 0.5}))
     ws.append(word("D3", 694, 497, 706, 503))
     n, refused, got = run(page(ws, dr))
-    assert n["D3"] == 2 and not refused and got["census"]["D3"]["credited"] == 1, (n, refused, got["census"])
+    assert refused == {"D3"} and n["D3"] == 0, (n, refused)
+    assert [a[2]["reason"] for a in got["census"]["D3"]["aside"]] == ["other_shape"], got["census"]
 
 
 @pytest.mark.parametrize("seed", range(60))

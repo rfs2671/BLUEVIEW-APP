@@ -387,7 +387,8 @@ class Symbols(unittest.TestCase):
                                "proof": True, "shapes": {"F2": "rect"}}}
         got = O.floor_records(plan, f, None, "refused: no membership map")
         by = {n: [r for r in rs if r["tag"]] for n, rs in got["records"].items()}
-        self.assertEqual(len(by["WINDOW SCHEDULE"]), 2)                     # the diamond W1 is a wall type
+        self.assertEqual(len(by["WINDOW SCHEDULE"]), 0)                     # the diamond W1 is asked about, never excused
+        self.assertEqual([c["tag"] for c in got["count_refused"]], ["W1"])
         self.assertEqual(len(by["DOOR SCHEDULE"]), 1)
         for r in by["WINDOW SCHEDULE"] + by["DOOR SCHEDULE"]:
             self.assertEqual((r["placement"], r["unit"]), ("refused", None))

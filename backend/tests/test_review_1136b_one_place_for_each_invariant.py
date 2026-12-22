@@ -185,8 +185,9 @@ def test_r6_symbols_in_another_shape_than_the_schedules_are_never_counted_by_the
     # the group's read figures are the pass's own: what it counts + what it accounts for = the refusal's "read" number
     assert len(g["read_symbols"]) + g["accounted_n"] == g["symbols_read_n"], (len(g["read_symbols"]), g["accounted_n"], g["symbols_read_n"])
     assert g["status"] == Q.READY and g["read_symbols"] == []
+    assert [s["aside"]["reason"] for s in g["spots"] if s.get("aside")], "the other-shape marks were not set aside to be asked about"
     for sp in g["spots"]:
-        g = Q.answer_spot(g, sp["id"], "yes", user_id="u", name="Maria", role="pm", now=T.NOW)
+        g = Q.answer_spot(g, sp["id"], "no" if sp.get("aside") else "yes", user_id="u", name="Maria", role="pm", now=T.NOW)
     g = Q.answer_spot(g, Q.COMPLETE, "yes", user_id="u", name="Maria", role="pm", now=T.NOW)
     assert Q.confirmed_count(g) == 2, "three floor-finish tags were confirmed as F1 doors"
 

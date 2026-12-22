@@ -1,6 +1,6 @@
-"""SIXTH independent review of #1136/#1139 (5 P1, 1 P2): every CREDIT and every SPLIT must be PROVEN by geometry tied to the
-place. Anything else stays in the census and is asked (over-asking is accepted). Synthetic drawings only (the repo is public).
-Each test failed on db29a0ac."""
+"""SIXTH independent review of #1136/#1139 (5 P1, 1 P2), as changed by the SEVENTH: every SPLIT must be PROVEN by geometry
+tied to the place, and NO CREDIT IS SILENT - what looks like a legend key, another kind's mark, a grid bubble or a piece of a
+word is only SET ASIDE and asked about. Synthetic drawings only (the repo is public)."""
 import math
 import random
 import sys
@@ -39,6 +39,16 @@ def missed_d3(extra_words=(), extra_draws=()):
     return page(ws + w_ + list(extra_words), dr + d_ + list(extra_draws))
 
 
+def reasons(got, mark="D3"):
+    return [a[2]["reason"] for a in got["census"][mark]["aside"]]
+
+
+def bare_d3(extra_words=(), extra_draws=()):
+    """two read D3s and a third printed D3 with no outline of its own round it"""
+    ws, dr = base()
+    return page(ws + [word("D3", 994, 497, 1006, 503)] + list(extra_words), dr + list(extra_draws))
+
+
 def verdict(pg, mark="D3", fams=FAMS):
     n, refused, got = run(pg, fams)
     return n[mark], mark in refused, got
@@ -60,13 +70,15 @@ def test_a_legend_line_further_right_does_not_credit_a_place_that_is_not_in_it()
 
 
 @pytest.mark.parametrize("words", [("WALL", "TAG"), ("DOOR", "TAG"), ("WINDOW", "TAGS"), ("TAG",)])
-def test_a_place_directly_followed_by_a_family_word_and_tag_is_a_legend_key(words):
+def test_a_place_directly_followed_by_a_family_word_and_tag_is_set_aside_as_a_legend_key(words):
     ws, x = [], 1020
     for t in words:
         ws.append(word(t, x, 497, x + 6 * len(t), 503))
         x += 6 * len(t) + 4
-    n, refused, g = verdict(missed_d3(ws))
-    assert not refused and n == 2 and g["census"]["D3"]["credited"] == 1
+    n, refused, g = verdict(bare_d3(ws))
+    assert refused and n == 0 and reasons(g) == ["legend"]
+    _n, _r, g2 = verdict(missed_d3(ws))           # the same words after a place drawn in the schedule's own shape
+    assert reasons(g2) == [], "a place in the schedule's own shape was set aside"
 
 
 def test_a_word_between_the_place_and_tag_breaks_the_legend_row():
@@ -75,7 +87,7 @@ def test_a_word_between_the_place_and_tag_breaks_the_legend_row():
     assert refused
 
 
-# ── P1-2: a gridline bubble needs a GRIDLINE running out of it ──────────────────────────────────────────────────────────
+# ── P1-2 / P1-3: aligned circles and other layers' outlines are only reasons to ASK ─────────────────────────────────────
 
 def circle(cx, cy, r, layer):
     k = 0.5523 * r
@@ -97,69 +109,34 @@ def facade(gridlines, layer="XR FLOOR PLANS|A-GRID"):
     return page(ws, dr)
 
 
-def test_four_aligned_equal_circles_are_not_grid_bubbles_without_a_gridline():
-    n, refused, g = verdict(facade(False), "W1", FAMS_W)
-    assert refused, "four real window tags in a row were credited as gridline bubbles"
-    syms = pts.tag_symbols(facade(False))["symbols"]
-    assert syms and not any(s.get("gridline") for s in syms)
+@pytest.mark.parametrize("gridlines", [False, True])
+def test_aligned_equal_circles_are_never_excused_with_or_without_lines(gridlines):
+    n, refused, g = verdict(facade(gridlines), "W1", FAMS_W)
+    assert refused and n == 0, "window tags in a row were excused as gridline bubbles"
+    assert g["census"]["W1"]["census"] == 4
 
 
-def test_circles_with_a_grid_layer_line_running_out_of_them_are_grid_bubbles():
-    syms = pts.tag_symbols(facade(True))["symbols"]
-    assert syms and all(s.get("gridline") for s in syms)
-
-
-def test_a_long_line_on_another_layer_does_not_make_a_grid():
-    syms = pts.tag_symbols(facade(True, layer="XR FLOOR PLANS|A-WALL"))["symbols"]
-    assert syms and not any(s.get("gridline") for s in syms)
-
-
-def test_a_dashed_gridline_drawn_as_separate_dashes_counts():
-    pg = facade(False)
-    for cx in (200, 400, 600, 800):
-        y = 309
-        while y < 600:
-            pg.drawings.append(dict(line(cx, y, cx, y + 14), layer="XR FLOOR PLANS|A-ANNO"))
-            y += 20
-    syms = pts.tag_symbols(pg)["symbols"]
-    assert syms and all(s.get("gridline") for s in syms)
-
-
-def test_the_layered_and_the_layerless_paths_agree_on_what_a_grid_bubble_is():
-    for grid in (False, True):
-        pg = facade(grid)
-        flagged = {round(s["x"]) for s in pts.tag_symbols(pg)["symbols"] if s.get("gridline")}
-        n, refused, got = run(pg, FAMS_W)
-        credited = got["census"]["W1"]["credited"]
-        # the layered path credits a place only where the layerless path would call the symbol a grid bubble
-        assert (credited > 0) == bool(flagged), (grid, credited, flagged)
-
-
-# ── P1-3: another tag layer credits only a CLOSED outline round the place; a leader's bounding box never does ───────────
-
-def test_a_diagonal_keynote_leader_over_a_missed_tag_does_not_credit_it():
+def test_a_diagonal_keynote_leader_over_a_missed_tag_does_not_set_it_aside_as_another_kind():
     lead = dict(line(998, 455, 1045, 502), layer="A-ANNO-KEYNOTE-TAG")
-    n, refused, _g = verdict(missed_d3(extra_draws=[lead]))
-    assert refused
+    n, refused, g = verdict(missed_d3(extra_draws=[lead]))
+    assert refused and "other_kind" not in reasons(g)
 
 
-def test_a_closed_outline_on_another_tag_layer_round_the_place_is_credited():
+def test_a_closed_outline_on_another_tag_layer_round_the_place_is_set_aside_as_another_kind():
     box = _box("A-ANNO-KEYNOTE-TAG", 988, 490, 1012, 510)
-    n, refused, g = verdict(missed_d3(extra_draws=[box]))
-    assert not refused and g["census"]["D3"]["credited"] == 1
+    n, refused, g = verdict(bare_d3(extra_draws=[box]))
+    assert refused and n == 0 and reasons(g) == ["other_kind"], reasons(g)
 
 
-def test_an_open_outline_on_another_tag_layer_does_not_credit():
-    d = _box("A-ANNO-KEYNOTE-TAG", 988, 490, 1012, 510)
-    d["items"] = d["items"][:3]
-    n, refused, _g = verdict(missed_d3(extra_draws=[d]))
-    assert refused
-
-
-def test_a_closed_outline_that_does_not_contain_the_place_does_not_credit():
-    box = _box("A-ANNO-KEYNOTE-TAG", 1004, 490, 1030, 512)         # the D3's word centre is at 1000
-    n, refused, _g = verdict(missed_d3(extra_draws=[box]))
-    assert refused
+def test_a_place_in_the_schedules_own_shape_is_never_set_aside():
+    """the outline has the shape the schedule draws the mark in: it is asked on its own, whatever layer it is on"""
+    from test_review_1136c_schedule_regions import hexagon
+    hx = hexagon(1000, 500, 24, 16)
+    hx["layer"] = "XR FLOOR PLANS|A-WALL-TAGS"
+    ws, dr = base()
+    w_, d_ = layered_tag(1000, 500, on_tag_layer=False)
+    n, refused, g = verdict(page(ws + w_, dr + [hx] + d_[1:]))
+    assert refused and reasons(g) == [], reasons(g)
 
 
 # ── P1-4 / P1-5: the split is closed: DISTINCT marks of ONE family, and never a text that reads as one mark ───────────────
@@ -294,18 +271,24 @@ def test_the_table_question_has_a_way_through_when_the_person_is_not_sure():
     assert len(q["singles"]) == 2
 
 
-# ── a pair of letters that is one word ("D" "N" of a rotated "OPEN") is not a tag place ──────────────────────────────────
+# ── a letter that is a piece of a word stays in the census and is set aside to be asked about ────────────────────────────
 
-def test_the_letters_of_one_rotated_word_are_not_a_tag_place():
+FAM_D = {"DOOR SCHEDULE": {"tags": ["D"], "kind": "door", "shapes": {}}}
+
+
+def test_the_letters_of_one_rotated_word_stay_in_the_census_and_are_set_aside():
     pg = page([("D", 1038.7, 754.8, 1046.8, 762.9, "ltr"), ("N", 1041.8, 751.6, 1050.0, 759.8, "ltr"),
                ("D", 300.0, 200.0, 308.0, 208.0, "ltr")], [])
-    got = pts.printed_places(pg, ["D"])
-    assert [round(p[0]) for p in got.get("D", [])] == [304], got
+    assert len(pts.printed_places(pg, ["D"])["D"]) == 2
+    _n, refused, got = run(pg, FAM_D)
+    assert refused == {"D"} and reasons(got, "D") == ["word_piece"], reasons(got, "D")
 
 
-def test_a_letter_touching_a_digit_word_is_part_of_that_word_not_a_place_of_the_letter():
+def test_a_letter_touching_a_digit_word_is_set_aside_never_dropped():
     pg = page([("D", 100.0, 100.0, 107.0, 109.0, "ltr"), ("1", 107.5, 100.0, 113.0, 109.0, "ltr")], [])
-    assert pts.printed_places(pg, ["D"]).get("D", []) == []
+    assert len(pts.printed_places(pg, ["D"])["D"]) == 1
+    _n, refused, got = run(pg, FAM_D)
+    assert refused == {"D"} and reasons(got, "D") == ["word_piece"]
 
 
 def test_a_longer_mark_touching_a_dimension_string_is_still_a_place():

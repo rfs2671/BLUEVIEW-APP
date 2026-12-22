@@ -317,7 +317,9 @@ export default function PlanQuestionsScreen() {
       if (isGroupQuestion(q)) {
         // ASK ONCE: one answer, stored on every place of the group with who and when. The list is read again so the
         // floors that now match (their places all answered) become one question too.
-        await planToolsAPI.spotAnswerMany(projectId, q.members, value);
+        // a SET-ASIDE question ("these look like wall-type marks, not window tags"): Yes means "none of them is a tag", so
+        // what is stored on each place is q.yes_stores
+        await planToolsAPI.spotAnswerMany(projectId, q.members, value === 'yes' && q.yes_stores ? q.yes_stores : value);
         setSaved({ text: `Saved for all ${q.members.length}: ${WORD[value] || ''}.`, n: Date.now() });
         startedFor.current = '';
         await load();

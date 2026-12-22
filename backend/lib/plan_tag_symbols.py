@@ -302,11 +302,8 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
     for s in dedup:
         if not s["table"] and any(abs(s["x"] - lx) < 8 and abs(s["y"] - ly) < 8 for lx, ly in like.get(s["text"], [])):
             s["table"] = True
-    cand = grid_bubbles(dedup)
-    for g in cand:
-        g["grid"] = True                  # a CANDIDATE (circles of one size in a line): never counted as a tag
-    for g in gridline_bubbles(page, cand):
-        g["gridline"] = True              # PROVEN by a gridline running out of it: the only kind a census credits
+    for g in grid_bubbles(dedup):
+        g["grid"] = True                  # circles of one size in a line: never counted as a tag, and ASKED about
     return {"symbols": dedup, "why": None, "empty": int(empty)}
 
 
@@ -609,90 +606,6 @@ def grid_bubbles(symbols: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-GRIDLINE_LAYER = re.compile(r"GRID", re.I)
-GRIDLINE_MIN_DIAMETERS = 5.0       # a gridline runs out of its bubble at least this many bubble diameters
-GRIDLINE_DASH_MIN = 3              # a dashed gridline drawn as separate dashes: at least this many in one line
-
-
-def _runs_out_of(circle_xy, r: float, a, b) -> Optional[Tuple[float, float]]:
-    """(far end x, y) when the segment a-b leaves the circle radially (one end on its edge, the line through its centre), else None."""
-    cx, cy = circle_xy
-    for p, q in ((a, b), (b, a)):
-        dp = math.hypot(p[0] - cx, p[1] - cy)
-        if not (0.6 * r <= dp <= r + 3.0):
-            continue
-        dx, dy = q[0] - p[0], q[1] - p[1]
-        ln = math.hypot(dx, dy)
-        if ln < 1e-6 or math.hypot(q[0] - cx, q[1] - cy) <= dp:
-            continue                        # it must go AWAY from the centre
-        if abs((cx - p[0]) * dy - (cy - p[1]) * dx) / ln > 2.5:
-            continue                        # and its line must pass through the centre
-        return (q[0], q[1])
-    return None
-
-
-def gridline_bubbles(page, candidates: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """THE CIRCLES THAT ARE GRIDLINE BUBBLES, PROVEN: of grid_bubbles' candidates (four or more circles of one size in a line),
-    only those with a GRIDLINE running out of the circle: a long line (at least GRIDLINE_MIN_DIAMETERS bubble diameters) on a GRID
-    layer, or a line drawn as separate collinear dashes. Four window tags in a row are the same shape and prove nothing."""
-    if not candidates:
-        return []
-    segs: List[Tuple[Tuple[float, float], Tuple[float, float], bool]] = []
-    min_d = min(max(c["box"][2] - c["box"][0], c["box"][3] - c["box"][1]) for c in candidates)
-    for d in page.drawings:
-        on_grid = bool(GRIDLINE_LAYER.search(d.get("layer") or ""))
-        for it in d.get("items") or ():
-            if it and it[0] == "l":
-                segs.append((tuple(it[1]), tuple(it[2]), on_grid))
-    out = []
-    for c in candidates:
-        diam = max(c["box"][2] - c["box"][0], c["box"][3] - c["box"][1])
-        r = diam / 2.0
-        cxy = ((c["box"][0] + c["box"][2]) / 2.0, (c["box"][1] + c["box"][3]) / 2.0)
-        ok = False
-        for a, b, on_grid in segs:
-            far = _runs_out_of(cxy, r, a, b)
-            if far is None:
-                continue
-            if on_grid and math.hypot(far[0] - cxy[0], far[1] - cxy[1]) >= GRIDLINE_MIN_DIAMETERS * diam:
-                ok = True
-                break
-            ok = _dash_chain(cxy, far, segs, diam)
-            if ok:
-                break
-        if ok:
-            out.append(c)
-    return out
-
-
-def _dash_chain(cxy, first_far, segs, diam: float) -> bool:
-    """separate collinear dashes continuing out of the bubble, GRIDLINE_DASH_MIN or more, reaching GRIDLINE_MIN_DIAMETERS diameters"""
-    cx, cy = cxy
-    dx, dy = first_far[0] - cx, first_far[1] - cy
-    ln = math.hypot(dx, dy)
-    if ln < 1e-6:
-        return False
-    ux, uy = dx / ln, dy / ln
-    ons = []
-    for a, b, _g in segs:
-        pa = (a[0] - cx) * ux + (a[1] - cy) * uy
-        pb = (b[0] - cx) * ux + (b[1] - cy) * uy
-        pe = max(abs((a[0] - cx) * uy - (a[1] - cy) * ux), abs((b[0] - cx) * uy - (b[1] - cy) * ux))
-        if pe <= 2.0 and min(pa, pb) >= 0.5 * diam - 3.0 and max(pa, pb) - min(pa, pb) <= 4.0 * diam:
-            ons.append((min(pa, pb), max(pa, pb)))
-    ons.sort()
-    reach = 0.0
-    n = 0
-    edge = diam / 2.0
-    for lo, hi in ons:
-        if lo - edge > 2.0 * max(diam, 8.0):
-            break
-        n += 1
-        edge = max(edge, hi)
-        reach = edge
-    return n >= GRIDLINE_DASH_MIN and reach >= GRIDLINE_MIN_DIAMETERS * diam
-
-
 def shape_votes(symbols: Sequence[Dict[str, Any]], marks: Sequence[str]) -> Dict[str, Dict[str, int]]:
     """mark -> {shape: how many non-table, non-grid symbols print it}."""
     want = set(marks)
@@ -955,12 +868,12 @@ def table_place(w, regions) -> bool:
     return in_proven_region(w, regions)
 
 
-def _print_hits(boxes, mark: str, marks=None):
+def _print_hits(boxes, mark: str):
     """Every word box where the text layer prints `mark`: as one word, or as TWO adjacent runs (a letter word beside a
     digit word - stacked or side by side - or, for any other split, two runs on one baseline within one character gap:
     "D3" + "A", "S" + "36"). A split tag is ONE place: runs are matched one-to-one, nearest pair first, so two stacked
     tags are two places and never three."""
-    hits = [w for w in boxes if w[0] == mark and _whole_word(w, boxes, marks)]
+    hits = [w for w in boxes if w[0] == mark]      # EVERY printed word: nothing drops out of the census
     letters = mark.rstrip("0123456789")
     digits = mark[len(letters):]
     used: set = set()
@@ -982,7 +895,7 @@ TOUCH_PT = 0.75
 
 
 def _whole_word(w, boxes, marks=None) -> bool:
-    """A SINGLE-LETTER PLACE IS A WHOLE WORD: a one-letter word whose box touches the box of another short run of letters or
+    """A HINT for what to ASK (never a reason to leave a place out of the census). Is a one-letter word a whole word: a one-letter word whose box touches the box of another short run of letters or
     digits (not the same text drawn twice, not another of the marks being counted: two tags overprinted) is one glyph of a
     longer string - the "D" and "N" of a turned "OPEN", a "D" on a "1" - and is not a place of its own. A longer mark (W1, FE2)
     stands beside dimension strings and labels that touch its box all the time, so it is never judged this way."""
@@ -1102,7 +1015,7 @@ def printed_places(page, marks: Sequence[str], *, tables: bool = False) -> Dict[
     regions = proven_schedule_regions(page)
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
-        for w in _print_hits(boxes, mark, set(marks)):
+        for w in _print_hits(boxes, mark):
             out.setdefault(mark, []).append(((w[1] + w[3]) / 2, (w[2] + w[4]) / 2))
     return out
 
@@ -1126,12 +1039,12 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
         # not account for the printed label. A symbol flagged as a table row accounts for the place only when the
         # word itself IS in a table row by the real detector: otherwise it is a tag misflagged, and not accounted.
         return any(sym["text"] == mark and sym["box"][0] - 3 <= x <= sym["box"][2] + 3
-                   and sym["box"][1] - 3 <= y <= sym["box"][3] + 3 and (not sym.get("table") or sym.get("gridline") or in_row)
+                   and sym["box"][1] - 3 <= y <= sym["box"][3] + 3 and (not sym.get("table") or sym.get("grid") or in_row)
                    for sym in symbols)
 
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
-        hits = _print_hits(boxes, mark, set(marks))
+        hits = _print_hits(boxes, mark)
         for w in hits:
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
             if not at_symbol(x, y, mark, False):
@@ -1188,7 +1101,7 @@ def table_like_places(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[s
 
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
-        hits = _print_hits(boxes, mark, set(marks))
+        hits = _print_hits(boxes, mark)
         found: List[Tuple[float, float]] = []
         for w in hits:
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2

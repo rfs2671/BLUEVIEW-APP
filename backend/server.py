@@ -88309,10 +88309,9 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
         if got.get("why"):
             return {}
         if fams:
-            got = _openings.with_covered_tags(pg, got, fams, {t: n for n, f in fams.items() for t in f["tags"]})
-        if fams and _openings.is_layered(pg):
-            # A LAYERED PAGE is read the pass's own way (lib.plan_openings.layered_census): the symbols counted are the tag
-            # layer's outlines, the places to ask about are the printed places nothing counted or credited
+            # THE PAGE IS READ THE PASS'S OWN WAY, layered or not (lib.plan_openings.layered_census): the symbols counted are
+            # the pass's records, the places to ask about are every printed place nothing counted. Nothing is excused here;
+            # `aside` only says which places to ask about together and why.
             words, _note = pts.word_frame(pg)
             cen = _openings.layered_places(pg, fams)
             out: Dict[str, dict] = {}
@@ -88323,6 +88322,7 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
                           "looks": [(x, y, psq_look(pg.drawings, x, y)) for x, y in places],
                           "covers": [(x, y, c) for x, y in places
                                      for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],
+                          "aside": [(x, y, why) for x, y, why in row.get("aside") or []],
                           "other": [], "tables": _table_places(pts, pg, t, places, words, [t_ for f in (fams or {}).values() for t_ in f["tags"]])}
             return out
         miss = pts.unseated_labels(pg, got["symbols"], tags)
@@ -88333,24 +88333,16 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
         tiled = pts.table_like_places(pg, got["symbols"], tags, flat)
         regions = pts.proven_schedule_regions(pg)
         out: Dict[str, dict] = {}
-        # THE PASS'S OWN RULE FOR WHAT IT COUNTS (plan_openings.layerless_records): a symbol counts only in the shape the
-        # schedule draws the tag in; a symbol of the tag in ANOTHER shape is accounted for (it is in the pass's "read"
-        # number) and never counted. The group counts exactly the first and only accounts for the second.
-        shapes = {t_: (f.get("shapes") or {}).get(t_) for f in (fams or {}).values() for t_ in f["tags"]}
+        # no schedule families given: every symbol that reads as the tag
         for t in tags:
-            seen_ = [s for s in got["symbols"] if s["text"] == t and not s.get("table") and not s.get("grid")]
-            if fams:
-                read = [s for s in seen_ if shapes.get(t) == s["shape"]]
-                accounted = [s for s in seen_ if shapes.get(t) and shapes.get(t) != s["shape"]]
-            else:
-                read, accounted = seen_, []
+            read = [s for s in got["symbols"] if s["text"] == t and not s.get("table") and not s.get("grid")]
             unseated = list(miss.get(t, [])) + [p_ for p_ in tiled.get(t, [])
                                                  if not any(abs(p_[0] - q[0]) < 6 and abs(p_[1] - q[1]) < 6 for q in miss.get(t, []))]
-            other = psq_uncounted(words or [], t, [s["box"] for s in read + accounted], unseated,
+            other = psq_uncounted(words or [], t, [s["box"] for s in read], unseated,
                                   pair_pt=getattr(pts, "PAIR_PT", 12.0), regions=regions)
             places = list(unseated) + list(other)
             # a place in a table-like structure (a proven region, or a column that reads like a schedule's) is asked as such
-            out[t] = {"tables": _table_places(pts, pg, t, places, words, [t_ for f in (fams or {}).values() for t_ in f["tags"]]), "read": read, "accounted": [{"x": s["x"], "y": s["y"]} for s in accounted], "unseated": unseated,
+            out[t] = {"tables": _table_places(pts, pg, t, places, words, [t_ for f in (fams or {}).values() for t_ in f["tags"]]), "read": read, "accounted": [], "unseated": unseated,
                       "looks": [(x, y, psq_look(pg.drawings, x, y)) for x, y in places],
                       "covers": [(x, y, c) for x, y in places
                                  for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],
@@ -88919,8 +88911,8 @@ async def answer_spot_questions_many(project_id: str, body: SpotAnswerMany,
                             detail="the platform operator does not answer a project's drawing questions")
     pid = str(project_id)
     members = [m for m in body.members if m.get("group_id") and m.get("spot_id")]
-    if not (2 <= len(members) <= 60):
-        raise HTTPException(status_code=422, detail="a group answer covers 2 to 60 places")
+    if not (1 <= len(members) <= 60):
+        raise HTTPException(status_code=422, detail="a group answer covers 1 to 60 places")
     news, _before = await _spot_write_answers(pid, members, body.answer, current_user, via=psq.VIA_GROUP)
     return {"answered": len(members), "answer": body.answer,
             "groups": {gid: psq.state(new) for gid, new in news.items()}}
