@@ -319,6 +319,7 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
         "refusal_detail": str(item.get("detail") or ""),
         "symbols_read_n": read_n, "printed_n": printed, "accounted_n": accounted_n, "reader_version": READER_VERSION,
         "read_symbols": reads, "spots": spots, "completeness": None, "status": READY,
+        "outlines_reconciled": bool(live.get("reconciled")),
         "typical_levels": [str(x) for x in typical or []],
         "created_at": now, "updated_at": now}
     shapes = {r.get("shape") for r in reads}
@@ -359,8 +360,12 @@ def _completeness(group: Dict[str, Any]) -> Optional[str]:
 
 
 def needs_completeness(group: Dict[str, Any]) -> bool:
-    """Is "is every tag on this floor circled?" still a question for this floor? Not when every place in doubt is one the app
-    set aside as not looking like a tag and no person has said it is one: nothing was found missing."""
+    """Is "is every tag on this floor circled?" still a question for this floor? Not when both sides of the sheet reconcile (every
+    printed place is counted or a spot a person answers, and every outline of the schedule's shape holds a printed mark:
+    plan_openings.outlines_reconciled), nor when every place in doubt is one the app set aside as not looking like a tag and no
+    person has said it is one: nothing was found missing."""
+    if group.get("outlines_reconciled"):
+        return False
     spots = group.get("spots") or []
     return not spots or not all(s.get("aside") and s.get("answer") in (None, NO) for s in spots)
 
@@ -726,7 +731,8 @@ def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str,
             a = sp.get("aside")
             if not is_set_aside(g, sp):
                 continue
-            key = (g.get("track") or "filed", a["reason"]) if a["reason"] == "word_piece" else \
+            # a legend's entries, and letters that are pieces of words, are one question each for the whole set
+            key = (g.get("track") or "filed", a["reason"]) if a["reason"] in ("word_piece", "legend") else \
                 (g.get("track") or "filed", a["reason"], a["shape"], a["layer"], str(g.get("noun") or ""))
             asides.setdefault(key, []).append((g, sp))
     taken |= {(g["_id"], sp["id"]) for ms in asides.values() for g, sp in ms}
@@ -1668,11 +1674,9 @@ def _aside_words(reason: str, shape: str, layer: str, noun_: str) -> Tuple[str, 
         return "a letter that is part of a word, not a tag", "letters that are parts of words, not tags"
     if reason == "legend":
         return f"an entry in a legend (a key to the tags), not a {noun_} tag", f"entries in a legend (a key to the tags), not {noun_} tags"
-    if reason == "grid":
-        return f"a gridline label, not a {noun_} tag", f"gridline labels, not {noun_} tags"
     if reason == "other_shape":
-        tail = f"drawn in a different shape from the {noun_} tags on the schedule"
-        return f"a mark of another kind, {tail}", f"marks of another kind, {tail}"
+        tail = f"in a different shape from the {noun_} tags on the schedule, not a {noun_} tag"
+        return f"a mark drawn {tail}", f"marks drawn in a different shape from the {noun_} tags on the schedule, not {noun_} tags"
     up = layer.upper()
     kind = "wall-type " if "WALL" in up else "room " if "ROOM" in up else "keynote " if "KEYNOTE" in up else ""
     if kind:

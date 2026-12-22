@@ -88323,6 +88323,7 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
                           "covers": [(x, y, c) for x, y in places
                                      for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],
                           "aside": [(x, y, why) for x, y, why in row.get("aside") or []],
+                          "reconciled": bool(row.get("reconciled")),
                           "other": [], "tables": _table_places(pts, pg, t, places, words, [t_ for f in (fams or {}).values() for t_ in f["tags"]])}
             return out
         miss = pts.unseated_labels(pg, got["symbols"], tags)
