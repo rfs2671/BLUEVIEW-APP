@@ -5,6 +5,7 @@ in place); tests/run_question_mutants.py runs the real test files once per mutan
 Loaded as a pytest plugin (`-p question_mutants`) with the environment variable QMUTANT=<name>, it applies that mutant at
 session start. Test code only: nothing here is imported by the product."""
 import os
+import re
 
 from lib import plan_spot_questions as Q
 from lib import plan_tag_symbols as pts
@@ -111,10 +112,67 @@ def mut_layered_census_off():
     _op.layered_census = lambda page, fams, family_of, recs, legend: {"refused": [], "numbers": {}, "table": {}}
 
 
+def mut_legend_key_anywhere_on_the_line():
+    """a place is a legend key when the word TAG stands anywhere within 150 pt to its right on the same line"""
+    def f(page, x, y):
+        for w in _op._words_of(page):
+            if re.sub(r"[^A-Z]", "", str(w[0]).upper()) == "TAG" and abs((w[2] + w[4]) / 2 - y) <= 4 and x < w[1] <= x + 150:
+                return True
+        return False
+    _op._is_legend_key = f
+
+
+def mut_grid_bubble_without_a_gridline():
+    """four circles of one size in a row are gridline bubbles, whatever runs out of them"""
+    pts.gridline_bubbles = lambda page, candidates: list(candidates)
+
+
+def mut_other_tag_layer_by_bounding_box():
+    """a drawing on another kind of tag layer credits every place inside its bounding box (a leader's included)"""
+    def f(page, x, y):
+        for d in page.drawings:
+            r = d.get("rect")
+            lay = d.get("layer") or ""
+            if r and lay and _op.OTHER_TAG_LAYER.search(lay) and not _op.IDEN_LAYER.search(lay):
+                if r[0] - 4 <= x <= r[2] + 4 and r[1] - 4 <= y <= r[3] + 4 and max(r[2] - r[0], r[3] - r[1]) <= 60:
+                    return True
+        return False
+    _op._on_another_kind_of_tag_layer = f
+
+
+def mut_split_any_concatenation():
+    """an outline's text is split into the marks whose characters make it up: distinct or not, one family or two, a pattern mark or not"""
+    def f(page, tags, family_of):
+        from collections import Counter
+        printed = pts.printed_places(page, sorted(family_of))
+        out = []
+        for t in tags:
+            b = t["box"]
+            here = [(m, x, y) for m, ws in printed.items() for x, y in ws if b[0] - .5 <= x <= b[2] + .5 and b[1] - .5 <= y <= b[3] + .5]
+            if t["text"] and t["text"] not in family_of and len(here) >= 2 and Counter(t["text"]) == Counter("".join(m for m, _x, _y in here)):
+                out += [dict(t, text=m, x=x, y=y, stacked=True) for m, x, y in sorted(here, key=lambda r: (r[1], r[2]))]
+            else:
+                out.append(t)
+        return out
+    _op.split_stacked_tags = f
+
+
+def mut_table_keyed_on_x_alone():
+    """two table boxes are one table when their left edges agree (the column), whatever their y or sheet"""
+    Q.same_table = lambda a, b: abs(float(a[0]) - float(b[0])) <= 12.0
+
+
+def mut_a_piece_of_a_word_is_a_place():
+    """the D and the N of a turned OPEN are two printed places"""
+    pts._whole_word = lambda *a, **k: True
+
+
 MUTANTS = [mut_stale_write, mut_no_loses, mut_unparseable_is_gone, mut_old_reader_trusted, mut_wrong_shape_counted,
            mut_unmatched_sticks, mut_stale_flag_survives, mut_earlier_no_asked_fresh,
            mut_redecided_ungated, mut_not_sure_drops_dispute, mut_dispute_flag_ignored, mut_dispute_never_flagged,
-           mut_no_clash_asked_never, mut_automatic_exclusion_on_a_plan_sheet, mut_layered_census_off]
+           mut_no_clash_asked_never, mut_automatic_exclusion_on_a_plan_sheet, mut_layered_census_off,
+           mut_legend_key_anywhere_on_the_line, mut_grid_bubble_without_a_gridline, mut_other_tag_layer_by_bounding_box,
+           mut_split_any_concatenation, mut_table_keyed_on_x_alone, mut_a_piece_of_a_word_is_a_place]
 BY_NAME = {m.__name__: m for m in MUTANTS}
 
 

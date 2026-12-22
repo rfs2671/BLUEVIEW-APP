@@ -181,8 +181,8 @@ const sup = M.dropReadByApp([{ kind: 'spot_group', group_id: 'gA', members: [{ g
 ok(sup.length === 1 && sup[0].group_id === 'gC', 'a tag the app now reads is never asked (a stale or mixed list cannot ask it)');
 ok(M.dropReadByApp(list, { read_by_app: [] }) === list, 'nothing read by the app, nothing dropped');
 const scrOnce = read('app/projects/[id]/plan-questions.jsx');
-ok(/spotAnswerMany\(projectId, q\.members, value\)/.test(scrOnce) && /isGroupQuestion\(q\) && value === 'no'/.test(scrOnce), 'the screen sends one answer for a group and does not save "look one by one"');
-ok(/isGroupQuestion\(q\) && value === 'no' && !q\.all_or_none/.test(scrOnce), 'a table question (all_or_none) saves its No for every entry instead of expanding to one-by-one');
+ok(/spotAnswerMany\(projectId, q\.members, value\)/.test(scrOnce) && /isGroupQuestion\(q\) && \(\(value === 'no'/.test(scrOnce), 'the screen sends one answer for a group and does not save "look one by one"');
+ok(/value === 'no' && !q\.all_or_none/.test(scrOnce) && /value === 'not_sure' && q\.not_sure_opens_singles/.test(scrOnce), 'a table question (all_or_none) saves its No for every entry instead of expanding to one-by-one');
 ok(/if \(isFloorQuestion\(q\)\) return planToolsAPI\.spotCrop/.test(scrOnce), 'the whole-floor picture is never kept from before an answer');
 ok(/loadPic=\{\(m\) => planToolsAPI\.spotCrop\(projectId, m\.group_id, m\.spot_id, q\.kind === 'spot_group'\)/.test(scrOnce) && /\/crop\$\{tight \? '\?tight=true' : ''\}/.test(read('src/utils/api.js')), 'a place in a group is cut close (the tag, the door and its size)');
 ok(/const heading = leftWords\(questions\)/.test(scrOnce) && !/progressWords\(index/.test(scrOnce) && !/wallProgressWords\(questions\)/.test(scrOnce.replace(/import[\s\S]*?from/, '')) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');

@@ -73,6 +73,7 @@ Pure of the database and of R2, like plan_glyph_pass.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -976,31 +977,130 @@ def _words_of(page):
     return got
 
 
+#: the words a legend row's key may be followed by: "<kind of thing> TAG" (DOOR TAG, WALL TAGS) or just TAG
+LEGEND_KINDS = frozenset({"DOOR", "DOORS", "WINDOW", "WINDOWS", "WALL", "WALLS", "ROOM", "ROOMS", "KEYNOTE", "KEYNOTES", "FINISH",
+                          "PARTITION", "EQUIPMENT", "FIXTURE", "FIXTURES", "SECTION", "DETAIL", "REVISION"})
+LEGEND_GAP_PT = 40.0     # the word after a legend key starts within this far of it, on its line
+
+
 def _is_legend_key(page, x: float, y: float) -> bool:
-    """A printed place that is a legend key: the same text line carries the word TAG to its right ("W1  WALL TAG")."""
-    for w in _words_of(page):
-        if re.sub(r"[^A-Z]", "", str(w[0]).upper()) == "TAG" and abs((w[2] + w[4]) / 2 - y) <= 4 and x < w[1] <= x + LEGEND_REACH_PT:
-            return True
+    """A printed place that is a LEGEND KEY, proven by the row it stands in: the very next word on its text line is TAG or TAGS,
+    or a kind of thing and then TAG(S) ("W1  WALL TAG"), with nothing between and no gap wider than LEGEND_GAP_PT. A sentence that
+    merely ends in TAG, or a legend line further along the line, proves nothing: the place stays in the census and is asked."""
+    row = sorted((w for w in _words_of(page) if abs((w[2] + w[4]) / 2 - y) <= 4 and w[1] > x + 5.0), key=lambda w: w[1])
+    if not row or row[0][1] - x > LEGEND_GAP_PT + 12.0:
+        return False
+    first = str(row[0][0]).upper()
+    if first in ("TAG", "TAGS"):
+        return True
+    if first in LEGEND_KINDS and len(row) > 1 and str(row[1][0]).upper() in ("TAG", "TAGS") and row[1][1] - row[0][3] <= LEGEND_GAP_PT:
+        return True
     return False
 
 
+def _closed_segments(d) -> Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]]:
+    """The segments of a CLOSED outline (a polygon, a circle, a diamond drawn as two triangles), or None: every corner of the path
+    is met by two or more of its segments (no dangling end: a leader, a tail, an open path or a single line is never closed)."""
+    items = d.get("items") or []
+    if not items or len(items) > 240:
+        return None
+    segs: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+    for it in items:
+        if not it:
+            return None
+        if it[0] == "re" and len(it) > 1:
+            r = it[1]
+            c = [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]
+            segs += [(c[k], c[(k + 1) % 4]) for k in range(4)]
+        elif it[0] == "qu" and len(it) > 1 and len(it[1]) >= 4:
+            c = [tuple(it[1][k]) for k in range(4)]
+            segs += [(c[k], c[(k + 1) % 4]) for k in range(4)]
+        elif it[0] == "l":
+            segs.append((tuple(it[1]), tuple(it[2])))
+        elif it[0] == "c":
+            p0, c1, c2, p1 = (tuple(v) for v in it[1:5])
+            prev = p0
+            for k in range(1, 9):
+                t = k / 8.0
+                u = 1 - t
+                q = (u ** 3 * p0[0] + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t ** 3 * p1[0],
+                     u ** 3 * p0[1] + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t ** 3 * p1[1])
+                segs.append((prev, q))
+                prev = q
+        else:
+            return None
+    if len(segs) < 3:
+        return None
+    verts: List[List[Any]] = []             # [x, y, how many segment ends meet here]
+
+    def meet(pt):
+        for v in verts:
+            if abs(v[0] - pt[0]) <= 0.75 and abs(v[1] - pt[1]) <= 0.75:
+                v[2] += 1
+                return
+        verts.append([pt[0], pt[1], 1])
+    for a, b in segs:
+        meet(a)
+        meet(b)
+    return segs if all(v[2] >= 2 for v in verts) else None
+
+
+def _in_outline(px: float, py: float, segs) -> bool:
+    """even-odd: is the point inside the closed segments (an edge drawn twice cancels, as the two triangles of a diamond do)"""
+    inside = False
+    for (x0, y0), (x1, y1) in segs:
+        if (y0 > py) != (y1 > py) and px < (x1 - x0) * (py - y0) / (y1 - y0) + x0:
+            inside = not inside
+    return inside
+
+
+def _word_box_at(page, x: float, y: float) -> Tuple[float, float, float, float]:
+    """the box of the printed word(s) whose centre is the place (x, y): the place's own words, else a mark-sized box"""
+    near = [w for w in _words_of(page) if abs((w[1] + w[3]) / 2 - x) <= 8 and abs((w[2] + w[4]) / 2 - y) <= 6]
+    if near:
+        return (min(w[1] for w in near), min(w[2] for w in near), max(w[3] for w in near), max(w[4] for w in near))
+    return (x - 5.0, y - 3.0, x + 5.0, y + 3.0)
+
+
 def _on_another_kind_of_tag_layer(page, x: float, y: float) -> bool:
-    """The place stands inside a small outline drawn on a tag layer of another kind of thing (WALL TAGS, ROOM TAGS ...)."""
+    """The core of the place's word box lies INSIDE a small CLOSED outline (a polygon, a circle, a diamond) drawn on a tag layer of another kind of
+    thing (WALL TAGS, ROOM TAGS ...). Lines, leaders and open paths never credit, and a bounding box proves nothing."""
+    bx = _word_box_at(page, x, y)
+    cx_, cy_ = (bx[0] + bx[2]) / 2.0, (bx[1] + bx[3]) / 2.0
+    hw, hh = (bx[2] - bx[0]) / 4.0, (bx[3] - bx[1]) / 4.0        # the CORE of the word box (a tag's outline may be a diamond)
+    corners = [(cx_ - hw, cy_ - hh), (cx_ + hw, cy_ - hh), (cx_ + hw, cy_ + hh), (cx_ - hw, cy_ + hh), (cx_, cy_)]
     for d in page.drawings:
         r = d.get("rect")
         lay = d.get("layer") or ""
         if not r or not lay or not OTHER_TAG_LAYER.search(lay) or IDEN_LAYER.search(lay):
             continue
-        if r[0] - 4 <= x <= r[2] + 4 and r[1] - 4 <= y <= r[3] + 4 and max(r[2] - r[0], r[3] - r[1]) <= 60:
+        if max(r[2] - r[0], r[3] - r[1]) > 60 or not (r[0] <= cx_ - hw and cx_ + hw <= r[2] and r[1] <= cy_ - hh and cy_ + hh <= r[3]):
+            continue
+        segs = _closed_segments(d)
+        if segs and all(_in_outline(px_, py_, segs) for px_, py_ in corners):
+            return True
+    return False
+
+
+def reads_as_one_mark(text: str, family_of: Dict[str, str]) -> bool:
+    """The text reads as ONE mark of the set's own pattern: a letter prefix some mark of the set uses, then what that mark's
+    kind of mark carries (digits, a hyphen, an optional trailing letter). "W1A" in a set of W1 W2 reads as one; "WW12" does not."""
+    t = str(text).strip().upper()
+    prefixes = {re.match(r"[A-Z]*", m.upper()).group(0) for m in family_of if m}
+    for pre in prefixes:
+        if pre and t.startswith(pre) and re.fullmatch(r"-?\d{1,3}[A-Z]?", t[len(pre):] or "x"):
+            return True
+        if not pre and re.fullmatch(r"\d{1,3}[A-Z]?", t):
             return True
     return False
 
 
 def split_stacked_tags(page, tags: List[Dict[str, Any]], family_of: Dict[str, str]) -> List[Dict[str, Any]]:
     """TWO OR MORE OF THE SET'S OWN MARKS PRINTED IN ONE TAG OUTLINE (W1 and W2 overlapped: the outline's joined text reads
-    "WW12"). A CLOSED RULE: when the outline's text holds EXACTLY the characters of two or more scheduled marks - the printed
-    places of those marks inside the outline, nothing else - each mark counts one place at that outline. Any other joined text
-    stays as it was (no scheduled tag: asked, never guessed)."""
+    "WW12"). A CLOSED RULE: the outline's text is EXACTLY the characters of two or more DISTINCT marks of ONE schedule family,
+    each printed once inside the outline (the census places there), the joined text is not itself a single mark of the set's
+    pattern (W1A), and nothing else is in it. Each mark then counts one place at that outline. Anything else stays as it was
+    (not a scheduled tag: asked, never guessed)."""
     odd = [t for t in tags if t["text"] and t["text"] not in family_of and len(t["text"]) >= 2]
     if not odd or not _has_word_boxes(page):
         return tags
@@ -1013,13 +1113,15 @@ def split_stacked_tags(page, tags: List[Dict[str, Any]], family_of: Dict[str, st
         return tags
     out: List[Dict[str, Any]] = []
     for t in tags:
-        if t not in odd:
+        if t not in odd or reads_as_one_mark(t["text"], family_of):
             out.append(t)
             continue
         b = t["box"]
         here = [(m, x, y) for m, ws in printed.items() for x, y in ws
                 if b[0] - 0.5 <= x <= b[2] + 0.5 and b[1] - 0.5 <= y <= b[3] + 0.5]
-        if len(here) >= 2 and Counter(t["text"]) == Counter("".join(m for m, _x, _y in here)):
+        names = [m for m, _x, _y in here]
+        if (len(here) >= 2 and len(set(names)) == len(names) and len({family_of[m] for m in names}) == 1
+                and Counter(t["text"]) == Counter("".join(names))):
             for m, x, y in sorted(here, key=lambda r: (r[1], r[2])):
                 out.append(dict(t, text=m, x=x, y=y, stacked=True))
         else:
@@ -1078,7 +1180,7 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
                 if syms is None:
                     allsyms = tag_symbols_of(page).get("symbols", [])
                     syms = [s_ for s_ in allsyms if not s_.get("table") and not s_.get("grid")]
-                    grid = [s_ for s_ in allsyms if s_.get("grid")]
+                    grid = [s_ for s_ in allsyms if s_.get("gridline")]
                 if any(s_["text"] == t and inside(x, y, s_["box"]) for s_ in grid):
                     credited += 1              # a gridline bubble: a column letter, not an opening
                     continue

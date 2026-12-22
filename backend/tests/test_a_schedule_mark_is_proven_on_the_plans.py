@@ -330,6 +330,9 @@ class Symbols(unittest.TestCase):
             pts = [(100 + 40 * i + 8 * math.cos(a / 16 * 2 * math.pi), 50 + 8 * math.sin(a / 16 * 2 * math.pi)) for a in range(16)]
             pg.drawings += [_poly(pts)] + outline(pts)
             pg.word(letter, 100 + 40 * i, 50)
+            # the gridline that runs out of the bubble is what makes it one (four circles in a row prove nothing)
+            pg.drawings.append({"layer": "A-GRID", "rect": (100 + 40 * i, 58, 100 + 40 * i, 300), "colour": (0, 0, 0),
+                                "items": [("l", (100 + 40 * i, 58), (100 + 40 * i, 300))]})
         syms = T.tag_symbols(pg)["symbols"]
         self.assertTrue(syms and all(s.get("grid") for s in syms))
 
