@@ -61,7 +61,7 @@ def test_the_record_the_question_was_read_from_is_not_counted_unless_it_holds_a_
 
 
 def test_the_notes_with_no_thickness_stay_reachable_in_their_own_list():
-    recs = [note("S-202", 2, 8), on_plan('PROVIDE 12" SLAB AT CORE'), on_plan("SLAB BASIC BOTTOM BARS: #5@12\" O.C. 1 S-202.00")]
+    recs = [note("S-202", 2, 8), on_plan('PROVIDE 12" SLAB AT CORE'), on_plan("SLAB BASIC BOTTOM BARS: #5@12\" O.C.")]      # ruled: a framing plan's bubble is counted (1133p)
     _j, (pq,) = _screen(recs)
     assert pq["notes_line"] == "1 other slab note on these sheets"
     assert pq["also_line"] == "Also on these sheets: 1 more slab note" and "#5@12" in pq["also_notes"][0]["quote"]

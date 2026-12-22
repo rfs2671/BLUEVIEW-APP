@@ -467,13 +467,20 @@ _LEN = r"(?![\d.]*\s*(?:\"|'|-?\s*(?:INCH(?:ES)?\b|IN\b|MM\b|CM\b)))"
 #: a drawing scale in its FULL printed form (1 1/2" = 1'-0"); anything less is a figure
 _SCALE = re.compile(r"(?<![\d./])(?:\d+(?:\.\d+)?\s)?(?:\d+/)?\d+(?:\.\d+)?\"=\d+'-?\d+(?:\.\d+)?\"")
 _MARKED = [re.compile(x) for x in (
-    r"#\d{1,2}@\d+(?:\.\d+)?\"?(?:\s*(?:OC|EA)\b)?",                                   # a bar callout with its spacing
+    r"#\d{1,2}@\d+(?:\.\d+)?\"?(?:\s*(?:OC|EA|0 ?C)\b)?",          # a bar callout with its spacing ("0.C." is an O.C. misread, here only)
     r"#\s*\d{1,2}(?!\d)" + _LEN,                                                          # a bar size
     r"(?<![\d.])\d+(?:\.\d+)?\s*(?:PSI|KSI)\b",                                              # a strength
     r"(?<![\d.])\d+(?:\.\d+)?\s*%",                                                           # a percentage
     r"\bGR(?:ADE)?\s*(?:40|60|75|80)(?!\d)" + _LEN,                                        # a steel grade
     r"\bF'?[CY]=\d+(?:\.\d+)?" + _LEN,                                                       # f'c = , fy =
     r"(?<![\d.])\d+(?:ST|ND|RD|TH)(?![A-Z])",                                                    # an ordinal (1ST, 4TH)
+    r"(?<![\d.])\d+(?:\.\d+)?(?:\u00b0|DEG(?:REES?)?(?![A-Z]))",                                   # an angle (90\u00b0, 45DEG)
+    r"(?<![A-Z])ACI ?318-\d{2}(?!\d)" + _LEN,                                                        # the ACI code and its year
+    r"(?<![A-Z])ASTM ?[A-Z]?\d+(?:\.\d+)*(?![\d/])" + _LEN,                                             # an ASTM standard (A615)
+    r"(?<![A-Z])(?:ACI|AISC|NYC ?BC|BC|SECTION|TABLE|FIG|DETAIL) ?#? ?\d+(?:\.\d+)*(?![\d/])" + _LEN,     # a standard, section, table ...
+    r"(?<![\d.])\d+(?:\.\d+){2,}(?![\d.])" + _LEN,                                                   # a reference with two dots or more
+    r"(?<![A-Z0-9/])[A-Z]/\d(?![\d./])" + _LEN,                                                        # D/2, L/4
+    r"(?<![A-Z])T/SLAB ?(?:(?:ELEV(?:ATION)?|EL) ?)?[=:]? ?[+\-] ?\d+'(?:-?\d+(?:\.\d+)?\"?)?",           # top of slab, signed, in feet
 )]
 #: a signed elevation (in feet, or in decimals): used only on a record that says it is an elevation
 _SIGNED = [re.compile(r"(?<![0-9\"'])[+\-] ?\d+'(?:-?\d+(?:\.\d+)?\"?)?"), re.compile(r"(?<![0-9\"'])[+\-] ?\d+\.\d+(?![\d\"'])")]
@@ -492,13 +499,11 @@ def sheet_prefixes(sheets: Iterable[Any]) -> frozenset:
 
 
 def _sheet_marks(prefixes: Iterable[str]) -> List["re.Pattern"]:
-    """a sheet or detail id, a detail on a sheet, and the detail bubble printed after a figure ('8" 1 S-202')"""
+    """a sheet or detail id, and a detail on a sheet ("3/S-501")"""
     alt = "|".join(sorted((re.escape(x) for x in prefixes or ()), key=lambda x: (-len(x), x)))
     if not alt:
         return []
-    bubble = r"(?:(?<=[\"'])|(?<= OC)|(?<= PSI)|(?<= PLAN)) \d{1,2} (?=(?:" + alt + r")-\d)"      # never after a slab word
-    return [re.compile(bubble),
-            re.compile(r"(?<![A-Z0-9/])\d{1,2}/(?:" + alt + r")-\d{1,4}(?:\.\d{1,2})?(?!\d)" + _LEN),
+    return [re.compile(r"(?<![A-Z0-9/])\d{1,2}/(?:" + alt + r")-\d{1,4}(?:\.\d{1,2})?(?!\d)" + _LEN),
             re.compile(r"(?<![A-Z0-9])(?:" + alt + r")-\d{1,4}(?:\.\d{1,2})?(?!\d)" + _LEN)]
 
 
@@ -514,10 +519,13 @@ def _strip_marked(q: Any, t: str, prefixes: Iterable[str]) -> str:
     return t
 
 
-def unmarked_numbers(q: Any, scales: bool = True, prefixes: Iterable[str] = ()) -> List[str]:
+def unmarked_numbers(q: Any, scales: bool = True, prefixes: Iterable[str] = (), bubble_of: str = "") -> List[str]:
     """the numbers of a record that carry no non-length marker of their own, number words included: while there is one, the note is
-    counted. A full drawing scale is a marker; `scales=False` keeps its numbers. `prefixes`: the set's sheet-number letters."""
+    counted. A full drawing scale is a marker; `scales=False` keeps its numbers. `prefixes`: the set's sheet-number letters.
+    `bubble_of`: a general or details sheet's own number, so a detail bubble printed before it is no figure."""
     t = norm_text(q)
+    if bubble_of:
+        t = re.sub(r"(?<![A-Z0-9/.\-#@])\d{1,2} (?=" + re.escape(norm_text(bubble_of)) + r"(?![\d.]))", " ; ", t)
     if scales:
         t = _SCALE.sub(" ", t)
     t = _strip_marked(q, t, prefixes)
@@ -1883,7 +1891,10 @@ def note_figures(u: Dict[str, Any], prefixes: Iterable[str] = ()) -> List[float]
 def _note_numbers(u: Dict[str, Any], prefixes: Iterable[str]) -> List[str]:
     """the unmarked numbers of a listed note: its own list numbers and the extractor's table name aside"""
     text = _TABLE_NAME.sub(" ", str(u.get("full") or u.get("quote") or ""))
-    return unmarked_numbers(_LIST_NUMBER.sub(" ", text), prefixes=prefixes)
+    own = ""
+    if "*" in (u.get("tokens") or []) and TF.sheet_role(str(u.get("title") or "")) != "plan":
+        own = str(u.get("sheet") or "")                      # a general or details sheet
+    return unmarked_numbers(_LIST_NUMBER.sub(" ", text), prefixes=prefixes, bubble_of=own)
 
 
 def _says_only(u: Dict[str, Any], values: Sequence[float], prefixes: Iterable[str]) -> bool:
@@ -1926,7 +1937,12 @@ def _was_read(q: Dict[str, Any], u: Dict[str, Any]) -> bool:
     prefixes = q.get("sheet_prefixes") or ()
     figures = note_figures(u, prefixes)
     said = [s for _f, s in used]
-    return bool(used) and len(figures) <= len(used) and all(any(_eq(v, s) for s in said) for v in figures) and _says_only(u, said, prefixes)
+    words = str(u.get("full") or u.get("quote") or "")
+    own = re.match(r"([A-Z]+)-?(\d+)", norm_text(u.get("sheet")))
+    if own:                                                  # its own callout after the figure ('8" 1 S-202.00')
+        words = re.sub(r'(?<=["\u201d\u2033]) ?\d{1,2} +(?=' + own.group(1) + r"\s?-?\s?" + own.group(2) + r"(?!\d))", " ", words, flags=re.I)
+    return (bool(used) and len(figures) <= len(used) and all(any(_eq(v, s) for s in said) for v in figures)
+            and _says_only(dict(u, full=words), said, prefixes))
 
 
 def _meet(a: Sequence[float], b: Sequence[float]) -> bool:
@@ -2773,7 +2789,8 @@ def _why_asked(q: Dict[str, Any], unread: Sequence[Dict[str, Any]]) -> str:
     untied = sorted({str(u.get("sheet")) for u in missed if u.get("why") == "floor"}, key=_sheet_key)
     failed = sorted({str(u.get("sheet")) for u in missed if u.get("why") != "floor"}, key=_sheet_key)
     if failed:
-        out.append(("The app could not read" if out else "The app could not be sure: it could not read") + f" the slab note on {_and(failed)}.")
+        out.append(("The app could not read" if out else "The app could not be sure: it could not read") + f" the slab note on {_and(failed)}."
+                   + " Please read it in the picture.")
     out.extend(f"The app could not tell which floor sheet {x} covers." for x in untied)
     return " ".join(out) or "The app could not be sure from the drawings."
 

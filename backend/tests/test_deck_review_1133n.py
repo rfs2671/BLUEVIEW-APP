@@ -51,7 +51,7 @@ def test_with_only_the_architects_figures_the_ask_says_which_plan_was_not_read()
     built = dh.build_questions("p", lv, facts, [{"sheet": "A-601", "title": "T", "tags": ["P1A"], "layers_per_side": 1, "layers_side1": 1}],
                                unread=dh.unread_structural_safe([unread_plan()], facts, [], unscoped=un))
     pq = dh.person_question(dh.plan_asks("p", built["questions"], {})["asks"][0], {})
-    assert pq["where"] == ('The architect\'s A-601 prints 8" and 8.5". The app could not read the slab note on S-201.'), pq["where"]
+    assert pq["where"] == ('The architect\'s A-601 prints 8" and 8.5". The app could not read the slab note on S-201. Please read it in the picture.'), pq["where"]
     assert pq["pictures"][0]["sheet"] == "S-201" and pq["pictures"][0]["part"] == "unread"
 
 
