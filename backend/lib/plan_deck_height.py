@@ -221,6 +221,16 @@ def _inch(text: str) -> Fraction:
 NOTES_ZONE_FROM = 0.67
 
 
+#: what a retrieval of a project's records must fetch for the slab/height readers: built FROM the parsers' own patterns, so a
+#: spelling a parser accepts can never be missing from what is retrieved (tests send every parser's phrases through it)
+_RETRIEVAL_EXTRA = (r"UNDERSIDE\s+OF", r"REINFORCEMENT\s+LEGEND")
+
+
+def retrieval_regex() -> str:
+    """One case-insensitive regex (Mongo / PCRE compatible) matching any record a slab or height parser reads."""
+    return "|".join(p.pattern for p in (_NOTE, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG)) + "|" + "|".join(_RETRIEVAL_EXTRA)
+
+
 def _notes_zones(rows: Sequence[Dict[str, Any]]) -> Dict[Any, Tuple[float, float, float, float]]:
     """{page_id: (x0, y0, x1, y1)}: where on the sheet the slab notes are, from the STORED position of the notes box's ruled
     grid (the schedule record that holds the reinforcement legend), never a guess from another page. Used only to zoom a

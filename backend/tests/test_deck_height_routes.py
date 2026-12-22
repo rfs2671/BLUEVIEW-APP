@@ -15,6 +15,7 @@ Run alone: python -m pytest tests/test_deck_height_routes.py
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import sys
 import unittest
@@ -395,6 +396,58 @@ class ThePictureNoteKeepsItsNotesBoxThroughTheRealRetrieval(unittest.TestCase):
             built, _types, facts = run(server._deck_build(str(PROJ)))
         note = next(f for f in facts if f["sheet"] == "S-205.00")
         self.assertIsNotNone(note["region"], "the note's notes-box zoom was lost: the legend schedule was not retrieved")
+
+
+class RetrievalFetchesEverySpellingTheParsersAccept(unittest.TestCase):
+    """Codex 16: the records _deck_build fetches must include every phrase the slab parsers read, or a parser's answer
+    silently depends on which spelling the retrieval happened to list. Phrases are sent through the PRODUCTION retrieval."""
+
+    def _build(self, extra):
+        db = AsyncFakeDB()
+        for r in [U.rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202"), *extra]:
+            db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(PROJ)))
+
+        async def pages(pid, retrieval=False):
+            return ["s202"]
+
+        async def no_levels(*a, **k):
+            return None
+        with patch.object(server, "db", db), patch.object(server, "_current_record_page_ids", pages), \
+                patch.object(server, "_level_evidence", no_levels):
+            return run(server._deck_build(str(PROJ)))
+
+    def test_a_local_exception_in_every_spelling_reaches_the_general_figure(self):
+        for phrase in ('10" THK. SLAB AT TRANSFER BEAMS', '10" THK SLAB AT TRANSFER BEAMS', '10" THICK CONCRETE SLAB AT TRANSFER BEAMS',
+                       '10\u201d THICK SLAB AT TRANSFER BEAMS', '10" thick slab at transfer beams'):
+            _b, _t, facts = self._build([U.rec(phrase, "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")])
+            note = next(f for f in facts if f["sheet"] == "S-202.00")
+            self.assertEqual([o["inches"] for o in note["others"]], [10.0], phrase)
+
+    def test_every_phrase_a_slab_parser_accepts_passes_the_production_predicate(self):
+        import re as _re
+        from lib import plan_deck_height as D
+        rx = D.retrieval_regex()
+        self.assertIn("retrieval_regex", inspect.getsource(server._deck_build))      # the build uses this predicate, not its own
+        db = AsyncFakeDB()
+        samples = {
+            D._NOTE: ['SLAB THICKNESS AT FLOOR, U.O.N.: 8"', 'SLAB THICKNESS AT FLOOR: 8"', 'SLAB THICKNESS: 8.5"', 'SLAB THICKNESS AT FLOOR U.O.N. 8\u201d'],
+            D._LOCAL: ['10" THK. SLAB', '10" THK SLAB', '10" THICK CONCRETE SLAB', '10\u201d THICK SLAB'],
+            D._FLOOR_TYPE: ['FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB'],
+            D._SLAB_IN: ['8.5" IN-CAST MONOLITHIC SLAB', '8" CONCRETE SLAB', '8\u201d SLAB'],
+            D._DETAIL_SLAB: ['10" IN-CAST MONOLITHIC SLAB', '10" THICK ON SITE-POURED CONCRETE SLAB'],
+            D._SL_TAG: ['SLAB: SL-3', 'SL2'],
+        }
+        n = 0
+        for parser, phrases in samples.items():
+            for ph in phrases:
+                self.assertTrue(parser.search(ph), ("the parser does not accept its own sample", ph))
+                db["plan_records"].docs.append({"_id": ObjectId(), "project_id": str(PROJ), "page_id": "p", "quote": ph})
+                n += 1
+        got = run(db["plan_records"].find({"project_id": str(PROJ), "quote": {"$regex": rx, "$options": "i"}}).to_list(1000))
+        self.assertEqual(len(got), n, sorted({d["quote"] for d in db["plan_records"].docs} - {d["quote"] for d in got}))
+        # the REINFORCEMENT LEGEND notes box (a schedule record): its position is what zooms the note
+        legend = 'Schedule 1 | | | REINFORCEMENT LEGEND: AB AT | (readings disagree)'
+        self.assertTrue(_re.search(rx, legend, _re.I))
 
 
 class TheListCarriesTheFindingsExtraDetail(unittest.TestCase):

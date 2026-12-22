@@ -88726,8 +88726,9 @@ async def _deck_build(pid: str):
     page_ids = await _current_record_page_ids(pid, retrieval=True)
     rows: List[dict] = []
     if page_ids:
-        # REINFORCEMENT LEGEND: the schedule that holds the structural notes box's position (the picture's zoom on the note)
-        rx = r"SLAB\s+THICKNE|UNDERSIDE\s+OF|FLOOR\s+TYPE|\bSL-?\d\b|\d\s*[\"\u201d]\s*THK|REINFORCEMENT\s+LEGEND"
+        # built from the parsers' own patterns (lib.plan_deck_height.retrieval_regex): every spelling a parser reads is fetched,
+        # including the REINFORCEMENT LEGEND schedule that holds the structural notes box's position (the picture's zoom)
+        rx = dh.retrieval_regex()
         hit = await db[PLAN_RECORDS].find(
             {"project_id": pid, "page_id": {"$in": page_ids}, "quote": {"$regex": rx, "$options": "i"}},
             {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
