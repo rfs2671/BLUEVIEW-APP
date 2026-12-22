@@ -60,8 +60,14 @@ def test_stacked_split_tags_are_two_places_in_the_question_flow_as_in_the_pass()
 def test_a_mark_in_a_table_row_on_a_plan_sheet_is_not_a_place_to_ask_about():
     boxes = [("D36", 292, 197, 308, 203, "ltr")]
     from lib.plan_light_fixtures import _h_rules
-    rules = _h_rules([_rule(195.0), _rule(205.0)])
-    assert Q.uncounted_places(boxes, "D36", [], [], rules=rules) == []
+    # a PROVEN schedule: ruled grid, TAG head in the first cell, a rule under each row, a vertical rule each side
+    boxes = [("TAG", 292, 177, 308, 183, "ltr"), ("D36", 292, 197, 308, 203, "ltr"), ("D36", 292, 217, 308, 223, "ltr")]
+    ys = [170.0, 190.0, 210.0, 230.0]
+    rules = _h_rules([_rule(y, 200.0, 420.0) for y in ys])
+    verticals = [(x, 170.0, 230.0) for x in (260.0, 340.0)]
+    assert Q.uncounted_places(boxes, "D36", [], [], rules=rules, verticals=verticals) == []
+    # the same two words with nothing proving a table are places to ask about
+    assert len(Q.uncounted_places([b for b in boxes if b[0] == "D36"], "D36", [], [], rules=rules[:2])) == 2
 
 
 def test_a_group_never_asks_about_more_places_than_the_pass_printed():
@@ -121,7 +127,8 @@ def test_a_persons_no_is_never_counted_when_a_later_reading_reads_that_place():
     old, new = _no_then_read()
     m = Q.refresh_group(old, new)
     assert Q.confirmed_count(m) is None, "the place a person rejected was counted"
-    assert m["status"] == Q.UNMATCHED and "said no" in m["unmatched_reason"], m.get("unmatched_reason")
+    # the two disagree: the place is IN DISPUTE and asked again (never a dead end, never silently counted or dropped)
+    assert m["status"] == Q.READY and len(Q.disputed_spots(m)) == 1, m.get("unmatched_reason")
     assert Q.provenance(m) == "", "claims a person confirmed something a person rejected"
 
 

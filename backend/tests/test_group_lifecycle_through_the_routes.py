@@ -371,7 +371,9 @@ def check(w, why=""):
     for g in asked:
         pts_ = [(sp["x"], sp["y"]) for sp in g["spots"]]
         assert len({(round(x), round(y)) for x, y in pts_}) == len(pts_), f"{why}: two spots at one place"
-        assert len(g["read_symbols"]) + g.get("accounted_n", 0) + len(g["spots"]) <= g["printed_n"], f"{why}: more places than printed"
+        # a place in dispute (or settled after one) is both a symbol the app read and a place a person answered: one place, listed twice
+        assert len(g["read_symbols"]) + g.get("accounted_n", 0) + len([sp for sp in g["spots"] if not any(Q._read_hit(sp, r) for r in g["read_symbols"])]) <= g["printed_n"], \
+            f"{why}: more places than printed"
     # ---- (d) every refused floor is asked, or named, or the screen says it is not prepared yet
     refusal_present = not w.gone
     if refusal_present:
@@ -401,7 +403,8 @@ def check(w, why=""):
 
 
 def nos_near_rows(groups):
-    ps = [(sp["x"], sp["y"]) for g in groups for sp in list(g.get("spots") or []) + list(g.get("earlier_spots") or []) if sp.get("answer") == "no"]
+    ps = [(sp["x"], sp["y"]) for g in groups for sp in list(g.get("spots") or []) + list(g.get("earlier_spots") or [])
+          if sp.get("answer") == "no" and not sp.get("redecided")]        # a no the person made again is settled
     return any(_near(p, q) for p in ps for q in PLACES)
 
 

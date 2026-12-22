@@ -88320,11 +88320,7 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
         # refuses on (plan_openings: table-like refusals): it is asked like an unseated one
         flat = [p_ for ws_ in miss.values() for p_ in ws_]
         tiled = pts.table_like_places(pg, got["symbols"], tags, flat)
-        try:
-            from lib.plan_light_fixtures import _h_rules
-            rules = _h_rules(pg.drawings)
-        except Exception:
-            rules = []
+        regions = pts.proven_schedule_regions(pg)
         out: Dict[str, dict] = {}
         # THE PASS'S OWN RULE FOR WHAT IT COUNTS (plan_openings.layerless_records): a symbol counts only in the shape the
         # schedule draws the tag in; a symbol of the tag in ANOTHER shape is accounted for (it is in the pass's "read"
@@ -88340,7 +88336,7 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
             unseated = list(miss.get(t, [])) + [p_ for p_ in tiled.get(t, [])
                                                  if not any(abs(p_[0] - q[0]) < 6 and abs(p_[1] - q[1]) < 6 for q in miss.get(t, []))]
             other = psq_uncounted(words or [], t, [s["box"] for s in read + accounted], unseated,
-                                  pair_pt=getattr(pts, "PAIR_PT", 12.0), rules=rules)
+                                  pair_pt=getattr(pts, "PAIR_PT", 12.0), regions=regions)
             places = list(unseated) + list(other)
             out[t] = {"read": read, "accounted": [{"x": s["x"], "y": s["y"]} for s in accounted], "unseated": unseated,
                       "looks": [(x, y, psq_look(pg.drawings, x, y)) for x, y in places],
@@ -88622,6 +88618,12 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     finish = psq.would_finish(live, blockers, raw)
     ranked = psq.rank(live, {**blockers, **finish["blocked"]}, batch=psq.BATCH_ASK_ONCE)
     questions: List[dict] = psq.questions_for(ranked["ordered"], in_batch=ranked["batch"])
+    # A PLACE IN DISPUTE WHOSE FLOOR HAS NO REFUSAL LEFT (the app counts the tag itself, and a person's no stands against one
+    # of its rows) is asked again too, with both readings: the only way the app can settle it
+    by_id = {g["_id"]: g for g in any_reader}
+    disputes = [q_ for gid_, cl_ in clash_of.items() for c_ in cl_
+                for q_ in [psq.dispute_question(by_id[gid_], c_)] if q_ and by_id.get(gid_) is not None]
+    questions = disputes + questions
     for i, q in enumerate(questions, 1):
         q["number"], q["of"] = i, len(questions)
     pending = [g for g in groups if g.get("status") == psq.PENDING]
@@ -88831,15 +88833,19 @@ async def _spot_write_answers(pid: str, members: List[Dict[str, Any]], answer: s
             res = await coll.update_one(
                 {"_id": gid, "project_id": pid, "status": psq.READY, "updated_at": docs[gid].get("updated_at")},
                 {"$set": {"spots": new["spots"], "completeness": new.get("completeness"), "updated_at": now,
+                          "rev": new["rev"],
                           **({"earlier_completeness": new["earlier_completeness"]} if new.get("earlier_completeness") else {})}})
             if not getattr(res, "matched_count", 0):
                 failed = True
                 for done_gid in written:
+                    # PUT BACK EVERY FIELD THE WRITE TOUCHED, exactly as it was: a field the group did not have is removed,
+                    # never left behind (earlier_completeness, rev)
                     old = docs[done_gid]
+                    back = {k: old[k] for k in psq.WRITE_FIELDS if k in old}
+                    gone = {k: "" for k in psq.WRITE_FIELDS if k not in old}
                     await coll.update_one(
                         {"_id": done_gid, "project_id": pid, "updated_at": now},
-                        {"$set": {"spots": old.get("spots") or [], "completeness": old.get("completeness"),
-                                  "updated_at": old.get("updated_at")}})
+                        {"$set": back, **({"$unset": gone} if gone else {})})
                 break
             written.append(gid)
         if not failed:

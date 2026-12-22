@@ -44,9 +44,15 @@ class ATurnedTagIsNotATableRow(unittest.TestCase):
         self.assertEqual(len(s), 1)
         self.assertFalse(s[0]["table"], "a tag turned a quarter was read as a table row")
 
-    def test_a_tag_read_left_to_right_between_the_same_rules_is_still_a_table_row(self):
-        got = pts.printed_places(_page(turned=False), ["S36"])
-        self.assertEqual(got.get("S36", []), [], "the real table test must still drop a horizontal entry between rules")
+    def test_a_tag_read_left_to_right_in_a_proven_schedule_is_still_a_table_row(self):
+        # a RULED schedule grid (TAG head in the first cell, three rules down the column, a vertical rule each side)
+        page = _page(turned=False, rules=False)
+        ys = [CY - 40.0, CY - 20.0, CY - 7.0, CY + 7.0, CY + 14.0]
+        page.drawings = list(page.drawings) + [_rule(y) for y in ys] + [
+            T.line((x, ys[0]), (x, ys[-1]), w=0.6) for x in (220.0, 380.0)]
+        page.directed_word_boxes = list(page.directed_word_boxes) + [("TAG", CX - 8, CY - 34, CX + 8, CY - 26, "ltr")]
+        got = pts.printed_places(page, ["S36"])
+        self.assertEqual(got.get("S36", []), [], "a proven schedule's row must still be dropped")
 
     def test_a_turned_tag_with_no_symbol_is_unseated_so_the_count_is_refused(self):
         page = _page()
