@@ -528,3 +528,15 @@ def test_a_table_like_place_is_asked_as_a_tag_or_a_table_row():
     assert "or a row in a table" in text["question"] and "row in a table" in text["no"]
     plain = [s for s in g["spots"] if not s.get("table_like")]
     assert all("table" not in Q.question_text(g, s)["question"] for s in plain)
+
+
+def test_a_one_row_schedule_with_a_head_reads_table_like_and_a_tag_with_a_room_name_beside_it_does_not():
+    X, Y = 380, 200
+    ws = [word("TAG", X, Y, X + 24, Y + 6), word("SIZE", X + 40, Y, X + 60, Y + 6),
+          word("D3", X, Y + 20, X + 14, Y + 26), word('36"', X + 40, Y + 20, X + 52, Y + 26), word("x", X + 54, Y + 20, X + 58, Y + 26),
+          word('84"', X + 60, Y + 20, X + 72, Y + 26)]
+    got = pts.schedule_like_places(mkpage(ws, []), ["D3"])
+    assert len(got.get("D3", [])) == 1
+    w_, d_ = tag(300, 100)                                  # the plan: a room name, then a dimension, and a TYPE note above
+    note = [word("TYPE", 294, 84, 310, 90)]
+    assert pts.schedule_like_places(mkpage(w_ + note, d_), ["D3"]) == {}
