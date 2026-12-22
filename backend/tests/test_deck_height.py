@@ -116,7 +116,8 @@ def test_floors_with_no_structural_figure_are_asked_ONCE_for_all_that_offer_the_
     g = plan["asks"][0]
     assert g["group"] and g["floor_keys"] == ["FLOOR_1", "FLOOR_7"] and g["floor"] == "floors 1 and 7"
     pq = dh.person_question(g, {}, 1, 1)
-    assert pq["question"] == "Same slab on floors 1 and 7? How tall are the full-height walls there?"
+    # ONE height is all the drawings give for them: a confirmation, not a pick (on the production path, through plan_asks)
+    assert pq["confirm"] is True and pq["question"].startswith("The drawings print one slab for floors 1 and 7") and pq["question"].endswith("Is that right?")
     assert [o["label"] for o in pq["options"]] == ["9'-7 1/2\""]
     a = dh.make_answer("p", "c", g, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 21, tzinfo=timezone.utc))
     assert a["floor_keys"] == ["FLOOR_1", "FLOOR_7"] and a["group"]

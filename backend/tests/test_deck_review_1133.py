@@ -215,8 +215,8 @@ PID = ObjectId()
 #: every compiled pattern in the module that is NOT a trigger for fetching a record: each is read only inside a record some
 #: other pattern already fetched (a fire rating beside the thickness, the layers of a full-height assembly ...). A NEW pattern
 #: is in neither list, so this test fails until someone decides which it is - it can never be silently unfetched.
-NOT_A_TRIGGER = {"_FIRE", "_UL", "_LAYERS", "_EACH_SIDE", "_WALLISH_SHEET", "_RANGE_SEP", "_CHAIN_AFTER",
-                 "_CHAIN_BEFORE", "_CHAIN_PLAIN"}
+NOT_A_TRIGGER = {"_FIRE", "_UL", "_LAYERS", "_EACH_SIDE", "_WALLISH_SHEET", "_DECK_ON", "_DECK_DEPTH", "_NOT_A_SLAB_PLAN",
+                 "_IS_A_SLAB_PLAN", "_PART_TAIL"}
 #: read by POSITION beside a trigger, fetched with it (legend_context_regex) for the pages a trigger was found on
 CONTEXT = {"_TAG", "_HEADER"}
 TRIGGERS = {"_NOTE", "_LOCAL", "_FLOOR_TYPE", "_DESC", "_SLAB_IN", "_DETAIL_SLAB", "_SL_TAG", "FULL_HEIGHT", "_ELEV"}
@@ -520,7 +520,7 @@ def test_s3_structural_top_of_slab_elevations_that_disagree_with_the_architects_
     el = dh.structural_elevations(ELEV)
     assert el == [{"sheet": "S-206", "page_id": "p206", "levels": {"BULKHEAD": Fraction(82 * 12 + 4), "ELEVATOR BULKHEAD": Fraction(97 * 12 + 4)},
                    "quotes": {"BULKHEAD": "T.O. BULKHEAD EL. 82'-4\"", "ELEVATOR BULKHEAD": "T.O. ELEVATOR BULKHEAD EL. 97'-4\""},
-                   "file_id": "f1", "file_hash": None, "page_number": 1}]
+                   "file_id": "f1", "file_hash": None, "page_number": 1, "kind": ""}]
     out = pdis.elevation_findings(lv, el)
     assert len(out) == 1 and "S-206" in out[0]["sentence"] and "15'-0\"" in out[0]["sentence"] and "8'-8\"" in out[0]["sentence"], out
     assert out[0]["kind"] == pdis.KIND_SLAB

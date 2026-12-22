@@ -88722,10 +88722,30 @@ async def _deck_inputs(pid: str) -> dict:
     return {"built": built, "types": types, "facts": facts, "answers": answers, "fingerprint": fp}
 
 
+async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) -> bool:
+    """Whether the section's level marks are the sheet's own text. A floor-to-floor read from a picture of the section (a vision
+    or OCR row, or any row of a page whose text_source is not vector) is a figure nothing has checked: it never settles a wall
+    height by itself (the same proof rule as the slab). Reads the section page's mark rows again, read-only."""
+    from lib import plan_deck_height as dh
+    try:
+        rx = f"(?:{plan_floor_to_floor.LEVEL_MARK_QUERY})|(?:{plan_floor_to_floor.LEVEL_FORM_QUERY})"
+        rows = await db[PLAN_RECORDS].find({"project_id": pid, "page_id": str(page_id), "quote": {"$regex": rx}},
+                                           {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
+    except Exception:
+        logger.exception("deck height: level proof read failed for %s", pid)
+        return False
+    if not rows:
+        return False
+    picture_page = src.get(str(page_id)) not in (None, "vector")
+    return all(dh.is_proof(dict(r, read_by="vision") if picture_page else r) for r in rows)
+
+
 async def _deck_build(pid: str):
     from lib import plan_deck_height as dh
     page_ids = await _current_record_page_ids(pid, retrieval=True)
     rows: List[dict] = []
+    page_docs: List[dict] = []
+    src: Dict[str, Any] = {}
     truncated = False
     if page_ids:
         # built from the parsers'' own patterns (lib.plan_deck_height.retrieval_regex): every spelling a parser reads is fetched,
@@ -88775,15 +88795,22 @@ async def _deck_build(pid: str):
     except Exception:
         logger.exception("deck height: level read failed for %s", pid)
     types = dh.full_height_types(rows)
-    facts = dh.slab_facts(rows)
+    if levels is not None and lv:
+        levels["proof"] = await _deck_levels_are_proof(pid, lv[0].get("page_id"), src)
+    # the storeys a bare "TYPICAL FLOOR" plan can be derived from, and every current sheet's title (not only those with a note)
+    storeys = [iv.get("to_token") for iv in dh.storey_intervals(levels)] if levels else []
+    cur_ids = {str(i) for i in page_ids}
+    titles = [dict(p, page_id=str(p["_id"])) for p in page_docs if str(p["_id"]) in cur_ids and p.get("sheet_title")]
+    facts, unscoped = dh.slab_facts_ex(rows, storeys=storeys, titles=titles or None)
     # the structural plans (current pages only) that cover floors but print no slab figure anyone could read
     current = {str(i) for i in page_ids}
-    unread = dh.unread_structural([p for p in page_docs if str(p["_id"]) in current], facts, rows) if page_ids and rows else []
+    unread = dh.unread_structural([p for p in page_docs if str(p["_id"]) in current], facts, rows, unscoped=unscoped) if page_ids and rows else []
     built = dh.build_questions(pid, levels, facts, types, unread=unread)
     # the slab the structural plans print against the architect's is computed at request time from these
     # (lib.plan_disagree.slab_findings): never stored, and worded from the answers as they are then
     built["levels"], built["facts"] = levels, facts
     built["elevations"] = dh.structural_elevations(rows)
+    built["unscoped"] = unscoped
     return built, types, facts
 
 
