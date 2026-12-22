@@ -984,16 +984,19 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
     layers = sorted({x["layers_per_side"] for x in t if x.get("layers_per_side")})
     sheets = sorted({str(x["sheet"]) for x in t if x.get("sheet")})
     cur = None
-    if q.get("group"):
-        a0 = answers.get(q["id"])      # a saved "Not sure" for this very group (a pick moves its floors to `answered`)
-        if a0 and a0.get("input_hash") == q["input_hash"] and a0.get("answer") == NOT_SURE:
-            cur = a0
     if not q.get("group") and not q.get("conflict"):
         r = resolve(q, answers)
         cur = r["answer"] if r["state"] in ("picked", "corroborated", "decided") else None
+    if cur is None:
+        # a saved "Not sure" for this very question (a floor, a group, or a conflict: the same id comes back on a reload)
         a0 = answers.get(q["id"])
-        if cur is None and a0 and a0.get("input_hash") == q["input_hash"] and a0.get("answer") == NOT_SURE:
+        if a0 and a0.get("input_hash") == q["input_hash"] and a0.get("answer") == NOT_SURE:
             cur = a0
+        elif q.get("group") and q.get("member_ids"):
+            # every floor of the group was set to Not sure on its own: the group is Not sure too (the newest of them)
+            ms = [answers.get(m) for m in q["member_ids"]]
+            if all(m and m.get("answer") == NOT_SURE for m in ms):
+                cur = max(ms, key=lambda m: str(m.get("answered_at") or ""))
     n_opt = len(q["options"])
     if q.get("conflict"):
         pk = q["pick"]

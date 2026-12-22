@@ -636,3 +636,81 @@ def test_property_list_buttons_and_applied_height_agree_in_every_combination_and
                 assert outs[0] == outs[1], f"order changes the result: {sname} / arch {aname} / {ans}"
                 n += 1
     assert n == 5 * 3 * 5
+
+
+# ── the reload property: a saved answer comes back as saved, for every kind of question ──
+
+def _reload_cases():
+    """(label, base answers, how to find the question to answer, choice) for every kind of question and every answer."""
+    qs = _qs()
+    first, second, seventh = qs["1st floor"], qs["2nd floor"], qs["7th floor"]
+    now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    group = dh.plan_asks("p", list(qs.values()), {})["asks"][0]
+    pick2 = _pick_doc(second, 115.5)
+    conflict = dh.conflict_question("p", second, pick2)
+    both = {**{d["_id"]: d for d in (_pick_doc(first, 115.5), _pick_doc(seventh, 115.5))}}
+    kept = _pick_doc(second, 117.0, against=116.0)
+    cases = []
+    for o in group["options"]:
+        cases.append((f"group, pick {o['text']}", {}, group, o["id"], o["inches"]))
+    cases.append(("group, not sure", {}, group, dh.NOT_SURE, None))
+    for o in conflict["options"]:
+        cases.append((f"conflict, pick {o['text']}", {pick2["_id"]: pick2}, conflict, o["id"], o["inches"]))
+    cases.append(("conflict, not sure", {pick2["_id"]: pick2}, conflict, dh.NOT_SURE, None))
+    for o in first["options"]:
+        cases.append((f"single floor, pick {o['text']}", dict(both), first, o["id"], o["inches"]))
+    cases.append(("single floor, not sure", dict(both), first, dh.NOT_SURE, None))
+    base_k = {kept["_id"]: kept}
+    sq = dh.with_kept_option(second, base_k)
+    for o in sq["options"]:
+        cases.append((f"decided floor, pick {o['text']}", dict(base_k), sq, o["id"], o["inches"]))
+    cases.append(("decided floor, not sure", dict(base_k), sq, dh.NOT_SURE, None))
+    return qs, cases, now
+
+
+def _reloaded(qs, answers, saved_q):
+    plan = dh.plan_asks("p", list(qs.values()), answers)
+    shown = plan["asks"] + [q for q, _r in plan["answered"]]
+    return plan, [(q, dh.person_question(q, answers)) for q in shown]
+
+
+def test_a_saved_answer_comes_back_as_saved_after_a_reload_for_every_kind_of_question():
+    qs, cases, now = _reload_cases()
+    assert len(cases) >= 11
+    bad = []
+    for label, base, q, choice, inches in cases:
+        answers = dict(base)
+        mq = q if choice == dh.NOT_SURE else dh.carry_acknowledgement(q, base)      # what the answer route does
+        doc = dh.make_answer("p", "c", mq, choice, user_id="u", name="A", role="pm", now=now)
+        answers[doc["_id"]] = doc
+        plan, shown = _reloaded(qs, answers, q)
+        floors = [f for f in (q.get("floors") or [q["floor"]])]
+        if choice != dh.NOT_SURE:
+            # the height applies on every floor the question covered, and a shown floor highlights exactly that height
+            for fq in qs.values():
+                if fq["floor"] not in floors and fq["floor"] != q["floor"]:
+                    continue
+                ap = dh.resolve(fq, answers)["answer"]
+                if not ap or abs(float(ap["picked_inches"]) - inches) > 0.01:
+                    bad.append((label, "applied", fq["floor"], ap and ap["picked_inches"]))
+            for fq, pq in shown:
+                if fq.get("group") or fq.get("conflict") or fq["floor"] not in floors:
+                    continue
+                opt = next((o for o in pq["options"] if o["id"] == pq["picked_option"]), None)
+                if pq["answer"] != "yes" or not opt or opt["label"] != dh.f2f.feet_inches(Fraction(inches).limit_denominator(16)):
+                    bad.append((label, "buttons", fq["floor"], pq["answer"], pq["picked_option"]))
+        else:
+            # Not sure: the question is still listed, as not_sure with no height - or the structural plan settles the floor
+            keys = set(q.get("floor_keys") or [dh.floor_key(q)])
+            mine = [pq for fq, pq in shown if fq["id"] == q["id"] or (fq.get("group") and set(fq["floor_keys"]) & keys)
+                    or (not fq.get("group") and not fq.get("conflict") and dh.floor_key(fq) in keys)]
+            settled = any(sq_["floor"] == q["floor"] for sq_, _r in plan["settled"])
+            if mine:
+                if any(pq["answer"] != "not_sure" or pq["picked_option"] is not None for pq in mine):
+                    bad.append((label, "unsure", [(pq["answer"], pq["picked_option"]) for pq in mine]))
+            elif not settled:
+                bad.append((label, "gone"))
+            for fq in qs.values():
+                if fq["floor"] in floors and dh.resolve(fq, answers)["answer"] is not None and not settled:
+                    bad.append((label, "a Not sure counted as a height", fq["floor"]))
+    assert not bad, bad
