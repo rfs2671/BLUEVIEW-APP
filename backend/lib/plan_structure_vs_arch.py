@@ -1288,6 +1288,13 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
         out["not_checked"].append({"why": "these framing members are not cast-in-place concrete (steel studs), so there is no concrete to compare with the "
                                           "architect's concrete", "count": len(not_concrete),
                                    "levels": sorted({r["level"] for r in not_concrete}, key=_lv_key)})
+    # a ROUND column is not compared: the comparison reads and measures rectangles only, and an architect's circle it does
+    # not read would be reported as concrete the architect does not draw
+    round_ = [r for r in rows if (r.get("attrs") or {}).get("shape") == "round"]
+    if round_:
+        rows = [r for r in rows if (r.get("attrs") or {}).get("shape") != "round"]
+        out["not_checked"].append({"why": "a round column is not compared with the architect's concrete (the comparison measures "
+                                          "rectangles only)", "count": len(round_), "levels": sorted({r["level"] for r in round_}, key=_lv_key)})
     regs = _pair_regs(result.get("summary"))
     by_page: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for r in rows:

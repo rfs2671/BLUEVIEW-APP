@@ -63,6 +63,14 @@ HATCH_LUM = (100.0, 200.0)
 HATCH_MIN = 3
 #: corners meet within this (pt); an edge is straight within this
 CLOSE_PT = 0.5
+#: a round member: at least this many straight sides, corners on one radius within the tolerance, no boundary point
+#: further inside than this share of the radius (the chord of a 12-sided polygon is 0.966)
+ROUND_MIN_SIDES = 12
+ROUND_TOL_PT = 0.4
+ROUND_TOL_SHARE = 0.02
+ROUND_CHORD = 0.96
+#: the points of the circle a round member is stored and clashed as
+ROUND_POINTS = 32
 STRAIGHT_PT = 0.15
 #: edges are square to each other within this many degrees
 SQUARE_DEG = 1.2
@@ -126,6 +134,62 @@ def _loop(d: dict) -> Optional[List[Tuple[float, float]]]:
     if math.dist(pts[0], pts[-1]) > CLOSE_PT:
         return None
     return pts[:-1]
+
+
+def _closed_runs(d: dict) -> List[dict]:
+    """Every closed run of a path, straight or curved: {"vertices", "samples" (boundary points, curves and edge middles
+    included), "curved"}. A path may hold several. A run that does not return to its start is not an outline."""
+    runs: List[list] = []
+    end = None
+    for it in d["items"]:
+        if it[0] not in ("l", "c"):
+            continue
+        if end is None or math.dist(it[1], end) > CLOSE_PT:
+            runs.append([])
+        runs[-1].append(it)
+        end = it[-1]
+    out = []
+    for run in runs:
+        if len(run) < 2 or math.dist(run[0][1], run[-1][-1]) > CLOSE_PT:
+            continue
+        vertices, samples, curved = [], [], False
+        for it in run:
+            vertices.append((float(it[1][0]), float(it[1][1])))
+            if it[0] == "l":
+                samples += [vertices[-1], ((it[1][0] + it[2][0]) / 2.0, (it[1][1] + it[2][1]) / 2.0)]
+            else:
+                curved = True
+                for k in range(8):
+                    t = k / 8.0
+                    w = ((1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3)
+                    samples.append(tuple(sum(w[i] * it[i + 1][a] for i in range(4)) for a in (0, 1)))
+        if area(samples) > 1.0:
+            out.append({"vertices": vertices, "samples": samples, "curved": curved})
+    return out
+
+
+def _circle_of(run: dict) -> Optional[Tuple[float, float, float]]:
+    """(cx, cy, r) when the run is a clean circle: curves, or at least ROUND_MIN_SIDES straight sides, every corner on one
+    radius and no part of the boundary cutting inside it by more than the chord of such a polygon. Else None."""
+    pts = run["samples"]
+    if not run["curved"] and len(run["vertices"]) < ROUND_MIN_SIDES:
+        return None
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    cx, cy = (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+    on = run["samples"] if run["curved"] else run["vertices"]
+    rs = [math.hypot(x - cx, y - cy) for x, y in on]
+    r = max(rs)
+    tol = max(ROUND_TOL_PT, ROUND_TOL_SHARE * r)
+    if r - min(rs) > (max(tol, 0.04 * r) if run["curved"] else tol):
+        return None
+    if min(math.hypot(x - cx, y - cy) for x, y in pts) < ROUND_CHORD * r - tol:
+        return None
+    # a curved circle's radius is its box's (an arc drawn as one curve bulges a little); a polygon's is its corners'
+    return cx, cy, ((max(xs) - min(xs)) + (max(ys) - min(ys))) / 4.0 if run["curved"] else sum(rs) / len(rs)
+
+
+def _run_box(run: dict) -> Tuple[float, float, float, float]:
+    return _poly_box(run["samples"])
 
 
 def simplify(pts: Sequence[Tuple[float, float]]) -> List[Tuple[float, float]]:
@@ -247,6 +311,7 @@ def split_rectilinear(pts, th_deg, tol: float = 0.6) -> List[Tuple[float, float,
 def _ink(page) -> Dict[str, Any]:
     """Everything the readers below ask of the drawing, gathered in one pass."""
     outlines, speckle, hatch, segs = [], [], [], []
+    rounds, unread = [], []
     for d in page.drawings:
         col = d.get("colour")
         lum = _lum(col)
@@ -259,8 +324,14 @@ def _ink(page) -> Dict[str, Any]:
                 speckle.append(((x0 + x1) / 2, (y0 + y1) / 2))
             elif w >= OUTLINE_MIN_PT:
                 lp = _loop(d)
-                if lp is not None:
+                runs = _closed_runs(d)
+                circle = _circle_of(runs[0]) if len(runs) == 1 else None
+                if circle is not None:
+                    rounds.append((circle, w, _run_box(runs[0])))
+                elif lp is not None:
                     outlines.append((simplify(lp), w, d["rect"]))
+                else:
+                    unread += [(r, _run_box(r), "curves" if r["curved"] else "one of several outlines in one path") for r in runs]
             for it in items:
                 if it[0] == "l" and (w >= 0.3 or math.dist(it[1], it[2]) >= 3.0):
                     segs.append((it[1][0], it[1][1], it[2][0], it[2][1]))
@@ -268,7 +339,13 @@ def _ink(page) -> Dict[str, Any]:
             for it in items:
                 if it[0] == "l" and math.dist(it[1], it[2]) >= 2.0:
                     hatch.append((it[1][0], it[1][1], it[2][0], it[2][1]))
-    return {"outlines": outlines, "speckle": np.array(speckle, dtype=float).reshape(-1, 2),
+    for d in page.drawings:          # closed shapes in a pen the reader does not take as a concrete outline
+        w = d.get("width")
+        if _lum(d.get("colour")) <= DARK_MAX and w and not d.get("filled") and w >= OUTLINE_MIN_PT:
+            continue
+        unread += [(r, _run_box(r), "a pen the reader does not take as a concrete outline (thin, light or filled)")
+                   for r in _closed_runs(d)]
+    return {"rounds": rounds, "unread": unread, "outlines": outlines, "speckle": np.array(speckle, dtype=float).reshape(-1, 2),
             "hatch": np.array(hatch, dtype=float).reshape(-1, 4),
             "segs": np.array(segs, dtype=float).reshape(-1, 4)}
 
@@ -338,11 +415,16 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
     els: List[dict] = []
     skipped: List[dict] = []
     seen = {}
+    joined: Dict[str, list] = {}
     for poly, w, rect in ink["outlines"]:
         n = len(poly)
-        if n < 4 or n > 24:
-            continue
         sp = _count_inside(poly, ink["speckle"])
+        if n < 4 or n > 24:
+            if sp >= SPECKLE_MIN:
+                skipped.append({"what": "concrete outline", "why": f"a textured closed outline of {n} sides: not read",
+                                "at": [round((rect[0] + rect[2]) / 2, 1), round((rect[1] + rect[3]) / 2, 1)],
+                                **_box_size(rect, ppi)})
+            continue
         if sp < SPECKLE_MIN:
             continue                       # no concrete texture inside: a box, a symbol, a note
         th = rect_angle(poly)
@@ -370,6 +452,8 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
             parts = [_rot([(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])], th, inv=True) for r in rects]
             bw = [max(_sides((r[0], r[1], r[2], r[3]))) for r in rects]
         group = f"{round(cx)}:{round(cy)}"
+        if len(parts) > 1:
+            joined[group] = [[round(x, 2), round(y, 2)] for x, y in poly]
         made = []
         for i, pp in enumerate(parts):
             rr = _rot(pp, th)
@@ -410,8 +494,72 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
             els.append(r)
         if made and len(parts) == 1:
             seen[key] = made[0]
+    els += _round_members(ink, ppi, skipped)
     els, skipped = _drop_containers(els, skipped, ppi)
+    # the JOINED outline of a shape read as several parts, stored once (on the first part kept): one column, one perimeter
+    for e in els:
+        g = e["attrs"].get("outline_group")
+        if g in joined:
+            e["attrs"]["outline_polygon"] = joined.pop(g)
     return {"elements": els, "skipped": skipped, "ppi": ppi}
+
+
+def _round_members(ink: dict, ppi: Optional[float], skipped: List[dict]) -> List[dict]:
+    """Columns drawn as circles (curves or many sides), from the same textured outlines as the rectangular ones. The member
+    is its true circle; a circle that is no column is recorded."""
+    out, seen = [], set()
+    for (cx, cy, r), w, box in ink["rounds"]:
+        ring = [(cx + r * math.cos(2 * math.pi * k / ROUND_POINTS), cy + r * math.sin(2 * math.pi * k / ROUND_POINTS))
+                for k in range(ROUND_POINTS)]
+        sp = _count_inside(ring, ink["speckle"])
+        key = (round(cx), round(cy), round(r))
+        if sp < SPECKLE_MIN or key in seen:
+            continue
+        seen.add(key)
+        at = [round(cx, 1), round(cy, 1)]
+        d_in = None if ppi is None else round(2 * r / ppi, 1)
+        why = None
+        if ppi is None:
+            why = "round outline; the sheet prints no single scale: sizes unknown"
+        elif d_in > COLUMN_MAX_IN:
+            why = f"round outline, diameter {d_in:g} in: larger than a column ({COLUMN_MAX_IN:g} in)"
+        elif d_in < MIN_SIDE_IN:
+            why = f"round outline, diameter {d_in:g} in: thinner than {MIN_SIDE_IN:g} in"
+        if why:
+            skipped.append({"what": "concrete outline", "why": why, "at": at, **_box_size(box, ppi)})
+            continue
+        row = _member_row("column", ring, 0.0, ppi, speckle=sp, hatch=_count_inside(ring, ink["hatch"], mids=True), width=w,
+                          extra={"system": "concrete_column", "shape": "round"})
+        row["attrs"].update(diameter_in=d_in, length_in=d_in, thickness_in=d_in, size_in=None,
+                            perimeter_in=round(math.pi * d_in, 1))
+        out.append(row)
+    return out
+
+
+def _unread_outlines(ink: dict, ppi: Optional[float], read: Sequence[dict], skipped: Sequence[dict]) -> List[dict]:
+    """Every other closed, textured shape that no reader above took and no entry records yet."""
+    def key(b):
+        return tuple(int(round(v / 3.0)) for v in b)
+    have = {key(_bbox_of(e["polygon"])) for e in read}
+    have |= {key(e["attrs"]["outline_polygon"] and _bbox_of(e["attrs"]["outline_polygon"])) for e in read
+             if e["attrs"].get("outline_polygon")}
+    have |= {key(k["box"]) for k in skipped if k.get("box")}
+    solid = [_bbox_of(e["polygon"]) for e in read if e["element"] in ("column", "shear_wall")]
+    out = []
+    least = MIN_SIDE_IN * ppi if ppi else SPECKLE_MAX_PT
+    for run, box, how in ink["unread"]:
+        if min(box[2] - box[0], box[3] - box[1]) < least or key(box) in have:
+            continue
+        if _count_inside(run["samples"], ink["speckle"]) < SPECKLE_MIN:
+            continue
+        # wholly within a column or wall already read: the same concrete, recorded as that member (a shape that reaches
+        # past it is recorded)
+        if any(b[0] - 1.5 <= box[0] and b[1] - 1.5 <= box[1] and box[2] <= b[2] + 1.5 and box[3] <= b[3] + 1.5 for b in solid):
+            continue
+        have.add(key(box))
+        out.append({"what": "closed outline", "why": f"textured, drawn with {how}: not read",
+                    "at": [round((box[0] + box[2]) / 2, 1), round((box[1] + box[3]) / 2, 1)], **_box_size(box, ppi)})
+    return out
 
 
 def _centroid(poly) -> Tuple[float, float]:
@@ -1014,11 +1162,14 @@ def read_concrete(page) -> Dict[str, Any]:
     dsh = read_dashed(page, ink, mem["elements"] + blw["elements"])
     # a closed outline that is also an opening is the opening's: not a second, unread member
     ob = [_bbox_of(e["polygon"]) for e in opn["elements"]]
-    mem["skipped"] = [k for k in mem["skipped"] if not (k.get("at") and any(
-        b[0] - 1 <= k["at"][0] <= b[2] + 1 and b[1] - 1 <= k["at"][1] <= b[3] + 1 for b in ob))]
+    # (the SAME outline only: a different, bigger shape around an opening stays recorded)
+    mem["skipped"] = [k for k in mem["skipped"] if not (k.get("box") and any(
+        all(abs(k["box"][i] - b[i]) <= 1.5 for i in range(4)) for b in ob))]
     els = mem["elements"] + opn["elements"] + dsh["elements"] + blw["elements"]
+    skipped = mem["skipped"] + opn["skipped"] + dsh["skipped"] + blw["skipped"]
+    skipped += _unread_outlines(ink, mem.get("ppi"), els, skipped)
     return {"elements": els, "unassigned_tags": [],
-            "skipped": mem["skipped"] + opn["skipped"] + dsh["skipped"] + blw["skipped"],
+            "skipped": skipped,
             "evidence": {"reader": "concrete", "ppi": mem.get("ppi"), "outlines": len(ink["outlines"])}}
 
 
