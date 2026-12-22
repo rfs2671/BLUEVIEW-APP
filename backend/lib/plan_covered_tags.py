@@ -209,7 +209,7 @@ def real_leaves(page, leaves, ppi: float, labels, wall_rects=()) -> set:
 
 def prove(page, symbols: Sequence[Dict[str, Any]], places: Dict[str, Sequence[Tuple[float, float]]],
           sizes: Dict[str, Tuple[float, float]], *, boxes=None, ppi: Optional[float] = None,
-          cover_of=None, wall_rects=()) -> Dict[str, Any]:
+          cover_of=None, size_of=None, wall_rects=()) -> Dict[str, Any]:
     """{"symbols": [one symbol per proven place], "refused": {(mark, x, y): why}}.
 
     `places`: {mark: [(x, y)]} the printed places no symbol was read for. `sizes`: schedule_sizes of the schedule
@@ -238,6 +238,12 @@ def prove(page, symbols: Sequence[Dict[str, Any]], places: Dict[str, Sequence[Tu
         for x, y in ws:
             key = (t, round(float(x), 1), round(float(y), 1))
             sz = sizes.get(t)
+            if not sz and size_of is not None:
+                # a tag the schedule does not list: its size is the one printed beside the ONE door drawn there
+                sz = size_of(t, x, y)
+                if not sz:
+                    out["refused"][key] = "no single drawn door with a printed size belongs to this place"
+                    continue
             if not sz:
                 out["refused"][key] = "the schedule gives no size for this tag"
                 continue

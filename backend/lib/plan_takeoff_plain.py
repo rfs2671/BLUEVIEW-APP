@@ -568,6 +568,11 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             _PERSON_SAYS.findall(str(getattr(ln, "check", "") or "")) + _COVERED_SAYS.findall(str(getattr(ln, "check", "") or "")))))
         if said:
             cav = "; ".join(x for x in [cav] + said if x)
+        # A TAG THE SCHEDULE DOES NOT LIST, counted from the plans (lib.plan_takeoff_export._unlisted_counted)
+        unl = list(dict.fromkeys(m.lower() for ln in lns for m in re.findall(
+            r"Not in the (?:door|window) schedule: ask the architect for the type\.", str(getattr(ln, "check", "") or ""))))
+        if unl:
+            cav = "; ".join(x for x in [cav] + [u.rstrip(".") for u in unl] if x)
         if trade == "Plumbing":      # the basis and the cross-check, in the line's own words (lib.plan_plumbing_fixtures)
             cav = "; ".join(dict.fromkeys(seg for ln in lns if ln.check for seg in str(ln.check).split("; ") if seg)) or cav
         if rl:

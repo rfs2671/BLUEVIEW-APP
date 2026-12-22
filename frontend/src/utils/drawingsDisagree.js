@@ -7,6 +7,9 @@
 /** Kinds shown as ordinary rows, in the order a person should meet them. */
 export const KIND_ORDER = [
   'drawings_disagree_size',
+  'drawings_disagree_schedule',
+  'tag_not_in_schedule_counted',
+  'schedule_type_not_on_plans',
   'drawings_disagree_light_air',
   'light_air_short',
   'light_air_apt_missing',

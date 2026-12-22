@@ -586,6 +586,28 @@ def with_covered_tags(page, got: Dict[str, Any], fams: Dict[str, Dict[str, Any]]
         if not places:
             return got
         proven = pcov.prove(page, good, places, sizes, cover_of=psq.cover_of)
+        # A TEXT-LAYER WORD ALONE IS A TAG (ruling 2026-12-21, every mark): a standalone word that is exactly the mark, its
+        # own schedule-size label beside it, in no table, no competing claimant. Tried on every place; the door proof above
+        # stays for the places with no such word.
+        try:
+            from lib import plan_doors as PD
+            from lib import plan_unlisted_tags as pun
+            wboxes, _n = pts.word_frame(page)
+            wppi = pcov.page_ppi(wboxes) if wboxes else None
+            if wppi:
+                wlabels = PD.opening_size_labels(wboxes)
+                words = pun.word_tags(page, wboxes, wppi, wlabels, places, got["symbols"], set(sizes),
+                                      lambda x, y: pun.label_size_at(wlabels, wppi, x, y), sizes)
+                have_ = {(s["text"], round(s["x"], 1), round(s["y"], 1)) for s in proven["symbols"]}
+                for k_, w_ in words.items():
+                    if k_ not in have_:
+                        w_["covered"] = True
+                        w_["how"] = (f"its mark is printed as a standalone word with its own size label "
+                                     f"({w_['printed_size'][0]:g}\" x {w_['printed_size'][1]:g}\") beside it; no outline read")
+                        w_["box"] = tuple(w_["box"])
+                        proven["symbols"].append(w_)
+        except Exception as e:                      # a failure leaves the place to the door proof alone
+            log.exception("text-layer word tags not proven: %r", e)
         if not proven["symbols"]:
             return got
         for s in proven["symbols"]:
@@ -747,10 +769,44 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
                        "printed": (read.get(t, 0) + n + tiled.get(t, 0)) if n >= 0 else None}
                    for t, n in short.items()}
         numbers.update(short_printed)
+    unlisted = unlisted_marks(page, got, fams, orphans)
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
-            "tag_symbols": True, "count_refused": refused, "count_numbers": numbers,
+            "tag_symbols": True, "count_refused": refused, "count_numbers": numbers, "unlisted": unlisted,
             "ocr_read": len(ocr["symbols"]), "ocr_unread": ocr["unread"],
             "ocr_other": sorted({o["text"] for o in ocr["other"] if o.get("text")})}
+
+
+def unlisted_marks(page, got: Dict[str, Any], fams: Dict[str, Dict[str, Any]], orphans: Sequence[Dict[str, Any]]
+                   ) -> Dict[str, Dict[str, Any]]:
+    """{mark: proof} for each tag the plans print in a schedule tag's shape that NO schedule lists (the orphans), proven
+    by lib.plan_unlisted_tags (every printed place has its tag outline, ONE drawn door and the size printed beside it).
+    Read only: the orphans, the refusals and the counts of the listed tags are untouched; a mark not proven carries its
+    reason and keeps today's wording downstream."""
+    marks = sorted({o["text"] for o in orphans})
+    if not marks or got.get("why"):
+        return {}
+    try:
+        from lib import plan_spot_questions as psq
+        from lib import plan_unlisted_tags as pun
+        sizes = {t: tuple(v) for f in fams.values() for t, v in (f.get("sizes") or {}).items() if t in f["tags"]}
+        syms = [s for s in got["symbols"] if not s.get("table") and not s.get("grid")]
+        return pun.prove_page(page, syms, marks, sizes, cover_of=psq.cover_of)
+    except Exception as e:                          # extra proof only: a failure leaves the mark uncounted, as before
+        log.exception("unlisted tags not proven: %r", e)
+        return {}
+
+
+def _unlisted_fields(got: Dict[str, Any], mark: str, page: Dict[str, Any]) -> Dict[str, Any]:
+    """What the plan_tag_not_in_schedule item carries when its mark is proven: the count on this sheet, the size the
+    drawing prints, and where each one is (so a picture can be made)."""
+    u = (got.get("unlisted") or {}).get(mark)
+    if not u or u.get("why") or not u.get("size"):
+        return {"unlisted_why": (u or {}).get("why")} if u else {}
+    return {"proven": {"count": u["proven"], "size": [u["size"][0], u["size"][1]],
+                       "basis": "counted from the plans: each tag proven by its drawn door and the size printed beside it",
+                       "places": [{"x": round(x, 1), "y": round(y, 1), "box": [round(b, 1) for b in bx]} for x, y, bx in u["places"]],
+                       "file_id": str(page.get("file_id")), "file_hash": page.get("file_hash"),
+                       "page_number": page.get("page_number")}}
 
 
 def _more(got, c_) -> int:
@@ -1278,6 +1334,37 @@ def _refused_tags(space: Optional[Dict[str, Any]]) -> List[str]:
                    | set(space.get("incomplete") or {})) - {"UNKNOWN"})
 
 
+def _unlisted_unproven_sheets(floors, open_page, health, track) -> List[Dict[str, Any]]:
+    """A BUILDING TOTAL FOR A TAG NO SCHEDULE LISTS IS CONFIRMED ONLY IF EVERY PLAN SHEET THAT PRINTS IT IS PROVEN. A sheet where
+    the text layer prints the mark but no tag outline was read has no orphan, so it wrote no item at all and the total
+    silently left it out (S18: 49 of a real 56). Every plan sheet of the track that prints a mark some other sheet reported as
+    unlisted, and has no item for it, gets one that carries no proof: the takeoff refuses the building figure for the mark."""
+    have = {(h.get("sheet"), h.get("subject")) for h in health if h.get("kind") == "plan_tag_not_in_schedule"}
+    marks = sorted({m for _s, m in have})
+    out: List[Dict[str, Any]] = []
+    if not marks:
+        return out
+    from lib import plan_tag_symbols as pts
+    for f in floors:
+        sheet = f["a_sheet"]
+        want = [m for m in marks if (sheet, m) not in have]
+        if not want:
+            continue
+        try:
+            pg = open_page(f["arch_p"])
+            got = pts.printed_places(pg, want)
+        except Exception as e:                      # a sheet that cannot be read is a sheet that is not proven
+            log.exception("openings %s unlisted census failed: %r", sheet, e)
+            got = {m: [(0.0, 0.0)] for m in want}
+        for m, ws in sorted(got.items()):
+            if ws:
+                out.append({"kind": "plan_tag_not_in_schedule", "sheet": sheet, "subject": m, "track": track,
+                            "detail": f"{m} is printed {len(ws)} time(s) on {sheet} ({track} set) but no door or window schedule "
+                                      f"lists it, and no tag outline was read there: not counted",
+                            "unlisted_why": f"printed {len(ws)} time(s) with no tag outline read"})
+    return out
+
+
 def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any],
                  fams: Dict[str, Dict[str, Any]], *, track: str = "filed",
                  refused: Sequence[Tuple[Dict[str, Any], str]] = (),
@@ -1392,7 +1479,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                    "subject": t["text"], "track": track,
                                    "detail": f"{t['text']} is printed in a door/window tag on "
                                              f"{sheet} ({track} set) but no door or window "
-                                             f"schedule lists it"})
+                                             f"schedule lists it", **_unlisted_fields(got, t["text"], page)})
                 for name, recs in got["records"].items():
                     if not recs:
                         continue
@@ -1502,7 +1589,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
             health.append({"kind": "plan_tag_not_in_schedule", "sheet": a_sheet,
                            "subject": t["text"], "track": track,
                            "detail": f"{t['text']} is printed in a door/window tag on {a_sheet} "
-                                     f"({track} set) but no door or window schedule lists it"})
+                                     f"({track} set) but no door or window schedule lists it",
+                           **_unlisted_fields(got, t["text"], arch_p)})
         for name, recs in got["records"].items():
             located |= {r["tag"] for r in recs if r.get("tag")}
             result = {"records": recs, "method": method, "fallback_reason": fallback,
@@ -1518,6 +1606,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                 "by_tag": {t: sum(1 for r in recs if r.get("tag") == t) for t in run[name]["tags"]},
                 "unread": sum(1 for r in recs if r.get("glyph_status") == ptal.UNREAD),
                 "unplaced": sum(1 for r in recs if r.get("tag") and not r.get("unit"))}
+    health += _unlisted_unproven_sheets(floors, open_page, health, track)
     for name, f in sorted(run.items()):
         for t in f["tags"]:
             if t not in located:

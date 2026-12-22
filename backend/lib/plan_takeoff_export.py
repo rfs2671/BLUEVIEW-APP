@@ -720,11 +720,79 @@ def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Gl
                         reason=detail + (f"; also: {old.reason}" if old.reason else ""))
 
 
+def _plain_floor(lv: str) -> str:
+    m = re.search(r"(\d+)(?:ST|ND|RD|TH)", str(lv).upper())
+    return str(lv) if str(lv)[:1].islower() or not m else f"{_ordinal(int(m.group(1)))} floor"
+
+
+UNLISTED_NOTE = "Not in the {kind} schedule: ask the architect for the type."
+
+
+def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks, t: str, tag: str,
+                      items: Sequence[Dict[str, Any]], kind: str, label: str) -> bool:
+    """A tag the plans print that no schedule lists, COUNTED FROM THE PLANS when every sheet that prints it carries the
+    proof (lib.plan_unlisted_tags: each tag's outline, ONE drawn door, the size printed beside it) and the sheets agree on
+    ONE size: its own lines (never merged with a scheduled tag), a line per floor and the building. True when it was
+    written; False leaves the caller's refusal exactly as it has always been. The figure carries no schedule basis: it is
+    a count of tags proven on the drawings, and says so."""
+    if not items or any(not (h.get("proven") and h["proven"].get("count")) for h in items):
+        return False
+    sizes = {tuple(h["proven"]["size"]) for h in items}
+    if len(sizes) != 1:
+        return False
+    w, h_ = next(iter(sizes))
+    book = ob.tracks.get(t)
+    if book is None:
+        return False
+    per_sheet: Dict[str, int] = {}
+    for h in items:
+        per_sheet[str(h.get("sheet"))] = int(h["proven"]["count"])
+    floors: List[Tuple[str, int, List[Dict[str, Any]]]] = []          # (level words, count, rows to cite)
+    for sheet, n in sorted(per_sheet.items()):
+        rows = [r for r in records if r.get("record_type") == "glyph" and r.get("sheet_number") == sheet
+                and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"
+                and str(r["payload"].get("track") or S._FILED) == t]
+        if not rows:
+            return False                                   # no floor this sheet is for is known: today's wording stands
+        typ = _typical_of(rows)
+        if typ:
+            for lv in typ:
+                floors.append((_floor_word(lv), n, rows))
+        else:
+            k = S._row_floor(rows[0])
+            if not k:
+                return False
+            floors.append((book.titles.get(k) or k, n, rows))
+    size = f"{_num(w)} x {_num(h_)}"
+    from lib import plan_unlisted_tags as _pun
+    rows_of = {sh: [r for r in records if r.get("record_type") == "glyph" and r.get("sheet_number") == sh
+                    and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"
+                    and str(r["payload"].get("track") or S._FILED) == t] for sh in per_sheet}
+    total = _pun.building_total(per_sheet, {sh: _pun.sheet_levels(rs, book.titles.get(S._row_floor(rs[0])) or "" if rs else "") for sh, rs in rows_of.items()})   # the item's number too
+    if total != sum(n for _l, n, _r in floors):
+        return False
+    item = f"{kind.capitalize()}s left out of the list"
+    note = UNLISTED_NOTE.format(kind=kind)
+    shown = f"{S._type_name(tag)} ({size} in)"
+    for lvl, n, rows in floors:
+        sheets, src = _source(rows, ctx.sources)
+        ctx.out.append(Line(DOORS_WINDOWS, item, shown, FLOOR, lvl, n, "ea", label, sheets, src,
+                            f"counted from the plans; {note}",
+                            f"{S._type_name(tag)}, {size}, {n}, counted from the plans. {note}", ""))
+    allrows = [r for _l, _n, rs in floors for r in rs]
+    sheets, src = _source(allrows, ctx.sources)
+    ctx.out.append(Line(DOORS_WINDOWS, item, shown, BUILDING, "", total, "ea", label, sheets, src,
+                        f"counted from the plans: {', '.join(f'{_plain_floor(lv)} {n}' for lv, n, _r in floors)}; {note}",
+                        f"{S._type_name(tag)}, {size}, {total}, counted from the plans. {note}", ""))
+    return True
+
+
 def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
     """A door or window tag the plans print that no schedule lists (set health `plan_tag_not_in_schedule`,
     Baily S18, the closet doors): one refused Doors & windows line per tag, never silence. It carries no count
     of its own: nothing proves what it is."""
     by_tag: Dict[Tuple[str, str], List[str]] = {}
+    items_of: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for h in records:
         if h.get("record_type") != "set_health" or h.get("kind") != "plan_tag_not_in_schedule":
             continue
@@ -732,6 +800,7 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         if not tag or not sheet.upper().startswith("A"):
             continue                   # a mechanical plan's unlisted tag is not a door or a window
         by_tag.setdefault((str(h.get("track") or S._FILED), tag), []).append(sheet)
+        items_of.setdefault((str(h.get("track") or S._FILED), tag), []).append(h)
     for (t, tag), sheets in sorted(by_tag.items()):
         book = ob.tracks.get(t)
         label = ob.labels.get(t) or S._FILED_LABEL
@@ -743,6 +812,8 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         item = sib[0] if len(sib) == 1 else "DOOR SCHEDULE" if kind == "door" else "Door and window tags"
         shown = S._type_name(tag)
         if any(ln.item == item and ln.tag == shown and ln.set_label == label for ln in ctx.refused):
+            continue
+        if _unlisted_counted(ctx, records, ob, t, tag, items_of.get((t, tag), []), kind, label):
             continue
         sh = ", ".join(dict.fromkeys(sorted(sheets)))
         ctx.refused.append(Line(
