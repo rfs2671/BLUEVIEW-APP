@@ -88356,6 +88356,8 @@ async def _spot_prepare(pid: str) -> dict:
             doc = psq.build_group(pid, it, page, fam, live.get(str(it["subject"])) or {"read": [], "unseated": []},
                                   now=datetime.now(timezone.utc), company_id=company_id,
                                   typical=psq.typical_levels_of(health_docs, it.get("track") or "filed", it["sheet"]))
+            if doc["_id"] in refresh and not live.get(str(it["subject"])):
+                continue        # the re-read failed: the old group stays asked, and the next prepare tries again
             if not live.get(str(it["subject"])):
                 doc["status"] = psq.UNMATCHED
                 doc["unmatched_reason"] = "the page could not be read again"

@@ -1128,8 +1128,22 @@ def render_floor(page: Any, group: Dict[str, Any], *, width_px: int = 3200) -> b
     over = Image.new("RGBA", img.size, (0, 0, 0, 0))
     od = ImageDraw.Draw(over)
 
+    # A RING MUST NEVER ENCLOSE A TAG THAT WAS NOT COUNTED: the question under the picture is "is every tag inside a green
+    # circle?", and a fixed ring round a counted tag can also take in the unread tag beside it (a person then answers
+    # Yes and a short count is confirmed). Every place not answered yes is kept OUTSIDE every ring: the ring shrinks to
+    # fit between two close tags (never below half the gap), so the unread tag stands plainly outside any green.
+    uncounted = [(float(s["x"]), float(s["y"])) for s in group.get("spots") or [] if s.get("answer") != YES]
+
+    def ring_pt(cx, cy):
+        r = FLOOR_RING_PT
+        for ux, uy in uncounted:
+            dist = ((ux - cx) ** 2 + (uy - cy) ** 2) ** 0.5
+            if dist > 0.0:
+                r = min(r, max(dist - 8.0, dist * 0.5))
+        return r
+
     def ring(cx, cy):
-        r = FLOOR_RING_PT * k
+        r = ring_pt(cx, cy) * k
         x0, y0, x1, y1 = (cx * k - r, cy * k - r, cx * k + r, cy * k + r)
         od.ellipse((x0, y0, x1, y1), fill=green + (70,))
         for i in range(w):

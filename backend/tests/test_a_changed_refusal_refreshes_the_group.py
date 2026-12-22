@@ -125,3 +125,33 @@ def test_an_answer_saved_while_the_refresh_reads_the_page_is_not_erased():
     kept = [x for x in doc["spots"] + doc.get("earlier_spots", []) if x.get("answer") == "yes"]
     assert [x["id"] for x in kept] == [mid], "the answer saved during the read was erased"
     assert doc["refusal_detail"] == _health(2, "D36", 12, 14)["detail"]
+
+
+def test_a_failed_read_leaves_the_old_group_asked_and_retryable():
+    gs, db = _improved()
+    g = next(x for x in gs if x["tag"] == "D36" and x["sheet_number"] == "A-102.00")
+    page = _page(2)
+
+    async def items(_pid):
+        return Q.refusal_items([dict(h) for h in db.plan_set_health.docs]), {("filed", page["sheet_number"]): page}, {}
+
+    async def health(_pid):
+        return [dict(h) for h in db.plan_set_health.docs]
+
+    async def pids(_pid):
+        return []
+
+    async def scheds(*a, **k):
+        return [{"name": FAMILY, "columns": [], "rows": [], "tier": "text_layer", "sheet_number": "A-402.00",
+                 "form": "panels_text", "marks": ["D36", "F1", "G2"], "qty": {}, "shapes": {}}]
+
+    async def broken_pdf(*a, **k):
+        raise OSError("the file store did not answer")
+    with patch.object(server, "db", db), patch.object(server, "_spot_current_items", items), \
+            patch.object(server, "_glyph_page_ids", pids), patch.object(server, "_opening_schedules_for_questions", scheds), \
+            patch.object(server, "_project_company_id", lambda p: _co()), patch.object(server, "_spot_health_docs", health), \
+            patch.object(server, "_spot_pdf", broken_pdf):
+        asyncio.run(server._spot_prepare(PID))
+    doc = next(d for d in db["plan_spot_questions"].docs if d["_id"] == g["_id"])
+    assert doc["status"] == Q.READY and len(doc["spots"]) == len(g["spots"]), (doc["status"], len(doc["spots"]))
+    assert doc["refusal_detail"] == g["refusal_detail"], "the old group was replaced by a failed refresh"
