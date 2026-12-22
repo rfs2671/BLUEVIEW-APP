@@ -617,9 +617,13 @@ def turned(direction) -> bool:
     return direction in ("btt", "ttb")
 
 
-#: the words a schedule's tag column may be headed with (punctuation and case ignored: "NO.", "No", "DOOR NO.")
+#: the words a schedule's tag column may be headed with (punctuation and case ignored: "NO.", "No", "DOOR NO.", "SYM.").
+#: A head is only where a proof STARTS: the column under it must then read as a schedule's mark column (_cell_marks),
+#: so a word that is a head in one office's set and a note word in another's proves nothing on its own.
 SCHEDULE_HEADS = frozenset({"TAG", "TAGS", "MARK", "MARKS", "NO", "NUMBER", "NUM", "TYPE", "SYMBOL", "ID",
-                           "#", "ROOM", "ITEM", "REF", "CODE", "DESIGNATION"})   # "ROOM #" (a light-and-air table), "ITEM"...
+                           "#", "ROOM", "ITEM", "REF", "CODE", "DESIGNATION",   # "ROOM #" (a light-and-air table), "ITEM"...
+                           "DOOR", "DOORS", "WINDOW", "WINDOWS", "SYM", "SYMB", "KEY", "OPENING", "OPNG", "MK", "DR",
+                           "WDW", "LABEL", "FIXTURE", "EQUIPMENT", "UNIT"})
 TITLE_WORDS = frozenset({"SCHEDULE", "SCHEDULES"})
 TITLE_KINDS = frozenset({"LEGEND", "TABLE"})      # only as "<something> LEGEND" / "<something> TABLE"
 TITLE_REACH_PT = 160.0            # how far below its title a schedule's head row may stand
@@ -632,16 +636,45 @@ def _norm_word(t) -> str:
     return "#" if t == "#" else re.sub(r"[^A-Z0-9]", "", t)
 
 
+def _cell_mark(text) -> Optional[str]:
+    """The mark a schedule's mark cell holds, as the schedule reader (lib.plan_schedule_marks) takes it: a short distinct
+    label (S36, D-12, FE2, A) or a bare number (101). A word that is a phrase or a measurement is not a mark cell.
+    None when it is not."""
+    from lib import plan_schedule_marks as psm
+    t = psm.norm_label(text)
+    if not t or not (psm.is_label(t) or psm.is_numeric(t)):
+        return None
+    if len(t) > 1 and not any(c.isdigit() for c in t):
+        return None                      # a word (ROOM, SIZE, TYPE), not a mark
+    return t
+
+
+def _cells(col_words) -> Optional[List[Tuple[str, Any]]]:
+    """[(mark, word)] for the words of one column read top to bottom, up to the first one that is not a distinct mark;
+    the rows before it stand. (The schedule reader's own rule: marks are DISTINCT short labels; a column that repeats a
+    label is a plan's, not a schedule's.)"""
+    out, seen = [], set()
+    for w in col_words:
+        m = _cell_mark(w[0])
+        if m is None or m in seen:
+            break
+        seen.add(m)
+        out.append((m, w))
+    return out
+
+
 def proven_schedule_regions(page) -> List[Dict[str, Any]]:
-    """THE ONE TABLE TEST: the places on a plan sheet that PROVABLY belong to a schedule's tag column. Nothing else is a
-    table row - the pass, the symbols, the question flow and every proof ask this and nothing else. A region is proven
-    when a column head (TAG, MARK, NO., NUMBER, TYPE, SYMBOL, ID) heads a column that is
-      * a RULED grid: at least ROWS_MIN horizontal rules cross the head's column one under the other, the head stands in
-        the first cell, and a vertical rule closes the column on each side (Baily A-106's smoke-vent table); or
-      * an UNRULED list under a schedule title (SCHEDULE; or "<x> LEGEND" / "<x> TABLE") with at least ROWS_MIN rows in
-        the head's column, each row with other words beside it.
-    A note above a tag ("TYPE X GWB"), a unit label ("UNIT TYPE B"), a keynote list or a column of identical tags proves
-    nothing: no title, no grid. Cached on the page. [{"x0","x1","y0","y1","head","proof"}]"""
+    """THE ONE TABLE TEST: the places on a plan sheet that PROVABLY belong to a schedule's mark column. A region needs
+    BOTH
+      * GEOMETRY (a hint that a schedule is here, never a proof): a column head (TAG, MARK, NO., TYPE, DOOR, SYM. ...)
+        over a RULED grid (at least ROWS_MIN horizontal rules down the column, a vertical rule each side) or over an
+        UNRULED list under a schedule title (SCHEDULE; "<x> LEGEND" / "<x> TABLE"); and
+      * THE SCHEDULE READER'S OWN READING OF THE COLUMN: its cells read, top to bottom, as the mark column of a schedule
+        (lib.plan_schedule_marks: distinct short labels, at least two rows ruled / three unruled, each row with another
+        word beside it). The region ends at the last such row, so it never runs on into the plan around it, and a
+        column of repeated tags (a plan's), a room list or a note proves nothing.
+    Only the cells the reader accepted are excluded as table rows. Cached on the page.
+    [{"x0","x1","y0","y1","head","proof","cells":[(mark, word box)]}]"""
     cached = getattr(page, "_proven_schedule_regions", None)
     if cached is not None:
         return cached
@@ -694,7 +727,7 @@ def proven_regions(boxes, rules, verticals) -> List[Dict[str, Any]]:
                 hx0 = min(hx0, o[1])
         hh = max(1.0, h[4] - h[2])
         cx = (h[1] + h[3]) / 2
-        region = _ruled_region(h, hx0, cx, rules, verticals)
+        region = _ruled_region(h, hx0, cx, rules, verticals, ltr)
         if region is None:
             region = _unruled_region(h, hx0, cx, hh, ltr, titles)
         if region is not None:
@@ -702,7 +735,16 @@ def proven_regions(boxes, rules, verticals) -> List[Dict[str, Any]]:
     return out
 
 
-def _ruled_region(h, hx0, cx, rules, verticals):
+def _column_words(ltr, x0, x1, y0, y1):
+    return sorted((b for b in ltr if x0 <= (b[1] + b[3]) / 2 <= x1 and y0 <= (b[2] + b[4]) / 2 <= y1), key=lambda b: (b[2], b[1]))
+
+
+def _has_neighbour(b, ltr, reach=600.0) -> bool:
+    return any(o is not b and o[1] > b[3] and o[1] - b[3] <= reach
+               and abs((o[2] + o[4]) / 2 - (b[2] + b[4]) / 2) <= 0.6 * max(1.0, b[4] - b[2]) for o in ltr)
+
+
+def _ruled_region(h, hx0, cx, rules, verticals, ltr):
     cross = sorted({round(y, 1) for a, b, y in rules if a - 1.0 <= cx <= b + 1.0})
     above = [y for y in cross if h[2] - 40.0 <= y <= h[2] + 1.0]
     if not above:
@@ -727,7 +769,22 @@ def _ruled_region(h, hx0, cx, rules, verticals):
     x0, x1 = max(lefts), min(rights)
     if not (x0 - 1.0 <= h[1] and h[3] <= x1 + 1.0):
         return None
-    return {"x0": x0, "x1": x1, "y0": chain[1] - 1.0, "y1": chain[-1] + 1.0, "head": h[0], "proof": "rules"}
+    # THE SCHEDULE READER'S READING: one mark cell per ruled row, each row with another word beside it
+    cells, last = [], None
+    # (a RULED grid may list a mark on several rows - Baily A-106's smoke-vent table lists W0 once for each roof opening -
+    # because the grid itself is the proof; an UNRULED list has only its distinct marks to go by)
+    for i in range(1, len(chain) - 1):
+        band = _column_words(ltr, hx0 - 12.0, h[3] + 12.0, chain[i] - 0.5, chain[i + 1] + 0.5)
+        band = [b for b in band if chain[i] - 0.5 <= (b[2] + b[4]) / 2 <= chain[i + 1] + 0.5]
+        got = _cells(band[:1])
+        if not got or not _has_neighbour(got[0][1], ltr):
+            break
+        cells.append(got[0])
+        last = chain[i + 1]
+    if len(cells) < ROWS_MIN - 1:
+        return None
+    return {"x0": x0, "x1": x1, "y0": chain[1] - 1.0, "y1": last + 1.0, "head": h[0], "proof": "rules",
+            "cells": cells}
 
 
 def _unruled_region(h, hx0, cx, hh, ltr, titles):
@@ -735,25 +792,25 @@ def _unruled_region(h, hx0, cx, hh, ltr, titles):
         return None
     x0, x1 = hx0 - 12.0, h[3] + 12.0
     gap = max(4.5 * hh, 36.0)
-    cur, last_mid, rows = h, h[2] / 2 + h[4] / 2, 0
-    while True:
+    cur, last_mid = h, h[2] / 2 + h[4] / 2
+    cells, seen = [], set()
+    while len(cells) <= 400:
         col = [b for b in ltr if b is not cur and x0 <= (b[1] + b[3]) / 2 <= x1 and b[2] >= cur[4] - 1.0
-               and b[2] - cur[4] <= gap]
-        col = [b for b in col if any(o is not b and o[1] > b[3] and o[1] - b[3] <= 600.0
-                                     and abs((o[2] + o[4]) / 2 - (b[2] + b[4]) / 2) <= 0.6 * max(1.0, b[4] - b[2])
-                                     for o in ltr)]
+               and b[2] - cur[4] <= gap and _has_neighbour(b, ltr)]
         if not col:
             break
         nxt = min(col, key=lambda b: b[2])
+        got = _cells([nxt])
+        if not got or got[0][0] in seen:
+            break                       # not a distinct mark: the schedule's rows end here
         if (nxt[2] + nxt[4]) / 2 - last_mid >= 3.0:
-            rows += 1
+            cells.append(got[0])
+            seen.add(got[0][0])
             last_mid = (nxt[2] + nxt[4]) / 2
         cur = nxt
-        if rows > 400:
-            break
-    if rows < ROWS_MIN:
+    if len(cells) < ROWS_MIN:
         return None
-    return {"x0": x0, "x1": x1, "y0": h[4] - 1.0, "y1": cur[4] + 2.0, "head": h[0], "proof": "rows"}
+    return {"x0": x0, "x1": x1, "y0": h[4] - 1.0, "y1": cur[4] + 2.0, "head": h[0], "proof": "rows", "cells": cells}
 
 
 def in_proven_region(w, regions) -> bool:
@@ -770,20 +827,31 @@ def table_place(w, regions) -> bool:
 
 
 def _print_hits(boxes, mark: str):
-    """Every word box where the text layer prints `mark`: as one word, or a letter word beside a digit word. A split
-    tag is ONE place: letter and digit words are matched one-to-one, nearest pair first, so two stacked tags are two
-    places and never three."""
+    """Every word box where the text layer prints `mark`: as one word, or as TWO adjacent runs (a letter word beside a
+    digit word - stacked or side by side - or, for any other split, two runs on one baseline within one character gap:
+    "D3" + "A", "S" + "36"). A split tag is ONE place: runs are matched one-to-one, nearest pair first, so two stacked
+    tags are two places and never three."""
+    hits = [w for w in boxes if w[0] == mark]
     letters = mark.rstrip("0123456789")
     digits = mark[len(letters):]
-    hits = [w for w in boxes if w[0] == mark]
+    used: set = set()
+    splits = []
     if letters and digits:
-        for a, b in _split_pairs(boxes, letters, digits):
+        splits.append((letters, digits, False))
+    splits += [(mark[:k], mark[k:], True) for k in range(1, len(mark)) if (mark[:k], mark[k:]) != (letters, digits)]
+    for left, right, same_line in splits:
+        for a, b in _split_pairs(boxes, left, right, same_line=same_line):
+            if id(a) in used or id(b) in used:
+                continue
+            used.add(id(a))
+            used.add(id(b))
             hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, a[5] if a[5] == b[5] else "ltr"))
     return hits
 
 
-def _split_pairs(boxes, letters: str, digits: str):
-    """[(letter word, digit word)] within PAIR_PT, each word used once, the closest pairs first."""
+def _split_pairs(boxes, letters: str, digits: str, same_line: bool = False):
+    """[(letter word, digit word)] within PAIR_PT, each word used once, the closest pairs first. `same_line`: the right run
+    must start within one character of where the left one ends, on the same baseline (any split that is not letters|digits)."""
     cand = []
     for i, a in enumerate(boxes):
         if a[0] != letters:
@@ -792,6 +860,10 @@ def _split_pairs(boxes, letters: str, digits: str):
         for j, b in enumerate(boxes):
             if j != i and b[0] == digits:
                 dx, dy = abs((b[1] + b[3]) / 2 - ax), abs((b[2] + b[4]) / 2 - ay)
+                if same_line:
+                    ch = max(3.0, a[4] - a[2])
+                    if not (-1.0 <= b[1] - a[3] <= ch and dy <= 0.6 * max(1.0, a[4] - a[2]) and not turned(a[5]) and not turned(b[5])):
+                        continue
                 if dx < PAIR_PT and dy < PAIR_PT:
                     cand.append((dx * dx + dy * dy, i, j))
     used_a, used_b, out = set(), set(), []
@@ -800,6 +872,52 @@ def _split_pairs(boxes, letters: str, digits: str):
             used_a.add(i)
             used_b.add(j)
             out.append((boxes[i], boxes[j]))
+    return out
+
+
+def _family_key(text):
+    """(letters, dash) of a lettered mark with digits (D3, S-36, PTAC-7), else None: the pattern a schedule's rows share."""
+    m = re.match(r"^([A-Z]{1,4})(-?)\d{1,3}[A-Z]?$", str(text).strip().upper())
+    return (m.group(1), m.group(2)) if m else None
+
+
+def schedule_like_places(page, marks: Sequence[str]) -> Dict[str, List[Tuple[float, float]]]:
+    """mark -> the places where the text layer prints it IN A COLUMN THAT READS LIKE A SCHEDULE'S, though nothing proves a
+    schedule there (no title, no grid): three or more words of the mark's own pattern (D3, D4, D5 ...), one under the
+    next in one column with the same left edge, at least three DISTINCT values, each with another word beside it.
+    A schedule lists distinct marks one per row; a plan repeats the mark that stands at every door of that kind, and its
+    distinct tags are not stacked in one column a line apart. Such a place can be neither counted (it may be a row)
+    nor dropped (it may be a tag): the caller refuses the mark."""
+    boxes, _note = word_frame(page)
+    if not boxes:
+        return {}
+    ltr = [b for b in boxes if not turned(b[5])]
+    out: Dict[str, List[Tuple[float, float]]] = {}
+    for mark in marks:
+        key = _family_key(mark)
+        if key is None:
+            continue
+        fam = [b for b in ltr if _family_key(b[0]) == key]
+        for w in [b for b in fam if b[0] == mark]:
+            h = max(1.0, w[4] - w[2])
+            gap = max(4.5 * h, 36.0)
+            col = [b for b in fam if abs(b[1] - w[1]) <= max(2.0, 0.25 * h) and _has_neighbour(b, ltr)]
+            col.sort(key=lambda b: b[2])
+            chain = [b for b in col if b is w]
+            if not chain:
+                continue
+            # the run of rows (no gap wider than a row apart) that holds this word
+            run = [b for b in col]
+            i = next(k for k, b in enumerate(run) if b is w)
+            lo = i
+            while lo > 0 and run[lo][2] - run[lo - 1][4] <= gap:
+                lo -= 1
+            hi = i
+            while hi + 1 < len(run) and run[hi + 1][2] - run[hi][4] <= gap:
+                hi += 1
+            seg = run[lo:hi + 1]
+            if len(seg) >= ROWS_MIN and len({b[0] for b in seg}) >= ROWS_MIN:
+                out.setdefault(mark, []).append(((w[1] + w[3]) / 2, (w[2] + w[4]) / 2))
     return out
 
 
@@ -846,12 +964,7 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
         return table_place(w, regions)
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
-        letters = mark.rstrip("0123456789")
-        digits = mark[len(letters):]
-        hits = [w for w in boxes if w[0] == mark]
-        if letters and digits:
-            for a, b in _split_pairs(boxes, letters, digits):
-                hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, a[5] if a[5] == b[5] else "ltr"))
+        hits = _print_hits(boxes, mark)
         for w in hits:
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
             if not in_table(w) and not at_symbol(x, y, mark, False):
@@ -908,12 +1021,7 @@ def table_like_places(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[s
 
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
-        letters = mark.rstrip("0123456789")
-        digits = mark[len(letters):]
-        hits = [w for w in boxes if w[0] == mark]
-        if letters and digits:
-            for a, b in _split_pairs(boxes, letters, digits):
-                hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, a[5] if a[5] == b[5] else "ltr"))
+        hits = _print_hits(boxes, mark)
         found: List[Tuple[float, float]] = []
         for w in hits:
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2

@@ -50,7 +50,12 @@ class ATurnedTagIsNotATableRow(unittest.TestCase):
         ys = [CY - 40.0, CY - 20.0, CY - 7.0, CY + 7.0, CY + 14.0]
         page.drawings = list(page.drawings) + [_rule(y) for y in ys] + [
             T.line((x, ys[0]), (x, ys[-1]), w=0.6) for x in (220.0, 380.0)]
-        page.directed_word_boxes = list(page.directed_word_boxes) + [("TAG", CX - 8, CY - 34, CX + 8, CY - 26, "ltr")]
+        # (a schedule lists several DISTINCT marks, each with a size beside it: the reader's own reading of the column)
+        page.directed_word_boxes = list(page.directed_word_boxes) + [
+            ("TAG", CX - 8, CY - 34, CX + 8, CY - 26, "ltr"),
+            ("E36", CX - 8, CY - 16, CX + 8, CY - 11, "ltr"), ("3070", CX + 30, CY - 16, CX + 50, CY - 11, "ltr"),
+            ("B36", CX - 8, CY + 8.5, CX + 8, CY + 12.5, "ltr"), ("3070", CX + 30, CY + 8.5, CX + 50, CY + 12.5, "ltr"),
+            ("3070", CX + 30, CY - 3, CX + 50, CY + 3, "ltr")]
         got = pts.printed_places(page, ["S36"])
         self.assertEqual(got.get("S36", []), [], "a proven schedule's row must still be dropped")
 

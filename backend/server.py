@@ -88796,14 +88796,19 @@ async def _spot_write_answers(pid: str, members: List[Dict[str, Any]], answer: s
             cur_ = page_of.get((str((g or {}).get("track") or "filed"), str((g or {}).get("sheet_number")))) if g else None
             cur_hash = psq.page_hash(cur_.get("file_hash"), cur_.get("page_number")) if cur_ else None
             cur = g
+            # THE PLACES IN DISPUTE ON THIS GROUP, decided from the pass's own rows (the same test the screen listed them by)
+            clashes_ = (await _spot_no_clashes(pid, [g])).get(gid, []) if g else []
             for m in ms:
+                sp_ = next((x for x in (g or {}).get("spots") or [] if x.get("id") == m["spot_id"]), None)
+                in_dispute = bool(sp_ and any(abs(sp_["x"] - c_["x"]) < 6 and abs(sp_["y"] - c_["y"]) < 6 for c_ in clashes_))
                 # every member is checked against the group AS STORED (what the person saw), never against this call's
                 # own earlier answers in the same group
-                why = psq.write_conflict(g, m["spot_id"], m.get("seen"), cur_hash)
+                why = psq.write_conflict(g, m["spot_id"], m.get("seen"), cur_hash, dispute=in_dispute)
                 if why:
                     raise HTTPException(status_code=409, detail=why)
                 cur = psq.answer_spot(cur, m["spot_id"], answer, user_id=who, name=name, role=role, now=now,
-                                      via=via, group_size=(len(members) if via else None))
+                                      via=via, group_size=(len(members) if via else None),
+                                      dispute=(True if in_dispute else None))
                 if cur is None:
                     raise HTTPException(status_code=409, detail="that question is no longer open")
             news[gid] = cur

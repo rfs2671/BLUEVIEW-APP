@@ -61,7 +61,8 @@ def test_a_mark_in_a_table_row_on_a_plan_sheet_is_not_a_place_to_ask_about():
     boxes = [("D36", 292, 197, 308, 203, "ltr")]
     from lib.plan_light_fixtures import _h_rules
     # a PROVEN schedule: ruled grid, TAG head in the first cell, a rule under each row, a vertical rule each side
-    boxes = [("TAG", 292, 177, 308, 183, "ltr"), ("D36", 292, 197, 308, 203, "ltr"), ("D36", 292, 217, 308, 223, "ltr")]
+    boxes = [("TAG", 292, 177, 308, 183, "ltr"), ("D36", 292, 197, 308, 203, "ltr"), ("D36", 292, 217, 308, 223, "ltr"),
+             ("SIZE", 330, 177, 346, 183, "ltr"), ("3070", 330, 197, 346, 203, "ltr"), ("3070", 330, 217, 346, 223, "ltr")]
     ys = [170.0, 190.0, 210.0, 230.0]
     rules = _h_rules([_rule(y, 200.0, 420.0) for y in ys])
     verticals = [(x, 170.0, 230.0) for x in (260.0, 340.0)]
