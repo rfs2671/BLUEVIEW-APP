@@ -1161,8 +1161,11 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
             else:
                 said += f"; faces left exposed for 0 of {M} columns"
             sheets = sorted({str(s.get("sheet")) for s in cols if s.get("sheet")})
+            by_mass = sum(1 for s in matched if s.get("by_mass"))
             ev = (f"{fl['sentence']}; {M} of them {a_w} x {b_w} on {'/'.join(sheets) or 'the structural plan'}, "
-                  f"{N} matched to the architect's paint")
+                  f"{N} matched to the architect's paint" +
+                  (f" ({by_mass} matched through the concrete mass: part of the column painted as one with a concrete "
+                   f"wall, its faces there buried)" if by_mass else ""))
             common = dict(item=item, method=meth, **loc)
             if fl["reason"]:
                 refused.append(TLine(trade=CONCRETE, detail=said, basis="Count", qty=None, unit="ea", evidence=ev,

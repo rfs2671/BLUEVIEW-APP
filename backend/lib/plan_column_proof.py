@@ -11,7 +11,11 @@ The floor is CONFIRMED only when the architect's drawing corroborates the struct
       plan_walls_ink.stands), its size allowed to differ. A match is tight: each outline, grown by the registration's
       tolerance (the pair's worst anchor residual `max_in` x REG_PT_PER_IN plus half the two pens), holds the other's centre,
       AND the centres lie within the larger of (the residual + half the structural pen) and a quarter of the column's short
-      side; or
+      side. A column the architect paints partly as one with a concrete wall (its top inside the wall above, or cast into
+      a wall's end) is matched through the CONCRETE MASS: a body that sticks out of the walls like a column, whose centre
+      the grown outline holds, and whose mass - it and every concrete body or wall touching it, clipped to the grown
+      outline - covers MASS_COVER of the column's core (the outline shrunk by the residual). Its faces are the ones the
+      body leaves exposed; or
   (b) NAMED as a contradiction: "S-202 draws a 12" x 30" column here; the architect draws 12" x 24" turned 90°, shifted
       13 in. Engineer to confirm." - the nearest body the architect paints there (any, a wall's end included), or "the
       architect draws no column here".
@@ -50,6 +54,9 @@ WHY_NO_MATCH = "no column of the structural plan of this floor stands at its pla
 WHY_FLOOR_REFUSED = "the floor's columns are not confirmed (see the floor's column line)"
 WHY_NOT_READ = "the stored row does not say where it stands against the walls (read before this rule): read the plan again"
 ENGINEER = "Engineer to confirm."
+#: how much of a structural column's core the architect's concrete mass must cover for a body that sticks out of a concrete
+#: wall to be that column (ruling 2026-12-22)
+MASS_COVER = 0.90
 
 
 def _key_page(d: Dict[str, Any]) -> List[tuple]:
@@ -220,6 +227,7 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
     boxes: Dict[tuple, List[List[float]]] = defaultdict(list)
     names_of: Dict[tuple, set] = defaultdict(set)
     ppis: Dict[tuple, Optional[float]] = {}
+    concrete: Dict[tuple, List[List[tuple]]] = defaultdict(list)
     for r in wall_rows or []:
         p = r.get("payload") or {}
         if (r.get("record_type") or "wall") != "wall" or not p.get("unlayered_version"):
@@ -235,6 +243,12 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
         if p.get("viewport_box") and p["viewport_box"] not in boxes[k]:
             boxes[k].append(p["viewport_box"])
         rows_k = by_page.setdefault(k, [])
+        if p.get("kind") == "wall" and p.get("wall_kind") == "concrete":
+            # a concrete wall's body, piece by piece (a skewed wall's pieces are its quads): the architect's concrete MASS
+            qs = p.get("quads") or []
+            for i, pc in enumerate(p.get("pieces") or []):
+                q = qs[i] if i < len(qs) and qs[i] else [(pc[0], pc[1]), (pc[2], pc[1]), (pc[2], pc[3]), (pc[0], pc[3])]
+                concrete[k].append([tuple(map(float, v)) for v in q])
         if p.get("kind") == "column" and p.get("perimeter_in") is not None:
             rows_k.append(r)
     verdicts: Dict[int, Dict[str, Any]] = {}
@@ -317,6 +331,41 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
                 continue
             got_b[bi] = j
             cols[j]["match"] = bodies[bi]["row"]
+        # (a') THE CONCRETE MASS: a column the architect paints partly as one with a concrete wall (its top 10 in inside the
+        # wall above, or cast into a wall's end) is read as the part that sticks out. A structural column still unmatched is
+        # matched to a body that sticks out of the walls like a column (not within a wall's thickness) and whose centre it
+        # holds (grown by the tolerance) when the architect's concrete MASS there - that body and every concrete body or
+        # concrete wall touching it, clipped to the structural outline grown by the tolerance - covers MASS_COVER of the
+        # column's core (its outline shrunk by the residual: a mass off by the registration still covers it).
+        from shapely.geometry import Point, Polygon
+        from shapely.ops import unary_union
+        polys = [Polygon([tuple(map(float, p)) for p in b["quad"]]) for b in bodies]
+        walls_c = [Polygon(q) for q in concrete.get(k, []) if len(q) >= 3]
+        mcands = []
+        for j, s in enumerate(cols):
+            if s["match"] is not None:
+                continue
+            sp = Polygon([tuple(p) for p in s["poly"]])
+            sg = sp.buffer(grow, join_style=2)
+            core = sp.buffer(-res, join_style=2)
+            if core.is_empty or core.area <= 0:
+                core = sp
+            for bi, b in enumerate(bodies):
+                if bi in got_b or b["in_wall"] or not sg.covers(Point(b["centre"])):
+                    continue
+                touching = [polys[bi]] + [g for g in walls_c + [polys[o] for o in range(len(bodies)) if o != bi]
+                                          if g.distance(polys[bi]) <= FACE_REACH_PT]
+                if len(touching) < 2:
+                    continue
+                cov = unary_union(touching).intersection(sg).intersection(core).area / core.area
+                if cov >= MASS_COVER:
+                    mcands.append((-cov, math.dist(b["centre"], s["centre"]), bi, j))
+        for _c, _d, bi, j in sorted(mcands):
+            if bi in got_b or cols[j]["match"] is not None:
+                continue
+            got_b[bi] = j
+            cols[j]["match"] = bodies[bi]["row"]
+            cols[j]["by_mass"] = True
         # (b) every unmatched structural column is named, with the nearest body the architect paints there (any)
         pairs = []
         for j, s in enumerate(cols):
@@ -346,8 +395,6 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
         # FREE-STANDING is touching nothing: no wall (the row's `stands`) and no other concrete body the architect paints
         # (two bodies that touch are one concrete mass drawn in parts - an L, a column with a fill on its face - never a
         # column the structural plan forgot)
-        from shapely.geometry import Polygon
-        polys = [Polygon([tuple(map(float, p)) for p in b["quad"]]) for b in bodies]
         touches = {bi for bi in range(len(bodies)) for bj in range(len(bodies))
                    if bi != bj and polys[bi].distance(polys[bj]) <= FACE_REACH_PT}
         for bi, b in enumerate(bodies):

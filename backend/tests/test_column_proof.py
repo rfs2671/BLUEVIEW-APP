@@ -204,6 +204,49 @@ def s_col(cx, cy, size=(12.0, 24.0), max_in=1.0, usable=True, drawn_as="at_level
             **({"registration": reg} if reg is not None else {})}
 
 
+def wall_row(x0, y0, x1, y1, kind="concrete", cid=900, page=PAGE, box=BOX):
+    """A painted wall's row (plan_walls WALL): one axis-aligned piece, the body of the wall."""
+    return {**page, "_id": f"w{cid}", "record_type": "wall", "status": W.MEASURED, "ordinal": cid,
+            "payload": {"kind": W.WALL, "track": "filed", "drawing_track": "filed", "wall_kind": kind,
+                        "pieces": [[x0, y0, x1, y1]], "rect": [x0, y0, x1, y1], "viewport": "PLAN", "scale_text": SCALE,
+                        "viewport_box": box, "unlayered_version": 6, "source": "paint"}}
+
+
+def into_a_wall(cx, cy, size, side, depth, kind="concrete", cid=0):
+    """A column `size` (short across x, long along y when side is n/s; turned when e/w) centred at (cx, cy) whose `side`
+    (n, s, e, w) is painted `depth` (0..1 of the column's depth that way) as one with a wall running across it: the rows the
+    architect's paint gives - the part that sticks out as a column body, and the wall (60 in each way past the column)."""
+    a, b = size
+    if side in ("n", "s"):
+        w_, h_ = a * PPI, b * PPI
+    else:
+        w_, h_ = b * PPI, a * PPI
+    x0, y0, x1, y1 = cx - w_ / 2, cy - h_ / 2, cx + w_ / 2, cy + h_ / 2
+    d = depth * (h_ if side in ("n", "s") else w_)
+    reach = 60 * PPI
+    if side == "n":
+        wall, body = (x0 - reach, y0, x1 + reach, y0 + d), (x0, y0 + d, x1, y1)
+    elif side == "s":
+        wall, body = (x0 - reach, y1 - d, x1 + reach, y1), (x0, y0, x1, y1 - d)
+    elif side == "w":
+        wall, body = (x0, y0 - reach, x0 + d, y1 + reach), (x0 + d, y0, x1, y1)
+    else:
+        wall, body = (x1 - d, y0 - reach, x1, y1 + reach), (x0, y0, x1 - d, y1)
+    rows = []
+    if d > 0:
+        rows.append(wall_row(*wall, kind=kind, cid=900 + cid))
+    bw, bh = body[2] - body[0], body[3] - body[1]
+    if bw > 1e-6 and bh > 1e-6:
+        bcx, bcy = (body[0] + body[2]) / 2, (body[1] + body[3]) / 2
+        exposed = ((bw if side in ("n", "s") else bh) + 2 * (bh if side in ("n", "s") else bw)) if d > 0 else 2 * (bw + bh)
+        r = col_row(bcx, bcy, size=(min(bw, bh) / PPI, max(bw, bh) / PPI), stands=ink.STANDS_OUT if d > 0 else "free",
+                    cid=cid, exposed=exposed / PPI)
+        q = [[body[0], body[1]], [body[2], body[1]], [body[2], body[3]], [body[0], body[3]]]
+        r["payload"].update(quad=q, rect=list(body))
+        rows.append(r)
+    return rows
+
+
 def count_lines(r):
     return [l for l in r.lines if l.trade == TT.CONCRETE and l.basis == "Count"]
 
@@ -346,6 +389,47 @@ class TheStructuralPlanDecides(unittest.TestCase):
         r = TT.build(wall_rows=[col_row(1000, 500)], structure_rows=[s_col(1000, 500), s_col(1300, 700), s_col(1300, 300)])
         self.assertEqual(count_lines(r), [])
         self.assertIn("the architect draws nothing at 2 of its columns", refused_counts(r)[0].reason)
+
+    def test_a_column_whose_top_is_painted_into_the_wall_above_is_matched_through_the_concrete_mass(self):
+        # Baily A-101 (1437, 66) and (1727, 66): S draws a 12 x 24; the architect paints the top 10 in of it as one with the
+        # 10 in concrete wall above, so the body read is a 12 x 14 sticking out of the wall. It is the column, not a 12 x 14
+        # shifted 4 in; its faces are the ones the body leaves exposed (the two sides and the end, 40 in)
+        rows = into_a_wall(1000, 500, (12.0, 24.0), "n", 10.0 / 24.0)
+        r = TT.build(wall_rows=rows, structure_rows=[s_col(1000, 500, deg=90.0)])
+        self.assertEqual([(l.item, l.qty, l.status) for l in count_lines(r)], [('Columns 12" x 24" concrete', 1.0, TT.VERIFIED)])
+        self.assertEqual(contradictions(r), [])
+        self.assertEqual([round(l.qty, 2) for l in faces(r, TT.VERIFIED)], [round(40 / 12, 2)])
+        self.assertIn("1 matched through the concrete mass", count_lines(r)[0].evidence)
+        # the same body against a FRAMED wall above is not a column's mass: drawn differently
+        rows = into_a_wall(1000, 500, (12.0, 24.0), "n", 10.0 / 24.0, kind="partition")
+        r = TT.build(wall_rows=rows, structure_rows=[s_col(1000, 500, deg=90.0)])
+        self.assertEqual(len(contradictions(r)), 1)
+
+    def test_property_a_column_painted_partly_into_a_concrete_wall_on_any_side_at_any_depth(self):
+        """Depth 0..100 % of the column painted as one with a concrete wall across it, on each side, both ways round: below
+        100 % the part that sticks out is the column (matched, S's size, its exposed faces); at 100 % the architect draws only
+        the wall there (named: no column). A framed wall never makes the mass: past the tight match it is drawn differently."""
+        n = 0
+        for side in ("n", "s", "e", "w"):
+            for depth in (0.0, 0.1, 0.2, 0.42, 0.5, 0.75, 0.9, 1.0):
+                for kind in ("concrete", "partition"):
+                    with self.subTest(side=side, depth=depth, kind=kind):
+                        rows = into_a_wall(1000, 500, (12.0, 24.0), side, depth, kind=kind)
+                        r = TT.build(wall_rows=rows, structure_rows=[s_col(1000, 500, deg=90.0 if side in ("n", "s") else 0.0)])
+                        self.assertEqual([(l.item, l.qty) for l in count_lines(r)], [('Columns 12" x 24" concrete', 1.0)])
+                        tight = depth * 24.0 / 2.0 <= 3.0          # the body's centre within a quarter of the short side
+                        matched = depth < 1.0 and (kind == "concrete" or tight)
+                        self.assertEqual(len(contradictions(r)), 0 if matched else 1)
+                        f = faces(r, TT.VERIFIED)
+                        if matched:
+                            want = 12.0 + 2 * 24.0 * (1 - depth) if depth > 0 else 72.0
+                            self.assertAlmostEqual(f[0].qty, round(want / 12, 2), delta=0.02)
+                        else:
+                            self.assertEqual(f, [])
+                            if depth == 1.0:
+                                self.assertIn("the architect draws no column here", contradictions(r)[0].reason)
+                        n += 1
+        self.assertEqual(n, 64)
 
     def test_a_wall_corner_offcut_is_a_piece_and_a_body_within_a_wall_is_named_where_the_structural_plan_draws_a_column(self):
         # Baily p14's east corner: an 8 x 26 at the top of an 8 in concrete wall, standing out of it, no structural column
