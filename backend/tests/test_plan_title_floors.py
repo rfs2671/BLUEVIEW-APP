@@ -32,7 +32,7 @@ NAMED = [
     ("WING 2 - 3RD FLOOR", fl(3)), ("S-1 - 6TH FLOOR FRAMING", fl(6)), ("S-102 3RD FLOOR FRAMING PLAN", fl(3)),
     ("BLDG 3 - 6TH FLOOR", fl(6)),
     # "/" lists
-    ("2ND/3RD FLOOR FRAMING PLAN", fl(2, 3)), ("CELLAR/1ST FLOOR FRAMING PLAN", fl(1)), ("2ND FLR./3RD FLR.", fl(2, 3)),
+    ("2ND/3RD FLOOR FRAMING PLAN", fl(2, 3)), ("CELLAR/1ST FLOOR FRAMING PLAN", fl(1) + ["CELLAR"]), ("2ND FLR./3RD FLR.", fl(2, 3)),
     ("ROOF/BULKHEAD FRAMING PLAN", ["ROOF", "BULKHEAD"]), ("PROPOSED TYP.2ND/3RD FLOOR", fl(2, 3)),
     # ranges are inclusive, floor word on one end or both
     ("2ND FLOOR THRU 6TH FLOOR FRAMING PLAN", fl(2, 3, 4, 5, 6)), ("2ND FL.-6TH FL. FRAMING PLAN", fl(2, 3, 4, 5, 6)),
@@ -61,7 +61,7 @@ NAMED = [
     ("2ND FLOOR FRAMING PLAN 1/8\"=1'-0\"", fl(2)), ("3RD FLOOR FRAMING PLAN 3/16\" = 1'-0\"", fl(3)),
 ]
 OTHER = ["LOW ROOF FRAMING PLAN", "PH ROOF FRAMING PLAN", "MECH ROOF FRAMING PLAN", "UPPER ROOF FRAMING PLAN", "PENTHOUSE ROOF FRAMING",
-         "CELLAR FLOOR FRAMING PLAN", "MEZZANINE FRAMING PLAN", "GROUND FLOOR FRAMING PLAN"]
+         "GROUND FLOOR FRAMING PLAN"]
 NONE = ["FOUNDATION PLAN", "FLOOR PLAN", "FLOOR SCHEDULES", "WALLS AND FLOOR SCHEDULE", "TYPICAL DETAILS", "EAST 176TH STREET ELEVATION",
         "GENERAL NOTES", "EAST 4TH STREET FRAMING", "THE FIRST ONE WRITTEN ABOVE"]
 UNPARSED = ["6TH-2ND FLOOR FRAMING PLAN", "2ND FLOOR TO ROOF COLUMN SCHEDULE", "FIRST UNDERGROUND FLOOR PLAN",
@@ -110,7 +110,7 @@ CORPUS = {
     "079227d2e888": "named|4",
     "086b80ce87b6": "named|1",
     "086f1ecfead1": "none|",
-    "08ba6f9ae97a": "other|",
+    "08ba6f9ae97a": "named|MEZZANINE",
     "09ed9e4b021a": "none|",
     "0b4bfdd15d8b": "none|",
     "0b7af19dd8d5": "none|",
@@ -165,7 +165,7 @@ CORPUS = {
     "36eac85b6bd8": "none|",
     "383d2e17af76": "none|",
     "384b0f8f0543": "none|",
-    "3bb4651dc20c": "named|ROOF",
+    "3bb4651dc20c": "named|ROOF,MEZZANINE",
     "3bdc1a4a5a9e": "named|2",
     "3d51d895479d": "none|",
     "3e56d255c9cb": "none|",
@@ -199,7 +199,7 @@ CORPUS = {
     "5a013895da18": "named|1,2",
     "5a5526fd4c11": "named|BULKHEAD",
     "5ae60839446d": "none|",
-    "5b335a9f38b3": "other|",
+    "5b335a9f38b3": "named|MEZZANINE",
     "5bd42053feb4": "named|2",
     "5d9b1487775a": "none|",
     "5ef255b6cae0": "none|",
@@ -218,7 +218,7 @@ CORPUS = {
     "668aba5a8cab": "other|",
     "66990c5c57bd": "none|",
     "6760a64a9ae9": "none|",
-    "6760db0bed67": "other|",
+    "6760db0bed67": "named|MEZZANINE",
     "6c321bda50d3": "none|",
     "6d23a16989a8": "named|3",
     "6d8a721abeb1": "named|1",
@@ -235,7 +235,7 @@ CORPUS = {
     "7b1e91580114": "named|7",
     "7b90c3124710": "named|ROOF,BULKHEAD",
     "7bfda3b678fb": "none|",
-    "7ce2c69d0767": "other|",
+    "7ce2c69d0767": "named|MEZZANINE",
     "7f145ac96873": "unparsed|",
     "7f54450727df": "named|ROOF",
     "80040f216ff8": "other|",
@@ -279,7 +279,7 @@ CORPUS = {
     "a22e4a42644f": "named|2,3",
     "a37f66a42336": "none|",
     "a5678ee4acbf": "named|6",
-    "a57265e48a50": "other|",
+    "a57265e48a50": "named|MEZZANINE",
     "a75fd5b2b620": "named|BULKHEAD",
     "aaf983579a79": "named|2",
     "ab67ea8dfd7e": "none|",
@@ -339,7 +339,7 @@ CORPUS = {
     "edd8b5785cdc": "named|3",
     "f17bb017c622": "none|",
     "f23b02dcd50e": "none|",
-    "f267b51fd84f": "other|",
+    "f267b51fd84f": "named|MEZZANINE",
     "f282c59354aa": "named|ROOF",
     "f406d916644f": "named|4",
     "f452f5630611": "none|",
@@ -475,3 +475,151 @@ class Grammar(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Round 19: safe by design. EVERY NUMBER IS EXPLAINED: a title is "named" only if each number in it is a floor in the grammar or
+# a recognised non-floor form. A wrong floor set is impossible; "unparsed -> ask with the picture" is always acceptable.
+# ---------------------------------------------------------------------------------------------------------------------------
+import random  # noqa: E402
+
+#: title -> the floors it names (exactly): a number that is not a floor never joins the set
+EXPLAINED = [
+    ("2ND FLOOR 3-7-24", fl(2)), ("2ND FLOOR 12/15/24", fl(2)), ("2ND FLOOR PLAN 12/15/2024", fl(2)),
+    ("FLOOR 2 - 4 HR", fl(2)), ("LEVEL 2, 3 HR", fl(2)), ("2ND FLOOR - 2 HR RATED", fl(2)), ("SECOND FLOOR - 3 HOUR", fl(2)),
+    ("LEVEL 1 - 2 OF 2", fl(1)), ("3RD FLOOR 1 OF 2", fl(3)), ("1ST FLOOR - SHEET 2 OF 3", fl(1)),
+    ("2ND FLOOR - 3 BEDROOM", fl(2)), ("3 BEDROOM 2ND FLOOR", fl(2)), ("2ND FLOOR 6\" SLAB", fl(2)), ("8 IN SLAB 2ND FLOOR", fl(2)),
+    ("10 FT CLG 2ND FLOOR", fl(2)), ("LEVEL 4 EL. 45'-6\"", fl(4)), ("LEVEL 4 EL 45.5", fl(4)), ("FLOOR 4 T.O.S. 32", fl(4)),
+    ("2ND FLOOR PLAN SCALE 1/8\"=1'-0\"", fl(2)), ("1/4\" = 1'-0\" 3RD FLOOR", fl(3)),
+    ("3RD TO 7TH FLOOR", fl(3, 4, 5, 6, 7)), ("123 EAST 4TH STREET - 2ND FLOOR", fl(2)),
+    ("REV 2 2ND FLOOR", fl(2)), ("2ND FLOOR - OPTION 2", fl(2)), ("AREA 2 FLOOR 3", fl(3)),
+]
+#: a number nothing in the grammar explains, or an explained form that could also be a floor list: never a floor set
+NEVER_A_SET = [
+    "3RD FLOOR 2", "LEVEL 2 - 4 1/2\" TOPPING", "FLOOR 2 & 3 1/2\" SLAB", "LEVEL 2 - 8 IN SLAB", "LEVEL 3 - 12\" SLAB",
+    "LEVEL 2A", "LEVEL 2.5", "FLOOR 1 1/2", "1-1/2 FLOOR", "FLOOR 1/2", "2F", "STREET LEVEL", "ROOF 2", "LEVEL 3 UNIT 2",
+    "FLOOR 3-STORY", "FLOOR 1A",
+]
+UNPARSED_19 = [
+    # a range that ends at a level the parser does not number: the levels between are not ours to list
+    "GROUND - 3RD FLOORS", "CELLAR THRU 3RD FLOOR", "MEZZANINE - 3RD FLOOR", "1ST FLOOR TO MEZZANINE", "BASEMENT - 2ND FLOOR",
+    "B1 TO 3RD FLOOR",
+    # ordinal words past FIFTEENTH are compounds, never the last word
+    "TWENTY-FIRST FLOOR 2",
+    # a roof with an own-level word anywhere in its clause, before or after
+    "ROOF (LOW)", "ROOF - UPPER", "ROOF - LOW", "UPPER LEVEL ROOF", "1ST FLOOR ROOF", "2ND FLOOR / 1ST FLOOR ROOF",
+    "3RD FLOOR (TYPICAL FOR 4-7)", "LEVEL 3 ROOF", "2FL",
+]
+UNREADABLE_BUT_CERTAIN = [
+    ("TWENTY-FIRST FLOOR", fl(21)), ("THIRTY-SECOND FLOOR PLAN", fl(32)), ("TWENTY FIRST FLOOR", fl(21)), ("SIXTEENTH FLOOR", fl(16)),
+    ("TWENTIETH FLOOR PLAN", fl(20)), ("NINETY-NINTH FLOOR", None),
+    ("L2", fl(2)), ("L02 FRAMING PLAN", fl(2)), ("FL2", fl(2)), ("FL-2", fl(2)), ("LVL-2", fl(2)), ("LEVEL II", fl(2)),
+    ("LEVEL III", fl(3)), ("FLOOR III FRAMING PLAN", fl(3)), ("SECOND STORY", fl(2)), ("SECOND STOREY", fl(2)),
+    ("FLOOR 2/3", fl(2, 3)), ("LEVEL.2", fl(2)),
+    ("3RD FLOOR (TYP. 4-7)", fl(3, 4, 5, 6, 7)), ("3RD FLOOR TYP. 4-7", fl(3, 4, 5, 6, 7)), ("FLOOR 2 (3-5 SIM)", fl(2, 3, 4, 5)),
+    ("FLOOR 2 (3-5 SIMILAR)", fl(2, 3, 4, 5)),
+]
+#: levels of their own: named, each with its own token, never a numbered floor
+OWN_LEVELS = [
+    ("MEZZ.", ["MEZZANINE"]), ("MEZZANINE LEVEL", ["MEZZANINE"]), ("MEZZANINE PLAN", ["MEZZANINE"]),
+    ("CELLAR", ["CELLAR"]), ("CELLAR FLOOR FRAMING PLAN", ["CELLAR"]), ("SUB-CELLAR", ["SUBCELLAR"]), ("BASEMENT", ["BASEMENT"]),
+    ("LOWER LEVEL", ["LOWER_LEVEL"]), ("LEVEL B1", ["BASEMENT_1"]), ("B2 FLOOR PLAN", ["BASEMENT_2"]),
+    ("P1 LEVEL", ["PARKING_1"]), ("P-1 LEVEL", ["PARKING_1"]), ("LEVEL P-2", ["PARKING_2"]), ("B-1 LEVEL", ["BASEMENT_1"]),
+    ("CELLAR & 1ST FLOOR", fl(1) + ["CELLAR"]), ("2ND FLOOR / MEZZANINE", fl(2) + ["MEZZANINE"]),
+]
+
+
+class SafeByDesign(unittest.TestCase):
+    def test_every_number_is_explained(self):
+        bad = [(t, tok(t)) for t, want in EXPLAINED if tok(t) != want]
+        self.assertEqual(bad, [])
+
+    def test_an_unexplained_number_is_unparsed_never_a_set(self):
+        for t in NEVER_A_SET:
+            p = P.parse(t)
+            self.assertIn(p["status"], ("unparsed", "none"), t)
+            self.assertEqual(p["tokens"], [], t)
+        for t in NEVER_A_SET[:-1]:
+            if t not in ("2F",):
+                self.assertNotEqual(P.parse(t)["status"], "named", t)
+
+    def test_a_range_through_a_level_it_does_not_number_is_unparsed(self):
+        for t in UNPARSED_19:
+            p = P.parse(t)
+            self.assertEqual((p["status"], p["tokens"]), ("unparsed", []), t)
+
+    def test_ordinal_words_compounds_and_level_forms(self):
+        bad = [(t, tok(t), want) for t, want in UNREADABLE_BUT_CERTAIN if want is not None and tok(t) != want]
+        self.assertEqual(bad, [])
+        # past what we model: unparsed, never the last word's number
+        self.assertEqual(P.parse("NINETY-NINTH FLOOR")["tokens"], [])
+
+    def test_a_floors_ceiling_names_no_slab(self):
+        for t in ("2ND FLOOR CEILING PLAN", "2ND FLOOR REFLECTED CEILING PLAN", "FIRST FLOOR CEILING"):
+            self.assertEqual(P.parse(t)["tokens"], [], t)
+        self.assertEqual(tok("2ND FLOOR (1ST FLOOR CEILING)"), fl(2))
+
+    def test_levels_of_their_own_are_named_with_their_own_token(self):
+        bad = [(t, tok(t), want) for t, want in OWN_LEVELS if tok(t) != want]
+        self.assertEqual(bad, [])
+        for t, _ in OWN_LEVELS:
+            self.assertEqual(P.parse(t)["status"], "named", t)
+
+    def test_a_sheet_pairs_with_the_plan_of_the_same_level_through_the_parser(self):
+        """a structural MEZZANINE framing plan and the architect's MEZZANINE plan name the same level token, so a caller can
+        pair like with like instead of a hand-written label"""
+        structural = tok("MEZZANINE FRAMING PLAN")
+        architect = tok("MEZZANINE PLAN")
+        self.assertTrue(structural and structural == architect)
+        self.assertEqual(tok("MEZZANINE FLOOR FRAMING PLAN"), tok("MEZZ. PLAN"))
+        self.assertNotEqual(tok("MEZZANINE PLAN"), tok("2ND FLOOR PLAN"))
+
+    def test_the_typical_derivation_is_a_proposal_that_counts_only_plans(self):
+        parsed = {"a": P.parse("2ND FLOOR FRAMING PLAN"), "b": P.parse("TYPICAL FLOOR FRAMING PLAN"),
+                  "c": P.parse("L7 FRAMING PLAN"), "d": P.parse("STAIR SECTIONS - 1ST TO 3RD FLOOR")}
+        storeys = fl(2, 3, 4, 5, 6, 7)
+        # a section names floors 1-3, but a section is not a plan: only a and c count
+        got = P.derive_typical(parsed, storeys, counts={"a", "c"})
+        self.assertEqual(got, {"b": fl(3, 4, 5, 6)})
+        # with the section counted the proposal would wrongly drop floors 3
+        wrong = P.derive_typical(parsed, storeys)
+        self.assertNotEqual(wrong, got)
+        self.assertEqual(P.sheet_role("STAIR SECTIONS - 1ST TO 3RD FLOOR"), "section")
+        self.assertEqual(P.sheet_role("2ND FLOOR FRAMING PLAN & DETAILS"), "plan")
+        self.assertEqual(P.sheet_role("LEVEL 3 PLAN"), "plan")
+        self.assertEqual(P.sheet_role("4TH FLOOR FRAMING PLAN, NOTES & SCHEDULES"), "plan")
+        self.assertEqual(P.sheet_role("COLUMN SCHEDULE"), "schedule")
+
+    def test_the_invariant_holds_over_random_titles(self):
+        """a title built from a floor phrase of a KNOWN set plus distractor numbers reads as exactly that set or unparsed, never
+        any other set"""
+        rng = random.Random()
+        rng.seed(int(__import__('os').environ.get('TITLE_SEED', '1141')))
+        phrases = [("{o} FLOOR", 1), ("FLOOR {n}", 1), ("{o}-{o2} FLOOR", 2), ("LEVELS {n}-{n2}", 2), ("{o} & {o2} FLOORS", 2),
+                   ("L{n}", 1), ("{o} FLOOR FRAMING PLAN", 1)]
+        distract = ["3-7-24", "12/15/2024", "2 HR", "3 HOUR", "4 1/2\"", "8 IN", "10'-0\"", "1 OF 2", "PART 1", "3 BEDROOM", "S-102",
+                    "A2", "2A", "2.5", "EL. 45.5", "SCALE 1/8\"=1'-0\"", "2", "7", "12"]
+        sep = [" ", " - ", ", ", " & "]
+        checked = 0
+        for _ in range(3000):
+            tpl, k = rng.choice(phrases)
+            n = rng.randint(2, 9)
+            n2 = n + rng.randint(1, 3)
+            o = f"{n}{'ST' if n == 1 else 'ND' if n == 2 else 'RD' if n == 3 else 'TH'}"
+            o2 = f"{n2}TH"
+            phrase = tpl.format(n=n, n2=n2, o=o, o2=o2)
+            want = set(range(n, n2 + 1)) if ("-" in tpl) else ({n, n2} if "&" in tpl else {n})
+            d = rng.choice(distract)
+            if d.isdigit():            # "FLOOR 8 & 7" IS a list: a bare number is only a distractor when nothing lists it
+                sep_use = [" "]
+            else:
+                sep_use = sep
+            title = rng.choice([phrase + rng.choice(sep_use) + d, d + rng.choice(sep_use) + phrase, phrase])
+            p = P.parse(title)
+            if p["status"] == "named":
+                got = {int(x.split("_")[1]) for x in p["tokens"] if x.startswith("FLOOR_")}
+                self.assertEqual(got, want, title)
+                checked += 1
+            else:
+                self.assertEqual(p["tokens"], [], title)
+        self.assertGreater(checked, 500)
