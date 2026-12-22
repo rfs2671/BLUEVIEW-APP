@@ -184,6 +184,91 @@ class OneFunctionPicksThePlan(unittest.TestCase):
         self.assertEqual(used, set(allow))
 
 
+class PlanDifferencesAreGatedToo(unittest.TestCase):
+    """plan_structure_vs_arch.check had no gate of its own: a partial or demolition A plan would give "the architect draws no concrete body"
+    for places it does not show."""
+
+    def _result(self, a_title, s_title="3RD FLOOR FRAMING PLAN"):
+        a = {"page_id": "a3", "sheet_number": "A-103", "sheet_title": a_title}
+        s = {"page_id": "s3", "sheet_number": "S-203", "sheet_title": s_title}
+        sq = lambda x: [[x, 0], [x + 20, 0], [x + 20, 20], [x, 20]]          # noqa: E731
+        rows = [{"element": "column", "polygon_a": sq(x), "placement": "placed", "level": "FLOOR_3", "a_sheet": a, "s_sheet": s,
+                 "attrs": {"material": "concrete", "drawn_as": "at_level"}, "tag": None} for x in (10, 3000)]   # one inside, one far outside the plan
+        return {"rows": rows, "summary": {"pairs": []}}
+
+    def _run(self, result):
+        from lib import plan_structure_vs_arch as V
+
+        def never(_ref):
+            raise AssertionError("the architect's drawing must not be read for a sheet that is not a whole-floor plan")
+        return V.check(result, never)
+
+    def test_a_partial_a_plan_is_refused_not_compared(self):
+        for t in ("THIRD FLOOR PLAN - EAST", "PARTIAL THIRD FLOOR PLAN", "ENLARGED THIRD FLOOR PLAN"):
+            out = self._run(self._result(t))
+            self.assertEqual(out["items"], [], t)
+            self.assertTrue(any("no architect plan covers this place" in str(n.get("why")) for n in out["not_checked"]), (t, out["not_checked"]))
+
+    def test_a_demolition_plan_as_the_only_a_plan_is_refused(self):
+        out = self._run(self._result("THIRD FLOOR DEMOLITION PLAN"))
+        self.assertEqual(out["items"], [])
+        self.assertTrue(any("not a plan of a floor" in str(n.get("why")) for n in out["not_checked"]), out["not_checked"])
+
+    def test_a_partial_structural_sheet_is_refused_too(self):
+        out = self._run(self._result("THIRD FLOOR PLAN", s_title="3RD FLOOR FRAMING PLAN (1 OF 2)"))
+        self.assertEqual(out["items"], [])
+        self.assertTrue(out["not_checked"])
+
+
+class EveryPathThatPicksASheetAsksTheOneRule(unittest.TestCase):
+    """A caller census: the paths that PICK an A / S / P sheet for a floor, found by what they call, must be exactly the paths that
+    call the one rule (plan_sheet_kind.not_whole_why / other_purpose_why / coverage_of / plan_for), plus the two that never pick by
+    title but consume rows (V.check, check_gated). A new path that picks without asking fails here, until it asks or is listed with a reason."""
+
+    LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+    MODULES = ("plan_clash", "plan_clash_concrete", "plan_sleeves", "plan_stacks", "plan_structural", "plan_structural_concrete",
+               "plan_structure_vs_arch")
+    PICKS = {"floors_of", "floor_plans_by_floor", "_K_floor_plans", "pair_by_level", "pair_by_title_level"}
+    RULE = {"not_whole_why", "other_purpose_why", "coverage_of", "plan_for", "_gw", "_pw", "_K_whole"}
+    #: calls a picker's helpers make, listed with the reason they are not themselves a pick
+    NOT_PATHS = {
+        ("plan_clash", "gate_level"): "reads one title's level for pair_gate, which asks the rule",
+        ("plan_clash_concrete", "floors_of"): "the concrete reader of a title's floors, used by gate (which asks the rule)",
+        ("plan_clash_concrete", "check_concrete"): "consumes rows `gate` already held to the rule",
+        ("plan_sleeves", "floors_of_title"): "reads the floor a SLEEVE sheet names; the sleeve sheet itself is held to coverage_of in read_sleeve_sheets",
+        ("plan_sleeves", "a_plans_by_floor"): "wrapper of floor_plans_by_floor (candidates; the reader applies the rule)",
+        ("plan_sleeves", "_K_floor_plans"): "wrapper of floor_plans_by_floor",
+        ("plan_sleeves", "a_plan_picks"): "wrapper of floor_plans_by_floor",
+        ("plan_stacks", "run_stacks"): "calls pair_by_title_level, which asks the rule",
+        ("plan_structural", "title_level"): "reads one title's level",
+        ("plan_structural", "title_levels"): "reads one title's levels",
+        ("plan_structural", "run_track"): "calls pair_by_level, which asks the rule",
+        ("plan_structural", "plan_series"): "counts plans; counts only those that pass the rule",
+    }
+
+    def _functions(self):
+        import ast
+        for m in self.MODULES:
+            t = ast.parse(open(os.path.join(self.LIB, m + ".py"), encoding="utf-8").read())
+            for fn in ast.walk(t):
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    calls = {getattr(n.func, "attr", getattr(n.func, "id", None)) for n in ast.walk(fn) if isinstance(n, ast.Call)}
+                    yield m, fn.name, calls
+
+    def test_every_path_that_picks_a_sheet_asks_the_rule(self):
+        picked = {(m, n) for m, n, calls in self._functions() if calls & self.PICKS}
+        paths = picked - set(self.NOT_PATHS)
+        asks = {(m, n) for m, n, calls in self._functions() if calls & self.RULE}
+        self.assertEqual(paths - asks, set(), "paths that pick a sheet by title without asking plan_sheet_kind's rule")
+        self.assertEqual(paths, {("plan_clash", "pair_gate"), ("plan_clash_concrete", "gate"), ("plan_sleeves", "read_sleeve_sheets")})
+
+    def test_the_two_paths_that_consume_rows_ask_too(self):
+        asks = {(m, n) for m, n, calls in self._functions() if calls & self.RULE}
+        for path in (("plan_structure_vs_arch", "check"), ("plan_structural", "pair_by_level"), ("plan_stacks", "pair_by_title_level")):
+            self.assertIn(path, asks)
+        self.assertIn(("plan_clash", "_check_gated_core"), asks)
+
+
 class RefusalsAreRoutedByKind(unittest.TestCase):
     def test_a_cellar_pairing_refusal_on_an_ordinary_level_stays_in_not_checked(self):
         why = "P-100: 2 architectural plans titled at level CELLAR (A-100, A-100A)"

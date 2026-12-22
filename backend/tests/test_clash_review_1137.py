@@ -309,7 +309,8 @@ class NonBaileyLayoutEndToEnd(unittest.TestCase):
     }
     TITLES = {
         "plain": ("THIRD FLOOR PLAN", "3RD FLOOR FRAMING PLAN", "THIRD FLOOR PLUMBING PLAN"),
-        "compound": ("THIRD FLOOR & HVAC PLAN", "3RD FLOOR FRAMING PLAN", "THIRD FLOOR PLUMBING & HVAC PLAN"),
+        "compound": ("THIRD FLOOR & SITE PLAN",   # NEEDS the next #1141 tip: purpose() primary for "<floor> & SITE PLAN" (ruled the plain plan)
+                      "3RD FLOOR FRAMING PLAN", "THIRD FLOOR PLUMBING & HVAC PLAN"),
     }
 
     def _index(self, nums, titles):
@@ -515,7 +516,7 @@ class RealPairingFromSheetMetadata(unittest.TestCase):
 
     def _pages(self, sf, af):
         out = []
-        for i, (st, at) in enumerate([("1ST FLOOR FRAMING PLAN", "1ST FLOOR & HVAC PLAN"), ("2ND FLOOR FRAMING PLAN", "2ND FLOOR PLAN"),
+        for i, (st, at) in enumerate([("1ST FLOOR FRAMING PLAN", "1ST FLOOR & SITE PLAN")  # NEEDS the next #1141 tip (see TITLES above), ("2ND FLOOR FRAMING PLAN", "2ND FLOOR PLAN"),
                                       ("3RD FLOOR FRAMING PLAN", "3RD FLOOR PLAN")]):
             out.append({"page_id": f"s{i}", "sheet_number": sf.format(i + 1), "sheet_title": st})
             out.append({"page_id": f"a{i}", "sheet_number": af.format(i + 1), "sheet_title": at})

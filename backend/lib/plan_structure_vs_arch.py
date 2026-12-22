@@ -1294,7 +1294,21 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
         by_page[(r["a_sheet"]["page_id"], r["a_sheet"].get("sheet_number"))].append(r)
     arch_cache = arch_cache if arch_cache is not None else {}
     findings: List[dict] = []
+    titles = {str(p.get("page_id")): p.get("sheet_title") for p in index_rows}
+
+    def _title(ref):
+        return (ref or {}).get("sheet_title") or titles.get(str((ref or {}).get("page_id")))
     for (pid, sheet), rs in sorted(by_page.items(), key=lambda kv: str(kv[0][1])):
+        # THE ONE PLAN RULE (plan_sheet_kind): only a whole-floor plan made for the floor is compared; a partial, demolition or
+        # other-purpose sheet says nothing about the places it does not show, so no "the architect draws no concrete body here" item
+        from lib import plan_sheet_kind as _K
+        bad = None
+        for ref in (rs[0]["a_sheet"], rs[0].get("s_sheet")):
+            n, t = (ref or {}).get("sheet_number"), _title(ref)
+            bad = bad or _K.not_whole_why(n, t) or _K.other_purpose_why(n, t)
+        if bad:
+            out["not_checked"].append({"sheet": sheet, "levels": sorted({r["level"] for r in rs}), "why": bad})
+            continue
         ck = (pid, member_ppi(rs))        # the read depends on the page AND the scale its members fix: two sheets on one page may differ
         if ck not in arch_cache:
             pg = open_page(rs[0]["a_sheet"])
