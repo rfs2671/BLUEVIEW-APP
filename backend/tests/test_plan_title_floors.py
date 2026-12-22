@@ -899,3 +899,26 @@ class ClosedGrammar(unittest.TestCase):
                 title = " ".join(([rng.choice(voc)] if rng.random() < .5 else []) + [bt])
                 self.assertNotEqual(P.parse(title)["status"], "named", title)
         self.assertGreater(named, 10_000)
+
+
+class BulkheadQualifiers(unittest.TestCase):
+    """MECHANICAL / MECH. / ELEVATOR / ELEV. / STAIR directly before BULKHEAD are part of that level: no floor, no change to the set."""
+
+    def test_a_qualifier_directly_before_bulkhead_is_part_of_the_level(self):
+        for t, want in (("ROOF & MECHANICAL BULKHEAD PLAN", ["ROOF", "BULKHEAD"]), ("CELLAR & MECHANICAL BULKHEAD PLAN", ["BULKHEAD", "CELLAR"]),
+                        ("ELEVATOR BULKHEAD PLAN", ["BULKHEAD"]), ("ROOF & ELEV. BULKHEAD PLAN", ["ROOF", "BULKHEAD"]),
+                        ("ROOF & MECH. BULKHEAD PLAN", ["ROOF", "BULKHEAD"]), ("ROOF & STAIR BULKHEAD PLAN", ["ROOF", "BULKHEAD"]),
+                        ("MECHANICAL BULKHEAD PLAN", ["BULKHEAD"]), ("ROOF & BULKHEAD PLAN", ["ROOF", "BULKHEAD"]),
+                        ("ROOF & MECHANICAL & STAIR BULKHEAD PLAN", None)):
+            p = P.parse(t)
+            if want is None:
+                self.assertNotEqual(p["status"], "named", t)
+            else:
+                self.assertEqual((p["status"], p["tokens"]), ("named", want), t)
+
+    def test_elsewhere_the_words_behave_as_before(self):
+        # a mechanical ROOF is not THE roof, and the qualifier does not carry across the list to "ROOF & BULKHEAD"
+        self.assertEqual(P.parse("MECHANICAL ROOF")["status"], "other")
+        self.assertEqual(P.parse("MECHANICAL ROOF & BULKHEAD")["status"], "unparsed")
+        self.assertEqual(P.parse("2ND FLOOR MECHANICAL PLAN")["tokens"], fl(2))
+        self.assertNotEqual(P.parse("MECHANICAL BULKHEAD - 3RD FLOOR")["status"], "named")
