@@ -237,7 +237,9 @@ def test_r9_a_stale_conflict_flag_is_removed_when_the_conflict_is_gone_and_an_ea
     set_refusal(10, 14)
     R._prepare(db, live, T._page(2))
     d = _stored(db, g["_id"])
-    assert d["status"] == Q.UNMATCHED and d.get("person_no_overruled")
+    # the app reads the place a person said no to: it is a place IN DISPUTE, asked again, never a dead end
+    assert d["status"] == Q.READY and [x["id"] for x in Q.disputed_spots(d)] == [first["id"]]
+    assert Q.confirmed_count(d) is None and Q.state(d) == "open"
     set_refusal(9, 14, " (re-read)")
     R._prepare(db, T._live(2, "D36", 9, 14), T._page(2))
     d = _stored(db, g["_id"])
@@ -335,7 +337,13 @@ def _roof_sheet(rows=2, with_rules=True):
         sched += [w("W0", 100, y), w("20\"X60\"", 180, y), w("FIXED", 260, y), w("PARAPET", 340, y)]
     sched += [w("W1", 100, 520 + 20 * rows), w("36\"X48\"", 180, 520 + 20 * rows), w("DH", 260, 520 + 20 * rows)]
     # the schedule is ruled like Baily's: long rules above and below each row, its cells set in a bigger size than the tag's
-    rules = [_rule(y) for y in (510 + 20 * i for i in range(rows + 2))] if with_rules else []
+    # Baily's smoke-vent table is a RULED GRID with its head in the first cell: a rule above the head row, one under each row,
+    # and a vertical rule on each side of every column
+    ys = [490.0 + 20 * i for i in range(rows + 3)]
+    rules = [_rule(y) for y in ys] if with_rules else []
+    if with_rules:
+        rules += [{"rect": (x, ys[0], x, ys[-1]), "colour": (0, 0, 0), "width": 0.6, "items": [("l", (x, ys[0]), (x, ys[-1]))]}
+                  for x in (60.0, 140.0, 220.0, 300.0, 420.0)]
     sched = [(t, x0, y0 - 2, x1, y1 + 4, d) if y0 > 400 and t != "W0" else (t, x0, y0, x1, y1, d) for t, x0, y0, x1, y1, d in sched]
     page = SimpleNamespace(drawings=rules, directed_word_boxes=[w("W0", x, y) for x, y in real] + sched, _box=(0, 0, 1000, 800),
                            width=1000.0, height=800.0, rotation=0, close=lambda: None)
@@ -349,7 +357,7 @@ def test_baily_a106_schedule_rows_on_the_plan_sheet_are_not_printed_places_of_th
     assert pts.unseated_labels(page, syms, ["W0"]) == {}
     assert pts.table_like_plan_hits(page, syms, ["W0"]) == {}
     words, _n = pts.word_frame(page)
-    assert Q.uncounted_places(words, "W0", [s["box"] for s in syms], []) == []
+    assert Q.uncounted_places(words, "W0", [s["box"] for s in syms], [], regions=pts.proven_schedule_regions(page)) == []
 
 
 def test_baily_a106_the_roof_is_counted_at_two_not_refused():
@@ -367,7 +375,8 @@ def test_baily_a106_a_symbol_in_the_schedule_column_is_a_table_symbol_and_a_plan
     boxes, _n = pts.word_frame(page)
     sched_w0 = next(b for b in boxes if b[0] == "W0" and b[2] > 400)
     plan_w0 = next(b for b in boxes if b[0] == "W0" and b[2] < 200)
-    assert pts.tag_column_row(sched_w0, boxes) and not pts.tag_column_row(plan_w0, boxes)
+    regions = pts.proven_schedule_regions(page)
+    assert pts.table_place(sched_w0, regions) and not pts.table_place(plan_w0, regions)
     # a plan tag with a "TAG" word somewhere above it in its column but no row of words beside it is still a tag on the plan
     lone = SimpleNamespace(directed_word_boxes=[("TAG", 92, 50, 108, 56, "ltr"), ("W0", 92, 97, 108, 103, "ltr")], drawings=[],
                            _box=(0, 0, 1000, 800), width=1000.0, height=800.0, rotation=0, close=lambda: None)

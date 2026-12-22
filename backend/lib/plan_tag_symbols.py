@@ -288,18 +288,10 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
             continue
         dedup.append(s)
     # a label in a table row is not a tag on the plan
-    try:
-        from lib.plan_light_fixtures import _h_rules, in_table_row
-        rules = _h_rules(page.drawings)
-        for s in dedup:
-            b = s["box"]
-            # a tag turned a quarter (taller than wide) is not a table's entry: those are read left to right
-            s["table"] = (b[3] - b[1]) <= 1.3 * (b[2] - b[0]) and in_table_row((s["text"], b[0], b[1], b[2], b[3], "ltr"), rules)
-    except Exception:                               # no rules read: nothing marked
-        pass
-    for s in dedup:                                 # a mark in a schedule's tag column (no rules needed)
-        if not s.get("table") and tag_column_row((s["text"], s["box"][0], s["box"][1], s["box"][2], s["box"][3], "ltr"), boxes):
-            s["table"] = True
+    regions = proven_schedule_regions(page)
+    for s in dedup:                                 # a mark in a PROVEN schedule column is a table's entry, nothing else
+        b = s["box"]
+        s["table"] = in_proven_region((s["text"], b[0], b[1], b[2], b[3], "ltr"), regions)
     for g in grid_bubbles(dedup):
         g["grid"] = True
     return {"symbols": dedup, "why": None, "empty": int(empty)}
@@ -625,58 +617,154 @@ def turned(direction) -> bool:
     return direction in ("btt", "ttb")
 
 
-#: the words a schedule's tag column is headed with
-COLUMN_HEADS = frozenset({"TAG", "MARK", "TYPE", "SYMBOL", "TAGS", "MARKS"})
-COLUMN_REACH_PT = 900.0           # how far above a row its column head may be
-ROW_WORDS_MIN = 2                 # other words in the same text row: a schedule row has its size, its type, its notes
+#: the words a schedule's tag column may be headed with (punctuation and case ignored: "NO.", "No", "DOOR NO.")
+SCHEDULE_HEADS = frozenset({"TAG", "TAGS", "MARK", "MARKS", "NO", "NUMBER", "NUM", "TYPE", "SYMBOL", "ID"})
+TITLE_WORDS = frozenset({"SCHEDULE", "SCHEDULES"})
+TITLE_KINDS = frozenset({"LEGEND", "TABLE"})      # only as "<something> LEGEND" / "<something> TABLE"
+TITLE_REACH_PT = 160.0            # how far below its title a schedule's head row may stand
+ROWS_MIN = 3                      # rows under the head (unruled), or horizontal rules down the column (ruled)
+RULE_CHAIN_PT = 45.0              # the most one rule may stand below the last and still be the same grid
 
 
-def tag_column_row(w, boxes) -> bool:
-    """A mark printed in a SCHEDULE's tag column on the plan sheet, with or without rules round the cells (Baily A-106: the
-    window schedule printed on the roof plan lists W0 under a "TAG" header; the roof's two real W0 tags are hexagons on the
-    parapet). The mark is a table row when a column head (TAG, MARK, TYPE...) stands above it in the same column AND other
-    words stand in its row beside it. A tag on the plan has no column head above it and no row of words beside it."""
+def _norm_word(t) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(t).upper())
+
+
+def proven_schedule_regions(page) -> List[Dict[str, Any]]:
+    """THE ONE TABLE TEST: the places on a plan sheet that PROVABLY belong to a schedule's tag column. Nothing else is a
+    table row - the pass, the symbols, the question flow and every proof ask this and nothing else. A region is proven
+    when a column head (TAG, MARK, NO., NUMBER, TYPE, SYMBOL, ID) heads a column that is
+      * a RULED grid: at least ROWS_MIN horizontal rules cross the head's column one under the other, the head stands in
+        the first cell, and a vertical rule closes the column on each side (Baily A-106's smoke-vent table); or
+      * an UNRULED list under a schedule title (SCHEDULE; or "<x> LEGEND" / "<x> TABLE") with at least ROWS_MIN rows in
+        the head's column, each row with other words beside it.
+    A note above a tag ("TYPE X GWB"), a unit label ("UNIT TYPE B"), a keynote list or a column of identical tags proves
+    nothing: no title, no grid. Cached on the page. [{"x0","x1","y0","y1","head","proof"}]"""
+    cached = getattr(page, "_proven_schedule_regions", None)
+    if cached is not None:
+        return cached
     try:
-        x0, y0, x1, y1 = w[1], w[2], w[3], w[4]
-        cx, cy, h = (x0 + x1) / 2, (y0 + y1) / 2, max(1.0, y1 - y0)
-        if turned(w[5]):
-            return False
-        gap = max(3.5 * h, 20.0)
-
-        def aligned(b, ref):
-            return abs(b[1] - ref[1]) <= 4.0 or abs((b[1] + b[3]) / 2 - (ref[1] + ref[3]) / 2) <= 4.0
-
-        # walk UP the column: a schedule's cells stand one above the other, each a row's height from the next, until the
-        # column's head. A tag in the middle of a plan has no such chain above it.
-        head, cur = False, w
-        for _ in range(400):
-            up = [b for b in boxes if b is not cur and aligned(b, cur) and 0.0 <= cur[2] - b[4] <= gap]
-            if not up:
-                break
-            nxt = max(up, key=lambda b: b[4])
-            if str(nxt[0]).strip().upper() in COLUMN_HEADS:
-                head = True
-                break
-            cur = nxt
-        if not head:
-            return False
-        beside = [b for b in boxes if b is not w and abs((b[2] + b[4]) / 2 - cy) <= 0.6 * h and b[1] > x1 - 1.0
-                  and b[1] - x1 <= 400.0]
-        return len(beside) >= ROW_WORDS_MIN
+        boxes, _note = word_frame(page)
+        rules, verticals = _grid_rules(page)
+        out = proven_regions(boxes, rules, verticals)
     except Exception:
+        out = []
+    try:
+        page._proven_schedule_regions = out
+    except Exception:
+        pass
+    return out
+
+
+def _grid_rules(page):
+    """(horizontal rules [(x0, x1, y)], vertical rules [(x, y0, y1)]) drawn on the page."""
+    hs, vs = [], []
+    for d in getattr(page, "drawings", None) or []:
+        for it in d.get("items") or []:
+            if it[0] != "l":
+                continue
+            (x0, y0), (x1, y1) = it[1], it[2]
+            if abs(y1 - y0) < 0.3 and abs(x1 - x0) >= 10:
+                hs.append((min(x0, x1), max(x0, x1), (y0 + y1) / 2))
+            elif abs(x1 - x0) < 0.3 and abs(y1 - y0) >= 8:
+                vs.append(((x0 + x1) / 2, min(y0, y1), max(y0, y1)))
+    return hs, vs
+
+
+def proven_regions(boxes, rules, verticals) -> List[Dict[str, Any]]:
+    """proven_schedule_regions on word boxes (text, x0, y0, x1, y1, dir) and the page's rules."""
+    boxes = [tuple(b) if len(b) > 5 else tuple(b) + ("ltr",) for b in boxes]
+    ltr = [b for b in boxes if not turned(b[5])]
+    heads = [b for b in ltr if _norm_word(b[0]) in SCHEDULE_HEADS]
+    titles = []
+    for b in ltr:
+        n = _norm_word(b[0])
+        if n in TITLE_WORDS:
+            titles.append(b)
+        elif n in TITLE_KINDS and any(o is not b and _norm_word(o[0]).isalpha() and abs(o[4] - b[4]) < 3 and 0 <= b[1] - o[3] <= 30 for o in ltr):
+            titles.append(b)
+    out: List[Dict[str, Any]] = []
+    for h in heads:
+        # a head such as "DOOR NO." is one head: the column is as wide as the whole phrase
+        hx0, hx1 = h[1], h[3]
+        for o in ltr:
+            if o is not h and abs(o[2] - h[2]) < 3 and 0 <= h[1] - o[3] <= 12 and _norm_word(o[0]).isalpha():
+                hx0 = min(hx0, o[1])
+        hh = max(1.0, h[4] - h[2])
+        cx = (h[1] + h[3]) / 2
+        region = _ruled_region(h, hx0, cx, rules, verticals)
+        if region is None:
+            region = _unruled_region(h, hx0, cx, hh, ltr, titles)
+        if region is not None:
+            out.append(region)
+    return out
+
+
+def _ruled_region(h, hx0, cx, rules, verticals):
+    cross = sorted({round(y, 1) for a, b, y in rules if a - 1.0 <= cx <= b + 1.0})
+    above = [y for y in cross if h[2] - 40.0 <= y <= h[2] + 1.0]
+    if not above:
+        return None
+    top = max(above)
+    below = [y for y in cross if y >= h[4] - 1.0]
+    if not below or below[0] - top > 60.0:
+        return None
+    chain = [top]
+    for y in [y for y in cross if y > top]:
+        if y - chain[-1] <= RULE_CHAIN_PT:
+            chain.append(y)
+        else:
+            break
+    if len(chain) < ROWS_MIN or chain[1] < h[4] - 1.0:
+        return None
+    mid = (top + chain[1]) / 2
+    lefts = [x for x, y0, y1 in verticals if x <= cx and y0 <= mid <= y1]
+    rights = [x for x, y0, y1 in verticals if x >= cx and y0 <= mid <= y1]
+    if not lefts or not rights:
+        return None
+    x0, x1 = max(lefts), min(rights)
+    if not (x0 - 1.0 <= h[1] and h[3] <= x1 + 1.0):
+        return None
+    return {"x0": x0, "x1": x1, "y0": chain[1] - 1.0, "y1": chain[-1] + 1.0, "head": h[0], "proof": "rules"}
+
+
+def _unruled_region(h, hx0, cx, hh, ltr, titles):
+    if not any(t[4] <= h[2] + 2.0 and h[2] - t[4] <= TITLE_REACH_PT and t[1] - 100.0 <= h[1] <= t[1] + 1500.0 for t in titles):
+        return None
+    x0, x1 = hx0 - 12.0, h[3] + 12.0
+    gap = max(4.5 * hh, 36.0)
+    cur, last_mid, rows = h, h[2] / 2 + h[4] / 2, 0
+    while True:
+        col = [b for b in ltr if b is not cur and x0 <= (b[1] + b[3]) / 2 <= x1 and b[2] >= cur[4] - 1.0
+               and b[2] - cur[4] <= gap]
+        col = [b for b in col if any(o is not b and o[1] > b[3] and o[1] - b[3] <= 600.0
+                                     and abs((o[2] + o[4]) / 2 - (b[2] + b[4]) / 2) <= 0.6 * max(1.0, b[4] - b[2])
+                                     for o in ltr)]
+        if not col:
+            break
+        nxt = min(col, key=lambda b: b[2])
+        if (nxt[2] + nxt[4]) / 2 - last_mid >= 3.0:
+            rows += 1
+            last_mid = (nxt[2] + nxt[4]) / 2
+        cur = nxt
+        if rows > 400:
+            break
+    if rows < ROWS_MIN:
+        return None
+    return {"x0": x0, "x1": x1, "y0": h[4] - 1.0, "y1": cur[4] + 2.0, "head": h[0], "proof": "rows"}
+
+
+def in_proven_region(w, regions) -> bool:
+    """The word box `w` (text, x0, y0, x1, y1, dir) stands in a proven schedule column."""
+    if turned(w[5]) if len(w) > 5 else False:
         return False
+    cx, cy = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
+    return any(r["x0"] <= cx <= r["x1"] and r["y0"] <= cy <= r["y1"] for r in regions or [])
 
 
-def table_place(w, rules, in_table_row, boxes) -> bool:
-    """THE ONE TABLE TEST for a printed place - the pass, the symbols, the question flow and every proof use this: a word
-    between two long rules (row_test), or in a schedule's tag column (tag_column_row)."""
-    return row_test(w, rules, in_table_row) or tag_column_row(w, boxes)
-
-
-def row_test(w, rules, in_table_row) -> bool:
-    """The table-row test (a long rule tight above AND below) for a printed word. A table's entry is read left to
-    right: a tag turned a quarter between two long wall lines is NOT a row (Baily A-105: S36 43 confirmed, 44 printed)."""
-    return bool(in_table_row and rules and not turned(w[5]) and in_table_row((w[0], w[1], w[2], w[3], w[4], "ltr"), rules))
+def table_place(w, regions) -> bool:
+    """THE ONE TABLE TEST for a printed place: it stands in a PROVEN schedule region (proven_schedule_regions)."""
+    return in_proven_region(w, regions)
 
 
 def _print_hits(boxes, mark: str):
@@ -720,15 +808,11 @@ def printed_places(page, marks: Sequence[str], *, tables: bool = False) -> Dict[
     boxes, _note = word_frame(page)
     if not boxes:
         return {}
-    try:
-        from lib.plan_light_fixtures import _h_rules, in_table_row
-        rules = _h_rules(page.drawings)
-    except Exception:
-        rules, in_table_row = [], None
+    regions = proven_schedule_regions(page)
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
         for w in _print_hits(boxes, mark):
-            if not tables and table_place(w, rules, in_table_row, boxes):
+            if not tables and table_place(w, regions):
                 continue
             out.setdefault(mark, []).append(((w[1] + w[3]) / 2, (w[2] + w[4]) / 2))
     return out
@@ -746,11 +830,7 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
     boxes, _note = word_frame(page)
     if not boxes:
         return {}
-    try:
-        from lib.plan_light_fixtures import _h_rules, in_table_row
-        rules = _h_rules(page.drawings)
-    except Exception:
-        rules, in_table_row = [], None
+    regions = proven_schedule_regions(page)
 
     def at_symbol(x, y, mark, in_row):
         # a symbol that reads as THIS mark (any shape, grid or a table's): a closed outline round some other text does
@@ -761,7 +841,7 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
                    for sym in symbols)
 
     def in_table(w):
-        return table_place(w, rules, in_table_row, boxes)
+        return table_place(w, regions)
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
         letters = mark.rstrip("0123456789")
@@ -796,14 +876,15 @@ def table_like_places(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[s
     boxes, _note = word_frame(page)
     if not boxes:
         return {}
+    regions = proven_schedule_regions(page)
+    rules = []
     try:
-        from lib.plan_light_fixtures import _h_rules, in_table_row, TABLE_GAP_H, TABLE_RULE_W
+        from lib.plan_light_fixtures import _h_rules, TABLE_GAP_H, TABLE_RULE_W
         rules = _h_rules(page.drawings)
     except Exception:
         return {}
     if not rules:
         return {}
-
     def row_has_other_words(w) -> bool:
         _t, x0, y0, x1, y1, _d = w
         h = y1 - y0
@@ -836,15 +917,14 @@ def table_like_places(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[s
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
             if any(abs(x - ex) < 6.0 and abs(y - ey) < 6.0 for ex, ey in exclude):
                 continue                # a place already counted as unseated is not counted twice
-            if tag_column_row(w, boxes):
-                continue                # a schedule's row on the plan sheet is never a tag the plan prints
+            if table_place(w, regions):
+                continue                # a proven schedule's row on the plan sheet is never a tag the plan prints
             at_table_symbol = any(sym["text"] == mark and sym.get("table") and not sym.get("grid")
                                   and sym["box"][0] - 3 <= x <= sym["box"][2] + 3
                                   and sym["box"][1] - 3 <= y <= sym["box"][3] + 3 for sym in symbols)
             # the table test fired on the word, or a symbol round it was set aside as a table's (a tag drawn
             # across tile lines reads as a "rect"): either way no count of it was made
-            if not (table_place(w, rules, in_table_row, boxes) or at_table_symbol) \
-                    or row_has_other_words(w):
+            if not at_table_symbol or row_has_other_words(w):
                 continue
             if any(sym["text"] == mark and not sym.get("table") and not sym.get("grid")
                    and sym["box"][0] - 3 <= x <= sym["box"][2] + 3 and sym["box"][1] - 3 <= y <= sym["box"][3] + 3
