@@ -104,9 +104,9 @@ def test_k2_no_figure_is_swallowed(text):
 
 
 @pytest.mark.parametrize("text", ['SLAB REINFORCEMENT #5@12" O.C.', "SLAB CONCRETE 6000 PSI", "SLAB CONCRETE f'c = 4,000 PSI", "SLAB REBAR GRADE 60",
-                                  "SLAB SEE 3/S-501", "T/SLAB +10'-8\"", "SLAB POUR 50% COMPLETE", "SLAB REINF. #4 BARS"])
+                                  "SLAB SEE 3/S-501", "T.O. SLAB EL. +10'-8\"", "SLAB POUR 50% COMPLETE", "SLAB REINF. #4 BARS"])
 def test_k2_a_number_with_its_own_non_length_marker_may_be_ignored(text):
-    assert dh.unmarked_numbers(text) == []
+    assert dh.unmarked_numbers(text, prefixes=("S",)) == []      # a sheet id only by this set's own sheet letters
 
 
 @pytest.mark.parametrize("text", ['10"', "SLAB 10", "GRADE 10", 'GRADE 60"', "SLAB 8 PSF", "SLAB S 10", "- 10\"", 'SLAB @ 12" O.C.', "NOTE 3", "SLAB 12 O.C."])
@@ -321,8 +321,7 @@ def _drawing(rng):
 
 
 def _could_matter(recs):
-    marked_only = r'SLAB CONCRETE [1-9]\d?,\d{3} PSI|SLAB REINF\. #\d{1,2}@\d+" O\.C\.'          # well formed: nothing else to read
-    return sorted(r["quote"] for r in recs if not re.fullmatch(marked_only, r["quote"]))
+    return sorted(r["quote"] for r in recs)          # the evidence never interprets: every one of them is part of it
 
 
 def _change(rng, recs):

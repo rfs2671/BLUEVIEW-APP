@@ -176,10 +176,12 @@ def test_b2_a_note_with_a_number_that_is_not_asked_is_listed_with_its_count():
         assert [n["quote"] for n in pq["notes"] + pq["also_notes"]] == [t] and (pq["notes_line"] or pq["also_line"])
 
 
-def test_b3_anchored_non_figures_are_not_listed():
+def test_b3_anchored_non_figures_are_not_counted_and_can_still_be_opened():
     for t in ["SLAB REINFORCEMENT #5@12\" O.C.", "SLAB CONCRETE 6000 PSI", "T/SLAB EL. +10'-8\"", "SLAB EDGE PER SECTION 3/S-501"]:
         j = _one(t)
-        assert j.qs[0]["other_notes"] == [] and j.qs[0]["state"] == "settled", (t, j.qs[0])
+        # ruled 2026-12-22: the answer stands on it, so it can be opened; it has no unmarked number, so it is not counted
+        pq = j.screen()[0]
+        assert j.qs[0]["state"] == "settled" and pq["notes"] == [] and [n["quote"] for n in pq["also_notes"]] == [t], (t, pq)
 
 
 def test_b4_no_thickness_is_printed_only_when_nothing_was_left_unread():

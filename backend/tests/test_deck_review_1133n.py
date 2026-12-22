@@ -97,7 +97,7 @@ def _lists(extra, src_kw=None):
 def test_the_same_note_read_twice_is_not_an_other_note(bbox):
     counted, also, line = _lists(_copy('TOP OF SLAB: SEE PLAN 8" 6000 PSI', bbox))
     assert counted == [] and any('8"' in q for q in also)
-    assert line.endswith("with no other thickness in it") or line.endswith("with no other thickness in them"), line
+    assert line == "Also on these sheets: 1 more slab note", line               # the last line claims nothing
 
 
 @pytest.mark.parametrize("text,bbox", [

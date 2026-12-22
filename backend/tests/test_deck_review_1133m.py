@@ -64,19 +64,19 @@ def test_the_notes_with_no_thickness_stay_reachable_in_their_own_list():
     recs = [note("S-202", 2, 8), on_plan('PROVIDE 12" SLAB AT CORE'), on_plan("SLAB BASIC BOTTOM BARS: #5@12\" O.C. 1 S-202.00")]
     _j, (pq,) = _screen(recs)
     assert pq["notes_line"] == "1 other slab note on these sheets"
-    assert pq["also_line"] == "Also on these sheets: 1 slab note with no thickness in it" and "#5@12" in pq["also_notes"][0]["quote"]
+    assert pq["also_line"] == "Also on these sheets: 1 more slab note" and "#5@12" in pq["also_notes"][0]["quote"]
     assert pq["notes"][0]["n"] != pq["also_notes"][0]["n"]
 
 
-def test_a_general_sheet_is_listed_on_the_first_slab_question_only():
+def test_a_general_sheet_is_counted_on_every_slab_question():
     from tests.test_deck_review_1133g import iv
     ivs = [iv(1, 2), iv(2, 3, 130)]
     recs = [note("S-202", 2, 8), note("S-203", 3, 8), general('THICKEN SLAB TO 12" AT PITS'), general(LEGEND, rt="schedule")]
     j = Job().build(recs, ivs)
     first, second = [dh.person_question(q, {}, i, 2) for i, q in enumerate(j.plan()["asks"], 1)]
     assert first["general_line"] == "1 general slab note for every floor" and first["notes"] == []
-    assert second["general_line"] == "" and second["general_notes"] == []
-    assert not any(n["sheet"] == "S-500" for n in second["also_notes"])
+    # ruled 2026-12-22: every slab question carries the same one closed line
+    assert second["general_line"] == first["general_line"] and second["general_notes"] == first["general_notes"]
 
 
 def test_table_syntax_is_never_shown_and_the_figure_row_is_what_is_shown():
