@@ -557,9 +557,9 @@ async function slabAskChecks(page, errors, tag, whyText) {
     const body = document.body.innerText || '';
     const btns = [...document.querySelectorAll('[role="button"]')];
     const label = (e) => (e.getAttribute('aria-label') || e.textContent || '').trim();
-    const first = btns.find((e) => /^\d+(\.\d+)?" slab$/.test(label(e)));
+    const first = btns.find((e) => /^\d+(\.\d+)?" slab( \(.*\))?$/.test(label(e)));
     const back = btns.find((e) => /Go back one question/.test(label(e)));
-    const lead = [...document.querySelectorAll('div,span')].find((e) => e.children.length === 0 && /^The app could not be sure/.test((e.textContent || '').trim()));
+    const lead = [...document.querySelectorAll('div,span')].find((e) => e.children.length === 0 && /( prints? \d.*"\.|could not be sure|could not read|could not tell)/.test((e.textContent || '').trim()));
     const pic = [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label')).find((l) => /^Sheet [A-Z]-\d/.test(l || ''));
     return { body, vh: window.innerHeight, first: first && first.getBoundingClientRect().bottom, dockTop: back ? back.getBoundingClientRect().top : window.innerHeight,
              lead: lead ? lead.textContent.trim() : null, pic: pic || null };
@@ -567,7 +567,7 @@ async function slabAskChecks(page, errors, tag, whyText) {
   if (!/: how thick is the slab\?/.test(g.body)) errors.push(`${tag}: the title does not ask the slab thickness`);
   if (/full-height walls there/.test(g.body)) errors.push(`${tag}: the title still asks the wall height`);
   if (!g.lead) errors.push(`${tag}: the two short lines are missing`);
-  else if (g.lead.split(/(?<=\.)\s+/).length > 2 || g.lead.length > 110) errors.push(`${tag}: the explanation is longer than two short lines: ${g.lead}`);
+  else if (g.lead.length > 220) errors.push(`${tag}: the reasons on the screen are too long: ${g.lead}`);
   if (g.body.includes(whyText)) errors.push(`${tag}: the long reasons are showing before "Why is the app asking?" is tapped`);
   if (!g.body.includes('Why is the app asking?')) errors.push(`${tag}: no "Why is the app asking?" tap`);
   if (!g.pic || !/^Sheet S-/.test(g.pic)) errors.push(`${tag}: the first picture is not a structural sheet (${g.pic})`);
@@ -857,7 +857,12 @@ function apiHandler(req, res) {
     return res.end(/post_co\.glb/.test(url) ? PLAN_TOOLS_GLB_V3 : PLAN_TOOLS_GLB);
   }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
-  else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
+  else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) {
+    body = { image: SPOT_PNG, width: 900 };
+    // SMOKE_CROP_DELAY_MS: the picture arrives late, as on a slow line. The checks must wait for it, not for the words.
+    const late = Number(process.env.SMOKE_CROP_DELAY_MS) || 0;
+    if (late) return setTimeout(() => { res.writeHead(200, cors); res.end(JSON.stringify(body)); }, late);
+  }
   else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) body = { state: 'open', answer: 'yes' };
   // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
@@ -1100,7 +1105,10 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForTimeout(1500);
           await grab('real-confirm-7th-floor');
         } else if (route === '/projects/p1/plan-questions') {
-          await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a D36 door?'), null, { timeout: 20000 }).catch(() => null);
+          // wait for the PICTURE too: the question's words are on screen before its picture arrives, and "Make the picture bigger"
+          // is drawn only once it has (waiting for the words alone failed now and then on a loaded machine)
+          await page.waitForFunction(() => ['Is this a D36 door?', 'Make the picture bigger'].every((w) => (document.body.innerText || '').includes(w)),
+            null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
           for (const w of ['Question 1 of 7', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
             if (!t.includes(w)) errors.push(`quick questions did not show: ${w}`);

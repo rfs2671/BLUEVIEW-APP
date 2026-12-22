@@ -228,10 +228,11 @@ def _ask_after_no():
 def test_13_the_ask_after_a_no_asks_the_slab_in_two_short_lines():
     pq = _ask_after_no()
     assert pq["slab_ask"] is True and pq["question"].endswith(": how thick is the slab?") and "full-height" not in pq["question"]
-    assert pq["where"] == 'The app could not be sure from the drawings. You said 8" was not right.'
-    assert len(pq["where"].split(". ")) <= 2 and "The app read" in pq["why"]
+    # ruled 2026-12-22: the reason is said in the drawings' own terms, sheet by sheet
+    assert pq["where"] == ('S-202.00 and S-203.00 print 8". The architect\'s A-401.00 prints 8.5". You said 8" was not right.')
+    assert "The app read" in pq["why"]
     labels = [o["label"] for o in pq["options"]]
-    assert all(l.endswith('" slab') for l in labels), labels
+    assert labels == ['8" slab (S-202.00 and S-203.00)', '8.5" slab (architect\'s A-401.00)'], labels
     assert all(o["detail"].startswith("Walls would be ") for o in pq["options"])
     assert pq["buttons"]["not_sure"] == "Not sure"
 

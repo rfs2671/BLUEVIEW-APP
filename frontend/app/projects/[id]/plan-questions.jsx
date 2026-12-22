@@ -142,6 +142,7 @@ export default function PlanQuestionsScreen() {
   const [vp, setVp] = useState(0);                  // phone: the height of the middle part (between the top and the answers)
   const [askH, setAskH] = useState(150);            // phone: the measured height of the question's words
   const seq = useRef(0);
+  const sideSeq = useRef(0);   // the pictures a button opens: their own count, so opening one never drops the question's picture
   const keepId = useRef('');                        // after a refresh stay on this question (its drawing was read again)
   const zoomRef = useRef(null);                     // the big view of the picture on screen (a phone opens it from beside the question)
   const crops = useRef(new Map());                  // pictures already fetched (the next question's is fetched ahead)
@@ -214,7 +215,7 @@ export default function PlanQuestionsScreen() {
     let p = crops.current.get(k);
     if (!p) {
       p = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id)
-        : isDeckQuestion(q) ? (q.pictures && q.pictures.length ? planToolsAPI.deckCrop(projectId, q.id, q.pictures[0].part, q.pictures[0].n, q.pictures[0].k) : planToolsAPI.deckCrop(projectId, q.id, 'wall', 0))
+        : isDeckQuestion(q) ? (q.pictures && q.pictures.length ? planToolsAPI.deckCrop(projectId, q.id, q.pictures[0].part, q.pictures[0].n, q.pictures[0].k) : Promise.reject(new Error('no slab picture')))   // never the wall drawing
           : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
       crops.current.set(k, p);
       p.catch(() => crops.current.delete(k));
@@ -229,6 +230,7 @@ export default function PlanQuestionsScreen() {
     const key = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
     const n = (seq.current += 1);
     setImage({ key, uri: '', state: 'loading', width: 0, height: 0 });
+    sideSeq.current += 1;
     setSlab({ key: '', uri: '', state: 'idle', option: '' }); setNotesFor(''); notesOpen.current = ''; setAlsoFor('');
     fetchCrop(q)
       .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
@@ -332,39 +334,39 @@ export default function PlanQuestionsScreen() {
   }, [saving, index]);
 
   const showSlab = useCallback(async (optIndex, optId, k) => {
-    const n = (seq.current += 1);
+    const n = (sideSeq.current += 1);
     const key = `${optId}:${k}`;
     setSlab({ key, uri: '', state: 'loading', option: key });
     try {
       const r = await planToolsAPI.deckCrop(projectId, q.id, 'slab', optIndex, k);
-      if (n === seq.current) setSlab({ key, uri: r.image, state: 'ok', option: key, width: r.width, height: r.height, boxed: r.boxed !== false });
+      if (n === sideSeq.current) setSlab({ key, uri: r.image, state: 'ok', option: key, width: r.width, height: r.height, boxed: r.boxed !== false });
     } catch (e) {
-      if (n === seq.current) setSlab({ key, uri: '', state: 'failed', option: key });
+      if (n === sideSeq.current) setSlab({ key, uri: '', state: 'failed', option: key });
     }
   }, [projectId, q]);
 
   // one of a slab question's pictures (its address: part, n, k) under the button that was tapped
   const showPic = useCallback(async (p, key) => {
-    const n = (seq.current += 1);
+    const n = (sideSeq.current += 1);
     setSlab({ key, uri: '', state: 'loading', option: key });
     try {
       const r = await planToolsAPI.deckCrop(projectId, q.id, p.part, p.n, p.k);
-      if (n === seq.current) setSlab({ key, uri: r.image, state: 'ok', option: key, width: r.width, height: r.height, boxed: r.boxed !== false });
+      if (n === sideSeq.current) setSlab({ key, uri: r.image, state: 'ok', option: key, width: r.width, height: r.height, boxed: r.boxed !== false });
     } catch (e) {
-      if (n === seq.current) setSlab({ key, uri: '', state: 'failed', option: key });
+      if (n === sideSeq.current) setSlab({ key, uri: '', state: 'failed', option: key });
     }
   }, [projectId, q]);
 
   // a structural plan that covers these floors but whose slab note could not be read: the sheet, zoomed on its notes box
   const showUnread = useCallback(async (n0) => {
-    const n = (seq.current += 1);
+    const n = (sideSeq.current += 1);
     const key = `unread:${n0}`;
     setSlab({ key, uri: '', state: 'loading', option: key });
     try {
       const r = await planToolsAPI.deckCrop(projectId, q.id, 'unread', n0, 0);
-      if (n === seq.current) setSlab({ key, uri: r.image, state: 'ok', option: key, width: r.width, height: r.height, boxed: r.boxed !== false });
+      if (n === sideSeq.current) setSlab({ key, uri: r.image, state: 'ok', option: key, width: r.width, height: r.height, boxed: r.boxed !== false });
     } catch (e) {
-      if (n === seq.current) setSlab({ key, uri: '', state: 'failed', option: key });
+      if (n === sideSeq.current) setSlab({ key, uri: '', state: 'failed', option: key });
     }
   }, [projectId, q]);
 
@@ -461,7 +463,7 @@ export default function PlanQuestionsScreen() {
   const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
   const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
     : deck && q.pictures && q.pictures.length ? `Sheet ${q.pictures[0].sheet}. The yellow box is the slab thickness note.`
-    : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.'
+    : deck ? 'No picture of the slab note.'
       : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
   const bigName = isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger';
   const yesNo = !deck;                  // a wall, tag or whole-floor question: Yes / No / Not sure. A deck question picks a height.
@@ -561,8 +563,8 @@ export default function PlanQuestionsScreen() {
     <View onLayout={phone ? (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - askH) > 2) setAskH(h); } : undefined}>
       <Text style={[phone ? styles.questionPhone : styles.question, text]}>{q.question}</Text>
       {phone ? (
-        <View style={styles.whereRow}>
-          <Text style={[styles.wherePhone, styles.grow, sub]}>{q.where}</Text>
+        <View style={[styles.whereRow, q.slab_ask && styles.whereStack]}>
+          <Text style={[styles.wherePhone, !q.slab_ask && styles.grow, sub]}>{q.where}</Text>
           {here && image.state === 'ok' ? (
             <Pressable onPress={() => zoomRef.current && zoomRef.current.open()} accessibilityRole="button" accessibilityLabel={bigName}
                        style={({ pressed }) => [styles.zoomBtn, { backgroundColor: colors.glass.backgroundHover, borderColor: colors.glass.border }, pressed && { opacity: 0.8 }]}>
@@ -844,6 +846,7 @@ const styles = StyleSheet.create({
   question: { fontSize: 32, lineHeight: 38, fontWeight: '800', letterSpacing: -0.5, marginTop: spacing.sm },
   questionPhone: { fontSize: 22, lineHeight: 28, fontWeight: '800', letterSpacing: -0.2 },
   where: { fontSize: 20, lineHeight: 26, fontWeight: '600', marginBottom: spacing.sm },
+  whereStack: { flexDirection: 'column', alignItems: 'stretch' },   // the reasons take the full width, the zoom button under them
   whereRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 2 },
   zoomBtn: { minHeight: 52, maxWidth: 150, borderRadius: 14, borderWidth: 1.5, paddingHorizontal: 10, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
   zoomText: { fontSize: 16, lineHeight: 19, fontWeight: '800', flexShrink: 1 },

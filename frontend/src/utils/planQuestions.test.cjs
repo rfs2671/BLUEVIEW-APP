@@ -167,5 +167,9 @@ ok(block.indexOf('Your earlier answer') >= 0 && block.indexOf('Your earlier answ
   'the earlier answer is said above its button, never between Yes and No');
 ok(/q\.general_line/.test(screen) && /q\.also_line/.test(screen) && /q\.also_notes/.test(screen) && /q\.general_notes/.test(screen),
   'the screen shows the counted notes, the general ones and the list of notes with no thickness');
+// a slab question never falls back to the wall drawing, and a picture opened by a button never drops the question's own
+ok(!/deckCrop\(projectId, q\.id, 'wall'/.test(screen), 'no deck question asks for the wall drawing');
+const side = screen.slice(screen.indexOf('const showSlab'), screen.indexOf('const header'));
+ok(/sideSeq\.current \+= 1/.test(side) && !/[^e]seq\.current/.test(side), 'the pictures a button opens are counted apart from the question picture');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
