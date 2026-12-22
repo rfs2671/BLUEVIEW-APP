@@ -7,6 +7,9 @@
       until then the floor says "N read by the app, 1 in dispute".
   minor  the rollback of a failed group write put back only spots/completeness/updated_at.
 Written to FAIL on 359a31ce. Synthetic fixtures only (the repo is public)."""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import spot_post
 import asyncio
 import copy
 import sys
@@ -66,10 +69,10 @@ def test_changing_your_own_answer_through_the_route_on_a_real_bson_store():
     sp = g["spots"][0]["id"]
     db, _ = T._evidence(groups=[g])
     with patch.object(server, "db", db), patch.object(server, "audit_log", _noaudit):
-        r1 = asyncio.run(server.answer_spot_question(T.PID, g["_id"], sp, server.SpotAnswer(answer="no", seen=""), current_user=A))
+        r1 = asyncio.run(server.answer_spot_question(T.PID, g["_id"], sp, spot_post.one(server, db, g["_id"], sp, "no", ""), current_user=A))
         docs = db["plan_spot_questions"].docs
         docs[:] = [_through_mongo(d) if d["_id"] == g["_id"] else d for d in docs]
-        r2 = asyncio.run(server.answer_spot_question(T.PID, g["_id"], sp, server.SpotAnswer(answer="yes", seen=r1["seen"]), current_user=A))
+        r2 = asyncio.run(server.answer_spot_question(T.PID, g["_id"], sp, spot_post.one(server, db, g["_id"], sp, "yes", r1["seen"]), current_user=A))
     assert r2["answer"] == "yes"
     assert next(x for x in _stored(db, g["_id"])["spots"] if x["id"] == sp)["answer"] == "yes"
 
@@ -79,8 +82,8 @@ def test_a_write_to_one_place_does_not_make_another_places_screen_stale():
     a, b = g["spots"][0]["id"], g["spots"][1]["id"]
     db, _ = T._evidence(groups=[g])
     with patch.object(server, "db", db), patch.object(server, "audit_log", _noaudit):
-        asyncio.run(server.answer_spot_question(T.PID, g["_id"], a, server.SpotAnswer(answer="yes", seen=""), current_user=A))
-        r = asyncio.run(server.answer_spot_question(T.PID, g["_id"], b, server.SpotAnswer(answer="yes", seen=""), current_user=B))
+        asyncio.run(server.answer_spot_question(T.PID, g["_id"], a, spot_post.one(server, db, g["_id"], a, "yes", ""), current_user=A))
+        r = asyncio.run(server.answer_spot_question(T.PID, g["_id"], b, spot_post.one(server, db, g["_id"], b, "yes", ""), current_user=B))
     assert r["answer"] == "yes"
     assert _stored(db, g["_id"])["rev"] == 2
 
@@ -115,11 +118,14 @@ def test_a_failed_group_write_puts_back_every_field_including_earlier_completene
         calls["n"] += 1
         return await real_update(filt, upd, *a, **k)
     coll.update_one = flaky
-    members = [{"group_id": g1["_id"], "spot_id": g1["spots"][0]["id"], "seen": Q.answer_stamp(g1, g1["spots"][0]["id"])},
-               {"group_id": g2["_id"], "spot_id": g2["spots"][0]["id"], "seen": Q.answer_stamp(g2, g2["spots"][0]["id"])}]
+    members = [{"group_id": g1["_id"], "spot_id": g1["spots"][0]["id"], "seen": Q.answer_stamp(g1, g1["spots"][0]["id"]),
+                "verdict": Q.V_NOT_TAG},
+               {"group_id": g2["_id"], "spot_id": g2["spots"][0]["id"], "seen": Q.answer_stamp(g2, g2["spots"][0]["id"]),
+                "verdict": Q.V_NOT_TAG}]
+    shown = Q.shown_hash(*Q.posted_kind({g1["_id"]: g1, g2["_id"]: g2}, members, many=True))
     with patch.object(server, "db", db), patch.object(server, "audit_log", _noaudit):
         with pytest.raises(HTTPException):
-            asyncio.run(server._spot_write_answers(T.PID, members, "no", A, via=Q.VIA_GROUP))
+            asyncio.run(server._spot_write_answers(T.PID, members, A, shown=shown, many=True, via=Q.VIA_GROUP))
     after = [_stored(db, g1["_id"]), _stored(db, g2["_id"])]
     for b, a in zip(before, after):
         assert b == a, {k: (b.get(k), a.get(k)) for k in set(b) | set(a) if b.get(k) != a.get(k)}
@@ -161,7 +167,7 @@ def test_the_latest_deliberate_answer_wins_and_the_earlier_one_stays_on_record()
     db, d, first = _disputed_group()
     with patch.object(server, "db", db), patch.object(server, "audit_log", _noaudit):
         r = asyncio.run(server.answer_spot_question(T.PID, d["_id"], first["id"],
-                                                    server.SpotAnswer(answer="yes", seen=Q.answer_stamp(d, first["id"])), current_user=B))
+                                                    spot_post.one(server, db, d["_id"], first["id"], "yes", Q.answer_stamp(d, first["id"])), current_user=B))
     d = _stored(db, d["_id"])
     sp = next(x for x in d["spots"] if x["id"] == first["id"])
     assert r["answer"] == "yes" and sp["answer"] == "yes"
@@ -207,7 +213,7 @@ def test_a_dispute_whose_floor_has_no_refusal_left_is_asked_in_the_list_and_answ
         assert q is not None, "nothing in the app can settle the place a person said no to"
         assert q["question"].startswith("You said this is not a D36")
         assert any("1 in dispute" in n["why"] for n in lst["summary"]["not_asked"]), lst["summary"]["not_asked"]
-        asyncio.run(server.answer_spot_question(T.PID, g["_id"], first["id"], server.SpotAnswer(answer="yes", seen=q["seen"]), current_user=B))
+        asyncio.run(server.answer_spot_question(T.PID, g["_id"], first["id"], spot_post.one(server, db, g["_id"], first["id"], "yes", q["seen"]), current_user=B))
         recs = asyncio.run(server._glyph_evidence(T.PID, "", everything=True))
         lst2 = asyncio.run(server.list_spot_questions(T.PID, current_user=T.MARIA))
     d36 = [r for r in recs if r.get("record_type") == "glyph" and r.get("label") == "D36" and str(r.get("page_id")) == T.OIDS[2]]
@@ -225,7 +231,7 @@ def test_a_no_said_again_withdraws_only_that_row_from_the_takeoff():
     with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids), patch.object(server, "_glyph_pages", pages), \
             patch.object(server, "_spot_blockers", T._no_blockers), patch.object(server, "audit_log", _noaudit):
         seen = Q.answer_stamp(_stored(db, g["_id"]), first["id"])
-        asyncio.run(server.answer_spot_question(T.PID, g["_id"], first["id"], server.SpotAnswer(answer="no", seen=seen), current_user=B))
+        asyncio.run(server.answer_spot_question(T.PID, g["_id"], first["id"], spot_post.one(server, db, g["_id"], first["id"], "no", seen), current_user=B))
         recs = asyncio.run(server._glyph_evidence(T.PID, "", everything=True))
     d36 = [r for r in recs if r.get("record_type") == "glyph" and r.get("label") == "D36" and str(r.get("page_id")) == T.OIDS[2]]
     assert len(d36) == 13, f"{len(d36)}: the person said no twice to one place and 14 were counted, or the whole floor was withdrawn"

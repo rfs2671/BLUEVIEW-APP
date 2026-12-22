@@ -1052,6 +1052,95 @@ def outline_look(page, x: float, y: float) -> Tuple[str, str]:
     return (best[1], best[2]) if best else ("", "")
 
 
+_JOIN_PT = 0.75
+
+
+def _stroked_outlines(page, layers, tag: float) -> Tuple[List[Dict[str, Any]], bool]:
+    """Outlines of a tag's size DRAWN AS SEPARATE STROKES, and whether a stroke cluster of a tag's size could not be
+    joined. Strokes of paths that are not closed on their own, on the layers in `layers`, are joined where their ends
+    meet (any order, any direction, a stroke drawn twice once); stubs (leaders) are trimmed off and what is left closed
+    is an outline. -> ([drawing-like dicts], unjoinable)."""
+    nodes: Dict[Tuple[int, int], List[Tuple[float, float, int]]] = {}
+    pts_: List[Tuple[float, float]] = []
+
+    def node(p) -> int:
+        cx, cy = int(p[0] // _JOIN_PT), int(p[1] // _JOIN_PT)
+        for i in (cx - 1, cx, cx + 1):
+            for j in (cy - 1, cy, cy + 1):
+                for x, y, n in nodes.get((i, j), ()):
+                    if abs(x - p[0]) <= _JOIN_PT and abs(y - p[1]) <= _JOIN_PT:
+                        return n
+        nodes.setdefault((cx, cy), []).append((float(p[0]), float(p[1]), len(pts_)))
+        pts_.append((float(p[0]), float(p[1])))
+        return len(pts_) - 1
+
+    found: List[Dict[str, Any]] = []
+    for layer in layers:
+        edges: Dict[Tuple[int, int], None] = {}
+        for d in page.drawings:
+            if str(d.get("layer") or "") != layer or _closed_segments(d):
+                continue
+            for it in d.get("items") or []:
+                if not it or it[0] not in ("l", "c"):
+                    continue
+                a, b = tuple(it[1]), tuple(it[-1] if it[0] == "l" else it[4])
+                if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.4 * tag:
+                    continue
+                i, j = node(a), node(b)
+                if i != j:
+                    edges[(min(i, j), max(i, j))] = None
+        if not edges:
+            continue
+        links: Dict[int, set] = {}
+        for i, j in edges:
+            links.setdefault(i, set()).add(j)
+            links.setdefault(j, set()).add(i)
+        seen_: set = set()
+        parts: List[List[int]] = []
+        for start in links:
+            if start in seen_:
+                continue
+            seen_.add(start)
+            stack, part = [start], []
+            while stack:
+                n = stack.pop()
+                part.append(n)
+                for m in links[n]:
+                    if m not in seen_:
+                        seen_.add(m)
+                        stack.append(m)
+            parts.append(part)
+        out_layer: List[Dict[str, Any]] = []
+        bad = False
+        for part in parts:
+            left = {n: set(links[n]) for n in part}
+            stubs = [n for n in part if len(left[n]) < 2]
+            while stubs:
+                n = stubs.pop()
+                for m in left.pop(n, ()):
+                    if m in left:
+                        left[m].discard(n)
+                        if len(left[m]) == 1:
+                            stubs.append(m)
+            core = [n for n in left if left[n]]
+            of = core or part
+            xs, ys = [pts_[n][0] for n in of], [pts_[n][1] for n in of]
+            size = max(max(xs) - min(xs), max(ys) - min(ys))
+            if not 0.7 * tag <= size <= 1.4 * tag:
+                continue
+            if core:
+                out_layer.append({"layer": layer, "rect": (min(xs), min(ys), max(xs), max(ys)),
+                                  "items": [("l", pts_[n], pts_[m]) for n in core for m in left[n] if n < m]})
+            elif min(max(xs) - min(xs), max(ys) - min(ys)) > _JOIN_PT and len(part) >= 3:
+                bad = True               # not a straight line, and it closes nowhere
+        if bad:
+            return [], True
+        found.extend(out_layer)
+        nodes.clear()
+        pts_.clear()
+    return found, False
+
+
 def outlines_reconciled(page, mark: str, read_at: Sequence[Dict[str, Any]], outline: Optional[str],
                         family_of: Dict[str, str]) -> bool:
     """THE OUTLINE SIDE of "is every tag on this floor circled?": True only when it is PROVEN that no tag of this mark is drawn
@@ -1091,8 +1180,36 @@ def outlines_reconciled(page, mark: str, read_at: Sequence[Dict[str, Any]], outl
     # only where this sheet draws tags: the layers its marked outlines stand on, and any layer named for tags (a title block's
     # letter shapes are on neither)
     layers = {layer for _size, layer, ms in held if ms}
-    return all(ms for size, layer, ms in held
-               if 0.7 * tag <= size <= 1.4 * tag and (layer in layers or re.search(r"IDEN|TAG", layer, re.I)))
+    if not all(ms for size, layer, ms in held
+               if 0.7 * tag <= size <= 1.4 * tag and (layer in layers or re.search(r"IDEN|TAG", layer, re.I))):
+        return False
+    # THE SAME FOR AN OUTLINE DRAWN AS SEPARATE STROKES: join them, then hold it to the same test
+    drawn_on = layers | {str(d.get("layer") or "") for d in page.drawings
+                         if re.search(r"IDEN|TAG", str(d.get("layer") or ""), re.I)}
+    stroked, unjoinable = _stroked_outlines(page, sorted(drawn_on), tag)
+    if unjoinable:
+        return False
+    for d in stroked:
+        if outline_geometry(d) != outline:
+            continue
+        r, sides = d["rect"], _sides(_outline_hull(d))
+        inside = [str(w[0]).upper() for w in words
+                  if r[0] <= (w[1] + w[3]) / 2 <= r[2] and r[1] <= (w[2] + w[4]) / 2 <= r[3]
+                  and _in_outline((w[1] + w[3]) / 2, (w[2] + w[4]) / 2, sides)]
+        if not any(t in family_of or reads_as_one_mark(t, family_of) for t in inside):
+            return False
+    return True
+
+
+def _title_levels(group: Dict[str, Any]) -> List[str]:
+    """The floors one sheet's group stands for, in the words plan_search uses: its typical floors, else the floor its title
+    names, else the sheet itself."""
+    typ = [str(x) for x in group.get("typical_levels") or []]
+    if len(typ) > 1:
+        return typ
+    from lib import plan_search as S
+    lv = S._title_level(group.get("sheet_title"))
+    return [str(lv)] if lv is not None else [str(group.get("sheet_title") or group.get("sheet_number") or "")]
 
 
 def set_aside_of(page, t: str, x: float, y: float, schedule_shape: Optional[str], legend: Sequence[Dict[str, Any]],
@@ -1107,6 +1224,10 @@ def set_aside_of(page, t: str, x: float, y: float, schedule_shape: Optional[str]
     geom, layer = outline_look(page, x, y)
     name = str(min(at, key=lambda s_: (s_["box"][2] - s_["box"][0]) * (s_["box"][3] - s_["box"][1]))["shape"]) if at else ""
     by_drawing = bool(sheet_outline and geom)          # the drawn outline decides; the shape's name only when there is none
+    if any(l.get("text") == t and l["box"][0] - 3 <= x <= l["box"][2] + 3 and l["box"][1] - 3 <= y <= l["box"][3] + 3
+           for l in legend) or _is_legend_key(page, x, y):
+        # a legend's entry is one, whatever its outline (the key to the window tags is drawn as a window tag)
+        return {"reason": "legend", "shape": geom or name or "none", "layer": layer}
     if by_drawing and geom == sheet_outline:
         return None
     if not by_drawing and schedule_shape and any(s_["shape"] == schedule_shape for s_ in at):
@@ -1120,9 +1241,6 @@ def set_aside_of(page, t: str, x: float, y: float, schedule_shape: Optional[str]
         here = [w for w in words if str(w[0]) == t and abs((w[1] + w[3]) / 2 - x) < 2 and abs((w[2] + w[4]) / 2 - y) < 2]
         if here and not pts._whole_word(here[0], words, marks):
             return {"reason": "word_piece", "shape": "none", "layer": ""}
-    if any(l.get("text") == t and l["box"][0] - 3 <= x <= l["box"][2] + 3 and l["box"][1] - 3 <= y <= l["box"][3] + 3
-           for l in legend) or _is_legend_key(page, x, y):
-        return out("legend")
     if _on_another_kind_of_tag_layer(page, x, y):
         return out("other_kind")
     if (by_drawing and geom != sheet_outline) or (not by_drawing and schedule_shape

@@ -75,7 +75,7 @@ ok(M.withAnswer(L, 0, 'yes', false, 'yes|u|t')[0].seen === 'yes|u|t' && M.withAn
 ok(/someone else answered/i.test(M.failWords({ response: { status: 409, data: { detail: 'someone else answered this since you loaded it' } } })), 'a stale screen is told plainly that someone else answered');
 const apiSrcSeen = read('src/utils/api.js');
 ok(/seen: seen \|\| ''/.test(apiSrcSeen) && /seen: m\.seen \|\| ''/.test(apiSrcSeen), 'both answer calls send the version of the question the screen showed');
-ok(/spotAnswer\(projectId, q\.group_id, q\.spot_id, value, q\.seen\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen sends the version it saw');
+ok(/spotAnswer\(projectId, q\.group_id, q\.spot_id, verdict, q\.shown, q\.seen\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen sends what the button says, the question it showed and the version it saw');
 ok(M.isFloorQuestion(L[2]) && !M.isFloorQuestion(L[0]), 'the last question of a group is the whole-floor one');
 ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(4, 1) === 4 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
 
@@ -181,8 +181,8 @@ const sup = M.dropReadByApp([{ kind: 'spot_group', group_id: 'gA', members: [{ g
 ok(sup.length === 1 && sup[0].group_id === 'gC', 'a tag the app now reads is never asked (a stale or mixed list cannot ask it)');
 ok(M.dropReadByApp(list, { read_by_app: [] }) === list, 'nothing read by the app, nothing dropped');
 const scrOnce = read('app/projects/[id]/plan-questions.jsx');
-ok(/spotAnswerMany\(projectId, q\.members, value\)/.test(scrOnce) && /isGroupQuestion\(q\) && \(\(value === 'no'/.test(scrOnce), 'the screen sends one answer for a group and does not save "look one by one"');
-ok(/value === 'no' && !q\.all_or_none/.test(scrOnce) && /value === 'not_sure' && q\.not_sure_opens_singles/.test(scrOnce), 'a table question (all_or_none) saves its No for every entry instead of expanding to one-by-one');
+ok(/spotAnswerMany\(projectId, q\.members, verdict, q\.shown\)/.test(scrOnce) && /const verdict = q\.verdicts \? q\.verdicts\[value\] : undefined/.test(scrOnce), 'the screen sends one verdict for a group, taken from the question as the server wrote it');
+ok(/isGroupQuestion\(q\) && verdict === 'open_one_by_one'/.test(scrOnce), 'only a button that says open_one_by_one opens the places one at a time, and saves nothing');
 ok(/if \(isFloorQuestion\(q\)\) return planToolsAPI\.spotCrop/.test(scrOnce), 'the whole-floor picture is never kept from before an answer');
 ok(/loadPic=\{\(m\) => planToolsAPI\.spotCrop\(projectId, m\.group_id, m\.spot_id, q\.kind === 'spot_group'\)/.test(scrOnce) && /\/crop\$\{tight \? '\?tight=true' : ''\}/.test(read('src/utils/api.js')), 'a place in a group is cut close (the tag, the door and its size)');
 ok(/const heading = leftWords\(questions\)/.test(scrOnce) && !/progressWords\(index/.test(scrOnce) && !/wallProgressWords\(questions\)/.test(scrOnce.replace(/import[\s\S]*?from/, '')) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');

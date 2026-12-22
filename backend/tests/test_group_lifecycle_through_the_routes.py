@@ -15,6 +15,9 @@ After EVERY step it asserts:
   (e) the takeoff value (the count-apply output) agrees with the questions screen
   (f) a write made on a stale screen never replaces a different stored answer; a write on a fresh one is accepted
 Synthetic only (the repo is public)."""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import spot_post
 import asyncio
 import random
 import sys
@@ -218,9 +221,9 @@ class World:
         try:
             if many:
                 members = [{"group_id": g["_id"], "spot_id": sid, "seen": seen[sid]} for sid in pick]
-                self.run(server.answer_spot_questions_many(T.PID, server.SpotAnswerMany(answer=ans, members=members), current_user=user))
+                self.run(server.answer_spot_questions_many(T.PID, spot_post.many(server, self.db, members, ans), current_user=user))
             else:
-                self.run(server.answer_spot_question(T.PID, g["_id"], pick[0], server.SpotAnswer(answer=ans, seen=seen[pick[0]]), current_user=user))
+                self.run(server.answer_spot_question(T.PID, g["_id"], pick[0], spot_post.one(server, self.db, g["_id"], pick[0], ans, seen[pick[0]]), current_user=user))
             ok = True
         except HTTPException as e:
             assert e.status_code in (409, 422), e.detail
@@ -247,16 +250,14 @@ class World:
                 ans = "no"
             g = self.group()
             try:
-                self.run(server.answer_spot_question(T.PID, g["_id"], sp["id"], server.SpotAnswer(
-                    answer=ans, seen=Q.answer_stamp(g, sp["id"])), current_user=user))
+                self.run(server.answer_spot_question(T.PID, g["_id"], sp["id"], spot_post.one(server, self.db, g["_id"], sp["id"], ans, Q.answer_stamp(g, sp["id"])), current_user=user))
             except HTTPException as e:
                 assert e.status_code == 409, e.detail
                 return
         self.remember()
         g = self.group()
         try:
-            self.run(server.answer_spot_question(T.PID, g["_id"], Q.COMPLETE, server.SpotAnswer(
-                answer=self.rng.choice(["yes", "yes", "no"]), seen=Q.answer_stamp(g, Q.COMPLETE)), current_user=user))
+            self.run(server.answer_spot_question(T.PID, g["_id"], Q.COMPLETE, spot_post.one(server, self.db, g["_id"], Q.COMPLETE, self.rng.choice(["yes", "yes", "no"]), Q.answer_stamp(g, Q.COMPLETE)), current_user=user))
         except HTTPException as e:
             assert e.status_code == 409, e.detail
 

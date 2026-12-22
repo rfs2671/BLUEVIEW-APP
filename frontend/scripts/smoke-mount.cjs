@@ -834,8 +834,10 @@ function apiHandler(req, res) {
     req.on('data', (c) => { raw += c; });
     req.on('end', () => {
       try {
-        if (seen.grp) seen.grp.answered = JSON.parse(raw).answer;
-        if (seen.aside) { const b = JSON.parse(raw); seen.aside.answered = b.answer; seen.aside.members = (b.members || []).length; }
+        const b = JSON.parse(raw);
+        const verdict = (b.members && b.members[0] && b.members[0].verdict) || '';
+        if (seen.grp) seen.grp.answered = verdict === 'tag' ? 'yes' : verdict;
+        if (seen.aside) { seen.aside.answered = verdict; seen.aside.shown = b.shown; seen.aside.members = (b.members || []).filter((m) => m.verdict === verdict).length; }
       } catch (e) { /* not json */ }
     });
     body = { answered: 2, answer: 'not_sure', groups: {} };
@@ -851,7 +853,7 @@ function apiHandler(req, res) {
       let raw = '';
       req.on('data', (c) => { raw += c; });
       // "Not sure" leaves the question open on the real server: only a yes or a no takes it off the list
-      req.on('end', () => { try { if (JSON.parse(raw).answer !== 'not_sure') seen.flow.spot.add(`${m[1]}/${m[2]}`); } catch (e) { /* not json */ } });
+      req.on('end', () => { try { if (JSON.parse(raw).verdict !== 'not_sure') seen.flow.spot.add(`${m[1]}/${m[2]}`); } catch (e) { /* not json */ } });
     }
     body = { state: 'open', answer: 'yes' };
   }
@@ -867,6 +869,7 @@ function apiHandler(req, res) {
       help: 'Each yellow box marks what the app set aside. Look at every picture. Answer Yes only if NONE of them is a real tag.',
       callout: '', hidden: false, not_sure_opens_singles: true, answer: null, members, singles: [], finishes: 'One answer settles 41 places.',
       buttons: { yes: 'Yes, none of them is a tag', no: 'No, let me look one by one', not_sure: 'Not sure: show me one at a time' },
+      verdicts: { yes: 'not_a_tag', no: 'open_one_by_one', not_sure: 'open_one_by_one' }, shown: 'stub-aside',
       building_blocked_by: [] };
     body = { ...PLAN_TOOLS.spot_questions, questions: seen.aside.answered ? [] : [group],
       summary: { ...PLAN_TOOLS.spot_questions.summary, open: seen.aside.answered ? 0 : 1 } };
@@ -877,7 +880,8 @@ function apiHandler(req, res) {
       question: 'Are all 2 of these D36 doors?', where: '2 places that look the same: 2nd floor, 3rd floor', help: 'Each picture is a different place.',
       callout: '', hidden: false, buttons: { yes: 'Yes, all of them', no: 'No, let me look one by one', not_sure: 'Not sure' },
       answer: seen.grp.answered === 'not_sure' && !process.env.SMOKE_OLD_SERVER ? 'not_sure' : null, members: [mem(2), mem(3)], singles: [],
-      finishes: 'One answer settles 2 places of D36.', building_blocked_by: [] };
+      finishes: 'One answer settles 2 places of D36.', building_blocked_by: [],
+      verdicts: { yes: 'tag', no: 'open_one_by_one', not_sure: 'not_sure' }, shown: 'stub-group' };
     const other = { ...PLAN_TOOLS.spot_questions.questions[0], tag: 'G2', question: 'Is this a G2 door?', group_id: 'g2', spot_id: 'sg2', number: 2, of: 2 };
     const qs = seen.grp.answered === 'yes' ? [other] : [group, other];
     body = { ...PLAN_TOOLS.spot_questions, questions: qs, summary: { ...PLAN_TOOLS.spot_questions.summary, open: qs.length } };
@@ -1283,9 +1287,19 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const b = await layout();
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `set-aside-end-${theme}.png`), fullPage: false });
           if (a.vw < 768 && !(a.yes && b.yes && Math.abs(a.yes.t - b.yes.t) <= 1)) errors.push('set aside: the answers move when the pictures scroll');
+          const big = () => page.evaluate(() => [...document.querySelectorAll('img')].filter((i) => (i.src || '').startsWith('data:image')).map((i) => i.getBoundingClientRect()).filter((r) => r.width > 0.7 * window.innerWidth).length);
+          const tile = page.getByLabel(/Tap to make it bigger/).last();
+          await tile.click().catch(() => null);
+          await page.waitForTimeout(1500);
+          const opened = await big();
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `set-aside-big-${theme}.png`), fullPage: false });
+          if (!opened) errors.push('set aside: tapping a picture did not make it big');
+          await page.getByText('Close', { exact: true }).last().click().catch(() => null);
+          await page.waitForTimeout(800);
+          if (await big()) errors.push('set aside: the big picture did not close');
           await page.getByText('Yes, none of them is a tag', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(1200);
-          if (!(seen.aside.answered === 'yes' && seen.aside.members === 41)) errors.push(`set aside: Yes did not save all 41 places (${JSON.stringify(seen.aside)})`);
+          if (!(seen.aside.answered === 'not_a_tag' && seen.aside.shown === 'stub-aside' && seen.aside.members === 41)) errors.push(`set aside: Yes did not save "not a tag" on all 41 places (${JSON.stringify(seen.aside)})`);
           seen.aside = null;
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {

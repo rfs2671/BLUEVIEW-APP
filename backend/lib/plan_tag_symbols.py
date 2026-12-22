@@ -868,12 +868,23 @@ def table_place(w, regions) -> bool:
     return in_proven_region(w, regions)
 
 
+#: what may stand round a printed mark without making it another word ("(W1)", "W1.", "W1*")
+MARK_WRAPPING = "()[]{}<>.,;:*'\"`!?#+-_/\\|~^="
+
+
+def normal_mark(text) -> str:
+    """A printed word as the census compares it: upper case, surrounding punctuation and brackets off."""
+    return str(text).strip().upper().strip(MARK_WRAPPING + " ")
+
+
 def _print_hits(boxes, mark: str):
     """Every word box where the text layer prints `mark`: as one word, or as TWO adjacent runs (a letter word beside a
     digit word - stacked or side by side - or, for any other split, two runs on one baseline within one character gap:
     "D3" + "A", "S" + "36"). A split tag is ONE place: runs are matched one-to-one, nearest pair first, so two stacked
     tags are two places and never three."""
-    hits = [w for w in boxes if w[0] == mark]      # EVERY printed word: nothing drops out of the census
+    # EVERY printed word: nothing drops out of the census. A word that is the mark only once normalised ("w1", "(W1)") is a
+    # place like any other that no symbol was read for: asked, never counted by itself.
+    hits = [w for w in boxes if w[0] == mark or normal_mark(w[0]) == mark]
     letters = mark.rstrip("0123456789")
     digits = mark[len(letters):]
     used: set = set()

@@ -9,6 +9,9 @@ says so, and the census guard is exact either way.
   F  a tag split in runs at any point is one printed place
   G  a "no" is re-decided only inside a dispute; "not sure" on a dispute settles nothing; a dispute is answerable
 Synthetic drawings only (the repo is public). Written to FAIL on 56baa741."""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import spot_post
 import random
 import sys
 from datetime import datetime, timezone
@@ -318,7 +321,7 @@ def test_F4_not_sure_on_a_redecided_no_is_unsure_through_the_route_not_swallowed
         cur = RD._stored(db, d["_id"])
         with patch.object(server, "db", db), patch.object(server, "audit_log", RD._noaudit):
             return asyncio.run(server.answer_spot_question(RD.T.PID, d["_id"], first["id"],
-                               server.SpotAnswer(answer=ans, seen=Q.answer_stamp(cur, first["id"])), current_user=RD.B))
+                               spot_post.one(server, db, d["_id"], first["id"], ans, Q.answer_stamp(cur, first["id"])), current_user=RD.B))
     post("no")                                                   # shown both readings: no again (re-decided)
     g = RD._stored(db, d["_id"])
     for s_ in g["spots"]:

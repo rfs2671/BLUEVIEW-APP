@@ -26,6 +26,9 @@ Synthetic fixtures only: the repo is public, no drawing crop is committed.
 """
 from __future__ import annotations
 
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import spot_post
 import asyncio
 import io
 import os
@@ -329,7 +332,8 @@ class TheQuestionsAreOnlyWhatAPersonCanSettle(unittest.TestCase):
         self.assertEqual(order[1][0], "G2", "G2 next")
         self.assertEqual([x[0] for x in order[-3:]], ["D36"] * 3)
         first = [g for g in r["ordered"] if g["group"]["_id"] in r["batch"]]
-        spots = sum(len(g["group"]["spots"]) + 1 for g in first)   # + the "is every tag boxed" of each floor
+        # + the "is every tag boxed" of each floor where the app read a tag (with none read there is nothing to check)
+        spots = sum(len(g["group"]["spots"]) + bool(g["group"]["read_symbols"]) for g in first)
         self.assertEqual(spots, r["batch_spots"])
         self.assertLessEqual(r["batch_spots"], 10 + 6)
         self.assertGreaterEqual(r["batch_spots"], 9)
@@ -517,7 +521,7 @@ class AnswersAreKeptWithWhoGaveThem(unittest.TestCase):
     def test_the_answer_route_stores_who_their_role_and_when(self):
         g = _groups({(3, "F1")})[0]
         db = self._db([g])
-        body = server.SpotAnswer(answer="yes")
+        body = spot_post.one(server, db, g["_id"], g["spots"][0]["id"], "yes")
         with patch.object(server, "db", db), patch.object(server, "audit_log", _noop):
             out = asyncio.run(server.answer_spot_question(PID, g["_id"], g["spots"][0]["id"], body,
                                                           current_user=MARIA))
@@ -536,7 +540,7 @@ class AnswersAreKeptWithWhoGaveThem(unittest.TestCase):
             db = self._db([doc])
             with patch.object(server, "db", db), patch.object(server, "audit_log", _noop):
                 with self.assertRaises(HTTPException) as cm:
-                    asyncio.run(server.answer_spot_question(PID, gid, sid, server.SpotAnswer(answer="yes"),
+                    asyncio.run(server.answer_spot_question(PID, gid, sid, spot_post.one(server, db, gid, sid, "yes"),
                                                             current_user=MARIA))
             self.assertEqual(cm.exception.status_code, 409)
 
@@ -551,8 +555,8 @@ class AnswersAreKeptWithWhoGaveThem(unittest.TestCase):
         self.assertEqual(qs[0]["question"], "Is this an F1 door?")
         self.assertEqual((qs[0]["number"], qs[0]["of"]), (1, len(qs)))
         self.assertIn("finishes", qs[0]["finishes"])
-        self.assertEqual(out["summary"]["open"], sum(len(g["spots"]) + 1 for g in _groups()),
-                         "every spot, and one 'is every tag boxed' per floor")
+        self.assertEqual(out["summary"]["open"], sum(len(g["spots"]) + bool(g["read_symbols"]) for g in _groups()),
+                         "every spot, and one 'is every tag boxed' per floor where a tag was read")
         self.assertIn("quick question", out["summary"]["banner"])
 
     def test_a_not_sure_question_comes_back_later_not_never(self):
@@ -711,9 +715,11 @@ class AFloorIsConfirmedOnlyWhenAPersonSaysEveryTagIsBoxed(unittest.TestCase):
         by_group = {}
         for q in qs:
             by_group.setdefault(q["group_id"], []).append(q)
+        read = {g["_id"] for g in _groups() if g["read_symbols"]}
         for gid, items in by_group.items():
-            self.assertEqual(items[-1]["spot_id"], COMPLETE, "the whole-floor question closes the group")
-            self.assertEqual([q["spot_id"] for q in items].count(COMPLETE), 1)
+            self.assertEqual([q["spot_id"] for q in items].count(COMPLETE), 1 if gid in read else 0)
+            if gid in read:
+                self.assertEqual(items[-1]["spot_id"], COMPLETE, "the whole-floor question closes the group")
         c = last[0]
         self.assertEqual(c["kind"], "complete")
         self.assertEqual(c["question"], f"Is every {c['tag']} on this floor inside a green circle?")
@@ -725,9 +731,9 @@ class AFloorIsConfirmedOnlyWhenAPersonSaysEveryTagIsBoxed(unittest.TestCase):
         db, _ = _evidence(groups=[g])
         with patch.object(server, "db", db), patch.object(server, "audit_log", _noop):
             a = asyncio.run(server.answer_spot_question(PID, g["_id"], g["spots"][0]["id"],
-                                                        server.SpotAnswer(answer="yes"), current_user=MARIA))
+                                                        spot_post.one(server, db, g["_id"], g["spots"][0]["id"], "yes"), current_user=MARIA))
             b = asyncio.run(server.answer_spot_question(PID, g["_id"], COMPLETE,
-                                                        server.SpotAnswer(answer="yes"), current_user=MARIA))
+                                                        spot_post.one(server, db, g["_id"], COMPLETE, "yes"), current_user=MARIA))
         self.assertEqual(a["state"], "open")
         self.assertEqual((b["state"], b["count"]), ("complete", 16))
         self.assertIn("confirmed by a person from the drawing", b["provenance"])

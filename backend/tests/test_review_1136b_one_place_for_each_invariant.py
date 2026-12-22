@@ -8,6 +8,9 @@ survived on the next path, so each invariant now lives in ONE function every pat
   E  list route                                        state, banner and would_finish are computed from ALL refusals
 
 Each test was written to FAIL on 36f20808. Synthetic fixtures only (the repo is public)."""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import spot_post
 import asyncio
 import copy
 import sys
@@ -50,10 +53,10 @@ def test_r1_a_stale_floor_complete_answer_on_the_single_route_never_overwrites_a
     seen_by_b = Q.answer_stamp(g, Q.COMPLETE)                   # B loaded the list while the floor question was open
     with patch.object(server, "db", db), patch.object(server, "audit_log", _noaudit):
         asyncio.run(server.answer_spot_question(T.PID, g["_id"], Q.COMPLETE,
-                                                server.SpotAnswer(answer="no", seen=seen_by_b), current_user=A))
+                                                spot_post.one(server, db, g["_id"], Q.COMPLETE, "no", seen_by_b), current_user=A))
         with pytest.raises(HTTPException) as e:
             asyncio.run(server.answer_spot_question(T.PID, g["_id"], Q.COMPLETE,
-                                                    server.SpotAnswer(answer="yes", seen=seen_by_b), current_user=B))
+                                                    spot_post.one(server, db, g["_id"], Q.COMPLETE, "yes", seen_by_b), current_user=B))
     assert e.value.status_code == 409 and "someone else answered" in e.value.detail
     assert _stored(db, g["_id"])["completeness"]["answer"] == "no"
 
@@ -63,12 +66,12 @@ def test_r1_a_stale_place_answer_on_the_single_route_never_overwrites_a_no_and_a
     db, _ = T._evidence(groups=[g])
     sp = g["spots"][0]["id"]
     with patch.object(server, "db", db), patch.object(server, "audit_log", _noaudit):
-        asyncio.run(server.answer_spot_question(T.PID, g["_id"], sp, server.SpotAnswer(answer="no", seen=""), current_user=A))
+        asyncio.run(server.answer_spot_question(T.PID, g["_id"], sp, spot_post.one(server, db, g["_id"], sp, "no", ""), current_user=A))
         with pytest.raises(HTTPException) as e:
-            asyncio.run(server.answer_spot_question(T.PID, g["_id"], sp, server.SpotAnswer(answer="yes", seen=""), current_user=B))
+            asyncio.run(server.answer_spot_question(T.PID, g["_id"], sp, spot_post.one(server, db, g["_id"], sp, "yes", ""), current_user=B))
         assert e.value.status_code == 409
         now_seen = Q.answer_stamp(_stored(db, g["_id"]), sp)
-        r = asyncio.run(server.answer_spot_question(T.PID, g["_id"], sp, server.SpotAnswer(answer="yes", seen=now_seen), current_user=B))
+        r = asyncio.run(server.answer_spot_question(T.PID, g["_id"], sp, spot_post.one(server, db, g["_id"], sp, "yes", now_seen), current_user=B))
     assert r["answer"] == "yes" and r["seen"]
     assert next(x for x in _stored(db, g["_id"])["spots"] if x["id"] == sp)["answered_by_name"] == "Person B"
 
@@ -96,14 +99,14 @@ def test_r10_neither_answer_route_accepts_an_answer_on_a_replaced_drawing():
     with patch.object(server, "db", db), patch.object(server, "_glyph_pages", pages), patch.object(server, "audit_log", _noaudit):
         for spot in (g["spots"][0]["id"], Q.COMPLETE):
             with pytest.raises(HTTPException) as e:
-                asyncio.run(server.answer_spot_question(T.PID, g["_id"], spot, server.SpotAnswer(answer="yes", seen=""), current_user=T.MARIA))
+                asyncio.run(server.answer_spot_question(T.PID, g["_id"], spot, spot_post.one(server, db, g["_id"], spot, "yes", ""), current_user=T.MARIA))
             assert e.value.status_code == 409 and "replaced" in e.value.detail
         gs = T._groups(only={(2, "D36")})[0]
         db["plan_spot_questions"].docs.append(copy.deepcopy(gs))
         members = [{"group_id": g["_id"], "spot_id": g["spots"][0]["id"], "seen": ""},
                    {"group_id": gs["_id"], "spot_id": gs["spots"][0]["id"], "seen": ""}]
         with pytest.raises(HTTPException) as e:
-            asyncio.run(server.answer_spot_questions_many(T.PID, server.SpotAnswerMany(answer="yes", members=members), current_user=T.MARIA))
+            asyncio.run(server.answer_spot_questions_many(T.PID, spot_post.many(server, db, members, "yes"), current_user=T.MARIA))
         assert e.value.status_code == 409
     assert all(sp.get("answer") is None for sp in _stored(db, g["_id"])["spots"])
 
@@ -274,17 +277,24 @@ def test_r7_the_takeoff_cache_key_changes_when_the_floor_complete_answer_does():
     assert a != b
 
 
-def test_r7_the_cache_key_fields_are_exactly_what_the_count_apply_reads():
+def test_r7_changing_any_field_of_a_question_changes_the_cache_key():
+    """No hand-kept list of fields: the key reads each group whole, so whatever `confirmed_count` or the apply reads
+    today or tomorrow is in it."""
     g = T._answer_all(T._groups(only={(3, "F1")})[0], ["yes"])
-    full = Q.apply_to_records([], [g], {})
-    slim = {k: v for k, v in g.items() if k in Q.COUNT_FIELDS}
-    db, page_ids = T._evidence(groups=[g])
-    recs = [dict(r) for r in db.plan_records.docs]
-    pages = {(g["file_hash"], g["page_number"]): {"page_id": T.OIDS[3]}}
-    assert Q.confirmed_count(slim) == Q.confirmed_count(g) and Q.provenance(slim) == Q.provenance(g)
-    assert Q.located_records(slim) and len(Q.located_records(slim)) == len(Q.located_records(g))
-    assert full == ([], [])
-    assert recs is not None and pages
+    db, _ = T._evidence(groups=[g])
+    stored = db["plan_spot_questions"].docs
+    with patch.object(server, "db", db), patch.object(server, "_spot_blockers", T._no_blockers):
+        before = asyncio.run(server._takeoff_summary_fingerprint(T.PID))
+        fields = sorted((set(stored[0]) | {"outlines_reconciled", "a_field_added_later"}) - {"_id", "project_id"})
+        assert {"outlines_reconciled", "read_symbols", "spots", "printed_n"} <= set(fields)
+        whole = copy.deepcopy(stored[0])
+        for f in fields:
+            stored[0].clear()
+            stored[0].update(copy.deepcopy(whole), **{f: "changed"})
+            assert asyncio.run(server._takeoff_summary_fingerprint(T.PID)) != before, f
+    # and one such field does change the count: a floor with nothing found is a confirmed 0 only where the sheet reconciles
+    none = dict(whole, read_symbols=[], spots=[dict(s, answer="no") for s in whole["spots"]])
+    assert (Q.confirmed_count(dict(none, outlines_reconciled=True)), Q.confirmed_count(dict(none, outlines_reconciled=False))) == (0, None)
 
 
 # ── r2 / r8: state, banner and would_finish from ALL refusals ────────────────────────────────────────────────────────

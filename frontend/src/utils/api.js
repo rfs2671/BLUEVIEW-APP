@@ -2176,10 +2176,10 @@ export const planToolsAPI = {
     return response.data;
   },
   // ASK ONCE: one answer for places that look the same. members: [{ group_id, spot_id }]. Each place keeps its own stored answer.
-  spotAnswerMany: async (projectId, members, answer) => {
+  spotAnswerMany: async (projectId, members, verdict, shown) => {
     const response = await apiClient.post(
       `/api/projects/${projectId}/spot-questions/answer-many`,
-      { answer, members: members.map((m) => ({ group_id: m.group_id, spot_id: m.spot_id, seen: m.seen || '' })) });
+      { shown, members: members.map((m) => ({ group_id: m.group_id, spot_id: m.spot_id, seen: m.seen || '', verdict })) });
     return response.data;
   },
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings'
@@ -2235,9 +2235,9 @@ export const planToolsAPI = {
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.
   // seen: the version of the question this screen showed (the list's `seen`); the server refuses (409) if somebody else
   // answered it since.
-  spotAnswer: async (projectId, groupId, spotId, answer, seen) => {
+  spotAnswer: async (projectId, groupId, spotId, verdict, shown, seen) => {
     const response = await apiClient.post(
-      `/api/projects/${projectId}/spot-questions/${groupId}/${spotId}/answer`, { answer, seen: seen || '' });
+      `/api/projects/${projectId}/spot-questions/${groupId}/${spotId}/answer`, { verdict, shown, seen: seen || '' });
     return response.data;
   },
 };

@@ -314,10 +314,11 @@ export default function PlanQuestionsScreen() {
 
   const answer = useCallback(async (value, sameAs) => {
     if (!q || saving) return;
-    if (isGroupQuestion(q) && ((value === 'no' && !q.all_or_none) || (value === 'not_sure' && q.not_sure_opens_singles))) {
+    // what this button SAYS, as the server wrote it for this question (wall and deck questions carry none)
+    const verdict = q.verdicts ? q.verdicts[value] : undefined;
+    if (isGroupQuestion(q) && verdict === 'open_one_by_one') {
       // "No, let me look one by one": nothing is saved; the places are asked one at a time instead
-      // (a TABLE question - q.all_or_none - is the exception: its No is "these are table rows", saved for every entry; its "Not sure"
-      // opens the entries one at a time, so it never re-forms as the same question for ever)
+      // (a TABLE question's No is "these are table rows", saved for every entry; a set-aside question's Yes is "none is a tag")
       setNoteFor('');
       setData((d) => ({ ...d, questions: expandGroup(d.questions, index) }));
       return;
@@ -330,7 +331,7 @@ export default function PlanQuestionsScreen() {
       if (isGroupQuestion(q)) {
         // ASK ONCE: one answer, stored on every place of the group with who and when. The list is read again so the
         // floors that now match (their places all answered) become one question too.
-        await planToolsAPI.spotAnswerMany(projectId, q.members, value);
+        await planToolsAPI.spotAnswerMany(projectId, q.members, verdict, q.shown);
         setSaved({ text: `Saved for all ${q.members.length}: ${WORD[value] || ''}.`, n: Date.now() });
         startedFor.current = '';
         await load();
@@ -339,7 +340,7 @@ export default function PlanQuestionsScreen() {
       }
       const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
-          : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value, q.seen);
+          : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, verdict, q.shown, q.seen);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
       const picked = choice;
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness), res && res.seen);

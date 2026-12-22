@@ -78,7 +78,7 @@ def test_a_place_directly_followed_by_a_family_word_and_tag_is_set_aside_as_a_le
     n, refused, g = verdict(bare_d3(ws))
     assert refused and n == 0 and reasons(g) == ["legend"]
     _n, _r, g2 = verdict(missed_d3(ws))           # the same words after a place drawn in the schedule's own shape
-    assert reasons(g2) == [], "a place in the schedule's own shape was set aside"
+    assert reasons(g2) == ["legend"], "a legend entry drawn like a tag belongs to the one legend question"  # ruled 2026-12-22
 
 
 def test_a_word_between_the_place_and_tag_breaks_the_legend_row():

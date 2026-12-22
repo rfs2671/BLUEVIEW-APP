@@ -65,7 +65,9 @@ def _post(db, members, role="admin"):
         with patch.object(server, "db", db), patch.object(server, "audit_log", noop):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://t") as c:
                 return await c.post(f"/api/projects/{PROJ}/spot-questions/answer-many",
-                                    json={"answer": "yes", "members": members},
+                                    json={"shown": Q.shown_hash(*(Q.posted_kind({d["_id"]: d for d in db[Q.COLLECTION].docs}, members, many=True)
+                                                        or ("same:plain", []))),
+                                          "members": [dict(m, verdict="tag") for m in members]},
                                     headers={"Authorization": f"Bearer {tok}"})
     return asyncio.run(go())
 
