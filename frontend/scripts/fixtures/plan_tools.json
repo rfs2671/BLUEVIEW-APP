@@ -251,11 +251,12 @@
         "sheet": "S-202.00",
         "floor": "floors 5 and 6",
         "proposal": true,
+        "one_figure": true,
         "rev": 0,
         "pictures": [{"part": "slab", "n": 0, "k": 0, "sheet": "S-202.00", "structural": true, "label": "8\" slab"}, {"part": "slab", "n": 0, "k": 1, "sheet": "S-203.00", "structural": true, "label": "8\" slab"}, {"part": "slab", "n": 0, "k": 2, "sheet": "A-501.00", "structural": false, "label": "8\" slab"}],
         "question": "Floors 5 and 6: 8\" slab, read from S-202.00 and S-203.00. Correct?",
         "where": "Then the full-height walls are 9'-8\" (floor to floor 10'-4\"). Nothing is counted until you confirm it.",
-        "help": "Look at the yellow box. Yes if it says that thickness. If it says another thickness, tap that one. No if you cannot tell.",
+        "help": "Look at the yellow box. Yes if it says that thickness. No if it says another one. Not sure leaves it open; nothing is counted until you answer.",
         "types": "",
         "layers": "",
         "options": [
@@ -271,7 +272,8 @@
           }
         ],
         "buttons": {
-          "not_sure": "No, that is not right"
+          "no": "No, that is not right",
+          "not_sure": "Not sure"
         },
         "answer": null,
         "picked_option": null,
