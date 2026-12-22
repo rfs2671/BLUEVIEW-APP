@@ -88439,12 +88439,14 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     pid = str(project_id)
     now = datetime.now(timezone.utc)
     groups = await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)
-    items = psq.refusal_items(await _spot_health_docs(pid))
+    health_now = await _spot_health_docs(pid)
+    items = psq.refusal_items(health_now)
+    finished = psq.reading_finished(health_now)
     live_all = [g for g in groups if g.get("status") != psq.VOID]
     # A GROUP WHOSE REFUSAL IS GONE IS NOT ASKED. When a later reading of the drawings counts the tag itself the pass no
     # longer refuses it, and the answers given for the old refusal are kept on record and applied to nothing (the app's
     # own count stands). Said plainly on the screen, never silently overridden.
-    superseded = [g for g in live_all if g.get("status") == psq.READY and items and not psq.refusal_current(g, items)]
+    superseded = [g for g in live_all if g.get("status") == psq.READY and (items or finished) and not psq.refusal_current(g, items)]
     gone = {g["_id"] for g in superseded}
     live = [g for g in live_all if g["_id"] not in gone]
     blockers = await _spot_blockers(pid) if (live and pid not in _SPOT_RUNNING) else {}

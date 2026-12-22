@@ -595,6 +595,15 @@ def refusal_current(group: Dict[str, Any], items: Sequence[Dict[str, Any]]) -> b
                and str(i.get("track") or "filed") == str(group.get("track") or "filed") for i in items)
 
 
+def reading_finished(health: Iterable[Dict[str, Any]]) -> bool:
+    """True when the set-health reading is a FINISHED one: some record exists and none says the reading failed or was
+    never made. A finished reading with no refusal items means the app reads every tag itself; an unavailable or
+    not-yet-assessed reading says nothing about any tag, so nothing may be retired on it."""
+    from lib import plan_set_health as H
+    kinds = {h.get("kind") for h in health or []}
+    return bool(kinds) and not (kinds & {H.SET_HEALTH_UNAVAILABLE, H.SET_HEALTH_NOT_ASSESSED})
+
+
 def refusal_changed(group: Dict[str, Any], items: Sequence[Dict[str, Any]]) -> bool:
     """The pass still refuses the tag but in other words (other numbers): the group's places are out of date."""
     mine = [i for i in items if str(i.get("sheet")) == str(group.get("sheet_number"))
@@ -1249,7 +1258,10 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
                          f"If any looks different, answer No and you will be shown them one at a time."),
                 "callout": "", "hidden": covered,
                 "buttons": {"yes": "Yes, all of them", "no": "No, let me look one by one", "not_sure": "Not sure"},
-                "answer": None, "members": [{"group_id": m["_id"], "spot_id": sp["id"], "floor": f, "sheet": m.get("sheet_number"),
+                # "Not sure" on the group is stored on every place; read back, the group is NOT SURE (as a single place is),
+                # so the screen goes on to the other questions and only comes back to it last
+                "answer": NOT_SURE if all(sp.get("answer") == NOT_SURE for _m, sp in members) else None,
+                "members": [{"group_id": m["_id"], "spot_id": sp["id"], "floor": f, "sheet": m.get("sheet_number"),
                                              "label": _place_label(f, i, floors)}
                                             for i, ((m, sp), f) in enumerate(zip(members, floors))],
                 "singles": singles,
