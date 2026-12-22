@@ -293,7 +293,8 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
         rules = _h_rules(page.drawings)
         for s in dedup:
             b = s["box"]
-            s["table"] = in_table_row((s["text"], b[0], b[1], b[2], b[3], "ltr"), rules)
+            # a tag turned a quarter (taller than wide) is not a table's entry: those are read left to right
+            s["table"] = (b[3] - b[1]) <= 1.3 * (b[2] - b[0]) and in_table_row((s["text"], b[0], b[1], b[2], b[3], "ltr"), rules)
     except Exception:                               # no rules read: nothing marked
         pass
     for g in grid_bubbles(dedup):
@@ -616,6 +617,17 @@ def shape_votes(symbols: Sequence[Dict[str, Any]], marks: Sequence[str]) -> Dict
 PAIR_PT = 14.0
 
 
+def turned(direction) -> bool:
+    """A word or tag read bottom-to-top / top-to-bottom (a tag turned a quarter)."""
+    return direction in ("btt", "ttb")
+
+
+def row_test(w, rules, in_table_row) -> bool:
+    """The table-row test (a long rule tight above AND below) for a printed word. A table's entry is read left to
+    right: a tag turned a quarter between two long wall lines is NOT a row (Baily A-105: S36 43 confirmed, 44 printed)."""
+    return bool(in_table_row and rules and not turned(w[5]) and in_table_row((w[0], w[1], w[2], w[3], w[4], "ltr"), rules))
+
+
 def _print_hits(boxes, mark: str):
     """Every word box where the text layer prints `mark`: as one word, or a letter word beside a digit word. A split
     tag is ONE place: letter and digit words are matched one-to-one, nearest pair first, so two stacked tags are two
@@ -625,7 +637,7 @@ def _print_hits(boxes, mark: str):
     hits = [w for w in boxes if w[0] == mark]
     if letters and digits:
         for a, b in _split_pairs(boxes, letters, digits):
-            hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
+            hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, a[5] if a[5] == b[5] else "ltr"))
     return hits
 
 
@@ -665,7 +677,7 @@ def printed_places(page, marks: Sequence[str], *, tables: bool = False) -> Dict[
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
         for w in _print_hits(boxes, mark):
-            if not tables and in_table_row and rules and in_table_row((w[0], w[1], w[2], w[3], w[4], "ltr"), rules):
+            if not tables and row_test(w, rules, in_table_row):
                 continue
             out.setdefault(mark, []).append(((w[1] + w[3]) / 2, (w[2] + w[4]) / 2))
     return out
@@ -689,14 +701,16 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
     except Exception:
         rules, in_table_row = [], None
 
-    def at_symbol(x, y, mark):
-        # a symbol that reads as THIS mark (any shape, table or grid): a closed
-        # outline round some other text does not account for the printed label
+    def at_symbol(x, y, mark, in_row):
+        # a symbol that reads as THIS mark (any shape, grid or a table's): a closed outline round some other text does
+        # not account for the printed label. A symbol flagged as a table row accounts for the place only when the
+        # word itself IS in a table row by the real detector: otherwise it is a tag misflagged, and not accounted.
         return any(sym["text"] == mark and sym["box"][0] - 3 <= x <= sym["box"][2] + 3
-                   and sym["box"][1] - 3 <= y <= sym["box"][3] + 3 for sym in symbols)
+                   and sym["box"][1] - 3 <= y <= sym["box"][3] + 3 and (not sym.get("table") or sym.get("grid") or in_row)
+                   for sym in symbols)
 
     def in_table(w):
-        return bool(in_table_row and rules and in_table_row((w[0], w[1], w[2], w[3], w[4], "ltr"), rules))
+        return row_test(w, rules, in_table_row)
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
         letters = mark.rstrip("0123456789")
@@ -704,15 +718,16 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
         hits = [w for w in boxes if w[0] == mark]
         if letters and digits:
             for a, b in _split_pairs(boxes, letters, digits):
-                hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
+                hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, a[5] if a[5] == b[5] else "ltr"))
         for w in hits:
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
-            if not at_symbol(x, y, mark) and not in_table(w):
+            if not in_table(w) and not at_symbol(x, y, mark, False):
                 out.setdefault(mark, []).append((x, y))
     return out
 
 
-def table_like_plan_hits(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str]) -> Dict[str, int]:
+def table_like_plan_hits(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
+                          exclude: Sequence[Tuple[float, float]] = ()) -> Dict[str, int]:
     """mark -> how many times the text layer prints the mark where the TABLE TEST (in_table_row: a long rule tight
     above and below) fired but the place is not a table row: a tag over floor tile or a hatch, whose evenly
     spaced lines look like a table's rules (Baily A-102: an S36 tag under the BATHROOM label, 2 on each
@@ -758,10 +773,12 @@ def table_like_plan_hits(page, symbols: Sequence[Dict[str, Any]], marks: Sequenc
         hits = [w for w in boxes if w[0] == mark]
         if letters and digits:
             for a, b in _split_pairs(boxes, letters, digits):
-                hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, "ltr"))
+                hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, a[5] if a[5] == b[5] else "ltr"))
         n = 0
         for w in hits:
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
+            if any(abs(x - ex) < 6.0 and abs(y - ey) < 6.0 for ex, ey in exclude):
+                continue                # a place already counted as unseated is not counted twice
             at_table_symbol = any(sym["text"] == mark and sym.get("table") and not sym.get("grid")
                                   and sym["box"][0] - 3 <= x <= sym["box"][2] + 3
                                   and sym["box"][1] - 3 <= y <= sym["box"][3] + 3 for sym in symbols)
