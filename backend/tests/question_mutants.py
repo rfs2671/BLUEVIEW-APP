@@ -178,13 +178,25 @@ def mut_a_piece_of_a_word_looks_like_a_tag():
     pts._whole_word = lambda *a, **k: True
 
 
+def mut_the_outline_side_is_always_proven():
+    """the floor question is dropped whether or not every outline of the schedule's shape holds a mark"""
+    _op.outlines_reconciled = lambda *a, **k: True
+
+
+def mut_a_reconciled_floor_is_still_asked():
+    """"is every tag circled?" is asked even when both sides of the sheet reconcile"""
+    real = Q.needs_completeness
+    Q.needs_completeness = lambda group, *a, **k: real(dict(group, outlines_reconciled=False), *a, **k)
+
+
 MUTANTS = [mut_stale_write, mut_no_loses, mut_unparseable_is_gone, mut_old_reader_trusted, mut_wrong_shape_counted,
            mut_unmatched_sticks, mut_stale_flag_survives, mut_earlier_no_asked_fresh,
            mut_redecided_ungated, mut_not_sure_drops_dispute, mut_dispute_flag_ignored, mut_dispute_never_flagged,
            mut_no_clash_asked_never, mut_automatic_exclusion_on_a_plan_sheet, mut_layered_census_off,
            mut_a_set_aside_place_is_excused_silently, mut_the_schedules_own_shape_is_set_aside_too,
            mut_an_excused_floor_is_never_asked_whole, mut_every_look_is_one_question,
-           mut_split_any_concatenation, mut_table_keyed_on_x_alone, mut_a_piece_of_a_word_looks_like_a_tag]
+           mut_split_any_concatenation, mut_table_keyed_on_x_alone, mut_a_piece_of_a_word_looks_like_a_tag,
+           mut_the_outline_side_is_always_proven, mut_a_reconciled_floor_is_still_asked]
 BY_NAME = {m.__name__: m for m in MUTANTS}
 
 
