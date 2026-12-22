@@ -70,6 +70,12 @@ ROUND_TOL_PT = 0.4
 ROUND_TOL_SHARE = 0.02
 ROUND_CHORD = 0.96
 #: the points of the circle a round member is stored and clashed as
+#: texture pieces this far apart (inches; points when the sheet prints no scale) are one patch of concrete texture
+SPECKLE_LINK_IN = 8.0
+SPECKLE_LINK_PT = 9.0
+#: a region of concrete: bigger than a column both ways AND textured in at least this share of its REGION_CELL_IN cells
+REGION_CELL_IN = 24.0
+REGION_SHARE = 0.5
 ROUND_POINTS = 32
 STRAIGHT_PT = 0.15
 #: edges are square to each other within this many degrees
@@ -560,6 +566,68 @@ def _unread_outlines(ink: dict, ppi: Optional[float], read: Sequence[dict], skip
         out.append({"what": "closed outline", "why": f"textured, drawn with {how}: not read",
                     "at": [round((box[0] + box[2]) / 2, 1), round((box[1] + box[3]) / 2, 1)], **_box_size(box, ppi)})
     return out
+
+
+def _region_of_concrete(poly_box, speckle: np.ndarray, ppi: float) -> bool:
+    """A big box textured all over (a slab area), as against a frame or a cloud drawn round other things."""
+    x0, y0, x1, y1 = poly_box
+    cell = REGION_CELL_IN * ppi
+    nx, ny = max(int((x1 - x0) // cell), 1), max(int((y1 - y0) // cell), 1)
+    s = speckle[(speckle[:, 0] >= x0) & (speckle[:, 0] <= x1) & (speckle[:, 1] >= y0) & (speckle[:, 1] <= y1)]
+    hit = {(min(int((x - x0) / (x1 - x0) * nx), nx - 1), min(int((y - y0) / (y1 - y0) * ny), ny - 1)) for x, y in s}
+    return len(hit) >= REGION_SHARE * nx * ny
+
+
+def _texture_left(ink: dict, ppi: Optional[float], right_edge: float, els: Sequence[dict], skipped: Sequence[dict]) -> List[dict]:
+    """Every patch of concrete texture in the drawing (left of the title strip) that no member and no recorded shape
+    accounts for: a column drawn as open strokes has texture and no closed outline."""
+    from scipy.spatial import cKDTree
+    S = ink["speckle"]
+    S = S[S[:, 0] < right_edge]
+    if len(S) < SPECKLE_MIN:
+        return []
+    covered = np.zeros(len(S), dtype=bool)
+    boxes = []
+    for e in els:
+        b = _bbox_of(e["polygon"])
+        if abs(area(e["polygon"]) - (b[2] - b[0]) * (b[3] - b[1])) <= 0.05 * area(e["polygon"]):
+            boxes.append(b)                        # square to the page: its box, with the line's width
+        else:
+            covered |= inside(e["polygon"], S)     # turned or stepped: its outline, never the big box round it
+    for k in skipped:
+        b = k.get("box")
+        if not b:
+            continue
+        # a recorded shape accounts for its texture when it is column or wall shaped, or textured all over; a big frame
+        # or cloud does not (it would hide every column inside it)
+        if ppi is None or min(b[2] - b[0], b[3] - b[1]) / ppi <= COLUMN_MAX_IN or _region_of_concrete(b, S, ppi):
+            boxes.append(tuple(b))
+    for b in boxes:
+        covered |= (S[:, 0] >= b[0] - 2.0) & (S[:, 0] <= b[2] + 2.0) & (S[:, 1] >= b[1] - 2.0) & (S[:, 1] <= b[3] + 2.0)
+    free = S[~covered]
+    if len(free) < SPECKLE_MIN:
+        return []
+    parent = list(range(len(free)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i, j in cKDTree(free).query_pairs(SPECKLE_LINK_IN * ppi if ppi else SPECKLE_LINK_PT):
+        parent[find(i)] = find(j)
+    groups = defaultdict(list)
+    for i in range(len(free)):
+        groups[find(i)].append(i)
+    out = []
+    for g in groups.values():
+        if len(g) < SPECKLE_MIN:
+            continue
+        P = free[g]
+        box = (P[:, 0].min(), P[:, 1].min(), P[:, 0].max(), P[:, 1].max())
+        out.append({"what": "concrete texture", "why": "concrete texture with no closed outline",
+                    "at": [round(float(box[0] + box[2]) / 2, 1), round(float(box[1] + box[3]) / 2, 1)], **_box_size(box, ppi)})
+    return sorted(out, key=lambda k: (k["at"][1], k["at"][0]))
 
 
 def _centroid(poly) -> Tuple[float, float]:
@@ -1084,7 +1152,10 @@ def read_below(page, ink: Optional[dict] = None, solid: Sequence[dict] = ()) -> 
             continue
         cov, worst = _perimeter_cover(poly, ink["segs"])
         if cov < OUTLINE_COVER_MIN or worst < OUTLINE_SIDE_MIN:
-            continue                                   # hatched but not outlined on every side: not a member
+            # hatched but not outlined on every side: not a member, but recorded
+            skipped.append({"what": "hatched area", "why": "not outlined on every side: not read",
+                            "at": [round(float(cx), 1), round(float(cy), 1)], **_box_size(_poly_box(poly), ppi)})
+            continue
         if L <= COLUMN_MAX_IN and L / T <= COLUMN_ASPECT_MAX:
             kind = "column"
         elif L / T >= WALL_ASPECT_MIN and T <= WALL_THICK_MAX_IN:
@@ -1168,6 +1239,9 @@ def read_concrete(page) -> Dict[str, Any]:
     els = mem["elements"] + opn["elements"] + dsh["elements"] + blw["elements"]
     skipped = mem["skipped"] + opn["skipped"] + dsh["skipped"] + blw["skipped"]
     skipped += _unread_outlines(ink, mem.get("ppi"), els, skipped)
+    from lib import plan_sheet as PS
+    skipped += _texture_left(ink, mem.get("ppi"), PS.pc.title_block_edge(PS.display_segments(page), page.width, page.height),
+                             els, skipped)
     return {"elements": els, "unassigned_tags": [],
             "skipped": skipped,
             "evidence": {"reader": "concrete", "ppi": mem.get("ppi"), "outlines": len(ink["outlines"])}}
