@@ -89,7 +89,7 @@ def test_4_a_no_becomes_the_ordinary_ask_showing_what_the_app_read():
     plan = dh.plan_asks("P", qs, ans)
     assert not [a for a in plan["asks"] if a.get("proposal") and "FLOOR_2" in a["floor_keys"]]
     g = next(a for a in plan["asks"] if "FLOOR_2" in a["floor_keys"])
-    assert not g.get("proposal") and "8\" slab" in g["app_read"] and "S-202.00" in g["app_read"]
+    assert not g.get("proposal") and g["app_read"] == '8" slab (S-202.00 and S-203.00)'
     pq = dh.person_question(g, ans, 1, 1)
     assert "The app read" in pq["where"] and "not used" in pq["where"]
     # then a person's pick settles it, and it stays a pick
@@ -186,3 +186,24 @@ def test_10_a_no_over_the_route_turns_the_floors_into_the_ordinary_ask():
     after = R.run(h.again("admin", "GET", "deck-height-questions")).json()["questions"]
     assert not [x for x in after if x["proposal"] and x["id"] == q["id"]]
     assert any("The app read" in x["where"] for x in after)
+
+
+def test_11_the_yes_button_answers_the_question_asked():
+    """The title asks about the SLAB, so the buttons name the slab: "Yes, 8" slab". The consequence is one plain line under the title,
+    and nothing about wall types or a repeated "what the app read"."""
+    qs = built()
+    two = next(a for a in dh.plan_asks("P", qs, {})["asks"] if a.get("proposal") and len(a["floor_keys"]) == 2)
+    pq = dh.person_question(two, {}, 1, 1)
+    assert pq["options"][0]["label"] == 'Yes, 8" slab'
+    assert all(o["label"].endswith('" slab') for o in pq["options"])
+    assert pq["where"] == 'Then the full-height walls are 9\'-8" (floor to floor 10\'-4"). Nothing is counted until you confirm it.'
+    assert pq["types"] == "" and pq["layers"] == "" and all(o["detail"] == "" for o in pq["options"])
+    assert "What the app read" not in str(pq)
+
+
+def test_12_the_first_picture_of_a_proposal_is_a_sheet_it_was_read_from():
+    rows = ROWS + [rec('8" THICK ON SITE-POURED CONCRETE SLAB', "A-501.00", "DETAILS", rt="text", page="a501")]
+    qs = built(rows)
+    two = next(a for a in dh.plan_asks("P", qs, {})["asks"] if a.get("proposal") and len(a["floor_keys"]) == 2)
+    o = two["options"][0]
+    assert o["sheets"][:2] == ["S-202.00", "S-203.00"] and [str(f["sheet"]) for f in o["facts"]] == o["sheets"]

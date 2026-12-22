@@ -208,7 +208,7 @@ export default function PlanQuestionsScreen() {
     let p = crops.current.get(k);
     if (!p) {
       p = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id)
-        : isDeckQuestion(q) ? planToolsAPI.deckCrop(projectId, q.id, 'wall', 0)
+        : isDeckQuestion(q) ? (q.proposal ? planToolsAPI.deckCrop(projectId, q.id, 'slab', 0, 0) : planToolsAPI.deckCrop(projectId, q.id, 'wall', 0))
           : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
       crops.current.set(k, p);
       p.catch(() => crops.current.delete(k));
@@ -438,6 +438,7 @@ export default function PlanQuestionsScreen() {
   const here = image.key === `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
   const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
   const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
+    : deck && q.proposal ? `The structural plan${q.sheet ? ` ${q.sheet}` : ''}. The yellow box is the printed slab thickness.`
     : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.'
       : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
   const bigName = isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger';
@@ -446,7 +447,7 @@ export default function PlanQuestionsScreen() {
   // The picture's height on a phone: what is left of the middle part under the question's words, never less than 28% of the
   // screen. A deck question has its choices under the picture, so it takes a third of the screen and the page scrolls.
   const avail = vp > 0 ? vp - askH - 2 * 8 - 6 : win.height * 0.4;
-  const phoneH = deck ? Math.round(win.height * 0.36) : Math.round(Math.max(win.height * 0.28, avail));
+  const phoneH = deck ? Math.round(win.height * (q.proposal ? 0.43 : 0.36)) : Math.round(Math.max(win.height * 0.28, avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
   const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
@@ -511,7 +512,29 @@ export default function PlanQuestionsScreen() {
     </View>);
 
   // ── the deck-height choices (a height is picked, not yes or no) ───────────
-  const deckBlock = deck ? (
+  // A PROPOSAL (the app read the slab; a person confirms it): Yes and No together, the same size, right under the picture,
+  // then the other thicknesses, then a picture button for every sheet the note was read from.
+  const proposalBlock = deck && q.proposal ? (
+    <View style={styles.buttons}>
+      {q.options.filter((o) => o.proposed).map((o) => (
+        <PlanButton key={o.id} big variant="primary" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />))}
+      <PlanButton big variant="tonal" title={q.buttons.not_sure} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} />
+      {q.options.filter((o) => !o.proposed).map((o) => (
+        <PlanButton key={o.id} big variant="tonal" title={`It is ${o.label}`} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />))}
+      {q.options.filter((o) => o.proposed).map((o) => (o.sheets || []).map((sh, k) => (
+        <View key={`${o.id}:${k}`}>
+          <PlanButton variant="plain" title={`See it on sheet ${sh}`} disabled={saving} onPress={() => showSlab(q.options.indexOf(o), o.id, k)} />
+          {slab.option === `${o.id}:${k}` ? (
+            <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
+              <ZoomPicture uri={slab.uri} state={slab.state} width={slab.width || 0} height={slab.height || 0}
+                           startZoom={1} bigName="Make the picture bigger"
+                           label={`The drawing ${sh}. ${slab.boxed === false ? 'Look for the slab thickness note.' : 'The yellow box is the printed thickness.'}`} />
+            </GlassCard>) : null}
+        </View>)))}
+      {q.provenance ? <Text style={[styles.small, sub]}>Answered: {q.provenance}.</Text> : null}
+    </View>) : null;
+
+  const deckBlock = deck && !q.proposal ? (
     <View style={styles.buttons}>
       {q.types ? <Text style={[styles.small, sub]}>Walls this is about: {q.types}.{q.layers ? ` Board: ${q.layers}.` : ''}</Text> : null}
       {sameAs ? (
@@ -519,7 +542,7 @@ export default function PlanQuestionsScreen() {
                     onPress={() => answer(sameAs.option_id, sameAs.floor)} />) : null}
       {q.options.map((o, oi) => (
         <View key={o.id} style={styles.optionBox}>
-          <PlanButton big variant={q.picked_option === o.id ? 'primary' : 'primary'} title={q.proposal && o.proposed ? `Yes, ${o.label}` : o.label} busy={saving}
+          <PlanButton big variant={q.picked_option === o.id ? 'primary' : 'primary'} title={o.label} busy={saving}
                       onPress={() => answer(o.id)} />
           <Text style={[styles.small, sub]}>{o.detail}</Text>
           {(o.sheets && o.sheets.length ? o.sheets : ['']).map((sh, k) => (
@@ -616,7 +639,7 @@ export default function PlanQuestionsScreen() {
                 <View>
                   {words}
                   <View style={styles.picGap}>{picture}</View>
-                  {deckBlock}
+                  {deckBlock}{proposalBlock}
                   {helpOpen || deck ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
                   {extras}
                   {settledBlock}
@@ -629,7 +652,7 @@ export default function PlanQuestionsScreen() {
               <View style={styles.pairRow}>
                 <AnswerButton small text="Go back one question" disabled={saving || !prevThere} onPress={goBack} grow={1.5}
                               icon={(c) => <ArrowLeft size={18} color={c} strokeWidth={2.4} />} />
-                <AnswerButton small text={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} busy={saving && savingKey === 'not_sure'} />
+                {q.proposal ? null : <AnswerButton small text={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} busy={saving && savingKey === 'not_sure'} />}
               </View>)}
           </View>
         </SafeAreaView>
@@ -657,7 +680,7 @@ export default function PlanQuestionsScreen() {
     <View>
       {words}
       <Text style={[styles.body2, sub]}>{q.help}</Text>
-      {yesNo ? <View style={styles.buttons}>{answerRow}</View> : deckBlock}
+      {yesNo ? <View style={styles.buttons}>{answerRow}</View> : <View>{deckBlock}{proposalBlock}</View>}
       {answeredNote && !wall ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {wall && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {saved ? <Text style={[styles.body2, { color: colors.status.success }]}>{saved.text}</Text> : null}

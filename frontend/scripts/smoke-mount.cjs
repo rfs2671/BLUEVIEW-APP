@@ -206,6 +206,7 @@ function selfSignedCert() {
 // counter below is what caught the dead OPTIONS branch. The run fails if it
 // never saw a preflight.
 const seen = { preflights: 0, refused: [] };
+const REAL_DECK = process.env.SMOKE_REAL_DECK ? JSON.parse(fs.readFileSync(process.env.SMOKE_REAL_DECK, 'utf8')) : null;
 
 // What the API answers depends on which route is mounting (the gate tablet
 // sees a different /auth/me; a filed route needs the filed by-project read).
@@ -849,6 +850,28 @@ function apiHandler(req, res) {
     body = { id: 'w1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 18, 2026', reason: '' };
   }
   else if (/\/wall-questions(\?|$)/.test(url)) body = PLAN_TOOLS.wall_questions;
+  // LOCAL LOOK ONLY (SMOKE_REAL_DECK=<json outside the repo>): the questions, crops and answers captured from the real routes on a real
+  // project, so the screenshots show the real printed notes. Never committed: they are a customer's drawings.
+  else if (REAL_DECK && /\/deck-height-questions\/([^/?]+)\/crop/.test(url)) {
+    const id = url.match(/\/deck-height-questions\/([^/?]+)\/crop/)[1];
+    const q = new URL(url, 'http://x').searchParams;
+    body = REAL_DECK.crops[`${id}|${q.get('part')}|${q.get('n')}|${q.get('k')}`] || { image: SPOT_PNG, width: 900 };
+  }
+  else if (REAL_DECK && /\/deck-height-questions\/([^/?]+)\/answer/.test(url)) {
+    const id = url.match(/\/deck-height-questions\/([^/?]+)\/answer/)[1];
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      let b = {}; try { b = JSON.parse(raw); } catch (e) { /* not json */ }
+      (seen.deckPosts = seen.deckPosts || []).push({ id, ...b });
+      const two = REAL_DECK.before.questions.find((q) => q.proposal && /2 and 3/.test(q.floor));
+      if (b.choice === 'not_sure' && two && id === two.id) seen.deckNo = true;
+      res.writeHead(200, cors);
+      res.end(JSON.stringify({ id, rev: (b.rev || 0) + 1, answer: b.choice === 'not_sure' ? 'not_sure' : 'yes', picked: null, provenance: '' }));
+    });
+    return;
+  }
+  else if (REAL_DECK && /\/deck-height-questions(\?|$)/.test(url)) body = seen.deckNo ? REAL_DECK.after : REAL_DECK.before;
   else if (/\/deck-height-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
   else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
   else if (/\/deck-height-questions(\?|$)/.test(url)) body = PLAN_TOOLS.deck_height;
@@ -932,7 +955,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       window.__mvStale = !!stale;   // CONTROL RUN ONLY: the viewer skips its camera refresh, as it did before the names were measured
     }, [JWT, JSON.stringify(USER), theme, process.env.SMOKE_STALE_CAMERA === '1']);
 
-    for (const route of ROUTES) {
+    for (const route of (process.env.SMOKE_ONLY_ROUTE ? [process.env.SMOKE_ONLY_ROUTE] : ROUTES)) {
       if (ONLY_ROUTE && !route.includes(ONLY_ROUTE)) continue;
       const page = await ctx.newPage();
       const me = siteRoute(route) ? SITE_USER : USER;
@@ -944,6 +967,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       // an empty editable day and the filed view is never executed.
       current.filed = (route.match(/[?&]filed=([a-z_]+)/) || [])[1] || null;
       current.me = me;
+      seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
       const errors = [];
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
@@ -975,7 +999,49 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
                                     fullPage: true });
           }
         }
-        if (route === '/projects/p1/plan-questions') {
+        if (REAL_DECK && route === '/projects/p1/plan-questions') {
+          // the real Baily confirm questions: Yes and No together under the picture, then "after No"
+          const grab = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: false }); };
+          const until = async (re) => {
+            for (let i = 0; i < 12; i += 1) {
+              const now = await page.evaluate(() => document.body.innerText || '');
+              if (re.test(now)) return true;
+              await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+              await page.waitForTimeout(600);
+            }
+            return false;
+          };
+          if (!(await until(/Floors 2 and 3: 8" slab, read from S-202.00 and S-203.00. Correct\?/))) errors.push('real: the floors 2 and 3 confirm question never showed');
+          await page.waitForTimeout(1500);
+          const geo = await page.evaluate(() => {
+            const b = (re) => { const e = [...document.querySelectorAll('[role="button"]')].find((x) => re.test(x.getAttribute('aria-label') || x.textContent || '')); return e && e.getBoundingClientRect(); };
+            const img = [...document.querySelectorAll('img')].find((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40);
+            const ir = img && img.getBoundingClientRect(); const y = b(/^Yes, 8" slab/); const n = b(/^No, that is not right/);
+            return { vh: window.innerHeight, vw: window.innerWidth, pic: ir && { t: ir.top, b: ir.bottom, w: ir.width }, yes: y && { t: y.top, b: y.bottom, w: y.width, h: y.height }, no: n && { t: n.top, b: n.bottom, w: n.width, h: n.height },
+                     body: document.body.innerText || '' };
+          });
+          if (!geo.yes || !geo.no) errors.push(`real: Yes/No buttons not found ${JSON.stringify(geo.yes)} ${JSON.stringify(geo.no)}`);
+          else {
+            if (Math.abs(geo.yes.w - geo.no.w) > 1 || Math.abs(geo.yes.h - geo.no.h) > 1) errors.push('real: Yes and No are not the same size');
+            if (!(geo.no.t >= geo.yes.b - 1 && geo.no.t - geo.yes.b < 40)) errors.push('real: No is not directly below Yes');
+            if (geo.pic && !(geo.yes.t >= geo.pic.b - 1 && geo.yes.t - geo.pic.b < 60)) errors.push('real: Yes is not directly under the picture');
+          }
+          for (const w of ['Then the full-height walls are 9\'-8" (floor to floor 10\'-4").', 'Nothing is counted until you confirm it.']) if (!geo.body.includes(w)) errors.push(`real: did not show ${w}`);
+          for (const w of ['Walls this is about', 'What the app read', 'layer(s)']) if (geo.body.includes(w)) errors.push(`real: should not show ${w}`);
+          await grab('real-confirm-floors-2-3');
+          await page.getByText('See it on sheet S-203.00', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(1500);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `real-confirm-floors-2-3-sheet-S-203-${theme}.png`), fullPage: true });
+          await page.getByText('No, that is not right', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(1500);
+          await grab('real-after-no-first-screen');
+          if (!(await until(/The app read 8" slab \(S-202.00 and S-203.00\)/))) errors.push('real: after a No the ask did not show what the app read');
+          await page.waitForTimeout(1500);
+          await grab('real-after-no-ask');
+          if (!(await until(/The 7th floor: 10" slab, read from S-205.00. Correct\?/))) errors.push('real: the 7th floor confirm question never showed');
+          await page.waitForTimeout(1500);
+          await grab('real-confirm-7th-floor');
+        } else if (route === '/projects/p1/plan-questions') {
           await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a D36 door?'), null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
           for (const w of ['Question 1 of 6', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
@@ -1016,8 +1082,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.waitForTimeout(500);
           }
           const pt = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Floors 5 and 6: 8" slab, read from S-202.00 and S-203.00. Correct?', "Yes, 9'-8\"", 'No, that is not right', 'See it on sheet S-202.00',
-            'See it on sheet S-203.00', 'Nothing is counted until you confirm it']) {
+          for (const w of ['Floors 5 and 6: 8" slab, read from S-202.00 and S-203.00. Correct?', "Yes, 8\" slab", 'No, that is not right', 'See it on sheet S-202.00',
+            'See it on sheet S-203.00', "Then the full-height walls are 9'-8\" (floor to floor 10'-4\").", 'Nothing is counted until you confirm it']) {
             if (!pt.includes(w)) errors.push(`confirm question did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(pt)) errors.push(`confirm question shows jargon: ${(pt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
@@ -1027,7 +1093,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.waitForTimeout(700);
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-confirm-picture-${theme}.png`), fullPage: true });
           }
-          await page.getByText("Yes, 9'-8\"", { exact: true }).first().click().catch(() => null);
+          await page.getByText('Yes, 8" slab', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(600);
           // the wall questions come last (biggest first): "Not sure" through what is left to reach them
           for (let i = 0; i < 6; i += 1) {

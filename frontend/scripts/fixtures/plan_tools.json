@@ -253,16 +253,16 @@
         "proposal": true,
         "rev": 0,
         "question": "Floors 5 and 6: 8\" slab, read from S-202.00 and S-203.00. Correct?",
-        "where": "The structural plan prints 8\" for the slab above floors 5 and 6 (10'-4\" floor to floor), which makes the full-height walls 9'-8\". Nothing is counted until you confirm it.",
-        "help": "Tap the first height if the sheet says so. Tap another height if it is another thickness. Tap No if it is not right.",
-        "types": "P1A (2hr fire rated drywall assembly)",
-        "layers": "2 layer(s) on side 1 + 2 on side 2",
+        "where": "Then the full-height walls are 9'-8\" (floor to floor 10'-4\"). Nothing is counted until you confirm it.",
+        "help": "Look at the yellow box. Yes if it says that thickness. If it says another thickness, tap that one. No if you cannot tell.",
+        "types": "",
+        "layers": "",
         "options": [
           {
             "id": "o1",
-            "label": "9'-8\"",
+            "label": "Yes, 8\" slab",
             "proposed": true,
-            "detail": "What the app read: 9'-8\" (10'-4\" floor to floor, 8\" slab per S-202.00 and S-203.00)",
+            "detail": "",
             "sheets": [
               "S-202.00",
               "S-203.00"

@@ -1774,6 +1774,20 @@ def _union_unread(members: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return sorted(out.values(), key=lambda u: (_sheet_key(u["sheet"]), u["page_id"]))
 
 
+def _app_read(members: Sequence[Dict[str, Any]]) -> Optional[str]:
+    """What the app read for floors whose proposal a person turned down, said once per thickness: '8" slab (S-202.00 and S-203.00)'."""
+    by: Dict[str, List[str]] = {}
+    for m in members:
+        for txt, sheets in m.get("app_read_parts") or []:
+            have = by.setdefault(txt, [])
+            have.extend(x for x in sheets if x not in have)
+    if not by:
+        return None
+    def names(l):
+        return l[0] if len(l) == 1 else ", ".join(l[:-1]) + " and " + l[-1]
+    return "; ".join(f"{t} ({names(sorted(v, key=_sheet_key))})" for t, v in by.items())
+
+
 def group_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     first = members[0]
     keys = [floor_key(m) for m in members]
@@ -1785,7 +1799,7 @@ def group_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[s
             "section_sheet": first.get("section_sheet"), "options": _merge_options(members), "types": first["types"],
             "member_ids": [m["id"] for m in members],
             "unread_structural": _union_unread(members), "f2f_picture": any(m.get("f2f_picture") for m in members),
-            "app_read": "; ".join(dict.fromkeys(str(m["app_read"]) for m in members if m.get("app_read"))) or None}
+            "app_read": _app_read(members)}
 
 
 def confirm_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
@@ -1802,6 +1816,12 @@ def confirm_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict
     for i, o in enumerate(opts, 1):
         o["id"] = f"o{i}"
     sheets = list(dict.fromkeys(x for m in members for x in m["settled"]["sheets"]))
+    # the pictures of the proposed height: the sheets the app READ it from come first (the first one is the picture shown under the
+    # question); the architect's detail that prints the same thickness follows. One button k always opens facts[k].
+    for o in opts:
+        if o["role"] == "proposal":
+            o["facts"] = sorted(o["facts"], key=lambda f: (0 if str(f["sheet"]) in sheets else 1, _sheet_key(str(f["sheet"])), str(f.get("page_id")), str(f.get("needle"))))
+            o["sheets"] = [str(f["sheet"]) for f in o["facts"]]
     return dict(g, id=gid, options=opts, proposal=True, proposal_in=float(st["inches"]), proposal_slab_in=float(st["slab_in"]),
                 proposal_sheets=sheets, member_ids=[m["id"] for m in members])
 
@@ -1843,7 +1863,7 @@ def plan_asks(project_id: Any, questions: Sequence[Dict[str, Any]], answers: Dic
             proposals.append(q)
         elif r["state"] == "ask":
             if r.get("rejected") is not None and q.get("settled"):
-                q = dict(q, app_read=f"{_trim(Fraction(q['settled']['slab_in']).limit_denominator(16))}\" slab ({', '.join(q['settled']['sheets'])})")
+                q = dict(q, app_read_parts=[(f"{_trim(Fraction(q['settled']['slab_in']).limit_denominator(16))}\" slab", list(q['settled']['sheets']))])
             need.append(q)
         else:
             answered.append((q, r))
@@ -1948,10 +1968,10 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         names = srcs[0] if len(srcs) == 1 else ", ".join(srcs[:-1]) + " and " + srcs[-1] if srcs else "the structural plans"
         o0 = next((o for o in q["options"] if o.get("role") == "proposal"), q["options"][0])
         question = f"{q['floor'][:1].upper() + q['floor'][1:]}: {sl}\" slab, read from {names}. Correct?"
-        where = (f"The structural plan prints {sl}\" for the slab above {q['floor']} ({q['floor_to_floor']} floor to floor), which makes the "
-                 f"full-height walls {o0['text']}. Nothing is counted until you confirm it.")
+        where = (f"Then the full-height walls are {o0['text']} (floor to floor {q['floor_to_floor']}). "
+                 f"Nothing is counted until you confirm it.")
         finishes = "Until you answer, no wall square feet are shown for " + q["floor"] + "."
-        help_ = "Tap the first height if the sheet says so. Tap another height if it is another thickness. Tap No if it is not right."
+        help_ = "Look at the yellow box. Yes if it says that thickness. If it says another thickness, tap that one. No if you cannot tell."
     elif q.get("conflict"):
         pk = q["pick"]
         question = f"The structural plan and your earlier pick do not agree on {_the(q['floor'])}. Which height do you want?"
@@ -2018,10 +2038,11 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         "kind": "deck_height", "group_id": "deck", "spot_id": q["id"], "id": q["id"],
         "tag": "", "sheet": ", ".join(sheets), "floor": q["floor"],
         "question": question, "where": where, "help": help_,
-        "types": type_names(t),
-        "layers": (" / ".join(sorted({f"{x['layers_side1']} layer(s) on side 1 + {x.get('layers_side2') or 0} on side 2"
+        "types": "" if q.get("proposal") else type_names(t),
+        "layers": ("" if q.get("proposal") else " / ".join(sorted({f"{x['layers_side1']} layer(s) on side 1 + {x.get('layers_side2') or 0} on side 2"
                                       for x in t if x.get("layers_side1")})) if layers else ""),
-        "options": [{"id": o["id"], "label": o["text"], "detail": detail(o),
+        "options": [{"id": o["id"], "label": ((("Yes, " if o.get("role") == "proposal" else "") + f"{_trim(Fraction(o['slab_in']).limit_denominator(16))}\" slab") if q.get("proposal") else o["text"]),
+                     "detail": ("" if q.get("proposal") else detail(o)),
                      "sheets": o["sheets"], "proposed": o.get("role") == "proposal"} for o in q["options"]],
         "confirm": confirm,
         "unread": [{"sheet": u["sheet"], "label": f"See the {'structural plan' if u.get('structural', True) else 'sheet'} {u['sheet']}"} for u in unread],
