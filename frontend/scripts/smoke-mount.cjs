@@ -1059,6 +1059,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.getByText(/^Also on these sheets:/).first().scrollIntoViewIfNeeded().catch(() => null);
             await grab('real-first-also');
           }
+          // the roof question (one height only): it opens on the slab note too
+          if (await until(/print one slab for the roof level/)) {
+            await page.waitForTimeout(1500);
+            await grab('real-roof');
+          }
           if (!(await until(/Floors 2 and 3: 8" slab, read from S-202.00 and S-203.00. Correct\?/))) errors.push('real: the floors 2 and 3 confirm question never showed');
           await page.waitForTimeout(1500);
           const geo = await page.evaluate(() => {
