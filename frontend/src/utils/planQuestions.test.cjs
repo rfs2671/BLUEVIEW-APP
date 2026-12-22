@@ -175,7 +175,7 @@ ok(/sideSeq\.current \+= 1/.test(side) && !/[^e]seq\.current/.test(side), 'the p
 ok((block.match(/q\.one_figure \? \(\s*<View style=\{styles\.buttons\}/g) || []).length === 1 && block.indexOf('title={q.buttons.no}') > 0
   && block.indexOf('title={q.buttons.no}') < block.indexOf("answer('unsure')") && /title=\{q\.buttons\.no\}[^\n]*answer\('not_sure'\)/.test(block),
   'a one-figure question has Yes, then No, then Not sure, and Not sure turns nothing down');
-ok(/phone && slabQ \? null : notesBlock/.test(screen) && block.indexOf('phone ? notesBlock : null') > block.indexOf("answer('unsure')"),
-  'on a phone the notes of a slab question sit under its answers');
+ok(/phone && deck \? null : notesBlock/.test(screen) && block.indexOf('phone ? notesBlock : null') > block.indexOf("answer('unsure')"),
+  'on a phone the notes of a slab question (a conflict too) sit under its answers');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

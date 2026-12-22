@@ -472,7 +472,7 @@ export default function PlanQuestionsScreen() {
   // screen. A deck question has its choices under the picture, so it takes a third of the screen and the page scrolls.
   const avail = vp > 0 ? vp - askH - 2 * 8 - 6 : win.height * 0.4;
   const slabQ = deck && (q.one_figure || q.slab_ask);
-  const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + (slabQ ? 0.07 : (q.notes_line || q.general_line || q.also_line ? 0.07 : 0) + (q.notes_line && q.general_line ? 0.06 : 0));
+  const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + 0.07;
   const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines)) : Math.round(Math.max(win.height * 0.28, avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
@@ -576,7 +576,7 @@ export default function PlanQuestionsScreen() {
         </View>
       ) : <Text style={[styles.where, sub]}>{q.where}</Text>}
       {q.changed ? <Text style={[phone ? styles.wherePhone : styles.where, text]}>{q.changed}</Text> : null}
-      {phone && slabQ ? null : notesBlock}
+      {phone && deck ? null : notesBlock}
       {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
       {phone && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {phone && myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
@@ -655,7 +655,6 @@ export default function PlanQuestionsScreen() {
 
   const deckBlock = deck && !slabQ ? (
     <View style={styles.buttons}>
-      {q.types ? <Text style={[styles.small, sub]}>Walls this is about: {q.types}.{q.layers ? ` Board: ${q.layers}.` : ''}</Text> : null}
       {sameAs ? (
         <PlanButton big variant="primary" title={sameAs.label} busy={saving}
                     onPress={() => answer(sameAs.option_id, sameAs.floor)} />) : null}
@@ -690,6 +689,8 @@ export default function PlanQuestionsScreen() {
         </View>
       ))}
       {phone ? null : <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />}
+      {phone ? notesBlock : null}
+      {q.types ? <Text style={[styles.small, sub]}>Walls this is about: {q.types}.{q.layers ? ` Board: ${q.layers}.` : ''}</Text> : null}
       {q.provenance ? <Text style={[styles.small, sub]}>Answered: {q.provenance}.</Text> : null}
     </View>) : null;
 
