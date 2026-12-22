@@ -324,10 +324,10 @@ export default function PlanQuestionsScreen() {
       }
       const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
-          : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
+          : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value, q.seen);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
       const picked = choice;
-      let next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
+      let next = withAnswer(questions, index, value, !!(res && res.reset_completeness), res && res.seen);
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
       setSaved({ text: isDeckQuestion(q) ? 'Saved.' : `Saved: ${WORD[value] || ''}.`, n: Date.now() });

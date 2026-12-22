@@ -107,6 +107,10 @@ ROLE_NAMES = {"admin": "Admin", "owner": "Owner", "pm": "Project Manager",
               "sm": "Site Manager"}
 
 _TYPICAL_FLOORS = re.compile(r"titled for floors ([0-9, and]+?):")
+#: bumped when the READER (what a group's places and symbols are built from) changes: every stored group made by an
+#: older reader is rebuilt on the next prepare (answers carried over), so a group is never kept on an old rule
+READER_VERSION = 3
+
 _NUMBERS = re.compile(r"\((\d+) tag symbol\(s\) read, (\d+) printed outside tables")
 
 
@@ -179,7 +183,7 @@ def uncounted_places(words: Sequence[Sequence[Any]], mark: str, read_boxes: Sequ
     words = [tuple(w) if len(w) > 5 else tuple(w) + ("ltr",) for w in words]
     out: List[Tuple[float, float]] = []
     for w in pts._print_hits(words, mark):
-        if rules and in_table_row is not None and pts.row_test(w, rules, in_table_row):
+        if pts.table_place(w, rules or [], in_table_row, words):
             continue
         x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
         if any(b[0] - 3 <= x <= b[2] + 3 and b[1] - 3 <= y <= b[3] + 3 for b in read_boxes):
@@ -278,6 +282,10 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
               "answer": None, "extra": True, "look": _look(float(x), float(y))} for x, y in live.get("other") or []]
     covers = [(float(c[0]), float(c[1]), str(c[2])) for c in live.get("covers") or []]
     n_unseated = len(spots)
+    # symbols of the tag in ANOTHER shape than the schedule draws it in (a floor-finish F1 in a rectangle on a plan whose
+    # F1 DOOR tag is a hexagon): the pass accounts for them in its numbers ("read") and counts NONE of them, so they are
+    # never part of the count a person confirms
+    accounted_n = len(live.get("accounted") or [])
     spots = spots + [e for e in extra if all(e["id"] != t["id"] for t in spots)]
     for sp in spots:
         for cx, cy, cover in covers:
@@ -292,7 +300,7 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
         "file_name": page.get("file_name"), "page_number": page.get("page_number"),
         "page_hash": ph, "tag": tag, "family": family, "noun": noun(family),
         "refusal_detail": str(item.get("detail") or ""),
-        "symbols_read_n": read_n, "printed_n": printed,
+        "symbols_read_n": read_n, "printed_n": printed, "accounted_n": accounted_n, "reader_version": READER_VERSION,
         "read_symbols": reads, "spots": spots, "completeness": None, "status": READY,
         "typical_levels": [str(x) for x in typical or []],
         "created_at": now, "updated_at": now}
@@ -301,16 +309,16 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
         doc["status"] = UNMATCHED
         doc["unmatched_reason"] = ("the symbols read for it are drawn in more than one shape; "
                                    "which counts is the pass's rule, not a person's")
-    elif len(reads) + len(spots) > printed:
+    elif len(reads) + accounted_n + len(spots) > printed:
         # THE QUESTION FLOW NEVER ASKS ABOUT MORE PLACES THAN THE PASS PRINTED: read + asked is at most printed
         doc["status"] = UNMATCHED
         doc["unmatched_reason"] = (
             f"a new read of the page found {len(reads)} symbol(s) and {len(spots)} place(s) to ask about, more than "
             f"the {printed} the pass printed; nothing is asked until the two agree")
-    elif len(reads) != read_n or n_unseated != printed - read_n or not spots:
+    elif len(reads) + accounted_n != read_n or n_unseated != printed - read_n or not spots:
         doc["status"] = UNMATCHED
         doc["unmatched_reason"] = (
-            f"a new read of the page found {len(reads)} symbol(s) and {n_unseated} unseated "
+            f"a new read of the page found {len(reads) + accounted_n} symbol(s) and {n_unseated} unseated "
             f"place(s); the pass refused on {read_n} read of {printed} printed")
     if doc["status"] == READY and any(sp.get("unaskable") for sp in spots):
         n = len([sp for sp in spots if sp.get("unaskable")])
@@ -380,9 +388,48 @@ def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, 
     for s in out["spots"]:
         if s["id"] == spot:
             s.update(answer=answer, **who)
+            if isinstance(out.get("completeness"), dict) and out["completeness"].get("answer") in (YES, NO):
+                out["earlier_completeness"] = out["completeness"]       # kept on record: a spot's change reopens the floor
             out["completeness"] = None
             out["updated_at"] = now
             return out
+    return None
+
+
+# -- ONE WRITE RULE FOR EVERY ANSWER: what the client saw is what the write replaces ---------------------------------
+
+def _iso(d: Any) -> str:
+    return d.isoformat() if isinstance(d, (datetime, date)) else str(d or "")
+
+
+def answer_stamp(group: Dict[str, Any], spot: str) -> str:
+    """What is stored for one question right now, as one short string: "" when it has no answer, else
+    "answer|who|when". The list carries it (`seen`) and a write sends it back: the write replaces only what the person
+    saw (see write_conflict)."""
+    if spot == COMPLETE:
+        a = group.get("completeness") if isinstance(group.get("completeness"), dict) else None
+    else:
+        a = next((x for x in group.get("spots") or [] if x.get("id") == spot), None)
+    if not a or a.get("answer") not in ANSWERS:
+        return ""
+    return f"{a['answer']}|{a.get('answered_by') or ''}|{_iso(a.get('answered_at'))}"
+
+
+def write_conflict(group: Optional[Dict[str, Any]], spot: str, seen: Any,
+                   current_page_hash: Optional[str] = None) -> Optional[str]:
+    """None when the answer may be written; else why not, in words a person can read. THE ONE CHECK every writer goes
+    through (the single-answer route, the group answer, any other): the group is asked (READY), its drawing is the
+    current one, and what is stored for the question is what the person's screen showed - nobody else answered it since
+    the list was loaded."""
+    if not group or group.get("status") != READY or not current_reader(group):
+        return "that question is no longer open"
+    own = group.get("page_hash") or page_hash(group.get("file_hash"), group.get("page_number"))
+    if current_page_hash is not None and current_page_hash != own:
+        return "the drawing was replaced; that question is no longer open"
+    if spot != COMPLETE and not any(x.get("id") == spot for x in group.get("spots") or []):
+        return "that question is no longer open"
+    if answer_stamp(group, spot) != str(seen or ""):
+        return "someone else answered this since you loaded it"
     return None
 
 
@@ -669,6 +716,11 @@ def refresh_group(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
     still a place, kept as given. A place that is no longer asked (the app reads it now) keeps its answer on record in
     `earlier_spots`. The last question is asked again: the counts it was about have moved."""
     done = {sp["id"]: sp for sp in old.get("spots") or []}
+    # an answer given earlier to a place that was dropped and has come back is carried forward too: an earlier "no" is
+    # never asked fresh and then silently outvoted
+    for sp in old.get("earlier_spots") or []:
+        if sp.get("answer") is not None:
+            done.setdefault(sp["id"], sp)
     spots = []
     for sp in new.get("spots") or []:
         prev = done.pop(sp["id"], None)
@@ -681,7 +733,7 @@ def refresh_group(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
     # the two disagree. Nothing is counted and nothing is claimed as confirmed; the disagreement is shown and the floor
     # is left to be counted on the drawing.
     clash = []
-    for sp in list(old.get("earlier_spots") or []) + list(done.values()):
+    for sp in list(done.values()):
         if sp.get("answer") == NO:
             for r in out.get("read_symbols") or []:
                 b_ = r.get("box") or [r["x"] - 1, r["y"] - 1, r["x"] + 1, r["y"] + 1]
@@ -696,12 +748,72 @@ def refresh_group(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
             f"{out['tag']} on the {floor_name(out.get('sheet_title'), out.get('sheet_number'))}: a person said no to "
             f"{len(clash)} place{'s' if len(clash) != 1 else ''} that the app now reads as a tag. The two disagree, so "
             f"nothing is counted from either until it is settled on the drawing")
-    left = list(old.get("earlier_spots") or []) + [sp for sp in done.values() if sp.get("answer") is not None]
+    left = [sp for sp in done.values() if sp.get("answer") is not None]
     if left or old.get("completeness"):
         out["earlier_spots"] = left
         if old.get("completeness"):
             out["earlier_completeness"] = old["completeness"]
     return out
+
+
+def current_reader(group: Dict[str, Any]) -> bool:
+    """A group made by the reader in force. One made by an older reader (its places or numbers may follow a rule since
+    corrected) is neither asked, answered nor counted until the next prepare rebuilds it - its answers are kept."""
+    return group.get("reader_version") == READER_VERSION
+
+
+def rebuild_reason(group: Optional[Dict[str, Any]], item: Dict[str, Any]) -> Optional[str]:
+    """ONE DECISION, EVERY PREPARE: why a group is built again from a new read of its page (None: leave it). Answers are
+    carried over by refresh_group, so rebuilding is never a loss. A group is rebuilt when it does not exist or was never
+    finished (pending), the pass's refusal changed, it was made by an older reader (reader_version), or it could not be
+    asked (unmatched: the reason may be stale, a read may have failed once). Only a group that is asked and current is left."""
+    if group is None or group.get("status") in (PENDING, VOID):
+        return "new"
+    if group.get("reader_version") != READER_VERSION:
+        return "older reader"
+    if refusal_changed(group, [item]):
+        return "refusal changed"
+    if group.get("status") == UNMATCHED:
+        return "was unmatched"
+    return None
+
+
+def no_clashes(group: Dict[str, Any], rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """THE PLACES A PERSON SAID NO TO THAT THE APP'S OWN ROWS COUNT: `rows` are the pass's glyph rows of this tag on this
+    page (the app's reading, not a person's). A person's "no" always wins over the app's reading, so when the two
+    disagree about a place nothing is counted for the floor and the disagreement is shown (apply_to_records)."""
+    nos = [sp for sp in list(group.get("spots") or []) + list(group.get("earlier_spots") or []) if sp.get("answer") == NO]
+    out = []
+    for sp in nos:
+        for r in rows:
+            if r.get("record_type") not in (None, "glyph"):
+                continue
+            px = r.get("payload") if isinstance(r.get("payload"), dict) else r
+            if px.get("count_basis") == PERSON_BASIS:
+                continue
+            pts_ = [px.get("label_at"), px.get("symbol_at")]
+            box = px.get("symbol_bbox") or px.get("label_box")
+            hit = any(p_ and abs(float(p_[0]) - sp["x"]) < 6 and abs(float(p_[1]) - sp["y"]) < 6 for p_ in pts_)
+            if not hit and box:
+                hit = box[0] - 3 <= sp["x"] <= box[2] + 3 and box[1] - 3 <= sp["y"] <= box[3] + 3
+            if hit:
+                out.append({"x": sp["x"], "y": sp["y"], "by": sp.get("answered_by_name"), "at": str(sp.get("answered_at") or "")})
+                break
+    return out
+
+
+def no_conflict_sentence(group: Dict[str, Any], clashes: Sequence[Dict[str, Any]]) -> str:
+    n = len(clashes)
+    return (f"{group['tag']} on the {floor_name(group.get('sheet_title'), group.get('sheet_number'))}: a person said no to "
+            f"{n} place{'s' if n != 1 else ''} that the app now reads as a tag. The two disagree, so nothing is "
+            f"counted for this floor until it is settled on the drawing")
+
+
+#: EVERY field of a group that decides what the takeoff counts (apply_to_records, confirmed_count, located_records,
+#: provenance read nothing else). The takeoff's cache key hashes exactly these, so the two cannot drift apart.
+COUNT_FIELDS = ("_id", "status", "track", "sheet_number", "sheet_title", "tag", "file_hash", "page_number", "page_hash",
+                "refusal_detail", "read_symbols", "spots", "earlier_spots", "completeness", "typical_levels",
+                "printed_n", "unaskable_n", "person_no_overruled")
 
 
 def unread_places(groups: Sequence[Dict[str, Any]]) -> int:
@@ -991,7 +1103,53 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
     recs = list(records)
     applied: List[Dict[str, Any]] = []
     next_ordinal: Dict[str, int] = {}
+    # A PERSON'S "NO" ALWAYS WINS (the only place it is enforced on the takeoff): where the app's own rows count a place a
+    # person said no to - whether the refusal changed, went away, or never moved - the floor's rows are withdrawn and the
+    # disagreement is shown as the floor's refusal. Never counted, never "confirmed by a person".
+    from lib import plan_search as _S
+    blocked: set = set()
     for g in groups:
+        if g.get("status") not in (READY, UNASKABLE, UNMATCHED) or not any(
+                sp.get("answer") == NO for sp in list(g.get("spots") or []) + list(g.get("earlier_spots") or [])):
+            continue
+        page = pages.get((g.get("file_hash"), int(g.get("page_number") or 0)))
+        if page is None or page_hash(g.get("file_hash"), g.get("page_number")) != g.get("page_hash"):
+            continue
+        mine = [x for x in recs if x.get("record_type") == "glyph" and x.get("label") == g["tag"]
+                and str(x.get("page_id")) == str(page.get("page_id"))
+                and (x.get("payload") or {}).get("count_basis") != PERSON_BASIS]
+        clashes = no_clashes(g, [dict(x, payload=x.get("payload") or {}) for x in mine])
+        if not clashes:
+            continue
+        blocked.add(g["_id"])
+        gone = {id(x) for x in mine}
+        sentence = no_conflict_sentence(g, clashes)
+        out_recs = []
+        for x in recs:
+            if id(x) in gone:
+                continue
+            if x.get("record_type") == "set_health" and x.get("kind") == KIND and str(x.get("sheet")) == g["sheet_number"] \
+                    and str(x.get("subject")) == g["tag"] and str(x.get("track") or "filed") == g["track"]:
+                continue
+            out_recs.append(x)
+        fam_rows = [x for x in mine]
+        family = next((((x.get("payload") or {}).get("family")) for x in fam_rows), None)
+        for i, x in enumerate(out_recs):
+            px = x.get("payload") if isinstance(x.get("payload"), dict) else {}
+            if (x.get("record_type") == "glyph" and str(x.get("page_id")) == str(page.get("page_id")) and family
+                    and px.get("family") == family and px.get("mech_count") is not None):
+                out_recs[i] = dict(x, payload=dict(px, mech_count=max(0, int(px["mech_count"]) - len(mine))))
+            if x.get("record_type") == _S.GLYPH_CENSUS and x.get("kind") == "family" and x.get("scope") == _S.OPENING \
+                    and family and x.get("family") == family and str(x.get("track") or "filed") == g["track"]:
+                out_recs[i] = dict(x, count=max(0, int(x.get("count") or 0) - len(mine)))
+        out_recs.append({"record_type": "set_health", "kind": KIND, "sheet": g["sheet_number"], "subject": g["tag"],
+                         "track": g["track"], "family": family or g.get("family"), "person_no_overruled": clashes,
+                         "detail": f"{g['tag']} on {g['sheet_number']} ({g['track']} set): not counted - {sentence}"})
+        recs = out_recs
+        applied.append({"group": g["_id"], "sheet": g["sheet_number"], "tag": g["tag"], "count": 0, "conflict": clashes})
+    for g in groups:
+        if g["_id"] in blocked:
+            continue
         if g.get("status") == UNASKABLE:
             page = pages.get((g.get("file_hash"), int(g.get("page_number") or 0)))
             if page is None or page_hash(g.get("file_hash"), g.get("page_number")) != g.get("page_hash"):
@@ -1004,7 +1162,7 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
                         and str(x.get("detail") or "") == g["refusal_detail"]):
                     recs[i] = dict(x, detail=f"{x['detail']}. {sentence}")
             continue
-        if g.get("status") != READY or confirmed_count(g) is None or not confirmed_count(g):
+        if g.get("status") != READY or not current_reader(g) or confirmed_count(g) is None or not confirmed_count(g):
             continue
         page = pages.get((g.get("file_hash"), int(g.get("page_number") or 0)))
         if page is None or page_hash(g.get("file_hash"), g.get("page_number")) != g.get("page_hash"):
@@ -1277,7 +1435,7 @@ def _single_spot(g: Dict[str, Any], s: Dict[str, Any], info: Dict[str, Any]) -> 
         "question": words["question"], "where": words["where"], "help": words["help"],
         "callout": words.get("callout") or "", "hidden": bool(s.get("hidden_by")),
         "buttons": {"yes": words["yes"], "no": words["no"], "not_sure": words["not_sure"]},
-        "answer": s.get("answer"),
+        "answer": s.get("answer"), "seen": answer_stamp(g, s["id"]),
         "finishes": f"Answering these finishes {what}.",
         "building_blocked_by": info.get("building_blocked_by") or []}
 
@@ -1292,7 +1450,7 @@ def _single_complete(g: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
         "sheet": g.get("sheet_number"), "floor": floor_name(g.get("sheet_title"), g.get("sheet_number")),
         "question": cw["question"], "where": cw["where"], "help": cw["help"],
         "buttons": {"yes": cw["yes"], "no": cw["no"], "not_sure": cw["not_sure"]},
-        "answer": (g.get("completeness") or {}).get("answer"),
+        "answer": (g.get("completeness") or {}).get("answer"), "seen": answer_stamp(g, COMPLETE),
         "finishes": f"This last look is what lets {what} count: a count is only as good as its list of places.",
         "building_blocked_by": info.get("building_blocked_by") or []}
 
@@ -1349,7 +1507,8 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
                 # "Not sure" on the group is stored on every place; read back, the group is NOT SURE (as a single place is),
                 # so the screen goes on to the other questions and only comes back to it last
                 "answer": NOT_SURE if all(sp.get("answer") == NOT_SURE for _m, sp in members) else None,
-                "members": [{"group_id": m["_id"], "spot_id": sp["id"], "floor": f, "sheet": m.get("sheet_number"),
+                "members": [{"group_id": m["_id"], "spot_id": sp["id"], "seen": answer_stamp(m, sp["id"]),
+                             "floor": f, "sheet": m.get("sheet_number"),
                                              "label": _place_label(f, i, floors)}
                                             for i, ((m, sp), f) in enumerate(zip(members, floors))],
                 "singles": singles,
@@ -1374,7 +1533,8 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
                          f"Make a picture bigger and look. If you can find a {tag} with no circle round it on any floor, answer \"No\"."),
                 "buttons": {"yes": cw["yes"], "no": "No, let me look one floor at a time", "not_sure": cw["not_sure"]},
                 "answer": None,
-                "members": [{"group_id": m["_id"], "spot_id": COMPLETE, "floor": f, "sheet": m.get("sheet_number")}
+                "members": [{"group_id": m["_id"], "spot_id": COMPLETE, "seen": answer_stamp(m, COMPLETE),
+                             "floor": f, "sheet": m.get("sheet_number")}
                             for m, f in zip(mem, floors)],
                 "singles": [_single_complete(m, info_of[m["_id"]]) for m in mem],
                 "finishes": "One look settles these floors' lists of places.",

@@ -2179,7 +2179,7 @@ export const planToolsAPI = {
   spotAnswerMany: async (projectId, members, answer) => {
     const response = await apiClient.post(
       `/api/projects/${projectId}/spot-questions/answer-many`,
-      { answer, members: members.map((m) => ({ group_id: m.group_id, spot_id: m.spot_id })) });
+      { answer, members: members.map((m) => ({ group_id: m.group_id, spot_id: m.spot_id, seen: m.seen || '' })) });
     return response.data;
   },
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings'
@@ -2233,9 +2233,11 @@ export const planToolsAPI = {
     return response.data;
   },
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.
-  spotAnswer: async (projectId, groupId, spotId, answer) => {
+  // seen: the version of the question this screen showed (the list's `seen`); the server refuses (409) if somebody else
+  // answered it since.
+  spotAnswer: async (projectId, groupId, spotId, answer, seen) => {
     const response = await apiClient.post(
-      `/api/projects/${projectId}/spot-questions/${groupId}/${spotId}/answer`, { answer });
+      `/api/projects/${projectId}/spot-questions/${groupId}/${spotId}/answer`, { answer, seen: seen || '' });
     return response.data;
   },
 };

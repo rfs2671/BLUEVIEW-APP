@@ -59,13 +59,14 @@ export function bannerWords(data) {
 
 /** The list after one answer: that question holds the answer, and when the server says a spot's new answer
  * took the floor's "is every tag boxed?" back, that last question is open again. */
-export function withAnswer(questions, index, value, resetCompleteness) {
+export function withAnswer(questions, index, value, resetCompleteness, seen) {
   const qs = Array.isArray(questions) ? questions : [];
   const q = qs[index];
   if (!q) return qs;
   return qs.map((x, i) => {
-    if (i === index) return { ...x, answer: value };
-    if (resetCompleteness && x.group_id === q.group_id && x.kind === 'complete') return { ...x, answer: null };
+    // `seen` is the version of this question the server saved (the next answer to it is checked against it)
+    if (i === index) return seen === undefined ? { ...x, answer: value } : { ...x, answer: value, seen };
+    if (resetCompleteness && x.group_id === q.group_id && x.kind === 'complete') return { ...x, answer: null, seen: '' };
     return x;
   });
 }
@@ -261,6 +262,10 @@ export const SAVE_NOTE = 'Your answer is saved with your name and today\'s date.
 
 export function failWords(error) {
   const status = error && error.response && error.response.status;
+  const detail = error && error.response && error.response.data && String(error.response.data.detail || '');
+  if (status === 409 && /someone else answered/i.test(detail)) {
+    return 'Someone else answered this since you loaded it. The list was reloaded: look at it again and answer.';
+  }
   if (status === 409) return 'This question is no longer open. The drawings may have changed. Going back to the list.';
   if (status === 403) return 'Only a company admin or a project manager can answer these questions.';
   return 'The answer was not saved. Check the internet and tap the button again.';
