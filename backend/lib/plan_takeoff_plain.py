@@ -33,6 +33,8 @@ TRADE_NAME = OrderedDict([
     ("Plumbing", "Plumbing"),
     ("Plumbing stacks", "Plumbing pipes (stacks)"),
     ("Structure", "Structure"),
+    ("Concrete", "Concrete"),
+    ("Sheetrock", "Sheetrock"),
 ])
 
 UNIT_NAME = {"ea": "each", "sq ft": "SF", "SF": "SF", "LF": "LF", "ids": "each", "Floor locations": "each"}
@@ -58,6 +60,14 @@ _WALL_BASIS = {
     "Gross SF (framing, plus headers)": "Wall area (doors included)",
     "Gross SF (measured wall runs)": "Wall area (doors included; some door headers not counted)",
     "Net SF (sheetrock)": "Wall area (doors taken out)",
+}
+#: a column line's basis (lib.plan_takeoff_trades.column_lines) in plain words
+_COLUMN_BASIS = {
+    "Count": "how many",
+    "Around (LF, formwork length)": "length around (formwork)",
+    "Formwork SF (around x height)": "formwork area",
+    "Faces left exposed (LF)": "faces left exposed (not in a wall)",
+    "Wrap SF (faces shown wrapped x height)": "board wrap area",
 }
 _STACK_ITEM = {
     "Distinct stack IDs located": "Pipe stacks found (each numbered stack once)",
@@ -652,6 +662,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             sk = which_set(t.track)
             if t.trade == "Plumbing stacks":
                 what = _STACK_ITEM.get(t.item, t.item)
+            elif t.trade in ("Concrete", "Sheetrock"):
+                what = f"{t.item}: {_COLUMN_BASIS.get(t.basis, t.basis)}"
             else:
                 what = _PLURAL.get(t.item, t.item)
             if t.trade == "Structure" and "structure per the filed set" in t.track:

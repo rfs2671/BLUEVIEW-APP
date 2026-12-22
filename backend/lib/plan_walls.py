@@ -877,8 +877,10 @@ WALLS_VERSION = 1
 #: Rows of a LAYERLESS set (source "unlayered") also carry `unlayered_version`. 2 (2026-12-21): the concrete stair, elevator
 #: and shear walls are read from their stipple; columns, rails drawn under a room label and free-standing fixtures are kept
 #: OUT of the walls (the oracle_proof row lists them: columns, not_walls); a door at a corner is bridged by its size
-#: label. 1 (implicit, no key): everything before.
-UNLAYERED_VERSION = 4
+#: label. 5 (2026-12-22): a column is a row of its own (kind "column": size, perimeter, exposed and wrapped faces); a short
+#: concrete body a wall tag's leader ends in, and a concrete wall's return, are walls; board that stays on a column is its wrap.
+#: 1 (implicit, no key): everything before.
+UNLAYERED_VERSION = 5
 
 #: THE WORDS A PERSON READS for how a wall got its type (takeoff, Excel, questions): a type the drawing TAGGED on the wall
 #: says nothing; every other way says so, plainly, and is never worded like a tag.
@@ -894,6 +896,9 @@ TYPE_BY_WORDS = {
 #: payload.kind of a row
 WALL, REFUSED_VIEWPORT, REFUSED_SHEET, UNATTACHED_TAG = (
     "wall", "refused_viewport", "refused_sheet", "unattached_tag")
+#: a COLUMN of a painted (layerless) set: its size, material, perimeter and exposed / wrapped faces (plan_walls_ink.column_faces);
+#: a wall's length stops at its faces. Status MEASURED: the geometry is the paint's; no length of it is in any wall.
+COLUMN, MEASURED = "column", "measured"
 REFUSED, UNATTACHED = "refused", "unattached"
 #: The page fields every row cites (plan_areas.CITE).
 CITE = ("project_id", "company_id", "file_id", "file_hash", "file_name",
@@ -985,6 +990,13 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        why=(f"{by.get('matched', 0)} of {len(rs)} rooms printed twice on the sheet close and "
                             "match their printed area within 2%; a wall length is kept only beside such a room, or where a "
                             "chain of printed dimensions that agree with the drawing spans it end to end")))
+    for c in result.get("columns") or []:
+        if c.get("perimeter_in") is None:
+            continue              # (a column an older reading lists by its box only: no size, no faces - shown on the oracle row)
+        out.append(row(COLUMN, MEASURED, material=c.get("material"), size_in=c["size_in"], perimeter_in=c["perimeter_in"],
+                       exposed_in=c["exposed_in"], wrapped_in=c["wrapped_in"], faces=c.get("faces") or [], rect=c["rect"],
+                       quad=c.get("quad"), viewport=c.get("viewport"), scale_text=scale.get(c.get("viewport"), ""),
+                       why=c.get("why") or "", unlayered_version=UNLAYERED_VERSION))
     refused = result.get("refused_viewports") or []
     in_refused: Dict[int, List[str]] = defaultdict(list)
     for u in result.get("unattached") or []:
@@ -1006,4 +1018,4 @@ __all__ = ["MIN_FACE_IN", "MIN_T_IN", "LAYER_GAP_IN", "THICK_MARGIN_IN", "CENTER
            "SMALL_GAP_IN", "TYPED", "UNTYPED", "AMBIGUOUS", "Piece", "wall_lines", "bands",
            "opening_boxes", "read_tags", "attach", "join_runs", "absorb_short", "split_types", "scope_of",
            "apportion", "floor_walls", "figures", "floor_of", "wall_rows", "COLLECTION", "RECORD_TYPE",
-           "WALLS_VERSION", "WALL", "REFUSED_VIEWPORT", "REFUSED_SHEET", "UNATTACHED_TAG", "REFUSED", "UNATTACHED", "partition_types", "reconcile", "colours", "render"]
+           "WALLS_VERSION", "WALL", "COLUMN", "MEASURED", "REFUSED_VIEWPORT", "REFUSED_SHEET", "UNATTACHED_TAG", "REFUSED", "UNATTACHED", "partition_types", "reconcile", "colours", "render"]

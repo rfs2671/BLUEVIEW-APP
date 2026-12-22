@@ -1,5 +1,6 @@
 """THE TAKEOFF'S TRADE SHEETS FROM THE STORED PASS ROWS: walls, plumbing
-stacks, structure.
+stacks, structure; and a painted plan's columns on the concrete (formwork) and
+sheetrock (exposed faces, wrap) sheets (column_lines).
 
 The glyph counts, areas and legend symbols of lib.plan_takeoff_export are
 bound by the chat's answer gate (plan_search.answer_is_grounded). The three
@@ -54,7 +55,11 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tu
 WALLS = "Walls"
 STACKS = "Plumbing stacks"
 STRUCTURE = "Structure"
-TRADE_SHEETS = (WALLS, STACKS, STRUCTURE)
+#: the columns of a painted plan, by the trade that builds round them: the concrete trade forms them, the sheetrock trade
+#: wraps their exposed faces (column_lines)
+CONCRETE = "Concrete"
+SHEETROCK = "Sheetrock"
+TRADE_SHEETS = (WALLS, STACKS, STRUCTURE, CONCRETE, SHEETROCK)
 
 VERIFIED, REFUSED = "Verified", "Refused"
 #: no takeoff line carries this status any more: square feet from a floor-to-floor were removed
@@ -1028,6 +1033,126 @@ def _fi(inches: float) -> str:
     return feet_inches(float(inches))
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# COLUMNS (a painted plan's column rows, plan_walls COLUMN)
+# ══════════════════════════════════════════════════════════════════════════
+
+#: a column's size is named to this many inches (the paint is measured to a few hundredths; a column is drawn whole)
+COLUMN_SIZE_STEP_IN = 0.5
+COLUMN_SF_REFUSED = ("Column square feet not given: a column runs from the slab to the underside of the deck, and no one "
+                     "has picked this floor's deck height from the drawings' options")
+WRAP_NOT_SHOWN = "wrap not shown on the drawing"
+
+
+def _size_word(x: float) -> str:
+    v = round(float(x) / COLUMN_SIZE_STEP_IN) * COLUMN_SIZE_STEP_IN
+    return f'{v:g}"'
+
+
+def _deck_pick(deck_height: Optional[dict], level: str) -> Optional[Dict[str, Any]]:
+    """The deck height a person picked for this floor (lib.plan_deck_height: the same pick the walls' square feet use), or
+    None. -> {"inches", "text", "provenance"}."""
+    if not deck_height:
+        return None
+    from lib import plan_deck_height as _dh
+    tok = _dh.floor_token_of(level)
+    q = next((q for q in deck_height.get("questions") or [] if tok and q.get("level_token") == tok), None)
+    a = _dh.applied(q, deck_height.get("answers") or {}) if q else None
+    if a is None:
+        return None
+    from fractions import Fraction
+    return {"inches": float(Fraction(a["picked_inches"]).limit_denominator(64)), "text": a["picked_text"],
+            "provenance": _dh.provenance(a)}
+
+
+def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_height: Optional[dict] = None) -> Result:
+    """THE COLUMN LINES, one group per (set, sheet, floor, material, size). A wall's length stops at a column's faces; the
+    column is its own line:
+      Concrete   count; around (the perimeter: formwork length); formwork SF = around x height
+      Sheetrock  faces left exposed (not buried in a wall: where a wall runs into a column only the width it meets is
+                 buried); wrap SF = the exposed faces the drawing shows board on x height. Where no board is drawn on the
+                 column the exposed length stands with "wrap not shown on the drawing" and no wrap SF.
+    The height is the floor's deck height a person picked (the walls' own source, lib.plan_deck_height); with no pick the
+    SF lines are refused and say why. Nothing here measures: the rows carry the paint's geometry."""
+    lines: List[TLine] = []
+    refused: List[TLine] = []
+    groups: Dict[tuple, Dict[str, Any]] = {}
+    typ_of: Dict[tuple, Tuple[str, ...]] = {}
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if (r.get("record_type") or "wall") != "wall" or p.get("kind") != "column" or p.get("perimeter_in") is None:
+            continue
+        ppi = pt_per_inch(p.get("scale_text"))
+        sheet = str(r.get("sheet_number") or "")
+        level = str(r.get("sheet_title") or "").strip() or sheet
+        track = str(p.get("track") or p.get("drawing_track") or "filed")
+        label = track_label(track, p.get("drawing_track_label"), sources.get(str(r.get("file_id") or "")))
+        a_, b_ = sorted(float(v) for v in p.get("size_in") or (0.0, 0.0))
+        key = (label, track, sheet, level, str(p.get("material") or "concrete"), _size_word(a_), _size_word(b_))
+        g = groups.setdefault(key, {"n": 0, "per": 0.0, "exp": 0.0, "wrap": 0.0, "file": r.get("file_name"),
+                                    "page": r.get("page_number"), "scale": p.get("scale_text"), "noscale": 0})
+        if not ppi:
+            g["noscale"] += 1
+            continue
+        g["n"] += 1
+        g["per"] += float(p["perimeter_in"])
+        g["exp"] += float(p.get("exposed_in") or 0.0)
+        g["wrap"] += float(p.get("wrapped_in") or 0.0)
+        if (label, sheet, level) not in typ_of:
+            from lib.plan_search import typical_levels as _typical_levels
+            typ_of[(label, sheet, level)] = tuple(_typical_levels(r))
+    for key, g in sorted(groups.items(), key=lambda kv: kv[0][1:]):
+        label, track, sheet, level, mat, a_w, b_w = key
+        item = f"Columns {a_w} x {b_w} {mat}"
+        src = _src(sheet, g["file"], g["page"])
+        typ = typ_of.get((label, sheet, level), ())
+        common = dict(item=item, level=level, sheet=sheet, track=label, source=src, typical=typ)
+        meth = ("column read from the architect's paint (its stippled concrete body) + verified viewport scale; a wall's "
+                "length stops at its faces")
+        if g["noscale"]:
+            refused.append(TLine(trade=CONCRETE, detail=item, basis="Count", qty=None, unit="ea", method=meth,
+                                 evidence=f"{g['noscale']} column(s)", status=REFUSED,
+                                 reason=f"no verified scale recorded on the row ({g['scale'] or 'blank'})", **common))
+        if not g["n"]:
+            continue
+        per_ft, exp_ft, wrap_ft = g["per"] / 12.0, g["exp"] / 12.0, g["wrap"] / 12.0
+        s_ = "s" if g["n"] != 1 else ""
+        said = (f"{g['n']} column{s_} {a_w} x {b_w}, {_r2(per_ft):g} ft around, {_r2(exp_ft):g} ft of faces left exposed"
+                + (f", {_r2(wrap_ft):g} ft of them wrapped in board on the drawing" if wrap_ft > 0 else f"; {WRAP_NOT_SHOWN}"))
+        ev = f"{g['n']} column{s_} read from the paint; scale verified"
+        lines.append(TLine(trade=CONCRETE, detail=said, basis="Count", qty=float(g["n"]), unit="ea", method=meth,
+                           evidence=ev, status=VERIFIED, **common))
+        lines.append(TLine(trade=CONCRETE, detail=said, basis="Around (LF, formwork length)", qty=_r2(per_ft), unit="LF",
+                           method=meth, evidence=ev, status=VERIFIED, **common))
+        lines.append(TLine(trade=SHEETROCK, detail=said, basis="Faces left exposed (LF)", qty=_r2(exp_ft), unit="LF",
+                           method=meth, evidence=ev, status=VERIFIED,
+                           note=(f"board shown on {_r2(wrap_ft):g} ft of these faces" if wrap_ft > 0 else WRAP_NOT_SHOWN), **common))
+        h = _deck_pick(deck_height, level)
+        sf = [(CONCRETE, "Formwork SF (around x height)", per_ft, "around")]
+        if wrap_ft > 0:
+            sf.append((SHEETROCK, "Wrap SF (faces shown wrapped x height)", wrap_ft, "wrapped faces"))
+        for trade, basis, ft, what in sf:
+            if h is None:
+                refused.append(TLine(trade=trade, detail=said, basis=basis, qty=None, unit="SF",
+                                     method="not made: no deck height picked for this floor", evidence=ev, status=REFUSED,
+                                     reason=COLUMN_SF_REFUSED, **common))
+                continue
+            h_ft = h["inches"] / 12.0
+            qty = _r2(ft * h_ft)
+            lines.append(TLine(trade=trade, detail=f"{_r2(ft):g} LF {what} x {h['text']} ({_r2(h_ft):g} ft) = {qty:g} SF",
+                               basis=basis, qty=qty, unit="SF",
+                               method=f"column {what} (paint) x the deck height a person picked from the drawings' options",
+                               evidence=f"{h['provenance']}; {ev}", status=VERIFIED, note=h["provenance"], **common))
+    totals = []
+    by: Dict[Tuple[str, str, str, str], List[TLine]] = defaultdict(list)
+    for ln in lines:
+        by[(ln.trade, ln.track, ln.item, ln.basis)].append(ln)
+    for (trade, track, item, basis), ls in sorted(by.items()):
+        totals.append(Total(trade, item, basis, track, _r2(sum((l.qty or 0) * (len(l.typical) or 1) for l in ls)),
+                            ls[0].unit, len(ls), ""))
+    return Result(lines, refused, totals, [])
+
+
 def build(*, wall_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
           stack_rows: Sequence[dict] = (), structure_rows: Sequence[dict] = (),
           sources: Optional[Dict[str, dict]] = None, height: Optional[dict] = None,
@@ -1038,6 +1163,7 @@ def build(*, wall_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
     if wall_rows:
         parts.append(wall_lines(wall_rows, opening_rows, sources, height, level_table_in,
                                 opening_sizes(schedules), deck_height))
+        parts.append(column_lines(wall_rows, sources, deck_height))
     if stack_rows:
         parts.append(stack_lines(stack_rows, sources))
     if structure_rows:

@@ -716,6 +716,59 @@ def _under_concrete(shapes: Sequence[Dict[str, Any]], concrete: Sequence[Tuple[i
     return out
 
 
+#: a piece beside a stippled body shows that body's hatch when it holds at least this share of the body's marks per area
+HATCH_SHARE = 0.5
+
+
+def _inner_marks(poly, marks: np.ndarray) -> Tuple[int, float]:
+    """(stipple marks inside the shape 0.8 pt in from its edge, that inner area)."""
+    import shapely
+    inner = poly.buffer(-0.8)
+    if inner.is_empty or not len(marks):
+        return 0, (0.0 if inner.is_empty else inner.area)
+    return int(shapely.contains_xy(inner, marks[:, 0], marks[:, 1]).sum()), inner.area
+
+
+def _too_small_for_the_hatch(shapes: Sequence[Dict[str, Any]], concrete: Sequence[Tuple[int, int, int]],
+                             marks: np.ndarray) -> List[Dict[str, Any]]:
+    """The shapes that are wall paint by their fill: every shape of a non-concrete colour; a concrete-coloured shape that
+    carries the stipple (_stippled); and a concrete-coloured shape that touches a stippled body of its own colour (a jamb's
+    return filled as a piece of its own) and either is TOO SMALL TO SHOW THE HATCH (at that body's own density of marks it
+    would hold fewer than STIPPLE_MARKS) or SHOWS IT (its own marks are at least HATCH_SHARE of that body's density): it
+    takes the kind of the body it belongs to. A concrete-coloured shape that touches no stippled body (a table's header
+    cell), or is big enough to show the hatch and does not, is not wall paint."""
+    from shapely.strtree import STRtree
+    conc = set(concrete)
+    keep, doubt, hatched = [], [], []
+    for s in shapes:
+        if s["colour"] not in conc:
+            keep.append(s)
+        elif _stippled(s["poly"], marks):
+            keep.append(s)
+            hatched.append(s)
+        else:
+            doubt.append(s)
+    if not doubt or not hatched:
+        return keep
+    tree = STRtree([h["poly"] for h in hatched])
+    dens: Dict[int, float] = {}
+    took = set()
+    for s in doubt:
+        n_in, a_in = _inner_marks(s["poly"], marks)
+        for k in tree.query(s["poly"].buffer(LAYER_GAP_PT)):
+            h = hatched[k]
+            if h["colour"] != s["colour"] or h["poly"].distance(s["poly"]) > LAYER_GAP_PT:
+                continue
+            if k not in dens:
+                n_h, a_h = _inner_marks(h["poly"], marks)
+                dens[k] = n_h / a_h if a_h > 0 else 0.0
+            if dens[k] * a_in < STIPPLE_MARKS or n_in >= HATCH_SHARE * dens[k] * a_in:
+                took.add(id(s))
+                break
+    kept = {id(s) for s in keep}
+    return [dict(s, hatch_of_neighbour=True) if id(s) in took else s for s in shapes if id(s) in kept or id(s) in took]
+
+
 def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes: Sequence[Dict[str, Any]],
           legend: Dict[str, Any], viewport: str = "") -> Dict[str, Any]:
     """Every body of wall paint inside `bbox` as walls: {"walls", "furring", "columns", "leftovers", "paint_pt2",
@@ -733,7 +786,7 @@ def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes
         inside.append(s)
     # (a concrete colour is wall paint only where it carries the stipple: the same grey fills a table's header cells)
     marks = stipple_marks(page)
-    inside = [s for s in inside if s["colour"] not in paint["concrete"] or _stippled(s["poly"], marks)]
+    inside = _too_small_for_the_hatch(inside, paint["concrete"], marks)
     inside = _under_concrete(inside, paint["concrete"])
     core = sorted(paint["core"])
     finish = sorted(paint["finish"])
@@ -760,6 +813,8 @@ def trace(page, bbox: Sequence[float], ppi: float, paint: Dict[str, Any], shapes
                            "area": r["area"]})
         runs.append({"ang": ang, "colour": rs[0]["colour"], "concrete": rs[0]["colour"] in concrete_c, "n0": n0, "n1": n1,
                      "pieces": pieces, "area": sum(r["area"] for r in rs),
+                     # (paint kept only because the hatched body it touches is concrete: _too_small_for_the_hatch)
+                     "borrowed_hatch": all(inside[r["src"]].get("hatch_of_neighbour") for r in rs),
                      "u0": min(r["u0"] for r in rs), "u1": max(r["u1"] for r in rs)})
     # A framed strip thinner than SLIVER_IN against, or inside, a thicker framed body is a LAYER of that body's section (the
     # exterior wall's 0.5 in strip, a drawn edge), never a wall of its own: its thickness goes to the body it lies on.
@@ -840,35 +895,37 @@ def _is_sliver(r, runs, ppi: float) -> bool:
     return False
 
 
-def _stack_concrete(runs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """CONCRETE LAYERS OF ONE BODY: two concrete runs of one direction whose faces touch (within LAYER_GAP_PT) and whose two
-    ends each agree within the pair's total thickness are one body (a 10 in wall filled as 6.9 in + 3.1 in): one run of the
-    summed thickness from the first end to the last. Concrete is poured as one piece, so no legend thickness is asked (a
-    double stud wall of two framed strips is another matter: _stack_strips). A column beside a wall (its ends far from the
-    wall's) or two bodies with a drawn gap between them are never joined."""
+def _stack_layers(runs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """LAYERS OF ONE BODY, ONE RULE FOR EVERY KIND: two runs of one family (concrete with concrete, framed with framed) and
+    one direction whose faces TOUCH (within LAYER_GAP_PT), that lie face to face along at least half the shorter one, and
+    whose two ends each agree (within the pair's total thickness) are one body: one
+    run of the summed thickness from the first end to the last. A 10 in concrete wall filled as 6.9 in + 3.1 in, a jamb
+    stub drawn as two 3 in strips: each is ONE wall. No legend thickness is asked and no total is required, a stub's too.
+    A column beside a wall (its ends far from the wall's), a strip that runs on past the other (_stack_strips decides those)
+    and two bodies with a drawn gap between them are never joined here."""
     out = list(runs)
     merged_any = True
     while merged_any:
         merged_any = False
         for i, a in enumerate(out):
-            if not a["concrete"]:
-                continue
             for j, b in enumerate(out):
-                if i == j or not b["concrete"] or abs(a["ang"] - b["ang"]) > 0.5 or abs(a["n1"] - b["n0"]) > LAYER_GAP_PT:
+                if i == j or a["concrete"] != b["concrete"] or abs(a["ang"] - b["ang"]) > 0.5 or abs(a["n1"] - b["n0"]) > LAYER_GAP_PT:
                     continue
                 T_ = (b["n1"] - a["n0"])
+                short = min(a["u1"] - a["u0"], b["u1"] - b["u0"])
                 if abs(a["u0"] - b["u0"]) > T_ or abs(a["u1"] - b["u1"]) > T_:
                     continue
-                if min(a["u1"], b["u1"]) - max(a["u0"], b["u0"]) <= T_:
+                if min(a["u1"], b["u1"]) - max(a["u0"], b["u0"]) < 0.5 * short:
                     continue
                 u0, u1 = min(a["u0"], b["u0"]), max(a["u1"], b["u1"])
                 pa = min(a["pieces"], key=lambda p_: p_["u0"])
                 pb = min(b["pieces"], key=lambda p_: p_["u0"])
-                merged = {"ang": a["ang"], "colour": a["colour"], "concrete": True, "n0": a["n0"], "n1": b["n1"],
+                merged = {"ang": a["ang"], "colour": a["colour"], "concrete": a["concrete"], "n0": a["n0"], "n1": b["n1"],
                           "pieces": [{"u0": u0, "u1": u1, "n0": a["n0"], "n1": b["n1"],
                                       "l0": max(p_["l0"] for p_ in a["pieces"]), "l1": max(p_["l1"] for p_ in b["pieces"]),
                                       "layers": pa["layers"] + pb["layers"], "area": a["area"] + b["area"]}],
-                          "area": a["area"] + b["area"], "u0": u0, "u1": u1, "layers_of_one_body": 2}
+                          "area": a["area"] + b["area"], "u0": u0, "u1": u1,
+                          "layers_of_one_body": a.get("layers_of_one_body", 1) + b.get("layers_of_one_body", 1)}
                 out = [x for k, x in enumerate(out) if k not in (i, j)] + [merged]
                 merged_any = True
                 break
@@ -877,24 +934,86 @@ def _stack_concrete(runs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float) -> Dict[str, Any]:
-    """Sort the runs: {"walls": [run], "furring": [run], "columns": [run], "chases": [(run, run)], "fields": [run]}.
-    COLUMN: a concrete body shorter than COLUMN_MAX_IN, or squat (under WALL_RATIO thicknesses) up to PIER_MAX_IN.
-    FURRING: a framed body no thicker than FURRING_MAX_IN lying face to face on a concrete body. CHASE: two thin framed
-    bodies, parallel, overlapping, whose outer faces are a chase type's thickness apart (the unpainted section between
-    them is the chase)."""
-    runs = _stack_concrete(tr["runs"])
+def _leader_tag_in(run: Dict[str, Any], tags: Sequence[Dict[str, Any]], legend: Optional[Dict[str, Any]],
+                   paint: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """The text of a WALL-TYPE tag of the legend, of a type the legend paints as CONCRETE, whose leader ENDS INSIDE this
+    body (its own paint, finish layers not counted), else None. A leader that stops short of it, crosses it and goes on, a
+    tag the legend does not list, or a FRAMED type's tag (a leader to the framed wall that runs into the column, landing
+    on the column: Baily's W1 and P2 tags) is not."""
+    from shapely.geometry import Point
+    known = {norm_tag_text(k) for k in ((legend or {}).get("by_tag") or {})}
+    conc = {norm_tag_text(p_["tag"]) for p_ in sample_patterns(paint) if p_["kind"] == "concrete"} if paint else set()
+    known &= conc
+    if not known:
+        return None
+    polys = [_poly_of(run, p, with_layers=False) for p in run["pieces"]]
+    for t in tags:
+        ld = t.get("leader")
+        if not ld or norm_tag_text(t.get("text")) not in known:
+            continue
+        end = Point(float(ld[2]), float(ld[3]))
+        if any(pg.covers(end) for pg in polys):
+            return norm_tag_text(t.get("text"))
+    return None
+
+
+def _return_of(c: Dict[str, Any], walls: Sequence[Dict[str, Any]], ppi: float) -> Optional[Dict[str, Any]]:
+    """A RETURN: a short concrete body lying on a concrete wall's face, flush with that wall's END, as wide along the wall as
+    the wall is thick and standing off the face no farther than the wall is thick, is the wall turning the corner (a jamb's
+    return), not a column. -> the return as a run of its own running ACROSS the wall (its length is how far it stands off
+    the wall's face; its thickness is the wall's), or None. A body that stands off farther (a 12 x 24 in body at the end of
+    a 12 in wall) may as well be a column set at the wall's end: it stays a column, and the column line shows it."""
+    pts = [q for p in c["pieces"] for q in _unproj(c["ang"], p["u0"], p["u1"], p["n0"], p["n1"])]
+    for w in walls:
+        if w.get("return_of") is not None:
+            continue
+        d = (c["ang"] - w["ang"]) % 90.0
+        if min(d, 90.0 - d) > 0.5:
+            continue
+        u0, u1, n0, n1 = _proj(pts, w["ang"])
+        if abs((u1 - u0) - (w["n1"] - w["n0"])) > THICK_MATCH_IN * ppi:
+            continue
+        if not (abs(n1 - w["n0"]) <= LAYER_GAP_PT or abs(n0 - w["n1"]) <= LAYER_GAP_PT):
+            continue
+        if (n1 - n0) > (w["n1"] - w["n0"]) + THICK_MATCH_IN * ppi:
+            continue
+        if not (abs(u0 - w["u0"]) <= LAYER_GAP_PT or abs(u1 - w["u1"]) <= LAYER_GAP_PT):
+            continue
+        ang = 90.0 if w["ang"] == 0.0 else 0.0 if w["ang"] == 90.0 else (w["ang"] + 90.0) % 180.0
+        pu0, pu1, pn0, pn1 = _proj(pts, ang)
+        return {"ang": ang, "colour": c["colour"], "concrete": True, "n0": pn0, "n1": pn1, "u0": pu0, "u1": pu1,
+                "pieces": [{"u0": pu0, "u1": pu1, "n0": pn0, "n1": pn1, "l0": 0.0, "l1": 0.0, "layers": [], "area": c["area"]}],
+                "area": c["area"], "return_of": w}
+    return None
+
+
+def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float, tags: Sequence[Dict[str, Any]] = (),
+             legend: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Sort the runs: {"walls": [run], "furring": [run], "columns": [run], "chases": [(run, run)], "fields": [run],
+    "wraps": [run]}.
+    COLUMN: a concrete body shorter than COLUMN_MAX_IN, or squat (under WALL_RATIO thicknesses) up to PIER_MAX_IN - unless
+    the leader of a tag of a CONCRETE wall type ENDS INSIDE it (a short concrete wall the architect tagged), or it is a RETURN of a
+    concrete wall (_return_of). FURRING: a framed body no thicker than FURRING_MAX_IN lying face to face on a concrete body
+    and running on past it if that body is a column; board on a column's face that does NOT run on past the column is the
+    column's WRAP (on the column's line, not a furring wall). CHASE: two thin framed bodies, parallel, overlapping, whose
+    outer faces are a chase type's thickness apart (the unpainted section between them is the chase)."""
+    runs = _stack_layers(tr["runs"])
     cols, conc, fields, framed = [], [], [], []
     slivers = list(tr.get("slivers", ()))
     for r in runs:
-        if r["concrete"] and _is_sliver(r, runs, ppi):
+        if r["concrete"] and (_is_sliver(r, runs, ppi) or (r.get("borrowed_hatch") and _run_thick_pt(r)[0] / ppi < SLIVER_CONCRETE_IN)):
+            # (a thin piece that is concrete only by the hatched body it touches is an edge of that body's paint, never a
+            # column of its own)
             slivers.append(r)
             continue
         body, full = _run_thick_pt(r)
         L_in = (r["u1"] - r["u0"]) / ppi
         t_in = body / ppi
         if r["concrete"]:
-            if L_in < COLUMN_MAX_IN or (L_in < WALL_RATIO * t_in and L_in <= PIER_MAX_IN):
+            if (L_in < COLUMN_MAX_IN or (L_in < WALL_RATIO * t_in and L_in <= PIER_MAX_IN)) and t_in < SLIVER_CONCRETE_IN:
+                # a short concrete piece thinner than any concrete wall: an edge of some body's paint, never a column
+                slivers.append(r)
+            elif L_in < COLUMN_MAX_IN or (L_in < WALL_RATIO * t_in and L_in <= PIER_MAX_IN):
                 cols.append(r)
             elif L_in < WALL_RATIO * t_in:
                 fields.append(r)
@@ -902,9 +1021,27 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float) -> Dict[str,
                 conc.append(r)
         else:
             framed.append(r)
-    # furring
-    furring, rest = [], []
+    # a short concrete body a concrete wall type's tag leader ends inside is a WALL the architect tagged
+    keep = []
+    for c in cols:
+        t_ = _leader_tag_in(c, tags, legend, paint) if tags else None
+        if t_:
+            c["tagged_wall"] = t_
+            conc.append(c)
+        else:
+            keep.append(c)
+    # a short concrete body that is a concrete wall's return is that wall turning the corner
+    cols = []
+    for c in keep:
+        ret = _return_of(c, conc, ppi)
+        if ret is not None:
+            conc.append(ret)
+        else:
+            cols.append(c)
+    # furring, and a column's wrap
+    furring, rest, wraps = [], [], []
     cc = conc + cols
+    col_ids = {id(c) for c in cols}
     for r in framed:
         body, _full = _run_thick_pt(r)
         on = None
@@ -913,7 +1050,14 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float) -> Dict[str,
                 if any(_lies_on(r, p, c, q) for p in r["pieces"] for q in c["pieces"]):
                     on = c
                     break
-        if on is not None:
+        if on is not None and id(on) in col_ids and r["u0"] >= on["u0"] - FURRING_MAX_IN * ppi \
+                and r["u1"] <= on["u1"] + FURRING_MAX_IN * ppi:
+            # board on a column face that does not run on past the column (its corner wraps by no more than a furring's
+            # thickness): the column's wrap
+            r["wrap_of"] = on
+            on.setdefault("wraps", []).append(r)
+            wraps.append(r)
+        elif on is not None:
             r["furring_of"] = on
             furring.append(r)
         else:
@@ -975,7 +1119,7 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float) -> Dict[str,
     walls = [r for k, r in enumerate(rest) if k not in used] + tails
     walls = _stack_strips(walls, paint, ppi)
     return {"walls": walls, "furring": furring, "columns": cols, "chases": chases, "fields": fields, "concrete": conc,
-            "slivers": slivers, "chase_tails": absorbed}
+            "slivers": slivers, "chase_tails": absorbed, "wraps": wraps}
 
 
 def _stack_strips(walls: List[Dict[str, Any]], paint: Dict[str, Any], ppi: float) -> List[Dict[str, Any]]:
@@ -1330,7 +1474,7 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
         for k, p in enumerate(ps):
             allp.append(p)
             meta.append(i)
-    for c in cl["columns"] + cl["fields"]:
+    for c in cl["columns"] + cl["fields"] + list(cl.get("wraps", ())):
         for p in _face_pieces(c):
             allp.append(Polygon(_unproj(c["ang"], p[0], p[1], p[2], p[3])))
             meta.append(-1)
@@ -1518,7 +1662,7 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
     tr = trace(page, bbox, ppi, paint, allsh, legend, viewport)
     if not tr["runs"]:
         return None
-    cl = classify(tr, paint, ppi)
+    cl = classify(tr, paint, ppi, tags, legend)
     odd_polys = [o["poly"] for o in tr["odd"]]
     res = wall_rows(cl, paint, legend, ppi, viewport, tags, rooms.opening_labels(boxes), legend_in,
                     edges=stroked_edges(page, bbox), odd_polys=odd_polys)
@@ -1559,15 +1703,76 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
                          "area_pt2": round((p[1] - p[0]) * (p[3] - p[2]), 2),
                          "size_in": [round((p[1] - p[0]) / ppi, 1), round((p[3] - p[2]) / ppi, 1)],
                          "reason": "a concrete block too big for a pier and too squat for a wall"})
+    from shapely.geometry import Polygon as _P
+    cover_all = [q for ps in res["polys"] for q in ps]
+    bodies = [(c, _P(_unproj(c["ang"], *column_body(c)))) for c in cl["columns"]]
+    cover_all += [_P(_unproj(f["ang"], *p[:2], p[2], p[3])) for f in cl["fields"] for p in _face_pieces(f)]
     cols = []
-    for c in cl["columns"]:
-        for p in c["pieces"]:
-            q = _unproj(c["ang"], p["u0"], p["u1"], p["n0"], p["n1"])
-            xs, ys = [a for a, _b in q], [b for _a, b in q]
-            cols.append({"rect": [round(min(xs), 1), round(min(ys), 1), round(max(xs), 1), round(max(ys), 1)], "viewport": viewport,
-                         "why": "a concrete body too short to be a wall run: a column or pier, not wall length"})
+    for c, poly in bodies:
+        q = _unproj(c["ang"], *column_body(c))
+        xs, ys = [a for a, _b in q], [b for _a, b in q]
+        others = cover_all + [g for c2, g in bodies if c2 is not c]
+        wraps = [_P(_unproj(r["ang"], *p[:2], p[2], p[3])) for r in c.get("wraps", ()) for p in _face_pieces(r)]
+        cols.append({"rect": [round(min(xs), 1), round(min(ys), 1), round(max(xs), 1), round(max(ys), 1)], "viewport": viewport,
+                     "why": "a concrete body too short to be a wall run: a column or pier, not wall length",
+                     **column_faces(c, others, wraps, ppi)})
     return {"walls": rows, "columns": cols, "unattached": res["unattached"], "leftovers": left, "paint": paint, "tr": tr,
             "cl": cl, "corner_pieces": absorbed}
+
+
+#: a wall, furring or other body this near a column's face (points) buries that stretch of the face
+FACE_REACH_PT = 0.8
+
+
+def column_body(c: Dict[str, Any]) -> Tuple[float, float, float, float]:
+    """(u0, u1, n0, n1): the column's own concrete, in its frame (finish layers are not the column)."""
+    return (min(p["u0"] for p in c["pieces"]), max(p["u1"] for p in c["pieces"]),
+            min(p["n0"] for p in c["pieces"]), max(p["n1"] for p in c["pieces"]))
+
+
+def column_faces(c: Dict[str, Any], cover: Sequence[Any], wraps: Sequence[Any], ppi: float) -> Dict[str, Any]:
+    """A column's size and faces, in inches: {"material", "size_in": [short, long], "perimeter_in", "exposed_in",
+    "wrapped_in", "faces": [{"length_in", "exposed_in", "wrapped_in"}], "quad"}. A stretch of a face is BURIED where a
+    wall, furring or another body lies on it (within FACE_REACH_PT): measured along the face, each body by its own extent
+    there, so a wall running into the column buries only the width it meets and the rest of that face is EXPOSED. A stretch
+    of an exposed face that board lies on (the column's wrap, classify) is WRAPPED."""
+    import shapely
+    from shapely.geometry import LineString
+    u0, u1, n0, n1 = column_body(c)
+    quad = _unproj(c["ang"], u0, u1, n0, n1)
+    faces = []
+    for k in range(4):
+        a, b = quad[k], quad[(k + 1) % 4]
+        L = math.dist(a, b)
+        if L <= 0:
+            continue
+        ex, ey = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+        edge = LineString([a, b])
+        strip = edge.buffer(FACE_REACH_PT, cap_style=2)
+
+        def spans(polys):
+            out = []
+            for g in polys:
+                if g.distance(edge) > FACE_REACH_PT:
+                    continue
+                x = g.intersection(strip)
+                if x.is_empty:
+                    continue
+                ts = [(px - a[0]) * ex + (py - a[1]) * ey for px, py in shapely.get_coordinates(x)]
+                lo, hi = max(0.0, min(ts)), min(L, max(ts))
+                if hi - lo > 0.05:
+                    out.append((lo, hi))
+            return out
+        cov = spans(cover)
+        buried = _union_len(cov)
+        wrapped = _union_len(cov + spans(wraps)) - buried
+        faces.append({"length_in": round(L / ppi, 2), "exposed_in": round((L - buried) / ppi, 2), "wrapped_in": round(wrapped / ppi, 2)})
+    a_in, b_in = (u1 - u0) / ppi, (n1 - n0) / ppi
+    return {"material": "concrete", "size_in": [round(min(a_in, b_in), 2), round(max(a_in, b_in), 2)],
+            "perimeter_in": round(sum(f["length_in"] for f in faces), 2),
+            "exposed_in": round(sum(f["exposed_in"] for f in faces), 2),
+            "wrapped_in": round(sum(f["wrapped_in"] for f in faces), 2), "faces": faces,
+            "quad": [[round(x, 2), round(y, 2)] for x, y in quad]}
 
 
 def finalize(rows: List[Dict[str, Any]], leftovers: List[Dict[str, Any]], ppi: float) -> List[Dict[str, Any]]:
@@ -1635,7 +1840,10 @@ def accounting(read: Dict[str, Any], rows: Sequence[Dict[str, Any]], ppi: float)
             quads.append(Polygon(q) if q else Polygon([(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]))
     for c in read["columns"]:
         r = c["rect"]
-        quads.append(Polygon([(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]))
+        quads.append(Polygon(c["quad"]) if c.get("quad") else Polygon([(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]))
+    for wr in read["cl"].get("wraps", ()):
+        for f in _face_pieces(wr):
+            quads.append(Polygon(_unproj(wr["ang"], *f[:2], f[2], f[3])))
     for sl in read["cl"].get("slivers", ()):
         for f in _face_pieces(sl):
             quads.append(Polygon(_unproj(sl["ang"], *f[:2], f[2], f[3])))
