@@ -29,7 +29,7 @@ from fastapi import HTTPException  # noqa: E402
 
 import server  # noqa: E402
 import test_a_person_confirms_what_the_drawing_read_cannot_settle as T  # noqa: E402
-from lib import plan_openings as op, plan_page, plan_spot_questions as Q  # noqa: E402
+from lib import plan_openings as op, plan_page, plan_spot_questions as Q, plan_tag_symbols as pts  # noqa: E402
 from test_review_1136c_schedule_regions import hexagon, word  # noqa: E402
 from test_review_1136e_layered_census import page  # noqa: E402
 
@@ -404,3 +404,10 @@ def test_over_random_pages_the_count_is_right_or_the_floor_is_named(block):
         else:                                                # refused: the person said a tag is missing
             assert (g.get("completeness") or {}).get("answer") == Q.NO, (seed, state, "unfinished, no question left")
     assert asked >= 20
+
+
+def test_a_bare_letter_mark_is_not_found_in_ordinary_writing():
+    """"a mezzanine" is not door A. An oddly spelt bare letter is a place only where a tag's outline is drawn round it."""
+    words = [w("A", 200, 100), word("a", 300, 397, 306, 403), word("mezzanine", 310, 397, 360, 403), w("(a)", 600, 100)]
+    got = pts.printed_places(page(words, [hx(200, 100), hx(600, 100)]), ["A"])["A"]
+    assert sorted(round(x) for x, _y in got) == [200, 600]
