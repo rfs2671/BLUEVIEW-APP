@@ -231,6 +231,9 @@ _SIM_WORDS = frozenset({"TYP", "TYPICAL", "SIM", "SIMILAR"})
 PURPOSE_WORDS = frozenset({"SITE", "FIRE", "SEPARATION", "RATED", "SMOKE", "OCCUPANCY", "LIFE", "SAFETY", "EGRESS", "ACCESSIBILITY", "KEY"})
 
 
+#: a closed set of words that, DIRECTLY before BULKHEAD, are part of that level (no floor, no change to the set)
+BULKHEAD_QUALIFIERS = frozenset({"MECHANICAL", "MECH", "ELEVATOR", "ELEV", "STAIR"})
+
 VOCABULARY = frozenset({
     "FRAMING", "PLAN", "PLANS", "STRUCTURAL", "SLAB", "SLABS", "FOUNDATION", "PARTIAL", "OVERALL", "ENLARGED", "TYPICAL", "TYP",
     "NEW", "PROPOSED", "EXISTING", "ARCHITECTURAL", "SIMILAR", "SIM", "MAIN", "CEILING", "CLG", "CEILINGS", "REFLECTED",
@@ -367,6 +370,8 @@ def _strict(toks: Sequence[tuple]) -> Optional[str]:
                                                             and ((i > 0 and toks[i - 1][0] in ("lp", "floor", "rp"))
                                                                  or (i + 1 < n and toks[i + 1][0] == "rp")))):
             letters.append("M")
+        elif k == "word" and t[1] in BULKHEAD_QUALIFIERS and i + 1 < n and toks[i + 1][0] == "bulk":
+            letters.append("q")                                # "MECHANICAL BULKHEAD": part of that level, adds nothing
         elif k == "word" and (t[1] in OWN_LEVEL or t[1] in LEVEL_NOUNS or t[1] == "AT"):
             nb = [toks[j][0] for j in (i - 1, i + 1) if 0 <= j < n]
             nl = [toks[j][0] for j in (i - 1, i + 1) if 0 <= j < n]
