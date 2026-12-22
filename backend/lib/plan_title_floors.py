@@ -226,6 +226,11 @@ _SIM_WORDS = frozenset({"TYP", "TYPICAL", "SIM", "SIMILAR"})
 #: BULKHEAD, ordinals, numbers) and the recognised non-floor forms (date, scale, sheet number, page count, fire rating,
 #: dimension) are tokens of their own. Any other word ("EXCEPT", "SEE", "ABOVE", "OVER", "OF", "HAND", "AREA", "ZONE", "GRID",
 #: "TYPE", "UNIT", "CORE", "PARKING", ...) can change what a number means, so the title is unparsed.
+#: words that say what a plan is FOR (a site plan, a fire-separation plan, a life-safety plan). Vocabulary: they never change which
+#: floors a title covers. purpose() reports them so a caller can prefer the plain floor plan of the same level.
+PURPOSE_WORDS = frozenset({"SITE", "FIRE", "SEPARATION", "RATED", "SMOKE", "OCCUPANCY", "LIFE", "SAFETY", "EGRESS", "ACCESSIBILITY", "KEY"})
+
+
 VOCABULARY = frozenset({
     "FRAMING", "PLAN", "PLANS", "STRUCTURAL", "SLAB", "SLABS", "FOUNDATION", "PARTIAL", "OVERALL", "ENLARGED", "TYPICAL", "TYP",
     "NEW", "PROPOSED", "EXISTING", "ARCHITECTURAL", "SIMILAR", "SIM", "MAIN", "CEILING", "CLG", "CEILINGS", "REFLECTED",
@@ -233,7 +238,7 @@ VOCABULARY = frozenset({
     # a trade or discipline names WHICH plan of a level it is; it never relates one level to another
     "PLUMBING", "MECHANICAL", "HVAC", "ELECTRICAL", "SPRINKLER", "STANDPIPE", "FIRE", "ALARM", "DOMESTIC", "WATER", "GAS",
     "SANITARY", "STORM", "SLEEVES", "SLEEVE", "ALTERNATE", "LIGHTING", "POWER", "PROTECTION", "DEMOLITION", "REINFORCING",
-    "REINF", "LAYOUT", "FRMG", "PLN", "SUPPLY", "RETURN", "EXHAUST", "VENTILATION", "TELECOM", "DATA", "SECURITY"})
+    "REINF", "LAYOUT", "FRMG", "PLN", "SUPPLY", "RETURN", "EXHAUST", "VENTILATION", "TELECOM", "DATA", "SECURITY"}) | PURPOSE_WORDS
 
 
 
@@ -516,6 +521,9 @@ def parse(title: Any) -> Dict[str, Any]:
             if tk[0] == "junk":
                 unparsed.append(f"the character {tk[1]} is not read")
                 break
+            if tk[0] == "word" and tk[1] in PURPOSE_WORDS and any(0 <= j < len(toks) and toks[j][0] == "ord" for j in (idx - 1, idx + 1)):
+                unparsed.append(f"the word {tk[1]} stands beside a number")
+                break
             if tk[0] == "word" and idx not in consumed and tk[1] not in VOCABULARY and tk[1] not in _SIM_WORDS:
                 unparsed.append(f"the word {tk[1]} is not in the vocabulary")
                 break
@@ -551,6 +559,13 @@ _ROLE_NOUNS = [("section", r"\bSECTIONS?\b"), ("elevation", r"\bELEVATIONS?\b"),
                ("other", r"\bLEGENDS?\b|\bINDEX\b|\bCOVER\b|\bGENERAL\b")]
 _PLANISH = frozenset({"PLAN", "PLANS", "FRAMING"})
 _PLANISH_2 = frozenset({"STRUCTURAL", "REINFORCING", "REINF", "LAYOUT", "SLAB", "SLABS", "PT", "FOUNDATION"})
+
+
+def purpose(title: Any) -> str:
+    """"secondary" when the title says what the plan is for (SITE, FIRE SEPARATION, LIFE SAFETY, EGRESS, KEY ...), else "primary".
+    It never changes which floors the title covers; a caller that pairs a sheet with the plan of a level prefers a primary one."""
+    words = set(re.findall(r"[A-Z]+", str(title or "").upper()))
+    return "secondary" if words & PURPOSE_WORDS else "primary"
 
 
 def sheet_role(title: Any) -> str:

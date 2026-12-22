@@ -731,3 +731,40 @@ class ClosedVocabulary(unittest.TestCase):
             else:
                 self.assertEqual(p["tokens"], [], title)
         self.assertGreater(named, 10_000)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Round 21: plan-PURPOSE words (SITE, FIRE SEPARATION, LIFE SAFETY, EGRESS ...) say what a plan is for. They are vocabulary and never
+# change which floors the title covers; purpose() reports them so a caller can prefer the plain floor plan.
+# ---------------------------------------------------------------------------------------------------------------------------
+PURPOSE_TITLES = [
+    ("FIRST FLOOR & SITE PLAN", fl(1), "secondary"), ("SECOND FLOOR FIRE SEPARATION PLAN", fl(2), "secondary"),
+    ("LIFE SAFETY PLAN - 3RD FLOOR", fl(3), "secondary"), ("2ND FLOOR FIRE-RATED PLAN", fl(2), "secondary"),
+    ("2ND FLOOR FIRE RATED PLAN", fl(2), "secondary"), ("1ST FLOOR EGRESS & ACCESSIBILITY PLAN", fl(1), "secondary"),
+    ("KEY PLAN - 4TH FLOOR", fl(4), "secondary"), ("5TH FLOOR SMOKE PLAN", fl(5), "secondary"), ("6TH FLOOR OCCUPANCY PLAN", fl(6), "secondary"),
+    ("3RD-5TH FLOOR LIFE SAFETY PLAN", fl(3, 4, 5), "secondary"), ("SITE PLAN", [], "secondary"),
+    ("3RD FLOOR FRAMING PLAN", fl(3), "primary"), ("FLOOR 2 PLAN", fl(2), "primary"),
+]
+
+
+class PurposeWords(unittest.TestCase):
+    def test_purpose_words_are_vocabulary_and_never_change_the_floors(self):
+        bad = []
+        for t, want, _ in PURPOSE_TITLES:
+            p = P.parse(t)
+            if want and (p["status"] != "named" or p["tokens"] != want):
+                bad.append((t, p["status"], p["tokens"]))
+        self.assertEqual(bad, [])
+
+    def test_purpose_is_reported(self):
+        self.assertEqual([(t, P.purpose(t)) for t, _, w in PURPOSE_TITLES if P.purpose(t) != w], [])
+
+    def test_a_purpose_word_does_not_hide_a_foreign_word(self):
+        self.assertNotEqual(P.parse("2ND FLOOR FIRE SEPARATION EXCEPT 5TH")["status"], "named")
+        self.assertEqual(P.sheet_role("SECOND FLOOR FIRE SEPARATION PLAN"), "plan")
+
+    def test_a_purpose_word_beside_a_number_is_unparsed(self):
+        # "KEY 4TH", "SITE 2ND - 3RD FLOOR": the word names something numbered (a key, a site), so the number may not be a floor
+        for t in ("3RD FLOOR FRAMING PLAN - KEY 4TH", "SITE 2ND - 3RD FLOOR FRAMING PLAN", "KEY 4 - 3RD FLOOR PLAN", "3RD FLOOR PLAN - SITE 4TH",
+                  "LIFE SAFETY 2ND - 3RD FLOOR PLAN", "3RD FLOOR PLAN - EGRESS 5TH"):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
