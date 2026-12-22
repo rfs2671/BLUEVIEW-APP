@@ -314,6 +314,51 @@ class AGroupAlreadyAnsweredStaysOpenable(unittest.TestCase):
         self.assertEqual(run(h.send("admin", "POST", f"deck-height-questions/{gid}/answer", json={"choice": "o1"})).status_code, 409)
 
 
+class AConflictAnsweredStaysOpenableAndKeepsItsAcknowledgement(unittest.TestCase):
+    """Codex 6 and 7: a conflict question the screen has already shown can be changed and its drawing opened while the
+    drawings are unchanged (409 once they change); re-saving a decided floor's height keeps that the person chose
+    after being shown the structural figure, so its wall SF does not vanish."""
+
+    def _conflict(self, h):
+        AStoredPickThatTheStructuralPlanContradicts._stored(None, h, 115.5)
+        return next(q for q in run(h.send("admin", "GET", "deck-height-questions")).json()["questions"] if q["conflict"])
+
+    def _answer(self, h, qid, choice):
+        return run(h.again("admin", "POST", f"deck-height-questions/{qid}/answer", json={"choice": choice}))
+
+    def test_a_conflict_answered_either_way_can_be_changed_and_its_drawing_opened(self):
+        for first in ("Your earlier pick", "Structural plan"):
+            h = Harness()
+            c = self._conflict(h)
+            pick = lambda lead: next(o["id"] for o in c["options"] if o["detail"].startswith(lead))
+            self.assertEqual(self._answer(h, c["id"], pick(first)).status_code, 200)
+            r = self._answer(h, c["id"], pick("Your earlier pick" if first == "Structural plan" else "Structural plan"))
+            self.assertEqual(r.status_code, 200, (first, r.text[:200]))
+            cr = AQuestionTheScreenListsAsAnsweredCanBeOpenedAndChanged._crop(self, h, c["id"])
+            self.assertEqual(cr.status_code, 200, (first, cr.text[:200]))
+
+    def test_a_changed_drawing_refuses_the_old_conflict(self):
+        h = Harness()
+        c = self._conflict(h)
+        self.assertEqual(self._answer(h, c["id"], c["options"][1]["id"]).status_code, 200)
+        h.slabs = [dict(r, quote=r["quote"].replace('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', 'SLAB THICKNESS AT FLOOR, U.O.N.: 7"')) for r in U.SLABS]
+        h.db["plan_records"].docs.append({"_id": ObjectId(), "project_id": str(PROJ), "quote": "y", "created_at": "2026-12-18"})
+        self.assertEqual(run(h.send("admin", "POST", f"deck-height-questions/{c['id']}/answer", json={"choice": "o1"})).status_code, 409)
+
+    def test_saving_a_decided_floors_same_height_again_keeps_the_floor_decided(self):
+        h = Harness()
+        c = self._conflict(h)
+        keep = next(o["id"] for o in c["options"] if o["detail"].startswith("Your earlier pick"))
+        self.assertEqual(self._answer(h, c["id"], keep).status_code, 200)
+        floor2 = next(q for q in run(h.again("admin", "GET", "deck-height-questions")).json()["questions"] if q["floor"] == "2nd floor")
+        same = next((o["id"] for o in floor2["options"] if o["label"] == "9'-7 1/2\""), None)
+        self.assertIsNotNone(same, floor2["options"])
+        self.assertEqual(self._answer(h, floor2["id"], same).status_code, 200)
+        after = run(h.again("admin", "GET", "deck-height-questions")).json()
+        self.assertFalse(any(q["conflict"] for q in after["questions"]), "the conflict came back")
+        self.assertEqual(next(q for q in after["questions"] if q["floor"] == "2nd floor")["answer"], "yes")
+
+
 class TheListCarriesTheFindingsExtraDetail(unittest.TestCase):
     """Codex 3: slab_findings() puts the printed fire rating and a local-thickness exception in `more`; the list route
     must pass it on, or the screen's "tap to expand" shows nothing."""

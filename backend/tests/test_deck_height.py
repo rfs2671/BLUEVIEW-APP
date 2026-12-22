@@ -443,3 +443,21 @@ def test_a_group_answered_not_sure_comes_back_as_not_sure_after_a_reload():
     assert g2["id"] == g["id"]
     assert dh.person_question(g2, answers)["answer"] == "not_sure"
     assert dh.person_question(g2, {})["answer"] is None
+
+
+def test_a_resaved_decided_floor_keeps_its_acknowledgement_until_the_structural_figure_changes():
+    second = _qs()["2nd floor"]
+    kept = _pick_doc(second, 115.5, against=116.0)                 # chosen after being shown the structural 9'-8"
+    answers = {kept["_id"]: kept}
+    assert dh.resolve(second, answers)["state"] == "decided"
+    # re-save the same height from the plain floor question: pick the option that is 115.5 (a stored copy stands in for it)
+    resaved = dict(kept, _id=second["id"], against_structural_in=dh.carry_acknowledgement(second, answers)["against_structural_in"],
+                   answered_at=datetime(2026, 12, 22, tzinfo=timezone.utc))
+    assert resaved["against_structural_in"] == 116.0
+    both = {kept["_id"]: kept, resaved["_id"]: resaved}
+    assert dh.resolve(second, both)["state"] == "decided"
+    # the structural figure changes (7"): the acknowledgement no longer matches, the conflict returns
+    changed = [dict(r, quote=r["quote"].replace('U.O.N.: 8"', 'U.O.N.: 7"')) for r in SLABS]
+    s2 = _qs(changed)["2nd floor"]
+    assert dh.resolve(s2, both)["state"] == "conflict"
+    assert dh.carry_acknowledgement(s2, both) is s2                # nothing is carried onto a changed figure

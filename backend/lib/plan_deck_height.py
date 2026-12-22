@@ -775,6 +775,18 @@ def resolve(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, 
     return {"state": "ask", "answer": None, "pick": pick}
 
 
+def carry_acknowledgement(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """The question to answer from: a plain floor question whose floor is `decided` (the person chose after being shown the
+    structural figure) carries that figure forward, so saving a height again does not drop the acknowledgement. resolve()
+    only says `decided` while the structural figure is still the one acknowledged; if it changed the conflict returns."""
+    if q.get("group") or q.get("conflict") or q.get("against_structural_in") is not None:
+        return q
+    r = resolve(q, answers)
+    if r["state"] == "decided" and r["pick"] and r["pick"].get("against_structural_in") is not None:
+        return dict(q, against_structural_in=r["pick"]["against_structural_in"])
+    return q
+
+
 def _decided(pick: Dict[str, Any], q: Dict[str, Any]) -> Dict[str, Any]:
     return dict(pick, provenance=provenance(pick) + f"; chosen after being shown the structural plan ({_struct_words(q)})")
 

@@ -88797,6 +88797,17 @@ def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[
             g = dh.group_question(str(pid), members)
             if g["id"] == question_id:
                 return g
+    # A conflict question the person has answered: the screen keeps it (Back changes the answer). Rebuild it from the
+    # stored answer - the earlier pick is whichever of the heights the answer was offered that gives this id back.
+    if ans and not ans.get("group") and ans.get("against_structural_in") is not None:
+        keys = set(ans.get("floor_keys") or [])
+        for q in inp["built"]["questions"]:
+            if dh.floor_key(q) not in keys:
+                continue
+            for o in ans.get("options") or []:
+                c = dh.conflict_question(str(pid), q, {"picked_inches": o["inches"], "picked_text": o["text"], "picked_cite": o.get("cite")})
+                if c["id"] == question_id:
+                    return c
     return None
 
 
@@ -88884,6 +88895,8 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
         raise HTTPException(status_code=409, detail="that question is no longer open")
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    if body.choice != dh.NOT_SURE:
+        q = dh.carry_acknowledgement(q, inp["answers"])     # a decided floor's re-save keeps what it was decided against
     try:
         doc = dh.make_answer(pid, await _project_company_id(pid), q, body.choice, user_id=who, name=name,
                              role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
