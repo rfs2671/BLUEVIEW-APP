@@ -229,7 +229,7 @@ def test_places_of_one_look_are_one_question_across_marks_and_floors():
     assert [q["kind"] for q in qs] == ["spot_group"], [q.get("question") for q in qs]
     q = qs[0]
     assert len(q["members"]) == 3 and q["set_aside"] == "other_shape"
-    assert q["question"].startswith("These 3 look like") and "window tags" in q["question"] and q["question"].endswith("Right?")
+    assert q["question"] == "Are these 3 window tags?"
     assert q["not_sure_opens_singles"] is True and len(q["singles"]) == 3
 
 
