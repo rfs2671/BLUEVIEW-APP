@@ -922,3 +922,60 @@ class BulkheadQualifiers(unittest.TestCase):
         self.assertEqual(P.parse("MECHANICAL ROOF & BULKHEAD")["status"], "unparsed")
         self.assertEqual(P.parse("2ND FLOOR MECHANICAL PLAN")["tokens"], fl(2))
         self.assertNotEqual(P.parse("MECHANICAL BULKHEAD - 3RD FLOOR")["status"], "named")
+
+
+class SixthReview(unittest.TestCase):
+    def test_f1_a_similar_clause_item_has_at_most_one_range(self):
+        for t in ("2ND FLOOR FRAMING PLAN (4TH-6TH-8TH SIMILAR)", "2ND FLOOR FRAMING PLAN (4TH TO 6TH TO 8TH SIM.)", "2ND FLOOR (4TH-6TH-8TH TYP.)"):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+        self.assertEqual(tok("2ND FLOOR FRAMING PLAN (4TH-6TH & 8TH SIMILAR)"), fl(2, 4, 5, 6, 8))
+        self.assertEqual(tok("2ND FLOOR FRAMING PLAN (4TH-6TH SIMILAR)"), fl(2, 4, 5, 6))
+
+    def test_f2_a_bare_typical_or_similar_word_is_never_dropped(self):
+        for t in ("2ND FLOOR FRAMING PLAN (TYPICAL)", "2ND FLOOR FRAMING PLAN - TYPICAL", "FLOOR 3 TYP", "3RD FLOOR PLAN (SIM)", "2ND FLOOR (TYP.)",
+                  "3RD FLOOR FRAMING PLAN SIMILAR", "3RD FLOOR FRAMING PLAN (SIMILAR)", "ROOF FRAMING PLAN - TYP."):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+        for t, want in (("TYPICAL ROOF FRAMING PLAN", ["ROOF"]), ("TYP. 3RD-6TH FLR FRAMING PLAN", fl(3, 4, 5, 6)), ("2ND FLOOR (4TH SIM.)", fl(2, 4)),
+                        ("TYPICAL PARTIAL ROOF FRAMING PLAN", ["ROOF"])):
+            self.assertEqual(tok(t), want, t)
+
+    def test_typical_after_two_or_more_named_floors_is_a_descriptor(self):
+        self.assertEqual(tok("SPRINKLER 5TH THRU 7TH FLOOR PLAN (TYPICAL)"), fl(5, 6, 7))
+        self.assertEqual(tok("2ND & 4TH FLOOR PLAN (TYP.)"), fl(2, 4))
+
+    def test_plan_as_a_modifier_of_details_is_a_detail_sheet(self):
+        for t, want in (("PLAN DETAILS", "detail"), ("TYPICAL PLAN DETAILS", "detail"), ("3RD FLOOR PLAN SECTIONS", "section"),
+                        ("3RD FLOOR FRAMING PLAN & DETAILS", "plan"), ("3RD FLOOR FRAMING PLAN", "plan")):
+            self.assertEqual(P.sheet_role(t), want, t)
+
+
+class AreaQualifiers(unittest.TestCase):
+    """A plan split by wing: NORTH/SOUTH/EAST/WEST/NE/NW/SE/SW (and the long corners) after the floor expression or the plan word
+    (optionally after "-"), or before the floor word. It never changes the floor set; area(title) says the plan covers PART of the floor.
+    The single letters N/S/E/W could be grid or unit labels: they count only after a "-" at the very END of the title."""
+
+    def test_an_area_qualifier_never_changes_the_floor_set(self):
+        for t, want, area in (("FIRST FLOOR PLAN - EAST", fl(1), "EAST"), ("FIRST FLOOR PLAN - WEST", fl(1), "WEST"), ("1ST FLOOR EAST PLAN", fl(1), "EAST"),
+                              ("EAST 1ST FLOOR PLAN", fl(1), "EAST"), ("2ND FLOOR FRAMING PLAN NORTHWEST", fl(2), "NORTHWEST"),
+                              ("3RD-5TH FLOOR PLAN - SE", fl(3, 4, 5), "SE"), ("1ST FLOOR PLAN - E", fl(1), "E"), ("ROOF PLAN - NORTH", ["ROOF"], "NORTH"),
+                              ("1ST FLOOR PLAN", fl(1), None)):
+            p = P.parse(t)
+            self.assertEqual((p["status"], p["tokens"]), ("named", want), t)
+            self.assertEqual(P.area(t), area, t)
+
+    def test_single_letters_count_only_after_a_hyphen_at_the_end(self):
+        for t in ("E 1ST FLOOR PLAN", "1ST FLOOR E PLAN", "1ST FLOOR PLAN E", "1ST FLOOR PLAN - E PLAN", "1ST FLOOR PLAN - W - 2ND", "N 2ND FLOOR", "1ST FLOOR (E)"):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+
+    def test_an_area_word_that_could_read_as_a_range_or_a_list_is_unparsed(self):
+        for t in ("1ST - EAST - 3RD FLOOR PLAN", "1ST, EAST, 2ND FLOOR", "1ST EAST 2ND FLOOR", "2ND FLOOR - EAST 3RD", "1ST FLOOR - EAST - 2ND FLOOR"):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+
+    def test_the_vocabulary_lists_the_closed_set(self):
+        self.assertEqual(set(P.AREA_QUALIFIERS), {"NORTH", "SOUTH", "EAST", "WEST", "N", "S", "E", "W", "NE", "NW", "SE", "SW", "NORTHEAST", "NORTHWEST",
+                                                  "SOUTHEAST", "SOUTHWEST"})
+        for w in P.AREA_QUALIFIERS:
+            if len(w) > 1:
+                self.assertIn(w, P.VOCABULARY)
+            else:
+                self.assertNotIn(w, P.VOCABULARY)

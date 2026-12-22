@@ -74367,6 +74367,29 @@ def _with_scoped(extra: List[dict], out: List[dict], asked: str, interp: dict) -
 LEVEL_EVIDENCE_MAX = 5000
 
 
+async def _level_rows(scope: Dict[str, Any]) -> Optional[List[dict]]:
+    """THE ONE fetch of the rows a section's level marks are read from (shared by `_level_evidence` and `_deck_levels_are_proof`, so
+    the marks the floor-to-floor is derived from and the marks the proof checks can never be two different row sets): every row of
+    `scope` that prints a mark in either form, plus the piece BEFORE each bare height (a section's label is two pieces of text),
+    fetched whatever its source. Sorted by (page, ordinal, source, quote): the answer never depends on storage order. None when the
+    cap was reached."""
+    rows = await db[PLAN_RECORDS].find(
+        {**scope, "$or": [{"quote": {"$regex": plan_floor_to_floor.LEVEL_MARK_QUERY}},
+                          {"quote": {"$regex": plan_floor_to_floor.LEVEL_FORM_QUERY}}]},
+        {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
+    if len(rows) >= LEVEL_EVIDENCE_MAX:
+        return None
+    ident = lambda r: (str(r.get("page_id")), r.get("ordinal"), r.get("source"), r.get("quote"))  # noqa: E731
+    lone = [r for r in rows if plan_floor_to_floor.is_bare_height(r.get("quote") or "") and r.get("ordinal") is not None][:400]
+    if lone:
+        have = {ident(r) for r in rows}
+        want = [{"page_id": r.get("page_id"), "ordinal": r["ordinal"] - 1} for r in lone]
+        extra = await db[PLAN_RECORDS].find({"project_id": scope.get("project_id"), "$or": want}, {"_id": 0, "embedding": 0}).to_list(len(want) * 6 + 1)
+        rows += [r for r in extra if ident(r) not in have]
+    return sorted(rows, key=lambda r: (str(r.get("page_id")), r.get("ordinal") if r.get("ordinal") is not None else -1,
+                                       str(r.get("source") or ""), str(r.get("quote") or "")))
+
+
 async def _level_evidence(project_id: str, ceiling_asked: bool,
                           asked_levels: Tuple[str, ...] = (),
                           owner_set: bool = False) -> List[dict]:
@@ -74387,25 +74410,11 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
     if not page_ids:
         return []
     scope = {"project_id": pid, "page_id": {"$in": page_ids}}
-    rows = await db[PLAN_RECORDS].find(
-        {**scope, "$or": [{"quote": {"$regex": plan_floor_to_floor.LEVEL_MARK_QUERY}},
-                          {"quote": {"$regex": plan_floor_to_floor.LEVEL_FORM_QUERY}}]},
-        {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
-    if len(rows) >= LEVEL_EVIDENCE_MAX:
+    rows = await _level_rows(scope)
+    if rows is None:
         logger.warning(f"level evidence cap {LEVEL_EVIDENCE_MAX} reached for {pid}; "
                        f"no floor-to-floor derived")
         return []
-    # A section's label can be two pieces of text, the name and then its
-    # "(+72' - 4")": fetch the piece before each bare height.
-    lone = [r for r in rows if plan_floor_to_floor.is_bare_height(r.get("quote") or "")
-            and r.get("ordinal") is not None][:400]
-    if lone:
-        have = {(str(r.get("page_id")), r.get("ordinal"), r.get("source")) for r in rows}
-        want = [{"page_id": r.get("page_id"), "source": r.get("source"), "ordinal": r["ordinal"] - 1}
-                for r in lone if (str(r.get("page_id")), r["ordinal"] - 1, r.get("source")) not in have]
-        if want:
-            rows += await db[PLAN_RECORDS].find(
-                {"project_id": pid, "$or": want}, {"_id": 0, "embedding": 0}).to_list(len(want) + 1)
     by_page: Dict[str, List[dict]] = {}
     for r in sorted(rows, key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0)):
         by_page.setdefault(str(r.get("page_id")), []).append(r)
@@ -88731,25 +88740,16 @@ async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) ->
     proof rows is never proof)."""
     from lib import plan_deck_height as dh
     try:
-        rx = f"(?:{plan_floor_to_floor.LEVEL_MARK_QUERY})|(?:{plan_floor_to_floor.LEVEL_FORM_QUERY})"
-        rows = await db[PLAN_RECORDS].find({"project_id": pid, "page_id": str(page_id), "quote": {"$regex": rx}},
-                                           {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
-        lone = [r for r in rows if plan_floor_to_floor.is_bare_height(r.get("quote") or "") and r.get("ordinal") is not None][:400]
-        # the name piece before a bare height is fetched WHATEVER its source: a picture-read height beside a text-layer name must
-        # bring the name in, or the proof rows alone would lack the mark and the comparison below could not see the picture read
-        ident = lambda r: (str(r.get("page_id")), r.get("ordinal"), r.get("source"), r.get("quote"))  # noqa: E731
-        have = {ident(r) for r in rows}
-        want = [{"page_id": r.get("page_id"), "ordinal": r["ordinal"] - 1} for r in lone]
-        if want:
-            rows += [r for r in await db[PLAN_RECORDS].find({"project_id": pid, "$or": want}, {"_id": 0, "embedding": 0}).to_list(len(want) * 6 + 1)
-                     if ident(r) not in have]
+        rows = await _level_rows({"project_id": pid, "page_id": str(page_id)})
     except Exception:
         logger.exception("deck height: level proof read failed for %s", pid)
+        return False
+    if rows is None:
         return False
     if not rows:
         return False
     picture_page = src.get(str(page_id)) not in (None, "vector")
-    stamped = sorted((dict(r, read_by="vision") if picture_page else r for r in rows), key=lambda r: r.get("ordinal") or 0)
+    stamped = [dict(r, read_by="vision") if picture_page else r for r in rows]
     proof_rows = [r for r in stamped if dh.is_proof(r)]
 
     def key(rs):
@@ -88821,7 +88821,7 @@ async def _deck_build(pid: str):
     storeys = [iv.get("to_token") for iv in dh.storey_intervals(levels)] if levels else []
     cur_ids = {str(i) for i in page_ids}
     titles = [dict(p, page_id=str(p["_id"])) for p in page_docs if str(p["_id"]) in cur_ids and p.get("sheet_title")]
-    facts, unscoped = dh.slab_facts_ex(rows, storeys=storeys, titles=titles or None)
+    facts, unscoped = dh.slab_facts_safe(rows, storeys=storeys, titles=titles or None)      # a bad note can never fail the build
     # the structural plans (current pages only) that cover floors but print no slab figure anyone could read
     current = {str(i) for i in page_ids}
     unread = dh.unread_structural([p for p in page_docs if str(p["_id"]) in current], facts, rows, unscoped=unscoped) if page_ids and rows else []

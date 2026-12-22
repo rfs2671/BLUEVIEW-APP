@@ -298,6 +298,7 @@ _NOTE_FILLER = re.compile(r"\b(?:N\.?\s?W\.?\s?C?|L\.?\s?W\.?\s?C?|CONC(?:RETE)?
 #: the drawing's own callout printed after a note ("... 8" 1 S-202.00": a detail number and its sheet): a sheet number is not a clause
 _NOTE_CALLOUT = re.compile(r"(?<![A-Z0-9/])(?:\d{1,2}\s*/\s*S|\d{1,2}\s+S)-\d{1,3}(?:\.\d{1,2})?(?![A-Z0-9])")
 #: what may stand BEFORE the first "SLAB THICKNESS" of a record: nothing, or a note number ("5.", "NOTE 3:", "GENERAL NOTES: 5.")
+_ZERO_DEN = re.compile(r"\d\s*/\s*0+(?![\d.])")
 _NOTE_HEAD = re.compile(r"SLAB\s+THICKNE", re.I)
 _NOTE_PREFIX = re.compile(r"\s*(?:(?:GENERAL\s+)?NOTES?\s*\d{0,2}\s*[:.)-]?\s*)?(?:\d{1,2}\s*[.:)]\s*)?\s*", re.I)
 _NOTE_TOTAL = re.compile(r"\s*(?P<tot>TOTAL\s*)?\(?\s*(?:(?P<top>" + NUMBER + r")\s*[\"\u201d]\s*(?:[A-Z.]+\s+){0,3}?)?ON\s+(?P<deck>" + NUMBER
@@ -339,11 +340,25 @@ def read_notes(q: str) -> List[Dict[str, Any]]:
         m = _NOTE.match(clause)
         ask = "deck" if re.search(r"\bDECK|\bDK\b|TOPPING|COMPOSITE", clause, re.I) else "note"
         if not m:
-            continue                                   # a label with no figure after it (a legend column): not a note
+            # a bare legend label has nothing numeric in its value slot; anything numeric after the head that the template does not
+            # read ("AT 8TH FLOOR: 10"", "10 IN.", "(TYP.): 10"", "VARIES") makes the WHOLE record ask
+            if re.search(r"[\d\u00bc\u00bd\u00be]", clause[len(_NOTE_HEAD.match(clause).group(0)):][:45]):
+                out.append({"at": None, "uon": False, "inches": None, "match": None, "comp": ("ask", "note"),
+                            "reason": "a slab thickness note the template does not read"})
+            continue
         if not out and not _NOTE_PREFIX.fullmatch(q[:a]):
             out.append({"at": None, "uon": False, "inches": None, "match": None, "comp": ("ask", ask)})
             continue
-        inches = _inch(m.group("n"))
+        try:
+            inches = _inch(m.group("n"))
+        except (ZeroDivisionError, ValueError):
+            out.append({"at": None, "uon": False, "inches": None, "match": None, "comp": ("ask", "note"),
+                        "reason": "a fraction with a zero denominator is not a figure"})
+            continue
+        if inches < MIN_SLAB_INCHES:
+            out.append({"at": None, "uon": False, "inches": inches, "match": None, "comp": ("ask", "note"),
+                        "reason": "a figure under 1 in is not read as a slab"})
+            continue
         comp = _note_reading(clause, m.end(), inches)
         if comp and comp[0] == "ask":
             comp = ("ask", ask)
@@ -414,6 +429,28 @@ def _notes_zones(rows: Sequence[Dict[str, Any]]) -> Dict[Any, Tuple[float, float
 def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """slab_facts_ex without the notes it could not place."""
     return slab_facts_ex(records)[0]
+
+
+def slab_facts_safe(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[str]] = None, titles: Optional[Iterable[Dict[str, Any]]] = None):
+    """slab_facts_ex that can never fail a build: if the batch raises, each record is read alone and a record that still raises is
+    listed (why "note") and the rest go on."""
+    rows = [r for r in records if r.get("quote")]
+    tl = list(titles) if titles is not None else None
+    try:
+        return slab_facts_ex(rows, storeys=storeys, titles=tl)
+    except Exception:
+        facts: List[Dict[str, Any]] = []
+        lost_: List[Dict[str, Any]] = []
+        for r in rows:
+            try:
+                f, u = slab_facts_ex([r], storeys=storeys, titles=tl if tl is not None else rows)
+                facts += f
+                lost_ += u
+            except Exception:
+                lost_.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "why": "note", "structural": is_structural_sheet(r),
+                              "quote": _q(r)[:400], "inches": None, "reason": "this line could not be read", "page_id": r.get("page_id"),
+                              "page_number": r.get("page_number"), "file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "region": None})
+        return facts, lost_
 
 
 def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[str]] = None,
@@ -490,6 +527,9 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
     ambiguous_tags: set = set()
     for r in rows:
         q = _q(r)
+        if _ZERO_DEN.search(q) and any(rx.search(q) for rx in (_NOTE, _NOTE_HEAD, _LOCAL, _FLOOR_TYPE, _DETAIL_SLAB, _SL_TAG, _SLAB_IN, _SLAB_TOTAL)):
+            lost(r, "note", None, reason="a fraction with a zero denominator is not a figure")
+            continue
         notes = read_notes(q) if _NOTE_HEAD.search(q) else []
         if notes:
             toks, why, proposed = scope(r)
@@ -499,20 +539,22 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
                 continue
             bad = next((x for x in notes if x["comp"] and x["comp"][0] == "ask"), None)
             if bad is not None:
-                lost(r, bad["comp"][1], bad["inches"], reason="the note says more than one plain slab thickness")
+                lost(r, bad["comp"][1], bad["inches"], reason=bad.get("reason") or "the note says more than one plain slab thickness")
                 continue
             over = next((x for x in notes if x["inches"] > MAX_UNKEYED_INCHES), None)
             if over is not None:
                 lost(r, "note", over["inches"], reason=f"figure over {int(MAX_UNKEYED_INCHES)} in is not read as a slab")
                 continue
-            keys = {x["at"] for x in notes}
-            both = {"FLOOR", "ROOF"} <= keys
+            numbered = [t for t in toks if t.startswith("FLOOR_")]
             figures: Dict[tuple, Any] = {}
             conflict = None
             for x in notes:
-                level_toks = ([t for t in toks if t == "ROOF"] if x["at"] == "ROOF"
-                              else [t for t in toks if t not in ("ROOF", "BULKHEAD")] if (x["at"] == "FLOOR" and both)
-                              else list(toks))
+                if x["at"] == "ROOF":
+                    level_toks = [t for t in toks if t == "ROOF"]
+                elif x["at"] == "FLOOR":
+                    level_toks = numbered or list(toks)      # AT FLOOR covers the roof only when the plan names no numbered floor
+                else:
+                    level_toks = list(toks)
                 if not level_toks:
                     lost(r, "note", x["inches"], reason=f"the note is for {x['at'].lower() if x['at'] else 'a level'} and this sheet covers no such level")
                     figures = {}
@@ -525,6 +567,10 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
                         break
                 if conflict:
                     break
+            if not conflict:
+                uncovered = [t for t in toks if t not in figures]
+                if uncovered:
+                    lost(r, "note", notes[0]["inches"], reason=f"{', '.join(uncovered)} is not covered by any slab note on this sheet")
             if conflict:
                 continue
             groups: Dict[int, tuple] = {}
@@ -538,7 +584,7 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
                                                    f"{_trim(Fraction(comp[1]['deck']).limit_denominator(16))}\" deck")
                 # a plan's note applies to the levels its title names (a structural plan's is THE engineer's; an architectural
                 # plan's own note is the architect's figure, like its assembly: never a structural one)
-                add(x["inches"], _kind_of_sheet(r.get("sheet_title")), "slab", r, needle=x["match"].group(0), tokens=sorted(ltoks),
+                add(x["inches"], ("floor" if any(t.startswith("FLOOR_") for t in ltoks) else _kind_of_sheet(r.get("sheet_title"))), "slab", r, needle=x["match"].group(0), tokens=[t for t in toks if t in ltoks],
                     uon=x["uon"], region=zones.get(r.get("page_id")) if is_structural_sheet(r) else None,
                     structural=is_structural_sheet(r) and not proposed, composite=composite, proposed=proposed, keyed=True)
             continue

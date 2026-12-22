@@ -73,7 +73,8 @@ def test_p1_1_an_at_roof_note_on_a_third_floor_plan_settles_nothing_and_says_why
 
 def test_p1_1_an_at_roof_note_on_a_plan_that_covers_the_roof_applies_to_the_roof_only():
     facts, un = _facts("3RD FLOOR & ROOF FRAMING PLAN", "SLAB THICKNESS AT ROOF, U.O.N.: 10\"")
-    assert [(float(f["inches"]), f["slab_tokens"]) for f in facts] == [(10.0, ["ROOF"])] and not un
+    assert [(float(f["inches"]), f["slab_tokens"]) for f in facts] == [(10.0, ["ROOF"])]
+    assert [u["why"] for u in un] == ["note"] and "FLOOR_3" in un[0]["reason"]      # the 3rd floor is listed, never dropped
 
 
 def test_p1_1_a_record_with_both_keys_gives_two_facts_each_with_its_own_scope():
@@ -250,3 +251,112 @@ def test_p1_4_a_picture_read_row_whose_ordinal_collides_with_a_text_row_is_seen(
 def test_a_legend_label_with_no_figure_after_it_is_not_a_note():
     facts, un = _facts("3RD FLOOR FRAMING PLAN", "REBAR | SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, U.O.N.: GRADE 60")
     assert facts == [] and un == []
+
+
+# ── sixth review ───────────────────────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text", [
+    'SLAB THICKNESS: 8" SLAB THICKNESS AT 8TH FLOOR: 10"', 'SLAB THICKNESS: 8" SLAB THICKNESS AT BULKHEAD: 6"', 'SLAB THICKNESS: 8" SLAB THICKNESS: 10 IN.',
+    'SLAB THICKNESS: 8" SLAB THICKNESS AT ROOFS: 12"', 'SLAB THICKNESS: 8" SLAB THICKNESS (TYP.): 10"', 'SLAB THICKNESS: 8" SLAB THICKNESS - 10"',
+    'SLAB THICKNESS: 8" SLAB THICKNESS: VARIES 10" AT CORE', 'SLAB THICKNESS: 8" SLAB THICKNESS= 10"', 'SLAB THICKNESS: 8" SLAB THICKNESS 10"'])
+def test_s1_every_slab_thickness_occurrence_is_read_or_the_record_asks(text):
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", text)
+    assert facts == [] and [u["why"] for u in un] == ["note"], text
+
+
+def test_s1_a_bare_legend_label_with_nothing_numeric_after_it_is_still_skipped():
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", 'SLAB THICKNESS: 8" SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, U.O.N.: ALL SLAB REINFORCEMENT U.O.N.: GRADE 60')
+    assert [float(f["inches"]) for f in facts] == [8] and not un
+
+
+def _iv(a, b):
+    from fractions import Fraction
+    return {"from": a, "to": b, "from_token": a, "to_token": b, "inches": Fraction(124), "text": "10'-4\""}
+
+
+def test_s2_a_lone_at_floor_on_a_plan_that_names_floors_does_not_scope_to_the_roof():
+    facts, un = _facts("8TH FLOOR & ROOF FRAMING PLAN", 'SLAB THICKNESS AT FLOOR: 8"')
+    assert [(float(f["inches"]), f["slab_tokens"]) for f in facts] == [(8.0, ["FLOOR_8"])]
+    assert [u["why"] for u in un] == ["note"] and "ROOF" in un[0]["reason"]
+    assert dh.settle(_iv("FLOOR_8", "ROOF"), facts) is None
+    facts, un = _facts("ROOF & BULKHEAD FRAMING PLAN", 'SLAB THICKNESS AT FLOOR: 8"')
+    assert [(float(f["inches"]), f["slab_tokens"]) for f in facts] == [(8.0, ["ROOF", "BULKHEAD"])] and not un
+
+
+def test_s5_a_level_no_note_covers_is_listed_with_its_reason_never_dropped():
+    facts, un = _facts("8TH FLOOR, ROOF & BULKHEAD FRAMING PLAN", 'SLAB THICKNESS AT FLOOR: 8" SLAB THICKNESS AT ROOF: 10"')
+    assert sorted((float(f["inches"]), tuple(f["slab_tokens"])) for f in facts) == [(8.0, ("FLOOR_8",)), (10.0, ("ROOF",))]
+    assert [u["why"] for u in un] == ["note"] and "BULKHEAD" in un[0]["reason"]
+
+
+def test_s5_a_figure_under_one_inch_is_listed_with_its_reason():
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", 'SLAB THICKNESS: 1/2"')
+    assert facts == [] and [u["why"] for u in un] == ["note"] and "under 1 in" in un[0]["reason"]
+
+
+@pytest.mark.parametrize("text", ['SLAB THICKNESS: 8 1/0"', 'SLAB THICKNESS: 0/0"', 'SLAB THICKNESS: 8" SLAB THICKNESS: 3/0"'])
+def test_s4_a_zero_denominator_is_not_a_figure_and_never_crashes(text):
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", text)
+    assert facts == [] and [u["why"] for u in un] == ["note"], text
+
+
+def test_s4_a_bad_note_never_fails_the_build():
+    db = AsyncFakeDB()
+    pid = ObjectId()
+    for q in ('SLAB THICKNESS: 8 1/0"', 'FLOOR TYPE: TYPICAL FLOOR | DESCRIPTION: 3/0" CONCRETE SLAB'):
+        db["plan_records"].docs.append(dict(note("S-103", "3RD FLOOR FRAMING PLAN", q, "p3"), _id=ObjectId(), project_id=str(pid), ordinal=0))
+
+    async def pages(p, retrieval=False):
+        return ["p3"]
+
+    async def lev(*a, **k):
+        return []
+    with patch.object(server, "db", db), patch.object(server, "_current_record_page_ids", pages), patch.object(server, "_level_evidence", lev):
+        asyncio.new_event_loop().run_until_complete(server._deck_build(str(pid)))     # must not raise
+
+
+# ── S3: one shared fetch; the proof does not depend on storage order ─────────────────────────────────────────────
+
+_BASE = [("SECOND FLOOR", 1, "text_layer"), ("(+10' - 0\")", 2, "text_layer"), ("THIRD FLOOR", 3, "text_layer"), ("(+20' - 0\")", 4, "text_layer"),
+         ("+110.000", 20, "text_layer"), ("+120.000", 21, "text_layer"), ("+132.000", 22, "text_layer")]
+_PIC = [("FOURTH FLOOR", 10, "vision_read"), ("(+32' - 0\")", 11, "vision_read")]
+
+
+def _both(spec):
+    pid, sec = str(ObjectId()), str(ObjectId())
+    db = AsyncFakeDB()
+    for q, o, tier in spec:
+        db["plan_records"].docs.append({"_id": ObjectId(), "project_id": pid, "page_id": sec, "quote": q, "ordinal": o, "tier": tier, "source": tier,
+                                        "record_type": "text", "sheet_number": "A-301", "sheet_title": "BUILDING SECTION"})
+
+    async def go():
+        async def cur(*a, **k):
+            return [sec]
+        with patch.object(server, "db", db), patch.object(server, "_current_record_page_ids", cur):
+            lv = await server._level_evidence(pid, False)
+            proof = await server._deck_levels_are_proof(pid, sec, {sec: "vector"})
+        return tuple((i.get("from"), i.get("to"), str(i.get("inches"))) for i in (lv[0]["payload"].get("floor_to_floor") or [])) if lv else None, proof
+    return asyncio.new_event_loop().run_until_complete(go())
+
+
+def test_s3_the_proof_is_the_same_in_every_storage_order_and_sees_the_picture_mark():
+    import random
+    rng = random.Random(7)
+    spec = _BASE + _PIC + [("KEY NOTE", 10, "text_layer")]
+    seen = set()
+    for _ in range(25):
+        rng.shuffle(spec)
+        seen.add(_both(list(spec)))
+    assert len(seen) == 1, seen
+    intervals, proof = next(iter(seen))
+    assert proof is False and any(i[1] == "FOURTH FLOOR" for i in intervals or []), (intervals, proof)
+
+
+def test_s3_the_proof_and_the_level_evidence_use_one_fetch():
+    import inspect
+    assert "_level_rows" in inspect.getsource(server._level_evidence) and "_level_rows" in inspect.getsource(server._deck_levels_are_proof)
+
+
+def test_a_fact_for_numbered_floors_is_a_floor_fact_even_when_the_title_also_names_the_roof():
+    facts, _ = _facts("8TH FLOOR & ROOF FRAMING PLAN", 'SLAB THICKNESS AT FLOOR: 8"')
+    assert [(f["kind"], f["slab_tokens"]) for f in facts] == [("floor", ["FLOOR_8"])]
