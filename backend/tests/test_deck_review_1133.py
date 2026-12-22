@@ -530,3 +530,25 @@ def test_s3_structural_top_of_slab_elevations_that_disagree_with_the_architects_
     # two different figures for one level on one sheet cannot be compared: nothing is claimed
     twice = dh.structural_elevations(ELEV + [note("S-206", "BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN", "T.O. BULKHEAD EL. 83'-0\"", "p206", rt="text")])
     assert pdis.elevation_findings(lv, twice) == []
+
+
+# ── the glyph_exact contract (no reader needed): text read from outlined strokes settles a height only when exact ──
+
+def _glyph_rec(exact):
+    return {"quote": 'SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "record_type": "text", "tier": "registered_glyph",
+            "source": "plan_stroke_text", "glyph_exact": exact, "payload": {"exact": exact}, "sheet_number": "S-204",
+            "sheet_title": "5TH-7TH FLOOR FRAMING PLAN", "page_id": "p204", "page_number": 8, "file_id": "f1", "file_hash": "h1"}
+
+
+def test_a_registered_glyph_fact_is_proof_only_when_its_reading_is_exact():
+    ex, inex = dh.slab_facts([_glyph_rec(True)]), dh.slab_facts([_glyph_rec(False)])
+    assert len(ex) == len(inex) == 1
+    assert dh.is_proof(ex[0]) and not dh.is_proof(inex[0])
+    assert not dh.is_proof(dict(ex[0], glyph_exact=False))       # the tier alone never proves
+
+
+def test_a_registered_glyph_fact_with_no_flag_at_all_is_not_proof():
+    rec = _glyph_rec(True)
+    rec.pop("glyph_exact")
+    rec.pop("payload")
+    assert not dh.is_proof(dh.slab_facts([rec])[0])
