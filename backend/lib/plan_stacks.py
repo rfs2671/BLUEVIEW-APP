@@ -2343,7 +2343,8 @@ __all__ = [
 # ── the pass ───────────────────────────────────────────────────────────────
 
 def _is_p(page: dict) -> bool:
-    return str(page.get("sheet_number") or "").strip().upper().startswith("P-")
+    from lib.plan_sheet_roles import classify_sheet
+    return classify_sheet(page)["discipline"] == "P"
 
 
 def sheet_row(track: str, p_page: dict, status: str, reason: str) -> Dict[str, Any]:

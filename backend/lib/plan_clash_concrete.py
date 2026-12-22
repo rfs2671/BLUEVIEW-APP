@@ -287,10 +287,12 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
             "the pair is not shown to be one floor: these rows are labelled for a floor the plan's printed title does not name",
             rows_held_back=len(wrong_level), basis="refused", material=CONCRETE))
     bad_s = {k for k, d in spairs.items() if d["why"]}
+    # a row labelled for a floor its plan does not name is NEVER kept; of the rest, a redraw row stays, and so does a row whose pair is good
     keep_s = [r for r in structure
-              if not any(r is w for w in wrong_level) and (r.get("attrs") or {}).get("source") == REDRAW_SOURCE
-              or (r.get("track"), str((r.get("s_sheet") or {}).get("page_id")),
-                  str((r.get("a_sheet") or {}).get("page_id"))) not in bad_s]
+              if not any(r is w for w in wrong_level)
+              and ((r.get("attrs") or {}).get("source") == REDRAW_SOURCE
+                   or (r.get("track"), str((r.get("s_sheet") or {}).get("page_id")),
+                       str((r.get("a_sheet") or {}).get("page_id"))) not in bad_s)]
     for k, d in spairs.items():
         if not d["why"]:
             b = basis.setdefault((k[0], k[2]), {"floors": d["floors"], "p": []})
@@ -439,14 +441,17 @@ def vertical_entry(thing: dict, poly, ppi: float, residual: Optional[dict]) -> O
         cx, cy = fp["x"], fp["y"]
         inside = C.point_in_poly((cx, cy), poly)
         gap_pt = 0.0 if inside else C.poly_poly_dist(corners, poly)       # a member wholly inside the opening overlaps it too
-        if gap_pt > DRAWN_LINE_PT or (gap_pt > 0 and not confirmed):
+        # an opening IS its drawn rectangle: where that rectangle crosses the member is measured from the rectangle whether or not the printed
+        # size could be read (a font or a layout the reader does not know must never turn a real crossing into "touches"); the read size only
+        # refines it, and the item says so (size_confirmed)
+        if gap_pt > DRAWN_LINE_PT:
             return None
         as_drawn = gap_pt > 0
-        overlap = (0.0 if as_drawn else round(_in(C.penetration_depth(corners, poly), ppi), 2)) if confirmed else None
+        overlap = 0.0 if as_drawn else round(_in(C.penetration_depth(corners, poly), ppi), 2)
         depth = round(_in(C.boundary_dist((cx, cy), poly), ppi), 2) if inside else 0.0
-        touch_only = (not inside) and (not confirmed or overlap == 0)
+        touch_only = (not inside) and overlap == 0
         relation = ("inside" if confirmed and inside else "centre inside" if inside
-                    else "touches as drawn" if as_drawn else "crosses an edge" if confirmed and overlap and overlap > 0 else "touches")
+                    else "touches as drawn" if as_drawn else "crosses an edge" if overlap and overlap > 0 else "touches")
         out_gap = None if inside else round(_in(gap_pt, ppi), 2)
     # the number Roy's rule reads: the overlap when the size is confirmed, else how deep the CENTRE stands
     measure = overlap if overlap is not None else depth
@@ -1075,6 +1080,7 @@ def structure_differences(structure: Sequence[dict], scales: Dict[str, float], i
                                            "so a wall drawn in several pieces on one sheet and whole on the other is not a difference). "
                                            "The two sheets may differ in date: a difference to verify, not a clash"),
                                 "centre": [round(c[0], 1), round(c[1], 1)], "dims": dims, "element": elem,
+                                "drawn_on": tag_src, "scale_pt_per_in": ppi,
                                 "frame": {"label": _element_name(r), "name": _element_name(r)},
                                 "plumbing": {"sheet_number": None}})
     return _summarise_structure_differences(out)
@@ -1090,8 +1096,13 @@ def _summarise_structure_differences(items: List[dict]) -> List[dict]:
             # the same member on another floor is on another PAGE, so the page is not compared; the TRACK is (the filed and post-C/O
             # sets are listed separately and the screen filters by track)
             if f["track"] == it["track"]:
-                if f["element"] == it["element"] and f["message"].split(" drawn")[0] == it["message"].split(" drawn")[0] \
-                        and math.hypot(f["centre"][0] - it["centre"][0], f["centre"][1] - it["centre"][1]) <= 30:
+                # the DIRECTION is part of the key: a column the structural sheet draws and the sleeve sheet does not, and one the sleeve sheet
+                # draws and the structural sheet does not, are two things (a column moved between the sheets), never one line; the distance is
+                # real inches (30 pt at 3/16 in = 1 ft), so the same two spots are the same distance apart at every drawing scale
+                ppi_ = f.get("scale_pt_per_in") or it.get("scale_pt_per_in")
+                d_ = math.hypot(f["centre"][0] - it["centre"][0], f["centre"][1] - it["centre"][1])
+                if f["element"] == it["element"] and f.get("drawn_on") == it.get("drawn_on") \
+                        and (d_ / ppi_ <= SAME_SPOT_IN if ppi_ else d_ <= 30):
                     cl.append(it)
                     break
         else:
@@ -1102,7 +1113,7 @@ def _summarise_structure_differences(items: List[dict]) -> List[dict]:
         fls = [str(x.get("floor")) for x in cl]
         out.append(dict(first, message=first["message"] + (f" ({floor_words_list(fls)})"),
                         floors=fls, places=[{"floor": x.get("floor"), "detail": x["detail"]} for x in cl],
-                        flag_id=C._flag_id(KIND_DIFF_STRUCT, "member", first["track"], first["element"], round(first["centre"][0] / 30), round(first["centre"][1] / 30), first["message"][:20])))
+                        flag_id=C._flag_id(KIND_DIFF_STRUCT, "member", first["track"], first["element"], round(first["centre"][0] / 30), round(first["centre"][1] / 30), first.get("drawn_on"))))
     return out
 
 
@@ -1318,6 +1329,26 @@ __all__ = ["CONCRETE", "ELEMENTS", "CONCRETE_KINDS", "KIND_V_COLUMN", "KIND_V_WA
 # ══════════════════════════════════════════════════════════════════════════
 
 PLACE_MERGE_PT = 60.0          # centres of the same group on two sheets differ by registration: a few points to a few tens
+PLACE_MERGE_IN = 53.0          # the same distance in real inches (60 pt at 3/16 in = 1 ft); used whenever the sheet's scale is known
+SAME_SPOT_IN = 27.0            # the same column or wall on another floor stands within this of its place here (30 pt at 3/16 in = 1 ft)
+SAME_MEMBER_IN = 8.0           # two items on ONE floor are on the same member when their member outlines' centres are this close
+RUN_END_IN = 12.5              # a run starts at its riser group: its end is this close to a riser circle (14 pt at 3/16 in = 1 ft)
+
+
+def _real_dist(f: dict, g: dict, a, b) -> float:
+    """Distance between two points of two items in REAL inches when either item's scale is known (display pt otherwise, in pt units kept
+    comparable by the *_PT limits): the same two walls are the same distance apart at every drawing scale."""
+    d = math.hypot(a[0] - b[0], a[1] - b[1])
+    ppi = f.get("ppi") or g.get("ppi")
+    return d / ppi if ppi else d * (PLACE_MERGE_IN / PLACE_MERGE_PT)
+
+
+def _same_member(f: dict, g: dict, limit_in: float = SAME_MEMBER_IN) -> bool:
+    """The two items stand on one structural member: their member outlines' centres coincide (or neither item names one)."""
+    a, b = f.get("member_c"), g.get("member_c")
+    if not a or not b:
+        return True
+    return _real_dist(f, g, a, b) <= limit_in
 _THING = {"shear_wall": "a concrete wall", "column": "a concrete column", "beam": "a concrete beam"}
 
 
@@ -1338,7 +1369,8 @@ def _geo_of(it: dict) -> dict:
             "kinds": kinds, "run_pts": [p_ for e in ents for p_ in (e.get("points") or [])[:1] + (e.get("points") or [])[-1:]],
             "riser_pts": [(e["x"], e["y"]) for e in ents if "x" in e], "labels": it.get("labels") or [],
             "sleeve_sizes": sorted({str(e.get("size") or e.get("printed_text") or "") for e in ents if e.get("what") == "sleeve"} - {""}),
-            "tag": fr.get("label"), "sides": _sides_of(it)}
+            "tag": fr.get("label"), "sides": _sides_of(it), "ppi": it.get("scale_pt_per_in"),
+            "member_c": _centre(fr["polygon_a"]) if fr.get("polygon_a") else None}
 
 
 # ── what stands on either side of a member (words for the place line) ────────────────────────────────────────
@@ -1567,14 +1599,15 @@ def merge_places(items: List[dict], floors_words) -> List[dict]:
                 if g["source"] == "run" and f["source"] != "run" and f["element"] == g["element"] and cl[0].get("track") == it.get("track") \
                         and any(str(m.get("floor")) == str(it.get("floor")) and (m["status"] == "within_tolerance") == (it["status"] == "within_tolerance")
                                 for m in cl if m["_geo"]["source"] != "run") \
-                        and any(math.hypot(a[0] - p_[0], a[1] - p_[1]) <= 14 for a in f["riser_pts"] for p_ in g["run_pts"]):
+                        and _same_member(f, g) \
+                        and any(_real_dist(f, g, a, p_) <= RUN_END_IN for a in f["riser_pts"] for p_ in g["run_pts"]):
                     cl.append(it); home = cl; break
                 if g["source"] == "run" and f["source"] == "run" and f["element"] == g["element"] and f["c"] and g["c"] \
-                        and math.hypot(f["c"][0] - g["c"][0], f["c"][1] - g["c"][1]) <= PLACE_MERGE_PT and cl[0].get("track") == it.get("track"):
+                        and _real_dist(f, g, f["c"], g["c"]) <= PLACE_MERGE_IN and _same_member(f, g, PLACE_MERGE_IN) and cl[0].get("track") == it.get("track"):
                     cl.append(it); home = cl; break
                 continue
             if (f["source"], f["element"], tuple(f["whats"]), cl[0].get("track")) == (g["source"], g["element"], tuple(g["whats"]), it.get("track")) \
-                    and f["c"] and g["c"] and math.hypot(f["c"][0] - g["c"][0], f["c"][1] - g["c"][1]) <= PLACE_MERGE_PT:
+                    and f["c"] and g["c"] and _real_dist(f, g, f["c"], g["c"]) <= PLACE_MERGE_IN and _same_member(f, g, PLACE_MERGE_IN):
                 cl.append(it); home = cl; break
         if home is None:
             clusters.append([it])
@@ -1741,7 +1774,11 @@ def _one_place(cl: List[dict], floors_words) -> dict:
             fl = [str(x.get("floor")) for x in base if x.get("a_sheet_no") == sh]
             detail.append({"label": f"Around it on {floors_words(sorted(fl, key=_floor_rank))}",
                            "value": side_phrase(m["_geo"].get("sides"), noun) + "."})
-    crop = next((m.get("crop") for m in first if m.get("crop")), None)
+    # the picture shows the evidence that makes the item what it is: a flagged member's own crop first (the representative, then any other
+    # flagged riser or run), and only when none has a picture, one of the within-tolerance floors'
+    flagged = _typical_first(flag_m) + [m for m in runs if m["status"] != "within_tolerance"]
+    crop = next((m.get("crop") for m in (flagged if status == "flag" else []) if m.get("crop")), None) \
+        or next((m.get("crop") for m in first if m.get("crop")), None)
     it = dict(rep)
     it.update({"status": status, "floors": floors, "floors_text": ft, "title": title, "place": place, "story": story,
                "detail": detail, "per_floor": per_floor, "less_certain_floors": less, "crop": crop,
@@ -1780,7 +1817,8 @@ def small_opening_limit(index_rows: Sequence[dict]) -> Optional[dict]:
     then nothing at all is said about small openings."""
     for row in index_rows or []:
         raw = row.get("notes")
-        if not isinstance(raw, str) or not str(row.get("sheet_number") or "").upper().startswith("S-"):
+        from lib.plan_sheet_roles import classify_sheet
+        if not isinstance(raw, str) or classify_sheet(row)["discipline"] != "S":
             continue
         for part in re.split(r"\n(?=\d{1,2}\.)", raw):
             m = re.match(r"^(\d{1,2})\.+\s*(.*)$", part.strip(), re.S)
@@ -1897,11 +1935,13 @@ _FLAG_HITS = ("exit door", "door", "opening")
 def _plan_status(it: dict) -> str:
     """"flag" (for an engineer) for a door drawn through solid concrete walls, or a column that stands in a door or an opening; every other
     difference (window, room, parking, size, place) is a "plan_difference"."""
+    # the SAME evidence for a column and a core: a door or an opening the structural concrete stands in (drawn geometry, tagged or not),
+    # or, for a core, a door size label printed beside the stretch (a set that prints sizes rather than tags)
+    if any(h.get("what") in _FLAG_HITS for h in it.get("hits") or []):
+        return "flag"
     if it.get("element") == "shear_wall_core":
         doors = [d for x in it.get("stretches") or [] if x.get("side") == "structural_only" for d in x.get("door_labels") or []]
         return "flag" if doors else "plan_difference"
-    if any(h.get("what") in _FLAG_HITS for h in it.get("hits") or []):
-        return "flag"
     return "plan_difference"
 
 
@@ -1941,6 +1981,16 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
                 if limit and structure_silence(big, limit) == "differs":
                     detail.append({"label": "Why the structural plan should show them", "value":
                                    f"{_sheet_plain(limit['sheet'])} note {limit['note']}: \"{limit['text']}\" These doors are bigger than that limit ({limit['limit_in']} in)."})
+            elif [h for h in it.get("hits") or [] if h.get("what") in _FLAG_HITS]:
+                dh = [h for h in it["hits"] if h.get("what") in _FLAG_HITS]
+                tags = sorted({str(h["label"]) for h in dh if h.get("label") and h["label"] not in ("door", "opening")})
+                kind_ = "opening" if all(h["what"] == "opening" for h in dh) else "door"
+                title = (f"{'Doors' if len(dh) > 1 else 'A door'} drawn through a solid concrete wall" if kind_ == "door"
+                         else f"{'Openings' if len(dh) > 1 else 'An opening'} drawn through a solid concrete wall")
+                story = [f"The architect draws {'a' if len(dh) == 1 else len(dh)} {kind_}{'s' if len(dh) > 1 else ''}"
+                         + (f" ({', '.join(tags)})" if tags else "") + " where the structural plan draws solid walls."]
+                story.append(f"The engineer must approve these openings before the walls are poured ({_sheet_plain(note['sheet'])} note {note['note']})."
+                             if note else _ASK_BOTH)
             else:
                 title = "Concrete walls drawn where the architect's concrete stops"
                 story = ["The structural plan draws concrete walls over a stretch where the architect draws none.", _ASK_BOTH]

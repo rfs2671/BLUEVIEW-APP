@@ -1391,6 +1391,16 @@ def _page_ref(p: dict) -> dict:
                                   "sheet_number", "sheet_title", "file_hash")}
 
 
+def _floor_gets(e: dict, floor: str, levels: Sequence[str], typical: bool) -> bool:
+    """Whether this member's row is written for this floor of a plan. A typical plan (titled for floors 5, 6 and 7) draws its solid members
+    on every named floor, but a member it draws as stopping UNDER the slab is below the lowest named floor only: it is corroborated against
+    the floor beneath that one, and the floors above have their own solid floor beneath, not this member."""
+    if not typical or (e.get("attrs") or {}).get("drawn_as") != "below":
+        return True
+    ranks = [(_level_rank(lv), lv) for lv in levels if _level_rank(lv) is not None]
+    return bool(ranks) and floor == min(ranks)[1]
+
+
 def _level_rank(level: str) -> Optional[int]:
     m = re.match(r"^FLOOR_(\d+)$", str(level))
     if m:
@@ -1495,7 +1505,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     for p in pages:
         sn = str(p.get("sheet_number") or "")
         title = str(p.get("sheet_title") or "").upper()
-        if sn.startswith("S-") and "SHEAR WALL" in title and "SCHEDULE" in title:
+        from lib.plan_sheet_roles import classify_sheet
+        if classify_sheet(p)["discipline"] == "S" and "SHEAR WALL" in title and "SCHEDULE" in title:
             pg = open_page(p)
             try:
                 got = read_shear_wall_schedule(pg)
@@ -1560,6 +1571,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
         summary["pairs"].append(pair_summary)
         for floor in levels:
             for e in els:
+                if not _floor_gets(e, floor, levels, typical):
+                    continue
                 attrs = e["attrs"]
                 if typical:
                     attrs = dict(attrs, typical=True, typical_levels=list(levels))
@@ -1604,7 +1617,8 @@ def structure_note(s_page: dict, track: Optional[str], borrowed_from: Optional[s
 
 
 def _structural_pages(pages: Sequence[dict]) -> List[dict]:
-    return [p for p in pages if str(p.get("sheet_number") or "").upper().startswith("S-")]
+    from lib.plan_sheet_roles import classify_sheet
+    return [p for p in pages if classify_sheet(p)["discipline"] == "S"]
 
 
 def run_tracks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any],

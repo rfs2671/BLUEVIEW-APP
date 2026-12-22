@@ -1264,7 +1264,8 @@ def sensitivity(result: Dict[str, Any], k: float = SIGMA_K) -> Dict[str, Any]:
 # with the reason and the number of rows it held back): its rows never reach
 # `check`, so a wrong pair makes neither a flag nor a "within tolerance" item.
 
-_PLAN_SHEET = re.compile(r"^([A-Z])-(\d)(\d\d)(?:\.(\d\d))?$")
+# a plan sheet number: discipline letters, an optional separator (A-103, A103, A.103, A 103), series digit, two-digit number, optional .NN
+_PLAN_SHEET = re.compile(r"^([A-Z]{1,3})[-.\s]?(\d)(\d\d)(?:\.(\d\d))?$")
 PAIR_BASIS_P = ("printed title level (P, A) and series offset; no independent drawing check exists "
                 "for a P->A pair: the registration only places it")
 PAIR_BASIS_S = ("printed title level (S, A) and series offset; independent wall check: the S walls "
@@ -2000,7 +2001,33 @@ def structure_pass(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable
             "by_track": {t: len((out.get(t) or {}).get("rows") or []) for t, _ in tracks}}
 
 
-_NOTE_SHEET = re.compile(r"^S-?\s*(1|4)\d\d", re.I)
+# the structural sheets that carry the engineer's notes (general notes, legends, schedules) and the wall sections: found by the discipline of
+# the sheet's number and the words of its title, whatever the set's numbering (S-1xx/S-4xx on one set, S-0xx/S-3xx on the next)
+_NOTE_TITLE = re.compile(r"\b(NOTES?|LEGENDS?|ABBREVIATIONS?|CRITERIA|SCHEDULES?)\b", re.I)
+_SECTION_TITLE = re.compile(r"\b(SECTIONS?|SCHEDULES?|DETAILS?|WALLS?)\b", re.I)
+
+
+def _structural(pages: Sequence[dict], rx) -> List[dict]:
+    from lib.plan_sheet_roles import classify_sheet
+    out, seen = [], set()
+    for p in pages:
+        sn = str(p.get("sheet_number") or "")
+        if sn in seen or classify_sheet(p)["discipline"] != "S" \
+                or not (rx.search(str(p.get("sheet_title") or "")) or not str(p.get("sheet_title") or "").strip()):   # an untitled structural sheet is read too
+            continue
+        seen.add(sn)
+        out.append(p)
+    return out
+
+
+def structural_note_pages(pages: Sequence[dict]) -> List[dict]:
+    """The structural sheets that print notes: one page per sheet number."""
+    return _structural(pages, _NOTE_TITLE)
+
+
+def wall_section_pages(pages: Sequence[dict]) -> List[dict]:
+    """The structural sheets that may draw shear-wall sections (a section, a schedule or a detail sheet)."""
+    return _structural(pages, _SECTION_TITLE)
 
 
 def opening_facts(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any]) -> Dict[str, Any]:
@@ -2013,12 +2040,7 @@ def opening_facts(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[
     for t, ps in tracks:
         one: Dict[str, Any] = {"notes": [], "approval_note": None, "small_opening": None}
         try:
-            pages, seen = [], set()
-            for p in ps:                                   # one sheet number once WITHIN a track; the two tracks are read apart
-                sn = str(p.get("sheet_number") or "")
-                if _NOTE_SHEET.match(sn) and sn not in seen:
-                    seen.add(sn)
-                    pages.append(p)
+            pages = structural_note_pages(ps)              # one sheet number once WITHIN a track; the two tracks are read apart
             one["notes"] = V.find_opening_notes(pages, open_page, list(ps))
             one["approval_note"] = X.member_approval_note(one["notes"])
             one["small_opening"] = X.small_opening_limit(list(ps))
@@ -2042,10 +2064,10 @@ def plan_differences(results: Dict[str, Any], tracks: Sequence[Tuple[str, List[d
         if not res.get("rows") or not V.applicable(res.get("rows") or []):
             continue
         by_no = {str(p.get("sheet_number") or ""): p for p in pages}
-        sec = next((p for sn, p in by_no.items() if sn.upper().startswith("S-402")), None)
-        npg = [p for sn, p in by_no.items() if _NOTE_SHEET.match(sn)]
+        secs = wall_section_pages(pages)
+        npg = structural_note_pages(pages)
         mine = X.opening_for(facts, t)
-        out = V.check(res, open_page, sections_page=sec, notes_pages=npg, notes=mine.get("notes"), index_rows=pages)
+        out = V.check(res, open_page, sections_pages=secs, notes_pages=npg, notes=mine.get("notes"), index_rows=pages)
         views += X.plan_difference_views(out, t, mine.get("small_opening"))
     return views
 

@@ -893,7 +893,9 @@ def core_marks(walls: Sequence[dict], sections: Sequence[dict], ppi: float, tol_
                for a, b in zip(mine, lm)):
             hit.append(sec)
     if len(hit) == 1:
-        return {"marks": hit[0]["marks"], "limbs": hit[0]["limbs"], "basis": "the core's walls match the limbs of one S-402 section"}
+        sh = hit[0].get("sheet")
+        return {"marks": hit[0]["marks"], "limbs": hit[0]["limbs"], "sheet": sh,
+                "basis": f"the core's walls match the limbs of one {sh or 'structural'} section"}
     return None
 
 
@@ -1178,8 +1180,9 @@ def _core_first(it: dict) -> str:
     st = [x for x in it["stretches"] if x["side"] == "structural_only"]
     doors = [d for x in st for d in x.get("door_labels", [])]
     marks = it.get("marks")
-    walls = (f"the concrete walls of the core marked {', '.join(marks['marks'][:-1])} and {marks['marks'][-1]} on S-402"
-             if marks and len(marks["marks"]) > 1 else (f"the concrete wall {marks['marks'][0]} (S-402)" if marks else "concrete shear walls"))
+    msh = (marks or {}).get("sheet") or "the structural section sheet"
+    walls = (f"the concrete walls of the core marked {', '.join(marks['marks'][:-1])} and {marks['marks'][-1]} on {msh}"
+             if marks and len(marks["marks"]) > 1 else (f"the concrete wall {marks['marks'][0]} ({msh})" if marks else "concrete shear walls"))
     if doors:
         sizes = {(d["size_in"][0], d["size_in"][1]) for d in doors}
         tags = sorted({d["tag"] for d in doors if d["tag"]})
@@ -1188,12 +1191,18 @@ def _core_first(it: dict) -> str:
         sz = f"{list(sizes)[0][0]} x {list(sizes)[0][1]}" if len(sizes) == 1 else "different-size"
         tg = f" ({', '.join(tags)})" if tags else ""
         s1 = f"{where}: the architect draws {num} {sz} door{'s' if n > 1 else ''}{tg} through {walls}. The structural plan draws {'both walls' if n == 2 else 'them'} solid."
+    elif [h for h in it.get("hits") or [] if h["what"] in ("exit door", "door", "opening")]:
+        dh = [h for h in it["hits"] if h["what"] in ("exit door", "door", "opening")]
+        tags = sorted({str(h["label"]) for h in dh if h.get("label") and h["label"] not in ("door", "opening")})
+        kind_ = "opening" if all(h["what"] == "opening" for h in dh) else "door"
+        s1 = (f"{where}: the architect draws {'a' if len(dh) == 1 else len(dh)} {kind_}{'s' if len(dh) > 1 else ''}"
+              f"{' (' + ', '.join(tags) + ')' if tags else ''} through {walls}. The structural plan draws {'them' if len(dh) > 1 else 'it'} solid.")
     else:
         s1 = (f"{where}: the structural plan draws {walls} where the architect's concrete stops, over "
               + " and ".join(f"{_inches(x['long_in'])} in" for x in st) + " of their length.")
     note = it.get("note_text")
     s2 = (f" The engineer must approve these openings before the walls are poured ({note['sheet']} note {note['note']})."
-          if note and doors else "")
+          if note and (doors or [h for h in it.get("hits") or [] if h["what"] in ("exit door", "door", "opening")]) else "")
     return f"{s1}{s2} {ASK}"
 
 
@@ -1258,7 +1267,7 @@ CLUSTER_PT = 8.0
 
 
 def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optional[dict] = None,
-          sections_page: Optional[dict] = None, notes_pages: Sequence[dict] = (), notes: Optional[List[dict]] = None,
+          sections_page: Optional[dict] = None, sections_pages: Sequence[dict] = (), notes_pages: Sequence[dict] = (), notes: Optional[List[dict]] = None,
           index_rows: Sequence[dict] = ()) -> Dict[str, Any]:
     """Every structural column and shear wall of `result` (plan_structural.run_track's output) against the
     architect's concrete. `open_page(page_ref)` is a PlanPage for an A sheet's page ref."""
@@ -1353,10 +1362,15 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
             out["not_on_framing"].append({"sheet": sheet, "floors": sorted({lv for r in rs for lv in [r["level"]]}), "count": n_other,
                                           "thickness_in": [round(min(thick)), round(max(thick))]})
     sections: List[dict] = []
-    if sections_page is not None:
-        pg = open_page(sections_page)
+    seen_pages = set()
+    for sp in ([sections_page] if sections_page is not None else []) + list(sections_pages or []):
+        if str(sp.get("page_id")) in seen_pages:
+            continue
+        seen_pages.add(str(sp.get("page_id")))
+        pg = open_page(sp)
         try:
-            sections = read_wall_sections(pg)
+            sheet_ = re.sub(r"\.00$", "", str(sp.get("sheet_number") or "")) or None
+            sections += [dict(x, sheet=sheet_) for x in read_wall_sections(pg)]
         finally:
             try:
                 pg.close()
@@ -1520,7 +1534,7 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
             item = {"kind": KIND, "element": "shear_wall_core", "floors": floors, "differences": diffs, "sheets": sheets,
                     "thickness_in": c.get("thickness_in"), "stretches": st, "place": place, "marks": mk, "notes": list(notes),
                     "note_text": approval_note(notes),
-                    "hits": hits, "rank": -1 if doors_found else 3, "per_floor": per_floor, "limits": top["lim"], "note": NOTE,
+                    "hits": hits, "rank": -1 if (doors_found or any(h["what"] in ("exit door", "door", "opening") for h in hits)) else 3, "per_floor": per_floor, "limits": top["lim"], "note": NOTE,
                     "polygons": {"structural_a": [w["polygon_a"] for w in core], "structural_s": [w["polygon_s"] for w in core],
                                  "architect_a": c.get("near_polygons"), "hits_a": [h["polygon"] for h in hits if h.get("polygon")]}}
             item["pictures"] = [_picture(core[0]["a_sheet"], floors, [w["polygon_a"] for w in core], c.get("near_polygons"), [])]

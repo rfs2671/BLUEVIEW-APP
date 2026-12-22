@@ -415,15 +415,15 @@ def scale_point(x: float, y: float, s: float) -> Tuple[float, float]:
 # 4. Pairing to the architectural plan, registering, and the rows
 # ══════════════════════════════════════════════════════════════════════════
 
-_A_PLAN = re.compile(r"^A-1\d\d(?:\.\d\d)?$")
-
-
 def a_plans_by_floor(pages: Sequence[dict]) -> Dict[str, List[dict]]:
     """{floor: [architectural plan pages whose title names it]}: a typical plan (5TH, 6TH, 7TH FLOOR) is under
-    each floor it names."""
+    each floor it names. A sheet is an architectural plan by what the set says it is (the discipline of its number, whatever the numbering
+    scheme, and a title that is a plan of a level), never by one set's numbering (A-1xx)."""
+    from lib.plan_sheet_roles import classify_sheet
     out: Dict[str, List[dict]] = defaultdict(list)
     for p in pages:
-        if not _A_PLAN.match(str(p.get("sheet_number") or "").strip().upper()):
+        info = classify_sheet(p)
+        if info["discipline"] != "A" or not info["plan"]:
             continue
         for fl in floors_of_title(p.get("sheet_title")):
             out[fl].append(p)
@@ -466,7 +466,20 @@ def _ring_confirmed(drawn_diam_pt: float, printed: Optional[int], ppi: float) ->
     return ok, f"ring {drawn:.1f} in across at the plan's scale, printed {printed}"
 
 
-def _rect_confirmed(w_pt: float, h_pt: float, printed, ppi: float) -> Tuple[bool, str]:
+def unread_reason(text: Optional[str]) -> Optional[str]:
+    """Why a printed size could not be read, when the sheet printed one: its glyphs have no text mapping in the PDF (the reader shows a
+    glyph id, "(cid:N)") and this reader's table does not know them. None when the text is plain or there is none. The size is then
+    NOT read: the drawn box stands alone, and the item says so."""
+    t = str(text or "")
+    if "(cid:" in t and not _decode(t)[1]:
+        return ("the printed size is set in a font whose glyphs the PDF does not map to text and this reader has no table for: "
+                "the size is not read, so the drawn box is the only evidence (no OCR was run)")
+    return None
+
+
+def _rect_confirmed(w_pt: float, h_pt: float, printed, ppi: float, text: Optional[str] = None) -> Tuple[bool, str]:
+    if not printed and unread_reason(text):
+        return False, unread_reason(text)
     if not printed or not ppi:
         return False, "no printed size to compare the box with"
     d = sorted((w_pt / ppi, h_pt / ppi))
@@ -503,7 +516,7 @@ def sleeve_rows(sheet_ref: dict, a_ref: dict, track: Optional[str], floor: str, 
                 "frame": "arch_page_pt", "size_confirmed": ok})
         else:
             w, h = s["w"] * s_scale, s["h"] * s_scale
-            ok, how = _rect_confirmed(w, h, s.get("printed_size_in"), ppi)
+            ok, how = _rect_confirmed(w, h, s.get("printed_size_in"), ppi, s.get("printed_text"))
             cs = [((x * s_scale) - reg["dx"], (y * s_scale) - reg["dy"]) for x, y in s["corners"]] if usable else None
             base.update(kind="opening", size_check=how, footprint_arch=None if not usable else {
                 "type": "rect", "x": round(ax, 2), "y": round(ay, 2), "w": round(w, 2), "h": round(h, 2),
@@ -614,7 +627,8 @@ def sheet_facts(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[d
     for track, pages in tracks:
         for p in pages:
             pid = str(p.get("page_id"))
-            is_p = str(p.get("sheet_number") or "").upper().startswith("P-")
+            from lib.plan_sheet_roles import classify_sheet
+            is_p = classify_sheet(p)["discipline"] == "P"          # a plumbing sheet by its number's discipline, whatever the numbering scheme
             need_note = is_p and not any(n_.get("track") == track for n_ in notes)       # the note is read for EACH track
             if pid not in want and not need_note:
                 continue
