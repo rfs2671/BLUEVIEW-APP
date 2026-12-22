@@ -3,11 +3,12 @@
 A wall drawn off the axes that butts a column (or any body drawn square to the sheet) is often filled as one polygon cut
 along that body's faces: its end has a short step along the sheet's axes. Those two short edges are not square to the
 wall, so the whole body used to be refused as "not square in any frame" and absorbed as a corner of the column with NO
-length. The rule now: when a shape is not square, its straight full-thickness CORE is still a wall - the longest stretch
-along the longest edge's direction where the shape is one band of constant thickness with straight faces - provided that
-core is most of the shape (CORE_SHARE) and long for its thickness (CORE_MIN_RATIO). What is outside the core (the notch)
-stays an odd piece exactly as before (a corner piece when it touches a wall or column, else a listed leftover). A
-triangle, an arc or a fan is no band and is still never guessed at.
+length (and when the step was short enough to pass, the cell grid cut the band LENGTHWISE into two thinner walls, each
+counted full length). The rule now: a shape with an edge off its frame that lies wholly between two straight face lines
+is ONE wall: its straight full-thickness core (the longest stretch where the cross-section is one band of constant
+thickness), its ends carried on by the paint beyond them over the thickness - the centre-line length, which is the
+shape's painted area over its thickness. The core must be long for its thickness (BAND_MIN_RATIO) and most of the paint
+(BAND_SHARE). A triangle, an arc or a fan leaves the face lines and is still never guessed at.
 
 The property test runs over the shape space: thickness, angle (both signs, small and large), how far the end straddles
 the square body, one or both ends notched, length, a door gap between two such walls, doubled outline strokes and
@@ -113,10 +114,8 @@ class ASkewedWallNotchedByAColumnIsAWall(unittest.TestCase):
         ws = walls_near(r, 1015, 312, 1035, 340)
         self.assertEqual(len(ws), 1, f"walls by the column: {[(w['pieces'], w['lf']) for w in ws]}")
         lf_in = ws[0]["lf"] * 12.0
-        self.assertGreater(lf_in, (g.area / t) / PPI - 3.0 * 2)     # the full-thickness stretch, give or take the cap bevels
-        self.assertLessEqual(lf_in, 30.0 / PPI + 0.5)               # never more than the strip itself
-        # the column is still a column, and the notch is given to it as a corner piece: no length
-        self.assertTrue(any(c["rect"][0] == 1000.0 for c in r["columns"]))
+        self.assertAlmostEqual(lf_in, (g.area / t) / PPI, delta=0.15)   # its paint over its thickness: the centre-line length
+        self.assertTrue(any(c["rect"][0] == 1000.0 for c in r["columns"]))   # the column is still a column
         self.assertFalse(r["leftovers"])
 
     def test_property_over_thickness_angle_straddle_ends_length_gaps_and_strokes(self):
@@ -177,9 +176,9 @@ class ASkewedWallNotchedByAColumnIsAWall(unittest.TestCase):
             return
         self.assertEqual(len(ws), 1, f"walls {[(w['pieces'], w['lf']) for w in ws]}")
         lf_pt = ws[0]["lf"] * 12.0 * PPI
-        # the read length is the band's full-thickness stretch (an independent sampling of the drawn geometry), never more
-        # than the strip and never the notch (lf is rounded to 0.01 ft)
-        self.assertAlmostEqual(lf_pt, core, delta=0.6, msg=f"read {lf_pt:.2f} pt, full-thickness stretch {core:.2f} pt")
+        # the read length is the centre-line length: the drawn paint's area over the band's thickness (lf is rounded to
+        # 0.01 ft); never more than the strip itself
+        self.assertAlmostEqual(lf_pt, g.area / t, delta=0.25, msg=f"read {lf_pt:.2f} pt, paint over thickness {g.area / t:.2f} pt")
         self.assertLessEqual(lf_pt, L + 0.5)
         self.assertFalse(r["leftovers"], r["leftovers"])
 
@@ -195,9 +194,7 @@ class ASkewedWallNotchedByAColumnIsAWall(unittest.TestCase):
         s2 = strip(1026.0 + ux * start, 306.0 + uy * start, 40.0 * PPI, t, -6.0)
         r = T.read(T.plan_walls(column(*col) + [as_drawing(g1), as_drawing(Polygon(s2.exterior.coords))] + more_columns()))
         tot_in = sum(w["lf"] for w in walls_near(r, 990, 312, 1060, 420)) * 12.0
-        core1 = (g1.area / t - (t * abs(math.tan(th)) + t + 1.0)) / PPI      # the notched wall's full-thickness stretch
-        self.assertGreater(tot_in, core1 + 40.0 - 0.5)
-        self.assertLess(tot_in, 30.0 + 40.0 + 0.5)          # the 36 in gap is never wall
+        self.assertAlmostEqual(tot_in, (g1.area / t) / PPI + 40.0, delta=0.3)   # the 36 in gap is never wall
 
 
 class WhatIsNoBandIsStillNeverGuessed(unittest.TestCase):

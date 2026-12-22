@@ -44,7 +44,7 @@ MIN_AREA_PT2 = 0.05
 #: A BAND WITH A RAGGED END: a shape with an edge off its frame (a wall drawn off the axes whose end is cut along the faces of a
 #: square body it butts - a column, a square wall) is read as its straight CORE when the whole shape lies between the core's two
 #: face lines (within BAND_FACE_PT), the core is at least BAND_MIN_RATIO thicknesses long and holds BAND_SHARE of the shape's
-#: paint; what lies beyond the core's ends stays an odd piece (a corner piece of what it touches, no length)
+#: paint; the paint beyond the core's ends is the wall's own ragged end and carries it on by its area over the thickness
 BAND_FACE_PT = 0.6
 BAND_MIN_RATIO = 3.0
 BAND_SHARE = 0.6
@@ -315,7 +315,7 @@ def _off_frame(poly) -> Tuple[Optional[float], float]:
 
 def band_core(poly) -> Optional[Tuple[float, Tuple[str, float, float, float, float], List[Any]]]:
     """A BAND WITH A RAGGED END (see BAND_FACE_PT): (turn, (axis, x0, y0, x1, y1) in the turned frame as cut_rectangles gives
-    them, [the pieces of the shape outside the core, in sheet coordinates]) - or None when the shape is square in its frame
+    them, [] - the ragged ends are the wall's own: see below) - or None when the shape is square in its frame
     (nothing off the frame: cut_rectangles reads it) or is no band (a triangle, a fan, an arc, an L or a T: the shape leaves
     the core's face lines).
     The core is exact: the shape's cross-section is linear between its vertices, so it is tested at the ends of every
@@ -393,17 +393,19 @@ def band_core(poly) -> Optional[Tuple[float, Tuple[str, float, float, float, flo
         return None
     if cx1 - cx0 < BAND_MIN_RATIO * (n_hi - n_lo) or (cx1 - cx0) * (n_hi - n_lo) < BAND_SHARE * P.area:
         return None
+    # THE RAGGED ENDS are this wall's own paint (they lie between its face lines): each end is carried on by the paint beyond
+    # it divided by the band's thickness - the wall's centre-line length to the faces it butts (half a bevel, all of a notch
+    # strip's area), neither the full-thickness core alone nor the far corner of the ragged end
+    t_core = n_hi - n_lo
+    lo_paint = P.intersection(Polygon([(xs[0] - 1.0, y_lo - 1.0), (cx0, y_lo - 1.0), (cx0, y_hi + 1.0), (xs[0] - 1.0, y_hi + 1.0)])).area
+    hi_paint = P.intersection(Polygon([(cx1, y_lo - 1.0), (xs[-1] + 1.0, y_lo - 1.0), (xs[-1] + 1.0, y_hi + 1.0), (cx1, y_hi + 1.0)])).area
+    cx0 -= lo_paint / t_core
+    cx1 += hi_paint / t_core
     if along_x:
         rect = ("h", cx0, n_lo, cx1, n_hi)
     else:
         rect = ("v", n_lo, cx0, n_hi, cx1)
-    # what lies beyond the core's ENDS (the whole shape is within the face lines, so a cut straight across at each end)
-    a0_, a1_ = y_lo - 1.0, y_hi + 1.0
-    cut_r = (cx0, a0_, cx1, a1_) if along_x else (a0_, cx0, a1_, cx1)
-    core_q = Polygon(_rot([(cut_r[0], cut_r[1]), (cut_r[2], cut_r[1]), (cut_r[2], cut_r[3]), (cut_r[0], cut_r[3])], th, back=True))
-    rest = poly.difference(core_q)
-    parts = [] if rest.is_empty else ([rest] if rest.geom_type == "Polygon" else [g for g in getattr(rest, "geoms", []) if g.geom_type == "Polygon"])
-    return th, rect, [g for g in parts if g.area >= MIN_AREA_PT2]
+    return th, rect, []
 
 
 def _rot(pts, th_deg: float, back: bool = False):
@@ -570,7 +572,7 @@ def cut_shapes(shapes: Sequence[Dict[str, Any]], colours: Sequence[Tuple[int, in
             continue
         core = band_core(s["poly"])
         if core is not None:
-            # a band whose end is cut along a square neighbour's faces: its core is the wall; the rest stays odd paint
+            # a band whose end is cut along a square neighbour's faces: one wall, its ends carried on by their paint
             th, (ax, u0, n0, u1, n1), rest = core
             q = _corners(th, u0, n0, u1, n1)
             ang = _ang_of(th, ax)
