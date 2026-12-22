@@ -8,6 +8,7 @@ import os
 
 from lib import plan_spot_questions as Q
 from lib import plan_tag_symbols as pts
+from lib import plan_openings as _op
 
 orig = {k: getattr(Q, k) for k in ("write_conflict", "no_clashes", "raw_refusals", "unparseable_refusals", "current_reader",
                                    "rebuild_reason", "build_group", "refresh_group", "answer_spot")}
@@ -105,10 +106,15 @@ def mut_automatic_exclusion_on_a_plan_sheet():
     pts.table_like_places = lambda *a, **k: {}      # (the third place a table-like word was refused from)
 
 
+def mut_layered_census_off():
+    """the layered path counts the tag layer's reads and never looks at the printed words (no census guard)"""
+    _op.layered_census = lambda page, fams, family_of, recs, legend: {"refused": [], "numbers": {}, "table": {}}
+
+
 MUTANTS = [mut_stale_write, mut_no_loses, mut_unparseable_is_gone, mut_old_reader_trusted, mut_wrong_shape_counted,
            mut_unmatched_sticks, mut_stale_flag_survives, mut_earlier_no_asked_fresh,
            mut_redecided_ungated, mut_not_sure_drops_dispute, mut_dispute_flag_ignored, mut_dispute_never_flagged,
-           mut_no_clash_asked_never, mut_automatic_exclusion_on_a_plan_sheet]
+           mut_no_clash_asked_never, mut_automatic_exclusion_on_a_plan_sheet, mut_layered_census_off]
 BY_NAME = {m.__name__: m for m in MUTANTS}
 
 

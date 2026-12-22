@@ -936,8 +936,142 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
                                 "symbol_at": ((u["box"][0] + u["box"][2]) / 2,
                                               (u["box"][1] + u["box"][3]) / 2),
                                 "symbol_bbox": tuple(u["box"]), "at_arch": None})
+    census = layered_census(page, fams, family_of, recs, legend)
     return {"records": recs, "orphans": orphans, "legend": legend,
-            "untagged": untagged, "unreadable": unreadable}
+            "untagged": untagged, "unreadable": unreadable,
+            "count_refused": census["refused"], "count_numbers": census["numbers"], "census": census["table"]}
+
+
+#: tag layers of things that are NOT doors or windows (a CLOSED vocabulary: a layer outside it never excuses a place)
+OTHER_TAG_LAYER = re.compile(r"(?i)\b(?:WALL|ROOM|KEY ?NOTE|KEYNOTE|FINISH|PARTITION|SECTION|ELEV(?:ATION)?|DETAIL|GRID|EQUIP(?:MENT)?|FIXTURE|REVISION|CLOUD)S?[ _-]*TAGS?\b")
+
+
+def is_layered(page) -> bool:
+    """The page floor_records reads from the door/window tag layers (the same test as floor_records's own branch)."""
+    from lib.plan_sheet import symbol_objects
+    if not _has_word_boxes(page):
+        return False
+    objs = [o for o in symbol_objects(page) if _symbol_kind(o.get("layer")) and o.get("points") and not is_removal_layer(o.get("layer"))]
+    return bool(objs) or any(IDEN_LAYER.search(d.get("layer") or "") for d in page.drawings)
+
+
+def layered_places(page, fams: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """{mark: census row} of a layered page, as layered_census sees it (counted / census / credited / uncounted_at / read_at): the
+    question flow reads the page the pass's way, so the numbers it is shown agree with the refusal."""
+    family_of = {t: n for n, f in fams.items() for t in f["tags"]}
+    got = floor_records(page, fams, None, "x")
+    return got.get("census") or {}
+
+
+def _words_of(page):
+    from lib import plan_tag_symbols as pts
+    got = getattr(page, "_layered_words", None)
+    if got is None:
+        got = pts.word_frame(page)[0] or []
+        try:
+            page._layered_words = got
+        except Exception:
+            pass
+    return got
+
+
+def _is_legend_key(page, x: float, y: float) -> bool:
+    """A printed place that is a legend key: the same text line carries the word TAG to its right ("W1  WALL TAG")."""
+    for w in _words_of(page):
+        if re.sub(r"[^A-Z]", "", str(w[0]).upper()) == "TAG" and abs((w[2] + w[4]) / 2 - y) <= 4 and x < w[1] <= x + LEGEND_REACH_PT:
+            return True
+    return False
+
+
+def _on_another_kind_of_tag_layer(page, x: float, y: float) -> bool:
+    """The place stands inside a small outline drawn on a tag layer of another kind of thing (WALL TAGS, ROOM TAGS ...)."""
+    for d in page.drawings:
+        r = d.get("rect")
+        lay = d.get("layer") or ""
+        if not r or not lay or not OTHER_TAG_LAYER.search(lay) or IDEN_LAYER.search(lay):
+            continue
+        if r[0] - 4 <= x <= r[2] + 4 and r[1] - 4 <= y <= r[3] + 4 and max(r[2] - r[0], r[3] - r[1]) <= 60:
+            return True
+    return False
+
+
+def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, str], recs: Dict[str, List[Dict[str, Any]]],
+                   legend: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """THE CENSUS GUARD ON THE LAYERED PATH (the same rule as layerless_records: no silent undercount, on every path). The census
+    of a scheduled mark is EVERY printed place of it on the sheet (pts.printed_places: nothing is left out as a table row).
+    Each census place is COUNTED (it stands inside the outline of a record read from the tag layer), CREDITED (inside a legend
+    key's outline, or inside a clean outline of another shape than the schedule draws the mark in - the same rule as the
+    layerless path), or UNCOUNTED. A mark with an uncounted place is REFUSED (its records are taken out of the sheet: a short
+    number is never confirmed) and ASKED ("a tag on the plan, or a row in a table?"). A record whose outline holds no census
+    place (a tag layer word the text layer does not print) refuses the mark too. A page that cannot give its words (a test
+    double) is not censused. Returns {"refused", "numbers", "table"}: table is {mark: {counted, census, credited, refused}}."""
+    empty = {"refused": [], "numbers": {}, "table": {}}
+    if not _has_word_boxes(page) or not family_of:
+        return empty
+    try:
+        from lib import plan_tag_symbols as pts
+        marks = sorted(family_of)
+        printed = pts.printed_places(page, marks)
+        if not printed and not any(r.get("tag") for rs in recs.values() for r in rs):
+            return empty
+
+        def inside(x, y, b, pad=3.0):
+            return b and b[0] - pad <= x <= b[2] + pad and b[1] - pad <= y <= b[3] + pad
+        mine = {t: f.get("shapes", {}).get(t) for f in fams.values() for t in f["tags"]}
+        syms = None
+        table: Dict[str, Dict[str, int]] = {}
+        refused: List[Dict[str, Any]] = []
+        numbers: Dict[str, Dict[str, Any]] = {}
+        for t in marks:
+            rs = [r for rl in recs.values() for r in rl if r.get("tag") == t]
+            places = printed.get(t, [])
+            counted = credited = 0
+            uncounted = 0
+            left: List[Tuple[float, float]] = []
+            boxes = [r.get("label_box") for r in rs]
+            used = set()
+            for x, y in places:
+                hit = next((i for i, b in enumerate(boxes) if i not in used and inside(x, y, b)), None)
+                if hit is not None:
+                    used.add(hit)
+                    counted += 1
+                    continue
+                if any(l.get("text") == t and inside(x, y, l.get("box")) for l in legend):
+                    credited += 1
+                    continue
+                if _is_legend_key(page, x, y) or _on_another_kind_of_tag_layer(page, x, y):
+                    credited += 1
+                    continue
+                if syms is None:
+                    syms = [s_ for s_ in tag_symbols_of(page).get("symbols", []) if not s_.get("table") and not s_.get("grid")]
+                if mine.get(t) and any(s_["text"] == t and s_["shape"] not in ("rect", mine[t]) and inside(x, y, s_["box"])
+                                       for s_ in syms):
+                    credited += 1              # a clean outline of ANOTHER shape (a wall type's diamond): not this schedule's opening
+                    continue
+                uncounted += 1
+                left.append((x, y))
+            orphan_recs = len(rs) - len(used)  # a record whose outline holds no printed place of the mark
+            if places or rs:
+                table[t] = {"counted": len(rs), "census": len(places), "credited": credited, "uncounted": uncounted,
+                            "records_without_a_printed_place": orphan_recs, "refused": int(bool(uncounted or orphan_recs)),
+                            "uncounted_at": left,
+                            "read_at": [{"x": float(r["label_at"][0]), "y": float(r["label_at"][1]),
+                                         "box": [float(v) for v in r["label_box"]], "shape": mine.get(t) or "rect", "text": t}
+                                        for r in rs if r.get("label_at") and r.get("label_box")]}
+            if uncounted or orphan_recs:
+                n = uncounted + orphan_recs
+                refused.append({"tag": t, "printed_unseated": n})
+                numbers[t] = {"symbols_read": len(rs), "printed": len(rs) + uncounted}
+        for t in {r["tag"] for r in refused}:
+            for name in recs:
+                recs[name] = [r for r in recs[name] if r.get("tag") != t]
+        return {"refused": sorted(refused, key=lambda c: c["tag"]), "numbers": numbers, "table": table}
+    except Exception as e:                          # never silently count without the check
+        log.exception("layered census guard failed: %r", e)
+        bad = sorted({r["tag"] for rl in recs.values() for r in rl if r.get("tag")})
+        for name in recs:
+            recs[name] = [r for r in recs[name] if r.get("tag") not in bad]
+        return {"refused": [{"tag": t, "printed_unseated": -1} for t in bad], "numbers": {}, "table": {}}
 
 
 def removal_layer_tags(page, fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
