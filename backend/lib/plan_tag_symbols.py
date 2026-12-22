@@ -623,7 +623,7 @@ def turned(direction) -> bool:
 SCHEDULE_HEADS = frozenset({"TAG", "TAGS", "MARK", "MARKS", "NO", "NUMBER", "NUM", "TYPE", "SYMBOL", "ID",
                            "#", "ROOM", "ITEM", "REF", "CODE", "DESIGNATION",   # "ROOM #" (a light-and-air table), "ITEM"...
                            "DOOR", "DOORS", "WINDOW", "WINDOWS", "SYM", "SYMB", "KEY", "OPENING", "OPNG", "MK", "DR",
-                           "WDW", "LABEL", "FIXTURE", "EQUIPMENT", "UNIT"})
+                           "WDW", "LABEL", "FIXTURE", "EQUIPMENT", "UNIT", "AREA", "SPACE", "LOCATION"})
 TITLE_WORDS = frozenset({"SCHEDULE", "SCHEDULES"})
 TITLE_KINDS = frozenset({"LEGEND", "TABLE"})      # only as "<something> LEGEND" / "<something> TABLE"
 TITLE_REACH_PT = 160.0            # how far below its title a schedule's head row may stand
@@ -875,29 +875,28 @@ def _split_pairs(boxes, letters: str, digits: str, same_line: bool = False):
     return out
 
 
-def _family_key(text):
-    """(letters, dash) of a lettered mark with digits (D3, S-36, PTAC-7), else None: the pattern a schedule's rows share."""
-    m = re.match(r"^([A-Z]{1,4})(-?)\d{1,3}[A-Z]?$", str(text).strip().upper())
-    return (m.group(1), m.group(2)) if m else None
+def _is_tag_word(text) -> bool:
+    """A word shaped like a lettered mark with digits (D3, S-36, PTAC-7, E36A): what a schedule's mark column holds."""
+    return bool(re.match(r"^[A-Z]{1,4}-?\d{1,3}[A-Z]?$", str(text).strip().upper()))
 
 
-def schedule_like_places(page, marks: Sequence[str]) -> Dict[str, List[Tuple[float, float]]]:
+def schedule_like_places(page, marks: Sequence[str], boxes=None) -> Dict[str, List[Tuple[float, float]]]:
     """mark -> the places where the text layer prints it IN A COLUMN THAT READS LIKE A SCHEDULE'S, though nothing proves a
-    schedule there (no title, no grid): three or more words of the mark's own pattern (D3, D4, D5 ...), one under the
+    schedule there (no title, no grid): three or more words shaped like marks (D3, E36, S4 ...), one under the
     next in one column with the same left edge, at least three DISTINCT values, each with another word beside it.
     A schedule lists distinct marks one per row; a plan repeats the mark that stands at every door of that kind, and its
     distinct tags are not stacked in one column a line apart. Such a place can be neither counted (it may be a row)
     nor dropped (it may be a tag): the caller refuses the mark."""
-    boxes, _note = word_frame(page)
+    if boxes is None:
+        boxes, _note = word_frame(page)
     if not boxes:
         return {}
     ltr = [b for b in boxes if not turned(b[5])]
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
-        key = _family_key(mark)
-        if key is None:
+        if not _is_tag_word(mark):
             continue
-        fam = [b for b in ltr if _family_key(b[0]) == key]
+        fam = [b for b in ltr if _is_tag_word(b[0])]
         for w in [b for b in fam if b[0] == mark]:
             h = max(1.0, w[4] - w[2])
             gap = max(4.5 * h, 36.0)

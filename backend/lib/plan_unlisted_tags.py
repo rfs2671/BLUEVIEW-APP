@@ -65,10 +65,14 @@ def word_tags(page, boxes, ppi: float, labels, want: Dict[str, Sequence[Tuple[fl
         ds = sorted((math.hypot(lx - x, ly - y), i) for i, (lx, ly, _w, _h) in enumerate(labels))
         return ds[0][1] if ds and ds[0][0] <= NEAR_IN * ppi else None
 
+    # A PLACE IN A COLUMN THAT READS LIKE A SCHEDULE'S (three or more distinct marks of its own pattern, one under the
+    # next) is never a tag by its word: the word may be a row (a schedule printed plainly on the plan sheet, with no
+    # title and no grid to prove it), and a plan repeats the mark at its doors instead of listing distinct ones
+    like = {m: [(round(x, 1), round(y, 1)) for x, y in ws] for m, ws in pts.schedule_like_places(page, list(want), boxes=boxes).items()}
     out: Dict[Tuple[str, float, float], Dict[str, Any]] = {}
     for m, ws in want.items():
         for x, y in ws:
-            if (round(x, 1), round(y, 1)) not in plain.get(m, []):
+            if (round(x, 1), round(y, 1)) not in plain.get(m, []) or (round(x, 1), round(y, 1)) in like.get(m, []):
                 continue
             own = pcov._words_at(boxes, m, x, y)
             if not own or pcov._in_a_note(boxes, own, x, y):
@@ -162,6 +166,9 @@ def prove_page(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
             why = f"{n - len(mine)} of {n} printed places could not be proven ({bad[0] if bad else 'no reason given'})"
         elif len(sz) != 1:
             why = "the printed sizes beside its doors are not one size"
+        elif len({s.get("shape") for s in symbols if s.get("text") == m and not s.get("table") and not s.get("grid")
+                  and any(s["box"][0] - 3 <= x <= s["box"][2] + 3 and s["box"][1] - 3 <= y <= s["box"][3] + 3 for x, y in want[m])}) > 1:
+            why = "its places are drawn in different shapes (one tag shape is the rule: a mixed set is not one kind of tag)"
         out[m] = {"printed": n, "proven": len(mine), "size": next(iter(sz)) if len(sz) == 1 and not why else None,
                   "places": [(s["x"], s["y"], tuple(s["box"])) for s in mine] if not why else [], "why": why}
     return out
