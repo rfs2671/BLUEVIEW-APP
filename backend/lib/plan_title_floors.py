@@ -37,7 +37,7 @@ DESCRIBING = frozenset({"STRUCTURAL", "TYPICAL", "TYP", "PARTIAL", "MAIN", "THE"
                         "DECK", "LEVEL", "FLOOR", "SIMILAR", "SIM", "ALL", "BUILDING", "SCHEDULE", "DETAILS", "DETAIL",
                         "SECTION", "SECTIONS", "AREA", "CONCRETE", "STEEL", "METAL", "FRAME", "EAST", "WEST", "NORTH", "SOUTH"})
 #: words that make a roof (or floor) a DIFFERENT level from the one we model; it is named in `other_levels`, never asserted
-OWN_LEVEL = frozenset({"LOW", "LOWER", "UPPER", "HIGH", "HIGHER", "MECH", "MECHANICAL", "PENTHOUSE", "PH", "ELEVATOR", "ELEV",
+OWN_LEVEL = frozenset({"LOW", "LOWER", "UPPER", "HIGH", "HIGHER", "MECH", "PENTHOUSE", "PH", "ELEVATOR", "ELEV",
                        "STAIR", "SETBACK", "TERRACE", "MEZZANINE", "MEZZ", "CELLAR", "BASEMENT", "ATTIC", "GROUND", "UNDERGROUND",
                        "SUB", "SUBCELLAR", "PIT", "PODIUM", "GARAGE", "AMENITY", "BALCONY", "CANOPY", "PARAPET", "TOWER",
                        "ROOFTOP"})
@@ -226,6 +226,11 @@ _SIM_WORDS = frozenset({"TYP", "TYPICAL", "SIM", "SIMILAR"})
 #: BULKHEAD, ordinals, numbers) and the recognised non-floor forms (date, scale, sheet number, page count, fire rating,
 #: dimension) are tokens of their own. Any other word ("EXCEPT", "SEE", "ABOVE", "OVER", "OF", "HAND", "AREA", "ZONE", "GRID",
 #: "TYPE", "UNIT", "CORE", "PARKING", ...) can change what a number means, so the title is unparsed.
+#: words that say what a plan is FOR (a site plan, a fire-separation plan, a life-safety plan). Vocabulary: they never change which
+#: floors a title covers. purpose() reports them so a caller can prefer the plain floor plan of the same level.
+PURPOSE_WORDS = frozenset({"SITE", "FIRE", "SEPARATION", "RATED", "SMOKE", "OCCUPANCY", "LIFE", "SAFETY", "EGRESS", "ACCESSIBILITY", "KEY"})
+
+
 VOCABULARY = frozenset({
     "FRAMING", "PLAN", "PLANS", "STRUCTURAL", "SLAB", "SLABS", "FOUNDATION", "PARTIAL", "OVERALL", "ENLARGED", "TYPICAL", "TYP",
     "NEW", "PROPOSED", "EXISTING", "ARCHITECTURAL", "SIMILAR", "SIM", "MAIN", "CEILING", "CLG", "CEILINGS", "REFLECTED",
@@ -233,7 +238,7 @@ VOCABULARY = frozenset({
     # a trade or discipline names WHICH plan of a level it is; it never relates one level to another
     "PLUMBING", "MECHANICAL", "HVAC", "ELECTRICAL", "SPRINKLER", "STANDPIPE", "FIRE", "ALARM", "DOMESTIC", "WATER", "GAS",
     "SANITARY", "STORM", "SLEEVES", "SLEEVE", "ALTERNATE", "LIGHTING", "POWER", "PROTECTION", "DEMOLITION", "REINFORCING",
-    "REINF", "LAYOUT", "FRMG", "PLN", "SUPPLY", "RETURN", "EXHAUST", "VENTILATION", "TELECOM", "DATA", "SECURITY"})
+    "REINF", "LAYOUT", "FRMG", "PLN", "SUPPLY", "RETURN", "EXHAUST", "VENTILATION", "TELECOM", "DATA", "SECURITY"}) | PURPOSE_WORDS
 
 
 
@@ -302,6 +307,135 @@ _LVL_ORDER = ["MEZZANINE", "CELLAR", "SUBCELLAR", "SUBBASEMENT", "BASEMENT", "LO
 def _lvl_sort(name: str):
     base = name.split("_")[0] if name[:8] in ("BASEMENT", "PARKING_") and "_" in name else name
     return (name.split("_")[0], name)
+
+
+# ── the closed GRAMMAR: exactly one floor expression per title ───────────────────────────────────────────────────────────
+#: letters: O suffixed ordinal, N plain number, F floor word (attached to a number), R roof, K bulkhead, V own level, B label,
+#: S range separator, C list separator, ( ), M SIMILAR/SIM, W anything else that is not a level (plan, purpose, trade, noise words)
+_ITEM = r"(?:OF?(?:SOF?)?|[RKV])"                                     # a level, or a range of two ordinals
+_NUMITEM = r"N(?:SN)?"
+_EXPR = (r"(?:" + _ITEM + r"(?:C" + _ITEM + r")*"                      # a level, or a list of levels
+         r"|F" + _NUMITEM + r"(?:C" + _NUMITEM + r")*(?:C[RKV])*"      # FLOORS 3 & 5-7 (& ROOF)
+         r"|" + _NUMITEM + r"(?:C" + _NUMITEM + r")*F(?:C[RKV])*"      # 3 & 5 FLOORS, 3-7 FLOORS
+         r"|FN(?:SFN)"                                                 # FLOOR 3 - FLOOR 7
+         r"|F\(" + _NUMITEM + r"(?:C" + _NUMITEM + r")*\)"                      # FLOOR (3-7)
+         r"|B)")
+_SIM2 = r"[ON](?:[SC][ON])*F?"
+_STRICT = re.compile(r"(?:" + _EXPR + r")(?:\((?:" + _SIM2 + r"M|M" + _SIM2 + r")\)|M" + _SIM2 + r")?")
+
+
+def _strict(toks: Sequence[tuple]) -> Optional[str]:
+    """None when the title holds EXACTLY ONE floor expression of the closed grammar, else the reason it does not."""
+    n = len(toks)
+    attached_f = set()
+    for i, t in enumerate(toks):
+        if t[0] == "floor" and ((i + 1 < n and toks[i + 1][0] == "ord") or (i > 0 and toks[i - 1][0] == "ord")
+                                or (i + 2 < n and toks[i + 1][0] == "lp" and toks[i + 2][0] == "ord")):
+            attached_f.add(i)
+    letters: List[str] = []
+    in_floor_chain = False                                     # "FLOORS 3RD-7TH": ordinals after a floor word are numbers of it
+    for i, t in enumerate(toks):
+        k = t[0]
+        if k == "floor":
+            in_floor_chain = i in attached_f and i + 1 < n and toks[i + 1][0] == "ord"
+        elif k not in ("ord", "range", "list"):
+            in_floor_chain = False
+        if k == "ord":
+            after_floor = in_floor_chain
+            letters.append("N" if (not t[2] or after_floor) else "O")
+        elif k == "floor":
+            letters.append("F" if i in attached_f else "W")
+        elif k == "roof":
+            letters.append("q" if i > 0 and toks[i - 1][0] == "bulk" else "R")          # "BULKHEAD ROOF": the bulkhead's own roof
+        elif k == "bulk":
+            letters.append("K")
+        elif k == "lvl":
+            letters.append("V")
+        elif k == "lab":
+            letters.append("B")
+        elif k == "range":
+            letters.append("D" if t[1] == "-" else "S")        # D: a bare hyphen (may be a title separator), S: TO / THRU / THROUGH
+        elif k == "list":
+            if t[1] in ("&", "AND") and i > 0 and toks[i - 1][0] == "list" and toks[i - 1][1] == ",":
+                continue                                           # the Oxford form "5TH, 6TH, & 7TH"
+            letters.append("C")
+        elif k == "lp":
+            letters.append("(")
+        elif k == "rp":
+            letters.append(")")
+        elif k == "word" and (t[1] in ("SIM", "SIMILAR") or (t[1] in ("TYP", "TYPICAL")
+                                                            and ((i > 0 and toks[i - 1][0] in ("lp", "floor", "rp"))
+                                                                 or (i + 1 < n and toks[i + 1][0] == "rp")))):
+            letters.append("M")
+        elif k == "word" and (t[1] in OWN_LEVEL or t[1] in LEVEL_NOUNS or t[1] == "AT"):
+            nb = [toks[j][0] for j in (i - 1, i + 1) if 0 <= j < n]
+            nl = [toks[j][0] for j in (i - 1, i + 1) if 0 <= j < n]
+            letters.append("q" if any(x in ("roof", "bulk", "lvl") for x in nb)
+                           else "V" if (t[1] in OWN_LEVEL and "list" in nl) else "W")   # "4TH FLOOR, PENTHOUSE, & BULKHEAD"
+        elif k == "junk" or (k == "sent" and t[1] == "UNK"):
+            return "a character or number that is not read"
+        else:
+            letters.append("W")
+    typical = any(t[0] == "word" and t[1] in ("TYPICAL", "TYP") for t in toks)
+    if typical and any(t[0] == "floor" and i not in attached_f for i, t in enumerate(toks)) and any(c in "ONRKVB" for c in letters):
+        return "TYPICAL FLOOR beside a named level"                 # the typical floors would be dropped
+    # a parenthesised group with no level in it is plain words
+    s = list(letters)
+    stack = []
+    for i, c in enumerate(s):
+        if c == "(":
+            stack.append(i)
+        elif c == ")" and stack:
+            a = stack.pop()
+            if not any(x in "ONFRKVBM" for x in s[a + 1:i]):
+                for j in range(a, i + 1):
+                    s[j] = "W"
+    s = [c for c in s if c != "q"]
+    # segments: maximal runs of non-W letters; a segment holding a level is a floor expression
+    segs: List[List[str]] = []
+    cur: List[str] = []
+    edges: List[tuple] = []
+    start = 0
+    for i, c in enumerate(s + ["W"]):
+        if c == "W":
+            if cur:
+                segs.append(cur)
+                edges.append((start > 0 and s[start - 1] == "W", i < len(s) and s[i] == "W"))
+            cur = []
+            start = i + 1
+        else:
+            cur.append(c)
+    segs = [(g, e) for g, e in zip(segs, edges) if any(x in "ONRKVBF" for x in g)]
+    if not segs:
+        return None
+    # the SIMILAR clause "(4TH-6TH SIMILAR)" may stand apart from the expression, after plan words: at most one
+    sim = re.compile(r"\((?:" + _SIM2 + r"M|M" + _SIM2 + r")\)")
+    sims = [x for x in segs if sim.fullmatch("".join(x[0]).replace("D", "S"))]
+    if len(sims) > 1:
+        return "more than one SIMILAR clause"
+    if sims and len(segs) > 1:
+        segs = [x for x in segs if x is not sims[0]]
+    if len(segs) > 1:
+        return "more than one floor expression"
+    g, (wl, wr) = segs[0]
+    stripped_c = False
+    if g and g[0] in "DC" and wl:
+        stripped_c = stripped_c or g[0] == "C"
+        g = g[1:]
+    if g and g[-1] in "DC" and wr:
+        stripped_c = stripped_c or g[-1] == "C"
+        g = g[:-1]
+    if typical and stripped_c:
+        return "TYPICAL joined to a named level"
+    if g and g[0] == "(" and g[-1] == ")" and "(" not in g[1:-1]:
+        g = g[1:-1]
+    if "D" in g:                                                  # a bare hyphen inside the expression is a range
+        g = ["S" if x == "D" else x for x in g]
+    if typical and (any(x in "VB" for x in g) or ("C" in g and any(x in "RKV" for x in g))):
+        return "TYPICAL beside a named level"
+    if not _STRICT.fullmatch("".join(g)):
+        return "the floor expression is not one level, one list or one range"
+    return None
 
 
 def parse(title: Any) -> Dict[str, Any]:
@@ -471,6 +605,9 @@ def parse(title: Any) -> Dict[str, Any]:
             elif nw in OWN_LEVEL and nw not in ("TOWER",):
                 other.append(f"ROOF {nw}")
                 consumed.add(i + 1)
+            elif pw == "MECHANICAL":
+                other.append("MECHANICAL ROOF")                    # a mechanical roof is not THE roof
+                consumed.add(i - 1)
             elif pw is not None and (pw in NOT_THIS_ROOF or len(pw) == 1):
                 unparsed.append(f"{pw} ROOF")
             elif (nxt and nxt[0] == "ord") or (nxt and nxt[0] == "floor" and i + 2 < n and toks[i + 2][0] == "ord"):
@@ -516,6 +653,9 @@ def parse(title: Any) -> Dict[str, Any]:
             if tk[0] == "junk":
                 unparsed.append(f"the character {tk[1]} is not read")
                 break
+            if tk[0] == "word" and tk[1] in PURPOSE_WORDS and any(0 <= j < len(toks) and toks[j][0] == "ord" for j in (idx - 1, idx + 1)):
+                unparsed.append(f"the word {tk[1]} stands beside a number")
+                break
             if tk[0] == "word" and idx not in consumed and tk[1] not in VOCABULARY and tk[1] not in _SIM_WORDS:
                 unparsed.append(f"the word {tk[1]} is not in the vocabulary")
                 break
@@ -523,6 +663,15 @@ def parse(title: Any) -> Dict[str, Any]:
             if tk[0] == "ord" and idx not in consumed:
                 unparsed.append(f"an unexplained number {tk[1]}")
                 break
+    if "MECHANICAL ROOF" in other and (floors or levels or roof or bulk):
+        unparsed.append("a mechanical roof beside another level")
+    if (floors or levels or roof or bulk) and not unparsed:
+        why = _strict(toks)
+        if why:
+            unparsed.append(why)
+    if (floors or levels or roof or bulk) and not unparsed and any(t[0] == "word" and t[1] in ("CEILING", "CLG", "CEILINGS") for t in toks):
+        other.append("CEILING")                               # a ceiling plan names no slab, whatever the word order
+        floors, levels, roof, bulk = set(), set(), False, False
     tokens = ([f"FLOOR_{x}" for x in sorted(floors)] + (["ROOF"] if roof else []) + (["BULKHEAD"] if bulk else [])
               + sorted(levels, key=lambda x: (_LVL_ORDER.index(x) if x in _LVL_ORDER else 9, x)))
     if unparsed:
@@ -532,7 +681,12 @@ def parse(title: Any) -> Dict[str, Any]:
     elif other:
         status, tokens_out = "other", []
     elif typical and has_floor_word:
-        status, tokens_out = "typical", []
+        # TYPICAL FLOOR is a proposal for the storeys no plan names: every word must be vocabulary ("TYPICAL UPPER FLOOR" is some
+        # of the floors, "TYPICAL TOWER FLOOR" another building's)
+        if any(t[0] == "word" and t[1] not in VOCABULARY and t[1] not in _SIM_WORDS for t in toks) or any(t[0] == "junk" for t in toks):
+            status, tokens_out = "unparsed", []
+        else:
+            status, tokens_out = "typical", []
     elif levelish:
         status, tokens_out = "unparsed", []
     else:
@@ -549,8 +703,15 @@ def tokens_of(title: Any) -> List[str]:
 _ROLE_NOUNS = [("section", r"\bSECTIONS?\b"), ("elevation", r"\bELEVATIONS?\b"), ("schedule", r"\bSCHEDULES?\b"),
                ("detail", r"\bDETAILS?\b"), ("notes", r"\bNOTES?\b"), ("diagram", r"\bDIAGRAMS?\b|\bRISERS?\b"),
                ("other", r"\bLEGENDS?\b|\bINDEX\b|\bCOVER\b|\bGENERAL\b")]
-_PLANISH = frozenset({"PLAN", "PLANS", "FRAMING"})
-_PLANISH_2 = frozenset({"STRUCTURAL", "REINFORCING", "REINF", "LAYOUT", "SLAB", "SLABS", "PT", "FOUNDATION"})
+_PLANISH = frozenset({"PLAN", "PLANS"})
+_PLANISH_2 = frozenset({"FRAMING", "STRUCTURAL", "REINFORCING", "REINF", "LAYOUT", "SLAB", "SLABS", "PT", "FOUNDATION"})
+
+
+def purpose(title: Any) -> str:
+    """"secondary" when the title says what the plan is for (SITE, FIRE SEPARATION, LIFE SAFETY, EGRESS, KEY ...), else "primary".
+    It never changes which floors the title covers; a caller that pairs a sheet with the plan of a level prefers a primary one."""
+    words = set(re.findall(r"[A-Z]+", str(title or "").upper()))
+    return "secondary" if words & PURPOSE_WORDS else "primary"
 
 
 def sheet_role(title: Any) -> str:

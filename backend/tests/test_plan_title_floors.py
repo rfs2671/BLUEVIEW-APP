@@ -489,7 +489,7 @@ import random  # noqa: E402
 EXPLAINED = [
     ("2ND FLOOR 3-7-24", fl(2)), ("2ND FLOOR 12/15/24", fl(2)), ("2ND FLOOR PLAN 12/15/2024", fl(2)),
     ("LEVEL 1 - 2 OF 2", fl(1)), ("3RD FLOOR 1 OF 2", fl(3)), ("3 BEDROOM 2ND FLOOR", fl(2)), ("2ND FLOOR 6\" SLAB", fl(2)), ("8 IN SLAB 2ND FLOOR", fl(2)),
-    ("10 FT CLG 2ND FLOOR", fl(2)), ("LEVEL 4 EL. 45'-6\"", fl(4)), ("LEVEL 4 EL 45.5", fl(4)), ("FLOOR 4 T.O.S. 32", fl(4)),
+    ("LEVEL 4 EL. 45'-6\"", fl(4)), ("LEVEL 4 EL 45.5", fl(4)), ("FLOOR 4 T.O.S. 32", fl(4)),
     ("2ND FLOOR PLAN SCALE 1/8\"=1'-0\"", fl(2)), ("1/4\" = 1'-0\" 3RD FLOOR", fl(3)),
     ("3RD TO 7TH FLOOR", fl(3, 4, 5, 6, 7)), ]
 #: a number nothing in the grammar explains, or an explained form that could also be a floor list: never a floor set
@@ -555,7 +555,7 @@ class SafeByDesign(unittest.TestCase):
     def test_a_floors_ceiling_names_no_slab(self):
         for t in ("2ND FLOOR CEILING PLAN", "2ND FLOOR REFLECTED CEILING PLAN", "FIRST FLOOR CEILING"):
             self.assertEqual(P.parse(t)["tokens"], [], t)
-        self.assertEqual(tok("2ND FLOOR (1ST FLOOR CEILING)"), fl(2))
+        self.assertEqual(tok("2ND FLOOR (1ST FLOOR CEILING)"), [])      # a ceiling anywhere: not a slab plan
 
     def test_levels_of_their_own_are_named_with_their_own_token(self):
         bad = [(t, tok(t), want) for t, want in OWN_LEVELS if tok(t) != want]
@@ -730,4 +730,172 @@ class ClosedVocabulary(unittest.TestCase):
                 self.assertEqual(p["tokens"], want, title)
             else:
                 self.assertEqual(p["tokens"], [], title)
+        self.assertGreater(named, 10_000)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Round 21: plan-PURPOSE words (SITE, FIRE SEPARATION, LIFE SAFETY, EGRESS ...) say what a plan is for. They are vocabulary and never
+# change which floors the title covers; purpose() reports them so a caller can prefer the plain floor plan.
+# ---------------------------------------------------------------------------------------------------------------------------
+PURPOSE_TITLES = [
+    ("FIRST FLOOR & SITE PLAN", fl(1), "secondary"), ("SECOND FLOOR FIRE SEPARATION PLAN", fl(2), "secondary"),
+    ("LIFE SAFETY PLAN - 3RD FLOOR", fl(3), "secondary"), ("2ND FLOOR FIRE-RATED PLAN", fl(2), "secondary"),
+    ("2ND FLOOR FIRE RATED PLAN", fl(2), "secondary"), ("1ST FLOOR EGRESS & ACCESSIBILITY PLAN", fl(1), "secondary"),
+    ("KEY PLAN - 4TH FLOOR", fl(4), "secondary"), ("5TH FLOOR SMOKE PLAN", fl(5), "secondary"), ("6TH FLOOR OCCUPANCY PLAN", fl(6), "secondary"),
+    ("3RD-5TH FLOOR LIFE SAFETY PLAN", fl(3, 4, 5), "secondary"), ("SITE PLAN", [], "secondary"),
+    ("3RD FLOOR FRAMING PLAN", fl(3), "primary"), ("FLOOR 2 PLAN", fl(2), "primary"),
+]
+
+
+class PurposeWords(unittest.TestCase):
+    def test_purpose_words_are_vocabulary_and_never_change_the_floors(self):
+        bad = []
+        for t, want, _ in PURPOSE_TITLES:
+            p = P.parse(t)
+            if want and (p["status"] != "named" or p["tokens"] != want):
+                bad.append((t, p["status"], p["tokens"]))
+        self.assertEqual(bad, [])
+
+    def test_purpose_is_reported(self):
+        self.assertEqual([(t, P.purpose(t)) for t, _, w in PURPOSE_TITLES if P.purpose(t) != w], [])
+
+    def test_a_purpose_word_does_not_hide_a_foreign_word(self):
+        self.assertNotEqual(P.parse("2ND FLOOR FIRE SEPARATION EXCEPT 5TH")["status"], "named")
+        self.assertEqual(P.sheet_role("SECOND FLOOR FIRE SEPARATION PLAN"), "plan")
+
+    def test_a_purpose_word_beside_a_number_is_unparsed(self):
+        # "KEY 4TH", "SITE 2ND - 3RD FLOOR": the word names something numbered (a key, a site), so the number may not be a floor
+        for t in ("3RD FLOOR FRAMING PLAN - KEY 4TH", "SITE 2ND - 3RD FLOOR FRAMING PLAN", "KEY 4 - 3RD FLOOR PLAN", "3RD FLOOR PLAN - SITE 4TH",
+                  "LIFE SAFETY 2ND - 3RD FLOOR PLAN", "3RD FLOOR PLAN - EGRESS 5TH"):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Round 22: a CLOSED GRAMMAR. EXACTLY ONE floor expression per title: a level, a list of levels, one range of two numbered
+# floors, each optionally followed by one SIMILAR clause. Everything else (a second expression anywhere, mixed LEVEL n with
+# ordinal FLOOR, doubled separators, a range with a missing end or ending at ROOF/BULKHEAD/an own level, TYPICAL beside a
+# named level) is unparsed.
+# ---------------------------------------------------------------------------------------------------------------------------
+GRAMMAR_UNPARSED = [
+    "LEVEL 2 - 3RD FLOOR", "LEVEL 2 - 3RD FLOOR FRAMING PLAN", "2ND FLOOR (LEVEL 3)", "ROOF THRU 5TH FLOOR", "8TH FLOOR TO BULKHEAD",
+    "2ND -- 4TH FLOOR", "THRU 6TH FLOOR", "TO 6TH FLOOR FRAMING PLAN", "TYPICAL FLOOR & ROOF", "TYPICAL FLOOR & 3RD FLOOR", "TYPICAL UPPER FLOOR",
+    "2ND FLOOR / TYPICAL FLOOR FRAMING PLAN", "3RD FLOOR - 5TH FLOOR - 7TH FLOOR",
+    "2ND FLOOR (3RD FLOOR)", "FLOOR 2 & 3RD FLOOR", "2ND - - 4TH FLOOR", "2ND THRU - 4TH FLOOR", "2ND FLOOR FRAMING PLAN - 3RD FLOOR FRAMING PLAN",
+    "BULKHEAD - 8TH FLOOR", "2ND FLOOR THRU CELLAR", "ROOF TO 3RD FLOOR", "2ND FLOOR (LEVEL 3 SIMILAR)", 
+    "3RD FLOOR PLAN & ROOF PLAN", "REFLECTED CEILING PLAN - 3RD FLOOR", "3RD FLOOR CEILING PLAN", "CEILING 3RD FLOOR FRAMING PLAN",
+    "MECHANICAL ROOF PLAN",
+]
+GRAMMAR_NAMED = [
+    ("3RD FLOOR FRAMING PLAN", fl(3)), ("FLOOR 3 FRAMING PLAN", fl(3)), ("LEVEL 3 - FRAMING PLAN", fl(3)), ("ROOF", ["ROOF"]),
+    ("2ND & 4TH FLOOR", fl(2, 4)), ("2ND FLOOR & 4TH FLOOR", fl(2, 4)), ("FLOORS 3 & 5", fl(3, 5)), ("FLOORS 3-5", fl(3, 4, 5)),
+    ("3RD-5TH FLOOR", fl(3, 4, 5)), ("3RD FLOOR THRU 5TH FLOOR", fl(3, 4, 5)), ("2ND FLOOR & ROOF", ["ROOF"] and fl(2) + ["ROOF"]),
+    ("ROOF & BULKHEAD", ["ROOF", "BULKHEAD"]), ("FRAMING PLAN - 3RD FLOOR", fl(3)), ("3RD FLOOR FRAMING PLAN, SITE", fl(3)),
+    ("3RD FLOOR (4TH-6TH SIMILAR)", fl(3, 4, 5, 6)), ("2ND FLOOR (4TH SIM.)", fl(2, 4)), ("TYP. 3RD-6TH FLR FRAMING PLAN", fl(3, 4, 5, 6)),
+    ("TYPICAL FLOOR FRAMING PLAN", []), ("2ND FLOOR MECHANICAL PLAN", fl(2)),
+    ("3RD-5TH & 7TH FLOOR", fl(3, 4, 5, 7)), ("5TH, 6TH, & 7TH FLOOR", fl(5, 6, 7)), ("1ST FLOOR AND 2ND THRU 3RD FLOOR", fl(1, 2, 3)),
+]
+
+
+class ClosedGrammar(unittest.TestCase):
+    def test_every_review_title_is_unparsed(self):
+        bad = [(t, P.parse(t)["status"], P.parse(t)["tokens"]) for t in GRAMMAR_UNPARSED if P.parse(t)["status"] in ("named",)]
+        self.assertEqual(bad, [])
+
+    def test_the_four_forms_still_read_exactly(self):
+        bad = []
+        for t, want in GRAMMAR_NAMED:
+            p = P.parse(t)
+            if want and (p["status"] != "named" or p["tokens"] != want):
+                bad.append((t, p["status"], p["tokens"], want))
+            if not want and p["status"] == "named":
+                bad.append((t, p["status"], p["tokens"], want))
+        self.assertEqual(bad, [])
+
+    def test_a_typical_floor_with_an_unknown_word_is_not_a_typical_proposal(self):
+        for t in ("TYPICAL UPPER FLOOR PLAN", "TYPICAL TOWER FLOOR FRAMING PLAN", "TYPICAL AMENITY FLOOR FRAMING PLAN"):
+            self.assertEqual(P.parse(t)["status"], "unparsed", t)
+        self.assertEqual(P.parse("TYPICAL FLOOR FRAMING PLAN")["status"], "typical")
+
+    def test_ceiling_anywhere_is_never_a_slab_plan(self):
+        for t in ("3RD FLOOR REFLECTED CEILING PLAN", "REFLECTED CEILING PLAN - 3RD FLOOR", "CEILING PLAN 3RD FLOOR", "3RD FLOOR CLG PLAN"):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+
+    def test_mechanical_is_in_one_list_only(self):
+        self.assertIn("MECHANICAL", P.VOCABULARY)
+        self.assertNotIn("MECHANICAL", P.OWN_LEVEL)
+
+    def test_a_framing_sheet_of_details_or_sections_is_not_a_plan(self):
+        for t, want in (("3RD FLOOR FRAMING DETAILS", "detail"), ("FRAMING SECTIONS", "section"), ("3RD FLOOR FRAMING PLAN & DETAILS", "plan"),
+                        ("3RD FLOOR FRAMING", "plan")):
+            self.assertEqual(P.sheet_role(t), want, t)
+
+    def test_fuzz_100k_valid_and_broken_titles(self):
+        """VOCABULARY x ordinal forms x separators x parentheses. A title built from ONE valid floor expression reads as exactly its
+        set (or is unparsed when a random vocabulary word sits inside the expression); a title with a defect injected (a second
+        expression, a doubled separator, a mixed kind, a range ending at ROOF, a missing end) is never named."""
+        rng = random.Random(int(__import__("os").environ.get("TITLE_SEED", "20261223")))
+        voc = sorted((P.VOCABULARY - {"PT", "TYPICAL", "TYP", "SIMILAR", "SIM", "CEILING", "CLG", "CEILINGS", "REFLECTED", "SITE", "KEY"}) - P.OWN_LEVEL)
+        ordw = lambda n, st: {"suf": {1: "1ST", 2: "2ND", 3: "3RD"}.get(n, f"{n}TH"),
+                              "word": (["", "FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH", "SEVENTH", "EIGHTH", "NINTH"] + [f"{n}TH"] * 9)[n]}[st]
+        floorw = ["FLOOR", "FLR", "FL.", "LEVEL", "LVL"]
+        listsep = [", ", " & ", " AND ", "/", " / "]
+        rangesep = ["-", " - ", " TO ", " THRU ", " THROUGH "]
+
+        def valid():
+            kind = rng.choice(["one", "ordlist", "plainlist", "range", "roof", "rooflist"])
+            st = rng.choice(["suf", "word"])
+            fw = rng.choice(floorw)
+            a = rng.randint(1, 5)
+            b = rng.randint(a + 1, 9)
+            c = rng.randint(b + 1, 12)
+            if kind == "one":
+                return (f"{ordw(a, st)} {fw}" if rng.random() < .6 else f"{fw} {a}"), fl(a)
+            if kind == "ordlist":
+                s = rng.choice(listsep)
+                return f"{ordw(a, st)}{s}{ordw(b, st)}{s}{ordw(c, st)} {fw}", fl(a, b, c)
+            if kind == "plainlist":
+                s = rng.choice(listsep)
+                return f"FLOORS {a}{s}{b}", fl(a, b)
+            if kind == "range":
+                s = rng.choice(rangesep)
+                if rng.random() < .5:
+                    return f"{ordw(a, st)}{s}{ordw(b, st)} {fw}", fl(*range(a, b + 1))
+                return f"{fw} {a}{s}{b}", fl(*range(a, b + 1))
+            if kind == "roof":
+                return "ROOF", ["ROOF"]
+            return f"{ordw(a, st)} {fw}{rng.choice(listsep)}ROOF", fl(a) + ["ROOF"]
+
+        def broken(expr):
+            a = rng.randint(1, 9)
+            d = rng.choice(["second", "paren", "double", "mix", "roofrange", "open", "typical"])
+            if d == "second":
+                return f"{expr} PLAN - {rng.choice(['ROOF', 'BULKHEAD'])}"
+            if d == "paren":
+                return f"{expr} ({rng.choice(['LEVEL', 'FLOOR'])} {a})"
+            if d == "double":
+                return f"{ordw(a, 'suf')} -- {ordw(a + 2, 'suf')} FLOOR"
+            if d == "mix":
+                return f"LEVEL {a} - {ordw(a + 1, 'suf')} FLOOR"
+            if d == "roofrange":
+                return rng.choice([f"ROOF{rng.choice(rangesep)}{ordw(a, 'suf')} FLOOR", f"{ordw(a, 'suf')} FLOOR{rng.choice(rangesep)}BULKHEAD"])
+            if d == "open":
+                return f"{rng.choice(['THRU', 'TO', 'THROUGH'])} {ordw(a, 'suf')} FLOOR"
+            return f"TYPICAL FLOOR{rng.choice(listsep)}{rng.choice(['ROOF', ordw(a, 'suf') + ' FLOOR'])}"
+
+        named = 0
+        for _ in range(100_000):
+            expr, want = valid()
+            words = [rng.choice(voc) for _k in range(rng.randint(0, 3))]
+            if rng.random() < .5:
+                title = " ".join(words + [expr]) if rng.random() < .5 else " ".join([expr] + words)
+                p = P.parse(title)
+                if p["status"] == "named":
+                    named += 1
+                    self.assertEqual(p["tokens"], want, title)
+                else:
+                    self.assertEqual(p["tokens"], [], title)
+            else:
+                bt = broken(expr)
+                title = " ".join(([rng.choice(voc)] if rng.random() < .5 else []) + [bt])
+                self.assertNotEqual(P.parse(title)["status"], "named", title)
         self.assertGreater(named, 10_000)
