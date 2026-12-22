@@ -472,3 +472,151 @@ def test_s3_with_400_other_heights_both_storage_orders_give_the_same_marks_and_p
     a = run(docs(sec, SEC) + docs(other, OTH))
     b = run(docs(other, OTH) + docs(sec, SEC))
     assert a == b, (a, b)
+
+
+# ── eighth review ───────────────────────────────────────────────────────────────────────────────────────────────
+
+def _questions(recs, to_token="FLOOR_5"):
+    """The questions a project's records give, through the library path the server uses (unread_structural_safe -> build_questions)."""
+    from fractions import Fraction
+    facts, un = dh.slab_facts_ex(recs)
+    lv = {"sheet": "A-301", "title": "S", "levels": [], "proof": True,
+          "intervals": [{"from": "4TH FLOOR", "to": "5TH FLOOR", "from_token": "FLOOR_4", "to_token": to_token, "inches": Fraction(124), "text": "10'-4\""}]}
+    built = dh.build_questions("p", lv, facts, TYPES, unread=dh.unread_structural_safe([], facts, recs, unscoped=un))
+    return built, facts, un
+
+
+def test_inv1_one_record_that_asks_makes_the_level_ask_whatever_another_sheet_prints():
+    t5 = "5TH FLOOR FRAMING PLAN"
+    # two records of the SAME page: the second is asked (a figure with a unit the template does not read)
+    b, facts, un = _questions([note("S-105", t5, 'SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "p5"),
+                               note("S-105", t5, 'SLAB THICKNESS AT 5TH FLOOR (TYP.): 10"', "p5", ordinal=2)])
+    assert [q["state"] for q in b["questions"]] == ["ask"], b["questions"]
+    # two SHEETS: S-105 asks, S-106's 8" would settle floor 5
+    b, facts, un = _questions([note("S-105", t5, 'SLAB THICKNESS AT 5TH FLOOR (TYP.): 10"', "p5"),
+                               note("S-106", "5TH-7TH FLOOR FRAMING PLAN", 'SLAB THICKNESS: 8"', "p6")])
+    assert [q["state"] for q in b["questions"]] == ["ask"], b["questions"]
+    assert [x["sheet"] for x in b["questions"][0]["unread_structural"]] == ["S-105"]
+
+
+def test_inv1_a_floor_no_asking_record_covers_still_settles():
+    b, _f, _u = _questions([note("S-105", "6TH FLOOR FRAMING PLAN", 'SLAB THICKNESS AT 6TH FLOOR (TYP.): 10"', "p6"),
+                            note("S-106", "5TH FLOOR FRAMING PLAN", 'SLAB THICKNESS: 8"', "p5")])
+    assert [(q["state"], q["settled"] and q["settled"]["slab_in"]) for q in b["questions"]] == [("settled", 8)]
+
+
+def test_inv1_the_real_deck_build_asks_floor_5(tmp_path):
+    from fractions import Fraction
+    pid = ObjectId()
+    db = AsyncFakeDB()
+    recs = [note("S-105", "5TH FLOOR FRAMING PLAN", 'SLAB THICKNESS AT 5TH FLOOR (TYP.): 10"', "p5"),
+            note("S-106", "5TH-7TH FLOOR FRAMING PLAN", 'SLAB THICKNESS: 8"', "p6")]
+    legend = [dict(r, page_id="p1", sheet_number="A-601", sheet_title="PARTITION TYPES", discipline="AR", record_type="text", bbox=b) for r, b in
+              zip((dict(quote=t["quote"]) for t in [{"quote": "2HR FIRE RATED DRYWALL ASSEMBLY"},
+                                                     {"quote": '2 LAYER OF 5/8" TYPE \'X\' GYPSUM WALL BOARD EACH SIDE SLAB TO UNDERSIDE OF DECK'},
+                                                     {"quote": "P1A"}]), ([100, 90, 260, 100], [175, 140, 380, 157], [100, 360, 114, 370]))]
+    for i, r in enumerate(recs + legend):
+        db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(pid), ordinal=i))
+
+    async def pages(p, retrieval=False):
+        return ["p5", "p6", "p1"]
+
+    async def lev(*a, **k):
+        return [{"sheet_number": "A-301", "sheet_title": "S", "page_id": "pl", "payload": {"levels": [], "floor_to_floor": [
+            {"from": "4TH FLOOR", "to": "5TH FLOOR", "from_token": "FLOOR_4", "to_token": "FLOOR_5", "inches": 124, "text": "10'-4\""}]}}]
+
+    async def proof(*a, **k):
+        return True
+    with patch.object(server, "db", db), patch.object(server, "_current_record_page_ids", pages), patch.object(server, "_level_evidence", lev), \
+            patch.object(server, "_deck_levels_are_proof", proof):
+        built, _types, facts = asyncio.new_event_loop().run_until_complete(server._deck_build(str(pid)))
+    assert [(q["floor"], q["state"]) for q in built["questions"]] == [("4th floor", "ask")], built["questions"]
+
+
+def test_inv1_broad_retrieval_fetches_every_slab_thickness_wording_and_an_unread_one_asks():
+    rx = re.compile(dh.retrieval_regex(), re.I)
+    for text in ('SLAB THK. 9 IN. AT CORE', 'DECK THICKNESS 3 1/2"', 'THICKNESS OF SLAB: 250MM', 'TOPPING THK 3"', "SLAB THICKNESS 9"):
+        assert rx.search(text), text
+    # a structural record the narrow readers do not take, with a digit, is asked: never dropped
+    f, u = dh.slab_facts_ex([note("S-105", "5TH FLOOR FRAMING PLAN", 'THK. OF SLAB AT CORE 9 IN.', "p5")])
+    assert f == [] and [x["why"] for x in u] == ["note"]
+    # without a digit it is only a label
+    f, u = dh.slab_facts_ex([note("S-105", "5TH FLOOR FRAMING PLAN", 'SLAB THK. SEE PLAN', "p5")])
+    assert f == [] and u == []
+
+
+NON_FIGURES = ["GRADE 60", "GR. 60", "#5 BARS", '#5@12" O.C.', "6000 PSI", "60,000 PSI", "f'c = 4000 PSI", "fy = 60 KSI", "ASTM A615", "ACI 318",
+               "SEE 5/S-501", "S-202", "A-501.00", "DETAIL 5", "NOTE 3", "3."]
+FIGURES = ["9", "9-INCH", "8 1/2-INCH", "250MM", "250 MM", "9.5", "09", "9 IN", '9"', "(IN.) 9", "9 1/2", "3/4", "0'-9", "9CM", "9 INCHES"]
+
+
+@pytest.mark.parametrize("tail", NON_FIGURES)
+def test_inv2_a_known_non_figure_leaves_the_head_a_label(tail):
+    assert dh.read_notes('SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, ALL SLAB REINFORCEMENT: ' + tail) == [], tail
+
+
+@pytest.mark.parametrize("fig", FIGURES)
+def test_inv2_any_other_number_after_an_unread_head_asks(fig):
+    for pre in ('SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH. SLAB THICKNESS AT 5TH FLOOR: ',
+                'SLAB THICKNESS: 8". SLAB THICKNESS (IN.) AT CORE = ', 'SLAB THICKNESS AT FLOOR, U.O.N.: STRENGTH. SEE NOTE 3. SLAB THICKNESS AT BULKHEAD '):
+        notes = dh.read_notes(pre + fig)
+        assert any(n["comp"] and n["comp"][0] == "ask" for n in notes), (pre, fig)
+
+
+def test_inv2_number_format_fuzz():
+    import random
+    rng = random.Random(8)
+    units = ["", '"', "\u201d", " IN", " IN.", "-IN", "-INCH", " INCH", " INCHES", " MM", "MM", " CM", " FT", "'", "'-0\"", " 1/2\"", " 1/2", "-1/2\""]
+    for _ in range(3000):
+        fig = str(rng.choice([6, 7, 8, 9, 10, 12, 14, 0.5, 8.5, 250, 305])) + rng.choice(units)
+        pre = rng.choice(['SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH. SLAB THICKNESS AT 5TH FLOOR: ', 'SLAB THICKNESS (TYP.): ',
+                          'SLAB THICKNESS: 8". SLAB THICKNESS AT CORE = ', 'SLAB THICKNESS VARIES: '])
+        notes = dh.read_notes(pre + fig)
+        # whatever the unit, the figure is either READ (a note with inches) or the record ASKS: it is never silently skipped
+        assert notes, (pre, fig)
+
+
+@pytest.mark.parametrize("title", ["CELLAR & 1ST FLOOR FRAMING PLAN", "MEZZANINE & 1ST FLOOR FRAMING PLAN", "LEVEL 1 FRAMING PLAN", "BASEMENT & 1ST FLOOR FRAMING PLAN"])
+def test_inv3_a_title_that_names_a_level_the_slab_path_does_not_place_asks_the_whole_sheet(title):
+    f, u = dh.slab_facts_ex([note("S-101", title, 'SLAB THICKNESS: 6"', "p1")])
+    assert f == [] and [x["why"] for x in u] == ["title"], title
+    b, _f, _u = _questions([note("S-101", title, 'SLAB THICKNESS: 6"', "p1"),
+                            note("S-102", "1ST FLOOR FRAMING PLAN", 'SLAB THICKNESS: 8"', "p2")], to_token="FLOOR_1") if "LEVEL" not in title else (None, None, None)
+    if b:
+        assert [q["state"] for q in b["questions"]] == ["ask"]
+
+
+def test_inv3_a_sheet_of_only_a_level_of_its_own_covers_no_storey():
+    for title in ("CELLAR PLAN", "BASEMENT FLOOR PLAN", "MEZZANINE PLAN"):
+        f, u = dh.slab_facts_ex([note("S-001", title, 'SLAB THICKNESS: 6"', "p0")])
+        assert f == [] and u == [], title
+
+
+def test_p2_the_failure_fallback_names_the_sheet_and_never_says_no_slab_is_printed():
+    recs = [note("S-105", "5TH FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "p5")]
+    with patch.object(dh, "_slab_facts_impl", side_effect=RuntimeError("x")):
+        b, facts, un = _questions(recs)
+    assert facts == [] and [u["reason"] for u in un] == ["the notes on S-105 could not be read"]
+    assert [x["floor"] for x in b["not_asked"]] == ["4th floor"]
+    why = b["not_asked"][0]["why"]
+    assert "could not be read" in why and "S-105" in why and "no slab thickness is printed" not in why
+    assert [r["sheet"] for r in b["not_asked"][0]["records"]] == ["S-105"]
+
+
+def test_p2_a_dying_cursor_or_titles_iterable_never_raises():
+    def gen(first):
+        yield first
+        raise RuntimeError("cursor died")
+    r = note("S-105", "5TH FLOOR FRAMING PLAN", 'SLAB THICKNESS: 8"', "p5")
+    facts, un = dh.slab_facts_ex(gen(r))
+    assert facts == [] and un
+    facts, un = dh.slab_facts_ex([r], titles=gen({"sheet_title": "x"}))
+    assert facts == [] and [u["sheet"] for u in un] == ["S-105"]
+
+
+def test_p2_structural_elevations_never_raises_and_a_huge_figure_is_not_a_figure():
+    r = note("S-1", "ROOF FRAMING PLAN", "T.O. SLAB ROOF EL. " + "9" * 5000 + "'-0\"", "p", rt="text")
+    assert dh.structural_elevations([r]) == []
+    assert dh.structural_elevations(None) == []
+    with patch.object(dh, "_structural_elevations_impl", side_effect=RuntimeError("x")):
+        assert dh.structural_elevations([r]) == []

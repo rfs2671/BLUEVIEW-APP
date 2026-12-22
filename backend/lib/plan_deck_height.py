@@ -171,6 +171,9 @@ _FT = r"(?:(?<![\d/.¼½¾⅓⅔⅛⅜⅝⅞])\d+\s*['’]\s*-?\s*)?"
 NUMBER = (_FT + r"(?<![\d/.¼½¾⅓⅔⅛⅜⅝⅞])(?:\d+(?:\.\d+)?(?:\s*-?\s*(?:\d+/\d+|" + _VG + r"))?|\d+/\d+|" + _VG + r")")
 _NUM = "(" + NUMBER + ")"
 _NOTE = re.compile(r"SLAB\s+THICKNE[A-Z]*\.?\s*(?:AT\s+(?P<at>FLOOR|ROOF))?\s*,?\s*(?:(?P<uon>U\.?O\.?N\.?)|TYP\.?)?\s*[:=]?\s*(?P<n>" + NUMBER + r")\s*[\"”]", re.I)
+#: BROAD retrieval, NARROW parsing: any record that puts SLAB / DECK / TOPPING next to THICK(NESS) / THK is fetched whether or not a
+#: template can read it; a structural record with a digit that no reader took is asked, never dropped
+_SLAB_THICK = re.compile(r"(?:SLAB|DECK|TOPPING)[^|]{0,60}(?:THICK|THK)|(?:THICK|THK)[^|]{0,60}(?:SLAB|DECK|TOPPING)", re.I)
 #: a thickness printed for part of a structural plan: '10" THK. SLAB', '10" THICK CONCRETE SLAB'
 _LOCAL = re.compile(_NUM + r"\s*[\"”]\s*(?:THK\.?|THICK\b)", re.I)
 _FIRE = re.compile(r"FIRE\s+RATING:\s*(\d+)\s*(?:HR|HOUR)", re.I)
@@ -244,7 +247,7 @@ def _kind_of_sheet(title: str) -> str:
         return "bulkhead"
     if "ROOF" in toks:
         return "roof"
-    if toks or p["status"] == "typical":
+    if toks or p["status"] == "typical" or any(t.startswith("LEVEL_") for t in TF.tokens_of(title)):
         return "floor"
     t = str(title or "").upper()
     return "floor" if "FRAMING" in t else ""
@@ -309,8 +312,30 @@ _NOTE_CALLOUT = re.compile(r"(?<![A-Z0-9/])(?:\d{1,2}\s*/\s*S|\d{1,2}\s+S)-\d{1,
 #: what may stand BEFORE the first "SLAB THICKNESS" of a record: nothing, or a note number ("5.", "NOTE 3:", "GENERAL NOTES: 5.")
 _ZERO_DEN = re.compile(r"\d\s*/\s*0+(?![\d.])")
 _NOTE_HEAD = re.compile(r"SLAB\s+THICKNE", re.I)
-#: a FIGURE is a number that carries a length unit (" ' IN INCH(ES) FT FEET, or a fraction followed by one): a rebar grade or a PSI is not
-_FIGURE = re.compile(r"(?:\d|[\u00bc\u00bd\u00be])\s*(?:[\"'\u201d\u2019\u2033\u2032]|(?:IN|INCH|INCHES|FT|FEET|FOOT)\b)", re.I)
+#: A CLOSED LIST of the numbers a legend head may be followed by without being a thickness: after a head the template could not read,
+#: the record may be skipped only if EVERY number after it belongs to one of these known non-dimension forms. Any other number ("9",
+#: "9-INCH", "8 1/2-INCH", "250MM", a "(IN.)" header) is a figure the template did not read: the record asks.
+_NON_FIGURES = [re.compile(p, re.I) for p in (
+    r"\bGR(?:ADE|\.)?\s*\d+\b",                                                        # GRADE 60
+    r"#\s*\d+(?:\s*@\s*\d+(?:\s*[\"\u201d]|\s*IN\b)?(?:\s*[O0]\.?\s*C\.?)?)?",         # #5 bars, #5@12" O.C.
+    r"@\s*\d+\s*[\"\u201d]?\s*(?:[O0]\.?\s*C\.?|EA\b\.?)",                                # @ 12" O.C.
+    r"\b\d[\d,]*(?:\.\d+)?\s*(?:PSI|KSI|PCF|PSF|KIPS?|LBS?)\b",                         # 6000 PSI, 60,000 PSI
+    r"\bF\s*[\'\u2019]?\s*[CYU]\s*=?\s*\d[\d,]*(?:\.\d+)?",                             # f'c = 4000, fy = 60,000
+    r"\b(?:ASTM|ACI|AISC|AWS|CRSI|UL)\s*[A-Z]?-?\s*\d+[\w.\-]*",                         # ASTM A615, ACI 318
+    r"\b[ACD]\s?\d{2,4}(?:-\d+)?\b",                                                   # A615, C150
+    r"\b\d+\s*/\s*[A-Z]{1,3}-?\d+(?:\.\d+)?\b",                                     # 5/S-501
+    r"\b[A-Z]{1,3}-\d+(?:\.\d+)?\b",                                                  # S-202, A-501.00
+    r"\b(?:DETAIL|DTL|SHEET|NOTE|NOTES|TYPE)\s*#?\s*\d+\b",                             # DETAIL 5, NOTE 3
+    r"(?<![\d.])\d{1,2}\s*[.)](?=\s|$)",                                                # a note number "3."
+)]
+def _only_non_figures(after: str) -> bool:
+    """True when every number in `after` belongs to the closed list of known non-dimension forms (so the head is only a label)."""
+    t = str(after)
+    for rx in _NON_FIGURES:
+        t = rx.sub(" ", t)
+    return not re.search(r"[\d\u00bc\u00bd\u00be]", t)
+
+
 #: a number standing directly in the head's value slot ("SLAB THICKNESS: 10", "... AT FLOOR, U.O.N.: 8.5"): the template cannot read it
 _VALUE_SLOT = re.compile(r"^[A-Z]*\.?\s*(?:AT\s+[A-Z]+)?\s*,?\s*(?:U\.?O\.?N\.?|TYP\.?)?\s*[:=\-]?\s*\(?\s*(?:\d|[\u00bc\u00bd\u00be])", re.I)
 _NOTE_PREFIX = re.compile(r"\s*(?:(?:GENERAL\s+)?NOTES?\s*\d{0,2}\s*[:.)-]?\s*)?(?:\d{1,2}\s*[.:)]\s*)?\s*", re.I)
@@ -358,7 +383,7 @@ def read_notes(q: str) -> List[Dict[str, Any]]:
             # a bare legend label has nothing numeric in its value slot; anything numeric after the head that the template does not
             # read ("AT 8TH FLOOR: 10"", "10 IN.", "(TYP.): 10"", "VARIES") makes the WHOLE record ask
             after = q[a + len(_NOTE_HEAD.match(clause).group(0)):]
-            if _VALUE_SLOT.match(after) or _FIGURE.search(after):
+            if _VALUE_SLOT.match(after) or not _only_non_figures(after):
                 out.append({"at": None, "uon": False, "inches": None, "match": None, "comp": ("ask", "note"),
                             "reason": "a slab thickness note the template does not read"})
             continue
@@ -417,7 +442,7 @@ _RETRIEVAL_EXTRA = (r"UNDERSIDE\s+OF", r"REINFORCEMENT\s+LEGEND")
 
 def retrieval_regex() -> str:
     """One case-insensitive regex (Mongo / PCRE compatible) matching any record a slab or height parser reads."""
-    return "|".join(p.pattern for p in (_NOTE, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG, _SLAB_TOTAL, FULL_HEIGHT, _ELEV)) + "|" + "|".join(_RETRIEVAL_EXTRA)
+    return "|".join(p.pattern for p in (_NOTE, _NOTE_HEAD, _SLAB_THICK, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG, _SLAB_TOTAL, FULL_HEIGHT, _ELEV)) + "|" + "|".join(_RETRIEVAL_EXTRA)
 
 
 def legend_context_regex() -> str:
@@ -482,7 +507,15 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
         the typical sheet's picture, never a figure that settles a height by itself."""
         pt = TF.parse(r.get("sheet_title"))
         if pt["status"] == "named":
-            return slab_tokens_of_title(r.get("sheet_title")), None, False
+            all_toks = TF.tokens_of(r.get("sheet_title"))
+            placed = slab_tokens_of_title(r.get("sheet_title"))
+            if len(placed) != len(all_toks) or pt["other_levels"]:
+                # the title also names a level the slab path does not place (CELLAR, MEZZANINE, LEVEL 3 ...): the note may be that
+                # level's own slab, so the whole sheet asks. A title that names ONLY such levels covers no storey: correctly no floor.
+                if placed or any(t.startswith("LEVEL_") for t in all_toks):
+                    return [], "title", False
+                return [], None, False
+            return placed, None, False
         if pt["status"] == "typical":
             got = typical[is_structural_sheet(r)].get((r.get("sheet_number"), r.get("sheet_title")))
             return (got, None, True) if got else ([], "title", False)
@@ -490,10 +523,10 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
             return [], "title", False
         return [], None, False                             # a level we do not model (LOW ROOF, PENTHOUSE ...): correctly no floor
 
-    def lost(r, why, inches=None, reason=None):
+    def lost(r, why, inches=None, reason=None, tokens=None):
         key = (r.get("sheet_number"), r.get("page_id"), why)
         if not any((u["sheet"], u["page_id"], u["why"]) == key for u in unscoped):
-            unscoped.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "why": why,
+            unscoped.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "why": why, "tokens": tokens,
                              "structural": is_structural_sheet(r), "quote": _q(r)[:400], "inches": None if inches is None else float(inches), "reason": reason,
                              "page_id": r.get("page_id"), "page_number": r.get("page_number"), "file_id": r.get("file_id"),
                              "file_hash": r.get("file_hash"), "region": zones.get(r.get("page_id"))})
@@ -530,7 +563,11 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
             toks, why, proposed = scope(r)
             if why or not toks:
                 if why:
-                    lost(r, why, next((x["inches"] for x in notes if x["inches"] is not None), None))
+                    placed = slab_tokens_of_title(r.get("sheet_title"))
+                    lost(r, why, next((x["inches"] for x in notes if x["inches"] is not None), None),
+                         reason=("the title also names a level this reader does not place (cellar, mezzanine, LEVEL n ...): the note may be that level's slab"
+                                 if TF.parse(r.get("sheet_title"))["status"] == "named" else None),
+                         tokens=placed or None)
                 continue
             bad = next((x for x in notes if x["comp"] and x["comp"][0] == "ask"), None)
             if bad is not None:
@@ -650,6 +687,19 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
                 kind, tag = sl_kind[best[1]], "SL-" + best[1]
         if kind and (r.get("sheet_number"), t, kind) not in seen_assembly:
             add(t, kind, "slab", r, tag, needle=_DETAIL_SLAB.search(q).group(0))
+    # BROAD retrieval, NARROW parsing: a STRUCTURAL record that puts SLAB/DECK/TOPPING beside THICK/THK with a digit, that none of the
+    # readers above takes, is asked (never dropped) when its sheet covers any level
+    for r in rows:
+        q = _q(r)
+        if not is_structural_sheet(r) or not _SLAB_THICK.search(q) or not re.search(r"\d", q):
+            continue
+        if any(rx.search(q) for rx in (_NOTE, _NOTE_HEAD, _LOCAL, _DETAIL_SLAB, _SLAB_IN, _SLAB_TOTAL, _SL_TAG, _FLOOR_TYPE, _DESC)):
+            continue
+        toks_u, why_u, _prop = scope(r)
+        if why_u:
+            lost(r, why_u, reason="a slab or deck thickness this reader does not recognize", tokens=slab_tokens_of_title(r.get("sheet_title")) or None)
+        elif toks_u:
+            lost(r, "note", reason="a slab or deck thickness this reader does not recognize", tokens=toks_u)
     _structural_scope(facts, rows)
     # one fact per (inches, kind, sheet, what): the same printed number twice on a sheet is one
     # The record order decides nothing: of two copies the PROVEN one (the sheet's own text) is kept, then the one with a
@@ -679,30 +729,40 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
 
 def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[str]] = None, titles: Optional[Iterable[Dict[str, Any]]] = None):
     """The slab facts of a set of records and the records whose figure could not be placed: (facts, unscoped). NEVER raises. If the
-    reading fails for ANY reason, no fact is settled from a partial, cross-record view: every record that prints a slab or height is
-    listed (why "note"), so the floors it touches are asked."""
-    rows = list(records or [])
-    tl = list(titles) if titles is not None else None
+    reading fails for ANY reason (including a cursor that dies while the records are being listed), no fact is settled from a partial,
+    cross-record view: every record that prints a slab or height is listed (why "note", "the notes on S-xxx could not be read"), so
+    the floors it touches are asked."""
+    rows: List[Dict[str, Any]] = []
     try:
+        rows = list(records or [])
+        tl = list(titles) if titles is not None else None
         return _slab_facts_impl(rows, storeys=storeys, titles=tl)
     except Exception:                                           # noqa: BLE001 - total by contract
-        rx = re.compile(retrieval_regex(), re.I)
         lost_: List[Dict[str, Any]] = []
         seen = set()
+        try:
+            rx = re.compile(retrieval_regex(), re.I)
+        except Exception:                                       # noqa: BLE001
+            rx = None
         for r in rows:
             try:
                 q = _q(r)
-                if not q or not rx.search(q):
+                if not q or (rx is not None and not rx.search(q)):
                     continue
                 key = (r.get("sheet_number"), r.get("page_id"))
                 if key in seen:
                     continue
                 seen.add(key)
                 lost_.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "why": "note", "structural": is_structural_sheet(r),
-                              "quote": q[:400], "inches": None, "reason": "this record could not be read", "page_id": r.get("page_id"),
+                              "tokens": None, "quote": q[:400], "inches": None,
+                              "reason": f"the notes on {r.get('sheet_number') or 'this sheet'} could not be read", "page_id": r.get("page_id"),
                               "page_number": r.get("page_number"), "file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "region": None})
             except Exception:                                   # noqa: BLE001
                 continue
+        if not lost_:
+            lost_.append({"sheet": None, "title": None, "why": "note", "structural": True, "tokens": None, "quote": "", "inches": None,
+                          "reason": "the notes could not be read", "page_id": None, "page_number": None, "file_id": None, "file_hash": None,
+                          "region": None})
         return [], lost_
 
 
@@ -775,7 +835,7 @@ def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str,
         toks = slab_tokens_of_title(title)
         if parsed["status"] == "typical":
             toks = ["*"]                               # a bare TYPICAL FLOOR plan covers floors its title does not list
-        elif not toks and parsed["status"] == "unparsed" and TF.sheet_role(title) == "plan":
+        elif not toks and (parsed["status"] == "unparsed" or any(t.startswith("LEVEL_") for t in TF.tokens_of(title))) and TF.sheet_role(title) == "plan":
             toks = ["*"]                               # a plan whose title cannot be read into floors: named for every floor, shown
         pid = p.get("page_id") if p.get("page_id") is not None else p.get("_id")
         if not sheet or not toks or sheet in read or str(pid) in listed:
@@ -788,7 +848,7 @@ def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str,
                     "file_id": p.get("file_id"), "file_hash": p.get("file_hash"), "page_number": p.get("page_number"),
                     "region": zones.get(str(pid)) or zones.get(pid), "structural": True})
     for u in unscoped:
-        toks = slab_tokens_of_title(u.get("title")) if u.get("why") in ("deck", "note") else []
+        toks = list(u.get("tokens") or []) or (slab_tokens_of_title(u.get("title")) if u.get("why") in ("deck", "note") else [])
         if u.get("why") in ("deck", "note") and TF.parse(u.get("title"))["status"] == "typical":
             toks = ["*"]
         out.append({"sheet": str(u.get("sheet") or ""), "title": u.get("title"), "tokens": toks or ["*"], "why": u["why"],
@@ -852,7 +912,7 @@ def level_key(name: Any, token: Any = None) -> str:
     return t
 
 
-def structural_elevations(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _structural_elevations_impl(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The top-of-slab elevations each STRUCTURAL sheet prints: [{sheet, page_id, file_id, file_hash, page_number,
     levels: {key: inches}, quotes: {key: the printed words}}]. A level printed twice with different figures on one sheet is
     left out (nothing can be compared with it); a sheet that prints fewer than two levels is not listed."""
@@ -863,6 +923,8 @@ def structural_elevations(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]
             continue
         q = _q(r)
         for m in _ELEV.finditer(q):
+            if len(m.group("ft")) > 6 or len(re.sub(r"\D", "", m.group("in"))) > 6:
+                continue                                    # a number over 6 digits is not a figure
             key = level_key(m.group("name"))
             in_ = _inch(m.group("in"))
             if in_ is None:
@@ -886,6 +948,14 @@ def structural_elevations(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]
         if len(e["levels"]) >= 2:
             out.append(e)
     return sorted(out, key=lambda e: (_sheet_key(e["sheet"]), str(e["page_id"]), e["kind"]))
+
+
+def structural_elevations(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """_structural_elevations_impl that never raises: on any failure no elevation is listed (nothing is compared with it)."""
+    try:
+        return _structural_elevations_impl(list(rows or []))
+    except Exception:                                           # noqa: BLE001 - total by contract
+        return []
 
 
 # ── the floors and their options ────────────────────────────────────────────
@@ -1157,16 +1227,27 @@ def build_questions(project_id: Any, levels: Optional[Dict[str, Any]], facts: Se
     for iv in storey_intervals(levels):
         opts = options_for(iv, facts)
         label = floor_label(iv)
+        # INVARIANT: a level settles only if EVERY slab-related record on EVERY structural sheet whose title covers it was fully read.
+        # A record that asks (a note the template did not read, a deck without its depth, a title that names a level not placed, a
+        # failed read) makes the level ask, whatever another sheet prints.
+        blockers = [u for u in unread if u.get("why") in ("note", "deck", "title") and u.get("structural")
+                    and ("*" in u["tokens"] or str(iv.get("to_token") or "") in u["tokens"])]
         if not opts:
-            skipped.append({"floor": label, "why": f"no slab thickness is printed for the slab above the {label} "
-                                                   f"({iv['text']} floor to floor)"})
+            if blockers:
+                sheets = ", ".join(sorted({str(u.get("sheet") or "a sheet") for u in blockers}))
+                skipped.append({"floor": label, "why": f"the notes on {sheets} could not be read, so no slab thickness is taken for the slab above "
+                                                       f"the {label} ({iv['text']} floor to floor); the records are listed",
+                                "records": [{"sheet": u.get("sheet"), "quote": u.get("quote"), "reason": u.get("reason")} for u in blockers]})
+            else:
+                skipped.append({"floor": label, "why": f"no slab thickness is printed for the slab above the {label} "
+                                                       f"({iv['text']} floor to floor)"})
             continue
         for i, o in enumerate(opts, 1):
             o["id"] = f"o{i}"
         h = input_hash(iv, opts, types)
         # a floor-to-floor read from a picture of the section (or a scanned page) never settles a height by itself
         f2f_picture = levels.get("proof") is False
-        st = None if f2f_picture else settle(iv, facts, levels.get("sheet"))
+        st = None if (f2f_picture or blockers) else settle(iv, facts, levels.get("sheet"))
         qs.append({
             "kind": "deck_height", "id": question_id(project_id, iv, h), "input_hash": h,
             "floor": label, "level": iv.get("from"), "level_token": iv.get("from_token"),

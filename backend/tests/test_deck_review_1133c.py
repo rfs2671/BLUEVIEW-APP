@@ -126,13 +126,11 @@ def test_c5_an_unread_typical_plan_covers_every_floor_and_is_named_for_all():
     assert un[0]["tokens"] == ["*"] and un[0]["why"] == "unread"
 
 
-def test_c5_a_note_on_a_level_titled_plan_is_scoped_and_not_lost():
-    for t in ("LEVEL 3 PLAN", "LEVEL 3 SLAB PLAN"):
+def test_c5_a_note_on_a_level_titled_plan_is_listed_never_placed_on_a_floor():
+    # LEVEL n is a different naming system from FLOOR n (they may be offset by one): the note is listed, not settled on any floor
+    for t in ("LEVEL 3 PLAN", "LEVEL 3 SLAB PLAN", "LEVELS 3-5 STRUCTURAL PLAN"):
         f, u = dh.slab_facts_ex([note("S-103", t, KEY + '10"', "p3")])
-        assert [x["slab_tokens"] for x in f] == [TF.tokens_of(t)] and not u, t
-    # a range of bare level numbers has no witness: the note is listed, never settled
-    f, u = dh.slab_facts_ex([note("S-103", "LEVELS 3-5 STRUCTURAL PLAN", KEY + '10"', "p3")])
-    assert f == [] and [x["why"] for x in u] == ["title"]
+        assert f == [] and [x["why"] for x in u] == ["title"], t
 
 
 def test_c5_the_kind_of_a_sheet_comes_from_the_parser():

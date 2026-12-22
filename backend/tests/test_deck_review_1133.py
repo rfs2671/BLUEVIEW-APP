@@ -74,9 +74,11 @@ def _scope_titles():
         for w in BEFORE_WORDS:
             if style == "bare":
                 one = struct == [("n", 3)] and not tail[0]
-                got = ["FLOOR_3"] if one else []              # FLOOR n / LEVEL n: one plain number as the title's one level
+                got = ["FLOOR_3"] if (one and w == "FLOORS") else []   # FLOOR n: one plain number as the title's one level; LEVEL n is not placed
+            elif struct == [("n", 3)]:
+                got = []                                           # "FLOORS 3RD": a floor word before ONE ordinal has no witness
             else:
-                got = [] if w == "LEVEL" else want            # LEVEL before a suffixed ordinal is deleted
+                got = [] if w == "LEVEL" else want                 # LEVEL before a suffixed ordinal is deleted
             yield f"{w} {chain}{tail[0]} FRAMING PLAN", got
 
 
@@ -96,12 +98,12 @@ def test_title_scope_property_every_separator_ordinal_and_floor_word():
 @pytest.mark.parametrize("title,want", [
     ("2ND & 4TH FLOOR FRAMING PLAN", ["FLOOR_2", "FLOOR_4"]),
     ("5TH, 6TH & 7TH FLOOR FRAMING PLAN", ["FLOOR_5", "FLOOR_6", "FLOOR_7"]),
-    ("3RD-7TH & ROOF FRAMING PLAN", ["FLOOR_3", "FLOOR_4", "FLOOR_5", "FLOOR_6", "FLOOR_7", "ROOF"]),
+    ("3RD-7TH FLOOR & ROOF FRAMING PLAN", ["FLOOR_3", "FLOOR_4", "FLOOR_5", "FLOOR_6", "FLOOR_7", "ROOF"]),
+    ("3RD-7TH & ROOF FRAMING PLAN", []),                # an ordinal with no FLOOR word has no witness: unparsed
     ("FLOORS 3-7 FRAMING PLAN", []),                    # a range of bare numbers has no witness: unparsed
     ("2ND FLOOR & 4TH FLOOR FRAMING PLAN", ["FLOOR_2", "FLOOR_4"]),
-    ("LEVEL 3 FRAMING PLAN", ["FLOOR_3"]),
-    ("3RD-7TH FRAMING PLAN", ["FLOOR_3", "FLOOR_4", "FLOOR_5", "FLOOR_6", "FLOOR_7"]),
-    ("2ND & 4TH FRAMING PLAN", ["FLOOR_2", "FLOOR_4"]),
+    ("LEVEL 3 FRAMING PLAN", []),                       # LEVEL n is a different naming system, never FLOOR n: not placed
+    ("3RD-7TH FRAMING PLAN", []), ("2ND & 4TH FRAMING PLAN", []),
     ("3 & 4 FRAMING PLAN", []),                         # a bare number with no floor word is not a floor
     ("FLOOR FRAMING PLAN", []), ("PHASE 3 FRAMING PLAN", []), ("FIRST AID STATION", []),
     ("7TH-5TH FLOOR FRAMING PLAN", []),                 # a backwards range names nothing rather than guessing
@@ -224,10 +226,10 @@ PID = ObjectId()
 #: other pattern already fetched (a fire rating beside the thickness, the layers of a full-height assembly ...). A NEW pattern
 #: is in neither list, so this test fails until someone decides which it is - it can never be silently unfetched.
 NOT_A_TRIGGER = {"_FIRE", "_UL", "_LAYERS", "_EACH_SIDE", "_WALLISH_SHEET", "_PART_TAIL", "_TOTAL_RX", "_PAREN_RX", "_OTHER_SCOPE",
-                 "_CLAUSE_END", "_NOT_A_DECK", "_NOTE_KEY", "_NOTE_FILLER", "_NOTE_TOTAL", "_NOTE_CALLOUT", "_NOTE_HEAD", "_NOTE_PREFIX", "_ZERO_DEN", "_FIGURE", "_VALUE_SLOT"}
+                 "_CLAUSE_END", "_NOT_A_DECK", "_NOTE_KEY", "_NOTE_FILLER", "_NOTE_TOTAL", "_NOTE_CALLOUT", "_NOTE_PREFIX", "_ZERO_DEN", "_VALUE_SLOT"}
 #: read by POSITION beside a trigger, fetched with it (legend_context_regex) for the pages a trigger was found on
 CONTEXT = {"_TAG", "_HEADER"}
-TRIGGERS = {"_NOTE", "_LOCAL", "_FLOOR_TYPE", "_DESC", "_SLAB_IN", "_SLAB_TOTAL", "_DETAIL_SLAB", "_SL_TAG", "FULL_HEIGHT", "_ELEV"}
+TRIGGERS = {"_NOTE", "_NOTE_HEAD", "_SLAB_THICK", "_LOCAL", "_FLOOR_TYPE", "_DESC", "_SLAB_IN", "_SLAB_TOTAL", "_DETAIL_SLAB", "_SL_TAG", "FULL_HEIGHT", "_ELEV"}
 
 
 def test_every_pattern_the_deck_path_reads_is_a_trigger_or_a_named_non_trigger():
