@@ -133,6 +133,8 @@ export default function PlanQuestionsScreen() {
   const [note, setNote] = useState({ text: '', id: '' });   // an error: for one question, or '*' for the screen
   const [saved, setSaved] = useState(null);         // { text, n }: the line after an answer, gone in a moment
   const [helpOpen, setHelpOpen] = useState(false);
+  const [notesFor, setNotesFor] = useState('');     // a question whose "other slab notes" are open
+  const [noteImgs, setNoteImgs] = useState({});     // their pictures, by "question:note"
   const [whyFor, setWhyFor] = useState('');         // a slab question whose "Why is the app asking?" is open
   const [dockH, setDockH] = useState(90);           // phone: the height of the bottom bar, kept clear under the last button
   const [vp, setVp] = useState(0);                  // phone: the height of the middle part (between the top and the answers)
@@ -247,7 +249,7 @@ export default function PlanQuestionsScreen() {
     setNoteFor('');
     try {
       const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
-        : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.proposal ? (q.rev || 0) : null)
+        : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.rev || 0, q.floor_keys)
           : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
       if (isDeckQuestion(q) && q.proposal && value !== 'yes') {
@@ -289,7 +291,7 @@ export default function PlanQuestionsScreen() {
         // question (its new picture is fetched) and say so, in words that tell what to do.
         setNoteFor(isWallQuestion(q)
           ? `The drawings were read again, so the walls of ${q.title} changed. Look at the new picture, then answer again.`
-          : failWords(e), q.id);
+          : failWords(e), isDeckQuestion(q) ? '*' : q.id);     // a deck answer's note stays even if the question left the list
         keepId.current = q.id; startedFor.current = ''; load();
       } else setNoteFor(failWords(e), q.id);
     } finally {
@@ -465,7 +467,8 @@ export default function PlanQuestionsScreen() {
   // The picture's height on a phone: what is left of the middle part under the question's words, never less than 28% of the
   // screen. A deck question has its choices under the picture, so it takes a third of the screen and the page scrolls.
   const avail = vp > 0 ? vp - askH - 2 * 8 - 6 : win.height * 0.4;
-  const phoneH = deck ? Math.round(win.height * (q.proposal || q.slab_ask ? 0.43 : 0.36)) : Math.round(Math.max(win.height * 0.28, avail));
+  const extraLines = deck ? (q.changed ? 0.09 : 0) + (q.notes_line ? 0.07 : 0) : 0;
+  const phoneH = deck ? Math.round(win.height * ((q.proposal || q.slab_ask ? 0.43 : 0.36) - extraLines)) : Math.round(Math.max(win.height * 0.28, avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
   const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
@@ -501,6 +504,34 @@ export default function PlanQuestionsScreen() {
       </View>
     </View>);
 
+  // one tap: the other slab notes and their pictures
+  const openNotes = () => {
+    if (notesFor === q.id) { setNotesFor(''); return; }
+    setNotesFor(q.id);
+    (q.notes || []).forEach((nt) => {
+      const k = `${q.id}:${nt.n}`;
+      setNoteImgs((m) => ({ ...m, [k]: { uri: '', state: 'loading' } }));
+      planToolsAPI.deckCrop(projectId, q.id, 'note', nt.n, 0)
+        .then((r) => setNoteImgs((m) => ({ ...m, [k]: { uri: r.image, state: 'ok', width: r.width, height: r.height } })))
+        .catch(() => setNoteImgs((m) => ({ ...m, [k]: { uri: '', state: 'failed' } })));
+    });
+  };
+  const notesBlock = q && q.notes_line ? (
+    <View>
+      <PlanButton variant="plain" title={notesFor === q.id ? 'Hide the other slab notes' : q.notes_line} disabled={saving}
+                  onPress={() => openNotes()} />
+      {notesFor === q.id ? (q.notes || []).map((nt) => (
+        <View key={`note:${nt.n}`} style={styles.optionBox}>
+          <Text style={[styles.small, sub]}>{nt.sheet}: {nt.quote}</Text>
+          {noteImgs[`${q.id}:${nt.n}`] ? (
+            <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
+              <ZoomPicture uri={noteImgs[`${q.id}:${nt.n}`].uri} state={noteImgs[`${q.id}:${nt.n}`].state}
+                           width={noteImgs[`${q.id}:${nt.n}`].width || 0} height={noteImgs[`${q.id}:${nt.n}`].height || 0}
+                           startZoom={1} bigName="Make the picture bigger" label={`Sheet ${nt.sheet}. The note: ${nt.quote}`} />
+            </GlassCard>) : null}
+        </View>)) : null}
+    </View>
+  ) : null;
   // the question's words (and what else the page says about it)
   const words = (
     <View onLayout={phone ? (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - askH) > 2) setAskH(h); } : undefined}>
@@ -516,6 +547,8 @@ export default function PlanQuestionsScreen() {
             </Pressable>) : null}
         </View>
       ) : <Text style={[styles.where, sub]}>{q.where}</Text>}
+      {q.changed ? <Text style={[phone ? styles.wherePhone : styles.where, text]}>{q.changed}</Text> : null}
+      {notesBlock}
       {q.callout ? <Text style={[styles.body2, text, styles.callout]}>{q.callout}</Text> : null}
       {phone && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {phone && myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
@@ -539,7 +572,10 @@ export default function PlanQuestionsScreen() {
       {q.proposal ? (
         <View style={styles.buttons}>
           {q.options.filter((o) => o.proposed).map((o) => (
-            <PlanButton key={o.id} big variant="primary" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />))}
+            <View key={o.id} style={styles.optionBox}>
+              <PlanButton big variant="primary" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
+              {q.earlier_option === o.id ? <Text style={[styles.small, sub]}>Your earlier answer.</Text> : null}
+            </View>))}
           <PlanButton big variant="tonal" title={q.buttons.not_sure} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} />
           {q.options.filter((o) => !o.proposed).map((o) => (
             <PlanButton key={o.id} big variant="tonal" title={`It is ${o.label}`} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />))}
@@ -549,6 +585,7 @@ export default function PlanQuestionsScreen() {
             <View key={o.id} style={styles.optionBox}>
               <PlanButton big variant="primary" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
               {o.detail ? <Text style={[styles.small, sub]}>{o.detail}</Text> : null}
+              {q.earlier_option === o.id ? <Text style={[styles.small, sub]}>Your earlier answer.</Text> : null}
             </View>))}
           <PlanButton big variant="tonal" title={q.buttons.not_sure} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} />
         </View>)}

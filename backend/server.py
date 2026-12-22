@@ -88696,6 +88696,7 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
 class DeckHeightAnswer(BaseModel):
     choice: str          # "o1".."oN" (an offered height) or "not_sure"
     same_as: Optional[str] = None   # the floor whose answer the "Same as the ..." button repeated (kept with the answer)
+    floors: Optional[List[str]] = Field(default=None, max_length=200)     # the floors the screen showed, to name who answered them
     rev: Optional[int] = None       # the revision of the stored answer the screen showed: a stale one is refused (409)
 
 
@@ -88950,7 +88951,19 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
     q = _deck_question_by_id(pid, inp, question_id, dh)
     if q is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
-    if part == "unread":
+    mark = None
+    if part == "note":
+        # another slab note on these sheets: its own record, boxed where the record has a position
+        lst = q.get("other_notes") or []
+        if not 0 <= n < len(lst):
+            raise HTTPException(status_code=404, detail="no such note for this question")
+        u = lst[n]
+        src = {"file_id": u["file_id"], "file_hash": u.get("file_hash"), "page_number": u["page_number"]}
+        needle, context, region = _deck_needle(u.get("quote") or ""), [], u.get("region")
+        bx = u.get("bbox")
+        if bx:
+            mark, region = bx, [bx[0] - 160, bx[1] - 90, bx[2] + 160, bx[3] + 90]
+    elif part == "unread":
         # a structural plan that covers these floors but whose slab note could not be read: the sheet, zoomed on its notes box
         lst = q.get("unread_structural") or []
         if not 0 <= n < len(lst):
@@ -88993,7 +89006,7 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
     def _render(located=None):
         pg = _open_page(path, int(src["page_number"]))
         try:
-            return dh.render_crop_info(pg, needle, part == "wall", context, region=region, located=located, need=need)
+            return dh.render_crop_info(pg, needle, part == "wall", context, region=region, located=located, need=need, mark=mark)
         finally:
             pg.close()
     png, boxed = await asyncio.to_thread(_render)
@@ -89033,31 +89046,58 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
     409 when the question is no longer the one the drawings pose (the options changed). 422 for anything that is
     not an offered option: there is no typed height. Never the platform operator. Audit-logged."""
     from lib import plan_deck_height as dh
+    from pymongo.errors import DuplicateKeyError
     if is_platform_operator(current_user):
         raise HTTPException(status_code=403,
                             detail="the platform operator does not answer a project's drawing questions")
     pid = str(project_id)
     inp = await _deck_inputs(pid)
     q = _deck_question_by_id(pid, inp, question_id, dh)
+    stored = await db[dh.COLLECTION].find_one({"_id": question_id, "project_id": pid})
     if q is None:
+        # answered by someone else and gone from the list: say who, and what they answered
+        other = stored
+        if other is None and body.floors:
+            mine = [a for a in inp["answers"].values() if set(a.get("floor_keys") or []) & set(body.floors)]
+            other = max(mine, key=lambda a: str(a.get("updated_at") or "")) if mine else None
+        if other is not None:
+            raise HTTPException(status_code=409, detail=f"Someone else just answered this. {dh.answer_words(other)}")
         raise HTTPException(status_code=409, detail="that question is no longer open")
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
     q = dh.with_kept_option(q, inp["answers"])       # the height a person kept is an option they can confirm again
     if body.choice != dh.NOT_SURE:
         q = dh.carry_acknowledgement(q, inp["answers"])     # a decided floor's re-save keeps what it was decided against
-    stored = await db[dh.COLLECTION].find_one({"_id": question_id, "project_id": pid})
     cur_rev = int((stored or {}).get("rev") or (1 if stored else 0))
-    if body.rev is not None and int(body.rev) != cur_rev:
-        raise HTTPException(status_code=409, detail="that question was answered by someone else since you opened it")
+    if body.rev is None:
+        # an app that does not say which answer it saw (installed before this change) cannot save over anyone: refresh first
+        raise HTTPException(status_code=409, detail="Please close and reopen this screen (or refresh the app), then answer again.")
+    if int(body.rev) != cur_rev:
+        raise HTTPException(status_code=409, detail="Someone else just answered this. "
+                            + (dh.answer_words(stored) if stored else "Look at the question again."))
     try:
         doc = dh.make_answer(pid, await _project_company_id(pid), q, body.choice, user_id=who, name=name,
                              role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
                              same_as_floor=body.same_as or "", rev=cur_rev + 1)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    await db[dh.COLLECTION].update_one({"_id": doc["_id"], "project_id": pid}, {"$set": {
-        k: v for k, v in doc.items() if k != "_id"}}, upsert=True)
+    # ATOMIC: a first answer is an insert (the unique _id refuses a second one); a change names the revision it was made against
+    # in the filter, so of two saves of the same revision exactly one matches
+    saved = True
+    if stored is None:
+        try:
+            await db[dh.COLLECTION].insert_one(dict(doc))
+        except DuplicateKeyError:
+            saved = False
+    else:
+        flt = {"_id": doc["_id"], "project_id": pid,
+               "rev": stored["rev"] if stored.get("rev") is not None else {"$exists": False}}
+        res = await db[dh.COLLECTION].update_one(flt, {"$set": {k: v for k, v in doc.items() if k != "_id"}})
+        saved = bool(res.matched_count)
+    if not saved:
+        winner = await db[dh.COLLECTION].find_one({"_id": question_id, "project_id": pid})
+        raise HTTPException(status_code=409, detail="Someone else just answered this. "
+                            + (dh.answer_words(winner) if winner else "Look at the question again."))
     await audit_log("plan_deck_height_answered", who, "plan_deck_height", question_id,
                     {"project_id": pid, "floor": q["floor"], "answer": doc["answer"],
                      "group": bool(q.get("group")), "against_structural_in": q.get("against_structural_in"),

@@ -1059,6 +1059,14 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           for (const w of ['Then the full-height walls are 9\'-8" (floor to floor 10\'-4").', 'Nothing is counted until you confirm it.']) if (!geo.body.includes(w)) errors.push(`real: did not show ${w}`);
           for (const w of ['Walls this is about', 'What the app read', 'layer(s)']) if (geo.body.includes(w)) errors.push(`real: should not show ${w}`);
           await grab('real-confirm-floors-2-3');
+          // the other slab notes on these sheets: one tap shows the notes and their pictures
+          const notes = page.getByText(/other slab notes? on these sheets/).first();
+          if (await notes.count()) {
+            await grab('real-notes-line');
+            await notes.click().catch(() => null);
+            await page.waitForTimeout(1500);
+            if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `real-notes-open-${theme}.png`), fullPage: true });
+          }
           await page.getByText('See it on sheet S-203.00', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(1500);
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `real-confirm-floors-2-3-sheet-S-203-${theme}.png`), fullPage: true });

@@ -102,6 +102,11 @@ class Harness:
         return await self._send_keep(tok, method, path, **kw)
 
     async def _send_keep(self, tok, method, path, **kw):
+        body = kw.get("json")
+        if method == "POST" and path.endswith("/answer") and isinstance(body, dict) and "rev" not in body:
+            # what the app sends: the revision of the stored answer its screen showed (0 = none yet)
+            have = next((d for d in self.db[dh.COLLECTION].docs if d["_id"] == path.split("/")[1]), None)
+            kw["json"] = dict(body, rev=int((have or {}).get("rev") or (1 if have else 0)))
         with patch.object(server, "db", self.db), patch.object(server, "_deck_build", self._build):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://t") as c:
                 return await c.request(method, f"/api/projects/{PROJ}/{path}", headers={"Authorization": f"Bearer {tok}"}, **kw)
@@ -198,7 +203,10 @@ class WhenTheDrawingsChange(unittest.TestCase):
 class AStoredPickThatTheStructuralPlanContradicts(unittest.TestCase):
 
     def _stored(self, h, inches):
-        h.db[dh.COLLECTION].docs.append({"_id": "old-1", "project_id": str(PROJ), "answer": dh.PICK, "picked_inches": inches,
+        # given while the drawings showed what they show now (a stored answer with no evidence is asked again: test_deck_review_1133g)
+        built = run(h._build(str(PROJ)))[0]["questions"]
+        evidence = {dh.floor_key(q): q["evidence"] for q in built if q["level_token"] == "FLOOR_2"}
+        h.db[dh.COLLECTION].docs.append({"_id": "old-1", "evidence": evidence, "project_id": str(PROJ), "answer": dh.PICK, "picked_inches": inches,
                                          "picked_text": "9'-7 1/2\"", "level_token": "FLOOR_2", "level": "2ND FLOOR", "floor": "2nd floor",
                                          "input_hash": "older", "answered_by_name": "Roy", "answered_by_role": "Admin",
                                          "answered_at": datetime(2026, 12, 20, tzinfo=timezone.utc)})

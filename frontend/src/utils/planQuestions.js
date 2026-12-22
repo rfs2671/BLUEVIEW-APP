@@ -203,6 +203,9 @@ export const SAVE_NOTE = 'Your answer is saved with your name and today\'s date.
 
 export function failWords(error) {
   const status = error && error.response && error.response.status;
+  // a deck-height 409 says who answered, or to refresh: those words are the server's own
+  const detail = error && error.response && error.response.data && error.response.data.detail;
+  if (status === 409 && typeof detail === 'string' && /^(Someone else just answered this\.|Please close and reopen)/.test(detail)) return detail;
   if (status === 409) return 'This question is no longer open. The drawings may have changed. Going back to the list.';
   if (status === 403) return 'Only a company admin or a project manager can answer these questions.';
   return 'The answer was not saved. Check the internet and tap the button again.';

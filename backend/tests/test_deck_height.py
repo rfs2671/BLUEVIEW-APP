@@ -57,7 +57,8 @@ def _qs(slabs=SLABS, types=None):
 def _pick_doc(q, inches, name="Roy", against=None, at=datetime(2026, 12, 20, tzinfo=timezone.utc)):
     return {"_id": "old-" + q["id"], "answer": dh.PICK, "picked_inches": inches, "picked_text": dh.f2f.feet_inches(Fraction(inches).limit_denominator(16)),
             "level_token": q["level_token"], "level": q["level"], "answered_by_name": name, "answered_by_role": "Admin",
-            "answered_at": at, "input_hash": "from-an-older-reading", "against_structural_in": against}
+            "answered_at": at, "input_hash": "from-an-older-reading", "against_structural_in": against,
+            "evidence": {dh.floor_key(q): q["evidence"]}}          # given while the drawings showed what they show now
 
 
 def test_the_structural_plan_PROPOSES_the_slab_and_a_person_confirms_it():
@@ -411,7 +412,7 @@ def test_the_crop_zooms_on_the_region_when_the_words_are_not_in_the_text_layer()
             return Image.new("RGB", (int((clip[2] - clip[0]) * dpi / 72), int((clip[3] - clip[1]) * dpi / 72)), "white")
     zoom, whole = Pg(), Pg()
     dh.render_crop_info(zoom, 'SLAB THICKNESS AT FLOOR, U.O.N.: 10"', False, [], region=(2056, 763, 2380, 1045))
-    assert zoom.clip == (2056.0, 763.0, 2380.0, 1045.0)
+    assert zoom.clip == (2056.0, 750.0, 2380.0, 1058.0)          # the region, padded one text row (13 pt, no text layer) above and below
     dh.render_crop_info(whole, 'SLAB THICKNESS AT FLOOR, U.O.N.: 10"', False, [])
     assert whole.clip == (0.0, 0.0, 2592.0, 1728.0)                                              # no region: the sheet, as before
 

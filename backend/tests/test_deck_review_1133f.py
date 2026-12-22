@@ -182,7 +182,7 @@ def test_10_a_no_over_the_route_turns_the_floors_into_the_ordinary_ask():
     R = _routes()
     h = R.Harness()
     q = _first_confirm(R, h)
-    r = R.run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": "not_sure"}))
+    r = R.run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": "not_sure", "rev": 0}))
     assert r.status_code == 200
     after = R.run(h.again("admin", "GET", "deck-height-questions")).json()["questions"]
     assert not [x for x in after if x["proposal"] and x["id"] == q["id"]]
