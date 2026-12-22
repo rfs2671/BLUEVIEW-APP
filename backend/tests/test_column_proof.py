@@ -771,7 +771,8 @@ class TheStructuralPlanDecides(unittest.TestCase):
         r = build(wall_rows=rows, structure_rows=[s_col(1000, 500), s_col(1300, 500)])
         f = faces(r, TT.VERIFIED)
         self.assertEqual(len(f), 1)
-        self.assertIn("3 short pieces on faces not read as board", f[0].note)
+        # (rows read before the pieces were measured carry a count only: their length is said to be not measured)
+        self.assertIn("3 short pieces (length not measured on 2 columns) on faces not read as board", f[0].note)
         self.assertEqual((ink.BOARD_MIN_IN, plan_column_proof.BOARD_MIN_WORDS), (0.5, '1/2"'))
         self.assertEqual((ink.BOARD_MAX_IN, plan_column_proof.BOARD_MAX_WORDS), (1.25, '1-1/4"'))
         rows[0]["payload"]["face_strips"] = rows[1]["payload"]["face_strips"] = 0

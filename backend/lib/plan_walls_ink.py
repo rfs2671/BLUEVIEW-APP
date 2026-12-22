@@ -871,9 +871,18 @@ BOARD_MIN_IN = 0.5
 #: measured exactly up to the file's coordinate rounding - no pen width enters it (the outline pen is a stroke, not fill)
 BOARD_TOL_PT = 0.05
 #: ... and at most this thick (ruling 2026-12-22: two layers of 5/8 in board). A thicker piece on a column's face is framing
-#: or fill (studs, a filler at a window jamb): not wrap and not wall length, but it COVERS that stretch of the face, so the
-#: stretch is not exposed either ("K framed pieces on faces (not board)").
+#: or fill (studs, a filler at a window jamb): not wrap, and it COVERS that stretch of the face, so the stretch is not exposed
+#: either. It is MEASURED and goes to exactly one place (face_pieces_of): part of a counted wall, furring, or refused.
 BOARD_MAX_IN = 1.25
+
+#: WHAT BECOMES OF A PIECE ON A COLUMN'S FACE (ruling 2026-12-22, corrected: NO SILENT UNDERCOUNT): every painted piece lying
+#: along a column's face ends as exactly one of these (face_pieces_of), and their lengths add up to the painted length.
+FACE_WRAP = "board wrap"                 # board 1/2 in to 1-1/4 in: the column's wrap (sheetrock)
+FACE_SHORT = "short piece"               # thinner than any board: out of the quantities, its length printed beside its count
+FACE_WALL = "part of a counted wall"     # a wall's own paint, or a piece that continues a counted wall's line
+FACE_FURRING = "furring"                 # thicker than board, no wall's: "Furring on columns, type not shown"
+FACE_REFUSED = "refused"                 # its thickness or length cannot be measured, or it is not accounted: named
+FACE_OUTCOMES = (FACE_WRAP, FACE_SHORT, FACE_WALL, FACE_FURRING, FACE_REFUSED)
 
 
 def is_board(r: Dict[str, Any], ppi: float) -> bool:
@@ -1268,7 +1277,7 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float, tags: Sequen
     walls = _stack_strips(walls, paint, ppi)
     return {"walls": walls, "furring": furring, "columns": cols, "chases": chases, "fields": fields, "concrete": conc,
             "slivers": slivers, "chase_tails": absorbed, "wraps": wraps, "face_strips": face_strips,
-            "face_framed": face_framed}
+            "face_framed": face_framed, "framed_runs": framed, "rest_runs": rest}
 
 
 def _stack_strips(walls: List[Dict[str, Any]], paint: Dict[str, Any], ppi: float) -> List[Dict[str, Any]]:
@@ -1859,6 +1868,7 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
     cover_all += [_P(_unproj(f["ang"], *p[:2], p[2], p[3])) for f in cl["fields"] for p in _face_pieces(f)]
     wall_runs = cl["walls"] + cl["concrete"] + [s_ for pair in cl["chases"] for s_ in pair] + cl["fields"]
     printed = printed_column_sizes(boxes)
+    fp = face_pieces_of(cl, res, ppi)
     cols = []
     for c, poly in bodies:
         q = _unproj(c["ang"], *column_body(c))
@@ -1871,7 +1881,7 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
                      "why": "a concrete body too short to be a wall run: a column or pier, not wall length",
                      "extent": [round(float(v), 1) for v in bbox], **faces, **stands(c, wall_runs, ppi),
                      "face_strips": len(c.get("face_strips", ())), "face_framed": len(c.get("face_framed", ())),
-                     "printed_size": printed_size_of(faces["size_in"], printed)})
+                     **fp[id(c)], "printed_size": printed_size_of(faces["size_in"], printed)})
     return {"walls": rows, "columns": cols, "unattached": res["unattached"], "leftovers": left, "paint": paint, "tr": tr,
             "cl": cl, "corner_pieces": absorbed}
 
@@ -1929,6 +1939,166 @@ def column_faces(c: Dict[str, Any], cover: Sequence[Any], wraps: Sequence[Any], 
             "exposed_in": round(sum(f["exposed_in"] for f in faces), 2),
             "wrapped_in": round(sum(f["wrapped_in"] for f in faces), 2), "faces": faces,
             "quad": [[round(x, 2), round(y, 2)] for x, y in quad]}
+
+
+# -- every piece on a column's face, accounted (ruling 2026-12-22, corrected) ------------------------------------------
+
+def _len_in(r: Dict[str, Any], ppi: float) -> float:
+    """A run's painted length along itself, inches (its pieces' spans, overlaps once)."""
+    return _union_len([(p["u0"], p["u1"]) for p in r["pieces"]]) / ppi
+
+
+def _continues(r: Dict[str, Any], w: Dict[str, Any], ppi: float) -> Optional[float]:
+    """Run `r` CONTINUES the line of wall run `w`: the same direction, in line with it (their bodies overlap across by at least
+    half r's thickness) and r's end within END_REACH_PT of a piece of w's (the wall-end reach of this module), or lying in it.
+    -> the inches of r NOT already inside w's own length (0 when w's length holds all of it), or None."""
+    if abs((w["ang"] - r["ang"] + 90.0) % 180.0 - 90.0) > 0.5:
+        return None
+    rn0, rn1 = min(p["n0"] for p in r["pieces"]), max(p["n1"] for p in r["pieces"])
+    hit, w_iv = False, []
+    for p in w["pieces"]:
+        q = _reframe(p, w["ang"], r["ang"])
+        if min(q["n1"], rn1) - max(q["n0"], rn0) < 0.5 * (rn1 - rn0):
+            continue
+        w_iv.append((q["u0"], q["u1"]))
+        if max(q["u0"] - r["u1"], r["u0"] - q["u1"]) <= END_REACH_PT:
+            hit = True
+    if not hit:
+        return None
+    r_iv = [(p["u0"], p["u1"]) for p in r["pieces"]]
+    a = _union_len(r_iv)
+    inside = a + _union_len(w_iv) - _union_len(r_iv + w_iv)
+    return max(0.0, a - inside) / ppi
+
+
+def _room_board_in(r: Dict[str, Any], c: Dict[str, Any], ppi: float) -> float:
+    """Inches of run `r` (on column `c`'s face) with board drawn on its ROOM side - the side away from the column."""
+    _cu0, _cu1, cn0, cn1 = _proj(_unproj(c["ang"], *column_body(c)), r["ang"])
+    cn = (cn0 + cn1) / 2.0
+    iv = []
+    for p in r["pieces"]:
+        side = p["l0"] if cn > (p["n0"] + p["n1"]) / 2.0 else p["l1"]
+        if side > 1e-6:
+            iv.append((p["u0"], p["u1"]))
+    return _union_len(iv) / ppi
+
+
+def framed_face_outcome(r: Dict[str, Any], c: Dict[str, Any], walls: Sequence[Tuple[int, Dict[str, Any]]],
+                        ppi: float) -> Dict[str, Any]:
+    """WHERE A PIECE THICKER THAN BOARD ON A COLUMN'S FACE GOES (ruling 2026-12-22, corrected), exactly one place:
+    FACE_WALL when it continues the line of a counted wall (`walls`: (row index, run)) - its length goes with that wall,
+    once ("carried_in": the inches not already inside the wall's own length); else FACE_FURRING, with the inches of board
+    drawn on its room side; FACE_REFUSED, by name, when its thickness or length cannot be measured.
+    -> {"outcome", "length_in", "thick_in", "board_in", "why", "wall", "carried_in"}"""
+    t_in = _run_thick_pt(r)[0] / ppi
+    L_in = _len_in(r, ppi)
+    bad = [w_ for w_, v in (("thickness", t_in), ("length", L_in)) if not (math.isfinite(v) and v > 0.0)]
+    out = {"length_in": round(L_in, 2) if math.isfinite(L_in) else 0.0,
+           "thick_in": round(t_in, 2) if math.isfinite(t_in) else 0.0, "board_in": 0.0, "wall": None, "carried_in": 0.0}
+    if bad:
+        return {**out, "outcome": FACE_REFUSED, "length_in": out["length_in"] if "length" not in bad else 0.0,
+                "why": f"its {' and '.join(bad)} could not be measured"}
+    for i, w in walls:
+        carried = _continues(r, w, ppi)
+        if carried is not None:
+            return {**out, "outcome": FACE_WALL, "wall": i, "carried_in": round(carried, 2),
+                    "why": "it continues the line of a counted wall: its length goes with that wall"}
+    return {**out, "outcome": FACE_FURRING, "board_in": round(_room_board_in(r, c, ppi), 2),
+            "why": f"framing {t_in:.2f} in thick on the column's face, thicker than board and no wall's"}
+
+
+def _along_a_face(r: Dict[str, Any], c: Dict[str, Any], body_poly, ppi: float) -> bool:
+    """Run `r` lies ALONG a face of column `c`: square to the column, running the way one of its faces runs, touching it
+    (within FACE_REACH_PT) and alongside it (their spans that way overlap). A wall running INTO the column is not."""
+    from shapely.geometry import Polygon
+    quad = _unproj(c["ang"], *column_body(c))
+    for turn in (0.0, 90.0):
+        fa = (c["ang"] + turn) % 180.0
+        if abs((r["ang"] - fa + 90.0) % 180.0 - 90.0) > 0.5:
+            continue
+        qs = [_unproj(r["ang"], *f) for f in _face_pieces(r)]
+        if min(Polygon(q).distance(body_poly) for q in qs) > FACE_REACH_PT:
+            return False
+        cu0, cu1, _n0, _n1 = _proj(quad, fa)
+        ru0, ru1, _m0, _m1 = _proj([p for q in qs for p in q], fa)
+        return min(ru1, cu1) - max(ru0, cu0) > 0.5
+    return False
+
+
+def face_pieces_of(cl: Dict[str, Any], res: Dict[str, Any], ppi: float) -> Dict[int, Dict[str, Any]]:
+    """EVERY PIECE ON A COLUMN'S FACE, ACCOUNTED (ruling 2026-12-22, corrected: NO SILENT UNDERCOUNT). For each column of
+    `cl` (classify), by id: {"face_pieces": [its own pieces: {"outcome", "length_in", "thick_in", "board_in", "at", "why",
+    "carried_in"}], "face_account": {"painted_in", "by": {outcome: inches}, "pieces", "unaccounted"}}.
+    The census is every framed run that is the column's own piece (wrap, short piece, framing) or that lies along one of its
+    faces (_along_a_face); each must be in EXACTLY ONE of classify's lists (wraps, short pieces, framing on faces, furring
+    rows, walls) - one that is in none or in two is FACE_REFUSED and counted as `unaccounted`. A piece of framing on a face
+    goes to framed_face_outcome; one that continues a counted wall adds its length to that wall's row as
+    `lf_on_column_faces` (feet; the wall's own measured `lf` is never changed). The parts add up to the painted length."""
+    from shapely.geometry import Polygon
+    rows, ents = res["rows"], res["ents"]
+    walls = [(i, r) for i, (kind, r, _t) in enumerate(ents[:len(rows)])]
+    chase_row = {id(r): i for i, (kind, r, _t) in enumerate(ents[:len(rows)]) if kind == "chase"}
+    for a, b in cl.get("chases", ()):
+        if id(a) in chase_row:
+            walls.append((chase_row[id(a)], b))
+    lists = [{id(r) for r in cl.get(k, ())} for k in ("wraps", "face_strips", "face_framed", "furring", "rest_runs")]
+    framed_out: Dict[int, Dict[str, Any]] = {}
+    carried: Dict[int, float] = defaultdict(float)
+    for c in cl["columns"]:
+        for r in c.get("face_framed", ()):
+            o = framed_face_outcome(r, c, walls, ppi)
+            framed_out[id(r)] = o
+            if o["outcome"] == FACE_WALL and o["carried_in"] > 0:
+                carried[o["wall"]] += o["carried_in"]
+    for i, inches in carried.items():
+        rows[i]["lf_on_column_faces"] = round(inches / 12.0, 2)
+    out: Dict[int, Dict[str, Any]] = {}
+    for c in cl["columns"]:
+        body_poly = Polygon(_unproj(c["ang"], *column_body(c)))
+        bx0, by0, bx1, by1 = body_poly.bounds
+        own = list(c.get("wraps", ())) + list(c.get("face_strips", ())) + list(c.get("face_framed", ()))
+        census = {id(r): r for r in own}
+        for r in cl.get("framed_runs", ()):
+            if id(r) in census:
+                continue
+            q = [p for f in _face_pieces(r) for p in _unproj(r["ang"], *f)]
+            if (min(x for x, _y in q) > bx1 + FACE_REACH_PT or max(x for x, _y in q) < bx0 - FACE_REACH_PT or
+                    min(y for _x, y in q) > by1 + FACE_REACH_PT or max(y for _x, y in q) < by0 - FACE_REACH_PT):
+                continue
+            if _along_a_face(r, c, body_poly, ppi):
+                census[id(r)] = r
+        own_ids = {id(r) for r in own}
+        by: Dict[str, float] = defaultdict(float)
+        pieces, unacc = [], 0
+        for rid, r in census.items():
+            L = _len_in(r, ppi)
+            L = L if math.isfinite(L) else 0.0
+            m = [k for k, ids in enumerate(lists) if rid in ids]
+            o = {"length_in": round(L, 2), "thick_in": round(_run_thick_pt(r)[0] / ppi, 2), "board_in": 0.0, "why": "",
+                 "carried_in": 0.0}
+            if len(m) != 1:
+                unacc += 1
+                o.update(outcome=FACE_REFUSED, why=("not accounted: in none of wrap, short piece, framing, furring or wall"
+                                                    if not m else f"not accounted: in {len(m)} places at once"))
+            elif m[0] == 0:
+                o.update(outcome=FACE_WRAP, why="board 1/2 in to 1-1/4 in on the face: the column's wrap")
+            elif m[0] == 1:
+                o.update(outcome=FACE_SHORT, why="thinner than any board: a frame's edge or a shim, neither wrap nor wall")
+            elif m[0] == 2:
+                f = framed_out.get(rid) or framed_face_outcome(r, c, walls, ppi)
+                o.update({k: f[k] for k in ("outcome", "length_in", "thick_in", "board_in", "why", "carried_in")})
+            else:
+                o.update(outcome=FACE_WALL, why="a counted wall's own paint (a wall or furring row)")
+            by[o["outcome"]] += o["length_in"]
+            if rid in own_ids:
+                xs = [p[0] for f in _face_pieces(r) for p in _unproj(r["ang"], *f)]
+                ys = [p[1] for f in _face_pieces(r) for p in _unproj(r["ang"], *f)]
+                pieces.append({**o, "at": [round((min(xs) + max(xs)) / 2.0, 1), round((min(ys) + max(ys)) / 2.0, 1)]})
+        out[id(c)] = {"face_pieces": pieces,
+                      "face_account": {"painted_in": round(sum(by.values()), 2),
+                                       "by": {k: round(v, 2) for k, v in by.items()}, "pieces": len(census),
+                                       "unaccounted": unacc}}
+    return out
 
 
 #: WHERE A CONCRETE BODY STANDS AGAINST THE WALLS IT TOUCHES (ruling 2026-12-22, A): a column stands free, or touches walls
@@ -2114,7 +2284,8 @@ def accounting(read: Dict[str, Any], rows: Sequence[Dict[str, Any]], ppi: float)
     for c in read["columns"]:
         r = c["rect"]
         quads.append(Polygon(c["quad"]) if c.get("quad") else Polygon([(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]))
-    for wr in read["cl"].get("wraps", ()):
+    for wr in (list(read["cl"].get("wraps", ())) + list(read["cl"].get("face_strips", ()))
+               + list(read["cl"].get("face_framed", ()))):
         for f in _face_pieces(wr):
             quads.append(Polygon(_unproj(wr["ang"], *f[:2], f[2], f[3])))
     for sl in read["cl"].get("slivers", ()):

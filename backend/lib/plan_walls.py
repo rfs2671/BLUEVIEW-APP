@@ -968,6 +968,9 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        # a painted set (plan_walls_ink): what kind of body the paint drew, and what is in doubt about it
                        **({"wall_kind": w["kind"], "type_by": w.get("type_by"), "stub": w.get("stub"),
                            "free_ends": w.get("free_ends") or [], "furring_of": w.get("furring_of"),
+                           # framing on a column's face that continues this wall's line: its length goes with this wall,
+                           # once (feet; plan_walls_ink.face_pieces_of) - `lf` stays the wall's own measured length
+                           **({"lf_on_column_faces": w["lf_on_column_faces"]} if w.get("lf_on_column_faces") else {}),
                            "room_check": w.get("room_check"), "thick_note": w.get("thick_note"), "thick_by": w.get("thick_by"),
                            **({"tag_conflict": w["tag_conflict"]} if w.get("tag_conflict") else {}),
                            # a painted wall whose type the drawing does not show: the legend entries of its thickness, quoted
@@ -1008,6 +1011,10 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        # (plan_walls_ink.stands / printed_size_of): what lib.plan_column_proof needs besides the structure
                        stands=c.get("stands"), stands_why=c.get("stands_why"), printed_size=c.get("printed_size"),
                        face_strips=int(c.get("face_strips") or 0), face_framed=int(c.get("face_framed") or 0),
+                       # every piece on its faces and where each one went (plan_walls_ink.face_pieces_of): the takeoff's
+                       # furring, board and short-piece lengths, and the accounting that the parts add up
+                       **({"face_pieces": c["face_pieces"], "face_account": c["face_account"]}
+                          if c.get("face_account") is not None else {}),
                        why=c.get("why") or "", unlayered_version=UNLAYERED_VERSION))
     refused = result.get("refused_viewports") or []
     in_refused: Dict[int, List[str]] = defaultdict(list)

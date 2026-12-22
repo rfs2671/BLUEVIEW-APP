@@ -540,6 +540,11 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             if r.get("status") == "window":      # a frame or jamb inside a window opening: not a wall, no line
                 continue
             lf, open_lf = _f(p.get("lf")), _f(p.get("opening_lf")) or 0.0
+            # framing on a column's face that continues this wall's line goes with this wall, once (ruling 2026-12-22,
+            # corrected; plan_walls_ink.face_pieces_of): the row's `lf` is the wall's own measured length, never changed
+            on_cols = _f(p.get("lf_on_column_faces")) or 0.0
+            if lf is not None and on_cols > 0:
+                lf += on_cols
             tc = p.get("tag_conflict")
             if tc:
                 ck = (label, tc.get("tag"), tuple(tc.get("legend_in") or ()), tc.get("legend_kind"), round(float(tc.get("measured_in") or 0)))
@@ -595,6 +600,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                                    "scale": p.get("scale_text"), "tags": 0})
             a["gross"] += gross
             a["net"] += net
+            a["col_faces"] = a.get("col_faces", 0.0) + on_cols
             a["matched"] += matched
             a["unm_gap"] += sum(unmatched_gaps.get(rid, []))
             a["n"] += 1
@@ -641,6 +647,9 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         label, track, sheet, level, wt = k
         b = beside.get((label, sheet), {})
         note = []
+        if a.get("col_faces"):
+            note.append(f"{_r2(a['col_faces']):g} LF of it continues along column faces (framing on a column's face in "
+                        f"this wall's line: counted here, once)")
         if b.get("untyped"):
             note.append(f"beside it on this sheet: {_r2(b['untyped'])} LF with no wall type (in no type)")
         meth = ("wall-layer faces (plan_walls) + wall-type tag leader; scale "
@@ -1070,6 +1079,84 @@ def _deck_pick(deck_height: Optional[dict], level: str) -> Optional[Dict[str, An
 COLUMN_CONTRADICTION = "Engineer to confirm"
 
 
+#: FURRING ON COLUMNS (ruling 2026-12-22, corrected: NO SILENT UNDERCOUNT): framing thicker than board (1-1/4 in) on a
+#: column's face that continues no counted wall. Its type is not shown on the drawing: a framing line of its own.
+FURRING_ITEM = "Furring on columns, type not shown"
+FURRING_SF_REFUSED = ("Square feet not given: no deck height picked for this floor (the board on the furring runs the "
+                      "column's height)")
+
+
+def _furring_lines(fl: dict, loc: dict, label: str, sheet: str, level: str, deck_height: Optional[dict],
+                   lines: List[TLine], refused: List[TLine], missing: Dict[str, List[Tuple[str, str]]]) -> None:
+    """One floor's furring on columns: every concrete body the architect paints there (fl["arch_rows"]), WHATEVER the
+    structural plan says of the bodies - the furring is framing the drawing shows. FRAMING: "N pieces, X LF"; SHEETROCK: the
+    board drawn on the furring's room side (LF; SF = LF x the picked deck height, refused without one). A piece refused by
+    name (its thickness or length not measured, or not accounted), and a body read before its pieces were measured, are
+    refused lines and the totals' `missing`."""
+    from lib import plan_column_proof as _cp
+    from lib import plan_walls_ink as _ink
+    fur, bad, old = [], [], 0
+    for r in fl.get("arch_rows") or []:
+        p = r.get("payload") or {}
+        fps = p.get("face_pieces")
+        if fps is None:
+            old += int(p.get("face_framed") or 0)
+            continue
+        for fp in fps:
+            if fp.get("outcome") == _ink.FACE_FURRING:
+                fur.append(fp)
+            elif fp.get("outcome") == _ink.FACE_REFUSED:
+                bad.append(fp)
+    meth = ("framing painted on a concrete body's face, thicker than board (1-1/4 in) and in no counted wall's line, "
+            "measured along the face at the drawing's verified scale")
+
+    def at_words(ps):
+        return "; ".join(f"({fp['at'][0]:.0f}, {fp['at'][1]:.0f})" for fp in ps[:6] if fp.get("at")) + \
+            ("; ..." if len(ps) > 6 else "")
+    if fur:
+        n = len(fur)
+        lf = _r2(sum(float(fp.get("length_in") or 0.0) for fp in fur) / 12.0)
+        board = _r2(sum(float(fp.get("board_in") or 0.0) for fp in fur) / 12.0)
+        said = (f"{_cp._n(n, 'piece')}, {lf:g} LF of furring on column faces at {at_words(fur)} on the sheet: thicker "
+                f"than {_cp.BOARD_MAX_WORDS} board, in no wall's line")
+        ev = "; ".join(f"{float(fp.get('length_in') or 0):g} in long, {float(fp.get('thick_in') or 0):g} in thick"
+                       + (f", board on the room side {float(fp.get('board_in') or 0):g} in" if fp.get("board_in") else "")
+                       for fp in fur[:12])
+        common = dict(item=FURRING_ITEM, detail=said, method=meth, evidence=ev, status=VERIFIED, **loc)
+        lines.append(TLine(trade=WALLS, basis="Count", qty=float(n), unit="ea", **common))
+        lines.append(TLine(trade=WALLS, basis="Gross LF (framing)", qty=lf, unit="LF", note="type not shown on the drawing",
+                           **common))
+        if board > 0:
+            lines.append(TLine(trade=SHEETROCK, basis="Board on the room side (LF)", qty=board, unit="LF", **common))
+            h = _deck_pick(deck_height, level)
+            if h is None:
+                refused.append(TLine(trade=SHEETROCK, basis="Board SF (room side x height)", qty=None, unit="SF",
+                                     **{**common, "status": REFUSED, "reason": FURRING_SF_REFUSED,
+                                        "method": "not made: no deck height picked for this floor"}))
+            else:
+                h_ft = h["inches"] / 12.0
+                lines.append(TLine(trade=SHEETROCK, basis="Board SF (room side x height)", qty=_r2(board * h_ft),
+                                   unit="SF", note=h["provenance"],
+                                   **{**common, "detail": f"{board:g} LF board on the furring's room side x {h['text']} "
+                                                          f"({_r2(h_ft):g} ft) = {_r2(board * h_ft):g} SF",
+                                      "evidence": f"{h['provenance']}; {ev}",
+                                      "method": "the furring's room-side board x the deck height a person picked from "
+                                                "the drawings' options"}))
+    if bad:
+        whys = sorted({str(fp.get("why") or "refused") for fp in bad})
+        said = (f"{_cp._n(len(bad), 'piece')} on a column face at {at_words(bad)} on the sheet, not measured: "
+                + "; ".join(whys))
+        refused.append(TLine(trade=WALLS, item=FURRING_ITEM, detail=said, basis="Gross LF (framing)", qty=None, unit="LF",
+                             method=meth, evidence=said, status=REFUSED, reason="; ".join(whys), **loc))
+        missing[label].append((f"{_cp._n(len(bad), 'piece')} on a column face refused ({'; '.join(whys)})", sheet))
+    if old:
+        said = (f"{_cp._n(old, 'framed piece')} on column faces read before their length was measured: re-read the "
+                f"drawing to measure them")
+        refused.append(TLine(trade=WALLS, item=FURRING_ITEM, detail=said, basis="Gross LF (framing)", qty=None, unit="LF",
+                             method=meth, evidence=said, status=REFUSED, reason=said, **loc))
+        missing[label].append((said, sheet))
+
+
 def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_height: Optional[dict] = None,
                  structure_rows: Sequence[dict] = (), column_answers: Optional[Dict[str, dict]] = None,
                  project_id: Any = "") -> Result:
@@ -1088,6 +1175,7 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
     are refused and say why."""
     from lib import plan_column_proof as _cp
     from lib import plan_column_questions as _cq
+    from lib import plan_walls_ink as _ink
     lines: List[TLine] = []
     refused: List[TLine] = []
     proof = _cp.decide(wall_rows, structure_rows, column_answers, project_id=project_id)
@@ -1096,6 +1184,8 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
     # what every column total of a track lacks (review of #1134: a refused floor, or a structural column outside the
     # drawing, never drops out of a total silently) and, per (track, item), how many columns the faces are for
     track_missing: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
+    #: what the furring totals lack (a piece refused by name, a body read before its pieces were measured)
+    furring_missing: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
     of_cols: Dict[Tuple[str, str], List[int]] = defaultdict(lambda: [0, 0])
     for pk, fl in sorted(proof["pages"].items(), key=lambda kv: str(kv[0])):
         rep = fl["rep"]
@@ -1109,6 +1199,7 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
         src = _src(sheet, rep.get("file_name"), rep.get("page_number"))
         loc = dict(level=level, sheet=sheet, track=label, source=src, typical=typ)
         mult = len(typ) or 1
+        _furring_lines(fl, loc, label, sheet, level, deck_height, lines, refused, furring_missing)
         if fl["reason"]:
             track_missing[label].append((f"floor refused: {fl['reason']}", sheet))
         outside = fl.get("outside") or []
@@ -1235,12 +1326,21 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
                 note = (f"board shown on {_r2(wrap_ft):g} ft of these faces" if wrap_ft > 0 else WRAP_NOT_SHOWN)
                 k_strip = sum(int((s["match"].get("payload") or {}).get("face_strips") or 0) for s in matched)
                 if k_strip:
-                    note += (f"; {k_strip} short piece{'s' if k_strip != 1 else ''} on faces not read as board "
-                             f"(thinner than {_cp.BOARD_MIN_WORDS}: a frame's edge or a shim, neither wrap nor wall)")
+                    # (their length is printed beside their count: out of the quantities, never out of sight)
+                    unmeasured = sum(1 for s in matched if (s["match"].get("payload") or {}).get("face_strips")
+                                     and (s["match"].get("payload") or {}).get("face_pieces") is None)
+                    strip_in = sum(float(fp_.get("length_in") or 0.0) for s in matched
+                                   for fp_ in (s["match"].get("payload") or {}).get("face_pieces") or []
+                                   if fp_.get("outcome") == _ink.FACE_SHORT)
+                    how_long = (f"length not measured on {unmeasured} column{'s' if unmeasured != 1 else ''}" if unmeasured
+                                else f"{_r2(strip_in):g} in in all")
+                    note += (f"; {k_strip} short piece{'s' if k_strip != 1 else ''} ({how_long}) on faces not read as "
+                             f"board (thinner than {_cp.BOARD_MIN_WORDS}: a frame's edge or a shim, neither wrap nor wall)")
                 k_fr = sum(int((s["match"].get("payload") or {}).get("face_framed") or 0) for s in matched)
                 if k_fr:
                     note += (f"; {k_fr} framed piece{'s' if k_fr != 1 else ''} on faces (not board: thicker than "
-                             f"{_cp.BOARD_MAX_WORDS}; that face length is covered, not exposed)")
+                             f"{_cp.BOARD_MAX_WORDS}; that face length is covered, not exposed; each is furring or a "
+                             f"wall's, stated on its own line)")
                 lines.append(TLine(trade=SHEETROCK, detail=said, basis="Faces left exposed (LF)", qty=_r2(exp_ft), unit="LF",
                                    evidence=ev, status=VERIFIED, note=(f"for {N} of {M} columns; " + note) if N < M else note,
                                    **common))
@@ -1277,6 +1377,12 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
         by[(ln.trade, ln.track, ln.item, ln.basis)].append(ln)
     for (trade, track, item, basis), ls in sorted(by.items()):
         miss = []
+        if item == FURRING_ITEM:
+            if furring_missing.get(track):
+                miss.append("not in it: " + _group_missing(furring_missing[track]))
+            totals.append(Total(trade, item, basis, track, _r2(sum((l.qty or 0) * (len(l.typical) or 1) for l in ls)),
+                                ls[0].unit, len(ls), "; ".join(miss)))
+            continue
         n_, m_ = of_cols.get((track, item), (0, 0))
         if basis in ("Faces left exposed (LF)", "Wrap SF (faces shown wrapped x height)") and n_ < m_:
             miss.append(f"for {n_} of {m_} columns: the faces of the {m_ - n_} the architect's drawing does not match "
