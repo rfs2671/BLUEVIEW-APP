@@ -219,6 +219,27 @@ class AReturnTakesItsBodysKind(unittest.TestCase):
                         n += 1
         self.assertEqual(n, 48)
 
+    def test_property_a_short_body_flush_with_both_faces_at_a_walls_end_continues_the_wall(self):
+        # a square (or a short body either way round) filled on its own at a concrete wall's end, flush with both faces:
+        # the wall runs on through it, whichever way its cut turned it
+        n = 0
+        for deg in ANGLES:
+            for t_in in (6.0, 8.0, 12.0):
+                for ext in (t_in, 0.6 * t_in, 1.5 * t_in):
+                    for end in ("start", "end"):
+                        with self.subTest(deg=deg, t=t_in, ext=ext, end=end):
+                            wall = body(1000, 300, 120.0, 0.0, t_in, deg, marks=60)
+                            u0 = -ext if end == "start" else 120.0
+                            piece = concrete(band(*at(1000, 300, deg, u0, 0.0), ext * PPI, 0.0, t_in * PPI, deg), n=30)
+                            r = T.read(T.plan_walls(wall + piece + more_columns()))
+                            cx, cy = at(1000, 300, deg, u0 + ext / 2.0, t_in / 2.0)
+                            self.assertEqual(columns_at(r, cx, cy, reach=0.0), [])
+                            cw = [w for w in walls_at(r, *at(1000, 300, deg, 60.0, t_in / 2.0), reach=0.5) if w["kind"] == "concrete"]
+                            self.assertEqual(len(cw), 1)
+                            self.assertAlmostEqual(cw[0]["lf"] * 12.0, 120.0 + ext, delta=0.4)
+                            n += 1
+        self.assertEqual(n, 72)
+
     def test_a_big_unhatched_grey_block_beside_concrete_is_not_concrete(self):
         wall = body(1000, 300, 120.0, 0.0, 8.0, 0.0, marks=60)
         blk = [T.rect(GREY, 1000 - 60 * PPI, 300, 1000, 300 + 8 * PPI)]      # 60 in of grey with no marks at all: not the hatch

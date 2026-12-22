@@ -987,6 +987,30 @@ def _return_of(c: Dict[str, Any], walls: Sequence[Dict[str, Any]], ppi: float) -
     return None
 
 
+def _continue_wall(c: Dict[str, Any], walls: Sequence[Dict[str, Any]]) -> bool:
+    """A short concrete body flush with BOTH faces of a concrete wall and touching its end continues that wall (a square
+    filled as a piece of its own at the wall's end: its cut may have turned it either way, so join_bodies did not join it).
+    The wall is lengthened by it, in place. -> True when it did."""
+    pts = [q for p in c["pieces"] for q in _unproj(c["ang"], p["u0"], p["u1"], p["n0"], p["n1"])]
+    for w in walls:
+        if w.get("return_of") is not None:
+            continue
+        d = (c["ang"] - w["ang"]) % 90.0
+        if min(d, 90.0 - d) > 0.5:
+            continue
+        u0, u1, n0, n1 = _proj(pts, w["ang"])
+        if abs(n0 - w["n0"]) > JOIN_FACE_PT or abs(n1 - w["n1"]) > JOIN_FACE_PT:
+            continue
+        if not (abs(u0 - w["u1"]) <= JOIN_GAP_PT or abs(u1 - w["u0"]) <= JOIN_GAP_PT):
+            continue
+        w["pieces"].append({"u0": u0, "u1": u1, "n0": w["n0"], "n1": w["n1"], "l0": 0.0, "l1": 0.0, "layers": [],
+                            "area": c["area"]})
+        w["u0"], w["u1"] = min(w["u0"], u0), max(w["u1"], u1)
+        w["area"] = w["area"] + c["area"]
+        return True
+    return False
+
+
 def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float, tags: Sequence[Dict[str, Any]] = (),
              legend: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Sort the runs: {"walls": [run], "furring": [run], "columns": [run], "chases": [(run, run)], "fields": [run],
@@ -1033,6 +1057,8 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float, tags: Sequen
     # a short concrete body that is a concrete wall's return is that wall turning the corner
     cols = []
     for c in keep:
+        if _continue_wall(c, conc):
+            continue
         ret = _return_of(c, conc, ppi)
         if ret is not None:
             conc.append(ret)
