@@ -457,7 +457,7 @@ class SheetRolesGrammar(unittest.TestCase):
         from lib import plan_sheet_kind as K
         for title, lv, q in self._titles():
             info = K.floor_plan_info({"sheet_number": "A-101", "sheet_title": title})
-            if q == "LIFE SAFETY" or (q == "MECHANICAL BULKHEAD" and lv.isdigit()) or (q == "MECHANICAL BULKHEAD" and lv == "roof" and " - " in title):                      # a word of the full not-a-plan list (plan_sheet_roles' own rule), or a numbered floor beside another level (no one set of floors), or a roof joined to a bulkhead by a hyphen (the parser reads that as unparsed and says so)
+            if q == "LIFE SAFETY" or (q == "MECHANICAL BULKHEAD" and lv.isdigit()) or (q == "MECHANICAL BULKHEAD" and lv in ("roof", "cellar") and " - " in title):                      # a word of the full not-a-plan list (plan_sheet_roles' own rule), or a numbered floor beside another level (no one set of floors), or a roof or a cellar joined to a bulkhead by a hyphen (a hyphen between two unnumbered levels can be read as a range, so the parser refuses it and says so: ruled intended)
                 self.assertIsNone(info, title)
                 continue
             self.assertIsNotNone(info, title)
