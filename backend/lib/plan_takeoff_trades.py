@@ -1065,7 +1065,8 @@ def _deck_pick(deck_height: Optional[dict], level: str) -> Optional[Dict[str, An
             "provenance": _dh.provenance(a)}
 
 
-def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_height: Optional[dict] = None) -> Result:
+def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_height: Optional[dict] = None,
+                 structure_rows: Sequence[dict] = ()) -> Result:
     """THE COLUMN LINES, one group per (set, sheet, floor, material, size). A wall's length stops at a column's faces; the
     column is its own line:
       Concrete   count; around (the perimeter: formwork length); formwork SF = around x height
@@ -1073,11 +1074,22 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
                  buried); wrap SF = the exposed faces the drawing shows board on x height. Where no board is drawn on the
                  column the exposed length stands with "wrap not shown on the drawing" and no wrap SF.
     The height is the floor's deck height a person picked (the walls' own source, lib.plan_deck_height); with no pick the
-    SF lines are refused and say why. Nothing here measures: the rows carry the paint's geometry."""
+    SF lines are refused and say why. Nothing here measures: the rows carry the paint's geometry.
+
+    ONLY A PROVEN COLUMN IS COUNTED, AND THE COUNT IS CONFIRMED ONLY BY THE STRUCTURAL PLAN (ruling 2026-12-22,
+    lib.plan_column_proof): a body that is not proven is a "concrete piece, check on site" line (refused, with its reason),
+    never on the count; a floor whose count the structural plan does not confirm says "N columns read, the structural plan
+    shows M, check" on every column line of it, refused; a group with a column the structural plan draws another size keeps
+    its count, and its lengths and areas are refused with both sizes."""
+    from lib import plan_column_proof as _cp
     lines: List[TLine] = []
     refused: List[TLine] = []
     groups: Dict[tuple, Dict[str, Any]] = {}
+    pieces: Dict[tuple, Dict[str, Any]] = {}
     typ_of: Dict[tuple, Tuple[str, ...]] = {}
+    proof = _cp.decide(wall_rows, structure_rows)
+    page_cens: Dict[tuple, Dict[str, Any]] = proof["pages"]
+    page_seen: Dict[tuple, tuple] = {}
     for r in wall_rows:
         p = r.get("payload") or {}
         if (r.get("record_type") or "wall") != "wall" or p.get("kind") != "column" or p.get("perimeter_in") is None:
@@ -1088,9 +1100,22 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
         track = str(p.get("track") or p.get("drawing_track") or "filed")
         label = track_label(track, p.get("drawing_track_label"), sources.get(str(r.get("file_id") or "")))
         a_, b_ = sorted(float(v) for v in p.get("size_in") or (0.0, 0.0))
+        v = proof["columns"].get(id(r)) or {"on_count": False, "why": _cp.WHY_NOT_READ}
+        pk = _cp.page_of(r)
+        page_seen.setdefault(pk, (label, track, sheet, level, r.get("file_name"), r.get("page_number")))
+        if (label, sheet, level) not in typ_of:
+            from lib.plan_search import typical_levels as _typical_levels
+            typ_of[(label, sheet, level)] = tuple(_typical_levels(r))
+        if not v["on_count"]:
+            pc = pieces.setdefault((label, track, sheet, level, _size_word(a_), _size_word(b_), v["why"]),
+                                   {"n": 0, "file": r.get("file_name"), "page": r.get("page_number"), "at": []})
+            pc["n"] += 1
+            pc["at"].append([round(float(z), 1) for z in (p.get("rect") or [])[:2]])
+            continue
         key = (label, track, sheet, level, str(p.get("material") or "concrete"), _size_word(a_), _size_word(b_))
         g = groups.setdefault(key, {"n": 0, "per": 0.0, "exp": 0.0, "wrap": 0.0, "file": r.get("file_name"),
-                                    "page": r.get("page_number"), "scale": p.get("scale_text"), "noscale": 0})
+                                    "page": r.get("page_number"), "scale": p.get("scale_text"), "noscale": 0, "page_key": pk,
+                                    "by_s": 0, "printed": [], "s_sheets": set(), "other_size": []})
         if not ppi:
             g["noscale"] += 1
             continue
@@ -1098,30 +1123,68 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
         g["per"] += float(p["perimeter_in"])
         g["exp"] += float(p.get("exposed_in") or 0.0)
         g["wrap"] += float(p.get("wrapped_in") or 0.0)
-        if (label, sheet, level) not in typ_of:
-            from lib.plan_search import typical_levels as _typical_levels
-            typ_of[(label, sheet, level)] = tuple(_typical_levels(r))
+        if v["proof"] == "structural":
+            g["by_s"] += 1
+            if (v.get("structural") or {}).get("sheet"):
+                g["s_sheets"].add(v["structural"]["sheet"])
+        elif v["proof"] == "printed":
+            g["printed"].append((p.get("printed_size") or {}).get("text") or "")
+        if v.get("size_differs") and (v.get("structural") or {}).get("size_in"):
+            g["other_size"].append(v["structural"]["size_in"])
+    # every concrete body that is not proven: listed with its size and why, never counted
+    for key, pc in sorted(pieces.items(), key=lambda kv: kv[0][1:]):
+        label, track, sheet, level, a_w, b_w, why = key
+        s_ = "s" if pc["n"] != 1 else ""
+        at = "; ".join(f"({x:g}, {y:g})" for x, y in pc["at"][:6]) + ("; ..." if len(pc["at"]) > 6 else "")
+        refused.append(TLine(trade=CONCRETE, item=f"Concrete piece {a_w} x {b_w}",
+                             detail=f"{pc['n']} concrete piece{s_} {a_w} x {b_w} at {at} on the sheet: {_cp.PIECE}",
+                             basis="Count", level=level, sheet=sheet, track=label, qty=None, unit="ea",
+                             method="a concrete body read from the architect's paint that is not proven a column",
+                             source=_src(sheet, pc["file"], pc["page"]), evidence=f"{pc['n']} bod{'ies' if pc['n'] != 1 else 'y'}",
+                             status=REFUSED, reason=f"{_cp.PIECE}: {why}", typical=typ_of.get((label, sheet, level), ())))
     for key, g in sorted(groups.items(), key=lambda kv: kv[0][1:]):
         label, track, sheet, level, mat, a_w, b_w = key
         item = f"Columns {a_w} x {b_w} {mat}"
         src = _src(sheet, g["file"], g["page"])
         typ = typ_of.get((label, sheet, level), ())
         common = dict(item=item, level=level, sheet=sheet, track=label, source=src, typical=typ)
-        meth = ("column read from the architect's paint (its stippled concrete body) + verified viewport scale; a wall's "
-                "length stops at its faces")
+        meth = ("column read from the architect's paint (its stippled concrete body) + verified viewport scale, proven by the "
+                "structural plan or a printed column size; a wall's length stops at its faces")
         if g["noscale"]:
             refused.append(TLine(trade=CONCRETE, detail=item, basis="Count", qty=None, unit="ea", method=meth,
                                  evidence=f"{g['noscale']} column(s)", status=REFUSED,
                                  reason=f"no verified scale recorded on the row ({g['scale'] or 'blank'})", **common))
         if not g["n"]:
             continue
+        cen = page_cens.get(g["page_key"]) or {"confirmed": False, "sentence": "no census of this floor: check"}
         per_ft, exp_ft, wrap_ft = g["per"] / 12.0, g["exp"] / 12.0, g["wrap"] / 12.0
         s_ = "s" if g["n"] != 1 else ""
         said = (f"{g['n']} column{s_} {a_w} x {b_w}, {_r2(per_ft):g} ft around, {_r2(exp_ft):g} ft of faces left exposed"
                 + (f", {_r2(wrap_ft):g} ft of them wrapped in board on the drawing" if wrap_ft > 0 else f"; {WRAP_NOT_SHOWN}"))
-        ev = f"{g['n']} column{s_} read from the paint; scale verified"
+        proved = []
+        if g["by_s"]:
+            proved.append(f"{g['by_s']} registered to a column of {'/'.join(sorted(g['s_sheets'])) or 'the structural plan'}")
+        if g["printed"]:
+            proved.append(f"{len(g['printed'])} by the printed column size {sorted(set(g['printed']))[0]!r}")
+        ev = f"{g['n']} column{s_} read from the paint; scale verified; " + ", ".join(proved) + f"; {cen['sentence']}"
+        if not cen["confirmed"]:
+            for trade, basis, unit in ((CONCRETE, "Count", "ea"), (CONCRETE, "Around (LF, formwork length)", "LF"),
+                                       (SHEETROCK, "Faces left exposed (LF)", "LF")):
+                refused.append(TLine(trade=trade, detail=said, basis=basis, qty=None, unit=unit, method=meth, evidence=ev,
+                                     status=REFUSED, reason=cen["sentence"], **common))
+            continue
         lines.append(TLine(trade=CONCRETE, detail=said, basis="Count", qty=float(g["n"]), unit="ea", method=meth,
                            evidence=ev, status=VERIFIED, **common))
+        if g["other_size"]:
+            sz = sorted({f'{_size_word(x)} x {_size_word(y)}' for x, y in g["other_size"]})
+            why_size = (f"the structural plan draws {len(g['other_size'])} of these columns {', '.join(sz)}, the architect "
+                        f"{a_w} x {b_w}: the sizes differ between the plans, check")
+            for trade, basis, unit in ((CONCRETE, "Around (LF, formwork length)", "LF"),
+                                       (SHEETROCK, "Faces left exposed (LF)", "LF"),
+                                       (CONCRETE, "Formwork SF (around x height)", "SF")):
+                refused.append(TLine(trade=trade, detail=said, basis=basis, qty=None, unit=unit, method=meth, evidence=ev,
+                                     status=REFUSED, reason=why_size, **common))
+            continue
         lines.append(TLine(trade=CONCRETE, detail=said, basis="Around (LF, formwork length)", qty=_r2(per_ft), unit="LF",
                            method=meth, evidence=ev, status=VERIFIED, **common))
         lines.append(TLine(trade=SHEETROCK, detail=said, basis="Faces left exposed (LF)", qty=_r2(exp_ft), unit="LF",
@@ -1143,6 +1206,16 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
                                basis=basis, qty=qty, unit="SF",
                                method=f"column {what} (paint) x the deck height a person picked from the drawings' options",
                                evidence=f"{h['provenance']}; {ev}", status=VERIFIED, note=h["provenance"], **common))
+    # a floor where the structural plan shows columns and none is on the count: one line says so
+    counted_pages = {g["page_key"] for g in groups.values() if g["n"]}
+    for pk, cen in sorted(page_cens.items(), key=lambda kv: str(kv[0])):
+        if pk in counted_pages or cen["confirmed"] or not cen.get("has_plan"):
+            continue
+        label, track, sheet, level, fname, pnum = page_seen.get(pk) or (FILED_LABEL, "filed", cen["sheet"], cen["sheet"], None, None)
+        refused.append(TLine(trade=CONCRETE, item="Columns", detail=cen["sentence"], basis="Count", level=level, sheet=sheet,
+                             track=label, qty=None, unit="ea", method="the structural plan's columns against the paint's",
+                             source=_src(sheet, fname, pnum), evidence=cen["sentence"], status=REFUSED,
+                             reason=cen["sentence"], typical=typ_of.get((label, sheet, level), ())))
     totals = []
     by: Dict[Tuple[str, str, str, str], List[TLine]] = defaultdict(list)
     for ln in lines:
@@ -1163,7 +1236,7 @@ def build(*, wall_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
     if wall_rows:
         parts.append(wall_lines(wall_rows, opening_rows, sources, height, level_table_in,
                                 opening_sizes(schedules), deck_height))
-        parts.append(column_lines(wall_rows, sources, deck_height))
+        parts.append(column_lines(wall_rows, sources, deck_height, structure_rows))
     if stack_rows:
         parts.append(stack_lines(stack_rows, sources))
     if structure_rows:

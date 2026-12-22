@@ -1011,6 +1011,60 @@ def _continue_wall(c: Dict[str, Any], walls: Sequence[Dict[str, Any]]) -> bool:
     return False
 
 
+#: two column bodies that touch are ONE column when together they fill at least this share of the rectangle holding both
+COLUMN_FILL = 0.9
+
+
+def _square_to(a: float, b: float) -> bool:
+    """Two directions that agree or are square to each other (within 0.5 degree)."""
+    d = (a - b) % 90.0
+    return min(d, 90.0 - d) <= 0.5
+
+
+def _reframe(p: Dict[str, Any], ang_from: float, ang_to: float) -> Dict[str, Any]:
+    """A piece of a run at `ang_from` in the frame of `ang_to`; its finish layers are dropped when the frame turns."""
+    if abs(ang_from - ang_to) <= 0.5:
+        return dict(p)
+    u0, u1, n0, n1 = _proj(_unproj(ang_from, p["u0"], p["u1"], p["n0"], p["n1"]), ang_to)
+    return dict(p, u0=u0, u1=u1, n0=n0, n1=n1, l0=0.0, l1=0.0)
+
+
+def _one_column(cols: List[Dict[str, Any]], ppi: float) -> List[Dict[str, Any]]:
+    """A COLUMN FILLED AS TWO BODIES IS ONE COLUMN: two column bodies, square to one another, that touch or overlap and that
+    together fill COLUMN_FILL of the rectangle holding both (in the bigger one's frame), that rectangle still column-sized
+    (its long side under COLUMN_MAX_IN), are one column, sized by that rectangle. A 12 x 24 in column filled as a 12 x 14.5
+    and a 9.5 x 10 end to end is one 12 x 24.5 column; a 3.8 x 7.4 fill lying inside a column's corner is that column's
+    paint. A short body beside a column that leaves much of the rectangle empty (an L of two bodies) is not joined."""
+    from shapely.geometry import Polygon
+    out = list(cols)
+    merged_any = True
+    while merged_any:
+        merged_any = False
+        for i in range(len(out)):
+            for j in range(len(out)):
+                a, b = out[i], out[j]
+                if i == j or not _square_to(a["ang"], b["ang"]) or a["area"] < b["area"]:
+                    continue
+                pa, pb = Polygon(_unproj(a["ang"], *column_body(a))), Polygon(_unproj(b["ang"], *column_body(b)))
+                if pa.distance(pb) > JOIN_GAP_PT:
+                    continue
+                pieces = list(a["pieces"]) + [_reframe(p, b["ang"], a["ang"]) for p in b["pieces"]]
+                u0, u1 = min(p["u0"] for p in pieces), max(p["u1"] for p in pieces)
+                n0, n1 = min(p["n0"] for p in pieces), max(p["n1"] for p in pieces)
+                if max(u1 - u0, n1 - n0) / ppi >= COLUMN_MAX_IN:
+                    continue
+                if pa.union(pb).area < COLUMN_FILL * (u1 - u0) * (n1 - n0):
+                    continue
+                m = dict(a, pieces=pieces, u0=u0, u1=u1, n0=n0, n1=n1, area=a["area"] + b["area"],
+                         bodies_of_one_column=a.get("bodies_of_one_column", 1) + b.get("bodies_of_one_column", 1))
+                out = [x for k, x in enumerate(out) if k not in (i, j)] + [m]
+                merged_any = True
+                break
+            if merged_any:
+                break
+    return out
+
+
 def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float, tags: Sequence[Dict[str, Any]] = (),
              legend: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Sort the runs: {"walls": [run], "furring": [run], "columns": [run], "chases": [(run, run)], "fields": [run],
@@ -1065,6 +1119,7 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float, tags: Sequen
             conc.append(ret)
         else:
             cols.append(c)
+    cols = _one_column(cols, ppi)
     # furring, and a column's wrap
     furring, rest, wraps = [], [], []
     cc = conc + cols
@@ -1734,15 +1789,19 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
     cover_all = [q for ps in res["polys"] for q in ps]
     bodies = [(c, _P(_unproj(c["ang"], *column_body(c)))) for c in cl["columns"]]
     cover_all += [_P(_unproj(f["ang"], *p[:2], p[2], p[3])) for f in cl["fields"] for p in _face_pieces(f)]
+    wall_runs = cl["walls"] + cl["concrete"] + [s_ for pair in cl["chases"] for s_ in pair] + cl["fields"]
+    printed = printed_column_sizes(boxes)
     cols = []
     for c, poly in bodies:
         q = _unproj(c["ang"], *column_body(c))
         xs, ys = [a for a, _b in q], [b for _a, b in q]
         others = cover_all + [g for c2, g in bodies if c2 is not c]
         wraps = [_P(_unproj(r["ang"], *p[:2], p[2], p[3])) for r in c.get("wraps", ()) for p in _face_pieces(r)]
+        faces = column_faces(c, others, wraps, ppi)
         cols.append({"rect": [round(min(xs), 1), round(min(ys), 1), round(max(xs), 1), round(max(ys), 1)], "viewport": viewport,
                      "why": "a concrete body too short to be a wall run: a column or pier, not wall length",
-                     **column_faces(c, others, wraps, ppi)})
+                     "extent": [round(float(v), 1) for v in bbox], **faces, **stands(c, wall_runs, ppi),
+                     "printed_size": printed_size_of(faces["size_in"], printed)})
     return {"walls": rows, "columns": cols, "unattached": res["unattached"], "leftovers": left, "paint": paint, "tr": tr,
             "cl": cl, "corner_pieces": absorbed}
 
@@ -1800,6 +1859,123 @@ def column_faces(c: Dict[str, Any], cover: Sequence[Any], wraps: Sequence[Any], 
             "exposed_in": round(sum(f["exposed_in"] for f in faces), 2),
             "wrapped_in": round(sum(f["wrapped_in"] for f in faces), 2), "faces": faces,
             "quad": [[round(x, 2), round(y, 2)] for x, y in quad]}
+
+
+#: WHERE A CONCRETE BODY STANDS AGAINST THE WALLS IT TOUCHES (ruling 2026-12-22, A): a column stands free, or touches walls
+#: only where they are narrower than it - it stands out past a face of every wall body it meets. A body whose two sides both lie
+#: within a wall body's two faces (to JOIN_FACE_PT, the faces-agree tolerance of this module) is that wall's end or a piece of
+#: it, never a column, whatever else is said of it. The wall's BODY: board and finish layers on it are not the wall (a 12 in
+#: column set in the line of a 10 in stud wall sheathed to 14 in stands out of the wall: Baily p17's west wall).
+STANDS_FREE, STANDS_OUT, STANDS_IN_WALL = "free", "stands out of the walls it touches", "within a wall's thickness"
+
+
+def stands(c: Dict[str, Any], wall_runs: Sequence[Dict[str, Any]], ppi: float) -> Dict[str, Any]:
+    """{"stands": STANDS_FREE | STANDS_OUT | STANDS_IN_WALL, "stands_why": str}: the column body `c` against every wall
+    (framed, concrete, chase skin, concrete field: never furring or board) within FACE_REACH_PT of it, finish layers counted
+    for the touch. For each one touching, the body is measured across that wall's BODY (in the wall's own frame): both sides
+    within its two faces is IN the wall; past either face stands OUT of it."""
+    from shapely.geometry import Polygon
+    quad = _unproj(c["ang"], *column_body(c))
+    body = Polygon(quad)
+    touching, inside = 0, []
+    for r in wall_runs:
+        for p, f in zip(r["pieces"], _face_pieces(r)):
+            if Polygon(_unproj(r["ang"], *f)).distance(body) > FACE_REACH_PT:
+                continue
+            touching += 1
+            _u0, _u1, bn0, bn1 = _proj(quad, r["ang"])
+            if bn0 >= p["n0"] - JOIN_FACE_PT and bn1 <= p["n1"] + JOIN_FACE_PT:
+                inside.append((p["n1"] - p["n0"]) / ppi)
+    if inside:
+        return {"stands": STANDS_IN_WALL,
+                "stands_why": f"it lies within the {max(inside):.1f} in thickness of a wall it touches: that wall's end or a "
+                              f"piece of it, not a column"}
+    if not touching:
+        return {"stands": STANDS_FREE, "stands_why": "it touches no wall"}
+    return {"stands": STANDS_OUT, "stands_why": f"it stands out past the faces of the {touching} wall bod{'y' if touching == 1 else 'ies'} it touches"}
+
+
+# -- a column size printed on the drawing (ruling 2026-12-22, A ii) -----------------------------------------------------
+#: one size figure: inches (12, 12", 12 IN), or feet and inches (1'-0", 1' 6"). The whole figure must read; nothing is guessed.
+_FIG = r"""(?:(\d{1,2})\s*'\s*-?\s*(\d{1,2}(?:\.\d+)?)\s*(?:"|IN\b\.?)?|(\d{1,2}(?:\.\d+)?)\s*(?:"|IN\b\.?)?)"""
+_BY = r"\s*[X\u00d7]\s*"
+#: the column words: COLUMN, COLUMNS, COL., COLS, with an optional material word before (CONC., CONCRETE, C.I.P., R.C.)
+_COLW = r"(?:(?:CONC(?:RETE)?\.?|C\.?I\.?P\.?|R\.?C\.?|REINF(?:ORCED)?\.?)\s+)?COL(?:UMN)?S?\b\.?"
+_SIZE_COL = re.compile(_FIG + _BY + _FIG + r"\s*" + _COLW)
+_COL_SIZE = re.compile(_COLW + r"\s*(?:SIZE\s*)?[:=\-]?\s*" + _FIG + _BY + _FIG)
+#: a line that names any of these is about something else, never a column size
+_NOT_COLUMN = re.compile(r"\b(DOOR|WINDOW|OPENING|OPNG|LOUVER|LOUVRE|DUCT|SLEEVE|GRILLE|DIFFUSER|FOOTING|FTG|PANEL|TILE)S?\b")
+#: a printed size matches a measured one within this many inches on each side
+PRINTED_MATCH_IN = THICK_MATCH_IN
+
+
+def _fig_in(ft, inch, plain) -> float:
+    return float(ft) * 12.0 + float(inch) if ft is not None else float(plain)
+
+
+def _lines(boxes: Sequence[tuple]) -> List[str]:
+    """The page's words as printed lines: words of one direction whose centre lines agree within LINE_BAND_PT and whose gap
+    along the line is at most LINE_GAP_EM text heights, in reading order."""
+    by: Dict[str, List[Tuple[float, float, float, float, str]]] = defaultdict(list)
+    for b in boxes:
+        t, x0, y0, x1, y1, d = b[:6]
+        if d in ("ltr", "rtl"):
+            a0, a1 = (x0, x1) if d == "ltr" else (-x1, -x0)
+            by[d].append(((y0 + y1) / 2.0, a0, a1, abs(y1 - y0), str(t)))
+        else:
+            a0, a1 = (-y1, -y0) if d == "btt" else (y0, y1)
+            by[d].append(((x0 + x1) / 2.0, a0, a1, abs(x1 - x0), str(t)))
+    out = []
+    for d, ws in by.items():
+        ws.sort()
+        bands: List[List[Tuple[float, float, float, float, str]]] = []
+        for w in ws:
+            if bands and abs(bands[-1][-1][0] - w[0]) <= LINE_BAND_PT:
+                bands[-1].append(w)
+            else:
+                bands.append([w])
+        for band in bands:
+            band.sort(key=lambda w: w[1])
+            cur = [band[0]]
+            for w in band[1:]:
+                if w[1] - cur[-1][2] > LINE_GAP_EM * max(w[3], cur[-1][3], 1.0):
+                    out.append(" ".join(x[4] for x in cur))
+                    cur = []
+                cur.append(w)
+            out.append(" ".join(x[4] for x in cur))
+    return out
+
+
+#: words of one printed line: centre lines within this (pt), gaps within this many text heights
+LINE_BAND_PT = 3.0
+LINE_GAP_EM = 1.5
+
+
+def printed_column_sizes(boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
+    """Every column size printed on the page: [{"text", "size_in": [short, long]}]. A size is a column size only where the
+    line prints it beside a column word ("12" x 24" CONC. COLUMN", "COLUMN SIZE: 12x24") and names no door, window, opening,
+    duct or the like. A door's "36" x 84"" is never one."""
+    out = []
+    for line in _lines(boxes):
+        u = line.upper().replace("\u201d", '"').replace("\u2019", "'").replace("''", '"')
+        if _NOT_COLUMN.search(u):
+            continue
+        for rx in (_SIZE_COL, _COL_SIZE):
+            for m in rx.finditer(u):
+                g = m.groups()
+                a, b = _fig_in(g[0], g[1], g[2]), _fig_in(g[3], g[4], g[5])
+                if a > 0 and b > 0:
+                    out.append({"text": m.group(0).strip(), "size_in": sorted([a, b])})
+    return out
+
+
+def printed_size_of(size_in: Sequence[float], printed: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The printed column size this body's measured size is (each side within PRINTED_MATCH_IN), or None."""
+    a, b = sorted(float(v) for v in size_in)
+    for p in printed:
+        if abs(p["size_in"][0] - a) <= PRINTED_MATCH_IN and abs(p["size_in"][1] - b) <= PRINTED_MATCH_IN:
+            return {"text": p["text"], "size_in": p["size_in"]}
+    return None
 
 
 def finalize(rows: List[Dict[str, Any]], leftovers: List[Dict[str, Any]], ppi: float) -> List[Dict[str, Any]]:

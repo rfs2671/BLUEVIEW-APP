@@ -1736,7 +1736,8 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             full += merge_new(full, cwalls)
         paper = sum(p.length for p in pieces)
         out["viewports"].append({"title": v.title, "scale": v.scale_text, "verified": bool(v.verified),
-                                 "refusal": v.refusal, "wall_line_paper_pt": round(paper, 1)})
+                                 "refusal": v.refusal, "wall_line_paper_pt": round(paper, 1),
+                                 "bbox": [round(float(z), 1) for z in bbox]})
         if not pieces:
             continue
         grid = rooms.Grid(bbox)

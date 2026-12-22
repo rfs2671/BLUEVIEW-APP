@@ -8,6 +8,8 @@ drawing shows board on. A wall's length stops at its faces. The takeoff gives, p
              else the exposed length says "wrap not shown on the drawing" and there is no wrap SF
 The height is the floor's deck height a person PICKED (lib.plan_deck_height, the walls' own source). With no pick no SF
 is made: the SF lines are refused and say why. Nothing is made from a floor-to-floor.
+Every column here is PROVEN (it stands free and the structural plan registers a column at its place: `structure`), so its
+count is confirmed; what an unproven body and an unconfirmed count do is tests/test_column_proof.py.
 Run alone: python -m pytest tests/test_takeoff_columns.py
 """
 from __future__ import annotations
@@ -25,13 +27,39 @@ import test_deck_height as DH  # noqa: E402
 SCALE = '3/16" = 1\'-0"'
 
 
+PPI = 1.125
+BOX = [0.0, 0.0, 3000.0, 2000.0]
+
+
 def column(size=(12.0, 24.0), exposed=None, wrapped=0.0, sheet="A-102", title="SECOND FLOOR PLAN", scale=SCALE, cid=0):
     per = 2 * (size[0] + size[1])
-    return {"_id": f"c{cid}", "record_type": "wall", "status": W.MEASURED, "page_id": "pg2", "file_id": "f1",
-            "file_name": "AR.pdf", "page_number": 2, "sheet_number": sheet, "sheet_title": title, "ordinal": cid,
+    cx, cy = 100.0 + 60.0 * (cid % 40), 100.0 + 60.0 * (cid // 40)
+    a, b = size[1] * PPI / 2.0, size[0] * PPI / 2.0
+    q = [[cx - a, cy - b], [cx + a, cy - b], [cx + a, cy + b], [cx - a, cy + b]]
+    pg = 2 if sheet == "A-102" else 1
+    return {"_id": f"c{cid}", "record_type": "wall", "status": W.MEASURED, "page_id": f"pg{pg}", "file_id": "f1",
+            "file_name": "AR.pdf", "page_number": pg, "sheet_number": sheet, "sheet_title": title, "ordinal": cid,
             "payload": {"kind": W.COLUMN, "track": "filed", "drawing_track": "filed", "material": "concrete",
                         "size_in": list(size), "perimeter_in": per, "exposed_in": per if exposed is None else exposed,
-                        "wrapped_in": wrapped, "faces": [], "rect": [0, 0, 1, 1], "viewport": "PLAN", "scale_text": scale}}
+                        "wrapped_in": wrapped, "faces": [], "rect": [q[0][0], q[0][1], q[2][0], q[2][1]], "quad": q,
+                        "viewport": "PLAN", "scale_text": scale, "viewport_box": BOX, "stands": "free",
+                        "printed_size": None, "unlayered_version": 6}}
+
+
+def structure(rows):
+    """One structural column registered at each column row's place (the structural plan of the row's own page)."""
+    out = []
+    for r in rows:
+        p = r["payload"]
+        out.append({"record_type": "structure", "element": "column", "placement": "placed", "polygon_a": p["quad"],
+                    "a_sheet": {k: r[k] for k in ("page_id", "file_id", "page_number", "sheet_number")},
+                    "s_sheet": {"sheet_number": "S-201"}, "label": "S-201 column", "attrs": {"drawn_as": "at_level"},
+                    "registration": {"usable": True, "anchors": 3000, "margin": 5.0, "anchor_fraction": 0.9, "max_in": 1.0}})
+    return out
+
+
+def build(rows, **kw):
+    return T.build(wall_rows=rows, structure_rows=structure(rows), **kw)
 
 
 def lines_of(r, trade=None, basis=None):
@@ -45,7 +73,7 @@ def deck():
 
 def test_twelve_columns_read_as_one_line_per_size_with_the_sentence_a_contractor_reads():
     rows = [column(exposed=40.0, cid=k) for k in range(12)]          # 40 in exposed each: 480 in = 40 ft
-    r = T.build(wall_rows=rows)
+    r = build(rows)
     n = lines_of(r, T.CONCRETE, "Count")
     assert len(n) == 1 and n[0].qty == 12 and n[0].item == 'Columns 12" x 24" concrete' and n[0].status == T.VERIFIED
     assert n[0].detail.startswith('12 columns 12" x 24", 72 ft around, 40 ft of faces left exposed'), n[0].detail
@@ -61,7 +89,7 @@ def test_twelve_columns_read_as_one_line_per_size_with_the_sentence_a_contractor
 
 def test_formwork_and_wrap_square_feet_use_the_picked_deck_height_and_only_the_faces_shown_wrapped():
     rows = [column(exposed=60.0, wrapped=24.0, cid=k) for k in range(3)]
-    r = T.build(wall_rows=rows, deck_height=deck())
+    r = build(rows, deck_height=deck())
     h_ft = 9 + 8 / 12                                                    # the pick DH._pick makes (o1: 9'-8")
     fw = lines_of(r, T.CONCRETE, "Formwork SF (around x height)")
     assert len(fw) == 1 and fw[0].qty == round(3 * 72 / 12 * h_ft, 2) and fw[0].status == T.VERIFIED
@@ -70,7 +98,7 @@ def test_formwork_and_wrap_square_feet_use_the_picked_deck_height_and_only_the_f
     assert len(wr) == 1 and wr[0].qty == round(3 * 24 / 12 * h_ft, 2)
     assert lines_of(r, T.SHEETROCK, "Faces left exposed (LF)")[0].note == "board shown on 6 ft of these faces"
     # another floor has no pick: refused there, made here
-    r2 = T.build(wall_rows=rows + [column(title="FIRST FLOOR PLAN", sheet="A-101", cid=9)], deck_height=deck())
+    r2 = build(rows + [column(title="FIRST FLOOR PLAN", sheet="A-101", cid=9)], deck_height=deck())
     assert [l.level for l in r2.refused if l.basis.startswith("Formwork SF")] == ["FIRST FLOOR PLAN"]
 
 
@@ -83,7 +111,7 @@ def test_property_one_line_per_size_and_the_totals_add_every_column_once():
             for _ in range(k):
                 rows.append(column(size=s, cid=cid))
                 cid += 1
-        r = T.build(wall_rows=rows)
+        r = build(rows)
         counts = {l.item: l.qty for l in lines_of(r, T.CONCRETE, "Count")}
         want = {}
         for s, k in zip(sizes, picks):
@@ -98,7 +126,7 @@ def test_property_one_line_per_size_and_the_totals_add_every_column_once():
 
 
 def test_a_column_with_no_verified_scale_is_refused_not_counted():
-    r = T.build(wall_rows=[column(scale="")])
+    r = build([column(scale="")])
     assert not lines_of(r, T.CONCRETE)
     assert [l.basis for l in r.refused if l.trade == T.CONCRETE] == ["Count"]
 
@@ -107,13 +135,13 @@ def test_a_painted_column_becomes_a_row_and_a_line_end_to_end():
     import test_walls_from_paint as P
     from test_walls_paint_columns import column_with
     read = P.read(P.plan_walls(column_with(walls=[(4.0, 10.0, 12.0, 80.0)])))
-    result = {"walls": [], "columns": read["columns"], "viewports": [{"title": "PLAN", "scale": SCALE}]}
+    result = {"walls": [], "columns": read["columns"], "viewports": [{"title": "PLAN", "scale": SCALE, "bbox": [400.0, 0.0, 1600.0, 1000.0]}]}
     page = {"page_id": "pg2", "file_id": "f1", "file_name": "AR.pdf", "page_number": 2, "sheet_number": "A-102",
             "sheet_title": "SECOND FLOOR PLAN"}
     rows = [r for r in W.wall_rows(result, page, track="filed") if (r["payload"] or {}).get("kind") == W.COLUMN]
     big = [r for r in rows if abs(r["payload"]["rect"][0] - 1000.0) < 0.5]      # the column the wall runs into (more_columns adds 5)
     assert len(big) == 1 and abs(big[0]["payload"]["exposed_in"] - 66.0) < 0.3
-    r = T.build(wall_rows=big)
+    r = build(big)
     assert lines_of(r, T.CONCRETE, "Count")[0].detail.startswith('1 column 12" x 24", 6 ft around, 5.5 ft of faces left exposed')
 
 
@@ -122,7 +150,8 @@ def test_the_workbook_and_the_plain_page_carry_the_column_lines():
     from openpyxl import load_workbook
     from lib import plan_takeoff_export as X
     from lib import plan_takeoff_plain as PL
-    tk = X.build([], wall_rows=[column(exposed=40.0, cid=k) for k in range(2)])
+    cols = [column(exposed=40.0, cid=k) for k in range(2)]
+    tk = X.build([], wall_rows=cols, structure_rows=structure(cols))
     wb = load_workbook(io.BytesIO(X.write(tk, project_name="T")))
     assert X.details("Concrete") in wb.sheetnames and X.details("Sheetrock") in wb.sheetnames
     cells = " ".join(str(c.value) for row in wb[X.details("Concrete")].iter_rows() for c in row)

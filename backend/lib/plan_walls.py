@@ -879,8 +879,11 @@ WALLS_VERSION = 1
 #: OUT of the walls (the oracle_proof row lists them: columns, not_walls); a door at a corner is bridged by its size
 #: label. 5 (2026-12-22): a column is a row of its own (kind "column": size, perimeter, exposed and wrapped faces); a short
 #: concrete body a wall tag's leader ends in, and a concrete wall's return, are walls; board that stays on a column is its wrap.
+#: 6 (2026-12-22): a column row says where it stands against the walls it touches (`stands`), the column size printed on the
+#: drawing that it is (`printed_size`) and its drawing's box (`viewport_box`); a column filled as two bodies is one column.
+#: Whether it is ON the column count is decided at the takeoff, against the structural plan (lib.plan_column_proof).
 #: 1 (implicit, no key): everything before.
-UNLAYERED_VERSION = 5
+UNLAYERED_VERSION = 6
 
 #: THE WORDS A PERSON READS for how a wall got its type (takeoff, Excel, questions): a type the drawing TAGGED on the wall
 #: says nothing; every other way says so, plainly, and is never worded like a tag.
@@ -940,6 +943,9 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
     if result.get("refusal"):
         out.append(row(REFUSED_SHEET, REFUSED, why=result["refusal"]))
     scale = {v["title"]: v["scale"] for v in result.get("viewports") or []}
+    #: the drawing's box on the page, by title: a painted read's extent (the column census counts the structural plan's
+    #: columns inside it, lib.plan_column_proof)
+    vbox = {v["title"]: v.get("bbox") for v in result.get("viewports") or []}
     leg_rows = (result.get("legend") or {}).get("rows") or []
     for w in result.get("walls") or []:
         xs = [r[0] for r in w["pieces"]] + [r[2] for r in w["pieces"]]
@@ -956,7 +962,7 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        why=w.get("why") or "",
                        **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),
                            "measured_type": w.get("measured_type"), "type_note": w.get("type_note"),
-                           "unlayered_version": UNLAYERED_VERSION}
+                           "unlayered_version": UNLAYERED_VERSION, "viewport_box": vbox.get(w.get("viewport"))}
                           if result.get("source") else {}),
                        # a painted set (plan_walls_ink): what kind of body the paint drew, and what is in doubt about it
                        **({"wall_kind": w["kind"], "type_by": w.get("type_by"), "stub": w.get("stub"),
@@ -996,6 +1002,10 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
         out.append(row(COLUMN, MEASURED, material=c.get("material"), size_in=c["size_in"], perimeter_in=c["perimeter_in"],
                        exposed_in=c["exposed_in"], wrapped_in=c["wrapped_in"], faces=c.get("faces") or [], rect=c["rect"],
                        quad=c.get("quad"), viewport=c.get("viewport"), scale_text=scale.get(c.get("viewport"), ""),
+                       viewport_box=vbox.get(c.get("viewport")) or c.get("extent"),
+                       # where it stands against the walls it touches, and a column size the drawing prints that it is
+                       # (plan_walls_ink.stands / printed_size_of): what lib.plan_column_proof needs besides the structure
+                       stands=c.get("stands"), stands_why=c.get("stands_why"), printed_size=c.get("printed_size"),
                        why=c.get("why") or "", unlayered_version=UNLAYERED_VERSION))
     refused = result.get("refused_viewports") or []
     in_refused: Dict[int, List[str]] = defaultdict(list)
