@@ -807,6 +807,23 @@ def carry_acknowledgement(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]])
     return q
 
 
+def with_kept_option(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """A plain floor question whose APPLIED height is not one of the heights now offered (a person kept an earlier height the
+    drawings no longer print) gets that height as one more option, so the screen can show it picked and the person can
+    confirm it again. The option id is the next free "oN"; the question is otherwise unchanged."""
+    if q.get("group") or q.get("conflict"):
+        return q
+    ap = resolve(q, answers)["answer"]
+    if not ap or ap.get("answer") != PICK or not ap.get("picked_inches"):
+        return q
+    if any(_eq(o["inches"], ap["picked_inches"]) for o in q["options"]):
+        return q
+    new = {"id": f"o{len(q['options']) + 1}", "inches": float(ap["picked_inches"]), "text": ap["picked_text"],
+           "cite": ap.get("picked_cite") or ap["picked_text"], "sheets": [], "slab_in": None, "what": "slab", "facts": [],
+           "role": "pick"}
+    return dict(q, options=list(q["options"]) + [new])
+
+
 def _decided(pick: Dict[str, Any], q: Dict[str, Any]) -> Dict[str, Any]:
     return dict(pick, provenance=provenance(pick) + f"; chosen after being shown the structural plan ({_struct_words(q)})")
 
@@ -961,6 +978,8 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
                     prev: Optional[Tuple[Dict[str, Any], Dict[str, Any]]] = None) -> Dict[str, Any]:
     """The plain question: the drawings' options as big buttons, "Not sure", the sheets it comes from. A floor, a group of
     floors ("Same slab on floors 1, 4, 5 and 6?") or a conflict (the structural plan against your earlier pick)."""
+    if not q.get("group") and not q.get("conflict"):
+        q = with_kept_option(q, answers)
     t = q["types"]
     layers = sorted({x["layers_per_side"] for x in t if x.get("layers_per_side")})
     sheets = sorted({str(x["sheet"]) for x in t if x.get("sheet")})
@@ -1011,7 +1030,9 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         "buttons": {"not_sure": "Not sure"},
         "same_as": None,
         "answer": "yes" if (cur and cur.get("answer") == PICK) else ("not_sure" if cur else None),
-        "picked_option": cur.get("picked_option") if cur else None,
+        # the id of the option that IS the applied height (a stored id belongs to the question it was given on)
+        "picked_option": (next((o["id"] for o in q["options"] if cur.get("picked_inches") and _eq(o["inches"], cur["picked_inches"])), None)
+                          if cur and cur.get("answer") == PICK else None),
         "provenance": provenance(cur) if cur and cur.get("answer") == PICK else "",
         "finishes": finishes, "floors": q.get("floors"), "conflict": bool(q.get("conflict")),
         "number": number, "of": of,

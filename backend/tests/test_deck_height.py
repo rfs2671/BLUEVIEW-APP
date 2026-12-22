@@ -546,3 +546,93 @@ def test_a_picture_copy_before_the_text_copy_of_the_same_note_keeps_the_proof():
         out.append((qs["2nd floor"]["state"], [(f["sheet"], float(f["inches"]), f["tier"]) for f in facts]))
     assert {o[0] for o in out} == {"settled"}, [o[0] for o in out]
     assert len({str(o[1]) for o in out}) == 1, out
+
+
+# ── the property: list lines, buttons and the applied height always agree, in either record order ──
+
+_T8 = rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")
+_P8 = dict(_T8, tier="vision_read", source="vision")
+_S9 = rec('SLAB THICKNESS AT FLOOR, U.O.N.: 9"', "S-203.00", "3RD FLOOR FRAMING PLAN", page="s203")
+_S8B = rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-203.00", "3RD FLOOR FRAMING PLAN", page="s203")
+_STRUCT = {"none": [], "one proven": [_T8], "one picture-only": [_P8], "two that agree": [_T8, _S8B], "two that differ": [_T8, _S9]}
+_ARCH = {"none": [], "equal": ['8"'], "different": ['8.5"']}
+_ANS = ("none", "not sure", "pick = structural", "pick = architect", "kept own height (not offered)")
+
+
+def _arch_row(t):
+    return rec(f'FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: {t} IN-CAST MONOLITHIC SLAB', rt="schedule", tier="schedule_cell")
+
+
+def _answers_for(kind, floor_q):
+    if floor_q is None or kind == "none":
+        return {}
+    now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    if kind == "not sure":
+        a = dh.make_answer("p", "c", floor_q, dh.NOT_SURE, user_id="u", name="A", role="pm", now=now)
+        return {a["_id"]: a}
+    inches = {"pick = structural": 116.0, "pick = architect": 115.5, "kept own height (not offered)": 117.0}[kind]
+    sdeck = [x["deck_in"] for x in floor_q.get("struct") or []]
+    a = _pick_doc(floor_q, inches, against=(sdeck[0] if kind.startswith("kept") and sdeck else None))
+    return {a["_id"]: a}
+
+
+def _snapshot(rows, answers_kind):
+    """Everything a person sees for the 2nd floor and the list, from `rows` in the order given."""
+    from lib import plan_disagree as D
+    lv = dict(LEVELS)
+    facts = dh.slab_facts(rows)
+    built = dh.build_questions("p", lv, facts, dh.full_height_types(LEGEND))
+    by_tok = {q["level_token"]: q for q in built["questions"]}
+    fq = by_tok.get("FLOOR_2")
+    answers = _answers_for(answers_kind, fq)
+    items = D.slab_findings(lv, facts, built["questions"], answers)
+    plan = dh.plan_asks("p", built["questions"], answers)
+    shown = plan["asks"] + [q for q, _r in plan["answered"]]
+    pqs = [dh.person_question(dh.with_kept_option(q, answers) if hasattr(dh, "with_kept_option") else q, answers) for q in shown]
+    return {"fq": fq, "answers": answers, "items": items, "pqs": pqs, "facts": facts, "built": built, "plan": plan}
+
+
+def _check(rows, answers_kind, lv=LEVELS):
+    s = _snapshot(rows, answers_kind)
+    fq, answers = s["fq"], s["answers"]
+    applied = dh.resolve(fq, answers)["answer"] if fq else None
+    H = float(applied["picked_inches"]) if applied else None
+    iv = next(i for i in lv["intervals"] if i.get("from_token") == "FLOOR_2")
+    figs = [float(iv["inches"]) - x["slab_in"] for x in dh.structural_view(iv, s["facts"])]
+    used_lines = []
+    for it in s["items"]:
+        toks = it["subject"].rsplit(":", 1)[1].split(",")
+        if iv["to_token"] not in toks:
+            continue
+        mine = figs if it["subject"].split(":")[1] == "S" else [float(iv["inches"]) - float(it["subject"].split(":")[1])]
+        is_used = it["sentence"].startswith("Used:")
+        want = H is not None and any(abs(H - m) < 0.01 for m in mine)
+        assert is_used == want, ("list line", it["sentence"][:110], H, mine)
+        used_lines.append(is_used)
+    for pq in s["pqs"]:
+        if pq["answer"] == "yes" and pq["floor"] == "2nd floor":
+            opt = next((o for o in pq["options"] if o["id"] == pq["picked_option"]), None)
+            assert opt is not None and opt["label"] == dh.f2f.feet_inches(Fraction(H).limit_denominator(16)), ("buttons", pq["picked_option"], [(o["id"], o["label"]) for o in pq["options"]], H)
+    return s
+
+
+def _stable(s):
+    return (str(sorted(i["sentence"] for i in s["items"])), str([(p["id"], p["answer"], p["picked_option"], [o["label"] for o in p["options"]]) for p in s["pqs"]]),
+            str([(f["sheet"], float(f["inches"]), f["tier"]) for f in s["facts"]]))
+
+
+def test_property_list_buttons_and_applied_height_agree_in_every_combination_and_order():
+    n = 0
+    for sname, srows in _STRUCT.items():
+        for aname, arch in _ARCH.items():
+            for ans in _ANS:
+                rows = list(srows) + [_arch_row(t) for t in arch]
+                outs = []
+                for order in (rows, rows[::-1]):
+                    try:
+                        outs.append(_stable(_check(order, ans)))
+                    except AssertionError as e:
+                        raise AssertionError(f"{sname} / arch {aname} / {ans}: {e}")
+                assert outs[0] == outs[1], f"order changes the result: {sname} / arch {aname} / {ans}"
+                n += 1
+    assert n == 5 * 3 * 5

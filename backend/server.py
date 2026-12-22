@@ -88905,6 +88905,7 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
         raise HTTPException(status_code=409, detail="that question is no longer open")
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    q = dh.with_kept_option(q, inp["answers"])       # the height a person kept is an option they can confirm again
     if body.choice != dh.NOT_SURE:
         q = dh.carry_acknowledgement(q, inp["answers"])     # a decided floor's re-save keeps what it was decided against
     try:

@@ -423,6 +423,21 @@ class TheListIsWordedFromTheAnswersAsTheyAre(unittest.TestCase):
         self.assertIn("neither is used until a person chooses", f["sentence"])
 
 
+class AKeptHeightTheDrawingsNoLongerOfferIsShownAndConfirmable(unittest.TestCase):
+    def test_the_kept_height_is_an_option_picked_and_can_be_saved_again(self):
+        h = Harness()
+        AStoredPickThatTheStructuralPlanContradicts._stored(None, h, 117.0)
+        h.db[dh.COLLECTION].docs[0]["against_structural_in"] = 116.0           # kept 9'-9" after being shown the 9'-8"
+        h.db[dh.COLLECTION].docs[0]["picked_text"] = "9'-9\""
+        q = next(q for q in run(h.send("admin", "GET", "deck-height-questions")).json()["questions"] if q["floor"] == "2nd floor")
+        self.assertEqual(q["answer"], "yes")
+        picked = next(o for o in q["options"] if o["id"] == q["picked_option"])
+        self.assertEqual(picked["label"], "9'-9\"")
+        r = run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": picked["id"]}))
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertEqual(r.json()["picked"], "9'-9\"")
+
+
 async def _async(v):
     return v
 

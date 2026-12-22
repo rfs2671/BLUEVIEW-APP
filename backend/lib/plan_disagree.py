@@ -806,8 +806,13 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                                   facts=d0["facts"] + [f for f in a0["facts"] if f not in d0["facts"]])
                              for d0 in g["diff"] for a0 in diff if abs(a0["slab_in"] - d0["slab_in"]) < 1e-6]
         if len(sv) > 1:
-            k = ("struct", kind, tuple(x["slab_in"] for x in sv))
-            g = groups.setdefault(k, {"tokens": [], "sv": sv, "kind": kind})
+            used_in = None          # which structural figure resolve() applies on this floor, if any
+            q = qmap.get(str(iv.get("from_token") or iv.get("from")))
+            if q is not None and answers is not None:
+                ap = dh.resolve(q, answers)["answer"]
+                used_in = next((x["slab_in"] for x in sv if ap and abs(float(ap["picked_inches"]) - x["deck_in"]) < 0.01), None)
+            k = ("struct", kind, tuple(x["slab_in"] for x in sv), used_in)
+            g = groups.setdefault(k, {"tokens": [], "sv": sv, "kind": kind, "used_in": used_in})
             g["tokens"].append(tok)
     items: List[dict] = []
     for k, g in groups.items():
@@ -817,8 +822,14 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
         if k[0] == "struct":
             sv = g["sv"]
             vals = " and ".join(f'{_fraction_text(x["slab_in"])}" ({sheets_phrase(x["sheets"])})' for x in sv)
-            sentence = (f"Not used: two structural sheets give different slabs on {where}: {vals}. "
-                        f"Ask the engineer to correct one of them.")
+            if g["used_in"] is not None:
+                um = next(x for x in sv if x["slab_in"] == g["used_in"])
+                sentence = (f'Used: {_fraction_text(um["slab_in"])}" slab on {where}, the one a saved height matches '
+                            f"({sheets_phrase(um['sheets'])}). Two structural sheets give different slabs: {vals}. "
+                            f"Ask the engineer to correct one of them.")
+            else:
+                sentence = (f"Not used: two structural sheets give different slabs on {where}: {vals}. "
+                            f"Ask the engineer to correct one of them.")
             places = [_slab_place(f, "flagged" if i else "other") for i, x in enumerate(sv) for f in x["facts"][:1]][:MAX_PLACES]
             subject = f"{g['kind']}:S:" + "/".join(_fraction_text(x["slab_in"]) for x in sv) + ":" + ",".join(tokens)
             items.append(_item(KIND_SLAB, sv[0]["sheets"][0], subject, "", sentence, places))
@@ -839,7 +850,7 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                      f"earlier, so neither is used until a person chooses.")
         elif g["own"]:
             line1 = (f'Not used: the structural plans say {S}" on {where} ({who}); the height {g["own"]["picked_text"]} that '
-                     f"a person chose after seeing both is used instead.")
+                     f"a person picked is used instead.")
         else:
             line1 = (f'Not used yet: the structural plans say {S}" on {where} ({who}' + ("" if x["proof"] else ", read from the picture")
                      + "), so a person is asked.")
