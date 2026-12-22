@@ -82,13 +82,19 @@ ok(merged.state === 'ready' && merged.questions.length === 1 && merged.questions
 ok(M.mergeDeck({ state: 'ready', questions: [{ spot_id: 's' }] }, { questions: deckQ }).questions[1].of === 2, 'it comes after the tag questions and the count includes it');
 ok(M.mergeDeck({ state: 'none' }, null).state === 'none' && M.mergeDeck({ state: 'none' }, { questions: [] }).state === 'none', 'no deck list changes nothing');
 ok(M.isDeckQuestion(deckQ[0]) && !M.isDeckQuestion({ kind: 'spot' }), 'a deck question is told by its kind');
-ok(/deckAnswer\(projectId, q\.id, value, sameAs, q\.rev \|\| 0, q\.floor_keys\)/.test(read('app/projects/[id]/plan-questions.jsx')) && /deck-height-questions/.test(read('src/utils/api.js')),
+ok(/deckAnswer\(projectId, q\.id, value, sameAs, q\.evidence, q\.floor_revs\)/.test(read('app/projects/[id]/plan-questions.jsx')) && /deck-height-questions/.test(read('src/utils/api.js')),
   'the screen answers a deck question through its own endpoint');
 
 // ROY'S RULING (2026-12-22): a slab thickness is always confirmed. The proposal question carries the revision it was read at,
 // a No reads the list again (those floors are now asked), and a stale answer (409) is told to the person.
-ok(/q\.proposal && value !== 'yes'/.test(read('app/projects/[id]/plan-questions.jsx')) && /body\.rev = rev/.test(read('src/utils/api.js')),
-  'a No on a proposed height reads the list again, and an answer carries the revision the screen showed');
+ok(/q\.proposal && value !== 'yes'/.test(read('app/projects/[id]/plan-questions.jsx')) && /body\.evidence = evidence/.test(read('src/utils/api.js')) && /body\.floor_revs = floorRevs/.test(read('src/utils/api.js')),
+  'a No on a proposed height reads the list again, and an answer echoes what the screen showed');
+const said = (code, detail) => M.failWords({ response: { status: 409, data: { code, detail } } });
+ok(said('drawings_changed', 'x') === M.DRAWINGS_CHANGED && said('answered_by_other', 'Someone else just answered this. Ann.') === 'Someone else just answered this. Ann.'
+  && said('refresh', 'Please close and reopen.') === 'Please close and reopen.' && said(undefined, 'x').startsWith('This question is no longer open'),
+  'each refusal has its own words');
+ok(/\$\{q\.evidence \|\| ''\}/.test(read('app/projects/[id]/plan-questions.jsx')) && /\$\{q\.id\}:\$\{q\.evidence\}/.test(read('app/projects/[id]/plan-questions.jsx')),
+  'a picture is kept for the evidence it was fetched with');
 
 // ── the floors the structural plans settle are SHOWN (not only asked about): carried through the merge, even with no question ──
 const SET = [{ floor: '2nd floor', height: "9'-8\"", how: 'height worked out from the drawings: ... (S-202)' }, { floor: '', height: 'x' }];
@@ -108,7 +114,7 @@ ok(M.sameAsFor(two, 1).label === "Same as the 1st floor (9'-8\")" && M.sameAsFor
 ok(M.sameAsFor(two, 0) === null && M.sameAsFor(two, 2) === null, 'no shortcut for the first floor, or when the choices differ, or the previous floor is not answered');
 ok(M.sameAsFor([two[0], { ...two[1], answer: 'yes' }], 1) === null, 'a floor that is already answered has no shortcut');
 const scr = read('app/projects/[id]/plan-questions.jsx');
-ok(/answer\(sameAs\.option_id, sameAs\.floor\)/.test(scr) && /deckAnswer\(projectId, q\.id, value, sameAs, q\.rev \|\| 0, q\.floor_keys\)/.test(scr) && scr.indexOf('sameAs ? (') < scr.indexOf('q.options.map', scr.indexOf('const deckBlock')),
+ok(/answer\(sameAs\.option_id, sameAs\.floor\)/.test(scr) && /deckAnswer\(projectId, q\.id, value, sameAs, q\.evidence, q\.floor_revs\)/.test(scr) && scr.indexOf('sameAs ? (') < scr.indexOf('q.options.map', scr.indexOf('const deckBlock')),
   'the shortcut is a big first button that sends the same choice for this floor, above the full list');
 
 // ── the wall questions (backend lib/plan_wall_confirm.py): one per apartment, "12 of 64 answered" ──

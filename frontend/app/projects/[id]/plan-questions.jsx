@@ -134,6 +134,7 @@ export default function PlanQuestionsScreen() {
   const [saved, setSaved] = useState(null);         // { text, n }: the line after an answer, gone in a moment
   const [helpOpen, setHelpOpen] = useState(false);
   const [notesFor, setNotesFor] = useState('');     // a question whose "other slab notes" are open
+  const notesOpen = useRef('');                     // the question whose note pictures are still being fetched
   const [noteImgs, setNoteImgs] = useState({});     // their pictures, by "question:note"
   const [whyFor, setWhyFor] = useState('');         // a slab question whose "Why is the app asking?" is open
   const [dockH, setDockH] = useState(90);           // phone: the height of the bottom bar, kept clear under the last button
@@ -206,9 +207,9 @@ export default function PlanQuestionsScreen() {
     }
   }, [questions]);
 
-  // One picture per question and per set of walls: a drawing that was read again has new walls, so it is fetched again.
+  // One picture per question, per set of walls and per evidence: a drawing that was read again is fetched again.
   const fetchCrop = useCallback((q) => {
-    const k = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
+    const k = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
     let p = crops.current.get(k);
     if (!p) {
       p = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id)
@@ -224,15 +225,15 @@ export default function PlanQuestionsScreen() {
   // The picture of the question on screen.
   useEffect(() => {
     if (!q || !allowed) return undefined;
-    const key = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
+    const key = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
     const n = (seq.current += 1);
     setImage({ key, uri: '', state: 'loading', width: 0, height: 0 });
-    setSlab({ key: '', uri: '', state: 'idle', option: '' });
+    setSlab({ key: '', uri: '', state: 'idle', option: '' }); setNotesFor(''); notesOpen.current = '';
     fetchCrop(q)
       .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
       .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
     return undefined;
-  }, [q && q.group_id, q && q.spot_id, q && q.geometry_hash, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q && q.group_id, q && q.spot_id, q && q.geometry_hash, q && q.evidence, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Once this picture is up, fetch the next question's: tapping an answer then shows the next picture at once.
   useEffect(() => {
@@ -249,7 +250,7 @@ export default function PlanQuestionsScreen() {
     setNoteFor('');
     try {
       const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
-        : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.rev || 0, q.floor_keys)
+        : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.evidence, q.floor_revs)
           : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
       if (isDeckQuestion(q) && q.proposal && value !== 'yes') {
@@ -266,7 +267,7 @@ export default function PlanQuestionsScreen() {
       }
       const picked = choice;
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
-      if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, rev: (res && res.rev) || x.rev, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
+      if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, floor_revs: (res && res.floor_revs) || x.floor_revs, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
       setSaved({ text: isDeckQuestion(q) ? 'Saved.' : `Saved: ${WORD[value] || ''}.`, n: Date.now() });
       if (isWallQuestion(q) && value === 'no') {
@@ -455,7 +456,7 @@ export default function PlanQuestionsScreen() {
   const heading = wall ? `Question ${Math.max(1, walls.findIndex((x) => x.id === q.id) + 1)} of ${walls.length}` : progressWords(index, others.length);
   const answeredWords = wall ? wallProgressWords(questions) : '';
   const share = wall ? wallProgressShare(questions) : progressShare(others);
-  const here = image.key === `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
+  const here = image.key === `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
   const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
   const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
     : deck && q.pictures && q.pictures.length ? `Sheet ${q.pictures[0].sheet}. The yellow box is the slab thickness note.`
@@ -506,15 +507,21 @@ export default function PlanQuestionsScreen() {
 
   // one tap: the other slab notes and their pictures
   const openNotes = () => {
-    if (notesFor === q.id) { setNotesFor(''); return; }
+    if (notesFor === q.id) { notesOpen.current = ''; setNotesFor(''); return; }
     setNotesFor(q.id);
-    (q.notes || []).forEach((nt) => {
-      const k = `${q.id}:${nt.n}`;
+    // one picture at a time: a sheet set can list dozens of notes, and each picture is drawn by the server
+    const fetchOne = (i) => {
+      const nt = (q.notes || [])[i];
+      if (!nt) return;
+      const k = `${q.id}:${q.evidence}:${nt.n}`;
       setNoteImgs((m) => ({ ...m, [k]: { uri: '', state: 'loading' } }));
       planToolsAPI.deckCrop(projectId, q.id, 'note', nt.n, 0)
         .then((r) => setNoteImgs((m) => ({ ...m, [k]: { uri: r.image, state: 'ok', width: r.width, height: r.height } })))
-        .catch(() => setNoteImgs((m) => ({ ...m, [k]: { uri: '', state: 'failed' } })));
-    });
+        .catch(() => setNoteImgs((m) => ({ ...m, [k]: { uri: '', state: 'failed' } })))
+        .then(() => { if (notesOpen.current === q.id) fetchOne(i + 1); });
+    };
+    notesOpen.current = q.id;
+    fetchOne(0);
   };
   const notesBlock = q && q.notes_line ? (
     <View>
@@ -523,10 +530,10 @@ export default function PlanQuestionsScreen() {
       {notesFor === q.id ? (q.notes || []).map((nt) => (
         <View key={`note:${nt.n}`} style={styles.optionBox}>
           <Text style={[styles.small, sub]}>{nt.sheet}: {nt.quote}</Text>
-          {noteImgs[`${q.id}:${nt.n}`] ? (
+          {noteImgs[`${q.id}:${q.evidence}:${nt.n}`] ? (
             <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
-              <ZoomPicture uri={noteImgs[`${q.id}:${nt.n}`].uri} state={noteImgs[`${q.id}:${nt.n}`].state}
-                           width={noteImgs[`${q.id}:${nt.n}`].width || 0} height={noteImgs[`${q.id}:${nt.n}`].height || 0}
+              <ZoomPicture uri={noteImgs[`${q.id}:${q.evidence}:${nt.n}`].uri} state={noteImgs[`${q.id}:${q.evidence}:${nt.n}`].state}
+                           width={noteImgs[`${q.id}:${q.evidence}:${nt.n}`].width || 0} height={noteImgs[`${q.id}:${q.evidence}:${nt.n}`].height || 0}
                            startZoom={1} bigName="Make the picture bigger" label={`Sheet ${nt.sheet}. The note: ${nt.quote}`} />
             </GlassCard>) : null}
         </View>)) : null}

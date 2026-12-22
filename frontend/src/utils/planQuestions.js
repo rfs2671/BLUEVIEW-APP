@@ -201,11 +201,15 @@ export const NOTHING_TO_ASK = {
 /** What a button does to the count, in one plain sentence under the buttons. */
 export const SAVE_NOTE = 'Your answer is saved with your name and today\'s date.';
 
+export const DRAWINGS_CHANGED = 'The drawings changed since this question was shown, so your answer was not saved. '
+  + 'Look at the question again, then answer.';
+
 export function failWords(error) {
   const status = error && error.response && error.response.status;
-  // a deck-height 409 says who answered, or to refresh: those words are the server's own
-  const detail = error && error.response && error.response.data && error.response.data.detail;
-  if (status === 409 && typeof detail === 'string' && /^(Someone else just answered this\.|Please close and reopen)/.test(detail)) return detail;
+  // a deck-height 409 says which of three things happened (`code`), each in its own words
+  const data = (error && error.response && error.response.data) || {};
+  if (status === 409 && data.code === 'drawings_changed') return DRAWINGS_CHANGED;
+  if (status === 409 && (data.code === 'answered_by_other' || data.code === 'refresh') && typeof data.detail === 'string') return data.detail;
   if (status === 409) return 'This question is no longer open. The drawings may have changed. Going back to the list.';
   if (status === 403) return 'Only a company admin or a project manager can answer these questions.';
   return 'The answer was not saved. Check the internet and tap the button again.';

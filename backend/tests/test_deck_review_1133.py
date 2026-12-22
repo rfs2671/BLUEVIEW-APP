@@ -228,7 +228,7 @@ PID = ObjectId()
 #: is in neither list, so this test fails until someone decides which it is - it can never be silently unfetched.
 NOT_A_TRIGGER = {"_FIRE", "_UL", "_LAYERS", "_EACH_SIDE", "_WALLISH_SHEET", "_PART_TAIL", "_TOTAL_RX", "_PAREN_RX", "_OTHER_SCOPE",
                  "_CLAUSE_END", "_NOT_A_DECK", "_NOTE_KEY", "_NOTE_FILLER", "_NOTE_TOTAL", "_NOTE_CALLOUT", "_NOTE_PREFIX", "_ZERO_DEN", "_VALUE_SLOT",
-                 "_NF_NOTE_NO", "_NF_STAIR_T", "_FIGURE_SHAPED", "_DIGIT", "_OWN_HEAD", "_GENERAL_HEAD", "_FIGURE_WORDS"}
+                 "_NF_NOTE_NO", "_NF_STAIR_T", "_FIGURE_SHAPED", "_DIGIT", "_OWN_HEAD", "_GENERAL_HEAD", "_RECORD_WORDS", "_SPELLED", "_REFERENCE_SHEET"}
 #: read by POSITION beside a trigger, fetched with it (legend_context_regex) for the pages a trigger was found on
 CONTEXT = {"_TAG", "_HEADER"}
 TRIGGERS = {"_NOTE", "_NOTE_HEAD", "_SLAB_THICK", "_SLABISH", "_SHOW_ONLY", "_LOCAL", "_FLOOR_TYPE", "_DESC", "_SLAB_IN", "_SLAB_TOTAL", "_DETAIL_SLAB", "_SL_TAG", "FULL_HEIGHT", "_ELEV"}

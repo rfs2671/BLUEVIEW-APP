@@ -897,7 +897,7 @@ function apiHandler(req, res) {
       const two = REAL_DECK.before.questions.find((q) => q.proposal && /2 and 3/.test(q.floor));
       if (b.choice === 'not_sure' && two && id === two.id) seen.deckNo = true;
       res.writeHead(200, cors);
-      res.end(JSON.stringify({ id, rev: (b.rev || 0) + 1, answer: b.choice === 'not_sure' ? 'not_sure' : 'yes', picked: null, provenance: '' }));
+      res.end(JSON.stringify({ id, floor_revs: b.floor_revs, answer: b.choice === 'not_sure' ? 'not_sure' : 'yes', picked: null, provenance: '' }));
     });
     return;
   }
@@ -1074,7 +1074,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForTimeout(1500);
           // the very next screen is the ask for those floors (no clicking through): "then how thick is it?"
           const nowNo = await page.evaluate(() => document.body.innerText || '');
-          if (!/Floors 1 to 6: how thick is the slab\?/.test(nowNo) || !nowNo.includes('You said 8" was not right.')) errors.push('real: after a No the next screen is not the ask for those floors');
+          if (!/Floors 2 and 3: how thick is the slab\?/.test(nowNo) || !nowNo.includes('You said 8" was not right.')) errors.push('real: after a No the next screen is not the ask for those floors');
           await grab('real-after-no-first-screen');
           await page.waitForTimeout(1500);
           await grab('real-after-no-ask');

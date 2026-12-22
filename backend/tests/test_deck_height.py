@@ -58,7 +58,7 @@ def _pick_doc(q, inches, name="Roy", against=None, at=datetime(2026, 12, 20, tzi
     return {"_id": "old-" + q["id"], "answer": dh.PICK, "picked_inches": inches, "picked_text": dh.f2f.feet_inches(Fraction(inches).limit_denominator(16)),
             "level_token": q["level_token"], "level": q["level"], "answered_by_name": name, "answered_by_role": "Admin",
             "answered_at": at, "input_hash": "from-an-older-reading", "against_structural_in": against,
-            "evidence": {dh.floor_key(q): q["evidence"]}}          # given while the drawings showed what they show now
+            "evidence": {dh.floor_key(q): q["evidence"]}, "picked_slab_in": q["floor_to_floor_in"] - inches}          # given while the drawings showed what they show now
 
 
 def test_the_structural_plan_PROPOSES_the_slab_and_a_person_confirms_it():
@@ -124,13 +124,13 @@ def test_floors_with_no_structural_figure_are_asked_ONCE_for_all_that_offer_the_
     plan = dh.plan_asks("p", list(qs.values()), {})
     assert len([a for a in plan["asks"] if not a.get("proposal")]) == 1     # 1st floor and 7th floor offer the same heights: one question
     g = next(a for a in plan["asks"] if not a.get("proposal"))
-    assert g["group"] and g["floor_keys"] == ["FLOOR_1", "FLOOR_7"] and g["floor"] == "floors 1 and 7"
+    assert g["group"] and g["floor_keys"] == ["1ST FLOOR#1", "7TH FLOOR#1"] and g["floor"] == "floors 1 and 7"
     pq = dh.person_question(g, {}, 1, 1)
     # ONE height is all the drawings give for them: a confirmation, not a pick (on the production path, through plan_asks)
     assert pq["confirm"] is True and pq["question"].startswith("The drawings print one slab for floors 1 and 7") and pq["question"].endswith("Is that right?")
     assert [o["label"] for o in pq["options"]] == ["9'-7 1/2\""]
     a = dh.make_answer("p", "c", g, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 21, tzinfo=timezone.utc))
-    assert a["floor_keys"] == ["FLOOR_1", "FLOOR_7"] and a["group"]
+    assert a["floor_keys"] == ["1ST FLOOR#1", "7TH FLOOR#1"] and a["group"]
     ans = {a["_id"]: a}
     assert dh.applied(qs["1st floor"], ans)["picked_inches"] == 115.5 and dh.applied(qs["7th floor"], ans)["picked_inches"] == 115.5
     assert [a["floor"] for a in dh.plan_asks("p", list(qs.values()), ans)["asks"]] == ["the 2nd floor"]   # one answer covered both; the proposal remains

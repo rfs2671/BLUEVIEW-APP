@@ -64,7 +64,7 @@ def _built(slabs):
     from lib import plan_disagree
     types = dh.full_height_types(U.LEGEND)
     facts = dh.slab_facts(slabs)
-    built = dh.build_questions(str(PROJ), U.LEVELS, facts, types)
+    built = dh.build_questions(str(PROJ), U.LEVELS, facts, types, texts=dh.slab_texts(slabs))
     built["levels"], built["facts"] = U.LEVELS, facts
     return built, types
 
@@ -80,6 +80,7 @@ class Harness:
         self.db, self.users = _db()
         self.slabs = U.SLABS
         self.builds = 0
+        self.seen = {}                  # question id -> (evidence, floor revisions), as the app holds them
         col = self.db[dh.COLLECTION]
         plain = col.update_one
 
@@ -103,13 +104,28 @@ class Harness:
 
     async def _send_keep(self, tok, method, path, **kw):
         body = kw.get("json")
-        if method == "POST" and path.endswith("/answer") and isinstance(body, dict) and "rev" not in body:
-            # what the app sends: the revision of the stored answer its screen showed (0 = none yet)
-            have = next((d for d in self.db[dh.COLLECTION].docs if d["_id"] == path.split("/")[1]), None)
-            kw["json"] = dict(body, rev=int((have or {}).get("rev") or (1 if have else 0)))
         with patch.object(server, "db", self.db), patch.object(server, "_deck_build", self._build):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://t") as c:
-                return await c.request(method, f"/api/projects/{PROJ}/{path}", headers={"Authorization": f"Bearer {tok}"}, **kw)
+                head = {"Authorization": f"Bearer {tok}"}
+                if method == "POST" and path.endswith("/answer") and isinstance(body, dict) and "evidence" not in body:
+                    # what the app sends: what its screen showed (read now, unless the test listed the questions earlier)
+                    qid = path.split("/")[1]
+                    if qid not in self.seen:
+                        await self._see(await c.get(f"/api/projects/{PROJ}/deck-height-questions", headers=head))
+                    ev, revs = self.seen.get(qid, ("gone", {"gone": 0}))
+                    kw["json"] = dict(body, evidence=ev, floor_revs=revs)
+                r = await c.request(method, f"/api/projects/{PROJ}/{path}", headers=head, **kw)
+                if method == "GET" and path == "deck-height-questions":
+                    await self._see(r)
+                if method == "POST" and r.status_code == 200 and path.split("/")[1] in self.seen:
+                    qid = path.split("/")[1]
+                    self.seen[qid] = (self.seen[qid][0], r.json()["floor_revs"])
+                return r
+
+    async def _see(self, r):
+        if r.status_code == 200:
+            for q in r.json().get("questions") or []:
+                self.seen[q["id"]] = (q["evidence"], q["floor_revs"])
 
     async def again(self, who, method, path, **kw):
         """Like send, but the built questions already cached are kept (the cache is what is under test)."""
@@ -133,14 +149,15 @@ class WhoMayAsk(unittest.TestCase):
             # the 2nd floor is PROPOSED by the structural plan (a person confirms it); the 1st and 7th offer the same heights: ONE question
             self.assertEqual([q["floor"] for q in qs], ["floors 1 and 7", "the 2nd floor"])
             self.assertEqual(body["settled"], [])
-            self.assertTrue(qs[1]["proposal"] and qs[1]["rev"] == 0 and "Correct?" in qs[1]["question"])
+            self.assertTrue(qs[1]["proposal"] and set(qs[1]["floor_revs"].values()) == {0} and "Correct?" in qs[1]["question"])
             self.assertTrue(all(q["answer"] is None for q in qs))                        # nothing picked by default
             a = run(h.send(who, "POST", f"deck-height-questions/{qs[0]['id']}/answer", json={"choice": "o1"}))
             self.assertEqual(a.status_code, 200, (who, a.text[:200]))
             self.assertEqual(a.json()["picked"], "9'-7 1/2\"")
             self.assertIn("height picked by", a.json()["provenance"])
             doc = h.db[dh.COLLECTION].docs[0]
-            self.assertEqual((doc["answered_by_name"], doc["picked_inches"], doc["floor_keys"]), (who.title(), 115.5, ["FLOOR_1", "FLOOR_7"]))
+            self.assertEqual([(e["answered_by_name"], e["picked_inches"], e["key"]) for e in doc["floors"]],
+                             [(who.title(), 115.5, "1ST FLOOR#1"), (who.title(), 115.5, "7TH FLOOR#1")])
         for who in ("superintendent", "cp"):
             h = Harness()
             self.assertEqual(run(h.send(who, "GET", "deck-height-questions")).status_code, 403, who)
@@ -185,7 +202,7 @@ class WhenTheDrawingsChange(unittest.TestCase):
         self.assertEqual([q["answer"] for q in after], [None, None])                      # asked again, once (the proposal is a second question)
         self.assertNotEqual(after[0]["id"], qs[0]["id"])
         self.assertEqual(len(h.db[dh.COLLECTION].docs), 1)                                # the old answer is kept
-        self.assertEqual(h.db[dh.COLLECTION].docs[0]["picked_inches"], 115.5)
+        self.assertEqual(h.db[dh.COLLECTION].docs[0]["floors"][0]["picked_inches"], 115.5)
         self.assertEqual(run(h.again("admin", "POST", f"deck-height-questions/{qs[0]['id']}/answer", json={"choice": "o1"})).status_code, 409)
 
     def test_the_questions_are_read_once_per_drawings_fingerprint(self):

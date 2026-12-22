@@ -54,8 +54,8 @@ def test_2_one_confirm_question_per_distinct_thickness_with_every_source():
     asks = dh.plan_asks("P", qs, {})["asks"]
     conf = [a for a in asks if a.get("proposal")]
     by_floor = {tuple(a["floor_keys"]): a for a in conf}
-    assert set(by_floor) == {("FLOOR_2", "FLOOR_3"), ("FLOOR_5",)}, list(by_floor)
-    two = by_floor[("FLOOR_2", "FLOOR_3")]
+    assert set(by_floor) == {("2ND FLOOR#1", "3RD FLOOR#1"), ("5TH FLOOR#1",)}, list(by_floor)
+    two = by_floor[("2ND FLOOR#1", "3RD FLOOR#1")]
     assert two["proposal_sheets"] == ["S-202.00", "S-203.00"] and two["proposal_slab_in"] == 8.0
     pq = dh.person_question(two, {}, 1, 2)
     assert pq["proposal"] is True and pq["question"].endswith("Correct?") and '8" slab' in pq["question"]
@@ -76,7 +76,7 @@ def test_3_yes_applies_the_height_to_every_floor_of_the_group_and_only_those():
     assert got["2nd floor"] == got["3rd floor"] == "confirmed" and got["5th floor"] == "propose"
     assert dh.applied(next(q for q in qs if q["floor"] == "2nd floor"), ans)["picked_inches"] == 116.0
     assert dh.applied(next(q for q in qs if q["floor"] == "5th floor"), ans) is None
-    assert [a["floor_keys"] for a in dh.plan_asks("P", qs, ans)["asks"] if a.get("proposal")] == [["FLOOR_5"]]
+    assert [a["floor_keys"] for a in dh.plan_asks("P", qs, ans)["asks"] if a.get("proposal")] == [["5TH FLOOR#1"]]
 
 
 def test_4_a_no_becomes_the_ordinary_ask_showing_what_the_app_read():
@@ -88,8 +88,8 @@ def test_4_a_no_becomes_the_ordinary_ask_showing_what_the_app_read():
     assert dh.resolve(next(q for q in qs if q["floor"] == "2nd floor"), ans)["state"] == "ask"
     assert dh.applied(next(q for q in qs if q["floor"] == "2nd floor"), ans) is None
     plan = dh.plan_asks("P", qs, ans)
-    assert not [a for a in plan["asks"] if a.get("proposal") and "FLOOR_2" in a["floor_keys"]]
-    g = next(a for a in plan["asks"] if "FLOOR_2" in a["floor_keys"])
+    assert not [a for a in plan["asks"] if a.get("proposal") and "2ND FLOOR#1" in a["floor_keys"]]
+    g = next(a for a in plan["asks"] if "2ND FLOOR#1" in a["floor_keys"])
     assert not g.get("proposal") and g["app_read"] == '8" slab (S-202.00 and S-203.00)'
     pq = dh.person_question(g, ans, 1, 1)
     assert "The app read" in pq["why"] and "not used" in pq["why"] and 'You said 8" was not right.' in pq["where"]
@@ -121,9 +121,11 @@ def test_6_every_stored_answer_carries_an_integer_rev():
 def test_7_the_screen_question_names_the_rev_it_was_read_at():
     qs = built()
     two = next(a for a in dh.plan_asks("P", qs, {})["asks"] if a.get("proposal"))
-    assert dh.person_question(two, {}, 1, 1)["rev"] == 0
-    d = dh.make_answer("P", "c", two, "o1", user_id="u", name="Ann", role="pm", now=NOW, rev=3)
-    assert dh.person_question(two, {d["_id"]: d}, 1, 1)["rev"] == 3
+    pq = dh.person_question(two, {}, 1, 1)
+    assert set(pq["floor_revs"].values()) == {0} and pq["evidence"]
+    doc, _ = dh.write_answer("P", "c", None, qs, {}, "o1", question_id=two["id"], evidence=pq["evidence"], floor_revs=pq["floor_revs"],
+                             user_id="u", name="Ann", role="pm", now=NOW)
+    assert set(dh.person_question(two, {doc["_id"]: doc}, 1, 1)["floor_revs"].values()) == {1}
 
 
 @pytest.mark.parametrize("seed", range(30))
@@ -166,23 +168,25 @@ def test_9_the_answer_route_stamps_and_checks_the_rev():
     R = _routes()
     h = R.Harness()
     q = _first_confirm(R, h)
-    assert q["rev"] == 0
-    r1 = R.run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": "o1", "rev": 0}))
-    assert r1.status_code == 200 and r1.json()["rev"] == 1
+    assert set(q["floor_revs"].values()) == {0}
+    url = f"deck-height-questions/{q['id']}/answer"
+    echo = {"evidence": q["evidence"], "floor_revs": q["floor_revs"]}
+    r1 = R.run(h.again("admin", "POST", url, json=dict(echo, choice="o1")))
+    assert r1.status_code == 200 and set(r1.json()["floor_revs"].values()) == {1}
     assert h.db[dh.COLLECTION].docs[0]["rev"] == 1
     # a second person still looking at rev 0 is refused, and nothing is stored
-    stale = R.run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": dh.NOT_SURE, "rev": 0}))
-    assert stale.status_code == 409 and len(h.db[dh.COLLECTION].docs) == 1 and h.db[dh.COLLECTION].docs[0]["rev"] == 1
+    stale = R.run(h.again("pm_full", "POST", url, json=dict(echo, choice=dh.NOT_SURE)))
+    assert stale.status_code == 409 and stale.json()["code"] == "answered_by_other" and h.db[dh.COLLECTION].docs[0]["rev"] == 1
     # one who saw rev 1 changes it: rev 2, and the latest answer wins
-    ok = R.run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": dh.NOT_SURE, "rev": 1}))
-    assert ok.status_code == 200 and ok.json()["rev"] == 2
+    ok = R.run(h.again("admin", "POST", url, json={"choice": dh.NOT_SURE, "evidence": q["evidence"], "floor_revs": r1.json()["floor_revs"]}))
+    assert ok.status_code == 200 and set(ok.json()["floor_revs"].values()) == {2}
 
 
 def test_10_a_no_over_the_route_turns_the_floors_into_the_ordinary_ask():
     R = _routes()
     h = R.Harness()
     q = _first_confirm(R, h)
-    r = R.run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": "not_sure", "rev": 0}))
+    r = R.run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": "not_sure"}))
     assert r.status_code == 200
     after = R.run(h.again("admin", "GET", "deck-height-questions")).json()["questions"]
     assert not [x for x in after if x["proposal"] and x["id"] == q["id"]]
@@ -217,7 +221,7 @@ def _ask_after_no():
     two = next(a for a in dh.plan_asks("P", qs, {})["asks"] if a.get("proposal") and len(a["floor_keys"]) == 2)
     n = dh.make_answer("P", "c", two, dh.NOT_SURE, user_id="u", name="Ann", role="pm", now=NOW)
     ans = {n["_id"]: n}
-    g = next(a for a in dh.plan_asks("P", qs, ans)["asks"] if "FLOOR_2" in a["floor_keys"])
+    g = next(a for a in dh.plan_asks("P", qs, ans)["asks"] if "2ND FLOOR#1" in a["floor_keys"])
     return dh.person_question(g, ans, 1, 1)
 
 
@@ -287,7 +291,7 @@ def test_16_the_button_text_is_only_the_height_and_how_it_was_read_is_behind_the
         for o in pq["options"]:
             assert o["detail"] in ("Your earlier answer, kept.",) or (o["detail"].startswith("Walls would be ") and o["detail"].endswith(" tall.")), o["detail"]
         assert "text layer" not in str(pq) and "text layer" not in pq["where"]
-    pq = dh.person_question(next(a for a in asks if any("FLOOR_2" in k for k in a["floor_keys"])), {}, 1, 1)
+    pq = dh.person_question(next(a for a in asks if any("2ND FLOOR" in k for k in a["floor_keys"])), {}, 1, 1)
     assert "from a picture of the sheet" in pq["why"] and "S-202.00" in pq["why"]
 
 

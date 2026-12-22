@@ -2188,10 +2188,11 @@ export const planToolsAPI = {
   },
   // choice: an option id ('o1'...) or 'not_sure'
   // rev: the revision of the stored answer the screen showed (0 = none yet); a stale one is refused (409)
-  deckAnswer: async (projectId, id, choice, sameAs = null, rev = null, floors = null) => {
+  // `evidence` and `floorRevs` are what the question's screen showed: the server saves only over exactly that
+  deckAnswer: async (projectId, id, choice, sameAs = null, evidence = null, floorRevs = null) => {
     const body = sameAs ? { choice, same_as: sameAs } : { choice };
-    if (floors && floors.length) body.floors = floors;
-    if (rev !== null && rev !== undefined) body.rev = rev;
+    if (evidence) body.evidence = evidence;
+    if (floorRevs) body.floor_revs = floorRevs;
     const response = await apiClient.post(
       `/api/projects/${projectId}/deck-height-questions/${id}/answer`, body);
     return response.data;

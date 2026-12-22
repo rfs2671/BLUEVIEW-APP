@@ -30,7 +30,8 @@ K = "SLAB THICKNESS AT FLOOR, U.O.N.: "
 
 
 def _facts(title, text, **kw):
-    return dh.slab_facts_ex([note("S-103", title, text, "p3", **kw)])
+    facts, un = dh.slab_facts_ex([note("S-103", title, text, "p3", **kw)])
+    return facts, [u for u in un if u["why"] != "other"]          # "other": shown beside the question, never an ask
 
 
 # ── P1-F / P1-G: the closed template ───────────────────────────────────────────────────────────────────────────

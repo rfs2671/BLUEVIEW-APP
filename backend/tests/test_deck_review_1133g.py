@@ -54,19 +54,20 @@ class Job:
         ivs = ivs or [iv(1, 2)]
         facts, un = dh.slab_facts_ex(recs, storeys=[i["to_token"] for i in ivs])
         lv = {"sheet": "A-301", "title": "S", "levels": [], "intervals": ivs, "proof": True}
-        self.built = dh.build_questions("p", lv, facts, TYPES, unread=dh.unread_structural_safe(pages or [], facts, recs, unscoped=un))
+        self.built = dh.build_questions("p", lv, facts, TYPES, unread=dh.unread_structural_safe(pages or [], facts, recs, unscoped=un),
+                                        texts=dh.slab_texts(recs))
         self.qs = self.built["questions"]
         return self
 
     def answer(self, q, choice, name="Ann"):
+        """what the app and the route do: show the question, post back what it showed"""
         self.n += 1
-        q = dh.with_kept_option(q, self.a)
-        if choice != dh.NOT_SURE:
-            q = dh.carry_acknowledgement(q, self.a)
-        d = dh.make_answer("p", "c", q, choice, user_id=name, name=name, role="admin", now=T0 + timedelta(minutes=self.n),
-                           rev=(self.a.get(q["id"], {}).get("rev") or 0) + 1)
-        self.a[d["_id"]] = d
-        return d
+        shown = dh.person_question(q, self.a)
+        doc, _changed = dh.write_answer("p", "c", self.a.get(dh.floors_doc_id("p")), self.qs, self.a, choice, question_id=q["id"],
+                                        evidence=shown["evidence"], floor_revs=shown["floor_revs"], user_id=name, name=name,
+                                        role="admin", now=T0 + timedelta(minutes=self.n))
+        self.a[doc["_id"]] = doc
+        return next(e for e in doc["floors"] if e["key"] in shown["floor_revs"])
 
     def plan(self):
         return dh.plan_asks("p", self.qs, self.a)
@@ -127,55 +128,17 @@ def test_a4_a_plain_re_index_with_new_ids_asks_nothing():
 
 
 def test_a5_an_answer_stored_before_this_change_is_asked_once_more_prefilled_and_kept():
-    j = _yes([note("S-202", 2, 8)])
-    legacy = {k: {kk: vv for kk, vv in v.items() if kk not in ("evidence", "picked_slab_in")} for k, v in j.a.items()}
-    j.a = dict(legacy)
+    j = Job().build([note("S-202", 2, 8)])
+    old = dh.make_answer("p", "c", j.plan()["asks"][0], "o1", user_id="u", name="Ann", role="admin", now=T0)
+    old.pop("evidence"), old.pop("picked_slab_in")
+    j.a = {old["_id"]: dict(old)}
     assert j.applied() == [None]
     pq = j.screen()[0]
     assert pq["answer"] is None and pq["changed"] == 'Ann said 8". Please check it again.'
     assert pq["earlier_option"] == "o1"
     j.answer(j.plan()["asks"][0], "o1")
     assert j.applied()[0]["picked_inches"] == 116.0 and j.screen() == []
-    assert all(j.a[k] == v or k in j.a for k, v in legacy.items()) and len(j.a) >= 1
-
-
-def _random_drawing(rng):
-    st = [note("S-202", 2, rng.choice([8, 10]))]
-    if rng.random() < 0.5:
-        st.append(note("S-212", 2, rng.choice([8, 10, 12])))
-    if rng.random() < 0.5:
-        st.append(arch(rng.choice([8, "8.5"])))
-    if rng.random() < 0.3:
-        st.append(rec("S-202", "2ND FLOOR FRAMING PLAN", f'SLAB THICKNESS: {rng.choice([6, 9])}" AT EAST BAY', "S-202"))
-    if rng.random() < 0.3:
-        st.append(rec("S-202", "2ND FLOOR FRAMING PLAN", f'{rng.choice([3, 5])}" SAND FILL', "S-202"))
-    return st, [iv(1, 2, rng.choice([124, 126]))]
-
-
-def _content(recs, ivs):
-    return (sorted((r["sheet_number"], r["quote"]) for r in recs), [float(i["inches"]) for i in ivs])
-
-
-def test_a_property_an_answer_is_applied_only_to_the_evidence_it_was_given_on():
-    for seed in range(400):
-        rng = random.Random(seed)
-        r1, i1 = _random_drawing(rng)
-        j = Job().build(r1, i1)
-        asks = j.plan()["asks"]
-        if not asks:
-            continue
-        j.answer(asks[0], asks[0]["options"][0]["id"])
-        before = j.applied()
-        r2, i2 = _random_drawing(rng)
-        shuffled = [dict(r, page_id="z" + r["page_id"], file_hash="zz") for r in r2]
-        rng.shuffle(shuffled)
-        j.build(shuffled, i2)
-        if _content(r1, i1) == _content(r2, i2):
-            assert j.applied() == before or [a and a["picked_inches"] for a in j.applied()] == [a and a["picked_inches"] for a in before], seed
-        else:
-            ev1 = next(iter(next(iter(j.a.values()))["evidence"].values()))
-            if j.applied() != [None]:
-                assert j.qs[0]["evidence"] == ev1, (seed, r1, r2)
+    assert j.a[old["_id"]] == old and len(j.a) == 2          # the old row is read, never written or deleted
 
 
 # ══ INVARIANT B: every slab note is either read or shown ══════════════════════════════════════════════════════════
@@ -267,7 +230,7 @@ def test_c1_not_sure_after_a_no_keeps_the_rejection():
     assert j.states() == ["ask"]
     j.answer(j.plan()["asks"][0], dh.NOT_SURE)
     assert j.states() == ["ask"] and not any(a.get("proposal") for a in j.plan()["asks"])
-    assert all(d.get("rejected_proposal_in") == 116.0 for d in j.a.values())
+    assert all(e.get("rejected_proposal_in") == 116.0 for d in j.a.values() for e in d["floors"])
 
 
 def test_c2_property_a_rejection_stands_until_a_thickness_is_picked():
@@ -300,7 +263,7 @@ def _app(h):
     return server, R
 
 
-async def _two(h, q, choices, rev, floors=None):
+async def _two(h, q, choices, revs):
     """two posts in flight together: each reads the stored answer before either writes"""
     R = _routes()
     server = R.server
@@ -328,7 +291,8 @@ async def _two(h, q, choices, rev, floors=None):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://t") as c:
                 def post(w, ch):
                     return c.post(f"/api/projects/{R.PROJ}/deck-height-questions/{q['id']}/answer",
-                                  headers={"Authorization": "Bearer " + tok(w)}, json={"choice": ch, "rev": rev})
+                                  headers={"Authorization": "Bearer " + tok(w)},
+                                  json={"choice": ch, "evidence": q["evidence"], "floor_revs": revs})
                 return await asyncio.gather(post("admin", choices[0]), post("pm_full", choices[1]))
     finally:
         col.find_one, col.insert_one = f0, i0
@@ -338,33 +302,38 @@ def _listed(R, h):
     return R.run(h.send("admin", "GET", "deck-height-questions")).json()["questions"]
 
 
+def _post(R, h, who, q, choice, revs=None, evidence=None):
+    return R.run(h.again(who, "POST", f"deck-height-questions/{q['id']}/answer",
+                         json={"choice": choice, "evidence": evidence or q["evidence"], "floor_revs": revs or q["floor_revs"]}))
+
+
 def test_c3_of_two_concurrent_first_answers_exactly_one_is_saved_and_the_other_is_told():
     R = _routes()
     h = R.Harness()
     q = next(x for x in _listed(R, h) if x["proposal"])
-    a, b = R.run(_two(h, q, ("not_sure", "o1"), 0))
-    codes = sorted([a.status_code, b.status_code])
-    assert codes == [200, 409], (a.text, b.text)
+    a, b = R.run(_two(h, q, ("not_sure", "o1"), q["floor_revs"]))
+    assert sorted([a.status_code, b.status_code]) == [200, 409], (a.text, b.text)
     assert len(h.db[dh.COLLECTION].docs) == 1 and h.db[dh.COLLECTION].docs[0]["rev"] == 1
     loser = a if a.status_code == 409 else b
-    assert loser.json()["detail"].startswith("Someone else just answered this.")
+    assert loser.json()["code"] == "answered_by_other" and loser.json()["detail"].startswith("Someone else just answered this.")
 
 
 def test_c4_of_two_concurrent_changes_to_one_revision_exactly_one_is_saved():
     R = _routes()
     h = R.Harness()
     q = next(x for x in _listed(R, h) if x["proposal"])
-    assert R.run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": "o1", "rev": 0})).status_code == 200
-    a, b = R.run(_two(h, q, ("not_sure", "o1"), 1))
+    first = _post(R, h, "admin", q, "o1")
+    assert first.status_code == 200
+    a, b = R.run(_two(h, q, ("not_sure", "o1"), first.json()["floor_revs"]))
     assert sorted([a.status_code, b.status_code]) == [200, 409], (a.text, b.text)
     assert h.db[dh.COLLECTION].docs[0]["rev"] == 2
 
 
-def test_c5_every_deck_question_sends_a_rev_and_a_post_without_one_is_told_to_refresh():
+def test_c5_a_post_that_does_not_echo_what_it_showed_is_told_to_refresh():
     R = _routes()
     h = R.Harness()
     qs = _listed(R, h)
-    assert qs and all(isinstance(x["rev"], int) for x in qs)
+    assert qs and all(x["floor_revs"] and x["evidence"] for x in qs)
     import httpx
     server = R.server
     tok = server.create_token(str(h.users["admin"]["_id"]), h.users["admin"]["email"], "admin", company_id=R.CO)
@@ -373,18 +342,18 @@ def test_c5_every_deck_question_sends_a_rev_and_a_post_without_one_is_told_to_re
         with patch.object(server, "db", h.db), patch.object(server, "_deck_build", h._build):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://t") as c:
                 return await c.post(f"/api/projects/{R.PROJ}/deck-height-questions/{qs[0]['id']}/answer",
-                                    headers={"Authorization": "Bearer " + tok}, json={"choice": "o1"})
+                                    headers={"Authorization": "Bearer " + tok}, json={"choice": "o1", "rev": 0})
     r = R.run(raw())
-    assert r.status_code == 409 and r.json()["detail"].startswith("Please close and reopen") and h.db[dh.COLLECTION].docs == []
+    assert r.status_code == 409 and r.json()["code"] == "refresh" and r.json()["detail"].startswith("Please close and reopen")
+    assert h.db[dh.COLLECTION].docs == []
 
 
-def test_c6_an_answer_to_a_question_that_left_the_list_names_who_answered():
+def test_c6_an_answer_to_a_floor_someone_else_saved_names_who_answered():
     R = _routes()
     h = R.Harness()
     q = next(x for x in _listed(R, h) if x["proposal"])
-    R.run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": "not_sure", "rev": 0}))
+    no = _post(R, h, "admin", q, "not_sure")
     ask = next(x for x in _listed(R, h) if x["rejected"])
-    assert R.run(h.again("pm_full", "POST", f"deck-height-questions/{ask['id']}/answer", json={"choice": "o1", "rev": 0})).status_code == 200
-    r = R.run(h.again("admin", "POST", f"deck-height-questions/gone-id/answer",
-                      json={"choice": "o1", "rev": 0, "floors": q["floor_keys"]}))
+    assert _post(R, h, "pm_full", ask, "o1").status_code == 200
+    r = _post(R, h, "admin", q, "o1", revs=no.json()["floor_revs"])
     assert r.status_code == 409 and r.json()["detail"].startswith("Someone else just answered this. Pm_Full chose"), r.text

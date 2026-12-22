@@ -88694,10 +88694,11 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
 # ══════════════════════════════════════════════════════════════════════════
 
 class DeckHeightAnswer(BaseModel):
-    choice: str          # "o1".."oN" (an offered height) or "not_sure"
+    choice: str          # "o1".."oN" (an offered height), "kept:<inches>" (a height a person kept) or "not_sure"
     same_as: Optional[str] = None   # the floor whose answer the "Same as the ..." button repeated (kept with the answer)
-    floors: Optional[List[str]] = Field(default=None, max_length=200)     # the floors the screen showed, to name who answered them
-    rev: Optional[int] = None       # the revision of the stored answer the screen showed: a stale one is refused (409)
+    #: what the screen showed, echoed back (lib.plan_deck_height.person_question): a save without them is refused
+    evidence: Optional[str] = None
+    floor_revs: Optional[Dict[str, int]] = Field(default=None, max_length=200)
 
 
 #: what a drawings fingerprint last built the deck-height questions from: {project_id: (fingerprint, built)}. The read
@@ -88857,7 +88858,7 @@ async def _deck_build(pid: str):
     # the structural plans (current pages only) that cover floors but print no slab figure anyone could read
     current = {str(i) for i in page_ids}
     unread = dh.unread_structural_safe([p for p in page_docs if str(p["_id"]) in current], facts, rows, unscoped=unscoped) if page_ids and rows else []
-    built = dh.build_questions(pid, levels, facts, types, unread=unread)
+    built = dh.build_questions(pid, levels, facts, types, unread=unread, texts=dh.slab_texts(rows, neighbour_pages))
     # the slab the structural plans print against the architect's is computed at request time from these
     # (lib.plan_disagree.slab_findings): never stored, and worded from the answers as they are then
     built["levels"], built["facts"] = levels, facts
@@ -88901,40 +88902,34 @@ def _deck_question_by_id(pid: str, inp: dict, question_id: str, dh) -> Optional[
     # A group the screen has already presented and a person has answered: its floors left `asks` for `answered`, but the
     # screen keeps the question (Back changes the answer, its drawing opens). Rebuild it from the floors the answer was
     # given for; the id is a hash of the drawings' readings, so it matches only while the drawings are unchanged.
-    ans = inp["answers"].get(question_id)
     try:
-        return _deck_rebuild_answered(pid, inp, question_id, ans, dh)
+        return _deck_rebuild_answered(pid, inp, question_id, dh)
     except Exception:
         # revised drawings can leave an old answer with nothing to rebuild from: that is "no longer open", never a 500
         logger.exception("deck height: rebuilding an answered question failed for %s", pid)
         return None
 
 
-def _deck_rebuild_answered(pid, inp, question_id, ans, dh):
-    if ans and ans.get("group"):
-        keys = set(ans.get("floor_keys") or [])
-        members = [q for q in inp["built"]["questions"] if dh.floor_key(q) in keys]
-        if members:
-            g = dh.group_question(str(pid), members)
-            if g["id"] == question_id:
-                return g
-            props = [q for q in members if q.get("settled")]
-            if props:
-                c = dh.confirm_question(str(pid), props)
-                if c["id"] == question_id:
-                    return c
-    # A conflict question the person has answered: the screen keeps it (Back changes the answer). Rebuild it from the
-    # stored answer - the earlier pick is whichever of the heights the answer was offered that gives this id back.
-    if ans and not ans.get("group") and ans.get("against_structural_in") is not None:
-        keys = set(ans.get("floor_keys") or [])
-        for q in inp["built"]["questions"]:
-            if dh.floor_key(q) not in keys or not (q.get("settled") or q.get("struct")):
-                continue                  # the drawings no longer print a structural figure for this floor: no conflict
-            for o in ans.get("options") or []:
-                c = dh.conflict_question(str(pid), q, {"picked_inches": o["inches"], "picked_text": o["text"], "picked_cite": o.get("cite")})
-                if c["id"] == question_id:
-                    return c
-    return None
+def _deck_rebuild_answered(pid, inp, question_id, dh):
+    """A group, confirm or conflict question a person has answered: its floors left `asks`, but the screen keeps it (Back changes
+    the answer, its pictures open). Rebuilt from the floors the answer was sent for; the id hashes the drawings' readings."""
+    rows = [e for a in inp["answers"].values() if a.get("kind") == dh.FLOORS_KIND for e in a.get("floors") or []
+            if e.get("sent_question") == question_id]
+    if not rows:
+        return None
+    keys = set(rows[0].get("sent_floors") or [])
+    members = [q for q in inp["built"]["questions"] if dh.floor_key(q) in keys]
+    if not members:
+        return None
+    made = [dh.group_question(str(pid), members)]
+    props = [q for q in members if q.get("settled")]
+    if props:
+        made.append(dh.confirm_question(str(pid), props))
+    for q in members:
+        if q.get("settled") or q.get("struct"):
+            made += [dh.conflict_question(str(pid), q, {"picked_inches": o["inches"], "picked_text": o["text"], "picked_cite": o.get("cite")})
+                     for o in q["options"]]
+    return next((c for c in made if c["id"] == question_id), None)
 
 
 @api_router.get("/projects/{project_id}/deck-height-questions/{question_id}/crop",
@@ -88954,7 +88949,7 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
     mark = None
     if part == "note":
         # another slab note on these sheets: its own record, boxed where the record has a position
-        lst = q.get("other_notes") or []
+        lst = dh._listed(q.get("unread_structural") or [], q.get("other_notes") or [])
         if not 0 <= n < len(lst):
             raise HTTPException(status_code=404, detail="no such note for this question")
         u = lst[n]
@@ -89042,68 +89037,67 @@ def _deck_needle(quote: str) -> str:
                  dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def answer_deck_height_question(project_id: str, question_id: str, body: DeckHeightAnswer,
                                       current_user=Depends(get_project_admin_user)):
-    """Record a pick (one of the drawings' options) or "not sure", with who gave it, their role and the time.
-    409 when the question is no longer the one the drawings pose (the options changed). 422 for anything that is
-    not an offered option: there is no typed height. Never the platform operator. Audit-logged."""
+    """Record a pick (one of the drawings' options) or "not sure" for the floors the screen showed, with who gave it, their role
+    and the time. 409 with `code`: `drawings_changed` (the floors no longer show what the screen showed), `answered_by_other` (one
+    of them was saved since), `refresh` (an app that does not echo what it showed). A retry of a save that happened is 200. 422 for
+    anything that is not an offered option: there is no typed height. Never the platform operator. Audit-logged.
+
+    One document per project holds every floor's answer (lib.plan_deck_height.write_answer); it is saved only over the revision it
+    was made from, and made again when another floor's save got there first. Rows an earlier version stored are never written."""
     from lib import plan_deck_height as dh
     from pymongo.errors import DuplicateKeyError
     if is_platform_operator(current_user):
         raise HTTPException(status_code=403,
                             detail="the platform operator does not answer a project's drawing questions")
+
+    def refuse(code: str, message: str):
+        return JSONResponse(status_code=409, content={"detail": message, "code": code})
+    if not body.evidence or not body.floor_revs:
+        return refuse("refresh", dh.REFRESH)
     pid = str(project_id)
     inp = await _deck_inputs(pid)
-    q = _deck_question_by_id(pid, inp, question_id, dh)
-    stored = await db[dh.COLLECTION].find_one({"_id": question_id, "project_id": pid})
-    if q is None:
-        # answered by someone else and gone from the list: say who, and what they answered
-        other = stored
-        if other is None and body.floors:
-            mine = [a for a in inp["answers"].values() if set(a.get("floor_keys") or []) & set(body.floors)]
-            other = max(mine, key=lambda a: str(a.get("updated_at") or "")) if mine else None
-        if other is not None:
-            raise HTTPException(status_code=409, detail=f"Someone else just answered this. {dh.answer_words(other)}")
-        raise HTTPException(status_code=409, detail="that question is no longer open")
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
-    q = dh.with_kept_option(q, inp["answers"])       # the height a person kept is an option they can confirm again
-    if body.choice != dh.NOT_SURE:
-        q = dh.carry_acknowledgement(q, inp["answers"])     # a decided floor's re-save keeps what it was decided against
-    cur_rev = int((stored or {}).get("rev") or (1 if stored else 0))
-    if body.rev is None:
-        # an app that does not say which answer it saw (installed before this change) cannot save over anyone: refresh first
-        raise HTTPException(status_code=409, detail="Please close and reopen this screen (or refresh the app), then answer again.")
-    if int(body.rev) != cur_rev:
-        raise HTTPException(status_code=409, detail="Someone else just answered this. "
-                            + (dh.answer_words(stored) if stored else "Look at the question again."))
-    try:
-        doc = dh.make_answer(pid, await _project_company_id(pid), q, body.choice, user_id=who, name=name,
-                             role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
-                             same_as_floor=body.same_as or "", rev=cur_rev + 1)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    # ATOMIC: a first answer is an insert (the unique _id refuses a second one); a change names the revision it was made against
-    # in the filter, so of two saves of the same revision exactly one matches
-    saved = True
-    if stored is None:
+    company = await _project_company_id(pid)
+    doc_id = dh.floors_doc_id(pid)
+    for _attempt in range(12):
+        answers = {str(a["_id"]): a for a in await db[dh.COLLECTION].find({"project_id": pid}).to_list(2000)}
+        stored = answers.get(doc_id)
         try:
-            await db[dh.COLLECTION].insert_one(dict(doc))
-        except DuplicateKeyError:
-            saved = False
+            doc, changed = dh.write_answer(pid, company, stored, inp["built"]["questions"], answers, body.choice,
+                                           question_id=question_id, evidence=body.evidence, floor_revs=body.floor_revs,
+                                           user_id=who, name=name, role=str((current_user or {}).get("role") or ""),
+                                           now=datetime.now(timezone.utc), same_as_floor=body.same_as or "")
+        except dh.Refused as e:
+            if e.code == "invalid":
+                raise HTTPException(status_code=422, detail=e.message)
+            return refuse(e.code, e.message)
+        if not changed:
+            break
+        # ATOMIC: the first answer of a project is an insert (the unique _id refuses a second); every other save names the
+        # document revision it was made from
+        if stored is None:
+            try:
+                await db[dh.COLLECTION].insert_one(dict(doc))
+                break
+            except DuplicateKeyError:
+                continue
+        res = await db[dh.COLLECTION].update_one({"_id": doc_id, "project_id": pid, "rev": stored["rev"]},
+                                                 {"$set": {k: v for k, v in doc.items() if k != "_id"}})
+        if res.matched_count:
+            break
     else:
-        flt = {"_id": doc["_id"], "project_id": pid,
-               "rev": stored["rev"] if stored.get("rev") is not None else {"$exists": False}}
-        res = await db[dh.COLLECTION].update_one(flt, {"$set": {k: v for k, v in doc.items() if k != "_id"}})
-        saved = bool(res.matched_count)
-    if not saved:
-        winner = await db[dh.COLLECTION].find_one({"_id": question_id, "project_id": pid})
-        raise HTTPException(status_code=409, detail="Someone else just answered this. "
-                            + (dh.answer_words(winner) if winner else "Look at the question again."))
-    await audit_log("plan_deck_height_answered", who, "plan_deck_height", question_id,
-                    {"project_id": pid, "floor": q["floor"], "answer": doc["answer"],
-                     "group": bool(q.get("group")), "against_structural_in": q.get("against_structural_in"),
-                     "picked_inches": doc["picked_inches"], "input_hash": q["input_hash"]})
-    return {"id": question_id, "rev": doc["rev"], "answer": "yes" if doc["answer"] == dh.PICK else "not_sure",
-            "picked": doc["picked_text"], "provenance": dh.provenance(doc) if doc["answer"] == dh.PICK else ""}
+        return refuse("answered_by_other", "Someone else just answered this. Look at the question again.")
+    rows = [e for e in doc["floors"] if e["key"] in body.floor_revs]
+    row = rows[0]
+    picked = body.choice != dh.NOT_SURE
+    if changed:
+        await audit_log("plan_deck_height_answered", who, "plan_deck_height", question_id,
+                        {"project_id": pid, "floors": sorted(body.floor_revs), "answer": dh.PICK if picked else dh.NOT_SURE,
+                         "against_structural_in": row.get("against_structural_in"),
+                         "picked_inches": row.get("picked_inches") if picked else None, "evidence": body.evidence})
+    return {"id": question_id, "floor_revs": {e["key"]: e["rev"] for e in rows}, "answer": "yes" if picked else "not_sure",
+            "picked": row.get("picked_text") if picked else None, "provenance": dh.provenance(row) if picked else ""}
 
 
 async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
