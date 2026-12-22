@@ -231,6 +231,12 @@ _SIM_WORDS = frozenset({"TYP", "TYPICAL", "SIM", "SIMILAR"})
 PURPOSE_WORDS = frozenset({"SITE", "FIRE", "SEPARATION", "RATED", "SMOKE", "OCCUPANCY", "LIFE", "SAFETY", "EGRESS", "ACCESSIBILITY", "KEY"})
 
 
+#: a plan split by wing: a closed set of area qualifiers. They never change the floor set; `area()` says the plan covers PART of the floor.
+#: The single letters could be grid or unit labels, so they count only after a "-" at the very END of the title.
+AREA_QUALIFIERS = frozenset({"NORTH", "SOUTH", "EAST", "WEST", "N", "S", "E", "W", "NE", "NW", "SE", "SW", "NORTHEAST", "NORTHWEST",
+                             "SOUTHEAST", "SOUTHWEST"})
+_AREA_LONG = frozenset(w for w in AREA_QUALIFIERS if len(w) > 1)
+
 #: a closed set of words that, DIRECTLY before BULKHEAD, are part of that level (no floor, no change to the set)
 BULKHEAD_QUALIFIERS = frozenset({"MECHANICAL", "MECH", "ELEVATOR", "ELEV", "STAIR"})
 
@@ -241,7 +247,7 @@ VOCABULARY = frozenset({
     # a trade or discipline names WHICH plan of a level it is; it never relates one level to another
     "PLUMBING", "MECHANICAL", "HVAC", "ELECTRICAL", "SPRINKLER", "STANDPIPE", "FIRE", "ALARM", "DOMESTIC", "WATER", "GAS",
     "SANITARY", "STORM", "SLEEVES", "SLEEVE", "ALTERNATE", "LIGHTING", "POWER", "PROTECTION", "DEMOLITION", "REINFORCING",
-    "REINF", "LAYOUT", "FRMG", "PLN", "SUPPLY", "RETURN", "EXHAUST", "VENTILATION", "TELECOM", "DATA", "SECURITY"}) | PURPOSE_WORDS
+    "REINF", "LAYOUT", "FRMG", "PLN", "SUPPLY", "RETURN", "EXHAUST", "VENTILATION", "TELECOM", "DATA", "SECURITY"}) | PURPOSE_WORDS | _AREA_LONG
 
 
 
@@ -323,13 +329,22 @@ _EXPR = (r"(?:" + _ITEM + r"(?:C" + _ITEM + r")*"                      # a level
          r"|FN(?:SFN)"                                                 # FLOOR 3 - FLOOR 7
          r"|F\(" + _NUMITEM + r"(?:C" + _NUMITEM + r")*\)"                      # FLOOR (3-7)
          r"|B)")
-_SIM2 = r"[ON](?:[SC][ON])*F?"
+_SIMITEM = r"[ON](?:S[ON])?"                                          # at most ONE range per item
+_SIM2 = _SIMITEM + r"(?:C" + _SIMITEM + r")*F?"
 _STRICT = re.compile(r"(?:" + _EXPR + r")(?:\((?:" + _SIM2 + r"M|M" + _SIM2 + r")\)|M" + _SIM2 + r")?")
 
 
-def _strict(toks: Sequence[tuple]) -> Optional[str]:
+def _strict(toks: Sequence[tuple], nfloors: int = 0) -> Optional[str]:
     """None when the title holds EXACTLY ONE floor expression of the closed grammar, else the reason it does not."""
     n = len(toks)
+    # an area qualifier (EAST ...) may appear at most once, and never inside a list or range of levels
+    areas = [i for i, t in enumerate(toks) if t[0] == "word" and t[1] in AREA_QUALIFIERS]
+    if len(areas) > 1:
+        return "more than one area qualifier"
+    for i in areas:
+        for j in (i - 1, i + 1):
+            if 0 <= j < n and toks[j][0] in ("list", "range") and toks[j] != ("range", "-"):
+                return "an area qualifier inside a list"
     attached_f = set()
     for i, t in enumerate(toks):
         if t[0] == "floor" and ((i + 1 < n and toks[i + 1][0] == "ord") or (i > 0 and toks[i - 1][0] == "ord")
@@ -413,6 +428,17 @@ def _strict(toks: Sequence[tuple]) -> Optional[str]:
     segs = [(g, e) for g, e in zip(segs, edges) if any(x in "ONRKVBF" for x in g)]
     if not segs:
         return None
+    # a TYPICAL / TYP. word that stands before no level expression is a relation we do not model (the sheet is typical for floors
+    # the title does not name): never dropped
+    for i, t in enumerate(toks):
+        if nfloors >= 2:
+            break                                   # "5TH THRU 7TH FLOOR PLAN (TYPICAL)": typical for the floors the title names
+        if t[0] == "word" and t[1] in ("TYP", "TYPICAL") and letters[i] == "W":
+            j = i + 1
+            while j < n and letters[j] in ("W", "q"):
+                j += 1
+            if j >= n or letters[j] not in "ONRKVBF":
+                return "a TYPICAL word that names no level"
     # the SIMILAR clause "(4TH-6TH SIMILAR)" may stand apart from the expression, after plan words: at most one
     sim = re.compile(r"\((?:" + _SIM2 + r"M|M" + _SIM2 + r")\)")
     sims = [x for x in segs if sim.fullmatch("".join(x[0]).replace("D", "S"))]
@@ -422,6 +448,9 @@ def _strict(toks: Sequence[tuple]) -> Optional[str]:
         segs = [x for x in segs if x is not sims[0]]
     if len(segs) > 1:
         return "more than one floor expression"
+    accepted_m = sum(x[0].count("M") for x in segs) + (sum(x[0].count("M") for x in sims[:1]))
+    if letters.count("M") != accepted_m and nfloors < 2:
+        return "a SIMILAR word that is not part of one clause with its floors"
     g, (wl, wr) = segs[0]
     stripped_c = False
     if g and g[0] in "DC" and wl:
@@ -441,6 +470,18 @@ def _strict(toks: Sequence[tuple]) -> Optional[str]:
     if not _STRICT.fullmatch("".join(g)):
         return "the floor expression is not one level, one list or one range"
     return None
+
+
+_NUM = r"(?:0?\d{1,2}|[IVX]{1,4}\b|\d{1,2}(?:ST|ND|RD|TH)\b|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH)"
+_FLOOR_FAM = re.compile(r"\b(?:FLOORS?|FLRS?|FL)\.?\s*-?\s*" + _NUM + r"|\b" + _NUM + r"\s+(?:FLOORS?|FLRS?|FL)\b")
+_LEVEL_FAM = re.compile(r"\b(?:LEVELS?|LVLS?)\.?\s*-?\s*" + _NUM + r"|\b" + _NUM + r"\s+(?:LEVELS?|LVLS?)\b|\bL-?0?\d{1,2}\b")
+
+
+def _naming_systems(title: Any) -> int:
+    """How many naming systems the title numbers its floors in: FLOOR family (FLOOR n, FL n, FLR n, 2ND FLOOR) and LEVEL family
+    (LEVEL n, LVL n, L n, 2ND LEVEL). On many buildings LEVEL n is FLOOR n-1, so a range, a list or a pair that mixes them cannot be read."""
+    t = re.sub(r"\s+", " ", str(title or "").upper()).strip()
+    return (1 if _FLOOR_FAM.search(t) else 0) + (1 if _LEVEL_FAM.search(t) else 0)
 
 
 def parse(title: Any) -> Dict[str, Any]:
@@ -661,6 +702,9 @@ def parse(title: Any) -> Dict[str, Any]:
             if tk[0] == "word" and tk[1] in PURPOSE_WORDS and any(0 <= j < len(toks) and toks[j][0] == "ord" for j in (idx - 1, idx + 1)):
                 unparsed.append(f"the word {tk[1]} stands beside a number")
                 break
+            if (tk[0] == "word" and tk[1] in AREA_QUALIFIERS and len(tk[1]) == 1 and idx == len(toks) - 1 and idx >= 1
+                    and toks[idx - 1] == ("range", "-")):
+                continue                                           # "1ST FLOOR PLAN - E": a single letter only after a final hyphen
             if tk[0] == "word" and idx not in consumed and tk[1] not in VOCABULARY and tk[1] not in _SIM_WORDS:
                 unparsed.append(f"the word {tk[1]} is not in the vocabulary")
                 break
@@ -670,8 +714,10 @@ def parse(title: Any) -> Dict[str, Any]:
                 break
     if "MECHANICAL ROOF" in other and (floors or levels or roof or bulk):
         unparsed.append("a mechanical roof beside another level")
+    if (floors or levels or roof or bulk) and not unparsed and _naming_systems(title) > 1:
+        unparsed.append("floors and levels named in two systems (FLOOR n and LEVEL n are offset by one on many buildings)")
     if (floors or levels or roof or bulk) and not unparsed:
-        why = _strict(toks)
+        why = _strict(toks, len(floors))
         if why:
             unparsed.append(why)
     if (floors or levels or roof or bulk) and not unparsed and any(t[0] == "word" and t[1] in ("CEILING", "CLG", "CEILINGS") for t in toks):
@@ -698,6 +744,16 @@ def parse(title: Any) -> Dict[str, Any]:
         status, tokens_out = "none", []
     return {"status": status, "tokens": tokens_out, "other_levels": sorted(set(other)), "unparsed": unparsed,
             "partial_tokens": tokens if unparsed else []}
+
+
+def area(title: Any) -> Optional[str]:
+    """The area qualifier of a title (EAST, NORTHWEST ...; two joined with "+") when the plan covers only PART of the floor, else None.
+    A single letter counts only after a hyphen at the very end of the title."""
+    toks = _tokens(title)
+    found = [t[1] for t in toks if t[0] == "word" and t[1] in _AREA_LONG]
+    if toks and len(toks) >= 2 and toks[-1][0] == "word" and toks[-1][1] in AREA_QUALIFIERS and len(toks[-1][1]) == 1 and toks[-2] == ("range", "-"):
+        found.append(toks[-1][1])
+    return "+".join(dict.fromkeys(found)) or None
 
 
 def tokens_of(title: Any) -> List[str]:
@@ -728,6 +784,9 @@ def sheet_role(title: Any) -> str:
       "other"    it names no level and says nothing of a plan"""
     t = re.sub(r"\bFRMG\b", "FRAMING", re.sub(r"\bPLN\b", "PLAN", re.sub(r"\s+", " ", str(title or "").upper()).strip()))
     words = set(re.findall(r"[A-Z]+", t))
+    mod = re.search(r"\bPLANS?\s+(DETAIL|SECTION|ELEVATION|SCHEDULE|NOTE|DIAGRAM)S?\b", t)
+    if mod:
+        return mod.group(1).lower()                    # PLAN used as a modifier of the head noun ("PLAN DETAILS")
     if words & _PLANISH:
         return "plan"
     for role, rx in _ROLE_NOUNS:
