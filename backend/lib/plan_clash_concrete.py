@@ -1441,6 +1441,15 @@ def clamp_box(box: Sequence[float], width: float, height: float) -> List[float]:
     return [max(float(box[0]), 0.0), max(float(box[1]), 0.0), min(float(box[2]), float(width)), min(float(box[3]), float(height))]
 
 
+def crop_key(project_id: str, item_id: str, crop: dict) -> tuple:
+    """The cache key of one rendered crop: the project, the item and a fingerprint of the WHOLE crop (page, box, outlines, marks, tints). A
+    rerun that moves one outline but leaves the item id and the box where they were is a different key, never the old picture."""
+    import hashlib
+    import json
+    h = hashlib.sha1(json.dumps(crop, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    return (str(project_id), str(item_id), h)
+
+
 def render_crop(page, crop: dict, dpi: float):
     """The picture of a crop: the page cut to the box CLAMPED to the page, with the overlay drawn in that same box's coordinates (a
     box that starts off the page would otherwise shift every outline and ring). None when no part of the box lies on the page."""
@@ -1855,18 +1864,21 @@ def _fold_lone_columns(items: List[dict]) -> List[dict]:
     """A column that is only drawn a different size, with no room or door beside it to name its place, is one more column of the
     "more columns drawn bigger" group when there is one: its sizes go in the group's detail. Nothing is dropped."""
     from lib import plan_structure_vs_arch as V
-    pos = next((k for k, i in enumerate(items) if i.get("element") == "column_group" and i.get("kind_text") == "larger"), None)
-    if pos is None:
+    def page_of(i):
+        pic = i.get("picture") or (i.get("pictures") or [{}])[0] or {}
+        return str((pic.get("a_sheet") or {}).get("page_id"))
+    # a column folds only into the "larger" group drawn on ITS OWN architectural page: the group's picture is that page's
+    groups = {page_of(i): k for k, i in reversed(list(enumerate(items))) if i.get("element") == "column_group" and i.get("kind_text") == "larger"}
+    if not groups:
         return items
-    grp = dict(items[pos])
-    grp["members"] = list(grp["members"])
-    grp["detail"] = list(grp.get("detail") or [])
+    copies = {k: dict(items[k], members=list(items[k]["members"]), detail=list(items[k].get("detail") or [])) for k in groups.values()}
     out = []
     for k, i in enumerate(items):
-        if k == pos:
-            out.append(grp)
+        if k in copies:
+            out.append(copies[k])
         elif i.get("element") == "column" and i.get("differences") == ["different_size"] and not i.get("hits") and i.get("rank", 9) >= 6 \
-                and "marked on the picture" in (i.get("place") or "") and i.get("struct_in") and i.get("arch_in"):
+                and "marked on the picture" in (i.get("place") or "") and i.get("struct_in") and i.get("arch_in") and page_of(i) in groups:
+            grp = copies[groups[page_of(i)]]
             grp["members"].append({"struct_in": i["struct_in"], "arch_in": i["arch_in"], "floors": i["floors"][:1], "differences": ["larger"],
                                    "shift_in": i.get("shift_in"), "place": "marked on the picture", "hits": []})
             grp["detail"].append(f"{V._floors_text(i['floors'][:1]).capitalize()}, marked on the picture: structural {V._fmt(i['struct_in'])}, "

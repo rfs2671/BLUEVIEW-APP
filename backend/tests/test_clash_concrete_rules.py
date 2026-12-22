@@ -954,3 +954,39 @@ class CodexSeventhRound(unittest.TestCase):
         self.assertEqual(sorted(l["id"] for l in out), ["a", "b"])
         out = X.merge_inconsistencies([g("FLOOR_3", 100.0, 2, "a"), g("FLOOR_4", 102.0, 2, "b")], C.floors_words)
         self.assertEqual(len(out), 1)
+
+
+class CodexEighthRound(unittest.TestCase):
+    """A picture shows one page's evidence; a crop cache key changes when the geometry does."""
+
+    @staticmethod
+    def _grp(pid):
+        pic = {"a_sheet": {"page_id": pid}, "box": [0, 0, 1, 1]}
+        return {"element": "column_group", "kind_text": "larger", "members": [], "detail": [], "floors": ["FLOOR_1"], "picture": pic, "pictures": [pic]}
+
+    @staticmethod
+    def _col(pid, fl):
+        pic = {"a_sheet": {"page_id": pid}, "box": [0, 0, 1, 1]}
+        return {"element": "column", "differences": ["different_size"], "hits": [], "rank": 6, "place": "marked on the picture",
+                "struct_in": [20, 30], "arch_in": [12, 24], "shift_in": 1.0, "floors": [fl], "picture": pic, "pictures": [pic]}
+
+    def test_a_lone_column_folds_only_into_the_group_of_its_own_page(self):
+        from lib import plan_clash_concrete as X
+        out = X._fold_lone_columns([self._grp("A14"), self._col("A14", "FLOOR_1"), self._col("A15", "FLOOR_2")])
+        self.assertEqual([i["element"] for i in out], ["column_group", "column"])
+        self.assertEqual(out[0]["floors"], ["FLOOR_1"])
+        self.assertEqual(len(out[0]["members"]), 1)
+
+    def test_a_lone_column_folds_into_its_pages_group_when_there_are_two_groups(self):
+        from lib import plan_clash_concrete as X
+        out = X._fold_lone_columns([self._grp("A14"), self._grp("A15"), self._col("A15", "FLOOR_2")])
+        self.assertEqual([len(i["members"]) for i in out], [0, 1])
+
+    def test_the_crop_cache_key_changes_when_the_geometry_changes(self):
+        from lib import plan_clash_concrete as X
+        crop = {"box": [0, 0, 100, 100], "page_id": "A14", "polygons": {"structural_a": [[[1, 1], [5, 1], [5, 5]]]}}
+        same = {"page_id": "A14", "polygons": {"structural_a": [[[1, 1], [5, 1], [5, 5]]]}, "box": [0, 0, 100, 100]}
+        moved = {"box": [0, 0, 100, 100], "page_id": "A14", "polygons": {"structural_a": [[[1, 1], [6, 1], [5, 5]]]}}
+        self.assertEqual(X.crop_key("p", "i", crop), X.crop_key("p", "i", same))
+        self.assertNotEqual(X.crop_key("p", "i", crop), X.crop_key("p", "i", moved))
+        self.assertNotEqual(X.crop_key("p", "i", crop), X.crop_key("p", "j", crop))

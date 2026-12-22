@@ -89413,7 +89413,7 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
     crop = (it or {}).get("crop")
     if not crop:
         raise HTTPException(status_code=404, detail="no drawing to show for this item")
-    ck = (pid, item_id, repr(crop["box"]), crop["page_id"])
+    ck = _X.crop_key(pid, item_id, crop)          # the whole crop, not its box: a rerun can move an outline inside the same box
     if ck in _CLASH_CROPS:
         _CLASH_CROPS.move_to_end(ck)
         return _CLASH_CROPS[ck]

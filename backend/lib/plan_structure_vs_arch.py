@@ -1278,16 +1278,17 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
     arch_cache = arch_cache if arch_cache is not None else {}
     findings: List[dict] = []
     for (pid, sheet), rs in sorted(by_page.items(), key=lambda kv: str(kv[0][1])):
-        if pid not in arch_cache:
+        ck = (pid, member_ppi(rs))        # the read depends on the page AND the scale its members fix: two sheets on one page may differ
+        if ck not in arch_cache:
             pg = open_page(rs[0]["a_sheet"])
             try:
-                arch_cache[pid] = read_arch(pg, member_ppi(rs))
+                arch_cache[ck] = read_arch(pg, ck[1])
             finally:
                 try:
                     pg.close()
                 except Exception:
                     pass
-        arch = arch_cache[pid]
+        arch = arch_cache[ck]
         if arch.get("refused"):
             out["not_checked"].append({"sheet": sheet, "levels": sorted({r["level"] for r in rs}), "why": arch["refused"]})
             continue
@@ -1568,8 +1569,9 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
         if i["element"] == "column" and i["rank"] >= 6:
             k = _primary(i["differences"])
             if k in ("larger", "shifted"):
-                rest[k].append(i)
-    for k, grp in rest.items():
+                # a group is drawn on ONE page: columns of different architectural pages never share a group (and so never a picture)
+                rest[(k, str((i["pictures"][0]["a_sheet"] or {}).get("page_id")))].append(i)
+    for (k, _pid), grp in rest.items():
         if len(grp) >= 2:
             items = [i for i in items if i not in grp]
             gk = make_group(grp, "", k)

@@ -648,3 +648,40 @@ def test_a_steel_stud_wall_is_never_compared_to_the_architects_concrete_when_the
     assert [i for i in out["items"] if i["element"] == "shear_wall_core"] == []
     assert out["members"] == [m for m in out["members"] if m["element"] == "column"]
     assert any("not cast-in-place concrete" in n.get("why", "") and n.get("count") == 1 for n in out["not_checked"])
+
+
+def _bigger_on_two_sheets():
+    """Two columns drawn bigger on A-101 (1st floor, page A14) and two on A-102 (2nd floor, page A15), all in different places."""
+    spots = [(400, 600), (500, 700)]
+    r1 = [col_row("FLOOR_1", x, y, 20, 30) for x, y in spots] + [col_row("FLOOR_1", 900 + 60 * i, 900, 12, 24) for i in range(3)]
+    r2 = [col_row("FLOOR_2", x + 300, y, 20, 30, sheet="A-102") for x, y in spots] + \
+         [col_row("FLOOR_2", 900 + 60 * i, 900, 12, 24, sheet="A-102") for i in range(3)]
+    for r in r2:
+        r["a_sheet"] = dict(r["a_sheet"], page_id="A15", page_number=15)
+    d, w = legend()
+    pg = Page(d + [body(x, y, 12, 24) for x, y in spots] + [body(x + 300, y, 12, 24) for x, y in spots] +
+              [body(900 + 60 * i, 900, 12, 24) for i in range(3)], w)
+    summary = {"pairs": [{"level": lv, "registration": {"rms_in": 0.4, "max_in": 1.0}} for lv in ("FLOOR_1", "FLOOR_2")]}
+    return {"rows": r1 + r2, "summary": summary}, pg
+
+
+def test_a_column_group_never_spans_two_architectural_pages():
+    rows, pg = _bigger_on_two_sheets()
+    out = V.check(rows, lambda ref: pg)
+    groups = [i for i in out["items"] if i["element"] == "column_group"]
+    assert len(groups) == 2
+    for g in groups:
+        assert {m["picture"]["a_sheet"]["page_id"] for m in g["members"]} == {g["picture"]["a_sheet"]["page_id"]}
+    assert sorted(g["picture"]["a_sheet"]["page_id"] for g in groups) == ["A14", "A15"]
+    assert sorted(tuple(g["floors"]) for g in groups) == [("FLOOR_1",), ("FLOOR_2",)]
+
+
+def test_two_sheets_on_one_page_at_different_scales_are_read_at_their_own_scale(monkeypatch):
+    rows = four() + [col_row("FLOOR_2", 400 + 60 * i, 600, 12, 24, sheet="A-102") for i in range(4)]
+    scale = {"A-101": 1.0, "A-102": 2.0}
+    monkeypatch.setattr(V, "member_ppi", lambda rs: scale[rs[0]["a_sheet"]["sheet_number"]])
+    seen = []
+    monkeypatch.setattr(V, "read_arch", lambda pg, ppi: seen.append(ppi) or {"refused": "test"})
+    d, w = legend()
+    V.check({"rows": rows, "summary": {"pairs": []}}, lambda ref: Page(d, w))
+    assert sorted(seen) == [1.0, 2.0]
