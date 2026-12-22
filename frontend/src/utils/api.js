@@ -2212,6 +2212,24 @@ export const planToolsAPI = {
       `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/answer`, body);
     return response.data;
   },
+  // IS THIS A COLUMN? (backend lib/plan_column_questions.py): one question per place the structural reader could not
+  // measure an outline. { state, questions: [{ kind: 'column_confirm', geometry_hash, buttons }], summary: { answered, questions } }
+  columnQuestions: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/column-questions`);
+    return response.data;
+  },
+  // the structural sheet round the outline beside the architect's sheet at the same place
+  columnCrop: async (projectId, id) => {
+    const response = await apiClient.get(
+      `/api/projects/${projectId}/column-questions/${encodeURIComponent(id)}/crop`, { timeout: 60000 });
+    return response.data;
+  },
+  // answer: 'yes' | 'no' | 'not_sure'; geometryHash: the hash of the outlines the picture showed (a stale one is a 409)
+  columnAnswer: async (projectId, id, answer, geometryHash) => {
+    const response = await apiClient.post(
+      `/api/projects/${projectId}/column-questions/${encodeURIComponent(id)}/answer`, { answer, geometry_hash: geometryHash });
+    return response.data;
+  },
   // WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (backend lib/plan_disagree.py).
   // { state: not_read | unread | found | none | nothing_to_compare, count, compared, findings: [{ key, kind, sentence, places }] }
   drawingDisagreements: async (projectId) => {

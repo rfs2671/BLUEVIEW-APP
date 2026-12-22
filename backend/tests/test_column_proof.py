@@ -146,10 +146,14 @@ class BoardOnAnyFaceOfAColumnIsItsWrap(unittest.TestCase):
         self.assertEqual(len(cs), 1, [(c["rect"], c["size_in"]) for c in r["columns"]])
         c = cs[0]
         per = 2 * (a + L)
-        want_wrap = sum(L if f.startswith("side") else a for f in faces)
+        board = t >= ink.BOARD_MIN_IN
+        want_wrap = sum(L if f.startswith("side") else a for f in faces) if board else 0.0
         self.assertAlmostEqual(c["perimeter_in"], per, delta=0.3)
         self.assertAlmostEqual(c["exposed_in"], per, delta=0.3)
         self.assertAlmostEqual(c["wrapped_in"], want_wrap, delta=0.3 * max(1, len(faces)))
+        # a strip thinner than any board (a window or railing frame's edge) is neither wrap nor wall: it is counted on the
+        # column as a short piece on a face not read as board
+        self.assertEqual(c.get("face_strips", 0), 0 if board else len(faces))
         self.assertEqual(c.get("stands"), ink.STANDS_FREE)
         near = [w for w in r["walls"] if Polygon_near(w, cx, cy, (L / 2 + 4) * PPI)]
         self.assertEqual(near, [], [(w["kind"], w["thick_in"], round(w["lf"] * 12, 1)) for w in near])
@@ -159,12 +163,12 @@ class BoardOnAnyFaceOfAColumnIsItsWrap(unittest.TestCase):
                                            ("side n0", "side n1", "end u0"), FACES]
         n = 0
         for size in ((12.0, 24.0), (12.0, 12.0), (16.0, 16.0)):
-            for t in (0.75, 1.0, 1.5, 2.5):
+            for t in (0.25, 0.4, 0.5, 0.625, 0.75, 1.0, 1.5, 2.5):
                 for faces in subsets:
                     with self.subTest(size=size, t=t, faces=faces):
                         self.check(size, t, faces, 0.0)
                         n += 1
-        self.assertEqual(n, 3 * 4 * 9)
+        self.assertEqual(n, 3 * 8 * 9)
 
     def test_board_all_round_at_every_angle(self):
         for size in ((12.0, 24.0), (16.0, 16.0)):
@@ -274,7 +278,7 @@ def s_col(cx, cy, size=(12.0, 24.0), max_in=1.0, usable=True, drawn_as="at_level
     return {"record_type": "structure", "element": element, "placement": "placed", "polygon_a": quad_at(cx, cy, size, deg),
             "a_sheet": {k: page[k] for k in ("page_id", "file_id", "file_name", "page_number", "sheet_number")},
             "s_sheet": {"sheet_number": sheet, "page_number": 5}, "label": f"{sheet} {element}", "level": "FLOOR_2",
-            "attrs": {"material": "concrete", "drawn_as": drawn_as}, "track": "filed",
+            "attrs": {"material": "concrete", "drawn_as": drawn_as, "size_in": "%gx%g" % tuple(size)}, "track": "filed",
             **({"registration": reg} if reg is not None else {})}
 
 
@@ -367,6 +371,116 @@ def faces(r, status=None):
 #: the match tolerance of a column: the larger of the residual plus half the structural pen, and a quarter of its short side
 def match_tol_pt(short_in, max_in=1.0):
     return max(max_in * 1.5 + 1.02 / 2.0, 0.25 * short_in * PPI)
+
+
+P3 = {**PAGE, "page_id": "pg3", "page_number": 3, "sheet_number": "A-103", "sheet_title": "THIRD FLOOR PLAN"}
+
+
+def track_of(*pairs):
+    """The structure pass's track row with these pairs: (page, skipped, dx, dy, s sheet)."""
+    return {"record_type": "structure_track", "track": "filed",
+            "pairs": [{"s": sh, "a": page["sheet_number"], "level": "FLOOR_2",
+                       "a_sheet": {k: page[k] for k in ("page_id", "file_id", "file_name", "page_number", "sheet_number")},
+                       "s_sheet": {"sheet_number": sh, "page_id": "s" + page["page_id"], "file_id": "fS",
+                                   "page_number": 5}, "skipped": sk,
+                       "registration": {"dx": dx, "dy": dy, "usable": True}} for page, sk, dx, dy, sh in pairs]}
+
+
+def skip(x, y, size=(14.0, 14.0), why="not rectilinear in any one rotation", dx=0.0, dy=0.0):
+    """A skipped outline as #1137 stores it, at (x, y) on the ARCHITECT's sheet (its `at` and `box` in the S frame)."""
+    w, h = (size[0] * PPI, size[1] * PPI) if size else (8.0, 8.0)
+    sx, sy = x + dx, y + dy
+    return {"what": "concrete outline", "why": why, "at": [sx, sy], "box": [sx - w / 2, sy - h / 2, sx + w / 2, sy + h / 2],
+            "size_in": list(size) if size else None}
+
+
+def answer(u, value, h=None):
+    return {u["id"]: {"question_id": u["id"], "answer": value, "geometry_hash": h or u["geometry_hash"],
+                      "answered_by_name": "A Person", "answered_by_role": "pm"}}
+
+
+class IsThisAColumn(unittest.TestCase):
+    """Rulings 2026-12-22: an outline the structural reader skipped is left out when it is bigger than any column could be;
+    every other one is ONE picture question per place ("Is this a column?"), the same place across floors asked once.
+    Yes counts it with its size not measured; no leaves it out; the floor stays refused until every one is answered."""
+
+    rows = [col_row(1000, 500), col_row(1300, 500, cid=1), col_row(1000, 500, cid=2, page=P3),
+            col_row(1300, 500, cid=3, page=P3)]
+    S = [s_col(1000, 500), s_col(1300, 500), s_col(1000, 500, page=P3), s_col(1300, 500, page=P3)]
+
+    def test_an_outline_bigger_than_any_column_could_be_is_left_out(self):
+        # the largest column the S plan proves is 24 in: the limit is min(60, 2 x 24) = 48 in, either side
+        for size, out in (((70.0, 20.0), True), ((50.0, 20.0), True), ((47.0, 47.0), False), ((14.0, 14.0), False),
+                          (None, False)):
+            with self.subTest(size=size):
+                tr = track_of((PAGE, [skip(700, 800, size)], 0.0, 0.0, "S-201"))
+                r = build(wall_rows=self.rows[:2], structure_rows=self.S[:2] + [tr])
+                self.assertEqual(bool(count_lines(r)), out, [l.reason for l in refused_counts(r)])
+        # with no column proven on the sheet the limit is 60 in
+        self.assertTrue(plan_column_proof.too_big_for_a_column([61.0, 10.0], None))
+        self.assertFalse(plan_column_proof.too_big_for_a_column([59.0, 59.0], None))
+        self.assertFalse(plan_column_proof.too_big_for_a_column(None, 24.0))
+
+    def test_the_same_place_on_several_floors_is_one_question_and_its_answer_settles_every_floor(self):
+        from lib import plan_column_questions as CQ
+        tr = track_of((PAGE, [skip(700, 800, dx=30.0, dy=-20.0)], 30.0, -20.0, "S-201"),
+                      (P3, [skip(702, 798, dx=12.0, dy=5.0)], 12.0, 5.0, "S-202"))
+        sr = self.S + [tr]
+        qs = CQ.questions(self.rows, sr, {})
+        self.assertEqual(len(qs), 1)
+        u = qs[0]
+        self.assertEqual(len(u["members"]), 2)
+        self.assertEqual([e["sheet"] for e in u["members"]], ["S-201", "S-202"])
+        r = build(wall_rows=self.rows, structure_rows=sr)
+        self.assertEqual(count_lines(r), [])
+        self.assertEqual(len(refused_counts(r)), 2)
+        self.assertTrue(all('1 question to answer ("Is this a column?")' in l.reason for l in refused_counts(r)))
+        pq = CQ.person_question(u, {}, 1, 1)
+        self.assertEqual((pq["kind"], pq["question"], pq["answer"]), ("column_confirm", "Is this a column?", None))
+        self.assertIn("2 floors", pq["help"])
+        # YES: it counts on both floors, its size not measured: around, formwork and faces refused with the reason
+        r = build(wall_rows=self.rows, structure_rows=sr, column_answers=answer(u, CQ.YES))
+        got = sorted((l.sheet, l.item, l.qty) for l in count_lines(r))
+        self.assertEqual(got, [("A-102", 'Columns 12" x 24" concrete', 2.0), ("A-102", "Columns, size not measured", 1.0),
+                               ("A-103", 'Columns 12" x 24" concrete', 2.0), ("A-103", "Columns, size not measured", 1.0)])
+        nm = [l for l in r.refused if l.item == "Columns, size not measured"]
+        self.assertEqual(sorted({l.basis for l in nm}), ["Around (LF, formwork length)", "Faces left exposed (LF)",
+                                                          "Formwork SF (around x height)"])
+        self.assertTrue(all(CQ.SIZE_NOT_MEASURED in l.reason for l in nm))
+        tot = [t for t in r.totals if t.item == "Columns, size not measured" and t.basis == "Count"]
+        self.assertEqual(tot[0].qty, 2.0)
+        # NO: left out, the floors count their structural columns
+        r = build(wall_rows=self.rows, structure_rows=sr, column_answers=answer(u, CQ.NO))
+        self.assertEqual(sorted((l.sheet, l.qty) for l in count_lines(r)), [("A-102", 2.0), ("A-103", 2.0)])
+        # NOT SURE, or an answer given about another picture (the outlines were read again): still refused, asked again
+        for a in (answer(u, CQ.NOT_SURE), answer(u, CQ.YES, h="0" * 16)):
+            r = build(wall_rows=self.rows, structure_rows=sr, column_answers=a)
+            self.assertEqual(count_lines(r), [])
+        self.assertEqual(CQ.state(u, answer(u, CQ.YES, h="0" * 16)), (None, True))
+
+    def test_different_places_or_looks_are_different_questions_and_one_page_never_groups_with_itself(self):
+        from lib import plan_column_questions as CQ
+        for p3, n in ((skip(760, 800), 2), (skip(700, 800, size=(30.0, 30.0)), 2),
+                      (skip(700, 800, why="could not be split into rectangles"), 2), (skip(703, 801), 1)):
+            with self.subTest(p3=p3["at"], size=p3["size_in"], why=p3["why"]):
+                tr = track_of((PAGE, [skip(700, 800)], 0.0, 0.0, "S-201"), (P3, [p3], 0.0, 0.0, "S-202"))
+                self.assertEqual(len(CQ.questions(self.rows, self.S + [tr], {})), n)
+        tr = track_of((PAGE, [skip(700, 800), skip(703, 801)], 0.0, 0.0, "S-201"))
+        self.assertEqual(len(CQ.questions(self.rows[:2], self.S[:2] + [tr], {})), 2)
+
+    def test_a_body_at_an_outline_a_person_said_is_a_column_is_that_column(self):
+        from lib import plan_column_questions as CQ
+        rows = self.rows[:2] + [col_row(700, 800, cid=7, stands=ink.STANDS_OUT)]
+        tr = track_of((PAGE, [skip(700, 800)], 0.0, 0.0, "S-201"))
+        u = CQ.questions(rows, self.S[:2] + [tr], {})[0]
+        r = build(wall_rows=rows, structure_rows=self.S[:2] + [tr])
+        self.assertEqual(len(contradictions(r)), 1)                   # unanswered: the engineer's line
+        r = build(wall_rows=rows, structure_rows=self.S[:2] + [tr], column_answers=answer(u, CQ.YES))
+        self.assertEqual((contradictions(r), pieces(r)), ([], []))
+        self.assertIn(("Columns, size not measured", 1.0), [(l.item, l.qty) for l in count_lines(r)])
+        r = build(wall_rows=rows, structure_rows=self.S[:2] + [tr], column_answers=answer(u, CQ.NO))
+        self.assertEqual(contradictions(r), [])
+        self.assertEqual(len(pieces(r)), 1)                            # no: a concrete piece, check on site
 
 
 class TheStructuralPlanDecides(unittest.TestCase):
@@ -616,6 +730,19 @@ class TheStructuralPlanDecides(unittest.TestCase):
                     {"what": "concrete outline", "why": "not rectilinear in any one rotation", "at": [3000.0, 300.0]}]
         r = build(wall_rows=[col_row(1000, 500)], structure_rows=[s_col(1000, 500), track(not_cols)])
         self.assertEqual([l.qty for l in count_lines(r)], [1.0])
+
+    def test_short_pieces_on_column_faces_not_read_as_board_are_said_on_the_faces_line(self):
+        rows = [col_row(1000, 500, exposed=72.0), col_row(1300, 500, cid=1, exposed=72.0)]
+        rows[0]["payload"]["face_strips"] = 2
+        rows[1]["payload"]["face_strips"] = 1
+        r = build(wall_rows=rows, structure_rows=[s_col(1000, 500), s_col(1300, 500)])
+        f = faces(r, TT.VERIFIED)
+        self.assertEqual(len(f), 1)
+        self.assertIn("3 short pieces on faces not read as board", f[0].note)
+        self.assertEqual(plan_column_proof.BOARD_MIN_WORDS, '%g"' % ink.BOARD_MIN_IN if ink.BOARD_MIN_IN != 0.5 else '1/2"')
+        rows[0]["payload"]["face_strips"] = rows[1]["payload"]["face_strips"] = 0
+        r = build(wall_rows=rows, structure_rows=[s_col(1000, 500), s_col(1300, 500)])
+        self.assertNotIn("not read as board", faces(r, TT.VERIFIED)[0].note)
 
     def test_with_no_stored_list_of_what_the_structural_reader_skipped_the_floor_is_refused(self):
         rows = [col_row(1000, 500), col_row(1300, 500, cid=1)]

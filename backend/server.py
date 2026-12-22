@@ -88997,6 +88997,120 @@ async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
             "unit": "apartments"} if t["apartments"] else None
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# IS THIS A COLUMN? (lib.plan_column_questions; ruling 2026-12-22)
+# One picture yes / no / not-sure question per place where the structural reader skipped an outline it could not
+# measure that could be a column: the structural crop beside the architect's. The same place across floors is one
+# question. READ-ONLY on the plans; an answer is the only write (plan_column_answers: who, role, when, and the hash
+# of the outlines the picture showed). Admin and PM/SM only (plan tools).
+# ══════════════════════════════════════════════════════════════════════════
+
+class ColumnAnswer(BaseModel):
+    answer: Literal["yes", "no", "not_sure"]
+    geometry_hash: str          # the hash of the outlines the picture showed: a stale one is refused (409)
+
+
+_COLUMN_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+async def _column_answers(pid: str) -> Dict[str, dict]:
+    from lib import plan_column_questions as cq
+    return {str(a.get("question_id")): a for a in await db[cq.COLLECTION].find({"project_id": str(pid)}).to_list(5000)}
+
+
+async def _column_inputs(pid: str) -> dict:
+    """The stored wall and structure rows, the people's answers and the questions built from them. Read only."""
+    from lib import plan_column_questions as cq
+    from lib.plan_walls import COLLECTION as _WALLS
+    from lib.plan_structural import COLLECTION as _STRUCT
+    pid = str(pid)
+    walls = await _takeoff_pass_rows(pid, _WALLS)
+    struct = await _takeoff_pass_rows(pid, _STRUCT)
+    answers = await _column_answers(pid)
+    units = await asyncio.to_thread(cq.questions, walls, struct, answers, pid)
+    return {"answers": answers, "units": units}
+
+
+@api_router.get("/projects/{project_id}/column-questions",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def list_column_questions(project_id: str, current_user=Depends(get_project_admin_user)):
+    """"Is this a column?" - one question per place the structural reader could not measure, with who answered what.
+    Admin and PM/SM only. Read only."""
+    from lib import plan_column_questions as cq
+    inp = await _column_inputs(str(project_id))
+    us = inp["units"]
+    out = [cq.person_question(u, inp["answers"], i, len(us)) for i, u in enumerate(us, 1)]
+    return {"state": "ready" if out else "none", "questions": out,
+            "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] in (cq.YES, cq.NO))}}
+
+
+@api_router.get("/projects/{project_id}/column-questions/{question_id}/crop",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def column_question_crop(project_id: str, question_id: str, current_user=Depends(get_project_admin_user)):
+    """The picture of one question: the structural sheet round the outline beside the architect's sheet at the same
+    place, the outline boxed in red on both. Base64 in JSON like the other question crops."""
+    from lib import plan_column_questions as cq
+    pid = str(project_id)
+    inp = await _column_inputs(pid)
+    u = next((x for x in inp["units"] if x["id"] == question_id), None)
+    if u is None:
+        raise HTTPException(status_code=404, detail="no such question on this project")
+    ck = (pid, question_id, u["geometry_hash"])
+    if ck in _COLUMN_CROPS:
+        _COLUMN_CROPS.move_to_end(ck)
+        return _COLUMN_CROPS[ck]
+    e = u["members"][0]
+    sp, ap = e.get("s_page") or {}, e.get("a_sheet") or {}
+    if not sp.get("file_id") or not sp.get("page_number") or not ap.get("file_id") or not ap.get("page_number"):
+        raise HTTPException(status_code=503, detail="the stored rows do not say which drawing pages to show")
+    _items, _page_of, files = await _spot_current_items(pid)
+    try:
+        s_path = await _spot_pdf(files, sp["file_id"], sp.get("file_hash"))
+        a_path = await _spot_pdf(files, ap["file_id"], ap.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    from lib.plan_page import open_page as _open_page
+
+    def _render():
+        s_pg = _open_page(s_path, int(sp["page_number"]))
+        a_pg = _open_page(a_path, int(ap["page_number"]))
+        try:
+            return cq.render_crop(s_pg, a_pg, u)
+        finally:
+            s_pg.close()
+            a_pg.close()
+    png, w, h = await asyncio.to_thread(_render)
+    out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
+           "geometry_hash": u["geometry_hash"]}
+    _lru_put(_COLUMN_CROPS, ck, out, 64)
+    return out
+
+
+@api_router.post("/projects/{project_id}/column-questions/{question_id}/answer",
+                 dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def answer_column_question(project_id: str, question_id: str, body: ColumnAnswer,
+                                 current_user=Depends(get_project_admin_user)):
+    """Record yes / no / not sure with who gave it, their role and the time, bound to the hash of the outlines the
+    picture showed. 409 when that is no longer the place's outlines (the drawings were read again) or the question is
+    gone. Admin and PM/SM only, never the platform operator. Audit-logged."""
+    from lib import plan_column_questions as cq
+    if is_platform_operator(current_user):
+        raise HTTPException(status_code=403, detail="the platform operator does not answer a project's drawing questions")
+    pid = str(project_id)
+    inp = await _column_inputs(pid)
+    u = next((x for x in inp["units"] if x["id"] == question_id), None)
+    if u is None or u["geometry_hash"] != body.geometry_hash:
+        raise HTTPException(status_code=409, detail="that question is no longer open, or its outlines changed since the picture was made")
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    doc = cq.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
+                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+    await db[cq.COLLECTION].update_one({"project_id": pid, "question_id": question_id}, {"$set": doc}, upsert=True)
+    await audit_log("plan_column_confirmed", who, cq.COLLECTION, question_id,
+                    {"project_id": pid, "answer": body.answer, "geometry_hash": u["geometry_hash"], "places": doc["places"]})
+    return {"id": question_id, "answer": body.answer, "provenance": cq.provenance(doc)}
+
+
 async def _takeoff_settings_inputs(project_id: str) -> dict:
     """READ ONLY. What the takeoff's square-foot lines need besides the pass
     rows: the project's confirmed plan settings (lib.plan_project_settings),
@@ -89051,7 +89165,8 @@ async def _takeoff_for(project_id: str, queue: bool = True):
                                       stack_rows=stack_rows, structure_rows=structure_rows,
                                       plan_settings=settings_in["plan_settings"],
                                       level_table_in=settings_in["level_table_in"],
-                                      schedules=settings_in["schedules"], deck_height=deck_in)
+                                      schedules=settings_in["schedules"], deck_height=deck_in,
+                                      column_answers=await _column_answers(pid), project_id=pid)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)

@@ -110,6 +110,17 @@ ok(/No: these walls are not counted/.test(M.WALL_ANSWER_NOTES.no) && /not confir
 ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id\)/.test(scr),
   'the screen answers a wall question against the geometry its picture showed, through its own endpoint');
 
+// ── "Is this a column?" (backend lib/plan_column_questions.py): a yes / no question with its own endpoints ──
+const CQ = (id, answer) => ({ kind: 'column_confirm', id, group_id: 'columns', spot_id: id, answer, geometry_hash: 'h' });
+ok(M.isColumnQuestion(CQ('c1')) && !M.isColumnQuestion({ kind: 'wall_confirm' }), 'a column question is told by its kind');
+const mc = M.mergeColumns({ state: 'none', questions: [] }, { questions: [CQ('c1'), CQ('c2', 'yes')] });
+ok(mc.state === 'ready' && mc.questions.length === 2, 'column questions make a list to answer');
+ok(M.mergeColumns({ state: 'none' }, null).state === 'none' && M.mergeColumns({ state: 'none' }, { questions: [] }).state === 'none', 'no column list changes nothing');
+ok(/size is left to be measured/.test(M.COLUMN_ANSWER_NOTES.yes) && /left out/.test(M.COLUMN_ANSWER_NOTES.no), 'Yes and No say what they do to the count');
+ok(/columnAnswer\(projectId, q\.id, value, q\.geometry_hash\)/.test(scr) && /columnCrop\(projectId, q\.id\)/.test(scr)
+  && /columnQuestions\(projectId\)/.test(scr) && /column-questions/.test(read('src/utils/api.js')),
+  'the screen loads, shows and answers a column question against the outline its picture showed, through its own endpoints');
+
 // a wall question: the picture is on the first screen (a new question scrolls to the top; on a laptop the picture
 // sits beside the question; on a phone it is held to half the screen height so the question's first line shows).
 ok(/scrollRef\.current\.scrollTo\(\{ y: 0/.test(screen) && /\[q && q\.id\]/.test(screen), 'a new question starts at the top of the page');

@@ -1071,7 +1071,8 @@ COLUMN_CONTRADICTION = "Engineer to confirm"
 
 
 def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_height: Optional[dict] = None,
-                 structure_rows: Sequence[dict] = ()) -> Result:
+                 structure_rows: Sequence[dict] = (), column_answers: Optional[Dict[str, dict]] = None,
+                 project_id: Any = "") -> Result:
     """THE COLUMN LINES, one group per (set, sheet, floor, size). A wall's length stops at a column's faces; the column is
     its own line:
       Concrete   count; around (the perimeter: formwork length); formwork SF = around x height
@@ -1086,9 +1087,10 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
     check on site". The height is the floor's deck height a person picked (lib.plan_deck_height); with no pick the SF lines
     are refused and say why."""
     from lib import plan_column_proof as _cp
+    from lib import plan_column_questions as _cq
     lines: List[TLine] = []
     refused: List[TLine] = []
-    proof = _cp.decide(wall_rows, structure_rows)
+    proof = _cp.decide(wall_rows, structure_rows, column_answers, project_id=project_id)
     meth = ("the structural plan's columns registered to the architect's floor plan, inside the drawing, each at the "
             "structural plan's size + verified viewport scale; corroborated by the architect's painted concrete bodies")
     # what every column total of a track lacks (review of #1134: a refused floor, or a structural column outside the
@@ -1159,6 +1161,30 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
                                  basis=COLUMN_CONTRADICTION, qty=None, unit="ea", method=meth,
                                  evidence="a concrete body read from the architect's paint, at an outline the structural "
                                           "reader skipped", status=REFUSED, reason=a["sentence"], **loc))
+        # outlines the structural reader could not measure that a person said ARE columns: counted, size not measured
+        pc = fl.get("person_cols") or []
+        if pc:
+            k_pc = len(pc)
+            at = "; ".join(f"({e['at'][0]:.0f}, {e['at'][1]:.0f})" for e in pc[:6]) + ("; ..." if k_pc > 6 else "")
+            said_pc = (f"{k_pc} column{'s' if k_pc != 1 else ''} at {at} on the sheet: an outline the structural reader could "
+                       f"not measure, that a person said is a column ({_cq.SIZE_NOT_MEASURED})")
+            common_pc = dict(item="Columns, size not measured", method=meth + "; a person answered \"Is this a column?\"",
+                             **loc)
+            if fl["reason"]:
+                refused.append(TLine(trade=CONCRETE, detail=said_pc, basis="Count", qty=None, unit="ea", evidence=said_pc,
+                                     status=REFUSED, reason=fl["sentence"], **common_pc))
+            else:
+                of_cols[(label, common_pc["item"])][1] += k_pc * mult
+                lines.append(TLine(trade=CONCRETE, detail=said_pc, basis="Count", qty=float(k_pc), unit="ea",
+                                   evidence=said_pc, status=VERIFIED, note="a person confirmed; size not measured",
+                                   **common_pc))
+                why_pc = (f"{_cq.SIZE_NOT_MEASURED}: the structural reader could not measure the outline - measure it on "
+                          f"the structural drawing")
+                for trade, basis, unit in ((CONCRETE, "Around (LF, formwork length)", "LF"),
+                                           (CONCRETE, "Formwork SF (around x height)", "SF"),
+                                           (SHEETROCK, "Faces left exposed (LF)", "LF")):
+                    refused.append(TLine(trade=trade, detail=said_pc, basis=basis, qty=None, unit=unit, evidence=said_pc,
+                                         status=REFUSED, reason=why_pc, **common_pc))
         groups: Dict[str, Dict[str, Any]] = {}
         for s in fl["columns"]:
             g = groups.setdefault(_cp.size_words(s["size_in"]), {"cols": [], "a": s["size_in"]})
@@ -1207,6 +1233,10 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
                                evidence=ev, status=VERIFIED, **common))
             if N:
                 note = (f"board shown on {_r2(wrap_ft):g} ft of these faces" if wrap_ft > 0 else WRAP_NOT_SHOWN)
+                k_strip = sum(int((s["match"].get("payload") or {}).get("face_strips") or 0) for s in matched)
+                if k_strip:
+                    note += (f"; {k_strip} short piece{'s' if k_strip != 1 else ''} on faces not read as board "
+                             f"(thinner than {_cp.BOARD_MIN_WORDS}: a frame's edge or a shim, neither wrap nor wall)")
                 lines.append(TLine(trade=SHEETROCK, detail=said, basis="Faces left exposed (LF)", qty=_r2(exp_ft), unit="LF",
                                    evidence=ev, status=VERIFIED, note=(f"for {N} of {M} columns; " + note) if N < M else note,
                                    **common))
@@ -1258,13 +1288,14 @@ def build(*, wall_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
           stack_rows: Sequence[dict] = (), structure_rows: Sequence[dict] = (),
           sources: Optional[Dict[str, dict]] = None, height: Optional[dict] = None,
           level_table_in: Sequence[float] = (), schedules: Sequence[dict] = (),
-          deck_height: Optional[dict] = None) -> Result:
+          deck_height: Optional[dict] = None, column_answers: Optional[Dict[str, dict]] = None,
+          project_id: Any = "") -> Result:
     sources = dict(sources or {})
     parts = []
     if wall_rows:
         parts.append(wall_lines(wall_rows, opening_rows, sources, height, level_table_in,
                                 opening_sizes(schedules), deck_height))
-        parts.append(column_lines(wall_rows, sources, deck_height, structure_rows))
+        parts.append(column_lines(wall_rows, sources, deck_height, structure_rows, column_answers, project_id))
     if stack_rows:
         parts.append(stack_lines(stack_rows, sources))
     if structure_rows:

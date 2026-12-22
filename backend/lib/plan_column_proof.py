@@ -119,6 +119,7 @@ def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, D
     (dashed: it stops under this slab) is not this floor's."""
     pages: Dict[tuple, Dict[str, Any]] = {}
     alias: Dict[tuple, tuple] = {}
+    largest: Dict[str, float] = {}          # the longest side of any column the structural plan proves, per sheet
     for r in structure_rows or []:
         if r.get("record_type") not in (None, "structure"):
             continue
@@ -145,6 +146,9 @@ def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, D
         if r.get("element") != "column" or r.get("placement") != "placed" or not r.get("polygon_a") \
                 or (r.get("attrs") or {}).get("drawn_as", "at_level") != "at_level":
             continue
+        lg = _long_side_in((r.get("attrs") or {}).get("size_in"))
+        if s and lg:
+            largest[str(s)] = max(largest.get(str(s), 0.0), lg)
         poly = [[float(x), float(y)] for x, y in r["polygon_a"]]
         sig = repr([[round(x, 1), round(y, 1)] for x, y in poly])
         if sig in pg["seen"]:
@@ -173,6 +177,9 @@ def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, D
             for e in p["skipped"]:
                 if not could_be_a_column(e):
                     continue
+                if too_big_for_a_column(e.get("size_in"), largest.get(str(sh))):
+                    pg.setdefault("skipped_too_big", []).append({**e, "sheet": sh})
+                    continue
                 at = e.get("at")
                 if not at or rg.get("dx") is None or rg.get("dy") is None:
                     pg.setdefault("skipped_unplaced", []).append({**e, "sheet": sh})
@@ -180,8 +187,12 @@ def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, D
                 xy = (float(at[0]) - float(rg["dx"]), float(at[1]) - float(rg["dy"]))
                 if any(math.dist(xy, o["at"]) < 0.5 and o["why"] == (e.get("why") or "") for o in pg.get("skipped") or []):
                     continue                     # one outline the reader listed twice (S-203 on Baily)
-                pg.setdefault("skipped", []).append({"what": e.get("what"), "why": e.get("why") or "", "sheet": sh,
-                                                     "at": xy})
+                pg.setdefault("skipped", []).append({
+                    "what": e.get("what"), "why": e.get("why") or "", "sheet": sh, "at": xy, "track": r.get("track"),
+                    "box": [float(v) for v in e["box"]] if e.get("box") and len(e["box"]) == 4 else None,
+                    "size_in": list(e["size_in"]) if e.get("size_in") else None,
+                    "dx": float(rg["dx"]), "dy": float(rg["dy"]),
+                    "s_page": dict(p.get("s_sheet") or {}), "a_sheet": dict(p.get("a_sheet") or {})})
     for pg in pages.values():
         pg.pop("seen", None)
         pg["sheets"] = sorted(pg["sheets"])
@@ -197,7 +208,36 @@ _SKIP_NOT_COLUMN_WHAT = ("concrete outline part", "hatched dashed box", "open da
                          "dashed rectangles", "opening")
 
 
+BOARD_MIN_WORDS = '1/2"'   # lib.plan_walls_ink.BOARD_MIN_IN, in words
 SKIPS_NOT_STORED = "the structural reader's skipped outlines are not stored yet"
+
+
+#: NO COLUMN IS BIGGER THAN THIS (ruling 2026-12-22): a skipped outline with either side over COLUMN_SIDE_MAX_IN, or over
+#: LARGEST_COLUMN_TIMES x the longest side of any column the structural plan proves on that sheet (whichever is smaller), is
+#: not a column (a revision cloud round an opening, a slab edge). An outline with no measured size stays in.
+COLUMN_SIDE_MAX_IN = 60.0
+LARGEST_COLUMN_TIMES = 2.0
+
+
+def _long_side_in(v: Any) -> Optional[float]:
+    """The longer side of a stored column size: "12x24" (plan_structural_concrete attrs) or [w, h]."""
+    try:
+        if isinstance(v, str):
+            a, b = v.lower().split("x")
+            return max(float(a), float(b))
+        if v and len(v) == 2:
+            return max(float(v[0]), float(v[1]))
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def too_big_for_a_column(size_in: Any, largest_in: Optional[float]) -> bool:
+    lg = _long_side_in(size_in)
+    if lg is None:
+        return False
+    limit = COLUMN_SIDE_MAX_IN if not largest_in else min(COLUMN_SIDE_MAX_IN, LARGEST_COLUMN_TIMES * largest_in)
+    return lg > limit
 
 
 def could_be_a_column(e: Dict[str, Any]) -> bool:
@@ -261,7 +301,8 @@ def _drawn_differently(s: Dict[str, Any], body: Optional[Dict[str, Any]], ppi: f
     return here + out + ". " + ENGINEER
 
 
-def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[str, Any]] = (),
+           answers: Optional[Dict[str, Dict[str, Any]]] = None, project_id: Any = "") -> Dict[str, Any]:
     """-> {"columns": {id(row): {"role": "matched" | "drawn differently" | "architect only" | "piece", "why"}},
            "pages": {page name: floor}}.
 
@@ -272,7 +313,12 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
             "architect_only": [{"row", "sentence"}], "pieces": [(row, why)]}"""
     from lib.plan_takeoff_trades import pt_per_inch
     from lib.plan_walls_ink import FACE_REACH_PT, STANDS_FREE, STANDS_IN_WALL
+    from lib import plan_column_questions as _cq
     S = structure_by_page(structure_rows)
+    # every outline the structural reader skipped that could be a column is ONE question per place (lib.plan_column_questions):
+    # a person's yes makes it a column whose size is not measured, a no leaves it out, anything else keeps the floor refused
+    units = _cq.units(S, project_id)
+    unit_state = {u["id"]: _cq.state(u, answers or {})[0] for u in units}
     alias = {n: k for k, pg in S.items() for n in pg["names"]}
     by_page: Dict[tuple, List[Dict[str, Any]]] = defaultdict(list)
     reps: Dict[tuple, Dict[str, Any]] = {}
@@ -334,7 +380,8 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
         # outside every drawing's box are listed (never dropped); one in no proven scale (or in two drawings of different
         # scales) cannot be sized
         bx = boxes.get(k) or []
-        fl["outside"], fl["unscaled"], fl["skipped"] = [], [], []
+        fl["outside"], fl["unscaled"], fl["skipped"], fl["skipped_all"], fl["person_cols"], fl["said_not"] = \
+            [], [], [], [], [], []
         if pg is not None:
             for s in pg["columns"]:
                 if bx and not _in_box(s["centre"], bx):
@@ -349,7 +396,10 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
                 a, b = _sides_pt(s["poly"])
                 fl["columns"].append({**s, "size_in": [a / sp, b / sp], "perimeter_in": 2.0 * (a + b) / sp, "ppi": sp,
                                       "short_pt": a, "long_pt": b, "match": None, "contradiction": None})
-            fl["skipped"] = [e for e in pg.get("skipped") or [] if not bx or _in_box(e["at"], bx)]
+            fl["skipped_all"] = [e for e in pg.get("skipped") or [] if not bx or _in_box(e["at"], bx)]
+            fl["skipped"] = [e for e in fl["skipped_all"] if unit_state.get(e.get("unit")) not in (_cq.YES, _cq.NO)]
+            fl["person_cols"] = [e for e in fl["skipped_all"] if unit_state.get(e.get("unit")) == _cq.YES]
+            fl["said_not"] = [e for e in fl["skipped_all"] if unit_state.get(e.get("unit")) == _cq.NO]
             fl["skipped_unplaced"] = list(pg.get("skipped_unplaced") or [])
         cols = fl["columns"]
         # the floor's refusals that come before any matching
@@ -482,6 +532,11 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
             elif bi in used:
                 verdicts[id(r)] = {"role": "drawn differently", "why": ""}
             elif not b["in_wall"] and any(polys[bi].distance(Point(e["at"])) <= max(b["size_in"]) * (b["ppi"] or 1.0) / 2.0
+                                          for e in fl["person_cols"]):
+                e = min(fl["person_cols"], key=lambda e: polys[bi].distance(Point(e["at"])))
+                e.setdefault("bodies", []).append(r)
+                verdicts[id(r)] = {"role": "a column a person confirmed", "why": ""}
+            elif not b["in_wall"] and any(polys[bi].distance(Point(e["at"])) <= max(b["size_in"]) * (b["ppi"] or 1.0) / 2.0
                                           for e in fl["skipped"]):
                 e = min(fl["skipped"], key=lambda e: polys[bi].distance(Point(e["at"])))
                 x, y = b["centre"]
@@ -507,8 +562,10 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
         k_skip = len(fl["skipped"]) + len(fl["skipped_unplaced"])
         if k_skip:
             whys = sorted({str(e.get("why") or e.get("what") or "") for e in fl["skipped"] + fl["skipped_unplaced"]})
+            k_q = len({e.get("unit") for e in fl["skipped"]})
             fl["reason"] = (f"the structural read skipped {_n(k_skip, 'outline')} it could not measure ({'; '.join(whys)}): "
-                            f"structural columns may be missing from the read")
+                            f"structural columns may be missing from the read" +
+                            (f"; {_n(k_q, 'question')} to answer (\"Is this a column?\")" if k_q else ""))
         elif crowded:
             i, j = crowded[0]
             fl["reason"] = (f"two columns of the structural plan stand closer together than they can be told apart (at "
@@ -533,12 +590,16 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
             said += f", {k_only} drawn by the architect only"
         if k_skip:
             said += f", {_n(k_skip, 'outline')} the structural reader could not measure"
+        if fl["person_cols"]:
+            said += f", {_n(len(fl['person_cols']), 'column')} of unmeasured size a person confirmed"
+        if fl["said_not"]:
+            said += f", {_n(len(fl['said_not']), 'outline')} a person said is not a column"
         if fl["reason"]:
             fl["sentence"] = f"{said}: {fl['reason']}: check"
             continue
-        fl["confirmed"] = bool(cols)
-        fl["sentence"] = said if cols else f"no column on the structural plan ({sh}) or the architect's drawing"
-    return {"columns": verdicts, "pages": floors}
+        fl["confirmed"] = bool(cols) or bool(fl["person_cols"])
+        fl["sentence"] = said if fl["confirmed"] else f"no column on the structural plan ({sh}) or the architect's drawing"
+    return {"columns": verdicts, "pages": floors, "units": units}
 
 
 def _n(n: int, word: str, plural: Optional[str] = None) -> str:
