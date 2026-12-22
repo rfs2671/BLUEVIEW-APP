@@ -1329,3 +1329,70 @@ class EighthReview(unittest.TestCase):
 
     def test_the_one_misspelling_a_real_title_prints_is_still_named(self):
         self.assertEqual(tok("ROOF AND BULKEAD PLAN"), ["ROOF", "BULKHEAD"])
+
+
+class NinthReview(unittest.TestCase):
+    """Ninth review: the LEVEL family comes only from the word attached to a number; a list separator needs its own production;
+    parse never calls sheet_role."""
+
+    def test_a_stray_level_word_never_renames_the_title(self):
+        for t in ["2ND FLOOR LEVEL PLAN", "FIRST FLOOR LEVEL FRAMING PLAN", "2ND FLOOR PLAN - LEVEL", "4TH FLOOR & ROOF LEVEL FRAMING PLAN",
+                  "ROOF LEVEL FRAMING PLAN", "2ND FLOOR & ROOF LEVEL", "2ND FLOOR (LEVEL) PLAN", "ROOF & 7TH FLOOR LEVEL"]:
+            r = P.parse(t)
+            self.assertEqual(r["status"], "unparsed", t)
+            self.assertEqual(r["tokens"], [], t)
+            self.assertFalse([x for x in r["partial_tokens"] if x.startswith("LEVEL_")], t)
+
+    def test_a_level_attached_to_a_number_is_still_read(self):
+        self.assertEqual(tok("LEVEL 2 FRAMING PLAN"), lv(2))
+        self.assertEqual(tok("LEVEL 01"), lv(1))
+        self.assertEqual(tok("2ND FLOOR PLAN"), fl(2))
+        self.assertEqual(tok("LEVEL 3 FRAMING PLAN"), lv(3))
+
+    def test_the_family_is_never_both(self):
+        for t in ["FLOOR 2 & LEVEL 3 PLAN", "2ND FLOOR & LEVEL 3 PLAN", "LEVEL 3 & 2ND FLOOR"]:
+            self.assertEqual(P.parse(t)["status"], "unparsed", t)
+
+    def test_a_list_separator_with_no_production_is_never_named(self):
+        for t in ["2ND; 3RD FLOOR PLAN", "2ND + 3RD FLOOR PLAN", "2ND FLOOR; 3RD FLOOR PLAN", "2ND FLOOR + 3RD FLOOR", "FIRST + SECOND FLOOR PLAN",
+                  "2ND FLOOR + ROOF PLAN", "2ND; ROOF PLAN", "ROOF; BULKHEAD PLAN", "ROOF + BULKHEAD PLAN", "CELLAR; 1ST FLOOR PLAN"]:
+            r = P.parse(t)
+            self.assertEqual(r["status"], "unparsed", t)
+            self.assertEqual(r["tokens"], [], t)
+
+    def test_two_floors_need_a_production_that_joins_floors(self):
+        for t in ["2ND FLOOR 3RD FLOOR PLAN", "2ND FLOOR. 3RD FLOOR PLAN"]:
+            r = P.parse(t)
+            self.assertNotEqual(sorted(r["tokens"]), fl(2, 3), t)
+        for t, want in [("2ND & 3RD FLOOR PLAN", fl(2, 3)), ("2ND, 3RD FLOOR PLAN", fl(2, 3)), ("2ND/3RD FLOOR PLAN", fl(2, 3)),
+                        ("2ND FLOOR, 3RD FLOOR PLAN", fl(2, 3)), ("2ND FLOOR & 3RD FLOOR PLAN", fl(2, 3)), ("2ND-4TH FLOOR PLAN", fl(2, 3, 4)),
+                        ("2ND TO 4TH FLOOR PLAN", fl(2, 3, 4)), ("2ND FLOOR TO 4TH FLOOR", fl(2, 3, 4)), ("1ST, 2ND, & 3RD FLOOR", fl(1, 2, 3))]:
+            self.assertEqual(tok(t), want, t)
+
+    def test_parse_never_calls_sheet_role(self):
+        calls = []
+        orig = P._sheet_role
+        P._sheet_role = lambda t: calls.append(t) or orig(t)
+        try:
+            P._parse_cached.cache_clear()
+            for t in ["SECOND STAGE FRAMING WORK", "SECOND STAGE WORK ITEMS", "2ND FLOOR PLAN", "THIRD PARTY REVIEW PLAN", "FIRST AID PLAN"]:
+                P.parse(t)
+        finally:
+            P._sheet_role = orig
+            P._parse_cached.cache_clear()
+        self.assertEqual(calls, [])
+
+    def test_parse_does_one_uncached_pass_per_title(self):
+        n = {"c": 0}
+        orig = P._parse_uncached
+
+        def counting(t):
+            n["c"] += 1
+            return orig(t)
+        saved = P._parse_cached
+        P._parse_cached = __import__("functools").lru_cache(maxsize=64)(counting)
+        try:
+            P.parse("SECOND STAGE FRAMING WORK")
+        finally:
+            P._parse_cached = saved
+        self.assertEqual(n["c"], 1)
