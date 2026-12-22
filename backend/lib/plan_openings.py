@@ -586,6 +586,28 @@ def with_covered_tags(page, got: Dict[str, Any], fams: Dict[str, Dict[str, Any]]
         if not places:
             return got
         proven = pcov.prove(page, good, places, sizes, cover_of=psq.cover_of)
+        # A TEXT-LAYER WORD ALONE IS A TAG (ruling 2026-12-21, every mark): a standalone word that is exactly the mark, its
+        # own schedule-size label beside it, in no table, no competing claimant. Tried on every place; the door proof above
+        # stays for the places with no such word.
+        try:
+            from lib import plan_doors as PD
+            from lib import plan_unlisted_tags as pun
+            wboxes, _n = pts.word_frame(page)
+            wppi = pcov.page_ppi(wboxes) if wboxes else None
+            if wppi:
+                wlabels = PD.opening_size_labels(wboxes)
+                words = pun.word_tags(page, wboxes, wppi, wlabels, places, got["symbols"], set(sizes),
+                                      lambda x, y: pun.label_size_at(wlabels, wppi, x, y), sizes)
+                have_ = {(s["text"], round(s["x"], 1), round(s["y"], 1)) for s in proven["symbols"]}
+                for k_, w_ in words.items():
+                    if k_ not in have_:
+                        w_["covered"] = True
+                        w_["how"] = (f"its mark is printed as a standalone word with its own size label "
+                                     f"({w_['printed_size'][0]:g}\" x {w_['printed_size'][1]:g}\") beside it; no outline read")
+                        w_["box"] = tuple(w_["box"])
+                        proven["symbols"].append(w_)
+        except Exception as e:                      # a failure leaves the place to the door proof alone
+            log.exception("text-layer word tags not proven: %r", e)
         if not proven["symbols"]:
             return got
         for s in proven["symbols"]:

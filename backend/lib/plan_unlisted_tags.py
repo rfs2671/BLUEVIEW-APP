@@ -33,6 +33,61 @@ BASIS = "counted from the plans: each tag proven by its drawn door and the size 
 NEAR_IN = 90.0
 
 
+def label_size_at(labels, ppi: float, x: float, y: float):
+    """The size of the label printed NEAREST (x, y), unless a label of another size is about as close; None when no
+    label is near."""
+    ds = sorted((math.hypot(lx - x, ly - y), (w, h)) for lx, ly, w, h in labels)
+    ds = [(d, sz) for d, sz in ds if d <= NEAR_IN * ppi]
+    if not ds:
+        return None
+    d0, sz0 = ds[0]
+    other = next((d for d, sz in ds if sz != sz0), None)
+    return None if other is not None and other < max(2.0 * d0, d0 + 8.0) else sz0
+
+
+def word_tags(page, boxes, ppi: float, labels, want: Dict[str, Sequence[Tuple[float, float]]],
+              symbols: Sequence[Dict[str, Any]], claim_marks, label_size, sizes: Optional[Dict[str, Tuple[float, float]]] = None
+              ) -> Dict[Tuple[str, float, float], Dict[str, Any]]:
+    """{(mark, x, y): symbol} for each printed place that is a TAG BY ITS TEXT-LAYER WORD ALONE (ruling 2026-12-21,
+    every mark, listed or not; the outline is supporting evidence, not required). ALL must hold: the word is exactly the
+    mark and stands on its own (not in a line of ordinary words); it is in no table row (the real table detector, which
+    does not fire on a tag turned a quarter) and no table or grid symbol stands on it; the size label printed NEAREST it is near
+    and unambiguous (`label_size`; rotated labels are read by lib.plan_doors.opening_size_labels) and, when `sizes` is
+    given (a listed mark), is the size the schedule gives it; and no other tag (a read symbol or a printed word of
+    `claim_marks`) takes the same label. No door geometry is used."""
+    plain = {m: [(round(x, 1), round(y, 1)) for x, y in ws]
+             for m, ws in pts.printed_places(page, list(want), tables=False).items()}
+    tag_at = [((s["box"][0] + s["box"][2]) / 2, (s["box"][1] + s["box"][3]) / 2) for s in symbols
+              if not s.get("table") and not s.get("grid") and s.get("text") in claim_marks]
+    tag_at += [(x, y) for ws in want.values() for x, y in ws]
+
+    def nearest_label(x, y):
+        ds = sorted((math.hypot(lx - x, ly - y), i) for i, (lx, ly, _w, _h) in enumerate(labels))
+        return ds[0][1] if ds and ds[0][0] <= NEAR_IN * ppi else None
+
+    out: Dict[Tuple[str, float, float], Dict[str, Any]] = {}
+    for m, ws in want.items():
+        for x, y in ws:
+            if (round(x, 1), round(y, 1)) not in plain.get(m, []):
+                continue
+            own = pcov._words_at(boxes, m, x, y)
+            if not own or pcov._in_a_note(boxes, own, x, y):
+                continue
+            if any(s.get("text") == m and (s.get("grid") or s.get("table"))
+                   and s["box"][0] - 3 <= x <= s["box"][2] + 3 and s["box"][1] - 3 <= y <= s["box"][3] + 3 for s in symbols):
+                continue
+            sz = label_size(x, y)
+            li = nearest_label(x, y)
+            if sz is None or li is None or (sizes is not None and tuple(sizes.get(m) or ()) != tuple(sz)):
+                continue
+            if any(math.hypot(tx - x, ty - y) > 6.0 and nearest_label(tx, ty) == li for tx, ty in tag_at):
+                continue                        # another tag takes the same label
+            out[(m, round(x, 1), round(y, 1))] = {
+                "text": m, "x": float(x), "y": float(y), "printed_size": list(sz), "shape": "rect", "table": False,
+                "box": (min(w[1] for w in own), min(w[2] for w in own), max(w[3] for w in own), max(w[4] for w in own))}
+    return out
+
+
 def prove_page(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
                sizes: Dict[str, Tuple[float, float]], *, boxes=None, cover_of=None) -> Dict[str, Dict[str, Any]]:
     """{mark: {"printed": n, "proven": n, "size": (w, h) | None, "places": [(x, y, box)], "why": str | None}}. A mark
@@ -57,14 +112,7 @@ def prove_page(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
     labels = PD.opening_size_labels(boxes)
 
     def label_size(x, y):
-        """The size of the label printed NEAREST the tag, unless a label of another size is about as close."""
-        ds = sorted((math.hypot(lx - x, ly - y), (w, h)) for lx, ly, w, h in labels)
-        ds = [(d, sz) for d, sz in ds if d <= NEAR_IN * ppi]
-        if not ds:
-            return None
-        d0, sz0 = ds[0]
-        other = next((d for d, sz in ds if sz != sz0), None)
-        return None if other is not None and other < max(2.0 * d0, d0 + 8.0) else sz0
+        return label_size_at(labels, ppi, x, y)
 
     def size_of(_t, x, y):
         """The size of the label printed NEAREST the tag, when no label of another size is anywhere near as close (an
@@ -84,39 +132,7 @@ def prove_page(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
     # table row or a grid bubble) is a tag, as for every other mark: it needs no door geometry. Its size is the label
     # printed nearest it. Only the places with NO symbol (an outline half hidden) go to the covered-tag proof, whose
     # door check is strict (the door reader must read the door).
-    # A WORD OF THE TEXT LAYER that is exactly the mark counts as a tag with NO outline read (ruling 2026-12-21; the
-    # outline is supporting evidence only) when: it stands on its own (not in a line of ordinary words), it is in no
-    # table row, no table or grid symbol stands on it, the size label printed nearest it is near and unambiguous, and no
-    # other tag (any mark, read symbol or printed word) takes the same label. No door geometry is needed.
-    plain = {m: [(round(x, 1), round(y, 1)) for x, y in ws]
-             for m, ws in pts.printed_places(page, list(marks), tables=False).items()}
-    tag_at = [((s["box"][0] + s["box"][2]) / 2, (s["box"][1] + s["box"][3]) / 2) for s in symbols
-              if not s.get("table") and not s.get("grid") and (s.get("text") in sizes or s.get("text") in marks)]
-    tag_at += [(x, y) for ws in want.values() for x, y in ws]
-
-    def nearest_label(x, y):
-        ds = sorted((math.hypot(lx - x, ly - y), i) for i, (lx, ly, _w, _h) in enumerate(labels))
-        return ds[0][1] if ds and ds[0][0] <= NEAR_IN * ppi else None
-
-    def word_tag(m, x, y):
-        if (round(x, 1), round(y, 1)) not in plain.get(m, []):
-            return None
-        own = pcov._words_at(boxes, m, x, y)
-        if not own or pcov._in_a_note(boxes, own, x, y):
-            return None
-        if any(s.get("text") == m and (s.get("table") or s.get("grid"))
-               and s["box"][0] - 3 <= x <= s["box"][2] + 3 and s["box"][1] - 3 <= y <= s["box"][3] + 3 for s in symbols):
-            return None
-        sz = label_size(x, y)
-        li = nearest_label(x, y)
-        if sz is None or li is None:
-            return None
-        claims = {(round(tx, 1), round(ty, 1)) for tx, ty in tag_at if nearest_label(tx, ty) == li}
-        if len({c for c in claims if math.hypot(c[0] - x, c[1] - y) > 6.0}) > 0:
-            return None                         # another tag takes the same label
-        return {"text": m, "x": float(x), "y": float(y), "printed_size": list(sz),
-                "box": (min(w[1] for w in own), min(w[2] for w in own), max(w[3] for w in own), max(w[4] for w in own))}
-
+    words = word_tags(page, boxes, ppi, labels, want, symbols, set(sizes) | set(marks), label_size)
     read_syms, rest = [], {}
     for m, ws in want.items():
         for x, y in ws:
@@ -126,7 +142,7 @@ def prove_page(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
             if hit is not None and sz_ is not None:
                 read_syms.append({"text": m, "x": float(x), "y": float(y), "box": tuple(hit["box"]), "printed_size": list(sz_)})
                 continue
-            word = None if hit is not None else word_tag(m, x, y)
+            word = None if hit is not None else words.get((m, round(x, 1), round(y, 1)))
             if word is not None:
                 read_syms.append(word)
             else:
