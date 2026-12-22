@@ -157,30 +157,36 @@ def typical_levels_of(health: Iterable[Dict[str, Any]], track: Any, sheet: Any) 
 
 
 def uncounted_places(words: Sequence[Sequence[Any]], mark: str, read_boxes: Sequence[Sequence[float]],
-                     unseated: Sequence[Tuple[float, float]], *, pair_pt: float = 12.0) -> List[Tuple[float, float]]:
-    """Where the text layer prints `mark` (as one word, or a letter word beside a digit word) that the
-    count neither read as a symbol NOR asks about: a printed place the pass set aside (in a table row,
-    in a shape it does not count) or that the page-level count missed. Shown to the person in orange on
-    the whole-floor picture so a tag the list left out can be SEEN. `words`: lib.plan_tag_symbols.word_frame
-    boxes (text, x0, y0, x1, y1, ...)."""
-    letters = mark.rstrip("0123456789")
-    digits = mark[len(letters):]
-    hits = [w for w in words if w[0] == mark]
-    if letters and digits:
-        for a in words:
-            if a[0] != letters:
-                continue
-            ax, ay = (a[1] + a[3]) / 2, (a[2] + a[4]) / 2
-            for b in words:
-                if b is not a and b[0] == digits and abs((b[1] + b[3]) / 2 - ax) < pair_pt \
-                        and abs((b[2] + b[4]) / 2 - ay) < pair_pt:
-                    hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2))
+                     unseated: Sequence[Tuple[float, float]], *, pair_pt: float = 12.0,
+                     rules: Optional[Sequence[Any]] = None, extra_places: Sequence[Tuple[float, float]] = ()
+                     ) -> List[Tuple[float, float]]:
+    """Where the text layer prints `mark` that the count neither read as a symbol NOR asks about: a printed place the
+    pass set aside (in a shape it does not count) or that the page-level count missed. Shown to the person in orange
+    on the whole-floor picture so a tag the list left out can be SEEN.
+
+    THE PLACES ARE THE PASS'S OWN: the same one-to-one split-word pairing (lib.plan_tag_symbols._print_hits: stacked
+    "S/36/S/36" is two places, never three) and, when `rules` (the page's horizontal rules) are given, the same table-row
+    test (a "D36" in a schedule table on a plan sheet is not a place; a tag turned a quarter is not a table row), so the
+    question flow can never ask about more places than the pass printed. `words`: lib.plan_tag_symbols.word_frame
+    boxes. `pair_pt` is kept for callers; the pairing distance is the pass's (plan_tag_symbols.PAIR_PT)."""
+    from lib import plan_tag_symbols as pts
+    in_table_row = None
+    if rules:
+        try:
+            from lib.plan_light_fixtures import in_table_row
+        except Exception:
+            in_table_row = None
+    words = [tuple(w) if len(w) > 5 else tuple(w) + ("ltr",) for w in words]
     out: List[Tuple[float, float]] = []
-    for w in hits:
+    for w in pts._print_hits(words, mark):
+        if rules and in_table_row is not None and pts.row_test(w, rules, in_table_row):
+            continue
         x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
         if any(b[0] - 3 <= x <= b[2] + 3 and b[1] - 3 <= y <= b[3] + 3 for b in read_boxes):
             continue
         if any(abs(x - ux) < 6 and abs(y - uy) < 6 for ux, uy in unseated):
+            continue
+        if any(abs(x - ex) < 6 and abs(y - ey) < 6 for ex, ey in extra_places):
             continue
         if not any(abs(x - ox) < 6 and abs(y - oy) < 6 for ox, oy in out):
             out.append((round(float(x), 2), round(float(y), 2)))
@@ -295,6 +301,12 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
         doc["status"] = UNMATCHED
         doc["unmatched_reason"] = ("the symbols read for it are drawn in more than one shape; "
                                    "which counts is the pass's rule, not a person's")
+    elif len(reads) + len(spots) > printed:
+        # THE QUESTION FLOW NEVER ASKS ABOUT MORE PLACES THAN THE PASS PRINTED: read + asked is at most printed
+        doc["status"] = UNMATCHED
+        doc["unmatched_reason"] = (
+            f"a new read of the page found {len(reads)} symbol(s) and {len(spots)} place(s) to ask about, more than "
+            f"the {printed} the pass printed; nothing is asked until the two agree")
     elif len(reads) != read_n or n_unseated != printed - read_n or not spots:
         doc["status"] = UNMATCHED
         doc["unmatched_reason"] = (
@@ -407,8 +419,8 @@ def provenance(group: Dict[str, Any]) -> str:
     """"counted by Maria Lopez, Project Manager, 17 Dec 2026: confirmed by a
     person from the drawing" - every person who answered a spot of the group."""
     who = people(group)
-    if not who:
-        return ""
+    if not who or group.get("person_no_overruled"):
+        return ""               # nothing is confirmed where a person's no and the app's reading disagree
     out = "counted by " + " and ".join(", ".join(p for p in w if p) for w in who) + f": {PERSON_SAYS}"
     lv = [str(x) for x in group.get("typical_levels") or []]
     if len(lv) > 1:
@@ -434,8 +446,11 @@ def confirmed_count(group: Dict[str, Any]) -> Optional[int]:
     said yes to. None until the group is complete."""
     if group.get("status") != READY or state(group) != "complete":
         return None
-    return len(group.get("read_symbols") or []) + sum(
-        1 for s in group.get("spots") or [] if s.get("answer") == YES)
+    n = len(group.get("read_symbols") or []) + sum(1 for s in group.get("spots") or [] if s.get("answer") == YES)
+    printed = int(group.get("printed_n") or 0)
+    if printed and n > printed:
+        return None                 # never more confirmed than the text layer prints
+    return n
 
 
 # ── what a place LOOKS like, so places that look the same are asked once ─────
@@ -595,6 +610,43 @@ def refusal_current(group: Dict[str, Any], items: Sequence[Dict[str, Any]]) -> b
                and str(i.get("track") or "filed") == str(group.get("track") or "filed") for i in items)
 
 
+def raw_refusals(health: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """EVERY refusal item of the kind, parseable or not. `refusal_items` keeps only those whose numbers can be read (a
+    group can be built only from those); whether a refusal still EXISTS is decided from this one, so a refusal whose
+    words no longer parse is never mistaken for a refusal that is gone."""
+    return [h for h in health or [] if h.get("kind") == KIND and h.get("sheet") and h.get("subject")]
+
+
+def superseded_groups(groups: Sequence[Dict[str, Any]], health: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The READY groups whose refusal is really gone: the reading is a finished one and no refusal of the kind (parseable
+    or not) is left for the group's sheet and tag."""
+    health = list(health or [])
+    raw = raw_refusals(health)
+    if not (raw or reading_finished(health)):
+        return []
+    return [g for g in groups if g.get("status") == READY and not refusal_current(g, raw)]
+
+
+def unparseable_refusals(health: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Refusals that exist but whose numbers cannot be read: nothing can be asked about them, and the screen says so."""
+    ok = {id(h) for h in refusal_items(health)}
+    return [h for h in raw_refusals(health) if id(h) not in ok]
+
+
+def stale_groups(groups: Sequence[Dict[str, Any]], current: Dict[Tuple[str, str], str]) -> List[Dict[str, Any]]:
+    """Groups built from another version of their page: `current` is {(track, sheet): the page_hash the pass reads now}.
+    A re-uploaded drawing makes every group made from the old file stale (the place is asked again from the new one)."""
+    out = []
+    for g in groups:
+        if g.get("status") in (VOID,):
+            continue
+        key = (str(g.get("track") or "filed"), str(g.get("sheet_number")))
+        own = g.get("page_hash") or page_hash(g.get("file_hash"), g.get("page_number"))
+        if key in current and current[key] != own:
+            out.append(g)
+    return out
+
+
 def reading_finished(health: Iterable[Dict[str, Any]]) -> bool:
     """True when the set-health reading is a FINISHED one: some record exists and none says the reading failed or was
     never made. A finished reading with no refusal items means the app reads every tag itself; an unavailable or
@@ -625,6 +677,25 @@ def refresh_group(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
                       **({"hidden_by": sp["hidden_by"]} if sp.get("hidden_by") else {}))
         spots.append(sp)
     out = dict(new, spots=spots, created_at=old.get("created_at") or new.get("created_at"))
+    # A PERSON'S "NO" ALWAYS WINS OVER THE APP'S READING: when a place somebody said no to is now a symbol the app read,
+    # the two disagree. Nothing is counted and nothing is claimed as confirmed; the disagreement is shown and the floor
+    # is left to be counted on the drawing.
+    clash = []
+    for sp in list(old.get("earlier_spots") or []) + list(done.values()):
+        if sp.get("answer") == NO:
+            for r in out.get("read_symbols") or []:
+                b_ = r.get("box") or [r["x"] - 1, r["y"] - 1, r["x"] + 1, r["y"] + 1]
+                if b_[0] - 3 <= sp["x"] <= b_[2] + 3 and b_[1] - 3 <= sp["y"] <= b_[3] + 3:
+                    clash.append({"x": sp["x"], "y": sp["y"], "by": sp.get("answered_by_name"),
+                                  "at": str(sp.get("answered_at") or "")})
+                    break
+    if clash:
+        out["status"] = UNMATCHED
+        out["person_no_overruled"] = clash
+        out["unmatched_reason"] = (
+            f"{out['tag']} on the {floor_name(out.get('sheet_title'), out.get('sheet_number'))}: a person said no to "
+            f"{len(clash)} place{'s' if len(clash) != 1 else ''} that the app now reads as a tag. The two disagree, so "
+            f"nothing is counted from either until it is settled on the drawing")
     left = list(old.get("earlier_spots") or []) + [sp for sp in done.values() if sp.get("answer") is not None]
     if left or old.get("completeness"):
         out["earlier_spots"] = left
@@ -651,8 +722,11 @@ def read_by_app_sentence(group: Dict[str, Any], read_n: Optional[int] = None) ->
     c = _completeness(group)
     floor = floor_range_words(floor_name(group.get("sheet_title"), group.get("sheet_number")))
     said = f"{yes} yes" + (", and \"some are missing\" to the last question" if c == NO else "")
+    no = [s for s in list(spots) + list(group.get("earlier_spots") or []) if s.get("answer") == NO]
+    clash = (f" {len(no)} place{'s were' if len(no) != 1 else ' was'} answered no, and the app's own reading may count "
+             f"{'them' if len(no) != 1 else 'it'}: where the app and a person disagree, check it on the drawing.") if no else ""
     return (f"{group['tag']} on the {floor}: the app now reads every one itself from the tag outline and the drawing's "
-            f"text, so nobody has to count them. Your answers ({said}) are kept on record and not changed.")
+            f"text, so nobody has to count them. Your answers ({said}) are kept on record and not changed.{clash}")
 
 
 # ── what a person is asked: few, ranked by what they finish ─────────────────

@@ -88236,7 +88236,10 @@ async def _spot_pdf(files: Dict[str, dict], file_id: str, file_hash: Any) -> str
         raise FileNotFoundError("the drawing file is not available")
     root = os.path.join(_tf.gettempdir(), "levelog-spot-pdfs")
     os.makedirs(root, exist_ok=True)
-    path = os.path.join(root, f"{re.sub(r'[^A-Za-z0-9]', '', str(file_hash or file_id))}.pdf")
+    # keyed by the content hash AND the stored object: a replaced file never reuses (or overwrites) the copy of the
+    # file a group was built from
+    path = os.path.join(root, f"{re.sub(r'[^A-Za-z0-9]', '', str(file_hash or file_id))}-"
+                              f"{hashlib.sha1(str(rec['r2_key']).encode('utf-8')).hexdigest()[:10]}.pdf")
     if not os.path.exists(path):
         def _fetch():
             obj = _r2_client.get_object(Bucket=R2_BUCKET_NAME, Key=rec["r2_key"])
@@ -88288,13 +88291,24 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
             got = _openings.with_covered_tags(pg, got, fams, {t: n for n, f in fams.items() for t in f["tags"]})
         miss = pts.unseated_labels(pg, got["symbols"], tags)
         words, _note = pts.word_frame(pg)
+        # a place the table test set aside that is NOT a table row (a tag over tile lines) is a printed place the pass
+        # refuses on (plan_openings: table-like refusals): it is asked like an unseated one
+        flat = [p_ for ws_ in miss.values() for p_ in ws_]
+        tiled = pts.table_like_places(pg, got["symbols"], tags, flat)
+        try:
+            from lib.plan_light_fixtures import _h_rules
+            rules = _h_rules(pg.drawings)
+        except Exception:
+            rules = []
         out: Dict[str, dict] = {}
         for t in tags:
             read = [s for s in got["symbols"] if s["text"] == t and not s.get("table") and not s.get("grid")]
-            other = psq_uncounted(words or [], t, [s["box"] for s in read], miss.get(t, []),
-                                  pair_pt=getattr(pts, "PAIR_PT", 12.0))
-            places = list(miss.get(t, [])) + list(other)
-            out[t] = {"read": read, "unseated": miss.get(t, []),
+            unseated = list(miss.get(t, [])) + [p_ for p_ in tiled.get(t, [])
+                                                 if not any(abs(p_[0] - q[0]) < 6 and abs(p_[1] - q[1]) < 6 for q in miss.get(t, []))]
+            other = psq_uncounted(words or [], t, [s["box"] for s in read], unseated,
+                                  pair_pt=getattr(pts, "PAIR_PT", 12.0), rules=rules)
+            places = list(unseated) + list(other)
+            out[t] = {"read": read, "unseated": unseated,
                       "looks": [(x, y, psq_look(pg.drawings, x, y)) for x, y in places],
                       "covers": [(x, y, c) for x, y in places
                                  for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],
@@ -88321,6 +88335,15 @@ async def _spot_prepare(pid: str) -> dict:
     health_docs = await _spot_health_docs(pid)
     have = {str(d["_id"]): d for d in await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)}
     now = datetime.now(timezone.utc)
+    # A RE-UPLOADED DRAWING RETIRES THE GROUPS MADE FROM THE OLD ONE: their answers stay on record (status void), they are
+    # never listed beside the new ones, and nothing is rendered from them
+    current_hash = {k: psq.page_hash(p.get("file_hash"), p.get("page_number")) for k, p in page_of.items()}
+    for g_ in psq.stale_groups(list(have.values()), current_hash):
+        res_ = await db[psq.COLLECTION].update_one(
+            {"_id": g_["_id"], "project_id": pid, "updated_at": g_.get("updated_at")},
+            {"$set": {"status": psq.VOID, "void_reason": "the drawing was replaced", "updated_at": now}})
+        if getattr(res_, "matched_count", 0):
+            have[str(g_["_id"])] = dict(g_, status=psq.VOID)
     todo: Dict[Tuple[str, int], List[Tuple[dict, dict, str]]] = {}
     refresh: Dict[str, dict] = {}
     for it in items:
@@ -88331,9 +88354,11 @@ async def _spot_prepare(pid: str) -> dict:
         gid = psq.group_id(pid, it.get("track") or "filed", it["sheet"], it["subject"],
                            psq.page_hash(page.get("file_hash"), page.get("page_number")))
         if gid in have and have[gid].get("status") in (psq.READY, psq.UNMATCHED, psq.UNASKABLE):
-            if not (have[gid].get("status") == psq.READY and psq.refusal_changed(have[gid], [it])):
+            if not psq.refusal_changed(have[gid], [it]):
                 continue
-            refresh[gid] = have[gid]       # the pass still refuses the tag in other numbers: read the page again
+            # the pass still refuses the tag in other numbers: read the page again. A group that could not be asked
+            # (unmatched, unaskable) is looked at again too: its reason is stale once the numbers moved.
+            refresh[gid] = have[gid]
         todo.setdefault((str(page["file_id"]), int(page["page_number"])), []).append((it, page, fam))
         if gid not in have:
             stub = {"_id": gid, "project_id": pid, "company_id": company_id, "kind": psq.KIND,
@@ -88473,10 +88498,21 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     items = psq.refusal_items(health_now)
     finished = psq.reading_finished(health_now)
     live_all = [g for g in groups if g.get("status") != psq.VOID]
+    # a group made from another version of its page (the drawing was re-uploaded) is not listed beside the new one
+    try:
+        tracks_, _files_ = await _glyph_pages(pid)
+        cur_hash = {(t_, str(p_.get("sheet_number"))): psq.page_hash(p_.get("file_hash"), p_.get("page_number"))
+                    for t_, rows_ in tracks_ for p_ in rows_ if p_.get("sheet_number")}
+    except Exception as e:
+        logger.warning("spot questions: current pages unreadable for %s: %r", pid, e)
+        cur_hash = {}
+    old_ids = {g["_id"] for g in psq.stale_groups(live_all, cur_hash)}
+    live_all = [g for g in live_all if g["_id"] not in old_ids]
     # A GROUP WHOSE REFUSAL IS GONE IS NOT ASKED. When a later reading of the drawings counts the tag itself the pass no
     # longer refuses it, and the answers given for the old refusal are kept on record and applied to nothing (the app's
-    # own count stands). Said plainly on the screen, never silently overridden.
-    superseded = [g for g in live_all if g.get("status") == psq.READY and (items or finished) and not psq.refusal_current(g, items)]
+    # own count stands). Said plainly on the screen, never silently overridden. "Gone" is decided from whether the
+    # refusal still EXISTS, not from whether its numbers parse (a refusal in words nobody can read is still a refusal).
+    superseded = psq.superseded_groups(live_all, health_now)
     gone = {g["_id"] for g in superseded}
     live = [g for g in live_all if g["_id"] not in gone]
     blockers = await _spot_blockers(pid) if (live and pid not in _SPOT_RUNNING) else {}
@@ -88519,7 +88555,13 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                         "unread_places": psq.unread_places(live),
                         "not_asked": [{"sheet": g.get("sheet_number"), "tag": g.get("tag"),
                                        "why": g.get("unmatched_reason")} for g in live
-                                      if g.get("status") in (psq.UNMATCHED, psq.UNASKABLE)]}}
+                                      if g.get("status") in (psq.UNMATCHED, psq.UNASKABLE)]
+                                     + [{"sheet": h.get("sheet"), "tag": h.get("subject"),
+                                         "why": "the app refuses this tag in words the questions cannot read, so no place "
+                                                "can be put to a person: count it on the drawing"}
+                                        for h in psq.unparseable_refusals(health_now)
+                                        if not any(str(h.get("sheet")) == str(g.get("sheet_number"))
+                                                   and str(h.get("subject")) == str(g.get("tag")) for g in live)]}}
 
 
 @api_router.post("/projects/{project_id}/spot-questions/prepare",
@@ -88549,6 +88591,12 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str, tight
     if g is None or spot is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
     _items, _page_of, files = await _spot_current_items(pid)
+    # NEVER A PICTURE FROM A FILE OTHER THAN THE ONE THE GROUP WAS BUILT FROM: if the sheet's page is another version now,
+    # the coordinates mean nothing on it
+    cur_ = _page_of.get((str(g.get("track") or "filed"), str(g.get("sheet_number"))))
+    if cur_ is not None and psq.page_hash(cur_.get("file_hash"), cur_.get("page_number")) != (
+            g.get("page_hash") or psq.page_hash(g.get("file_hash"), g.get("page_number"))):
+        raise HTTPException(status_code=409, detail="the drawing was replaced; this question is no longer open")
     try:
         path = await _spot_pdf(files, g["file_id"], g.get("file_hash"))
     except Exception:
@@ -88720,6 +88768,10 @@ async def answer_spot_questions_many(project_id: str, body: SpotAnswerMany,
         for sid in spots:
             if sid != psq.COMPLETE and any(sp.get("id") == sid and sp.get("answer") in (psq.YES, psq.NO)
                                            for sp in g.get("spots") or []):
+                raise HTTPException(status_code=409, detail="that question is no longer open")
+            # a floor-complete answer must not overwrite one somebody saved after this list was loaded ("No, I found
+            # one without a circle"): an answered completeness question is no longer open
+            if sid == psq.COMPLETE and (g.get("completeness") or {}).get("answer") in (psq.YES, psq.NO):
                 raise HTTPException(status_code=409, detail="that question is no longer open")
         cur = g
         for sid in spots:
