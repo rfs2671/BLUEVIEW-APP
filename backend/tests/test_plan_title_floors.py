@@ -811,6 +811,11 @@ class ClosedGrammar(unittest.TestCase):
                 bad.append((t, p["status"], p["tokens"], want))
         self.assertEqual(bad, [])
 
+    def test_a_typical_floor_with_an_unknown_word_is_not_a_typical_proposal(self):
+        for t in ("TYPICAL UPPER FLOOR PLAN", "TYPICAL TOWER FLOOR FRAMING PLAN", "TYPICAL AMENITY FLOOR FRAMING PLAN"):
+            self.assertEqual(P.parse(t)["status"], "unparsed", t)
+        self.assertEqual(P.parse("TYPICAL FLOOR FRAMING PLAN")["status"], "typical")
+
     def test_ceiling_anywhere_is_never_a_slab_plan(self):
         for t in ("3RD FLOOR REFLECTED CEILING PLAN", "REFLECTED CEILING PLAN - 3RD FLOOR", "CEILING PLAN 3RD FLOOR", "3RD FLOOR CLG PLAN"):
             self.assertNotEqual(P.parse(t)["status"], "named", t)

@@ -333,10 +333,15 @@ def _strict(toks: Sequence[tuple]) -> Optional[str]:
                                 or (i + 2 < n and toks[i + 1][0] == "lp" and toks[i + 2][0] == "ord")):
             attached_f.add(i)
     letters: List[str] = []
+    in_floor_chain = False                                     # "FLOORS 3RD-7TH": ordinals after a floor word are numbers of it
     for i, t in enumerate(toks):
         k = t[0]
+        if k == "floor":
+            in_floor_chain = i in attached_f and i + 1 < n and toks[i + 1][0] == "ord"
+        elif k not in ("ord", "range", "list"):
+            in_floor_chain = False
         if k == "ord":
-            after_floor = i > 0 and toks[i - 1][0] == "floor"
+            after_floor = in_floor_chain
             letters.append("N" if (not t[2] or after_floor) else "O")
         elif k == "floor":
             letters.append("F" if i in attached_f else "W")
@@ -676,7 +681,12 @@ def parse(title: Any) -> Dict[str, Any]:
     elif other:
         status, tokens_out = "other", []
     elif typical and has_floor_word:
-        status, tokens_out = "typical", []
+        # TYPICAL FLOOR is a proposal for the storeys no plan names: every word must be vocabulary ("TYPICAL UPPER FLOOR" is some
+        # of the floors, "TYPICAL TOWER FLOOR" another building's)
+        if any(t[0] == "word" and t[1] not in VOCABULARY and t[1] not in _SIM_WORDS for t in toks) or any(t[0] == "junk" for t in toks):
+            status, tokens_out = "unparsed", []
+        else:
+            status, tokens_out = "typical", []
     elif levelish:
         status, tokens_out = "unparsed", []
     else:
