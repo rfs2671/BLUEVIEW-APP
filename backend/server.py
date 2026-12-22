@@ -88985,7 +88985,10 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
         raise HTTPException(status_code=503, detail="the drawing is not available right now")
     from lib.plan_page import open_page as _open_page
 
-    need: list = []        # filled when the note has no words in the text layer: a located box would sharpen the picture
+    # PLAN_NOTE_LOCATE is OFF by default: then nothing here imports lib.plan_note_locate or starts a child process, and the picture is the
+    # record's own region, padded a row, boxed only when that region is a few rows tall (lib.plan_deck_height.render_crop_info).
+    _locate_on = os.environ.get("PLAN_NOTE_LOCATE", "").strip().lower() in ("1", "true", "yes", "on")
+    need: Optional[list] = [] if _locate_on else None        # filled when the note has no words in the text layer: a located box would sharpen the picture
 
     def _render(located=None):
         pg = _open_page(path, int(src["page_number"]))
@@ -88994,7 +88997,7 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
         finally:
             pg.close()
     png, boxed = await asyncio.to_thread(_render)
-    if need and part in ("slab", "unread"):
+    if _locate_on and need and part in ("slab", "unread"):
         # ONLY a slab picture asks for this, never the wall drawing. Where the note prints was found by a child process (never the OCR in
         # this one) and is cached per sheet; the wait is capped, and on a timeout the plain zoom above is what is shown (and not cached).
         from lib import plan_note_locate as _pnl
@@ -89008,7 +89011,7 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
     w, h = _Image.open(_io.BytesIO(png)).size
     out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
            "boxed": boxed}       # False: the words are not in the sheet's text layer, so the whole sheet is shown unboxed
-    if not need:           # a picture shown only because the locate was not ready is not kept: the next open asks again
+    if not _locate_on or not need:           # a picture shown only because the locate was not ready is not kept: the next open asks again
         _lru_put(_DECK_CROPS, ck, out, 64)
     return out
 

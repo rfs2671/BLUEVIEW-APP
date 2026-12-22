@@ -2312,6 +2312,15 @@ def _locate_note(page: Any, clip: Sequence[float], needle: str) -> Optional[Tupl
     return None if located is None else _crop_with_box(page, clip, located)
 
 
+def _row_height(boxes: Sequence[Sequence[Any]]) -> float:
+    """One text row on this sheet, in points: the lower quartile of the text layer's word heights (notes are set smaller than titles),
+    13 pt (a measured notes row) when the layer has too few words, kept between 6 and 40."""
+    hs = sorted(float(b[4]) - float(b[2]) for b in boxes if float(b[4]) > float(b[2]))
+    if len(hs) < 20:
+        return 13.0
+    return max(6.0, min(40.0, hs[len(hs) // 4]))
+
+
 def render_crop_info(page: Any, needle: str, wall: bool, context: Sequence[str] = (), *, width_px: int = 1100
                      , region: Optional[Sequence[float]] = None, located: Optional[Dict[str, Any]] = None,
                      need: Optional[List[Any]] = None) -> Tuple[bytes, bool]:
@@ -2327,6 +2336,7 @@ def render_crop_info(page: Any, needle: str, wall: bool, context: Sequence[str] 
         hit = find_words(boxes, tries, context) if tries else None
         if hit:
             break
+    small_note = None
     if hit is None and region:
         clip = tuple(float(v) for v in region)       # a zoom on the note's box (stored position), not the whole sheet
         # The words are not in the text layer. Where the note PRINTS in that zoom was found beforehand by lib.plan_note_locate (a child
@@ -2337,6 +2347,13 @@ def render_crop_info(page: Any, needle: str, wall: bool, context: Sequence[str] 
                 return drawn
         elif located is None and need is not None:
             need.append(clip)
+        # With no located box (the default: PLAN_NOTE_LOCATE is off) the picture is the record's OWN region, padded by one text row above and
+        # below so no row is cut through. The yellow box is drawn on that region only when it is no taller than about 3 text rows (then the
+        # region IS the note); a taller region is shown plain, unboxed. Never a guess at where in a tall region the note is.
+        row = _row_height(boxes)
+        clip = (clip[0], clip[1] - row, clip[2], clip[3] + row)
+        if (region[3] - region[1]) <= 3.2 * row:
+            small_note = (float(region[0]), float(region[1]), float(region[2]), float(region[3]))
     elif hit is None:
         clip = (0.0, 0.0, float(page.width), float(page.height))
     elif wall:
@@ -2346,6 +2363,8 @@ def render_crop_info(page: Any, needle: str, wall: bool, context: Sequence[str] 
     clip = (max(0.0, clip[0]), max(0.0, clip[1]), min(float(page.width), clip[2]), min(float(page.height), clip[3]))
     dpi = max(72, int(72 * width_px / max(1.0, clip[2] - clip[0])))
     img = page.render(clip, dpi)
+    if hit is None and small_note is not None:
+        hit = small_note
     if hit is not None:
         k = img.width / (clip[2] - clip[0])
         d = ImageDraw.Draw(img)

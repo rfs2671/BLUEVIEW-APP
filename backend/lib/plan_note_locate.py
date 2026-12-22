@@ -24,10 +24,17 @@ from typing import Any, Dict, Optional, Sequence
 logger = logging.getLogger(__name__)
 
 COLLECTION = "plan_note_boxes"
+FLAG = "PLAN_NOTE_LOCATE"
 TIMEOUT_S = 25.0       # the child is killed after this
 WAIT_S = 8.0           # a crop request waits this long for a locate, then shows the plain zoom
 _SEM: Optional[tuple] = None      # (event loop, semaphore): one child at a time per running loop
 _INFLIGHT: Dict[str, "asyncio.Task"] = {}
+
+
+def enabled() -> bool:
+    """OFF unless the operator turns it on: a child is ~280 MB and the web container's headroom has not been measured. Turning
+    PLAN_NOTE_LOCATE on is the operator's call, after container memory is measured."""
+    return os.environ.get(FLAG, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def cache_key(file_hash: Any, page_number: Any, query: str) -> str:

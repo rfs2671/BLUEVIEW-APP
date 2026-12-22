@@ -1,6 +1,7 @@
 """ROY'S RULING (2026-12-22): a slab thickness is ALWAYS confirmed by a person. What the structural plans settle is a PROPOSAL.
 Run alone: python -m pytest tests/test_deck_review_1133f.py -q -p no:randomly"""
 import asyncio
+import os
 from datetime import datetime, timezone, timedelta
 from fractions import Fraction
 from unittest.mock import patch
@@ -348,7 +349,12 @@ def test_18_a_slow_locate_is_capped_and_the_next_open_finds_it_stored():
     assert first is None and second == {"box": [1, 2, 3, 4], "lh": 5.0}
 
 
-def test_19_the_crop_route_never_runs_the_ocr_in_the_web_process_and_only_a_slab_picture_asks():
+def test_19_flag_on_the_crop_route_never_runs_the_ocr_in_the_web_process_and_only_a_slab_picture_asks(monkeypatch):
+    monkeypatch.setenv("PLAN_NOTE_LOCATE", "1")
+    _t19()
+
+
+def _t19():
     """The route renders the plain zoom, asks the child process for the box, and draws it; a wall picture never asks."""
     from lib import plan_ocr
     R = _routes()
@@ -391,3 +397,78 @@ def test_19_the_crop_route_never_runs_the_ocr_in_the_web_process_and_only_a_slab
         n = len(asked)
         r2 = R.run(h.again("admin", "GET", f"deck-height-questions/{q['id']}/crop?part=wall"))
         assert len(asked) == n                                                   # the wall drawing never asks for a located note
+
+
+class _FakePage:
+    """A page whose text layer has no words for the note (it is drawn as strokes): 30 small words elsewhere, so a text row is 10 pt."""
+    width, height = 3000.0, 2000.0
+
+    def __init__(self):
+        self.directed_word_boxes = [("W%d" % i, 10.0 * i, 5.0, 10.0 * i + 8, 15.0) for i in range(30)]
+        self.rendered = []
+
+    def render(self, clip, dpi):
+        from PIL import Image
+        self.rendered.append(tuple(clip))
+        return Image.new("RGB", (max(1, int((clip[2] - clip[0]) * dpi / 72)), max(1, int((clip[3] - clip[1]) * dpi / 72))), (255, 255, 255))
+
+
+def _yellow(png):
+    from io import BytesIO
+    from PIL import Image
+    im = Image.open(BytesIO(png)).convert("RGB")
+    return any(p == (250, 204, 21) for p in im.getdata())
+
+
+def test_20_flag_off_a_short_region_is_padded_a_row_and_boxed_a_tall_one_is_plain(monkeypatch):
+    monkeypatch.delenv("PLAN_NOTE_LOCATE", raising=False)
+    pg = _FakePage()
+    png, boxed = dh.render_crop_info(pg, "SLAB THICKNESS", False, [], region=(100.0, 500.0, 400.0, 528.0))   # 28 pt = under 3 rows of 10 pt
+    assert boxed and _yellow(png)
+    assert pg.rendered[-1][1] == 490.0 and pg.rendered[-1][3] == 538.0                                       # one 10 pt row above and below
+    pg2 = _FakePage()
+    png2, boxed2 = dh.render_crop_info(pg2, "SLAB THICKNESS", False, [], region=(100.0, 500.0, 400.0, 800.0))   # a 300 pt zone: never a guessed box
+    assert not boxed2 and not _yellow(png2)
+    assert pg2.rendered[-1][1] == 490.0 and pg2.rendered[-1][3] == 810.0
+
+
+def test_21_flag_off_there_is_no_subprocess_and_no_ocr_import(monkeypatch):
+    """Run the route's crop in a clean interpreter with the flag off: lib.plan_ocr / rapidocr / lib.plan_note_locate are never imported and
+    no subprocess is started."""
+    import subprocess, sys, textwrap
+    code = textwrap.dedent("""
+        import os, sys, subprocess
+        os.environ.pop("PLAN_NOTE_LOCATE", None)
+        calls = []
+        real = subprocess.Popen
+        class P(real):
+            def __init__(self, *a, **k):
+                calls.append(a); super().__init__(*a, **k)
+        subprocess.Popen = P
+        import asyncio
+        asyncio.create_subprocess_exec = lambda *a, **k: calls.append(a)
+        from lib import plan_deck_height as dh
+        class Pg:
+            width, height = 3000.0, 2000.0
+            directed_word_boxes = []
+            def render(self, clip, dpi):
+                from PIL import Image
+                return Image.new("RGB", (50, 50))
+        need = None
+        dh.render_crop_info(Pg(), "SLAB THICKNESS", False, [], region=(1.0, 500.0, 400.0, 528.0), need=need)
+        bad = [m for m in sys.modules if m in ("lib.plan_ocr", "lib.plan_note_locate", "rapidocr_onnxruntime", "onnxruntime")]
+        assert not bad, bad
+        assert not calls, calls
+        print("CLEAN")
+    """)
+    r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r); exec(%r)" % (os.getcwd(), code)],
+                       capture_output=True, text=True, cwd=os.getcwd(), timeout=120)
+    assert "CLEAN" in r.stdout, r.stderr[-800:] + r.stdout[-300:]
+
+
+def test_22_flag_off_the_route_never_imports_the_locator(monkeypatch):
+    src = open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "server.py"), encoding="utf-8").read()
+    i = src.index('_locate_on = os.environ.get("PLAN_NOTE_LOCATE"')
+    seg = src[i:i + 3000]
+    assert "from lib import plan_note_locate" in seg and seg.index("if _locate_on and need") < seg.index("from lib import plan_note_locate")
+    assert "if _locate_on and need" in seg
