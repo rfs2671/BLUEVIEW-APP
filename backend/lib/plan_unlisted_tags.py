@@ -56,6 +56,16 @@ def prove_page(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
     leaves = PD.leaf_pairs(page.drawings, ppi)
     labels = PD.opening_size_labels(boxes)
 
+    def label_size(x, y):
+        """The size of the label printed NEAREST the tag, unless a label of another size is about as close."""
+        ds = sorted((math.hypot(lx - x, ly - y), (w, h)) for lx, ly, w, h in labels)
+        ds = [(d, sz) for d, sz in ds if d <= NEAR_IN * ppi]
+        if not ds:
+            return None
+        d0, sz0 = ds[0]
+        other = next((d for d, sz in ds if sz != sz0), None)
+        return None if other is not None and other < max(2.0 * d0, d0 + 8.0) else sz0
+
     def size_of(_t, x, y):
         """The size of the label printed NEAREST the tag, when no label of another size is anywhere near as close (an
         18" leaf is also the half of a 36" folding door: the neighbouring tag's label must not decide it), and exactly
@@ -70,8 +80,23 @@ def prove_page(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
             return None
         return sz0 if len(pcov._door_of(leaves, x, y, sz0[0], ppi)[0]) == 1 else None
 
-    res = pcov.prove(page, list(symbols), {m: w for m, w in want.items() if w}, dict(sizes), boxes=boxes, ppi=ppi,
-                     cover_of=cover_of, size_of=size_of)
+    # A place a TAG SYMBOL stands on (the text layer prints the mark and the closed outline round it was read, not in a
+    # table row or a grid bubble) is a tag, as for every other mark: it needs no door geometry. Its size is the label
+    # printed nearest it. Only the places with NO symbol (an outline half hidden) go to the covered-tag proof, whose
+    # door check is strict (the door reader must read the door).
+    read_syms, rest = [], {}
+    for m, ws in want.items():
+        for x, y in ws:
+            hit = next((s for s in symbols if s.get("text") == m and not s.get("table") and not s.get("grid")
+                        and s["box"][0] - 3 <= x <= s["box"][2] + 3 and s["box"][1] - 3 <= y <= s["box"][3] + 3), None)
+            sz_ = label_size(x, y) if hit is not None else None
+            if hit is not None and sz_ is not None:
+                read_syms.append({"text": m, "x": float(x), "y": float(y), "box": tuple(hit["box"]), "printed_size": list(sz_)})
+            else:
+                rest.setdefault(m, []).append((x, y))
+    res = pcov.prove(page, list(symbols), rest, dict(sizes), boxes=boxes, ppi=ppi, cover_of=cover_of, size_of=size_of) \
+        if rest else {"symbols": [], "refused": {}}
+    res = {"symbols": list(res["symbols"]) + read_syms, "refused": res["refused"]}
     for m in marks:
         n = len(want[m])
         mine = [s for s in res["symbols"] if s["text"] == m]
