@@ -88737,7 +88737,16 @@ async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) ->
     if not rows:
         return False
     picture_page = src.get(str(page_id)) not in (None, "vector")
-    return all(dh.is_proof(dict(r, read_by="vision") if picture_page else r) for r in rows)
+    stamped = [dict(r, read_by="vision") if picture_page else r for r in rows]
+    proof_rows = [r for r in stamped if dh.is_proof(r)]
+    if len(proof_rows) == len(stamped):
+        return True
+
+    def key(rs):
+        return sorted((str(m.get("name")), str(m.get("elevation_ft"))) for m in plan_floor_to_floor.page_marks(rs))
+    # a stray picture-read row on the sheet that no mark is read from does not unsettle the floor-to-floor: it is proof when the
+    # marks the section yields from its own text rows alone are the very marks it yields from every row
+    return bool(proof_rows) and key(proof_rows) == key(stamped)
 
 
 async def _deck_build(pid: str):

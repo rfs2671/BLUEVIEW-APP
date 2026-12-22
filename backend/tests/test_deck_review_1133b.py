@@ -107,16 +107,23 @@ def test_b2_an_unscoped_note_is_named_in_the_question_with_its_sheet_shown():
 # ── P1-2: a composite deck is the topping plus the deck ─────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("text,total", [
-    ('SLAB THICKNESS AT FLOOR, U.O.N.: 3 1/2" N.W. CONC. ON 1 1/2" COMPOSITE METAL DECK', 5),
-    ('SLAB THICKNESS AT FLOOR, U.O.N.: 3" CONC. ON 2" METAL DECK', 5),
-    ('SLAB THICKNESS AT FLOOR, U.O.N.: 4 1/2" LW CONC. ON 3" COMPOSITE DECK', 7.5)])
-def test_c1_a_composite_slab_is_the_topping_plus_the_printed_deck_depth(text, total):
+    ('SLAB THICKNESS AT FLOOR, U.O.N.: 5" TOTAL ON 1 1/2" COMPOSITE METAL DECK', 5),
+    ('SLAB THICKNESS AT FLOOR, U.O.N.: 7 1/2" (4 1/2" LW CONC. ON 3" COMPOSITE DECK)', 7.5),
+    ('SLAB THICKNESS AT FLOOR, U.O.N.: 5" (3" CONC. ON 2" METAL DECK)', 5)])
+def test_c1_a_composite_slab_settles_only_on_an_explicit_total(text, total):
     f = dh.slab_facts([note("S-103", "3RD FLOOR FRAMING PLAN", text, "p3")])
     assert [float(x["inches"]) for x in f] == [total]
-    assert f[0]["composite"] and "deck" in f[0]["composite"]["text"].lower()
     lv = levels(iv(2, 3, 136))
     q = dh.build_questions("P", lv, f, TYPES)["questions"][0]
-    assert q["settled"]["slab_in"] == total and "topping" in q["settled"]["provenance"].lower()
+    assert q["settled"]["slab_in"] == total
+
+
+@pytest.mark.parametrize("text", [
+    'SLAB THICKNESS AT FLOOR, U.O.N.: 3 1/2" N.W. CONC. ON 1 1/2" COMPOSITE METAL DECK',
+    'SLAB THICKNESS AT FLOOR, U.O.N.: 3" CONC. ON 2" METAL DECK', 'SLAB THICKNESS AT FLOOR, U.O.N.: 4 1/2" LW CONC. ON 3" COMPOSITE DECK'])
+def test_c1_a_topping_on_a_deck_with_no_stated_total_is_asked_never_summed(text):
+    facts, unscoped = dh.slab_facts_ex([note("S-103", "3RD FLOOR FRAMING PLAN", text, "p3")])
+    assert facts == [] and [(u["sheet"], u["why"]) for u in unscoped] == [("S-103", "deck")]
 
 
 def test_c1_a_composite_note_with_no_printed_deck_depth_is_not_settled_it_is_asked_and_shown():
@@ -138,10 +145,10 @@ def test_c1_a_figure_that_only_mentions_a_deck_elsewhere_is_not_composite():
     assert [float(x["inches"]) for x in f] == [8] and not f[0].get("composite")
 
 
-def test_c1_an_architect_assembly_on_metal_deck_is_composite_too():
-    f = dh.slab_facts([note("A-501", "ASSEMBLIES", 'FLOOR TYPE: TYPICAL FLOOR | DESCRIPTION: 3 1/2" CONCRETE SLAB ON 1 1/2" METAL DECK', "pa",
-                            disc="AR", rt="schedule")])
-    assert [float(x["inches"]) for x in f] == [5]
+def test_c1_an_architect_assembly_on_metal_deck_without_a_total_is_asked():
+    facts, unscoped = dh.slab_facts_ex([note("A-501", "ASSEMBLIES", 'FLOOR TYPE: TYPICAL FLOOR | DESCRIPTION: 3 1/2" CONCRETE SLAB ON 1 1/2" METAL DECK',
+                                             "pa", disc="AR", rt="schedule")])
+    assert facts == [] and [u["why"] for u in unscoped] == ["deck"]
 
 
 # ── P2-9: feet-and-inches are one figure; "=" and ":" both introduce it ────────────────────────────────────────

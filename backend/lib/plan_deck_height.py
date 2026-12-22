@@ -177,6 +177,7 @@ _FIRE = re.compile(r"FIRE\s+RATING:\s*(\d+)\s*(?:HR|HOUR)", re.I)
 _UL = re.compile(r"UL\s+DESIGN\s*(?:NO\.?|#)\s*([A-Z]{1,2}\d{2,4})", re.I)
 _FLOOR_TYPE = re.compile(r"FLOOR\s+TYPE:\s*(.*?)\s*(?:\||DESCRIPTION:|$)", re.I)
 _DESC = re.compile(r"DESCRIPTION:\s*(.*?)(?:\||$)", re.I)
+_SLAB_TOTAL = re.compile(_NUM + r"\s*[\"”]\s*(?:TOTAL|OVERALL)\s+(?:CONCRETE\s+)?SLAB", re.I)
 _SLAB_IN = re.compile(_NUM + r"\s*[\"”]\s*(?:IN-?CAST\s+)?(?:MONOLITHIC\s+)?(?:CONCRETE\s+)?SLAB(?!\s+(?:SAND|EDGE))", re.I)
 _DETAIL_SLAB = re.compile(_NUM + r"\s*[\"”]\s*(?:IN-?CAST\s+MONOLITHIC\s+SLAB|THICK\s+ON\s+SITE-?POURED\s+CONCRETE\s+SLAB)", re.I)
 _SL_TAG = re.compile(r"\bSL-?(\d)\b", re.I)
@@ -230,19 +231,23 @@ from lib import plan_title_floors as TF  # noqa: E402
 
 
 def slab_tokens_of_title(title: str) -> List[str]:
-    """The levels a title names: FLOOR_n ascending, then ROOF, then BULKHEAD; [] unless the title is fully read."""
-    return TF.tokens_of(title)
+    """The slab levels a title names: FLOOR_n ascending, then ROOF, then BULKHEAD; [] unless the title is fully read. A level
+    of its own (MEZZANINE, CELLAR, BASEMENT_1 ...) is named by the parser but is no storey a slab question covers."""
+    return [t for t in TF.tokens_of(title) if t.startswith("FLOOR_") or t in ("ROOF", "BULKHEAD")]
 
 
 def _kind_of_sheet(title: str) -> str:
-    t = (title or "").upper()
-    if "BULKHEAD" in t:
+    """floor | roof | bulkhead from the levels the shared parser reads out of the title (never a substring of it)."""
+    p = TF.parse(title)
+    toks = slab_tokens_of_title(title)
+    if "BULKHEAD" in toks:
         return "bulkhead"
-    if "ROOF" in t:
+    if "ROOF" in toks:
         return "roof"
-    if "FLOOR" in t or "FRAMING" in t:
+    if toks or p["status"] == "typical":
         return "floor"
-    return ""
+    t = (title or "").upper()
+    return "floor" if "FRAMING" in t else ""
 
 
 def _inch(text: str) -> Fraction:
@@ -268,25 +273,43 @@ def _inch(text: str) -> Fraction:
 
 #: a slab is at least an inch: a figure under that is a board or a bar (5/8" gypsum, 1/2" plywood), never a slab
 MIN_SLAB_INCHES = Fraction(1)
-#: ... and at most four feet: a larger figure is a height (a floor-to-floor, a ceiling), never a slab
-MAX_SLAB_INCHES = Fraction(48)
+#: a transfer slab of 54-72" is real, so there is no cap where the figure is KEYED as a thickness ("SLAB THICKNESS ...: 54""). A
+#: figure read only from a word beside it ('10'-4 1/2" SLAB' in an assembly line, a detail callout) is a slab up to six feet and a
+#: height (a floor-to-floor, a ceiling) beyond: nothing in those forms says it is a thickness.
+MAX_UNKEYED_INCHES = Fraction(72)
 
-#: a slab poured on metal deck: "3 1/2" N.W. CONC. ON 1 1/2" COMPOSITE METAL DECK" is the topping PLUS the deck (5"), never the topping
-_DECK_ON = re.compile(r"\bON\b[^|]{0,40}?\bDECK\b", re.I)
-_DECK_DEPTH = re.compile(r"\bON\s+(?:A\s+)?(" + NUMBER + r")\s*[\"”]\s*(?:\w[\w.]{0,11}\s+){0,3}?DECK\b", re.I)
+#: a slab poured on metal deck. A figure that mentions a deck settles ONLY in the two explicit forms, each of which prints the
+#: total: 'X" TOTAL ...' or 'X" (T" ON D" DECK)' where T + D = X (cross-checked). Any other mention of a deck in the figure's own
+#: clause means ASK, showing the note: the figure may be the topping or the total and nothing here can tell. A deck named in
+#: another clause (". SEE NOTES ... ROOF DECK", "(... AT BULKHEAD)") does not belong to this figure and discards nothing.
+_TOTAL_RX = re.compile(r"\s*(?:TOTAL|OVERALL)\b", re.I)
+_PAREN_RX = re.compile(r"\s*\(\s*(?P<top>" + NUMBER + r")\s*[\"”]\s*[A-Z.\-/ ]{0,24}?\bON\s+(?:A\s+)?(?P<deck>" + NUMBER
+                       + r")\s*[\"”]\s*[A-Z.\-/ ]{0,30}?\bDECK\b[^()]*\)", re.I)
+_OTHER_SCOPE = re.compile(r"\([^()]*\b(?:AT|@)\s+(?:THE\s+)?(?:BULKHEAD|ROOF|ELEVATOR|STAIR|PENTHOUSE|PARAPET|MECH)[^()]*\)", re.I)
+_CLAUSE_END = re.compile(r"\||;|\bSEE\b|\.(?:\s|$)", re.I)
+_NOT_A_DECK = re.compile(r"\bNO\s+(?:METAL\s+)?DECK\b|\bROOF\s+DECK\b|\bDECK\s+(?:ABOVE|BELOW)\b", re.I)
 
 
-def _composite(text: str, end: int):
-    """None when the figure is not poured on a deck; ("unknown", None) when it is and the deck depth is not printed;
-    ("depth", inches) when both are."""
-    tail = str(text)[end:end + 90].split("|")[0]
-    if not _DECK_ON.search(tail):
-        return None
-    m = _DECK_DEPTH.search(tail)
-    if not m:
-        return ("unknown", None)
-    d = _inch(m.group(1))
-    return ("depth", d) if d > 0 else ("unknown", None)
+def _deck_reading(text: str, end: int, inches: Fraction):
+    """What the clause after a thickness figure says about a deck: None (no deck: the figure is the slab), ("total", None) or
+    ("sum", {"topping", "deck"}) (explicit forms: the figure IS the total), ("ask", None) (a deck is named and the total is not)."""
+    tail = str(text)[end:end + 160]
+    if _TOTAL_RX.match(tail):
+        return ("total", None)
+    m = _PAREN_RX.match(tail)
+    if m:
+        top, deck = _inch(m.group("top")), _inch(m.group("deck"))
+        return ("sum", {"topping": float(top), "deck": float(deck)}) if abs((top + deck) - inches) <= Fraction(1, 16) else ("ask", None)
+    tail = _OTHER_SCOPE.sub(" ", tail)
+    clause = tail
+    for cut in _CLAUSE_END.finditer(tail):
+        word = re.search(r"([A-Za-z]*)$", tail[:cut.start()]).group(1)
+        if cut.group(0).startswith(".") and 0 < len(word) <= 4:
+            continue                      # "CONC.", "N.W.", "NWC.", "TYP.": an abbreviation, not the end of a clause
+        clause = tail[:cut.start()]
+        break
+    clause = _NOT_A_DECK.sub(" ", clause)
+    return ("ask", None) if re.search(r"\bDECK\b|\bCOMPOSITE\b", clause, re.I) else None
 
 
 #: the lower part of a structural plan's notes box, where the slab notes sit under the reinforcement legend (measured on the
@@ -301,7 +324,7 @@ _RETRIEVAL_EXTRA = (r"UNDERSIDE\s+OF", r"REINFORCEMENT\s+LEGEND")
 
 def retrieval_regex() -> str:
     """One case-insensitive regex (Mongo / PCRE compatible) matching any record a slab or height parser reads."""
-    return "|".join(p.pattern for p in (_NOTE, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG, FULL_HEIGHT, _ELEV)) + "|" + "|".join(_RETRIEVAL_EXTRA)
+    return "|".join(p.pattern for p in (_NOTE, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG, _SLAB_TOTAL, FULL_HEIGHT, _ELEV)) + "|" + "|".join(_RETRIEVAL_EXTRA)
 
 
 def legend_context_regex() -> str:
@@ -355,19 +378,24 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
     for tr in title_rows:
         if tr.get("sheet_title"):
             parsed[is_structural_sheet(tr)][(tr.get("sheet_number"), tr.get("sheet_title"))] = TF.parse(tr.get("sheet_title"))
-    typical = {k: TF.derive_typical(v, storeys or ()) if storeys else {} for k, v in parsed.items()}
+    #: only a framing/slab PLAN counts as naming a floor: a stair section "1ST TO 3RD FLOOR" or a schedule does not make those
+    #: floors somebody else's
+    typical = {k: TF.derive_typical(v, storeys or (), counts={kk for kk in v if TF.sheet_role(kk[1]) == "plan"}) if storeys else {}
+               for k, v in parsed.items()}
 
     def scope(r):
-        """(tokens, why): the levels this record's sheet title scopes it to, or why it cannot be placed."""
+        """(tokens, why, proposed): the levels this record's sheet title scopes it to, or why it cannot be placed. `proposed`: a
+        bare TYPICAL FLOOR plan's floors are DERIVED (the storeys no plan names), so they are a proposal a person confirms with
+        the typical sheet's picture, never a figure that settles a height by itself."""
         pt = TF.parse(r.get("sheet_title"))
         if pt["status"] == "named":
-            return pt["tokens"], None
+            return slab_tokens_of_title(r.get("sheet_title")), None, False
         if pt["status"] == "typical":
             got = typical[is_structural_sheet(r)].get((r.get("sheet_number"), r.get("sheet_title")))
-            return (got, None) if got else ([], "title")
+            return (got, None, True) if got else ([], "title", False)
         if pt["status"] == "unparsed" or (pt["status"] == "none" and is_structural_sheet(r)):
-            return [], "title"
-        return [], None                                    # a level we do not model (CELLAR, LOW ROOF ...): correctly no floor
+            return [], "title", False
+        return [], None, False                             # a level we do not model (LOW ROOF, PENTHOUSE ...): correctly no floor
 
     def lost(r, why, inches=None):
         key = (r.get("sheet_number"), r.get("page_id"), why)
@@ -377,8 +405,8 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
                              "page_id": r.get("page_id"), "page_number": r.get("page_number"), "file_id": r.get("file_id"),
                              "file_hash": r.get("file_hash"), "region": zones.get(r.get("page_id"))})
 
-    def add(inches, kind, what, r, tag="", needle="", tokens=None, uon=False, region=None, structural=False, composite=None):
-        if kind in ("floor", "roof", "bulkhead") and MIN_SLAB_INCHES <= inches <= MAX_SLAB_INCHES:
+    def add(inches, kind, what, r, tag="", needle="", tokens=None, uon=False, region=None, structural=False, composite=None, proposed=False, keyed=False):
+        if kind in ("floor", "roof", "bulkhead") and inches >= MIN_SLAB_INCHES and (keyed or inches <= MAX_UNKEYED_INCHES):
             full = re.sub(r"\s+", " ", str(r.get("quote") or ""))
             fr, ul = _FIRE.search(full), _UL.search(full)
             facts.append({"inches": inches, "kind": kind, "what": what, "sheet": r.get("sheet_number"), "needle": needle,
@@ -390,7 +418,7 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
                           "record_type": r.get("record_type"), "region": region,
                           #: the slab levels a structural plan frames (None: an assembly, placed by its type or SL tag)
                           #: AUTHORITY (a structural sheet's own note) is kept apart from SCOPE (slab_tokens: the levels it covers)
-                          "structural": bool(structural and tokens), "slab_tokens": tokens, "sheet_title": r.get("sheet_title"), "uon": bool(uon), "others": [], "composite": composite,
+                          "structural": bool(structural and tokens), "slab_tokens": tokens, "sheet_title": r.get("sheet_title"), "uon": bool(uon), "others": [], "composite": composite, "proposed": bool(proposed),
                           #: an assembly's own fire rating and UL design, as printed with it (a fact, not an opinion)
                           "fire": ({"hours": fr.group(1) if fr else None, "ul": ul.group(1).upper() if ul else None}
                                    if (fr or ul) else None)})
@@ -401,25 +429,25 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
         q = _q(r)
         m = _NOTE.search(q)
         if m:
-            toks, why = scope(r)
-            comp = _composite(q, m.end())
+            toks, why, proposed = scope(r)
+            inches = _inch(m.group("n"))
+            comp = _deck_reading(q, m.end(), inches)
             if why or not toks:
                 if why:
-                    lost(r, why, _inch(m.group("n")))
+                    lost(r, why, inches)
                 continue
-            if comp and comp[0] == "unknown":
-                lost(r, "deck", _inch(m.group("n")))                 # topping on a deck whose depth is not printed: no total
+            if comp and comp[0] == "ask":
+                lost(r, "deck", inches)                              # a deck is named and the total is not: show the note
                 continue
-            inches, composite = _inch(m.group("n")), None
-            if comp:
-                composite = {"topping": float(inches), "deck": float(comp[1]),
-                             "text": f"{_trim(inches)}\" topping on a {_trim(comp[1])}\" deck"}
-                inches = inches + comp[1]
+            composite = None
+            if comp and comp[0] == "sum":
+                composite = dict(comp[1], text=f"{_trim(Fraction(comp[1]['topping']).limit_denominator(16))}\" topping on a "
+                                               f"{_trim(Fraction(comp[1]['deck']).limit_denominator(16))}\" deck")
             # a plan's note applies to the levels its title names (a structural plan's is THE engineer's; an architectural
             # plan's own note is the architect's figure, like its assembly: never a structural one)
             add(inches, _kind_of_sheet(r.get("sheet_title")), "slab", r, needle=m.group(0), tokens=toks,
                 uon=bool(m.group("uon")), region=zones.get(r.get("page_id")) if is_structural_sheet(r) else None,
-                structural=is_structural_sheet(r), composite=composite)
+                structural=is_structural_sheet(r) and not proposed, composite=composite, proposed=proposed, keyed=True)
             continue
         ft = _FLOOR_TYPE.search(q)
         ds = _DESC.search(q)
@@ -429,17 +457,17 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
             if tag and kind:
                 if sl_kind.setdefault(tag, kind) != kind:
                     ambiguous_tags.add(tag)           # two assemblies claim one SL tag: which is which depends on order, so none
-            s_ = _SLAB_IN.search(ds.group(1))
+            s_ = _SLAB_IN.search(ds.group(1)) or _SLAB_TOTAL.search(ds.group(1))
             if s_:
-                comp = _composite(ds.group(1), s_.end())
-                if comp and comp[0] == "unknown":
-                    lost(r, "deck", _inch(s_.group(1)))
+                v_ = _inch(s_.group(1))
+                comp = ("total", None) if re.search(r"TOTAL", s_.group(0), re.I) else _deck_reading(ds.group(1), s_.end(), v_)
+                if comp and comp[0] == "ask":
+                    lost(r, "deck", v_)
                     continue
-                v_, composite = _inch(s_.group(1)), None
-                if comp:
-                    composite = {"topping": float(v_), "deck": float(comp[1]),
-                                 "text": f"{_trim(v_)}\" topping on a {_trim(comp[1])}\" deck"}
-                    v_ = v_ + comp[1]
+                composite = None
+                if comp and comp[0] == "sum":
+                    composite = dict(comp[1], text=f"{_trim(Fraction(comp[1]['topping']).limit_denominator(16))}\" topping on a "
+                                                   f"{_trim(Fraction(comp[1]['deck']).limit_denominator(16))}\" deck")
                 add(v_, kind, "slab", r, "SL-" + tag if tag else "", needle=s_.group(0), composite=composite)
     for t_ in ambiguous_tags:
         sl_kind.pop(t_, None)
@@ -543,8 +571,6 @@ def _structural_scope(facts: List[Dict[str, Any]], rows: Sequence[Dict[str, Any]
                         g["others"].append({"inches": float(t), "sheet": g["sheet"], "quote": q[:400]})
 
 
-_NOT_A_SLAB_PLAN = re.compile(r"SCHEDULE|DETAIL|SECTION|ELEVATION|SLEEVE|COLUMN|LEGEND|NOTES|DIAGRAM|RISER|INDEX", re.I)
-_IS_A_SLAB_PLAN = re.compile(r"FRAMING|SLAB|STRUCTURAL\s+PLAN|FLOOR\s+PLAN", re.I)
 _PART_TAIL = re.compile(r"\s*[-\u2013(]?\s*(?:PART|SHEET|SECTION|AREA|ZONE)\s*[A-Z0-9]{1,2}\s*\)?\s*$|\s*\(\s*\d+\s*OF\s*\d+\s*\)\s*$", re.I)
 
 
@@ -574,12 +600,15 @@ def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str,
             continue
         sheet = str(p.get("sheet_number") or "")
         title = str(p.get("sheet_title") or "")
+        parsed = TF.parse(title)
         toks = slab_tokens_of_title(title)
+        if parsed["status"] == "typical":
+            toks = ["*"]                               # a bare TYPICAL FLOOR plan covers floors its title does not list
         pid = p.get("page_id") if p.get("page_id") is not None else p.get("_id")
         if not sheet or not toks or sheet in read or str(pid) in listed:
             continue
-        if _NOT_A_SLAB_PLAN.search(title) or not _IS_A_SLAB_PLAN.search(title):
-            continue
+        if TF.sheet_role(title) != "plan":
+            continue                                   # a section, schedule, detail or notes sheet carries no slab note of its own
         if (_plan_base(title), tuple(toks)) in read_bases:
             continue                                   # the other PART of a plan whose note was read
         out.append({"sheet": sheet, "title": p.get("sheet_title"), "tokens": toks, "why": "unread", "page_id": str(pid),
@@ -587,6 +616,8 @@ def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str,
                     "region": zones.get(str(pid)) or zones.get(pid), "structural": True})
     for u in unscoped:
         toks = slab_tokens_of_title(u.get("title")) if u.get("why") == "deck" else []
+        if u.get("why") == "deck" and TF.parse(u.get("title"))["status"] == "typical":
+            toks = ["*"]
         out.append({"sheet": str(u.get("sheet") or ""), "title": u.get("title"), "tokens": toks or ["*"], "why": u["why"],
                     "page_id": str(u.get("page_id")), "file_id": u.get("file_id"), "file_hash": u.get("file_hash"),
                     "page_number": u.get("page_number"), "region": u.get("region"), "structural": bool(u.get("structural"))})
@@ -641,6 +672,8 @@ def structural_elevations(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]
             key = level_key(m.group("name"))
             inches = Fraction(int(m.group("ft")) * 12) + _inch(m.group("in"))
             kind = re.sub(r"[^A-Z]", "", (m.group("kind") or "").upper())[:4]       # STEEL / SLAB / DECK / CONC ...: never mixed
+            if kind in ("PARA", "WALL", "BEAM", "FOOT"):
+                continue                                    # a parapet, wall, beam or footing top is not a level's top
             pid = (r.get("page_id"), kind)
             e = by.setdefault(pid, {"sheet": r.get("sheet_number"), "page_id": r.get("page_id"), "kind": kind, "levels": {}, "quotes": {},
                                     "file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "page_number": r.get("page_number")})
@@ -755,7 +788,7 @@ def fact_applies(f: Dict[str, Any], iv: Dict[str, Any]) -> bool:
 
 #: what an option keeps of each figure it comes from: where it is, and HOW IT WAS READ (a copy that dropped these lost the caption)
 _FACT_KEYS = ("sheet", "page_id", "page_number", "file_id", "file_hash", "quote", "tier", "needle", "context", "region",
-              "read_by", "record_type", "glyph_exact", "structural", "composite")
+              "read_by", "record_type", "glyph_exact", "structural", "composite", "proposed", "sheet_title")
 
 
 def _comp_note(fs: Sequence[Dict[str, Any]]) -> str:
@@ -1175,7 +1208,7 @@ def _merge_options(members: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         cited = list(dict.fromkeys(sheets))
         t = Fraction(o["slab_in"]).limit_denominator(16)
         out.append(dict(o, sheets=sheets, facts=facts,
-                        cite=f"{o['text']} ({first['floor_to_floor']} floor to floor, {_trim(t)}\" slab per {', '.join(cited)})"
+                        cite=f"{o['text']} ({first['floor_to_floor']} floor to floor, {_trim(t)}\" slab{_comp_note(facts)} per {', '.join(cited)})"
                              + _tier_note(facts)))
     return out
 
@@ -1294,6 +1327,11 @@ def _unread_words(unread: Sequence[Dict[str, Any]]) -> str:
     return " ".join(out)
 
 
+def _the(floor: Any) -> str:
+    f = str(floor or "")
+    return f if f.lower().startswith("the ") else f"the {f}"
+
+
 def _cite_sheets_plain(o: Dict[str, Any]) -> str:
     return ", ".join(dict.fromkeys(str(x) for x in o.get("sheets") or [])) or "the drawings"
 
@@ -1327,7 +1365,7 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
     has_struct = any(f.get("structural") for o in q["options"] for f in o.get("facts") or [])
     if q.get("conflict"):
         pk = q["pick"]
-        question = f"The structural plan and your earlier pick do not agree on the {q['floor']}. Which height do you want?"
+        question = f"The structural plan and your earlier pick do not agree on {_the(q['floor'])}. Which height do you want?"
         where = (f"Used: neither, until you choose. {pk.get('answered_by_name')} picked {pk['picked_text']} on {when(pk.get('answered_at'))}. "
                  f"Structural plan: {_struct_words(q)}.")
         finishes = "Your choice is kept with your name and the date."
@@ -1336,8 +1374,16 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         many = len(q["floor_keys"]) > 1
         question = (f"Same slab on {q['floor']}? How tall are the full-height walls there?" if many
                     else f"How tall are the full-height walls on {q['floor']}?")
-        where = (f"No structural slab the app can use is printed for {q['floor']} ({q['floor_to_floor']} floor to floor)."
-                 + (" One answer covers all of them." if many else ""))
+        if has_struct:
+            # the structural slab IS printed; what keeps it from settling is named (a picture-read floor-to-floor, ...)
+            figs = "; ".join(dict.fromkeys(f"{', '.join(dict.fromkeys(str(f['sheet']) for f in o['facts'] if f.get('structural')))} "
+                                           f"{_trim(Fraction(str(o['slab_in'])))}\"" for o in q["options"]
+                                           if any(f.get("structural") for f in o.get("facts") or [])))
+            where = (f"The structural slab is printed for {q['floor']} ({figs}; {q['floor_to_floor']} floor to floor)."
+                     + (" One answer covers all of them." if many else ""))
+        else:
+            where = (f"No structural slab the app can use is printed for {q['floor']} ({q['floor_to_floor']} floor to floor)."
+                     + (" One answer covers all of them." if many else ""))
         if unread:
             where = (f"{_unread_words(unread)} "
                      + ("" if has_struct else "The architect's figures are all there is to pick from. ")
@@ -1345,11 +1391,11 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         finishes = "Until you answer, no wall square feet are shown for " + q["floor"] + "."
         help_ = "Pick the one the engineer confirms. Each is the floor-to-floor less a slab thickness the drawings print."
     else:
-        question = f"How tall are the full-height walls on the {q['floor']}?"
+        question = f"How tall are the full-height walls on {_the(q['floor'])}?"
         where = f"The drawings print {q['floor_to_floor']} floor to floor and no ceiling height."
         if unread:
             where = f"{_unread_words(unread)} {where}"
-        finishes = f"Until you pick, no wall square feet are shown for the {q['floor']}."
+        finishes = f"Until you pick, no wall square feet are shown for {_the(q['floor'])}."
         help_ = "Pick the one the engineer confirms. Each is the floor-to-floor less a slab thickness the drawings print."
 
     if confirm:
@@ -1357,11 +1403,19 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         o = q["options"][0]
         proof = all(is_proof(f) for f in o.get("facts") or []) if o.get("facts") else True
         shown = _cite_sheets_plain(o)
-        scope = q["floor"] if (q.get("group") and len(q.get("floor_keys") or []) > 1) else f"the {q['floor']}"
+        scope = q["floor"] if (q.get("group") and len(q.get("floor_keys") or []) > 1) else _the(q["floor"])
         question = (f"The drawings print one slab for {scope}: {_trim(Fraction(str(o['slab_in'])))}\" ({shown}"
                     + ("" if proof else ", read from the picture") + f"). The full-height walls there would be {o['text']}. Is that right?")
         help_ = "Tap the height if the drawing says so. Tap Not sure to leave it open; nothing is counted until you do."
 
+    typ = [f for o in q["options"] for f in o.get("facts") or [] if f.get("proposed")]
+    if confirm and typ and all(f.get("proposed") for f in q["options"][0].get("facts") or []):
+        # a bare TYPICAL plan's floors are derived: ask with the typical sheet, never settle
+        o = q["options"][0]
+        sh = ", ".join(dict.fromkeys(str(f["sheet"]) for f in o["facts"]))
+        scope = q["floor"] if (q.get("group") and len(q.get("floor_keys") or []) > 1) else _the(q["floor"])
+        question = (f"The typical framing plan {sh} prints {_trim(Fraction(str(o['slab_in'])))}\"; is it the plan for {scope}? "
+                    f"The full-height walls there would be {o['text']}.")
     if q.get("f2f_picture"):
         where = (f"The {q['floor_to_floor']} floor to floor was read from the picture of the section"
                  + (f" ({q['section_sheet']})" if q.get("section_sheet") else "") + ", not its text layer: check it against the drawing. " + where)

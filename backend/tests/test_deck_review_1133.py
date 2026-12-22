@@ -97,7 +97,7 @@ def test_title_scope_property_every_separator_ordinal_and_floor_word():
     ("3 & 4 FRAMING PLAN", []),                         # a bare number with no floor word is not a floor
     ("FLOOR FRAMING PLAN", []), ("PHASE 3 FRAMING PLAN", []), ("FIRST AID STATION", []),
     ("7TH-5TH FLOOR FRAMING PLAN", []),                 # a backwards range names nothing rather than guessing
-    ("CELLAR TO 3RD FLOOR FRAMING PLAN", ["FLOOR_3"]),  # never the floors in between that it does not name
+    ("CELLAR TO 3RD FLOOR FRAMING PLAN", []),  # a range through an unnumbered level: unparsed, never a guessed set
 ])
 def test_title_scope_named_cases(title, want):
     assert sorted(dh.slab_tokens_of_title(title)) == sorted(want)
@@ -215,11 +215,11 @@ PID = ObjectId()
 #: every compiled pattern in the module that is NOT a trigger for fetching a record: each is read only inside a record some
 #: other pattern already fetched (a fire rating beside the thickness, the layers of a full-height assembly ...). A NEW pattern
 #: is in neither list, so this test fails until someone decides which it is - it can never be silently unfetched.
-NOT_A_TRIGGER = {"_FIRE", "_UL", "_LAYERS", "_EACH_SIDE", "_WALLISH_SHEET", "_DECK_ON", "_DECK_DEPTH", "_NOT_A_SLAB_PLAN",
-                 "_IS_A_SLAB_PLAN", "_PART_TAIL"}
+NOT_A_TRIGGER = {"_FIRE", "_UL", "_LAYERS", "_EACH_SIDE", "_WALLISH_SHEET", "_PART_TAIL", "_TOTAL_RX", "_PAREN_RX", "_OTHER_SCOPE",
+                 "_CLAUSE_END", "_NOT_A_DECK"}
 #: read by POSITION beside a trigger, fetched with it (legend_context_regex) for the pages a trigger was found on
 CONTEXT = {"_TAG", "_HEADER"}
-TRIGGERS = {"_NOTE", "_LOCAL", "_FLOOR_TYPE", "_DESC", "_SLAB_IN", "_DETAIL_SLAB", "_SL_TAG", "FULL_HEIGHT", "_ELEV"}
+TRIGGERS = {"_NOTE", "_LOCAL", "_FLOOR_TYPE", "_DESC", "_SLAB_IN", "_SLAB_TOTAL", "_DETAIL_SLAB", "_SL_TAG", "FULL_HEIGHT", "_ELEV"}
 
 
 def test_every_pattern_the_deck_path_reads_is_a_trigger_or_a_named_non_trigger():
