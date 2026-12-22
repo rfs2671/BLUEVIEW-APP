@@ -189,6 +189,24 @@ def mut_a_reconciled_floor_is_still_asked():
     Q.needs_completeness = lambda group, *a, **k: real(dict(group, outlines_reconciled=False), *a, **k)
 
 
+def mut_two_printed_sizes_are_one_tag():
+    """two different printed sizes over the sheets still count the mark, size not shown"""
+    from lib import plan_unlisted_tags as pun
+    pun.one_size = lambda proofs: (True, None)
+
+
+def mut_a_place_with_no_tag_is_left_out():
+    """the size-not-shown proof counts the read tags and ignores a printed place that has none"""
+    from lib import plan_unlisted_tags as pun
+    real = pun._read_tags_only
+
+    def f(page, symbols, mark, places, label_size):
+        have = [(x, y) for x, y in places if any(s.get("text") == mark and s["box"][0] - 3 <= x <= s["box"][2] + 3
+                                                 and s["box"][1] - 3 <= y <= s["box"][3] + 3 for s in symbols)]
+        return real(page, symbols, mark, have, label_size)
+    pun._read_tags_only = f
+
+
 MUTANTS = [mut_stale_write, mut_no_loses, mut_unparseable_is_gone, mut_old_reader_trusted, mut_wrong_shape_counted,
            mut_unmatched_sticks, mut_stale_flag_survives, mut_earlier_no_asked_fresh,
            mut_redecided_ungated, mut_not_sure_drops_dispute, mut_dispute_flag_ignored, mut_dispute_never_flagged,
@@ -196,7 +214,8 @@ MUTANTS = [mut_stale_write, mut_no_loses, mut_unparseable_is_gone, mut_old_reade
            mut_a_set_aside_place_is_excused_silently, mut_the_schedules_own_shape_is_set_aside_too,
            mut_an_excused_floor_is_never_asked_whole, mut_every_look_is_one_question,
            mut_split_any_concatenation, mut_table_keyed_on_x_alone, mut_a_piece_of_a_word_looks_like_a_tag,
-           mut_the_outline_side_is_always_proven, mut_a_reconciled_floor_is_still_asked]
+           mut_the_outline_side_is_always_proven, mut_a_reconciled_floor_is_still_asked,
+           mut_two_printed_sizes_are_one_tag, mut_a_place_with_no_tag_is_left_out]
 BY_NAME = {m.__name__: m for m in MUTANTS}
 
 

@@ -15,7 +15,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.dirname(HERE)
 PATTERN = re.compile(r"spot|group_lifecycle|review_1136|changed_refusal|person_confirms|group_answer|not_sure_on|ask_once|"
-                     r"finished_reading|question_mutant_guards")
+                     r"finished_reading|question_mutant_guards|unlisted")
 
 
 def files():
