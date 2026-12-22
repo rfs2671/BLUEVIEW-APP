@@ -64,7 +64,7 @@ def _built(slabs):
     types = dh.full_height_types(U.LEGEND)
     facts = dh.slab_facts(slabs)
     built = dh.build_questions(str(PROJ), U.LEVELS, facts, types)
-    built["contradictions"] = plan_disagree.slab_findings(U.LEVELS, facts)
+    built["levels"], built["facts"] = U.LEVELS, facts
     return built, types
 
 
@@ -411,6 +411,16 @@ class TheListCarriesTheFindingsExtraDetail(unittest.TestCase):
         f = r.json()["findings"][0]
         self.assertEqual(f["kind"], "drawings_disagree_slab")
         self.assertIn("A fact to check: the architect's 4 hour fire-rated floor assembly (UL design D502)", f.get("more") or "")
+
+
+class TheListIsWordedFromTheAnswersAsTheyAre(unittest.TestCase):
+    def test_a_stored_height_that_differs_is_not_listed_as_used(self):
+        h = Harness()
+        AStoredPickThatTheStructuralPlanContradicts._stored(None, h, 115.5)
+        with patch.object(server, "_spot_health_docs", lambda pid: _async([])):
+            f = run(h.send("admin", "GET", "drawing-disagreements")).json()["findings"][0]
+        self.assertTrue(f["sentence"].startswith("Not used yet:"), f["sentence"][:120])
+        self.assertIn("neither is used until a person chooses", f["sentence"])
 
 
 async def _async(v):

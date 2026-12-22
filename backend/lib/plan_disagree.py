@@ -754,16 +754,21 @@ def _slab_place(f: dict, role: str) -> dict:
                        else " (read from the picture of the sheet)")}
 
 
-def slab_findings(levels: Optional[dict], facts: Sequence[dict]) -> List[dict]:
+def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Optional[Sequence[dict]] = None,
+                  answers: Optional[dict] = None) -> List[dict]:
     """Where the STRUCTURAL plans print one slab thickness and the ARCHITECT's assemblies print another, grouped: one item
     per real difference (structural figure, architect figures), listing every floor it holds on - never one per floor. Also
     where two structural sheets name the same level with different thicknesses. Pure: the facts are
     lib.plan_deck_height.slab_facts and the levels its derive_levels / levels_from_record. The sentence says which figure
     the app uses (lib.plan_deck_height: the structural one, once it is proven from the sheet's own text), and, as a fact to
-    check and never as an opinion, what fire rating the architect's assembly prints with its slab."""
+    check and never as an opinion, what fire rating the architect's assembly prints with its slab.
+    With `questions` (lib.plan_deck_height.build_questions) and `answers`, every line says what resolve() really did on each
+    floor it names: the structural figure used, not used yet (a person is asked), a conflict with a stored height, or
+    a height a person chose after seeing both. Floors that differ in that are never on one line."""
     from lib import plan_deck_height as dh
     if not levels or not levels.get("intervals"):
         return []
+    qmap = {str(q.get("level_token") or q.get("level")): q for q in (questions or [])}
     groups: Dict[tuple, dict] = {}
     names: Dict[str, str] = {}
     for iv in levels["intervals"]:
@@ -778,9 +783,19 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict]) -> List[dict]:
             if diff:
                 # only floors the structural plans really settle (ONE structural figure, proven) share a "Used" line with
                 # each other: the line says what lib.plan_deck_height.resolve() does for every floor it names
-                used = len(sv) == 1 and bool(x["proof"])
-                k = ("arch", kind, x["slab_in"], tuple(a["slab_in"] for a in diff), used)
-                g = groups.setdefault(k, {"tokens": [], "x": x, "diff": diff, "agree": [], "kind": kind, "used": used})
+                used, own = len(sv) == 1 and bool(x["proof"]), None
+                q = qmap.get(str(iv.get("from_token") or iv.get("from")))
+                if q is not None and answers is not None:
+                    r = dh.resolve(q, answers)
+                    ap = r["answer"]
+                    used = bool(ap) and abs(float(ap["picked_inches"]) - x["deck_in"]) < 0.01
+                    own = ap if (ap and not used) else None
+                    state = "used" if used else ("own:" + str(ap["picked_text"]) if own else ("conflict" if r["state"] == "conflict" else "asked"))
+                else:
+                    state = "used" if used else "asked"
+                k = ("arch", kind, x["slab_in"], tuple(a["slab_in"] for a in diff), state)
+                g = groups.setdefault(k, {"tokens": [], "x": x, "diff": diff, "agree": [], "kind": kind, "used": used,
+                                          "state": state, "own": own})
                 g["tokens"].append(tok)
                 g["agree"] += [a for a in arch if a not in diff and a not in g["agree"]]
                 # every floor of the group brings its own structural sheet (S-202 for one, S-203 for the next)
@@ -819,9 +834,15 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict]) -> List[dict]:
             if agree:
                 line1 += "; the architect's detail on " + " and ".join(sheets_phrase(a["sheets"]) for a in agree) + " says the same"
             line1 += "."
+        elif g["state"] == "conflict":
+            line1 = (f'Not used yet: the structural plans say {S}" on {where} ({who}), but a different height was picked '
+                     f"earlier, so neither is used until a person chooses.")
+        elif g["own"]:
+            line1 = (f'Not used: the structural plans say {S}" on {where} ({who}); the height {g["own"]["picked_text"]} that '
+                     f"a person chose after seeing both is used instead.")
         else:
-            line1 = (f'Not used yet: the structural plans say {S}" on {where} ({who}, read from the picture), '
-                     f"so a person is asked.")
+            line1 = (f'Not used yet: the structural plans say {S}" on {where} ({who}' + ("" if x["proof"] else ", read from the picture")
+                     + "), so a person is asked.")
         line2 = "Disagrees: the architect's " + what + " says " + " and ".join(
             f'{_fraction_text(a["slab_in"])}" ({sheets_phrase(a["sheets"])})' for a in diff) + "."
         sent = [line1, line2, "Ask the architect or engineer to correct one."]

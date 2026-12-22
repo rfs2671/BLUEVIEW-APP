@@ -88553,7 +88553,10 @@ async def _slab_contradictions(pid: str) -> List[dict]:
     Read only; its own failure leaves the stored findings as they were."""
     try:
         inp = await _deck_inputs(pid)
-        return list(inp["built"].get("contradictions") or [])
+        from lib import plan_disagree as _pdis
+        b = inp["built"]
+        # worded from what resolve() does today on each floor, so the answers are part of the input (not cached with the build)
+        return list(_pdis.slab_findings(b.get("levels"), b.get("facts") or inp["facts"], b.get("questions"), inp["answers"]))
     except Exception:
         logger.exception("slab contradictions failed for %s", pid)
         return []
@@ -88728,14 +88731,15 @@ async def _deck_build(pid: str):
             {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
         pages = sorted({str(r.get("page_id")) for r in hit
                         if re.search(r"UNDERSIDE\s+OF|\bSL-?\d\b", str(r.get("quote") or ""), re.I)})
-        rows = list(hit)
+        rows = sorted(hit, key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
         if pages:
             # the legend's headers and tags, and the "SL-n" labels beside a detail, are other words on the same pages
             have = {(str(r.get("page_id")), r.get("ordinal"), r.get("source")) for r in rows}
             more = await db[PLAN_RECORDS].find(
                 {"project_id": pid, "page_id": {"$in": pages}, "record_type": "text"},
                 {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
-            rows += [r for r in more if (str(r.get("page_id")), r.get("ordinal"), r.get("source")) not in have]
+            rows += sorted((r for r in more if (str(r.get("page_id")), r.get("ordinal"), r.get("source")) not in have),
+                           key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
     levels = None
     try:
         lv = await _level_evidence(pid, False)
@@ -88745,13 +88749,9 @@ async def _deck_build(pid: str):
     types = dh.full_height_types(rows)
     facts = dh.slab_facts(rows)
     built = dh.build_questions(pid, levels, facts, types)
-    try:
-        # the slab the structural plans print against the architect's (lib.plan_disagree.slab_findings): computed, never stored
-        from lib import plan_disagree as _pdis
-        built["contradictions"] = _pdis.slab_findings(levels, facts)
-    except Exception:
-        logger.exception("slab contradictions failed for %s", pid)
-        built["contradictions"] = []
+    # the slab the structural plans print against the architect's is computed at request time from these
+    # (lib.plan_disagree.slab_findings): never stored, and worded from the answers as they are then
+    built["levels"], built["facts"] = levels, facts
     return built, types, facts
 
 

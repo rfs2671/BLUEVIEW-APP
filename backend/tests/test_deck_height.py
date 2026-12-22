@@ -487,3 +487,62 @@ def test_every_line_of_the_disagreement_list_matches_what_resolve_did_for_each_f
                 applied = dh.resolve(by_tok[iv["from_token"]], {})["state"] == "settled"
                 assert it["sentence"].startswith("Used:") == applied, (iv["from_token"], it["sentence"][:80], applied)
         assert named >= 3, named
+
+
+# ── Codex 11/12: the list's wording is resolve()'s result; record order decides nothing ──
+
+def _identity(rows, lv, answers):
+    """Every line of the disagreement list matches resolve() for every floor it names: 'Used:' <=> the height applied
+    on that floor IS the structural figure. Returns how many (line, floor) pairs were checked."""
+    from lib import plan_disagree as D
+    facts = dh.slab_facts(rows)
+    built = dh.build_questions("p", lv, facts, dh.full_height_types(LEGEND))
+    by_tok = {q["level_token"]: q for q in built["questions"]}
+    items = D.slab_findings(lv, facts, built["questions"], answers)
+    n = 0
+    for it in items:
+        toks = it["subject"].rsplit(":", 1)[1].split(",")
+        slab = float(it["subject"].split(":")[1])
+        for iv in lv["intervals"]:
+            if str(iv.get("to_token")) not in toks or iv.get("from_token") not in by_tok:
+                continue
+            ans = dh.resolve(by_tok[iv["from_token"]], answers)["answer"]
+            used = bool(ans) and abs(float(ans["picked_inches"]) - (float(iv["inches"]) - slab)) < 0.01
+            assert it["sentence"].startswith("Used:") == used, (iv["from_token"], it["sentence"][:90], ans and ans["picked_inches"])
+            n += 1
+    return n
+
+
+def test_the_disagreement_list_matches_resolve_in_every_answer_state_and_record_order():
+    lv = dict(LEVELS, intervals=LEVELS["intervals"] + [IV("3RD FLOOR", "4TH FLOOR", 124, "FLOOR_3", "FLOOR_4")])
+    arch = rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB', rt="schedule", tier="schedule_cell")
+    text8 = rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")
+    pic8 = dict(rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-203.00", "4TH FLOOR FRAMING PLAN", page="s203"), tier="vision_read", source="vision")
+    base = [arch, text8, pic8]
+    second = _qs(base)["2nd floor"]
+    now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    conflict = dh.conflict_question("p", second, _pick_doc(second, 115.5))
+    states = {
+        "none": {},
+        "settled (the stored pick equals it)": {"a": _pick_doc(second, 116.0)},
+        "conflict, unanswered": {"a": _pick_doc(second, 115.5)},
+        "conflict, keep mine": {"a": _pick_doc(second, 115.5), "b": dh.make_answer("p", "c", conflict, "o2", user_id="u", name="A", role="pm", now=now)},
+        "conflict, use structural": {"a": _pick_doc(second, 115.5), "b": dh.make_answer("p", "c", conflict, "o1", user_id="u", name="A", role="pm", now=now)},
+        "not sure": {"a": dh.make_answer("p", "c", second, dh.NOT_SURE, user_id="u", name="A", role="pm", now=now)},
+    }
+    for name, answers in states.items():
+        for rows in (base, base[::-1]):
+            assert _identity(rows, lv, answers) >= 2, name
+
+
+def test_a_picture_copy_before_the_text_copy_of_the_same_note_keeps_the_proof():
+    note_text = rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")
+    note_pic = dict(note_text, tier="vision_read", source="vision")
+    arch = SLABS[1]
+    out = []
+    for rows in ([note_pic, note_text, arch], [note_text, note_pic, arch], [arch, note_pic, note_text], [arch, note_text, note_pic]):
+        facts = dh.slab_facts(rows)
+        qs = {q["floor"]: q for q in dh.build_questions("p", LEVELS, facts, dh.full_height_types(LEGEND))["questions"]}
+        out.append((qs["2nd floor"]["state"], [(f["sheet"], float(f["inches"]), f["tier"]) for f in facts]))
+    assert {o[0] for o in out} == {"settled"}, [o[0] for o in out]
+    assert len({str(o[1]) for o in out}) == 1, out

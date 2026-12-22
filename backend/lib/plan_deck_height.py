@@ -269,6 +269,7 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
                                    if (fr or ul) else None)})
 
     zones = _notes_zones(rows)
+    ambiguous_tags: set = set()
     for r in rows:
         q = _q(r)
         m = _NOTE.search(q)
@@ -284,10 +285,13 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
             kind = _kind_of_type(ft.group(1))
             tag = (_SL_TAG.search(q) or [None, ""])[1] if _SL_TAG.search(q) else ""
             if tag and kind:
-                sl_kind[tag] = kind
+                if sl_kind.setdefault(tag, kind) != kind:
+                    ambiguous_tags.add(tag)           # two assemblies claim one SL tag: which is which depends on order, so none
             s_ = _SLAB_IN.search(ds.group(1))
             if s_:
                 add(_inch(s_.group(1)), kind, "slab", r, "SL-" + tag if tag else "", needle=s_.group(0))
+    for t_ in ambiguous_tags:
+        sl_kind.pop(t_, None)
     seen_assembly = {(f["sheet"], f["inches"], f["kind"]) for f in facts}
     #: a sheet that DEFINES the assemblies (its FLOOR TYPE rows) is read from those rows: its own callouts are the same
     #: drawing, and a callout under the slab-on-grade panel must never become a floor's slab
@@ -322,7 +326,7 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 gap = lb[1] - bx[3]
                 if gap < -4 or gap > 700 or abs((lb[0] + lb[2]) / 2 - cx) > 300:
                     continue
-                if best is None or gap < best[0]:
+                if best is None or (gap, lm.group(1)) < best:
                     best = (gap, lm.group(1))
             if best and best[1] in sl_kind:
                 kind, tag = sl_kind[best[1]], "SL-" + best[1]
@@ -330,12 +334,27 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
             add(t, kind, "slab", r, tag, needle=_DETAIL_SLAB.search(q).group(0))
     _structural_scope(facts, rows)
     # one fact per (inches, kind, sheet, what): the same printed number twice on a sheet is one
+    # The record order decides nothing: of two copies the PROVEN one (the sheet's own text) is kept, then the one with a
+    # position, and what only the other copy holds (the fire rating, the zoom region, the places noted otherwise) is carried.
     uniq: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
     for f in facts:
-        got = uniq.setdefault((f["inches"], f["kind"], f["sheet"], f["what"]), f)
-        if got is not f and not got.get("fire") and f.get("fire"):
-            got["fire"] = f["fire"]               # the same figure printed twice: keep the copy that names the fire rating
-    return sorted(uniq.values(), key=lambda f: (f["kind"], f["inches"], str(f["sheet"])))
+        k = (f["inches"], f["kind"], f["sheet"], f["what"])
+        got = uniq.get(k)
+        if got is None:
+            uniq[k] = f
+            continue
+        rank = lambda x: (is_proof(x), bool(x.get("region")), str(x.get("tier") or ""), str(x.get("quote") or ""), str(x.get("page_id")))
+        keep, other = (f, got) if rank(f) > rank(got) else (got, f)
+        if not keep.get("fire") and other.get("fire"):
+            keep["fire"] = other["fire"]
+        if not keep.get("region") and other.get("region"):
+            keep["region"] = other["region"]
+        keep["others"] = keep["others"] + [o for o in other["others"] if o not in keep["others"]]
+        uniq[k] = keep
+    out = sorted(uniq.values(), key=lambda f: (f["kind"], f["inches"], str(f["sheet"])))
+    for f in out:
+        f["others"] = sorted(f["others"], key=lambda o: (str(o.get("sheet")), float(o["inches"]), str(o.get("quote"))))
+    return out
 
 
 def _structural_scope(facts: List[Dict[str, Any]], rows: Sequence[Dict[str, Any]]) -> None:
@@ -560,7 +579,8 @@ def architect_view(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]]) -> List[
         if not f.get("slab_tokens") and fact_applies(f, iv):
             by.setdefault(f["inches"], []).append(f)
     return [{"slab_in": float(t), "sheets": [str(x) for x in dict.fromkeys(f["sheet"] for f in by[t])],
-             "fire": next((f["fire"] for f in by[t] if f.get("fire")), None), "facts": by[t]} for t in sorted(by)]
+             "fire": min((f["fire"] for f in by[t] if f.get("fire")), key=lambda x: (str(x.get("hours")), str(x.get("ul"))), default=None),
+             "facts": by[t]} for t in sorted(by)]
 
 
 def settle(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]], section_sheet: Optional[str] = None) -> Optional[Dict[str, Any]]:
