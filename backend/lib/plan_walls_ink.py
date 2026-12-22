@@ -41,6 +41,16 @@ SNAP_PT = 0.2
 SQUARE_DEG = 1.5
 #: a body shape under this many square points is a speck of paint (no wall, no leftover)
 MIN_AREA_PT2 = 0.05
+#: A BAND WITH A RAGGED END: a shape with an edge off its frame (a wall drawn off the axes whose end is cut along the faces of a
+#: square body it butts - a column, a square wall) is read as its straight CORE when the whole shape lies between the core's two
+#: face lines (within BAND_FACE_PT), the core is at least BAND_MIN_RATIO thicknesses long and holds BAND_SHARE of the shape's
+#: paint; what lies beyond the core's ends stays an odd piece (a corner piece of what it touches, no length)
+BAND_FACE_PT = 0.6
+BAND_MIN_RATIO = 3.0
+BAND_SHARE = 0.6
+#: ... along the core its faces stay within this of straight (points), and its thickness within this share of the core's
+BAND_STRAIGHT_PT = 0.3
+BAND_THICK_SHARE = 0.04
 
 
 def _subpaths(d) -> List[List[Tuple[float, float]]]:
@@ -287,6 +297,115 @@ def _frame_angle(poly) -> Optional[float]:
     return th
 
 
+def _off_frame(poly) -> Tuple[Optional[float], float]:
+    """(the turn that puts the shape's longest edge on an axis, the length of its edges more than SQUARE_DEG off that frame)."""
+    ring = list(poly.exterior.coords)
+    edges = []
+    for a, b in zip(ring[:-1], ring[1:]):
+        L = math.dist(a, b)
+        if L > 1e-6:
+            edges.append((L, math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))))
+    if not edges:
+        return None, 0.0
+    _L0, a0 = max(edges)
+    th = ((a0 + 45.0) % 90.0) - 45.0
+    bad = sum(L for L, a in edges if abs(((a - th + 45.0) % 90.0) - 45.0) > SQUARE_DEG)
+    return th, bad
+
+
+def band_core(poly) -> Optional[Tuple[float, Tuple[str, float, float, float, float], List[Any]]]:
+    """A BAND WITH A RAGGED END (see BAND_FACE_PT): (turn, (axis, x0, y0, x1, y1) in the turned frame as cut_rectangles gives
+    them, [the pieces of the shape outside the core, in sheet coordinates]) - or None when the shape is square in its frame
+    (nothing off the frame: cut_rectangles reads it) or is no band (a triangle, a fan, an arc, an L or a T: the shape leaves
+    the core's face lines).
+    The core is exact: the shape's cross-section is linear between its vertices, so it is tested at the ends of every
+    stretch between two vertex positions along the band; the core is the longest run of stretches where the cross-section is
+    one piece of the band's thickness between straight faces."""
+    from shapely.geometry import LineString, Polygon
+    th, bad = _off_frame(poly)
+    if th is None or bad <= 0.0:
+        return None
+    P = Polygon(_rot(list(poly.exterior.coords), th), [_rot(list(h.coords), th) for h in poly.interiors])
+    if not P.is_valid:
+        P = P.buffer(0)
+    if P.is_empty or P.geom_type != "Polygon" or P.interiors:
+        return None
+    # along: the longest edge's direction in the turned frame
+    ring = list(P.exterior.coords)
+    L0, k0 = max((math.dist(a, b), k) for k, (a, b) in enumerate(zip(ring[:-1], ring[1:])))
+    a, b = ring[k0], ring[k0 + 1]
+    along_x = abs(b[0] - a[0]) >= abs(b[1] - a[1])
+    if not along_x:                                # read it with x along the band, swap back at the end
+        P = Polygon([(y, x) for x, y in P.exterior.coords])
+    xs = sorted({round(x, 6) for x, _y in P.exterior.coords})
+    if len(xs) < 2:
+        return None
+    _x0, y_lo, _x1, y_hi = P.bounds
+
+    def cut(x):
+        g = P.intersection(LineString([(x, y_lo - 1.0), (x, y_hi + 1.0)]))
+        if g.is_empty or g.geom_type != "LineString":
+            return None
+        ys = [c[1] for c in g.coords]
+        return min(ys), max(ys)
+
+    eps = 1e-3
+    spans = []                                     # (x0, x1, cut just inside x0, cut just inside x1)
+    for x0, x1 in zip(xs[:-1], xs[1:]):
+        if x1 - x0 <= 2 * eps:
+            continue
+        spans.append((x0, x1, cut(x0 + eps), cut(x1 - eps)))
+    if not spans:
+        return None
+    ref = max(spans, key=lambda sp: sp[1] - sp[0])
+    if ref[2] is None:
+        return None
+    m = cut((ref[0] + ref[1]) / 2)
+    if m is None:
+        return None
+    lo_r, hi_r = m
+    t = hi_r - lo_r
+    if t <= 0:
+        return None
+
+    def good(sp):
+        for c in (sp[2], sp[3]):
+            if c is None or abs(c[0] - lo_r) > BAND_STRAIGHT_PT or abs(c[1] - hi_r) > BAND_STRAIGHT_PT \
+                    or abs((c[1] - c[0]) - t) > max(BAND_STRAIGHT_PT, BAND_THICK_SHARE * t):
+                return False
+        return True
+
+    k = spans.index(ref)
+    i0 = i1 = k
+    while i0 > 0 and good(spans[i0 - 1]) and spans[i0 - 1][1] >= spans[i0][0] - 1e-6:
+        i0 -= 1
+    while i1 < len(spans) - 1 and good(spans[i1 + 1]) and spans[i1 + 1][0] <= spans[i1][1] + 1e-6:
+        i1 += 1
+    if not good(spans[k]):
+        return None
+    cx0, cx1 = spans[i0][0], spans[i1][1]
+    n_lo = max(c for sp in spans[i0:i1 + 1] for c in (sp[2][0], sp[3][0]))
+    n_hi = min(c for sp in spans[i0:i1 + 1] for c in (sp[2][1], sp[3][1]))
+    if n_hi <= n_lo:
+        return None
+    # the whole shape lies between the core's face lines: a band with ragged ends (not an L, a T, a fan or a triangle)
+    if y_lo < n_lo - BAND_FACE_PT or y_hi > n_hi + BAND_FACE_PT:
+        return None
+    if cx1 - cx0 < BAND_MIN_RATIO * (n_hi - n_lo) or (cx1 - cx0) * (n_hi - n_lo) < BAND_SHARE * P.area:
+        return None
+    if along_x:
+        rect = ("h", cx0, n_lo, cx1, n_hi)
+    else:
+        rect = ("v", n_lo, cx0, n_hi, cx1)
+    # what lies beyond the core's ENDS (the whole shape is within the face lines, so a cut straight across at each end)
+    a0_, a1_ = y_lo - 1.0, y_hi + 1.0
+    cut_r = (cx0, a0_, cx1, a1_) if along_x else (a0_, cx0, a1_, cx1)
+    core_q = Polygon(_rot([(cut_r[0], cut_r[1]), (cut_r[2], cut_r[1]), (cut_r[2], cut_r[3]), (cut_r[0], cut_r[3])], th, back=True))
+    rest = poly.difference(core_q)
+    parts = [] if rest.is_empty else ([rest] if rest.geom_type == "Polygon" else [g for g in getattr(rest, "geoms", []) if g.geom_type == "Polygon"])
+    return th, rect, [g for g in parts if g.area >= MIN_AREA_PT2]
+
+
 def _rot(pts, th_deg: float, back: bool = False):
     th = math.radians(-th_deg if not back else th_deg)
     co, si = math.cos(th), math.sin(th)
@@ -448,6 +567,17 @@ def cut_shapes(shapes: Sequence[Dict[str, Any]], colours: Sequence[Tuple[int, in
     want = set(colours)
     for k, s in enumerate(shapes):
         if s["colour"] not in want:
+            continue
+        core = band_core(s["poly"])
+        if core is not None:
+            # a band whose end is cut along a square neighbour's faces: its core is the wall; the rest stays odd paint
+            th, (ax, u0, n0, u1, n1), rest = core
+            q = _corners(th, u0, n0, u1, n1)
+            ang = _ang_of(th, ax)
+            pu0, pu1, pn0, pn1 = _proj(q, ang)
+            rects.append({"colour": s["colour"], "ang": ang, "quad": q, "u0": pu0, "u1": pu1, "n0": pn0, "n1": pn1,
+                          "area": (u1 - u0) * (n1 - n0), "src": k})
+            odd += [{"colour": s["colour"], "poly": g} for g in rest]
             continue
         got = cut_rectangles(s["poly"])
         if got is None:
@@ -708,13 +838,50 @@ def _is_sliver(r, runs, ppi: float) -> bool:
     return False
 
 
+def _stack_concrete(runs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """CONCRETE LAYERS OF ONE BODY: two concrete runs of one direction whose faces touch (within LAYER_GAP_PT) and whose two
+    ends each agree within the pair's total thickness are one body (a 10 in wall filled as 6.9 in + 3.1 in): one run of the
+    summed thickness from the first end to the last. Concrete is poured as one piece, so no legend thickness is asked (a
+    double stud wall of two framed strips is another matter: _stack_strips). A column beside a wall (its ends far from the
+    wall's) or two bodies with a drawn gap between them are never joined."""
+    out = list(runs)
+    merged_any = True
+    while merged_any:
+        merged_any = False
+        for i, a in enumerate(out):
+            if not a["concrete"]:
+                continue
+            for j, b in enumerate(out):
+                if i == j or not b["concrete"] or abs(a["ang"] - b["ang"]) > 0.5 or abs(a["n1"] - b["n0"]) > LAYER_GAP_PT:
+                    continue
+                T_ = (b["n1"] - a["n0"])
+                if abs(a["u0"] - b["u0"]) > T_ or abs(a["u1"] - b["u1"]) > T_:
+                    continue
+                if min(a["u1"], b["u1"]) - max(a["u0"], b["u0"]) <= T_:
+                    continue
+                u0, u1 = min(a["u0"], b["u0"]), max(a["u1"], b["u1"])
+                pa = min(a["pieces"], key=lambda p_: p_["u0"])
+                pb = min(b["pieces"], key=lambda p_: p_["u0"])
+                merged = {"ang": a["ang"], "colour": a["colour"], "concrete": True, "n0": a["n0"], "n1": b["n1"],
+                          "pieces": [{"u0": u0, "u1": u1, "n0": a["n0"], "n1": b["n1"],
+                                      "l0": max(p_["l0"] for p_ in a["pieces"]), "l1": max(p_["l1"] for p_ in b["pieces"]),
+                                      "layers": pa["layers"] + pb["layers"], "area": a["area"] + b["area"]}],
+                          "area": a["area"] + b["area"], "u0": u0, "u1": u1, "layers_of_one_body": 2}
+                out = [x for k, x in enumerate(out) if k not in (i, j)] + [merged]
+                merged_any = True
+                break
+            if merged_any:
+                break
+    return out
+
+
 def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float) -> Dict[str, Any]:
     """Sort the runs: {"walls": [run], "furring": [run], "columns": [run], "chases": [(run, run)], "fields": [run]}.
     COLUMN: a concrete body shorter than COLUMN_MAX_IN, or squat (under WALL_RATIO thicknesses) up to PIER_MAX_IN.
     FURRING: a framed body no thicker than FURRING_MAX_IN lying face to face on a concrete body. CHASE: two thin framed
     bodies, parallel, overlapping, whose outer faces are a chase type's thickness apart (the unpainted section between
     them is the chase)."""
-    runs = tr["runs"]
+    runs = _stack_concrete(tr["runs"])
     cols, conc, fields, framed = [], [], [], []
     slivers = list(tr.get("slivers", ()))
     for r in runs:
