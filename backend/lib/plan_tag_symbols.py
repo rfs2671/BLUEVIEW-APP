@@ -289,9 +289,19 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
         dedup.append(s)
     # a label in a table row is not a tag on the plan
     regions = proven_schedule_regions(page)
-    for s in dedup:                                 # a mark in a PROVEN schedule column is a table's entry, nothing else
+    # A SYMBOL IN A TABLE-LIKE STRUCTURE IS NEVER COUNTED, AND NEVER EXCUSED: `table` only says "do not count me as a tag
+    # without asking". The census (printed_places) keeps the word, so a mark with such a place is short and is ASKED
+    # ("is this a tag on the plan, or a row of a table?"). Nothing on a plan sheet is dropped automatically.
+    for s in dedup:
         b = s["box"]
         s["table"] = in_proven_region((s["text"], b[0], b[1], b[2], b[3], "ltr"), regions)
+    try:
+        like = schedule_like_places(page, sorted({s["text"] for s in dedup}), boxes=boxes)
+    except Exception:
+        like = {}
+    for s in dedup:
+        if not s["table"] and any(abs(s["x"] - lx) < 8 and abs(s["y"] - ly) < 8 for lx, ly in like.get(s["text"], [])):
+            s["table"] = True
     for g in grid_bubbles(dedup):
         g["grid"] = True
     return {"symbols": dedup, "why": None, "empty": int(empty)}
@@ -627,7 +637,8 @@ SCHEDULE_HEADS = frozenset({"TAG", "TAGS", "MARK", "MARKS", "NO", "NUMBER", "NUM
 TITLE_WORDS = frozenset({"SCHEDULE", "SCHEDULES"})
 TITLE_KINDS = frozenset({"LEGEND", "TABLE"})      # only as "<something> LEGEND" / "<something> TABLE"
 TITLE_REACH_PT = 160.0            # how far below its title a schedule's head row may stand
-ROWS_MIN = 3                      # rows under the head (unruled), or horizontal rules down the column (ruled)
+ROWS_MIN = 3                      # horizontal rules down the column (ruled: two rows)
+TITLED_ROWS_MIN = 1               # a list under a schedule title: one row is a schedule (it only decides what to ASK)
 RULE_CHAIN_PT = 45.0              # the most one rule may stand below the last and still be the same grid
 
 
@@ -772,13 +783,14 @@ def _ruled_region(h, hx0, cx, rules, verticals, ltr):
     # THE SCHEDULE READER'S READING: one mark cell per ruled row, each row with another word beside it
     cells, last = [], None
     # (a RULED grid may list a mark on several rows - Baily A-106's smoke-vent table lists W0 once for each roof opening -
-    # because the grid itself is the proof; an UNRULED list has only its distinct marks to go by)
+    # because the grid itself is the proof; an UNRULED list has only its distinct marks to go by). A row that holds no mark
+    # (a group heading: "EXTERIOR") is skipped, not the end of the table; the column is as wide as a centred mark needs.
     for i in range(1, len(chain) - 1):
-        band = _column_words(ltr, hx0 - 12.0, h[3] + 12.0, chain[i] - 0.5, chain[i + 1] + 0.5)
+        band = _column_words(ltr, min(hx0 - 12.0, cx - 26.0), max(h[3] + 12.0, cx + 26.0), chain[i] - 0.5, chain[i + 1] + 0.5)
         band = [b for b in band if chain[i] - 0.5 <= (b[2] + b[4]) / 2 <= chain[i + 1] + 0.5]
         got = _cells(band[:1])
         if not got or not _has_neighbour(got[0][1], ltr):
-            break
+            continue
         cells.append(got[0])
         last = chain[i + 1]
     if len(cells) < ROWS_MIN - 1:
@@ -790,10 +802,10 @@ def _ruled_region(h, hx0, cx, rules, verticals, ltr):
 def _unruled_region(h, hx0, cx, hh, ltr, titles):
     if not any(t[4] <= h[2] + 2.0 and h[2] - t[4] <= TITLE_REACH_PT and t[1] - 100.0 <= h[1] <= t[1] + 1500.0 for t in titles):
         return None
-    x0, x1 = hx0 - 12.0, h[3] + 12.0
+    x0, x1 = min(hx0 - 12.0, cx - 26.0), max(h[3] + 12.0, cx + 26.0)
     gap = max(4.5 * hh, 36.0)
     cur, last_mid = h, h[2] / 2 + h[4] / 2
-    cells, seen = [], set()
+    cells, seen, skipped = [], set(), 0
     while len(cells) <= 400:
         col = [b for b in ltr if b is not cur and x0 <= (b[1] + b[3]) / 2 <= x1 and b[2] >= cur[4] - 1.0
                and b[2] - cur[4] <= gap and _has_neighbour(b, ltr)]
@@ -801,16 +813,25 @@ def _unruled_region(h, hx0, cx, hh, ltr, titles):
             break
         nxt = min(col, key=lambda b: b[2])
         got = _cells([nxt])
-        if not got or got[0][0] in seen:
-            break                       # not a distinct mark: the schedule's rows end here
+        if got and got[0][0] in seen:
+            if len(cells) < 2:
+                return None             # a repeated mark right under the first: a plan's stacked tags, not a schedule
+            break                       # a repeated mark: the schedule's rows end here
+        if not got:
+            skipped += 1                # a group heading ("EXTERIOR") between rows: one is not the end of the table
+            if skipped > 1:
+                break
+            cur = nxt
+            continue
+        skipped = 0
         if (nxt[2] + nxt[4]) / 2 - last_mid >= 3.0:
             cells.append(got[0])
             seen.add(got[0][0])
             last_mid = (nxt[2] + nxt[4]) / 2
         cur = nxt
-    if len(cells) < ROWS_MIN:
+    if len(cells) < TITLED_ROWS_MIN:
         return None
-    return {"x0": x0, "x1": x1, "y0": h[4] - 1.0, "y1": cur[4] + 2.0, "head": h[0], "proof": "rows", "cells": cells}
+    return {"x0": x0, "x1": x1, "y0": h[4] - 1.0, "y1": cells[-1][1][4] + 2.0, "head": h[0], "proof": "rows", "cells": cells}
 
 
 def in_proven_region(w, regions) -> bool:
@@ -822,7 +843,8 @@ def in_proven_region(w, regions) -> bool:
 
 
 def table_place(w, regions) -> bool:
-    """THE ONE TABLE TEST for a printed place: it stands in a PROVEN schedule region (proven_schedule_regions)."""
+    """A HINT, never a reason to leave a place out: the place stands in a table-like region (proven_schedule_regions).
+    The census counts it all the same; the question flow asks about it."""
     return in_proven_region(w, regions)
 
 
@@ -900,7 +922,9 @@ def schedule_like_places(page, marks: Sequence[str], boxes=None) -> Dict[str, Li
         for w in [b for b in fam if b[0] == mark]:
             h = max(1.0, w[4] - w[2])
             gap = max(4.5 * h, 36.0)
-            col = [b for b in fam if abs(b[1] - w[1]) <= max(2.0, 0.25 * h) and _has_neighbour(b, ltr)]
+            tol = max(2.0, 0.25 * h)
+            col = [b for b in fam if (abs(b[1] - w[1]) <= tol or abs(b[3] - w[3]) <= tol
+                                      or abs((b[1] + b[3]) / 2 - (w[1] + w[3]) / 2) <= tol) and _has_neighbour(b, ltr)]
             col.sort(key=lambda b: b[2])
             chain = [b for b in col if b is w]
             if not chain:
@@ -921,9 +945,9 @@ def schedule_like_places(page, marks: Sequence[str], boxes=None) -> Dict[str, Li
 
 
 def printed_places(page, marks: Sequence[str], *, tables: bool = False) -> Dict[str, List[Tuple[float, float]]]:
-    """mark -> where the text layer prints it OUTSIDE a table row, symbol or no symbol: every printed place, the number a
-    count of the mark must match. `tables` keeps the places the table test calls a row too: a tag under a long dimension
-    line reads as a table row (Baily A-102 S36 at 1206,425), so a proof of a hidden tag must be able to look at them."""
+    """mark -> where the text layer prints it, symbol or no symbol: EVERY printed place on the sheet, the number a count of
+    the mark must match. Nothing is left out because it looks like a table row (that is asked about, never assumed); `tables`
+    is kept for callers and changes nothing."""
     boxes, _note = word_frame(page)
     if not boxes:
         return {}
@@ -931,8 +955,6 @@ def printed_places(page, marks: Sequence[str], *, tables: bool = False) -> Dict[
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
         for w in _print_hits(boxes, mark):
-            if not tables and table_place(w, regions):
-                continue
             out.setdefault(mark, []).append(((w[1] + w[3]) / 2, (w[2] + w[4]) / 2))
     return out
 
@@ -941,7 +963,7 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
                     ) -> Dict[str, List[Tuple[float, float]]]:
     """mark -> where the TEXT LAYER prints the mark (as one word, or a letter
     word beside a digit word: "S" "36") with NO tag symbol of any kind around
-    it and not in a table row. A tag that stands under a dimension string or
+    it (a symbol flagged as a table's does not account for it). A tag that stands under a dimension string or
     half under another symbol is printed but its outline is not read as one;
     counting the others would put a number on the sheet that is short. The
     caller refuses the mark on that sheet. A coincidence (a letter beside a
@@ -959,14 +981,12 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
                    and sym["box"][1] - 3 <= y <= sym["box"][3] + 3 and (not sym.get("table") or sym.get("grid") or in_row)
                    for sym in symbols)
 
-    def in_table(w):
-        return table_place(w, regions)
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
         hits = _print_hits(boxes, mark)
         for w in hits:
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
-            if not in_table(w) and not at_symbol(x, y, mark, False):
+            if not at_symbol(x, y, mark, False):
                 out.setdefault(mark, []).append((x, y))
     return out
 
@@ -1026,8 +1046,6 @@ def table_like_places(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[s
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
             if any(abs(x - ex) < 6.0 and abs(y - ey) < 6.0 for ex, ey in exclude):
                 continue                # a place already counted as unseated is not counted twice
-            if table_place(w, regions):
-                continue                # a proven schedule's row on the plan sheet is never a tag the plan prints
             at_table_symbol = any(sym["text"] == mark and sym.get("table") and not sym.get("grid")
                                   and sym["box"][0] - 3 <= x <= sym["box"][2] + 3
                                   and sym["box"][1] - 3 <= y <= sym["box"][3] + 3 for sym in symbols)

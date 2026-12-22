@@ -184,8 +184,6 @@ def uncounted_places(words: Sequence[Sequence[Any]], mark: str, read_boxes: Sequ
         regions = pts.proven_regions(words, _h_rules_of(rules), list(verticals or []))
     out: List[Tuple[float, float]] = []
     for w in pts._print_hits(words, mark):
-        if pts.table_place(w, regions):
-            continue
         x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
         if any(b[0] - 3 <= x <= b[2] + 3 and b[1] - 3 <= y <= b[3] + 3 for b in read_boxes):
             continue
@@ -283,12 +281,17 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
               "answer": None, "extra": True, "look": _look(float(x), float(y))} for x, y in live.get("other") or []]
     covers = [(float(c[0]), float(c[1]), str(c[2])) for c in live.get("covers") or []]
     n_unseated = len(spots)
+    # a place that stands in a table-like structure (a ruled table, a titled list, a column of marks) is ASKED as such: "a tag on
+    # the plan, or a row of a table?" - the table heuristics only decide what to ask, never what to leave out
+    tables = [(float(t_[0]), float(t_[1])) for t_ in live.get("tables") or []]
     # symbols of the tag in ANOTHER shape than the schedule draws it in (a floor-finish F1 in a rectangle on a plan whose
     # F1 DOOR tag is a hexagon): the pass accounts for them in its numbers ("read") and counts NONE of them, so they are
     # never part of the count a person confirms
     accounted_n = len(live.get("accounted") or [])
     spots = spots + [e for e in extra if all(e["id"] != t["id"] for t in spots)]
     for sp in spots:
+        if any(abs(tx - sp["x"]) < 6 and abs(ty - sp["y"]) < 6 for tx, ty in tables):
+            sp["table_like"] = True
         for cx, cy, cover in covers:
             if abs(cx - sp["x"]) < 6 and abs(cy - sp["y"]) < 6:
                 sp["hidden_by"] = cover
@@ -428,8 +431,9 @@ def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, 
             # otherwise it is one when a symbol the app read stands on it (disputed_spots).
             in_dispute = (bool(dispute) if dispute is not None
                           else any(_read_hit(s, r) for r in group.get("read_symbols") or []))
-            if s.get("answer") == NO and in_dispute and answer == NOT_SURE:
-                # "NOT SURE" ON A PLACE IN DISPUTE SETTLES NOTHING: the person's no stays, the place stays in dispute (the
+            if s.get("answer") == NO and in_dispute and answer == NOT_SURE and not s.get("redecided"):
+                # "NOT SURE" ON A PLACE IN DISPUTE SETTLES NOTHING (a place already re-decided is not in dispute: "not sure" there
+                # is an ordinary unsure answer - not counted, the floor not complete): the person's no stays, the place stays in dispute (the
                 # floor is not counted from either reading), and the unsure look is kept on record
                 s["unsure_look"] = {"by": str(user_id), "name": name, "at": now}
                 out["updated_at"] = now
@@ -665,7 +669,7 @@ def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str,
         for sp in open_spots(g):
             if sp.get("unaskable") or not sp.get("look") or any(sp is d for d in disputed_spots(g)):
                 continue
-            key = (g.get("track") or "filed", g["tag"], g.get("noun"), str(sp.get("hidden_by") or ""))
+            key = (g.get("track") or "filed", g["tag"], g.get("noun"), str(sp.get("hidden_by") or ""), bool(sp.get("table_like")))
             for c in seeds:
                 if c["key"] == key and same_look(c["look"], sp["look"]):
                     c["members"].append((g, sp))
@@ -791,7 +795,8 @@ def refresh_group(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
         prev = done.pop(sp["id"], None)
         if prev and prev.get("answer") is not None:
             sp = dict(prev, look=sp.get("look"), x=sp["x"], y=sp["y"],
-                      **({"hidden_by": sp["hidden_by"]} if sp.get("hidden_by") else {}))
+                      **({"hidden_by": sp["hidden_by"]} if sp.get("hidden_by") else {}),
+                      **({"table_like": True} if sp.get("table_like") else {}))
         spots.append(sp)
     out = dict(new, spots=spots, created_at=old.get("created_at") or new.get("created_at"))
     # A PERSON'S "NO" IS NEVER OVERRIDDEN AND NEVER LOST: when a place somebody said no to is now a symbol the app read, the
@@ -1038,6 +1043,16 @@ def question_text(group: Dict[str, Any], spot: Optional[Dict[str, Any]] = None) 
     lv = [str(x) for x in group.get("typical_levels") or []]
     typ = (f" This one drawing is for floors {', '.join(lv[:-1])} and {lv[-1]}: your answer counts for each of them."
            if len(lv) > 1 else "")
+    if spot and spot.get("table_like"):
+        return {
+            "question": f"Is this {article(tag)} {tag} {n} on the plan, or a row in a table?",
+            "where": f"{where} (sheet {group.get('sheet_number')})",
+            "help": (f"The yellow box marks the printed word {tag}; it stands in what looks like a table or a list. If it is "
+                     f"{article(tag)} {tag} tag on the drawing, answer Yes. If it is only an entry in a table or list (a row, "
+                     f"a legend), answer No: it is not {article(tag)} {n} and is not counted.{typ}"),
+            "yes": f"Yes, it is {article(tag)} {tag} {n} on the plan", "no": "No, it is a row in a table (not a tag)",
+            "not_sure": "Not sure",
+        }
     return {
         "question": f"Is this {article(tag)} {tag} {n}?",
         "where": f"{where} (sheet {group.get('sheet_number')})",

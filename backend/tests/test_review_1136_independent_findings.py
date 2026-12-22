@@ -66,7 +66,8 @@ def test_a_mark_in_a_table_row_on_a_plan_sheet_is_not_a_place_to_ask_about():
     ys = [170.0, 190.0, 210.0, 230.0]
     rules = _h_rules([_rule(y, 200.0, 420.0) for y in ys])
     verticals = [(x, 170.0, 230.0) for x in (260.0, 340.0)]
-    assert Q.uncounted_places(boxes, "D36", [], [], rules=rules, verticals=verticals) == []
+    # a table row on a plan sheet is a printed place like any other: it is offered to the person ("tag, or a table row?")
+    assert len(Q.uncounted_places(boxes, "D36", [], [], rules=rules, verticals=verticals)) == 2
     # the same two words with nothing proving a table are places to ask about
     assert len(Q.uncounted_places([b for b in boxes if b[0] == "D36"], "D36", [], [], rules=rules[:2])) == 2
 
