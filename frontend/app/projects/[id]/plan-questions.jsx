@@ -134,6 +134,7 @@ export default function PlanQuestionsScreen() {
   const [saved, setSaved] = useState(null);         // { text, n }: the line after an answer, gone in a moment
   const [helpOpen, setHelpOpen] = useState(false);
   const [notesFor, setNotesFor] = useState('');     // a question whose "other slab notes" are open
+  const [alsoFor, setAlsoFor] = useState('');       // a question whose text list of notes with no thickness is open
   const notesOpen = useRef('');                     // the question whose note pictures are still being fetched
   const [noteImgs, setNoteImgs] = useState({});     // their pictures, by "question:note"
   const [whyFor, setWhyFor] = useState('');         // a slab question whose "Why is the app asking?" is open
@@ -228,7 +229,7 @@ export default function PlanQuestionsScreen() {
     const key = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.evidence || ''}`;
     const n = (seq.current += 1);
     setImage({ key, uri: '', state: 'loading', width: 0, height: 0 });
-    setSlab({ key: '', uri: '', state: 'idle', option: '' }); setNotesFor(''); notesOpen.current = '';
+    setSlab({ key: '', uri: '', state: 'idle', option: '' }); setNotesFor(''); notesOpen.current = ''; setAlsoFor('');
     fetchCrop(q)
       .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
       .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
@@ -468,8 +469,8 @@ export default function PlanQuestionsScreen() {
   // The picture's height on a phone: what is left of the middle part under the question's words, never less than 28% of the
   // screen. A deck question has its choices under the picture, so it takes a third of the screen and the page scrolls.
   const avail = vp > 0 ? vp - askH - 2 * 8 - 6 : win.height * 0.4;
-  const extraLines = deck ? (q.changed ? 0.09 : 0) + (q.notes_line ? 0.07 : 0) : 0;
-  const phoneH = deck ? Math.round(win.height * ((q.proposal || q.slab_ask ? 0.43 : 0.36) - extraLines)) : Math.round(Math.max(win.height * 0.28, avail));
+  const extraLines = deck ? (q.changed ? 0.09 : 0) + (q.notes_line || q.general_line || q.also_line ? 0.07 : 0) + (q.notes_line && q.general_line ? 0.06 : 0) : 0;
+  const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.proposal || q.slab_ask ? 0.43 : 0.36) - extraLines)) : Math.round(Math.max(win.height * 0.28, avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
   const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
@@ -507,11 +508,12 @@ export default function PlanQuestionsScreen() {
 
   // one tap: the other slab notes and their pictures
   const openNotes = () => {
-    if (notesFor === q.id) { notesOpen.current = ''; setNotesFor(''); return; }
+    if (notesFor === q.id) { notesOpen.current = ''; setNotesFor(''); setAlsoFor(''); return; }
     setNotesFor(q.id);
+    const pictured = [...(q.notes || []), ...(q.general_notes || [])];
     // one picture at a time: a sheet set can list dozens of notes, and each picture is drawn by the server
     const fetchOne = (i) => {
-      const nt = (q.notes || [])[i];
+      const nt = pictured[i];
       if (!nt) return;
       const k = `${q.id}:${q.evidence}:${nt.n}`;
       setNoteImgs((m) => ({ ...m, [k]: { uri: '', state: 'loading' } }));
@@ -523,20 +525,35 @@ export default function PlanQuestionsScreen() {
     notesOpen.current = q.id;
     fetchOne(0);
   };
-  const notesBlock = q && q.notes_line ? (
+  const noteRow = (nt) => (
+    <View key={`note:${nt.n}`} style={styles.optionBox}>
+      <Text style={[styles.small, sub]}>{nt.sheet}: {nt.quote}</Text>
+      {noteImgs[`${q.id}:${q.evidence}:${nt.n}`] ? (
+        <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
+          <ZoomPicture uri={noteImgs[`${q.id}:${q.evidence}:${nt.n}`].uri} state={noteImgs[`${q.id}:${q.evidence}:${nt.n}`].state}
+                       width={noteImgs[`${q.id}:${q.evidence}:${nt.n}`].width || 0} height={noteImgs[`${q.id}:${q.evidence}:${nt.n}`].height || 0}
+                       startZoom={1} bigName="Make the picture bigger" label={`Sheet ${nt.sheet}. The note: ${nt.quote}`} />
+        </GlassCard>) : null}
+    </View>);
+  // the notes with a thickness in them open with their pictures; the rest are a plain text list at the end
+  const opened = !!q && notesFor === q.id;
+  const counted = !!q && !!(q.notes_line || q.general_line);
+  const alsoBlock = q && q.also_line && (opened || !counted) ? (
     <View>
-      <PlanButton variant="plain" title={notesFor === q.id ? 'Hide the other slab notes' : q.notes_line} disabled={saving}
-                  onPress={() => openNotes()} />
-      {notesFor === q.id ? (q.notes || []).map((nt) => (
-        <View key={`note:${nt.n}`} style={styles.optionBox}>
-          <Text style={[styles.small, sub]}>{nt.sheet}: {nt.quote}</Text>
-          {noteImgs[`${q.id}:${q.evidence}:${nt.n}`] ? (
-            <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
-              <ZoomPicture uri={noteImgs[`${q.id}:${q.evidence}:${nt.n}`].uri} state={noteImgs[`${q.id}:${q.evidence}:${nt.n}`].state}
-                           width={noteImgs[`${q.id}:${q.evidence}:${nt.n}`].width || 0} height={noteImgs[`${q.id}:${q.evidence}:${nt.n}`].height || 0}
-                           startZoom={1} bigName="Make the picture bigger" label={`Sheet ${nt.sheet}. The note: ${nt.quote}`} />
-            </GlassCard>) : null}
-        </View>)) : null}
+      <PlanButton variant="plain" title={q.also_line} disabled={saving} onPress={() => setAlsoFor(alsoFor === q.id ? '' : q.id)} />
+      {alsoFor === q.id ? (q.also_notes || []).map((nt) => (
+        <Text key={`also:${nt.n}`} style={[styles.small, sub]}>{nt.sheet}: {nt.quote}</Text>)) : null}
+    </View>) : null;
+  const notesBlock = q && (counted || q.also_line) ? (
+    <View>
+      {counted ? (
+        <PlanButton variant="plain" title={opened ? 'Hide the other slab notes' : (q.notes_line || q.general_line)} disabled={saving}
+                    onPress={() => openNotes()} />) : null}
+      {opened ? (q.notes || []).map(noteRow) : null}
+      {q.general_line && q.notes_line ? (opened ? <Text style={[styles.small, text]}>{q.general_line}</Text> : (
+        <PlanButton variant="plain" title={q.general_line} disabled={saving} onPress={() => openNotes()} />)) : null}
+      {opened ? (q.general_notes || []).map(noteRow) : null}
+      {alsoBlock}
     </View>
   ) : null;
   // the question's words (and what else the page says about it)
@@ -580,8 +597,8 @@ export default function PlanQuestionsScreen() {
         <View style={styles.buttons}>
           {q.options.filter((o) => o.proposed).map((o) => (
             <View key={o.id} style={styles.optionBox}>
+              {q.earlier_option === o.id ? <Text style={[styles.small, styles.earlier, sub]}>Your earlier answer.</Text> : null}
               <PlanButton big variant="primary" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
-              {q.earlier_option === o.id ? <Text style={[styles.small, sub]}>Your earlier answer.</Text> : null}
             </View>))}
           <PlanButton big variant="tonal" title={q.buttons.not_sure} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} />
           {q.options.filter((o) => !o.proposed).map((o) => (
@@ -590,9 +607,9 @@ export default function PlanQuestionsScreen() {
         <View style={styles.buttons}>
           {q.options.map((o) => (
             <View key={o.id} style={styles.optionBox}>
+              {q.earlier_option === o.id ? <Text style={[styles.small, styles.earlier, sub]}>Your earlier answer.</Text> : null}
               <PlanButton big variant="primary" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
               {o.detail ? <Text style={[styles.small, sub]}>{o.detail}</Text> : null}
-              {q.earlier_option === o.id ? <Text style={[styles.small, sub]}>Your earlier answer.</Text> : null}
             </View>))}
           <PlanButton big variant="tonal" title={q.buttons.not_sure} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} />
         </View>)}
@@ -835,6 +852,8 @@ const styles = StyleSheet.create({
   body2: { fontSize: 18, lineHeight: 26 },
   callout: { fontWeight: '700', marginBottom: 6 },
   small: { fontSize: 16, lineHeight: 24 },
+  // tight: it sits between the picture and the Yes button, which stays right under the picture
+  earlier: { lineHeight: 18 },
   label: { fontSize: 18, fontWeight: '700' },
   buttons: { gap: spacing.sm, marginVertical: spacing.md },
   optionBox: { gap: spacing.xs, marginBottom: spacing.sm },

@@ -320,6 +320,11 @@ def _drawing(rng):
     return recs
 
 
+def _could_matter(recs):
+    marked_only = r'SLAB CONCRETE [1-9]\d?,\d{3} PSI|SLAB REINF\. #\d{1,2}@\d+" O\.C\.'          # well formed: nothing else to read
+    return sorted(r["quote"] for r in recs if not re.fullmatch(marked_only, r["quote"]))
+
+
 def _change(rng, recs):
     """one real change to the drawing"""
     recs = [dict(r) for r in recs]
@@ -379,7 +384,9 @@ def test_property_re_asked_for_a_real_change_and_only_then(real):
         j.build(after)
         seen += 1
         applied = any(x is not None for x in j.applied())        # no question left: nothing is applied either
-        assert applied != real, (seed, kind, [r["quote"] for r in before], [(r["sheet_number"], r["quote"]) for r in after])
+        # ruled 2026-12-22: a note whose only numbers carry their own marker (a strength, a bar callout) cannot matter
+        matters = real and _could_matter(before) != _could_matter(after)
+        assert applied != matters, (seed, kind, [r["quote"] for r in before], [(r["sheet_number"], r["quote"]) for r in after])
     assert seen > 200, seen
 
 

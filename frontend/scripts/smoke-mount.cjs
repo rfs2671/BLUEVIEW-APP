@@ -1041,6 +1041,19 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             }
             return false;
           };
+          // the first slab question also lists the notes of the sheets that cover every floor
+          if (await until(/general slab notes? for every floor/)) {
+            await page.waitForTimeout(1500);
+            await grab('real-first-closed');
+            await page.getByText(/(other|general) slab notes? (on these sheets|for every floor)/).first().click().catch(() => null);
+            await page.waitForTimeout(2000);
+            const long = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: true }); };
+            await long('real-first-open');
+            await page.getByText(/^Also on these sheets:/).first().click().catch(() => null);
+            await page.waitForTimeout(800);
+            await page.getByText(/^Also on these sheets:/).first().scrollIntoViewIfNeeded().catch(() => null);
+            await grab('real-first-also');
+          }
           if (!(await until(/Floors 2 and 3: 8" slab, read from S-202.00 and S-203.00. Correct\?/))) errors.push('real: the floors 2 and 3 confirm question never showed');
           await page.waitForTimeout(1500);
           const geo = await page.evaluate(() => {
@@ -1066,6 +1079,10 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await notes.click().catch(() => null);
             await page.waitForTimeout(1500);
             if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `real-notes-open-${theme}.png`), fullPage: true });
+            await page.getByText(/^Also on these sheets:/).first().click().catch(() => null);
+            await page.waitForTimeout(800);
+            await page.getByText(/^Also on these sheets:/).first().scrollIntoViewIfNeeded().catch(() => null);
+            await grab('real-notes-also');
           }
           await page.getByText('See it on sheet S-203.00', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(1500);

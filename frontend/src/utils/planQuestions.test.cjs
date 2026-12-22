@@ -160,5 +160,12 @@ ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps\)/.test(screen) && /fin
   'the screen saves the No first, then offers the taps with a Skip');
 ok(/if \(isWallQuestion\(q\) && value === 'no'\)/.test(screen), 'only a No on a wall question goes to the follow-up');
 ok(/MARKER = 48/.test(read('src/components/TapPicture.jsx')), 'the markers are big (48pt)');
+// the slab note lists, and "Your earlier answer" above its button so No is directly below Yes
+const at = (t, from = 0) => screen.indexOf(t, from);
+const block = screen.slice(at('const proposalBlock'), at('const deckBlock'));
+ok(block.indexOf('Your earlier answer') >= 0 && block.indexOf('Your earlier answer') < block.indexOf('<PlanButton big variant="primary"'),
+  'the earlier answer is said above its button, never between Yes and No');
+ok(/q\.general_line/.test(screen) && /q\.also_line/.test(screen) && /q\.also_notes/.test(screen) && /q\.general_notes/.test(screen),
+  'the screen shows the counted notes, the general ones and the list of notes with no thickness');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -172,7 +172,8 @@ def test_b2_a_note_with_a_number_that_is_not_asked_is_listed_with_its_count():
         j = _one(t)
         assert [u["quote"] for u in j.qs[0]["other_notes"]] == [t], (t, j.qs[0]["other_notes"])
         pq = j.screen()[0]
-        assert pq["notes_line"] == "1 other slab note on these sheets" and pq["notes"][0]["quote"] == t
+        # listed to a person either way: counted when it could state a thickness, else in the list of those that could not
+        assert [n["quote"] for n in pq["notes"] + pq["also_notes"]] == [t] and (pq["notes_line"] or pq["also_line"])
 
 
 def test_b3_anchored_non_figures_are_not_listed():

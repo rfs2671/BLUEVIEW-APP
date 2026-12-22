@@ -88947,6 +88947,7 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
     if q is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
     mark = None
+    inside = None
     if part == "note":
         # another slab note on these sheets: its own record, boxed where the record has a position
         lst = dh._listed(q.get("unread_structural") or [], q.get("other_notes") or [])
@@ -88958,6 +88959,9 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
         bx = u.get("bbox")
         if bx:
             mark, region = bx, [bx[0] - 160, bx[1] - 90, bx[2] + 160, bx[3] + 90]
+            cell = dh.note_cell(u)
+            if cell:                      # a table: the picture is cut to the cell that holds the figure
+                needle, inside = cell, bx
     elif part == "unread":
         # a structural plan that covers these floors but whose slab note could not be read: the sheet, zoomed on its notes box
         lst = q.get("unread_structural") or []
@@ -89001,7 +89005,7 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
     def _render(located=None):
         pg = _open_page(path, int(src["page_number"]))
         try:
-            return dh.render_crop_info(pg, needle, part == "wall", context, region=region, located=located, need=need, mark=mark)
+            return dh.render_crop_info(pg, needle, part == "wall", context, region=region, located=located, need=need, mark=mark, inside=inside)
         finally:
             pg.close()
     png, boxed = await asyncio.to_thread(_render)

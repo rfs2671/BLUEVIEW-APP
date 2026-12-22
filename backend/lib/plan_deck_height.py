@@ -446,6 +446,8 @@ def _dec(x: Fraction) -> str:
 _LEN = r"(?![\d.]*\s*(?:\"|'|-?\s*(?:INCH(?:ES)?\b|IN\b|MM\b|CM\b)))"
 #: THE ONE RULE (2026-12-22): after normalizing, a number may be ignored only if it carries its own non-length marker. An inch figure
 #: is never ignored (the spacing of a bar callout excepted), a bare number is never ignored. Everything else is listed on the question.
+#: a drawing scale in its FULL printed form (1 1/2" = 1'-0"); anything less is a figure
+_SCALE = re.compile(r"(?<![\d./])(?:\d+(?:\.\d+)?\s)?(?:\d+/)?\d+(?:\.\d+)?\"=\d+'-?\d+(?:\.\d+)?\"")
 _MARKED = [re.compile(x) for x in (
     r"#\d{1,2}@\d+(?:\.\d+)?\"?(?:\s*(?:OC|EA)\b)?",                                   # a bar callout with its spacing
     r"#\s*\d{1,2}(?!\d)" + _LEN,                                                          # a bar size
@@ -460,9 +462,12 @@ _MARKED = [re.compile(x) for x in (
 )]
 
 
-def unmarked_numbers(q: Any) -> List[str]:
-    """the numbers of a record that carry no non-length marker of their own: while there is one, the record is read or shown"""
+def unmarked_numbers(q: Any, scales: bool = True) -> List[str]:
+    """the numbers of a record that carry no non-length marker of their own: while there is one, the record is read or shown. A full
+    drawing scale is a marker; `scales=False` keeps its numbers (the lists keep such a record reachable)."""
     t = norm_text(q)
+    if scales:
+        t = _SCALE.sub(" ", t)
     for rx in _MARKED:
         t = rx.sub(" ", t)
     return re.findall(r"\d+(?:\.\d+)?", t) + [m.group(0) for m in _SPELLED.finditer(t)]
@@ -470,6 +475,16 @@ def unmarked_numbers(q: Any) -> List[str]:
 
 #: an inch figure written in words: a figure like any other
 _SPELLED = re.compile(r"\b(?:ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|ELEVEN|TWELVE|THIRTEEN|FOURTEEN|FIFTEEN|SIXTEEN|EIGHTEEN|TWENTY)(?=[\s-]*INCH)", re.I)
+
+
+def _table_rows(r: Dict[str, Any]) -> Optional[List[List[str]]]:
+    """a table record's rows of non-empty cells (its column heads are the first), or None"""
+    p = r.get("payload") or {}
+    if not isinstance(p, dict) or not p.get("rows") and not p.get("columns"):
+        return None
+    heads = [str((c or {}).get("header") or "") if isinstance(c, dict) else str(c or "") for c in p.get("columns") or []]
+    rows = [heads] + [list(x.values()) if isinstance(x, dict) else list(x or []) for x in p.get("rows") or []]
+    return [c for c in ([str(v).strip() for v in row if str(v or "").strip()] for row in rows) if c] or None
 
 
 def is_slab_record(r: Dict[str, Any]) -> bool:
@@ -812,6 +827,7 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
         if not any((u["sheet"], u["page_id"], u["why"], tuple(sorted(u["tokens"] or ["*"])), u.get("full")) == key for u in unscoped):
             unscoped.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "why": why, "tokens": tokens, "full": _q(r),
                              "structural": is_structural_sheet(r), "quote": _q(r)[:400], "inches": None if inches is None else float(inches), "reason": reason,
+                             "rows": _table_rows(r), "bbox": list(_box(r)) if _box(r) else None,
                              "page_id": r.get("page_id"), "page_number": r.get("page_number"), "file_id": r.get("file_id"),
                              "file_hash": r.get("file_hash"), "region": zones.get(r.get("page_id"))})
 
@@ -827,7 +843,7 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
             unscoped.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "why": "other", "tokens": toks_o, "full": _q(r),
                              "structural": True, "quote": _q(r)[:400], "inches": None, "reason": reason, "page_id": r.get("page_id"),
                              "page_number": r.get("page_number"), "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
-                             "region": zones.get(r.get("page_id")), "bbox": list(_box(r)) if _box(r) else None})
+                             "region": zones.get(r.get("page_id")), "rows": _table_rows(r), "bbox": list(_box(r)) if _box(r) else None})
 
     def add(inches, kind, what, r, tag="", needle="", tokens=None, uon=False, region=None, structural=False, composite=None, proposed=False, keyed=False):
         if kind in ("floor", "roof", "bulkhead") and inches >= MIN_SLAB_INCHES and inches <= MAX_UNKEYED_INCHES:
@@ -996,7 +1012,7 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
         q = _q(r)
         got = touched.get(id(r))
         if got:
-            if got == "fact" and len(unmarked_numbers(q)) > 1:
+            if got == "fact" and len(unmarked_numbers(q, scales=False)) > 1:
                 shown(r, "a slab note with more numbers than the one the app read")
             if ledger is not None:
                 ledger.append({"sheet": r.get("sheet_number"), "quote": q, "outcome": got, "reason": ""})
@@ -1005,7 +1021,7 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
         corr = corroborated(q, pf) if pf else ""
         if corr:
             touched[id(r)] = "non_figure"
-            if unmarked_numbers(q):
+            if unmarked_numbers(q, scales=False):
                 shown(r, corr)
             if ledger is not None:
                 ledger.append({"sheet": r.get("sheet_number"), "quote": q, "outcome": "non_figure", "reason": corr})
@@ -1018,7 +1034,7 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
             verdict, why_nf = "non_figure", "no number shaped like a thickness"       # plank / fill alone: shown, never an ask
         if verdict == "non_figure":
             touched[id(r)] = "non_figure"
-            if unmarked_numbers(q):
+            if unmarked_numbers(q, scales=False):
                 shown(r, "a slab note the app did not read a thickness from")
             if ledger is not None:
                 ledger.append({"sheet": r.get("sheet_number"), "quote": q, "outcome": "non_figure", "reason": why_nf})
@@ -1204,7 +1220,7 @@ def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str,
                     "page_id": str(u.get("page_id")), "file_id": u.get("file_id"), "file_hash": u.get("file_hash"),
                     "page_number": u.get("page_number"), "region": u.get("region"), "structural": bool(u.get("structural")),
                     "quote": u.get("quote") or "", "full": u.get("full") or u.get("quote") or "",
-                    "reason": u.get("reason") or _DEFAULT_WHY[u["why"]], "bbox": u.get("bbox")})
+                    "reason": u.get("reason") or _DEFAULT_WHY[u["why"]], "bbox": u.get("bbox"), "rows": u.get("rows")})
     out.sort(key=lambda u: (_sheet_key(u["sheet"]), u["page_id"], u["why"]))
     return out
 
@@ -1564,6 +1580,15 @@ def settle(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]], section_sheet: O
 _RECORD_WORDS = re.compile(r"SLAB|DECK|TOPPING|PLANK|FILL|THK|THICK", re.I)
 
 
+#: the name an extractor gives an untitled table ("Schedule 1"): not the drawing's words, and its number is no figure
+_TABLE_NAME = re.compile(r"^\s*SCHEDULE\s+\d+\b", re.I)
+
+
+def _own_words(r: Dict[str, Any]) -> str:
+    q = str(r.get("quote") or "")
+    return _TABLE_NAME.sub(" ", q) if str(r.get("record_type") or "") in ("schedule", "table") or "|" in q else q
+
+
 def slab_texts(rows: Iterable[Dict[str, Any]], neighbour_pages: Optional[Iterable[Any]] = None) -> List[Dict[str, Any]]:
     """EVERY slab record on a structural sheet, as {sheet, tokens, text}: its full text, spelling normalized and nothing else. `tokens`
     is the levels its sheet covers, over-inclusive ("*": every level, whenever the title does not say exactly which). Independent of what
@@ -1575,7 +1600,9 @@ def slab_texts(rows: Iterable[Dict[str, Any]], neighbour_pages: Optional[Iterabl
         pass
     out = []
     for r in rows:
-        if not (is_structural_sheet(r) and _RECORD_WORDS.search(str(r.get("quote")))):
+        words = _own_words(r)
+        # only a record that COULD matter: a number with no marker of its own, a figure in words, or a SLAB THICKNESS head
+        if not (is_structural_sheet(r) and _RECORD_WORDS.search(words) and (unmarked_numbers(words) or _NOTE_HEAD.search(words))):
             continue
         toks = ["*"]
         try:
@@ -1585,7 +1612,7 @@ def slab_texts(rows: Iterable[Dict[str, Any]], neighbour_pages: Optional[Iterabl
                 toks = list(placed) + [x for x in named_levels(_q(r)) if x not in placed]
         except Exception:                                       # noqa: BLE001
             pass
-        out.append({"sheet": norm_text(r.get("sheet_number")), "tokens": toks, "text": norm_text(r.get("quote"))})
+        out.append({"sheet": norm_text(r.get("sheet_number")), "tokens": toks, "text": norm_text(words)})
     return out
 
 
@@ -1661,6 +1688,113 @@ def _listed(unread: Iterable[Dict[str, Any]], others: Iterable[Dict[str, Any]]) 
         if u.get("quote"):
             out.setdefault((norm_text(u.get("sheet")), norm_text(u.get("full") or u.get("quote"))), u)
     return sorted(out.values(), key=lambda u: (_sheet_key(str(u.get("sheet"))), str(u.get("full") or u.get("quote"))))
+
+
+# ── the lists a person reads ────────────────────────────────────────────────
+# The fingerprint (slab_texts) is what keeps an answer honest; these lists are only for reading. A note is COUNTED when it could state a
+# thickness; every other one is still listed, uncounted.
+
+_INCH_UNIT = r"(?:\"|-?\s*(?:INCH(?:ES)?\b|IN\b|MM\b|CM\b))"
+_FEET_INCHES = re.compile(r"(?<![\d.])(\d+)'\s*-?\s*(\d+(?:\.\d+)?)\"?")
+_INCH_FIGURE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(" + _INCH_UNIT + ")")
+_BESIDE = r"(?:THK|THICK(?:NESS)?|SLAB|DECK|TOPPING)S?"
+_BARE_AFTER = re.compile(r"(?<![A-Z])" + _BESIDE + r"(?![A-Z])[\s:=,\-]*(\d+(?:\.\d+)?)(?![\d.'\"/A-Z])")
+_BARE_BEFORE = re.compile(r"(?<![\d.A-Z#@/\-'\"])(\d+(?:\.\d+)?)[\s\-]*(?=" + _BESIDE + r"(?![A-Z]))")
+_NOTE_NUMBER = re.compile(r"^\s*\d{1,2}\s*\.+\s*(?=[A-Za-z])")
+_WORD_INCHES = dict(zip("ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN EIGHTEEN TWENTY".split(),
+                        list(range(1, 17)) + [18, 20]))
+
+
+def thickness_figures(q: Any) -> List[float]:
+    """The figures of a note that could be a thickness, in inches: an inch figure in any spelling (quote marks, INCH, IN, MM, in words,
+    feet and inches) outside a bar callout's spacing, or a bare number directly beside THK / THICK / SLAB / DECK / TOPPING. A full
+    drawing scale, a note's own list number and every number with a marker of its own are none of them."""
+    t = norm_text(_NOTE_NUMBER.sub(" ", str(q or "")))
+    t = _SCALE.sub(" ; ", t)
+    for rx in _MARKED:
+        t = rx.sub(" ; ", t)
+    out: List[float] = []
+
+    def take(rx, value):
+        nonlocal t
+        out.extend(value(m) for m in rx.finditer(t))
+        t = rx.sub(" ; ", t)
+    take(_FEET_INCHES, lambda m: float(m.group(1)) * 12 + float(m.group(2)))
+    take(_INCH_FIGURE, lambda m: float(m.group(1)) / (25.4 if "MM" in m.group(2) else 2.54 if "CM" in m.group(2) else 1))
+    take(_SPELLED, lambda m: float(_WORD_INCHES[m.group(0).upper()]))
+    take(_BARE_AFTER, lambda m: float(m.group(1)))
+    take(_BARE_BEFORE, lambda m: float(m.group(1)))
+    return out
+
+
+def _units(u: Dict[str, Any]) -> List[str]:
+    """the pieces of a note a person reads: the note itself, or a table's rows (its cells where the rows are not kept)"""
+    q = str(u.get("full") or u.get("quote") or "")
+    rows = u.get("rows")
+    if not rows and "|" not in q:
+        return [q]
+    parts = [" ".join(row) for row in rows] if rows else q.split("|")
+    out = [re.sub(r"\s+", " ", _TABLE_NAME.sub(" ", p)).strip() for p in parts]
+    out = list(dict.fromkeys(x for x in out if x))
+    # a label in one cell and its bare number in the next
+    pairs = [f"{a} {b}" for a, b in zip(out, out[1:]) if re.fullmatch(r"\d+(?:\.\d+)?", b) and re.search(_BESIDE + "$", a, re.I)]
+    return [x for x in out if not any(x in p.split(" ") or p.startswith(x + " ") for p in pairs)] + pairs
+
+
+def note_figures(u: Dict[str, Any]) -> List[float]:
+    return [v for x in _units(u) for v in thickness_figures(x)]
+
+
+def _figure_parts(u: Dict[str, Any]) -> List[str]:
+    """of a table: the cells that hold a figure on their own, else the rows that do"""
+    cells = [re.sub(r"\s+", " ", _TABLE_NAME.sub(" ", c)).strip() for row in u.get("rows") or [] for c in row]
+    return list(dict.fromkeys(c for c in cells if thickness_figures(c))) or [x for x in _units(u) if thickness_figures(x)]
+
+
+def note_cell(u: Dict[str, Any]) -> Optional[str]:
+    """for a table: the row or cell that holds the figure (the picture is cut to it)"""
+    if not u.get("rows") and "|" not in str(u.get("full") or u.get("quote") or ""):
+        return None
+    return next(iter(_figure_parts(u)), None)
+
+
+def note_words(u: Dict[str, Any]) -> str:
+    """the note's own words, never a table's syntax: of a table, the rows that hold a figure, else its words"""
+    units = _units(u)
+    if len(units) == 1 and "|" not in str(u.get("full") or u.get("quote") or ""):
+        return str(u.get("quote") or "")
+    with_figure = _figure_parts(u)
+    words = "; ".join(with_figure) if with_figure else ", ".join(units)
+    return words if len(words) <= 300 else words[:300].rsplit(" ", 1)[0] + " ..."
+
+
+def _was_read(q: Dict[str, Any], u: Dict[str, Any]) -> bool:
+    """the question was read from this record and used every figure in it"""
+    full = str(u.get("full") or u.get("quote") or "")[:400]
+    used = [(f, o.get("slab_in")) for o in q.get("options") or [] for f in o.get("facts") or []
+            if f.get("page_id") == u.get("page_id") and str(f.get("quote") or "") == full and o.get("slab_in") is not None]
+    figures = note_figures(u)
+    return bool(used) and len(figures) <= len(used) and all(any(_eq(v, s) for _f, s in used) for v in figures)
+
+
+def note_lists(q: Dict[str, Any], unread: Sequence[Dict[str, Any]], first: bool) -> Dict[str, Any]:
+    """The notes of one question: `notes` (they could state a thickness, on the sheets of these floors), `general_notes` (the same on
+    sheets that cover every floor: on the FIRST slab question only) and `also_notes` (no thickness in them; the general ones again on the
+    first question only). `n` is the note's place in the crop route's list."""
+    own: List[Dict[str, Any]] = []
+    general: List[Dict[str, Any]] = []
+    also: List[Dict[str, Any]] = []
+    for i, u in enumerate(_listed(unread, q.get("other_notes") or [])):
+        every = "*" in (u.get("tokens") or ["*"])
+        if (every and not first) or _was_read(q, u):
+            continue
+        row = {"sheet": u["sheet"], "quote": note_words(u), "n": i}
+        (also if not note_figures(u) else general if every else own).append(row)
+    n, g, a = len(own), len(general), len(also)
+    return {"notes": own, "notes_line": "" if not n else f"{n} other slab note{'' if n == 1 else 's'} on these sheets",
+            "general_notes": general, "general_line": "" if not g else f"{g} general slab note{'' if g == 1 else 's'} for every floor",
+            "also_notes": also,
+            "also_line": "" if not a else f"Also on these sheets: {a} slab note{'' if a == 1 else 's'} with no thickness in {'it' if a == 1 else 'them'}"}
 
 
 def answer_words(a: Dict[str, Any]) -> str:
@@ -2216,6 +2350,15 @@ def _pictures(q: Dict[str, Any], unread: Sequence[Dict[str, Any]]) -> List[Dict[
     return out
 
 
+def _conflict_pictures(q: Dict[str, Any], unread: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """a conflict opens on the slab note itself (the structural figure first), never on the wall-type drawing"""
+    pics = sorted(_pictures(q, unread), key=lambda p: (not p["structural"], p["part"] != "slab"))
+    if pics:
+        return pics
+    return [{"part": "note", "n": i, "k": 0, "sheet": str(u.get("sheet")), "structural": True, "label": ""}
+            for i, u in enumerate(_listed(unread, q.get("other_notes") or []))][:1]
+
+
 def group_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     first = members[0]
     keys = [floor_key(m) for m in members]
@@ -2398,11 +2541,6 @@ def _earlier_option(q: Dict[str, Any]) -> Optional[str]:
     return None if t else next((o["id"] for o in q["options"] if _eq(o["inches"], a["picked_inches"])), None)
 
 
-def _notes_line(notes: Sequence[Dict[str, Any]]) -> str:
-    n = len(notes)
-    return "" if not n else f"{n} other slab note{'' if n == 1 else 's'} on these sheets"
-
-
 def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int = 0, of: int = 0,
                     prev: Optional[Tuple[Dict[str, Any], Dict[str, Any]]] = None) -> Dict[str, Any]:
     """The plain question: the drawings' options as big buttons, "Not sure", the sheets it comes from. A floor, a group of
@@ -2543,11 +2681,9 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         "proposal": bool(q.get("proposal")),
         # what changed since an earlier answer, and that answer (shown beside it, never applied)
         "changed": _changed_words(q), "earlier_option": _earlier_option(q),
-        "notes": [{"sheet": u["sheet"], "quote": u.get("quote") or "", "n": i}
-                  for i, u in enumerate(_listed(unread, q.get("other_notes") or []))],
-        "notes_line": _notes_line(_listed(unread, q.get("other_notes") or [])),
+        **note_lists(q, unread, number <= 1),
         "slab_ask": slab_ask, "why": why, "rejected": q.get("rejected") or None, "floor_keys": keys,
-        "pictures": (_pictures(q, unread) if (slab_ask or q.get("proposal")) else []),
+        "pictures": (_conflict_pictures(q, unread) if q.get("conflict") else _pictures(q, unread) if (slab_ask or q.get("proposal")) else []),
         "same_as": None,
         "answer": "yes" if (cur and cur.get("answer") == PICK) else ("not_sure" if cur else None),
         # the id of the option that IS the applied height (a stored id belongs to the question it was given on)
@@ -2773,7 +2909,8 @@ def _row_height(boxes: Sequence[Sequence[Any]]) -> float:
 
 def render_crop_info(page: Any, needle: str, wall: bool, context: Sequence[str] = (), *, width_px: int = 1100
                      , region: Optional[Sequence[float]] = None, located: Optional[Dict[str, Any]] = None,
-                     need: Optional[List[Any]] = None, mark: Optional[Sequence[float]] = None) -> Tuple[bytes, bool]:
+                     need: Optional[List[Any]] = None, mark: Optional[Sequence[float]] = None,
+                     inside: Optional[Sequence[float]] = None) -> Tuple[bytes, bool]:
     """A PNG of the part of the drawing the question is made from, the printed words boxed in yellow. `page`: a
     lib.plan_page.PlanPage. `wall`: the wall-type detail (its header, section and tag round the words); else the slab
     thickness' own callout. When the words are not found the whole sheet is drawn, so a picture is always shown."""
@@ -2787,6 +2924,16 @@ def render_crop_info(page: Any, needle: str, wall: bool, context: Sequence[str] 
         if hit:
             break
     small_note = None
+    if inside is not None:                       # a table's figure cell: looked for only inside the table's own box
+        within = [b for b in boxes if inside[0] - 5 <= (float(b[1]) + float(b[3])) / 2 <= inside[2] + 5
+                  and inside[1] - 5 <= (float(b[2]) + float(b[4])) / 2 <= inside[3] + 5]
+        hit = None
+        for tries in (needle, " ".join(words[:3]), " ".join(words[:2])):
+            hit = find_words(within, tries) if tries else None
+            if hit:
+                break
+        if hit:
+            mark, region = hit, (hit[0] - 160, hit[1] - 90, hit[2] + 160, hit[3] + 90)
     if hit is None and region:
         clip = tuple(float(v) for v in region)       # a zoom on the note's box (stored position), not the whole sheet
         # The words are not in the text layer. Where the note PRINTS in that zoom was found beforehand by lib.plan_note_locate (a child
