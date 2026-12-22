@@ -12,7 +12,8 @@ A place is PROVEN (and is read as a tag symbol, `covered: True`) only when ALL o
   2  part of a tag outline of the RIGHT SIZE is visible round it (the size and shape of the same tag read elsewhere on
      the sheet), or what hides it is identified (a callout symbol, a room name);
   3  exactly ONE drawn door belongs to it: a door leaf (lib.plan_doors.leaf_pairs, the door reader's own leaf finder,
-     unchanged) of the schedule's width within reach, or the two halves of a folding leaf; and no other place claims
+     unchanged) that the door reader itself reads as a door (real_leaves: wall-end attachment, a wall piece at the
+     leaf's width; two parallel lines on no wall are not a door) of the schedule's width within reach, or the two halves of a folding leaf; and no other place claims
      that door (each door serves ONE tag);
   4  the size printed beside that door (lib.plan_doors.opening_size_labels) is the size the schedule gives the tag,
      and no other claimed door takes that printed size.
@@ -177,7 +178,9 @@ def reference_size(symbols: Sequence[Dict[str, Any]], mark: str) -> Optional[Tup
 
 def _door_of(leaves, x: float, y: float, w_in: float, ppi: float):
     """The doors that could be this place's: [(key, mid)] from full leaves and folds within reach. A full leaf is
-    one door; two half leaves whose ends meet are one door."""
+    one door; two half leaves whose ends meet are one door. EVERY drawn leaf counts here, validated or not: a leaf
+    the door reader cannot place is still a drawing someone may stand beside, so it keeps a place ambiguous and keeps
+    a read tag's door spent (the validation is made on the ONE door that is left, in prove)."""
     W = w_in * ppi
     mid = lambda l: ((l["a"][0] + l["b"][0]) / 2, (l["a"][1] + l["b"][1]) / 2)    # noqa: E731
     near = [(i, l) for i, l in enumerate(leaves) if math.hypot(mid(l)[0] - x, mid(l)[1] - y) <= REACH_WIDTHS * W]
@@ -193,9 +196,20 @@ def _door_of(leaves, x: float, y: float, w_in: float, ppi: float):
     return doors, len(full), len(half)
 
 
+def real_leaves(page, leaves, ppi: float, labels, wall_rects=()) -> set:
+    """The indices of `leaves` that the door reader (lib.plan_doors.find_doors, unchanged) reads as a door: the leaf
+    stands on a wall end at ONE end, its swing is free, and a wall piece closes the gap at the leaf's width. Two
+    parallel lines that stand on no wall (a slanted fixture, a frame) are not doors. `wall_rects`: the page's wall
+    pieces when they are known; the jamb bodies the reader finds in the drawing itself are always used."""
+    from lib import plan_doors as PD
+    got = PD.find_doors(page.drawings, list(wall_rects or ()), ppi, labels)
+    free = [d["leaf_free"] for d in got["doors"] if d.get("leaf_free") and not d.get("frame_deg")]
+    return {i for i, l in enumerate(leaves) if any(min(math.dist(l["a"], f), math.dist(l["b"], f)) <= 1.0 for f in free)}
+
+
 def prove(page, symbols: Sequence[Dict[str, Any]], places: Dict[str, Sequence[Tuple[float, float]]],
           sizes: Dict[str, Tuple[float, float]], *, boxes=None, ppi: Optional[float] = None,
-          cover_of=None, size_of=None) -> Dict[str, Any]:
+          cover_of=None, size_of=None, wall_rects=()) -> Dict[str, Any]:
     """{"symbols": [one symbol per proven place], "refused": {(mark, x, y): why}}.
 
     `places`: {mark: [(x, y)]} the printed places no symbol was read for. `sizes`: schedule_sizes of the schedule
@@ -213,8 +227,9 @@ def prove(page, symbols: Sequence[Dict[str, Any]], places: Dict[str, Sequence[Tu
                 out["refused"][(t, round(x, 1), round(y, 1))] = "the plan prints no single scale"
         return out
     from lib import plan_doors as PD
-    leaves = PD.leaf_pairs(page.drawings, ppi)
     labels = PD.opening_size_labels(boxes)
+    leaves = PD.leaf_pairs(page.drawings, ppi)
+    real = real_leaves(page, leaves, ppi, labels, wall_rects)
     segs = _small_dark(page.drawings)
     # each place: the doors it could own, or why it cannot
     cands: Dict[Tuple[str, float, float], Dict[str, Any]] = {}
@@ -247,6 +262,12 @@ def prove(page, symbols: Sequence[Dict[str, Any]], places: Dict[str, Sequence[Tu
             if len(doors) != 1:
                 out["refused"][key] = ("no drawn door of the scheduled width is near" if not doors
                                        else f"{len(doors)} drawn doors are near: which is this tag's is not proven")
+                continue
+            if not any(i in real for i in doors[0][0]):
+                # a full leaf must be one the door reader reads as a door; a folding pair needs one of its halves to
+                # be (the other half hangs on the first, not on a wall)
+                out["refused"][key] = ("the drawn leaf beside it stands on no wall end and closes no doorway (the door "
+                                       "reader does not read it as a door)")
                 continue
             cands[key] = {"x": float(x), "y": float(y), "door": doors[0], "size": sz, "ink": ink, "cover": cover,
                           "vertical": vertical}

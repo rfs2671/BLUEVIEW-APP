@@ -88376,20 +88376,39 @@ async def _spot_prepare(pid: str) -> dict:
             doc = psq.build_group(pid, it, page, fam, live.get(str(it["subject"])) or {"read": [], "unseated": []},
                                   now=datetime.now(timezone.utc), company_id=company_id,
                                   typical=psq.typical_levels_of(health_docs, it.get("track") or "filed", it["sheet"]))
-            if doc["_id"] in refresh:
-                doc = psq.refresh_group(refresh[doc["_id"]], doc)
+            if doc["_id"] in refresh and not live.get(str(it["subject"])):
+                continue        # the re-read failed: the old group stays asked, and the next prepare tries again
             if not live.get(str(it["subject"])):
                 doc["status"] = psq.UNMATCHED
                 doc["unmatched_reason"] = "the page could not be read again"
-            await db[psq.COLLECTION].update_one({"_id": doc["_id"]}, {"$set": {
-                k: v for k, v in doc.items() if k != "_id" and k != "created_at"}})
+            if doc["_id"] not in refresh:
+                # only over the stub / void group this prepare saw: never over a group another prepare made READY meanwhile
+                await db[psq.COLLECTION].update_one(
+                    {"_id": doc["_id"], "status": (have.get(doc["_id"]) or {}).get("status", psq.PENDING)},
+                    {"$set": {k: v for k, v in doc.items() if k != "_id" and k != "created_at"}})
+                continue
+            # A REFRESH NEVER ERASES AN ANSWER SAVED WHILE THE PAGE WAS BEING READ: merge against the group as it is NOW
+            # and write only if it is still that version (compare-and-set on updated_at), a few tries, else leave the
+            # group as it is for the next prepare.
+            for _try in range(5):
+                latest = await db[psq.COLLECTION].find_one({"_id": doc["_id"]})
+                if latest is None:
+                    break
+                merged = psq.refresh_group(latest, doc)
+                res = await db[psq.COLLECTION].update_one(
+                    {"_id": doc["_id"], "updated_at": latest.get("updated_at")},
+                    {"$set": {k: v for k, v in merged.items() if k != "_id" and k != "created_at"}})
+                if getattr(res, "matched_count", 0):
+                    break
+            else:
+                logger.warning("spot questions: group %s kept as it was (answers kept arriving during the refresh)", doc["_id"])
         done += 1
     # BACKFILL WHAT A PLACE LOOKS LIKE (ask once) on groups made before it was read. Only the `look` of each place is
     # written, one field each; no answer, no status and no count is touched.
     need: Dict[Tuple[str, int], List[dict]] = {}
     for d in have.values():
         if d.get("status") == psq.READY and d.get("spots") and any("look" not in sp for sp in d["spots"]) \
-                and psq.refusal_current(d, items):
+                and str(d["_id"]) not in refresh and psq.refusal_current(d, items):
             need.setdefault((str(d.get("file_id")), int(d.get("page_number") or 0)), []).append(d)
     for (fid, pno), docs_ in sorted(need.items()):
         try:
@@ -88400,14 +88419,25 @@ async def _spot_prepare(pid: str) -> dict:
             continue
         for d in docs_:
             looks = [(float(x), float(y), lk) for x, y, lk in (live.get(str(d["tag"])) or {}).get("looks") or []]
-            sets = {}
-            for i, sp in enumerate(d["spots"]):
-                if "look" in sp:
-                    continue
-                lk = next((lk for x, y, lk in looks if abs(x - sp["x"]) < 6 and abs(y - sp["y"]) < 6), None)
-                sets[f"spots.{i}.look"] = lk
-            if sets:
-                await db[psq.COLLECTION].update_one({"_id": d["_id"], "project_id": pid}, {"$set": sets})
+            # Written against the group AS IT IS NOW (never the snapshot above, which a refresh or an answer may have
+            # outdated), whole spots, matched by position on that document, and only if it is still that version:
+            # a spot is never created or reshaped here, and an answer saved meanwhile is never overwritten.
+            for _try in range(5):
+                cur = await db[psq.COLLECTION].find_one({"_id": d["_id"], "project_id": pid})
+                if not cur or cur.get("status") != psq.READY or not any("look" not in sp for sp in cur.get("spots") or []):
+                    break
+                spots = []
+                for sp in cur["spots"]:
+                    if "look" in sp:
+                        spots.append(sp)
+                        continue
+                    lk = next((lk for x, y, lk in looks if abs(x - sp["x"]) < 6 and abs(y - sp["y"]) < 6), None)
+                    spots.append(dict(sp, look=lk))
+                res = await db[psq.COLLECTION].update_one(
+                    {"_id": d["_id"], "project_id": pid, "status": psq.READY, "updated_at": cur.get("updated_at")},
+                    {"$set": {"spots": spots}})
+                if getattr(res, "matched_count", 0):
+                    break
     return {"pages": done, "groups": sum(len(w) for w in todo.values())}
 
 
@@ -88459,12 +88489,14 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     pid = str(project_id)
     now = datetime.now(timezone.utc)
     groups = await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)
-    items = psq.refusal_items(await _spot_health_docs(pid))
+    health_now = await _spot_health_docs(pid)
+    items = psq.refusal_items(health_now)
+    finished = psq.reading_finished(health_now)
     live_all = [g for g in groups if g.get("status") != psq.VOID]
     # A GROUP WHOSE REFUSAL IS GONE IS NOT ASKED. When a later reading of the drawings counts the tag itself the pass no
     # longer refuses it, and the answers given for the old refusal are kept on record and applied to nothing (the app's
     # own count stands). Said plainly on the screen, never silently overridden.
-    superseded = [g for g in live_all if g.get("status") == psq.READY and items and not psq.refusal_current(g, items)]
+    superseded = [g for g in live_all if g.get("status") == psq.READY and (items or finished) and not psq.refusal_current(g, items)]
     gone = {g["_id"] for g in superseded}
     live = [g for g in live_all if g["_id"] not in gone]
     blockers = await _spot_blockers(pid) if (live and pid not in _SPOT_RUNNING) else {}

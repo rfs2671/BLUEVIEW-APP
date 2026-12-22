@@ -595,6 +595,15 @@ def refusal_current(group: Dict[str, Any], items: Sequence[Dict[str, Any]]) -> b
                and str(i.get("track") or "filed") == str(group.get("track") or "filed") for i in items)
 
 
+def reading_finished(health: Iterable[Dict[str, Any]]) -> bool:
+    """True when the set-health reading is a FINISHED one: some record exists and none says the reading failed or was
+    never made. A finished reading with no refusal items means the app reads every tag itself; an unavailable or
+    not-yet-assessed reading says nothing about any tag, so nothing may be retired on it."""
+    from lib import plan_set_health as H
+    kinds = {h.get("kind") for h in health or []}
+    return bool(kinds) and not (kinds & {H.SET_HEALTH_UNAVAILABLE, H.SET_HEALTH_NOT_ASSESSED})
+
+
 def refusal_changed(group: Dict[str, Any], items: Sequence[Dict[str, Any]]) -> bool:
     """The pass still refuses the tag but in other words (other numbers): the group's places are out of date."""
     mine = [i for i in items if str(i.get("sheet")) == str(group.get("sheet_number"))
@@ -1119,8 +1128,22 @@ def render_floor(page: Any, group: Dict[str, Any], *, width_px: int = 3200) -> b
     over = Image.new("RGBA", img.size, (0, 0, 0, 0))
     od = ImageDraw.Draw(over)
 
+    # A RING MUST NEVER ENCLOSE A TAG THAT WAS NOT COUNTED: the question under the picture is "is every tag inside a green
+    # circle?", and a fixed ring round a counted tag can also take in the unread tag beside it (a person then answers
+    # Yes and a short count is confirmed). Every place not answered yes is kept OUTSIDE every ring: the ring shrinks to
+    # fit between two close tags (never below half the gap), so the unread tag stands plainly outside any green.
+    uncounted = [(float(s["x"]), float(s["y"])) for s in group.get("spots") or [] if s.get("answer") != YES]
+
+    def ring_pt(cx, cy):
+        r = FLOOR_RING_PT
+        for ux, uy in uncounted:
+            dist = ((ux - cx) ** 2 + (uy - cy) ** 2) ** 0.5
+            if dist > 0.0:
+                r = min(r, max(dist - 8.0, dist * 0.5))
+        return r
+
     def ring(cx, cy):
-        r = FLOOR_RING_PT * k
+        r = ring_pt(cx, cy) * k
         x0, y0, x1, y1 = (cx * k - r, cy * k - r, cx * k + r, cy * k + r)
         od.ellipse((x0, y0, x1, y1), fill=green + (70,))
         for i in range(w):
@@ -1249,7 +1272,10 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
                          f"If any looks different, answer No and you will be shown them one at a time."),
                 "callout": "", "hidden": covered,
                 "buttons": {"yes": "Yes, all of them", "no": "No, let me look one by one", "not_sure": "Not sure"},
-                "answer": None, "members": [{"group_id": m["_id"], "spot_id": sp["id"], "floor": f, "sheet": m.get("sheet_number"),
+                # "Not sure" on the group is stored on every place; read back, the group is NOT SURE (as a single place is),
+                # so the screen goes on to the other questions and only comes back to it last
+                "answer": NOT_SURE if all(sp.get("answer") == NOT_SURE for _m, sp in members) else None,
+                "members": [{"group_id": m["_id"], "spot_id": sp["id"], "floor": f, "sheet": m.get("sheet_number"),
                                              "label": _place_label(f, i, floors)}
                                             for i, ((m, sp), f) in enumerate(zip(members, floors))],
                 "singles": singles,

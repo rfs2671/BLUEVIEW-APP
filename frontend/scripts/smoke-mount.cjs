@@ -826,6 +826,15 @@ function apiHandler(req, res) {
     return res.end(/post_co\.glb/.test(url) ? PLAN_TOOLS_GLB_V3 : PLAN_TOOLS_GLB);
   }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
+  else if (/\/spot-questions\/answer-many(\?|$)/.test(url)) {
+    // ASK ONCE: one answer for places that look the same. "Not sure" is stored on every place, so the list read again
+    // gives the group back as NOT SURE (seen.grp); a yes or a no takes it off the list. SMOKE_OLD_SERVER=1 plays the
+    // server before that was fixed (the group comes back with no answer): the control that shows this step can fail.
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => { try { if (seen.grp) seen.grp.answered = JSON.parse(raw).answer; } catch (e) { /* not json */ } });
+    body = { answered: 2, answer: 'not_sure', groups: {} };
+  }
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
   else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) {
     if (seen.flow) {
@@ -840,6 +849,17 @@ function apiHandler(req, res) {
   // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
+  else if (/\/spot-questions(\?|$)/.test(url) && seen.grp) {
+    const mem = (n) => ({ group_id: `gm${n}`, spot_id: `sm${n}`, floor: `${n}nd floor`, sheet: `A-10${n}.00`, label: `${n}nd floor` });
+    const group = { kind: 'spot_group', group_id: 'many-1', spot_id: 'many-1', tag: 'D36', sheet: null, floor: '2nd floor, 3rd floor',
+      question: 'Are all 2 of these D36 doors?', where: '2 places that look the same: 2nd floor, 3rd floor', help: 'Each picture is a different place.',
+      callout: '', hidden: false, buttons: { yes: 'Yes, all of them', no: 'No, let me look one by one', not_sure: 'Not sure' },
+      answer: seen.grp.answered === 'not_sure' && !process.env.SMOKE_OLD_SERVER ? 'not_sure' : null, members: [mem(2), mem(3)], singles: [],
+      finishes: 'One answer settles 2 places of D36.', building_blocked_by: [] };
+    const other = { ...PLAN_TOOLS.spot_questions.questions[0], tag: 'G2', question: 'Is this a G2 door?', group_id: 'g2', spot_id: 'sg2', number: 2, of: 2 };
+    const qs = seen.grp.answered === 'yes' ? [other] : [group, other];
+    body = { ...PLAN_TOOLS.spot_questions, questions: qs, summary: { ...PLAN_TOOLS.spot_questions.summary, open: qs.length } };
+  }
   else if (/\/spot-questions(\?|$)/.test(url)) {
     body = PLAN_TOOLS.spot_questions;
     // the counting walk (seen.flow): the server stops listing what was answered, and says "done" when nothing is left
@@ -1205,6 +1225,18 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (cur.n !== 0 || !/All done/.test(cur.body)) errors.push(`the walk did not end on the done screen (walk ${walk.join(' > ')})`);
           if (process.env.SMOKE_SHOT_DIR) fs.writeFileSync(path.join(process.env.SMOKE_SHOT_DIR, `count-walk-${theme}.txt`), walk.join(' > '));
           seen.flow = null;
+          // NOT SURE ON A GROUP, READ BACK: the group comes back as not sure and the screen goes on to a DIFFERENT question;
+          // pressing it again must not keep the person on the same group.
+          seen.grp = { answered: null };
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Are all 2 of these D36 doors?'), null, { timeout: 20000 }).catch(() => null);
+          const g0 = await page.evaluate(() => document.body.innerText || '');
+          if (!g0.includes('Are all 2 of these D36 doors?')) errors.push('the group question did not show first');
+          await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a G2 door?'), null, { timeout: 8000 }).catch(() => null);
+          const g1 = await page.evaluate(() => document.body.innerText || '');
+          if (!g1.includes('Is this a G2 door?') || g1.includes('Are all 2 of these D36 doors?')) errors.push('after "Not sure" on the group the next question was not a different one');
+          seen.grp = null;
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
