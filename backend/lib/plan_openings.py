@@ -696,9 +696,12 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
     except Exception as e:                              # never silently count without the check
         log.exception("layerless label cross-check failed: %r", e)
         short = {t: -1 for rs in recs.values() for r_ in rs for t in [r_.get("tag")] if t}
-    # EVERY PRINTED PLACE IS COUNTED OR THE COUNT IS REFUSED: a printed label whose symbol exists but is not counted (it
-    # read as a table row, or in a shape the schedule does not draw the tag in) leaves the total short with nothing
-    # refused. The records are compared with the text layer's own count of the printed places.
+    # EVERY PRINTED PLACE IS COUNTED OR THE COUNT IS REFUSED - THE CENSUS GUARD (the one check every path goes through): the
+    # text layer's census of the mark (every standalone word equal to it) MINUS the places inside PROVEN schedule regions
+    # (pts.proven_schedule_regions, the only table test) is compared with the records counted. A printed label whose symbol
+    # exists but is not counted (it was flagged a table's, or is in a shape the schedule does not draw the tag in) leaves the
+    # total short: more printed than counted refuses the mark, so any future misfire of a table test is a question, never a
+    # silent undercount.
     short_printed: Dict[str, Dict[str, int]] = {}
     try:
         printed = pts.printed_places(page, sorted(family_of))
