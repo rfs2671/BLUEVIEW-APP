@@ -123,11 +123,6 @@ def floors_status(title: Optional[str]) -> Tuple[str, Tuple[str, ...], Optional[
         return "other", (), (f"it names {', '.join(toks).lower()} together with {', '.join(r['other_levels']).lower()}, a level the title "
                              "parser does not model: not read")
     if st in ("other", "unparsed"):
-        # TRANSITIONAL FALLBACK (delete when plan_title_floors models these): 588's pairing is pinned on MEZZANINE and CELLAR plans
-        # and on the architect's misspelt "BULKEAD"; the shared parser calls those other/unparsed. One level, read the old way, stands.
-        old = _legacy_floors(title)
-        if len(old) == 1:
-            return "named", old, None
         why = (f"it names a level the title parser does not model ({', '.join(r.get('other_levels') or [])})" if st == "other"
                else "the words cannot be read into floors" + (f" ({r['unparsed']})" if r.get("unparsed") else ""))
         return st, (), why
@@ -151,42 +146,6 @@ def floors_why(title: Optional[str]) -> Optional[str]:
     """Why a title that names a level yields no floors ("unparsed" / "other"), else None."""
     st, lv, why = floors_status(title)
     return why if not lv else None
-
-
-def _legacy_floors(title: Optional[str]) -> Tuple[str, ...]:
-    """The previous reading (tokens_in + typical rules), used ONLY as the transitional fallback above."""
-    from lib import plan_derive as pd
-    from lib.plans.level_suggestion import tokens_in
-    t = str(title or "")
-    toks, _ = tokens_in(t)
-    if len(toks) > 1 and "FOUNDATION" in toks:
-        toks = [x for x in toks if x != "FOUNDATION"]          # "CELLAR & FOUNDATION PLAN": the foundation is not a level of its own
-    if len(toks) == 1:
-        lv = toks[0]
-        if not lv.startswith("FLOOR_") or pd.title_ordinal(t) == int(lv[6:]):
-            return (lv,)
-    if not pd._TITLE_FLOOR_WORD.search(t) or pd._BELOW_GRADE.search(t):
-        return _compound(toks)
-    found = list(_ORD.finditer(t))
-    if len(found) < 2:
-        return _compound(toks)
-    nums = []
-    for m in found:
-        w = m.group(1).lower()
-        nums.append(pd._TITLE_ORDINALS.get(w) or int(re.match(r"\d+", w).group(0)))
-    gaps = [t[a.end():b.start()] for a, b in zip(found, found[1:])]
-    if len(nums) == 2 and _RANGE_SEP.match(gaps[0]):
-        lo, hi = nums
-        if not (1 <= lo < hi <= TYPICAL_MAX_FLOORS):
-            return ()
-        floors = list(range(lo, hi + 1))
-    elif all(_LIST_SEP.match(g) for g in gaps) and len(set(nums)) == len(nums):
-        floors = sorted(nums)
-    else:
-        return ()
-    if toks and set(toks) - {f"FLOOR_{n}" for n in floors}:
-        return ()                          # a roof or a mezzanine rides along a typical set: not a set of floors
-    return tuple(f"FLOOR_{n}" for n in floors)
 
 
 def _compound(toks: Sequence[str]) -> Tuple[str, ...]:
@@ -247,17 +206,13 @@ def role_of(page: Dict[str, Any]) -> str:
         return "untitled"
     if floor_plan_info(page):
         return "plan"
-    t = title.upper()
-    if re.search(r"\bELEVATIONS?\b", t) and re.search(r"\bWALLS?\b", t):
+    from lib import plan_title_floors as TF
+    r = TF.sheet_role(title)                      # the ONE role rule; this maps its words onto this module's names
+    if r == "elevation" and re.search(r"\bWALLS?\b", title.upper()):
         return "wall_elevations"
-    if re.search(r"\bSCHEDULES?\b", t):
-        return "schedule"
-    if re.search(r"\bSECTIONS?\b", t):
-        return "sections"
-    if re.search(r"\bDETAILS?\b", t):
-        return "details"
-    if re.search(r"\bNOTES?\b", t):
-        return "notes"
+    mapped = {"schedule": "schedule", "section": "sections", "detail": "details", "notes": "notes"}.get(r)
+    if mapped:
+        return mapped
     return "not_a_plan"
 
 

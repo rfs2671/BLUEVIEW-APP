@@ -176,8 +176,9 @@ class OneSheetRoleModule(unittest.TestCase):
         self.assertEqual(res["pairs"], [])
         self.assertIn("does not say plainly which floor it is (", res["refused"][0]["reason"])
         self.assertIn("cannot be read", res["refused"][0]["reason"])
-        st, lv, why = K.floors_status("CELLAR & MECHANICAL BULKHEAD PLAN")
+        st, lv, why = K.floors_status("MECHANICAL ROOF PLAN")
         self.assertEqual((st, lv), ("other", ()))
+        self.assertEqual(K.floors_status("CELLAR & MECHANICAL BULKHEAD PLAN")[:2], ("named", ("BULKHEAD", "CELLAR")))
         self.assertIn("does not model", why)
 
     def test_a_compound_pair_is_recorded_and_names_the_level(self):
