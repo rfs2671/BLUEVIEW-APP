@@ -76,18 +76,75 @@ SIZES = {"S36": (36.0, 84.0)}
 PLACE = (300.0, 200.0)
 
 
-def scene(*, visible=True, size=(36, 84), extra_leaf=False, door=True):
+def body(x0, y0, x1, y1):
+    """A wall piece (dark grey fill, square corners): the door reader's own kind of jamb."""
+    p = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    return {"rect": (x0, y0, x1, y1), "colour": (100, 100, 100), "filled": True, "width": 0.0,
+            "items": [("l", p[i], p[i + 1]) for i in range(4)]}
+
+
+def jambs(x, y):
+    """The wall a leaf drawn by leaf(x, y) is hinged in: a jamb at its hinge end, the wall piece a door's width on."""
+    hx, hy = x - 15.5, y - 13.0
+    return [body(hx - 15, hy - 3, hx + 0.5, hy + 3), body(hx + 41, hy - 3, hx + 90, hy + 3)]
+
+
+def scene(*, visible=True, size=(36, 84), extra_leaf=False, door=True, walls=True, fixture=False):
+    """`walls` False: the leaf lines alone, no jamb and no wall (what a slanted fixture or frame looks like)."""
     d = pill(*PLACE, visible=visible)
     if door:
         d += leaf(PLACE[0] - 32, PLACE[1] - 22)
+        if walls:
+            d += jambs(PLACE[0] - 32, PLACE[1] - 22)
     if extra_leaf:
         d += leaf(PLACE[0] + 30, PLACE[1] + 10)
+        if walls:
+            d += jambs(PLACE[0] + 30, PLACE[1] + 10)
     return Page(d), words(*PLACE, size=size)
 
 
 def prove(page, ws, places=None, sizes=SIZES, symbols=None, cover=None):
     return C.prove(page, symbols if symbols is not None else [read_symbol(100, 100)],
                    places or {"S36": [PLACE]}, sizes, boxes=ws, ppi=PPI, cover_of=cover)
+
+
+class OnlyARealDoorProvesATag(unittest.TestCase):
+    """Codex P2 on #1136 (plan_covered_tags ~216): two parallel lines beside a partly covered tag were taken as a door
+    leaf with no check that they stand on a wall end or open a doorway, so a slanted fixture plus a matching size label
+    confirmed an opening. The door reader's own check (wall-end attachment, partner wall at the leaf's width) is used."""
+
+    def test_two_parallel_lines_with_no_jamb_and_no_wall_are_not_a_door(self):
+        page, ws = scene(visible=False, walls=False)
+        r = prove(page, ws)
+        self.assertEqual(r["symbols"], [], "a fixture drawn as two parallel lines was proven as a door")
+        self.assertIn("door reader", list(r["refused"].values())[0])
+
+    def test_a_real_door_beside_a_covered_tag_is_still_proven(self):
+        page, ws = scene(visible=False)
+        r = prove(page, ws)
+        self.assertEqual([s["text"] for s in r["symbols"]], ["S36"], r["refused"])
+
+    def test_a_fixture_next_to_a_real_door_keeps_the_place_ambiguous(self):
+        """A drawing that is not read as a door still keeps the place ambiguous: the place is never proven off a guess."""
+        page, ws = scene(visible=False)
+        page.drawings += leaf(PLACE[0] + 30, PLACE[1] + 10)           # a slanted fixture: lines only, no wall
+        r = prove(page, ws)
+        self.assertEqual(r["symbols"], [])
+        self.assertIn("2 drawn doors are near", list(r["refused"].values())[0])
+
+    def test_two_half_leaves_that_meet_on_no_wall_are_not_a_folding_door(self):
+        page, ws = scene(visible=False, door=False)
+        page.drawings += leaf(PLACE[0] - 32, PLACE[1] - 14, length_in=18.0, deg=40.0)
+        page.drawings += leaf(PLACE[0] - 17.1, PLACE[1] - 14.0, length_in=18.0, deg=-40.0)
+        r = prove(page, ws)
+        self.assertEqual(r["symbols"], [], "two half-width line pairs on no wall were proven as a folding door")
+
+    def test_a_leaf_on_a_jamb_with_no_wall_at_the_doors_width_is_not_a_door(self):
+        page, ws = scene(visible=False)
+        page.drawings = [d for d in page.drawings if d["rect"][0] < 330]      # the far wall piece is gone
+        page.drawings = [d for d in page.drawings if not (d.get("filled") and d["rect"][0] > 280)]
+        r = prove(page, ws)
+        self.assertEqual(r["symbols"], [])
 
 
 class AHiddenTagIsProvenByItsDoor(unittest.TestCase):
