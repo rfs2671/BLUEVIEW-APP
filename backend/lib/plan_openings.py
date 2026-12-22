@@ -712,8 +712,12 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
         # a clean symbol of the label in ANOTHER shape is the wall type the schedule does not count (a diamond W1):
         # the label is accounted for, as it always was
         for s_ in list(got["symbols"]) + ocr["symbols"]:
+            # ... but only where it stands ON a printed place of the census: a symbol with no census word inside it (its word is
+            # in a proven table, say) pays for nothing, so it can never cancel out a window word that has no symbol
             if (not s_.get("table") and not s_.get("grid") and s_["text"] in printed
-                    and mine.get(s_["text"]) and mine.get(s_["text"]) != s_["shape"]):
+                    and mine.get(s_["text"]) and mine.get(s_["text"]) != s_["shape"]
+                    and any(s_["box"][0] - 3 <= px <= s_["box"][2] + 3 and s_["box"][1] - 3 <= py <= s_["box"][3] + 3
+                            for px, py in printed[s_["text"]])):
                 have[s_["text"]] = have.get(s_["text"], 0) + 1
         for t, ws in printed.items():
             if t not in short and len(ws) > have.get(t, 0) and short.get(t) != -1:
