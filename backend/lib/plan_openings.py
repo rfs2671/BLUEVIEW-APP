@@ -661,6 +661,7 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
     # D36 9 read, 14 printed). Counting the ones that were read would put a
     # short number on the sheet.
     short: Dict[str, int] = {}
+    unseated_at: List[Tuple[float, float]] = []
     try:
         from lib import plan_tag_symbols as pts
         # EVERY SCHEDULED TAG, counted or not: a tag with NO symbol read at all (Baily p16/p17 print
@@ -669,6 +670,7 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
         miss = pts.unseated_labels(page, got["symbols"], sorted(family_of))
         for t, where in miss.items():
             short[t] = len(where)
+        unseated_at = [p_ for where in miss.values() for p_ in where]
     except Exception as e:                              # never silently count without the check
         log.exception("layerless label cross-check failed: %r", e)
         short = {t: -1 for rs in recs.values() for r_ in rs for t in [r_.get("tag")] if t}
@@ -692,6 +694,12 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
             if t not in short and len(ws) > have.get(t, 0) and short.get(t) != -1:
                 short[t] = len(ws) - have.get(t, 0)
                 short_printed[t] = {"symbols_read": have.get(t, 0), "printed": len(ws)}
+        # A PRINTED PLACE THE TABLE TEST SET ASIDE BUT THAT IS NOT A TABLE ROW (a tag over tile lines, a symbol flagged as
+        # a table's with no neighbours in its row) is a tag the plan prints: counted by a proof or the count is refused
+        for t, n in pts.table_like_plan_hits(page, list(got["symbols"]) + ocr["symbols"], sorted(family_of), unseated_at).items():
+            if n > 0 and t not in short:
+                short[t] = n
+                short_printed[t] = {"symbols_read": have.get(t, 0), "printed": have.get(t, 0) + n, "table_like": True}
     except Exception as e:                              # never silently count without the check
         log.exception("printed-places cross-check failed: %r", e)
     refused: List[Dict[str, Any]] = []
@@ -707,7 +715,7 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
         # THE PRINTED NUMBER MUST BE TRUE: a tag over floor tile reads as a table row to the table test and is
         # left out of `read` and of `short`; the plan still prints it (Baily S36: 41 stated, 43 printed)
         try:
-            tiled = pts.table_like_plan_hits(page, list(got["symbols"]) + ocr["symbols"], [t for t, n in short.items() if n >= 0])
+            tiled = pts.table_like_plan_hits(page, list(got["symbols"]) + ocr["symbols"], [t for t, n in short.items() if n >= 0], unseated_at)
         except Exception as e:
             log.exception("table-like tag hits not counted: %r", e)
             tiled = {}
