@@ -88362,8 +88362,10 @@ async def _spot_prepare(pid: str) -> dict:
                 doc["status"] = psq.UNMATCHED
                 doc["unmatched_reason"] = "the page could not be read again"
             if doc["_id"] not in refresh:
-                await db[psq.COLLECTION].update_one({"_id": doc["_id"]}, {"$set": {
-                    k: v for k, v in doc.items() if k != "_id" and k != "created_at"}})
+                # only over the stub / void group this prepare saw: never over a group another prepare made READY meanwhile
+                await db[psq.COLLECTION].update_one(
+                    {"_id": doc["_id"], "status": (have.get(doc["_id"]) or {}).get("status", psq.PENDING)},
+                    {"$set": {k: v for k, v in doc.items() if k != "_id" and k != "created_at"}})
                 continue
             # A REFRESH NEVER ERASES AN ANSWER SAVED WHILE THE PAGE WAS BEING READ: merge against the group as it is NOW
             # and write only if it is still that version (compare-and-set on updated_at), a few tries, else leave the
@@ -88386,7 +88388,7 @@ async def _spot_prepare(pid: str) -> dict:
     need: Dict[Tuple[str, int], List[dict]] = {}
     for d in have.values():
         if d.get("status") == psq.READY and d.get("spots") and any("look" not in sp for sp in d["spots"]) \
-                and psq.refusal_current(d, items):
+                and str(d["_id"]) not in refresh and psq.refusal_current(d, items):
             need.setdefault((str(d.get("file_id")), int(d.get("page_number") or 0)), []).append(d)
     for (fid, pno), docs_ in sorted(need.items()):
         try:
@@ -88397,14 +88399,25 @@ async def _spot_prepare(pid: str) -> dict:
             continue
         for d in docs_:
             looks = [(float(x), float(y), lk) for x, y, lk in (live.get(str(d["tag"])) or {}).get("looks") or []]
-            sets = {}
-            for i, sp in enumerate(d["spots"]):
-                if "look" in sp:
-                    continue
-                lk = next((lk for x, y, lk in looks if abs(x - sp["x"]) < 6 and abs(y - sp["y"]) < 6), None)
-                sets[f"spots.{i}.look"] = lk
-            if sets:
-                await db[psq.COLLECTION].update_one({"_id": d["_id"], "project_id": pid}, {"$set": sets})
+            # Written against the group AS IT IS NOW (never the snapshot above, which a refresh or an answer may have
+            # outdated), whole spots, matched by position on that document, and only if it is still that version:
+            # a spot is never created or reshaped here, and an answer saved meanwhile is never overwritten.
+            for _try in range(5):
+                cur = await db[psq.COLLECTION].find_one({"_id": d["_id"], "project_id": pid})
+                if not cur or cur.get("status") != psq.READY or not any("look" not in sp for sp in cur.get("spots") or []):
+                    break
+                spots = []
+                for sp in cur["spots"]:
+                    if "look" in sp:
+                        spots.append(sp)
+                        continue
+                    lk = next((lk for x, y, lk in looks if abs(x - sp["x"]) < 6 and abs(y - sp["y"]) < 6), None)
+                    spots.append(dict(sp, look=lk))
+                res = await db[psq.COLLECTION].update_one(
+                    {"_id": d["_id"], "project_id": pid, "status": psq.READY, "updated_at": cur.get("updated_at")},
+                    {"$set": {"spots": spots}})
+                if getattr(res, "matched_count", 0):
+                    break
     return {"pages": done, "groups": sum(len(w) for w in todo.values())}
 
 

@@ -155,3 +155,61 @@ def test_a_failed_read_leaves_the_old_group_asked_and_retryable():
     doc = next(d for d in db["plan_spot_questions"].docs if d["_id"] == g["_id"])
     assert doc["status"] == Q.READY and len(doc["spots"]) == len(g["spots"]), (doc["status"], len(doc["spots"]))
     assert doc["refusal_detail"] == g["refusal_detail"], "the old group was replaced by a failed refresh"
+
+
+def _prepare(db, live, page):
+    async def items(_pid):
+        return Q.refusal_items([dict(h) for h in db.plan_set_health.docs]), {("filed", page["sheet_number"]): page}, {}
+
+    async def noargs(*a, **k):
+        return None
+
+    async def health(_pid):
+        return [dict(h) for h in db.plan_set_health.docs]
+
+    async def pids(_pid):
+        return []
+
+    async def scheds(*a, **k):
+        return [{"name": FAMILY, "columns": [], "rows": [], "tier": "text_layer", "sheet_number": "A-402.00",
+                 "form": "panels_text", "marks": ["D36", "F1", "G2"], "qty": {}, "shapes": {}}]
+    with patch.object(server, "db", db), patch.object(server, "_spot_current_items", items), \
+            patch.object(server, "_glyph_page_ids", pids), patch.object(server, "_opening_schedules_for_questions", scheds), \
+            patch.object(server, "_project_company_id", lambda p: _co()), patch.object(server, "_spot_health_docs", health), \
+            patch.object(server, "_spot_pdf", noargs), patch.object(server, "_spot_read_page", lambda *a, **k: {"D36": live}):
+        asyncio.run(server._spot_prepare(PID))
+
+
+def test_a_full_prepare_over_a_pre_upgrade_group_whose_refusal_changed_leaves_every_spot_whole():
+    gs = _groups()
+    old = next(x for x in gs if x["tag"] == "D36" and x["sheet_number"] == "A-102.00")
+    old = dict(old, spots=[{k: v for k, v in sp.items() if k != "look"} for sp in old["spots"]])   # made before looks existed
+    assert len(old["spots"]) == 5
+    gs = [old if x["_id"] == old["_id"] else x for x in gs]
+    db, _ = _evidence(groups=gs)
+    for h in db.plan_set_health.docs:
+        if h.get("subject") == "D36" and h.get("sheet") == "A-102.00":
+            h["detail"] = _health(2, "D36", 12, 14)["detail"]
+    live = _live(2, "D36", 12, 14)
+    look = ["a-look"]
+    live["looks"] = [(x, y, look) for x, y in live["unseated"]]
+    _prepare(db, live, _page(2))
+    doc = next(d for d in db["plan_spot_questions"].docs if d["_id"] == old["_id"])
+    assert len(doc["spots"]) == 2, len(doc["spots"])
+    for sp in doc["spots"]:
+        assert all(k in sp for k in ("id", "x", "y")), f"a spot without its place: {sp}"
+        assert sp.get("look") == look, "the refreshed spot lost its look"
+
+
+def test_the_backfill_writes_only_to_the_group_as_it_is_now():
+    gs = _groups()
+    old = next(x for x in gs if x["tag"] == "D36" and x["sheet_number"] == "A-103.00")
+    old = dict(old, spots=[{k: v for k, v in sp.items() if k != "look"} for sp in old["spots"]])
+    gs = [old if x["_id"] == old["_id"] else x for x in gs]
+    db, _ = _evidence(groups=gs)
+    live = _live(3, "D36", 8, 14)
+    live["looks"] = [(x, y, ["b-look"]) for x, y in live["unseated"]]
+    _prepare(db, live, _page(3))
+    doc = next(d for d in db["plan_spot_questions"].docs if d["_id"] == old["_id"])
+    assert len(doc["spots"]) == len(old["spots"])
+    assert all(sp.get("look") == ["b-look"] and all(k in sp for k in ("id", "x", "y")) for sp in doc["spots"])
