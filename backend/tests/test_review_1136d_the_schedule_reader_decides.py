@@ -166,7 +166,7 @@ def _group(**kw):
 KW = dict(user_id="u1", name="Maria", role="project_manager", now=NOW)
 
 
-def test_r8_an_ordinary_no_yes_no_edit_is_not_a_re_decision_so_a_later_read_is_a_dispute():
+def test_r8_an_ordinary_no_yes_no_edit_is_not_a_redecision_so_a_later_read_is_a_dispute():
     g = psq.answer_spot(_group(), "s1", "no", **KW)
     g = psq.answer_spot(g, "s1", "yes", **KW)
     g = psq.answer_spot(g, "s1", "no", **KW)
@@ -178,7 +178,7 @@ def test_r8_an_ordinary_no_yes_no_edit_is_not_a_re_decision_so_a_later_read_is_a
     assert psq.state(r) != "complete"
 
 
-def test_r8_a_no_answered_again_inside_a_dispute_is_a_re_decision():
+def test_r8_a_no_answered_again_inside_a_dispute_is_a_redecision():
     g = _group(spots=[{"id": "s1", "x": 100, "y": 100}, {"id": "s2", "x": 500, "y": 500}])
     g = psq.answer_spot(g, "s1", "no", **KW)
     assert [s["id"] for s in psq.disputed_spots(g)] == ["s1"]
