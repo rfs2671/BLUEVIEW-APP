@@ -285,3 +285,21 @@ def test_any_sheet_is_counted_exactly_or_the_mark_is_refused(seed):
     assert counted == real or "D3" in refused, (seed, counted, real, refused)
     if "D3" in refused:
         assert counted == 0
+
+
+def test_a_column_of_distinct_marks_with_no_title_and_no_grid_refuses_the_mark_it_holds():
+    """a schedule printed plainly on the plan sheet (no title, no grid) whose rows draw the same tag shape: it cannot be
+    proven a schedule, and its rows cannot be told from tags - the mark is refused, never counted with the rows in it"""
+    words, draws = _plan(2)
+    ws, dr, ys = schedule(head="TAG", rows=4, pitch=20, title=None, ruled=False, x=900, y=500)
+    for ry in ys:
+        dr.append(hexagon(900 + 8, ry + 3, 20, 14))
+    counted, refused = run(mkpage(words + ws, draws + dr))
+    assert counted == 0 and "D3" in refused, (counted, refused)
+    # ... and the same column on a sheet where the plan repeats ONE mark (a plan's tags) is not touched
+    words2, draws2 = [], []
+    for i in range(4):
+        w_, d_ = tag(600, 300 + 40 * i, "D3", w=20, h=12)
+        words2 += w_
+        draws2 += d_
+    assert run(mkpage(words2, draws2)) == (4, set())
