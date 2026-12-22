@@ -204,6 +204,11 @@ def _title(ref: Optional[dict], idx: Dict[str, dict]) -> Optional[str]:
     return t if t else (idx.get(str((ref or {}).get("page_id"))) or {}).get("sheet_title")
 
 
+def _pw(sheet, title):
+    from lib import plan_sheet_kind as K
+    return K.partial_why(sheet, title)
+
+
 def _nf(sheet, title) -> str:
     from lib import plan_sheet_kind as K
     return K.not_plain_floor(sheet, title)
@@ -261,6 +266,8 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
             why = _nf(s.get('sheet_number'), _title(s, idx))
         elif not af:
             why = _nf(a.get('sheet_number'), _title(a, idx))
+        elif _pw(a.get("sheet_number"), _title(a, idx)) or _pw(s.get("sheet_number"), _title(s, idx)):
+            why = _pw(a.get("sheet_number"), _title(a, idx)) or _pw(s.get("sheet_number"), _title(s, idx))
         elif not _same_floors(sf, af):
             why = (f"{s.get('sheet_number')} prints floor(s) {', '.join(sf)} ({_title(s, idx)!r}) and "
                    f"{a.get('sheet_number')} prints {', '.join(af)} ({_title(a, idx)!r}): not the same floor(s), "
@@ -333,6 +340,8 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
             why = _nf(d['p_sheet'], pp.get('sheet_title'))
         elif not af:
             why = _nf(a.get('sheet_number'), _title(a, idx))
+        elif _pw(a.get("sheet_number"), _title(a, idx)) or _pw(d["p_sheet"], pp.get("sheet_title")):
+            why = _pw(a.get("sheet_number"), _title(a, idx)) or _pw(d["p_sheet"], pp.get("sheet_title"))
         elif not _same_floors(pf, af):
             why = (f"{d['p_sheet']} prints floor(s) {', '.join(pf)} and {a.get('sheet_number')} prints "
                    f"{', '.join(af)}: not the same floor(s), whatever the registration says")

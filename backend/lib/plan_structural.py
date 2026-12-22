@@ -193,6 +193,12 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             refused.append({"page": p, "reason": f"no architectural plan in this track is titled "
                                                  f"{lv} ({sn} {title!r})"})
             continue
+        whole = [c for c in cands if not _K.plan_area(c[1].get("sheet_title"))]
+        if cands and not whole:
+            refused.append({"page": p, "reason": "; ".join(_K.partial_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in cands)
+                            + f"; {sn} ({lv}) is not paired"})
+            continue
+        cands = whole
         if len(cands) > 1:
             refused.append({"page": p, "reason": f"{len(cands)} architectural plans are titled {lv}: "
                                                  + ", ".join(str(c[1].get('sheet_number')) for c in cands)})

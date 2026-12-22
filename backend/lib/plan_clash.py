@@ -1363,6 +1363,8 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             why = _K.not_plain_floor(s.get('sheet_number'), title_of(s))
         elif al is None:
             why = _K.not_plain_floor(a.get('sheet_number'), title_of(a))
+        elif _K.partial_why(a.get("sheet_number"), title_of(a)) or _K.partial_why(s.get("sheet_number"), title_of(s)):
+            why = _K.partial_why(a.get("sheet_number"), title_of(a)) or _K.partial_why(s.get("sheet_number"), title_of(s))
         elif not _K.same_floor(sl, al):
             why = (f"{s.get('sheet_number')} prints {lvtext(sl)} ({title_of(s)!r}) and {a.get('sheet_number')} "
                    f"prints {lvtext(al)} ({title_of(a)!r}): not the same floor, whatever the registration says")
@@ -1426,6 +1428,8 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
             why = _K.not_plain_floor(d['p_sheet'], ptitle)
         elif al is None:
             why = _K.not_plain_floor(a.get('sheet_number'), title_of(a))
+        elif _K.partial_why(a.get("sheet_number"), title_of(a)) or _K.partial_why(d["p_sheet"], ptitle):
+            why = _K.partial_why(a.get("sheet_number"), title_of(a)) or _K.partial_why(d["p_sheet"], ptitle)
         elif not _K.same_floor(pl, al):
             why = (f"{d['p_sheet']} prints {lvtext(pl)} ({ptitle!r}) and {a.get('sheet_number')} prints {lvtext(al)} "
                    f"({title_of(a)!r}): not the same floor, whatever the registration says")
@@ -1697,6 +1701,7 @@ def _coverage_parts(cov: Sequence[dict]) -> Dict[str, Any]:
     out: Dict[str, Any] = {"coverage": [
         {"track": r.get("track"), "level": r.get("level"), "floor": r.get("floor"), "typical_floors": r.get("typical_floors") or [],
          "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} ({r.get('track')})",
+         **({"area": _K.plan_area((r.get("a_sheet") or {}).get("sheet_title"))} if _K.plan_area((r.get("a_sheet") or {}).get("sheet_title")) else {}),
          "checked": r.get("checked") or [], "not_checked": [x for x in (r.get("not_checked") or []) if x not in common[str(r.get("track"))]],
          "counts": r.get("counts") or {}}
         for r in sorted(cov, key=lambda r: (str(r.get('track')), _level_rank(dict(r, concrete=True)), str(r.get('a_sheet'))))]}

@@ -790,6 +790,16 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                     continue
                 floor = floors[0]
                 cands = by_floor.get(floor, [])
+                from lib import plan_sheet_kind as _KK
+                part = [c for c in cands if _KK.plan_area(c.get("sheet_title"))]
+                if part:
+                    whole = [c for c in cands if c not in part]
+                    if len(whole) != 1:
+                        sheets.append(sheet_row(ref, None, track, floor, "refused",
+                                                "; ".join(_KK.partial_why(c.get("sheet_number"), c.get("sheet_title")) for c in part)
+                                                + f"; the sleeves for floor {floor} are not placed"))
+                        continue
+                    cands = whole
                 if len(cands) != 1:
                     sheets.append(sheet_row(ref, None, track, floor, "refused",
                                             f"{len(cands)} architectural plans are titled for floor {floor}: "

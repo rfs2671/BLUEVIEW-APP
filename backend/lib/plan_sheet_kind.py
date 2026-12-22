@@ -151,6 +151,23 @@ def not_plain_floor(sheet: Any, title: Optional[str], default: str = "it names n
     return f"the title of {sheet or 'an unnumbered sheet'} ({title!r}) does not say plainly which floor it is ({floors_why(title) or default})"
 
 
+def plan_area(title: Any) -> Optional[str]:
+    """"east", "north+west" ... when a title says the plan covers only PART of its floor (plan_title_floors.area), else None."""
+    from lib import plan_title_floors as TF
+    a = TF.area(title)
+    return a.lower().replace("+", " and ") if a else None
+
+
+def partial_why(sheet: Any, title: Any) -> Optional[str]:
+    """The refusal for a sheet that shows only PART of its floor, else None. A partial plan is not compared as if it were the floor: an item
+    outside its extent would read as "no wall here" or as clear. Nothing is compared on it until the item's place is proven inside it."""
+    a = plan_area(title)
+    if not a:
+        return None
+    return (f"{sheet or 'a sheet'} ({title!r}) shows only the {a} part of the floor: not checked, no architect plan covers this place "
+            "(a plan of part of a floor is not compared as the whole floor)")
+
+
 def floors_why(title: Optional[str]) -> Optional[str]:
     """Why a title that names a level yields no floors ("unparsed" / "other"), else None."""
     st, lv, why = floors_status(title)

@@ -263,3 +263,50 @@ class OneSheetRoleModule(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PartialPlansAreNeverTheWholeFloor(unittest.TestCase):
+    """A plan titled for PART of a floor (EAST, WEST ...) is not the floor. An item outside its extent must never read as clear or as
+    "no wall here": nothing is compared on a floor that has only partial plans, and the refusal says why."""
+
+    def test_the_structure_pairing_refuses_partial_plans_only_floors(self):
+        from lib import plan_structural as ST
+        s = {"page_id": "s", "sheet_number": "S-202", "sheet_title": "2ND FLOOR FRAMING PLAN"}
+        east = {"page_id": "e", "sheet_number": "A-102", "sheet_title": "SECOND FLOOR PLAN - EAST"}
+        west = {"page_id": "w", "sheet_number": "A-103", "sheet_title": "SECOND FLOOR PLAN - WEST"}
+        for plans in ([east, west], [east]):
+            res = ST.pair_by_level([s] + plans, series="2", arch_series="1")
+            self.assertEqual(res["pairs"], [], plans)
+            self.assertIn("no architect plan covers this place", res["refused"][0]["reason"])
+            self.assertIn("east part", res["refused"][0]["reason"])
+        whole = {"page_id": "f", "sheet_number": "A-101", "sheet_title": "SECOND FLOOR PLAN"}
+        res = ST.pair_by_level([s, east, whole], series="2", arch_series="1")                 # a whole-floor plan beside a partial one: the whole plan is the partner
+        self.assertEqual([(p["s"]["sheet_number"], p["a"]["sheet_number"]) for p in res["pairs"]], [("S-202", "A-101")])
+
+    def test_the_clash_gate_never_calls_a_partial_plans_floor_clear(self):
+        from tests import test_clash_pairs_runs_sensitivity as T
+        for a_title in ("FOURTH FLOOR PLAN - EAST", "FOURTH FLOOR PLAN - WEST"):
+            res = C.check_gated(T.srows(a_title=a_title), T.plumbing(), T.pages(a_title=a_title))
+            self.assertEqual(res["flags"] + res["within_tolerance"], [], a_title)
+            sp = [n for n in res["not_checked"] if n["what"] == "structure pair"]
+            self.assertTrue(sp, a_title)
+            self.assertIn("no architect plan covers this place", sp[0]["reason"])
+        res = C.check_gated(T.srows(), T.plumbing(), T.pages(p_title="FOURTH FLOOR SANITARY & STORM PLAN - EAST"))
+        pp = [n for n in res["not_checked"] if n["what"] == "plumbing pair"]
+        self.assertTrue(pp)
+        self.assertIn("no architect plan covers this place", pp[0]["reason"])
+
+    def test_the_wording_names_the_part(self):
+        from lib import plan_sheet_kind as K
+        self.assertEqual(K.plan_area("SECOND FLOOR PLAN - EAST"), "east")
+        self.assertIsNone(K.plan_area("SECOND FLOOR PLAN"))
+        self.assertIsNone(K.partial_why("A-102", "SECOND FLOOR PLAN"))
+
+    def test_the_coverage_line_carries_the_area_in_its_own_field(self):
+        cov = [{"track": "filed", "level": "FLOOR_2", "floor": "2", "checked": [], "not_checked": [],
+                "a_sheet": {"sheet_number": "A-102", "sheet_title": "SECOND FLOOR PLAN - EAST"}},
+               {"track": "filed", "level": "FLOOR_3", "floor": "3", "checked": [], "not_checked": [],
+                "a_sheet": {"sheet_number": "A-103", "sheet_title": "THIRD FLOOR PLAN"}}]
+        out = C._coverage_parts(cov)["coverage"]
+        self.assertEqual(out[0]["area"], "east")
+        self.assertNotIn("area", out[1])
