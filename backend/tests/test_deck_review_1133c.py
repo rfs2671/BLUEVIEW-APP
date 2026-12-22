@@ -49,8 +49,6 @@ def _built(texts, f2f=144, **lv_kw):
     (KEY + '6 1/4" TOTAL ON 3" COMPOSITE METAL DECK', 6.25),
     (KEY + '6 1/4" (3 1/4" LWC ON 3" COMPOSITE METAL DECK)', 6.25),
     (KEY + '6 1/4" TOTAL (3 1/4" LW CONC. ON 3" DECK)', 6.25),
-    (KEY + '8" (SLAB ON METAL DECK AT BULKHEAD, SEE PLAN)', 8),          # another scope (C2)
-    (KEY + '8". SEE NOTES ON S-001 FOR ROOF DECK', 8),                   # another clause (C2)
 ])
 def test_c1_the_figure_is_the_slab_in_every_explicit_form(text, total):
     f = dh.slab_facts([note("S-103", "3RD FLOOR FRAMING PLAN", text, "p3")])
@@ -60,6 +58,8 @@ def test_c1_the_figure_is_the_slab_in_every_explicit_form(text, total):
 @pytest.mark.parametrize("text", [
     KEY + '5 1/2" N.W. CONC. ON 2" COMPOSITE DECK',                       # topping or total? nothing says
     KEY + '8" NWC. TOPPING SLAB AT ROOF: 3" ON 1 1/2" DECK',
+    KEY + '8" (SLAB ON METAL DECK AT BULKHEAD, SEE PLAN)',               # closed template: any other clause is asked, the note shown
+    KEY + '8". SEE NOTES ON S-001 FOR ROOF DECK',
     KEY + '6 1/4" (3" CONC. ON 3" DECK)',                                 # 3 + 3 is not 6 1/4: the cross-check fails
     KEY + '8" ON METAL DECK',
 ])
@@ -72,7 +72,7 @@ def test_c1_any_other_mention_of_a_deck_is_asked_and_the_note_is_shown(text):
 
 def test_c1_a_topping_is_never_given_another_clauses_deck():
     f = dh.slab_facts([note("S-103", "3RD FLOOR FRAMING PLAN", KEY + '8". ROOF SLAB: 3" ON 1 1/2" DECK', "p3")])
-    assert [float(x["inches"]) for x in f] == [8]
+    assert f == []                                      # closed template: another clause's deck is in this clause, so the note is asked
 
 
 def test_c1_an_architect_assembly_total_forms():

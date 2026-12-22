@@ -170,7 +170,7 @@ _VG = "[" + "".join(_VULGAR) + "]"
 _FT = r"(?:(?<![\d/.¼½¾⅓⅔⅛⅜⅝⅞])\d+\s*['’]\s*-?\s*)?"
 NUMBER = (_FT + r"(?<![\d/.¼½¾⅓⅔⅛⅜⅝⅞])(?:\d+(?:\.\d+)?(?:\s*-?\s*(?:\d+/\d+|" + _VG + r"))?|\d+/\d+|" + _VG + r")")
 _NUM = "(" + NUMBER + ")"
-_NOTE = re.compile(r"SLAB\s+THICKNE[A-Z]*\.?\s*(?:AT\s+FLOOR)?\s*,?\s*(?P<uon>U\.?O\.?N\.?)?\s*[:=]?\s*(?P<n>" + NUMBER + r")\s*[\"”]", re.I)
+_NOTE = re.compile(r"SLAB\s+THICKNE[A-Z]*\.?\s*(?:AT\s+(?:FLOOR|ROOF))?\s*,?\s*(?:(?P<uon>U\.?O\.?N\.?)|TYP\.?)?\s*[:=]?\s*(?P<n>" + NUMBER + r")\s*[\"”]", re.I)
 #: a thickness printed for part of a structural plan: '10" THK. SLAB', '10" THICK CONCRETE SLAB'
 _LOCAL = re.compile(_NUM + r"\s*[\"”]\s*(?:THK\.?|THICK\b)", re.I)
 _FIRE = re.compile(r"FIRE\s+RATING:\s*(\d+)\s*(?:HR|HOUR)", re.I)
@@ -178,7 +178,7 @@ _UL = re.compile(r"UL\s+DESIGN\s*(?:NO\.?|#)\s*([A-Z]{1,2}\d{2,4})", re.I)
 _FLOOR_TYPE = re.compile(r"FLOOR\s+TYPE:\s*(.*?)\s*(?:\||DESCRIPTION:|$)", re.I)
 _DESC = re.compile(r"DESCRIPTION:\s*(.*?)(?:\||$)", re.I)
 _SLAB_TOTAL = re.compile(_NUM + r"\s*[\"”]\s*(?:TOTAL|OVERALL)\s+(?:CONCRETE\s+)?SLAB", re.I)
-_SLAB_IN = re.compile(_NUM + r"\s*[\"”]\s*(?:IN-?CAST\s+)?(?:MONOLITHIC\s+)?(?:CONCRETE\s+)?SLAB(?!\s+(?:SAND|EDGE))", re.I)
+_SLAB_IN = re.compile(_NUM + r"\s*[\"”]\s*(?:IN-?CAST\s+)?(?:MONOLITHIC\s+)?(?:CONCRETE\s+)?SLAB(?!\s+(?:SAND|EDGE|TO\b))", re.I)
 _DETAIL_SLAB = re.compile(_NUM + r"\s*[\"”]\s*(?:IN-?CAST\s+MONOLITHIC\s+SLAB|THICK\s+ON\s+SITE-?POURED\s+CONCRETE\s+SLAB)", re.I)
 _SL_TAG = re.compile(r"\bSL-?(\d)\b", re.I)
 
@@ -276,7 +276,7 @@ MIN_SLAB_INCHES = Fraction(1)
 #: a transfer slab of 54-72" is real, so there is no cap where the figure is KEYED as a thickness ("SLAB THICKNESS ...: 54""). A
 #: figure read only from a word beside it ('10'-4 1/2" SLAB' in an assembly line, a detail callout) is a slab up to six feet and a
 #: height (a floor-to-floor, a ceiling) beyond: nothing in those forms says it is a thickness.
-MAX_UNKEYED_INCHES = Fraction(72)
+MAX_UNKEYED_INCHES = Fraction(72)      # the same ceiling for a keyed figure: over six feet is not a slab thickness
 
 #: a slab poured on metal deck. A figure that mentions a deck settles ONLY in the two explicit forms, each of which prints the
 #: total: 'X" TOTAL ...' or 'X" (T" ON D" DECK)' where T + D = X (cross-checked). Any other mention of a deck in the figure's own
@@ -288,6 +288,41 @@ _PAREN_RX = re.compile(r"\s*\(\s*(?P<top>" + NUMBER + r")\s*[\"”]\s*[A-Z.\-/ ]
 _OTHER_SCOPE = re.compile(r"\([^()]*\b(?:AT|@)\s+(?:THE\s+)?(?:BULKHEAD|ROOF|ELEVATOR|STAIR|PENTHOUSE|PARAPET|MECH)[^()]*\)", re.I)
 _CLAUSE_END = re.compile(r"\||;|\bSEE\b|\.(?:\s|$)", re.I)
 _NOT_A_DECK = re.compile(r"\bNO\s+(?:METAL\s+)?DECK\b|\bROOF\s+DECK\b|\bDECK\s+(?:ABOVE|BELOW)\b", re.I)
+
+
+#: a structural thickness NOTE settles only when the rest of its clause matches a CLOSED template: nothing, or only the concrete-
+#: type words below; or 'TOTAL (T" ON D" DECK)' with T + D = the figure. Anything else (TOPPING, DECK, ROOF DECK, DECKING, MTL. DK.,
+#: OVERALL, SEE, a semicolon, a brand name ...) means ask, with the note shown.
+_NOTE_KEY = re.compile(r"SLAB\s+THICKNE", re.I)
+_NOTE_FILLER = re.compile(r"\b(?:N\.?\s?W\.?\s?C?|L\.?\s?W\.?\s?C?|CONC(?:RETE)?|NORMAL|LIGHT|WEIGHT|WT)\b\.?", re.I)
+#: the drawing's own callout printed after a note ("... 8" 1 S-202.00": a detail number and its sheet): a sheet number is not a clause
+_NOTE_CALLOUT = re.compile(r"(?<![A-Z0-9])(?:\d{1,2}\s+)?[A-Z]{1,2}-\d{1,3}(?:\.\d{1,2})?(?![A-Z0-9])")
+_NOTE_TOTAL = re.compile(r"\s*(?P<tot>TOTAL\s*)?\(?\s*(?:(?P<top>" + NUMBER + r")\s*[\"\u201d]\s*(?:[A-Z.]+\s+){0,3}?)?ON\s+(?P<deck>" + NUMBER
+                         + r")\s*[\"\u201d]\s*(?:[A-Z.]+\s+){0,3}?DECK\s*\)?\s*\.?\s*$", re.I)
+
+
+def _note_reading(text: str, end: int, inches: Fraction):
+    """None (the figure is the slab: the clause after it is empty or only concrete-type words), ("sum", {...}) for the explicit
+    total form, else ("ask", None)."""
+    tail = str(text)[end:]
+    nxt = _NOTE_KEY.search(tail)
+    if nxt:
+        tail = tail[:nxt.start()]
+    tail = tail.split("|")[0]
+    m = _NOTE_TOTAL.match(tail)
+    if m and (m.group("top") or m.group("tot")):
+        deck = _inch(m.group("deck"))
+        if m.group("top"):
+            top = _inch(m.group("top"))
+            ok = abs((top + deck) - inches) <= Fraction(1, 16)
+        else:                                        # "X" TOTAL ON D" DECK": the total is printed, the deck is printed
+            top = inches - deck
+            ok = deck < inches
+        return ("sum", {"topping": float(top), "deck": float(deck)}) if ok else ("ask", None)
+    if m:
+        return ("ask", None)
+    rest = _NOTE_FILLER.sub(" ", _NOTE_CALLOUT.sub(" ", tail))
+    return None if not re.sub(r"[\s.,:()\-]+", "", rest) else ("ask", None)
 
 
 def _deck_reading(text: str, end: int, inches: Fraction):
@@ -406,7 +441,7 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
                              "file_hash": r.get("file_hash"), "region": zones.get(r.get("page_id"))})
 
     def add(inches, kind, what, r, tag="", needle="", tokens=None, uon=False, region=None, structural=False, composite=None, proposed=False, keyed=False):
-        if kind in ("floor", "roof", "bulkhead") and inches >= MIN_SLAB_INCHES and (keyed or inches <= MAX_UNKEYED_INCHES):
+        if kind in ("floor", "roof", "bulkhead") and inches >= MIN_SLAB_INCHES and inches <= MAX_UNKEYED_INCHES:
             full = re.sub(r"\s+", " ", str(r.get("quote") or ""))
             fr, ul = _FIRE.search(full), _UL.search(full)
             facts.append({"inches": inches, "kind": kind, "what": what, "sheet": r.get("sheet_number"), "needle": needle,
@@ -419,6 +454,8 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
                           #: the slab levels a structural plan frames (None: an assembly, placed by its type or SL tag)
                           #: AUTHORITY (a structural sheet's own note) is kept apart from SCOPE (slab_tokens: the levels it covers)
                           "structural": bool(structural and tokens), "slab_tokens": tokens, "sheet_title": r.get("sheet_title"), "uon": bool(uon), "others": [], "composite": composite, "proposed": bool(proposed),
+                          #: a figure from a STRUCTURAL sheet is never "the architect's", whatever scoped it
+                          "on_structural": bool(is_structural_sheet(r)),
                           #: an assembly's own fire rating and UL design, as printed with it (a fact, not an opinion)
                           "fire": ({"hours": fr.group(1) if fr else None, "ul": ul.group(1).upper() if ul else None}
                                    if (fr or ul) else None)})
@@ -431,7 +468,7 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
         if m:
             toks, why, proposed = scope(r)
             inches = _inch(m.group("n"))
-            comp = _deck_reading(q, m.end(), inches)
+            comp = _note_reading(q, m.end(), inches)
             if why or not toks:
                 if why:
                     lost(r, why, inches)
@@ -571,7 +608,7 @@ def _structural_scope(facts: List[Dict[str, Any]], rows: Sequence[Dict[str, Any]
                         g["others"].append({"inches": float(t), "sheet": g["sheet"], "quote": q[:400]})
 
 
-_PART_TAIL = re.compile(r"\s*[-\u2013(]?\s*(?:PART|SHEET|SECTION|AREA|ZONE)\s*[A-Z0-9]{1,2}\s*\)?\s*$|\s*\(\s*\d+\s*OF\s*\d+\s*\)\s*$", re.I)
+_PART_TAIL = re.compile(r"\s*[-\u2013(]?\s*(?:PART|SHEET|PAGE|PG)\s*\d+\s*OF\s*\d+\s*\)?\s*$|\s*[-\u2013(]?\s*(?:PART|SHEET|SECTION|AREA|ZONE)\s*[A-Z0-9]{1,2}\s*\)?\s*$|\s*\(\s*\d+\s*OF\s*\d+\s*\)\s*$", re.I)
 
 
 def _plan_base(title: Any) -> str:
@@ -604,6 +641,8 @@ def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str,
         toks = slab_tokens_of_title(title)
         if parsed["status"] == "typical":
             toks = ["*"]                               # a bare TYPICAL FLOOR plan covers floors its title does not list
+        elif not toks and parsed["status"] == "unparsed" and TF.sheet_role(title) == "plan":
+            toks = ["*"]                               # a plan whose title cannot be read into floors: named for every floor, shown
         pid = p.get("page_id") if p.get("page_id") is not None else p.get("_id")
         if not sheet or not toks or sheet in read or str(pid) in listed:
             continue
@@ -788,7 +827,7 @@ def fact_applies(f: Dict[str, Any], iv: Dict[str, Any]) -> bool:
 
 #: what an option keeps of each figure it comes from: where it is, and HOW IT WAS READ (a copy that dropped these lost the caption)
 _FACT_KEYS = ("sheet", "page_id", "page_number", "file_id", "file_hash", "quote", "tier", "needle", "context", "region",
-              "read_by", "record_type", "glyph_exact", "structural", "composite", "proposed", "sheet_title")
+              "read_by", "record_type", "glyph_exact", "structural", "composite", "proposed", "on_structural", "sheet_title")
 
 
 def _comp_note(fs: Sequence[Dict[str, Any]]) -> str:
@@ -881,7 +920,7 @@ def structural_view(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]]) -> List
         # SECOND SOURCE: another sheet's own text, for the same slab, prints the same thickness. The architect's detail
         # (placed by its SL tag, read from the sheet's text) is read by a different path than the structural note.
         second = [] if own else [str(x) for x in dict.fromkeys(
-            a["sheet"] for a in facts if not a.get("structural") and fact_applies(a, iv) and is_proof(a)
+            a["sheet"] for a in facts if _is_architect_fact(a) and fact_applies(a, iv) and is_proof(a)
             and a["inches"] == t and str(a["sheet"]) not in sheets)]
         out.append({"slab_in": float(t), "deck_in": float(deck), "text": f2f.feet_inches(deck),
                     "proof": own or bool(second), "second": second, "sheets": sheets,
@@ -890,10 +929,16 @@ def structural_view(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]]) -> List
     return out
 
 
+def _is_architect_fact(f: Dict[str, Any]) -> bool:
+    """An architect's figure: not a structural plan's, not a derived TYPICAL proposal, and not anything printed on a structural
+    sheet. A proposal is never a source of any kind (it neither settles nor corroborates)."""
+    return not f.get("structural") and not f.get("proposed") and not f.get("on_structural")
+
+
 def architect_view(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     by: Dict[Fraction, List[Dict[str, Any]]] = {}
     for f in facts:
-        if not f.get("structural") and fact_applies(f, iv):
+        if _is_architect_fact(f) and fact_applies(f, iv):
             by.setdefault(f["inches"], []).append(f)
     return [{"slab_in": float(t), "sheets": [str(x) for x in dict.fromkeys(f["sheet"] for f in by[t])],
              "fire": min((f["fire"] for f in by[t] if f.get("fire")), key=lambda x: (str(x.get("hours")), str(x.get("ul"))), default=None),

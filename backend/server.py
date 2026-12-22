@@ -88725,28 +88725,38 @@ async def _deck_inputs(pid: str) -> dict:
 async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) -> bool:
     """Whether the section's level marks are the sheet's own text. A floor-to-floor read from a picture of the section (a vision
     or OCR row, or any row of a page whose text_source is not vector) is a figure nothing has checked: it never settles a wall
-    height by itself (the same proof rule as the slab). Reads the section page's mark rows again, read-only."""
+    height by itself (the same proof rule as the slab). The rows are fetched as _level_evidence fetches them (the mark rows AND
+    the name piece before each bare height), read-only, and the marks are re-derived from the proof rows ALONE: the page is
+    proof only when those are exactly the marks the page yields from every row, and there are marks at all (no marks from the
+    proof rows is never proof)."""
     from lib import plan_deck_height as dh
     try:
         rx = f"(?:{plan_floor_to_floor.LEVEL_MARK_QUERY})|(?:{plan_floor_to_floor.LEVEL_FORM_QUERY})"
         rows = await db[PLAN_RECORDS].find({"project_id": pid, "page_id": str(page_id), "quote": {"$regex": rx}},
                                            {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
+        lone = [r for r in rows if plan_floor_to_floor.is_bare_height(r.get("quote") or "") and r.get("ordinal") is not None][:400]
+        # the name piece before a bare height is fetched WHATEVER its source: a picture-read height beside a text-layer name must
+        # bring the name in, or the proof rows alone would lack the mark and the comparison below could not see the picture read
+        have = {(str(r.get("page_id")), r.get("ordinal")) for r in rows}
+        want = [{"page_id": r.get("page_id"), "ordinal": r["ordinal"] - 1}
+                for r in lone if (str(r.get("page_id")), r["ordinal"] - 1) not in have]
+        if want:
+            rows += await db[PLAN_RECORDS].find({"project_id": pid, "$or": want}, {"_id": 0, "embedding": 0}).to_list(len(want) * 3 + 1)
     except Exception:
         logger.exception("deck height: level proof read failed for %s", pid)
         return False
     if not rows:
         return False
     picture_page = src.get(str(page_id)) not in (None, "vector")
-    stamped = [dict(r, read_by="vision") if picture_page else r for r in rows]
+    stamped = sorted((dict(r, read_by="vision") if picture_page else r for r in rows), key=lambda r: r.get("ordinal") or 0)
     proof_rows = [r for r in stamped if dh.is_proof(r)]
-    if len(proof_rows) == len(stamped):
-        return True
 
     def key(rs):
-        return sorted((str(m.get("name")), str(m.get("elevation_ft"))) for m in plan_floor_to_floor.page_marks(rs))
-    # a stray picture-read row on the sheet that no mark is read from does not unsettle the floor-to-floor: it is proof when the
-    # marks the section yields from its own text rows alone are the very marks it yields from every row
-    return bool(proof_rows) and key(proof_rows) == key(stamped)
+        return sorted((str(m.get("name")), str(m.get("elevation_ft")), str(m.get("height_in"))) for m in plan_floor_to_floor.page_marks(rs))
+    marks_all = key(stamped)
+    if not marks_all or not proof_rows:
+        return False
+    return key(proof_rows) == marks_all
 
 
 async def _deck_build(pid: str):

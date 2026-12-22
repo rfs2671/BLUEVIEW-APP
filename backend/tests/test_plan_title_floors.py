@@ -27,10 +27,7 @@ def fl(*ns):
 
 NAMED = [
     # a number that follows a non-floor noun is not a floor
-    ("BUILDING 1 - 6TH FLOOR FRAMING PLAN", fl(6)), ("TOWER 2 - 5TH FLOOR FRAMING PLAN", fl(5)),
-    ("PHASE 2 - 3RD FLOOR FRAMING PLAN", fl(3)), ("AREA 3 - 4TH FLOOR", fl(4)), ("UNIT 4 - 2ND FLOOR", fl(2)),
-    ("WING 2 - 3RD FLOOR", fl(3)), ("S-1 - 6TH FLOOR FRAMING", fl(6)), ("S-102 3RD FLOOR FRAMING PLAN", fl(3)),
-    ("BLDG 3 - 6TH FLOOR", fl(6)),
+    ("S-1 - 6TH FLOOR FRAMING", fl(6)), ("S-102 3RD FLOOR FRAMING PLAN", fl(3)),
     # "/" lists
     ("2ND/3RD FLOOR FRAMING PLAN", fl(2, 3)), ("CELLAR/1ST FLOOR FRAMING PLAN", fl(1) + ["CELLAR"]), ("2ND FLR./3RD FLR.", fl(2, 3)),
     ("ROOF/BULKHEAD FRAMING PLAN", ["ROOF", "BULKHEAD"]), ("PROPOSED TYP.2ND/3RD FLOOR", fl(2, 3)),
@@ -406,7 +403,12 @@ class Grammar(unittest.TestCase):
         n = 0
         for noun, k, sep, a, fw, suf in itertools.product(NOUNS, (1, 2, 3, 9), (" - ", "-", " "), (4, 6, 8), FLOORW, SUFFIX):
             title = f"{noun} {k}{sep}{ORDS[a]} {fw} {suf}" if not noun[0] in "SA" or "-" not in noun else f"{noun}{sep}{ORDS[a]} {fw} {suf}"
-            self.assertEqual(tok(title), fl(a), title)
+            if suf == "- PART A":
+                self.assertEqual(P.parse(title)["status"], "unparsed", title)        # PART is only "PART n OF m"
+            elif noun in ("S-1", "SK-2", "A-301.00"):
+                self.assertEqual(tok(title), fl(a), title)               # a sheet number is an explained non-floor form
+            else:
+                self.assertEqual(P.parse(title)["status"], "unparsed", title)      # BUILDING/TOWER/PHASE/AREA/UNIT/WING/BLDG: not vocabulary
             n += 1
         self.assertGreater(n, 1000)
 
@@ -442,7 +444,7 @@ class Grammar(unittest.TestCase):
             for fw in ("FLOORS", "LEVELS", "LEVEL", "FLOOR", "LVL"):
                 self.assertEqual(tok(f"{fw} {a}-{b} FRAMING PLAN"), fl(*range(a, b + 1)), (fw, a, b))
                 self.assertEqual(tok(f"{fw} {a} & {b} FRAMING PLAN"), fl(a, b), (fw, a, b))
-                self.assertEqual(tok(f"BUILDING 2 - {fw} {a}-{b} FRAMING PLAN"), fl(*range(a, b + 1)), (fw, a, b))
+                self.assertEqual(P.parse(f"BUILDING 2 - {fw} {a}-{b} FRAMING PLAN")["status"], "unparsed", (fw, a, b))   # BUILDING is not vocabulary
 
     def test_similar_clauses_add_their_floors(self):
         for a, b, c, w in itertools.product(range(1, 4), range(4, 7), range(6, 9), ("SIMILAR", "SIM.", "SIM", "TYP.", "TYPICAL")):
@@ -486,19 +488,15 @@ import random  # noqa: E402
 #: title -> the floors it names (exactly): a number that is not a floor never joins the set
 EXPLAINED = [
     ("2ND FLOOR 3-7-24", fl(2)), ("2ND FLOOR 12/15/24", fl(2)), ("2ND FLOOR PLAN 12/15/2024", fl(2)),
-    ("FLOOR 2 - 4 HR", fl(2)), ("LEVEL 2, 3 HR", fl(2)), ("2ND FLOOR - 2 HR RATED", fl(2)), ("SECOND FLOOR - 3 HOUR", fl(2)),
-    ("LEVEL 1 - 2 OF 2", fl(1)), ("3RD FLOOR 1 OF 2", fl(3)), ("1ST FLOOR - SHEET 2 OF 3", fl(1)),
-    ("2ND FLOOR - 3 BEDROOM", fl(2)), ("3 BEDROOM 2ND FLOOR", fl(2)), ("2ND FLOOR 6\" SLAB", fl(2)), ("8 IN SLAB 2ND FLOOR", fl(2)),
+    ("LEVEL 1 - 2 OF 2", fl(1)), ("3RD FLOOR 1 OF 2", fl(3)), ("3 BEDROOM 2ND FLOOR", fl(2)), ("2ND FLOOR 6\" SLAB", fl(2)), ("8 IN SLAB 2ND FLOOR", fl(2)),
     ("10 FT CLG 2ND FLOOR", fl(2)), ("LEVEL 4 EL. 45'-6\"", fl(4)), ("LEVEL 4 EL 45.5", fl(4)), ("FLOOR 4 T.O.S. 32", fl(4)),
     ("2ND FLOOR PLAN SCALE 1/8\"=1'-0\"", fl(2)), ("1/4\" = 1'-0\" 3RD FLOOR", fl(3)),
-    ("3RD TO 7TH FLOOR", fl(3, 4, 5, 6, 7)), ("123 EAST 4TH STREET - 2ND FLOOR", fl(2)),
-    ("REV 2 2ND FLOOR", fl(2)), ("2ND FLOOR - OPTION 2", fl(2)), ("AREA 2 FLOOR 3", fl(3)),
-]
+    ("3RD TO 7TH FLOOR", fl(3, 4, 5, 6, 7)), ]
 #: a number nothing in the grammar explains, or an explained form that could also be a floor list: never a floor set
 NEVER_A_SET = [
     "3RD FLOOR 2", "LEVEL 2 - 4 1/2\" TOPPING", "FLOOR 2 & 3 1/2\" SLAB", "LEVEL 2 - 8 IN SLAB", "LEVEL 3 - 12\" SLAB",
     "LEVEL 2A", "LEVEL 2.5", "FLOOR 1 1/2", "1-1/2 FLOOR", "FLOOR 1/2", "2F", "STREET LEVEL", "ROOF 2", "LEVEL 3 UNIT 2",
-    "FLOOR 3-STORY", "FLOOR 1A",
+    "FLOOR 3-STORY", "FLOOR 1A", "FLOOR 2 - 4 HR", "LEVEL 2, 3 HR", "SECOND FLOOR - 3 HOUR", "LEVEL 3 UNIT 2",
 ]
 UNPARSED_19 = [
     # a range that ends at a level the parser does not number: the levels between are not ours to list
@@ -578,7 +576,7 @@ class SafeByDesign(unittest.TestCase):
         parsed = {"a": P.parse("2ND FLOOR FRAMING PLAN"), "b": P.parse("TYPICAL FLOOR FRAMING PLAN"),
                   "c": P.parse("L7 FRAMING PLAN"), "d": P.parse("STAIR SECTIONS - 1ST TO 3RD FLOOR")}
         storeys = fl(2, 3, 4, 5, 6, 7)
-        # a section names floors 1-3, but a section is not a plan: only a and c count
+        parsed["d"] = P.parse("1ST TO 3RD FLOOR")           # a clean title that is NOT a plan sheet (a section): only a and c count
         got = P.derive_typical(parsed, storeys, counts={"a", "c"})
         self.assertEqual(got, {"b": fl(3, 4, 5, 6)})
         # with the section counted the proposal would wrongly drop floors 3
@@ -623,3 +621,113 @@ class SafeByDesign(unittest.TestCase):
             else:
                 self.assertEqual(p["tokens"], [], title)
         self.assertGreater(checked, 500)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Round 20: a CLOSED VOCABULARY. A title is named only if every word in it is vocabulary; any other word may change what a
+# number means ("EXCEPT 5TH", "SEE 2ND", "SIMILAR TO 5TH", "ROOF OVER 2ND FLOOR"), so the title is unparsed.
+# ---------------------------------------------------------------------------------------------------------------------------
+REVIEW_UNPARSED = [
+    "3RD FLOOR FRAMING PLAN - EXCEPT 5TH", "TYPICAL FLOOR FRAMING PLAN (EXCEPT 5TH FLOOR)", "SEE 2ND FLOOR FRAMING PLAN",
+    "3RD FLOOR FRAMING PLAN - SEE 5TH FLOOR", "3RD FLOOR FRAMING PLAN - SIMILAR TO 5TH", "3RD FLOOR FRAMING PLAN (SIM. TO LEVEL 5)",
+    "3RD FLOOR FRAMING PLAN - OPP. HAND OF 5TH", "3RD FLOOR FRAMING PLAN AT 2ND", "ROOF OVER 2ND FLOOR", "ROOF LEVEL 2", "ROOF ABOVE 2ND FLOOR",
+    "2ND CELLAR", "CELLAR LEVEL 2", "PENTHOUSE LEVEL 2", "1ST MEZZANINE", "2ND FLOOR MEZZANINE", "MEZZANINE 2ND FLOOR",
+    "PARKING PLAN - 4 LEVELS", "4 LEVELS", "TYPE B1 FRAMING PLAN", "GRID B-2 FRAMING PLAN", "AREA L2 FRAMING PLAN", "3RD FLOOR FRAMING PLAN B1",
+    "3RD FLOOR PLAN - L2", "B1 & P2 FRAMING", "3RD FLOOR FRAMING PLAN # 4TH", "3RD FLOOR FRAMING PLAN * 4TH", "UNIT 3 - 4TH FLOOR PLAN",
+    "2ND FLOOR FRAMING PLAN SCALE", "2ND FLOOR FRAMING PLAN MIRROR OF 5TH", "3RD FLOOR FRAMING PLAN FOR 5TH",
+    "LEVEL 02 - BAY 3RD", "LEVEL 3 UNIT 4TH",
+]
+REVIEW_NAMED = [
+    ("3RD FLOOR STRUCTURAL", fl(3)), ("3RD FLOOR FRAMING PLAN SCALE: 1/8\" = 1'-0\"", fl(3)), ("2ND FLR FRMG PLN", fl(2)),
+    ("3RD FLOOR FRAMING PLAN (4TH-6TH SIMILAR)", fl(3, 4, 5, 6)), ("TYP. 3RD-6TH FLR FRAMING PLAN", fl(3, 4, 5, 6)),
+    ("FRAMING PLAN AT ROOF", ["ROOF"]), ("L2", fl(2)), ("L02 FRAMING PLAN", fl(2)), ("B1", ["BASEMENT_1"]), ("LEVEL B1", ["BASEMENT_1"]),
+    ("P2 LEVEL", ["PARKING_2"]), ("MEZZANINE", ["MEZZANINE"]), ("PLUMBING - 2ND FLOOR PLAN", fl(2)),
+]
+REVIEW_ROLES = [("3RD FLOOR STRUCTURAL", "plan"), ("LEVEL 3 REINFORCING", "plan"), ("LEVEL 3 PT LAYOUT", "plan"), ("2ND FLR FRMG PLN", "plan"),
+                ("LEVEL 3 DETAILS", "detail"), ("2ND FLOOR SECTIONS", "section"), ("3RD FLOOR FRAMING PLAN & DETAILS", "plan"),
+                ("GENERAL NOTES", "notes"), ("LEVEL 3 UNITS 4", "unsure"), ("COVER SHEET", "other")]
+
+
+class ClosedVocabulary(unittest.TestCase):
+    def test_every_review_title_with_an_unlisted_word_or_character_is_unparsed(self):
+        bad = [(t, P.parse(t)["status"], P.parse(t)["tokens"]) for t in REVIEW_UNPARSED if P.parse(t)["status"] == "named"]
+        self.assertEqual(bad, [])
+
+    def test_the_readable_review_titles_still_read_exactly(self):
+        bad = [(t, tok(t), want) for t, want in REVIEW_NAMED if tok(t) != want]
+        self.assertEqual(bad, [])
+
+    def test_the_vocabulary_is_listed_in_the_module(self):
+        for w in ("FRAMING", "PLAN", "STRUCTURAL", "SLAB", "FOUNDATION", "PARTIAL", "OVERALL", "ENLARGED", "TYPICAL", "TYP", "NEW",
+                  "PROPOSED", "EXISTING"):
+            self.assertIn(w, P.VOCABULARY)
+        for w in ("EXCEPT", "SEE", "ABOVE", "OVER", "BELOW", "AS", "OF", "HAND", "MIRROR", "AREA", "ZONE", "GRID", "TYPE", "UNIT", "APT",
+                  "CORE", "HOUSE", "PARKING", "GARAGE", "AT", "PART"):
+            self.assertNotIn(w, P.VOCABULARY)
+
+    def test_the_role_rule(self):
+        bad = [(t, P.sheet_role(t), want) for t, want in REVIEW_ROLES if P.sheet_role(t) != want]
+        self.assertEqual(bad, [])
+
+    def test_bad_input_never_raises(self):
+        for bad in (None, 3, b"x", {"a": 1}, ""):
+            P.parse(bad)
+            P.sheet_role(bad)
+
+    def test_fuzz_100k_titles_are_the_exact_intended_set_or_unparsed(self):
+        """Titles built from floor phrases of a KNOWN set, with random words (vocabulary and not) added at the phrase's edges and
+        between two phrases: named means the exact intended set (plus own levels listed in the phrase), never any other set."""
+        rng = random.Random(int(__import__("os").environ.get("TITLE_SEED", "20261222")))
+        phrases = [("3RD FLOOR", fl(3)), ("LEVEL 3", fl(3)), ("5TH-7TH FLOOR", fl(5, 6, 7)), ("FLOORS 3 & 5", fl(3, 5)), ("ROOF", ["ROOF"]),
+                   ("SECOND FLOOR", fl(2)), ("12TH FLOOR", fl(12)), ("L4", fl(4)), ("LEVEL 02", fl(2)), ("2ND, 3RD & 4TH FLOORS", fl(2, 3, 4)),
+                   ("CELLAR", ["CELLAR"]), ("MEZZANINE", ["MEZZANINE"]), ("LEVEL B1", ["BASEMENT_1"]), ("ROOF & BULKHEAD", ["ROOF", "BULKHEAD"]),
+                   ("FLOOR 4-6", fl(4, 5, 6)), ("TYPICAL 3RD-5TH FLOOR", fl(3, 4, 5))]
+        vocab = sorted(P.VOCABULARY - {"PT"} - P.OWN_LEVEL)
+        english = ("EXCEPT SEE ABOVE OVER BELOW AS OF HAND MIRROR AREA ZONE GRID TYPE UNIT APT CORE HOUSE PARKING GARAGE UNDER BETWEEN FROM "
+                   "MATCH OPP OPPOSITE SAME LIKE UNLESS WITH WITHOUT FOR BY IN ON OR NOT NO ONLY ALL EACH BOTH EITHER NEITHER ALSO THEN THAN "
+                   "WALL COLUMN BEAM GIRDER JOIST DECK TOPPING STAIR ELEVATOR SHAFT CORE LOBBY TOWER BUILDING BLDG WING ANNEX PHASE STAGE "
+                   "SECTION DETAIL DETAILS SCHEDULE NOTES LEGEND KEY INDEX DIAGRAM RISER ELEVATION REV REVISION ISSUE ADDENDUM BULLETIN "
+                   "SHEET PAGE SET DRAWING DWG VIEW SCHEME OPTION ALT BID PACKAGE CONTRACT POUR SECTOR QUADRANT SEGMENT PARCEL SITE MODULE "
+                   "NORTH SOUTH EAST WEST LEFT RIGHT UPPER LOWER LOW HIGH MAIN SUB INNER OUTER FRONT REAR SIDE TOP BOTTOM CENTER "
+                   "AMENITY TERRACE BALCONY CANOPY PODIUM POOL GYM LAUNDRY STORAGE RETAIL OFFICE RESIDENTIAL COMMERCIAL TENANT SHELL "
+                   "DEMO RENOVATION ADDITION ALTERATION INTERIOR EXTERIOR FACADE CURTAIN WINDOW DOOR STAIRS ESCALATOR RAMP DOCK TRUSS "
+                   "CONNECTION WELD BOLT ANCHOR REBAR MESH TENDON PRESTRESSED POST TENSIONED CAST PRECAST TILT UP MASONRY CMU BRICK "
+                   "STONE TIMBER WOOD LUMBER PLYWOOD OSB GLULAM CLT COMPOSITE METAL MTL DK DECKING JOISTS OPEN WEB BRIDGING BRACING "
+                   "LATERAL GRAVITY SHEAR MOMENT FRAME BRACED OUTRIGGER BELT TRANSFER PODIUM CORE WALLS PIER CAISSON PILE CAP FOOTING "
+                   "GRADE BEAMS RETAINING UNDERPINNING SHORING EXCAVATION SOE DEWATERING WATERPROOFING INSULATION ROOFING FLASHING "
+                   "COPING PARAPET SCREEN LOUVER DUNNAGE EQUIPMENT RTU AHU CHILLER BOILER GENERATOR TANK PUMP FAN DUCT PIPING CONDUIT").split()
+        words_pool = [w for w in set(english) if w not in P.VOCABULARY and w not in P.LEVEL_NOUNS and w not in P.OWN_LEVEL and w not in
+                      ("ROOF", "BULKHEAD", "TO", "THRU", "THROUGH", "AND", "FLOOR", "LEVEL", "FL", "LVL", "ELEV", "MEZZ", "LOWER", "SUB", "SCALE",
+                       "NTS", "SIM", "SIMILAR", "TYP", "TYPICAL", "AT", "CEILING", "PLAN", "FRAMING")]
+        checked = named = 0
+        for _ in range(100_000):
+            (ph, want) = rng.choice(phrases)
+            title = ph
+            used_foreign = False
+            for _k in range(rng.randint(0, 3)):
+                if rng.random() < 0.5:
+                    w = rng.choice(vocab)
+                    if w in ("TYPICAL", "TYP", "SIMILAR", "SIM"):
+                        continue
+                else:
+                    w = rng.choice(words_pool)
+                    used_foreign = True
+                pos = rng.choice(("pre", "post", "pre2", "post2"))
+                if pos == "pre":
+                    title = f"{w} {title}"
+                elif pos == "post":
+                    title = f"{title} {w}"
+                elif pos == "pre2":
+                    title = f"{w} - {title}"
+                else:
+                    title = f"{title} ({w})"
+            p = P.parse(title)
+            checked += 1
+            if used_foreign:
+                self.assertNotEqual(p["status"], "named", title)       # a word that is not vocabulary can change a number's meaning
+            elif p["status"] == "named":
+                named += 1
+                self.assertEqual(p["tokens"], want, title)
+            else:
+                self.assertEqual(p["tokens"], [], title)
+        self.assertGreater(named, 10_000)

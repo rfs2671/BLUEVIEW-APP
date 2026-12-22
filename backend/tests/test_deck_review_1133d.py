@@ -1,0 +1,170 @@
+"""The fourth independent review of #1133 (2026-12-22): a slab figure settles only when its clause matches a CLOSED template,
+a figure over six feet is never a slab, a derived TYPICAL proposal never takes part in settling (as a fact or as a second
+source), a structural sheet is never cited as the architect's, and a section whose marks are not the sheet's own text is
+never proof (an empty mark list is not proof). Each test was shown failing on ec0c1538 first.
+Run alone: python -m pytest tests/test_deck_review_1133d.py -q -p no:randomly"""
+import asyncio
+import os
+import re
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from lib import plan_deck_height as dh
+from lib import plan_title_floors as TF
+from tests.test_deck_review_1133 import TYPES, iv, levels, note
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
+os.environ.setdefault("DB_NAME", "smoke_test")
+os.environ.setdefault("JWT_SECRET", "smoke_test_secret")
+os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
+from bson import ObjectId  # noqa: E402
+
+import server  # noqa: E402
+from async_fake_mongo import AsyncFakeDB  # noqa: E402
+
+K = "SLAB THICKNESS AT FLOOR, U.O.N.: "
+
+
+def _facts(title, text, **kw):
+    return dh.slab_facts_ex([note("S-103", title, text, "p3", **kw)])
+
+
+# ── P1-F / P1-G: the closed template ───────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text", [
+    '3 1/2" N.W. CONC. ON 2" METAL DECKING', '3 1/2" N.W. CONC. ON 2" MTL. DK.', '3 1/4" LWC; 3" COMPOSITE DECK',
+    '3 1/4" LIGHTWEIGHT CONCRETE. 3" COMPOSITE METAL DECK BELOW', '3 1/2" TOTAL ABOVE 2" DECK', '3 1/2" OVERALL TOPPING ON 2" DECK',
+    '3 1/4" (SEE NOTE 4) ON 3" COMPOSITE DECK', '3 1/4" LW CONC. SEE DECK NOTES', '3 1/4" LW CONC. TOPPING (6 1/4" TOTAL)',
+    '3 1/4" TOPPING, 6 1/4" TOTAL', '3 1/4" LWC TOPPING OVER 3" 3VLI20', '8" (SEE PLAN)', '8" - VERULAM BRAND', '8"; 3" AT BULKHEAD',
+    '8" ROOF DECK', '8" DECK', '8" OVERALL'])
+def test_f_any_other_clause_is_asked_with_the_note_shown_never_settled(text):
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", K + text)
+    assert facts == [], text
+    assert [u["why"] for u in un] == ["deck"], text
+
+
+@pytest.mark.parametrize("text,total", [
+    ('8"', 8), ('8" 1 S-202.00', 8), ('8" S-1', 8), ('8" N.W. CONC.', 8), ('8" LWC', 8), ('6 1/4" LW CONC', 6.25), ('8" NWC', 8),
+    ('6 1/4" TOTAL (3 1/4" ON 3" DECK)', 6.25), ('6 1/4" (3 1/4" LW CONC. ON 3" COMPOSITE DECK)', 6.25), ('5" TOTAL ON 1 1/2" COMPOSITE METAL DECK', 5)])
+def test_f_the_template_forms_settle_exactly_their_figure(text, total):
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", K + text)
+    assert [float(f["inches"]) for f in facts] == [total] and not un, text
+
+
+@pytest.mark.parametrize("key", ["SLAB THICKNESS AT FLOOR, U.O.N.: ", "SLAB THICKNESS AT ROOF, TYP.: ", "SLAB THICKNESS: ", "SLAB THICKNESS AT FLOOR, TYP.: "])
+def test_g_the_key_forms(key):
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", key + '8"')
+    assert [float(f["inches"]) for f in facts] == [8] and not un, key
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", key + '8" MTL. DK.')
+    assert facts == [] and [u["why"] for u in un] == ["deck"], key
+
+
+def test_g_a_roof_deck_note_is_asked():
+    facts, un = _facts("ROOF FRAMING PLAN", K + '3 1/2" N.W. CONC. ON 3" METAL ROOF DECK')
+    assert facts == [] and [u["why"] for u in un] == ["deck"]
+
+
+# ── the cap: over six feet is not a slab, keyed or not ────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text", [K + "10'-6\"", K + "12'-0\"", K + "90\""])
+def test_a_keyed_figure_over_six_feet_is_never_a_slab(text):
+    assert _facts("3RD FLOOR FRAMING PLAN", text)[0] == []
+
+
+def test_the_architects_figure_over_six_feet_is_never_a_slab():
+    for d in ("5'-4\" SLAB TO SLAB", "4'-6\" SLAB TO UNDERSIDE OF DECK"):
+        f = dh.slab_facts([note("A-501", "ASSEMBLIES", f"FLOOR TYPE: TYPICAL FLOOR | DESCRIPTION: {d}", "pa", disc="AR", rt="schedule")])
+        assert f == [], d
+
+
+# ── titles the closed vocabulary does not read are listed, never scoped ────────────────────────────────────────────
+
+@pytest.mark.parametrize("title", ["2ND CELLAR FRAMING PLAN", "LOW ROOF FRAMING PLAN OVER 2ND FLOOR", "TYPICAL FLOOR FRAMING PLAN (EXCEPT 5TH FLOOR)",
+                                   "3RD FLOOR FRAMING PLAN (SEE 5TH FLOOR FOR TRANSFER GIRDERS)", "PARKING FRAMING PLAN - 4 LEVELS",
+                                   "3RD FLOOR FRAMING PLAN - BEAM B1", "ROOF PLAN ABOVE 2ND FLOOR"])
+def test_a_title_with_a_word_outside_the_vocabulary_settles_no_floor(title):
+    facts, un = _facts(title, K + '14"')
+    assert facts == [] and [u["why"] for u in un] == ["title"], title
+    lv = {"sheet": "A-301", "title": "BUILDING SECTION", "levels": [], "intervals": [iv(n, n + 1) for n in range(1, 6)], "proof": True}
+    b = dh.build_questions("P", lv, facts, TYPES)
+    assert all(q["state"] == "ask" for q in b["questions"]), title
+
+
+# ── P1-H: a derived TYPICAL proposal is never a source of any kind ──────────────────────────────────────────
+
+def _typ_rows(t5):
+    return [note("S-102", "2ND-4TH FLOOR FRAMING PLAN", K + '8"', "p2"), note("S-103", "TYPICAL FLOOR FRAMING PLAN", K + '9"', "p3"),
+            note("S-105", t5, K + '9"', "p5", tier="vision_read")]
+
+
+@pytest.mark.parametrize("t5", ["LEVEL 5 - AREA A", "5TH FLOOR FRAMING PLAN"])
+def test_h_a_typical_proposal_never_settles_the_slab_above_the_floor_below(t5):
+    rows = _typ_rows(t5)
+    ivs = [iv(n, n + 1, 144) for n in range(1, 6)]
+    facts, _ = dh.slab_facts_ex(rows, storeys=[x["to_token"] for x in ivs], titles=rows)
+    assert any(f.get("proposed") for f in facts)
+    b = dh.build_questions("P", {"sheet": "A-301", "title": "BUILDING SECTION", "levels": [], "intervals": ivs, "proof": True}, facts, TYPES)
+    q = next(q for q in b["questions"] if q["level_token"] == "FLOOR_4")
+    assert q["state"] == "ask" and q["settled"] is None
+
+
+def test_h_a_proposal_is_not_a_second_source_and_is_not_an_architect_view():
+    iv5 = iv(4, 5, 144)
+    struct = {"inches": __import__("fractions").Fraction(9), "sheet": "S-105", "slab_tokens": ["FLOOR_5"], "structural": True, "proposed": False,
+              "read_by": "vision", "kind": "floor", "sheet_title": "5TH FLOOR FRAMING PLAN", "others": [], "uon": True}
+    typ = dict(struct, sheet="S-103", structural=False, proposed=True, read_by="text", sheet_title="TYPICAL FLOOR FRAMING PLAN")
+    sv = dh.structural_view(iv5, [struct, typ])
+    assert sv and sv[0]["second"] == [] and not sv[0]["proof"]
+    assert dh.architect_view(iv5, [struct, typ]) == []
+    assert dh.settle(iv5, [struct, typ]) is None
+
+
+def test_h_a_structural_sheets_figure_is_never_cited_as_the_architects():
+    struct_unscoped = {"inches": __import__("fractions").Fraction(9), "sheet": "S-103", "slab_tokens": ["FLOOR_5"], "structural": False,
+                       "proposed": False, "on_structural": True, "read_by": "text", "kind": "floor", "sheet_title": "5TH FLOOR", "others": []}
+    assert dh.architect_view(iv(4, 5, 144), [struct_unscoped]) == []
+
+
+# ── P1-I: the section's proof is the rows the marks were derived from ─────────────────────────────────────────
+
+PID = ObjectId()
+_SPEC = [("SECOND FLOOR", 1, "text_layer"), ("(+10' - 0\")", 2, "text_layer"), ("THIRD FLOOR", 3, "text_layer"), ("(+20' - 0\")", 4, "vision_read"),
+         ("FOURTH FLOOR", 5, "text_layer"), ("(+30' - 0\")", 6, "text_layer"),
+         ("+110.000", 10, "text_layer"), ("+120.000", 11, "text_layer"), ("+130.000", 12, "text_layer")]
+
+
+def _proof(spec, ts="vector"):
+    db = AsyncFakeDB()
+    sec = ObjectId()
+    for q, o, tier in spec:
+        db["plan_records"].docs.append({"_id": ObjectId(), "project_id": str(PID), "page_id": str(sec), "quote": q, "ordinal": o, "tier": tier,
+                                        "source": tier, "record_type": "text", "sheet_number": "A-301", "sheet_title": "BUILDING SECTION"})
+    with patch.object(server, "db", db):
+        return asyncio.new_event_loop().run_until_complete(server._deck_levels_are_proof(str(PID), str(sec), {str(sec): ts}))
+
+
+def test_i_a_picture_read_height_piece_beside_a_text_name_is_not_proof():
+    assert _proof(_SPEC) is False
+
+
+def test_i_the_same_section_all_text_is_proof():
+    assert _proof([(q, o, "text_layer") for q, o, _ in _SPEC]) is True
+
+
+def test_i_no_marks_from_the_proof_rows_is_not_proof():
+    spec = [("SECOND FLOOR", 1, "vision_read"), ("(+10' - 0\")", 2, "vision_read"), ("THIRD FLOOR", 3, "vision_read"), ("(+20' - 0\")", 4, "vision_read"),
+            ("+110.000", 10, "vision_read"), ("+120.000", 11, "vision_read")]
+    assert _proof(spec) is False
+
+
+def test_i_rows_that_yield_no_marks_at_all_are_not_proof():
+    assert _proof([("(+10' - 0\")", 2, "text_layer")]) is False        # [] == [] is not success
+    assert _proof([]) is False
+
+
+def test_i_a_picture_page_is_never_proof():
+    assert _proof([(q, o, "text_layer") for q, o, _ in _SPEC], ts="ocr") is False

@@ -37,9 +37,7 @@ def _fl(*ns):
 # ── B: the deck path scopes a title with the shared parser, for structural sheets and architect notes ───────────────
 
 TITLE_CASES = [
-    ("BUILDING 1 - 6TH FLOOR FRAMING PLAN", _fl(6)), ("TOWER 2 - 5TH FLOOR FRAMING PLAN", _fl(5)),
-    ("PHASE 2 - 3RD FLOOR FRAMING PLAN", _fl(3)), ("AREA 3 - 4TH FLOOR FRAMING PLAN", _fl(4)),
-    ("UNIT 4 - 2ND FLOOR FRAMING PLAN", _fl(2)), ("S-1 - 6TH FLOOR FRAMING PLAN", _fl(6)),
+    ("S-1 - 6TH FLOOR FRAMING PLAN", _fl(6)),
     ("STRUCTURAL ROOF FRAMING PLAN", ["ROOF"]), ("TYPICAL ROOF FRAMING PLAN", ["ROOF"]), ("PARTIAL ROOF FRAMING PLAN", ["ROOF"]),
     ("FRAMING PLAN AT ROOF", ["ROOF"]), ("2ND/3RD FLOOR FRAMING PLAN", _fl(2, 3)), ("CELLAR/1ST FLOOR FRAMING PLAN", _fl(1)),
     ("2ND FLR./3RD FLR. FRAMING PLAN", _fl(2, 3)), ("2ND FLOOR THRU 6TH FLOOR FRAMING PLAN", _fl(2, 3, 4, 5, 6)),
@@ -62,8 +60,15 @@ def test_b1_an_architect_note_is_scoped_by_the_same_parser(title, want):
     assert not f[0]["structural"]
 
 
+@pytest.mark.parametrize("title", ["BUILDING 1 - 6TH FLOOR FRAMING PLAN", "TOWER 2 - 5TH FLOOR FRAMING PLAN", "PHASE 2 - 3RD FLOOR FRAMING PLAN",
+                                   "AREA 3 - 4TH FLOOR FRAMING PLAN", "UNIT 4 - 2ND FLOOR FRAMING PLAN"])
+def test_b1_a_noun_prefix_is_not_vocabulary_so_the_note_is_listed_never_scoped(title):
+    facts, unscoped = dh.slab_facts_ex([note("S-106", title, NOTE8, "p6")])
+    assert facts == [] and [u["sheet"] for u in unscoped] == ["S-106"]
+
+
 def test_b1_a_transfer_slab_under_a_building_prefix_settles_no_other_floor():
-    recs = [note("S-106", "BUILDING 1 - 6TH FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 12"', "p6"),
+    recs = [note("S-106", "S-1 - 6TH FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 12"', "p6"),
             note("A-501", "ASSEMBLIES", 'FLOOR TYPE: TYPICAL FLOOR | DESCRIPTION: 8" CONCRETE SLAB', "pa", disc="AR", rt="schedule")]
     lv = levels(*[iv(n, n + 1) for n in range(1, 7)])
     qs = {q["floor"]: q for q in dh.build_questions("P", lv, dh.slab_facts(recs), TYPES)["questions"]}
@@ -141,8 +146,9 @@ def test_c1_a_composite_note_with_no_printed_deck_depth_is_not_settled_it_is_ask
 
 
 def test_c1_a_figure_that_only_mentions_a_deck_elsewhere_is_not_composite():
-    f = dh.slab_facts([note("S-103", "3RD FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 8" TO UNDERSIDE OF DECK ABOVE', "p3")])
-    assert [float(x["inches"]) for x in f] == [8] and not f[0].get("composite")
+    # closed template: a clause that says anything else (here a deck) is asked with the note shown, never settled
+    f, un = dh.slab_facts_ex([note("S-103", "3RD FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 8" TO UNDERSIDE OF DECK ABOVE', "p3")])
+    assert f == [] and [(u["sheet"], u["why"]) for u in un] == [("S-103", "deck")]
 
 
 def test_c1_an_architect_assembly_on_metal_deck_without_a_total_is_asked():
@@ -235,13 +241,13 @@ def test_p6_the_picture_caption_follows_the_figure_through_every_copy(kw):
 
 
 def test_p7_the_architects_only_sentence_is_not_printed_when_a_structural_option_is_offered():
-    recs = [note("S-105", "5TH-6TH FLOOR FRAMING PLAN - PART A", NOTE8, "pA", tier="vision_read"),
+    recs = [note("S-105", "5TH-6TH FLOOR FRAMING PLAN - SHEET 1 OF 2", NOTE8, "pA", tier="vision_read"),
             note("A-501", "ASSEMBLIES", 'FLOOR TYPE: TYPICAL FLOOR | DESCRIPTION: 9" CONCRETE SLAB', "pa", disc="AR", rt="schedule")]
-    pages = [{"_id": "pA", "sheet_number": "S-105", "sheet_title": "5TH-6TH FLOOR FRAMING PLAN - PART A", "discipline": "ST", "file_id": "f1", "page_number": 1},
-             {"_id": "pB", "sheet_number": "S-106", "sheet_title": "5TH-6TH FLOOR FRAMING PLAN - PART B", "discipline": "ST", "file_id": "f1", "page_number": 2}]
+    pages = [{"_id": "pA", "sheet_number": "S-105", "sheet_title": "5TH-6TH FLOOR FRAMING PLAN - SHEET 1 OF 2", "discipline": "ST", "file_id": "f1", "page_number": 1},
+             {"_id": "pB", "sheet_number": "S-106", "sheet_title": "5TH-6TH FLOOR FRAMING PLAN - SHEET 2 OF 2", "discipline": "ST", "file_id": "f1", "page_number": 2}]
     facts = dh.slab_facts(recs)
     un = dh.unread_structural(pages, facts, recs)
-    assert un == []                                    # PART B belongs to a plan whose note WAS read: it has no slab note of its own
+    assert un == []                                    # sheet 2 of 2 belongs to a plan whose note WAS read: it has no slab note of its own
     built = dh.build_questions("P", levels(iv(4, 5), iv(5, 6)), facts, TYPES, unread=un)
     for a in dh.plan_asks("P", built["questions"], {})["asks"]:
         p = dh.person_question(a, {})
@@ -295,7 +301,8 @@ def _build(level_rows_tier, text_source, read_by=None):
     sec, plan = ObjectId(), ObjectId()
     db["document_page_index"].docs.append({"_id": sec, "project_id": str(PID), "text_source": text_source})
     db["document_page_index"].docs.append({"_id": plan, "project_id": str(PID), "text_source": "vector"})
-    marks = [("2ND FLOOR (+10'-4\")", 1), ("3RD FLOOR (+20'-8\")", 2)]
+    # the section's own text: each label is a piece "NAME (+rel)" followed by its elevation piece, read by page_marks (split form)
+    marks = [("2ND FLOOR (+10' - 4\")", 1), ("+114.893'", 2), ("3RD FLOOR (+20' - 8\")", 3), ("+125.227'", 4)]
     for q, o in marks:
         db["plan_records"].docs.append(dict(
             {"quote": q, "sheet_number": "A-301", "sheet_title": "BUILDING SECTION", "page_id": str(sec), "page_number": 1, "ordinal": o,
