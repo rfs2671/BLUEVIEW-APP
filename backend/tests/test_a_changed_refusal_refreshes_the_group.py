@@ -86,3 +86,42 @@ def test_prepare_refreshes_a_ready_group_whose_refusal_changed_and_keeps_its_ans
 
 async def _co():
     return "c1"
+
+
+def test_an_answer_saved_while_the_refresh_reads_the_page_is_not_erased():
+    gs, db = _improved()
+    g = next(x for x in gs if x["tag"] == "D36" and x["sheet_number"] == "A-102.00")
+    page = _page(2)
+    live = _live(2, "D36", 12, 14)
+    mid = g["spots"][-1]["id"]          # a place the new read still asks about is answered DURING the read
+
+    async def items(_pid):
+        return Q.refusal_items([dict(h) for h in db.plan_set_health.docs]), {("filed", page["sheet_number"]): page}, {}
+
+    async def noargs(*a, **k):
+        return None
+
+    async def health(_pid):
+        return [dict(h) for h in db.plan_set_health.docs]
+
+    async def pids(_pid):
+        return []
+
+    async def scheds(*a, **k):
+        return [{"name": FAMILY, "columns": [], "rows": [], "tier": "text_layer", "sheet_number": "A-402.00",
+                 "form": "panels_text", "marks": ["D36", "F1", "G2"], "qty": {}, "shapes": {}}]
+
+    def read_while_someone_answers(*a, **k):
+        d = next(x for x in db["plan_spot_questions"].docs if x["_id"] == g["_id"])
+        new = Q.answer_spot(d, mid, "yes", user_id="u", name="Roy", role="admin", now=NOW)
+        d["spots"], d["updated_at"] = new["spots"], "saved-during-the-read"
+        return {"D36": live}
+    with patch.object(server, "db", db), patch.object(server, "_spot_current_items", items), \
+            patch.object(server, "_glyph_page_ids", pids), patch.object(server, "_opening_schedules_for_questions", scheds), \
+            patch.object(server, "_project_company_id", lambda p: _co()), patch.object(server, "_spot_health_docs", health), \
+            patch.object(server, "_spot_pdf", noargs), patch.object(server, "_spot_read_page", read_while_someone_answers):
+        asyncio.run(server._spot_prepare(PID))
+    doc = next(d for d in db["plan_spot_questions"].docs if d["_id"] == g["_id"])
+    kept = [x for x in doc["spots"] + doc.get("earlier_spots", []) if x.get("answer") == "yes"]
+    assert [x["id"] for x in kept] == [mid], "the answer saved during the read was erased"
+    assert doc["refusal_detail"] == _health(2, "D36", 12, 14)["detail"]

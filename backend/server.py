@@ -88356,13 +88356,28 @@ async def _spot_prepare(pid: str) -> dict:
             doc = psq.build_group(pid, it, page, fam, live.get(str(it["subject"])) or {"read": [], "unseated": []},
                                   now=datetime.now(timezone.utc), company_id=company_id,
                                   typical=psq.typical_levels_of(health_docs, it.get("track") or "filed", it["sheet"]))
-            if doc["_id"] in refresh:
-                doc = psq.refresh_group(refresh[doc["_id"]], doc)
             if not live.get(str(it["subject"])):
                 doc["status"] = psq.UNMATCHED
                 doc["unmatched_reason"] = "the page could not be read again"
-            await db[psq.COLLECTION].update_one({"_id": doc["_id"]}, {"$set": {
-                k: v for k, v in doc.items() if k != "_id" and k != "created_at"}})
+            if doc["_id"] not in refresh:
+                await db[psq.COLLECTION].update_one({"_id": doc["_id"]}, {"$set": {
+                    k: v for k, v in doc.items() if k != "_id" and k != "created_at"}})
+                continue
+            # A REFRESH NEVER ERASES AN ANSWER SAVED WHILE THE PAGE WAS BEING READ: merge against the group as it is NOW
+            # and write only if it is still that version (compare-and-set on updated_at), a few tries, else leave the
+            # group as it is for the next prepare.
+            for _try in range(5):
+                latest = await db[psq.COLLECTION].find_one({"_id": doc["_id"]})
+                if latest is None:
+                    break
+                merged = psq.refresh_group(latest, doc)
+                res = await db[psq.COLLECTION].update_one(
+                    {"_id": doc["_id"], "updated_at": latest.get("updated_at")},
+                    {"$set": {k: v for k, v in merged.items() if k != "_id" and k != "created_at"}})
+                if getattr(res, "matched_count", 0):
+                    break
+            else:
+                logger.warning("spot questions: group %s kept as it was (answers kept arriving during the refresh)", doc["_id"])
         done += 1
     # BACKFILL WHAT A PLACE LOOKS LIKE (ask once) on groups made before it was read. Only the `look` of each place is
     # written, one field each; no answer, no status and no count is touched.
