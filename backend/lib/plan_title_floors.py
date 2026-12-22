@@ -48,7 +48,7 @@ NOT_FLOOR_NOUNS = frozenset({"BUILDING", "BLDG", "TOWER", "PHASE", "AREA", "UNIT
                              "NUMBER", "ANNEX", "BLOCK", "LOT", "SECTION", "DETAIL", "GRID", "LINE", "SCHEME", "OPTION", "REV",
                              "REVISION", "BAY", "SUITE", "APT", "APARTMENT", "ROOM", "STAIR", "ELEVATOR", "SK"})
 #: levels we do not model, named on their own
-LEVEL_NOUNS = frozenset({"CELLAR", "BASEMENT", "MEZZANINE", "PENTHOUSE", "PH", "GROUND", "UNDERGROUND", "ATTIC", "PODIUM", "SUBCELLAR"})
+LEVEL_NOUNS = frozenset({"MEZZANINE", "PENTHOUSE", "PH", "UNDERGROUND"})        # the ones with a witness; CELLAR, BASEMENT, GROUND ... are unparsed
 #: words after a floor ordinal that keep it a floor
 _AFTER_ORD = frozenset({"FRAMING", "STRUCTURAL", "SLAB", "PLAN", "PLANS", "SIMILAR", "SIM", "TYPICAL", "TYP", "FLOORS", "SLABS"})
 
@@ -57,40 +57,11 @@ _AFTER_ORD = frozenset({"FRAMING", "STRUCTURAL", "SLAB", "PLAN", "PLANS", "SIMIL
 _LV = "\u00a7LV:"
 _LB = "\u00a7LB:"
 _OK, _DIM, _UNK = "\u00a7OK", "\u00a7DIM", "\u00a7UNK"
-_ORD_TENS = {"TWENTY": 20, "THIRTY": 30, "FORTY": 40, "FIFTY": 50, "SIXTY": 60, "SEVENTY": 70, "EIGHTY": 80, "NINETY": 90}
-_ORD_TENS_TH = {"TWENTIETH": 20, "THIRTIETH": 30, "FORTIETH": 40, "FIFTIETH": 50, "SIXTIETH": 60, "SEVENTIETH": 70,
-                "EIGHTIETH": 80, "NINETIETH": 90}
-_ORD_TEENS = {"SIXTEENTH": 16, "SEVENTEENTH": 17, "EIGHTEENTH": 18, "NINETEENTH": 19}
-_ORD_UNITS = {k: v for k, v in _ORD_WORDS.items() if v <= 9}
 _STREET = r"(?:STREET|ST|AVENUE|AVE|ROAD|RD|BOULEVARD|BLVD|PLACE|PL|DRIVE|DR|LANE|WAY|COURT|CT|BROADWAY|PARKWAY|PKWY)"
-_ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10, "XI": 11, "XII": 12}
 
 
 def _suffix(n: int) -> str:
     return "TH" if 10 <= n % 100 <= 20 else {1: "ST", 2: "ND", 3: "RD"}.get(n % 10, "TH")
-
-
-def _ord_compound(m):
-    tens = _ORD_TENS[m.group(1)]
-    unit = _ORD_UNITS[m.group(2)]
-    n = tens + unit
-    return f" {n}{_suffix(n)} "
-
-
-def _frac_list(m):
-    a, b = int(m.group(2)), int(m.group(3))
-    if a < b and b in (2, 4, 8, 16, 32, 64):
-        return f" {m.group(1)} {_UNK} "          # FLOOR 1/2, FLOOR 3/4: a fraction, not "floors 1 and 2"
-    return f" {m.group(1)} {a} & {b} "
-
-
-def _special_b_p(m):
-    kind = "BASEMENT" if m.group(1) == "B" else "PARKING"
-    return f" \u00a7LV:{kind}_{int(m.group(2))} "
-
-
-def _roman(m):
-    return f" {m.group(1)} {_ROMAN[m.group(2)]} "
 
 
 #: a number written right after a level word or a floor list may BE a floor ("LEVEL 2 HR", "FLOOR 4-6 UNIT", "2ND, 3 BR"):
@@ -106,82 +77,37 @@ def _guard(m):
     return " " + _OK + " "
 
 
+#: THE MINIMAL PRE-PASS. Every form here has a witness in the 256 real titles of three projects (a street address, a page count, an
+#: ordinal word, a mezzanine, a unit count, an inch dimension) or is a constant of the trade that a professional writes whatever
+#: the projects at hand contain (FLOOR, LEVEL). The forms with NO witness are deleted, and a title that uses one is unparsed:
+#: dates, scales, sheet numbers, letter-number labels (B1, P2, L2, 2A), FL / FLR / LVL abbreviations, roman numerals, STORY, ordinals
+#: spelled past FIFTEENTH, cellar / basement levels, feet-inch and elevation dimensions, fire ratings, fractions.
 _PRE = [
     (re.compile(r"[\u2013\u2014\u2212]"), "-"),
     (re.compile(r"@"), " AT "),
     # a street address: 4TH STREET, 2ND AVE
     (re.compile(r"\b\d{1,3}(?:ST|ND|RD|TH)\s+" + _STREET + r"\b"), " " + _OK + " "),
-    # a date: 3-7-24, 03/07/2024, 2024-03-07
-    (re.compile(r"\b\d{1,2}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*(?:\d{4}|\d{2})\b"), " " + _OK + " "),
-    (re.compile(r"\b\d{4}\s*-\s*\d{1,2}\s*-\s*\d{1,2}\b"), " " + _OK + " "),
-    # a drawing scale: 3/16" = 1'-0", 1/8"=1'-0", N.T.S.
-    (re.compile(r"\b\d+\s*/\s*\d+\s*[\"\u201d]?\s*=\s*\d+\s*['\u2019]\s*(?:-?\s*\d+\s*[\"\u201d]?)?"), " " + _OK + " "),
-    (re.compile(r"\b\d+\s*[\"\u201d]\s*=\s*\d+\s*['\u2019]\s*(?:-?\s*\d+\s*[\"\u201d]?)?"), " " + _OK + " "),
-    (re.compile(r"\bN\.?\s?T\.?\s?S\.?\b"), " "),
-    (re.compile(r"\bSCALE\s*[:=]?\s*(?=\u00a7OK)"), " "),
-    # a level written attached: L2, L02, FL2, FL-2, LVL-2 (a floor); B1 / P1 / LEVEL B1 / P-1 LEVEL (their own levels)
-    (re.compile(r"\b(?:LEVEL|FLOOR|FLR|FL|LVL)\.?\s+(B|P)-?(\d)\b"), _special_b_p),
-    (re.compile(r"\b(B|P)-?(\d)\b(?![.\d])(?=\s*(?:LEVEL|FLOOR|FLR|FL|LVL)\b)"), _special_b_p),
-    # a letter-number label (B1, P2, L2) elsewhere is a LABEL: a level only when nothing else in the title names a level
-    (re.compile(r"\b(B|P)-?(\d)\b(?![.\d])"), lambda m: f" {_LB}{'BASEMENT' if m.group(1) == 'B' else 'PARKING'}_{int(m.group(2))} "),
-    (re.compile(r"\b(?:FLR|FL|LVL)\s*-\s*0?(\d{1,2})\b(?![.\-]?\d)"), r" FLOOR \1 "),
-    (re.compile(r"\b(?:FLR|FL|LVL)0?(\d{1,2})\b(?![.\-]?\d)"), r" FLOOR \1 "),
-    (re.compile(r"\bL0?(\d{1,2})\b(?![.\-]?\d)"), lambda m: f" {_LB}FLOOR_{int(m.group(1))} "),
-    (re.compile(r"\b(\d{1,2})F\b"), " " + _UNK + " "),                 # 2F: a floor in some drawing sets, a flange elsewhere
-    # a token with a letter stuck to the number (2A, A2, PH2) is a label, not a floor
-    (re.compile(r"\b\d{1,2}[A-Z]\b|\b[A-Z]{1,3}\d{1,3}\b(?!\.\d)"), " " + _OK + " "),
-    # a sheet number is not a floor (S-102, A-301.00, S2.1, A2)
-    (re.compile(r"\b[A-Z]{1,3}-\d{1,3}(?:\.\d{1,2})?\b"), " " + _OK + " "),
-    (re.compile(r"\b[A-Z]{1,3}\d{1,3}(?:\.\d{1,2})\b"), " " + _OK + " "),
-    # roman numerals after a level word
-    (re.compile(r"\b(FLOORS?|LEVELS?|FLR|FL|LVL)\.?\s+(XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)\b(?![A-Z-])"), _roman),
-    # ordinal words: FIRST..FIFTEENTH, SIXTEENTH.., TWENTIETH.., TWENTY-FIRST..NINETY-NINTH
-    (re.compile(r"\b(" + "|".join(_ORD_TENS) + r")[- ](" + "|".join(_ORD_UNITS) + r")\b"), _ord_compound),
-    (re.compile(r"\b(" + "|".join(_ORD_TENS_TH) + r")\b"), lambda m: f" {_ORD_TENS_TH[m.group(1)]}TH "),
-    (re.compile(r"\b(" + "|".join(_ORD_TEENS) + r")\b"), lambda m: f" {_ORD_TEENS[m.group(1)]}TH "),
-    (re.compile(r"\b(?:" + "|".join(_ORD_TENS) + r")\b"), " " + _UNK + " "),
-    (re.compile(r"\b(?:HUNDREDTH|HUNDRED)\b"), " " + _UNK + " "),
-    # SECOND STORY / STOREY
-    (re.compile(r"\b(\d{1,2}(?:ST|ND|RD|TH)|" + "|".join(_ORD_WORDS) + r")\s+STOR(?:Y|EY)\b"), r" \1 FLOOR "),
+    # ordinal words: FIRST..FIFTEENTH
     (re.compile(r"\b(" + "|".join(_ORD_WORDS) + r")\b"), lambda m: f" {_ORD_WORDS[m.group(1)]}{_suffix(_ORD_WORDS[m.group(1)])} "),
-    # levels of their own (not numbered floors)
-    (re.compile(r"\bSUB[- ]?CELLAR\b"), " \u00a7LV:SUBCELLAR "),
-    (re.compile(r"\bSUB[- ]?BASEMENT\b"), " \u00a7LV:SUBBASEMENT "),
-    (re.compile(r"\bCELLAR\b"), " \u00a7LV:CELLAR "),
-    (re.compile(r"\bBASEMENT\s*(?:(?:LEVEL|FLOOR|FLR|FL|LVL)\.?\s*)?(\d)\b"), " " + _LV + "BASEMENT_\\1 "),
-    (re.compile(r"\bBASEMENT\b"), " \u00a7LV:BASEMENT "),
     (re.compile(r"\bMEZZ(?:ANINE)?\b\.?"), " \u00a7LV:MEZZANINE "),
-    (re.compile(r"\bLOWER\s+(?:LEVEL|FLOOR|FLR|FL|LVL)\b\.?"), " \u00a7LV:LOWER_LEVEL "),
-    (re.compile(r"\bSTREET\s+(?:LEVEL|FLOOR|FLR|FL|LVL)\b\.?"), " " + _UNK + " "),
-    # FLOOR 2/3 is floors 2 and 3; FLOOR 1/2 is a fraction
-    (re.compile(r"\b(FLOORS?|LEVELS?|FLR|FL|LVL)\.?\s*(\d{1,2})\s*/\s*(\d{1,2})\b(?![\"'/\d])"), _frac_list),
-    # explained non-floor numbers
-    (re.compile(r"\b\d+\s*(?:OF|/)\s*\d+\s+(?:SHEETS?|PAGES?)\b"), " " + _OK + " "),
+    # a page count
     (re.compile(r"\b(?:(?:SHEET|PAGE|PG|PART)\s+)?\d+\s+OF\s+\d+\b"), " " + _OK + " "),
-    (re.compile(_AFTER_FLOORWORD + r"\d+(?:\.\d+)?(?:\s|-)?(?:HRS?|HOURS?|MIN(?:UTES?)?)\b\.?(?:\s+RAT(?:ED|ING))?"), _guard),
+    # a unit count
     (re.compile(_AFTER_FLOORWORD + r"\d+(?:\s|-)?(?:BEDROOMS?|BDRMS?|BR|BEDS?|BAYS?|UNITS?|APTS?|CARS?|STALLS?|SPACES?|PEOPLE|PERSON|"
                 r"STORIES|STORY|STOREYS?|BLDGS?|BUILDINGS?)\b\.?"), _guard),
-    (re.compile(r"\b(?:EL|ELEV|T\.\s?O\.\s?[A-Z]?|B\.\s?O\.\s?[A-Z]?|TO[SWFCDB]|BO[SWFCDB])\.?\s*[-+]?\d+(?:\.\d+)?(?:\s*['\u2019]\s*(?:-?\s*\d+"
-                r"(?:\s+\d+/\d+)?\s*[\"\u201d]?)?)?"), " " + _DIM + " "),
-    (re.compile(r"\b\d+\s*['\u2019]\s*(?:-?\s*\d+(?:\s+\d+/\d+|\.\d+)?\s*[\"\u201d]?)?"), " " + _DIM + " "),
+    # an inch dimension
     (re.compile(r"\b\d+(?:\s*-?\s*\d+/\d+)?\s*(?:[\"\u201d]|''|\bIN\b|\bINCH(?:ES)?\b|\bFT\b|\bFEET\b|\bSF\b|\bPSF\b|\bPSI\b|"
                 r"\bKSI\b|\bMM\b|\bCM\b|\bLBS?\b|\bKIPS?\b|\bGA\b|\bDEG\b)\.?"), " " + _DIM + " "),
-    (re.compile(r"\b\d+\s+\d+/\d+\b|\b\d+-\d+/\d+\b|\b\d+/\d+\b"), " " + _DIM + " "),
-    (re.compile(r"\b\d+\.\d+\b"), " " + _DIM + " "),
-    (re.compile(r"#\s*\d+\b"), " " + _OK + " "),
-    (re.compile(r"\b\d{1,2}(?!ST\b|ND\b|RD\b|TH\b)[A-Z]{2,3}\b"), " " + _UNK + " "),     # 2FL, 4HRS: not a form we know
-    # level words -> FLOOR
-    (re.compile(r"\bFLRS?\b\.?"), " FLOOR "),
+    # level words -> FLOOR; LEVEL keeps its own family (LEVEL n may be FLOOR n-1 on a given building)
     (re.compile(r"\bFLOORS?\b"), " FLOOR "),
-    (re.compile(r"\bFL\b\.?"), " FLOOR "),
-    (re.compile(r"\bLEVELS?\b|\bLVLS?\b\.?"), " FLOOR "),
+    (re.compile(r"\bLEVELS?\b"), " \u00a7LEVELW "),
 ]
 
 _TOK = re.compile(
     r"(?P<ord>(?<![\d])\d{1,2})\s*(?P<suf>ST|ND|RD|TH)\b"
     r"|(?P<sent>\u00a7(?:OK|DIM|UNK|LV:[A-Z_0-9]+|LB:[A-Z_0-9]+))"
     r"|(?P<num>(?<![\d/])\d{1,2}(?![\d/'\"\u2019\u201d]|\.\d))"
-    r"|(?P<floor>\bFLOOR\b)"
+    r"|(?P<floor>\bFLOOR\b|\u00a7LEVELW)"
     r"|(?P<roof>\bROOF\b)"
     r"|(?P<bulk>\bBULKHEADS?\b|\bBULKEAD\b)"
     r"|(?P<range>\b(?:THROUGH|THRU|TO)\b|-)"
@@ -204,6 +130,8 @@ def _tokens(title: Any) -> List[tuple]:
             out.append(("ord", int(m.group("num")), False))
         elif k == "suf":
             continue
+        elif k == "floor":
+            out.append(("floor", "LEVEL" if m.group("floor").startswith("\u00a7") else "FLOOR"))
         elif k == "junk":
             out.append(("junk", m.group("junk")))   # a character no rule reads ("#", "*", "?"): never silently dropped
         elif k == "sent":
@@ -329,9 +257,7 @@ _EXPR = (r"(?:" + _ITEM + r"(?:C" + _ITEM + r")*"                      # a level
          r"|FN(?:SFN)"                                                 # FLOOR 3 - FLOOR 7
          r"|F\(" + _NUMITEM + r"(?:C" + _NUMITEM + r")*\)"                      # FLOOR (3-7)
          r"|B)")
-_SIMITEM = r"[ON](?:S[ON])?"                                          # at most ONE range per item
-_SIM2 = _SIMITEM + r"(?:C" + _SIMITEM + r")*F?"
-_STRICT = re.compile(r"(?:" + _EXPR + r")(?:\((?:" + _SIM2 + r"M|M" + _SIM2 + r")\)|M" + _SIM2 + r")?")
+_STRICT = re.compile(_EXPR)                                           # SIMILAR clauses are deleted: no witness in the corpus
 
 
 def _strict(toks: Sequence[tuple], nfloors: int = 0) -> Optional[str]:
@@ -375,16 +301,13 @@ def _strict(toks: Sequence[tuple], nfloors: int = 0) -> Optional[str]:
             letters.append("D" if t[1] == "-" else "S")        # D: a bare hyphen (may be a title separator), S: TO / THRU / THROUGH
         elif k == "list":
             if t[1] in ("&", "AND") and i > 0 and toks[i - 1][0] == "list" and toks[i - 1][1] == ",":
-                continue                                           # the Oxford form "5TH, 6TH, & 7TH"
+                letters.append("q")                                # the Oxford form "5TH, 6TH, & 7TH" (a placeholder keeps letters aligned with toks)
+                continue
             letters.append("C")
         elif k == "lp":
             letters.append("(")
         elif k == "rp":
             letters.append(")")
-        elif k == "word" and (t[1] in ("SIM", "SIMILAR") or (t[1] in ("TYP", "TYPICAL")
-                                                            and ((i > 0 and toks[i - 1][0] in ("lp", "floor", "rp"))
-                                                                 or (i + 1 < n and toks[i + 1][0] == "rp")))):
-            letters.append("M")
         elif k == "word" and t[1] in BULKHEAD_QUALIFIERS and i + 1 < n and toks[i + 1][0] == "bulk":
             letters.append("q")                                # "MECHANICAL BULKHEAD": part of that level, adds nothing
         elif k == "word" and (t[1] in OWN_LEVEL or t[1] in LEVEL_NOUNS or t[1] == "AT"):
@@ -407,7 +330,7 @@ def _strict(toks: Sequence[tuple], nfloors: int = 0) -> Optional[str]:
             stack.append(i)
         elif c == ")" and stack:
             a = stack.pop()
-            if not any(x in "ONFRKVBM" for x in s[a + 1:i]):
+            if not any(x in "ONFRKVB" for x in s[a + 1:i]):
                 for j in range(a, i + 1):
                     s[j] = "W"
     s = [c for c in s if c != "q"]
@@ -439,18 +362,8 @@ def _strict(toks: Sequence[tuple], nfloors: int = 0) -> Optional[str]:
                 j += 1
             if j >= n or letters[j] not in "ONRKVBF":
                 return "a TYPICAL word that names no level"
-    # the SIMILAR clause "(4TH-6TH SIMILAR)" may stand apart from the expression, after plan words: at most one
-    sim = re.compile(r"\((?:" + _SIM2 + r"M|M" + _SIM2 + r")\)")
-    sims = [x for x in segs if sim.fullmatch("".join(x[0]).replace("D", "S"))]
-    if len(sims) > 1:
-        return "more than one SIMILAR clause"
-    if sims and len(segs) > 1:
-        segs = [x for x in segs if x is not sims[0]]
     if len(segs) > 1:
         return "more than one floor expression"
-    accepted_m = sum(x[0].count("M") for x in segs) + (sum(x[0].count("M") for x in sims[:1]))
-    if letters.count("M") != accepted_m and nfloors < 2:
-        return "a SIMILAR word that is not part of one clause with its floors"
     g, (wl, wr) = segs[0]
     stripped_c = False
     if g and g[0] in "DC" and wl:
@@ -472,19 +385,80 @@ def _strict(toks: Sequence[tuple], nfloors: int = 0) -> Optional[str]:
     return None
 
 
-_NUM = r"(?:0?\d{1,2}|[IVX]{1,4}\b|\d{1,2}(?:ST|ND|RD|TH)\b|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH)"
-_FLOOR_FAM = re.compile(r"\b(?:FLOORS?|FLRS?|FL)\.?\s*-?\s*" + _NUM + r"|\b" + _NUM + r"\s+(?:FLOORS?|FLRS?|FL)\b")
-_LEVEL_FAM = re.compile(r"\b(?:LEVELS?|LVLS?)\.?\s*-?\s*" + _NUM + r"|\b" + _NUM + r"\s+(?:LEVELS?|LVLS?)\b|\bL-?0?\d{1,2}\b")
+def _gate(toks: Sequence[tuple], nfloors: int, other_level: bool) -> Optional[str]:
+    """THE MINIMAL GRAMMAR, as one gate over a title that names a level: the reason it is not readable, or None. Every form it lets
+    through has a witness in the real titles, or is a constant of the trade (FLOOR n, LEVEL n, nTH FLOOR, ROOF, BULKHEAD)."""
+    n = len(toks)
+    # "AT ROOF" / "@ ROOF" has no witness (ROOF itself has): deleted
+    if any(t[0] == "word" and t[1] == "AT" for t in toks):
+        return "the word AT (AT ROOF, AT BULKHEAD) has no witness"
+    # SIMILAR clauses are deleted (no witness): "(4TH-6TH SIMILAR)", "(5TH SIM.)", "SIMILAR"
+    if any(t[0] == "word" and t[1] in ("SIM", "SIMILAR") for t in toks):
+        return "a SIMILAR clause"
+    # a plain number is a floor only right after FLOOR / LEVEL and only as the title's one level ("FLOOR 3", "LEVEL 02")
+    ords = [i for i, t in enumerate(toks) if t[0] == "ord"]
+    plain = [i for i in ords if not toks[i][2]]
+    if plain:
+        if len(ords) != 1 or not (plain[0] > 0 and toks[plain[0] - 1][0] == "floor"):
+            return "a plain number that is not the one level after FLOOR or LEVEL"
+        if any(t[0] in ("roof", "bulk", "lvl", "lab") for t in toks) or other_level:
+            return "a plain floor number beside another level"
+    # one naming system: FLOOR family (2ND FLOOR, FLOOR 3) or LEVEL family (LEVEL 3); LEVEL n may be FLOOR n-1
+    fams = set()
+    for i, t in enumerate(toks):
+        if t[0] != "floor":
+            continue
+        nxt = toks[i + 1] if i + 1 < n and toks[i + 1][0] == "ord" else (toks[i + 2] if i + 2 < n and toks[i + 1][0] == "lp"
+                                                                           and toks[i + 2][0] == "ord" else None)
+        prv = toks[i - 1] if i > 0 and toks[i - 1][0] == "ord" else None
+        if nxt is not None or prv is not None:
+            fams.add(t[1])
+            if t[1] == "LEVEL" and (prv is not None or (nxt is not None and nxt[2])):
+                return "a LEVEL written as an ordinal (2ND LEVEL)"
+    if len(fams) > 1:
+        return "floors and levels named in two systems (FLOOR n and LEVEL n are offset by one on many buildings)"
+    # TYPICAL / TYP.: only with two or more named floors (a prefix "TYP. 3RD-6TH" or a descriptor after them), never with one floor,
+    # a roof, a bulkhead or a level of its own
+    if any(t[0] == "word" and t[1] in ("TYP", "TYPICAL") for t in toks):
+        if nfloors < 2 or any(t[0] in ("roof", "bulk", "lvl", "lab") for t in toks) or other_level:
+            return "TYPICAL with fewer than two named floors, or beside a roof, bulkhead or level of its own"
+    # an area qualifier is the LAST word of the title (after an optional hyphen); a single letter only after a hyphen
+    for i, t in enumerate(toks):
+        if t[0] == "word" and t[1] in AREA_QUALIFIERS:
+            last = i == n - 1
+            if not last or (len(t[1]) == 1 and not (i > 0 and toks[i - 1] == ("range", "-"))):
+                return f"the word {t[1]} stands where an area qualifier is not read"
+    # a bulkhead: only a closed-set qualifier directly before it, and no other level word in its clause
+    for i, t in enumerate(toks):
+        if t[0] != "bulk":
+            continue
+        a = i
+        while a > 0 and toks[a - 1][0] != "list":
+            a -= 1
+        b = i + 1
+        while b < n and toks[b][0] != "list":
+            b += 1
+        for j in range(a, b):
+            w = toks[j]
+            if w[0] == "word" and (w[1] in OWN_LEVEL or w[1] in LEVEL_NOUNS) and not (w[1] in BULKHEAD_QUALIFIERS and j == i - 1):
+                if not (w[1] == "AT" and j == i - 1):
+                    return f"the word {w[1]} stands beside a bulkhead and is not in the closed set"
+    return None
 
 
-def _naming_systems(title: Any) -> int:
-    """How many naming systems the title numbers its floors in: FLOOR family (FLOOR n, FL n, FLR n, 2ND FLOOR) and LEVEL family
-    (LEVEL n, LVL n, L n, 2ND LEVEL). On many buildings LEVEL n is FLOOR n-1, so a range, a list or a pair that mixes them cannot be read."""
-    t = re.sub(r"\s+", " ", str(title or "").upper()).strip()
-    return (1 if _FLOOR_FAM.search(t) else 0) + (1 if _LEVEL_FAM.search(t) else 0)
+#: a title that names a level in a form we do not read must never be "none" (no floors): these are those forms
+_FLOORISH = re.compile(
+    r"\b(?:CELLAR|BASEMENT|SUB-?CELLAR|SUB-?BASEMENT|GROUND|ATTIC|PODIUM)\b"
+    r"|\b(?:LOWER|UPPER|STREET|TOP|SUB|GRADE)\s+(?:LEVELS?|FLOORS?)\b"
+    r"|\b[A-Z]+(?:TEENTH|IETH)(?:[- ][A-Z]+)?\s+(?:FLOORS?|LEVELS?)\b|\b(?:TWENTY|THIRTY|FORTY|FIFTY)[- ][A-Z]+\s+(?:FLOORS?|LEVELS?)\b"
+    r"|\b(?:[A-Z]+\s+)?STOR(?:Y|EY|IES)\b"
+    r"|\b(?:L|B|P|FL|FLR|LVL)-?\d{1,2}\b"
+    r"|\b\d{1,2}(?:ST|ND|RD|TH)?\.?\s*-?\s*(?:FLOORS?|FLRS?|FL|LEVELS?|LVLS?|ROOF)\b"
+    r"|\b(?:FLOORS?|FLRS?|FL|LEVELS?|LVLS?)\.?\s*-?\s*(?:\d{1,2}|[IVX]{1,4})\b"
+    r"|\b[BP]\s+LEVEL\b|\bLEVEL\s+[BP]-?\d\b")
 
 
-def parse(title: Any) -> Dict[str, Any]:
+def _parse(title: Any) -> Dict[str, Any]:
     toks = _tokens(title)
     floors: set = set()
     levels: set = set()
@@ -671,8 +645,8 @@ def parse(title: Any) -> Dict[str, Any]:
         if k == "bulk":
             levelish = True
             bulk = True
-            if i > 0 and toks[i - 1][0] == "word" and (toks[i - 1][1] in OWN_LEVEL or toks[i - 1][1] == "AT"):
-                consumed.add(i - 1)                                 # STAIR BULKHEAD, ELEVATOR BULKHEAD, AT BULKHEAD
+            if i > 0 and toks[i - 1][0] == "word" and (toks[i - 1][1] in BULKHEAD_QUALIFIERS or toks[i - 1][1] == "AT"):
+                consumed.add(i - 1)                                 # ELEVATOR BULKHEAD, AT BULKHEAD (the closed set only)
             i += 1
             continue
         if k == "word" and t[1] in LEVEL_NOUNS:
@@ -714,8 +688,10 @@ def parse(title: Any) -> Dict[str, Any]:
                 break
     if "MECHANICAL ROOF" in other and (floors or levels or roof or bulk):
         unparsed.append("a mechanical roof beside another level")
-    if (floors or levels or roof or bulk) and not unparsed and _naming_systems(title) > 1:
-        unparsed.append("floors and levels named in two systems (FLOOR n and LEVEL n are offset by one on many buildings)")
+    if (floors or levels or roof or bulk) and not unparsed:
+        why = _gate(toks, len(floors), bool(other) or bool(levels))
+        if why:
+            unparsed.append(why)
     if (floors or levels or roof or bulk) and not unparsed:
         why = _strict(toks, len(floors))
         if why:
@@ -731,10 +707,14 @@ def parse(title: Any) -> Dict[str, Any]:
         status, tokens_out = "named", tokens
     elif other:
         status, tokens_out = "other", []
+        if undeclared_forms(title):
+            status = "unparsed"                  # a level of its own beside a form that is not read ("PH ... L4")
+            unparsed.append("a level of its own beside a form that is not read")
     elif typical and has_floor_word:
         # TYPICAL FLOOR is a proposal for the storeys no plan names: every word must be vocabulary ("TYPICAL UPPER FLOOR" is some
         # of the floors, "TYPICAL TOWER FLOOR" another building's)
-        if any(t[0] == "word" and t[1] not in VOCABULARY and t[1] not in _SIM_WORDS for t in toks) or any(t[0] == "junk" for t in toks):
+        if (any(t[0] == "word" and t[1] not in VOCABULARY and t[1] not in _SIM_WORDS for t in toks) or any(t[0] == "junk" for t in toks)
+                or any(t[0] in ("ord", "sent") for t in toks)):
             status, tokens_out = "unparsed", []
         else:
             status, tokens_out = "typical", []
@@ -742,21 +722,25 @@ def parse(title: Any) -> Dict[str, Any]:
         status, tokens_out = "unparsed", []
     else:
         status, tokens_out = "none", []
+        if _FLOORISH.search(re.sub(r"\s+", " ", str(title or "").upper())):
+            status = "unparsed"                  # it names a level in a form that is not read: never "no floors"
+            unparsed.append("a level written in a form that is not read")
     return {"status": status, "tokens": tokens_out, "other_levels": sorted(set(other)), "unparsed": unparsed,
             "partial_tokens": tokens if unparsed else []}
 
 
-def area(title: Any) -> Optional[str]:
-    """The area qualifier of a title (EAST, NORTHWEST ...; two joined with "+") when the plan covers only PART of the floor, else None.
-    A single letter counts only after a hyphen at the very end of the title."""
+def _area(title: Any) -> Optional[str]:
+    """The area qualifier of a title (EAST, NORTHWEST ...) when it is the LAST word of the title (after an optional hyphen), else None:
+    "EAST 176TH STREET" is not an area. A single letter counts only after a hyphen. The plan covers only PART of the floor."""
     toks = _tokens(title)
-    found = [t[1] for t in toks if t[0] == "word" and t[1] in _AREA_LONG]
-    if toks and len(toks) >= 2 and toks[-1][0] == "word" and toks[-1][1] in AREA_QUALIFIERS and len(toks[-1][1]) == 1 and toks[-2] == ("range", "-"):
-        found.append(toks[-1][1])
-    return "+".join(dict.fromkeys(found)) or None
+    if not toks or toks[-1][0] != "word" or toks[-1][1] not in AREA_QUALIFIERS:
+        return None
+    if len(toks[-1][1]) == 1 and not (len(toks) >= 2 and toks[-2] == ("range", "-")):
+        return None
+    return toks[-1][1]
 
 
-def tokens_of(title: Any) -> List[str]:
+def _tokens_of(title: Any) -> List[str]:
     """The levels a title names, [] unless the title is fully read (status 'named')."""
     return list(parse(title)["tokens"])
 
@@ -768,14 +752,14 @@ _PLANISH = frozenset({"PLAN", "PLANS"})
 _PLANISH_2 = frozenset({"FRAMING", "STRUCTURAL", "REINFORCING", "REINF", "LAYOUT", "SLAB", "SLABS", "PT", "FOUNDATION"})
 
 
-def purpose(title: Any) -> str:
+def _purpose(title: Any) -> str:
     """"secondary" when the title says what the plan is for (SITE, FIRE SEPARATION, LIFE SAFETY, EGRESS, KEY ...), else "primary".
     It never changes which floors the title covers; a caller that pairs a sheet with the plan of a level prefers a primary one."""
     words = set(re.findall(r"[A-Z]+", str(title or "").upper()))
     return "secondary" if words & PURPOSE_WORDS else "primary"
 
 
-def sheet_role(title: Any) -> str:
+def _sheet_role(title: Any) -> str:
     """What kind of sheet a title is, by ONE rule (the deck, the clash and the takeoff code share it):
       "plan"     it says PLAN / FRAMING ("FRAMING PLAN & DETAILS" is a plan), or a structural plan form (STRUCTURAL, REINFORCING,
                  PT LAYOUT, SLAB, FOUNDATION) with no section/detail/schedule noun, or only a level ("LEVEL 3", "2ND FLOOR")
@@ -823,3 +807,138 @@ def derive_typical(parsed: Dict[Any, Dict[str, Any]], storey_tokens: Iterable[st
         if p["status"] == "typical":
             out[key] = left if (left and named) else None
     return out
+
+
+# ── THE PRODUCTIONS: every form the module reads, with the number of the 256 real titles (three projects) that contain it ────────────
+_ORDW = "FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|ELEVENTH|TWELFTH|THIRTEENTH|FOURTEENTH|FIFTEENTH"
+_ORDF = r"(?:\d{1,2}(?:ST|ND|RD|TH)|" + _ORDW + r")"
+#: name -> (titles of the corpus that contain it, why it is kept when that is 0). A form NOT here is deleted: a title that uses it is unparsed.
+PRODUCTIONS: Dict[str, tuple] = {
+    "ordinal + FLOOR": (43, "witnessed"),
+    "ordinal word + FLOOR": (24, "witnessed"),
+    "range with a hyphen": (2, "witnessed"),
+    "range with TO / THRU": (4, "witnessed"),
+    "list with & / AND": (3, "witnessed"),
+    "list with commas": (3, "witnessed"),
+    "list with /": (1, "witnessed"),
+    "Oxford comma list": (1, "witnessed"),
+    "ROOF": (15, "witnessed"),
+    "BULKHEAD": (5, "witnessed"),
+    "closed-set qualifier before BULKHEAD": (1, "witnessed"),
+    "MEZZANINE": (7, "witnessed"),
+    "PENTHOUSE / PH / UNDERGROUND": (6, "witnessed"),
+    "purpose word": (32, "witnessed"),
+    "TYP. beside two or more floors": (11, "witnessed"),
+    "MECHANICAL ROOF (a level of its own)": (1, "witnessed"),
+    "CEILING plan": (3, "witnessed"),
+    "street address": (1, "witnessed"),
+    "page count (n OF m)": (6, "witnessed"),
+    "unit count": (1, "witnessed"),
+    "inch dimension": (1, "witnessed"),
+    "FLOOR n / LEVEL n (the one level of the title)": (0, "a professional writes LEVEL 2 FRAMING PLAN constantly; it is read only as the title's single level, never in a list or range"),
+    "bare TYPICAL FLOOR": (0, "a professional writes TYPICAL FLOOR PLAN constantly; it names no floor itself and only ever proposes floors that a caller must ask about"),
+    "area qualifier as the last word": (0, "plans split by wing are routine; the qualifier only makes coverage partial and is read only as the last word"),
+    "PARTIAL / ENLARGED word": (0, "a professional writes PARTIAL and ENLARGED plans constantly; the words only ever make coverage partial"),
+}
+PRODUCTION_PATTERNS: Dict[str, str] = {
+    "ordinal + FLOOR": r"\b\d{1,2}(?:ST|ND|RD|TH)\.?\s*FLOORS?\b",
+    "ordinal word + FLOOR": r"\b(?:" + _ORDW + r")\s+FLOORS?\b",
+    "range with a hyphen": r"\b\d{1,2}(?:ST|ND|RD|TH)(?:\s*FLOORS?)?\s*-\s*\d{1,2}(?:ST|ND|RD|TH)\b",
+    "range with TO / THRU": r"\b" + _ORDF + r"(?:\s+FLOORS?)?\s+(?:TO|THRU|THROUGH)\s+" + _ORDF + r"\b",
+    "list with & / AND": r"\b" + _ORDF + r"(?:\s+FLOORS?)?\s*(?:&|\bAND\b)\s*" + _ORDF + r"\b",
+    "list with commas": r"\b\d{1,2}(?:ST|ND|RD|TH)\s*,\s*\d{1,2}(?:ST|ND|RD|TH)\b",
+    "list with /": r"\b\d{1,2}(?:ST|ND|RD|TH)\s*/\s*\d{1,2}(?:ST|ND|RD|TH)\b",
+    "Oxford comma list": r",\s*(?:&|AND)\s*\d{1,2}(?:ST|ND|RD|TH)\b",
+    "ROOF": r"\bROOF\b",
+    "BULKHEAD": r"\bBULKHEADS?\b",
+    "closed-set qualifier before BULKHEAD": r"\b(?:MECHANICAL|MECH|ELEVATOR|ELEV|STAIR)\s+BULKHEAD\b",
+    "MEZZANINE": r"\bMEZZ(?:ANINE)?\b",
+    "PENTHOUSE / PH / UNDERGROUND": r"\b(?:PENTHOUSE|PH|UNDERGROUND)\b",
+    "purpose word": r"\b(?:" + "|".join(sorted(PURPOSE_WORDS)) + r")\b",
+    "TYP. beside two or more floors": r"\bTYP(?:ICAL)?\b",
+    "MECHANICAL ROOF (a level of its own)": r"\bMECHANICAL\s+ROOF\b",
+    "CEILING plan": r"\b(?:CEILINGS?|CLG)\b",
+    "street address": r"\b\d{1,3}(?:ST|ND|RD|TH)\s+(?:STREET|ST|AVENUE|AVE|ROAD|RD)\b",
+    "page count (n OF m)": r"\b\d+\s+OF\s+\d+\b",
+    "unit count": r"\b\d+[\s-]?(?:BEDROOMS?|BDRMS?|BR|BEDS?|BAYS?|UNITS?|APTS?|CARS?|STALLS?|SPACES?|PEOPLE|PERSON|STORIES|STORY|STOREYS?|BLDGS?|BUILDINGS?)\b",
+    "inch dimension": r"\b\d+(?:\s*-?\s*\d+/\d+)?\s*(?:[\"\u201d]|''|\bIN\b|\bINCH(?:ES)?\b|\bFT\b|\bFEET\b|\bSF\b|\bPSF\b|\bPSI\b)",
+    "FLOOR n / LEVEL n (the one level of the title)": r"\b(?:FLOORS?|LEVELS?)\s*\d",
+    "bare TYPICAL FLOOR": r"\bTYP(?:ICAL)?\.?\s+FLOORS?\b",
+    "area qualifier as the last word": r"[-\s](?:" + "|".join(sorted(AREA_QUALIFIERS)) + r")$",
+    "PARTIAL / ENLARGED word": r"\b(?:PARTIAL|ENLARGED)\b",
+}
+#: forms that were READ before and have no witness: detected on the raw title so a test can prove none of them is in a named title
+_DELETED_FORMS = {
+    "ordinal + FL/FLR": r"\b\d{1,2}(?:ST|ND|RD|TH)\.?\s*(?:FLRS?|FL)\b",
+    "ordinal + LEVEL/LVL": r"\b(?:\d{1,2}(?:ST|ND|RD|TH)|" + _ORDW + r")\.?\s*(?:LEVELS?|LVLS?)\b",
+    "STORY": r"\bSTOR(?:Y|EY|IES)\b",
+    "FL n / FLR n / LVL n": r"\b(?:FLRS?|FL|LVLS?)\.?\s*-?\s*\d",
+    "L n": r"\bL-?0?\d{1,2}\b",
+    "roman numeral": r"\b(?:FLOORS?|LEVELS?|FLR|FL|LVL)\.?\s*-?\s*(?:XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)\b",
+    "B1/P1 label": r"\b[BP]-?\d\b",
+    "bare-number list": r"(?<![A-Z\d])\d{1,2}\s*(?:FLOORS?|FLRS?|FL)\b|\b(?:FLOORS?|LEVELS?)\s*\d{1,2}\s*(?:[-&,/+]|TO\b|THRU\b|AND\b)",
+    "FLOOR n/m": r"\b(?:FLOORS?|LEVELS?)\s*\d{1,2}\s*/\s*\d",
+    "SIMILAR clause": r"\bSIM(?:ILAR)?\b",
+    "date": r"\b\d{1,2}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*(?:\d{4}|\d{2})\b",
+    "scale": r"\d\s*[\"']?\s*=\s*\d",
+    "sheet number": r"\b[A-Z]{1,3}-\d{1,3}(?:\.\d{1,2})?\b",
+    "cellar/basement level": r"\b(?:CELLAR|BASEMENT|SUB-?CELLAR|SUB-?BASEMENT|GROUND|ATTIC|PODIUM)\b",
+    "AT ROOF": r"\bAT\s+(?:ROOF|BULKHEAD)\b|@",
+}
+
+
+def undeclared_forms(title: Any) -> List[str]:
+    """The deleted forms (no witness in the corpus) a title contains; a title that is read as named must have none."""
+    t = re.sub(r"\s+", " ", str(title or "").upper()).strip()
+    return [name for name, rx in _DELETED_FORMS.items() if re.search(rx, t)]
+
+
+def _coverage(title: Any) -> tuple:
+    """(whole | partial | unknown, reason). `whole`: the title names its floors and nothing limits them. `partial`: it says it covers only
+    PART of them (an area qualifier, PARTIAL, ENLARGED, PART n OF m, n OF m). `unknown`: the title cannot settle it (not read, names no
+    level, a bare TYPICAL FLOOR): a caller that needs a whole floor refuses both partial and unknown."""
+    p = parse(title)
+    t = re.sub(r"\s+", " ", str(title or "").upper()).strip()
+    if p["status"] == "unparsed":
+        return "unknown", "the title is not read: " + (p["unparsed"][0] if p["unparsed"] else "unreadable")
+    if p["status"] != "named":
+        return "unknown", "the title names no floor or roof we model (" + p["status"] + ")"
+    a = area(title)
+    if a:
+        return "partial", f"the area qualifier {a}"
+    words = set(re.findall(r"[A-Z]+", t))
+    for w in ("PARTIAL", "ENLARGED"):
+        if w in words:
+            return "partial", f"the word {w}"
+    if re.search(r"\b\d+\s+OF\s+\d+\b", t):
+        return "partial", "a part count (n OF m)"
+    if "PART" in words:
+        return "partial", "the word PART"
+    return "whole", "names its floors and nothing that limits them"
+
+
+# ── TOTAL FUNCTIONS: nothing in this module raises on any title; an internal failure reads as "unparsed" ───────────────────────
+_INTERNAL = "internal error reading the title"
+
+
+def _total(fn, fallback):
+    def wrapped(*a, **k):
+        try:
+            return fn(*a, **k)
+        except Exception:                                   # noqa: BLE001 - total by contract
+            return fallback() if callable(fallback) else fallback
+    wrapped.__name__ = fn.__name__.lstrip("_")
+    wrapped.__doc__ = fn.__doc__
+    return wrapped
+
+
+def _failed() -> Dict[str, Any]:
+    return {"status": "unparsed", "tokens": [], "other_levels": [], "unparsed": [_INTERNAL], "partial_tokens": []}
+
+
+parse = _total(_parse, _failed)
+tokens_of = _total(_tokens_of, [])
+purpose = _total(_purpose, "primary")
+area = _total(_area, None)
+sheet_role = _total(_sheet_role, "unsure")
+coverage = _total(_coverage, ("unknown", _INTERNAL))
