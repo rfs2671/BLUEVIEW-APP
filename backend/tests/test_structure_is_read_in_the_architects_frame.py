@@ -131,7 +131,7 @@ class AFloorIsItsTitleNeverItsFit(unittest.TestCase):
         out = T.pair_by_level(_pages(rows))
         self.assertNotIn("S-104.00", _paired(out))
         why = {r["page"]["sheet_number"]: r["reason"] for r in out["refused"]}
-        self.assertIn("does not name one level", why["S-104.00"])
+        self.assertIn("does not say plainly which floor it is", why["S-104.00"])
 
     def test_roof_and_bulkhead_spelled_right_still_pairs_the_roof(self):
         """A-105.01 pairs with S-106 whether the architect wrote BULKEAD or BULKHEAD: the one title parser reads both the same way

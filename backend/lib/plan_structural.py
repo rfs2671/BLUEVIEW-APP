@@ -177,8 +177,7 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             continue
         lvs = title_levels(title)
         if lvs is None:
-            refused.append({"page": p, "reason": f"{sn}'s title {title!r} does not name one level"
-                                                 + (f": {_K.floors_why(title)}" if _K.floors_why(title) else "")})
+            refused.append({"page": p, "reason": _K.not_plain_floor(sn, title)})
             continue
         lv = level_text(lvs)
         cands = a_by_level.get(lvs, [])
@@ -214,7 +213,8 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
                                                  f"{a.get('sheet_number')}, {k:+d} in the series; the set's "
                                                  f"offset is {offset:+d}"})
         else:
-            pairs.append({"s": s, "a": a, "level": lv, "levels": list(lvs), "typical": _K.is_typical_levels(lvs)})
+            pairs.append({"s": s, "a": a, "level": lv, "levels": list(lvs), "typical": _K.is_typical_levels(lvs),
+                          "compared_with": _K.compared_with(s.get("sheet_number"), lvs, a.get("sheet_number"), title_levels(a.get("sheet_title")) or lvs)})
     return {"offset": offset, "pairs": pairs, "refused": refused}
 
 
@@ -1534,6 +1534,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                         "s_sheet": _page_ref(s), "a_sheet": _page_ref(a),
                         "registration": rg, "elements": len(els),
                         "unassigned_tags": got["unassigned_tags"]}
+        if pr.get("compared_with"):
+            pair_summary["compared_with"] = pr["compared_with"]      # a plan that shows more levels than the one compared: said, not silent
         if typical:
             pair_summary.update(typical=True, levels=levels)
         if got.get("skipped") is not None:
@@ -1647,6 +1649,7 @@ def track_row(track: str, result: Dict[str, Any], *, project_id: str,
                               "s_sheet": p.get("s_sheet"), "a_sheet": p.get("a_sheet"),
                               "elements": p["elements"], "unassigned_tags": p["unassigned_tags"],
                               **({"typical": True, "levels": p["levels"]} if p.get("typical") else {}),
+                              **({"compared_with": p["compared_with"]} if p.get("compared_with") else {}),
                               **({"skipped": p["skipped"]} if p.get("skipped") is not None else {}),
                               "registration": {k: (p["registration"] or {}).get(k) for k in (
                                   "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors",

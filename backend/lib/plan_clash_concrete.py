@@ -204,6 +204,11 @@ def _title(ref: Optional[dict], idx: Dict[str, dict]) -> Optional[str]:
     return t if t else (idx.get(str((ref or {}).get("page_id"))) or {}).get("sheet_title")
 
 
+def _nf(sheet, title) -> str:
+    from lib import plan_sheet_kind as K
+    return K.not_plain_floor(sheet, title)
+
+
 def _fw(title) -> str:
     """": <why>" when the title parser says why a title that names a level yields no floors (unparsed / not modelled), else ""."""
     from lib import plan_sheet_kind as K
@@ -253,9 +258,9 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
         sf, af = floors_of(_title(s, idx)), floors_of(_title(a, idx))
         why = None
         if not sf:
-            why = f"{s.get('sheet_number')}'s printed title {_title(s, idx)!r} does not name a floor" + _fw(_title(s, idx))
+            why = _nf(s.get('sheet_number'), _title(s, idx))
         elif not af:
-            why = f"{a.get('sheet_number')}'s printed title {_title(a, idx)!r} does not name a floor" + _fw(_title(a, idx))
+            why = _nf(a.get('sheet_number'), _title(a, idx))
         elif not _same_floors(sf, af):
             why = (f"{s.get('sheet_number')} prints floor(s) {', '.join(sf)} ({_title(s, idx)!r}) and "
                    f"{a.get('sheet_number')} prints {', '.join(af)} ({_title(a, idx)!r}): not the same floor(s), "
@@ -325,9 +330,9 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
         if not pp:
             why = f"{d['p_sheet']} is not in the track's index: its printed title cannot be read"
         elif not pf:
-            why = f"{d['p_sheet']}'s printed title {pp.get('sheet_title')!r} does not name a floor" + _fw(pp.get("sheet_title"))
+            why = _nf(d['p_sheet'], pp.get('sheet_title'))
         elif not af:
-            why = f"{a.get('sheet_number')}'s printed title {_title(a, idx)!r} does not name a floor" + _fw(_title(a, idx))
+            why = _nf(a.get('sheet_number'), _title(a, idx))
         elif not _same_floors(pf, af):
             why = (f"{d['p_sheet']} prints floor(s) {', '.join(pf)} and {a.get('sheet_number')} prints "
                    f"{', '.join(af)}: not the same floor(s), whatever the registration says")

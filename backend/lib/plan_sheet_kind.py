@@ -142,6 +142,11 @@ def floors_of(title: Optional[str]) -> Tuple[str, ...]:
     return floors_status(title)[1]
 
 
+def not_plain_floor(sheet: Any, title: Optional[str], default: str = "it names no floor, or more than one") -> str:
+    """"the title of S-104 does not say plainly which floor it is (<why>)": the ONE wording of a refusal for a title whose floor is not plain."""
+    return f"the title of {sheet or 'an unnumbered sheet'} ({title!r}) does not say plainly which floor it is ({floors_why(title) or default})"
+
+
 def floors_why(title: Optional[str]) -> Optional[str]:
     """Why a title that names a level yields no floors ("unparsed" / "other"), else None."""
     st, lv, why = floors_status(title)
@@ -209,6 +214,21 @@ def floor_keys(title: Optional[str]) -> List[str]:
     return [l[len("FLOOR_"):] if l.startswith("FLOOR_") else l.lower() for l in floors_of(title)]
 
 
+def level_words(levels: Sequence[str]) -> str:
+    """("FLOOR_2",) -> "floor 2"; ("ROOF", "BULKHEAD") -> "the roof and the bulkhead"."""
+    w = [("floor " + l[6:]) if l.startswith("FLOOR_") else l.lower() for l in levels]
+    w = [x if x.startswith("floor") else "the " + x for x in w]
+    return " and ".join(w)
+
+
+def compared_with(s_sheet: Any, s_levels: Sequence[str], a_sheet: Any, a_levels: Sequence[str]) -> Optional[str]:
+    """When a plan is compared with a plan that shows MORE levels than it ("S-106 (roof) is compared with A-105.01, which shows the roof
+    and the bulkhead"), the line that says so; None when both name the same levels."""
+    if sorted(s_levels) == sorted(a_levels):
+        return None
+    return (f"{s_sheet} ({level_words(s_levels).replace('the ', '')}) is compared with {a_sheet}, which shows {level_words(a_levels)}")
+
+
 def is_typical_levels(levels: Sequence[str]) -> bool:
     return len(_numbered(levels)) > 1
 
@@ -274,11 +294,13 @@ def floor_plans_by_floor(pages: Sequence[dict], code: str = "A") -> Tuple[Dict[s
         out[fl] = [p for p, _ in keep]
         aside = [p for p, i in items if (p, i) not in keep]
         if aside and plain:
-            picks.append({"floor": fl, "kept": [str(p.get("sheet_number")) for p, _ in keep],
-                          "set_aside": [str(p.get("sheet_number")) for p in aside],
-                          "why": "the plain floor plan is used; " + ", ".join(
-                              f"{p.get('sheet_number')} ({p.get('sheet_title')})" for p in aside)
-                          + " is a plan of the floor made for another purpose (fire separation, smoke, occupancy)"})
+            kept = [str(p.get("sheet_number")) for p, _ in keep]
+            what = ", ".join("the " + " ".join(((_SECONDARY.search(str(p.get("sheet_title"))) or [None])[0] or "other-purpose").lower().split())
+                             + f" plan {p.get('sheet_number')}" for p in aside)
+            floor_w = ("roof" if fl == "roof" else f"{fl}{'st' if fl == '1' else 'nd' if fl == '2' else 'rd' if fl == '3' else 'th'} floor"
+                       if fl.isdigit() else fl)
+            picks.append({"floor": fl, "kept": kept, "set_aside": [str(p.get("sheet_number")) for p in aside],
+                          "why": f"Compared with {', '.join(kept)}, the plain {floor_w} plan; {what} {'was' if len(aside) == 1 else 'were'} set aside."})
     return out, picks
 
 

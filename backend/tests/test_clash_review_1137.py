@@ -480,7 +480,7 @@ class SheetRolesGrammar(unittest.TestCase):
         self.assertEqual(got, {"1": ["A-101"], "2": ["A-102"], "roof": ["A-103"], "bulkhead": ["A-103"], "cellar": ["A-104"]})
         picks = SL.a_plan_picks(pages)
         self.assertEqual([(p["floor"], p["kept"], p["set_aside"]) for p in picks], [("2", ["A-102"], ["A-002"])])
-        self.assertIn("plain floor plan", picks[0]["why"])
+        self.assertEqual(picks[0]["why"], "Compared with A-102, the plain 2nd floor plan; the fire separation plan A-002 was set aside.")
 
     def test_two_plain_plans_of_one_floor_are_both_kept(self):
         from lib import plan_sleeves as SL

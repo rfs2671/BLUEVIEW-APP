@@ -174,10 +174,32 @@ class OneSheetRoleModule(unittest.TestCase):
         res = ST.pair_by_level([{"page_id": "s", "sheet_number": "S-102", "sheet_title": "2ND FLOOR TO ROOF FRAMING PLAN"},
                                 {"page_id": "a", "sheet_number": "A-101", "sheet_title": "SECOND FLOOR PLAN"}])
         self.assertEqual(res["pairs"], [])
+        self.assertIn("does not say plainly which floor it is (", res["refused"][0]["reason"])
         self.assertIn("cannot be read", res["refused"][0]["reason"])
         st, lv, why = K.floors_status("CELLAR & MECHANICAL BULKHEAD PLAN")
         self.assertEqual((st, lv), ("other", ()))
         self.assertIn("does not model", why)
+
+    def test_a_compound_pair_is_recorded_and_names_the_level(self):
+        from lib import plan_sheet_kind as K, plan_structural as ST
+        pages = [{"page_id": "s", "sheet_number": "S-106", "sheet_title": "ROOF FRAMING PLAN"},
+                 {"page_id": "a", "sheet_number": "A-105.01", "sheet_title": "ROOF AND BULKHEAD PLAN"}]
+        pr = ST.pair_by_level(pages)["pairs"][0]
+        self.assertEqual(pr["compared_with"], "S-106 (roof) is compared with A-105.01, which shows the roof and the bulkhead")
+        self.assertEqual(pr["level"], "ROOF")                       # the level the item names
+        self.assertIsNone(K.compared_with("S-104", ("FLOOR_4",), "A-103", ("FLOOR_4",)))
+        # the gate keeps the same line on the item's basis and applies the same registration floors
+        from tests import test_clash_pairs_runs_sensitivity as T
+        rows = T.srows(a_title="ROOF AND BULKHEAD PLAN", s_title="ROOF FRAMING PLAN", level="ROOF")
+        res = C.check_gated(rows, T.plumbing(), T.pages(a_title="ROOF AND BULKHEAD PLAN", s_title="ROOF FRAMING PLAN"))
+        bases = [b for b in (res.get("pair_bases") or {}).values()] if isinstance(res.get("pair_bases"), dict) else []
+        allits = res["flags"] + res["within_tolerance"]
+        self.assertTrue(allits, res["not_checked"])
+        self.assertTrue(any("is compared with A-103.00, which shows the roof and the bulkhead" in str((i.get("pair_basis") or {}).get("compared_with"))
+                            for i in allits), [i.get("pair_basis") for i in allits])
+        bad = T.srows(a_title="ROOF AND BULKHEAD PLAN", s_title="ROOF FRAMING PLAN", level="ROOF", reg={"usable": False})
+        res = C.check_gated(bad, T.plumbing(), T.pages(a_title="ROOF AND BULKHEAD PLAN", s_title="ROOF FRAMING PLAN"))
+        self.assertEqual(res["flags"] + res["within_tolerance"], [])          # a compound plan gets no looser registration gate
 
     def test_the_plumbing_pair_gate_reads_a_compound_title_as_naming_the_floor(self):
         from lib import plan_sheet_kind as K
@@ -208,6 +230,13 @@ class OneSheetRoleModule(unittest.TestCase):
                 self.assertEqual(C.wall_section_pages([p]), [p], (t, fmt))
         self.assertEqual(C.wall_section_pages([{"page_id": "x", "sheet_number": "S-101", "sheet_title": "FIRST FLOOR FRAMING PLAN"}]), [])
 
+    def test_the_pick_shows_on_the_floors_checked_lines_the_screen_already_lists(self):
+        pick = "Compared with A-102, the plain 2nd floor plan; the fire separation plan A-002 was set aside."
+        parts = {"coverage": [{"track": "filed", "floor": "2", "checked": ["x"]}, {"track": "filed", "floor": "3", "checked": []}]}
+        out = C._with_plan_picks(parts, [{"track": "filed", "floor": "2", "plan_pick": pick}, {"track": "filed", "floor": "3", "plan_pick": None}])
+        self.assertEqual(out["coverage"][0]["checked"], ["x", pick])
+        self.assertEqual(out["coverage"][1]["checked"], [])
+
     def test_the_sleeve_path_records_the_plan_it_picked_between_two_plans_of_a_floor(self):
         from lib import plan_sleeves as SL
         pages = [{"page_id": "a1", "sheet_number": "A-102", "sheet_title": "SECOND FLOOR PLAN"},
@@ -228,7 +257,7 @@ class OneSheetRoleModule(unittest.TestCase):
         row = out["sheets"][0]
         self.assertEqual(row["status"], "read", row)
         self.assertIn("A-002", row["plan_pick"])
-        self.assertIn("plain floor plan", row["plan_pick"])
+        self.assertEqual(row["plan_pick"], "Compared with A-102, the plain 2nd floor plan; the fire separation plan A-002 was set aside.")
 
 
 if __name__ == "__main__":

@@ -1360,15 +1360,15 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
         sl, al = gate_level(title_of(s)), gate_level(title_of(a))
         why = None
         if sl is None:
-            why = f"{s.get('sheet_number')}'s printed title {title_of(s)!r} does not name one level" + _why(title_of(s))
+            why = _K.not_plain_floor(s.get('sheet_number'), title_of(s))
         elif al is None:
-            why = f"{a.get('sheet_number')}'s printed title {title_of(a)!r} does not name one level" + _why(title_of(a))
+            why = _K.not_plain_floor(a.get('sheet_number'), title_of(a))
         elif not _K.same_floor(sl, al):
             why = (f"{s.get('sheet_number')} prints {lvtext(sl)} ({title_of(s)!r}) and {a.get('sheet_number')} "
                    f"prints {lvtext(al)} ({title_of(a)!r}): not the same floor, whatever the registration says")
         elif d["row_level"] not in (None, lvtext(sl), *sl):
             why = f"the row says {d['row_level']} but both titles print {lvtext(sl)}"
-        d.update(level=lvtext(sl) if sl else None, why=why)
+        d.update(level=lvtext(sl) if sl else None, why=why, sl=sl, al=al)
     for track in {k[0] for k in spairs}:
         ok = [(k, d) for k, d in spairs.items() if k[0] == track and d["why"] is None]
         offs = {}
@@ -1423,13 +1423,13 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
         if not pp:
             why = f"{d['p_sheet']} is not in the track's index: its printed title cannot be read"
         elif pl is None:
-            why = f"{d['p_sheet']}'s printed title {ptitle!r} does not name one level" + _why(ptitle)
+            why = _K.not_plain_floor(d['p_sheet'], ptitle)
         elif al is None:
-            why = f"{a.get('sheet_number')}'s printed title {title_of(a)!r} does not name one level" + _why(title_of(a))
+            why = _K.not_plain_floor(a.get('sheet_number'), title_of(a))
         elif not _K.same_floor(pl, al):
             why = (f"{d['p_sheet']} prints {lvtext(pl)} ({ptitle!r}) and {a.get('sheet_number')} prints {lvtext(al)} "
                    f"({title_of(a)!r}): not the same floor, whatever the registration says")
-        d.update(level=lvtext(pl) if pl else None, why=why, p_title=ptitle)
+        d.update(level=lvtext(pl) if pl else None, why=why, p_title=ptitle, pl=pl, al=al)
     def p_series(d):
         pn = _K.plan_number(d["p_sheet"])
         return pn[0] if pn else None
@@ -1472,12 +1472,18 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
                                  f"{title_of(d['a'])!r}", "p": []})
             b["s"] = f"{d['s'].get('sheet_number')} {title_of(d['s'])!r}"
             b["s_basis"] = PAIR_BASIS_S
+            cw = _K.compared_with(d["s"].get("sheet_number"), d["sl"], d["a"].get("sheet_number"), d["al"])
+            if cw:
+                b["compared_with"] = cw
     for k, d in ppairs.items():
         if not d["why"]:
             b = basis.setdefault((k[0], k[2]), {"level": d["level"], "a": f"{d['a'].get('sheet_number')} "
                                  f"{title_of(d['a'])!r}", "p": []})
             b["p"].append(f"{d['p_sheet']} {d['p_title']!r}")
             b["p_basis"] = PAIR_BASIS_P
+            cw = _K.compared_with(d["p_sheet"], d["pl"], d["a"].get("sheet_number"), d["al"])
+            if cw:
+                b["compared_with"] = cw
     return {"structure": keep_s, "plumbing": keep_p, "refused": refused, "basis": basis}
 
 
@@ -1670,6 +1676,19 @@ def _when(v: Any) -> Optional[datetime]:
         return None
 
 
+def _with_plan_picks(parts: Dict[str, Any], shs: Sequence[dict]) -> Dict[str, Any]:
+    """Each floor's `checked` lines gain the plan the sleeve sheet was compared with when a plain plan was chosen over a plan made for
+    another purpose, in plain words ("Compared with A-102, the plain 2nd floor plan; the fire separation plan A-002 was set aside.")."""
+    for sh in shs:
+        if not sh.get("plan_pick"):
+            continue
+        for e in parts.get("coverage") or []:
+            if str(e.get("track")) == str(sh.get("track")) and str(e.get("floor")) == str(sh.get("floor")):
+                if sh["plan_pick"] not in e["checked"]:
+                    e["checked"] = list(e["checked"]) + [sh["plan_pick"]]
+    return parts
+
+
 def _coverage_parts(cov: Sequence[dict]) -> Dict[str, Any]:
     """The per-floor coverage for the screen, each floor with ITS track, and the lines every floor shares said once PER TRACK (the screen shows
     one set at a time, so a "checked" line of one set is never read as the other's). One track: `coverage_common` exactly as before."""
@@ -1858,7 +1877,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
                                                                       " This is within the drawings' own size limit, so it is counted here and not listed above.")}
                 for n_ in notes_],
             "not_checked": out_nc,
-            **({**_coverage_parts(cov),
+            **({**_with_plan_picks(_coverage_parts(cov), shs),
                 "sleeve_sheets": [{"floor": r.get("floor"), "status": r.get("status"), "reason": r.get("reason"),
                                    "sleeves": r.get("sleeve_count"), "by_system": r.get("by_system"),
                                    "sheet": (r.get("sheet") or {}).get("sheet_title"),
