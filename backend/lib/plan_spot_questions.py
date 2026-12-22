@@ -399,7 +399,7 @@ def open_items(group: Dict[str, Any]) -> int:
 
 def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, name: str,
                 role: str, now: datetime, via: Optional[str] = None,
-                group_size: Optional[int] = None) -> Optional[Dict[str, Any]]:
+                group_size: Optional[int] = None, dispute: Optional[bool] = None) -> Optional[Dict[str, Any]]:
     """The group with one question answered (a copy), or None when the group is
     not a READY one, the question is not in it, or the answer is not one of the
     three. `spot` is a spot's id, or COMPLETE for "is every tag on this floor
@@ -424,10 +424,25 @@ def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, 
         return out
     for s in out["spots"]:
         if s["id"] == spot:
-            if s.get("answer") == NO and answer in (YES, NO):
-                # A NO THAT IS ANSWERED AGAIN IS A DELIBERATE RE-DECISION (the app read the place after the no: the person
-                # was shown both and looked again). The latest answer wins; the earlier no stays on record.
-                s["redecided"] = {"earlier_answer": NO, "earlier_by": s.get("answered_by_name"), "earlier_at": s.get("answered_at")}
+            # `dispute`: the caller knows the place is in dispute (the pass's own rows count it: server._spot_no_clashes);
+            # otherwise it is one when a symbol the app read stands on it (disputed_spots).
+            in_dispute = (bool(dispute) if dispute is not None
+                          else any(_read_hit(s, r) for r in group.get("read_symbols") or []))
+            if s.get("answer") == NO and in_dispute and answer == NOT_SURE:
+                # "NOT SURE" ON A PLACE IN DISPUTE SETTLES NOTHING: the person's no stays, the place stays in dispute (the
+                # floor is not counted from either reading), and the unsure look is kept on record
+                s["unsure_look"] = {"by": str(user_id), "name": name, "at": now}
+                out["updated_at"] = now
+                return out
+            if s.get("answer") == NO and answer in (YES, NO) and in_dispute:
+                # A NO THAT IS ANSWERED AGAIN WHILE IT IS IN DISPUTE IS A DELIBERATE RE-DECISION (the app reads the place
+                # after the no: the person was shown both and looked again). The latest answer wins; the earlier no stays on
+                # record. An ordinary edit (no -> yes -> no before any reading disagreed) is NOT one.
+                s["redecided"] = s.get("redecided") or {"earlier_answer": NO, "earlier_by": s.get("answered_by_name"),
+                                                          "earlier_at": s.get("answered_at")}
+            else:
+                s.pop("redecided", None)
+            s.pop("unsure_look", None)
             s.update(answer=answer, **who)
             if isinstance(out.get("completeness"), dict) and out["completeness"].get("answer") in (YES, NO):
                 out["earlier_completeness"] = out["completeness"]       # kept on record: a spot's change reopens the floor
@@ -462,12 +477,14 @@ def answer_stamp(group: Dict[str, Any], spot: str) -> str:
 
 
 def write_conflict(group: Optional[Dict[str, Any]], spot: str, seen: Any,
-                   current_page_hash: Optional[str] = None) -> Optional[str]:
+                   current_page_hash: Optional[str] = None, dispute: bool = False) -> Optional[str]:
     """None when the answer may be written; else why not, in words a person can read. THE ONE CHECK every writer goes
     through (the single-answer route, the group answer, any other): the group is asked (READY), its drawing is the
     current one, and what is stored for the question is what the person's screen showed - nobody else answered it since
     the list was loaded."""
-    if not group or group.get("status") != READY or not current_reader(group):
+    # (a place IN DISPUTE is answerable whichever reader made its group: the person's no is a statement about a place of the
+    # drawing, and the floor stays blocked until it is looked at again - refusing the answer would block it for good)
+    if not group or group.get("status") != READY or not (current_reader(group) or dispute):
         return "that question is no longer open"
     own = group.get("page_hash") or page_hash(group.get("file_hash"), group.get("page_number"))
     if current_page_hash is not None and current_page_hash != own:

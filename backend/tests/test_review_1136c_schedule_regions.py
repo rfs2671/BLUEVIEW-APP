@@ -58,6 +58,12 @@ def run(page, mark="D3", fams=FAMS):
     return counted, refused
 
 
+def _next_mark(mark, i):
+    import re as _re
+    m = _re.match(r"^([A-Z]+-?)(\d+)(.*)$", mark)
+    return f"{m.group(1)}{int(m.group(2)) + i}{m.group(3)}" if m else f"{mark}{i}"
+
+
 def schedule(head="TAG", rows=4, pitch=20, x=100, y=500, title="DOOR SCHEDULE", ruled=False, mark="D3"):
     """A schedule printed on the plan sheet: a title, a head row, `rows` rows of the mark. Returns (words, drawings, ys)."""
     ws, dr, ys = [], [], []
@@ -73,7 +79,8 @@ def schedule(head="TAG", rows=4, pitch=20, x=100, y=500, title="DOOR SCHEDULE", 
     for i in range(rows):
         ry = y + pitch + pitch * i
         ys.append(ry)
-        ws += [word(mark, x + 2, ry, x + 14, ry + 6), word("3'-0\"X7'-0\"", x + 80, ry, x + 120, ry + 6), word("A", x + 160, ry, x + 166, ry + 6)]
+        # a schedule's marks are DISTINCT (the first row is the mark under test; the others are its neighbours D4, D5 ...)
+        ws += [word(mark if i == 0 else _next_mark(mark, i), x + 2, ry, x + 14, ry + 6), word("3'-0\"X7'-0\"", x + 80, ry, x + 120, ry + 6), word("A", x + 160, ry, x + 166, ry + 6)]
     if ruled:
         top = y - 6
         bottoms = [top] + [y + pitch + pitch * i - 7 for i in range(rows + 1)]
@@ -121,7 +128,7 @@ def test_a_titled_unruled_schedule_is_excluded_under_every_common_head_and_row_p
     page = mkpage(ws, dr)
     regions = pts.proven_schedule_regions(page)
     boxes, _ = pts.word_frame(page)
-    rows = [b for b in boxes if b[0] == "D3"]
+    rows = [b for b in boxes if b[0] in {"D3", "D4", "D5", "D6", "D7"}]
     assert len(rows) == 4 and all(pts.table_place(b, regions) for b in rows), (head, pitch, regions)
 
 
@@ -132,7 +139,7 @@ def test_a_ruled_schedule_is_excluded_without_any_title(head, pitch):
     page = mkpage(ws, dr)
     regions = pts.proven_schedule_regions(page)
     boxes, _ = pts.word_frame(page)
-    rows = [b for b in boxes if b[0] == "D3"]
+    rows = [b for b in boxes if b[0] in {"D3", "D4", "D5", "D6", "D7"}]
     assert len(rows) == 3 and all(pts.table_place(b, regions) for b in rows), (head, pitch, regions)
 
 
@@ -262,7 +269,7 @@ def test_a_ruled_table_headed_ROOM_number_is_a_proven_region_so_its_room_numbers
     ws.append(word("AREA", x + 80, y, x + 110, y + 6))
     ys = [y - 6, y + 12, y + 30, y + 48, y + 66]
     for i, ry in enumerate(ys[1:-1]):
-        ws += [word("A2", x + 2, ry + 3, x + 14, ry + 9), word("96", x + 80, ry + 3, x + 90, ry + 9)]
+        ws += [word("A2" if i == 0 else f"A{2 + i}", x + 2, ry + 3, x + 14, ry + 9), word("96", x + 80, ry + 3, x + 90, ry + 9)]
     for by in ys:
         dr.append(line(x - 10, by, x + 200, by))
     for vx in (x - 10, x + 70, x + 200):

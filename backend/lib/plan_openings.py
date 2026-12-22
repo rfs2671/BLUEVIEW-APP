@@ -714,11 +714,36 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
         for s_ in list(got["symbols"]) + ocr["symbols"]:
             # ... but only where it stands ON a printed place of the census: a symbol with no census word inside it (its word is
             # in a proven table, say) pays for nothing, so it can never cancel out a window word that has no symbol
-            if (not s_.get("table") and not s_.get("grid") and s_["text"] in printed
+            # (a CLEAN outline only: a box, a pill or a broken outline is no shape the set assigns to another kind of
+            # opening, so a word inside one stays in the census and the mark is refused)
+            if (not s_.get("table") and not s_.get("grid") and s_["text"] in printed and s_["shape"] != "rect"
                     and mine.get(s_["text"]) and mine.get(s_["text"]) != s_["shape"]
                     and any(s_["box"][0] - 3 <= px <= s_["box"][2] + 3 and s_["box"][1] - 3 <= py <= s_["box"][3] + 3
                             for px, py in printed[s_["text"]])):
                 have[s_["text"]] = have.get(s_["text"], 0) + 1
+        # THE GUARD IS TWO-SIDED AND EXACT: a symbol COUNTED for a mark must stand on a place the census holds for it. A
+        # counted symbol whose word the table test took out (a row of a schedule, a cell the schedule reader parsed) is
+        # a count of the schedule, not of the plan: the mark is refused, never confirmed with a number that is too high.
+        over: Dict[str, int] = {}
+        for rs in recs.values():
+            for r_ in rs:
+                t_, bx = r_.get("tag"), r_.get("symbol_bbox")
+                if not t_ or not bx or r_.get("count_basis") != "tag_symbol":
+                    continue
+                if not any(bx[0] - 3 <= px <= bx[2] + 3 and bx[1] - 3 <= py <= bx[3] + 3 for px, py in printed.get(t_, [])):
+                    over[t_] = over.get(t_, 0) + 1
+        for t, n in over.items():
+            if t not in short:
+                short[t] = n
+                short_printed[t] = {"symbols_read": have.get(t, 0), "printed": len(printed.get(t, [])), "counted_not_printed": n}
+        # A COLUMN THAT READS LIKE A SCHEDULE'S AND IS NOT PROVEN ONE (distinct marks stacked one a row apart, no title, no
+        # grid): the words may be its rows or a plan's tags, and nothing here can tell - the mark is refused, never counted
+        for t, where in pts.schedule_like_places(page, sorted(family_of)).items():
+            # (a place already accounted for by being a PROVEN row is not in `printed`, so only census places are looked at)
+            where = [w_ for w_ in where if any(abs(w_[0] - px) < 6 and abs(w_[1] - py) < 6 for px, py in printed.get(t, []))]
+            if where and t not in short:
+                short[t] = len(where)
+                short_printed[t] = {"symbols_read": have.get(t, 0), "printed": len(printed.get(t, [])), "schedule_like": len(where)}
         for t, ws in printed.items():
             if t not in short and len(ws) > have.get(t, 0) and short.get(t) != -1:
                 short[t] = len(ws) - have.get(t, 0)
