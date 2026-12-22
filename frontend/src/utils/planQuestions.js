@@ -76,14 +76,25 @@ export const isDeckQuestion = (q) => !!q && q.kind === 'deck_height';
  * empty changes nothing. The state turns 'ready' when only deck questions are open. */
 export function mergeDeck(spot, deck) {
   const d = deck && Array.isArray(deck.questions) ? deck.questions : [];
-  if (!d.length) return spot;
+  // the floors the structural plans settle (nobody is asked): kept on the list so the screen can SHOW them
+  const settled = deck && Array.isArray(deck.settled) ? deck.settled : [];
+  if (!d.length) return settled.length ? { ...(spot || { state: 'none', questions: [], summary: {} }), deck_settled: settled } : spot;
   const base = spot || { state: 'none', questions: [], summary: {} };
   const qs = [...(base.questions || []), ...d];
   const total = qs.length;
   const numbered = qs.map((q, i) => ({ ...q, number: i + 1, of: total }));
   const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
-  return { ...base, state, questions: numbered };
+  return { ...base, state, questions: numbered, ...(settled.length ? { deck_settled: settled } : {}) };
 }
+
+/** The floors whose wall height the structural plans settle, ready to show: [{ floor, height, how }]. */
+export function settledRows(data) {
+  const s = data && Array.isArray(data.deck_settled) ? data.deck_settled : [];
+  return s.filter((x) => x && x.floor && x.height).map((x) => ({ floor: String(x.floor), height: String(x.height), how: String(x.how || '') }));
+}
+
+export const SETTLED_TITLE = 'Already worked out from the structural plans';
+export const SETTLED_HELP = 'Nobody needs to answer these. The engineer\'s drawing prints the slab, so the height is worked out. Tell the office if one looks wrong.';
 
 /** The "Same as the 2nd floor (9'-8")" shortcut for question `index`: the floor just answered before it in the list
  * (a pick), when this floor offers IDENTICAL choices. It is only a quicker way to give THIS floor's answer: the same

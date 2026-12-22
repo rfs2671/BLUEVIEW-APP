@@ -754,14 +754,20 @@ def first_per_sheet(fs: Sequence[dict]) -> List[dict]:
     return list(out.values())
 
 
+def _own_text(f: dict) -> bool:
+    from lib import plan_deck_height as dh
+    return dh.is_proof(f)
+
+
 def _slab_place(f: dict, role: str) -> dict:
     printed = re.sub(r"\s+", " ", str(f.get("needle") or f.get("quote") or "")).strip()[:90]
     return {"sheet": f.get("sheet"), "file_id": str(f.get("file_id")), "file_hash": f.get("file_hash"),
             "page_number": f.get("page_number"), "box": None, "printed": printed, "role": role,
             "needle": f.get("needle") or "", "context": f.get("context") or [], "region": f.get("region"),
             "what": f"On {f.get('sheet')} it says: {printed}"
-                    + ("" if str(f.get("tier") or "") not in ("vision_read", "vision", "ocr_grid_cell", "ocr_freeform", "ocr")
-                       else " (read from the picture of the sheet)")}
+                    # the same test the sentence uses (lib.plan_deck_height.is_proof): a picture tier, a callout row, a page the
+                    # vision model read - none of it is the sheet's own text
+                    + ("" if _own_text(f) else " (read from the picture of the sheet)")}
 
 
 def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Optional[Sequence[dict]] = None,
@@ -793,7 +799,11 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                 # each other: the line says what lib.plan_deck_height.resolve() does for every floor it names
                 used, own = len(sv) == 1 and bool(x["proof"]), None
                 q = qmap.get(str(iv.get("from_token") or iv.get("from")))
-                if q is not None and answers is not None:
+                if questions is not None and q is None:
+                    # the floor has no question (no wall type in the set runs slab to deck): no height is worked out or
+                    # applied there, so no line may say it is "Used"
+                    used, own, state = False, None, "none"
+                elif q is not None and answers is not None:
                     r = dh.resolve(q, answers)
                     ap = r["answer"]
                     used = bool(ap) and abs(float(ap["picked_inches"]) - x["deck_in"]) < 0.01
@@ -860,6 +870,9 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
             if agree:
                 line1 += "; the architect's detail on " + " and ".join(sheets_phrase(a["sheets"]) for a in agree) + " says the same"
             line1 += "."
+        elif g["state"] == "none":
+            line1 = (f'Not used: the structural plans say {S}" on {where} ({who}' + ("" if x["proof"] else ", read from the picture")
+                     + "), but no wall type in the drawings runs slab to deck, so no wall height is worked out from it.")
         elif g["state"] == "conflict":
             line1 = (f'Not used yet: the structural plans say {S}" on {where} ({who}), but a different height was picked '
                      f"earlier, so neither is used until a person chooses.")

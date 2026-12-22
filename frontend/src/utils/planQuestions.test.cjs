@@ -85,6 +85,14 @@ ok(M.isDeckQuestion(deckQ[0]) && !M.isDeckQuestion({ kind: 'spot' }), 'a deck qu
 ok(/deckAnswer\(projectId, q\.id, value, sameAs\)/.test(read('app/projects/[id]/plan-questions.jsx')) && /deck-height-questions/.test(read('src/utils/api.js')),
   'the screen answers a deck question through its own endpoint');
 
+// ── the floors the structural plans settle are SHOWN (not only asked about): carried through the merge, even with no question ──
+const SET = [{ floor: '2nd floor', height: "9'-8\"", how: 'height worked out from the drawings: ... (S-202)' }, { floor: '', height: 'x' }];
+ok(M.settledRows(M.mergeDeck({ state: 'none' }, { questions: [], settled: SET })).length === 1, 'a settled floor is listed even when no question is left');
+ok(M.mergeDeck({ state: 'none' }, { questions: [], settled: SET }).state === 'none', 'and it does not open a question list');
+ok(M.settledRows(M.mergeWalls(M.mergeDeck({ state: 'ready', questions: [{ spot_id: 's' }] }, { questions: deckQ, settled: SET }), null)).length === 1, 'it survives the merge with questions');
+ok(M.settledRows(M.mergeDeck({ state: 'none' }, { questions: [] })).length === 0 && M.settledRows(null).length === 0, 'nothing settled shows nothing');
+ok(/SettledHeights/.test(read('app/projects/[id]/plan-questions.jsx')) && /settledRows\(data\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen shows them');
+
 // ── "Same as the 2nd floor (9'-8")": a quicker way to answer THIS floor, only for identical choices ──
 const opt = (id, label) => ({ id, label });
 const D = (floor, labels, extra = {}) => ({ kind: 'deck_height', floor, options: labels.map((l, i) => opt(`o${i + 1}`, l)), answer: null, ...extra });

@@ -21,7 +21,7 @@ import { withAlpha } from '../../../src/styles/semanticColors';
 import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
-  NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
+  NOTHING_TO_ASK, SAVE_NOTE, SETTLED_HELP, SETTLED_TITLE, failWords, isDeckQuestion, mergeDeck, sameAsFor, settledRows,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
@@ -387,6 +387,7 @@ export default function PlanQuestionsScreen() {
   if (data.state === 'none' || data.state === 'done' || !q) {
     const words = data.state === 'none' ? { ...NOTHING_TO_ASK, extra: '' } : doneWords(data);
     return wrap(
+      <View>
       <GlassCard style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
         <View style={styles.row}>
           <CheckCircle2 size={34} color={colors.status.success} />
@@ -395,7 +396,9 @@ export default function PlanQuestionsScreen() {
         <Text style={[styles.body2, sub]}>{words.body}</Text>
         {words.extra ? <Text style={[styles.body2, sub]}>{words.extra}</Text> : null}
         <PlanButton big variant="primary" title="Back to Takeoff & Model" onPress={() => router.back()} />
-      </GlassCard>);
+      </GlassCard>
+      <SettledHeights rows={settledRows(data)} text={text} sub={sub} />
+      </View>);
   }
 
   // ── ONE QUESTION ───────────────────────────────────────────────────────────
@@ -516,6 +519,9 @@ export default function PlanQuestionsScreen() {
       {q.provenance ? <Text style={[styles.small, sub]}>Answered: {q.provenance}.</Text> : null}
     </View>) : null;
 
+  // the floors the structural plans settled: shown under a height question, so a person sees what they were NOT asked
+  const settledBlock = deck ? <SettledHeights rows={settledRows(data)} text={text} sub={sub} /> : null;
+
   // ── after a No: tap where a wall is missing ───────────────────────────────
   const tapWordsBlock = following ? (
     <View>
@@ -581,6 +587,7 @@ export default function PlanQuestionsScreen() {
                   {deckBlock}
                   {helpOpen || deck ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
                   {extras}
+                  {settledBlock}
                 </View>
               )}
             </ScrollView>
@@ -623,6 +630,7 @@ export default function PlanQuestionsScreen() {
       {wall && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {saved ? <Text style={[styles.body2, { color: colors.status.success }]}>{saved.text}</Text> : null}
       {extras}
+      {settledBlock}
       {index > 0 ? (
         <PlanButton variant="plain" title="Go back one question" disabled={saving} onPress={goBack} />
       ) : null}
@@ -639,6 +647,23 @@ export default function PlanQuestionsScreen() {
       ) : (<View>{pictureCard}{asking}</View>)}
     </View>);
 }
+
+/** The floors the structural plans settle: shown plainly (floor, height, which plan), so a person can see what they were NOT asked. */
+function SettledHeights({ rows, text, sub }) {
+  if (!rows.length) return null;
+  return (
+    <GlassCard style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
+      <Text style={[styles.label, text]} accessibilityRole="header">{SETTLED_TITLE}</Text>
+      {rows.map((r) => (
+        <View key={r.floor} style={styles.optionBox}>
+          <Text style={[styles.body2, styles.callout, text]}>{`${r.floor}: ${r.height}`}</Text>
+          {r.how ? <Text style={[styles.small, sub]}>{r.how}</Text> : null}
+        </View>
+      ))}
+      <Text style={[styles.small, sub]}>{SETTLED_HELP}</Text>
+    </GlassCard>);
+}
+
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },

@@ -88737,17 +88737,27 @@ async def _deck_build(pid: str):
             {"_id": 0, "embedding": 0}).limit(LEVEL_EVIDENCE_MAX + 1).to_list(LEVEL_EVIDENCE_MAX + 1)
         truncated = len(hit) > LEVEL_EVIDENCE_MAX
         pages = sorted({str(r.get("page_id")) for r in hit
-                        if re.search(r"UNDERSIDE\s+OF|\bSL-?\d\b", str(r.get("quote") or ""), re.I)})
+                        if re.search(r"UNDERSIDE\s+OF|\bSL-?\d\b", str(r.get("quote") or ""), re.I)
+                        or dh.FULL_HEIGHT.search(str(r.get("quote") or ""))})
         rows = sorted(hit, key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
         if pages:
             # the legend's headers and tags, and the "SL-n" labels beside a detail, are other words on the same pages
             have = {(str(r.get("page_id")), r.get("ordinal"), r.get("source")) for r in rows}
             more = await db[PLAN_RECORDS].find(
-                {"project_id": pid, "page_id": {"$in": pages}, "record_type": "text"},
+                {"project_id": pid, "page_id": {"$in": pages}, "record_type": "text",
+                 "quote": {"$regex": dh.legend_context_regex(), "$options": "i"}},
                 {"_id": 0, "embedding": 0}).limit(LEVEL_EVIDENCE_MAX + 1).to_list(LEVEL_EVIDENCE_MAX + 1)
             truncated = truncated or len(more) > LEVEL_EVIDENCE_MAX
             rows += sorted((r for r in more if (str(r.get("page_id")), r.get("ordinal"), r.get("source")) not in have),
                            key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
+    if rows:
+        # A page read by the vision model (scanned: its text_source is not "vector") has no text layer of its own: nothing it
+        # yields is the sheet's own text. Records written since the marker existed say so (`read_by`); older ones are marked
+        # here from their page's own text_source, so a stored scanned page needs no re-index to stop counting as proof.
+        src = {str(p["_id"]): p.get("text_source")
+               for p in await db.document_page_index.find({"project_id": pid}, {"text_source": 1}).to_list(50000)}
+        rows = [r if (r.get("read_by") or src.get(str(r.get("page_id"))) in (None, "vector"))
+                else dict(r, read_by="vision") for r in rows]
     if page_ids and truncated:
         logger.warning("deck height: %s has more than %d slab/height records; no questions are built", pid, LEVEL_EVIDENCE_MAX)
         built = dh.build_questions(pid, None, [], [])

@@ -993,7 +993,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.waitForTimeout(500);
           }
           const dt = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['How tall are the full-height walls on the 3rd floor?', "Same as the 2nd floor (9'-8\")", 'pick the one the engineer confirms', 'See it on sheet S-202.00', 'See it on sheet A-501.00']) {
+          for (const w of ['How tall are the full-height walls on the 3rd floor?', "Same as the 2nd floor (9'-8\")", 'pick the one the engineer confirms', 'See it on sheet S-202.00', 'See it on sheet A-501.00',
+            'Already worked out from the structural plans', '4th floor: 9\'-8"', 'the structural plan prints (S-202)']) {
             if (!dt.includes(w)) errors.push(`deck question did not show: ${w}`);
           }
           if (process.env.SMOKE_SHOT_DIR) {

@@ -150,6 +150,7 @@
     "not_asked": [],
     "types": "P1A (2hr fire rated drywall assembly)",
     "ceiling_height_note": "the drawings print no ceiling height",
+    "settled": [{"floor": "4th floor", "height": "9'-8\"", "how": "height worked out from the drawings: 10'-4\" floor to floor (A-301) less the 8\" slab the structural plan prints (S-202)"}],
     "questions": [
       {
         "kind": "deck_height",

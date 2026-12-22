@@ -111,7 +111,8 @@ def full_height_types(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
     assembly:  {sheet, title, tags, layers_per_side, each_side, quote, page_id, page_number, file_id}.
     `tags` are the type tags the legend draws beside it (P1A, P1B ...) - found by position, and [] where
     the legend draws none (the entry is then named by its title). Never a type read off a wall plan."""
-    rows = [r for r in records if r.get("source") in (None, "text_layer") or r.get("tier") == "text_layer"]
+    rows = [r for r in records if (r.get("source") in (None, "text_layer") or r.get("tier") == "text_layer")
+            and r.get("read_by") != "vision"]
     out: List[Dict[str, Any]] = []
     seen = set()
     by_page: Dict[str, List[Dict[str, Any]]] = {}
@@ -159,8 +160,15 @@ def full_height_types(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
 
 # ── the slab above a floor ──────────────────────────────────────────────────
 
-_NUM = r"(\d+(?:\.\d+)?)"
-_NOTE = re.compile(r"SLAB\s+THICKNE[A-Z]*\.?\s*(?:AT\s+FLOOR)?\s*,?\s*(?P<uon>U\.?O\.?N\.?)?\s*:?\s*(?P<n>\d+(?:\.\d+)?)\s*[\"”]", re.I)
+#: a thickness as a drawing prints it: 8, 8.5, 8 1/2, 8-1/2, 8½, 8 ½, 1/2 (never the tail of a longer figure: 5/8" is five
+#: eighths, not 8). Every pattern below that reads a thickness builds on this one fragment.
+_VULGAR = {"¼": Fraction(1, 4), "½": Fraction(1, 2), "¾": Fraction(3, 4), "⅓": Fraction(1, 3), "⅔": Fraction(2, 3),
+           "⅛": Fraction(1, 8), "⅜": Fraction(3, 8), "⅝": Fraction(5, 8), "⅞": Fraction(7, 8)}
+_VG = "[" + "".join(_VULGAR) + "]"
+#: written with the characters themselves, not \\uXXXX escapes: this pattern is also sent to MongoDB's PCRE (retrieval_regex)
+NUMBER = (r"(?<![\d/.¼½¾⅓⅔⅛⅜⅝⅞])(?:\d+(?:\.\d+)?(?:\s*-?\s*(?:\d+/\d+|" + _VG + r"))?|\d+/\d+|" + _VG + r")")
+_NUM = "(" + NUMBER + ")"
+_NOTE = re.compile(r"SLAB\s+THICKNE[A-Z]*\.?\s*(?:AT\s+FLOOR)?\s*,?\s*(?P<uon>U\.?O\.?N\.?)?\s*:?\s*(?P<n>" + NUMBER + r")\s*[\"”]", re.I)
 #: a thickness printed for part of a structural plan: '10" THK. SLAB', '10" THICK CONCRETE SLAB'
 _LOCAL = re.compile(_NUM + r"\s*[\"”]\s*(?:THK\.?|THICK\b)", re.I)
 _FIRE = re.compile(r"FIRE\s+RATING:\s*(\d+)\s*(?:HR|HOUR)", re.I)
@@ -184,8 +192,6 @@ def _kind_of_type(text: str) -> str:
         return "floor"
     return ""
 
-
-_RANGE = re.compile(r"\b(\d{1,2})\s*(?:ST|ND|RD|TH)\s*(?:-|TO|THRU|THROUGH|&|AND)\s*(\d{1,2})\s*(?:ST|ND|RD|TH)\b", re.I)
 
 
 def is_structural_sheet(r: Dict[str, Any]) -> bool:
@@ -216,17 +222,77 @@ def storey_intervals(levels: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+# ── what a structural plan's title scopes: ONE parser, used for the engineer's notes and the architect's alike ──────────
+
+_ORD_WORDS = {"FIRST": 1, "SECOND": 2, "THIRD": 3, "FOURTH": 4, "FIFTH": 5, "SIXTH": 6, "SEVENTH": 7, "EIGHTH": 8,
+              "NINTH": 9, "TENTH": 10, "ELEVENTH": 11, "TWELFTH": 12}
+_ORD = r"(?:\d{1,2}(?:\s*(?:ST|ND|RD|TH)\b)?|(?:" + "|".join(_ORD_WORDS) + r")\b)"
+#: between two floors of a chain: a range word or hyphen joins the two it stands between; a comma, "&" or "AND" lists them
+_SEP = r"(?:\s*,\s*(?:&|AND\b)?\s*|\s*&\s*|\s+AND\s+|\s*[-\u2013\u2014]\s*|\s+(?:TO|THRU|THROUGH)\s+)"
+_FLOOR_WORD = r"(?:FLOORS?|FLRS?|FL|LEVELS?|LVLS?)"
+_CHAIN = _ORD + r"(?:" + _SEP + _ORD + r")*"
+_CHAIN_AFTER = re.compile(r"(?<![\w/.])(" + _CHAIN + r")\s*\.?\s*\b" + _FLOOR_WORD + r"\b", re.I)
+_CHAIN_BEFORE = re.compile(r"\b" + _FLOOR_WORD + r"\b\s*\.?\s*(" + _CHAIN + r")(?![\w/])", re.I)
+#: a chain whose every floor carries its suffix or is a word ("3RD-7TH & ROOF FRAMING PLAN") needs no floor word: the suffix
+#: is the ordinal, and what follows it (framing / plan / slab) says it is a plan of those floors
+_ORD_S = r"(?:\d{1,2}\s*(?:ST|ND|RD|TH)\b|(?:" + "|".join(_ORD_WORDS) + r")\b)"
+_CHAIN_S = _ORD_S + r"(?:" + _SEP + _ORD_S + r")*"
+_CHAIN_PLAIN = re.compile(r"(?<![\w/.])(" + _CHAIN_S + r")(?=(?:\s*(?:,|&|AND\b)\s*(?:ROOF|BULKHEAD)\b)*\s+(?:FRAMING|STRUCTURAL|SLAB|PLANS?)\b)", re.I)
+_RANGE_SEP = re.compile(r"^\s*(?:[-\u2013\u2014]|TO|THRU|THROUGH)\s*$", re.I)
+_MAX_FLOOR = 60
+#: the words that make a roof a DIFFERENT roof from the main one when they stand right before it
+_NEUTRAL_BEFORE_ROOF = {"MAIN", "THE"}
+
+
+def _chain_floors(chain: str) -> Optional[List[int]]:
+    """The floor numbers one chain of floors names ("3RD-7TH", "2ND & 4TH", "5TH, 6TH & 7TH", "3-5 & 9"); None when the chain
+    is not readable (a backwards range, a floor past what a building has) - it then names nothing."""
+    items = [(m.start(), m.end(), m.group(0)) for m in re.finditer(_ORD, chain, re.I)]
+    vals: List[int] = []
+    for _s, _e, txt in items:
+        t = txt.strip().upper()
+        vals.append(_ORD_WORDS[t] if t in _ORD_WORDS else int(re.match(r"\d+", t).group(0)))
+    if not vals or any(not 1 <= v <= _MAX_FLOOR for v in vals):
+        return None
+    out = {vals[0]}
+    for i in range(1, len(items)):
+        gap = chain[items[i - 1][1]:items[i][0]]
+        if _RANGE_SEP.match(gap):
+            if vals[i] < vals[i - 1]:
+                return None
+            out |= set(range(vals[i - 1], vals[i] + 1))
+        else:
+            out.add(vals[i])
+    return sorted(out)
+
+
 def slab_tokens_of_title(title: str) -> List[str]:
-    """The levels a structural plan's title names - the slabs that plan frames: "3RD FLOOR FRAMING PLAN" -> FLOOR_3,
-    "5TH-7TH FLOOR FRAMING PLAN" -> FLOOR_5..FLOOR_7, "ROOF FRAMING PLAN" -> ROOF. [] when the title names none."""
-    from lib.plans.level_suggestion import tokens_in
-    t = str(title or "")
-    if "FRAMING" not in t.upper() and "FLOOR" not in t.upper() and "ROOF" not in t.upper() and "BULKHEAD" not in t.upper():
+    """The levels a structural plan's title names - the slabs that plan frames. A LIST ("2ND & 4TH", "5TH, 6TH AND 7TH") is
+    exactly the floors it names; a RANGE ("3RD-7TH", "3RD TO 7TH", "FLOORS 3-7") is inclusive; ROOF and BULKHEAD are their own
+    levels. A roof the title qualifies (BULKHEAD ROOF, LOW ROOF, UPPER, MECH, PENTHOUSE ...) is not the main roof: "BULKHEAD ROOF"
+    is the bulkhead's, any other qualified roof names nothing. [] when the title names none (it frames no slab we can place).
+    Order: floors ascending, then ROOF, then BULKHEAD."""
+    t = re.sub(r"\s+", " ", str(title or "").upper())
+    if not any(w in t for w in ("FRAMING", "FLOOR", "LEVEL", "ROOF", "BULKHEAD")):
         return []
-    m = _RANGE.search(t)
-    if m and int(m.group(1)) < int(m.group(2)) <= 60:
-        return [f"FLOOR_{n}" for n in range(int(m.group(1)), int(m.group(2)) + 1)]
-    return [x for x in tokens_in(t, field_is_a_level=False)[0] if x.startswith("FLOOR_") or x in ("ROOF", "BULKHEAD")]
+    floors: set = set()
+    for rx in (_CHAIN_AFTER, _CHAIN_BEFORE, _CHAIN_PLAIN):
+        for m in rx.finditer(t):
+            got = _chain_floors(m.group(1))
+            if got:
+                floors |= set(got)
+    out = [f"FLOOR_{n}" for n in sorted(floors)]
+    main_roof = False
+    for m in re.finditer(r"\bROOF\b", t):
+        prev = re.search(r"([A-Z]+)\s*$", t[:m.start()])
+        before = t[:m.start()].rstrip()
+        if prev is None or not before or before[-1] in "&,/-" or prev.group(1) in _NEUTRAL_BEFORE_ROOF | {"AND", "TO", "THRU", "THROUGH"}:
+            main_roof = True
+    if main_roof:
+        out.append("ROOF")
+    if re.search(r"\bBULKHEADS?\b", t):
+        out.append("BULKHEAD")
+    return out
 
 
 def _kind_of_sheet(title: str) -> str:
@@ -241,7 +307,21 @@ def _kind_of_sheet(title: str) -> str:
 
 
 def _inch(text: str) -> Fraction:
-    return Fraction(text).limit_denominator(16)
+    """A printed thickness as inches: 8, 8.5, 8 1/2, 8-1/2, 8½, 1/2. Sixteenths at the finest, as the drawings print."""
+    t = re.sub(r"\s+", " ", str(text)).strip()
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)?\s*-?\s*(?:(\d+)/(\d+)|(" + _VG + r"))?", t)
+    if not m or not any(m.groups()):
+        return Fraction(t).limit_denominator(16)
+    whole = Fraction(m.group(1)) if m.group(1) else Fraction(0)
+    if m.group(2):
+        whole += Fraction(int(m.group(2)), int(m.group(3)))
+    elif m.group(4):
+        whole += _VULGAR[m.group(4)]
+    return whole.limit_denominator(16)
+
+
+#: a slab is at least an inch: a figure under that is a board or a bar (5/8" gypsum, 1/2" plywood), never a slab
+MIN_SLAB_INCHES = Fraction(1)
 
 
 #: the lower part of a structural plan's notes box, where the slab notes sit under the reinforcement legend (measured on the
@@ -256,7 +336,14 @@ _RETRIEVAL_EXTRA = (r"UNDERSIDE\s+OF", r"REINFORCEMENT\s+LEGEND")
 
 def retrieval_regex() -> str:
     """One case-insensitive regex (Mongo / PCRE compatible) matching any record a slab or height parser reads."""
-    return "|".join(p.pattern for p in (_NOTE, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG)) + "|" + "|".join(_RETRIEVAL_EXTRA)
+    return "|".join(p.pattern for p in (_NOTE, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG, FULL_HEIGHT)) + "|" + "|".join(_RETRIEVAL_EXTRA)
+
+
+def legend_context_regex() -> str:
+    """The other words of a wall-type legend or a slab-detail page that the readers use by POSITION (the legend's headers, the
+    type tags drawn beside an assembly, the 'SL-n' label under a callout): fetched for the pages a trigger was found on, and
+    only these - never every text line of the page, which on a big detail sheet runs to thousands."""
+    return "|".join((_TAG.pattern, _HEADER.pattern, r"\bSL-?\d"))
 
 
 def _notes_zones(rows: Sequence[Dict[str, Any]]) -> Dict[Any, Tuple[float, float, float, float]]:
@@ -291,12 +378,12 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     sl_kind: Dict[str, str] = {}
 
     def add(inches, kind, what, r, tag="", needle="", tokens=None, uon=False, region=None, structural=False):
-        if kind in ("floor", "roof", "bulkhead"):
+        if kind in ("floor", "roof", "bulkhead") and inches >= MIN_SLAB_INCHES:
             full = re.sub(r"\s+", " ", str(r.get("quote") or ""))
             fr, ul = _FIRE.search(full), _UL.search(full)
             facts.append({"inches": inches, "kind": kind, "what": what, "sheet": r.get("sheet_number"), "needle": needle,
                           "context": [w for w in re.findall(r"[A-Z]{4,}", _q(r).upper())][:30],
-                          "tier": r.get("tier") or r.get("source") or "", "tag": tag, "quote": _q(r)[:400],
+                          "tier": r.get("tier") or r.get("source") or "", "read_by": r.get("read_by"), "tag": tag, "quote": _q(r)[:400],
                           "page_id": r.get("page_id"), "page_number": r.get("page_number"),
                           "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
                           "record_type": r.get("record_type"), "region": region,
@@ -428,6 +515,8 @@ def _structural_scope(facts: List[Dict[str, Any]], rows: Sequence[Dict[str, Any]
                 continue
             for m in _LOCAL.finditer(q):
                 t = _inch(m.group(1))
+                if t < MIN_SLAB_INCHES:
+                    continue
                 for g in fs:
                     if g["inches"] != t and not any(o["quote"] == q[:400] for o in g["others"]):
                         g["others"].append({"inches": float(t), "sheet": g["sheet"], "quote": q[:400]})
@@ -589,7 +678,8 @@ def is_proof(f: Dict[str, Any]) -> bool:
     A CALLOUT row is not the sheet's own text either: plan_records labels every callout "text_layer" whatever read it,
     and the S-202/S-203 note rows come from the model's read of a page whose text layer holds ~34 words and no
     "THICKNESS" (the note is drawn as strokes). A callout is therefore a picture read here, whatever its tier says."""
-    return str(f.get("tier") or "") not in PICTURE_TIERS and f.get("record_type") != "callout"
+    return (str(f.get("tier") or "") not in PICTURE_TIERS and f.get("record_type") != "callout"
+            and f.get("read_by") != "vision")
 
 
 def structural_view(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
