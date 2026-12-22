@@ -69,11 +69,14 @@ def word_tags(page, boxes, ppi: float, labels, want: Dict[str, Sequence[Tuple[fl
     # next) is never a tag by its word: the word may be a row (a schedule printed plainly on the plan sheet, with no
     # title and no grid to prove it), and a plan repeats the mark at its doors instead of listing distinct ones
     like = {m: [(round(x, 1), round(y, 1)) for x, y in ws] for m, ws in pts.schedule_like_places(page, list(want), boxes=boxes).items()}
+    regions = pts.proven_schedule_regions(page)
     out: Dict[Tuple[str, float, float], Dict[str, Any]] = {}
     for m, ws in want.items():
         for x, y in ws:
             if (round(x, 1), round(y, 1)) not in plain.get(m, []) or (round(x, 1), round(y, 1)) in like.get(m, []):
                 continue
+            if pts.in_proven_region((m, x, y, x, y, "ltr"), regions):
+                continue                        # in a table-like region: never a tag by its word (the mark is asked, not counted)
             own = pcov._words_at(boxes, m, x, y)
             if not own or pcov._in_a_note(boxes, own, x, y):
                 continue

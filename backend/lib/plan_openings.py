@@ -1162,6 +1162,37 @@ def _refused_tags(space: Optional[Dict[str, Any]]) -> List[str]:
                    | set(space.get("incomplete") or {})) - {"UNKNOWN"})
 
 
+def _unlisted_unproven_sheets(floors, open_page, health, track) -> List[Dict[str, Any]]:
+    """A BUILDING TOTAL FOR A TAG NO SCHEDULE LISTS IS CONFIRMED ONLY IF EVERY PLAN SHEET THAT PRINTS IT IS PROVEN. A sheet where
+    the text layer prints the mark but no tag outline was read has no orphan, so it wrote no item at all and the total
+    silently left it out (S18: 49 of a real 56). Every plan sheet of the track that prints a mark some other sheet reported as
+    unlisted, and has no item for it, gets one that carries no proof: the takeoff refuses the building figure for the mark."""
+    have = {(h.get("sheet"), h.get("subject")) for h in health if h.get("kind") == "plan_tag_not_in_schedule"}
+    marks = sorted({m for _s, m in have})
+    out: List[Dict[str, Any]] = []
+    if not marks:
+        return out
+    from lib import plan_tag_symbols as pts
+    for f in floors:
+        sheet = f["a_sheet"]
+        want = [m for m in marks if (sheet, m) not in have]
+        if not want:
+            continue
+        try:
+            pg = open_page(f["arch_p"])
+            got = pts.printed_places(pg, want)
+        except Exception as e:                      # a sheet that cannot be read is a sheet that is not proven
+            log.exception("openings %s unlisted census failed: %r", sheet, e)
+            got = {m: [(0.0, 0.0)] for m in want}
+        for m, ws in sorted(got.items()):
+            if ws:
+                out.append({"kind": "plan_tag_not_in_schedule", "sheet": sheet, "subject": m, "track": track,
+                            "detail": f"{m} is printed {len(ws)} time(s) on {sheet} ({track} set) but no door or window schedule "
+                                      f"lists it, and no tag outline was read there: not counted",
+                            "unlisted_why": f"printed {len(ws)} time(s) with no tag outline read"})
+    return out
+
+
 def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any],
                  fams: Dict[str, Dict[str, Any]], *, track: str = "filed",
                  refused: Sequence[Tuple[Dict[str, Any], str]] = (),
@@ -1403,6 +1434,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                 "by_tag": {t: sum(1 for r in recs if r.get("tag") == t) for t in run[name]["tags"]},
                 "unread": sum(1 for r in recs if r.get("glyph_status") == ptal.UNREAD),
                 "unplaced": sum(1 for r in recs if r.get("tag") and not r.get("unit"))}
+    health += _unlisted_unproven_sheets(floors, open_page, health, track)
     for name, f in sorted(run.items()):
         for t in f["tags"]:
             if t not in located:

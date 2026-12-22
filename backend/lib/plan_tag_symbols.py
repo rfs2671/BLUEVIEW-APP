@@ -941,6 +941,27 @@ def schedule_like_places(page, marks: Sequence[str], boxes=None) -> Dict[str, Li
             seg = run[lo:hi + 1]
             if len(seg) >= ROWS_MIN and len({b[0] for b in seg}) >= ROWS_MIN:
                 out.setdefault(mark, []).append(((w[1] + w[3]) / 2, (w[2] + w[4]) / 2))
+        # A ROW OF ONE OR TWO (a small schedule printed plainly on the plan sheet, no title, no grid): a column head
+        # (TAG, MARK, NO. ...) above the word in its column, and the word is the first of a LINE of words (a size, an "x", a
+        # finish ...). A tag on the plan has no head above it and no line of cells beside it.
+        for w in [b for b in ltr if b[0] == mark]:
+            c = ((w[1] + w[3]) / 2, (w[2] + w[4]) / 2)
+            if any(abs(c[0] - q[0]) < 0.5 and abs(c[1] - q[1]) < 0.5 for q in out.get(mark, [])):
+                continue
+            h = max(1.0, w[4] - w[2])
+            line = sorted((o for o in ltr if o is not w and o[1] >= w[3] - 1.0
+                           and abs((o[2] + o[4]) / 2 - c[1]) <= 0.6 * h), key=lambda o: o[1])
+            run, edge = [], w[3]
+            for o in line:
+                if o[1] - edge > max(40.0, 6.0 * h):
+                    break
+                run.append(o)
+                edge = o[3]
+            if len(run) < 2 or not any(ch.isdigit() for ch in run[0][0]):
+                continue                # a row's first cell beside the mark is a size or a number; a room name beside a tag is not
+            if any(_norm_word(o[0]) in SCHEDULE_HEADS and o[4] <= w[2] + 1.0 and w[2] - o[4] <= max(6.0 * h, 60.0)
+                   and abs((o[1] + o[3]) / 2 - c[0]) <= max(40.0, 3.0 * (w[3] - w[1])) for o in ltr):
+                out.setdefault(mark, []).append(c)
     return out
 
 
