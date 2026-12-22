@@ -751,7 +751,7 @@ class ClosedVocabulary(unittest.TestCase):
 # change which floors the title covers; purpose() reports them so a caller can prefer the plain floor plan.
 # ---------------------------------------------------------------------------------------------------------------------------
 PURPOSE_TITLES = [
-    ("FIRST FLOOR & SITE PLAN", fl(1), "secondary"), ("SECOND FLOOR FIRE SEPARATION PLAN", fl(2), "secondary"),
+    ("FIRST FLOOR & SITE PLAN", fl(1), "primary"), ("SECOND FLOOR FIRE SEPARATION PLAN", fl(2), "secondary"),
     ("LIFE SAFETY PLAN - 3RD FLOOR", fl(3), "secondary"), ("2ND FLOOR FIRE-RATED PLAN", fl(2), "secondary"),
     ("2ND FLOOR FIRE RATED PLAN", fl(2), "secondary"), ("1ST FLOOR EGRESS & ACCESSIBILITY PLAN", fl(1), "secondary"),
     ("KEY PLAN - 4TH FLOOR", fl(4), "secondary"), ("5TH FLOOR SMOKE PLAN", fl(5), "secondary"), ("6TH FLOOR OCCUPANCY PLAN", fl(6), "secondary"),
@@ -1163,3 +1163,24 @@ class Coverage(unittest.TestCase):
                 self.assertEqual(p["status"], "named", t)
                 for w in ("PARTIAL", "ENLARGED", "OF", "EAST", "PART", "1/2"):
                     self.assertNotIn(w, t.replace("(", " ").replace(")", " ").split(), t)
+
+
+class SitePurpose(unittest.TestCase):
+    """A sheet that joins a floor with SITE draws the whole floor plus the site: primary. A bare SITE PLAN is not a floor plan. The other
+    purposes stay secondary."""
+
+    def test_a_floor_joined_with_site_is_primary(self):
+        for t in ("FIRST FLOOR & SITE PLAN", "SITE & FIRST FLOOR PLAN", "FIRST FLOOR - SITE PLAN", "1ST FLOOR & SITE PLAN", "SITE PLAN - 2ND FLOOR",
+                  "SITE & 1ST FLOOR FRAMING PLAN"):
+            self.assertEqual(P.parse(t)["status"], "named", t)
+            self.assertEqual(P.purpose(t), "primary", t)
+
+    def test_site_alone_and_every_other_purpose_stay_secondary(self):
+        for t in ("SITE PLAN", "SITE", "ROOF & SITE PLAN", "FIRE SEPARATION PLAN", "1ST FLOOR FIRE SEPARATION PLAN", "1ST FLOOR LIFE SAFETY PLAN",
+                  "1ST FLOOR SMOKE CONTROL PLAN", "1ST FLOOR OCCUPANCY PLAN", "1ST FLOOR EGRESS PLAN", "1ST FLOOR ACCESSIBILITY PLAN", "1ST FLOOR KEY PLAN",
+                  "1ST FLOOR & SITE LIFE SAFETY PLAN", "1ST FLOOR SITE EGRESS PLAN", "SITE PLAN 1ST FLOOR KEY"):
+            self.assertEqual(P.purpose(t), "secondary", t)
+
+    def test_a_plain_floor_plan_is_primary(self):
+        for t in ("1ST FLOOR PLAN", "FIRST FLOOR FRAMING PLAN", "ROOF PLAN"):
+            self.assertEqual(P.purpose(t), "primary", t)

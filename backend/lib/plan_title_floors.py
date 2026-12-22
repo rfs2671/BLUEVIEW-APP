@@ -753,10 +753,17 @@ _PLANISH_2 = frozenset({"FRAMING", "STRUCTURAL", "REINFORCING", "REINF", "LAYOUT
 
 
 def _purpose(title: Any) -> str:
-    """"secondary" when the title says what the plan is for (SITE, FIRE SEPARATION, LIFE SAFETY, EGRESS, KEY ...), else "primary".
+    """"secondary" when the title says what the plan is for (FIRE SEPARATION, LIFE SAFETY, SMOKE, OCCUPANCY, EGRESS, ACCESSIBILITY, KEY, or a SITE plan with no floor), else "primary". SITE joined with a floor is primary.
     It never changes which floors the title covers; a caller that pairs a sheet with the plan of a level prefers a primary one."""
     words = set(re.findall(r"[A-Z]+", str(title or "").upper()))
-    return "secondary" if words & PURPOSE_WORDS else "primary"
+    found = words & PURPOSE_WORDS
+    if not found:
+        return "primary"
+    if found == {"SITE"}:
+        # a sheet that joins a floor with SITE draws the whole floor plus the site (ruling): primary. A bare SITE PLAN is not a floor plan.
+        p = parse(title)
+        return "primary" if p["status"] == "named" and any(t.startswith("FLOOR_") for t in p["tokens"]) else "secondary"
+    return "secondary"
 
 
 def _sheet_role(title: Any) -> str:
