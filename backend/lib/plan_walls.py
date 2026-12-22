@@ -1007,7 +1007,7 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        # where it stands against the walls it touches, and a column size the drawing prints that it is
                        # (plan_walls_ink.stands / printed_size_of): what lib.plan_column_proof needs besides the structure
                        stands=c.get("stands"), stands_why=c.get("stands_why"), printed_size=c.get("printed_size"),
-                       face_strips=int(c.get("face_strips") or 0),
+                       face_strips=int(c.get("face_strips") or 0), face_framed=int(c.get("face_framed") or 0),
                        why=c.get("why") or "", unlayered_version=UNLAYERED_VERSION))
     refused = result.get("refused_viewports") or []
     in_refused: Dict[int, List[str]] = defaultdict(list)

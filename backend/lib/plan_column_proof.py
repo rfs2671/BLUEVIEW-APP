@@ -209,6 +209,7 @@ _SKIP_NOT_COLUMN_WHAT = ("concrete outline part", "hatched dashed box", "open da
 
 
 BOARD_MIN_WORDS = '1/2"'   # lib.plan_walls_ink.BOARD_MIN_IN, in words
+BOARD_MAX_WORDS = '1-1/4"'  # lib.plan_walls_ink.BOARD_MAX_IN, in words (two layers of 5/8")
 SKIPS_NOT_STORED = "the structural reader's skipped outlines are not stored yet"
 
 

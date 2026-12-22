@@ -870,11 +870,20 @@ BOARD_MIN_IN = 0.5
 #: what the measured thickness of a painted strip may fall short of its drawn thickness: a fill is vector geometry,
 #: measured exactly up to the file's coordinate rounding - no pen width enters it (the outline pen is a stroke, not fill)
 BOARD_TOL_PT = 0.05
+#: ... and at most this thick (ruling 2026-12-22: two layers of 5/8 in board). A thicker piece on a column's face is framing
+#: or fill (studs, a filler at a window jamb): not wrap and not wall length, but it COVERS that stretch of the face, so the
+#: stretch is not exposed either ("K framed pieces on faces (not board)").
+BOARD_MAX_IN = 1.25
 
 
 def is_board(r: Dict[str, Any], ppi: float) -> bool:
     """A framed run thick enough to be board (BOARD_MIN_IN at the scale, less BOARD_TOL_PT)."""
     return _run_thick_pt(r)[0] >= BOARD_MIN_IN * ppi - BOARD_TOL_PT
+
+
+def is_thicker_than_board(r: Dict[str, Any], ppi: float) -> bool:
+    """A framed run thicker than any board wrap (BOARD_MAX_IN at the scale, plus BOARD_TOL_PT)."""
+    return _run_thick_pt(r)[0] > BOARD_MAX_IN * ppi + BOARD_TOL_PT
 
 
 def _on_a_column_face(r: Dict[str, Any], c: Dict[str, Any], ppi: float) -> bool:
@@ -1161,7 +1170,7 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float, tags: Sequen
             cols.append(c)
     cols = _one_column(cols, ppi)
     # furring, and a column's wrap
-    furring, rest, wraps, face_strips = [], [], [], []
+    furring, rest, wraps, face_strips, face_framed = [], [], [], [], []
     cc = conc + cols
     col_ids = {id(c) for c in cols}
     for r in framed:
@@ -1182,6 +1191,13 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float, tags: Sequen
             r["face_strip_of"] = on
             on.setdefault("face_strips", []).append(r)
             face_strips.append(r)
+        elif on is not None and id(on) in col_ids and (_on_a_column_face(r, on, ppi) or (
+                r["u0"] >= on["u0"] - FURRING_MAX_IN * ppi and r["u1"] <= on["u1"] + FURRING_MAX_IN * ppi)) \
+                and is_thicker_than_board(r, ppi):
+            # framing or fill on a column's face, thicker than any board: not wrap, not wall; it covers the face there
+            r["face_framed_of"] = on
+            on.setdefault("face_framed", []).append(r)
+            face_framed.append(r)
         elif on is not None and id(on) in col_ids and (_on_a_column_face(r, on, ppi) or (
                 r["u0"] >= on["u0"] - FURRING_MAX_IN * ppi and r["u1"] <= on["u1"] + FURRING_MAX_IN * ppi)):
             # board on a column face that does not run on past the column (its corner wraps by no more than a furring's
@@ -1251,7 +1267,8 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float, tags: Sequen
     walls = [r for k, r in enumerate(rest) if k not in used] + tails
     walls = _stack_strips(walls, paint, ppi)
     return {"walls": walls, "furring": furring, "columns": cols, "chases": chases, "fields": fields, "concrete": conc,
-            "slivers": slivers, "chase_tails": absorbed, "wraps": wraps, "face_strips": face_strips}
+            "slivers": slivers, "chase_tails": absorbed, "wraps": wraps, "face_strips": face_strips,
+            "face_framed": face_framed}
 
 
 def _stack_strips(walls: List[Dict[str, Any]], paint: Dict[str, Any], ppi: float) -> List[Dict[str, Any]]:
@@ -1606,7 +1623,8 @@ def wall_rows(cl: Dict[str, Any], paint: Dict[str, Any], legend: Dict[str, Any],
         for k, p in enumerate(ps):
             allp.append(p)
             meta.append(i)
-    for c in cl["columns"] + cl["fields"] + list(cl.get("wraps", ())) + list(cl.get("face_strips", ())):
+    for c in (cl["columns"] + cl["fields"] + list(cl.get("wraps", ())) + list(cl.get("face_strips", ()))
+              + list(cl.get("face_framed", ()))):
         for p in _face_pieces(c):
             allp.append(Polygon(_unproj(c["ang"], p[0], p[1], p[2], p[3])))
             meta.append(-1)
@@ -1845,13 +1863,14 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
     for c, poly in bodies:
         q = _unproj(c["ang"], *column_body(c))
         xs, ys = [a for a, _b in q], [b for _a, b in q]
-        others = cover_all + [g for c2, g in bodies if c2 is not c]
+        others = cover_all + [g for c2, g in bodies if c2 is not c] + [
+            _P(_unproj(r["ang"], *p[:2], p[2], p[3])) for r in c.get("face_framed", ()) for p in _face_pieces(r)]
         wraps = [_P(_unproj(r["ang"], *p[:2], p[2], p[3])) for r in c.get("wraps", ()) for p in _face_pieces(r)]
         faces = column_faces(c, others, wraps, ppi)
         cols.append({"rect": [round(min(xs), 1), round(min(ys), 1), round(max(xs), 1), round(max(ys), 1)], "viewport": viewport,
                      "why": "a concrete body too short to be a wall run: a column or pier, not wall length",
                      "extent": [round(float(v), 1) for v in bbox], **faces, **stands(c, wall_runs, ppi),
-                     "face_strips": len(c.get("face_strips", ())),
+                     "face_strips": len(c.get("face_strips", ())), "face_framed": len(c.get("face_framed", ())),
                      "printed_size": printed_size_of(faces["size_in"], printed)})
     return {"walls": rows, "columns": cols, "unattached": res["unattached"], "leftovers": left, "paint": paint, "tr": tr,
             "cl": cl, "corner_pieces": absorbed}

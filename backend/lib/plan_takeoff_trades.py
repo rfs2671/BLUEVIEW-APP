@@ -1237,6 +1237,10 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
                 if k_strip:
                     note += (f"; {k_strip} short piece{'s' if k_strip != 1 else ''} on faces not read as board "
                              f"(thinner than {_cp.BOARD_MIN_WORDS}: a frame's edge or a shim, neither wrap nor wall)")
+                k_fr = sum(int((s["match"].get("payload") or {}).get("face_framed") or 0) for s in matched)
+                if k_fr:
+                    note += (f"; {k_fr} framed piece{'s' if k_fr != 1 else ''} on faces (not board: thicker than "
+                             f"{_cp.BOARD_MAX_WORDS}; that face length is covered, not exposed)")
                 lines.append(TLine(trade=SHEETROCK, detail=said, basis="Faces left exposed (LF)", qty=_r2(exp_ft), unit="LF",
                                    evidence=ev, status=VERIFIED, note=(f"for {N} of {M} columns; " + note) if N < M else note,
                                    **common))

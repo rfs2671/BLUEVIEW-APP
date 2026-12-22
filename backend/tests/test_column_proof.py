@@ -147,14 +147,17 @@ class BoardOnAnyFaceOfAColumnIsItsWrap(unittest.TestCase):
         self.assertEqual(len(cs), 1, [(c["rect"], c["size_in"]) for c in r["columns"]])
         c = cs[0]
         per = 2 * (a + L)
-        board = t >= ink.BOARD_MIN_IN
-        want_wrap = sum(L if f.startswith("side") else a for f in faces) if board else 0.0
+        thin, framed = t < ink.BOARD_MIN_IN, t > ink.BOARD_MAX_IN
+        board = not thin and not framed
+        on = sum(L if f.startswith("side") else a for f in faces)
         self.assertAlmostEqual(c["perimeter_in"], per, delta=0.3)
-        self.assertAlmostEqual(c["exposed_in"], per, delta=0.3)
-        self.assertAlmostEqual(c["wrapped_in"], want_wrap, delta=0.3 * max(1, len(faces)))
+        # framing or fill on a face (thicker than two layers of 5/8 in board) covers it: that length is not exposed
+        self.assertAlmostEqual(c["exposed_in"], per - on if framed else per, delta=0.3 * max(1, len(faces)))
+        self.assertAlmostEqual(c["wrapped_in"], on if board else 0.0, delta=0.3 * max(1, len(faces)))
         # a strip thinner than any board (a window or railing frame's edge) is neither wrap nor wall: it is counted on the
         # column as a short piece on a face not read as board
-        self.assertEqual(c.get("face_strips", 0), 0 if board else len(faces))
+        self.assertEqual(c.get("face_strips", 0), len(faces) if thin else 0)
+        self.assertEqual(c.get("face_framed", 0), len(faces) if framed else 0)
         self.assertEqual(c.get("stands"), ink.STANDS_FREE)
         near = [w for w in r["walls"] if Polygon_near(w, cx, cy, (L / 2 + 4) * PPI)]
         self.assertEqual(near, [], [(w["kind"], w["thick_in"], round(w["lf"] * 12, 1)) for w in near])
@@ -164,12 +167,12 @@ class BoardOnAnyFaceOfAColumnIsItsWrap(unittest.TestCase):
                                            ("side n0", "side n1", "end u0"), FACES]
         n = 0
         for size in ((12.0, 24.0), (12.0, 12.0), (16.0, 16.0)):
-            for t in (0.25, 0.4, 0.5, 0.625, 0.75, 1.0, 1.5, 2.5):
+            for t in (0.25, 0.4, 0.5, 0.625, 0.75, 1.0, 1.25, 1.5, 2.5, 3.0):
                 for faces in subsets:
                     with self.subTest(size=size, t=t, faces=faces):
                         self.check(size, t, faces, 0.0)
                         n += 1
-        self.assertEqual(n, 3 * 8 * 9)
+        self.assertEqual(n, 3 * 10 * 9)
 
     def test_board_all_round_at_every_angle(self):
         for size in ((12.0, 24.0), (16.0, 16.0)):
@@ -769,10 +772,14 @@ class TheStructuralPlanDecides(unittest.TestCase):
         f = faces(r, TT.VERIFIED)
         self.assertEqual(len(f), 1)
         self.assertIn("3 short pieces on faces not read as board", f[0].note)
-        self.assertEqual(plan_column_proof.BOARD_MIN_WORDS, '%g"' % ink.BOARD_MIN_IN if ink.BOARD_MIN_IN != 0.5 else '1/2"')
+        self.assertEqual((ink.BOARD_MIN_IN, plan_column_proof.BOARD_MIN_WORDS), (0.5, '1/2"'))
+        self.assertEqual((ink.BOARD_MAX_IN, plan_column_proof.BOARD_MAX_WORDS), (1.25, '1-1/4"'))
         rows[0]["payload"]["face_strips"] = rows[1]["payload"]["face_strips"] = 0
         r = build(wall_rows=rows, structure_rows=[s_col(1000, 500), s_col(1300, 500)])
         self.assertNotIn("not read as board", faces(r, TT.VERIFIED)[0].note)
+        rows[1]["payload"]["face_framed"] = 1
+        r = build(wall_rows=rows, structure_rows=[s_col(1000, 500), s_col(1300, 500)])
+        self.assertIn("1 framed piece on faces (not board", faces(r, TT.VERIFIED)[0].note)
 
     def test_with_no_stored_list_of_what_the_structural_reader_skipped_the_floor_is_refused(self):
         rows = [col_row(1000, 500), col_row(1300, 500, cid=1)]
