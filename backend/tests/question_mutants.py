@@ -1,0 +1,96 @@
+"""THE QUESTION FLOW'S MUTANTS: thirteen small breakages of lib.plan_spot_questions, each of which some test must catch.
+
+A guard that no mutant can make fail is a guard that cannot fail. Each `mut_*` function breaks ONE rule (it patches the module
+in place); tests/run_question_mutants.py runs the real test files once per mutant and fails when a mutant survives.
+Loaded as a pytest plugin (`-p question_mutants`) with the environment variable QMUTANT=<name>, it applies that mutant at
+session start. Test code only: nothing here is imported by the product."""
+import os
+
+from lib import plan_spot_questions as Q
+
+orig = {k: getattr(Q, k) for k in ("write_conflict", "no_clashes", "raw_refusals", "unparseable_refusals", "current_reader",
+                                   "rebuild_reason", "build_group", "refresh_group", "answer_spot")}
+
+
+def mut_stale_write():
+    o = orig["write_conflict"]
+    Q.write_conflict = lambda g, spot, seen, cur=None, **k: o(g, spot, Q.answer_stamp(g, spot) if g else seen, cur, **k)
+def mut_no_loses():
+    Q.no_clashes = lambda *a, **k: []
+def mut_unparseable_is_gone():
+    Q.raw_refusals = lambda health: Q.refusal_items(health)
+    Q.unparseable_refusals = lambda health: []
+def mut_old_reader_trusted():
+    Q.current_reader = lambda g: True
+    o = orig["rebuild_reason"]
+    Q.rebuild_reason = lambda g, it: (None if o(g, it) == "older reader" else o(g, it))
+def mut_wrong_shape_counted():
+    o = orig["build_group"]
+    def bg(pid, item, page, fam, live, **k):
+        live = dict(live)
+        acc = live.pop("accounted", []) or []
+        live["read"] = list(live.get("read") or []) + [{"x": a["x"], "y": a["y"], "box": (a["x"] - 10, a["y"] - 6, a["x"] + 10, a["y"] + 6), "shape": "rect"} for a in acc]
+        return o(pid, item, page, fam, live, **k)
+    Q.build_group = bg
+def mut_unmatched_sticks():
+    o = orig["rebuild_reason"]
+    Q.rebuild_reason = lambda g, it: (None if o(g, it) == "was unmatched" else o(g, it))
+def mut_stale_flag_survives():
+    o = orig["refresh_group"]
+    def rg(old, new):
+        r = o(old, new)
+        if old.get("person_no_overruled") and "person_no_overruled" not in r:
+            r["person_no_overruled"] = old["person_no_overruled"]
+        return r
+    Q.refresh_group = rg
+def mut_earlier_no_asked_fresh():
+    o = orig["refresh_group"]
+    def rg(old, new):
+        return o(dict(old, earlier_spots=[]), new)
+    Q.refresh_group = rg
+def mut_redecided_ungated():
+    o = orig["answer_spot"]
+    def a(g, spot, answer, **k):
+        k.pop("dispute", None)
+        prev = next((x for x in g.get("spots") or [] if x.get("id") == spot), {})
+        r = o(g, spot, answer, **k)
+        if r and prev.get("answer") == "no" and answer in ("yes", "no"):
+            for x in r["spots"]:
+                if x["id"] == spot:
+                    x["redecided"] = {"earlier_answer": "no", "earlier_by": prev.get("answered_by_name"), "earlier_at": prev.get("answered_at")}
+        return r
+    Q.answer_spot = a
+def mut_not_sure_drops_dispute():
+    o = orig["answer_spot"]
+    def a(g, spot, answer, **k):
+        k.pop("dispute", None)
+        r = o(g, spot, answer, **k)
+        if r and answer == "not_sure":
+            for x in r["spots"]:
+                if x["id"] == spot:
+                    x["answer"] = "not_sure"
+        return r
+    Q.answer_spot = a
+def mut_dispute_flag_ignored():
+    o = orig["write_conflict"]
+    Q.write_conflict = lambda g, spot, seen, cur=None, dispute=False: o(g, spot, seen, cur, False)
+def mut_dispute_never_flagged():
+    o = orig["answer_spot"]
+    Q.answer_spot = lambda g, spot, answer, **k: o(g, spot, answer, **{**k, "dispute": False})
+
+def mut_no_clash_asked_never():
+    """a dispute whose floor has no refusal left is never put to anyone (dispute_question returns nothing)"""
+    Q.dispute_question = lambda *a, **k: None
+
+
+MUTANTS = [mut_stale_write, mut_no_loses, mut_unparseable_is_gone, mut_old_reader_trusted, mut_wrong_shape_counted,
+           mut_unmatched_sticks, mut_stale_flag_survives, mut_earlier_no_asked_fresh,
+           mut_redecided_ungated, mut_not_sure_drops_dispute, mut_dispute_flag_ignored, mut_dispute_never_flagged,
+           mut_no_clash_asked_never]
+BY_NAME = {m.__name__: m for m in MUTANTS}
+
+
+def pytest_sessionstart(session):
+    name = os.environ.get("QMUTANT")
+    if name:
+        BY_NAME[name]()
