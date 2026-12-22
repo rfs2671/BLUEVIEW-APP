@@ -728,6 +728,12 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
 
 def table_like_plan_hits(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
                           exclude: Sequence[Tuple[float, float]] = ()) -> Dict[str, int]:
+    """mark -> how many (see table_like_places)."""
+    return {m: len(ws) for m, ws in table_like_places(page, symbols, marks, exclude).items()}
+
+
+def table_like_places(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str],
+                      exclude: Sequence[Tuple[float, float]] = ()) -> Dict[str, List[Tuple[float, float]]]:
     """mark -> how many times the text layer prints the mark where the TABLE TEST (in_table_row: a long rule tight
     above and below) fired but the place is not a table row: a tag over floor tile or a hatch, whose evenly
     spaced lines look like a table's rules (Baily A-102: an S36 tag under the BATHROOM label, 2 on each
@@ -766,7 +772,7 @@ def table_like_plan_hits(page, symbols: Sequence[Dict[str, Any]], marks: Sequenc
                 return True
         return False
 
-    out: Dict[str, int] = {}
+    out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
         letters = mark.rstrip("0123456789")
         digits = mark[len(letters):]
@@ -774,7 +780,7 @@ def table_like_plan_hits(page, symbols: Sequence[Dict[str, Any]], marks: Sequenc
         if letters and digits:
             for a, b in _split_pairs(boxes, letters, digits):
                 hits.append((mark, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2, (a[4] + b[4]) / 2, a[5] if a[5] == b[5] else "ltr"))
-        n = 0
+        found: List[Tuple[float, float]] = []
         for w in hits:
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
             if any(abs(x - ex) < 6.0 and abs(y - ey) < 6.0 for ex, ey in exclude):
@@ -784,14 +790,14 @@ def table_like_plan_hits(page, symbols: Sequence[Dict[str, Any]], marks: Sequenc
                                   and sym["box"][1] - 3 <= y <= sym["box"][3] + 3 for sym in symbols)
             # the table test fired on the word, or a symbol round it was set aside as a table's (a tag drawn
             # across tile lines reads as a "rect"): either way no count of it was made
-            if not (in_table_row((w[0], w[1], w[2], w[3], w[4], "ltr"), rules) or at_table_symbol) \
+            if not (row_test(w, rules, in_table_row) or at_table_symbol) \
                     or row_has_other_words(w):
                 continue
             if any(sym["text"] == mark and not sym.get("table") and not sym.get("grid")
                    and sym["box"][0] - 3 <= x <= sym["box"][2] + 3 and sym["box"][1] - 3 <= y <= sym["box"][3] + 3
                    for sym in symbols):
                 continue                # already one of the symbols read
-            n += 1
-        if n:
-            out[mark] = n
+            found.append((round(float(x), 2), round(float(y), 2)))
+        if found:
+            out[mark] = found
     return out
