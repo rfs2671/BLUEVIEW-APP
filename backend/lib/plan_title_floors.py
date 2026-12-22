@@ -43,6 +43,10 @@ OWN_LEVEL = frozenset({"LOW", "LOWER", "UPPER", "HIGH", "HIGHER", "MECH", "MECHA
                        "ROOFTOP"})
 #: a word before ROOF that says it is ANOTHER building's roof (a name we cannot match to the section's levels)
 NOT_THIS_ROOF = frozenset({"BUILDING", "BLDG", "WING", "ANNEX", "ADDITION", "PHASE", "AREA", "ZONE", "PART", "BLOCK", "HOUSE"})
+#: a word before a number that numbers something other than a floor
+NOT_FLOOR_NOUNS = frozenset({"BUILDING", "BLDG", "TOWER", "PHASE", "AREA", "UNIT", "WING", "ZONE", "PART", "SHEET", "TYPE", "NO",
+                             "NUMBER", "ANNEX", "BLOCK", "LOT", "SECTION", "DETAIL", "GRID", "LINE", "SCHEME", "OPTION", "REV",
+                             "REVISION", "BAY", "SUITE", "APT", "APARTMENT", "ROOM", "STAIR", "ELEVATOR", "SK"})
 #: levels we do not model, named on their own
 LEVEL_NOUNS = frozenset({"CELLAR", "BASEMENT", "MEZZANINE", "PENTHOUSE", "PH", "GROUND", "UNDERGROUND", "ATTIC", "PODIUM", "SUBCELLAR"})
 #: words after a floor ordinal that keep it a floor
@@ -173,6 +177,21 @@ def parse(title: Any) -> Dict[str, Any]:
         if k == "ord":
             start_floor = i > 0 and toks[i - 1][0] == "floor"
             lp_floor = (i > 1 and toks[i - 1][0] == "lp" and toks[i - 2][0] == "floor")
+            if not (t[2] or start_floor or lp_floor):
+                # "3-7 FLOORS", "3 & 5 FLOOR PLAN": plain numbers that END at a floor word. Never after a noun that numbers
+                # something else (BUILDING 1, TOWER 2), and never a chain that mixes in a suffixed ordinal ("BUILDING 1 - 6TH FLOOR")
+                prev = toks[i - 1] if i > 0 else None
+                tail_of_skipped = (prev and prev[0] in ("range", "list") and i > 1 and toks[i - 2][0] == "ord")   # "TOWER 3-7 FLOORS"
+                if not tail_of_skipped and not (prev and prev[0] == "word" and prev[1] in NOT_FLOOR_NOUNS):
+                    got, j, ok = _read_chain(toks, i, plain_ok=True)
+                    if got is not None and ok and toks[j - 1][0] == "floor" and not any(
+                            x[0] == "ord" and x[2] for x in toks[i:j]):
+                        floors |= set(got)
+                        levelish = True
+                        i = max(j, i + 1)
+                        continue
+                i += 1
+                continue
             if t[2] or start_floor or lp_floor:
                 got, j, ok = _read_chain(toks, i, plain_ok=(start_floor or lp_floor))
                 nxt = toks[j] if j < n else None
