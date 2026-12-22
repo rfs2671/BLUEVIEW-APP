@@ -283,15 +283,19 @@ def build_group(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], fam
     n_unseated = len(spots)
     # a place that stands in a table-like structure (a ruled table, a titled list, a column of marks) is ASKED as such: "a tag on
     # the plan, or a row of a table?" - the table heuristics only decide what to ask, never what to leave out
-    tables = [(float(t_[0]), float(t_[1])) for t_ in live.get("tables") or []]
+    tables = [(float(t_[0]), float(t_[1]), str(t_[2]) if len(t_) > 2 else "") for t_ in live.get("tables") or []]
     # symbols of the tag in ANOTHER shape than the schedule draws it in (a floor-finish F1 in a rectangle on a plan whose
     # F1 DOOR tag is a hexagon): the pass accounts for them in its numbers ("read") and counts NONE of them, so they are
     # never part of the count a person confirms
     accounted_n = len(live.get("accounted") or [])
     spots = spots + [e for e in extra if all(e["id"] != t["id"] for t in spots)]
     for sp in spots:
-        if any(abs(tx - sp["x"]) < 6 and abs(ty - sp["y"]) < 6 for tx, ty in tables):
-            sp["table_like"] = True
+        for tx, ty, tid in tables:
+            if abs(tx - sp["x"]) < 6 and abs(ty - sp["y"]) < 6:
+                sp["table_like"] = True
+                if tid:
+                    sp["table_id"] = tid
+                break
         for cx, cy, cover in covers:
             if abs(cx - sp["x"]) < 6 and abs(cy - sp["y"]) < 6:
                 sp["hidden_by"] = cover
@@ -665,8 +669,19 @@ def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str,
     different looks, never a place that is unaskable, never one with no look read. The order is the order of
     the groups given (the ranking)."""
     seeds: List[Dict[str, Any]] = []
+    # THE ROWS OF ONE TABLE ARE ONE QUESTION, whatever their marks (A2, B1, D1 ...) and looks: "these N entries are rows of one
+    # table, not tags". Keyed on the table (its place and size on the sheet: the same table drawn on every floor sheet is one);
+    # two places or more.
+    tables: Dict[Tuple[str, str], List[Tuple[Dict[str, Any], Dict[str, Any]]]] = {}
     for g in groups:
         for sp in open_spots(g):
+            if sp.get("table_id") and sp.get("table_like") and not sp.get("unaskable") and not any(sp is d for d in disputed_spots(g)):
+                tables.setdefault((g.get("track") or "filed", sp["table_id"]), []).append((g, sp))
+    taken = {(g["_id"], sp["id"]) for ms in tables.values() if len(ms) >= 2 for g, sp in ms}
+    for g in groups:
+        for sp in open_spots(g):
+            if (g["_id"], sp["id"]) in taken:
+                continue
             if sp.get("unaskable") or not sp.get("look") or any(sp is d for d in disputed_spots(g)):
                 continue
             key = (g.get("track") or "filed", g["tag"], g.get("noun"), str(sp.get("hidden_by") or ""), bool(sp.get("table_like")))
@@ -676,7 +691,8 @@ def spot_clusters(groups: Sequence[Dict[str, Any]]) -> List[List[Tuple[Dict[str,
                     break
             else:
                 seeds.append({"key": key, "look": sp["look"], "members": [(g, sp)]})
-    return [part for c in seeds if len(c["members"]) >= 2 for part in split_to_limit(c["members"])]
+    out_ = [part for ms in tables.values() if len(ms) >= 2 for part in split_to_limit(ms)]
+    return out_ + [part for c in seeds if len(c["members"]) >= 2 for part in split_to_limit(c["members"])]
 
 
 def cluster_id(members: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]]) -> str:
@@ -796,7 +812,8 @@ def refresh_group(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
         if prev and prev.get("answer") is not None:
             sp = dict(prev, look=sp.get("look"), x=sp["x"], y=sp["y"],
                       **({"hidden_by": sp["hidden_by"]} if sp.get("hidden_by") else {}),
-                      **({"table_like": True} if sp.get("table_like") else {}))
+                      **({"table_like": True} if sp.get("table_like") else {}),
+                      **({"table_id": sp["table_id"]} if sp.get("table_id") else {}))
         spots.append(sp)
     out = dict(new, spots=spots, created_at=old.get("created_at") or new.get("created_at"))
     # A PERSON'S "NO" IS NEVER OVERRIDDEN AND NEVER LOST: when a place somebody said no to is now a symbol the app read, the
@@ -1629,6 +1646,30 @@ def questions_for(ordered: Sequence[Dict[str, Any]], *, in_batch: Optional[Itera
             n = len(members)
             floors = [floor_range_words(floor_name(m.get("sheet_title"), m.get("sheet_number"))) for m, _sp in members]
             covered = bool(s.get("hidden_by"))
+            is_table = bool(s.get("table_id")) and all(sp_.get("table_id") == s.get("table_id") for _m, sp_ in members)
+            if is_table:
+                names = ", ".join(dict.fromkeys(m["tag"] for m, _sp in members))
+                where_ = ", ".join(dict.fromkeys(floor_range_words(floor_name(m.get("sheet_title"), m.get("sheet_number")))
+                                                 for m, _sp in members))
+                out.append({
+                    "kind": "spot_group", "group_id": cid, "spot_id": cid, "tag": names, "sheet": None, "floor": where_,
+                    "table_rows": True,
+                    "question": f"Are these {n} entries ({names}) tags on the plan, or rows of one table?",
+                    "where": f"{n} entries that stand in one table (drawn on {where_})",
+                    "help": (f"Each yellow box marks a printed {names} that stands in what looks like one table or list. If they are "
+                             f"only the table's entries (rows, a legend), answer \"No, table rows\": none of them is a tag and none is "
+                             f"counted. If they are all tags drawn on the plan, answer Yes."),
+                    "callout": "", "hidden": False,
+                    "buttons": {"yes": "Yes, all tags on the plan", "no": "No, they are table rows (not tags)", "not_sure": "Not sure"},
+                    "all_or_none": True,
+                    "answer": NOT_SURE if all(sp_.get("answer") == NOT_SURE for _m, sp_ in members) else None,
+                    "members": [{"group_id": m["_id"], "spot_id": sp_["id"], "seen": answer_stamp(m, sp_["id"]),
+                                 "floor": where_, "sheet": m.get("sheet_number"), "label": f"{m['tag']} {i + 1}"}
+                                for i, (m, sp_) in enumerate(members)],
+                    "singles": singles,
+                    "finishes": f"One answer settles {n} entries.",
+                    "building_blocked_by": info.get("building_blocked_by") or []})
+                continue
             out.append({
                 "kind": "spot_group", "group_id": cid, "spot_id": cid, "tag": tag, "sheet": None,
                 "floor": ", ".join(dict.fromkeys(floors)),

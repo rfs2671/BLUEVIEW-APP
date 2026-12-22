@@ -834,6 +834,18 @@ def _unruled_region(h, hx0, cx, hh, ltr, titles):
     return {"x0": x0, "x1": x1, "y0": h[4] - 1.0, "y1": cells[-1][1][4] + 2.0, "head": h[0], "proof": "rows", "cells": cells}
 
 
+def table_id_of(mark: str, place, regions, like) -> str:
+    """"" or the id of the table-like structure a printed place stands in: its proven region (the region's corner, to 10 pt), or
+    the column that reads like a schedule's (its x, to 25 pt). The same table gives the same id for every mark in it."""
+    x, y = place
+    for r in regions or []:
+        if r["x0"] <= x <= r["x1"] and r["y0"] <= y <= r["y1"]:
+            return f"r{int(round(r['x0'] / 10.0) * 10)},{int(round(r['y0'] / 10.0) * 10)}"
+    if any(abs(x - q[0]) < 6 and abs(y - q[1]) < 6 for q in like or []):
+        return f"c{int(round(x / 25.0) * 25)}"
+    return ""
+
+
 def in_proven_region(w, regions) -> bool:
     """The word box `w` (text, x0, y0, x1, y1, dir) stands in a proven schedule column."""
     if turned(w[5]) if len(w) > 5 else False:

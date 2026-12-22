@@ -163,3 +163,62 @@ def test_the_question_flow_reads_a_layered_page_the_passs_way_so_the_refusal_is_
                         "DOOR SCHEDULE", live, now=datetime(2026, 12, 22, tzinfo=timezone.utc), company_id="c")
     assert g["status"] == psq.READY, g.get("unmatched_reason")
     assert len(g["spots"]) == len(row["uncounted_at"]) and sum(1 for s_ in g["spots"] if s_.get("table_like")) == 1
+
+
+# ── stacked tags: two of the set's own marks in one outline are READ, anything else joined is asked ────────────────
+
+FAMS_W = {"WINDOW SCHEDULE": {"tags": ["W1", "W2"], "kind": "window", "shapes": {}, "sheet": "A-601"}}
+
+
+def stacked_outline(cx, cy, marks=("W", "1", "W", "2"), layer="XR FLOOR PLANS|A-WINDOW-IDEN"):
+    ws = []
+    x = cx - 14.0
+    for i, t in enumerate(marks):
+        off = 0.0 if i < 2 else 5.8                      # the second label sits a few points to the right of the first
+        j = i % 2
+        ws.append(word(t, x + off + 7.0 * j, cy - 3, x + off + 7.0 * j + 6.0, cy + 3))
+    return ws, [_box(layer, cx - 18, cy - 9, cx + 18, cy + 9), _box("XR FLOOR PLANS|A-Glaz", cx - 14, cy + 12, cx + 14, cy + 30)]
+
+
+def test_two_scheduled_marks_overlapped_in_one_outline_each_count_one_place():
+    ws, dr = stacked_outline(300, 200)
+    n, refused, got = run(page(ws, dr), FAMS_W)
+    assert n == {"W1": 1, "W2": 1} and not refused, (n, refused)
+    assert got["census"]["W1"]["census"] == 1 and got["census"]["W2"]["census"] == 1
+
+
+def test_a_stacked_outline_next_to_a_plain_one_counts_both_exactly():
+    ws, dr = stacked_outline(300, 200)
+    w_, d_ = layered_tag(700, 400, "W1")
+    n, refused, _g = run(page(ws + w_, dr + d_), FAMS_W)
+    assert n == {"W1": 2, "W2": 1} and not refused, (n, refused)
+
+
+@pytest.mark.parametrize("marks", [("W", "1", "W", "9"), ("W", "1", "X"), ("W", "1", "W", "2", "W", "3")])
+def test_any_other_joined_text_is_not_read_it_is_asked(marks):
+    ws, dr = stacked_outline(300, 200, marks)
+    n, refused, _g = run(page(ws, dr), FAMS_W)
+    assert n["W1"] == 0 and n["W2"] == 0 and ("W1" in refused or "W2" in refused), (marks, n, refused)
+
+
+# ── a table on a layered sheet is ONE question, not one per mark ───────────────────────────────────────────────────
+
+def test_the_rows_of_one_table_are_one_question_not_one_per_mark():
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    groups = []
+    for i, mark in enumerate(["A2", "B1", "D1"]):
+        item = {"track": "filed", "sheet": "A-102.00", "subject": mark, "kind": "tag_count_refused",
+                "detail": f"{mark} on A-102.00: not counted - (0 tag symbol(s) read, 1 printed outside tables;"}
+        live = {"read": [], "unseated": [(1100.0, 1300.0 + 20 * i)], "other": [], "looks": [(1100.0, 1300.0 + 20 * i, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] * 2)],
+                "covers": [], "tables": [(1100.0, 1300.0 + 20 * i, "t1100,1290")]}
+        groups.append(psq.build_group("p", item, {"file_id": "f", "file_hash": "h", "file_name": "AR.pdf", "page_number": 12,
+                                                  "sheet_title": "SECOND FLOOR PLAN", "sheet_number": "A-102.00"},
+                                      "WINDOW SCHEDULE", live, now=now, company_id="c"))
+    assert all(g["status"] == psq.READY for g in groups)
+    ranked = psq.rank(groups, {}, batch=psq.BATCH_ASK_ONCE)["ordered"]
+    qs = [q for q in psq.questions_for(ranked) if q["kind"] == "spot_group"]
+    assert len(qs) == 1, [q["question"] for q in qs]
+    q = qs[0]
+    assert q["kind"] == "spot_group" and q.get("table_rows") and len(q["members"]) == 3
+    assert "table" in q["question"] and "3" in q["question"]

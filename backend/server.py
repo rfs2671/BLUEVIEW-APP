@@ -88278,6 +88278,19 @@ def psq_uncounted(*a, **k):
     return _psq.uncounted_places(*a, **k)
 
 
+def _table_places(pts, pg, mark: str, places, words) -> list:
+    """[(x, y, table id)] of the places of `mark` that stand in a table-like structure (a proven region, or a column that reads
+    like a schedule's): asked as "a tag on the plan, or a row of a table?", and ONE question for each table."""
+    regions = pts.proven_schedule_regions(pg)
+    like = pts.schedule_like_places(pg, [mark], boxes=words).get(mark, [])
+    out = []
+    for p_ in places:
+        tid = pts.table_id_of(mark, p_, regions, like)
+        if tid:
+            out.append((p_[0], p_[1], tid))
+    return out
+
+
 def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional[dict] = None) -> Dict[str, dict]:
     """A new read of one page: per tag, the symbols that read as it and the
     places the text layer prints it with no symbol round them. `fams`: the
@@ -88307,10 +88320,7 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
                           "looks": [(x, y, psq_look(pg.drawings, x, y)) for x, y in places],
                           "covers": [(x, y, c) for x, y in places
                                      for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],
-                          "other": [], "tables": [p_ for p_ in places if pts.in_proven_region((t, p_[0], p_[1], p_[0], p_[1], "ltr"),
-                                                                                              pts.proven_schedule_regions(pg))
-                                                  or any(abs(p_[0] - q[0]) < 6 and abs(p_[1] - q[1]) < 6
-                                                         for q in pts.schedule_like_places(pg, [t], boxes=words).get(t, []))]}
+                          "other": [], "tables": _table_places(pts, pg, t, places, words)}
             return out
         miss = pts.unseated_labels(pg, got["symbols"], tags)
         words, _note = pts.word_frame(pg)
@@ -88337,10 +88347,7 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
                                   pair_pt=getattr(pts, "PAIR_PT", 12.0), regions=regions)
             places = list(unseated) + list(other)
             # a place in a table-like structure (a proven region, or a column that reads like a schedule's) is asked as such
-            like = pts.schedule_like_places(pg, [t], boxes=words).get(t, [])
-            tbl = [p_ for p_ in places if pts.in_proven_region((t, p_[0], p_[1], p_[0], p_[1], "ltr"), regions)
-                   or any(abs(p_[0] - q[0]) < 6 and abs(p_[1] - q[1]) < 6 for q in like)]
-            out[t] = {"tables": tbl, "read": read, "accounted": [{"x": s["x"], "y": s["y"]} for s in accounted], "unseated": unseated,
+            out[t] = {"tables": _table_places(pts, pg, t, places, words), "read": read, "accounted": [{"x": s["x"], "y": s["y"]} for s in accounted], "unseated": unseated,
                       "looks": [(x, y, psq_look(pg.drawings, x, y)) for x, y in places],
                       "covers": [(x, y, c) for x, y in places
                                  for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],
