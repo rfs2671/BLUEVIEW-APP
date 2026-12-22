@@ -14,6 +14,7 @@ Run alone: python -m pytest tests/test_column_proof.py
 """
 from __future__ import annotations
 
+import io
 import itertools
 import math
 import sys
@@ -467,6 +468,35 @@ class IsThisAColumn(unittest.TestCase):
                 self.assertEqual(len(CQ.questions(self.rows, self.S + [tr], {})), n)
         tr = track_of((PAGE, [skip(700, 800), skip(703, 801)], 0.0, 0.0, "S-201"))
         self.assertEqual(len(CQ.questions(self.rows[:2], self.S[:2] + [tr], {})), 2)
+
+    def test_the_picture_is_the_structural_crop_beside_the_architects_with_the_outline_boxed_on_both(self):
+        from PIL import Image
+        from lib import plan_column_questions as CQ
+
+        class Page:
+            width, height = 2400.0, 1700.0
+
+            def __init__(self, shade):
+                self.shade, self.clips = shade, []
+
+            def render(self, clip, dpi):
+                self.clips.append(clip)
+                k = dpi / 72.0
+                return Image.new("RGB", (max(1, int((clip[2] - clip[0]) * k)), max(1, int((clip[3] - clip[1]) * k))),
+                                 (self.shade,) * 3)
+        tr = track_of((PAGE, [skip(700, 800, dx=30.0, dy=-20.0)], 30.0, -20.0, "S-201"))
+        u = CQ.questions(self.rows[:2], self.S[:2] + [tr], {})[0]
+        s_pg, a_pg = Page(250), Page(230)
+        png, w, h = CQ.render_crop(s_pg, a_pg, u)
+        img = Image.open(io.BytesIO(png))
+        self.assertEqual(img.size, (w, h))
+        # the structural crop is round the outline in the S frame, the architect's round the same place in the A frame
+        sc, ac = s_pg.clips[0], a_pg.clips[0]
+        self.assertAlmostEqual((sc[0] + sc[2]) / 2, 730.0, delta=1)
+        self.assertAlmostEqual((ac[0] + ac[2]) / 2, 700.0, delta=1)
+        self.assertAlmostEqual((ac[1] + ac[3]) / 2, 800.0, delta=1)
+        reds = sum(1 for px in img.getdata() if px == CQ.RED)
+        self.assertGreater(reds, 100)                                  # the outline is boxed in red
 
     def test_a_body_at_an_outline_a_person_said_is_a_column_is_that_column(self):
         from lib import plan_column_questions as CQ

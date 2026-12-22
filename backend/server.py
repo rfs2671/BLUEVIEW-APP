@@ -89014,8 +89014,14 @@ _COLUMN_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
 
 
 async def _column_answers(pid: str) -> Dict[str, dict]:
+    """The people's "Is this a column?" answers, keyed by question id. When they cannot be read the takeoff is built with
+    none: every floor with such a question stays refused (never counted on an answer nobody could read)."""
     from lib import plan_column_questions as cq
-    return {str(a.get("question_id")): a for a in await db[cq.COLLECTION].find({"project_id": str(pid)}).to_list(5000)}
+    try:
+        return {str(a.get("question_id")): a for a in await db[cq.COLLECTION].find({"project_id": str(pid)}).to_list(5000)}
+    except Exception:
+        logger.exception("column answers could not be read for %s; takeoff built without them", pid)
+        return {}
 
 
 async def _column_inputs(pid: str) -> dict:
