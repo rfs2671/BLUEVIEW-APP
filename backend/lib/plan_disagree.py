@@ -68,6 +68,8 @@ MARGINAL_SF = 0.25
 EPS = 0.005
 #: at most this many places ride on one finding (the picture list stays short)
 MAX_PLACES = 4
+#: a slab finding names every sheet its floors rest on (one picture each), up to this many
+MAX_SLAB_PLACES = 8
 
 SIZE_PAGE = re.compile(r"\d+\s*[\"”]\s*[xX]\s*\d+\s*[\"”]")
 LIGHT_AIR_PAGE = re.compile(r"LIGHT\s*(?:&|AND)\s*AIR", re.I)
@@ -744,6 +746,14 @@ def _fraction_text(x: float) -> str:
     return str(int(f)) if f.denominator == 1 else f"{float(f):g}"
 
 
+def first_per_sheet(fs: Sequence[dict]) -> List[dict]:
+    """One fact per sheet (the first), in order: one picture per sheet a finding rests on."""
+    out: Dict[str, dict] = {}
+    for f in fs:
+        out.setdefault(str(f.get("sheet")), f)
+    return list(out.values())
+
+
 def _slab_place(f: dict, role: str) -> dict:
     printed = re.sub(r"\s+", " ", str(f.get("needle") or f.get("quote") or "")).strip()[:90]
     return {"sheet": f.get("sheet"), "file_id": str(f.get("file_id")), "file_hash": f.get("file_hash"),
@@ -803,7 +813,9 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                               facts=g["x"]["facts"] + [f for f in x["facts"] if f not in g["x"]["facts"]],
                               others=g["x"]["others"] + [o for o in x["others"] if o not in g["x"]["others"]])
                 g["diff"] = [dict(d0, sheets=list(dict.fromkeys(d0["sheets"] + a0["sheets"])),
-                                  facts=d0["facts"] + [f for f in a0["facts"] if f not in d0["facts"]])
+                                  facts=d0["facts"] + [f for f in a0["facts"] if f not in d0["facts"]],
+                                  fire=min((x_ for x_ in (d0.get("fire"), a0.get("fire")) if x_), default=None,
+                                           key=lambda x_: (str(x_.get("hours")), str(x_.get("ul")))))
                              for d0 in g["diff"] for a0 in diff if abs(a0["slab_in"] - d0["slab_in"]) < 1e-6]
         if len(sv) > 1:
             used_in = None          # which structural figure resolve() applies on this floor, if any
@@ -813,6 +825,11 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                 used_in = next((x["slab_in"] for x in sv if ap and abs(float(ap["picked_inches"]) - x["deck_in"]) < 0.01), None)
             k = ("struct", kind, tuple(x["slab_in"] for x in sv), used_in)
             g = groups.setdefault(k, {"tokens": [], "sv": sv, "kind": kind, "used_in": used_in})
+            if g["tokens"]:
+                # every floor of the group brings its own sheets for each thickness: merge them, never keep only the first floor's
+                g["sv"] = [dict(a, sheets=list(dict.fromkeys(a["sheets"] + b["sheets"])),
+                                facts=a["facts"] + [f for f in b["facts"] if f not in a["facts"]])
+                           for a, b in zip(g["sv"], sv)]
             g["tokens"].append(tok)
     items: List[dict] = []
     for k, g in groups.items():
@@ -830,7 +847,7 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
             else:
                 sentence = (f"Not used: two structural sheets give different slabs on {where}: {vals}. "
                             f"Ask the engineer to correct one of them.")
-            places = [_slab_place(f, "flagged" if i else "other") for i, x in enumerate(sv) for f in x["facts"][:1]][:MAX_PLACES]
+            places = [_slab_place(f, "flagged" if i else "other") for i, x in enumerate(sv) for f in first_per_sheet(x["facts"])][:MAX_SLAB_PLACES]
             subject = f"{g['kind']}:S:" + "/".join(_fraction_text(x["slab_in"]) for x in sv) + ":" + ",".join(tokens)
             items.append(_item(KIND_SLAB, sv[0]["sheets"][0], subject, "", sentence, places))
             continue
@@ -866,8 +883,8 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                 bits = (f"{fr['hours']} hour fire-rated " if fr.get("hours") else "fire-rated ")
                 more.append(f"A fact to check: the architect's {bits}{what}" + (f" (UL design {fr['ul']})" if fr.get("ul") else "")
                             + f' is described with the {_fraction_text(a["slab_in"])}" slab.')
-        places = ([_slab_place(f, "other") for f in x["facts"][:2]]
-                  + [_slab_place(f, "flagged") for a in diff for f in a["facts"][:1]])[:MAX_PLACES]
+        places = ([_slab_place(f, "other") for f in first_per_sheet(x["facts"])]
+                  + [_slab_place(f, "flagged") for a in diff for f in first_per_sheet(a["facts"])])[:MAX_SLAB_PLACES]
         subject = f"{g['kind']}:{S}:" + "/".join(_fraction_text(a["slab_in"]) for a in diff) + ":" + ",".join(tokens)
         items.append(_item(KIND_SLAB, x["sheets"][0], subject, "", " ".join(sent), places, more=" ".join(more)))
     items.sort(key=lambda i: (i["subject"].split(":")[0] != "floor", i["subject"]))

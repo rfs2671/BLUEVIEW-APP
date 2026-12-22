@@ -762,3 +762,36 @@ def test_a_grouped_questions_sheet_buttons_open_the_sheet_they_name_in_either_re
         assert groups and len(groups[0]["floor_keys"]) >= 2
         assert _every_button_opens_its_own_sheet(asks + built["questions"]) >= 2
         assert [s for s in groups[0]["options"][0]["sheets"]] == sorted(groups[0]["options"][0]["sheets"], key=dh._sheet_key)
+
+
+def test_every_disagreement_line_cites_exactly_the_sheets_of_every_floor_it_names_in_either_order():
+    """Codex 19: a line that names floors 3 and 4 cites the union of what each floor's plans print: nothing missing,
+    nothing cited that covers none of the floors."""
+    import re as _re
+    from lib import plan_disagree as D
+    lv = dict(LEVELS, intervals=LEVELS["intervals"] + [IV("3RD FLOOR", "4TH FLOOR", 124, "FLOOR_3", "FLOOR_4"),
+                                                       IV("4TH FLOOR", "5TH FLOOR", 124, "FLOOR_4", "FLOOR_5")])
+    n = lambda inch, sheet, floor, pg: rec(f'SLAB THICKNESS AT FLOOR, U.O.N.: {inch}"', sheet, f"{floor} FLOOR FRAMING PLAN", page=pg)
+    structural = [n(8, "S-202.00", "3RD", "a"), n(9, "S-203.00", "3RD", "b"), n(8, "S-204.00", "4TH", "c"), n(9, "S-205.00", "4TH", "d"),
+                  n(8, "S-206.00", "5TH", "e"), n(8, "S-207.00", "5TH", "f")]
+    arch = [rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB', "A-401.00", rt="schedule", tier="schedule_cell", page="g")]
+    checked = 0
+    for rows in (structural + arch, (structural + arch)[::-1]):
+        facts = dh.slab_facts(rows)
+        built = dh.build_questions("p", lv, facts, dh.full_height_types(LEGEND))
+        for it in D.slab_findings(lv, facts, built["questions"], {}):
+            toks = it["subject"].rsplit(":", 1)[1].split(",")
+            ivs = [iv for iv in lv["intervals"] if str(iv.get("to_token")) in toks]
+            want = set()
+            for iv in ivs:
+                sv, av = dh.structural_view(iv, facts), dh.architect_view(iv, facts)
+                if it["subject"].split(":")[1] == "S":
+                    want |= {sh for x in sv for sh in x["sheets"]}
+                else:
+                    S = float(it["subject"].split(":")[1])
+                    want |= {sh for x in sv if abs(x["slab_in"] - S) < 1e-6 for sh in x["sheets"]} | {sh for a in av for sh in a["sheets"]}
+            cited = set(_re.findall(r"[A-Z]-\d{3}\.\d\d", it["sentence"]))
+            assert cited == want, (it["sentence"][:150], sorted(cited), sorted(want))
+            assert {pl["sheet"] for pl in it["places"]} <= want and len(it["places"]) >= 2, (it["sentence"][:80], [pl["sheet"] for pl in it["places"]])
+            checked += 1
+    assert checked >= 4
