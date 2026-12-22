@@ -274,3 +274,63 @@ def test_a_ruled_table_headed_ROOM_number_is_a_proven_region_so_its_room_numbers
     fams = {"WINDOW SCHEDULE": {"tags": ["A2"], "shapes": {"A2": "hexagon"}, "form": "panels_text"}}
     counted, refused = run(mkpage(ws, dr), "A2", fams)
     assert counted == 2 and not refused, (head, counted, refused)
+
+
+# ── 588 audit: families that SHARE a label (wall type W2 is a diamond, window W2 is a hexagon) ────────────────────────────
+
+def diamond(cx, cy, w=22, h=22):
+    p = [(cx, cy - h / 2), (cx + w / 2, cy), (cx, cy + h / 2), (cx - w / 2, cy)]
+    items = [("l", p[i], p[(i + 1) % 4]) for i in range(4)]
+    return {"rect": (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), "items": items, "colour": (0, 0, 0), "width": 0.5}
+
+
+def _shared_label_page(diamonds=3, windows=2, draw_diamonds=True):
+    words, draws = [], []
+    for i in range(windows):
+        w_, d_ = tag(200 + 220 * i, 150, "W2", around=False)
+        words += w_
+        draws += d_
+    for i in range(diamonds):
+        cx, cy = 200 + 150 * i, 400
+        words.append(word("W2", cx - 6, cy - 3, cx + 6, cy + 3))
+        if draw_diamonds:
+            draws.append(diamond(cx, cy))
+    return mkpage(words, draws)
+
+
+WIN = {"WINDOW SCHEDULE": {"tags": ["W2"], "shapes": {"W2": "hexagon"}, "form": "panels_text"}}
+
+
+def test_a_wall_type_diamond_that_shares_the_window_label_is_accounted_for_not_refused():
+    counted, refused = run(_shared_label_page(), "W2", WIN)
+    assert counted == 2 and not refused, (counted, refused)           # the windows are counted, the wall-type diamonds are not, no refusal
+
+
+def test_a_shared_label_whose_diamond_is_not_read_stays_in_the_census_and_refuses():
+    counted, refused = run(_shared_label_page(draw_diamonds=False), "W2", WIN)
+    assert refused == {"W2"}, (counted, refused)                      # an unread symbol never excuses a word
+
+
+def test_when_the_set_does_not_establish_the_windows_shape_the_diamond_stays_in_the_census():
+    fams = {"WINDOW SCHEDULE": {"tags": ["W2"], "shapes": {}, "form": "panels_text"}}
+    counted, refused = run(_shared_label_page(), "W2", fams)
+    assert "W2" in refused or counted == 5, (counted, refused)        # never a silent short count
+
+
+def test_a_diamond_of_a_different_label_family_never_hides_a_missing_window_tag():
+    # three diamonds are read, but one window word has no symbol at all: refused
+    page = _shared_label_page(windows=2)
+    page.directed_word_boxes = list(page.directed_word_boxes) + [word("W2", 900, 150, 912, 156)]
+    counted, refused = run(page, "W2", WIN)
+    assert refused == {"W2"}, (counted, refused)
+
+
+def test_a_different_shape_symbol_on_a_word_outside_the_census_cannot_pay_for_a_missing_window_word():
+    """The diamond's word stands in a PROVEN schedule table (so it is no census place); the diamond must not be counted as
+    accounting for another W2 word that has no symbol (cancellation)."""
+    page = _shared_label_page(diamonds=0, windows=1)
+    ws, dr, _ = schedule(rows=3, mark="W2", title="WALL SCHEDULE", x=900, y=500)
+    page.directed_word_boxes = list(page.directed_word_boxes) + ws + [word("W2", 300, 300, 312, 306)]   # a window word, no symbol
+    page.drawings = list(page.drawings) + dr + [diamond(902 + 6, 520 + 3)]                              # a diamond round a table row
+    counted, refused = run(page, "W2", WIN)
+    assert refused == {"W2"}, (counted, refused)
