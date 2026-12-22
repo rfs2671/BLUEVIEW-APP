@@ -98,10 +98,12 @@ def test_a_place_the_plan_notes_otherwise_is_said_and_the_general_figure_is_not_
     st = _qs(rows)["2nd floor"]["settled"]
     assert st["slab_in"] == 8.0 and [o["inches"] for o in st["others"]] == [10.0]
     assert "also prints 10\" for part of the slab, so 8\" is not claimed for that part" in st["provenance"]
-    # a second note WITHOUT "U.O.N." that differs is a place, not a second candidate
-    rows = SLABS + [rec('BALCONY SLAB THICKNESS: 6"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")]
-    st = _qs(rows)["2nd floor"]["settled"]
-    assert st["slab_in"] == 8.0 and [o["inches"] for o in st["others"]] == [6.0]
+    # a note that does not START at "SLAB THICKNESS" ("BALCONY SLAB THICKNESS: 6"") is not the plan's general figure: it is asked
+    # and listed, never read as a thickness (the closed template is anchored)
+    balcony = rec('BALCONY SLAB THICKNESS: 6"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202")
+    facts, lost = dh.slab_facts_ex([balcony])
+    assert facts == [] and [u["why"] for u in lost] == ["note"]
+    assert _qs(SLABS + [balcony])["2nd floor"]["settled"]["slab_in"] == 8.0
 
 
 def test_two_structural_sheets_that_differ_settle_nothing():

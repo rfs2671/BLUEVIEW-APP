@@ -44,23 +44,87 @@ def _facts(title, text, **kw):
 def test_f_any_other_clause_is_asked_with_the_note_shown_never_settled(text):
     facts, un = _facts("3RD FLOOR FRAMING PLAN", K + text)
     assert facts == [], text
-    assert [u["why"] for u in un] == ["deck"], text
+    assert [u["why"] for u in un] in (["deck"], ["note"]), text
 
 
 @pytest.mark.parametrize("text,total", [
-    ('8"', 8), ('8" 1 S-202.00', 8), ('8" S-1', 8), ('8" N.W. CONC.', 8), ('8" LWC', 8), ('6 1/4" LW CONC', 6.25), ('8" NWC', 8),
+    ('8"', 8), ('8" 1 S-202.00', 8), ('8" N.W. CONC.', 8), ('8" LWC', 8), ('6 1/4" LW CONC', 6.25), ('8" NWC', 8),
     ('6 1/4" TOTAL (3 1/4" ON 3" DECK)', 6.25), ('6 1/4" (3 1/4" LW CONC. ON 3" COMPOSITE DECK)', 6.25), ('5" TOTAL ON 1 1/2" COMPOSITE METAL DECK', 5)])
 def test_f_the_template_forms_settle_exactly_their_figure(text, total):
     facts, un = _facts("3RD FLOOR FRAMING PLAN", K + text)
     assert [float(f["inches"]) for f in facts] == [total] and not un, text
 
 
-@pytest.mark.parametrize("key", ["SLAB THICKNESS AT FLOOR, U.O.N.: ", "SLAB THICKNESS AT ROOF, TYP.: ", "SLAB THICKNESS: ", "SLAB THICKNESS AT FLOOR, TYP.: "])
+@pytest.mark.parametrize("key", ["SLAB THICKNESS AT FLOOR, U.O.N.: ", "SLAB THICKNESS: ", "SLAB THICKNESS AT FLOOR, TYP.: ", "5. SLAB THICKNESS AT FLOOR, U.O.N.: ",
+                                 "NOTE 3: SLAB THICKNESS: "])
 def test_g_the_key_forms(key):
     facts, un = _facts("3RD FLOOR FRAMING PLAN", key + '8"')
     assert [float(f["inches"]) for f in facts] == [8] and not un, key
     facts, un = _facts("3RD FLOOR FRAMING PLAN", key + '8" MTL. DK.')
     assert facts == [] and [u["why"] for u in un] == ["deck"], key
+
+
+# ── P1-1: a keyed note applies only to the level it names, and only if the sheet covers it ─────────────────────
+
+def test_p1_1_an_at_roof_note_on_a_third_floor_plan_settles_nothing_and_says_why():
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", "SLAB THICKNESS AT ROOF, U.O.N.: 10\"")
+    assert facts == [] and [u["why"] for u in un] == ["note"] and "no such level" in un[0]["reason"]
+
+
+def test_p1_1_an_at_roof_note_on_a_plan_that_covers_the_roof_applies_to_the_roof_only():
+    facts, un = _facts("3RD FLOOR & ROOF FRAMING PLAN", "SLAB THICKNESS AT ROOF, U.O.N.: 10\"")
+    assert [(float(f["inches"]), f["slab_tokens"]) for f in facts] == [(10.0, ["ROOF"])] and not un
+
+
+def test_p1_1_a_record_with_both_keys_gives_two_facts_each_with_its_own_scope():
+    facts, un = _facts("3RD FLOOR & ROOF FRAMING PLAN", "SLAB THICKNESS AT FLOOR: 8\" SLAB THICKNESS AT ROOF: 10\"")
+    assert sorted((float(f["inches"]), tuple(f["slab_tokens"])) for f in facts) == [(8.0, ("FLOOR_3",)), (10.0, ("ROOF",))] and not un
+
+
+def test_p1_1_a_floor_key_on_a_roof_plan_is_the_plans_own_note():
+    facts, un = _facts("ROOF FRAMING PLAN", "SLAB THICKNESS AT FLOOR, U.O.N.: 10\"")
+    assert [(float(f["inches"]), f["slab_tokens"]) for f in facts] == [(10.0, ["ROOF"])] and not un
+
+
+# ── P1-2: the template is anchored; every note in the record is read ───────────────────────────────────────────
+
+@pytest.mark.parametrize("text", ['TOPPING SLAB THICKNESS: 3"', 'BALCONY SLAB THICKNESS: 6"', 'MIN. SLAB THICKNESS: 6"', 'CONCRETE TOPPING SLAB THICKNESS: 3"',
+                                  'AT PODIUM, SLAB THICKNESS: 12"'])
+def test_p1_2_anything_before_the_note_but_a_note_number_is_asked(text):
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", text)
+    assert facts == [] and [u["why"] for u in un] in (["deck"], ["note"]), text
+
+
+def test_p1_2_every_note_in_a_record_is_read_and_conflicting_figures_are_asked():
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", 'SLAB THICKNESS: 8" SLAB THICKNESS: 8"')
+    assert [float(f["inches"]) for f in facts] == [8] and not un
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", 'SLAB THICKNESS: 8" SLAB THICKNESS: 10"')
+    assert facts == [] and [u["why"] for u in un] == ["note"]
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", 'SLAB THICKNESS: 8" SLAB THICKNESS: 3" TOPPING')
+    assert facts == [] and un
+
+
+# ── P1-3: only the exact detail-callout forms are allowed after the figure ───────────────────────────────────────
+
+@pytest.mark.parametrize("tail", [' DK-1', ' MD-3', ' PT-1', ' 1 DK-1', ' A-301'])
+def test_p1_3_a_deck_or_pt_mark_is_not_a_callout(tail):
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", K + '8"' + tail)
+    assert facts == [] and un, tail
+
+
+def test_p2_5_a_pipe_inside_a_clause_is_asked():
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", K + '8" | SEE DECK SCHEDULE')
+    assert facts == [] and un
+
+
+# ── P2-6: a figure over the cap is listed with its reason, never as 'no slab read' ───────────────────────────────────
+
+def test_p2_6_a_keyed_figure_over_the_cap_is_lost_with_its_reason_and_the_sheet_is_not_unread():
+    r = note("S-103", "3RD FLOOR FRAMING PLAN", K + "10'-6\"", "p3")
+    facts, un = dh.slab_facts_ex([r])
+    assert facts == [] and [u["why"] for u in un] == ["note"] and "over 72 in" in un[0]["reason"]
+    named = dh.unread_structural([{"sheet_number": "S-103", "sheet_title": r["sheet_title"], "page_id": "p3", "discipline": "ST"}], facts, [r], un)
+    assert [u["why"] for u in named] == ["note"]
 
 
 def test_g_a_roof_deck_note_is_asked():
@@ -168,3 +232,21 @@ def test_i_rows_that_yield_no_marks_at_all_are_not_proof():
 
 def test_i_a_picture_page_is_never_proof():
     assert _proof([(q, o, "text_layer") for q, o, _ in _SPEC], ts="ocr") is False
+
+
+def test_p1_4_a_picture_read_row_whose_ordinal_collides_with_a_text_row_is_seen():
+    pid, sec = str(ObjectId()), str(ObjectId())
+    spec = [("SECOND FLOOR", 1, "text_layer"), ("(+10' - 0\")", 2, "text_layer"), ("THIRD FLOOR", 3, "text_layer"), ("(+20' - 0\")", 4, "text_layer"),
+            ("+110.000", 10, "text_layer"), ("+120.000", 11, "text_layer"), ("+132.000", 12, "text_layer"),
+            ("FOURTH FLOOR", 10, "vision_read"), ("(+32' - 0\")", 11, "vision_read")]
+    db = AsyncFakeDB()
+    for q, o, tier in spec:
+        db["plan_records"].docs.append({"_id": ObjectId(), "project_id": pid, "page_id": sec, "quote": q, "ordinal": o, "tier": tier, "source": tier,
+                                        "record_type": "text", "sheet_number": "A-301", "sheet_title": "BUILDING SECTION"})
+    with patch.object(server, "db", db):
+        assert asyncio.new_event_loop().run_until_complete(server._deck_levels_are_proof(pid, sec, {sec: "vector"})) is False
+
+
+def test_a_legend_label_with_no_figure_after_it_is_not_a_note():
+    facts, un = _facts("3RD FLOOR FRAMING PLAN", "REBAR | SLAB THICKNESS AT FLOOR, U.O.N.: SLAB CONCRETE STRENGTH, U.O.N.: GRADE 60")
+    assert facts == [] and un == []

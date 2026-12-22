@@ -218,7 +218,7 @@ PID = ObjectId()
 #: other pattern already fetched (a fire rating beside the thickness, the layers of a full-height assembly ...). A NEW pattern
 #: is in neither list, so this test fails until someone decides which it is - it can never be silently unfetched.
 NOT_A_TRIGGER = {"_FIRE", "_UL", "_LAYERS", "_EACH_SIDE", "_WALLISH_SHEET", "_PART_TAIL", "_TOTAL_RX", "_PAREN_RX", "_OTHER_SCOPE",
-                 "_CLAUSE_END", "_NOT_A_DECK", "_NOTE_KEY", "_NOTE_FILLER", "_NOTE_TOTAL", "_NOTE_CALLOUT"}
+                 "_CLAUSE_END", "_NOT_A_DECK", "_NOTE_KEY", "_NOTE_FILLER", "_NOTE_TOTAL", "_NOTE_CALLOUT", "_NOTE_HEAD", "_NOTE_PREFIX"}
 #: read by POSITION beside a trigger, fetched with it (legend_context_regex) for the pages a trigger was found on
 CONTEXT = {"_TAG", "_HEADER"}
 TRIGGERS = {"_NOTE", "_LOCAL", "_FLOOR_TYPE", "_DESC", "_SLAB_IN", "_SLAB_TOTAL", "_DETAIL_SLAB", "_SL_TAG", "FULL_HEIGHT", "_ELEV"}

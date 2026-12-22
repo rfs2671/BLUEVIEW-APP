@@ -88737,11 +88737,12 @@ async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) ->
         lone = [r for r in rows if plan_floor_to_floor.is_bare_height(r.get("quote") or "") and r.get("ordinal") is not None][:400]
         # the name piece before a bare height is fetched WHATEVER its source: a picture-read height beside a text-layer name must
         # bring the name in, or the proof rows alone would lack the mark and the comparison below could not see the picture read
-        have = {(str(r.get("page_id")), r.get("ordinal")) for r in rows}
-        want = [{"page_id": r.get("page_id"), "ordinal": r["ordinal"] - 1}
-                for r in lone if (str(r.get("page_id")), r["ordinal"] - 1) not in have]
+        ident = lambda r: (str(r.get("page_id")), r.get("ordinal"), r.get("source"), r.get("quote"))  # noqa: E731
+        have = {ident(r) for r in rows}
+        want = [{"page_id": r.get("page_id"), "ordinal": r["ordinal"] - 1} for r in lone]
         if want:
-            rows += await db[PLAN_RECORDS].find({"project_id": pid, "$or": want}, {"_id": 0, "embedding": 0}).to_list(len(want) * 3 + 1)
+            rows += [r for r in await db[PLAN_RECORDS].find({"project_id": pid, "$or": want}, {"_id": 0, "embedding": 0}).to_list(len(want) * 6 + 1)
+                     if ident(r) not in have]
     except Exception:
         logger.exception("deck height: level proof read failed for %s", pid)
         return False

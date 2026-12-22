@@ -170,7 +170,7 @@ _VG = "[" + "".join(_VULGAR) + "]"
 _FT = r"(?:(?<![\d/.¼½¾⅓⅔⅛⅜⅝⅞])\d+\s*['’]\s*-?\s*)?"
 NUMBER = (_FT + r"(?<![\d/.¼½¾⅓⅔⅛⅜⅝⅞])(?:\d+(?:\.\d+)?(?:\s*-?\s*(?:\d+/\d+|" + _VG + r"))?|\d+/\d+|" + _VG + r")")
 _NUM = "(" + NUMBER + ")"
-_NOTE = re.compile(r"SLAB\s+THICKNE[A-Z]*\.?\s*(?:AT\s+(?:FLOOR|ROOF))?\s*,?\s*(?:(?P<uon>U\.?O\.?N\.?)|TYP\.?)?\s*[:=]?\s*(?P<n>" + NUMBER + r")\s*[\"”]", re.I)
+_NOTE = re.compile(r"SLAB\s+THICKNE[A-Z]*\.?\s*(?:AT\s+(?P<at>FLOOR|ROOF))?\s*,?\s*(?:(?P<uon>U\.?O\.?N\.?)|TYP\.?)?\s*[:=]?\s*(?P<n>" + NUMBER + r")\s*[\"”]", re.I)
 #: a thickness printed for part of a structural plan: '10" THK. SLAB', '10" THICK CONCRETE SLAB'
 _LOCAL = re.compile(_NUM + r"\s*[\"”]\s*(?:THK\.?|THICK\b)", re.I)
 _FIRE = re.compile(r"FIRE\s+RATING:\s*(\d+)\s*(?:HR|HOUR)", re.I)
@@ -246,7 +246,7 @@ def _kind_of_sheet(title: str) -> str:
         return "roof"
     if toks or p["status"] == "typical":
         return "floor"
-    t = (title or "").upper()
+    t = str(title or "").upper()
     return "floor" if "FRAMING" in t else ""
 
 
@@ -296,19 +296,20 @@ _NOT_A_DECK = re.compile(r"\bNO\s+(?:METAL\s+)?DECK\b|\bROOF\s+DECK\b|\bDECK\s+(
 _NOTE_KEY = re.compile(r"SLAB\s+THICKNE", re.I)
 _NOTE_FILLER = re.compile(r"\b(?:N\.?\s?W\.?\s?C?|L\.?\s?W\.?\s?C?|CONC(?:RETE)?|NORMAL|LIGHT|WEIGHT|WT)\b\.?", re.I)
 #: the drawing's own callout printed after a note ("... 8" 1 S-202.00": a detail number and its sheet): a sheet number is not a clause
-_NOTE_CALLOUT = re.compile(r"(?<![A-Z0-9])(?:\d{1,2}\s+)?[A-Z]{1,2}-\d{1,3}(?:\.\d{1,2})?(?![A-Z0-9])")
+_NOTE_CALLOUT = re.compile(r"(?<![A-Z0-9/])(?:\d{1,2}\s*/\s*S|\d{1,2}\s+S)-\d{1,3}(?:\.\d{1,2})?(?![A-Z0-9])")
+#: what may stand BEFORE the first "SLAB THICKNESS" of a record: nothing, or a note number ("5.", "NOTE 3:", "GENERAL NOTES: 5.")
+_NOTE_HEAD = re.compile(r"SLAB\s+THICKNE", re.I)
+_NOTE_PREFIX = re.compile(r"\s*(?:(?:GENERAL\s+)?NOTES?\s*\d{0,2}\s*[:.)-]?\s*)?(?:\d{1,2}\s*[.:)]\s*)?\s*", re.I)
 _NOTE_TOTAL = re.compile(r"\s*(?P<tot>TOTAL\s*)?\(?\s*(?:(?P<top>" + NUMBER + r")\s*[\"\u201d]\s*(?:[A-Z.]+\s+){0,3}?)?ON\s+(?P<deck>" + NUMBER
                          + r")\s*[\"\u201d]\s*(?:[A-Z.]+\s+){0,3}?DECK\s*\)?\s*\.?\s*$", re.I)
 
 
 def _note_reading(text: str, end: int, inches: Fraction):
-    """None (the figure is the slab: the clause after it is empty or only concrete-type words), ("sum", {...}) for the explicit
-    total form, else ("ask", None)."""
+    """None (the figure is the slab: the clause after it is empty, concrete-type words or the drawing's own detail callout),
+    ("sum", {...}) for an explicit total, else ("ask", None). `text` is ONE clause: a '|' inside it, or anything else, is asked."""
     tail = str(text)[end:]
-    nxt = _NOTE_KEY.search(tail)
-    if nxt:
-        tail = tail[:nxt.start()]
-    tail = tail.split("|")[0]
+    if "|" in tail:
+        return ("ask", None)
     m = _NOTE_TOTAL.match(tail)
     if m and (m.group("top") or m.group("tot")):
         deck = _inch(m.group("deck"))
@@ -323,6 +324,31 @@ def _note_reading(text: str, end: int, inches: Fraction):
         return ("ask", None)
     rest = _NOTE_FILLER.sub(" ", _NOTE_CALLOUT.sub(" ", tail))
     return None if not re.sub(r"[\s.,:()\-]+", "", rest) else ("ask", None)
+
+
+def read_notes(q: str) -> List[Dict[str, Any]]:
+    """EVERY 'SLAB THICKNESS' note a record prints, one reading each: {"at": None|"FLOOR"|"ROOF", "uon", "inches", "match", "comp"} with
+    comp None (the figure is the slab), ("sum", ...), or ("ask", why) where why is "deck" (a deck/topping is named) or "note"
+    (anything else, or text before the first note that is not a note number). A record whose clauses print different figures for the
+    same level is asked as a whole."""
+    q = str(q or "")
+    heads = [m.start() for m in _NOTE_HEAD.finditer(q)]
+    out: List[Dict[str, Any]] = []
+    for k, a in enumerate(heads):
+        clause = q[a:(heads[k + 1] if k + 1 < len(heads) else len(q))]
+        m = _NOTE.match(clause)
+        ask = "deck" if re.search(r"\bDECK|\bDK\b|TOPPING|COMPOSITE", clause, re.I) else "note"
+        if not m:
+            continue                                   # a label with no figure after it (a legend column): not a note
+        if not out and not _NOTE_PREFIX.fullmatch(q[:a]):
+            out.append({"at": None, "uon": False, "inches": None, "match": None, "comp": ("ask", ask)})
+            continue
+        inches = _inch(m.group("n"))
+        comp = _note_reading(clause, m.end(), inches)
+        if comp and comp[0] == "ask":
+            comp = ("ask", ask)
+        out.append({"at": (m.group("at") or "").upper() or None, "uon": bool(m.group("uon")), "inches": inches, "match": m, "comp": comp})
+    return out
 
 
 def _deck_reading(text: str, end: int, inches: Fraction):
@@ -432,11 +458,11 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
             return [], "title", False
         return [], None, False                             # a level we do not model (LOW ROOF, PENTHOUSE ...): correctly no floor
 
-    def lost(r, why, inches=None):
+    def lost(r, why, inches=None, reason=None):
         key = (r.get("sheet_number"), r.get("page_id"), why)
         if not any((u["sheet"], u["page_id"], u["why"]) == key for u in unscoped):
             unscoped.append({"sheet": r.get("sheet_number"), "title": r.get("sheet_title"), "why": why,
-                             "structural": is_structural_sheet(r), "quote": _q(r)[:400], "inches": None if inches is None else float(inches),
+                             "structural": is_structural_sheet(r), "quote": _q(r)[:400], "inches": None if inches is None else float(inches), "reason": reason,
                              "page_id": r.get("page_id"), "page_number": r.get("page_number"), "file_id": r.get("file_id"),
                              "file_hash": r.get("file_hash"), "region": zones.get(r.get("page_id"))})
 
@@ -464,27 +490,57 @@ def slab_facts_ex(records: Iterable[Dict[str, Any]], storeys: Optional[Sequence[
     ambiguous_tags: set = set()
     for r in rows:
         q = _q(r)
-        m = _NOTE.search(q)
-        if m:
+        notes = read_notes(q) if _NOTE_HEAD.search(q) else []
+        if notes:
             toks, why, proposed = scope(r)
-            inches = _inch(m.group("n"))
-            comp = _note_reading(q, m.end(), inches)
             if why or not toks:
                 if why:
-                    lost(r, why, inches)
+                    lost(r, why, next((x["inches"] for x in notes if x["inches"] is not None), None))
                 continue
-            if comp and comp[0] == "ask":
-                lost(r, "deck", inches)                              # a deck is named and the total is not: show the note
+            bad = next((x for x in notes if x["comp"] and x["comp"][0] == "ask"), None)
+            if bad is not None:
+                lost(r, bad["comp"][1], bad["inches"], reason="the note says more than one plain slab thickness")
                 continue
-            composite = None
-            if comp and comp[0] == "sum":
-                composite = dict(comp[1], text=f"{_trim(Fraction(comp[1]['topping']).limit_denominator(16))}\" topping on a "
-                                               f"{_trim(Fraction(comp[1]['deck']).limit_denominator(16))}\" deck")
-            # a plan's note applies to the levels its title names (a structural plan's is THE engineer's; an architectural
-            # plan's own note is the architect's figure, like its assembly: never a structural one)
-            add(inches, _kind_of_sheet(r.get("sheet_title")), "slab", r, needle=m.group(0), tokens=toks,
-                uon=bool(m.group("uon")), region=zones.get(r.get("page_id")) if is_structural_sheet(r) else None,
-                structural=is_structural_sheet(r) and not proposed, composite=composite, proposed=proposed, keyed=True)
+            over = next((x for x in notes if x["inches"] > MAX_UNKEYED_INCHES), None)
+            if over is not None:
+                lost(r, "note", over["inches"], reason=f"figure over {int(MAX_UNKEYED_INCHES)} in is not read as a slab")
+                continue
+            keys = {x["at"] for x in notes}
+            both = {"FLOOR", "ROOF"} <= keys
+            figures: Dict[tuple, Any] = {}
+            conflict = None
+            for x in notes:
+                level_toks = ([t for t in toks if t == "ROOF"] if x["at"] == "ROOF"
+                              else [t for t in toks if t not in ("ROOF", "BULKHEAD")] if (x["at"] == "FLOOR" and both)
+                              else list(toks))
+                if not level_toks:
+                    lost(r, "note", x["inches"], reason=f"the note is for {x['at'].lower() if x['at'] else 'a level'} and this sheet covers no such level")
+                    figures = {}
+                    conflict = True
+                    break
+                for t in level_toks:
+                    if figures.setdefault(t, x) is not x and figures[t]["inches"] != x["inches"]:
+                        lost(r, "note", x["inches"], reason="the record prints different thicknesses for the same level")
+                        figures, conflict = {}, True
+                        break
+                if conflict:
+                    break
+            if conflict:
+                continue
+            groups: Dict[int, tuple] = {}
+            for t, x in figures.items():
+                groups.setdefault(id(x), (x, []))[1].append(t)
+            for x, ltoks in groups.values():
+                comp = x["comp"]
+                composite = None
+                if comp and comp[0] == "sum":
+                    composite = dict(comp[1], text=f"{_trim(Fraction(comp[1]['topping']).limit_denominator(16))}\" topping on a "
+                                                   f"{_trim(Fraction(comp[1]['deck']).limit_denominator(16))}\" deck")
+                # a plan's note applies to the levels its title names (a structural plan's is THE engineer's; an architectural
+                # plan's own note is the architect's figure, like its assembly: never a structural one)
+                add(x["inches"], _kind_of_sheet(r.get("sheet_title")), "slab", r, needle=x["match"].group(0), tokens=sorted(ltoks),
+                    uon=x["uon"], region=zones.get(r.get("page_id")) if is_structural_sheet(r) else None,
+                    structural=is_structural_sheet(r) and not proposed, composite=composite, proposed=proposed, keyed=True)
             continue
         ft = _FLOOR_TYPE.search(q)
         ds = _DESC.search(q)
@@ -654,8 +710,8 @@ def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str,
                     "file_id": p.get("file_id"), "file_hash": p.get("file_hash"), "page_number": p.get("page_number"),
                     "region": zones.get(str(pid)) or zones.get(pid), "structural": True})
     for u in unscoped:
-        toks = slab_tokens_of_title(u.get("title")) if u.get("why") == "deck" else []
-        if u.get("why") == "deck" and TF.parse(u.get("title"))["status"] == "typical":
+        toks = slab_tokens_of_title(u.get("title")) if u.get("why") in ("deck", "note") else []
+        if u.get("why") in ("deck", "note") and TF.parse(u.get("title"))["status"] == "typical":
             toks = ["*"]
         out.append({"sheet": str(u.get("sheet") or ""), "title": u.get("title"), "tokens": toks or ["*"], "why": u["why"],
                     "page_id": str(u.get("page_id")), "file_id": u.get("file_id"), "file_hash": u.get("file_hash"),
@@ -1355,7 +1411,7 @@ def _unread_words(unread: Sequence[Dict[str, Any]]) -> str:
         kind = "structural plan" if all(u.get("structural", True) for u in us) else "sheet"
         return sheets, (f"The {kind}{'s' if len(us) > 1 else ''} {sheets}"), len(us) > 1
     out = []
-    for why in ("unread", "title", "deck"):
+    for why in ("unread", "title", "deck", "note"):
         us = [u for u in unread if u.get("why", "unread") == why]
         if not us:
             continue
@@ -1366,6 +1422,9 @@ def _unread_words(unread: Sequence[Dict[str, Any]]) -> str:
         elif why == "title":
             out.append(f"{subj} print{'' if pl else 's'} a slab note, but {'their titles do' if pl else 'its title does'} not say which "
                        f"floors {'they' if pl else 'it'} cover{'' if pl else 's'}; here {'they are' if pl else 'it is'}.")
+        elif why == "note":
+            out.append(f"{subj} print{'' if pl else 's'} a slab note that says more than one plain slab thickness (or names another level), "
+                       f"so no thickness is taken from {'them' if pl else 'it'}; here {'they are' if pl else 'it is'}.")
         else:
             out.append(f"{subj} print{'' if pl else 's'} a slab on metal deck but not the deck depth, so the slab thickness cannot be "
                        f"worked out; here {'they are' if pl else 'it is'}.")
