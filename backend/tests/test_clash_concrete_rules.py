@@ -634,3 +634,60 @@ class CodexFindings(unittest.TestCase):
         self.assertEqual(len({l["id"] for l in lines}), 2)
         one = X.merge_inconsistencies([summ("filed", 10)], C.floors_words)
         self.assertEqual(one[0]["id"], "riser-sleeve-summary")
+
+
+class CodexSecondRound(unittest.TestCase):
+    """Track identity survives the member grouping; the crop overlay is drawn in the coordinates of the box that was really rendered."""
+
+    def _diff(self, track, floor):
+        return {"track": track, "element": "column", "a_sheet": {"page_id": f"p-{track}-{floor}"}, "message": "a column drawn on the structural sheet only 80% covered",
+                "centre": [100.0, 100.0], "detail": f"d {track} {floor}", "floor": floor}
+
+    def test_the_same_missing_column_on_two_tracks_stays_two_rows(self):
+        from lib import plan_clash_concrete as X
+        rows = X._summarise_structure_differences([self._diff("filed", "FLOOR_2"), self._diff("post_co", "FLOOR_2"), self._diff("filed", "FLOOR_3")])
+        self.assertEqual(sorted((r["track"], tuple(r["floors"])) for r in rows), [("filed", ("FLOOR_2", "FLOOR_3")), ("post_co", ("FLOOR_2",))])
+
+    def test_the_same_member_on_two_floors_of_one_track_is_still_one_row(self):
+        from lib import plan_clash_concrete as X
+        rows = X._summarise_structure_differences([self._diff("filed", "FLOOR_2"), self._diff("filed", "FLOOR_3")])
+        self.assertEqual(len(rows), 1)
+
+    class _Page:
+        """A page that renders like lib.plan_page.PlanPage: the cut is clamped to the page, so a box with a negative origin starts at 0."""
+        width, height = 600.0, 400.0
+
+        def render(self, clip, dpi):
+            from PIL import Image, ImageDraw
+            x0, y0, x1, y1 = clip
+            s = dpi / 72.0
+            cx0, cy0, cx1, cy1 = max(x0, 0.0), max(y0, 0.0), min(x1, self.width), min(y1, self.height)
+            img = Image.new("RGB", (max(1, round((cx1 - cx0) * s)), max(1, round((cy1 - cy0) * s))), (255, 255, 255))
+            d = ImageDraw.Draw(img)
+            # the real geometry: a column at page points (10..30, 5..25)
+            d.rectangle([(10 - cx0) * s, (5 - cy0) * s, (30 - cx0) * s, (25 - cy0) * s], fill=(0, 0, 0))
+            return img
+
+    def test_the_overlay_lands_on_the_geometry_when_the_box_starts_off_the_page(self):
+        from lib import plan_clash_concrete as X
+        dpi = 72
+        poly = [[10.0, 5.0], [30.0, 5.0], [30.0, 25.0], [10.0, 25.0]]
+        crop = {"box": [-60.0, -50.0, 320.0, 230.0], "member": poly, "tint": [], "marks": [], "runs": []}
+        page = self._Page()
+        render_crop = getattr(X, "render_crop", None) or (lambda pg, c, d: X.draw_crop(pg.render(tuple(c["box"]), d), c, d))
+        img = render_crop(page, crop, dpi)
+        # the box clamped to the page starts at (0, 0): the column is at pixels 10..30 x 5..25; its red outline must hug that block
+        px = img.load()
+        red = [(x, y) for x in range(img.width) for y in range(img.height) if px[x, y][0] > 180 and px[x, y][1] < 80 and px[x, y][2] < 80]
+        self.assertTrue(red)
+        xs, ys = [p[0] for p in red], [p[1] for p in red]
+        self.assertLessEqual(abs(min(xs) - 10), 3)
+        self.assertLessEqual(abs(max(xs) - 30), 3)
+        self.assertLessEqual(abs(min(ys) - 5), 3)
+        self.assertLessEqual(abs(max(ys) - 25), 3)
+
+    def test_the_route_draws_through_the_same_clamped_box(self):
+        src = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
+        i = src.index("async def get_plan_clash_crop")
+        body = src[i:i + 4000]
+        self.assertIn("_X.render_crop(", body)

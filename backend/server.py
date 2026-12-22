@@ -89431,15 +89431,18 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
     def _render():
         pg = _open_page(path, int(page["page_number"]))
         try:
-            img = pg.render(tuple(crop["box"]), dpi)
+            out = _X.render_crop(pg, crop, dpi)       # the box clamped to the page, the overlay drawn in that same box
         finally:
             pg.close()
-        out = _X.draw_crop(img, crop, dpi)
+        if out is None:
+            return None, (0, 0)
         import io as _io
         buf = _io.BytesIO()
         out.save(buf, format="PNG")
         return buf.getvalue(), out.size
     png, (w, h) = await asyncio.to_thread(_render)
+    if png is None:
+        raise HTTPException(status_code=404, detail="the place is off the drawing page")
     out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
            "sheet": crop.get("sheet")}
     _lru_put(_CLASH_CROPS, ck, out, 64)

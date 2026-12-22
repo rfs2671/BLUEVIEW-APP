@@ -1072,8 +1072,9 @@ def _summarise_structure_differences(items: List[dict]) -> List[dict]:
     for it in items:
         for cl in clusters:
             f = cl[0]
-            if (f["track"], f["element"], (f.get("a_sheet") or {}).get("page_id")) == (it["track"], it["element"], (it.get("a_sheet") or {}).get("page_id")) \
-                    or True:
+            # the same member on another floor is on another PAGE, so the page is not compared; the TRACK is (the filed and post-C/O
+            # sets are listed separately and the screen filters by track)
+            if f["track"] == it["track"]:
                 if f["element"] == it["element"] and f["message"].split(" drawn")[0] == it["message"].split(" drawn")[0] \
                         and math.hypot(f["centre"][0] - it["centre"][0], f["centre"][1] - it["centre"][1]) <= 30:
                     cl.append(it)
@@ -1418,6 +1419,21 @@ def build_crop(it: dict) -> Optional[dict]:
 
 
 CROP_HALF_PT = (190.0, 140.0)
+
+
+def clamp_box(box: Sequence[float], width: float, height: float) -> List[float]:
+    """The part of the box that lies on the page: the region lib.plan_page.PlanPage.render really cuts (it clamps each side)."""
+    return [max(float(box[0]), 0.0), max(float(box[1]), 0.0), min(float(box[2]), float(width)), min(float(box[3]), float(height))]
+
+
+def render_crop(page, crop: dict, dpi: float):
+    """The picture of a crop: the page cut to the box CLAMPED to the page, with the overlay drawn in that same box's coordinates (a
+    box that starts off the page would otherwise shift every outline and ring). None when no part of the box lies on the page."""
+    box = clamp_box(crop["box"], page.width, page.height)
+    if box[2] - box[0] < 1.0 or box[3] - box[1] < 1.0:
+        return None
+    img = page.render(tuple(box), dpi)
+    return draw_crop(img, dict(crop, box=box), dpi)
 
 
 def draw_crop(img, crop: dict, dpi: float):
