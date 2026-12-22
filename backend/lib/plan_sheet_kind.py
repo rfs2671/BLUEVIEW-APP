@@ -40,7 +40,16 @@ _PLAN_WORD = re.compile(r"\bPLANS?\b", re.I)
 #: ("FIRST FLOOR & SITE PLAN" is a plan of floor 1; a "SITE PLAN" names no floor and is no plan of one anyway)
 _NOT_A_PLAN = re.compile(R._NOT_A_PLAN.pattern.replace("|SITE|", "|"), re.I)
 #: plans OF a floor made for one purpose: the plain floor plan is preferred to them
-_SECONDARY = re.compile(r"\b(FIRE\s+SEPARATION|FIRE[-\s]?RATED|SMOKE|OCCUPANCY)\b", re.I)
+def _secondary(title: Any) -> bool:
+    """A plan made for another purpose (fire separation, smoke, occupancy, life safety, egress, site, key): the ONE word list is
+    plan_title_floors.purpose(), not a list of this module's."""
+    from lib import plan_title_floors as TF
+    return TF.purpose(title) == "secondary"
+
+
+def _purpose_words(title: Any) -> str:
+    from lib import plan_title_floors as TF
+    return " ".join(w.lower() for w in re.findall(r"[A-Z]+", str(title or "").upper()) if w in TF.PURPOSE_WORDS)
 _NOTES_TITLE = re.compile(r"\b(NOTES?|DETAILS?|TYPICAL|TYP|SECTIONS?|SCHEDULES?|LEGENDS?|ABBREVIATIONS?|CRITERIA|WALLS?|ELEVATIONS?|"
                           r"REINFORC(?:ING|EMENT))\b", re.I)
 _LEVEL_WORD = re.compile(r"\b(FLOORS?|FLRS?|LEVELS?|ROOF|MEZZANINE|PENTHOUSE|BULKHEAD|CELLAR|BASEMENT)\b", re.I)
@@ -226,7 +235,7 @@ def floor_plan_info(page: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
     if not (_PLAN_WORD.search(title) or _LEVEL_WORD.search(title)):
         return None
-    return {"levels": levels, "typical": is_typical(title), "secondary": bool(_SECONDARY.search(title))}
+    return {"levels": levels, "typical": is_typical(title), "secondary": _secondary(title)}
 
 
 def floor_plans_by_floor(pages: Sequence[dict], code: str = "A") -> Tuple[Dict[str, List[dict]], List[Dict[str, Any]]]:
@@ -250,8 +259,7 @@ def floor_plans_by_floor(pages: Sequence[dict], code: str = "A") -> Tuple[Dict[s
         aside = [p for p, i in items if (p, i) not in keep]
         if aside and plain:
             kept = [str(p.get("sheet_number")) for p, _ in keep]
-            what = ", ".join("the " + " ".join(((_SECONDARY.search(str(p.get("sheet_title"))) or [None])[0] or "other-purpose").lower().split())
-                             + f" plan {p.get('sheet_number')}" for p in aside)
+            what = ", ".join(f"the {_purpose_words(p.get('sheet_title')) or 'other-purpose'} plan {p.get('sheet_number')}" for p in aside)
             floor_w = ("roof" if fl == "roof" else f"{fl}{'st' if fl == '1' else 'nd' if fl == '2' else 'rd' if fl == '3' else 'th'} floor"
                        if fl.isdigit() else fl)
             picks.append({"floor": fl, "kept": kept, "set_aside": [str(p.get("sheet_number")) for p in aside],
