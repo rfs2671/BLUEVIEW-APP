@@ -892,17 +892,20 @@ def _merge_options(members: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     first = members[0]
     out = []
     for i, o in enumerate(first["options"]):
-        facts, sheets = [], []
+        facts = []
         for m in members:
             mo = m["options"][i]
             for f in mo["facts"]:
                 if not any((f["sheet"], f.get("page_id"), f.get("needle")) == (g["sheet"], g.get("page_id"), g.get("needle")) for g in facts):
                     facts.append(f)
-            sheets += [x for x in mo["sheets"] if x not in sheets]
-        sheets = sorted(set(sheets), key=_sheet_key)
+        # ONE record per sheet button: the facts are sorted, and `sheets` is read from them, so button k always opens
+        # facts[k] (two lists sorted separately drifted apart: "See it on S-202" showed S-203)
+        facts.sort(key=lambda f: (_sheet_key(str(f["sheet"])), str(f.get("page_id")), str(f.get("needle"))))
+        sheets = [str(f["sheet"]) for f in facts]
+        cited = list(dict.fromkeys(sheets))
         t = Fraction(o["slab_in"]).limit_denominator(16)
         out.append(dict(o, sheets=sheets, facts=facts,
-                        cite=f"{o['text']} ({first['floor_to_floor']} floor to floor, {_trim(t)}\" slab per {', '.join(sheets)})"
+                        cite=f"{o['text']} ({first['floor_to_floor']} floor to floor, {_trim(t)}\" slab per {', '.join(cited)})"
                              + _tier_note(facts)))
     return out
 

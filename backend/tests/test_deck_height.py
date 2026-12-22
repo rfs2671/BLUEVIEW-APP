@@ -598,6 +598,8 @@ def _snapshot(rows, answers_kind):
 
 def _check(rows, answers_kind, lv=LEVELS):
     s = _snapshot(rows, answers_kind)
+    shown_qs = s["plan"]["asks"] + [q for q, _r in s["plan"]["answered"]]
+    _every_button_opens_its_own_sheet(shown_qs + s["built"]["questions"])
     fq, answers = s["fq"], s["answers"]
     applied = dh.resolve(fq, answers)["answer"] if fq else None
     H = float(applied["picked_inches"]) if applied else None
@@ -733,3 +735,30 @@ def test_equal_thickness_from_text_and_picture_keeps_the_proof_with_and_without_
                 qs = {q["floor"]: q for q in dh.build_questions("p", LEVELS, facts, dh.full_height_types(LEGEND))["questions"]}
                 results.add((ut, up, qs["2nd floor"]["state"], tuple(sorted(float(f["inches"]) for f in facts if f["tag"] == ""))))
     assert {r[2] for r in results} == {"settled"}, results
+
+
+def _every_button_opens_its_own_sheet(questions):
+    """Each sheet button k of each option opens facts[k]: its sheet IS sheets[k]. Returns how many buttons were checked."""
+    n = 0
+    for q in questions:
+        for o in q["options"]:
+            assert len(o["sheets"]) == len(o["facts"]), (q["floor"], o["sheets"], [f["sheet"] for f in o["facts"]])
+            for k, sh in enumerate(o["sheets"]):
+                assert o["facts"][k]["sheet"] == sh, (q["floor"], k, sh, o["facts"][k]["sheet"])
+                n += 1
+    return n
+
+
+def test_a_grouped_questions_sheet_buttons_open_the_sheet_they_name_in_either_record_order():
+    """Codex 18: the group sorts its sheets; the crop sources must follow, or 'See it on S-202' shows S-203."""
+    lv = dict(LEVELS, intervals=LEVELS["intervals"] + [IV("3RD FLOOR", "4TH FLOOR", 124, "FLOOR_3", "FLOOR_4")])
+    n203 = dict(rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-203.00", "3RD FLOOR FRAMING PLAN", page="s203"), tier="vision_read", source="vision")
+    n202 = dict(rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "4TH FLOOR FRAMING PLAN", page="s202"), tier="vision_read", source="vision")
+    for rows in ([n203, n202], [n202, n203]):
+        facts = dh.slab_facts(rows)
+        built = dh.build_questions("p", lv, facts, dh.full_height_types(LEGEND))
+        asks = dh.plan_asks("p", built["questions"], {})["asks"]
+        groups = [a for a in asks if a.get("group")]
+        assert groups and len(groups[0]["floor_keys"]) >= 2
+        assert _every_button_opens_its_own_sheet(asks + built["questions"]) >= 2
+        assert [s for s in groups[0]["options"][0]["sheets"]] == sorted(groups[0]["options"][0]["sheets"], key=dh._sheet_key)
