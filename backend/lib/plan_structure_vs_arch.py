@@ -1543,11 +1543,17 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
     # a column that also reaches an exit door, a door, an opening, a window or a room keeps its own item and its rank, never downgraded
     park_cols = [i for i in cols if i["hits"] and any(h["what"] in ("parking stall", "parking stall line") for h in i["hits"])
                  and _rank(i["hits"]) >= _RANK["parking stall"]]
+    claimed: List[dict] = []
     for pk in out.get("parking", []):
-        if not pk["spaces"] and not [c for c in park_cols if not any(h["what"] == "parking stall" for h in c["hits"])]:
+        # only the columns of THIS parking entry's sheet and floors: a column on another sheet's parking line (or on a floor this entry
+        # does not cover) is described by its own sheet's entry, or keeps its own item when no entry covers its floors
+        mine = [c for c in park_cols if c not in claimed and c["pictures"][0]["a_sheet"].get("page_id") == pk["a_sheet"].get("page_id")
+                and set(c["floors"]) <= set(pk["floors"])]
+        if not pk["spaces"] and not [c for c in mine if not any(h["what"] == "parking stall" for h in c["hits"])]:
             continue
-        items = [i for i in items if i not in park_cols]
-        it = _parking_item(pk, park_cols)
+        claimed.extend(mine)
+        items = [i for i in items if i not in mine]
+        it = _parking_item(pk, mine)
         items.append(it)
     rest = defaultdict(list)
     for i in items:

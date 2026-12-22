@@ -1871,6 +1871,22 @@ def _fold_lone_columns(items: List[dict]) -> List[dict]:
     return out
 
 
+#: what a column or core can stand in for an engineer to look at: a door (exit or not) or any other opening. Decided from the evidence, not from
+#: plan_structure_vs_arch's `rank`, which is an ordering number (a column's is its worst hit's plus one) and shifts when that module changes
+_FLAG_HITS = ("exit door", "door", "opening")
+
+
+def _plan_status(it: dict) -> str:
+    """"flag" (for an engineer) for a door drawn through solid concrete walls, or a column that stands in a door or an opening; every other
+    difference (window, room, parking, size, place) is a "plan_difference"."""
+    if it.get("element") == "shear_wall_core":
+        doors = [d for x in it.get("stretches") or [] if x.get("side") == "structural_only" for d in x.get("door_labels") or []]
+        return "flag" if doors else "plan_difference"
+    if any(h.get("what") in _FLAG_HITS for h in it.get("hits") or []):
+        return "flag"
+    return "plan_difference"
+
+
 def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Optional[dict] = None) -> List[dict]:
     """The structure-against-architect items (plan_structure_vs_arch.check's output) as items for the reader's list: title, place,
     at most two sentences, More detail, and the picture's cut. A door through a solid wall and a column that would stand in a door
@@ -1885,7 +1901,7 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
         ft = V._floors_text(it["floors"]) if len(fl) < 2 else floors_text_plain(fl)
         cap = ft[:1].upper() + ft[1:]
         el = it["element"]
-        status = "flag" if it.get("rank", 9) <= 1 else "plan_difference"
+        status = _plan_status(it)
         story: List[str] = []
         detail: List[dict] = []
         place_core = (it.get("place") or "").strip()

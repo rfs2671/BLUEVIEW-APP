@@ -871,3 +871,42 @@ class CodexFifthSweep(unittest.TestCase):
                "struct_in": [24, 24], "arch_in": [10, 26], "rank": 3}
         out = X._fold_lone_columns([grp, col])
         self.assertIn(col, out)
+
+
+class CodexSixthRound(unittest.TestCase):
+    """Every hazard type lands in the group plan_difference_views intends, whatever number V's rank offset gives it."""
+
+    PIC = {"a_sheet": {"page_id": "a1", "sheet_number": "A-101.00"}, "floors": ["FLOOR_1"], "box": [0, 0, 400, 200],
+           "polygons": {"structural_a": [[[1, 1], [2, 1], [2, 2]]], "architect_a": [], "hits_a": []}}
+
+    def _col(self, what):
+        from lib import plan_structure_vs_arch as V
+        h = {"what": what, "label": "X1", "width_in": 36.0, "clear_opening_overlap_in": 5.0, "frame_overlap_sqin": 10.0, "swing_overlap_sqin": 3.0,
+             "overlap_sqin": 12.0, "takes_width_in": 4.0, "takes_depth_in": 3.0, "stall_width_in": 100.0, "polygon": None}
+        it = {"kind": V.KIND, "element": "column", "differences": ["different_size"], "floors": ["FLOOR_1"], "sheets": {"architectural": "A-101.00"},
+              "struct_in": [24, 24], "arch_in": [10, 26], "shift_in": 5.0, "place": "marked on the picture", "hits": [h], "per_floor": [],
+              "limits": {}, "note": "n", "polygons": {}, "picture": self.PIC, "pictures": [self.PIC]}
+        it["rank"] = V._rank(it["hits"]) + 1          # exactly what plan_structure_vs_arch gives a column item
+        it["sentence"] = V._col_first(it)
+        it["detail"] = []
+        return it
+
+    def test_every_hit_type_lands_in_its_group(self):
+        from lib import plan_clash_concrete as X
+        want = {"exit door": "flag", "door": "flag", "opening": "flag", "window": "plan_difference", "room": "plan_difference",
+                "parking stall": "plan_difference", "parking stall line": "plan_difference"}
+        got = {}
+        for what in want:
+            v = X.plan_difference_views({"applicable": True, "items": [self._col(what)], "minor": []}, "filed", None)
+            got[what] = v[0]["status"]
+        self.assertEqual(got, want)
+
+    def test_a_core_with_doors_is_a_flag_and_one_without_is_not(self):
+        from lib import plan_structure_vs_arch as V
+        from lib import plan_clash_concrete as X
+        base = {"kind": V.KIND, "element": "shear_wall_core", "floors": ["FLOOR_1"], "sheets": {"architectural": "A-101.00"}, "place": "by X", "detail": [],
+                "note_text": None, "picture": self.PIC, "pictures": [self.PIC], "hits": []}
+        door = dict(base, rank=-1, stretches=[{"side": "structural_only", "door_labels": [{"tag": "F2", "size_in": [36, 84]}]}])
+        none = dict(base, rank=3, stretches=[{"side": "structural_only", "door_labels": []}])
+        self.assertEqual(X.plan_difference_views({"applicable": True, "items": [door], "minor": []}, "filed", None)[0]["status"], "flag")
+        self.assertEqual(X.plan_difference_views({"applicable": True, "items": [none], "minor": []}, "filed", None)[0]["status"], "plan_difference")

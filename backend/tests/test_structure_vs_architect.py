@@ -599,3 +599,39 @@ def test_a_small_difference_on_a_stall_line_is_not_dropped_behind_the_detail(mon
     first = col_row("FLOOR_1", 400, 600, 12, 24)
     out = run(four(first=first), page_for(body(400, 600, 10, 26)))
     assert out["minor"] == []
+
+
+def _two_sheets():
+    """Parking on A-101 (1st floor, page A14) and on A-102 (2nd floor, page A15): one column on a stall divider on each."""
+    r1 = [col_row("FLOOR_1", 540, 520, 20, 30)] + [col_row("FLOOR_1", 900 + 60 * i, 900, 12, 24) for i in range(3)]
+    r2 = [col_row("FLOOR_2", 770, 520, 20, 30, sheet="A-102")] + [col_row("FLOOR_2", 900 + 60 * i, 900, 12, 24, sheet="A-102") for i in range(3)]
+    for r in r2:
+        r["a_sheet"] = dict(r["a_sheet"], page_id="A15", page_number=15)
+    pg = stall_page([body(540 + 4 * PPI, 520 + 3 * PPI, 12, 24), body(770 + 4 * PPI, 520 + 3 * PPI, 12, 24)] + [body(900 + 60 * i, 900, 12, 24) for i in range(3)])
+    summary = {"pairs": [{"level": lv, "registration": {"rms_in": 0.4, "max_in": 1.0}} for lv in ("FLOOR_1", "FLOOR_2")]}
+    return {"rows": r1 + r2, "summary": summary}, pg
+
+
+def test_parking_on_two_sheets_gives_each_item_only_its_own_sheets_columns(monkeypatch):
+    seen = []
+    orig = V._parking_item
+
+    def spy(pk, cols):
+        seen.append((pk["a_sheet"]["page_id"], sorted({c["pictures"][0]["a_sheet"]["page_id"] for c in cols}),
+                     sorted({f for c in cols for f in c["floors"]}), sorted(pk["floors"])))
+        return orig(pk, cols)
+    monkeypatch.setattr(V, "_parking_item", spy)
+    rows, pg = _two_sheets()
+    out = V.check(rows, lambda ref: pg)
+    pks = [i for i in out["items"] if i["element"] == "parking"]
+    assert len(pks) == 2
+    assert sorted(seen) == [("A14", ["A14"], ["FLOOR_1"], ["FLOOR_1"]), ("A15", ["A15"], ["FLOOR_2"], ["FLOOR_2"])]
+
+
+def test_a_stall_line_column_on_a_floor_with_no_parking_entry_keeps_its_own_item():
+    rows, pg = _two_sheets()
+    # the 2nd floor's page has no stalls at all: its column on a "line" cannot be told from a plain bigger column
+    plain = Page([d for d in pg.drawings if d["colour"] != (251, 251, 115)], pg.directed_word_boxes)
+    out = V.check(rows, lambda ref: pg if ref["page_id"] == "A14" else plain)
+    assert [i["floors"] for i in out["items"] if i["element"] == "parking"] == [["FLOOR_1"]]
+    assert not [i for i in out["items"] if i["element"] == "parking" and "FLOOR_2" in i["floors"]]
