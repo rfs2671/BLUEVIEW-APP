@@ -219,7 +219,7 @@ NOT_A_TRIGGER = {"_FIRE", "_UL", "_LAYERS", "_EACH_SIDE", "_WALLISH_SHEET", "_RA
                  "_CHAIN_BEFORE", "_CHAIN_PLAIN"}
 #: read by POSITION beside a trigger, fetched with it (legend_context_regex) for the pages a trigger was found on
 CONTEXT = {"_TAG", "_HEADER"}
-TRIGGERS = {"_NOTE", "_LOCAL", "_FLOOR_TYPE", "_DESC", "_SLAB_IN", "_DETAIL_SLAB", "_SL_TAG", "FULL_HEIGHT"}
+TRIGGERS = {"_NOTE", "_LOCAL", "_FLOOR_TYPE", "_DESC", "_SLAB_IN", "_DETAIL_SLAB", "_SL_TAG", "FULL_HEIGHT", "_ELEV"}
 
 
 def test_every_pattern_the_deck_path_reads_is_a_trigger_or_a_named_non_trigger():
@@ -389,3 +389,144 @@ def test_a_callout_or_scanned_figure_is_captioned_as_read_from_the_picture():
     facts = dh.slab_facts(recs)
     out = pdis.slab_findings(levels(iv(2, 3)), facts, dh.build_questions("P", levels(iv(2, 3)), facts, TYPES)["questions"], {})
     assert all("picture" not in p["what"] for f in out for p in f["places"] if p["sheet"] == "S-202")
+
+
+# ── Baily audit (2026-12-21): a structural sheet that covers a floor but cannot be read; one-option questions; T.O. elevations ──
+
+LEGEND_BOX = [2064.0, 123.0, 2372.0, 1038.0]
+
+
+def _legend(sheet, title, page):
+    return {"quote": "Schedule 1 | | | REINFORCEMENT LEGEND: AB AT | (readings disagree)", "sheet_number": sheet, "sheet_title": title,
+            "page_id": page, "page_number": 8, "record_type": "schedule", "tier": "ocr_grid_cell", "source": "ocr_grid",
+            "bbox": LEGEND_BOX, "file_id": "f1", "file_hash": "h1", "discipline": "ST"}
+
+
+def _page(sheet, title, pid, number=1):
+    return {"_id": pid, "sheet_number": sheet, "sheet_title": title, "discipline": "ST", "file_id": "f1", "file_hash": "h1",
+            "page_number": number, "text_source": "vector"}
+
+
+ARCH_ASSEMBLY = {"quote": 'FLOOR TYPE: TYPICAL FLOOR | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB', "sheet_number": "A-501",
+                 "sheet_title": "FLOOR ASSEMBLIES", "page_id": "p5", "record_type": "schedule", "tier": "schedule_cell"}
+
+
+def _unread_case():
+    rows = [note("S-203", "4TH FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "p203"),
+            _legend("S-204", "5TH-7TH FLOOR FRAMING PLAN", "p204"), ARCH_ASSEMBLY]
+    pages = [_page("S-203", "4TH FLOOR FRAMING PLAN", "p203"), _page("S-204", "5TH-7TH FLOOR FRAMING PLAN", "p204", 8),
+             dict(_page("A-501", "FLOOR ASSEMBLIES", "p5"), discipline="AR")]
+    facts = dh.slab_facts(rows)
+    lv = levels(*[iv(i, i + 1) for i in range(1, 7)])
+    return rows, pages, facts, lv
+
+
+def test_s2_a_structural_sheet_that_covers_floors_but_cannot_be_read_is_named():
+    rows, pages, facts, lv = _unread_case()
+    un = dh.unread_structural(pages, facts, rows)
+    assert [(u["sheet"], u["tokens"]) for u in un] == [("S-204", ["FLOOR_5", "FLOOR_6", "FLOOR_7"])]
+    assert un[0]["region"] and un[0]["page_number"] == 8 and un[0]["file_id"] == "f1"
+    built = dh.build_questions("P", lv, facts, TYPES, unread=un)
+    by = {q["floor"]: q for q in built["questions"]}
+    assert [u["sheet"] for u in by["4th floor"]["unread_structural"]] == ["S-204"]
+    assert not by["3rd floor"].get("unread_structural")             # the 4th floor's own plan (S-203) was read: nothing unread covers it
+
+
+def test_s2_the_question_says_so_shows_that_sheet_and_never_offers_only_the_architect_as_if_nothing_existed():
+    rows, pages, facts, lv = _unread_case()
+    built = dh.build_questions("P", lv, facts, TYPES, unread=dh.unread_structural(pages, facts, rows))
+    ask = [a for a in dh.plan_asks("P", built["questions"], {})["asks"] if a.get("unread_structural")]
+    assert ask, "the open floors carry the unread sheet"
+    p = dh.person_question(ask[0], {})
+    assert "The structural plan S-204 covers these floors but its slab note could not be read; here it is." in p["where"]
+    assert "No structural slab the app can use is printed" not in p["where"]
+    assert [u["sheet"] for u in p["unread"]] == ["S-204"] and p["unread"][0]["label"].startswith("See the structural plan S-204")
+    # a question no unread sheet touches does not say it
+    other = dh.person_question(next(q for q in built["questions"] if not q.get("unread_structural")), {})
+    assert "could not be read" not in other["where"] and other["unread"] == []
+
+
+def test_s2_a_sheet_whose_note_was_read_even_as_a_picture_is_not_unread():
+    rows, pages, facts, lv = _unread_case()
+    rows[0] = dict(rows[0], tier="vision_read", source="vision")          # read, from the picture: a figure exists, it is not "unread"
+    assert dh.unread_structural(pages, dh.slab_facts(rows), rows) == [dict(u) for u in dh.unread_structural(pages, dh.slab_facts(rows), rows)]
+    assert [u["sheet"] for u in dh.unread_structural(pages, dh.slab_facts(rows), rows)] == ["S-204"]
+    assert dh.unread_structural([p for p in pages if p["sheet_number"] != "S-204"], facts, rows) == []
+    # an architectural sheet titled for floors is never an unread STRUCTURAL plan
+    assert dh.unread_structural([dict(_page("A-105", "5TH-7TH FLOOR PLAN", "pa"), discipline="AR")], facts, rows) == []
+
+
+def test_s2_the_crop_route_shows_the_unread_sheet_zoomed_on_its_notes_box():
+    from tests import test_deck_height_routes as R
+    rows, pages, facts, lv = _unread_case()
+
+    class H(R.Harness):
+        async def _build(self, pid):
+            built = dh.build_questions(str(R.PROJ), lv, facts, TYPES, unread=dh.unread_structural(pages, facts, rows))
+            built["levels"], built["facts"] = lv, facts
+            return built, TYPES, facts
+
+    h = H()
+    listed = R.run(h.send("admin", "GET", "deck-height-questions")).json()
+    q = next(x for x in listed["questions"] if x["unread"])
+    assert "could not be read" in q["where"]
+    seen = {}
+    from io import BytesIO
+    from PIL import Image
+    b = BytesIO()
+    Image.new("RGB", (30, 20), (250, 204, 21)).save(b, "PNG")
+
+    async def items(_pid):
+        return [], {}, {}
+
+    async def pdf(*a, **k):
+        return "unused.pdf"
+
+    class Pg:
+        def close(self):
+            pass
+
+    def render(page, needle, wall, context=(), **kw):
+        seen.update(needle=needle, region=kw.get("region"))
+        return b.getvalue(), False
+    with patch.object(server, "_spot_current_items", items), patch.object(server, "_spot_pdf", pdf), \
+            patch("lib.plan_page.open_page", lambda *a, **k: Pg()), patch.object(dh, "render_crop_info", render):
+        ok = R.run(h.again("admin", "GET", f"deck-height-questions/{q['id']}/crop?part=unread&n=0"))
+        bad = R.run(h.again("admin", "GET", f"deck-height-questions/{q['id']}/crop?part=unread&n=5"))
+    assert ok.status_code == 200 and ok.json()["image"].startswith("data:image/png;base64,"), ok.text[:200]
+    assert seen["region"] and bad.status_code == 404
+
+
+def test_s3_a_question_with_one_option_is_asked_as_a_confirmation_not_a_pick():
+    recs = [note("S-206", "BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "p206", tier="vision_read")]
+    lv = levels(iv("BULKHEAD", "ELEVATOR BULKHEAD", 104, fa="BULKHEAD", fb="ELEVATOR BULKHEAD"))
+    lv["intervals"][0]["to_token"] = "BULKHEAD"
+    b = dh.build_questions("P", lv, dh.slab_facts(recs), TYPES)
+    assert len(b["questions"]) == 1 and len(b["questions"][0]["options"]) == 1
+    p = dh.person_question(b["questions"][0], {})
+    assert p["confirm"] is True and p["question"].endswith("Is that right?")
+    assert "8\"" in p["question"] and "S-206" in p["question"] and "8'-0\"" in p["question"] and "read from the picture" in p["question"]
+    assert p["options"][0]["label"] == "8'-0\""          # the saved answer reloads under the same label
+    multi = dh.person_question(dh.build_questions("P", levels(iv(3, 4)), dh.slab_facts(_unread_case()[0]), TYPES)["questions"][0], {})
+    assert multi["confirm"] is False
+
+
+ELEV = [note("S-206", "BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN", "T.O. BULKHEAD EL. 82'-4\"", "p206", rt="text"),
+        note("S-206", "BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN", "T.O. ELEVATOR BULKHEAD EL. 97'-4\"", "p206", rt="text")]
+
+
+def test_s3_structural_top_of_slab_elevations_that_disagree_with_the_architects_floor_to_floor_are_shown():
+    lv = levels(iv("BULKHEAD", "ELEVATOR BULKHEAD", 104, fa="BULKHEAD", fb="ELEVATOR BULKHEAD"))
+    el = dh.structural_elevations(ELEV)
+    assert el == [{"sheet": "S-206", "page_id": "p206", "levels": {"BULKHEAD": Fraction(82 * 12 + 4), "ELEVATOR BULKHEAD": Fraction(97 * 12 + 4)},
+                   "quotes": {"BULKHEAD": "T.O. BULKHEAD EL. 82'-4\"", "ELEVATOR BULKHEAD": "T.O. ELEVATOR BULKHEAD EL. 97'-4\""},
+                   "file_id": "f1", "file_hash": None, "page_number": 1}]
+    out = pdis.elevation_findings(lv, el)
+    assert len(out) == 1 and "S-206" in out[0]["sentence"] and "15'-0\"" in out[0]["sentence"] and "8'-8\"" in out[0]["sentence"], out
+    assert out[0]["kind"] == pdis.KIND_SLAB
+    # the same difference (a datum offset alone is not a disagreement): nothing
+    ok = [dict(el[0], levels={"BULKHEAD": Fraction(81 * 12), "ELEVATOR BULKHEAD": Fraction(89 * 12 + 8)})]
+    assert pdis.elevation_findings(lv, ok) == []
+    # two different figures for one level on one sheet cannot be compared: nothing is claimed
+    twice = dh.structural_elevations(ELEV + [note("S-206", "BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN", "T.O. BULKHEAD EL. 83'-0\"", "p206", rt="text")])
+    assert pdis.elevation_findings(lv, twice) == []

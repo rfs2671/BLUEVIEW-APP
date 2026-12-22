@@ -438,6 +438,7 @@ class RetrievalFetchesEverySpellingTheParsersAccept(unittest.TestCase):
             D._SL_TAG: ['SLAB: SL-3', 'SL2'],
             # the wall-type legend's own words (review of #1133): every phrasing FULL_HEIGHT accepts is fetched, and a thickness
             # printed as a mixed number or a vulgar fraction is fetched by the pattern that reads it
+            D._ELEV: ['T.O. BULKHEAD EL. 82\'-4"', 'T.O. SLAB ELEVATOR BULKHEAD 97\'-4"'],
             D.FULL_HEIGHT: ['SLAB TO UNDERSIDE OF DECK', 'SLAB TO DECK ABOVE', 'FLOOR TO THE STRUCTURE ABOVE'],
         }
         samples[D._NOTE] += ['SLAB THICKNESS AT FLOOR, U.O.N.: 8 1/2"', 'SLAB THICKNESS: 8-1/2"', 'SLAB THICKNESS: 8\u00bd"']

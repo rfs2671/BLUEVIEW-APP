@@ -325,6 +325,19 @@ export default function PlanQuestionsScreen() {
     }
   }, [projectId, q]);
 
+  // a structural plan that covers these floors but whose slab note could not be read: the sheet, zoomed on its notes box
+  const showUnread = useCallback(async (n0) => {
+    const n = (seq.current += 1);
+    const key = `unread:${n0}`;
+    setSlab({ key, uri: '', state: 'loading', option: key });
+    try {
+      const r = await planToolsAPI.deckCrop(projectId, q.id, 'unread', n0, 0);
+      if (n === seq.current) setSlab({ key, uri: r.image, state: 'ok', option: key, width: r.width, height: r.height, boxed: r.boxed !== false });
+    } catch (e) {
+      if (n === seq.current) setSlab({ key, uri: '', state: 'failed', option: key });
+    }
+  }, [projectId, q]);
+
   const header = (
     <View style={styles.header}>
       <SoftPebble onPress={() => router.back()} accessibilityLabel="Back" hitSlop={10}>
@@ -513,6 +526,17 @@ export default function PlanQuestionsScreen() {
                 </GlassCard>) : null}
             </View>
           ))}
+        </View>
+      ))}
+      {(q.unread || []).map((u, ui) => (
+        <View key={`unread:${ui}`}>
+          <PlanButton variant="plain" title={u.label} disabled={saving} onPress={() => showUnread(ui)} />
+          {slab.option === `unread:${ui}` ? (
+            <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
+              <ZoomPicture uri={slab.uri} state={slab.state} width={slab.width || 0} height={slab.height || 0}
+                           startZoom={1} bigName="Make the picture bigger"
+                           label={`The structural plan ${u.sheet}. Its slab note could not be read by the app: look for the slab thickness note in the box on the right.`} />
+            </GlassCard>) : null}
         </View>
       ))}
       {phone ? null : <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />}

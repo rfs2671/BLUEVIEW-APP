@@ -902,6 +902,43 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
     return items
 
 
+def elevation_findings(levels: Optional[dict], elevations: Sequence[dict]) -> List[dict]:
+    """Where a STRUCTURAL sheet's top-of-slab elevations put two levels a different distance apart than the architect's
+    floor-to-floor does. Only the DIFFERENCE between two levels printed on the same sheet is compared (a datum offset between
+    the sets is not a disagreement). `elevations`: lib.plan_deck_height.structural_elevations. The floor-to-floor the app
+    uses stays the architect's; this says the structural sheet does not agree with it."""
+    from lib import plan_deck_height as dh
+    from lib import plan_floor_to_floor as f2f
+    if not levels or not levels.get("intervals"):
+        return []
+    items: List[dict] = []
+    seen: set = set()
+    for iv in levels["intervals"]:
+        fk, tk = dh.level_key(iv.get("from"), iv.get("from_token")), dh.level_key(iv.get("to"), iv.get("to_token"))
+        for e in elevations:
+            lv = e.get("levels") or {}
+            if fk not in lv or tk not in lv or fk == tk:
+                continue
+            diff = lv[tk] - lv[fk]
+            if abs(diff - iv["inches"]) <= 1:
+                continue
+            ident = (e["sheet"], fk, tk)
+            if ident in seen:
+                continue
+            seen.add(ident)
+            who = f"{e['sheet']}"
+            sentence = (f"{who} puts the top of the {tk.lower().replace('_', ' ')} {f2f.feet_inches(diff)} above the top of the "
+                        f"{fk.lower().replace('_', ' ')}; the architect's section ({levels.get('sheet') or 'the section'}) has "
+                        f"{iv.get('text') or f2f.feet_inches(iv['inches'])} between them. The two do not agree: ask the architect "
+                        f"and the engineer which is right. The app uses the architect's floor-to-floor.")
+            places = [{"sheet": e["sheet"], "file_id": str(e.get("file_id")), "file_hash": e.get("file_hash"),
+                       "page_number": e.get("page_number"), "box": None, "printed": e["quotes"].get(k, ""), "role": "flagged",
+                       "needle": e["quotes"].get(k, "")[:40], "context": [], "region": None,
+                       "what": f"On {e['sheet']} it says: {e['quotes'].get(k, '')}"} for k in (tk, fk)]
+            items.append(_item(KIND_SLAB, e["sheet"], f"elevation:{fk}:{tk}:{e['sheet']}", "", sentence, places))
+    return items
+
+
 # ── the picture ────────────────────────────────────────────────────────────
 
 CROP_MIN_W, CROP_MIN_H = 270.0, 187.5

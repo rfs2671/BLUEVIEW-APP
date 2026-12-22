@@ -91,6 +91,7 @@ ok(M.settledRows(M.mergeDeck({ state: 'none' }, { questions: [], settled: SET })
 ok(M.mergeDeck({ state: 'none' }, { questions: [], settled: SET }).state === 'none', 'and it does not open a question list');
 ok(M.settledRows(M.mergeWalls(M.mergeDeck({ state: 'ready', questions: [{ spot_id: 's' }] }, { questions: deckQ, settled: SET }), null)).length === 1, 'it survives the merge with questions');
 ok(M.settledRows(M.mergeDeck({ state: 'none' }, { questions: [] })).length === 0 && M.settledRows(null).length === 0, 'nothing settled shows nothing');
+ok(/showUnread/.test(read('app/projects/[id]/plan-questions.jsx')) && /'unread'/.test(read('app/projects/[id]/plan-questions.jsx')), 'an unread structural sheet opens its picture');
 ok(/SettledHeights/.test(read('app/projects/[id]/plan-questions.jsx')) && /settledRows\(data\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen shows them');
 
 // ── "Same as the 2nd floor (9'-8")": a quicker way to answer THIS floor, only for identical choices ──

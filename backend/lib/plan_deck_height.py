@@ -336,7 +336,7 @@ _RETRIEVAL_EXTRA = (r"UNDERSIDE\s+OF", r"REINFORCEMENT\s+LEGEND")
 
 def retrieval_regex() -> str:
     """One case-insensitive regex (Mongo / PCRE compatible) matching any record a slab or height parser reads."""
-    return "|".join(p.pattern for p in (_NOTE, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG, FULL_HEIGHT)) + "|" + "|".join(_RETRIEVAL_EXTRA)
+    return "|".join(p.pattern for p in (_NOTE, _LOCAL, _FLOOR_TYPE, _DESC, _SLAB_IN, _DETAIL_SLAB, _SL_TAG, FULL_HEIGHT, _ELEV)) + "|" + "|".join(_RETRIEVAL_EXTRA)
 
 
 def legend_context_regex() -> str:
@@ -383,7 +383,8 @@ def slab_facts(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
             fr, ul = _FIRE.search(full), _UL.search(full)
             facts.append({"inches": inches, "kind": kind, "what": what, "sheet": r.get("sheet_number"), "needle": needle,
                           "context": [w for w in re.findall(r"[A-Z]{4,}", _q(r).upper())][:30],
-                          "tier": r.get("tier") or r.get("source") or "", "read_by": r.get("read_by"), "tag": tag, "quote": _q(r)[:400],
+                          "tier": r.get("tier") or r.get("source") or "", "read_by": r.get("read_by"),
+                          "glyph_exact": bool(r.get("glyph_exact") or (r.get("payload") or {}).get("exact")), "tag": tag, "quote": _q(r)[:400],
                           "page_id": r.get("page_id"), "page_number": r.get("page_number"),
                           "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
                           "record_type": r.get("record_type"), "region": region,
@@ -520,6 +521,94 @@ def _structural_scope(facts: List[Dict[str, Any]], rows: Sequence[Dict[str, Any]
                 for g in fs:
                     if g["inches"] != t and not any(o["quote"] == q[:400] for o in g["others"]):
                         g["others"].append({"inches": float(t), "sheet": g["sheet"], "quote": q[:400]})
+
+
+def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str, Any]],
+                      rows: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
+    """The STRUCTURAL plans whose title says they frame some floors' slabs but from which no slab figure was read at all
+    (even a picture read counts as read: this is the sheets that give nothing): [{sheet, title, tokens, page_id, file_id,
+    file_hash, page_number, region}]. `pages` are the project's current page rows (sheet_number, sheet_title, discipline,
+    _id/page_id, file_id, ...); `region` is the zoom on the notes box, from the stored position of its reinforcement legend.
+    A question that covers one of these floors says so and shows the sheet, instead of offering only the architect's figures
+    as if the engineer had printed nothing."""
+    zones = _notes_zones(rows)
+    read = {str(f.get("sheet")) for f in facts if f.get("structural")}
+    out: List[Dict[str, Any]] = []
+    for p in pages:
+        if not is_structural_sheet(p):
+            continue
+        sheet = str(p.get("sheet_number") or "")
+        toks = slab_tokens_of_title(p.get("sheet_title"))
+        if not sheet or not toks or sheet in read:
+            continue
+        pid = p.get("page_id") if p.get("page_id") is not None else p.get("_id")
+        out.append({"sheet": sheet, "title": p.get("sheet_title"), "tokens": toks, "page_id": str(pid),
+                    "file_id": p.get("file_id"), "file_hash": p.get("file_hash"), "page_number": p.get("page_number"),
+                    "region": zones.get(str(pid)) or zones.get(pid)})
+    out.sort(key=lambda u: (_sheet_key(u["sheet"]), u["page_id"]))
+    return out
+
+
+# ── the structural top-of-slab elevations ───────────────────────────────────
+
+_NUM_ORD = r"(?:\d{1,2}(?:ST|ND|RD|TH)|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH)"
+#: "T.O. BULKHEAD EL. 82'-4"", "T.O. SLAB ELEVATOR BULKHEAD 97'-4"", "T.O. ROOF: (+)120'-0"": a structural plan's top-of-slab level
+_ELEV = re.compile(
+    r"\bT\.?\s?O\.?\s*(?:OF\s+)?(?:STEEL|SLAB|DECK|CONC(?:RETE)?\.?)?\s*(?:AT\s+)?"
+    r"(?P<name>(?:ELEV(?:ATOR|\.)?\s+)?BULKHEAD|ROOF|" + _NUM_ORD + r"\s+FLOOR)\s*[:=]?\s*(?:EL\.?|ELEV\.?)?\s*\(?\+?\s*"
+    r"(?P<ft>\d+)\s*'\s*-?\s*(?P<in>\d+(?:\s*-?\s*\d+/\d+)?)\s*[\"”]", re.I)
+_ORD_NUMS = {"FIRST": 1, "SECOND": 2, "THIRD": 3, "FOURTH": 4, "FIFTH": 5, "SIXTH": 6, "SEVENTH": 7, "EIGHTH": 8, "NINTH": 9, "TENTH": 10}
+
+
+def level_key(name: Any, token: Any = None) -> str:
+    """One key for a level however two drawings spell it: FLOOR_n, ROOF, BULKHEAD, ELEVATOR BULKHEAD."""
+    tok = str(token or "")
+    if tok.startswith("FLOOR_") or tok == "ROOF":
+        return tok
+    t = re.sub(r"\([^)]*\)", " ", str(name or "")).upper()
+    t = re.sub(r"\bELEV(?:ATOR|\.)?\b\.?", "ELEVATOR", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    m = re.match(r"(\d{1,2})\s*(?:ST|ND|RD|TH)?\s+FLOOR\b", t)
+    if m:
+        return f"FLOOR_{int(m.group(1))}"
+    m = re.match(r"(" + "|".join(_ORD_NUMS) + r")\s+FLOOR\b", t)
+    if m:
+        return f"FLOOR_{_ORD_NUMS[m.group(1)]}"
+    if "BULKHEAD" in t:
+        return "ELEVATOR BULKHEAD" if "ELEVATOR" in t else "BULKHEAD"
+    if t.startswith("ROOF"):
+        return "ROOF"
+    return t
+
+
+def structural_elevations(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The top-of-slab elevations each STRUCTURAL sheet prints: [{sheet, page_id, file_id, file_hash, page_number,
+    levels: {key: inches}, quotes: {key: the printed words}}]. A level printed twice with different figures on one sheet is
+    left out (nothing can be compared with it); a sheet that prints fewer than two levels is not listed."""
+    by: Dict[Any, Dict[str, Any]] = {}
+    clash: Dict[Any, set] = {}
+    for r in rows:
+        if r.get("record_type") not in ("text", "dimension", "note", "callout") or not is_structural_sheet(r):
+            continue
+        q = _q(r)
+        for m in _ELEV.finditer(q):
+            key = level_key(m.group("name"))
+            inches = Fraction(int(m.group("ft")) * 12) + _inch(m.group("in"))
+            pid = r.get("page_id")
+            e = by.setdefault(pid, {"sheet": r.get("sheet_number"), "page_id": pid, "levels": {}, "quotes": {},
+                                    "file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "page_number": r.get("page_number")})
+            if key in e["levels"] and e["levels"][key] != inches:
+                clash.setdefault(pid, set()).add(key)
+            e["levels"][key] = inches
+            e["quotes"].setdefault(key, q[:200])
+    out = []
+    for pid, e in by.items():
+        for k in clash.get(pid, ()):
+            e["levels"].pop(k, None)
+            e["quotes"].pop(k, None)
+        if len(e["levels"]) >= 2:
+            out.append(e)
+    return sorted(out, key=lambda e: (_sheet_key(e["sheet"]), str(e["page_id"])))
 
 
 # ── the floors and their options ────────────────────────────────────────────
@@ -678,6 +767,8 @@ def is_proof(f: Dict[str, Any]) -> bool:
     A CALLOUT row is not the sheet's own text either: plan_records labels every callout "text_layer" whatever read it,
     and the S-202/S-203 note rows come from the model's read of a page whose text layer holds ~34 words and no
     "THICKNESS" (the note is drawn as strokes). A callout is therefore a picture read here, whatever its tier says."""
+    if str(f.get("tier") or "") == "registered_glyph" and not f.get("glyph_exact"):
+        return False      # text read from outlined strokes counts only when every letter matched a trusted shape exactly
     return (str(f.get("tier") or "") not in PICTURE_TIERS and f.get("record_type") != "callout"
             and f.get("read_by") != "vision")
 
@@ -754,11 +845,14 @@ def settle(iv: Dict[str, Any], facts: Sequence[Dict[str, Any]], section_sheet: O
 
 
 def build_questions(project_id: Any, levels: Optional[Dict[str, Any]], facts: Sequence[Dict[str, Any]],
-                    types: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+                    types: Sequence[Dict[str, Any]], unread: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     """{"questions": [...], "not_asked": [{floor, why}], "why_none": str|None}. One entry per storey interval, for a
     set that prints a full-height wall type. `state` is "settled" where the structural plans settle the slab (settle()),
     else "ask". These are the FLOORS; who is asked what (one question for all floors that offer the same heights, a
-    stored pick that differs from the structural plan) is plan_asks(), because it depends on the stored answers."""
+    stored pick that differs from the structural plan) is plan_asks(), because it depends on the stored answers.
+    `unread` (unread_structural): structural plans that cover floors but print no readable slab figure; a floor they cover
+    carries them as `unread_structural`, so its question can say so and show the sheet. It is not part of the question's
+    identity (an answer stays valid when a sheet becomes readable: the options change, and that changes the identity)."""
     if not types:
         return {"questions": [], "not_asked": [],
                 "why_none": "no wall type prints a full-height assembly (slab to underside of deck), so every wall "
@@ -788,6 +882,7 @@ def build_questions(project_id: Any, levels: Optional[Dict[str, Any]], facts: Se
             "struct": [{k: x[k] for k in ("slab_in", "deck_in", "text", "proof", "picture", "sheets", "others", "second")}
                        for x in structural_view(iv, facts)],
             "signature": _signature(iv, opts),
+            "unread_structural": [u for u in unread if str(iv.get("to_token") or "") in u["tokens"]],
             "types": [{k: t.get(k) for k in ("sheet", "title", "tags", "layers_per_side", "each_side", "layers_side1", "layers_side2")} for t in types],
         })
     return {"questions": qs, "not_asked": skipped, "why_none": None if qs else
@@ -1029,6 +1124,14 @@ def _sheet_key(s: str):
     return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", s)]
 
 
+def _union_unread(members: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out: Dict[Any, Dict[str, Any]] = {}
+    for m in members:
+        for u in m.get("unread_structural") or []:
+            out.setdefault((u["sheet"], u["page_id"]), u)
+    return sorted(out.values(), key=lambda u: (_sheet_key(u["sheet"]), u["page_id"]))
+
+
 def group_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     first = members[0]
     keys = [floor_key(m) for m in members]
@@ -1038,7 +1141,8 @@ def group_question(project_id: Any, members: Sequence[Dict[str, Any]]) -> Dict[s
             "floors": [m["floor"] for m in members], "floor_keys": keys, "level": None, "level_token": None,
             "floor_to_floor_in": first["floor_to_floor_in"], "floor_to_floor": first["floor_to_floor"],
             "section_sheet": first.get("section_sheet"), "options": _merge_options(members), "types": first["types"],
-            "member_ids": [m["id"] for m in members]}
+            "member_ids": [m["id"] for m in members],
+            "unread_structural": _union_unread(members)}
 
 
 def conflict_question(project_id: Any, q: Dict[str, Any], pick: Dict[str, Any]) -> Dict[str, Any]:
@@ -1105,6 +1209,16 @@ def same_as(q: Dict[str, Any], prev: Optional[Tuple[Dict[str, Any], Dict[str, An
     return {"floor": pq["floor"], "option_id": opt["id"], "label": f"Same as the {pq['floor']} ({opt['text']})"}
 
 
+def _unread_words(unread: Sequence[Dict[str, Any]]) -> str:
+    sheets = " and ".join(u["sheet"] for u in unread)
+    return (f"The structural plan{'s' if len(unread) > 1 else ''} {sheets} cover{'' if len(unread) > 1 else 's'} these floors but "
+            f"{'their' if len(unread) > 1 else 'its'} slab note could not be read; here {'they are' if len(unread) > 1 else 'it is'}.")
+
+
+def _cite_sheets_plain(o: Dict[str, Any]) -> str:
+    return ", ".join(dict.fromkeys(str(x) for x in o.get("sheets") or [])) or "the drawings"
+
+
 def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int = 0, of: int = 0,
                     prev: Optional[Tuple[Dict[str, Any], Dict[str, Any]]] = None) -> Dict[str, Any]:
     """The plain question: the drawings' options as big buttons, "Not sure", the sheets it comes from. A floor, a group of
@@ -1129,6 +1243,8 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
             if all(m and m.get("answer") == NOT_SURE for m in ms):
                 cur = max(ms, key=lambda m: str(m.get("answered_at") or ""))
     n_opt = len(q["options"])
+    unread = q.get("unread_structural") or []
+    confirm = n_opt == 1 and not q.get("conflict") and not q.get("group")      # a group already reads "Same slab on ...?"
     if q.get("conflict"):
         pk = q["pick"]
         question = f"The structural plan and your earlier pick do not agree on the {q['floor']}. Which height do you want?"
@@ -1142,13 +1258,27 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
                     else f"How tall are the full-height walls on {q['floor']}?")
         where = (f"No structural slab the app can use is printed for {q['floor']} ({q['floor_to_floor']} floor to floor)."
                  + (" One answer covers all of them." if many else ""))
+        if unread:
+            where = (f"{_unread_words(unread)} The architect's figures are all there is to pick from. "
+                     f"({q['floor_to_floor']} floor to floor.)" + (" One answer covers all of them." if many else ""))
         finishes = "Until you answer, no wall square feet are shown for " + q["floor"] + "."
         help_ = "Pick the one the engineer confirms. Each is the floor-to-floor less a slab thickness the drawings print."
     else:
         question = f"How tall are the full-height walls on the {q['floor']}?"
         where = f"The drawings print {q['floor_to_floor']} floor to floor and no ceiling height."
+        if unread:
+            where = f"{_unread_words(unread)} {where}"
         finishes = f"Until you pick, no wall square feet are shown for the {q['floor']}."
         help_ = "Pick the one the engineer confirms. Each is the floor-to-floor less a slab thickness the drawings print."
+
+    if confirm:
+        # ONE height is all the drawings give: that is not a choice, it is a figure to confirm
+        o = q["options"][0]
+        proof = all(is_proof(f) for f in o.get("facts") or []) if o.get("facts") else True
+        shown = _cite_sheets_plain(o)
+        question = (f"The drawings print one slab for the {q['floor']}: {_trim(Fraction(str(o['slab_in'])))}\" ({shown}"
+                    + ("" if proof else ", read from the picture") + f"). The full-height walls there would be {o['text']}. Is that right?")
+        help_ = "Tap the height if the drawing says so. Tap Not sure to leave it open; nothing is counted until you do."
 
     def detail(o):
         lead = {"structural": "Structural plan: ", "pick": "Your earlier pick: "}.get(o.get("role"), "")
@@ -1160,7 +1290,10 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         "types": type_names(t),
         "layers": (" / ".join(sorted({f"{x['layers_side1']} layer(s) on side 1 + {x.get('layers_side2') or 0} on side 2"
                                       for x in t if x.get("layers_side1")})) if layers else ""),
-        "options": [{"id": o["id"], "label": o["text"], "detail": detail(o), "sheets": o["sheets"]} for o in q["options"]],
+        "options": [{"id": o["id"], "label": o["text"], "detail": detail(o),
+                     "sheets": o["sheets"]} for o in q["options"]],
+        "confirm": confirm,
+        "unread": [{"sheet": u["sheet"], "label": f"See the structural plan {u['sheet']}"} for u in unread],
         "buttons": {"not_sure": "Not sure"},
         "same_as": None,
         "answer": "yes" if (cur and cur.get("answer") == PICK) else ("not_sure" if cur else None),

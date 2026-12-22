@@ -88556,7 +88556,8 @@ async def _slab_contradictions(pid: str) -> List[dict]:
         from lib import plan_disagree as _pdis
         b = inp["built"]
         # worded from what resolve() does today on each floor, so the answers are part of the input (not cached with the build)
-        return list(_pdis.slab_findings(b.get("levels"), b.get("facts") or inp["facts"], b.get("questions"), inp["answers"]))
+        return (list(_pdis.slab_findings(b.get("levels"), b.get("facts") or inp["facts"], b.get("questions"), inp["answers"]))
+                + list(_pdis.elevation_findings(b.get("levels"), b.get("elevations") or [])))
     except Exception:
         logger.exception("slab contradictions failed for %s", pid)
         return []
@@ -88754,8 +88755,10 @@ async def _deck_build(pid: str):
         # A page read by the vision model (scanned: its text_source is not "vector") has no text layer of its own: nothing it
         # yields is the sheet's own text. Records written since the marker existed say so (`read_by`); older ones are marked
         # here from their page's own text_source, so a stored scanned page needs no re-index to stop counting as proof.
-        src = {str(p["_id"]): p.get("text_source")
-               for p in await db.document_page_index.find({"project_id": pid}, {"text_source": 1}).to_list(50000)}
+        page_docs = await db.document_page_index.find(
+            {"project_id": pid}, {"text_source": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "file_id": 1,
+                                  "file_hash": 1, "page_number": 1, "superseded_by": 1}).to_list(50000)
+        src = {str(p["_id"]): p.get("text_source") for p in page_docs}
         rows = [r if (r.get("read_by") or src.get(str(r.get("page_id"))) in (None, "vector"))
                 else dict(r, read_by="vision") for r in rows]
     if page_ids and truncated:
@@ -88773,10 +88776,14 @@ async def _deck_build(pid: str):
         logger.exception("deck height: level read failed for %s", pid)
     types = dh.full_height_types(rows)
     facts = dh.slab_facts(rows)
-    built = dh.build_questions(pid, levels, facts, types)
+    # the structural plans (current pages only) that cover floors but print no slab figure anyone could read
+    current = {str(i) for i in page_ids}
+    unread = dh.unread_structural([p for p in page_docs if str(p["_id"]) in current], facts, rows) if page_ids and rows else []
+    built = dh.build_questions(pid, levels, facts, types, unread=unread)
     # the slab the structural plans print against the architect's is computed at request time from these
     # (lib.plan_disagree.slab_findings): never stored, and worded from the answers as they are then
     built["levels"], built["facts"] = levels, facts
+    built["elevations"] = dh.structural_elevations(rows)
     return built, types, facts
 
 
@@ -88860,7 +88867,15 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
     q = _deck_question_by_id(pid, inp, question_id, dh)
     if q is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
-    if part == "slab":
+    if part == "unread":
+        # a structural plan that covers these floors but whose slab note could not be read: the sheet, zoomed on its notes box
+        lst = q.get("unread_structural") or []
+        if not 0 <= n < len(lst):
+            raise HTTPException(status_code=404, detail="no such sheet for this question")
+        u = lst[n]
+        src = {"file_id": u["file_id"], "file_hash": u.get("file_hash"), "page_number": u["page_number"]}
+        needle, context, region = "SLAB THICKNESS", [], u.get("region")
+    elif part == "slab":
         if not 0 <= n < len(q["options"]):
             raise HTTPException(status_code=404, detail="no such choice")
         if not 0 <= k < len(q["options"][n]["facts"]):
