@@ -212,10 +212,18 @@ class AReturnTakesItsBodysKind(unittest.TestCase):
             for t_in in (1.0, 1.5, 2.5, 2.9):
                 for L in (1.5, 8.0, 30.0):
                     with self.subTest(deg=deg, t=t_in, L=L):
-                        d = body(1000, 300, max(L, t_in), 0.0, min(L, t_in), deg, marks=20) + more_columns()
-                        r = T.read(T.plan_walls(d))
-                        cx, cy = at(1000, 300, deg, max(L, t_in) / 2.0, min(L, t_in) / 2.0)
-                        self.assertEqual(columns_at(r, cx, cy, reach=0.0), [])
+                        for along, across in ((max(L, t_in), min(L, t_in)), (min(L, t_in), max(L, t_in))):
+                            d = body(1000, 300, along, 0.0, across, deg, marks=20) + more_columns()
+                            r = T.read(T.plan_walls(d))
+                            cx, cy = at(1000, 300, deg, along / 2.0, across / 2.0)
+                            self.assertEqual(columns_at(r, cx, cy, reach=0.0), [])
+                            # the run itself, either way round, is never a column whatever its cut
+                            tr = {"runs": [{"ang": deg % 180.0, "colour": GREY, "concrete": True, "n0": 0.0, "n1": across * PPI,
+                                            "u0": 0.0, "u1": along * PPI, "area": along * across * PPI * PPI,
+                                            "pieces": [{"u0": 0.0, "u1": along * PPI, "n0": 0.0, "n1": across * PPI, "l0": 0.0,
+                                                        "l1": 0.0, "layers": [], "area": along * across * PPI * PPI}]}]}
+                            cl = T.ink.classify(tr, {"chases": [], "samples": []}, PPI)
+                            self.assertEqual(cl["columns"], [])
                         n += 1
         self.assertEqual(n, 48)
 

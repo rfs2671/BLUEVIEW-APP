@@ -1034,8 +1034,9 @@ def classify(tr: Dict[str, Any], paint: Dict[str, Any], ppi: float, tags: Sequen
         L_in = (r["u1"] - r["u0"]) / ppi
         t_in = body / ppi
         if r["concrete"]:
-            if (L_in < COLUMN_MAX_IN or (L_in < WALL_RATIO * t_in and L_in <= PIER_MAX_IN)) and t_in < SLIVER_CONCRETE_IN:
-                # a short concrete piece thinner than any concrete wall: an edge of some body's paint, never a column
+            if (L_in < COLUMN_MAX_IN or (L_in < WALL_RATIO * t_in and L_in <= PIER_MAX_IN)) and min(t_in, L_in) < SLIVER_CONCRETE_IN:
+                # a short concrete piece thinner than any concrete wall (either way round: a cut can leave a piece's short
+                # side along its run): an edge of some body's paint, never a column
                 slivers.append(r)
             elif L_in < COLUMN_MAX_IN or (L_in < WALL_RATIO * t_in and L_in <= PIER_MAX_IN):
                 cols.append(r)
