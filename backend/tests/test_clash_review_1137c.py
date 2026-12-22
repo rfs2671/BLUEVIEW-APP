@@ -112,7 +112,7 @@ class WordsFromTheNumbers(unittest.TestCase):
 class OneSheetRoleModule(unittest.TestCase):
     PREFIXES = {"A": "A", "AR": "A", "S": "S", "ST": "S", "P": "P", "PL": "P", "M": "M", "MH": "M"}
     NUMBERINGS = ["{L}-1{n:02d}", "{L}1{n:02d}", "{L}.1{n:02d}", "{L}1.{n:02d}", "{L}-1{n:02d}.00"]
-    TITLES = ["FIRST FLOOR PLAN", "ROOF & MECHANICAL BULKHEAD PLAN", "FIRST FLOOR & SITE PLAN", "CELLAR & FOUNDATION PLAN", "5TH-7TH FLOOR PLAN"]
+    TITLES = ["FIRST FLOOR PLAN", "ROOF & MECHANICAL BULKHEAD PLAN", "FIRST FLOOR & SITE PLAN", "CELLAR PLAN", "5TH-7TH FLOOR PLAN"]
 
     def test_discipline_is_the_prefix_in_every_length_and_separator_and_combined_sheets_are_both(self):
         from lib import plan_sheet_kind as K
@@ -149,7 +149,7 @@ class OneSheetRoleModule(unittest.TestCase):
 
     def test_compound_titles_give_the_same_floors_through_every_caller(self):
         from lib import plan_sheet_kind as K, plan_sleeves as SL, plan_structural as ST
-        for title, keys in (("ROOF & MECHANICAL BULKHEAD PLAN", ["roof", "bulkhead"]), ("CELLAR & FOUNDATION PLAN", ["cellar"]),
+        for title, keys in (("ROOF & MECHANICAL BULKHEAD PLAN", ["roof", "bulkhead"]), ("CELLAR PLAN", ["cellar"]),
                             ("FIRST FLOOR & SITE PLAN", ["1"]), ("5TH-7TH FLOOR PLAN", ["5", "6", "7"])):
             self.assertEqual(K.floor_keys(title), keys, title)
             self.assertEqual(X.floors_of(title), keys, title)

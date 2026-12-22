@@ -192,8 +192,10 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
                                 f"{comp[0].get('sheet_number')} ({comp[0].get('sheet_title')!r}) names it together with other levels, and a plan of "
                                 "several levels is not paired by the one-level rule (the operator's 2026-10-26 rule); no partner is picked"})
                 continue
-            refused.append({"page": p, "reason": f"no architectural plan in this track is titled "
-                                                 f"{lv} ({sn} {title!r})"})
+            off = _K.offset_why(lvs, a_by_level)
+            refused.append({"page": p, "reason": (f"{sn} ({title!r}) names {lv} and the architect's plans are named by the other numbering: {off}; "
+                                                  "no partner is picked" if off else
+                                                  f"no architectural plan in this track is titled {lv} ({sn} {title!r})")})
             continue
         whole = [c for c in cands if not _K.not_whole_why(c[1].get("sheet_number"), c[1].get("sheet_title"))]
         if cands and not whole:

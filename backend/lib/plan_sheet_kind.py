@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_sheet_roles as R
 
@@ -263,6 +263,20 @@ def same_floor(a: Sequence[str], b: Sequence[str]) -> bool:
     return False
 
 
+def offset_why(levels: Sequence[str], others: Iterable[Sequence[str]]) -> Optional[str]:
+    """When `levels` (LEVEL_n tokens, say) are compared with a plan whose levels are of the OTHER numbering family (FLOOR_n), the reason
+    that is not a comparison: plan_title_floors.same_floor answers "unknown" ("levels and floors may be offset"). None when no plan
+    of the other family names the same number (or when nothing crosses families)."""
+    from lib import plan_title_floors as TF
+    for o in others:
+        for a in levels or ():
+            for b in o or ():
+                st, why = TF.same_floor(a, b)
+                if st == "unknown":
+                    return why
+    return None
+
+
 def floor_keys(title: Optional[str]) -> List[str]:
     """floors_of as the sleeve path keys them: "5", "roof"."""
     return [l[len("FLOOR_"):] if l.startswith("FLOOR_") else l.lower() for l in floors_of(title)]
@@ -270,8 +284,8 @@ def floor_keys(title: Optional[str]) -> List[str]:
 
 def level_words(levels: Sequence[str]) -> str:
     """("FLOOR_2",) -> "floor 2"; ("ROOF", "BULKHEAD") -> "the roof and the bulkhead"."""
-    w = [("floor " + l[6:]) if l.startswith("FLOOR_") else l.lower() for l in levels]
-    w = [x if x.startswith("floor") else "the " + x for x in w]
+    w = [("floor " + l[6:]) if l.startswith("FLOOR_") else ("level " + l[6:]) if l.startswith("LEVEL_") else l.lower() for l in levels]
+    w = [x if x.startswith(("floor", "level")) else "the " + x for x in w]
     return " and ".join(w)
 
 

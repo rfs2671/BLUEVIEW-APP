@@ -459,7 +459,8 @@ class SheetRolesGrammar(unittest.TestCase):
         from lib import plan_sheet_kind as K
         for title, lv, q in self._titles():
             info = K.floor_plan_info({"sheet_number": "A-101", "sheet_title": title})
-            if q == "LIFE SAFETY" or (q == "MECHANICAL BULKHEAD" and lv.isdigit()) or (q == "MECHANICAL BULKHEAD" and lv in ("roof", "cellar") and " - " in title):                      # a word of the full not-a-plan list (plan_sheet_roles' own rule), or a numbered floor beside another level (no one set of floors), or a roof or a cellar joined to a bulkhead by a hyphen (a hyphen between two unnumbered levels can be read as a range, so the parser refuses it and says so: ruled intended)
+            # "<level> & FOUNDATION" is a form #1141 f4c0a27f deleted on purpose (FOUNDATION joined to another level: unparsed)
+            if q == "LIFE SAFETY" or (q == "FOUNDATION" and " - " not in title) or (q == "MECHANICAL BULKHEAD" and lv.isdigit()) or (q == "MECHANICAL BULKHEAD" and lv in ("roof", "cellar") and " - " in title):                      # a word of the full not-a-plan list (plan_sheet_roles' own rule), or a numbered floor beside another level (no one set of floors), or a roof or a cellar joined to a bulkhead by a hyphen (a hyphen between two unnumbered levels can be read as a range, so the parser refuses it and says so: ruled intended)
                 self.assertIsNone(info, title)
                 continue
             self.assertIsNotNone(info, title)
@@ -476,7 +477,7 @@ class SheetRolesGrammar(unittest.TestCase):
         pages = [{"page_id": "1", "sheet_number": "A-101", "sheet_title": "FIRST FLOOR & SITE PLAN"},
                  {"page_id": "2", "sheet_number": "A-102", "sheet_title": "SECOND FLOOR PLAN"},
                  {"page_id": "3", "sheet_number": "A-103", "sheet_title": "ROOF & MECHANICAL BULKHEAD PLAN"},
-                 {"page_id": "4", "sheet_number": "A-104", "sheet_title": "CELLAR & FOUNDATION PLAN"},
+                 {"page_id": "4", "sheet_number": "A-104", "sheet_title": "CELLAR PLAN"},
                  {"page_id": "5", "sheet_number": "A-002", "sheet_title": "SECOND FLOOR FIRE SEPARATION PLAN"}]
         got = {k: [p["sheet_number"] for p in v] for k, v in SL.a_plans_by_floor(pages).items()}
         self.assertEqual(got, {"1": ["A-101"], "2": ["A-102"], "roof": ["A-103"], "bulkhead": ["A-103"], "cellar": ["A-104"]})

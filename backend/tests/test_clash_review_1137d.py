@@ -295,3 +295,29 @@ class RefusalsAreRoutedByKind(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LevelsAndFloorsMayBeOffset(unittest.TestCase):
+    """LEVEL n and FLOOR n are different naming systems (#1141 same_floor says "unknown"): never paired by number."""
+    PAGES = [{"page_id": "1", "sheet_number": "S-201.00", "sheet_title": "LEVEL 2 FRAMING PLAN"},
+             {"page_id": "2", "sheet_number": "A-201.00", "sheet_title": "2ND FLOOR PLAN"}]
+
+    def test_an_s_sheet_titled_level_2_against_an_a_sheet_titled_2nd_floor_refuses(self):
+        from lib import plan_structural as ST
+        got = ST.pair_by_level(self.PAGES, series="2", arch_series="2")
+        self.assertEqual(got["pairs"], [])
+        self.assertEqual(len(got["refused"]), 1)
+        self.assertIn("levels and floors may be offset", got["refused"][0]["reason"])
+
+    def test_the_same_family_still_pairs(self):
+        from lib import plan_structural as ST
+        pg = [dict(self.PAGES[0], sheet_title="LEVEL 2 FRAMING PLAN"), dict(self.PAGES[1], sheet_title="LEVEL 2 PLAN")]
+        self.assertEqual(len(ST.pair_by_level(pg, series="2", arch_series="2")["pairs"]), 1)
+
+    def test_a_stack_sheet_is_refused_the_same_way(self):
+        from lib import plan_stacks as PK
+        p = {"sheet_number": "P-201.00", "sheet_title": "LEVEL 2 PLUMBING PLAN", "page_id": "p"}
+        a = {"sheet_number": "A-201.00", "sheet_title": "2ND FLOOR PLAN", "page_id": "a"}
+        got = PK.pair_by_title_level([p], [a])
+        self.assertEqual(got["pairs"], [])
+        self.assertTrue(any("levels and floors may be offset" in why for _p, why in got["refused"]))

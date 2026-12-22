@@ -1761,6 +1761,11 @@ def below_slab_title(title: Optional[str]) -> Optional[str]:
     return re.sub(r"[\s-]+", " ", m.group(1).lower()) if m else None
 
 
+def _K_off(lvl: str, arch_levels: Iterable[str]) -> Optional[str]:
+    from lib import plan_sheet_kind as K
+    return K.offset_why([lvl], [[a] for a in arch_levels])
+
+
 def title_level(title: Optional[str]) -> Tuple[Optional[str], str]:
     """(level token, why) - ONE level the title names, or None with why. A thin reader of lib.plan_sheet_kind (the ONE title adapter over
     plan_title_floors): no grammar of its own."""
@@ -1897,6 +1902,9 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
             typical.append((p, a, floors))
             continue
         match = arch_by_level.get(lvl) or []
+        if not match and _K_off(lvl, arch_by_level):
+            refused.append((p, f"{num}: the level {lvl} is compared with plans named by the other numbering: {_K_off(lvl, arch_by_level)}"))
+            continue
         if len(match) != 1:
             refused.append((p, f"{num}: {len(match)} architectural plans titled at level "
                                f"{lvl}" + (f" ({', '.join(a['sheet_number'] for a in match)})"
