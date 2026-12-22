@@ -323,11 +323,12 @@ _EXPR = (r"(?:" + _ITEM + r"(?:C" + _ITEM + r")*"                      # a level
          r"|FN(?:SFN)"                                                 # FLOOR 3 - FLOOR 7
          r"|F\(" + _NUMITEM + r"(?:C" + _NUMITEM + r")*\)"                      # FLOOR (3-7)
          r"|B)")
-_SIM2 = r"[ON](?:[SC][ON])*F?"
+_SIMITEM = r"[ON](?:S[ON])?"                                          # at most ONE range per item
+_SIM2 = _SIMITEM + r"(?:C" + _SIMITEM + r")*F?"
 _STRICT = re.compile(r"(?:" + _EXPR + r")(?:\((?:" + _SIM2 + r"M|M" + _SIM2 + r")\)|M" + _SIM2 + r")?")
 
 
-def _strict(toks: Sequence[tuple]) -> Optional[str]:
+def _strict(toks: Sequence[tuple], nfloors: int = 0) -> Optional[str]:
     """None when the title holds EXACTLY ONE floor expression of the closed grammar, else the reason it does not."""
     n = len(toks)
     attached_f = set()
@@ -413,6 +414,17 @@ def _strict(toks: Sequence[tuple]) -> Optional[str]:
     segs = [(g, e) for g, e in zip(segs, edges) if any(x in "ONRKVBF" for x in g)]
     if not segs:
         return None
+    # a TYPICAL / TYP. word that stands before no level expression is a relation we do not model (the sheet is typical for floors
+    # the title does not name): never dropped
+    for i, t in enumerate(toks):
+        if nfloors >= 2:
+            break                                   # "5TH THRU 7TH FLOOR PLAN (TYPICAL)": typical for the floors the title names
+        if t[0] == "word" and t[1] in ("TYP", "TYPICAL") and letters[i] == "W":
+            j = i + 1
+            while j < n and letters[j] in ("W", "q"):
+                j += 1
+            if j >= n or letters[j] not in "ONRKVBF":
+                return "a TYPICAL word that names no level"
     # the SIMILAR clause "(4TH-6TH SIMILAR)" may stand apart from the expression, after plan words: at most one
     sim = re.compile(r"\((?:" + _SIM2 + r"M|M" + _SIM2 + r")\)")
     sims = [x for x in segs if sim.fullmatch("".join(x[0]).replace("D", "S"))]
@@ -422,6 +434,9 @@ def _strict(toks: Sequence[tuple]) -> Optional[str]:
         segs = [x for x in segs if x is not sims[0]]
     if len(segs) > 1:
         return "more than one floor expression"
+    accepted_m = sum(x[0].count("M") for x in segs) + (sum(x[0].count("M") for x in sims[:1]))
+    if letters.count("M") != accepted_m and nfloors < 2:
+        return "a SIMILAR word that is not part of one clause with its floors"
     g, (wl, wr) = segs[0]
     stripped_c = False
     if g and g[0] in "DC" and wl:
@@ -671,7 +686,7 @@ def parse(title: Any) -> Dict[str, Any]:
     if "MECHANICAL ROOF" in other and (floors or levels or roof or bulk):
         unparsed.append("a mechanical roof beside another level")
     if (floors or levels or roof or bulk) and not unparsed:
-        why = _strict(toks)
+        why = _strict(toks, len(floors))
         if why:
             unparsed.append(why)
     if (floors or levels or roof or bulk) and not unparsed and any(t[0] == "word" and t[1] in ("CEILING", "CLG", "CEILINGS") for t in toks):
@@ -728,6 +743,9 @@ def sheet_role(title: Any) -> str:
       "other"    it names no level and says nothing of a plan"""
     t = re.sub(r"\bFRMG\b", "FRAMING", re.sub(r"\bPLN\b", "PLAN", re.sub(r"\s+", " ", str(title or "").upper()).strip()))
     words = set(re.findall(r"[A-Z]+", t))
+    mod = re.search(r"\bPLANS?\s+(DETAIL|SECTION|ELEVATION|SCHEDULE|NOTE|DIAGRAM)S?\b", t)
+    if mod:
+        return mod.group(1).lower()                    # PLAN used as a modifier of the head noun ("PLAN DETAILS")
     if words & _PLANISH:
         return "plan"
     for role, rx in _ROLE_NOUNS:

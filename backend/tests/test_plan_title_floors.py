@@ -922,3 +922,28 @@ class BulkheadQualifiers(unittest.TestCase):
         self.assertEqual(P.parse("MECHANICAL ROOF & BULKHEAD")["status"], "unparsed")
         self.assertEqual(P.parse("2ND FLOOR MECHANICAL PLAN")["tokens"], fl(2))
         self.assertNotEqual(P.parse("MECHANICAL BULKHEAD - 3RD FLOOR")["status"], "named")
+
+
+class SixthReview(unittest.TestCase):
+    def test_f1_a_similar_clause_item_has_at_most_one_range(self):
+        for t in ("2ND FLOOR FRAMING PLAN (4TH-6TH-8TH SIMILAR)", "2ND FLOOR FRAMING PLAN (4TH TO 6TH TO 8TH SIM.)", "2ND FLOOR (4TH-6TH-8TH TYP.)"):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+        self.assertEqual(tok("2ND FLOOR FRAMING PLAN (4TH-6TH & 8TH SIMILAR)"), fl(2, 4, 5, 6, 8))
+        self.assertEqual(tok("2ND FLOOR FRAMING PLAN (4TH-6TH SIMILAR)"), fl(2, 4, 5, 6))
+
+    def test_f2_a_bare_typical_or_similar_word_is_never_dropped(self):
+        for t in ("2ND FLOOR FRAMING PLAN (TYPICAL)", "2ND FLOOR FRAMING PLAN - TYPICAL", "FLOOR 3 TYP", "3RD FLOOR PLAN (SIM)", "2ND FLOOR (TYP.)",
+                  "3RD FLOOR FRAMING PLAN SIMILAR", "3RD FLOOR FRAMING PLAN (SIMILAR)", "ROOF FRAMING PLAN - TYP."):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+        for t, want in (("TYPICAL ROOF FRAMING PLAN", ["ROOF"]), ("TYP. 3RD-6TH FLR FRAMING PLAN", fl(3, 4, 5, 6)), ("2ND FLOOR (4TH SIM.)", fl(2, 4)),
+                        ("TYPICAL PARTIAL ROOF FRAMING PLAN", ["ROOF"])):
+            self.assertEqual(tok(t), want, t)
+
+    def test_typical_after_two_or_more_named_floors_is_a_descriptor(self):
+        self.assertEqual(tok("SPRINKLER 5TH THRU 7TH FLOOR PLAN (TYPICAL)"), fl(5, 6, 7))
+        self.assertEqual(tok("2ND & 4TH FLOOR PLAN (TYP.)"), fl(2, 4))
+
+    def test_plan_as_a_modifier_of_details_is_a_detail_sheet(self):
+        for t, want in (("PLAN DETAILS", "detail"), ("TYPICAL PLAN DETAILS", "detail"), ("3RD FLOOR PLAN SECTIONS", "section"),
+                        ("3RD FLOOR FRAMING PLAN & DETAILS", "plan"), ("3RD FLOOR FRAMING PLAN", "plan")):
+            self.assertEqual(P.sheet_role(t), want, t)
