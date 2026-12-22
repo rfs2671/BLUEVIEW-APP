@@ -207,6 +207,36 @@ def mut_a_place_with_no_tag_is_left_out():
     pun._read_tags_only = f
 
 
+def mut_a_button_means_the_opposite():
+    """the verdict sent is stored as the other answer"""
+    Q.PLACE_ANSWER.update({Q.V_TAG: Q.NO, Q.V_NOT_TAG: Q.YES})
+
+
+def mut_any_question_shown_will_do():
+    """the post's `shown` is not held to the question"""
+    Q.shown_hash = lambda *a, **k: "same"
+
+
+def mut_nothing_found_is_0_anywhere():
+    """a floor with every print excused is a confirmed 0 whether or not the sheet reconciles"""
+    o = Q.confirmed_count
+    Q.confirmed_count = lambda g: o(dict(g, outlines_reconciled=True))
+
+
+def mut_stroked_outlines_unseen():
+    """an outline drawn as separate strokes is not looked for"""
+    _op._stroked_outlines = lambda *a, **k: ([], False)
+
+
+def mut_odd_spellings_invisible():
+    """w1, (W1) and W1* are not places of W1"""
+    pts.normal_mark = lambda text: str(text)
+
+
+def mut_nothing_waits_for_the_set_aside_question():
+    Q.held_back = lambda g: False
+
+
 MUTANTS = [mut_stale_write, mut_no_loses, mut_unparseable_is_gone, mut_old_reader_trusted, mut_wrong_shape_counted,
            mut_unmatched_sticks, mut_stale_flag_survives, mut_earlier_no_asked_fresh,
            mut_redecided_ungated, mut_not_sure_drops_dispute, mut_dispute_flag_ignored, mut_dispute_never_flagged,
@@ -215,7 +245,9 @@ MUTANTS = [mut_stale_write, mut_no_loses, mut_unparseable_is_gone, mut_old_reade
            mut_an_excused_floor_is_never_asked_whole, mut_every_look_is_one_question,
            mut_split_any_concatenation, mut_table_keyed_on_x_alone, mut_a_piece_of_a_word_looks_like_a_tag,
            mut_the_outline_side_is_always_proven, mut_a_reconciled_floor_is_still_asked,
-           mut_two_printed_sizes_are_one_tag, mut_a_place_with_no_tag_is_left_out]
+           mut_two_printed_sizes_are_one_tag, mut_a_place_with_no_tag_is_left_out,
+           mut_a_button_means_the_opposite, mut_any_question_shown_will_do, mut_nothing_found_is_0_anywhere,
+           mut_stroked_outlines_unseen, mut_odd_spellings_invisible, mut_nothing_waits_for_the_set_aside_question]
 BY_NAME = {m.__name__: m for m in MUTANTS}
 
 
