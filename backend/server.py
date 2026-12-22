@@ -88278,16 +88278,19 @@ def psq_uncounted(*a, **k):
     return _psq.uncounted_places(*a, **k)
 
 
-def _table_places(pts, pg, mark: str, places, words) -> list:
-    """[(x, y, table id)] of the places of `mark` that stand in a table-like structure (a proven region, or a column that reads
-    like a schedule's): asked as "a tag on the plan, or a row of a table?", and ONE question for each table."""
+def _table_places(pts, pg, mark: str, places, words, all_marks=None) -> list:
+    """[(x, y, table box)] of the places of `mark` that stand in a table-like structure (a proven region, or a column that
+    reads like a schedule's): asked as "a tag on the plan, or a row of a table?", and ONE question for each TABLE (its full box on
+    the sheet: the same table on another floor has the same box, a tag elsewhere never does)."""
     regions = pts.proven_schedule_regions(pg)
-    like = pts.schedule_like_places(pg, [mark], boxes=words).get(mark, [])
+    marks = sorted(set(all_marks or []) | {mark})
+    like_by = pts.schedule_like_places(pg, marks, boxes=words)
+    like_all = [q for pl in like_by.values() for q in pl]
     out = []
     for p_ in places:
-        tid = pts.table_id_of(mark, p_, regions, like)
-        if tid:
-            out.append((p_[0], p_[1], tid))
+        box = pts.table_box_of(p_, regions, like_all)
+        if box:
+            out.append((p_[0], p_[1], box))
     return out
 
 
@@ -88320,7 +88323,7 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
                           "looks": [(x, y, psq_look(pg.drawings, x, y)) for x, y in places],
                           "covers": [(x, y, c) for x, y in places
                                      for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],
-                          "other": [], "tables": _table_places(pts, pg, t, places, words)}
+                          "other": [], "tables": _table_places(pts, pg, t, places, words, [t_ for f in (fams or {}).values() for t_ in f["tags"]])}
             return out
         miss = pts.unseated_labels(pg, got["symbols"], tags)
         words, _note = pts.word_frame(pg)
@@ -88347,7 +88350,7 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
                                   pair_pt=getattr(pts, "PAIR_PT", 12.0), regions=regions)
             places = list(unseated) + list(other)
             # a place in a table-like structure (a proven region, or a column that reads like a schedule's) is asked as such
-            out[t] = {"tables": _table_places(pts, pg, t, places, words), "read": read, "accounted": [{"x": s["x"], "y": s["y"]} for s in accounted], "unseated": unseated,
+            out[t] = {"tables": _table_places(pts, pg, t, places, words, [t_ for f in (fams or {}).values() for t_ in f["tags"]]), "read": read, "accounted": [{"x": s["x"], "y": s["y"]} for s in accounted], "unseated": unseated,
                       "looks": [(x, y, psq_look(pg.drawings, x, y)) for x, y in places],
                       "covers": [(x, y, c) for x, y in places
                                  for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],

@@ -211,7 +211,7 @@ def test_the_rows_of_one_table_are_one_question_not_one_per_mark():
         item = {"track": "filed", "sheet": "A-102.00", "subject": mark, "kind": "tag_count_refused",
                 "detail": f"{mark} on A-102.00: not counted - (0 tag symbol(s) read, 1 printed outside tables;"}
         live = {"read": [], "unseated": [(1100.0, 1300.0 + 20 * i)], "other": [], "looks": [(1100.0, 1300.0 + 20 * i, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] * 2)],
-                "covers": [], "tables": [(1100.0, 1300.0 + 20 * i, "t1100,1290")]}
+                "covers": [], "tables": [(1100.0, 1300.0 + 20 * i, [1090.0, 1290.0, 1130.0, 1380.0])]}
         groups.append(psq.build_group("p", item, {"file_id": "f", "file_hash": "h", "file_name": "AR.pdf", "page_number": 12,
                                                   "sheet_title": "SECOND FLOOR PLAN", "sheet_number": "A-102.00"},
                                       "WINDOW SCHEDULE", live, now=now, company_id="c"))
