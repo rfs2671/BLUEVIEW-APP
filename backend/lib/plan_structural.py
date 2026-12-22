@@ -1568,6 +1568,14 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     "corners_arch", "corners_other", "anchor_fraction")}
                 if rg.get("basis"):
                     reg_row["basis"] = rg["basis"]
+                # the residual of THIS pair's registration, the A page it was registered to, and its verdict; None
+                # (never 0) when the pair did not register or the registration gave no residual
+                _reg_ok = rg.get("dx") is not None and rg.get("dy") is not None
+                reg_row.update(rms_in=rg.get("rms_in") if _reg_ok else None,
+                               max_in=rg.get("max_in") if _reg_ok else None,
+                               a_sheet=_page_ref(a),
+                               verdict=("usable" if rg.get("usable") else
+                                        (rg.get("refused") or "not registered")))
                 rows.append({"emit_version": EMIT_VERSION, "track": track, "level": floor,
                              "element": e["element"], "tag": e["tag"],
                              "label": f"{s.get('sheet_number')} {e['tag'] or e['element']}"
