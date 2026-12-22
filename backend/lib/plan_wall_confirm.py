@@ -34,6 +34,24 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 COLLECTION = "plan_wall_answers"
 
+
+def answer_doc_id(project_id: Any, question_id: Any) -> str:
+    """THE _id of a place's one answer document (ruling 2026-12-22, P1-8): a function of the project and the place only."""
+    return "wallq:" + hashlib.sha1(f"{project_id}|{question_id}".encode()).hexdigest()[:24]
+
+
+def doc_rev(a: Optional[Dict[str, Any]]) -> int:
+    """A place's answer revision: 0 with no answer; an older document written before revisions counts as 1."""
+    return 0 if not a else int(a.get("rev") or 1)
+
+
+def evidence_hash(u: Dict[str, Any]) -> str:
+    """What a question's picture showed and which answers stood when it was made: the walls (geometry hash) of it and of
+    every place it covers, their answer revisions and the drawing's file. The screen echoes it back; any other is 409."""
+    cov = [(c["id"], c["geometry_hash"], int(c.get("rev") or 0)) for c in (u.get("covers") or [])]
+    return hashlib.sha1(repr([u["id"], u["geometry_hash"], int(u.get("rev") or 0), cov,
+                              str(u.get("file_hash") or "")]).encode()).hexdigest()[:16]
+
 YES, NO, NOT_SURE = "yes", "no", "not_sure"
 ANSWERS = (YES, NO, NOT_SURE)
 
@@ -205,7 +223,8 @@ def pieces_of(w: Dict[str, Any], page_number: Any = None, file_hash: Any = None)
     axis = p.get("axis") or "h"
     ln = [max(0.0, (q[2] - q[0]) if axis == "h" else (q[3] - q[1])) for q in rects]
     tot = sum(ln) or 1.0
-    lf = float(p.get("lf") or 0)
+    from lib.plan_walls import wall_lf
+    lf = wall_lf(p)                                    # THE wall's length: with what it carries from column faces
     rid = str(w.get("_id") or w.get("id") or "")
     quads = p.get("quads") or []                      # a wall drawn off the axes: its four corners (the rect is only its bounding box)
     looks = p.get("looks") or []                      # what each long face looks onto (see plan_walls_unlayered.piece_looks)
@@ -429,6 +448,7 @@ def questions(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]
                    "lf": round(lf, 2), "lf_unproven": round(lf_un, 2), "share": round(share, 2),
                    "shared_pieces": sum(1 for pc in pcs if pc["n_units"] > 1), "needs_answer": lf_un > 0}
             rec.update(state_of(rec, answers))
+            rec["rev"] = doc_rev(answers.get(uid))
             units.append(rec)
     qs = group_questions(units)
     return {"units": units, "questions": qs, "drawings": len({u["drawing"] for u in units})}
@@ -485,7 +505,7 @@ def group_questions(units: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     need = [u for u in units if u["needs_answer"]]
     for u in need:
         u["covers"] = [{"id": u["id"], "kind": u["kind"], "name": u["name"], "names": u["names"], "floors": u["floors"], "sheet": u["sheet"],
-                        "geometry_hash": u["geometry_hash"], "state": u["state"]}]
+                        "geometry_hash": u["geometry_hash"], "state": u["state"], "rev": u.get("rev", 0)}]
         u["group"] = u["id"]
     groups: List[List[Dict[str, Any]]] = []
     keys: List[Tuple[Any, ...]] = []
@@ -507,7 +527,7 @@ def group_questions(units: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for g in groups:
         rep_ = next((m for m in g if not _has_valid_answer(m)), g[0])
         rep_["covers"] = [{"id": m["id"], "kind": m["kind"], "name": m["name"], "names": m["names"], "floors": m["floors"], "sheet": m["sheet"],
-                           "geometry_hash": m["geometry_hash"], "state": m["state"]} for m in g]
+                           "geometry_hash": m["geometry_hash"], "state": m["state"], "rev": m.get("rev", 0)} for m in g]
         for m in g:
             m["group"] = rep_["id"]
         rep_["tolerance_in"] = GROUP_TOL_IN
@@ -619,6 +639,7 @@ def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
             "name": u["name"], "unit": u["kind"], "title": u["title"], "floors": u["floors"], "typical": u["typical"],
             "covers": [{"id": c["id"], "kind": c.get("kind"), "name": c["name"], "floors": c["floors"], "sheet": c["sheet"], "state": c["state"]} for c in cov],
             "sheet": u["sheet"], "lf": u["lf"], "lf_unproven": u["lf_unproven"], "geometry_hash": u["geometry_hash"],
+            "rev": int(u.get("rev") or 0), "evidence_hash": evidence_hash(u),
             **w, "buttons": dict(BUTTONS),
             "finishes": (f"The blue lines add up to {u['lf']:.0f} ft of wall. Yes puts that length in the takeoff"
                          + (" (a wall shared with a neighbouring apartment counts once)." if u.get("shared_pieces") else ".")),

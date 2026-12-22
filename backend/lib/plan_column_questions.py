@@ -10,9 +10,13 @@ reader skipped would go uncounted. This module turns each of them into ONE pictu
   ONE QUESTION PER PLACE: the same outline at the same place on several floors (a typical structural plan, or the
   same note drawn on every floor's sheet) is one question, never the same look asked twice.
 
-THE ANSWER: yes | no | not_sure, stored with who gave it, their role and when (own collection), bound to a hash of the
-outlines the picture showed. A later read that changes them keeps the answer but it no longer applies: the question
-comes back; a submit against an old picture is refused (409).
+THE ANSWER: yes | no | not_sure, stored with who gave it, their role and when (own collection): ONE document per place
+(a deterministic _id, answer_doc_id), its `rev` checked inside the update's filter (server: a missing or stale rev, or an
+evidence hash other than the picture's, is 409 naming who answered). An answer is BOUND to its place by OVERLAP - its
+stored places against the outlines read now - never by a rounded coordinate, so a re-read that shifts an outline by a
+fraction of a point keeps it. It APPLIES while the outlines are the same evidence (same sheets, centres within EVIDENCE_PT,
+sizes within EVIDENCE_IN, the same reasons); a re-read that changes them keeps the answer but it no longer applies: the
+question comes back (`stale`).
   yes       the outline is a structural column whose size the drawings do not measure: it COUNTS, its size, length
             around and formwork are refused ("size not measured")
   no        it is not a column: it is left out
@@ -41,6 +45,16 @@ SIZE_AGREE_IN = 2.0
 
 ROLE_NAMES = {"admin": "Admin", "owner": "Owner", "pm": "Project Manager", "sm": "Site Manager"}
 
+#: an answer still applies to a re-read outline whose centre moved at most this far (points) and whose size changed at most
+#: this much (inches, each side), its sheets and reasons the same
+EVIDENCE_PT = 1.0
+EVIDENCE_IN = 0.25
+
+
+def answer_doc_id(project_id: Any, question_id: Any) -> str:
+    """THE _id of a place's one answer document: a function of the project and the question (the place) only."""
+    return "colq:" + hashlib.sha1(f"{project_id}|{question_id}".encode()).hexdigest()[:24]
+
 
 def _size(e: Dict[str, Any]) -> Optional[Tuple[float, float]]:
     s = e.get("size_in")
@@ -61,15 +75,88 @@ def _same_look(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     return sa is None or all(abs(x - y) <= SIZE_AGREE_IN for x, y in zip(sa, sb))
 
 
+def _same_look_apart(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Two entities at different places of ONE page that look the same: the same reason, track and sheet, both measured and
+    their sizes agreeing to SIZE_AGREE_IN. They are asked together ("Are these 2 columns?", every picture shown); an
+    outline with no measured size is never grouped by look."""
+    if a.get("track") != b.get("track") or (a.get("why") or "") != (b.get("why") or ""):
+        return False
+    if str(a.get("sheet") or "") != str(b.get("sheet") or ""):
+        return False
+    sa, sb = _size(a), _size(b)
+    return sa is not None and sb is not None and all(abs(x - y) <= SIZE_AGREE_IN for x, y in zip(sa, sb))
+
+
+def places_of(u: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The unit's distinct places: its members on its first page (each place is asked about on every floor it is on)."""
+    k0 = u["pages"][0]
+    return [e for e, k in zip(u["members"], u["pages"]) if k == k0]
+
+
 def _sig(e: Dict[str, Any]) -> list:
     return [str(e.get("sheet") or ""), [round(float(v), 1) for v in e["at"]],
             [round(float(v), 1) for v in (e.get("box") or [])], list(_size(e) or ()), str(e.get("why") or "")]
 
 
-def units(pages: Dict[tuple, Dict[str, Any]], project_id: Any = "") -> List[Dict[str, Any]]:
-    """The questions: every skipped outline of `pages` (lib.plan_column_proof.structure_by_page) grouped by place - the same
-    look on different pages is one unit; two outlines on one page never are. Each entry of the pages gets `unit` (the
-    unit's id). -> [{"id", "geometry_hash", "members": [entry], "pages": [page key]}], in sheet order."""
+def _place_of(e: Dict[str, Any]) -> Dict[str, Any]:
+    """What an answer stores of one outline it was given about: enough to find it again by overlap and to tell whether it
+    is still the same evidence."""
+    return {"s_sheet": e.get("sheet"), "a_sheet": (e.get("a_sheet") or {}).get("sheet_number"),
+            "at": [round(float(v), 2) for v in e["at"]],
+            "box": [round(float(v), 2) for v in e["box_a"]] if e.get("box_a") else None,
+            "size_in": list(_size(e) or ()) or None, "why": str(e.get("why") or ""), "track": e.get("track")}
+
+
+def _place_poly(pl: Dict[str, Any]):
+    from shapely.geometry import Point, box as _box
+    if pl.get("box"):
+        return _box(*pl["box"])
+    return Point(pl["at"]).buffer(4.0, cap_style=3)
+
+
+def _binds(pl: Dict[str, Any], e: Dict[str, Any]) -> bool:
+    """A stored place is this outline's when they are on the same sheets and OVERLAP (never a rounded coordinate)."""
+    from lib.plan_column_proof import _box_poly, _overlaps
+    if str(pl.get("s_sheet") or "") != str(e.get("sheet") or ""):
+        return False
+    if str(pl.get("a_sheet") or "") != str((e.get("a_sheet") or {}).get("sheet_number") or ""):
+        return False
+    return _overlaps(_place_poly(pl), _box_poly(e)) or math.dist(pl["at"], e["at"]) <= EVIDENCE_PT
+
+
+def _same_evidence(pl: Dict[str, Any], e: Dict[str, Any]) -> bool:
+    if math.dist(pl["at"], e["at"]) > EVIDENCE_PT or str(pl.get("why") or "") != str(e.get("why") or ""):
+        return False
+    sa, sb = (tuple(sorted(pl["size_in"])) if pl.get("size_in") else None), _size(e)
+    if (sa is None) != (sb is None):
+        return False
+    return sa is None or all(abs(x - y) <= EVIDENCE_IN for x, y in zip(sa, sb))
+
+
+def bound_answer(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The stored answer of this unit's place: the one whose stored places overlap its outlines (an older answer with no
+    stored places binds by its question id). Several: the one about this very question id, else the latest rev."""
+    hits = []
+    for a in (answers or {}).values():
+        pls = a.get("places") or []
+        if pls and all("why" in pl for pl in pls):
+            if any(_binds(pl, e) for pl in pls for e in u["members"]):
+                hits.append(a)
+        elif str(a.get("question_id")) == u["id"]:
+            hits.append(a)
+    if not hits:
+        return None
+    return max(hits, key=lambda a: (str(a.get("question_id")) == u["id"], int(a.get("rev") or 0), str(a.get("answered_at") or "")))
+
+
+def units(pages: Dict[tuple, Dict[str, Any]], project_id: Any = "",
+          answers: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """The questions: every skipped outline ENTITY of `pages` (lib.plan_column_proof.structure_by_page: overlapping outlines
+    already one) grouped by place - the same look on different pages is one unit - and by look: entities at different places of
+    the same pages that look the same (_same_look_apart) are ONE unit, asked "Are these N columns?" with every picture.
+    Each entry of the pages gets `unit` (the unit's id). A unit whose place a stored answer binds (by overlap) takes that
+    answer's question id, so the answer's one document stays the place's. Ids are unique.
+    -> [{"id", "geometry_hash", "members": [entry], "pages": [page key], "answer_doc"}], in sheet order."""
     entries = []
     for k, pg in sorted(pages.items(), key=lambda kv: str(kv[0])):
         for e in pg.get("skipped") or []:
@@ -82,26 +169,106 @@ def units(pages: Dict[tuple, Dict[str, Any]], project_id: Any = "") -> List[Dict
             out.append(u)
         u["members"].append(e)
         u["pages"].append(k)
+    # THE SAME LOOK AT SEVERAL PLACES OF ONE PAGE is one question with every picture (coordinator 2026-12-22): places on
+    # the same pages that look the same are merged, whatever order the reader listed them in
+    # (transitively, so the grouping does not depend on the order the reader listed them in)
+    parent = list(range(len(out)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i in range(len(out)):
+        for j in range(i + 1, len(out)):
+            if sorted(map(str, set(out[i]["pages"]))) == sorted(map(str, set(out[j]["pages"]))) \
+                    and _same_look_apart(out[i]["members"][0], out[j]["members"][0]):
+                parent[find(i)] = find(j)
+    by_root: Dict[int, Dict[str, Any]] = {}
+    for i, u in enumerate(out):
+        g = by_root.setdefault(find(i), {"members": [], "pages": []})
+        g["members"] += u["members"]
+        g["pages"] += u["pages"]
+    merged = list(by_root.values())
+    for g in merged:                      # members in page order, then place order
+        order = sorted(range(len(g["members"])), key=lambda i: (str(g["pages"][i]), round(g["members"][i]["at"][1], 1),
+                                                                 round(g["members"][i]["at"][0], 1)))
+        g["members"] = [g["members"][i] for i in order]
+        g["pages"] = [g["pages"][i] for i in order]
+    out = sorted(merged, key=lambda g: (str(g["pages"][0]), round(g["members"][0]["at"][1], 1),
+                                        round(g["members"][0]["at"][0], 1)))
+    taken: Dict[str, int] = {}
     for u in out:
         first = u["members"][0]
         key = repr([str(project_id), str(first.get("track") or ""), str(first.get("why") or ""),
                     [round(float(v)) for v in first["at"]], str(first.get("sheet") or "")])
-        u["id"] = "col_" + hashlib.sha1(key.encode()).hexdigest()[:16]
+        base = "col_" + hashlib.sha1(key.encode()).hexdigest()[:16]
+        n = taken.get(base, 0)
+        taken[base] = n + 1
+        u["id"] = base if n == 0 else f"{base}_{n + 1}"
         u["geometry_hash"] = hashlib.sha1(repr(sorted(repr(_sig(e)) for e in u["members"])).encode()).hexdigest()[:16]
+    # bind the stored answers by overlap: a unit takes the id its place's answer was given under (one answer, one unit)
+    used = set()
+    for u in out:
+        a = bound_answer(u, answers or {})
+        if a is not None and str(a.get("question_id")) not in used and \
+                not any(x["id"] == str(a.get("question_id")) for x in out if x is not u):
+            u["id"] = str(a.get("question_id"))
+            used.add(u["id"])
+            u["answer_doc"] = a
+        else:
+            u["answer_doc"] = None
+    for u in out:
         for e in u["members"]:
             e["unit"] = u["id"]
     return out
 
 
+def _the_answer(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The answer bound to the unit when it was built from these same answers (units()), else bound now by overlap."""
+    a = u.get("answer_doc")
+    if a is not None and any(a is b for b in (answers or {}).values()):
+        return a
+    return bound_answer(u, answers or {})
+
+
 def state(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Tuple[Optional[str], bool]:
-    """(the answer that applies - yes / no / not_sure - or None, stale): an answer bound to another picture (the outlines
-    were read again) no longer applies."""
-    a = (answers or {}).get(u["id"])
+    """(the answer that applies - yes / no / not_sure - or None, stale). The answer bound to the unit's place (by overlap)
+    applies while its stored places are the same evidence as the outlines read now, one to one; an older answer with no
+    stored places applies while its geometry hash is the unit's. Otherwise it no longer applies (`stale`): asked again."""
+    a = _the_answer(u, answers)
     if not a:
         return None, False
-    if a.get("geometry_hash") != u["geometry_hash"]:
+    pls = a.get("places") or []
+    if pls and all("why" in pl for pl in pls):
+        ms = list(u["members"])
+        ok = len(pls) == len(ms)
+        for pl in pls:
+            hit = next((e for e in ms if _binds(pl, e) and _same_evidence(pl, e)), None)
+            if hit is None:
+                ok = False
+                break
+            ms.remove(hit)
+        if not ok:
+            return None, True
+    elif a.get("geometry_hash") != u["geometry_hash"]:
         return None, True
     return (a.get("answer") if a.get("answer") in ANSWERS else None), False
+
+
+def rev_of(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> int:
+    """The rev of the place's one answer document (0: none yet; an older document with no rev counts as 1)."""
+    a = _the_answer(u, answers)
+    return 0 if not a else int(a.get("rev") or 1)
+
+
+def evidence_hash(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> str:
+    """What the question's picture showed and what answer stood when it was made: the outlines (geometry hash), the pages
+    the crop is cut from and the place's answer rev. The screen echoes it back; any other is 409."""
+    pages = [[str((e.get("s_page") or {}).get(k) or "") for k in ("file_id", "page_number", "file_hash")] +
+             [str((e.get("a_sheet") or {}).get(k) or "") for k in ("file_id", "page_number", "file_hash")] +
+             [round(float(e.get("dx") or 0.0), 2), round(float(e.get("dy") or 0.0), 2)] for e in u["members"]]
+    return hashlib.sha1(repr([u["id"], u["geometry_hash"], pages, rev_of(u, answers)]).encode()).hexdigest()[:16]
 
 
 def role_name(role: Any) -> str:
@@ -136,30 +303,40 @@ def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
     ans, stale = state(u, answers)
     sz = _size(first)
     size_words = (f"about {sz[0]:.0f} x {sz[1]:.0f} in" if sz else "its size could not be measured")
-    many = len(u["members"]) > 1
+    n_places = len(places_of(u)) if u.get("pages") else 1
+    these = n_places > 1
+    fl_u = list(dict.fromkeys(floors))
+    many = len(fl_u) > 1
     where = (f"{sheets[0]} (structural) beside {floors[0]} (architect)" if not many else
-             f"The same place on {len(u['members'])} floors: {', '.join(floors)}")
+             f"The same place on {len(fl_u)} floors: {', '.join(fl_u)}")
+    if these:
+        where = (f"{n_places} places that look the same on {sheets[0]} (structural) beside {floors[0]} (architect)" +
+                 (f", on {len(fl_u)} floors: {', '.join(fl_u)}" if many else ""))
     return {"kind": "column_confirm", "id": u["id"], "group_id": "columns", "spot_id": u["id"], "number": number, "of": of,
-            "title": f"the outline on {sheets[0]}", "question": "Is this a column?",
+            "title": f"the outline{'s' if these else ''} on {sheets[0]}",
+            "question": f"Are these {n_places} columns?" if these else "Is this a column?", "places": n_places,
             "where": where,
-            "help": (f"The structural drawing (left) draws a concrete outline here that the app could not measure "
-                     f"({plain_why(first.get('why'))}; {size_words}). The architect's drawing of the same place "
-                     f"is on the right. Yes counts it as a column of the structural plan, with its size left to be "
-                     f"measured. No leaves it out." + (f" Your answer covers this place on {len(u['members'])} floors "
-                                                       f"({', '.join(floors)})." if many else "")),
-            "finishes": ("Answering finishes the column count of " + (f"{len(u['members'])} floors" if many else floors[0])
-                         + ". A Yes counts the column; its size and formwork stay to be measured."),
+            "help": ((f"The structural drawing (left of each picture) draws {n_places} concrete outlines that look the "
+                      f"same and that the app could not measure" if these else
+                      "The structural drawing (left) draws a concrete outline here that the app could not measure") +
+                     f" ({plain_why(first.get('why'))}; {size_words}). The architect's drawing of the same place"
+                     f"{'s' if these else ''} is on the right. Yes counts {'them' if these else 'it'} as "
+                     f"{'columns' if these else 'a column'} of the structural plan, with {'their' if these else 'its'} "
+                     f"size left to be measured. No leaves {'them' if these else 'it'} out." +
+                     (f" Your answer covers {'these places' if these else 'this place'} on {len(fl_u)} floors "
+                      f"({', '.join(fl_u)})." if many else "")),
+            "finishes": ("Answering finishes the column count of " + (f"{len(fl_u)} floors" if many else floors[0])
+                         + f". A Yes counts the column{'s' if these else ''}; size and formwork stay to be measured."),
             "floors": floors, "sheets": sheets, "geometry_hash": u["geometry_hash"], "buttons": dict(BUTTONS),
+            "rev": rev_of(u, answers), "evidence_hash": evidence_hash(u, answers),
             "answer": ans, "stale": stale,
-            "provenance": provenance((answers or {}).get(u["id"]) or {}) if ans and not stale else ""}
+            "provenance": provenance(_the_answer(u, answers) or {}) if ans and not stale else ""}
 
 
 def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str, *, user_id: str, name: str,
                 role: str, now: Any) -> Dict[str, Any]:
     return {"project_id": str(project_id), "company_id": company_id, "question_id": u["id"], "answer": answer,
-            "geometry_hash": u["geometry_hash"],
-            "places": [{"s_sheet": e.get("sheet"), "a_sheet": (e.get("a_sheet") or {}).get("sheet_number"),
-                        "at": [round(float(v), 1) for v in e["at"]]} for e in u["members"]],
+            "geometry_hash": u["geometry_hash"], "places": [_place_of(e) for e in u["members"]],
             "answered_by": user_id, "answered_by_name": name, "answered_by_role": role, "answered_at": now}
 
 
@@ -169,7 +346,9 @@ def questions(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict
     (lib.plan_column_proof.decide), in sheet order. -> units with `state` and `stale`."""
     from lib import plan_column_proof as _cp
     d = _cp.decide(wall_rows, structure_rows, answers, project_id=project_id)
-    wanted = {e["unit"] for fl in d["pages"].values() for e in fl.get("skipped_all") or [] if e.get("unit")}
+    # only a floor that answering CAN finish asks (one refused for another reason, or with no single scale, says so instead)
+    wanted = {e["unit"] for fl in d["pages"].values() if fl.get("askable") for e in fl.get("skipped_all") or []
+              if e.get("unit")}
     out = []
     for u in d.get("units") or []:
         if u["id"] in wanted:
@@ -202,8 +381,24 @@ def render_crop(s_page: Any, a_page: Any, u: Dict[str, Any], *, height_px: int =
     """The structural crop round the outline (its box in red) beside the architect's crop of the same place (the same
     box, moved by the registration, in red). -> (png bytes, width, height)."""
     from io import BytesIO
+    from PIL import Image
+    rows_ = [_crop_row(s_page, a_page, e, height_px) for e in (places_of(u) if u.get("pages") else u["members"][:1])]
+    gap = 16
+    w = max(r.width for r in rows_)
+    h = sum(r.height for r in rows_) + gap * (len(rows_) - 1)
+    out = Image.new("RGB", (w, h), (255, 255, 255))
+    y = 0
+    for r in rows_:                        # every place of the question, one row each
+        out.paste(r, (0, y))
+        y += r.height + gap
+    buf = BytesIO()
+    out.save(buf, "PNG")
+    return buf.getvalue(), w, h
+
+
+def _crop_row(s_page: Any, a_page: Any, e: Dict[str, Any], height_px: int):
+    """One place: the structural crop beside the architect's, the outline boxed in red on both."""
     from PIL import Image, ImageDraw
-    e = u["members"][0]
     dx, dy = float(e.get("dx") or 0.0), float(e.get("dy") or 0.0)
     s_box = e.get("box")
     s_at = (e["at"][0] + dx, e["at"][1] + dy)
@@ -228,6 +423,4 @@ def render_crop(s_page: Any, a_page: Any, u: Dict[str, Any], *, height_px: int =
     out = Image.new("RGB", (w, h), (255, 255, 255))
     out.paste(tiles[0], (0, 0))
     out.paste(tiles[1], (tiles[0].width + gap, 0))
-    buf = BytesIO()
-    out.save(buf, "PNG")
-    return buf.getvalue(), w, h
+    return out

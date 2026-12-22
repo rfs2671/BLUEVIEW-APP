@@ -1618,14 +1618,15 @@ def retotal(out: Dict[str, Any]) -> None:
     by_type: Counter = Counter()
     out["untyped_lf"] = out["ambiguous_lf"] = out["unproven_lf"] = 0.0
     for w in out["walls"]:
+        lf = pw.wall_lf(w)                 # THE wall's length: with what it carries from column faces
         if w["status"] == TYPED:
-            by_type[w["type"]] += w["lf"]
+            by_type[w["type"]] += lf
         elif w["status"] == UNTYPED:
-            out["untyped_lf"] += w["lf"]
+            out["untyped_lf"] += lf
         elif w["status"] == AMBIGUOUS:
-            out["ambiguous_lf"] += w["lf"]
+            out["ambiguous_lf"] += lf
         elif w["status"] == UNPROVEN:
-            out["unproven_lf"] += w["lf"]
+            out["unproven_lf"] += lf
     out["by_type"] = {k: round(by_type[k], 2) for k in sorted(by_type)}
     for kk in ("untyped_lf", "ambiguous_lf", "unproven_lf"):
         out[kk] = round(out[kk], 2)

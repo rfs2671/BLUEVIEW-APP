@@ -52,6 +52,13 @@ def rows():
     return walls, F.IsThisAColumn.S + [tr]
 
 
+
+def ver(h, who, qid):
+    """The rev and evidence hash of question `qid` as a fresh screen gets them (one answer document per place: every answer
+    names the revision it replaces)."""
+    q = next(x for x in run(h.send(who, "GET", "column-questions")).json()["questions"] if x["id"] == qid)
+    return {"rev": q["rev"], "evidence_hash": q["evidence_hash"]}
+
 class Harness:
     def __init__(self):
         self.db = AsyncFakeDB()
@@ -104,7 +111,7 @@ class WhoMay(unittest.TestCase):
             self.assertEqual(len(qs), 1)                                                 # one place, two floors
             q = qs[0]
             self.assertEqual((q["kind"], q["question"], q["floors"]), ("column_confirm", "Is this a column?", ["A-102", "A-103"]))
-            a = run(h.send(who, "POST", f"column-questions/{q['id']}/answer", json={"answer": "yes", "geometry_hash": q["geometry_hash"]}))
+            a = run(h.send(who, "POST", f"column-questions/{q['id']}/answer", json={"answer": "yes", "geometry_hash": q["geometry_hash"], **ver(h, who, q["id"])}))
             self.assertEqual(a.status_code, 200, (who, a.text[:200]))
             self.assertIn("answered by", a.json()["provenance"])
             doc = h.db[cq.COLLECTION].docs[0]
@@ -142,7 +149,7 @@ class Refusals(unittest.TestCase):
     def test_a_reread_that_changes_the_outline_asks_again_and_a_late_submit_is_409(self):
         h = Harness()
         q = run(h.send("admin", "GET", "column-questions")).json()["questions"][0]
-        run(h.send("admin", "POST", f"column-questions/{q['id']}/answer", json={"answer": "yes", "geometry_hash": q["geometry_hash"]}))
+        run(h.send("admin", "POST", f"column-questions/{q['id']}/answer", json={"answer": "yes", "geometry_hash": q["geometry_hash"], **ver(h, "admin", q["id"])}))
         tr = next(r for r in h.struct if r.get("record_type") == "structure_track")
         tr["pairs"][0]["skipped"][0]["size_in"] = [15.0, 14.0]                          # read again: the outline changed
         again = run(h.send("admin", "GET", "column-questions")).json()["questions"][0]

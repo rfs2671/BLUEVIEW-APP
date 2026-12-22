@@ -107,7 +107,7 @@ const mw = M.mergeWalls({ state: 'ready', questions: [{ spot_id: 's', number: 1,
 ok(mw.questions.length === 5 && mw.questions[0].of === 1 && mw.state === 'ready', 'the walls come after the others and do not renumber them');
 ok(M.mergeWalls({ state: 'none' }, null).state === 'none' && M.mergeWalls({ state: 'none' }, { questions: [] }).state === 'none', 'no wall list changes nothing');
 ok(/No: these walls are not counted/.test(M.WALL_ANSWER_NOTES.no) && /not confirmed/.test(M.WALL_ANSWER_NOTES.not_sure), 'No and Not sure say what they leave behind');
-ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id\)/.test(scr),
+ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash, null, version\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id\)/.test(scr),
   'the screen answers a wall question against the geometry its picture showed, through its own endpoint');
 
 // ── "Is this a column?" (backend lib/plan_column_questions.py): a yes / no question with its own endpoints ──
@@ -117,7 +117,7 @@ const mc = M.mergeColumns({ state: 'none', questions: [] }, { questions: [CQ('c1
 ok(mc.state === 'ready' && mc.questions.length === 2, 'column questions make a list to answer');
 ok(M.mergeColumns({ state: 'none' }, null).state === 'none' && M.mergeColumns({ state: 'none' }, { questions: [] }).state === 'none', 'no column list changes nothing');
 ok(/size is left to be measured/.test(M.COLUMN_ANSWER_NOTES.yes) && /left out/.test(M.COLUMN_ANSWER_NOTES.no), 'Yes and No say what they do to the count');
-ok(/columnAnswer\(projectId, q\.id, value, q\.geometry_hash\)/.test(scr) && /columnCrop\(projectId, q\.id\)/.test(scr)
+ok(/columnAnswer\(projectId, q\.id, value, q\.geometry_hash, version\)/.test(scr) && /columnCrop\(projectId, q\.id\)/.test(scr)
   && /columnQuestions\(projectId\)/.test(scr) && /column-questions/.test(read('src/utils/api.js')),
   'the screen loads, shows and answers a column question against the outline its picture showed, through its own endpoints');
 
@@ -147,7 +147,7 @@ ok(many.length === M.MAX_TAPS, 'never more than the server accepts');
 ok(M.tapWords(0) === 'No places marked yet.' && /^1 place marked/.test(M.tapWords(1)) && /^3 places marked/.test(M.tapWords(3)), 'the count of places in words');
 const apiSrc = read('src/utils/api.js');
 ok(/missing_taps/.test(apiSrc) && /answer === 'no' && Array\.isArray\(missingTaps\)/.test(apiSrc), 'the taps ride only on a No');
-ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps\)/.test(screen) && /finishFollow\(false\)/.test(screen) && /title="Skip"/.test(screen),
+ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps, \{ rev: f\.rev, evidence_hash: f\.evidence_hash \}\)/.test(screen) && /finishFollow\(false\)/.test(screen) && /title="Skip"/.test(screen),
   'the screen saves the No first, then offers the taps with a Skip');
 ok(/if \(isWallQuestion\(q\) && value === 'no'\)/.test(screen), 'only a No on a wall question goes to the follow-up');
 ok(/MARKER = 48/.test(read('src/components/TapPicture.jsx')), 'the markers are big (48pt)');

@@ -870,6 +870,30 @@ def render(page, result: Dict[str, Any], path: str, *, title: str = "", dpi: int
 
 #: Its own collection, like plan_areas: a wall row is no plan record, so
 #: search never ranks it and the eval's record baseline does not move.
+def wall_lf_parts(w: Dict[str, Any]) -> Tuple[Optional[float], float]:
+    """(the wall's own measured length or None when the row has none, the length carried from column faces), feet.
+    Takes a stored row, its payload or a reader's wall dict. See wall_lf."""
+    p = w.get("payload") if isinstance(w.get("payload"), dict) else w
+    try:
+        own = None if p.get("lf") is None else float(p.get("lf"))
+    except (TypeError, ValueError):
+        own = None
+    try:
+        on = float(p.get("lf_on_column_faces") or 0.0)
+    except (TypeError, ValueError):
+        on = 0.0
+    return own, (on if on > 0 else 0.0)
+
+
+def wall_lf(w: Dict[str, Any]) -> float:
+    """THE length of a wall (ruling 2026-12-22, P1-3): its own measured `lf` plus the framing on column faces that continues
+    its line (`lf_on_column_faces`, feet: lib.plan_walls_ink.face_pieces_of). Takes a stored row, its payload or a reader's
+    wall dict. The export, the wall confirmation and /wall-takeoff, and the reader's own totals all read a wall's length
+    HERE (or through wall_lf_parts): no other code reads either field for a quantity (tests/test_wall_effective_lf.py)."""
+    own, on = wall_lf_parts(w)
+    return round((own or 0.0) + on, 4) if on else (own or 0.0)
+
+
 COLLECTION = "plan_walls"
 RECORD_TYPE = "wall"
 #: 1 (2026-10-28): first version. Rows of a LAYERED set carry this and nothing else; they are unchanged.
@@ -1015,6 +1039,9 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        # furring, board and short-piece lengths, and the accounting that the parts add up
                        **({"face_pieces": c["face_pieces"], "face_account": c["face_account"]}
                           if c.get("face_account") is not None else {}),
+                       # a round or many-sided body (plan_walls_ink.round_columns): its size is its rectangle, its
+                       # perimeter its own outline's
+                       **({"shape": c["shape"]} if c.get("shape") else {}),
                        why=c.get("why") or "", unlayered_version=UNLAYERED_VERSION))
     refused = result.get("refused_viewports") or []
     in_refused: Dict[int, List[str]] = defaultdict(list)

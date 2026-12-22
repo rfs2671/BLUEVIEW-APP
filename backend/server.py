@@ -88867,12 +88867,63 @@ class WallTap(BaseModel):
 class WallAnswer(BaseModel):
     answer: Literal["yes", "no", "not_sure"]
     geometry_hash: str          # the hash of the walls the picture showed: a stale one is refused (409)
+    # ONE DOCUMENT PER PLACE (ruling 2026-12-22, P1-8): the place's answer revision the screen saw (0: none) and the
+    # question's evidence hash; a missing or stale one is 409 naming who answered
+    rev: Optional[int] = None
+    evidence_hash: Optional[str] = None
     # after a No: where on the picture a wall is missing. Optional, skippable, COUNTS NOTHING; kept so we can see where
     # the tracing fails.
     missing_taps: Optional[List[WallTap]] = Field(default=None, max_length=24)
 
 
 _WALL_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+def _one_answer_per_place(docs, doc_id) -> Dict[str, dict]:
+    """The stored answers keyed by question id, ONE per place: the document with the place's deterministic _id when there is
+    one (an older store may hold another for the same place), else the latest revision, else the latest answer."""
+    out: Dict[str, dict] = {}
+    for a in docs:
+        q = str(a.get("question_id"))
+        cur = out.get(q)
+        if cur is None:
+            out[q] = a
+            continue
+        key = lambda d: (str(d.get("_id")) == doc_id(q), int(d.get("rev") or 0), str(d.get("answered_at") or ""))  # noqa: E731
+        if key(a) > key(cur):
+            out[q] = a
+    return out
+
+
+async def _store_answer(coll, doc_id: str, rev: int, doc: dict):
+    """Write one place's answer ATOMICALLY against the revision the screen saw: the update's filter carries the rev, and a
+    first answer is an insert under the place's deterministic _id (a second first answer hits that _id). -> (stored,
+    the document now stored: the new one, or the one another person wrote)."""
+    from pymongo.errors import DuplicateKeyError
+    rev = int(rev or 0)
+    if rev > 0:
+        r = await coll.update_one({"_id": doc_id, "rev": rev}, {"$set": {**doc, "rev": rev + 1}})
+        if r.matched_count == 1:
+            return True, {**doc, "_id": doc_id, "rev": rev + 1}
+        cur = await coll.find_one({"_id": doc_id})
+        if cur is not None:
+            return False, cur
+        # no document under the place's _id yet: the screen saw an older one (written before revisions)
+    try:
+        await coll.insert_one({**doc, "_id": doc_id, "rev": rev + 1})
+    except DuplicateKeyError:
+        return False, await coll.find_one({"_id": doc_id})
+    return True, {**doc, "_id": doc_id, "rev": rev + 1}
+
+
+def _answered_since(cur: Optional[dict], what: str) -> dict:
+    """The 409 a stale screen gets: who answered the place since its picture was made, and what."""
+    who = (cur or {}).get("answered_by_name") or "another person"
+    ans = (cur or {}).get("answer")
+    msg = (f"{who} answered this {what} since your screen loaded" + (f" ({ans})" if ans else "") +
+           ". Look at the question again, then answer.") if cur else \
+        f"this {what}'s answers changed since your screen loaded: look at the question again, then answer."
+    return {"message": msg, "answered_by_name": (cur or {}).get("answered_by_name"), "answer": ans}
 
 
 async def _wall_inputs(pid: str) -> dict:
@@ -88883,7 +88934,8 @@ async def _wall_inputs(pid: str) -> dict:
     pid = str(pid)
     rows = [r for r in await _takeoff_pass_rows(pid, _WALLS)
             if (r.get("payload") or {}).get("source") == "unlayered" or (r.get("payload") or {}).get("kind") == "oracle_proof"]
-    answers = {str(a.get("question_id")): a for a in await db[wc.COLLECTION].find({"project_id": pid}).to_list(5000)}
+    answers = _one_answer_per_place(await db[wc.COLLECTION].find({"project_id": pid}).to_list(5000),
+                                    lambda q: wc.answer_doc_id(pid, q))
     return {"rows": rows, "answers": answers, "built": wc.questions(rows, answers)}
 
 
@@ -88955,6 +89007,13 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
     u = next((x for x in inp["built"]["questions"] if x["id"] == question_id), None)
     if u is None or u["geometry_hash"] != body.geometry_hash:
         raise HTTPException(status_code=409, detail="that question is no longer open, or its walls changed since the picture was made")
+    # A STALE SCREEN NEVER OVERWRITES ANOTHER PERSON'S ANSWER (ruling 2026-12-22, P1-8): the rev and the evidence hash it
+    # saw must be the place's now; a missing one is a screen from before revisions
+    if body.rev is None or body.evidence_hash is None or int(body.rev) != int(u.get("rev") or 0) \
+            or body.evidence_hash != wc.evidence_hash(u):
+        raise HTTPException(status_code=409, detail=_answered_since(inp["answers"].get(question_id) if body.rev is not None
+                                                                    and int(body.rev) != int(u.get("rev") or 0) else None,
+                                                                    "question"))
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
     # ONE ANSWER PER PLACE: a question that covers identical apartments stores an answer for each (marked as from a group)
@@ -88962,14 +89021,29 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
                                  role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
                                  missing_taps=[(round(t.x, 4), round(t.y, 4)) for t in (body.missing_taps or [])]
                                  if body.answer == wc.NO else None)
+    revs = {c["id"]: int(c.get("rev") or 0) for c in (u.get("covers") or [])}
+    revs[question_id] = int(u.get("rev") or 0)
+    docs.sort(key=lambda d: d["question_id"] != question_id)            # the asked place first: it decides the 409
+    stored, skipped_places = {}, []
     for doc in docs:
-        await db[wc.COLLECTION].update_one({"project_id": pid, "question_id": doc["question_id"]}, {"$set": doc}, upsert=True)
-    doc = next(d for d in docs if d["question_id"] == question_id)
+        ok, cur = await _store_answer(db[wc.COLLECTION], wc.answer_doc_id(pid, doc["question_id"]),
+                                      revs.get(doc["question_id"], 0), doc)
+        if not ok and doc["question_id"] == question_id:
+            raise HTTPException(status_code=409, detail=_answered_since(cur, "question"))
+        if ok:
+            stored[doc["question_id"]] = cur
+        else:
+            skipped_places.append(doc["question_id"])     # a covered place another person answered just now: theirs stands
+    doc = stored[question_id]
     await audit_log("plan_wall_confirmed", who, "plan_wall_answers", question_id,
                     {"project_id": pid, "answer": body.answer, "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"],
                      "places": [d["question_id"] for d in docs]})
+    after = wc.questions(inp["rows"], {**inp["answers"], **stored})["questions"]
+    u2 = next((x for x in after if x["id"] == question_id), None)
     return {"id": question_id, "answer": body.answer, "provenance": wc.provenance(doc) if body.answer == wc.YES else "",
-            "reason": "" if body.answer == wc.YES else wc.REASON[wc.MISSING if body.answer == wc.NO else wc.NOT_CONFIRMED]}
+            "reason": "" if body.answer == wc.YES else wc.REASON[wc.MISSING if body.answer == wc.NO else wc.NOT_CONFIRMED],
+            "rev": int(doc.get("rev") or 1), "evidence_hash": wc.evidence_hash(u2) if u2 else "",
+            "places_not_written": skipped_places}
 
 
 @api_router.get("/projects/{project_id}/wall-takeoff",
@@ -89008,6 +89082,10 @@ async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
 class ColumnAnswer(BaseModel):
     answer: Literal["yes", "no", "not_sure"]
     geometry_hash: str          # the hash of the outlines the picture showed: a stale one is refused (409)
+    # ONE DOCUMENT PER PLACE (ruling 2026-12-22, P1-8): the place's answer revision the screen saw (0: none) and the
+    # question's evidence hash; a missing or stale one is 409 naming who answered
+    rev: Optional[int] = None
+    evidence_hash: Optional[str] = None
 
 
 _COLUMN_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -89018,7 +89096,8 @@ async def _column_answers(pid: str) -> Dict[str, dict]:
     none: every floor with such a question stays refused (never counted on an answer nobody could read)."""
     from lib import plan_column_questions as cq
     try:
-        return {str(a.get("question_id")): a for a in await db[cq.COLLECTION].find({"project_id": str(pid)}).to_list(5000)}
+        return _one_answer_per_place(await db[cq.COLLECTION].find({"project_id": str(pid)}).to_list(5000),
+                                     lambda q: cq.answer_doc_id(str(pid), q))
     except Exception:
         logger.exception("column answers could not be read for %s; takeoff built without them", pid)
         return {}
@@ -89107,14 +89186,24 @@ async def answer_column_question(project_id: str, question_id: str, body: Column
     u = next((x for x in inp["units"] if x["id"] == question_id), None)
     if u is None or u["geometry_hash"] != body.geometry_hash:
         raise HTTPException(status_code=409, detail="that question is no longer open, or its outlines changed since the picture was made")
+    # A STALE SCREEN NEVER OVERWRITES ANOTHER PERSON'S ANSWER (ruling 2026-12-22, P1-8)
+    cur_rev = cq.rev_of(u, inp["answers"])
+    if body.rev is None or body.evidence_hash is None or int(body.rev) != cur_rev \
+            or body.evidence_hash != cq.evidence_hash(u, inp["answers"]):
+        raise HTTPException(status_code=409, detail=_answered_since(
+            u.get("answer_doc") if body.rev is not None and int(body.rev) != cur_rev else None, "question"))
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
     doc = cq.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
                          role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
-    await db[cq.COLLECTION].update_one({"project_id": pid, "question_id": question_id}, {"$set": doc}, upsert=True)
+    ok, cur = await _store_answer(db[cq.COLLECTION], cq.answer_doc_id(pid, question_id), cur_rev, doc)
+    if not ok:
+        raise HTTPException(status_code=409, detail=_answered_since(cur, "question"))
     await audit_log("plan_column_confirmed", who, cq.COLLECTION, question_id,
-                    {"project_id": pid, "answer": body.answer, "geometry_hash": u["geometry_hash"], "places": doc["places"]})
-    return {"id": question_id, "answer": body.answer, "provenance": cq.provenance(doc)}
+                    {"project_id": pid, "answer": body.answer, "geometry_hash": u["geometry_hash"], "places": doc["places"],
+                     "rev": cur["rev"]})
+    return {"id": question_id, "answer": body.answer, "provenance": cq.provenance(doc), "rev": cur["rev"],
+            "evidence_hash": cq.evidence_hash({**u, "answer_doc": cur}, {**inp["answers"], question_id: cur})}
 
 
 async def _takeoff_settings_inputs(project_id: str) -> dict:

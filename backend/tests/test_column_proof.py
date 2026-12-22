@@ -287,13 +287,15 @@ def s_col(cx, cy, size=(12.0, 24.0), max_in=1.0, usable=True, drawn_as="at_level
 
 
 def track_rows(structure_rows, skipped=()):
-    """The structure pass's track row (lib.plan_structural.track_row, #1137 e8e0b3f2): one pair per architectural page the
-    structure rows are registered to, each with the outlines its reader SKIPPED (`skipped`, here none unless given)."""
+    """The structure pass's track row (lib.plan_structural.track_row, #1137 e8e0b3f2): one pair per structural sheet and
+    architectural page the structure rows pair, each with the outlines its reader SKIPPED (`skipped`, here none unless
+    given)."""
     pairs = {}
     for r in structure_rows:
         a = r.get("a_sheet") or {}
-        if r.get("record_type") == "structure" and a.get("page_id") and a["page_id"] not in pairs:
-            pairs[a["page_id"]] = {"s": (r.get("s_sheet") or {}).get("sheet_number"), "a": a.get("sheet_number"),
+        k = (a.get("page_id"), (r.get("s_sheet") or {}).get("sheet_number"))
+        if r.get("record_type") == "structure" and a.get("page_id") and k not in pairs:
+            pairs[k] = {"s": (r.get("s_sheet") or {}).get("sheet_number"), "a": a.get("sheet_number"),
                                    "level": r.get("level"), "a_sheet": a, "s_sheet": r.get("s_sheet") or {},
                                    "skipped": list(skipped), "registration": {"dx": 0.0, "dy": 0.0, "usable": True}}
     return [{"record_type": "structure_track", "track": "filed", "pairs": list(pairs.values())}]
@@ -410,20 +412,23 @@ class IsThisAColumn(unittest.TestCase):
 
     rows = [col_row(1000, 500), col_row(1300, 500, cid=1), col_row(1000, 500, cid=2, page=P3),
             col_row(1300, 500, cid=3, page=P3)]
-    S = [s_col(1000, 500), s_col(1300, 500), s_col(1000, 500, page=P3), s_col(1300, 500, page=P3)]
+    # (each floor's structural plan is its own sheet: the track's pairs name S-201 on A-102 and S-202 on A-103, and every
+    # structural sheet of a floor must have its skipped list - ruling 2026-12-22)
+    S = [s_col(1000, 500), s_col(1300, 500), s_col(1000, 500, page=P3, sheet="S-202"),
+         s_col(1300, 500, page=P3, sheet="S-202")]
 
     def test_an_outline_bigger_than_any_column_could_be_is_left_out(self):
-        # the largest column the S plan proves is 24 in: the limit is min(60, 2 x 24) = 48 in, either side
-        for size, out in (((70.0, 20.0), True), ((50.0, 20.0), True), ((47.0, 47.0), False), ((14.0, 14.0), False),
-                          (None, False)):
+        # (ruling 2026-12-22, corrected) the only size limit is a side over 60 in - no "twice the largest column": an
+        # outline within it is asked, one over it is left out and named (tests/test_column_entities.py)
+        for size, out in (((70.0, 20.0), True), ((61.0, 20.0), True), ((50.0, 20.0), False), ((47.0, 47.0), False),
+                          ((14.0, 14.0), False), (None, False)):
             with self.subTest(size=size):
                 tr = track_of((PAGE, [skip(700, 800, size)], 0.0, 0.0, "S-201"))
                 r = build(wall_rows=self.rows[:2], structure_rows=self.S[:2] + [tr])
                 self.assertEqual(bool(count_lines(r)), out, [l.reason for l in refused_counts(r)])
-        # with no column proven on the sheet the limit is 60 in
-        self.assertTrue(plan_column_proof.too_big_for_a_column([61.0, 10.0], None))
-        self.assertFalse(plan_column_proof.too_big_for_a_column([59.0, 59.0], None))
-        self.assertFalse(plan_column_proof.too_big_for_a_column(None, 24.0))
+        self.assertTrue(plan_column_proof.too_big_for_a_column([61.0, 10.0]))
+        self.assertFalse(plan_column_proof.too_big_for_a_column([59.0, 59.0]))
+        self.assertFalse(plan_column_proof.too_big_for_a_column(None))
 
     def test_the_same_place_on_several_floors_is_one_question_and_its_answer_settles_every_floor(self):
         from lib import plan_column_questions as CQ
@@ -462,15 +467,21 @@ class IsThisAColumn(unittest.TestCase):
             self.assertEqual(count_lines(r), [])
         self.assertEqual(CQ.state(u, answer(u, CQ.YES, h="0" * 16)), (None, True))
 
-    def test_different_places_or_looks_are_different_questions_and_one_page_never_groups_with_itself(self):
+    def test_different_places_or_looks_are_different_questions_and_overlapping_outlines_on_one_page_are_one(self):
         from lib import plan_column_questions as CQ
         for p3, n in ((skip(760, 800), 2), (skip(700, 800, size=(30.0, 30.0)), 2),
                       (skip(700, 800, why="could not be split into rectangles"), 2), (skip(703, 801), 1)):
             with self.subTest(p3=p3["at"], size=p3["size_in"], why=p3["why"]):
                 tr = track_of((PAGE, [skip(700, 800)], 0.0, 0.0, "S-201"), (P3, [p3], 0.0, 0.0, "S-202"))
                 self.assertEqual(len(CQ.questions(self.rows, self.S + [tr], {})), n)
+        # (ruling 2026-12-22) outlines on one page that OVERLAP are one entity, one question; apart, two
         tr = track_of((PAGE, [skip(700, 800), skip(703, 801)], 0.0, 0.0, "S-201"))
+        self.assertEqual(len(CQ.questions(self.rows[:2], self.S[:2] + [tr], {})), 1)
+        tr = track_of((PAGE, [skip(700, 800), skip(740, 801, size=(30.0, 30.0))], 0.0, 0.0, "S-201"))
         self.assertEqual(len(CQ.questions(self.rows[:2], self.S[:2] + [tr], {})), 2)
+        # (apart but the same look: one question with both pictures - tests/test_column_entities.py)
+        tr = track_of((PAGE, [skip(700, 800), skip(740, 801)], 0.0, 0.0, "S-201"))
+        self.assertEqual(len(CQ.questions(self.rows[:2], self.S[:2] + [tr], {})), 1)
 
     def test_the_picture_is_the_structural_crop_beside_the_architects_with_the_outline_boxed_on_both(self):
         from PIL import Image
@@ -737,12 +748,13 @@ class TheStructuralPlanDecides(unittest.TestCase):
                                                                 "sheet_number")},
                                "s_sheet": {"sheet_number": "S-201"}, "skipped": skipped,
                                "registration": {"dx": dx, "dy": dy, "usable": True}}]}
-        # S reads 1 column; its reader skipped 3 outlines it could not measure (round, unsplittable); the architect paints
-        # a column against a wall at each
+        # S reads 1 column; its reader skipped 3 outlines it could not measure (not rectilinear, unsplittable, curved); the
+        # architect paints a column against a wall at each. (An outline skipped because the sheet prints no single scale
+        # refuses the floor outright, asking nothing: tests/test_column_entities.py)
         rows = [col_row(1000, 500)] + [col_row(600 + 200 * k, 800, cid=1 + k, stands=ink.STANDS_OUT) for k in range(3)]
         sk = [{"what": "concrete outline", "why": w, "at": [600 + 200 * k + 30.0, 800 - 20.0]}
               for k, w in enumerate(("not rectilinear in any one rotation", "could not be split into rectangles",
-                                     "the sheet prints no single scale: sizes unknown"))]
+                                     "a curved outline: its size is not measured"))]
         sk.append(dict(sk[0]))                                  # the reader can list one outline twice: counted once
         r = build(wall_rows=rows, structure_rows=[s_col(1000, 500), track(sk, dx=30.0, dy=-20.0)])
         self.assertEqual(count_lines(r), [])
@@ -759,7 +771,7 @@ class TheStructuralPlanDecides(unittest.TestCase):
                      "at": [700.0, 300.0]},
                     {"what": "concrete outline part", "why": "thinner than 3 in", "at": [700.0, 300.0]},
                     {"what": "concrete outline", "why": "40x90 in is neither a column (sides <= 36 in) nor a wall",
-                     "at": [700.0, 300.0]},
+                     "at": [700.0, 300.0], "size_in": [40.0, 90.0]},
                     {"what": "concrete outline", "why": "not rectilinear in any one rotation", "at": [3000.0, 300.0]}]
         r = build(wall_rows=[col_row(1000, 500)], structure_rows=[s_col(1000, 500), track(not_cols)])
         self.assertEqual([l.qty for l in count_lines(r)], [1.0])

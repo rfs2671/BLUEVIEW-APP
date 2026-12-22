@@ -2098,6 +2098,16 @@ export const upcomingAPI = {
  * The model and clash routes are built by other lanes: a 404 from them means
  * "not available yet", not a failure. The workbooks come back as blobs.
  */
+// The revision and evidence hash of a question as the screen got it, for its answer (one answer document per place on the
+// server: an answer must say which revision it replaces). Absent fields are sent absent, never invented.
+function answerVersion(version) {
+  const v = version || {};
+  const out = {};
+  if (Number.isInteger(v.rev)) out.rev = v.rev;
+  if (typeof v.evidence_hash === 'string' && v.evidence_hash) out.evidence_hash = v.evidence_hash;
+  return out;
+}
+
 export const planToolsAPI = {
   model: async (projectId) => {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-model3d`);
@@ -2205,8 +2215,10 @@ export const planToolsAPI = {
   },
   // answer: 'yes' | 'no' | 'not_sure'; geometryHash: the hash of the walls the picture showed (a stale one is a 409)
   // missingTaps (only after a No, optional): [{ x, y }] as fractions of the picture, where a wall is missing. Counts nothing.
-  wallAnswer: async (projectId, id, answer, geometryHash, missingTaps) => {
-    const body = { answer, geometry_hash: geometryHash };
+  // version: { rev, evidence_hash } of the question as the screen got it (one answer document per place: a missing or
+  // stale one is a 409 that names who answered since). The answer's reply carries the new ones.
+  wallAnswer: async (projectId, id, answer, geometryHash, missingTaps, version) => {
+    const body = { answer, geometry_hash: geometryHash, ...answerVersion(version) };
     if (answer === 'no' && Array.isArray(missingTaps) && missingTaps.length) body.missing_taps = missingTaps;
     const response = await apiClient.post(
       `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/answer`, body);
@@ -2225,9 +2237,11 @@ export const planToolsAPI = {
     return response.data;
   },
   // answer: 'yes' | 'no' | 'not_sure'; geometryHash: the hash of the outlines the picture showed (a stale one is a 409)
-  columnAnswer: async (projectId, id, answer, geometryHash) => {
+  // version: { rev, evidence_hash } as for wallAnswer
+  columnAnswer: async (projectId, id, answer, geometryHash, version) => {
     const response = await apiClient.post(
-      `/api/projects/${projectId}/column-questions/${encodeURIComponent(id)}/answer`, { answer, geometry_hash: geometryHash });
+      `/api/projects/${projectId}/column-questions/${encodeURIComponent(id)}/answer`,
+      { answer, geometry_hash: geometryHash, ...answerVersion(version) });
     return response.data;
   },
   // WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (backend lib/plan_disagree.py).

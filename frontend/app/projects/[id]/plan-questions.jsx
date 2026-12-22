@@ -248,20 +248,25 @@ export default function PlanQuestionsScreen() {
     setSavingKey(String(value));
     setNoteFor('');
     try {
-      const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
-        : isColumnQuestion(q) ? await planToolsAPI.columnAnswer(projectId, q.id, value, q.geometry_hash)
+      const version = { rev: q.rev, evidence_hash: q.evidence_hash };
+      const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash, null, version)
+        : isColumnQuestion(q) ? await planToolsAPI.columnAnswer(projectId, q.id, value, q.geometry_hash, version)
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
           : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
       const picked = choice;
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness));
+      // the place's answer document moved on: a correction from this screen must name the new revision
+      if (res && Number.isInteger(res.rev)) {
+        next = next.map((x, i) => (i === index ? { ...x, rev: res.rev, evidence_hash: res.evidence_hash || x.evidence_hash } : x));
+      }
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
       setSaved({ text: isDeckQuestion(q) ? 'Saved.' : `Saved: ${WORD[value] || ''}.`, n: Date.now() });
       if (isWallQuestion(q) && value === 'no') {
         // The No is saved. One optional follow-up before moving on: where is a wall missing?
         setData((d) => ({ ...d, questions: next }));
-        setFollow({ id: q.id, hash: q.geometry_hash, taps: [], to });
+        setFollow({ id: q.id, hash: q.geometry_hash, taps: [], to, rev: res && res.rev, evidence_hash: res && res.evidence_hash });
         return;
       }
       if (to < 0) {
@@ -276,9 +281,12 @@ export default function PlanQuestionsScreen() {
     } catch (e) {
       const status = e && e.response && e.response.status;
       if (status === 409) {
-        // The drawings were read again: this question's walls changed since its picture. Refresh the list, stay on this
-        // question (its new picture is fetched) and say so, in words that tell what to do.
-        setNoteFor(isWallQuestion(q)
+        // The drawings were read again (this question's walls changed since its picture), or another person answered it
+        // since this screen loaded (the server names who). Refresh the list, stay on this question (its new picture is
+        // fetched) and say so, in words that tell what to do.
+        const detail = e && e.response && e.response.data && e.response.data.detail;
+        const since = detail && typeof detail === 'object' && detail.message;
+        setNoteFor(since ? String(since) : isWallQuestion(q)
           ? `The drawings were read again, so the walls of ${q.title} changed. Look at the new picture, then answer again.`
           : isColumnQuestion(q)
             ? 'The drawings were read again, so this outline changed. Look at the new picture, then answer again.'
@@ -298,7 +306,9 @@ export default function PlanQuestionsScreen() {
     setSaving(true);
     setNoteFor('');
     try {
-      if (send && f.taps.length) await planToolsAPI.wallAnswer(projectId, f.id, 'no', f.hash, f.taps);
+      if (send && f.taps.length) {
+        await planToolsAPI.wallAnswer(projectId, f.id, 'no', f.hash, f.taps, { rev: f.rev, evidence_hash: f.evidence_hash });
+      }
     } catch (e) {
       // the places are a bonus: the No itself is already saved. Say so and go on.
       setNoteFor('The places were not saved. Your No is saved.');

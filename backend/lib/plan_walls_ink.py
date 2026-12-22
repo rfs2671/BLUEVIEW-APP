@@ -19,6 +19,7 @@ Pure of the database and of R2. Nothing here writes.
 """
 from __future__ import annotations
 
+import itertools
 import math
 import re
 from collections import Counter, defaultdict
@@ -882,7 +883,12 @@ FACE_SHORT = "short piece"               # thinner than any board: out of the qu
 FACE_WALL = "part of a counted wall"     # a wall's own paint, or a piece that continues a counted wall's line
 FACE_FURRING = "furring"                 # thicker than board, no wall's: "Furring on columns, type not shown"
 FACE_REFUSED = "refused"                 # its thickness or length cannot be measured, or it is not accounted: named
-FACE_OUTCOMES = (FACE_WRAP, FACE_SHORT, FACE_WALL, FACE_FURRING, FACE_REFUSED)
+# (ruling 2026-12-22, P1-2) it continues the lines of walls of DIFFERENT types: neither gets it; its own line in the takeoff
+FACE_UNPROVEN = "wall beside a column, type not proven"
+FACE_OUTCOMES = (FACE_WRAP, FACE_SHORT, FACE_WALL, FACE_FURRING, FACE_REFUSED, FACE_UNPROVEN)
+#: two walls are the SAME TYPE for a piece they both continue when they are the same kind, have the same type (or neither has
+#: one) and measure the same thickness to this (inches)
+SAME_TYPE_THICK_IN = 0.25
 
 
 def is_board(r: Dict[str, Any], ppi: float) -> bool:
@@ -1834,7 +1840,11 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
     # leftovers: paint that no wall, column, furring or chase owns, each with place, size and reason
     left = []
     absorbed = []
+    rounds = []
     for o in tr["odd"]:
+        if o["colour"] in paint["concrete"] and is_round_column(o["poly"], ppi):
+            rounds.append(o["poly"])         # a round or many-sided concrete body: a column row, never a leftover
+            continue
         x0, y0, x1, y1 = o["poly"].bounds
         # a triangle or chamfer where a skewed wall meets a straight one, touching a wall and no longer than a few feet, is the
         # CORNER of that wall: it is given to it and adds no length (said in `absorbed`)
@@ -1882,8 +1892,67 @@ def read_viewport(page, bbox: Sequence[float], ppi: float, legend: Dict[str, Any
                      "extent": [round(float(v), 1) for v in bbox], **faces, **stands(c, wall_runs, ppi),
                      "face_strips": len(c.get("face_strips", ())), "face_framed": len(c.get("face_framed", ())),
                      **fp[id(c)], "printed_size": printed_size_of(faces["size_in"], printed)})
+    cols += round_columns(rounds, cover_all + [g for _c, g in bodies], ppi, viewport, bbox)
     return {"walls": rows, "columns": cols, "unattached": res["unattached"], "leftovers": left, "paint": paint, "tr": tr,
             "cl": cl, "corner_pieces": absorbed}
+
+
+#: A ROUND OR MANY-SIDED CONCRETE BODY (ruling 2026-12-22, P1-6, the architect's half): concrete paint (the stipple proves
+#: it) whose outline no rectangle cuts - a circle, an octagon - that is CONVEX (its area at least ROUND_CONVEX of its hull's),
+#: COMPACT (4 pi A / P^2 at least ROUND_COMPACT: a square is 0.785, an octagon 0.948, a circle 1; a triangle or a sliver of a
+#: corner is under 0.61), about as wide as long (ROUND_ASPECT) and no side over COLUMN_SIDE_MAX_IN, with at least five
+#: corners. It is a column row like any other: lib.plan_column_proof matches it to the structural plan or names it. A
+#: shape outside these limits stays a leftover, named.
+SHAPE_ROUND = "round or many-sided"
+ROUND_CONVEX = 0.97
+ROUND_COMPACT = 0.75
+ROUND_ASPECT = 1.5
+ROUND_SIDE_MAX_IN = 60.0
+
+
+def is_round_column(poly, ppi: float) -> bool:
+    try:
+        if poly.is_empty or not poly.is_valid or poly.geom_type != "Polygon" or poly.area <= 0:
+            return False
+        if len(poly.exterior.coords) - 1 < 5:
+            return False
+        if poly.area < ROUND_CONVEX * poly.convex_hull.area:
+            return False
+        if 4.0 * math.pi * poly.area / (poly.length ** 2) < ROUND_COMPACT:
+            return False
+        c = list(poly.minimum_rotated_rectangle.exterior.coords)
+        a, b = sorted((math.dist(c[0], c[1]), math.dist(c[1], c[2])))
+        return a > 0 and b / a <= ROUND_ASPECT and b / ppi <= ROUND_SIDE_MAX_IN
+    except Exception:
+        return False
+
+
+def round_columns(polys, cover: Sequence[Any], ppi: float, viewport: str, bbox: Sequence[float]) -> List[Dict[str, Any]]:
+    """Column rows for round or many-sided concrete bodies: size = the sides of the smallest rectangle round it, perimeter
+    = its own outline, exposed = the outline less what walls or other bodies lie on (within FACE_REACH_PT); stands free
+    when nothing touches it, else out of what it touches."""
+    from shapely.ops import unary_union
+    out = []
+    near_all = unary_union([g.buffer(FACE_REACH_PT) for g in cover]) if cover else None
+    for g in polys:
+        mr = list(g.minimum_rotated_rectangle.exterior.coords)[:4]
+        a, b = sorted((math.dist(mr[0], mr[1]), math.dist(mr[1], mr[2])))
+        per = g.length
+        buried = g.exterior.intersection(near_all).length if near_all is not None else 0.0
+        x0, y0, x1, y1 = g.bounds
+        free = buried <= 0.05
+        out.append({"rect": [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)], "viewport": viewport,
+                    "why": "a round or many-sided concrete body: a column or pier, not wall length",
+                    "extent": [round(float(v), 1) for v in bbox], "material": "concrete",
+                    "size_in": [round(a / ppi, 2), round(b / ppi, 2)], "perimeter_in": round(per / ppi, 2),
+                    "exposed_in": round((per - buried) / ppi, 2), "wrapped_in": 0.0, "faces": [],
+                    "quad": [[round(x, 2), round(y, 2)] for x, y in mr], "shape": SHAPE_ROUND,
+                    "stands": STANDS_FREE if free else STANDS_OUT,
+                    "stands_why": ("it touches no wall" if free else "a round body touching a wall or another body: it "
+                                   "stands out of what it touches"),
+                    "face_strips": 0, "face_framed": 0, "face_pieces": [],
+                    "face_account": {"painted_in": 0.0, "by": {}, "pieces": 0, "unaccounted": 0}, "printed_size": None})
+    return out
 
 
 #: a wall, furring or other body this near a column's face (points) buries that stretch of the face
@@ -1986,25 +2055,94 @@ def _room_board_in(r: Dict[str, Any], c: Dict[str, Any], ppi: float) -> float:
 def framed_face_outcome(r: Dict[str, Any], c: Dict[str, Any], walls: Sequence[Tuple[int, Dict[str, Any]]],
                         ppi: float) -> Dict[str, Any]:
     """WHERE A PIECE THICKER THAN BOARD ON A COLUMN'S FACE GOES (ruling 2026-12-22, corrected), exactly one place:
-    FACE_WALL when it continues the line of a counted wall (`walls`: (row index, run)) - its length goes with that wall,
-    once ("carried_in": the inches not already inside the wall's own length); else FACE_FURRING, with the inches of board
-    drawn on its room side; FACE_REFUSED, by name, when its thickness or length cannot be measured.
-    -> {"outcome", "length_in", "thick_in", "board_in", "why", "wall", "carried_in"}"""
+    FACE_WALL when it continues the line of a counted FRAMED wall of its own fill (`walls`: (row index, run), never
+    concrete) - "walls" lists every one it continues; how much length it adds, and to which wall, is settled for the whole
+    line at once (face_pieces_of: the union of the pieces, less what the walls cover); else FACE_FURRING, with the inches
+    of board drawn on its room side; FACE_REFUSED, by name, when its thickness or length cannot be measured.
+    -> {"outcome", "length_in", "thick_in", "board_in", "why", "walls", "carried_in"}"""
     t_in = _run_thick_pt(r)[0] / ppi
     L_in = _len_in(r, ppi)
     bad = [w_ for w_, v in (("thickness", t_in), ("length", L_in)) if not (math.isfinite(v) and v > 0.0)]
     out = {"length_in": round(L_in, 2) if math.isfinite(L_in) else 0.0,
-           "thick_in": round(t_in, 2) if math.isfinite(t_in) else 0.0, "board_in": 0.0, "wall": None, "carried_in": 0.0}
+           "thick_in": round(t_in, 2) if math.isfinite(t_in) else 0.0, "board_in": 0.0, "walls": [], "carried_in": 0.0}
     if bad:
         return {**out, "outcome": FACE_REFUSED, "length_in": out["length_in"] if "length" not in bad else 0.0,
                 "why": f"its {' and '.join(bad)} could not be measured"}
-    for i, w in walls:
-        carried = _continues(r, w, ppi)
-        if carried is not None:
-            return {**out, "outcome": FACE_WALL, "wall": i, "carried_in": round(carried, 2),
-                    "why": "it continues the line of a counted wall: its length goes with that wall"}
+    hit = sorted({i for i, w in walls if w.get("colour") == r.get("colour") and _continues(r, w, ppi) is not None})
+    if hit:
+        return {**out, "outcome": FACE_WALL, "walls": hit,
+                "why": "it continues the line of a counted wall: its length goes with that wall"}
     return {**out, "outcome": FACE_FURRING, "board_in": round(_room_board_in(r, c, ppi), 2),
             "why": f"framing {t_in:.2f} in thick on the column's face, thicker than board and no wall's"}
+
+
+def _same_type(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Two wall rows are the same type for a piece both continue: same kind, same type (or neither typed), same thickness."""
+    ta = a.get("type") if a.get("status") == "typed" else None
+    tb = b.get("type") if b.get("status") == "typed" else None
+    return (a.get("kind") == b.get("kind") and ta == tb
+            and abs(float(a.get("thick_in") or 0.0) - float(b.get("thick_in") or 0.0)) <= SAME_TYPE_THICK_IN)
+
+
+def _carry_lines(pieces: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]], rows: Sequence[Dict[str, Any]],
+                 runs: Dict[int, Dict[str, Any]], ppi: float) -> Tuple[Dict[int, float], Dict[int, Tuple[str, float, str]]]:
+    """THE LENGTH ALONG A COLUMN IS AN INTERVAL UNION (ruling 2026-12-22, P1-1/P1-2). `pieces`: (run, outcome) of every piece
+    that continues a wall (FACE_WALL, outcome["walls"]). Pieces and the walls they continue form LINES (connected through
+    any wall or piece they share). For each line: when every wall of it is the same type, the length it adds is the union
+    of its pieces projected on the line's axis, less what the line's walls already cover, carried by ONE wall of the line
+    (the longest; ties by place) - pieces in front of and behind one column add the stretch once; when its walls are of
+    different types neither gets it: the pieces are FACE_UNPROVEN, the union length named. Order-free: lines, unions and
+    the choice of wall never depend on list order.
+    -> ({wall row index: inches carried}, {id(piece run): (outcome, inches of the line's added length it holds, why)})"""
+    parent: Dict[Any, Any] = {}
+
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for r, o in pieces:
+        for i in o["walls"]:
+            parent[find(("p", id(r)))] = find(("w", i))
+    lines: Dict[Any, Dict[str, list]] = defaultdict(lambda: {"p": [], "w": set()})
+    for r, o in pieces:
+        k = find(("p", id(r)))
+        lines[k]["p"].append(r)
+        lines[k]["w"].update(o["walls"])
+    carried: Dict[int, float] = defaultdict(float)
+    share: Dict[int, Tuple[str, float, str]] = {}
+    for ln in lines.values():
+        ws = sorted(ln["w"])
+        ps = sorted(ln["p"], key=lambda r: (round(r["u0"], 1), round(r["n0"], 1), round(r["ang"], 1)))
+        ang = runs[ws[0]]["ang"]
+        p_iv = [(q["u0"], q["u1"]) for r in ps for q in (_reframe(x, r["ang"], ang) for x in r["pieces"])]
+        w_iv = [(q["u0"], q["u1"]) for i in ws for q in (_reframe(x, runs[i]["ang"], ang) for x in runs[i]["pieces"])]
+        P = _union_len(p_iv)
+        same = all(_same_type(rows[a], rows[b]) for a, b in itertools.combinations(ws, 2))
+        if same:
+            added = max(0.0, _union_len(p_iv + w_iv) - _union_len(w_iv)) / ppi
+            rep = min(ws, key=lambda i: (-_len_in(runs[i], ppi), round(float(rows[i].get("thick_in") or 0.0), 2),
+                                         tuple(round(v, 1) for v in sorted(_centre_of(runs[i])))))
+            carried[rep] += added
+            why = "it continues the line of a counted wall: its length goes with that wall, once"
+            outcome = FACE_WALL
+        else:
+            added = P / ppi
+            kinds = sorted({(rows[i].get("type") if rows[i].get("status") == "typed" else None) or
+                            f"{float(rows[i].get('thick_in') or 0.0):g} in {rows[i].get('kind')}" for i in ws})
+            why = (f"it continues the lines of walls of different types ({', '.join(kinds)}): neither is proven to run on along "
+                   f"the column, so neither gets it")
+            outcome = FACE_UNPROVEN
+        tot = sum(_len_in(r, ppi) for r in ps) or 1.0
+        for r in ps:
+            share[id(r)] = (outcome, round(added * _len_in(r, ppi) / tot, 2), why)
+    return carried, share
+
+
+def _centre_of(r: Dict[str, Any]) -> Tuple[float, float]:
+    q = [p for f in _face_pieces(r) for p in _unproj(r["ang"], *f)]
+    return (sum(x for x, _y in q) / len(q), sum(y for _x, y in q) / len(q))
 
 
 def _along_a_face(r: Dict[str, Any], c: Dict[str, Any], body_poly, ppi: float) -> bool:
@@ -2036,22 +2174,31 @@ def face_pieces_of(cl: Dict[str, Any], res: Dict[str, Any], ppi: float) -> Dict[
     `lf_on_column_faces` (feet; the wall's own measured `lf` is never changed). The parts add up to the painted length."""
     from shapely.geometry import Polygon
     rows, ents = res["rows"], res["ents"]
-    walls = [(i, r) for i, (kind, r, _t) in enumerate(ents[:len(rows)])]
+    # the FRAMED walls a piece can carry on (ruling 2026-12-22, P1-2: never concrete): partitions, furring rows, chase skins
+    walls = [(i, r) for i, (kind, r, _t) in enumerate(ents[:len(rows)]) if kind in ("partition", "furring")]
     chase_row = {id(r): i for i, (kind, r, _t) in enumerate(ents[:len(rows)]) if kind == "chase"}
     for a, b in cl.get("chases", ()):
         if id(a) in chase_row:
-            walls.append((chase_row[id(a)], b))
+            walls += [(chase_row[id(a)], a), (chase_row[id(a)], b)]
+    runs = {}
+    for i, r in walls:
+        runs.setdefault(i, r)
     lists = [{id(r) for r in cl.get(k, ())} for k in ("wraps", "face_strips", "face_framed", "furring", "rest_runs")]
     framed_out: Dict[int, Dict[str, Any]] = {}
-    carried: Dict[int, float] = defaultdict(float)
+    on_walls = []
     for c in cl["columns"]:
         for r in c.get("face_framed", ()):
             o = framed_face_outcome(r, c, walls, ppi)
             framed_out[id(r)] = o
-            if o["outcome"] == FACE_WALL and o["carried_in"] > 0:
-                carried[o["wall"]] += o["carried_in"]
+            if o["outcome"] == FACE_WALL:
+                on_walls.append((r, o))
+    carried, share = _carry_lines(on_walls, rows, runs, ppi)
+    for rid, (outcome, inches, why) in share.items():
+        framed_out[rid].update(outcome=outcome, carried_in=inches if outcome == FACE_WALL else 0.0, why=why,
+                               **({"unproven_in": inches} if outcome == FACE_UNPROVEN else {}))
     for i, inches in carried.items():
-        rows[i]["lf_on_column_faces"] = round(inches / 12.0, 2)
+        if inches > 0:
+            rows[i]["lf_on_column_faces"] = round(inches / 12.0, 2)
     out: Dict[int, Dict[str, Any]] = {}
     for c in cl["columns"]:
         body_poly = Polygon(_unproj(c["ang"], *column_body(c)))
@@ -2087,6 +2234,8 @@ def face_pieces_of(cl: Dict[str, Any], res: Dict[str, Any], ppi: float) -> Dict[
             elif m[0] == 2:
                 f = framed_out.get(rid) or framed_face_outcome(r, c, walls, ppi)
                 o.update({k: f[k] for k in ("outcome", "length_in", "thick_in", "board_in", "why", "carried_in")})
+                if f.get("unproven_in") is not None:
+                    o["unproven_in"] = f["unproven_in"]
             else:
                 o.update(outcome=FACE_WALL, why="a counted wall's own paint (a wall or furring row)")
             by[o["outcome"]] += o["length_in"]
@@ -2587,7 +2736,8 @@ def by_thickness(walls: Sequence[Dict[str, Any]], legend: Dict[str, Any]) -> Lis
             continue
         t = round(w["thick_in"] * 2) / 2.0
         k = (w["kind"], t)
-        buckets.setdefault(k, []).append(w["lf"])
+        from lib.plan_walls import wall_lf
+        buckets.setdefault(k, []).append(wall_lf(w))       # THE wall's length: with what it carries from column faces
     out = []
     for (kind, t), lfs in sorted(buckets.items(), key=lambda kv: (kv[0][0], kv[0][1])):
         cands = [r for r in rows if abs(r["thickness_in"] - t) <= THICK_MATCH_IN]
