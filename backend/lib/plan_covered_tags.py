@@ -233,6 +233,7 @@ def prove(page, symbols: Sequence[Dict[str, Any]], places: Dict[str, Sequence[Tu
     segs = _small_dark(page.drawings)
     # each place: the doors it could own, or why it cannot
     cands: Dict[Tuple[str, float, float], Dict[str, Any]] = {}
+    ambiguous: List[Any] = []
     for t, ws in places.items():
         for x, y in ws:
             key = (t, round(float(x), 1), round(float(y), 1))
@@ -259,6 +260,8 @@ def prove(page, symbols: Sequence[Dict[str, Any]], places: Dict[str, Sequence[Tu
                                        if ref else "no tag of this mark is read on the sheet to give the outline's size")
                 continue
             doors, n_full, n_half = _door_of(leaves, x, y, sz[0], ppi)
+            if len(doors) > 1:
+                ambiguous.extend(d_[0] for d_ in doors)   # a place that might own either: both are reserved
             if len(doors) != 1:
                 out["refused"][key] = ("no drawn door of the scheduled width is near" if not doors
                                        else f"{len(doors)} drawn doors are near: which is this tag's is not proven")
@@ -278,8 +281,10 @@ def prove(page, symbols: Sequence[Dict[str, Any]], places: Dict[str, Sequence[Tu
             if s.get("text") != t_ or s.get("table") or s.get("grid"):
                 continue
             ds, _nf, _nh = _door_of(leaves, s["x"], s["y"], sizes[t_][0], ppi)
-            if len(ds) == 1:
-                spent.setdefault(ds[0][0], []).append(("read", t_))
+            for d_ in ds:                      # EVERY door that could be this read tag's is reserved (a fixture or a
+                spent.setdefault(d_[0], []).append(("read", t_))     # second real door beside it leaves none free)
+    for k_ in ambiguous:
+        spent.setdefault(k_, []).append(("ambiguous", None))
     for key, c in cands.items():
         spent.setdefault(c["door"][0], []).append(key)
     # the printed size beside each claimed door: the nearest label, and each label is spent once

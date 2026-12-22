@@ -147,6 +147,37 @@ class OnlyARealDoorProvesATag(unittest.TestCase):
         self.assertEqual(r["symbols"], [])
 
 
+class EveryDoorOfAReadTagIsReserved(unittest.TestCase):
+    """Codex P2 on #1136 (plan_covered_tags, at a2b8ef1d): a read tag with two leaf candidates near it spent neither, so a
+    covered tag that reached only one of them reused that door and was confirmed. A door that could belong to a read tag
+    proves no other tag, whether the second candidate is a fixture or a second real door."""
+
+    READ = (240.0, 160.0)
+
+    def _scene(self, *, second_door: str):
+        page, ws = scene(visible=False)                                   # the covered tag's own real door D1
+        if second_door == "fixture":
+            page.drawings += leaf(228, 150)                               # lines only: no wall, no jamb
+        elif second_door == "real":
+            page.drawings += leaf(228, 150) + jambs(228, 150)
+        return page, ws
+
+    def test_a_read_tag_with_a_real_door_and_a_fixture_reserves_the_real_door(self):
+        page, ws = self._scene(second_door="fixture")
+        r = prove(page, ws, symbols=[read_symbol(*self.READ)])
+        self.assertEqual(r["symbols"], [], "a door a read tag could own proved another tag")
+        self.assertIn("claimed by another tag", list(r["refused"].values())[0])
+
+    def test_a_read_tag_with_two_real_doors_reserves_both(self):
+        page, ws = self._scene(second_door="real")
+        r = prove(page, ws, symbols=[read_symbol(*self.READ)])
+        self.assertEqual(r["symbols"], [], "a door a read tag could own proved another tag")
+
+    def test_a_covered_tag_with_two_doors_in_reach_reserves_both_against_the_next(self):
+        page, ws = scene(visible=False)
+        r = prove(page, ws, symbols=[read_symbol(100, 100)])               # the clean case: nobody else reaches D1
+        self.assertEqual([s["text"] for s in r["symbols"]], ["S36"], r["refused"])
+
 class AHiddenTagIsProvenByItsDoor(unittest.TestCase):
     def test_a_partly_visible_tag_with_its_door_and_size_is_proven(self):
         page, ws = scene(visible=False)           # only 2 of the 4 outline pieces are drawn: part of it is hidden
