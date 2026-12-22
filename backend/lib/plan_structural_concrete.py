@@ -317,6 +317,19 @@ def _member_row(kind: str, poly, th: float, ppi: Optional[float], *, speckle: in
                          "outline_pen_pt": width}}
 
 
+def _box_size(box, ppi) -> dict:
+    """The `box` ([x0, y0, x1, y1], the sheet's own coordinates) and `size_in` ([w, h] inches at the verified scale, None when
+    the sheet prints none) of a skipped entry. A box is None only where the reader never saw a shape."""
+    if box is None:
+        return {"box": None, "size_in": None}
+    b = [round(float(v), 1) for v in box]
+    return {"box": b, "size_in": ([round((b[2] - b[0]) / ppi, 1), round((b[3] - b[1]) / ppi, 1)] if ppi else None)}
+
+
+def _poly_box(poly):
+    return (min(p[0] for p in poly), min(p[1] for p in poly), max(p[0] for p in poly), max(p[1] for p in poly))
+
+
 def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
     """Columns and shear walls drawn solid at this level, from closed textured outlines.
     {"elements": [...], "skipped": [{"what", "why", "at"}]}."""
@@ -336,11 +349,11 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
         cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
         if th is None:
             skipped.append({"what": "concrete outline", "why": "not rectilinear in any one rotation",
-                            "at": [round(cx, 1), round(cy, 1)]})
+                            "at": [round(cx, 1), round(cy, 1)], **_box_size(rect, ppi)})
             continue
         if ppi is None:
             skipped.append({"what": "concrete outline", "why": "the sheet prints no single scale: sizes unknown",
-                            "at": [round(cx, 1), round(cy, 1)]})
+                            "at": [round(cx, 1), round(cy, 1)], **_box_size(rect, ppi)})
             continue
         key = (round(cx), round(cy), round(rect[2] - rect[0]), round(rect[3] - rect[1]))
         if key in seen:
@@ -352,7 +365,7 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
             rects = split_rectilinear(poly, th)
             if not rects:
                 skipped.append({"what": "concrete outline", "why": "could not be split into rectangles",
-                                "at": [round(cx, 1), round(cy, 1)]})
+                                "at": [round(cx, 1), round(cy, 1)], **_box_size(rect, ppi)})
                 continue
             parts = [_rot([(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])], th, inv=True) for r in rects]
             bw = [max(_sides((r[0], r[1], r[2], r[3]))) for r in rects]
@@ -364,7 +377,7 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
             L, T = max(a, b) / ppi, min(a, b) / ppi
             if T < MIN_SIDE_IN:
                 skipped.append({"what": "concrete outline part", "why": f"thinner than {MIN_SIDE_IN:g} in",
-                                "at": [round(cx, 1), round(cy, 1)]})
+                                "at": [round(cx, 1), round(cy, 1)], **_box_size(rect, ppi)})
                 continue
             if len(parts) > 1:
                 # the outline as a whole is textured; each LIMB must be too (a notch of a stair
@@ -374,7 +387,7 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
                     pcx, pcy = (sum(q[0] for q in pp) / len(pp), sum(q[1] for q in pp) / len(pp))
                     skipped.append({"what": "concrete outline part", "why": f"{T:.0f}x{L:.0f} in part of an outline has "
                                     f"{pc} concrete-texture pieces of its own (needs {SPECKLE_MIN}): not a member",
-                                    "at": [round(pcx, 1), round(pcy, 1)]})
+                                    "at": [round(pcx, 1), round(pcy, 1)], **_box_size(_poly_box(pp), ppi)})
                     continue
             if L <= COLUMN_MAX_IN and L / T <= COLUMN_ASPECT_MAX and len(parts) == 1:
                 kind = "column"
@@ -386,7 +399,7 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
                 skipped.append({"what": "concrete outline", "why": f"{T:.0f}x{L:.0f} in is neither a column "
                                 f"(sides <= {COLUMN_MAX_IN:g} in, aspect <= {COLUMN_ASPECT_MAX:g}) nor a wall "
                                 f"(aspect >= {WALL_ASPECT_MIN:g}, thickness <= {WALL_THICK_MAX_IN:g} in)",
-                                "at": [round(cx, 1), round(cy, 1)]})
+                                "at": [round(cx, 1), round(cy, 1)], **_box_size(rect, ppi)})
                 continue
             extra = {"system": "concrete_wall"} if kind == "shear_wall" else {"system": "concrete_column"}
             if len(parts) > 1:
@@ -397,7 +410,7 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
             els.append(r)
         if made and len(parts) == 1:
             seen[key] = made[0]
-    els, skipped = _drop_containers(els, skipped)
+    els, skipped = _drop_containers(els, skipped, ppi)
     return {"elements": els, "skipped": skipped, "ppi": ppi}
 
 
@@ -405,7 +418,7 @@ def _centroid(poly) -> Tuple[float, float]:
     return (sum(p[0] for p in poly) / len(poly), sum(p[1] for p in poly) / len(poly))
 
 
-def _drop_containers(els: List[dict], skipped: List[dict]) -> Tuple[List[dict], List[dict]]:
+def _drop_containers(els: List[dict], skipped: List[dict], ppi: Optional[float] = None) -> Tuple[List[dict], List[dict]]:
     """Members do not overlap: a textured outline that ENCLOSES another member is a band or an
     envelope (an edge-of-slab strip, a hatched facade body), not a member itself. It is refused
     and counted, never stored."""
@@ -422,7 +435,8 @@ def _drop_containers(els: List[dict], skipped: List[dict]) -> Tuple[List[dict], 
         if inner:
             cx, cy = _centroid(e["polygon"])
             out.append({"what": "concrete outline", "why": f"it encloses {inner} other concrete member(s): a band "
-                        "or an envelope around them, not a member", "at": [round(cx, 1), round(cy, 1)]})
+                        "or an envelope around them, not a member", "at": [round(cx, 1), round(cy, 1)],
+                        **_box_size(_poly_box(e["polygon"]), ppi)})
         else:
             keep.append(e)
     return keep, out
@@ -463,7 +477,7 @@ def read_openings(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) 
         seen.add(bb)
         if ppi is None:
             skipped.append({"what": "opening", "why": "the sheet prints no single scale: sizes unknown",
-                            "at": [round((rect[0] + rect[2]) / 2, 1), round((rect[1] + rect[3]) / 2, 1)]})
+                            "at": [round((rect[0] + rect[2]) / 2, 1), round((rect[1] + rect[3]) / 2, 1)], **_box_size(rect, ppi)})
             continue
         rr = _rot(poly, th)
         a, b = _sides((min(p[0] for p in rr), min(p[1] for p in rr), max(p[0] for p in rr), max(p[1] for p in rr)))
@@ -772,7 +786,7 @@ def read_dashed(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) ->
     ppi = sheet_pt_per_in(page)
     if ppi is None:
         return {"elements": [], "skipped": [{"what": "dashed rectangles", "why":
-                "the sheet prints no single scale: sizes unknown", "at": None}]}
+                "the sheet prints no single scale: sizes unknown", "at": None, **_box_size(None, None)}]}
     els, skipped = [], []
     rects, opens = dashed_rectangles(page, ppi)
     for r in rects:
@@ -789,7 +803,8 @@ def read_dashed(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) ->
                                    drawn_as="below", extra={"system": "concrete_column", "line_style": "dashed"}))
         else:
             skipped.append({"what": "dashed rectangle", "why": f"{short_:.0f}x{long_:.0f} in with {hatch} hatch strokes "
-                            "is neither a beam nor a hatched column below", "at": [round(float(cx), 1), round(float(cy), 1)]})
+                            "is neither a beam nor a hatched column below", "at": [round(float(cx), 1), round(float(cy), 1)],
+                            **_box_size(_poly_box(poly), ppi)})
     # open pairs: a beam only when it BEARS on a member read solid (both lines start on one edge)
     seen_open = []
     for o in opens:
@@ -808,7 +823,8 @@ def read_dashed(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) ->
             els.append(row)
         else:
             skipped.append({"what": "open dashed pair", "why": f"two dashed lines {W:.0f} in apart over {L:.0f} in, "
-                            "no end drawn and no member for them to start on", "at": [round(float(cx), 1), round(float(cy), 1)]})
+                            "no end drawn and no member for them to start on", "at": [round(float(cx), 1), round(float(cy), 1)],
+                            **_box_size(_poly_box(poly), ppi)})
     return {"elements": els, "skipped": skipped}
 
 
@@ -880,7 +896,7 @@ def read_below(page, ink: Optional[dict] = None, solid: Sequence[dict] = ()) -> 
         return {"elements": els, "skipped": skipped}
     if ppi is None:
         return {"elements": els, "skipped": [{"what": "hatched boxes", "why":
-                "the sheet prints no single scale: sizes unknown", "at": None}]}
+                "the sheet prints no single scale: sizes unknown", "at": None, **_box_size(None, None)}]}
     mid = np.stack([(H[:, 0] + H[:, 2]) / 2, (H[:, 1] + H[:, 3]) / 2], 1)
     tree = cKDTree(mid)
     nn = tree.query(mid, k=2)[0][:, 1]
@@ -916,7 +932,7 @@ def read_below(page, ink: Optional[dict] = None, solid: Sequence[dict] = ()) -> 
         if enclosed:
             skipped.append({"what": "hatched dashed box", "why": f"it encloses {enclosed} member(s) drawn solid on this "
                             "sheet: a hatched body around them, not one member",
-                            "at": [round(float(cx), 1), round(float(cy), 1)]})
+                            "at": [round(float(cx), 1), round(float(cy), 1)], **_box_size(_poly_box(poly), ppi)})
             continue
         cov, worst = _perimeter_cover(poly, ink["segs"])
         if cov < OUTLINE_COVER_MIN or worst < OUTLINE_SIDE_MIN:
@@ -927,7 +943,7 @@ def read_below(page, ink: Optional[dict] = None, solid: Sequence[dict] = ()) -> 
             kind = "shear_wall"
         else:
             skipped.append({"what": "hatched dashed box", "why": f"{T:.0f}x{L:.0f} in is neither a column nor a wall",
-                            "at": [round(float(cx), 1), round(float(cy), 1)]})
+                            "at": [round(float(cx), 1), round(float(cy), 1)], **_box_size(_poly_box(poly), ppi)})
             continue
         row = _member_row(kind, poly, th, ppi, speckle=0, hatch=len(g), width=0.0, drawn_as="below",
                           extra={"system": "concrete_wall" if kind == "shear_wall" else "concrete_column",

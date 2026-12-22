@@ -1442,6 +1442,7 @@ def _corroborate_below(staged: List[tuple]) -> None:
             if lower:
                 beneath = by_rank[max(lower)]
         keep, skipped = [], list(got.get("skipped") or [])
+        _ppi = (got.get("evidence") or {}).get("ppi") or got.get("ppi")
         for e in got["elements"]:
             if id(e) not in below:
                 keep.append(e)
@@ -1463,7 +1464,9 @@ def _corroborate_below(staged: List[tuple]) -> None:
                 skipped.append({"what": f"{e['element']} drawn as stopping under this slab",
                                 "why": ("the floor beneath (%s) does not draw it solid" % beneath[1].get("sheet_number"))
                                 if beneath is not None else "there is no floor beneath in this set to draw it solid",
-                                "at": [round((min(xs) + max(xs)) / 2, 1), round((min(ys) + max(ys)) / 2, 1)]})
+                                "at": [round((min(xs) + max(xs)) / 2, 1), round((min(ys) + max(ys)) / 2, 1)],
+                                "box": [round(min(xs), 1), round(min(ys), 1), round(max(xs), 1), round(max(ys), 1)],
+                                "size_in": ([round((max(xs) - min(xs)) / _ppi, 1), round((max(ys) - min(ys)) / _ppi, 1)] if _ppi else None)})
         got["elements"][:] = keep
         got["skipped"] = skipped
 
