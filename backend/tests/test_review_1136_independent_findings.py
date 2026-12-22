@@ -141,7 +141,7 @@ def test_a_refusal_that_no_longer_parses_is_still_a_refusal_not_a_gone_one():
     assert Q.unparseable_refusals([bad]) == [bad]
 
 
-def test_the_list_keeps_a_group_whose_refusal_stopped_parsing_and_does_not_call_it_read_by_the_app():
+def test_the_list_names_a_group_whose_refusal_stopped_parsing_and_does_not_call_it_read_by_the_app():
     gs = _groups()
     db, _ = _evidence(groups=gs)
     for h in db.plan_set_health.docs:
@@ -150,7 +150,10 @@ def test_the_list_keeps_a_group_whose_refusal_stopped_parsing_and_does_not_call_
     with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers):
         out = asyncio.run(server.list_spot_questions(PID, current_user=MARIA))
     assert not [r for r in out["summary"]["read_by_app"] if r["sheet"] == "A-102.00"]
-    assert [q for q in out["questions"] if q["tag"] == "D36" and q["sheet"] == "A-102.00"]
+    # its words cannot be read, so it can never be rebuilt: it is not asked (nobody answers into a count nothing applies),
+    # and the refusal is named - never "the app reads it"
+    assert not [q for q in out["questions"] if q["tag"] == "D36" and q["sheet"] == "A-102.00"]
+    assert any(n["sheet"] == "A-102.00" and n["tag"] == "D36" for n in out["summary"]["not_asked"])
 
 
 # ── P2-5 ────────────────────────────────────────────────────────────────────────────────────────────────────────

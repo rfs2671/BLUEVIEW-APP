@@ -52,7 +52,7 @@ ok((tools.match(/^import PlanQuestionsBanner /gm) || []).length === 1 && (tools.
 ok(/hero\.kind === 'ready' \? <PlanQuestionsBanner projectId=\{projectId\} allowed=\{allowed\}( onShown=\{setAskingQuestions\})? \/>/.test(tools), 'only after the drawings are read, and only for who may use plan tools');
 const api = read('src/utils/api.js');
 ok(['spotQuestions', 'spotPrepare', 'spotCrop', 'spotAnswer'].every((n) => api.includes(`${n}: async`)), 'the four calls exist');
-ok(/spot-questions\/\$\{groupId\}\/\$\{spotId\}\/answer`, \{ answer \}/.test(api), 'an answer is sent as { answer }');
+ok(/spot-questions\/\$\{groupId\}\/\$\{spotId\}\/answer`, \{ answer, seen: seen || '' \}/.test(api), 'an answer is sent as { answer, seen }');
 const screen = read('app/projects/[id]/plan-questions.jsx');
 ok(/canUsePlanTools\(user\)/.test(screen), 'the screen is for who may use plan tools');
 ok(/q\.buttons\.yes/.test(screen) && /q\.buttons\.no/.test(screen) && /q\.buttons\.not_sure/.test(screen) && /big/.test(screen), 'three big buttons: yes, no, not sure');
@@ -71,6 +71,11 @@ ok(/q\.callout \? <Text/.test(screen), 'a place whose tag text is covered shows 
 const L = [{ group_id: 'g', kind: 'spot', answer: null }, { group_id: 'g', kind: 'spot', answer: 'yes' }, { group_id: 'g', kind: 'complete', answer: 'yes' }];
 ok(M.withAnswer(L, 0, 'yes', false)[0].answer === 'yes' && M.withAnswer(L, 0, 'yes', false)[2].answer === 'yes', 'an answer lands on its own question');
 ok(M.withAnswer(L, 0, 'no', true)[2].answer === null, 'a changed spot takes the floor\'s "every tag boxed" answer back');
+ok(M.withAnswer(L, 0, 'yes', false, 'yes|u|t')[0].seen === 'yes|u|t' && M.withAnswer(L, 0, 'no', true, 'x')[2].seen === '', 'the answer keeps the version the server saved; a reset floor question is back to unseen');
+ok(/someone else answered/i.test(M.failWords({ response: { status: 409, data: { detail: 'someone else answered this since you loaded it' } } })), 'a stale screen is told plainly that someone else answered');
+const apiSrcSeen = read('src/utils/api.js');
+ok(/seen: seen \|\| ''/.test(apiSrcSeen) && /seen: m\.seen \|\| ''/.test(apiSrcSeen), 'both answer calls send the version of the question the screen showed');
+ok(/spotAnswer\(projectId, q\.group_id, q\.spot_id, value, q\.seen\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen sends the version it saw');
 ok(M.isFloorQuestion(L[2]) && !M.isFloorQuestion(L[0]), 'the last question of a group is the whole-floor one');
 ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(4, 1) === 4 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
 

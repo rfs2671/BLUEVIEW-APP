@@ -297,6 +297,9 @@ def tag_symbols(page, *, boxes: Optional[Sequence[WordBox]] = None) -> Dict[str,
             s["table"] = (b[3] - b[1]) <= 1.3 * (b[2] - b[0]) and in_table_row((s["text"], b[0], b[1], b[2], b[3], "ltr"), rules)
     except Exception:                               # no rules read: nothing marked
         pass
+    for s in dedup:                                 # a mark in a schedule's tag column (no rules needed)
+        if not s.get("table") and tag_column_row((s["text"], s["box"][0], s["box"][1], s["box"][2], s["box"][3], "ltr"), boxes):
+            s["table"] = True
     for g in grid_bubbles(dedup):
         g["grid"] = True
     return {"symbols": dedup, "why": None, "empty": int(empty)}
@@ -622,6 +625,54 @@ def turned(direction) -> bool:
     return direction in ("btt", "ttb")
 
 
+#: the words a schedule's tag column is headed with
+COLUMN_HEADS = frozenset({"TAG", "MARK", "TYPE", "SYMBOL", "TAGS", "MARKS"})
+COLUMN_REACH_PT = 900.0           # how far above a row its column head may be
+ROW_WORDS_MIN = 2                 # other words in the same text row: a schedule row has its size, its type, its notes
+
+
+def tag_column_row(w, boxes) -> bool:
+    """A mark printed in a SCHEDULE's tag column on the plan sheet, with or without rules round the cells (Baily A-106: the
+    window schedule printed on the roof plan lists W0 under a "TAG" header; the roof's two real W0 tags are hexagons on the
+    parapet). The mark is a table row when a column head (TAG, MARK, TYPE...) stands above it in the same column AND other
+    words stand in its row beside it. A tag on the plan has no column head above it and no row of words beside it."""
+    try:
+        x0, y0, x1, y1 = w[1], w[2], w[3], w[4]
+        cx, cy, h = (x0 + x1) / 2, (y0 + y1) / 2, max(1.0, y1 - y0)
+        if turned(w[5]):
+            return False
+        gap = max(3.5 * h, 20.0)
+
+        def aligned(b, ref):
+            return abs(b[1] - ref[1]) <= 4.0 or abs((b[1] + b[3]) / 2 - (ref[1] + ref[3]) / 2) <= 4.0
+
+        # walk UP the column: a schedule's cells stand one above the other, each a row's height from the next, until the
+        # column's head. A tag in the middle of a plan has no such chain above it.
+        head, cur = False, w
+        for _ in range(400):
+            up = [b for b in boxes if b is not cur and aligned(b, cur) and 0.0 <= cur[2] - b[4] <= gap]
+            if not up:
+                break
+            nxt = max(up, key=lambda b: b[4])
+            if str(nxt[0]).strip().upper() in COLUMN_HEADS:
+                head = True
+                break
+            cur = nxt
+        if not head:
+            return False
+        beside = [b for b in boxes if b is not w and abs((b[2] + b[4]) / 2 - cy) <= 0.6 * h and b[1] > x1 - 1.0
+                  and b[1] - x1 <= 400.0]
+        return len(beside) >= ROW_WORDS_MIN
+    except Exception:
+        return False
+
+
+def table_place(w, rules, in_table_row, boxes) -> bool:
+    """THE ONE TABLE TEST for a printed place - the pass, the symbols, the question flow and every proof use this: a word
+    between two long rules (row_test), or in a schedule's tag column (tag_column_row)."""
+    return row_test(w, rules, in_table_row) or tag_column_row(w, boxes)
+
+
 def row_test(w, rules, in_table_row) -> bool:
     """The table-row test (a long rule tight above AND below) for a printed word. A table's entry is read left to
     right: a tag turned a quarter between two long wall lines is NOT a row (Baily A-105: S36 43 confirmed, 44 printed)."""
@@ -677,7 +728,7 @@ def printed_places(page, marks: Sequence[str], *, tables: bool = False) -> Dict[
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
         for w in _print_hits(boxes, mark):
-            if not tables and row_test(w, rules, in_table_row):
+            if not tables and table_place(w, rules, in_table_row, boxes):
                 continue
             out.setdefault(mark, []).append(((w[1] + w[3]) / 2, (w[2] + w[4]) / 2))
     return out
@@ -710,7 +761,7 @@ def unseated_labels(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[str
                    for sym in symbols)
 
     def in_table(w):
-        return row_test(w, rules, in_table_row)
+        return table_place(w, rules, in_table_row, boxes)
     out: Dict[str, List[Tuple[float, float]]] = {}
     for mark in marks:
         letters = mark.rstrip("0123456789")
@@ -785,12 +836,14 @@ def table_like_places(page, symbols: Sequence[Dict[str, Any]], marks: Sequence[s
             x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
             if any(abs(x - ex) < 6.0 and abs(y - ey) < 6.0 for ex, ey in exclude):
                 continue                # a place already counted as unseated is not counted twice
+            if tag_column_row(w, boxes):
+                continue                # a schedule's row on the plan sheet is never a tag the plan prints
             at_table_symbol = any(sym["text"] == mark and sym.get("table") and not sym.get("grid")
                                   and sym["box"][0] - 3 <= x <= sym["box"][2] + 3
                                   and sym["box"][1] - 3 <= y <= sym["box"][3] + 3 for sym in symbols)
             # the table test fired on the word, or a symbol round it was set aside as a table's (a tag drawn
             # across tile lines reads as a "rect"): either way no count of it was made
-            if not (row_test(w, rules, in_table_row) or at_table_symbol) \
+            if not (table_place(w, rules, in_table_row, boxes) or at_table_symbol) \
                     or row_has_other_words(w):
                 continue
             if any(sym["text"] == mark and not sym.get("table") and not sym.get("grid")

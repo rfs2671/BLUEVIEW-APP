@@ -82,7 +82,8 @@ class _RacingCollection:
         if flt.get("_id") == self._v and "$set" in upd and "spots" in upd["$set"]:
             for d in self._i.docs:
                 if d["_id"] == self._v:
-                    d["updated_at"] = "changed-by-someone-else"
+                    self._n = getattr(self, "_n", 0) + 1       # somebody keeps writing: every try finds a newer stamp
+                    d["updated_at"] = f"changed-by-someone-else-{self._n}"
         return await self._i.update_one(flt, upd, *a, **k)
 
 
