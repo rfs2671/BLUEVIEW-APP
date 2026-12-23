@@ -74505,6 +74505,19 @@ async def _section_mark_rows(scope: Dict[str, Any]) -> Optional[List[dict]]:
             if ident(r) not in have:
                 have.add(ident(r))
                 added.append(r)
+    # a page that prints its levels as "EL." marks: its level names and dimension strings are part of the mark
+    elevated = sorted({str(r.get("page_id")) for r in rows if str(r.get("quote") or "").strip().upper().startswith("EL")})
+    if elevated:
+        extra = await db[PLAN_RECORDS].find(
+            {"project_id": scope.get("project_id"), "page_id": {"$in": elevated},
+             "quote": {"$regex": plan_floor_to_floor.POSITIONAL_CONTEXT_QUERY}},
+            {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
+        if len(extra) >= LEVEL_EVIDENCE_MAX:
+            return None
+        for r in extra:
+            if ident(r) not in have:
+                have.add(ident(r))
+                added.append(r)
     return sorted(rows + added, key=order)
 
 
@@ -89007,6 +89020,11 @@ async def _deck_build(pid: str):
     cur_ids = {str(i) for i in page_ids}
     titles = [dict(p, page_id=str(p["_id"])) for p in page_docs if str(p["_id"]) in cur_ids and p.get("sheet_title")]
     facts, unscoped = dh.slab_facts_safe(rows, storeys=storeys, titles=titles or None, neighbour_pages=neighbour_pages)      # a bad note can never fail the build
+    # the floor the section draws: the architect's figure, shown beside the structural one and never settling anything
+    if levels is not None and lv:
+        section_rows = await _deck_get(_section_mark_rows({"project_id": pid, "page_id": str(lv[0].get("page_id"))}),
+                                       "section rows", pid)
+        facts = facts + dh.section_floor_facts(section_rows or [], levels)
     # the structural plans (current pages only) that cover floors but print no slab figure anyone could read
     current = {str(i) for i in page_ids}
     unread = dh.unread_structural_safe([p for p in page_docs if str(p["_id"]) in current], facts, rows, unscoped=unscoped) if page_ids and rows else []

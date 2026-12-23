@@ -230,10 +230,10 @@ NOT_A_TRIGGER = {"_FIRE", "_UL", "_LAYERS", "_EACH_SIDE", "_WALLISH_SHEET", "_PA
                  "_CLAUSE_END", "_NOT_A_DECK", "_MENTION", "_NOTE_KEY", "_NOTE_FILLER", "_NOTE_TOTAL", "_NOTE_CALLOUT", "_NOTE_PREFIX", "_ZERO_DEN", "_VALUE_SLOT",
                  "_NF_NOTE_NO", "_NF_STAIR_T", "_FIGURE_SHAPED", "_BARE_VALUE", "_ENTERED", "_DIGIT", "_OWN_HEAD", "_GENERAL_HEAD", "_RECORD_WORDS", "_SPELLED", "_REFERENCE_SHEET", "_SCALE", "_TABLE_NAME", "_FEET_INCHES", "_INCH_FIGURE",
     "_BARE_AFTER", "_BARE_BEFORE", "_NOTE_NUMBER",
-    "_ELEVATION_SAID", "_EVIDENCE_SLAB", "_LIST_NUMBER", "_NOT_A_COUNT", "_NUMBER_WORD", "_THICK_SAID"}
+    "_ELEVATION_SAID", "_DETAIL_SHEET", "_DETAIL_NOT", "_NOTE_SHALL", "_EVIDENCE_SLAB", "_LIST_NUMBER", "_NOT_A_COUNT", "_NUMBER_WORD", "_THICK_SAID"}
 #: read by POSITION beside a trigger, fetched with it (legend_context_regex) for the pages a trigger was found on
-CONTEXT = {"_TAG", "_HEADER"}
-TRIGGERS = {"_NOTE", "_NOTE_HEAD", "_SLAB_THICK", "_SLABISH", "_SHOW_ONLY", "_LOCAL", "_FLOOR_TYPE", "_DESC", "_SLAB_IN", "_SLAB_TOTAL", "_DETAIL_SLAB", "_SL_TAG", "FULL_HEIGHT", "_ELEV"}
+CONTEXT = {"_TAG", "_HEADER", "_DETAIL_TITLE"}
+TRIGGERS = {"_NOTE", "_NOTE_HEAD", "_SLAB_THICK", "_SLABISH", "_SHOW_ONLY", "_LOCAL", "_FLOOR_TYPE", "_DESC", "_SLAB_IN", "_SLAB_TOTAL", "_DETAIL_SLAB", "_SL_TAG", "FULL_HEIGHT", "_ELEV", "_TO_SLAB"}
 
 
 def test_every_pattern_the_deck_path_reads_is_a_trigger_or_a_named_non_trigger():

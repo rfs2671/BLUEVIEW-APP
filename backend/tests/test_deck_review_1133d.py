@@ -448,7 +448,7 @@ def test_s3_the_helper_does_not_shadow_the_existing_level_rows_and_asks_when_a_c
     assert list(inspect.signature(server._level_rows).parameters) == ["project_id"]          # the older function keeps its name
     src = inspect.getsource(server._section_mark_rows)
     assert src.index("sorted(") < src.index("range(0, len(lone)")                                  # sorted BEFORE any batch is cut
-    assert src.count("return None") == 2 and "LEVEL_EVIDENCE_MAX" in src
+    assert src.count("return None") == 3 and "LEVEL_EVIDENCE_MAX" in src         # one per capped read
 
 
 def test_s3_with_400_other_heights_both_storage_orders_give_the_same_marks_and_proof():
