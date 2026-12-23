@@ -4155,19 +4155,11 @@ def _strip_header_tags(header: str) -> str:
 #: sheets: a claim that names NO panel tag (a family claim - "interior doors:
 #: 3'-0"" - would have to hold in every panel, and F's and G's do not), unless a
 #: counting source confirms it.
-_PANEL_SHEETS = frozenset({"A-400.00"})
-
-
 #: True only while `_route_counts` re-reads a clause the count rule has already
 #: bound from a counting source (a located tally the census checked, every
 #: track stating it): a family claim on a panel sheet is then allowed, exactly
 #: as before #938, so the value path can still agree.
 _COUNT_CONFIRMED: contextvars.ContextVar = contextvars.ContextVar("plan_search_count_confirmed", default=False)
-
-
-def _is_panel_sheet(record: Dict[str, Any]) -> bool:
-    """Is this record a grid from a sheet drawn as panels?"""
-    return str(record.get("sheet_number") or "").strip().upper() in _PANEL_SHEETS
 
 
 _PANEL_LABEL_WORDS = frozenset({"NUMBER", "TYPE", "NO", "MARK", "TAG", "SYMBOL"})
@@ -4186,6 +4178,21 @@ def _panel_label(cell: Any) -> Optional[List[str]]:
     if not rest or any(w not in _PANEL_LABEL_WORDS for w in rest):
         return None
     return tags
+
+
+def _is_panel_sheet(record: Dict[str, Any]) -> bool:
+    """Is this record a grid drawn as PANELS rather than as a column table? Told by its own cells: no identifier
+    column; two or more column headers that are only a label word and a tag ("NUMBER D", "W1 NUMBER"); and either a
+    panel's value column with no header of its own or a second label in the body (a panel starting under another)."""
+    payload = record.get("payload") or {}
+    cols = [c if isinstance(c, dict) else {"header": c} for c in payload.get("columns") or []]
+    if any(c.get("role") == "identifier" for c in cols):
+        return False
+    heads = [str(c.get("header") or "").strip() for c in cols]
+    if sum(1 for h in heads if _panel_label(h)) < 2:
+        return False
+    return not all(heads) or any(_panel_label(cell) for row in payload.get("rows") or [] if isinstance(row, (list, tuple))
+                                 for cell in row)
 
 
 def _panel_tags(col_tags: Sequence[Sequence[str]], rows: Sequence[Any]) -> List[List[str]]:
@@ -4924,8 +4931,8 @@ def _subject_bound(clause: str, records: Sequence[Dict[str, Any]],
                 hits = [h for h in heads if sw and names_subject(h, sw, table)]
                 if hits and len(hits) < len(heads):
                     family = False
-            # TYPE-BY-PANEL (Roy, 2026-10-30, after #938): on a sheet drawn as
-            # panels (A-400.00) a claim that names a type binds on that type's
+            # TYPE-BY-PANEL (Roy, 2026-10-30, after #938): on a grid drawn as
+            # panels a claim that names a type binds on that type's
             # panel (value_parts names a cell by the panel it lies in); a
             # claim that names NO type is about every panel, which the cells
             # do not all print, so it needs a counting source and none is read

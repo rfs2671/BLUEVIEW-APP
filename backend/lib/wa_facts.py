@@ -162,7 +162,7 @@ SUB_ATTENDANCE_TOOL = {"type": "function", "function": {
     "description": (
         "Days a subcontractor (or the whole job) has been ON SITE, from the check-ins: how "
         "many distinct days, the first and last day, the average and the most workers per "
-        "day, and today's count. USE THIS for 'how many days has Arkon been on site', 'when "
+        "day, and today's count. USE THIS for 'how many days has Acme been on site', 'when "
         "did the plumber start', 'how many guys does X usually send', 'how many workers "
         "were here last week'. The sub's name as the user said it (a short or misspelled "
         "name is matched). Never answer that the data does not say: the check-ins do."),

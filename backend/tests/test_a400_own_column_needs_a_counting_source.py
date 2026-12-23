@@ -100,9 +100,8 @@ class AnA400OwnColumnNeedsACountingSource(unittest.TestCase):
             self.assertFalse(_ok("W2: 9.", rec))
 
     def test_the_unmapped_sheets_are_named(self):
-        self.assertIn("A-400.00", S._PANEL_SHEETS)
-        self.assertTrue(S._is_panel_sheet({"sheet_number": " a-400.00 "}))
-        self.assertFalse(S._is_panel_sheet({"sheet_number": "A-500.00"}))
+        # panels are told by the grid's own cells, never by a sheet number
+        self.assertFalse(S._is_panel_sheet({"sheet_number": "A-400.00"}))
 
     def test_a_grid_printing_one_tag_or_with_an_identifier_is_unchanged(self):
         pump = _sched([("SYMBOL WBP-1", None), ("PUMP GPM 47", None), ("HP 2", None)],

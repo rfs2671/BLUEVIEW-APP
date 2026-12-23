@@ -63990,7 +63990,7 @@ _DM_BRAIN_EXTRA_TOOLS = [
     {"name": "headcount", "description": (
         "Today's check-ins at a job: how many are on site now, by sub, each person and the time "
         "they came in, who came since the morning brief (or a time), who left. For 'how many on "
-        "site', 'who's here', 'is Arkon on site', 'update on workers', 'subs on site'."),
+        "site', 'who's here', 'is Acme on site', 'update on workers', 'subs on site'."),
      "input_schema": {"type": "object", "properties": {
          "job": _JOB_PROP,
          "company": {"type": "string", "description": "Only this sub (its name as on the subs list)."},
@@ -64041,7 +64041,7 @@ _DM_BRAIN_EXTRA_TOOLS = [
          "required": []}},
     {"name": "find_photos", "description": (
         "Search a job's daily-log photos by what they show: 'front of the building', 'roof', "
-        "'scaffold', 'Arkon framing'. Returns each match's id, date, sub and a description of the "
+        "'scaffold', 'Acme framing'. Returns each match's id, date, sub and a description of the "
         "picture. Leave `what` out for the best recent photos. Then send_photos the ones that fit."),
      "input_schema": {"type": "object", "properties": {
          "job": _JOB_PROP,
@@ -64094,7 +64094,7 @@ _DM_BRAIN_EXTRA_TOOLS = [
     {"name": "cancel_pending_change", "description": "Drop the pending change or reminder.",
      "input_schema": {"type": "object", "properties": {}, "required": []}},
     {"name": "set_sub_trade", "description": (
-        "PROPOSE saving a sub's trade on the subs list (\"Arkon is framer\"). Nothing is changed "
+        "PROPOSE saving a sub's trade on the subs list (\"Acme is framer\"). Nothing is changed "
         "until they say yes."),
      "input_schema": {"type": "object", "properties": {
          "company": {"type": "string", "description": "The sub, as on the subs list if you can match it."},
@@ -76063,7 +76063,7 @@ _AGENT_TOOLS = [
                 "first: when, who, the transcript (what was said, in its own "
                 "language) and its English. Voice notes are transcribed and "
                 "readable here. Use for 'what was said in the last voice note', "
-                "'last voicenote on 588', 'what did Meilich say in his voice "
+                "'last voicenote on 412', 'what did Jordan say in his voice "
                 "note', 'any voice notes today?'. Pass `sender` to get one "
                 "person's notes. For a SUBJECT across all messages, use "
                 "search_project_history."

@@ -217,9 +217,9 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             refused.append({"page": p, "reason": "; ".join(_K.not_whole_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in cands)
                             + f"; {sn} ({lv}) is not paired"})
             continue
-        plain = [c for c in whole if not _K.other_purpose_why(c[1].get("sheet_number"), c[1].get("sheet_title"))]
+        plain = [c for c in whole if not _K.not_the_floor_plan_why(c[1].get("sheet_number"), c[1].get("sheet_title"))]
         if whole and not plain:
-            refused.append({"page": p, "reason": "; ".join(_K.other_purpose_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in whole)
+            refused.append({"page": p, "reason": "; ".join(_K.not_the_floor_plan_why(c[1].get("sheet_number"), c[1].get("sheet_title")) for c in whole)
                             + f"; no plain plan of {lv} exists, so {sn} is not paired"})
             continue
         cands = plain
@@ -1152,8 +1152,11 @@ def read_structure(page) -> Dict[str, Any]:
 def hold_down_zones(elements: List[dict], spec: Optional[List[dict]] = None) -> List[dict]:
     """One zone per END of every shear wall: the post drawn there (inside or
     touching the wall's end), else the wall's end square (its thickness by
-    its thickness). Hold-downs are not drawn on the plans; S-302 detail B
-    puts one "AT EACH END MEMBER"."""
+    its thickness). Hold-downs are not drawn on the plans, so there is a zone
+    only where the set's own hold-down note (`spec`) calls for them: none is
+    assumed for a set that prints none."""
+    if not spec:
+        return []
     posts = [e for e in elements if e["element"] == "post"]
     out = []
     for w in elements:
