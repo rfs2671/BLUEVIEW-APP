@@ -60,10 +60,13 @@ class TheUploadSaysWhatIsWrong(unittest.TestCase):
         self.assertIn("without a password", r.json()["read"]["next_step"])
         self.assertEqual(states(h)["locked.pdf"]["label"], LOCKED)
 
-    def test_a_damaged_file(self):
+    def test_a_damaged_file_is_said_once_the_indexer_has_tried(self):
         h = Harness()
         r = h.upload("broken.pdf", b"%PDF-1.4 not really a pdf")
-        self.assertEqual(r.json()["read"]["label"], DAMAGED)
+        self.assertEqual(r.json()["read"]["label"], "Not read yet")
+        with h.patched(), patch.object(server, "QWEN_API_KEY", "k"):
+            asyncio.run(server._index_pdf_file(h.pid, CO, dict(h.db.project_files.docs[0])))
+        self.assertEqual(states(h)["broken.pdf"]["label"], DAMAGED)
 
     def test_a_file_synced_from_dropbox(self):
         h = Harness()

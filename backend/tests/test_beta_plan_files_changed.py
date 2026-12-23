@@ -3,6 +3,7 @@ LEFT OUT IS NAMED.
 
 Run alone: python -m pytest tests/test_beta_plan_files_changed.py
 """
+import asyncio
 import io
 import sys
 import types
@@ -92,10 +93,14 @@ class TheSetChangedSinceTheReading(unittest.TestCase):
         h = a_read_project()
         h.db["plan_reading_files"].docs.clear()
         self.assertIsNone(changed(h))
+        h.db["plan_reading_files"].docs.clear()          # gathered once; gather again
         h.db["plan_records"].docs.append({"_id": ObjectId(), "project_id": h.pid, "record_type": "glyph",
                                           "file_id": str(ObjectId()), "created_at": datetime.now(timezone.utc)})
         self.assertIn(SENTENCE, changed(h)["sentence"])
         h.db["plan_records"].docs.clear()
+        h.db["plan_reading_files"].docs.clear()          # gathered once; gather again
+        h.db.project_files.docs[0]["cache_version"] = 2
+        h.db.project_files.docs[0].pop("content_changed_at", None)     # a row from before it
         h.db.project_files.docs[0]["updated_at"] = datetime.now(timezone.utc) + timedelta(days=1)
         self.assertIn(SENTENCE, changed(h)["sentence"])
 
@@ -130,16 +135,18 @@ class EveryExportCarriesTheSentence(unittest.TestCase):
             self.assertNotIn(SENTENCE, workbook_text(h.send("admin", "GET", name).content))
 
 
-def two_files(h, *, old_text="", new_text="", superseded=4, total=4):
+def two_files(h, *, old_at="", new_at="", superseded=4, total=4):
     a = ObjectId()
     b = ObjectId()
     for fid, name in ((a, "Building A.pdf"), (b, "Building B.pdf")):
         h.db.project_files.docs.append({"_id": fid, "project_id": h.pid, "company_id": CO, "name": name,
                                         "r2_key": f"k/{fid}"})
-    read_pages(h, a, total, raw_text=old_text)
-    read_pages(h, b, total, raw_text=new_text)
+    read_pages(h, a, total, title_block_addresses=[old_at] if old_at else [])
+    read_pages(h, b, total, title_block_addresses=[new_at] if new_at else [])
     for r in [r for r in h.db.document_page_index.docs if r["file_id"] == str(a)][:superseded]:
         r["superseded_by"] = str(b)
+    with h.patched():
+        asyncio.run(server._store_drawing_summary(h.pid))
     return h
 
 
@@ -162,8 +169,7 @@ class AFileThatIsLeftOutIsNamed(unittest.TestCase):
 
     def test_two_addresses_are_said_even_for_a_few_sheets(self):
         got = not_used(two_files(Harness(), superseded=1, total=8,
-                                 old_text="PROJECT 12 ALPHA STREET BROOKLYN",
-                                 new_text="PROJECT 840 BETA AVENUE BRONX"))
+                                 old_at="12 ALPHA ST", new_at="840 BETA AVE"))
         self.assertIn("different addresses", got["Building A.pdf"])
 
 

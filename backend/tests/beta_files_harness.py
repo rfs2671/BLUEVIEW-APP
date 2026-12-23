@@ -83,9 +83,22 @@ class _Resp:
         return self._payload
 
 
+def _queue_like_mongo(jobs):
+    """The fake database has no upsert; the plan index queue is written by one."""
+    plain = jobs.update_one
+
+    async def update_one(flt, update, upsert=False, **kw):
+        got = await plain(flt, update)
+        if upsert and not got.matched_count:
+            await jobs.insert_one({**flt, **(update.get("$setOnInsert") or {}), **(update.get("$set") or {})})
+        return got
+    jobs.update_one = update_one
+
+
 class Harness:
     def __init__(self):
         self.db = AsyncFakeDB()
+        _queue_like_mongo(self.db[server.PLAN_INDEX_JOBS])
         self.store = Store()
         self.project_id = ObjectId()
         self.pid = str(self.project_id)

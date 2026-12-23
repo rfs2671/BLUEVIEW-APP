@@ -125,6 +125,12 @@ export const COLLISION_NOTE =
   + 'document and one of them is wrong. Delete both, then add them again '
   + '(or press Sync).';
 
+/** The same file on two rows: one stored copy, the same contents. */
+export const LISTED_TWICE_NOTE = 'This file is listed twice. Delete one.';
+
+/** The row is kept; Sync cannot copy the file again. */
+export const GONE_FROM_DROPBOX_NOTE = 'This file is no longer in Dropbox.';
+
 /** "3:04 PM", or null when there is nothing to format. */
 export function formatSyncedAt(value) {
   if (!value) return null;

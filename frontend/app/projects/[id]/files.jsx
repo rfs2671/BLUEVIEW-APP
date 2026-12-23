@@ -66,7 +66,7 @@ import { settleFetch } from '../../../src/utils/offlineState';
 import { mayCacheList } from '../../../src/utils/dropboxSyncState';
 import {
   UNFILED, folderLabel, groupByFolder, collidingNames, isColliding,
-  treeHeadline, COLLISION_NOTE,
+  treeHeadline, COLLISION_NOTE, LISTED_TWICE_NOTE, GONE_FROM_DROPBOX_NOTE,
 } from '../../../src/utils/dropboxTree';
 import {
   listCachedDocs, cachedDocName, freeDiskBytes, cacheDocFile, sweepDocCache,
@@ -1301,6 +1301,12 @@ export default function ProjectFilesScreen() {
                           {/* Saved before each file had its own stored copy. */}
                           {isColliding(file, collisions) && (
                             <Text style={s.collisionNote}>{COLLISION_NOTE}</Text>
+                          )}
+                          {file.listed_twice && (
+                            <Text style={s.collisionNote}>{LISTED_TWICE_NOTE}</Text>
+                          )}
+                          {file.gone_from_dropbox && (
+                            <Text style={s.collisionNote}>{GONE_FROM_DROPBOX_NOTE}</Text>
                           )}
                           {/* WHY THIS PDF HAS NO PLAN INDEX. A whole-project
                               re-issue whose pages mostly carry no sheet number

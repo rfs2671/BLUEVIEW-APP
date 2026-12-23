@@ -33,15 +33,11 @@ def new_object_key(company_id: str, project_id: str, filename: str, seed: str, d
 
 PASSWORD, DAMAGED = "password", "damaged"
 
-#: problem -> (why, what to do for an app upload, what to do for a Dropbox file)
-_PROBLEMS = {
-    PASSWORD: ("it is locked with a password",
-               "Ask whoever sent it for a copy without a password. Add the new copy, then delete this one.",
-               "Ask whoever sent it for a copy without a password. Put it in the Dropbox folder in place of this one, then press Sync."),
-    DAMAGED: ("the file is damaged",
-              "Ask whoever sent it to send it again. Add the new copy, then delete this one.",
-              "Ask whoever sent it to send it again. Put it in the Dropbox folder in place of this one, then press Sync."),
-}
+#: problem -> why
+_PROBLEMS = {PASSWORD: "it is locked with a password", DAMAGED: "the file is damaged"}
+#: problem -> what to ask of whoever sent the drawing
+_ASK = {PASSWORD: "Ask whoever sent it for a copy without a password.",
+        DAMAGED: "Ask whoever sent it to send it again."}
 
 
 def pdf_problem(pdf) -> Optional[str]:
@@ -66,6 +62,14 @@ def pdf_problem(pdf) -> Optional[str]:
             doc.close()
 
 
+def refused_at_the_door(pdf) -> Optional[str]:
+    """What is said of a file as it arrives, before anything tries to read it:
+    only that it is locked. A file pdfium calls damaged is often one the
+    indexer's other reader opens, so it is queued and the index result
+    decides."""
+    return PASSWORD if pdf_problem(pdf) == PASSWORD else None
+
+
 def pages_words(n: int) -> str:
     return "1 page" if n == 1 else f"{n} pages"
 
@@ -78,19 +82,48 @@ def _could_not(why: str, next_step: str, pages: int = 0) -> dict:
     return _state("failed", f"Could not be read: {why}", next_step, pages)
 
 
-def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0) -> dict:
+def _advice(rec: dict, admin: Optional[bool], linked: bool) -> dict:
+    """What to do about a failed file, for the person reading it. Only a company
+    admin can press Sync, add or delete; Sync does nothing for a file that is no
+    longer in Dropbox or a job no longer linked. `admin` None is for words that
+    are kept and read by anyone."""
+    def ask(do_it: str) -> str:
+        if admin:
+            return f"{do_it[0].upper()}{do_it[1:]}."
+        if admin is None:
+            return f"A company admin can {do_it}."
+        return f"Ask a company admin to {do_it}."
+
+    if not rec.get("dropbox_path"):
+        return {"again": ask("delete it and add it again"),
+                "new": ask("add the new copy and delete this one")}
+    if rec.get("gone_from_dropbox_at"):
+        words = "It is no longer in Dropbox. Put it back there, or " + (
+            "delete it here." if admin else "ask a company admin to delete it here.")
+        return {"again": words, "new": words}
+    if not linked:
+        words = "This job is no longer linked to Dropbox. "
+        return {"again": words + ask("delete it and add it again"),
+                "new": words + ask("add the new copy and delete this one")}
+    put = "Put it in the Dropbox folder in place of this one, then "
+    return {"again": ask("press Sync to copy it again") if admin is None else
+            ("Press Sync to copy it again." if admin else "Ask a company admin to press Sync."),
+            "new": put + ("press Sync." if admin else "ask a company admin to press Sync.")}
+
+
+def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
+               admin: Optional[bool] = True, linked: bool = True) -> dict:
     """What one file says about itself: reading, read, waiting, not used or
     failed, with the words a person reads and what to do next. `job` is its
-    plan_index_jobs row, `pages` how many of its pages are indexed."""
-    from_dropbox = bool(rec.get("dropbox_path"))
-    again = ("Press Sync to copy it again." if from_dropbox
-             else "Delete it and add it again.")
+    plan_index_jobs row, `pages` how many of its pages are indexed, `admin`
+    whether the reader can press Sync and delete."""
+    advice = _advice(rec, admin, linked)
+    again = advice["again"]
     if str(rec.get("drawing_track") or "") == "ignored":
         return _state("not_used", "Set aside: not used in the numbers")
     problem = rec.get("read_problem")
     if problem in _PROBLEMS:
-        why, for_upload, for_dropbox = _PROBLEMS[problem]
-        return _could_not(why, for_dropbox if from_dropbox else for_upload)
+        return _could_not(_PROBLEMS[problem], f'{_ASK[problem]} {advice["new"]}')
     skipped = (rec.get("index_status") or {}).get("state")
     if skipped == "skipped_generated_report":
         return _state("not_used", "Not a drawing: this is a LeveLog report")
@@ -101,19 +134,22 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0) -> dict:
         return _state("reading", "Reading", "This can take a while. You can leave this screen.", pages)
     if not rec.get("r2_key"):
         return _could_not("it did not finish copying", again)
+    if rec.get("copy_failed"):
+        return _state("failed", "The newer version did not finish copying. The old one is shown.",
+                      again, pages)
     if status == "failed":
         tail = f"{again} If it fails again, tell the LeveLog office."
         if pages:
             return _could_not(f"the reading stopped part way, after {pages_words(pages)}", tail, pages)
         if (job or {}).get("error") == "page count is 0":
             return _could_not("it would not open. It may be damaged or locked with a password",
-                              f"Ask whoever sent it for a new copy. {again}")
+                              f'Ask whoever sent it for a new copy. {advice["new"]}')
         return _could_not("the reading stopped", tail)
     if pages:
         return _state("read", f"Read, {pages_words(pages)}", "", pages)
     if status == "done":
         return _could_not("no pages came out of it",
-                          f"Ask whoever sent it for a new copy. {again}")
+                          f'Ask whoever sent it for a new copy. {advice["new"]}')
     return _state("waiting", "Not read yet")
 
 
@@ -133,28 +169,30 @@ def nothing_to_read_words(rows: list) -> str:
 
 # ── a file left out because another has the same sheet numbers ───────────────
 
+#: the only words that make a street. "PL" is not one: it is a plate.
+_WAYS = {"STREET": "ST", "ST": "ST", "AVENUE": "AVE", "AVE": "AVE", "BOULEVARD": "BLVD",
+         "BLVD": "BLVD", "ROAD": "RD", "RD": "RD", "PLACE": "PLACE", "PARKWAY": "PKWY",
+         "PKWY": "PKWY", "DRIVE": "DRIVE", "LANE": "LANE", "COURT": "COURT"}
 _ADDRESS_RE = re.compile(
-    r"\b(\d{1,5}(?:-\d{1,5})?)\s+((?:[A-Z][A-Z'.]*\s+){1,4}?)"
-    r"(STREET|AVENUE|BOULEVARD|ROAD|PLACE|PARKWAY|DRIVE|LANE|COURT|ST|AVE|BLVD|RD|PL)\b")
-_WAYS = {"STREET": "ST", "AVENUE": "AVE", "BOULEVARD": "BLVD", "ROAD": "RD", "PLACE": "PL"}
+    r"\b(\d{1,5}(?:-\d{1,5})?)[ \t]+((?:[A-Z][A-Z'.]+[ \t]+){1,4}?)(" + "|".join(_WAYS) + r")\b")
 
 
-def _addresses(text: str) -> set:
-    return {f"{n} {' '.join(mid.split())} {_WAYS.get(way, way)}"
-            for n, mid, way in _ADDRESS_RE.findall(str(text or "").upper())}
+def title_block_addresses(text) -> list:
+    """The street addresses in the text of a sheet's title block. The indexer
+    stores them on the page row; nothing else is read for an address."""
+    return sorted({f"{n} {' '.join(mid.split())} {_WAYS[way]}"
+                   for n, mid, way in _ADDRESS_RE.findall(str(text or "").upper())})
 
 
 def _different_addresses(mine: list, theirs: list) -> bool:
-    """Each file prints, on at least half its pages, a street address the other
-    never prints. An architect's office address is on both and does not count."""
-    a = [_addresses(p.get("raw_text")) for p in mine]
-    b = [_addresses(p.get("raw_text")) for p in theirs]
-
-    def own(sets: list, other: set) -> bool:
-        seen = Counter(x for s in sets for x in s)
-        return any(n * 2 >= len(sets) and x not in other for x, n in seen.items())
-    all_a, all_b = set().union(*a) if a else set(), set().union(*b) if b else set()
-    return own(a, all_b) and own(b, all_a)
+    """Each file's title blocks print, on two sheets or more, an address the
+    other file's never print. An architect's office address is on both."""
+    def two_sheets(pages: list) -> tuple:
+        seen = Counter(x for p in pages for x in set(p.get("title_block_addresses") or []))
+        return {x for x, n in seen.items() if n >= 2}, set(seen)
+    a, all_a = two_sheets(mine)
+    b, all_b = two_sheets(theirs)
+    return bool(a - all_b) and bool(b - all_a)
 
 
 def files_left_out(files: list, pages: list) -> dict:
@@ -190,9 +228,14 @@ def files_left_out(files: list, pages: list) -> dict:
 # ── did the set change after the numbers were read ───────────────────────────
 
 def file_identity(rec: dict) -> str:
-    """One version of one file. A rename does not change it."""
-    return (f"{rec.get('dropbox_content_hash') or ''}|{int(rec.get('cache_version') or 0)}"
-            f"|{int(rec.get('size') or 0)}")
+    """The bytes of one file. A rename or a second copy of the same bytes does
+    not change it."""
+    return f"{rec.get('dropbox_content_hash') or ''}|{int(rec.get('size') or 0)}"
+
+
+def _same_bytes(identity: str) -> bool:
+    """Whether an identity says which bytes: an upload has no hash."""
+    return bool(identity.split("|")[0])
 
 
 def _when(value) -> Optional[datetime]:
@@ -206,8 +249,14 @@ def _when(value) -> Optional[datetime]:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def _touched(rec: dict) -> Optional[datetime]:
-    return _when(rec.get("updated_at")) or _when(rec.get("created_at"))
+def arrived(rec: dict) -> Optional[datetime]:
+    """When this file's bytes arrived. Not `updated_at` alone, which a rename
+    or a repair writes too; rows from before `content_changed_at` count it only
+    once the file has been replaced."""
+    replaced = int(rec.get("cache_version") or 0) > 1
+    return (_when(rec.get("content_changed_at"))
+            or (_when(rec.get("updated_at")) if replaced else None)
+            or _when(rec.get("created_at")))
 
 
 def _latest(dates: list) -> Optional[datetime]:
@@ -220,31 +269,55 @@ def set_changed(files: list, *, read_files: Optional[dict] = None, read_at=None,
     """(changed, when). `files` are the job's drawing files now, ignored ones
     included. `read_files` {file_id: identity} is what the last finished reading
     started from; a reading made before that was recorded is judged by
-    `read_at` and by the files its rows name. `removed` {file_id: when}."""
+    `read_at` and by the files its rows name. `removed` {file_id: when}.
+    `changed` is None when the app cannot tell: a file the old reading may or
+    may not have read was deleted after it."""
     removed = removed or {}
     live = {str(f["_id"]): f for f in files if str(f.get("drawing_track") or "") != "ignored"}
     set_aside = {str(f["_id"]): f for f in files if str(f["_id"]) not in live}
     skipped = {k for k, f in live.items() if (f.get("index_status") or {}).get("state")}
-    dates = []
+    held = {file_identity(f) for f in live.values()}
+    dates, unknown = [], False
     if read_files is not None:
+        before = {v for v in read_files.values() if _same_bytes(v)}
         for fid, f in live.items():
             if fid not in read_files:
-                if fid not in skipped:
-                    dates.append(_touched(f))
+                if fid not in skipped and file_identity(f) not in before:
+                    dates.append(arrived(f))
             elif read_files[fid] != file_identity(f):
-                dates.append(_touched(f))
-        gone = [fid for fid in read_files if fid not in live]
+                dates.append(arrived(f))
+        gone = [fid for fid, was in read_files.items()
+                if fid not in live and not (_same_bytes(was) and was in held)]
     else:
         since = _when(read_at)
         if since is None:
             return False, None
-        dates = [_touched(f) for fid, f in live.items()
-                 if fid not in skipped and (_touched(f) or since) > since]
-        gone = [str(x) for x in set(record_file_ids) if x and str(x) not in live]
+        before = {file_identity(f) for f in live.values()
+                  if _same_bytes(file_identity(f)) and (arrived(f) or since) <= since}
+        dates = [arrived(f) for fid, f in live.items()
+                 if fid not in skipped and (arrived(f) or since) > since
+                 and file_identity(f) not in before]
+        recorded = {str(x) for x in record_file_ids if x}
+        gone = [x for x in recorded if x not in live]
+        unknown = any(fid not in recorded and fid not in live and (_when(at) or since) > since
+                      for fid, at in removed.items())
     for fid in gone:
         dates.append(_when((set_aside.get(fid) or {}).get("drawing_track_set_at"))
                      or _when(removed.get(fid)))
-    return bool(dates), _latest(dates)
+    if dates:
+        return True, _latest(dates)
+    return (None if unknown else False), None
+
+
+CANNOT_TELL = "The app can't tell if the drawings changed since this reading."
+
+
+def read_later_sentence(names: list) -> str:
+    """Files that had fewer readable pages when the reading started than now."""
+    first, more = names[0], len(names) - 1
+    who = (f"{first} was" if not more else f"{first} and 1 more file were" if more == 1
+           else f"{first} and {more} more files were")
+    return f"{who} read after these numbers were made. Press Update from drawings."
 
 
 def changed_sentence(when: Optional[datetime]) -> str:
