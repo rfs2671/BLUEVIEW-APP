@@ -131,7 +131,7 @@ def page_rows(*, pages: Sequence[dict], page_tracks: Optional[Dict[str, Any]], u
             kind = next((w for w, rx in _SHEET_KIND if re.search(rx, title.upper())), "other sheets")
             out.append(dict(row, role="other", state="not_compared", what=f"{role} {kind}", why="this check compares floor plans only"))
             continue
-        if (t, pid) in used:
+        if (t, pid) in used or (None, pid) in used:          # a check that names no set speaks for the page in every set
             out.append(dict(row, state="compared", why=None))
             continue
         mine = [r for r in rows_of.get(pid) or [] if r.get("track") == t] or rows_of.get(pid) or []

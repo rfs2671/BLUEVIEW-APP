@@ -327,3 +327,40 @@ def test_random_distances_the_title_says_what_is_drawn(seed):
 
 def test_a_label_printed_twice_side_by_side_is_said_once():
     assert X._said_once("Bathroom Bathroom") == "Bathroom" and X._said_once("Living Room") == "Living Room" and X._said_once("Hall") == "Hall"
+
+
+# ── a toilet's hole is not the riser's hole ───────────────────────────────────────────────────────────────────────────
+
+def _baths(rng, off=0.0, n=20, stand=0.8):
+    """Baths with a riser of a drain each, its 6 in hole at the pipe (or 40 in off), and an 8 in toilet hole 9 to 11 in from the pipe."""
+    pipes, holes, missing = [], [], set()
+    for i in range(n):
+        x, y, tag = 200 + 160 * (i % 5), 200 + 160 * (i // 5), f"P-{i + 1}"
+        pipes.append(pipe(x + off, y, ("sanitary",), tag))
+        if rng.random() < stand:
+            holes.append(hole(x + rng.uniform(-1.5, 1.5), y, "sanitary", 6))
+        else:
+            missing.add(tag)
+            holes.append(hole(x + 40, y, "sanitary", 6))
+        holes.append(hole(x, y + rng.uniform(9, 11), "sanitary", 8))
+    return pipes, holes, missing
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_a_hole_size_no_pipe_stands_on_is_not_counted_for_a_pipe(seed):
+    pipes, holes, missing = _baths(random.Random(seed))
+    res = check(pipes, holes)
+    assert summary(res)["other_sizes"] == {"sanitary": [8.0]}
+    assert summary(res)["counts"]["matched"] == len(pipes) - len(missing)
+    pay = payload(res)
+    assert {i["tag"] for i in pay["items"]} == missing
+    for i in pay["items"]:
+        assert any(d["label"] == "Holes not counted" and "8 in" in d["value"] for d in i["detail"])
+    assert "Not counted: drain holes of 8 in" in pay["inconsistencies"][0]["note"]
+
+
+def test_few_holes_of_a_size_or_drawings_that_do_not_line_up_leave_every_hole_counted():
+    pipes, holes, _m = _baths(random.Random(1), n=3, stand=0.4)                       # too few to rule out chance
+    assert summary(check(pipes, holes))["other_sizes"] == {}
+    pipes, holes, _m = _baths(random.Random(1), off=14.0)                             # no pipe stands on any hole
+    assert summary(check(pipes, holes))["other_sizes"] == {}

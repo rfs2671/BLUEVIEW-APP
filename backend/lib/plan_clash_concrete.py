@@ -945,12 +945,13 @@ def opening_for(facts: Optional[Dict[str, Any]], track: Any) -> dict:
 
 
 def hole_book(risers: Sequence[dict], sleeves: Sequence[dict], openings: Sequence[Any], ppi: float,
-              drawn: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+              drawn: Optional[Iterable[str]] = None, other_sizes: Optional[Dict[str, List[float]]] = None) -> Dict[str, Any]:
     """The floor's pipes against its holes (plan_clash_match), once, for everything that is said about them:
-    {"groups": {group key: {"pipes": [...], "slots": [...]}}, "of": {id(riser): group key}, "drawn", "line_up"}.
+    {"groups": {group key: {"pipes": [...], "slots": [...]}}, "of": {id(riser): group key}, "drawn", "line_up", "other_sizes"}.
+    `other_sizes`: hole sizes that serve something else than these pipes (plan_clash_match.sizes_for_other_things), never counted for one.
     A pipe that stands inside a drawn structural opening needs no hole of its own: its slot says "opening". A group whose kinds are not told
     is never "matched": its slots say "not_told" when any hole is near, "none" when there is none."""
-    rnd = [h for h in sleeves if h.get("kind") == "round"]
+    rnd = [h for h in sleeves if h.get("kind") == "round" and plan_clash_match.serves_pipes(h, other_sizes)]
     drawn = {str(h.get("system")) for h in rnd} if drawn is None else set(drawn)
     groups: Dict[Tuple, List[dict]] = defaultdict(list)
     for rz in risers:
@@ -967,7 +968,7 @@ def hole_book(risers: Sequence[dict], sleeves: Sequence[dict], openings: Sequenc
         inside = sum(1 for rz in g if any(C.point_in_poly(plan_clash_match._xy(rz), p) for p in openings))
         for sl in [x for x in slots[k] if x["state"] != "matched"][:inside]:
             sl["state"] = "opening"
-    return {"groups": {k: {"pipes": g, "slots": slots[k]} for k, g in groups.items()}, "drawn": drawn,
+    return {"groups": {k: {"pipes": g, "slots": slots[k]} for k, g in groups.items()}, "drawn": drawn, "other_sizes": dict(other_sizes or {}),
             "of": {id(rz): k for k, g in groups.items() for rz in g}, "line_up": plan_clash_match.line_up(told, rnd, ppi, drawn)}
 
 
@@ -1138,6 +1139,14 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
     for r in g["sleeves"]:
         if r.get("kind") == "round" and r.get("footprint_arch"):
             kinds_drawn[r.get("track")].add(str(r.get("system")))
+    on_floor: Dict[Any, List[Tuple]] = defaultdict(list)
+    for (t_, a_), rows_ in sl_by.items():
+        ppi_ = _ppi(scales, a_)
+        if ppi_:
+            pipes_ = _risers(prow_by.get((t_, a_), []))
+            for f_ in {str(r.get("floor")) for r in rows_}:
+                on_floor[t_].append((pipes_, [h for h in _sleeve_things([r for r in rows_ if str(r.get("floor")) == f_]) if h.get("kind") == "round"], ppi_))
+    other_sizes = {t_: plan_clash_match.sizes_for_other_things(fl_, kinds_drawn.get(t_) or ()) for t_, fl_ in on_floor.items()}
     unread_by, unread_sheets = unread_areas(skips)
     found: Dict[Tuple, dict] = {}
     keys = sorted(set(els) | set(prow_by) | set(sl_by) | set(unread_by), key=lambda k: (str(k[0]), str(k[1])))
@@ -1179,7 +1188,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             my_sleeves = _sleeve_things([r for r in sl_by.get(key, []) if str(r.get("floor")) == fl])
             sheet_in = sorted({str(t["sheet"]) for t in my_sleeves if t.get("sheet")})
             book = hole_book(risers, my_sleeves, [e["polygon_a"] for e in elements if e["element"] == "slab_opening"], ppi,
-                             kinds_drawn.get(track)) if my_sleeves else None
+                             kinds_drawn.get(track), other_sizes.get(track)) if my_sleeves else None
             ck: List[str] = []
             nc: List[str] = []
             cnt = {"risers": len(risers), "sleeves": sum(1 for t in my_sleeves if t.get("kind") == "round"),
@@ -1481,18 +1490,29 @@ def riser_sleeve_differences(risers: Sequence[dict], sleeves: Sequence[dict], fl
             "message": f"no hole for {len(missing)} of {len(g)} drawn pipe{'s' if len(g) != 1 else ''} ({kinds_}) on {floor_words(floor)}",
             "detail": (f"Plumbing drawing {rz0.get('plumbing_sheet')} draws {len(g)} pipe{'s' if len(g) != 1 else ''} ({kinds_}) at one spot. "
                        + holes_words(slots) + " The hole may be missing, or the pipe may not go through this slab. Two drawings differ: settle it before the pour"),
+            "other_sizes": book.get("other_sizes") or {},
             "riser": {"tag_id": rz0.get("tag_id"), "x": cx, "y": cy, "circles": len(g), "plumbing_sheet": rz0.get("plumbing_sheet")},
             "frame": {"label": tag, "name": "design riser group"}, "plumbing": {"sheet_number": rz0.get("plumbing_sheet")}})
     fw = floor_words(floor)
     summ = {"record_type": "clash_inconsistency", "emit_version": C.EMIT_VERSION, "kind": KIND_DIFF_SLEEVE,
             "label": "drawings differ: verify", "concrete": True, "difference": "summary", "track": track,
             "level": level_name(floor), "floor": floor, "typical_floors": list(typical), "a_sheet": a_ref, "counts": counts,
-            "line_up": book["line_up"], "hot_water_on_water_holes": stand_in,
+            "line_up": book["line_up"], "hot_water_on_water_holes": stand_in, "other_sizes": book.get("other_sizes") or {},
             "flag_id": C._flag_id(KIND_DIFF_SLEEVE, "summary", track, (a_ref or {}).get("page_id"), floor),
             "message": f"{fw}: {counts['risers']} drawn pipes against the sleeve drawing: " + _count_sentence(counts),
             "detail": "Each hole is counted for one pipe only. Two drawings differ: nothing here is a clash",
             "frame": {"label": "pipes against sleeves", "name": "sleeve drawing"}, "plumbing": {"sheet_number": None}}
     return {"summary": summ, "groups": listed, "counts": counts}
+
+
+def other_sizes_words(other: Optional[Dict[str, List[float]]]) -> str:
+    """Which holes were not counted for a pipe, and why. '' when all were."""
+    word = {h: plan_clash_match.kind_word(k) for k, hs in plan_clash_match.RISER_TO_SLEEVE.items() for h in hs}
+    bits = [f"{word.get(k, k)} holes of {_list_words([f'{d:g} in' for d in ds])}" for k, ds in sorted((other or {}).items()) if ds]
+    if not bits:
+        return ""
+    return (_list_words(bits) + ": no drawn pipe of this set stands on a hole of that size, so they are taken to be for toilets, tubs or other fixtures "
+            "and not for these pipes")
 
 
 def _count_sentence(n: Dict[str, int]) -> str:
@@ -2965,6 +2985,10 @@ def no_hole_places(inc: Sequence[dict], floors_words) -> List[dict]:
         for m in cl:
             said.setdefault(holes_words(m["slots"]), []).append(str(m["floor"]))
         detail = [(f"Sleeve drawing, {floors_words(sorted(f, key=_floor_rank))}", w) for w, f in said.items()]
+        lacking = {h for m in cl for sl in m["slots"] if sl["state"] in NO_HOLE for k in sl["kinds"] for h in plan_clash_match.RISER_TO_SLEEVE.get(k, ())}
+        for w in dict.fromkeys(other_sizes_words({k: v for k, v in (m.get("other_sizes") or {}).items() if k in lacking}) for m in cl):
+            if w:
+                detail.append(("Holes not counted", w[:1].upper() + w[1:] + "."))
         dates = [", ".join(sorted({d for m in cl for d in (m.get("dates") or {}).get(k, [])})) for k in ("plumbing", "sleeve")]
         if any(dates):
             detail.append(("Printed dates", f"plumbing drawing {dates[0] or 'not found'}; sleeve drawing {dates[1] or 'not found'}. This does not say which one governs."))
@@ -3016,6 +3040,8 @@ def _merge_inconsistencies_one(inc: Sequence[dict], floors_words) -> List[dict]:
             if any(r.get("hot_water_on_water_holes") for r in summ):
                 note += (". The sleeve drawings draw no hole for hot water anywhere, so a hot water pipe is compared with the water holes, "
                          "each still with a hole of its own")
+            for w in dict.fromkeys(other_sizes_words(r.get("other_sizes")) for r in summ):
+                note += f". Not counted: {w}" if w else ""
             if tot.get("in_structure"):
                 note += f". {tot['in_structure']} of these pipes are in or touching concrete and are listed above"
             if tot.get("groups_listed"):

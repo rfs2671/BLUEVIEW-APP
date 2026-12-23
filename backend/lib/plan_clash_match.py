@@ -29,6 +29,9 @@ PROOF_STEP_IN = 3.0
 PROOF_MARGIN = 1.3
 PROOF_MIN = 3
 
+#: a size of hole is "not for these pipes" when chance leaves no more than this that none of them stands on one
+SIZE_CHANCE = 0.05
+
 #: the pipe kinds plan_stacks names -> the sleeve sheet's legend names
 RISER_TO_SLEEVE = {"sanitary": ("sanitary",), "vent": ("vent",), "storm": ("storm", "cd drain"),
                    "hot water": ("dhw",), "hot water return": ("dhwr",), "cold water": ("dcw",),
@@ -154,6 +157,47 @@ def _pairs(near: Sequence[Sequence[int]]) -> int:
                     return True
         return False
     return sum(give(i, set()) for i in range(len(near)))
+
+
+def _size(h: dict) -> Optional[float]:
+    v = h.get("printed_size_in")
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def sizes_for_other_things(floors: Sequence[Tuple[Sequence[dict], Sequence[dict], float]], drawn: Iterable[str]) -> Dict[str, List[float]]:
+    """{hole kind: [printed sizes in inches]} that no drawn pipe of the set stands on, though pipes do stand on the kind's other sizes:
+    the big drain holes under toilets and tubs are drains too, and a riser beside one has not found its own hole. `floors` is
+    [(pipes, holes, points per inch)], one per floor of the set. Said only when chance does not explain it: with the share of the
+    other sizes that carry a pipe, the holes of this size on ONE floor (floors repeat each other) would have none by chance less than
+    once in 1/SIZE_CHANCE. On drawings that do not line up no pipe stands on anything, and nothing is said."""
+    drawn = set(drawn)
+    seen: Dict[Tuple[str, float], List[int]] = defaultdict(lambda: [0, 0, 0])          # holes, with a pipe on them, most on one floor
+    for pipes, holes, ppi in floors:
+        at: Dict[str, List[Tuple[float, float]]] = defaultdict(list)
+        for rz in pipes:
+            for k in {h for s in _systems(rz) for h in holes_for(s, drawn)}:
+                at[k].append(_xy(rz))
+        here: Dict[Tuple[str, float], int] = defaultdict(int)
+        for h in holes:
+            k, d = str(h.get("system")), _size(h)
+            if d is None or not at.get(k):
+                continue
+            q = seen[(k, d)]
+            q[0] += 1
+            q[1] += any(math.hypot(_xy(h)[0] - x, _xy(h)[1] - y) / ppi <= PROOF_IN for x, y in at[k])
+            here[(k, d)] += 1
+            q[2] = max(q[2], here[(k, d)])
+    out: Dict[str, List[float]] = defaultdict(list)
+    for (k, d), (_n, on, most) in seen.items():
+        n2 = sum(v[0] for (k2, _d), v in seen.items() if k2 == k and v[1])              # the sizes of this kind that do carry pipes
+        on2 = sum(v[1] for (k2, _d), v in seen.items() if k2 == k and v[1])
+        if on == 0 and on2 >= PROOF_MIN and (1 - on2 / n2) ** most < SIZE_CHANCE:
+            out[k].append(d)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def serves_pipes(hole: dict, other: Optional[Dict[str, List[float]]]) -> bool:
+    return _size(hole) not in ((other or {}).get(str(hole.get("system"))) or ())
 
 
 def line_up(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, drawn: Optional[Iterable[str]] = None) -> Dict[str, Any]:
