@@ -126,7 +126,8 @@ export function boxCorners(b) {
 /**
  * WHICH ROOM NAMES FIT. Names never sit on top of each other: `items` [{ x, y, w, h, rank }] (the centre on screen, the size
  * of the tag, and how much it matters: lower rank wins). Returns a Set of the indexes to show, best first, each one kept only
- * if it clears every name already kept by `gap` pixels, and at most `max` of them. Pure and quick enough to run per frame.
+ * if it clears every name already kept by `gap` pixels, and at most `max` of them. An item may carry `y2`, a second place to try
+ * when the first is taken; one that is kept there has its `y` set to it and `second` = true. Quick enough to run per frame.
  */
 export function pickLabels(items, max = 40, gap = 4) {
   const order = (items || []).map((it, i) => i).sort((a, b) => (items[a].rank - items[b].rank) || (a - b));
@@ -134,12 +135,15 @@ export function pickLabels(items, max = 40, gap = 4) {
   for (const i of order) {
     if (kept.length >= max) break;
     const a = items[i];
-    let clash = false;
-    for (const j of kept) {
-      const b = items[j];
-      if (Math.abs(a.x - b.x) < (a.w + b.w) / 2 + gap && Math.abs(a.y - b.y) < (a.h + b.h) / 2 + gap) { clash = true; break; }
-    }
-    if (!clash) kept.push(i);
+    const free = (y) => {
+      for (const j of kept) {
+        const b = items[j];
+        if (Math.abs(a.x - b.x) < (a.w + b.w) / 2 + gap && Math.abs(y - b.y) < (a.h + b.h) / 2 + gap) return false;
+      }
+      return true;
+    };
+    if (free(a.y)) kept.push(i);
+    else if (a.y2 != null && free(a.y2)) { a.y = a.y2; a.second = true; kept.push(i); }
   }
   return new Set(kept);
 }

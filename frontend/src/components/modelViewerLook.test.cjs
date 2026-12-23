@@ -86,6 +86,11 @@ for (let i = 0; i < kept.length; i++) for (let j = i + 1; j < kept.length; j++) 
 ok(kept.length >= 1 && clash === 0, `30 names piled on one spot: ${kept.length} kept, none on another`);
 const spaced = Array.from({ length: 12 }, (_, i) => ({ x: 60 + (i % 4) * 120, y: 60 + Math.floor(i / 4) * 60, w: 80, h: 26, rank: i }));
 ok(L.pickLabels(spaced, 40, 4).size === 12, 'names with room between them are all kept (CONTROL: the picker does not just drop names)');
+{
+  const two = [{ x: 0, y: 0, w: 50, h: 20, rank: 1 }, { x: 5, y: 4, y2: 60, w: 50, h: 20, rank: 2 }, { x: 5, y: 8, y2: 58, w: 50, h: 20, rank: 3 }];
+  const k = L.pickLabels(two, 9, 4);
+  ok(k.has(0) && k.has(1) && !k.has(2) && two[1].y === 60 && two[1].second === true && !two[0].second, 'a name whose place is taken hangs at its second place, and one with neither place free is left out');
+}
 ok(L.pickLabels(spaced, 5, 4).size === 5, 'at most the asked number are kept');
 ok([...L.pickLabels([{ x: 0, y: 0, w: 50, h: 20, rank: 5 }, { x: 10, y: 0, w: 50, h: 20, rank: 1 }], 9, 0)].join() === '1', 'when two collide the one that matters more (lower rank) is kept');
 ok(L.partAtTriangle([0, 12, 24, 36], 0) === 0 && L.partAtTriangle([0, 12, 24, 36], 11) === 0 && L.partAtTriangle([0, 12, 24, 36], 12) === 1 && L.partAtTriangle([0, 12, 24, 36], 99) === 3 && L.partAtTriangle([], 3) === -1, 'a triangle of a merged mesh finds the part it belongs to');

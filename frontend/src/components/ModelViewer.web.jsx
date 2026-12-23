@@ -681,8 +681,9 @@ const ModelViewer = forwardRef(function ModelViewer(
       };
       // A child sits inside the tag's border: `bw` is that border, so the dot lands on the place to the pixel.
       const aimPointer = (ptr, ax, tagX, tagY, tagH, ay, t, bw) => {
-        const d = Math.max(ay - (tagY + tagH), 2);
-        ptr.line.style.top = `${(tagH - bw).toFixed(1)}px`; ptr.dot.style.top = `${(tagH + d - 4 - bw).toFixed(1)}px`;
+        const below = ay < tagY;                                    // the tag hangs under its place: the line goes up from it
+        const d = Math.max(below ? tagY - ay : ay - (tagY + tagH), 2);
+        ptr.line.style.top = `${((below ? -d : tagH) - bw).toFixed(1)}px`; ptr.dot.style.top = `${((below ? -d : tagH + d) - 4 - bw).toFixed(1)}px`;
         ptr.line.style.left = `${(ax - tagX - bw).toFixed(1)}px`; ptr.line.style.height = `${d.toFixed(1)}px`; ptr.line.style.borderColor = t.line;
         ptr.dot.style.left = `${(ax - tagX - bw).toFixed(1)}px`; ptr.dot.style.background = t.fg;
       };
@@ -860,7 +861,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         // From above the floor fills about 90% of the picture (a sheet-sized plan). Seen from the side it is fitted to the picture
         // the same way, from the corners of its box (a flat floor is wide, not round); a quarter turn must still fit, so the
         // nearer of the two fits is not enough: the farther one is used, a little relaxed.
-        const tall = camera.aspect < 0.85;
+        const tall = camera.aspect < 0.85 || phoneAz != null;       // a phone looks down more steeply at every floor, also a wide one
         // The way the person is looking now is the way the next floor is fitted: after a turn it must not come up cropped.
         if (top && !wasAbove) { azSaved = az; wasAbove = true; }                 // remember the way they were looking
         else if (!top && wasAbove) { az = azSaved; wasAbove = false; }           // "Look from the side" goes back to it
@@ -1111,7 +1112,7 @@ const ModelViewer = forwardRef(function ModelViewer(
             if (g.tier === 2 && !zoomedIn()) continue;      // a room name printed over and over shows only when the picture is zoomed in
             proj.set(g.x, g.y + cOff[g.slot] + 0.6, g.z).project(camera);
             if (proj.z > 1 || proj.x < -1 || proj.x > 1 || proj.y < -1 || proj.y > 1) continue;
-            items.push({ ax: (proj.x * 0.5 + 0.5) * W.w, ay: (-proj.y * 0.5 + 0.5) * W.h, x: (proj.x * 0.5 + 0.5) * W.w, y: (-proj.y * 0.5 + 0.5) * W.h - 27, w: g.w, h: 26, rank: g.tier * 100000 + g.text.length * 100 + k });
+            items.push({ ax: (proj.x * 0.5 + 0.5) * W.w, ay: (-proj.y * 0.5 + 0.5) * W.h, x: (proj.x * 0.5 + 0.5) * W.w, y: (-proj.y * 0.5 + 0.5) * W.h - 27, y2: g.tier === 0 ? (-proj.y * 0.5 + 0.5) * W.h + 27 : null, w: g.w, h: 26, rank: g.tier * 100000 + g.text.length * 100 + k });
             owners.push(k);
           }
         }
@@ -1525,12 +1526,9 @@ const ModelViewer = forwardRef(function ModelViewer(
           let bestS = 0;
           let way = AZIMUTH0;
           for (const a of AZIMUTHS) {
-            let dq; let shape = 0.8;
-            for (let k = 0; k < 2; k++) {                             // the tilt depends a little on the shape (framePose), so: tilt, shape, once more
-              const q = viewDirection({ floor: 0, split: false, above: false, kind: null }, a, false, shape < 0.85);
-              dq = { x: q.x, y: q.y, z: q.z };
-              shape = Math.min(Math.max(fitAspect(uCorners, uc, dq, vfov, 0.92) * 0.85, 0.8), 1.4);
-            }
+            const q = viewDirection({ floor: 0, split: false, above: false, kind: null }, a, false, true);
+            const dq = { x: q.x, y: q.y, z: q.z };
+            const shape = Math.min(Math.max(fitAspect(uCorners, uc, dq, vfov, 0.92) * 0.85, 0.8), 1.4);
             // 0.85 leaves room for the floor name and the note; the limit of 0.8 keeps the floor buttons on the screen
             const size = (a === AZIMUTH0 ? 1.25 : 1) / (shape * fitDistance(uCorners, uc, dq, vfov, shape, 0.92));
             if (size > bestS) { bestS = size; bestA = shape; way = a; }
