@@ -932,9 +932,18 @@ def group_questions(units: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     clusters: List[List[Dict[str, Any]]] = []
     keys: List[Tuple[Any, ...]] = []
     geos: List[Any] = []
+    # AN ANSWER IS ABOUT ONE SET OF DRAWINGS: places of the filed and the latest set are never one question, unless both
+    # were read from the very same file and page
+    of_page: Dict[tuple, set] = defaultdict(set)
+    for u in need:
+        of_page[(u.get("file_hash"), u.get("page_number"))].add(u.get("track"))
+
+    def set_of(u):
+        page = (u.get("file_hash"), u.get("page_number"))
+        return page if all(page) and len(of_page[page]) > 1 else u.get("track")
     for u in sorted((x for x in need if x["kind"] == APARTMENT), key=lambda x: x["id"]):
         tol = GROUP_TOL_IN * float(u.get("pt_per_in") or 1.125)
-        key = (_rooms_sig(u), u["pt_per_in"])
+        key = (_rooms_sig(u), u["pt_per_in"], set_of(u))
         geo = _geometry_of(u)
         for g, gk, gg in zip(clusters, keys, geos):
             # no printed rooms to compare = no evidence the two apartments are the same place: never grouped
@@ -1718,9 +1727,9 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]],
     for x in _refused_floors(rows, {str(r.get("file_id")) for r in unlayered}):
         # a box with no wall line in it and no apartment tag, on a sheet whose floor WAS read, is not a second floor: the
         # floor says it was not read, and keeps its length
-        same = next((f for f in floors if x.pop("blank", False) is True and f["page_id"] == x["page_id"]
+        blank = x.pop("blank", False) is True                 # read once: it is asked of every floor below
+        same = next((f for f in floors if blank and f["page_id"] == x["page_id"]
                      and f["track"] == x["track"] and f["status"] != NOT_FINISHED), None)
-        x.pop("blank", None)
         if same is None:
             floors.append(x)
         else:

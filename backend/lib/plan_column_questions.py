@@ -101,10 +101,24 @@ def _sig(e: Dict[str, Any]) -> list:
 def _place_of(e: Dict[str, Any]) -> Dict[str, Any]:
     """What an answer stores of one outline it was given about: enough to find it again by overlap and to tell whether it
     is still the same evidence."""
-    return {"s_sheet": e.get("sheet"), "a_sheet": (e.get("a_sheet") or {}).get("sheet_number"),
+    return {"src": _source(e), "s_sheet": e.get("sheet"), "a_sheet": (e.get("a_sheet") or {}).get("sheet_number"),
             "at": [round(float(v), 2) for v in e["at"]],
             "box": [round(float(v), 2) for v in e["box_a"]] if e.get("box_a") else None,
             "size_in": list(_size(e) or ()) or None, "why": str(e.get("why") or ""), "track": e.get("track")}
+
+
+def _source(e: Dict[str, Any]) -> Optional[List[str]]:
+    """The very drawings an outline was read from (both files' content and pages), or None where they are not all said."""
+    got = [str((e.get(side) or {}).get(k) or "") for side in ("s_page", "a_sheet") for k in ("file_hash", "page_number")]
+    return got if all(got) else None
+
+
+def _same_set(pl: Dict[str, Any], e: Dict[str, Any]) -> bool:
+    """AN ANSWER IS ABOUT THE SET OF DRAWINGS IT WAS GIVEN ON: the stored place's track is the outline's, or both were
+    read from the very same files and pages. A stored place that says no track is not guessed."""
+    if not pl.get("track"):
+        return False
+    return str(pl["track"]) == str(e.get("track") or "") or (pl.get("src") is not None and pl["src"] == _source(e))
 
 
 def _place_poly(pl: Dict[str, Any]):
@@ -117,6 +131,8 @@ def _place_poly(pl: Dict[str, Any]):
 def _binds(pl: Dict[str, Any], e: Dict[str, Any]) -> bool:
     """A stored place is this outline's when they are on the same sheets and OVERLAP (never a rounded coordinate)."""
     from lib.plan_column_proof import _box_poly, _overlaps
+    if not _same_set(pl, e):
+        return False
     if str(pl.get("s_sheet") or "") != str(e.get("sheet") or ""):
         return False
     if str(pl.get("a_sheet") or "") != str((e.get("a_sheet") or {}).get("sheet_number") or ""):
@@ -134,19 +150,19 @@ def _same_evidence(pl: Dict[str, Any], e: Dict[str, Any]) -> bool:
 
 
 def bound_answer(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The stored answer of this unit's place: the one whose stored places overlap its outlines (an older answer with no
-    stored places binds by its question id). Several: the one about this very question id, else the latest rev."""
+    """The stored answer of this unit's place: the one whose stored places are of its set of drawings and overlap its
+    outlines, or the one stored under this very question id (whether that one still applies is state()'s to say; it is
+    bound so that it can be answered over). Several: one that binds, then this very question id, then the latest rev."""
     hits = []
     for a in (answers or {}).values():
         pls = a.get("places") or []
-        if pls and all("why" in pl for pl in pls):
-            if any(_binds(pl, e) for pl in pls for e in u["members"]):
-                hits.append(a)
-        elif str(a.get("question_id")) == u["id"]:
-            hits.append(a)
+        binds = bool(pls) and all("why" in pl for pl in pls) and any(_binds(pl, e) for pl in pls for e in u["members"])
+        if binds or str(a.get("question_id")) == u["id"]:
+            hits.append((binds, a))
     if not hits:
         return None
-    return max(hits, key=lambda a: (str(a.get("question_id")) == u["id"], int(a.get("rev") or 0), str(a.get("answered_at") or "")))
+    return max(hits, key=lambda h: (str(h[1].get("question_id")) == u["id"], h[0], int(h[1].get("rev") or 0),
+                                    str(h[1].get("answered_at") or "")))[1]
 
 
 def units(pages: Dict[tuple, Dict[str, Any]], project_id: Any = "",
@@ -240,7 +256,9 @@ def state(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Tuple[Option
     if not a:
         return None, False
     pls = a.get("places") or []
-    if pls and all("why" in pl for pl in pls):
+    if not pls or not all(pl.get("track") for pl in pls):
+        return None, False               # which set it was given on is not stored: unanswered, never guessed
+    if all("why" in pl for pl in pls):
         ms = list(u["members"])
         ok = len(pls) == len(ms)
         for pl in pls:
@@ -251,7 +269,8 @@ def state(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Tuple[Option
             ms.remove(hit)
         if not ok:
             return None, True
-    elif a.get("geometry_hash") != u["geometry_hash"]:
+    elif a.get("geometry_hash") != u["geometry_hash"] \
+            or not all(any(_same_set(pl, e) for e in u["members"]) for pl in pls):
         return None, True
     return (a.get("answer") if a.get("answer") in ANSWERS else None), False
 
@@ -262,13 +281,18 @@ def rev_of(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> int:
     return 0 if not a else int(a.get("rev") or 1)
 
 
+def drawings_of(u: Dict[str, Any]) -> list:
+    """The drawings the question's picture is cut from: for every outline both files, pages and contents, and the
+    registration that lays one on the other."""
+    return [[str((e.get("s_page") or {}).get(k) or "") for k in ("file_id", "page_number", "file_hash")] +
+            [str((e.get("a_sheet") or {}).get(k) or "") for k in ("file_id", "page_number", "file_hash")] +
+            [round(float(e.get("dx") or 0.0), 2), round(float(e.get("dy") or 0.0), 2)] for e in u["members"]]
+
+
 def evidence_hash(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> str:
     """What the question's picture showed and what answer stood when it was made: the outlines (geometry hash), the pages
     the crop is cut from and the place's answer rev. The screen echoes it back; any other is 409."""
-    pages = [[str((e.get("s_page") or {}).get(k) or "") for k in ("file_id", "page_number", "file_hash")] +
-             [str((e.get("a_sheet") or {}).get(k) or "") for k in ("file_id", "page_number", "file_hash")] +
-             [round(float(e.get("dx") or 0.0), 2), round(float(e.get("dy") or 0.0), 2)] for e in u["members"]]
-    return hashlib.sha1(repr([u["id"], u["geometry_hash"], pages, rev_of(u, answers)]).encode()).hexdigest()[:16]
+    return hashlib.sha1(repr([u["id"], u["geometry_hash"], drawings_of(u), rev_of(u, answers)]).encode()).hexdigest()[:16]
 
 
 def role_name(role: Any) -> str:

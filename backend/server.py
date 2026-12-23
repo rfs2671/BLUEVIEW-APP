@@ -89747,7 +89747,7 @@ async def column_question_crop(project_id: str, question_id: str, current_user=D
     u = next((x for x in inp["units"] if x["id"] == question_id), None)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
-    ck = (pid, question_id, u["geometry_hash"])
+    ck = (pid, question_id, u["geometry_hash"], repr(cq.drawings_of(u)))     # which drawings it is cut from, too
     if ck in _COLUMN_CROPS:
         _COLUMN_CROPS.move_to_end(ck)
         return _COLUMN_CROPS[ck]

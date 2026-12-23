@@ -401,8 +401,12 @@ def skip(x, y, size=(14.0, 14.0), why="not rectilinear in any one rotation", dx=
 
 
 def answer(u, value, h=None):
-    return {u["id"]: {"question_id": u["id"], "answer": value, "geometry_hash": h or u["geometry_hash"],
-                      "answered_by_name": "A Person", "answered_by_role": "pm"}}
+    # (the document as the answer route stores it: with the places it was given about, and their set of drawings)
+    from lib import plan_column_questions as cq_
+    doc = cq_.make_answer("P", "c", u, value, user_id="u", name="A Person", role="pm", now=None)
+    if h:                                              # given about another picture: the outlines read otherwise then
+        doc = {**doc, "geometry_hash": h, "places": [{**pl, "why": "read otherwise"} for pl in doc["places"]]}
+    return {u["id"]: doc}
 
 
 class IsThisAColumn(unittest.TestCase):

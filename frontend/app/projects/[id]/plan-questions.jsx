@@ -116,7 +116,7 @@ function Notice({ tone, children, style }) {
 const WORD = { yes: 'Yes', no: 'No', not_sure: 'Not sure' };
 
 // One picture per question, per set of walls and per set of places drawn: any of them changing fetches it again.
-const cropKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.picture_hash || ''}/${q.evidence || ''}/${q.plan_n || 0}`;
+const cropKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.picture_hash || ''}/${q.evidence || ''}/${q.evidence_hash || ''}/${q.plan_n || 0}`;
 
 export default function PlanQuestionsScreen() {
   const router = useRouter();

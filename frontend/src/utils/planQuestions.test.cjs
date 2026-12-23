@@ -95,6 +95,8 @@ ok(said('drawings_changed', 'x') === M.DRAWINGS_CHANGED && said('answered_by_oth
   'each refusal has its own words');
 ok(/\$\{q\.evidence \|\| ''\}/.test(read('app/projects/[id]/plan-questions.jsx')) && /\$\{q\.id\}:\$\{q\.evidence\}/.test(read('app/projects/[id]/plan-questions.jsx')),
   'a picture is kept for the evidence it was fetched with');
+ok(/const cropKey = [^\n]*\$\{q\.evidence_hash \|\| ''\}/.test(read('app/projects/[id]/plan-questions.jsx')),
+  'a picture is kept for the drawings it was cut from (the column question says which by its evidence hash)');
 
 // ── no floor is "already worked out": a person always confirms, so the screen has no such card ──
 ok(!/SettledHeights|settledRows|SETTLED_/.test(read('app/projects/[id]/plan-questions.jsx')) && !M.settledRows && !M.SETTLED_TITLE, 'the card and its words are gone');
