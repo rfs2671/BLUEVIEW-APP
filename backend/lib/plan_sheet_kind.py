@@ -284,7 +284,7 @@ def floor_keys(title: Optional[str]) -> List[str]:
 
 def level_words(levels: Sequence[str]) -> str:
     """("FLOOR_2",) -> "floor 2"; ("ROOF", "BULKHEAD") -> "the roof and the bulkhead"."""
-    w = [("floor " + l[6:]) if l.startswith("FLOOR_") else ("level " + l[6:]) if l.startswith("LEVEL_") else l.lower() for l in levels]
+    w = [("floor " + l[6:]) if l.startswith("FLOOR_") else ("level " + l[6:]) if l.startswith("LEVEL_") else l.lower().replace("_", " ") for l in levels]
     w = [x if x.startswith(("floor", "level")) else "the " + x for x in w]
     return " and ".join(w)
 

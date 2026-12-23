@@ -52,8 +52,8 @@ NAMED = [
     ("ROOF FRAMING PLAN", ["ROOF"]), 
     ("PLUMBING - ROOF PLAN", ["ROOF"]),
     # a roof with an own-level word is that level, not the roof
-    ("BULKHEAD ROOF FRAMING PLAN", ["BULKHEAD"]), ("STAIR BULKHEAD ROOF FRAMING", ["BULKHEAD"]),
-    ("BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN", ["BULKHEAD"]), ("LOW ROOF & BULKHEAD FRAMING PLAN", ["BULKHEAD"]),
+    ("BULKHEAD ROOF FRAMING PLAN", ["BULKHEAD"]), ("STAIR BULKHEAD ROOF FRAMING", ["STAIR_BULKHEAD"]),
+    ("BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN", ["BULKHEAD", "ELEVATOR_BULKHEAD"]), ("LOW ROOF & BULKHEAD FRAMING PLAN", ["BULKHEAD"]),
     ("UPPER ROOF & ROOF FRAMING PLAN", ["ROOF"]), ("7TH FLOOR / LOW ROOF FRAMING PLAN", fl(7)),
     ("ROOF AND BULKHEAD ROOF FRAMING PLAN", ["ROOF", "BULKHEAD"]),
     # a drawing scale is not a floor
@@ -324,7 +324,7 @@ CORPUS = {
     "dbf24aface76": "none|",
     "dd175f87a0f7": "none|",
     "de8bc97fe4ee": "none|",
-    "dfda98d7a6ce": "named|BULKHEAD",
+    "dfda98d7a6ce": "named|BULKHEAD,ELEVATOR_BULKHEAD",
     "e0c2b0703c0c": "named|2",
     "e105715aa952": "none|",
     "e11e8224d3e8": "none|",
@@ -491,6 +491,33 @@ class Grammar(unittest.TestCase):
     def test_case_spacing_and_dash_style_do_not_matter(self):
         self.assertEqual(tok("  3rd  \u2013 5th   floor  framing plan "), fl(3, 4, 5))
         self.assertEqual(tok("3RD\u20145TH FLOOR"), fl(3, 4, 5))
+
+
+class FourBulkheadLevels(unittest.TestCase):
+    """BULKHEAD, ELEVATOR BULKHEAD, STAIR BULKHEAD and TOP OF BULKHEAD are four levels: two plans of different ones never compete."""
+
+    FOUR = {"BULKHEAD FRAMING PLAN": "BULKHEAD", "ELEVATOR BULKHEAD FRAMING PLAN": "ELEVATOR_BULKHEAD",
+            "STAIR BULKHEAD FRAMING PLAN": "STAIR_BULKHEAD", "TOP OF BULKHEAD FLOOR PLAN": "BULKHEAD_TOP"}
+
+    def test_each_is_its_own_level_for_every_reader(self):
+        from lib import plan_sheet_roles as roles
+        for title, token in self.FOUR.items():
+            self.assertEqual(P.parse(title)["tokens"], [token], title)
+            self.assertEqual(roles.title_levels(title), [token.lower()], title)
+        for a in self.FOUR.values():
+            for b in self.FOUR.values():
+                self.assertEqual(P.same_floor(a, b)[0] == "same", a == b, (a, b))
+
+    def test_fuzzed_spellings_never_cross(self):
+        import random
+        rng = random.Random(7)
+        for _ in range(2000):
+            word, token = rng.choice((("ELEVATOR", "ELEVATOR_BULKHEAD"), ("ELEV.", "ELEVATOR_BULKHEAD"), ("ELEV", "ELEVATOR_BULKHEAD"),
+                                      ("STAIR", "STAIR_BULKHEAD"), ("", "BULKHEAD")))
+            title = f"{rng.choice(('', 'PROPOSED '))}{word} BULKHEAD {rng.choice(('', 'ROOF '))}{rng.choice(('', 'FRAMING ', 'FLOOR '))}PLAN"
+            got = P.parse(" ".join(title.split()))
+            if got["status"] == "named":
+                self.assertEqual(got["tokens"], [token], title)
 
 
 if __name__ == "__main__":
@@ -925,8 +952,8 @@ class BulkheadQualifiers(unittest.TestCase):
 
     def test_a_qualifier_directly_before_bulkhead_is_part_of_the_level(self):
         for t, want in (("ROOF & MECHANICAL BULKHEAD PLAN", ["ROOF", "BULKHEAD"]), ("MEZZANINE & MECHANICAL BULKHEAD PLAN", ["BULKHEAD", "MEZZANINE"]),
-                        ("ELEVATOR BULKHEAD PLAN", ["BULKHEAD"]), ("ROOF & ELEV. BULKHEAD PLAN", ["ROOF", "BULKHEAD"]),
-                        ("ROOF & MECH. BULKHEAD PLAN", ["ROOF", "BULKHEAD"]), ("ROOF & STAIR BULKHEAD PLAN", ["ROOF", "BULKHEAD"]),
+                        ("ELEVATOR BULKHEAD PLAN", ["ELEVATOR_BULKHEAD"]), ("ROOF & ELEV. BULKHEAD PLAN", ["ROOF", "ELEVATOR_BULKHEAD"]),
+                        ("ROOF & MECH. BULKHEAD PLAN", ["ROOF", "BULKHEAD"]), ("ROOF & STAIR BULKHEAD PLAN", ["ROOF", "STAIR_BULKHEAD"]),
                         ("MECHANICAL BULKHEAD PLAN", ["BULKHEAD"]), ("ROOF & BULKHEAD PLAN", ["ROOF", "BULKHEAD"]),
                         ("ROOF & MECHANICAL & STAIR BULKHEAD PLAN", None)):
             p = P.parse(t)
@@ -1042,7 +1069,7 @@ class MinimalGrammar(unittest.TestCase):
     def test_t3_only_the_closed_set_counts_before_bulkhead_and_a_bulkhead_is_never_dropped(self):
         for t in ("LOW BULKHEAD FRAMING PLAN", "UPPER BULKHEAD & ROOF", "BULKHEAD (LOW)", "PENTHOUSE BULKHEAD", "HIGH BULKHEAD & 3RD FLOOR"):
             self.assertEqual(P.parse(t)["status"], "unparsed", t)
-        self.assertEqual(tok("BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN"), ["BULKHEAD"])      # a real title: both are the one bulkhead level
+        self.assertEqual(tok("BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN"), ["BULKHEAD", "ELEVATOR_BULKHEAD"])      # a real title: two levels
         self.assertEqual(tok("ROOF & MECHANICAL BULKHEAD PLAN"), ["ROOF", "BULKHEAD"])
 
     def test_t4_typical_needs_two_or_more_named_floors(self):

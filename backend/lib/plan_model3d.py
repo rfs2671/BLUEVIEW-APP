@@ -1706,7 +1706,7 @@ def _level_key(level: Optional[str]) -> Tuple[int, int]:
     if n is not None:
         return (1, n)
     return {"CELLAR": (0, 0), "GROUND": (0, 1), "MEZZANINE": (2, 0), "ROOF": (3, 0),
-            "BULKHEAD": (4, 0)}.get(level, (8, 0))
+            "BULKHEAD": (4, 0), "STAIR_BULKHEAD": (4, 1), "ELEVATOR_BULKHEAD": (4, 2)}.get(level, (8, 0))
 
 
 def level_pages(rows: Iterable[dict]) -> Dict[Tuple[str, str], dict]:

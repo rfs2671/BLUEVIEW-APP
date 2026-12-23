@@ -1041,7 +1041,7 @@ def _counts(pieces: Sequence[dict], tol_in: float) -> dict:
             "touching_end_post": sum(1 for p in pieces if p["hold_down_in"] == 0)}
 
 
-_LEVEL_ORDER = ("FLOOR_1", "FLOOR_2", "FLOOR_3", "FLOOR_4", "MEZZANINE", "ROOF", "BULKHEAD")
+_LEVEL_ORDER = ("FLOOR_1", "FLOOR_2", "FLOOR_3", "FLOOR_4", "MEZZANINE", "ROOF", "BULKHEAD", "STAIR_BULKHEAD", "ELEVATOR_BULKHEAD")
 
 
 _CONCRETE_KIND_ORDER = ("vertical_at_column", "vertical_in_concrete_wall", "vertical_through_beam",

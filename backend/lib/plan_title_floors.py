@@ -98,6 +98,11 @@ def _guard(m):
 #: these two spellings, directly before BULKHEAD. TOP OF anything else is not vocabulary and stays unread.
 TOP_OF_BULKHEAD = re.compile(r"(?:\bTOP\s+OF\s+|\bT\.\s?O\.?\s?)BULKHEAD\b", re.I)
 
+#: the elevator's and the stair's bulkhead are levels of their own, not the building's bulkhead. Closed: these words directly
+#: before BULKHEAD, with the "ROOF" of that same bulkhead if printed.
+OWN_BULKHEADS = (("ELEVATOR_BULKHEAD", re.compile(r"\b(?:ELEVATOR\b|ELEV\b\.?)\s*BULKHEADS?\b(?:\s+ROOF\b)?", re.I)),
+                 ("STAIR_BULKHEAD", re.compile(r"\bSTAIRS?\b\s*BULKHEADS?\b(?:\s+ROOF\b)?", re.I)))
+
 _BETWEEN = re.compile(r"\b(\d{1,2}(?:ST|ND|RD|TH)|" + "|".join(_ORD_WORDS) + r")\s+(?:PROPOSED|NEW)\s+(?=FLOORS?\b)")
 
 _PRE = [
@@ -110,6 +115,8 @@ _PRE = [
     # "1ST PROPOSED FLOOR PLAN": PROPOSED or NEW written between an ordinal and its FLOOR says nothing about which floor
     (_BETWEEN, r"\1 "),
     (TOP_OF_BULKHEAD, " \u00a7LV:BULKHEAD_TOP "),
+    (OWN_BULKHEADS[0][1], " \u00a7LV:ELEVATOR_BULKHEAD "),
+    (OWN_BULKHEADS[1][1], " \u00a7LV:STAIR_BULKHEAD "),
     (re.compile(r"\bMEZZ(?:ANINE)?\b\.?"), " \u00a7LV:MEZZANINE "),
     # CELLAR / BASEMENT / SUB-CELLAR: levels of their own, a constant of the trade (nearly every New York building has a cellar)
     (re.compile(r"\bSUB[- ]?CELLAR\b"), " \u00a7LV:SUBCELLAR "),

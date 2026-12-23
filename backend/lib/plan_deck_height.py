@@ -310,10 +310,16 @@ def is_floor_plan(title: Any) -> bool:
         return False
 
 
+def _slab_levels_named(title: Any) -> List[str]:
+    """Every level a title names, as the slab questions count them: an elevator's or stair's own bulkhead asks the bulkhead's
+    slab question, as it always has."""
+    return list(dict.fromkeys("BULKHEAD" if t in ("ELEVATOR_BULKHEAD", "STAIR_BULKHEAD") else t for t in TF.tokens_of(title)))
+
+
 def slab_tokens_of_title(title: str) -> List[str]:
     """The slab levels a title names: FLOOR_n ascending, then ROOF, then BULKHEAD; [] unless the title is fully read. A level
     of its own (MEZZANINE, CELLAR, BASEMENT_1 ...) is named by the parser but is no storey a slab question covers."""
-    return [t for t in TF.tokens_of(title) if t.startswith("FLOOR_") or t in ("ROOF", "BULKHEAD")]
+    return [t for t in _slab_levels_named(title) if t.startswith("FLOOR_") or t in ("ROOF", "BULKHEAD")]
 
 
 def _kind_of_sheet(title: str) -> str:
@@ -1031,7 +1037,7 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
         the typical sheet's picture, never a figure that settles a height by itself."""
         pt = TF.parse(r.get("sheet_title"))
         if pt["status"] == "named":
-            all_toks = TF.tokens_of(r.get("sheet_title"))
+            all_toks = _slab_levels_named(r.get("sheet_title"))
             placed = slab_tokens_of_title(r.get("sheet_title"))
             if len(placed) != len(all_toks) or pt["other_levels"] or not placed:
                 # the title also names a level the slab path does not place (CELLAR, MEZZANINE, LEVEL 3 ...): the note may be that
@@ -1954,7 +1960,7 @@ def slab_mentions(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
             title = r.get("sheet_title")
             placed = slab_tokens_of_title(title)
             foundation = is_foundation_title(title)
-            if not foundation and TF.parse(title)["status"] == "named" and placed and len(placed) == len(TF.tokens_of(title)):
+            if not foundation and TF.parse(title)["status"] == "named" and placed and len(placed) == len(_slab_levels_named(title)):
                 toks = list(placed) + [x for x in named_levels(_q(r)) if x not in placed]
         except Exception:                                       # noqa: BLE001
             pass
@@ -2005,7 +2011,7 @@ def slab_texts(rows: Iterable[Dict[str, Any]], neighbour_pages: Optional[Iterabl
             foundation = is_foundation_title(title)
             if foundation:
                 pass                                            # as a general sheet: every floor
-            elif TF.parse(title)["status"] == "named" and placed and len(placed) == len(TF.tokens_of(title)):
+            elif TF.parse(title)["status"] == "named" and placed and len(placed) == len(_slab_levels_named(title)):
                 toks = list(placed) + [x for x in named_levels(_q(r)) if x not in placed]
         except Exception:                                       # noqa: BLE001
             pass
