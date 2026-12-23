@@ -379,6 +379,7 @@ export default function PlanQuestionsScreen() {
         {preparing ? <Bar share={preparingShare(data.progress)} colors={colors} /> : null}
         {preparing ? <Text style={[styles.small, sub]}>You can leave this page. The questions will be here when you come back.</Text> : null}
         {!preparing ? <PlanButton big variant="primary" title="Get the questions ready" onPress={prepare} /> : null}
+        {!preparing && data.problem ? <Text style={[styles.small, { color: colors.status.error }]}>{data.problem}</Text> : null}
         {note.text ? <Text style={[styles.small, { color: colors.status.error }]}>{note.text}</Text> : null}
       </GlassCard>);
   }

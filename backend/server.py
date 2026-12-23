@@ -88578,6 +88578,11 @@ async def _spot_prepare(pid: str) -> dict:
             await db[psq.COLLECTION].update_one({"_id": doc["_id"]}, {"$set": {
                 k: v for k, v in doc.items() if k != "_id" and k != "created_at"}})
         done += 1
+    # A PENDING ROW NOBODY WILL READ (its page or its refusal changed since it
+    # was made) is retired: left pending it kept the screen on "preparing".
+    await db[psq.COLLECTION].update_many(
+        {"project_id": pid, "status": psq.PENDING},
+        {"$set": {"status": psq.VOID, "updated_at": datetime.now(timezone.utc)}})
     return {"pages": done, "groups": sum(len(w) for w in todo.values())}
 
 
@@ -88599,19 +88604,25 @@ async def _spot_run(pid: str, *, by: Optional[str] = None, auto: bool = False) -
     return True
 
 
-def _spot_eta(groups: List[dict], now: datetime) -> dict:
+def _spot_eta(groups: List[dict], now: datetime, since: Optional[datetime] = None) -> dict:
     """Pages read so far and an honest time left: the time the pages already
     read took, per page, times the pages still to read. None until one page is
-    done (nothing yet says how long a page takes)."""
+    done (nothing yet says how long a page takes). `since` is when this run
+    started: pages read before it (before a restart) say nothing about its speed."""
     by_page: Dict[Tuple[Any, Any], List[dict]] = {}
     for g in groups:
         by_page.setdefault((g.get("file_id"), g.get("page_number")), []).append(g)
     done = [k for k, gs in by_page.items() if not any(g.get("status") == "pending" for g in gs)]
-    started = min((g.get("created_at") for g in groups if g.get("created_at")), default=None)
+    started = since or min((g.get("created_at") for g in groups if g.get("created_at")), default=None)
+    timed = len(done)
+    if since:
+        t_since = run_queue.as_utc(since)
+        timed = len([k for k in done if any(g.get("updated_at") and run_queue.as_utc(g["updated_at"]) >= t_since
+                                            for g in by_page[k])])
     left = None
-    if done and len(done) < len(by_page) and started:
+    if timed and len(done) < len(by_page) and started:
         t0 = started if started.tzinfo else started.replace(tzinfo=timezone.utc)
-        per = max(1.0, (now - t0).total_seconds() / len(done))
+        per = max(1.0, (now - t0).total_seconds() / timed)
         left = int(per * (len(by_page) - len(done)))
     return {"pages_done": len(done), "pages_total": len(by_page), "seconds_left": left}
 
@@ -88621,13 +88632,21 @@ def _spot_eta(groups: List[dict], now: datetime) -> dict:
 async def list_spot_questions(project_id: str, current_user=Depends(get_project_admin_user)):
     """THE FEW QUESTIONS (lib.plan_spot_questions): the places on the drawings
     the app could not read, ranked by what a person's answers finish, about ten
-    at a time. Read only: nothing is prepared here (POST .../prepare does that),
-    so `state` says "needs_prepare" or "preparing" until it is."""
+    at a time. POST .../prepare starts the preparation; this only restarts one
+    that was left unfinished, once, so `state` is never "preparing" with
+    nothing running."""
     from lib import plan_spot_questions as psq
     pid = str(project_id)
     now = datetime.now(timezone.utc)
     groups = await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)
+    # ROWS PENDING AND NOTHING RUNNING (a restart, before the queue): start it
+    # again, once. The reservation is one atomic write, so many open screens
+    # start one run; a run that failed waits for the person's tap.
     job = await run_queue.get(db, "questions", pid)
+    if any(g.get("status") == psq.PENDING for g in groups) and pid not in _SPOT_RUNNING and (
+            job is None or (job.get("status") == "done" and not job.get("auto"))):
+        await _spot_run(pid, auto=True)
+        job = await run_queue.get(db, "questions", pid)
     preparing = pid in _SPOT_RUNNING or bool(job and job.get("status") in run_queue.ACTIVE)
     live = [g for g in groups if g.get("status") != psq.VOID]
     blockers = await _spot_blockers(pid) if (live and not preparing) else {}
@@ -88674,22 +88693,27 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                for i in items)
     if not items and not live and not preparing:
         st = "none"
-    elif pending or preparing:
+    elif preparing:
         st = "preparing"
     elif questions:
         st = "ready"
-    elif more or (items and not live):
+    elif pending or more or (items and not live):
         st = "needs_prepare"
     else:
         st = "done"
     banner = psq.banner(open_n, finish)
+    problem = None
+    if not preparing and (pending or (st == "needs_prepare" and job
+                                      and job.get("status") in ("failed", "stopped"))):
+        problem = "The last try to get the questions ready did not finish. Tap the button to try again."
     progress = None
-    if pending or preparing:
-        progress = _spot_eta(groups, now)
+    if preparing:
+        progress = _spot_eta(groups, now, (job or {}).get("started_at"))
         view = await _run_queue_view(job)
         if view and view["state"] == "queued":
             progress = dict(progress, seconds_left=None, waiting=view["message"])
-    return {"state": st, "questions": questions, "progress": progress,
+    return {"state": st, "questions": questions, "problem": problem,
+            "progress": progress,
             "summary": {"open": open_n, "banner": banner,
                         "would_finish": {"building": finish["building"], "floors_only": finish["floors_only"]}, "more_to_prepare": bool(more and not pending),
                         "groups": len([g for g in live if g.get("status") == psq.READY]),
