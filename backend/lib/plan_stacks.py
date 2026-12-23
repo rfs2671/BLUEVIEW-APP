@@ -2009,6 +2009,7 @@ def _reg_view(reg: Optional[dict], usable: bool, why_not: Sequence[str]) -> Opti
             "usable": usable, "why_not": list(why_not) or None,
             # False: the offset stands on the shift-only rule alone (lib.plan_align.confirm found the drawings too thin)
             **({"independently_confirmed": reg["independently_confirmed"]} if "independently_confirmed" in reg else {}),
+            **({"confirmation": reg.get("confirmation")} if reg.get("independently_confirmed") is False else {}),
             **({k: reg.get(k) for k in _row_keys()} if reg.get("proven_by") else {})}
 
 

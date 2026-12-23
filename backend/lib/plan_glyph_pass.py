@@ -28,6 +28,7 @@ import logging
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from lib import plan_align
 from lib import plan_derive as derive
 from lib import plan_emit as emit
 from lib import plan_stairs
@@ -276,7 +277,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
             if not run_fams and not open_run:
                 continue
         arch_pg = open_page(arch_p)
-        f["data"] = load_sheet(arch_pg)
+        f["data"] = plan_align.describe(load_sheet(arch_pg), arch_pg, arch_p)
         f["units"] = derive.unit_tags(f["data"]["words"], f["data"]["corners"])
         if f["units"]["tags"] is None:
             if only:
@@ -417,12 +418,13 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
         summary["floors"].append(floor)
         mech_sheet = f.get("mech_data") or load_sheet(mech_pg)
         reads = reads_of(mech_p, mech_pg, mech_sheet["segs"])
+        shared = {"mech": mech_sheet}       # the two sheets, their registration and the symbols: read once for every family
         for name, fam in run_fams.items():
             key = f"{a_sheet}|{m_sheet}|{name}"
             try:
                 res = run_takeoff(arch_pg, mech_pg, fam["tags"], fam["corroborations"],
                                   units["tags"], door["inches"], reads=reads,
-                                  space=space)
+                                  space=space, shared=shared)
             except Exception as e:                  # one floor never sinks the pass
                 log.exception("glyph pass %s failed: %r", key, e)
                 res = {"refused": f"takeoff failed: {type(e).__name__}"}
@@ -1003,7 +1005,7 @@ def seed_from_stairs(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str
 
     def reg_of(a, b):
         if (a["a_sheet"], b["a_sheet"]) not in regs:
-            regs[(a["a_sheet"], b["a_sheet"])] = register(a["data"], b["data"])
+            regs[(a["a_sheet"], b["a_sheet"])] = plan_align.proven_shift(a["data"], b["data"], census=register)
         return regs[(a["a_sheet"], b["a_sheet"])]
     for f in floors:
         for u, labs in (f.get("stairs") or {}).items():
@@ -1027,7 +1029,7 @@ def seed_from_stairs(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str
                 links.setdefault((*sorted((f["a_sheet"], t["a_sheet"])), u), []).append(
                     (f, t, lab, x, y, lands, why))
                 continue
-            reg_ = register(f["data"], t["data"])
+            reg_ = reg_of(f, t)
             if not reg_["usable"]:
                 notes.append(f"{f['a_sheet']} {u}: {f['a_sheet']} -> {t['a_sheet']} does not "
                              f"register ({reg_.get('refused')}) - not seeded")
@@ -1138,7 +1140,7 @@ def assign_voids(floors: List[Dict[str, Any]]) -> List[str]:
             notes += [f"{f['a_sheet']} void at {v['box'][:2]}: no floor below to read - "
                       f"{why_t or 'it was not read'} - not assigned" for v in found]
             continue
-        reg_ = register(f["data"], g["data"])
+        reg_ = plan_align.proven_shift(f["data"], g["data"], census=register)
         if not reg_["usable"]:
             notes += [f"{f['a_sheet']} void at {v['box'][:2]}: {f['a_sheet']} -> {g['a_sheet']} "
                       f"does not register ({reg_.get('refused')}) - not assigned" for v in found]
@@ -1188,7 +1190,7 @@ def mech_scale(f: Dict[str, Any], open_page, scale_sheets: Dict[Any, Any]) -> Di
     their registration is usable by the one offset rule
     (plan_sheet.register_offset, ruling 63; its margin is recorded) and the
     architectural viewport verified on its own dimensions (plan_scale.borrow,
-    ruling 5). The placement's own registration (register()) is untouched.
+    ruling 5). A position no second reading proves lends no scale.
     The result names the lender and the registration's evidence, or why
     there is no scale. Recorded in the pass summary ("mech_scales"); a read
     that fails is said there and never sinks the pass."""
@@ -1196,8 +1198,8 @@ def mech_scale(f: Dict[str, Any], open_page, scale_sheets: Dict[Any, Any]) -> Di
     from lib.plan_sheet import load_sheet, matched_anchors, register_offset
     a_sheet, m_sheet = f.get("a_sheet"), f.get("m_sheet")
     try:
-        mech = f.get("mech_data") or load_sheet(open_page(f["mech_p"]))
-        reg_ = register_offset(f["data"], mech)
+        mech = f.get("mech_data") or _mech_sheet(f, open_page, load_sheet)
+        reg_ = plan_align.proven_shift(f["data"], mech, census=register_offset)
         if not reg_.get("usable"):          # refused before any sheet is read
             _v, res = ps.borrow(m_sheet, None, a_sheet, None, reg_, (), ())
         else:
@@ -1221,13 +1223,18 @@ def mech_scale(f: Dict[str, Any], open_page, scale_sheets: Dict[Any, Any]) -> Di
     return res
 
 
+def _mech_sheet(f: Dict[str, Any], open_page, load_sheet) -> Dict[str, Any]:
+    pg = open_page(f["mech_p"])
+    return plan_align.describe(load_sheet(pg), pg, f["mech_p"])
+
+
 def _partner_registration(f: Dict[str, Any], open_page) -> Dict[str, Any]:
     """The floor's architectural sheet registered to its mechanical partner,
     read once; the partner sheet is kept for the placement that follows."""
     if "partner_reg" not in f:
         from lib.plan_sheet import load_sheet, register
-        f["mech_data"] = load_sheet(open_page(f["mech_p"]))
-        f["partner_reg"] = register(f["data"], f["mech_data"])
+        f["mech_data"] = _mech_sheet(f, open_page, load_sheet)
+        f["partner_reg"] = plan_align.proven_shift(f["data"], f["mech_data"], census=register)
     return f["partner_reg"]
 
 

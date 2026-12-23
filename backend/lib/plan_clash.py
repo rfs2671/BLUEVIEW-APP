@@ -1304,7 +1304,10 @@ def _floors_problem(rg: Optional[dict]) -> Optional[str]:
     if not c["confident"]:
         return ("the registration does not meet the confidence floors: " + "; ".join(c["reasons"])
                 + " (a row stored before the floors carries no corner counts: run the pass again)")
-    return None
+    # a pipe compared with concrete is "checked" only where a second, independent reading proves the sheet's position
+    # (a structural sheet's is its wall check, judged by _wall_problem)
+    from lib.plan_align import not_proven
+    return not_proven(rg)
 
 
 def _wall_problem(rg: Optional[dict]) -> Optional[str]:

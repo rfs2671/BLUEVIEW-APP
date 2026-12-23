@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from lib.plan_once import Once, page_key
+
 #: a legend's thickness and a drawn wall's agree within this (the operator's rule)
 AGREE_IN = 0.5
 #: two sheets' thicknesses for one tag agree within this
@@ -529,12 +531,7 @@ def _settle(e: Entry) -> None:
 def lines_of(pdf_path: str, page_number: int) -> List[Tuple[str, Tuple[float, float, float, float]]]:
     """A page's text lines with stacked fractions rebuilt (lib.plan_text)."""
     from lib import plan_text as pt
-    L = pt.page_layout_at(pdf_path, page_number, with_tables=False)
-    out = []
-    for b in L.get("blocks") or []:
-        for t, bb in zip(b.get("lines") or [], b.get("line_bboxes") or []):
-            out.append((t, tuple(bb)))
-    return out
+    return pt.text_lines_at(pdf_path, page_number)
 
 
 def may_hold_legend(words: Sequence[Any]) -> bool:
@@ -710,8 +707,14 @@ def full_height_types(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any
     return out
 
 
+#: a page's legend entries as printed, kept by the file's content: the pass reads the set's legend for its walls and again
+#: for every track's structure, and rebuilding a sheet's text lines is most of a minute each time
+_ENTRIES = Once(200)
+
+
 def read_set(pages: Sequence[Dict[str, Any]], open_page) -> List[Tuple[Entry, Dict[str, Any]]]:
-    """Every entry of every page that may hold a legend: [(entry, the page dict it is on)]. A page that fails is skipped."""
+    """Every entry of every page that may hold a legend: [(entry, the page dict it is on)]. A page that fails is skipped.
+    A page is read once per file content; every call gets entries of its own, as printed (settle_structural changes them)."""
     out = []
     for page in pages:
         try:
@@ -719,8 +722,9 @@ def read_set(pages: Sequence[Dict[str, Any]], open_page) -> List[Tuple[Entry, Di
             path = getattr(pg, "path", None)
             if not path or not may_hold_legend(pg.words):
                 continue
-            for e in entries(lines_of(path, int(page["page_number"])), str(page.get("sheet_number") or ""),
-                             int(page["page_number"])):
+            number, sheet = int(page["page_number"]), str(page.get("sheet_number") or "")
+            key = page_key(pg)
+            for e in _ENTRIES.get(key and (key, sheet), lambda: entries(lines_of(path, number), sheet, number)):
                 out.append((e, page))
         except Exception:
             continue

@@ -466,7 +466,7 @@ def _reg_view(rg: Optional[dict]) -> Optional[dict]:
         return None
     return {k: rg.get(k) for k in ("dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
                                    "rms_in", "max_in", "usable", "refused", "corners_arch", "corners_other",
-                                   "anchor_fraction")}
+                                   "anchor_fraction")} | {k: rg[k] for k in ("independently_confirmed", "confirmation") if k in rg}
 
 
 SIZE_TOL = 0.08
@@ -752,14 +752,19 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                        register: Optional[Callable] = None) -> Dict[str, Any]:
     """{"sleeves": [rows], "sheets": [rows], "redraw": [structure rows], "scales": {a page id: pt_per_in}} for
     every sleeve sheet in the tracks. Never raises for one sheet: it writes a `sleeve_sheet` row with status
-    "refused" and the reason. `register(arch_sheet, other_sheet)` defaults to plan_sheet.register_offset.
+    "refused" and the reason. `register(arch_sheet, other_sheet)` defaults to plan_sheet.register_offset through the
+    checked door (plan_align.proven_shift): a sleeve clears or raises a clash, so a sheet whose position no second reading
+    proves is not placed, and its row says so.
 
     THE SCALE: the sheet prints a scale note that may not be the scale it is drawn at (Baily's sleeve sheet says
     1/4 inch and is drawn at 3/16, the plans' scale). The factor from sheet points to plan points is tried as
     plan scale / the scale the sheet's own rings are drawn at (a ring is drawn at its printed size), then 1, then plan
     scale / printed note; the first that registers usably is used and named on the row."""
+    from lib import plan_align as AL
     from lib import plan_sheet as PS
-    reg_fn = register or PS.register_offset
+
+    def reg_fn(a_sheet, o_sheet):
+        return register(a_sheet, o_sheet) if register else AL.proven_shift(a_sheet, o_sheet, census=PS.register_offset)
     sleeves: List[dict] = []
     sheets: List[dict] = []
     redraw: List[dict] = []
@@ -836,6 +841,7 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                     if s_note:
                         ks.append((a_scale_pt / s_note, "the sheet's printed scale note"))
                     arch = PS.load_sheet(apg)
+                    AL.describe(arch, apg, a)
                     k, reg = _try_registrations(arch, pg, ks, reg_fn)
                 finally:
                     apg.close()

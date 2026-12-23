@@ -32,6 +32,7 @@ from typing import Dict, Optional, Sequence
 import numpy as np
 from PIL import Image
 
+from lib import plan_align as PA
 from lib import plan_cells as pc
 from lib import plan_ocr
 from lib import plan_symbols as psym
@@ -502,7 +503,9 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
     `shared`, a dict a caller keeps for one mechanical sheet, holds what
     does not depend on the equipment family: the sheet (plan_sheet.load_sheet,
     "mech") and its symbol objects ("objects"). The first family reads them
-    into it, the others find them there (plan_glyph_pass.sheet_scope).
+    into it, the others find them there (plan_glyph_pass.sheet_scope). For a
+    sheet laid over its plan it also holds the plan ("arch") and the
+    "registration" of the two; a dict serves one pair of pages only.
 
     `reads` is the mechanical sheet's sweep, when the caller already has it:
     the sweep is most of the cost, and every equipment family on one sheet
@@ -532,14 +535,24 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
         arch = None
         reg_ = {"dx": 0.0, "dy": 0.0, "usable": False, "sheet_scope": True}
     else:
-        arch = load_sheet(arch_page)
+        if "arch" not in shared:
+            shared["arch"] = PA.describe(load_sheet(arch_page), arch_page)
+        arch = shared["arch"]
         # ONE OFFSET RULE FOR EVERY PAIR (ruling 63, 2026-10-28; moved here by
         # ruling 107): the offset is the exact census' single best peak with
         # >= MIN_ANCHORS anchors, the margin recorded on the row, no ratio
         # threshold. register() refused an offset holding under HALF the best
         # peak and judged spread against the wall layer - a different rule
         # from the one S->A and P->A pairs use.
-        reg_ = register_offset(arch, mech)
+        # - and its answer is checked against the drawings' own evidence
+        # (plan_align.checked_shift). A position no second reading proves is
+        # used for no apartment: the items are still found, named and counted,
+        # and each says why it is in no apartment
+        if "registration" not in shared:
+            if "bubbles" not in mech:
+                PA.describe(mech, mech_page)
+            shared["registration"] = PA.proven_shift(arch, mech, census=register_offset)
+        reg_ = shared["registration"]
     dx, dy = reg_["dx"], reg_["dy"]
     unit_labels = plan_unit_tags(arch["corners"], arch["words"], unit_tags) \
         if reg_["usable"] else {}

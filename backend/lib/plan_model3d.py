@@ -761,7 +761,8 @@ def floors_problem(rg: Optional[dict]) -> Optional[str]:
     if not c["confident"]:
         return ("its source sheet's registration does not meet the confidence floors: " + "; ".join(c["reasons"])
                 + " (a row written before the floors stored no corner counts: run the pass again)")
-    return None
+    from lib.plan_align import not_proven
+    return not_proven(rg)
 
 
 def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequence[dict],
@@ -1295,14 +1296,15 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 "refused": refused.grouped(), "refused_detail": refused.items,
                 "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
                 "not_drawn": not_drawn(counts, wall_rows, structure_rows),
-                "typical": typical_sentences(outs),
+                "typical": typical_sentences(outs) + position_sentences(regs.values()),
                 "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
                 "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no),
                            "tread_nodes": tread_nodes, "columns": len(cols)},
                 "heights_basis": gmeta["heights_basis"], "glb": glb, "outline_ft": outline,
                 "origin_pt": {"x": x_min, "y": y_max, "pt_per_ft": ppf, "frame": f"{base.get('sheet_number')} display points"},
                 "registrations": [{k: r.get(k) for k in ("sheet_number", "level", "is_base", "usable", "dx", "dy",
-                                                         "anchors", "margin", "anchor_fraction", "refused")}
+                                                         "anchors", "margin", "anchor_fraction", "refused",
+                                                         "position_not_proven") if k in r or k != "position_not_proven"}
                                   for r in regs.values()]})
     return res
 
@@ -1315,6 +1317,13 @@ def typical_sentences(drawn: Sequence[dict]) -> List[str]:
         if note and e.get("sheet") and e["sheet"] not in seen:
             seen[e["sheet"]] = [str(n) for n in (e["row"].get("payload") or {}).get("typical_levels") or []]
     return [f"Floors {', '.join(lv)} share one plan, {sh}: it is one drawing, shown on each of them." for sh, lv in seen.items() if lv]
+
+
+def position_sentences(regs: Iterable[dict]) -> List[str]:
+    """One plain sentence per storey whose plan was set over the base plan with no second reading to prove where it goes."""
+    return [f"{r.get('sheet_number')} is set over {r.get('base_sheet')} by its own linework only: nothing else on the two "
+            "sheets proves that position, so do not measure between these floors in this model."
+            for r in regs if r.get("usable") and r.get("position_not_proven")]
 
 
 def scale_sentence(scale: Optional[dict]) -> str:
@@ -1745,7 +1754,13 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
     plan_sheet.register_offset - the one offset rule, its confidence floors
     unchanged. One stored row per plan, usable or refused with the reason;
     the base plan's row is `is_base` with a zero offset. Heavy (it reads the
-    PDFs); the glyph pass holds the pages open."""
+    PDFs); the glyph pass holds the pages open.
+
+    Each offset goes through the checked door (plan_align.checked_shift): one the
+    drawings contradict is refused; one no second reading proves is used to set
+    the storeys on each other in the picture, and the row and the model say so
+    (`position_not_proven`, position_sentences) - no quantity stands on it."""
+    from lib import plan_align as AL
     from lib import plan_sheet as PS
     pages = level_pages(rows)
     by_track: Dict[str, List[dict]] = defaultdict(list)
@@ -1760,7 +1775,8 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
         if key not in loaded:
             op = open_page(pg)
             try:
-                loaded[key] = PS.load_sheet(op)
+                loaded[key] = AL.describe(PS.load_sheet(op), op, pg)
+                AL._lazy(loaded[key]["pt_per_in"])          # read now: the page is closed below
             finally:
                 op.close()
         return loaded[key]
@@ -1778,7 +1794,7 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
         out.append(_reg_row(t, base, base, True, usable=True, dx=0.0, dy=0.0,
                             project_id=project_id, company_id=company_id))
         for p in pgs[1:]:
-            r = PS.register_offset(bsheet, sheet_of(p))
+            r = AL.checked_shift(bsheet, sheet_of(p), census=PS.register_offset)
             out.append(_reg_row(t, p, base, False, usable=bool(r.get("usable")), dx=r.get("dx"), dy=r.get("dy"),
                                 reg=r, refused=r.get("refused"), project_id=project_id, company_id=company_id))
     return out
@@ -2038,6 +2054,7 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
 
 def _reg_row(track, page, base, is_base, *, usable=False, dx=None, dy=None, reg=None, refused=None,
              project_id, company_id) -> dict:
+    from lib.plan_align import not_proven
     reg = reg or {}
     return {"record_type": RECORD_REGISTRATION, "model_version": MODEL_VERSION,
             "project_id": str(project_id), "company_id": company_id, "track": track,
@@ -2050,6 +2067,7 @@ def _reg_row(track, page, base, is_base, *, usable=False, dx=None, dy=None, reg=
             "anchors": reg.get("anchors"), "best_peak_anchors": reg.get("best_peak_anchors"),
             "second_peak_anchors": reg.get("second_peak_anchors"), "margin": reg.get("margin"),
             "anchor_fraction": reg.get("anchor_fraction"), "rms_in": reg.get("rms_in"),
+            **({"position_not_proven": not_proven(reg)} if usable and not_proven(reg) else {}),
             "refused": refused}
 
 

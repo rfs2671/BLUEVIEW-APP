@@ -65,6 +65,7 @@ from lib import plan_align as AL
 from lib import plan_registration as reg
 from lib import plan_sheet as PS
 from lib.plan_derive import title_ordinal
+from lib.plan_once import Once, page_key
 from lib.plans.level_suggestion import tokens_in
 
 #: the stored rows' shape; bump when a row's meaning changes
@@ -301,19 +302,27 @@ def _oriented(poly) -> Optional[Tuple[np.ndarray, np.ndarray, float, float]]:
     return centre, u, float(size[0]), float(size[1])
 
 
+#: the wall and column bodies of the plans read last, by file content and the legend they were read with
+_BODIES = Once(40)
+
+
 def arch_bodies(page, set_legend: Sequence[Any] = (), sheet_title: str = "") -> Dict[str, Any]:
     """The architect's wall and column bodies of one plan, from the product's wall reader (lib.plan_walls.floor_walls,
     called as the glyph pass calls it): {"ppi", "walls": [polygon], "columns": [polygon], "why"}. Display pt."""
     from lib import plan_glyph_pass as GP
     from lib import plan_scale, plan_walls
     none = {"ppi": None, "walls": [], "columns": [], "why": None}
-    try:
+    legend = GP._set_legend_kwargs(set_legend, {"sheet_title": sheet_title})
+
+    def read():
         sheet = plan_scale.read_sheet(page)
-        got = plan_walls.floor_walls(page, scale_sheet=sheet,
-                                     **GP._set_legend_kwargs(set_legend, {"sheet_title": sheet_title}))
+        return bodies_of(plan_walls.floor_walls(page, scale_sheet=sheet, **legend), AL.ppi_of(sheet), none)
+    try:
+        key = page_key(page)
+        # one plan carries several structural sheets (a slab's two halves, a second track): its walls are read once
+        return _BODIES.get(key and (key, repr(sorted(legend.items()))), read)
     except Exception as e:                      # one reader failing refuses the pair, never the track
         return dict(none, why=f"the wall reader failed on the A plan ({type(e).__name__})")
-    return bodies_of(got, AL.plan_ppi(page), none)
 
 
 def bodies_of(got: Dict[str, Any], ppi: Optional[float], none: Optional[dict] = None) -> Dict[str, Any]:
@@ -1659,8 +1668,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     reg_sheet, basis = under, SC.UNDERLAY_BASIS
             # what lib.plan_align reads when the shift-only rule cannot place the pair; the scales only if asked
             for sh, pg, row in ((asheet, apg, a), (ssheet, spg, s)):
-                sh.update(name=str(row.get("sheet_number") or "a sheet"), drawings=getattr(pg, "drawings", None),
-                          pt_per_in=functools.lru_cache(1)(functools.partial(AL.plan_ppi, pg)))
+                AL.describe(sh, pg, row)
             rg = dict(register_pair(asheet, reg_sheet, evidence_struct=ssheet))
             if basis:
                 rg["basis"] = basis

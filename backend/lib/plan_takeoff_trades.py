@@ -199,6 +199,9 @@ def registration_ok(reg: Optional[dict]) -> Tuple[bool, str]:
         if isinstance(why, (list, tuple)):
             why = "; ".join(str(w) for w in why)
         return False, f"registration not usable: {why or 'refused by the pass'}"
+    from lib.plan_align import not_proven
+    if not_proven(reg):
+        return False, not_proven(reg)
     anchors = reg.get("best_peak_anchors") or reg.get("anchors") or 0
     if anchors < MIN_ANCHORS:
         return False, f"registration holds only {anchors} anchors (need {MIN_ANCHORS})"

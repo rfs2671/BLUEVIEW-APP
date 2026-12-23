@@ -35,6 +35,7 @@ of the fit lands within MAX_HOLDOUT_IN. Anything else is refused.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import re
@@ -44,6 +45,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from lib import plan_registration as reg
+from lib.plan_once import Once, digest
 from lib.plan_registration_confidence import MIN_MARGIN
 
 log = logging.getLogger(__name__)
@@ -93,6 +95,10 @@ KEEP_EACH = 8
 KEEP_SHARE = 0.4
 #: after one standard ratio passes, another is read in full when its candidates explain this share of as much
 RIVAL_RATIO_SHARE = 0.6
+#: a vote lattice up to this many cells is counted in place; a larger one is sorted (the same peaks either way)
+DENSE_CELLS = 40_000_000
+#: the vote cells looked at first for the best peaks
+PEAKS_READ = 2000
 #: threads for the nearest-line searches (the same answers as one)
 WORKERS = 1
 #: the scale assumed to read the census' own offset when neither sheet's is proven (1/4" = 1'-0")
@@ -261,15 +267,10 @@ def rectangles(H: np.ndarray, V: np.ndarray, lo: float, hi: float, snap: float) 
 _GRID_NAME = re.compile(r"^(?:[A-HJ-NP-Z]{1,2}|\d{1,2}|[A-Z]\.?\d{1,2}|\d{1,2}\.\d)$")
 
 
-def grid_lines(sheet: dict, H: np.ndarray, V: np.ndarray) -> List[Tuple[str, str, float]]:
-    """[(name, "x"|"y", pos pt)]: a long line that ends at a bubble (a circle
-    drawn in curves) holding a grid name. "x" is a vertical line at x = pos."""
-    words = sheet.get("words") or ()
-    drawings = sheet.get("drawings") or ()
-    if not words or not drawings:
-        return []
+def bubbles_of(drawings) -> List[Tuple[float, float, float]]:
+    """[(cx, cy, radius)] of every circle drawn in curves that is the size of a grid bubble."""
     bubbles = []
-    for d in drawings:
+    for d in drawings or ():
         curves = [it for it in d.get("items") or () if it[0] == "c"]
         if len(curves) < 2:
             continue
@@ -278,6 +279,16 @@ def grid_lines(sheet: dict, H: np.ndarray, V: np.ndarray) -> List[Tuple[str, str
         w, h = hi - lo
         if 12.0 <= w <= 60.0 and abs(w - h) <= 0.15 * w:
             bubbles.append(((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, w / 2))
+    return bubbles
+
+
+def grid_lines(sheet: dict, H: np.ndarray, V: np.ndarray) -> List[Tuple[str, str, float]]:
+    """[(name, "x"|"y", pos pt)]: a long line that ends at a bubble (a circle
+    drawn in curves) holding a grid name. "x" is a vertical line at x = pos."""
+    words = sheet.get("words") or ()
+    bubbles = sheet["bubbles"] if sheet.get("bubbles") is not None else bubbles_of(sheet.get("drawings"))
+    if not words or not bubbles:
+        return []
     out = {}
     long_v = V[V[:, 2] - V[:, 1] >= 144.0] if len(V) else V
     long_h = H[H[:, 2] - H[:, 1] >= 144.0] if len(H) else H
@@ -339,7 +350,7 @@ class Features:
             self.edge[ax] = (((xy - lo) <= OUTLINE_BAND_IN) | ((hi - xy) <= OUTLINE_BAND_IN))[:, i]
         self._line_trees: Dict[str, Any] = {}
         grids = []
-        if sheet.get("words") and sheet.get("drawings"):
+        if sheet.get("words") and (sheet.get("drawings") or sheet.get("bubbles")):
             h0, v0 = _axis_segments(np.asarray(sheet.get("segs") or (), dtype=float).reshape(-1, 4))
             for name, axis, pos in grid_lines(sheet, h0, v0):
                 p = quarter(np.array([[pos, 0.0] if axis == "x" else [0.0, pos]]), rotation)[0] / ppi
@@ -389,27 +400,39 @@ def _peaks(T: np.ndarray, W: Optional[np.ndarray] = None, cell: float = 2.0,
         return []
     W = np.ones(len(T)) if W is None else W
     out: List[np.ndarray] = []
-    seen: Dict[Tuple[int, ...], float] = {}
     # two half-offset lattices, so no peak is split by a cell edge
     keys, vals = [], []
     for off in (0.0, cell / 2):
         k = np.floor((T + off) / cell).astype(np.int64)
         # one integer per cell: sorting 2-D rows is many times slower
         key = k[:, 0] - k[:, 0].min()
+        size = int(key.max()) + 1
         for i in range(1, k.shape[1]):
-            key = key * (np.ptp(k[:, i]) + 1) + (k[:, i] - k[:, i].min())
-        _u, inv = np.unique(key, return_inverse=True)
-        inv = inv.ravel()
+            n_i = int(np.ptp(k[:, i])) + 1
+            key = key * n_i + (k[:, i] - k[:, i].min())
+            size *= n_i
+        if size <= min(DENSE_CELLS, 8 * len(key)):     # number the held cells in place: no sort of millions of votes
+            held = np.zeros(size, dtype=bool)
+            held[key] = True
+            inv = (np.cumsum(held, dtype=np.int32) - 1)[key]
+        else:
+            inv = np.unique(key, return_inverse=True)[1].ravel()
         s = np.bincount(inv, weights=W)
         centres = np.stack([np.bincount(inv, weights=W * T[:, i]) / s for i in range(T.shape[1])], 1)
         keys.append(centres)
         vals.append(s)
     C, S = np.vstack(keys), np.concatenate(vals)
-    for i in np.argsort(-S, kind="stable"):
-        if all(np.abs(C[i] - p).max() > sep for p in out):
-            out.append(C[i])
-            if len(out) >= n:
-                break
+    # the best first, ties in cell order; the few best cells are nearly always enough, so the rest are sorted only if not
+    for most in (PEAKS_READ, len(S)):
+        out = []
+        pick = np.arange(len(S)) if most >= len(S) else np.flatnonzero(S >= np.partition(S, len(S) - most)[len(S) - most])
+        for i in pick[np.argsort(-S[pick], kind="stable")]:
+            if all(np.abs(C[i] - p).max() > sep for p in out):
+                out.append(C[i])
+                if len(out) >= n:
+                    return out
+        if len(pick) == len(S):
+            break
     return out
 
 
@@ -955,8 +978,28 @@ CONFIRMED, UNCONFIRMED, CONTRADICTED = "confirmed", "not independently confirmed
 COLUMNS_UNHEARD_SHARE = 0.5
 
 
+#: the verdicts reached last, by what the two sheets hold: one pair is laid together by several stages of a pass
+_VERDICTS = Once(400)
+
+
+def _content(sheet: dict) -> str:
+    """A digest of all a Features reads of a sheet."""
+    page = sheet.get("page")
+    return digest(np.asarray(sheet.get("segs") or (), dtype=float) if not isinstance(sheet.get("segs"), np.ndarray) else sheet["segs"],
+                  np.asarray(sheet.get("corners"), dtype=float) if sheet.get("corners") is not None else None,
+                  tuple(page) if page else None, sheet.get("words") or (),
+                  sheet["bubbles"] if sheet.get("bubbles") is not None else bubbles_of(sheet.get("drawings")))
+
+
 def confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
             corner_share: Optional[float] = None) -> Tuple[str, str]:
+    """`_confirm`, worked out once for the same two drawings at the same offset."""
+    return _VERDICTS.get((_content(arch), _content(other), float(dx), float(dy), float(ppi), corner_share),
+                         lambda: _confirm(arch, other, dx, dy, ppi, corner_share))
+
+
+def _confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
+             corner_share: Optional[float] = None) -> Tuple[str, str]:
     """(verdict, why) of the evidence on the shift-only census' offset (A display pt), read at its own assumption of one scale.
 
     CONTRADICTED only on positive evidence: the drawings decide another placement; a different placement beats this one on
@@ -1029,6 +1072,11 @@ def plan_ppi(page) -> Optional[float]:
     except Exception:
         log.warning("plan_align: the page's scale could not be read", exc_info=True)
         return None
+    return ppi_of(sheet)
+
+
+def ppi_of(sheet) -> Optional[float]:
+    """plan_ppi of a page plan_scale.read_sheet already read."""
     got = []
     for v in sheet.viewports:
         if v.verified and v.pt_per_in:
@@ -1052,6 +1100,78 @@ def _names(arch: dict, other: dict) -> str:
     return f"{other.get('name') or 'the other sheet'} against {arch.get('name') or 'the architectural sheet'}"
 
 
+def describe(sheet: dict, page, row: Optional[dict] = None) -> dict:
+    """`sheet` (plan_sheet.load_sheet's) with what the evidence reads besides its linework: the grid bubbles of its page,
+    its proven scale (read only if asked) and its sheet number for the words of a refusal."""
+    sheet["bubbles"] = bubbles_of(getattr(page, "drawings", None))
+    if row is not None:
+        sheet.setdefault("name", str(row.get("sheet_number") or "a sheet"))
+    sheet["pt_per_in"] = functools.lru_cache(1)(functools.partial(plan_ppi, page))
+    return sheet
+
+
+DIFFERENT_SCALES = "the two sheets are proven at different scales: a shift cannot line them up"
+
+
+def _checked(old: dict, arch: dict, other: dict) -> Optional[dict]:
+    """A usable shift-only registration `old`, read against the drawings' evidence; None when the two sheets' proven scales
+    differ. The offset itself is never changed."""
+    pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
+    if pa and po and abs(pa / po - 1) > MAX_SCALE_DEV:
+        return None
+    if old.get("dx") is None:
+        return old
+    if arch.get("segs") and other.get("segs"):
+        verdict, why = confirm(arch, other, old["dx"], old["dy"], pa or po or DEFAULT_PPI, old.get("anchor_fraction"))
+    else:
+        verdict, why = UNCONFIRMED, "a sheet has no linework to take evidence from"
+    old.update(independently_confirmed=verdict == CONFIRMED, confirmation=why)
+    if verdict == CONTRADICTED:
+        old.update(usable=False, refused=f"{_names(arch, other)}: the shift-only offset is not borne out: {why}")
+    return old
+
+
+def checked_shift(arch: dict, other: dict, *, census: Callable[..., dict], **census_kw) -> Dict[str, Any]:
+    """THE DOOR FOR A READER THAT ONLY SHIFTS (a mechanical sheet or a sleeve sheet over its plan, one floor's plan over
+    another's): `census`'s answer, and when it is usable the same check register_sheets makes of it. It never places a pair
+    the census refused, so the reader needs no ratio and no turn. `independently_confirmed` False means the position rests
+    on the shift-only rule alone: the reader says so (not_proven) and lets no number stand on it."""
+    old = dict(census(arch, other, **census_kw))
+    if not old.get("usable"):
+        return old
+    got = _checked(old, arch, other)
+    for s in (arch, other):                         # the verdict is kept (_VERDICTS); what it was read from is not needed again
+        s.pop("_features", None)
+    if got is None:
+        old.update(usable=False, refused=DIFFERENT_SCALES)
+        return old
+    return got
+
+
+def proven_shift(arch: dict, other: dict, *, census: Callable[..., dict], **census_kw) -> Dict[str, Any]:
+    """checked_shift for a reader whose numbers stand on the position: one that is not proven is refused in those words."""
+    got = checked_shift(arch, other, census=census, **census_kw)
+    why = not_proven(got) if got.get("usable") else None
+    if why:
+        got.update(usable=False, refused=f"{_names(arch, other)}: {why}")
+    return got
+
+
+def not_proven(registration: Optional[dict]) -> Optional[str]:
+    """Why a usable registration's position is not proven, in words for the result that rests on it; None when a second,
+    independent proof stands behind it (the drawings' evidence, or the structure standing in the architect's walls), or
+    when the row was stored before the proof was recorded."""
+    rg = registration or {}
+    if rg.get("independently_confirmed") is not False or rg.get("wall_check") is True:
+        return None
+    if rg.get("wall_share_best") is not None and rg.get("wall_check") is not False:
+        return None                                 # a stored structure row: its wall check is judged from its own numbers
+    return NOT_PROVEN + (f" ({rg['confirmation']})" if rg.get("confirmation") else "")
+
+
+NOT_PROVEN = "the position of this sheet over the plan is not proven by a second, independent reading"
+
+
 def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
                     census_arch: Optional[dict] = None, census_other: Optional[dict] = None,
                     **census_kw) -> Dict[str, Any]:
@@ -1067,26 +1187,14 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
     one) and "name". `census_arch` / `census_other` are the dicts the census
     reads when they differ (an underlay)."""
     old = dict(census(census_arch or arch, census_other or other, **census_kw))
-    pa = po = None
     if old.get("usable"):
-        pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
-        if not (pa and po and abs(pa / po - 1) > MAX_SCALE_DEV):
-            if old.get("dx") is None:
-                return old
-            if arch.get("segs") and other.get("segs"):
-                verdict, why = confirm(arch, other, old["dx"], old["dy"], pa or po or DEFAULT_PPI,
-                                       old.get("anchor_fraction"))
-            else:
-                verdict, why = UNCONFIRMED, "a sheet has no linework to take evidence from"
-            old.update(independently_confirmed=verdict == CONFIRMED, confirmation=why)
-            if verdict == CONTRADICTED:
-                old.update(usable=False, refused=f"{_names(arch, other)}: the shift-only offset is not borne out: {why}")
-            return old
-        old.update(usable=False, refused="the two sheets are proven at different scales: a shift cannot line them up")
+        got = _checked(old, arch, other)
+        if got is not None:
+            return got
+        old.update(usable=False, refused=DIFFERENT_SCALES)
     if not arch.get("segs") or not other.get("segs"):
         return old                      # no linework to take evidence from: the census' refusal stands
-    pa = pa or _lazy(arch.get("pt_per_in"))
-    po = po or _lazy(other.get("pt_per_in"))
+    pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
     new = align(arch, other, ppi_arch=pa, ppi_other=po)
     if new.get("usable"):
         out = dict(old)
@@ -1103,5 +1211,5 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
     return old
 
 
-__all__ = ["align", "register_sheets", "to_arch_point", "quarter", "plan_ppi", "Features", "placements",
+__all__ = ["align", "register_sheets", "checked_shift", "proven_shift", "describe", "not_proven", "ppi_of", "to_arch_point", "quarter", "plan_ppi", "Features", "placements",
            "decide", "holdout", "fitted_scale", "MAX_SCALE_DEV", "MAX_HOLDOUT_IN", "DISTINCT_IN", "STANDARD_PPI"]
