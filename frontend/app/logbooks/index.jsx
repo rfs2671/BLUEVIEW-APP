@@ -284,9 +284,8 @@ export default function LogBooksScreen() {
       setProjects(cachedVisible);
       picked = initialProject(cachedVisible);
       setSelectedProject(picked);
-      // Sub-reads all have their own offline `.catch` fallbacks, so this is safe
-      // offline — it just shows empty logs until the CP drafts.
-      fetchProjectData(picked._id || picked.id);
+      // Selecting it is what reads its logs: the focus effect above runs when
+      // the selected project changes. Asking here too sent every read twice.
       setLoading(false);
     } else {
       setLoading(true);
