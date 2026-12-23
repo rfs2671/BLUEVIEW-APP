@@ -550,7 +550,7 @@ def _segment_box(segs_h, segs_v, x, y, ppi) -> Optional[dict]:
                         continue
                     if low >= 0.95:
                         dashed = False
-                    elif sum(1 for c, n in cov if n >= 2) >= 3:
+                    elif sum(1 for c, n in cov if n >= 2) >= 2:
                         dashed = True
                     else:
                         continue
@@ -608,8 +608,10 @@ def plan_word_marks(page, marks: Sequence[str]) -> Tuple[List[dict], List[dict],
             if "#" in p["text"] or "@" in p["text"] or (len(p["text"].split()) >= 3 and not marks_in(p["text"]))]
     for t, x0, top, x1, bot, _d in page.directed_word_boxes:
         cx, cy = (x0 + x1) / 2, (top + bot) / 2
-        if t.strip().endswith(".") or any(b[0] <= cx <= b[2] and b[1] <= cy <= b[3] for b in bars):
+        if t.strip().endswith("."):
             continue
+        # in a bar label or a sentence: a mark only if it stands inside an outline (a column's number can touch a bar's label)
+        in_text = any(b[0] <= cx <= b[2] and b[1] <= cy <= b[3] for b in bars)
         u = t.upper().strip(":,()")
         if not _MARK.match(u):
             continue
@@ -619,7 +621,8 @@ def plan_word_marks(page, marks: Sequence[str]) -> Tuple[List[dict], List[dict],
         if key in seen:
             continue
         seen.add(key)
-        w = {"mark": m or n, "printed": t, "box": (x0, top, x1, bot), "h": min(bot - top, x1 - x0) if m else min(bot - top, x1 - x0)}
+        w = {"mark": m or n, "printed": t, "box": (x0, top, x1, bot), "h": min(bot - top, x1 - x0),
+             "in_text": in_text}
         (ours if m else other).append(w)
     return ours, other, {v: k for k, v in alias.items()}
 
@@ -654,14 +657,18 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None)
         named.append({"kind": kind, "mark": mark, "at": [round(at[0], 1), round(at[1], 1)], "why": why})
 
     # ── 1. the mark inside an outline ──
+    inside_first = sorted(ours + other, key=lambda w: w["in_text"])
     held: Dict[int, list] = defaultdict(list)
     free = []
-    for w in ours + other:
+    for w in inside_first:
         x, y = _centre(w["box"])
         inner = [k for k, s in enumerate(shapes) if _in_shape(s, x, y)]
         if inner:
             k = min(inner, key=lambda k: shapes[k]["sides"][0] * shapes[k]["sides"][1])
-            held[k].append(w)
+            sh = shapes[k]
+            evidence = sh["texture"] >= SC.SPECKLE_MIN or sh["dark"] or sh["hint"]
+            if not w["in_text"] or evidence and not any(not x["in_text"] for x in held[k]):
+                held[k].append(w)
             continue
         box = _segment_box(segs_h, segs_v, x, y, ppi)
         if box is not None and box["box"][2] - box["box"][0] >= w["box"][2] - w["box"][0]:
@@ -669,9 +676,11 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None)
             if dup is None:
                 shapes.append(box)
                 dup = len(shapes) - 1
-            held[dup].append(w)
+            if not w["in_text"]:
+                held[dup].append(w)
             continue
-        free.append(w)
+        if not w["in_text"]:
+            free.append(w)
     # ── 2. the mark beside one ──
     pairs = []
     for i, w in enumerate(free):
@@ -754,7 +763,25 @@ def _size_agrees(size: tuple, short_in: float, long_in: float, shape: str) -> bo
     return shape == "rect" and abs(short_in - size[1]) <= SIZE_TOL_IN and abs(long_in - size[2]) <= SIZE_TOL_IN
 
 
-def resolve(col: dict, schedule: dict, level: str) -> Dict[str, Any]:
+def ends_at(schedule: dict, mark: str, level: str) -> bool:
+    """The schedule has this mark under the floor and not from it upwards."""
+    row = schedule["cells"].get(mark, {})
+    below, above = stories_at(schedule, level)
+    return below in row and above not in row
+
+
+def rising_plans(plans_by_floor: Dict[str, dict], schedule: dict) -> bool:
+    """Whether this set's plans show the columns RISING from their floor: more of the columns that end at a floor are drawn
+    broken (dashed, unclosed) on that floor's plan than drawn solid. Only then is a solid one that ends there not counted."""
+    broken = solid = 0
+    for lv, plan in plans_by_floor.items():
+        broken += sum(1 for n in plan["named"] if n["kind"] in ("dashed", "mark_without_outline") and n["mark"]
+                      and ends_at(schedule, n["mark"], lv))
+        solid += sum(1 for c in plan["columns"] if ends_at(schedule, c["mark"], lv))
+    return broken >= 2 and broken > solid
+
+
+def resolve(col: dict, schedule: dict, level: str, rising: bool = False) -> Dict[str, Any]:
     """One drawn column on one floor: {"confirmed", "size", "why"}. A contradiction is never confirmed; a size that cannot be
     settled leaves the column counted with no size and says why."""
     mark = col["mark"]
@@ -764,6 +791,10 @@ def resolve(col: dict, schedule: dict, level: str) -> Dict[str, Any]:
     if not here:
         return {"confirmed": False, "size": None,
                 "why": f"contradiction: the column schedule has no {mark} under or over {level}"}
+    if rising and ends_at(schedule, mark, level):
+        return {"confirmed": False, "size": None, "ends_here": True,
+                "why": f"the schedule ends {mark} at {level} and this set's plans show the columns that rise from a floor: "
+                       "counted on the floor below, not again here"}
     gap = next((g["why"] for g in schedule["gaps"] if g["mark"] == mark and g["level"] in here), None)
     cands = list(dict.fromkeys(row[s] for s in here if row[s] is not None))
     shape_ok = [z for z in cands if (z[0] == "round") == (col["shape"] == "round")]
@@ -788,7 +819,7 @@ def resolve(col: dict, schedule: dict, level: str) -> Dict[str, Any]:
     return {"confirmed": True, "size": size_text(shape_ok[0]), "why": None}
 
 
-def floor_result(plan: dict, schedule: dict, level: str) -> Dict[str, Any]:
+def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False) -> Dict[str, Any]:
     """The count of one floor from one plan: confirmed columns, and everything else by name."""
     named = list(plan["named"])
     for m, n in sorted(plan["numbers_elsewhere"].items()):
@@ -796,13 +827,13 @@ def floor_result(plan: dict, schedule: dict, level: str) -> Dict[str, Any]:
                       "why": f"{n} bare number(s) reading {m} in another text size, with no column outline: not taken as marks"})
     confirmed = []
     for c in plan["columns"]:
-        r = resolve(c, schedule, level)
+        r = resolve(c, schedule, level, rising)
         if r["confirmed"]:
             confirmed.append(dict(c, size=r["size"]))
             if r["why"]:
                 named.append({"kind": "size_gap", "mark": c["mark"], "at": c["at"], "why": r["why"]})
         else:
-            named.append({"kind": "contradiction", "mark": c["mark"], "at": c["at"], "why": r["why"]})
+            named.append({"kind": "ends_here" if r.get("ends_here") else "contradiction", "mark": c["mark"], "at": c["at"], "why": r["why"]})
     drawn = {c["mark"] for c in plan["columns"]}
     below, above = stories_at(schedule, level)
     for m in schedule["marks"]:
@@ -885,23 +916,26 @@ def read_set(pages: Sequence[dict], open_page: Callable[[dict], Any]) -> Optiona
                 pg.close()
         return plans[k]
 
+    rising = rising_plans({lv: plan_of(ps[0]) for lv, ps in claims.items() if len(ps) == 1}, schedule)
     for lv in sorted(claims, key=_level_rank):
         ps = claims[lv]
         if len(ps) > 1:
+            # never added together and never picked between: each sheet's own reading is said
+            shows = "; ".join(f"{p.get('sheet_number')} shows {len(floor_result(plan_of(p), schedule, lv, rising)['columns'])}" for p in ps)
             floors[lv] = {"level": lv, "count": None, "by_mark": {}, "columns": [], "named": [
                 {"kind": "two_plans", "mark": None, "at": None,
-                 "why": "not counted: " + ", ".join(str(p.get("sheet_number")) for p in ps) + f" are all titled {lv}"}]}
+                 "why": f"not counted: more than one plan is titled {lv} ({shows})"}]}
             continue
         p = ps[0]
         got = plan_of(p)
-        res = floor_result(got, schedule, lv)
+        res = floor_result(got, schedule, lv, rising)
         res["sheet"] = p.get("sheet_number")
         a, why = K.plan_for(pages, "A", lv)
         res["architect"] = architect_check(res, plan_of(a) if a else None, str(p.get("sheet_number")),
                                            str(a.get("sheet_number")) if a else str(why))
         floors[lv] = res
         sheets[_key(p)] = got
-    return {"schedule": schedule, "floors": floors, "sheets": sheets, "skipped_sheets": skipped}
+    return {"schedule": schedule, "floors": floors, "sheets": sheets, "skipped_sheets": skipped, "rising": rising}
 
 
 def report(colset: Optional[dict]) -> Optional[dict]:
@@ -942,7 +976,7 @@ def for_floor(element: dict, attrs: dict, colset: Optional[dict], level: str) ->
     col = (element.get("evidence") or {}).get("column_by_mark")
     if not col:
         return attrs
-    r = resolve(col, colset["schedule"], level)
+    r = resolve(col, colset["schedule"], level, colset.get("rising", False))
     if not r["confirmed"]:
         return None
     return dict(attrs, size=r["size"], size_note=r["why"])

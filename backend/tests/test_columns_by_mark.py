@@ -199,6 +199,21 @@ def make_set(seed, tmp_path, **force):
         plan.rect(*r, dashes="[3 2] 0")
     plan.text(x, y, printed[0])
     decoys["dashed"] = marks[0]
+    x, y = spots.pop()                                                # a column that stops under the slab: corner strokes only
+    r = outline(plan, x, y, cells[marks[0]][0], True)
+    k = 0.4
+    for cx, cy, dx, dy in ((r[0], r[1], 1, 1), (r[2], r[1], -1, 1), (r[0], r[3], 1, -1), (r[2], r[3], -1, -1)):
+        plan.line((cx, cy), (cx + dx * k * (r[2] - r[0]), cy), width=0.42)
+        plan.line((cx, cy), (cx, cy + dy * k * (r[3] - r[1])), width=0.42)
+    plan.text(x, y, printed[0])
+    x, y = spots.pop()                                                # a column whose number touches a bar label
+    r = outline(plan, x, y, cells[marks[1]][0], False)
+    plan.rect(*r, layer=col_layer)
+    speckle(plan, *r, rng)
+    plan.text(x, y, printed[1])
+    w = fitz.get_text_length(printed[1], fontsize=9)
+    plan.text(x - w / 2 - 4 - fitz.get_text_length("4-#5 T", fontsize=9) / 2, y, "4-#5 T")
+    truth[marks[1]] += 1
     x, y = spots.pop()                                                # a mark that is not in the schedule
     other = {"C": "C77", "bare": "77", "zero": "077", "T": "T77", "alias": "77"}[style]
     r = outline(plan, x, y, (12, 24), False)
@@ -248,6 +263,7 @@ def check(made):
         a, b = made["cells"][c["mark"]][1]
         assert c["size"] == f"{min(a, b)}X{max(a, b)}", c
     kinds = Counter(n["kind"] for n in floor["named"])
+    assert kinds["dashed"] >= 2, floor["named"]
     for kind in ("dashed", "mark_not_in_schedule", "outline_without_mark", "mark_without_outline", "bubble"):
         assert kinds[kind] >= 1, (kind, floor["named"])
     # exactly the one mark the generator left without an outline: a bar count or a note number is not a mark
@@ -351,6 +367,17 @@ def test_a_mark_the_schedule_does_not_have_on_that_floor_is_a_contradiction():
     assert not CM.resolve(col(None), s, "FLOOR_3")["confirmed"]
 
 
+def test_a_column_that_ends_at_a_floor_is_not_counted_again_where_the_plans_show_rising_columns():
+    s = {"marks": ["C1", "C2"], "levels": ["FLOOR_1", "FLOOR_2"], "gaps": [],
+         "cells": {"C1": {"FLOOR_1": ("rect", 12, 24), "FLOOR_2": ("rect", 12, 24)}, "C2": {"FLOOR_1": ("rect", 12, 24)}}}
+    dashed = {"kind": "dashed", "mark": "C2"}
+    ending = dict(col(None), mark="C2")
+    assert CM.rising_plans({"FLOOR_2": {"named": [dashed, dashed], "columns": [ending]}}, s)
+    assert not CM.rising_plans({"FLOOR_2": {"named": [], "columns": [ending]}}, s)
+    assert CM.resolve(ending, s, "FLOOR_2", rising=True)["ends_here"]
+    assert CM.resolve(ending, s, "FLOOR_2")["confirmed"]
+
+
 @pytest.mark.parametrize("text,want", [("12X24", ("rect", 12, 24)), ('12"x24"', ("rect", 12, 24)), ('24" DIA.', ("round", 24)),
                                        ("Ø18", ("round", 18)), ("1'-0\" x 2'-0\"", ("rect", 12, 24)), ("12 X 24", ("rect", 12, 24)),
                                        ("6-#6", None), ("4 #7", None), ("#3@8\"", None), ("SEE PLAN", None), ("109", None)])
@@ -385,21 +412,21 @@ def _mutants():
         real = CM.resolve
         mp.setattr(CM, "_leader_out", lambda *a: False)
         mp.setattr(CM, "_has_round", lambda *a: True)
-        mp.setattr(CM, "resolve", lambda c, s, lv: {"confirmed": True, "size": "12X24", "why": None} if c["shape"] == "round"
-                   else real(c, s, lv))
+        mp.setattr(CM, "resolve", lambda c, s, lv, r=False: {"confirmed": True, "size": "12X24", "why": None}
+                   if c["shape"] == "round" else real(c, s, lv, r))
 
     def every_outline_counts(mp):
         real = CM.floor_result
 
-        def f(plan, sc, lv):
-            r = real(plan, sc, lv)
+        def f(plan, sc, lv, rising=False):
+            r = real(plan, sc, lv, rising)
             r["by_mark"] = dict(r["by_mark"], extra=sum(1 for n in r["named"] if n["kind"] == "outline_without_mark"))
             return r
         mp.setattr(CM, "floor_result", f)
 
     def silent(mp):
         real = CM.floor_result
-        mp.setattr(CM, "floor_result", lambda p, s, lv: dict(real(p, s, lv), named=[]))
+        mp.setattr(CM, "floor_result", lambda p, s, lv, r=False: dict(real(p, s, lv, r), named=[]))
 
     def beside_ignored(mp):
         mp.setattr(CM, "BESIDE_H", -1.0)
