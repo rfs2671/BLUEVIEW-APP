@@ -934,7 +934,9 @@ def architect_check(structural: dict, arch_plan: Optional[dict], s_sheet: str, a
     diffs = [f"{m}: {s_sheet} shows {ours.get(m, 0)}"
              + (f" confirmed and {held[m]} drawn but not confirmed" if held.get(m) else "")
              + f", {a_sheet} shows {theirs.get(m, 0)}"
-             for m in sorted(set(ours) | set(theirs), key=_natural) if ours.get(m, 0) != theirs.get(m, 0)]
+             # the two plans agree when the architect shows as many as the structural plan draws, confirmed or not (the
+             # unconfirmed one is already named as that)
+             for m in sorted(set(ours) | set(theirs), key=_natural) if ours.get(m, 0) + held.get(m, 0) != theirs.get(m, 0)]
     return {"compared": True, "agrees": not diffs, "differences": diffs, "s_sheet": s_sheet, "a_sheet": a_sheet,
             "architect_count": sum(theirs.values())}
 
