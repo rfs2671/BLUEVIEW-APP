@@ -215,7 +215,7 @@ ok(/canUsePlanTools\(user\) \? \[\{ title: 'Takeoff & Model'[^\n]*\/plan-tools`/
 ok(/canUsePlanTools\(user\)/.test(screen) && /canRunPlanReading\(user\)/.test(screen), 'the screen holds the same gates');
 ok(/readingHero\(\{[^}]*mayRun[^}]*online: isOnline/.test(screen) && /const mayRun = canRunPlanReading\(user\)/.test(screen), 'the read button is behind the run gate and the connection');
 const web = read('src/components/ModelViewer.web.jsx');
-ok(/import\('three'\)/.test(web) && /import\('three\/examples\/jsm\/loaders\/GLTFLoader\.js'\)/.test(web), 'the 3D library is a dynamic import');
+ok(/await import\('\.\/modelViewerLibrary'\)/.test(web), 'the 3D library is a dynamic import');
 const stat = /^\s*import[^;]*from\s+['"]three(\/[^'"]*)?['"]/m;
 const walk = (d, out = []) => {
   for (const n of fs.readdirSync(d, { withFileTypes: true })) {
@@ -226,7 +226,11 @@ const walk = (d, out = []) => {
   return out;
 };
 const staticThree = [...walk(path.join(ROOT, 'src')), ...walk(path.join(ROOT, 'app'))]
+  .filter((p) => path.basename(p) !== 'modelViewerLibrary.js')      // the one on-demand file; who reaches it is asked next
   .filter((p) => stat.test(fs.readFileSync(p, 'utf8')));
+const reachesIt = [...walk(path.join(ROOT, 'src')), ...walk(path.join(ROOT, 'app'))]
+  .filter((p) => /(from|require\()\s*['"][^'"]*modelViewerLibrary/.test(fs.readFileSync(p, 'utf8')));
+ok(reachesIt.length === 0, `the 3D library file is only ever asked for with import(): ${reachesIt.join(', ') || 'yes'}`);
 ok(staticThree.length === 0, `no file imports three statically (that would be in everyone's bundle): ${staticThree.join(', ') || 'none'}`);
 ok(!/from 'three/.test(read('src/components/ModelViewer.jsx')) && !/three/.test(read('src/components/ModelViewer.jsx').replace(/[^\n]*\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '')),
   'the phone version has no 3D library');

@@ -34,7 +34,7 @@ import { useToast } from '../src/components/Toast';
 import { useAuth, isCompanyAdmin, isAccountAdmin } from '../src/context/AuthContext';
 import { useTheme } from '../src/context/ThemeContext';
 import { workersAPI, projectsAPI, checkinsAPI } from '../src/utils/api';
-import { cacheProjectList, readCachedProjectList } from '../src/utils/projectCache';
+import { cacheProjectList, readCachedProjectList, peekCachedProjectList } from '../src/utils/projectCache';
 import OfflineNotice from '../src/components/OfflineNotice';
 import { settleFetch, isOfflineError } from '../src/utils/offlineState';
 import apiClient from '../src/utils/api';
@@ -301,9 +301,11 @@ export default function DashboardScreen() {
   // Same hook the project-detail ON SITE tile uses (constraint d).
   const { getActiveCheckIns } = useCheckIns();
 
-  const [loading, setLoading] = useState(true);
+  // The saved list, from the first drawing on where it can be read at once: the page is not drawn empty first.
+  const [saved0] = useState(peekCachedProjectList);
+  const [loading, setLoading] = useState(!saved0.length);
   const [workers, setWorkers] = useState([]);
-  const [projects, setProjects] = useState([]);
+  const [projects, setProjects] = useState(saved0);
   const [activeCheckIns, setActiveCheckIns] = useState([]);
   // Portfolio exception totals from GET /api/projects/dob-summary (ONE call,
   // no N+1). Desktop-only; the fetch is gated on isDesktop below.

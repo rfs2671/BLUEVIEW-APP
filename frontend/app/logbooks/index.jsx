@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -324,46 +324,57 @@ export default function LogBooksScreen() {
     }
   };
 
-  const fetchProjectData = async (projectId) => {
+  // ONE OPENING, ONE ROUND OF REQUESTS. Choosing the project and the focus effect above both ask for it, a moment
+  // apart, so every opening sent every request twice. The second one joins the first; a later return to this screen
+  // (after filing a log) asks again.
+  const asking = useRef({ id: null, at: 0, done: null });
+  const fetchProjectData = (projectId) => {
+    const now = Date.now();
+    if (asking.current.id === projectId && now - asking.current.at < 1000) return asking.current.done;
+    asking.current = { id: projectId, at: now, done: readProject(projectId) };
+    return asking.current.done;
+  };
+  const readProject = async (projectId) => {
     try {
-      // FIRST, so the logs read below already includes the correction it may
-      // open. A failure costs only the card; nothing else waits on it.
-      if (!readOnly) {
-        const late = await logbooksAPI.syncLateArrivals(projectId).catch(() => null);
-        // Either half is worth a card: men waiting on a correction the CP must
-        // sign, or men already RECORDED on the signed log (nothing to sign).
-        const waiting = late && Array.isArray(late.late_workers) ? late.late_workers.length : 0;
-        const recorded = late && Array.isArray(late.recorded_workers) ? late.recorded_workers.length : 0;
-        setLateArrivals(waiting || recorded ? late : null);
-      } else {
-        setLateArrivals(null);
-      }
-      const [logs, notifs, scaffoldInfo, reqLogbooks, catalog] = await Promise.all([
+      // Asked beside everything else, not before it: the list used to wait for this answer every time, and it is
+      // nearly always "nobody late". When it did open a correction, the logs are read again below so the correction
+      // is in them. A failure costs only the card; nothing else waits on it.
+      const lateSync = readOnly ? null : logbooksAPI.syncLateArrivals(projectId).catch(() => null);
+      const readLogs = () => Promise.all([
         logbooksAPI.getByProject(projectId, null, today).catch(() => []),
         logbooksAPI.getNotifications(projectId).catch(() => ({ missing_toolbox_talk: [], unsigned_orientations: 0, unaffirmed_logbooks: 0, unaffirmed_logbook_refs: [], stale_unsigned_logbooks: 0, stale_unsigned_logbook_refs: [], attestation_gaps: [] })),
+      ]);
+      const showLogs = ([logs, notifs]) => {
+        // EVERY DOCUMENT PER TYPE, not the last one. This was
+        // `logMap[log.log_type] = log`, so subcontractor orientation — which
+        // files ONE DOCUMENT PER WORKER — collapsed 34 documents to whichever
+        // the array happened to end with. When that was an unsigned amendment
+        // the type read "Draft" over 33 signed workers, and since the endpoint
+        // sorts by `date` the winner within one date was unspecified.
+        const logMap = {};
+        (Array.isArray(logs) ? logs : []).forEach((log) => {
+          (logMap[log.log_type] = logMap[log.log_type] || []).push(log);
+        });
+        setTodayLogs(logMap);
+        // NOT A PM's WORKLIST: every line of the signature card says "yours to
+        // sign", so a read-only viewer is handed none of those rows (nor the
+        // older server's two counts that stand in for them).
+        setNotifications(readOnly ? {
+          ...notifs, attestation_gaps: [], unaffirmed_logbooks: 0, stale_unsigned_logbooks: 0,
+        } : notifs);
+        // THROUGH THE SAME RULE. logMap now holds a LIST per type, so reading a
+        // status field straight off it would read that field off an ARRAY and be
+        // silently always false — the banner would have said the talk was never
+        // done. A reader of a shape that changed, which is the thing to look for.
+        setToolboxDoneThisWeek(logTypeStatus(logMap['toolbox_talk']) === 'submitted');
+      };
+      const [read, scaffoldInfo, reqLogbooks, catalog] = await Promise.all([
+        readLogs(),
         logbooksAPI.getScaffoldInfo(projectId).catch(() => null),
         projectsAPI.getRequiredLogbooks(projectId).catch(() => null),
         logbookTypesAPI.getAll().catch(() => null),
       ]);
-
-      // EVERY DOCUMENT PER TYPE, not the last one. This was
-      // `logMap[log.log_type] = log`, so subcontractor orientation — which
-      // files ONE DOCUMENT PER WORKER — collapsed 34 documents to whichever
-      // the array happened to end with. When that was an unsigned amendment
-      // the type read "Draft" over 33 signed workers, and since the endpoint
-      // sorts by `date` the winner within one date was unspecified.
-      const logMap = {};
-      (Array.isArray(logs) ? logs : []).forEach((log) => {
-        (logMap[log.log_type] = logMap[log.log_type] || []).push(log);
-      });
-      setTodayLogs(logMap);
-      // NOT A PM's WORKLIST: every line of the signature card says "yours to
-      // sign", so a read-only viewer is handed none of those rows (nor the
-      // older server's two counts that stand in for them).
-      setNotifications(readOnly ? {
-        ...notifs, attestation_gaps: [], unaffirmed_logbooks: 0, stale_unsigned_logbooks: 0,
-      } : notifs);
-
+      showLogs(read);
       // `required_logbooks`, NOT `logbooks`. The endpoint has always returned
       // `{project_id, project_class, classification_assessed, required_logbooks}`
       // and this read the key `logbooks`, which does not exist — so the state
@@ -381,11 +392,19 @@ export default function LogBooksScreen() {
         || (scaffoldInfo?.scaffold_erector && scaffoldInfo?.scaffold_erected !== false)
         || false;
       setScaffoldActive(isScaffoldUp);
-      // THROUGH THE SAME RULE. logMap now holds a LIST per type, so reading a
-      // status field straight off it would read that field off an ARRAY and be
-      // silently always false — the banner would have said the talk was never
-      // done. A reader of a shape that changed, which is the thing to look for.
-      setToolboxDoneThisWeek(logTypeStatus(logMap['toolbox_talk']) === 'submitted');
+      if (!readOnly) {
+        lateSync.then(async (late) => {
+          if (asking.current.id !== projectId) return;       // another project was chosen meanwhile
+          // Either half is worth a card: men waiting on a correction the CP must
+          // sign, or men already RECORDED on the signed log (nothing to sign).
+          const waiting = late && Array.isArray(late.late_workers) ? late.late_workers.length : 0;
+          const recorded = late && Array.isArray(late.recorded_workers) ? late.recorded_workers.length : 0;
+          setLateArrivals(waiting || recorded ? late : null);
+          if (waiting || recorded) showLogs(await readLogs());
+        }).catch(() => {});
+      } else {
+        setLateArrivals(null);
+      }
     } catch (error) {
       console.error('Failed to fetch project logbooks:', error);
     }

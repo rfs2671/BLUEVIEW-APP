@@ -123,7 +123,7 @@ const tick = async (n = 12) => {
 
 /**
  * Transpile and mount the REAL AuthProvider. `require` is shimmed so
- * ./utils/api and ./lib/sentry are fakes and everything else — notably
+ * ./utils/api and ./lib/sentryLazy are fakes and everything else — notably
  * ../utils/sessionSurvival — is the shipped module, compiled and evaluated.
  */
 async function mountAuthProvider({ token, storedUser, meAnswers }) {
@@ -175,7 +175,7 @@ async function mountAuthProvider({ token, storedUser, meAnswers }) {
     const req = (spec) => {
       if (spec === 'react') return React;
       if (/utils\/api$/.test(spec)) return api;
-      if (/lib\/sentry$/.test(spec)) return sentry;
+      if (/lib\/sentryLazy$/.test(spec)) return sentry;
       // The logout-queues modules pull in NetInfo and the RN packages this
       // harness cannot load; the session-restore path never calls them.
       if (/utils\/logoutQueues$/.test(spec)) return logoutQueues;
@@ -372,6 +372,29 @@ async function mountAuthProvider({ token, storedUser, meAnswers }) {
         + 'the comment true');
       ok(after.siteMode === false, 'site mode drops with it');
     }
+  }
+
+  // ── The screens do not wait for the check ────────────────────────────────
+  console.log('\n── a live session opens before /auth/me has answered ──');
+  {
+    const PM = { id: 'u1', name: 'A', full_name: 'A', role: 'admin', company_id: 'c1' };
+    const HERS = jwtOf({ sub: 'u1', role: 'admin', exp: (Date.now() + 20 * 24 * HOUR) / 1000 });
+    let say;
+    const slow = await mountAuthProvider({
+      token: HERS, storedUser: PM, meAnswers: () => new Promise((r) => { say = r; }),
+    });
+    ok(slow.calls.getMe === 1 && slow.value.isLoading === false && slow.value.isAuthenticated === true
+      && slow.value.user.id === 'u1', 'the stored account is in use while the server is still being asked');
+    const before = slow.value.user;
+    say({ ...PM });
+    ok((await slow.reread()).user === before, 'the same answer keeps the same object: no screen loads twice');
+    const moved = await mountAuthProvider({ token: HERS, storedUser: PM, meAnswers: () => ({ ...PM, role: 'cp' }) });
+    ok(moved.value.user.role === 'cp', 'a role that changed on the server replaces the stored one');
+    const tablet = await mountAuthProvider({ token: LIVE, storedUser: CACHED_DEVICE, meAnswers: () => new Promise(() => {}) });
+    ok(tablet.value.isLoading === true, 'a gate tablet still waits for the server');
+    const refused = await mountAuthProvider({ token: HERS, storedUser: PM,
+      meAnswers: () => Object.assign(new Error('401'), { response: { status: 401 } }) });
+    ok(refused.value.isAuthenticated === false && !refused.value.user, 'and a refusal signs the person out');
   }
 
   done();

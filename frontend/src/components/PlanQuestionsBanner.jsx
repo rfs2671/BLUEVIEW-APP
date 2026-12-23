@@ -5,7 +5,9 @@ import { useRouter } from 'expo-router';
 import { HelpCircle } from 'lucide-react-native';
 import { GlassCard } from './GlassCard';
 import { PlanButton, IconTile } from './PlanUI';
-import { planToolsAPI } from '../utils/api';
+import { useAuth } from '../context/AuthContext';
+import { lastKey, peekLast, keepLast, dropLast } from '../utils/lastKnown';
+import { boxAhead, openAhead } from '../utils/questionsAhead';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import { bannerFor } from '../utils/planQuestions';
@@ -15,16 +17,33 @@ import { bannerFor } from '../utils/planQuestions';
 export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
   const router = useRouter();
   const { colors } = useTheme();
-  const [data, setData] = useState({ spot: null, deck: null });
+  const { user } = useAuth();
+  const who = String((user && (user.id || user._id)) || '');
+  // The box from the last visit stands in its place while the lists are asked for, so it does not push the page down when
+  // it comes. It says that it is being checked, and it goes when both lists are here and have nothing.
+  const key = lastKey(who, projectId, 'questions-box');
+  const [data, setData] = useState({ spot: null, deck: null, done: false });
+  const [last, setLast] = useState(() => (allowed && peekLast(key) ? peekLast(key).data : null));
   useEffect(() => {
     if (!allowed || !projectId) return undefined;
     let live = true;
-    const put = (key) => (d) => { if (live) setData((was) => ({ ...was, [key]: d })); };
-    planToolsAPI.spotQuestions(projectId).then(put('spot')).catch(() => {});
-    planToolsAPI.deckQuestions(projectId).then(put('deck')).catch(() => {});
+    // The lists the screen already asked for. When there is something to answer, the wall list and the first picture
+    // are fetched too, so the questions open at once.
+    const { spot, deck } = boxAhead(who, projectId);
+    const put = (name) => (d) => { if (live) setData((was) => ({ ...was, [name]: d })); return d; };
+    Promise.all([spot.then(put('spot')), deck.then(put('deck'))]).then(([s, d]) => {
+      if (!live) return;
+      const now = bannerFor(s, d);
+      setData((was) => ({ ...was, done: true }));
+      if (now) keepLast(key, now); else dropLast(key);
+    }).catch(() => { if (live) setLast(null); });          // not read: only what was read now is shown
     return () => { live = false; };
-  }, [projectId, allowed]);
-  const box = bannerFor(data.spot, data.deck);
+  }, [projectId, allowed, who, key]);
+  const now = bannerFor(data.spot, data.deck);
+  const old = !now && !data.done && last && last.words ? last : null;
+  const box = now || old;
+  const ready = !!(now && now.primary);
+  useEffect(() => { if (ready) openAhead(who, projectId); }, [ready, who, projectId]);
   // Tell the screen whether this box is showing: it is the dark (next-step) button while it is there.
   const shown = !!(box && box.primary);
   useEffect(() => { if (onShown) onShown(shown); }, [shown, onShown]);
@@ -36,7 +55,7 @@ export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
         <View style={styles.grow}>
           <Text style={[styles.title, { color: colors.text.primary }]}>{box.words}</Text>
           <Text style={[styles.small, { color: colors.text.secondary }]}>
-            {box.small}
+            {old ? 'Checking for new questions...' : box.small}
           </Text>
         </View>
       </View>

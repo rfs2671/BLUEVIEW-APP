@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { readNowJson } from './readNow';
 
 /**
  * P1 — project-selection offline cache.
@@ -35,6 +36,9 @@ export async function cacheProjectList(projects) {
   } catch (_e) { /* non-fatal — the network read still succeeded */ }
 }
 
+/** The same, before the first drawing, where the device can answer at once (the web); else []. */
+export const peekCachedProjectList = () => { const l = readNowJson(LIST_KEY); return Array.isArray(l) ? l : []; };
+
 export async function readCachedProjectList() {
   try {
     const raw = await AsyncStorage.getItem(LIST_KEY);
@@ -54,6 +58,9 @@ export async function cacheProject(project) {
     await AsyncStorage.setItem(`${PROJ_PREFIX}${id}`, JSON.stringify(project));
   } catch (_e) { /* non-fatal */ }
 }
+
+/** The same, before the first drawing, where the device can answer at once (the web); else null. */
+export const peekCachedProject = (projectId) => readNowJson(`${PROJ_PREFIX}${projectId}`);
 
 /** Read a single project from cache (the offline fallback for the detail screen). */
 export async function readCachedProject(projectId) {

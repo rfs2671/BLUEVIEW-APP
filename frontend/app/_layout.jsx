@@ -12,7 +12,7 @@ import { FeatureFlagsProvider } from '../src/context/FeatureFlagsContext';
 import { InspectorLockProvider, useInspectorLock } from '../src/context/InspectorLockContext';
 import { siteDeviceTarget } from '../src/utils/inspectorConfinement';
 import { cpPathAllowed, cpNoCompanyPathAllowed, CP_HOME } from '../src/utils/cpConfinement';
-import { initSentry, captureException as sentryCaptureException } from '../src/lib/sentry';
+import { initSentry, captureException as sentryCaptureException } from '../src/lib/sentryLazy';
 import { registerRateLimitToast } from '../src/utils/api';
 import { setupDraftAutoSync } from '../src/utils/draftSync';
 import { setupFiledPhotoAutoDrain } from '../src/utils/filedPhotoQueue';
@@ -360,6 +360,8 @@ function SiteManifestSync() {
  */
 const PLAN_PREFETCH_ROLES = new Set(['admin', 'owner', 'superintendent']);
 
+const PLAN_PREFETCH_AFTER_MS = 8000;
+
 function AdminPlanPrefetch() {
   const { user, siteMode, isAuthenticated } = useAuth();
   const role = String(user?.role || '').trim().toLowerCase();
@@ -368,8 +370,12 @@ function AdminPlanPrefetch() {
   useEffect(() => {
     // `enabled` is also read at fire time inside the hook, so a sign-out stops
     // a walk that is already scheduled rather than only preventing the next.
-    const stop = setupAdminPlanPrefetch(() => enabled);
-    return () => { if (typeof stop === 'function') stop(); };
+    //
+    // NOT WHILE THE APP IS OPENING. It asks for every project and then a file list for each one, and those requests and
+    // the work of keeping their answers used to run beside the first screen's own. It waits until that is done.
+    let stop;
+    const later = setTimeout(() => { stop = setupAdminPlanPrefetch(() => enabled); }, PLAN_PREFETCH_AFTER_MS);
+    return () => { clearTimeout(later); if (typeof stop === 'function') stop(); };
   }, [enabled]);
 
   return null;

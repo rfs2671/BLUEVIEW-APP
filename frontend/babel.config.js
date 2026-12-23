@@ -3,6 +3,8 @@ module.exports = function (api) {
   return {
     presets: ['babel-preset-expo'],
     plugins: [
+      // One file per icon instead of the whole icon library (about 1.2 MB of the web bundle). See the file.
+      require('./scripts/babel/one-icon-at-a-time.cjs'),
       // The two @babel/plugin-proposal-* entries that were here existed
       // only for WatermelonDB's `@field` decorators. That JS went in
       // e8bf396 and there is not one decorator left in app/ or src/.

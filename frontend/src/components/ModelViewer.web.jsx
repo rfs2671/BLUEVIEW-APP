@@ -34,7 +34,7 @@ import {
  * pinching and the mouse wheel work as well, for people who try them.
  *
  * THE 3D LIBRARY IS LOADED WHEN THIS COMPONENT MOUNTS, NOT WHEN THE APP DOES.
- * `import('three')` below is a dynamic import: the bundler cuts it into its own
+ * `import('./modelViewerLibrary')` below is a dynamic import: the bundler cuts it into its own
  * chunk, fetched the first time somebody opens the model part of
  * Takeoff & Model. Nothing else in the app pays for it. Pure JavaScript, so
  * it ships over the air with no rebuild. (ModelViewer.jsx is the phone version:
@@ -318,12 +318,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       let mergeGeometries;
       let bytes;
       try {
-        [THREE, { GLTFLoader }, { OrbitControls }, { mergeGeometries }] = await Promise.all([
-          import('three'),
-          import('three/examples/jsm/loaders/GLTFLoader.js'),
-          import('three/examples/jsm/controls/OrbitControls.js'),
-          import('three/examples/jsm/utils/BufferGeometryUtils.js'),
-        ]);
+        ({ THREE, GLTFLoader, OrbitControls, mergeGeometries } = await import('./modelViewerLibrary'));
       } catch (e) {
         fail('The 3D viewer could not open. Check the internet and try again.', e);
         return;

@@ -35,7 +35,7 @@ import FloatingNav from '../../src/components/FloatingNav';
 import { useToast } from '../../src/components/Toast';
 import { useAuth } from '../../src/context/AuthContext';
 import { projectsAPI } from '../../src/utils/api';
-import { cacheProjectList, readCachedProjectList } from '../../src/utils/projectCache';
+import { cacheProjectList, readCachedProjectList, peekCachedProjectList } from '../../src/utils/projectCache';
 import OfflineNotice from '../../src/components/OfflineNotice';
 import { isOfflineError, failureDetail } from '../../src/utils/offlineState';
 import { spacing, borderRadius, typography } from '../../src/styles/theme';
@@ -66,9 +66,11 @@ export default function ProjectsScreen() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
-  const [loading, setLoading] = useState(true);
+  // The saved list, from the first drawing on where it can be read at once: the page is not drawn empty first.
+  const [saved0] = useState(peekCachedProjectList);
+  const [loading, setLoading] = useState(!saved0.length);
   const [creating, setCreating] = useState(false);
-  const [projects, setProjects] = useState([]);
+  const [projects, setProjects] = useState(saved0);
   // OFFLINE vs EMPTY — 'ok' | 'offline' | 'error' for the last list refresh.
   // The cache keeps rows on screen, but the screen still has to SAY the list is
   // a saved copy; and with an empty cache it must not fall through to

@@ -4,16 +4,26 @@ import {
   registerAuthRejectedHandler, expireSession,
 } from '../utils/api';
 import { isTokenExpired, isSiteDeviceToken } from '../utils/sessionSurvival';
-import { setSentryUser, clearSentryUser } from '../lib/sentry';
+import { mayOpenFromStored, sameAccount } from '../utils/openFromStored';
+import { readNow, readNowJson } from '../utils/readNow';
+import { setSentryUser, clearSentryUser } from '../lib/sentryLazy';
 import { drainAccountQueues, drainAndClearAccountQueues } from '../utils/logoutQueues';
 import { countPendingWrites } from '../utils/accountQueues';
 
 const AuthContext = createContext(null);
 
+// The stored account, when it may be used from the first drawing on (openFromStored has the rule), else null.
+const accountAtStart = () => {
+  const token = readNow('blueview_token');
+  const stored = readNowJson('blueview_user');
+  if (!token || token.split('.').length !== 3 || isTokenExpired(token) || isSiteDeviceToken(token)) return null;
+  return mayOpenFromStored(stored) ? { ...stored, full_name: stored.full_name || stored.name } : null;
+};
+
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [user, setUser] = useState(accountAtStart);
+  const [isLoading, setIsLoading] = useState(() => !user);
+  const [isAuthenticated, setIsAuthenticated] = useState(() => !!user);
   const [siteMode, setSiteMode] = useState(false);
   const [siteProject, setSiteProject] = useState(null);
   // READ-ONLY CACHED MODE. True when the token on disk has run out and the
@@ -60,7 +70,7 @@ export const AuthProvider = ({ children }) => {
       ...storedUser,
       full_name: storedUser.full_name || storedUser.name,
     };
-    setUser(normalizedUser);
+    setUser((now) => (sameAccount(now, normalizedUser) ? now : normalizedUser));
     setIsAuthenticated(true);
 
     if (storedUser?.site_mode) {
@@ -127,6 +137,11 @@ export const AuthProvider = ({ children }) => {
       }
 
       if (token && storedUser) {
+        // The screens start on the stored account while the server is asked (see openFromStored).
+        if (!isSiteDeviceToken(token) && mayOpenFromStored(storedUser)) {
+          adoptStoredUser(storedUser);
+          setIsLoading(false);
+        }
         try {
           const userData = await authAPI.getMe();
           const normalizedUser = {
@@ -134,7 +149,7 @@ export const AuthProvider = ({ children }) => {
             full_name: userData.full_name || userData.name,
           };
 
-          setUser(normalizedUser);
+          setUser((now) => (sameAccount(now, normalizedUser) ? now : normalizedUser));
           await setStoredUser(normalizedUser);
           setIsAuthenticated(true);
           // The server answered, so this is a live session however it got

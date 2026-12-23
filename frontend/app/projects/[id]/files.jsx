@@ -80,6 +80,7 @@ import {
   ensureCachedDocFile,
   warmDocCache,
 } from '../../../src/utils/docCache';
+import { readNowJson } from '../../../src/utils/readNow';
 import { spacing, borderRadius, typography } from '../../../src/styles/theme';
 import { semantic, chrome, withAlpha } from '../../../src/styles/semanticColors';
 import { useTheme } from '../../../src/context/ThemeContext';
@@ -153,6 +154,9 @@ function PlanThumb({ projectId, fileId, cacheVersion, fallback, style }) {
         if (local) { setSource({ uri: local }); return; }
       } catch (_e) { /* fall through to the network */ }
 
+      // ON THE WEB AN <Image> CANNOT CARRY THE HEADER: every row asked, was refused, and showed the icon anyway.
+      if (Platform.OS === 'web') return;
+
       let token = null;
       try { token = await AsyncStorage.getItem('blueview_token'); } catch (_e) { token = null; }
       if (cancelled || !token) return;
@@ -222,12 +226,15 @@ export default function ProjectFilesScreen() {
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const toast = useToast();
 
-  const [loading, setLoading] = useState(true);
+  // The saved list, from the first drawing on where it can be read at once: no empty page first.
+  // (docCache writes it under this key; readCachedDocList below reads the same one.)
+  const [saved0] = useState(() => { const l = readNowJson(`bv_doclist:plans:${projectId}`); return Array.isArray(l) ? l : []; });
+  const [loading, setLoading] = useState(!saved0.length);
   const [syncing, setSyncing] = useState(false);
   // Folder link + site-device visibility live in a sheet, not on the page.
   const [showSettings, setShowSettings] = useState(false);
   const [project, setProject] = useState(null);
-  const [files, setFiles] = useState([]);
+  const [files, setFiles] = useState(saved0);
   // WHAT IS ACTUALLY ON THE DISK. Re-read rather than remembered: a stored
   // "saved" flag goes stale the moment a drawing changes in Dropbox and bumps
   // its cache_version, and the strip would then promise something untrue at the
@@ -463,7 +470,7 @@ export default function ProjectFilesScreen() {
   };
 
   const fetchData = async () => {
-    setLoading(true);
+    if (!saved0.length) setLoading(true);
 
     // Cache-FIRST so the plan list is on screen before the network is tried.
     //

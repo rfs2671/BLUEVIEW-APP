@@ -2,6 +2,7 @@ import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearAllCpProfiles } from './cpProfileCache';
 import { clearAccountQueues } from './accountQueues';
+import { wipeLast } from './lastKnown';
 import Constants from 'expo-constants';
 import {
   refreshedTokenFrom, unauthorizedVerdict, KEEP, EXPIRED, VERIFY, REJECTED,
@@ -176,6 +177,7 @@ export const clearAuth = async () => {
   await removeToken();
   await removeStoredUser();
   await clearAllCpProfiles();
+  await wipeLast();
 };
 
 // Request interceptor to attach JWT
@@ -320,6 +322,7 @@ export const expireSession = async () => {
   try { await removeToken(); } catch (_e) { /* best effort */ }
   try { await removeStoredUser(); } catch (_e) { /* best effort */ }
   try { await clearAllCpProfiles(); } catch (_e) { /* best effort */ }
+  try { await wipeLast(); } catch (_e) { /* best effort */ }
   try {
     if (_onAuthRejected) _onAuthRejected('expired');
   } catch (_e) { /* the sign-out must complete even if a listener throws */ }
