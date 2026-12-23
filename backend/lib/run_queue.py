@@ -3,13 +3,15 @@
 A run is a long, memory-heavy read of a project's drawings (kind "read", the
 glyph pass) or the preparation of its picture questions (kind "questions").
 The web process has one memory for every customer, so only
-PLAN_RUN_CONCURRENCY of them (default 1) run at once, across all projects.
+PLAN_RUN_CONCURRENCY readings (default 1) run at once, across all projects.
+Question preparation is short and has one slot of its own beside them, so it
+never stands behind another company's reading.
 
     plan_run_queue   one row per (kind, project). The row IS the reservation:
                      it is inserted (or re-armed from an ended state) in one
                      atomic write, so two taps cannot start two runs.
-    plan_run_slots   "slot:0" .. "slot:N-1", each held by one process on a
-                     lease. A process that dies stops renewing it.
+    plan_run_slots   "slot:0" .. "slot:N-1" for readings and "questions:0",
+                     each held by one process on a lease. A process that dies stops renewing it.
     plan_run_turns   when each company was last served, so companies take
                      turns instead of queueing behind one company's projects.
 
@@ -32,8 +34,11 @@ TURNS = "plan_run_turns"
 ACTIVE = ("queued", "running")
 LEASE_SECONDS = 120
 BEAT_SECONDS = 20
-#: the first start and two more after an interruption
-MAX_STARTS = 3
+KINDS = ("read", "questions")
+#: restarts after a process died or crashed with the run in it
+MAX_CRASHES = 2
+#: clean handovers (a deploy) a run survives; only so that nothing loops for ever
+MAX_HANDOVERS = 10
 
 _LONG_AGO = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
@@ -43,6 +48,22 @@ def concurrency() -> int:
         return max(1, int(os.environ.get("PLAN_RUN_CONCURRENCY", "").strip() or 1))
     except ValueError:
         return 1
+
+
+def _turns(kind: str) -> str:
+    """Each kind keeps its own turns: a company served a reading has not used
+    its turn for questions."""
+    return "runs" if kind == "read" else kind
+
+
+def _slot_ids(kind: str) -> List[str]:
+    if kind == "read":
+        return [f"slot:{i}" for i in range(concurrency())]
+    return [f"{kind}:0"]
+
+
+def slots_for(kind: str) -> int:
+    return len(_slot_ids(kind))
 
 
 def job_id(kind: str, project_id: str) -> str:
@@ -66,7 +87,7 @@ async def reserve(db, kind: str, project_id: str, *, company_id: str = "", by: O
     now = datetime.now(timezone.utc)
     fields = {"kind": kind, "project_id": str(project_id), "company_id": str(company_id or ""),
               "status": "queued", "requested_by": by, "auto": bool(auto), "enqueued_at": now,
-              "updated_at": now, "starts": 0, "owner": None, "slot": None, "lease_until": None,
+              "updated_at": now, "starts": 0, "crashes": 0, "handovers": 0, "owner": None, "slot": None, "lease_until": None,
               "not_before": None, "started_at": None, "finished_at": None, "error_type": None}
     jid = job_id(kind, project_id)
     try:
@@ -115,11 +136,10 @@ async def took_turn(db, queue: str, company_id: str) -> None:
         upsert=True)
 
 
-async def claim_slot(db, owner: str) -> Optional[str]:
+async def claim_slot(db, owner: str, kind: str) -> Optional[str]:
     now = datetime.now(timezone.utc)
     until = now + timedelta(seconds=LEASE_SECONDS)
-    for i in range(concurrency()):
-        sid = f"slot:{i}"
+    for sid in _slot_ids(kind):
         res = await db[SLOTS].update_one(
             {"_id": sid, "$or": [{"owner": None}, {"lease_until": {"$lt": now}}]},
             {"$set": {"owner": owner, "lease_until": until}})
@@ -137,14 +157,15 @@ async def free_slot(db, slot: str, owner: str) -> None:
     await db[SLOTS].update_one({"_id": slot, "owner": owner}, {"$set": {"owner": None, "lease_until": None}})
 
 
-async def claim_next(db, owner: str, slot: str,
+async def claim_next(db, owner: str, slot: str, kind: str,
                      ready: Callable[[dict], Awaitable[bool]]) -> Optional[dict]:
-    """The next job in turn order that `ready` accepts, now running under `owner`."""
+    """The next job of this kind, in turn order, that `ready` accepts, now
+    running under `owner`."""
     now = datetime.now(timezone.utc)
-    queued = await db[QUEUE].find({"status": "queued"}).to_list(5000)
-    due = [j for j in queued if int(j.get("starts") or 0) < MAX_STARTS
+    queued = await db[QUEUE].find({"status": "queued", "kind": kind}).to_list(5000)
+    due = [j for j in queued if int(j.get("handovers") or 0) <= MAX_HANDOVERS
            and (not j.get("not_before") or as_utc(j["not_before"]) <= now)]
-    for job in service_order(due, await turns_for(db, "runs")):
+    for job in service_order(due, await turns_for(db, _turns(kind))):
         if not await ready(job):
             continue
         res = await db[QUEUE].update_one(
@@ -153,7 +174,7 @@ async def claim_next(db, owner: str, slot: str,
                       "updated_at": now, "lease_until": now + timedelta(seconds=LEASE_SECONDS)},
              "$inc": {"starts": 1}})
         if res.matched_count:
-            await took_turn(db, "runs", str(job.get("company_id") or ""))
+            await took_turn(db, _turns(kind), str(job.get("company_id") or ""))
             return await db[QUEUE].find_one({"_id": job["_id"]})
     return None
 
@@ -174,12 +195,13 @@ async def finish(db, jid: str, owner: str, status: str, error_type: Optional[str
 
 
 async def hand_back(db, jid: str, owner: str) -> None:
-    """A clean shutdown: the job is queued again, keeping its place. The start
-    it used still counts."""
+    """A clean shutdown: the job is queued again, keeping its place. It is not
+    a restart; handovers are counted apart, with their own far limit."""
     await db[QUEUE].update_one(
         {"_id": jid, "owner": owner, "status": "running"},
         {"$set": {"status": "queued", "updated_at": datetime.now(timezone.utc), "owner": None,
-                  "slot": None, "lease_until": None}})
+                  "slot": None, "lease_until": None},
+         "$inc": {"handovers": 1}})
 
 
 async def reap(db, held_here: Iterable[str]) -> Tuple[List[dict], List[dict]]:
@@ -189,16 +211,18 @@ async def reap(db, held_here: Iterable[str]) -> Tuple[List[dict], List[dict]]:
     again: List[dict] = []
     given_up: List[dict] = []
     stale = {"status": "running", "lease_until": {"$lt": now}}
-    # ...and a run handed back by a shutdown that had already used its last start
-    spent = {"status": "queued", "starts": {"$gte": MAX_STARTS}}
+    # ...and a run handed over once too often
+    spent = {"status": "queued", "handovers": {"$gt": MAX_HANDOVERS}}
     for job in await db[QUEUE].find({"$or": [stale, spent]}).to_list(1000):
         if job["_id"] in held:
             continue
-        stop = int(job.get("starts") or 0) >= MAX_STARTS
-        res = await db[QUEUE].update_one(
-            {"_id": job["_id"], **(stale if job["status"] == "running" else spent)},
-            {"$set": {"status": "stopped" if stop else "queued", "updated_at": now, "owner": None,
-                      "slot": None, "lease_until": None, "finished_at": now if stop else None}})
+        died = job["status"] == "running"
+        stop = not died or int(job.get("crashes") or 0) >= MAX_CRASHES
+        update = {"$set": {"status": "stopped" if stop else "queued", "updated_at": now, "owner": None,
+                           "slot": None, "lease_until": None, "finished_at": now if stop else None}}
+        if died:
+            update["$inc"] = {"crashes": 1}
+        res = await db[QUEUE].update_one({"_id": job["_id"], **(stale if died else spent)}, update)
         if res.matched_count:
             (given_up if stop else again).append(job)
     return again, given_up
@@ -207,14 +231,15 @@ async def reap(db, held_here: Iterable[str]) -> Tuple[List[dict], List[dict]]:
 async def place_in_line(db, job: dict) -> Dict[str, Any]:
     """{ahead: projects before this one (running ones included), before: the
     queued jobs served first, running: the running jobs}."""
-    queued = await db[QUEUE].find({"status": "queued"}).to_list(5000)
-    order = service_order(queued, await turns_for(db, "runs"))
+    kind = str(job.get("kind") or "read")
+    queued = await db[QUEUE].find({"status": "queued", "kind": kind}).to_list(5000)
+    order = service_order(queued, await turns_for(db, _turns(kind)))
     before: List[dict] = []
     for j in order:
         if j["_id"] == job["_id"]:
             break
         before.append(j)
-    running = await db[QUEUE].find({"status": "running"}).to_list(100)
+    running = await db[QUEUE].find({"status": "running", "kind": kind}).to_list(100)
     mine = str(job.get("project_id"))
     others = lambda rows: {str(j.get("project_id")) for j in rows} - {mine}   # noqa: E731
     ahead = len(others(before) | others(running)) if others(before) else 0

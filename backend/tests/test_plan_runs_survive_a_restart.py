@@ -66,18 +66,45 @@ class AnInterruptedReading(_Case):
         self.assertTrue(st["last_result"]["gave_up"])
         self.assertEqual(again, {"started": True})
 
-    def test_three_deploys_count_the_same_as_three_crashes(self):
+    async def deploy(self, pid):
+        self.passes.gates.pop(pid, None)
+        await server._run_shutdown()
+        H.forget_memory()
+        await H.tick()
+
+    async def crash(self, db, pid):
+        self.passes.gates.pop(pid, None)
+        await H.die(db)
+        H.age_leases(db)
+        await H.tick()
+
+    def test_a_deploy_does_not_use_up_a_restart(self):
         async def go(c, db, pid):
             await self.run_for(c, "co-a", pid)
-            for _ in range(3):
-                self.passes.gates.pop(pid, None)
-                await server._run_shutdown()
-                H.forget_memory()
-                await H.tick()
-            return await self.status(c, pid)
-        _db, pid, st = self._with(go)
-        self.assertEqual(self.passes.started, [pid] * 3, "a fourth automatic start")
-        self.assertTrue(st["last_result"]["gave_up"], st)
+            for _ in range(5):
+                await self.deploy(pid)
+            for _ in range(2):
+                await self.crash(db, pid)
+            before = await self.status(c, pid)
+            await self.crash(db, pid)
+            return before, await self.status(c, pid)
+        _db, pid, (before, after) = self._with(go)
+        self.assertEqual(self.passes.started, [pid] * 8, "5 deploys and 2 crashes are all started again")
+        self.assertTrue(before["running"], before)
+        self.assertTrue(after["last_result"]["gave_up"], after)
+
+    def test_ten_deploys_and_then_it_stops(self):
+        async def go(c, db, pid):
+            await self.run_for(c, "co-a", pid)
+            for _ in range(10):
+                await self.deploy(pid)
+            tenth = await self.status(c, pid)
+            await self.deploy(pid)
+            return tenth, await self.status(c, pid)
+        _db, pid, (tenth, after) = self._with(go)
+        self.assertTrue(tenth["running"], tenth)
+        self.assertEqual(self.passes.started, [pid] * 11, "a run can be handed over for ever")
+        self.assertTrue(after["last_result"]["gave_up"], after)
 
     def test_the_process_dies_between_reserving_and_starting(self):
         async def go(c, db, pid):

@@ -161,6 +161,90 @@ class OneQueueAcrossProjects(_Case):
         self.assertEqual(self.passes.started, [a1, b1, a2, a3])
 
 
+class QuestionsHaveTheirOwnSlot(_Case):
+    """Getting the questions ready is short. It does not stand behind other
+    companies' readings, only behind its own project's."""
+
+    def setUp(self):
+        super().setUp()
+        self.prepared, self.gates = [], {}
+        self.live = self.most = 0
+
+    async def _prepare(self, pid):
+        self.prepared.append(pid)
+        self.live += 1
+        self.most = max(self.most, self.live)
+        gate = self.gates.setdefault(pid, asyncio.Event())
+        try:
+            await gate.wait()
+        finally:
+            self.live -= 1
+        return {}
+
+    async def _no_blockers(self, _pid):
+        return {}
+
+    def drive(self, db, go, env=None):
+        with patch.object(server, "_spot_prepare", self._prepare), \
+                patch.object(server, "_spot_blockers", self._no_blockers):
+            return super().drive(db, go, env)
+
+    async def prepare(self, c, co, pid):
+        r = await c.request(f"{co}@t.test", "POST", f"/api/projects/{pid}/spot-questions/prepare")
+        self.assertEqual(r.status_code, 200, r.text)
+        await H.settle()
+
+    def test_it_does_not_wait_behind_another_companys_reading(self):
+        db, pids = _world(("co-a", "co-b"))
+        a, b = pids["co-a"][0], pids["co-b"][0]
+
+        async def go(c):
+            await self.run_for(c, "co-a", a)
+            await self.prepare(c, "co-b", b)
+            return list(self.prepared)
+        self.assertEqual(self.drive(db, go), [b], "the questions waited behind a reading")
+
+    def test_it_waits_for_its_own_projects_reading(self):
+        db, pids = _world()
+        pid = pids["co-a"][0]
+
+        async def go(c):
+            await self.run_for(c, "co-a", pid)
+            await self.prepare(c, "co-a", pid)
+            early = list(self.prepared)
+            self.passes.let_go(pid)
+            await H.settle()
+            return early
+        self.assertEqual(self.drive(db, go), [], "questions prepared while the drawings were being read")
+        self.assertEqual(self.prepared, [pid])
+
+    def test_one_at_a_time_and_companies_take_turns(self):
+        db, pids = _world(("co-a", "co-b"), 2)
+        a1, a2 = pids["co-a"]
+        b1 = pids["co-b"][0]
+
+        async def go(c):
+            await self.prepare(c, "co-a", a1)
+            await self.prepare(c, "co-a", a2)
+            await self.prepare(c, "co-b", b1)
+            for pid in (a1, b1, a2):
+                self.gates.setdefault(pid, asyncio.Event()).set()
+                await H.settle()
+        self.drive(db, go)
+        self.assertEqual(self.prepared, [a1, b1, a2])
+        self.assertEqual(self.most, 1)
+
+    def test_a_reading_is_not_told_that_questions_are_ahead_of_it(self):
+        db, pids = _world(("co-a",), 3)
+        a, b, c_ = pids["co-a"]
+
+        async def go(c):
+            await self.run_for(c, "co-a", a)
+            await self.prepare(c, "co-a", b)
+            return await self.run_for(c, "co-a", c_)
+        self.assertEqual(self.drive(db, go)["message"], "Your drawings are next.")
+
+
 class IndexingTakesTurns(_Case):
 
     def test_between_companies_file_by_file(self):

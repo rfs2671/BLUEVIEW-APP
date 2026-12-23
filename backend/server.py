@@ -88276,24 +88276,27 @@ async def _run_set_company(kind: str, pid: str) -> None:
 
 
 async def _run_ready(job: dict) -> bool:
-    """A reading waits, without using a start, while its pages are being re-indexed."""
+    """A reading waits while its pages are being re-indexed; a project's
+    questions wait until its own reading is done. Waiting costs nothing."""
     if job.get("kind") != "read":
-        return True
+        reading = await run_queue.get(db, "read", job["project_id"])
+        return not (reading and reading.get("status") in run_queue.ACTIVE)
     return not await _reindex_in_flight(job["project_id"])
 
 
 async def _run_dispatch() -> None:
-    """Start as many queued runs as there are free slots."""
-    for _ in range(run_queue.concurrency()):
-        slot = await run_queue.claim_slot(db, _RUN_OWNER)
-        if not slot:
-            return
-        job = await run_queue.claim_next(db, _RUN_OWNER, slot, _run_ready)
-        if not job:
-            await run_queue.free_slot(db, slot, _RUN_OWNER)
-            return
-        (_GLYPH_PASS_RUNNING if job["kind"] == "read" else _SPOT_RUNNING).add(job["project_id"])
-        _RUN_LOCAL[job["_id"]] = asyncio.create_task(_run_job(job, slot))
+    """Start as many queued runs as there are free slots, of each kind."""
+    for kind in run_queue.KINDS:
+        for _ in range(run_queue.slots_for(kind)):
+            slot = await run_queue.claim_slot(db, _RUN_OWNER, kind)
+            if not slot:
+                break
+            job = await run_queue.claim_next(db, _RUN_OWNER, slot, kind, _run_ready)
+            if not job:
+                await run_queue.free_slot(db, slot, _RUN_OWNER)
+                break
+            (_GLYPH_PASS_RUNNING if kind == "read" else _SPOT_RUNNING).add(job["project_id"])
+            _RUN_LOCAL[job["_id"]] = asyncio.create_task(_run_job(job, slot))
 
 
 async def _run_beat(jid: str, slot: str) -> None:
@@ -88358,7 +88361,7 @@ async def _run_tick() -> None:
                 logger.warning("plan run %s: stopped state not recorded: %r", job["_id"], e)
         await _plan_alert(f"{step}_gave_up", pid, f"{job['_id']}:{job.get('enqueued_at')}:gave_up")
     for job in again:
-        if int(job.get("starts") or 0) >= 2:
+        if int(job.get("crashes") or 0) >= 1:      # this was at least its second
             step = "read" if job["kind"] == "read" else "questions"
             await _plan_alert(f"{step}_restarting_repeatedly", job["project_id"],
                               f"{job['_id']}:{job.get('enqueued_at')}:restarting")
@@ -88417,7 +88420,8 @@ async def _run_queue_view(job: Optional[dict]) -> Optional[dict]:
     line = await run_queue.place_in_line(db, job)
     if not await _run_ready(job):
         return {"state": "queued", "ahead": line["ahead"], "eta_s": None,
-                "message": "Waiting until the drawings are sorted."}
+                "message": ("Waiting until the drawings are sorted." if job.get("kind") == "read"
+                            else "These start when the drawings are read.")}
     return {"state": "queued", "ahead": line["ahead"], "message": run_queue.line_words(line["ahead"]),
             "eta_s": await _run_wait_estimate(line)}
 
