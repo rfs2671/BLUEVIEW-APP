@@ -1630,6 +1630,8 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
         return out
     if not conc and not sleeves and not redraw and not skips:
         return _check_gated_steel(structure, plumbing, pages, tol_in=tol_in)
+    from lib.plan_clash_versions import one_drawing_a_floor
+    sleeves, versions = one_drawing_a_floor(sleeves, scales)        # a floor's old and revised sleeve drawing: each hole once
     pages = list(pages)
     plumbing = list(plumbing)
     conc_keys = ({X._a_key(r) for r in conc} | {X._a_key(r) for r in sleeves} | {X._a_key(r) for r in redraw})
@@ -1656,6 +1658,8 @@ def _check_gated_core(structure: Iterable[dict], plumbing: Iterable[dict], pages
                 "sleeve sheet", (sr.get("sheet") or {}).get("sheet_title") or (sr.get("sheet") or {}).get("sheet_number")
                 or "a sleeve sheet", sr.get("track"), X.level_name(sr["floor"]) if sr.get("floor") else None,
                 _sheet(sr.get("a_sheet")), "the sleeve sheet is not read: " + str(sr.get("reason")), material="concrete"))
+    for v in versions:
+        nc.append(_not_checked("sleeve versions", f"Which sleeve drawing of {floors_words([v['floor']])} is current", v["track"], None, _sheet(v["a_sheet"]), v["why"], material="concrete"))
     res["flags"] = sorted(res["flags"] + cx["flags"], key=_flag_order)
     res["within_tolerance"] = sorted(res["within_tolerance"] + cx["within_tolerance"], key=_flag_order)
     res["inconsistencies"] = sorted(res["inconsistencies"] + cx["differences"], key=_flag_order)
@@ -2414,7 +2418,8 @@ def more_failed(tracks: Iterable[Any]) -> List[dict]:
 def _kinds_done(result: Dict[str, Any], more: Sequence[dict], track: Any) -> List[str]:
     """The kinds of comparison that were really made on this set, in words: only what the counts show."""
     n: Dict[str, int] = defaultdict(int)
-    sideways = False
+    sideways: List[str] = []
+    solid: Dict[str, List[str]] = defaultdict(list)            # what stood on the floors where each thing was compared
     for c in result.get("coverage") or []:
         if c.get("track") != track:
             continue
@@ -2422,14 +2427,20 @@ def _kinds_done(result: Dict[str, Any], more: Sequence[dict], track: Any) -> Lis
         if k.get("columns", 0) + k.get("shear_walls", 0) + k.get("beams", 0):
             for x in ("risers", "sleeves", "openings"):
                 n[x] += k.get(x, 0) or 0
-            sideways = sideways or any(str(l).startswith("horizontal pipe runs") for l in c.get("checked") or [])
+                solid[x] += [w for w, e in (("columns", "columns"), ("walls", "shear_walls"), ("beams", "beams")) if k.get(x) and k.get(e) and w not in solid[x]]
+            sideways += [w for w in k.get("sideways_against") or [] if w not in sideways]
     out = []
+
+    def words(have):
+        ws = [w for w in ("columns", "walls", "beams") if w in have]
+        return "concrete " + (ws[0] if len(ws) == 1 else ", ".join(ws[:-1]) + " and " + ws[-1])
     if n["risers"]:
-        out.append("pipes that go up through the floors against concrete columns, walls and beams")
+        out.append("pipes that go up through the floors against " + words(solid["risers"]))
     if n["sleeves"]:
-        out.append(("pipe holes and duct openings" if n["openings"] else "pipe holes") + " on the sleeve drawings against the same concrete")
+        out.append(("pipe holes and duct openings" if n["openings"] else "pipe holes") + " on the sleeve drawings against "
+                   + ("the same concrete" if n["risers"] and set(solid["sleeves"]) == set(solid["risers"]) else words(solid["sleeves"])))
     if sideways:
-        out.append("pipes hung sideways against concrete columns, walls and beams")
+        out.append("pipes hung sideways against " + words(sideways))
     if any(r.get("difference") == "summary" and r.get("track") == track for r in result.get("inconsistencies") or []):
         out.append("pipes against the holes drawn for them")
     if any(r.get("status") == "plan_compared" and r.get("track") == track for r in result.get("plan_differences") or []):

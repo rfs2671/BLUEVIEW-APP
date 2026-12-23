@@ -1,0 +1,185 @@
+"""PIPES DRAWN INSIDE AN OPENING THAT IS FOR SOMETHING ELSE: a duct or cable opening of the sleeve drawing, and a stair or elevator opening of the
+structural plan.
+
+THE RULE. A pipe is IN an opening when the middle of its circle is inside the outline (the drawn circle is a symbol, so its rim says
+nothing). Every pipe of the gated plumbing plans is put against every such opening of its floor.
+  * a duct or cable opening: the duct fills it, so a pipe cannot share it. For the engineer when the two drawings are proven to line up on a
+    floor and the middle stands further inside than the line-up error; otherwise to check on site
+  * an opening of the structural plan: a pipe shaft is where pipes belong, so an opening the architect names a shaft, a chase or a closet is never
+    listed. One he names stairs or an elevator is. One with no name is listed to check on site only when it is as big as a stair or an
+    elevator (BIG_IN both ways): a smaller one may well be the pipes' own shaft
+One place over all its floors; the picture is of a floor that shows it."""
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from lib import plan_clash_more as M
+
+KIND = "pipes_in_openings"
+#: an opening without a name is as big as a stair or an elevator when both its sides are at least this (in)
+BIG_IN = 54.0
+#: the same opening on another floor stands within this of its place here (in)
+SAME_PLACE_IN = 27.0
+#: a room name printed this near an opening names the place (ft)
+NEAR_FT = 16.0
+
+_LIFT = re.compile(r"\bELEV|\bHOISTWAY\b|\bLIFT\b")
+_STAIR = re.compile(r"\bSTAIR")
+_PIPES_OK = re.compile(r"\bSHAFT|\bCHASE\b|\bMECH|\bPLUMB|\bCLOSET\b|\bRISER")
+_FOR = {"duct openings": "duct", "elec. lines": "electrical", "ref. lines": "refrigerant pipe"}
+
+
+def _title(text: str) -> str:
+    from lib.plan_clash_concrete import _said_once, pretty_room
+    return _said_once(pretty_room(text))
+
+
+def _near_rooms(labels: Sequence[dict], x: float, y: float, ppi: float) -> str:
+    from lib.plan_clash_concrete import _list_words
+    near = sorted((((l["x"] - x) ** 2 + (l["y"] - y) ** 2) ** 0.5 / ppi / 12, l["text"]) for l in labels if not str(l["text"]).startswith(("APT", "UNIT")))
+    return _list_words(list(dict.fromkeys(_title(t) for d, t in near if d <= NEAR_FT))[:3])
+
+
+def structural_use(name: Sequence[str], w_in: float, h_in: float) -> Tuple[Optional[str], bool]:
+    """(what the opening is for, whether the plan says so) of a structural floor opening from the names printed in it; (None, _) for one where pipes may stand."""
+    t = " ".join(str(x).upper() for x in name)
+    if _LIFT.search(t) and not re.search(r"\bELEV\w*\W*(?:MACHINE|MECH)", t):
+        return "elevator", True
+    if _STAIR.search(t) and not _PIPES_OK.search(t):
+        return "stair", True
+    if t and _PIPES_OK.search(t):
+        return None, True
+    return ("stair or elevator", False) if min(w_in, h_in) >= BIG_IN else (None, False)
+
+
+def _found(ctx: M.Ctx) -> Tuple[List[dict], Dict[Any, dict]]:
+    """([one row per opening with pipes in it, on one floor], {track: what was looked at})."""
+    from lib import plan_clash as C
+    from lib import plan_clash_concrete as X
+    out: List[dict] = []
+    seen: Dict[Any, dict] = {}
+    pipes: Dict[Tuple, List[dict]] = defaultdict(list)
+    for r in ctx.gated.get("plumbing") or []:
+        if r.get("record_type") == "stack" and r.get("footprint_arch") and r.get("level") != C.BELOW_SLAB_LEVEL:
+            pipes[X._a_key(r)].append(r)
+    boxes: Dict[Tuple, List[dict]] = defaultdict(list)
+    for r in ctx.gated.get("sleeves") or []:
+        poly = (r.get("footprint_arch") or {}).get("polygon")
+        if r.get("kind") != "round" and poly and str(r.get("system")) in _FOR:
+            boxes[X._a_key(r)].append({"poly": poly, "floors": [str(r.get("floor"))], "use": _FOR[str(r["system"])], "sleeve": True, "size": r.get("printed_size_in"),
+                                       "reg": r.get("registration"), "sheet": (r.get("sheet") or {}).get("sheet_title") or (r.get("sheet") or {}).get("sheet_number"),
+                                       "page": str((r.get("sheet") or {}).get("page_id")), "said": True})
+    for r in ctx.gated.get("structure") or []:
+        if r.get("element") == "slab_opening" and r.get("polygon_a") and (r.get("attrs") or {}).get("material") in (None, "concrete"):
+            boxes[X._a_key(r)].append({"poly": r["polygon_a"], "floors": None, "level": r.get("level"), "sleeve": False, "reg": r.get("registration"),
+                                       "sheet": (r.get("s_sheet") or {}).get("sheet_number"), "page": str((r.get("s_sheet") or {}).get("page_id"))})
+    for key in pipes:
+        track, a_pid = key
+        ppi = ctx.scales.get(str(a_pid))
+        a_ref = next((r.get("a_sheet") for r in pipes[key] if r.get("a_sheet")), {}) or {}
+        floors = X.floors_of(a_ref.get("sheet_title"))
+        if not ppi or not floors or not boxes.get(key):
+            continue
+        labels = (ctx.facts.get("labels") or {}).get(str(a_pid)) or []
+        rz = X._risers(pipes[key], ppi)
+        s = seen.setdefault(track, {"sleeve": set(), "structure": set(), "pages": set()})
+        for b in boxes[key]:
+            fl = b["floors"] or [f for f in floors if b.get("level") is None or X.level_name(f) == str(b["level"])]
+            s["sleeve" if b["sleeve"] else "structure"].update(fl)
+            s["pages"] |= {b["page"], str(a_pid)} | {str((r["row"] or {}).get("plumbing_page_id")) for r in rz}
+            xs, ys = [q[0] for q in b["poly"]], [q[1] for q in b["poly"]]
+            w, h = (max(xs) - min(xs)) / ppi, (max(ys) - min(ys)) / ppi
+            if not b["sleeve"]:
+                b["use"], b["said"] = structural_use([l["text"] for l in labels if C.point_in_poly((l["x"], l["y"]), b["poly"])], w, h)
+                if b["use"] is None:
+                    continue
+            hit = []
+            for r in rz:
+                p = (r["footprint_arch"]["x"], r["footprint_arch"]["y"])
+                if C.point_in_poly(p, b["poly"]):
+                    res = X._scaled_residual(r.get("registration"), C._margin_view(b["reg"]) if b.get("reg") else None, ppi)
+                    deep = C.boundary_dist(p, b["poly"]) / ppi
+                    hit.append({"r": r, "deep": deep, "sure": res is not None and deep > res["residual_in"], "err": None if res is None else res["residual_in"]})
+            if hit:
+                out.append({"track": track, "floors": fl, "box": b, "hit": hit, "ppi": ppi, "a": a_ref, "a_pid": str(a_pid), "labels": labels, "w": w, "h": h,
+                            "c": ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)})
+    return out, seen
+
+
+def _item(cl: List[dict], ctx: M.Ctx) -> dict:
+    from lib.plan_clash_concrete import _floor_rank, _list_words
+    from lib.plan_clash_match import kind_word
+    from lib.plan_clash import floors_words
+    f0, b = cl[0], cl[0]["box"]
+    floors = sorted({f for r in cl for f in r["floors"]}, key=_floor_rank)
+    sure = [r for r in cl if b.get("said") and any(h["sure"] for h in r["hit"]) and any(M.lined_up(ctx, r["track"], f) for f in r["floors"])]
+    pic = (sure or cl)[0]
+    ns = [len(r["hit"]) for r in cl]
+    n = f"{min(ns)}" if min(ns) == max(ns) else f"{min(ns)} to {max(ns)}"
+    one = max(ns) == 1
+    tags = sorted({str(h["r"]["tag_id"]) for r in cl for h in r["hit"] if h["r"].get("tag_id")})
+    kinds = sorted({kind_word(s) for r in cl for h in r["hit"] for s in (h["r"].get("systems") or [])})
+    use = b["use"]
+    if b["sleeve"]:
+        sizes = list(dict.fromkeys(f"{r['box']['size'][0]:g} x {r['box']['size'][1]:g} in" if isinstance(r["box"]["size"], (list, tuple)) and len(r["box"]["size"]) == 2
+                                   else f"{r['w']:.0f} x {r['h']:.0f} in" for r in cl))
+        name = f"{use} opening"
+        what = f"The plumbing plan draws {'a pipe' if one else f'{n} pipes'} inside the {' and '.join(sizes)} {name} of the sleeve drawing"
+        why = "The duct needs that opening, so the pipe has no place there." if use == "duct" else "That opening is for something else, so the pipe has no place there."
+    else:
+        name = f"{use} opening" if b["said"] else "floor opening of the size of a stair or an elevator"
+        what = f"The plumbing plan draws {'a pipe' if one else f'{n} pipes'} inside the {f0['w'] / 12:.0f} x {f0['h'] / 12:.0f} ft {name} of the structural plan"
+        why = f"A pipe cannot stand in {'an elevator' if use == 'elevator' else 'a stair'}." if b["said"] else "Pipes belong in a shaft or a wall."
+    ask = "Flag for engineer review before the pour: ask which drawing is right." if sure else "Check on site which drawing is right before the pour."
+    article = "an" if name[0] in "aeiou" else "a"
+    rooms = _near_rooms(pic["labels"], *pic["c"], pic["ppi"])
+    deep = [h["deep"] for r in cl for h in r["hit"]]
+    err = [h["err"] for r in cl for h in r["hit"] if h["err"] is not None]
+    x, y = pic["c"]
+    fp = [[h["r"]["footprint_arch"]["x"], h["r"]["footprint_arch"]["y"], float(h["r"]["footprint_arch"].get("r") or 2.25)] for h in pic["hit"]]
+    # the rest of the pipes of the same tags are ringed too: the reader sees which of the group stand inside
+    detail = [("How far inside", f"the middle of the pipe stands {min(deep):.0f} to {max(deep):.0f} in inside the opening" if max(deep) - min(deep) >= 1 else
+               f"the middle of the pipe stands about {max(deep):.0f} in inside the opening")]
+    if err:
+        detail.append(("Line-up error", f"up to {max(err):.1f} in between the two drawings"))
+    if kinds:
+        detail.append(("Kinds at this tag", _list_words(kinds) + (": the tag does not say which circle is which" if len(kinds) > 1 else "")))
+    if len(cl) > 1 and pic is not cl[0]:
+        detail.append(("Picture", f"the picture shows {floors_words(pic['floors'][:1])}"))
+    if not sure:
+        detail.append(("Why only on site", "the opening carries no name" if not b["said"] else "the pipe stands less far inside than the line-up error, or the two drawings are not proven to line up"))
+    it = M.item(kind=KIND, key=("sleeve" if b["sleeve"] else "structure", use, round(f0["c"][0] / f0["ppi"] / 24), round(f0["c"][1] / f0["ppi"] / 24)), track=f0["track"],
+                floors=floors, sheets=list(dict.fromkeys([h["r"].get("plumbing_sheet") for r in cl for h in r["hit"]] + [r["box"]["sheet"] for r in cl] + [r["a"].get("sheet_number") for r in cl])),
+                tag=", ".join(tags) or None, title=f"{'Pipe' if one else 'Pipes'} drawn inside {article} {name}", place=f"{'Pipe' if one else 'Pipes'}{' ' + ', '.join(tags) if tags else ''}" + (f", by {rooms}" if rooms else ", marked on the picture"),
+                story=[f"{what}. {why}", ask], status=M.FLAG if sure else M.SITE, rank=M.EXIT if use in ("stair", "elevator") and b["said"] and not b["sleeve"] else M.FIXTURE,
+                crop=M.picture(pic["a_pid"], pic["a"].get("sheet_number"), x, y, marks=fp, hits=[pic["box"]["poly"]]), detail=detail)
+    return it
+
+
+def clash_more(ctx: M.Ctx) -> Dict[str, List[dict]]:
+    from lib.plan_clash import floors_words
+    from lib.plan_clash_concrete import _floor_rank
+    rows, seen = _found(ctx)
+    clusters: List[List[dict]] = []
+    for r in sorted(rows, key=lambda r: min(_floor_rank(f) for f in r["floors"])):
+        at = (r["c"][0] / r["ppi"], r["c"][1] / r["ppi"])
+        for cl in clusters:
+            q = cl[0]
+            if q["track"] == r["track"] and q["box"]["use"] == r["box"]["use"] and q["box"]["sleeve"] == r["box"]["sleeve"] and not any(set(m["floors"]) & set(r["floors"]) for m in cl) \
+                    and ((q["c"][0] / q["ppi"] - at[0]) ** 2 + (q["c"][1] / q["ppi"] - at[1]) ** 2) ** 0.5 <= SAME_PLACE_IN:
+                cl.append(r)
+                break
+        else:
+            clusters.append([r])
+    lines = []
+    for t, s in seen.items():
+        bits = [f"{w}, {floors_words(sorted(s[k], key=_floor_rank))}" for k, w in (("sleeve", "the duct and cable openings of the sleeve drawings"),
+                                                                                   ("structure", "the stair and elevator openings of the structural plans")) if s[k]]
+        if bits:
+            lines.append(M.compared(KIND, track=t, text="pipes with round tags against " + " and ".join(bits), page_ids=sorted(s["pages"])))
+    return {"items": [_item(cl, ctx) for cl in clusters], "lines": lines}
+
+
+__all__ = ["clash_more", "structural_use", "KIND"]

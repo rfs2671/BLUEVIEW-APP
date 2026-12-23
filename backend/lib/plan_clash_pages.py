@@ -94,7 +94,9 @@ def refusal_line(n: dict) -> Optional[str]:
     """One whole plain sentence for a stored refusal whose reason carries words of the program; None when the reason reads as it is. The stored
     reason is not touched: only what the reader gets is."""
     why, what = str(n.get("reason") or n.get("why") or ""), str(n.get("what") or "")
-    if what not in _SUBJECT or not is_program(why):
+    if what == "sleeve versions":
+        return f"{n.get('label')} could not be told: {why}."
+    if what not in _SUBJECT or not (is_program(why) or "no shear wall or braced frame is placed" in why.lower()):
         return None
     label = re.sub(r"\b([A-Z]{1,4}-?\d+)\.00\b", r"\1", str(n.get("label") or "")).strip()
     if what == "pipes":

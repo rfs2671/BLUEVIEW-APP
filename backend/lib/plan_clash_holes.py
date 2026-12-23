@@ -285,7 +285,7 @@ def read_floors(ctx: M.Ctx, track: Any, bad: Optional[Dict[str, List[Optional[st
             except (TypeError, ValueError):
                 pass                                       # one member less to line the sheets up with
     for r in ctx.gated.get("sleeves") or []:
-        if r.get("track") != track:
+        if r.get("track") != track or r.get("one_version"):          # on only one of the floor's two sleeve drawings: said by plan_clash_versions
             continue
         try:
             fl = r.get("floor")

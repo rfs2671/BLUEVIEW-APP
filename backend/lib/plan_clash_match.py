@@ -63,6 +63,11 @@ def holes_for(kind: str, drawn: Set[str]) -> Tuple[str, ...]:
     return own
 
 
+def kind_unread(system: Any) -> bool:
+    """A hole whose kind the legend does not tell (no colour of it, or one colour for two kinds)."""
+    return str(system) in ("None", "", "unknown")
+
+
 def _xy(t: dict) -> Tuple[float, float]:
     return t["footprint_arch"]["x"], t["footprint_arch"]["y"]
 
@@ -189,10 +194,12 @@ def match(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, draw
           other_sizes: Optional[Dict[str, List[float]]] = None) -> Dict[Any, List[dict]]:
     """{group key: [{"kind", "state", "nearest_in", "hole", "beside"}]}, one per slot. state: "matched" (its own hole within MATCH_IN),
     "away" (a hole of its own within NEAR_MAX_IN, `nearest_in` is that hole's distance), "taken" (the only holes that near serve
-    other pipes), "unread" (a hole of unread kind stands within MATCH_IN), "other_size" (within NEAR_MAX_IN there are only holes of a size
+    other pipes), "unread" (a hole of unread kind stands within MATCH_IN), "unread_away" (one stands further, within NEAR_MAX_IN), "other_size" (within NEAR_MAX_IN there are only holes of a size
     not counted for pipes, `other_sizes`), "not_drawn" (the set's sleeve drawings, `drawn`, draw no hole of its kinds anywhere), "none",
     "not_told" (a kind of pipe whose hole has no name here).
-    `nearest_in` is the nearest COUNTED hole; `beside` names the holes of the other sizes within NEAR_MAX_IN, whatever the state."""
+    `nearest_in` is the nearest COUNTED hole; `beside` names the holes of the other sizes within NEAR_MAX_IN, whatever the state;
+    `unread_in` is how far the nearest hole of unread kind is, when one stands within NEAR_MAX_IN of a pipe without its own hole: it may be that
+    pipe's, so "there is no hole" is never said over it. While the set has such holes no kind is called "not_drawn"."""
     drawn = set(drawn) if drawn is not None else {str(h.get("system")) for h in holes}
     own = [h for h in holes if serves_pipes(h, other_sizes)]
     odd = [h for h in holes if not serves_pipes(h, other_sizes)]
@@ -206,8 +213,9 @@ def match(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, draw
     # then what is left: a hole drawn off to the side serves one pipe too, and never one that already has its hole
     used = set(mine.values())
     side = _give([[] if i in mine else [j for _d, j in n if j not in used] for i, n in enumerate(near)], order)
-    unread = [h for h in holes if not h.get("system") or h.get("system") == "unknown"]
-    unread_grid = _Grid([(_xy(h)[0] / ppi, _xy(h)[1] / ppi, n) for n, h in enumerate(unread)], MATCH_IN)
+    unread = [h for h in holes if kind_unread(h.get("system"))]
+    unread_grid = _Grid([(_xy(h)[0] / ppi, _xy(h)[1] / ppi, n) for n, h in enumerate(unread)], NEAR_MAX_IN)
+    some_unread = any(kind_unread(k) for k in drawn)
     spare: Set[int] = set()
     out: Dict[Any, List[dict]] = {k: [] for k in groups}
     for i, (k, s) in enumerate(slots):
@@ -219,7 +227,10 @@ def match(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, draw
         if i in mine:
             row.update(state="matched", hole=mine[i], nearest_in=round(next(q for q, j in near[i] if j == mine[i]), 1))
         else:
-            u = min((n for c in s["circles"] for _q, n in unread_grid.within(_xy(c)[0] / ppi, _xy(c)[1] / ppi, MATCH_IN) if n not in spare), default=None)
+            by = sorted(q for c in s["circles"] for q in unread_grid.within(_xy(c)[0] / ppi, _xy(c)[1] / ppi, NEAR_MAX_IN))
+            if by:
+                row["unread_in"] = round(by[0][0], 1)
+            u = next((n for q, n in by if q <= MATCH_IN and n not in spare), None)
             if u is not None:
                 spare.add(u)
                 row["state"] = "unread"
@@ -229,7 +240,8 @@ def match(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, draw
                 row["state"] = "taken"
             else:
                 want = _wants(s, drawn)
-                row["state"] = "not_told" if not want else "other_size" if beside else "none" if d is not None or want & drawn else "not_drawn"
+                row["state"] = ("not_told" if not want else "other_size" if beside else "unread_away" if by
+                                else "none" if d is not None or want & drawn or some_unread else "not_drawn")
         out[k].append(row)
     return out
 

@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 logger = logging.getLogger(__name__)
 
 #: the modules that add to the list (backend/lib/<name>.py); one that does not exist is skipped
-MODULES = ("plan_clash_open", "plan_clash_holes", "plan_clash_symbols")
+MODULES = ("plan_clash_open", "plan_clash_holes", "plan_clash_symbols", "plan_clash_boxes")
 
 FLAG, SITE, DIFFERENCE = "flag", "within_tolerance", "plan_difference"
 
@@ -34,6 +34,8 @@ EXIT, STRUCTURE, FIXTURE, OTHER = 0, 1, 2, 3
 #: kind -> (what the reader is told was not compared). In the order they are said
 KINDS: Dict[str, str] = {
     "pipes_in_open_floor": "pipes that stand in a corridor, a doorway or an open room instead of a wall",
+    "pipes_in_openings": "pipes against duct openings, stair openings and elevator openings",
+    "ceiling_pipes_beams": "pipes hung under a ceiling against the beams of the floor above",
     "unread_pipe_symbols": "drains, vents and other pipe symbols that carry no round tag",
     "big_openings": "big floor openings against the openings on the structural plan",
     "openings_without_shaft": "structural floor openings against the shafts, stairs and elevators on the floor plans",
