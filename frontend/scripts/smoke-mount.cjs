@@ -526,7 +526,7 @@ const V3_WINDOWS = (level) => v3Count(level, (x) => x.kind === 'wall' && x.statu
 // An INVENTED floor plan (grey neighbours, one apartment in blue), portrait like a real apartment crop: a phone has to show it big.
 const WALL_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'pq_wall_plan.png')).toString('base64');
 const SPOT_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNkYGD4z8DAwMgAAAMABAEBkB4FAAAAAElFTkSuQmCC';
-const PLAN_TOOLS_MUST_SHOW = ['3 quick questions would finish the D36 counts for the whole building', 'Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what to order.', '3D building',
+const PLAN_TOOLS_MUST_SHOW = ['3 quick questions would finish the D36 counts for the whole building', 'Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what the drawings show.', 'Beta. Check these numbers against the drawings before you order or build.', '3D building',
   'See the building floor by floor.', 'Problems to check', 'Places where pipes run through a steel brace or wall.',
   'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',

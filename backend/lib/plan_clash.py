@@ -126,6 +126,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_registration as reg
+from lib import plan_words as _W
 from lib.plan_sheet import PT_PER_INCH
 
 #: the stored rows' shape; bump when a row's meaning changes
@@ -1622,11 +1623,15 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
     sets = [k for k in SET_ORDER if any(i[0] == k for i in items)]
     ws.append(["Problems to check"])
     ws["A1"].font = Font(bold=True, size=16)
+    if _W.BETA_LINE:
+        ws.append([_W.BETA_LINE])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=12, color="5C3900")
+    first = ws.max_row + 1
     ws.append(["Project", project_name or "-"])
     ws.append(["Drawings", " and ".join(SET_NAME[k] for k in sets) or "-"])
     ws.append(["Date", generated or "-"])
     ws.append(["Note", "Pipes that run through walls that hold the building up. An engineer decides; this list only points."])
-    for r in range(2, 6):
+    for r in range(first, ws.max_row + 1):
         ws.cell(row=r, column=1).font = Font(bold=True)
     ws.append([])
     if payload.get("status") != "ready":

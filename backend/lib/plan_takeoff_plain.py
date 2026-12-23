@@ -20,6 +20,8 @@ import re
 from collections import OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
+from lib import plan_words as _W
+
 SET_NAME = {"filed": "City-filed drawings", "latest": "Latest drawings"}
 SET_ORDER = ("latest", "filed")
 
@@ -45,9 +47,9 @@ def shown_unit(u: str) -> str:
     return SHOWN_UNIT.get(u, u)
 
 
-INTRO = ("How many of each thing the drawings show, for the whole building. A row says Yes only when every floor "
-         "of it could be counted; otherwise it says Not counted and names the floors left out. "
-         "A red or yellow box means something needs your attention.")
+INTRO = ("How many of each thing the drawings show, for the whole building. A line says it was read from the drawings, "
+         "or checked by a person, only when every floor of it could be counted; otherwise it says Not finished and names "
+         "what is left out. A red or yellow box means something needs your attention.")
 CAVEAT_TITLE = "Check this line"
 
 _WALL_BASIS = {
@@ -94,13 +96,28 @@ class Item(NamedTuple):
     not_counted: Tuple[str, ...] = ()   # floors the drawings refused for this item: "not counted", never a blank
     minimum_why: str = ""   # why it is "at least", per row; "" falls back to AT_LEAST_WHY (tags could not be read)
 
+    checked_by: Tuple[str, ...] = ()        # the people who confirmed EVERY line of this row from the drawing
+    part_checked_by: Tuple[str, ...] = ()   # ... only some of it
+
+    @property
+    def how(self) -> str:
+        """Read from the drawings, or checked by a person: the words for a finished row."""
+        return _W.read_words(self.checked_by, self.part_checked_by)
+
     @property
     def checked_text(self) -> str:
         if self.minimum:
-            return self.minimum_why or AT_LEAST_WHY
+            return _W.not_finished(self.minimum_why or AT_LEAST_WHY)
         if self.checked:
-            return f"Yes - {self.caveat}" if self.caveat else "Yes"
-        return self.why if self.why.startswith(("Not checked", "Not given", NOT_COUNTED)) else f"No - {self.why}"
+            return f"{self.how} - {self.caveat}" if self.caveat else self.how
+        return _W.not_finished(self.why)
+
+
+def _person_names(said: str) -> List[str]:
+    """The names in a person's sentence: "counted by Ann Lee, Project Manager, 17 Dec 2026 and ...: confirmed ..." or
+    "... door confirmed by Ann Lee, Project Manager, 17 Dec 2026"."""
+    m = re.search(r"(?:counted by|door confirmed by) ([^:;(]+)", said)
+    return [w.split(",")[0].strip() for w in m.group(1).split(" and ") if w.split(",")[0].strip()] if m else []
 
 
 class NotChecked(NamedTuple):
@@ -568,6 +585,9 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             _PERSON_SAYS.findall(str(getattr(ln, "check", "") or "")) + _COVERED_SAYS.findall(str(getattr(ln, "check", "") or "")))))
         if said:
             cav = "; ".join(x for x in [cav] + said if x)
+        who = tuple(dict.fromkeys(n for m in said for n in _person_names(m)))
+        every = bool(who) and all(_PERSON_SAYS.search(str(getattr(ln, "check", "") or "")) for ln in lns)
+        by = {"checked_by": who} if every else {"part_checked_by": who} if who else {}
         if trade == "Plumbing":      # the basis and the cross-check, in the line's own words (lib.plan_plumbing_fixtures)
             cav = "; ".join(dict.fromkeys(seg for ln in lns if ln.check for seg in str(ln.check).split("; ") if seg)) or cav
         if rl:
@@ -590,11 +610,11 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 continue
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r(tot), _unit(unit), not mn, "",
                              tuple((f, _r(v)) for f, v in floors.items()), minimum=mn, caveat=cav,
-                             minimum_why=_at_least_why(lns) if mn else ""))
+                             minimum_why=_at_least_why(lns) if mn else "", **by))
         else:
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r((building or 0.0) + other),
                              _unit(unit), not mn, "", (), minimum=mn, caveat=cav,
-                             minimum_why=_at_least_why(lns) if mn else ""))
+                             minimum_why=_at_least_why(lns) if mn else "", **by))
     tr = takeoff.trades
     if tr is not None:
         wall: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -719,7 +739,8 @@ h1 { font-size: 18pt; margin: 0 0 1mm 0; }
 h2 { font-size: 12.5pt; margin: 2.5mm 0 1mm 0; background: #e8eef5; padding: 1.2mm 2.5mm; break-after: avoid; }
 h3 { font-size: 11.5pt; margin: 2.2mm 0 0.3mm 0; break-after: avoid; }
 table { width: 100%; border-collapse: collapse; }
-td.i { white-space: nowrap; }
+td.i { overflow-wrap: break-word; }
+.beta { font-size: 11pt; font-weight: bold; color: #5c3900; background: #fdf3dc; border: 1pt solid #c98a00; margin: 0 0 1.5mm 0; padding: 1mm 2.5mm; }
 td.g, th.g { border-left: 1.2pt solid #888; }
 th { text-align: left; font-size: 10pt; border-bottom: 1.2pt solid #333; padding: 0.8mm 1.6mm; }
 td { padding: 0.5mm 1.6mm; border-bottom: 0.4pt solid #ccc; vertical-align: top; }
@@ -906,6 +927,8 @@ def summary(p: Plain, heights: Optional[Dict[str, int]] = None) -> dict:
     areas = [dict(zip(("set", "rooms", "sf", "unread", "disagree"), (k, t["rooms"], t["sf"], t["unread"], t["disagree"])))
              for k in sets for t in [area_totals(p, k)]]
     return {"checked": sum(1 for r in p.rows if r.checked), "not_checked": sum(n.count for n in p.not_checked),
+            # of `checked`, the rows a person confirmed from the drawing (every line of the row)
+            "checked_by_person": sum(1 for r in p.rows if r.checked and r.checked_by),
             # one entry per Not-checked entry, in the page's own plain words (the counts add up to `not_checked`)
             "left_out": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.not_checked],
             "by_trade": [{"trade": t["trade"], "text": t["text"], "counted": t["counted"], "of": t["of"], "unit": t["unit"]}
@@ -958,8 +981,9 @@ def _sets(p: Plain, only: Optional[str]) -> List[str]:
     return [k for k in SET_ORDER if (any(r.set_key == k for r in p.rows) or any(a.set_key == k for a in p.areas)) and only in (None, k)]
 
 
-FOOTNOTE = ("Counts are for the whole building where a row says Yes. A row marked Not counted has no building number because "
-            "part of it was not counted (the By floor page shows which floors). Wall lengths do not include the "
+FOOTNOTE = ("Counts are for the whole building where a line was read from the drawings or checked by a person. A line marked "
+            "Not finished has no full building number because part of it was not counted (the By floor page shows which "
+            "floors). Wall lengths do not include the "
             "header over a door that could not be matched on the drawing.")
 BY_FLOOR_INTRO = ("The same numbers, split by floor. The last column is the whole building. \"not counted\" means the "
                   "drawings did not let us count that floor; an empty box means there are none on that floor.")
@@ -988,7 +1012,8 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
     sets = _sets(p, only)
     floors = p.floors_used()
     out = [f"<!doctype html><html><head><meta charset='utf-8'><style>{_CSS}</style></head><body>",
-           "<h1>What to order</h1>",
+           f"<h1>{e(_W.LABELS['takeoffTitle'])}</h1>",
+           (f"<p class='beta'>{e(_W.BETA_LINE)}</p>" if _W.BETA_LINE else ""),
            f"<p class='meta'><b>Project:</b> {e(project_name or '-')} &nbsp;&nbsp; <b>Date:</b> {e(generated or '-')}<br>"
            f"<b>Drawings:</b> {e(' and '.join(SET_NAME[k] for k in sets) or '-')}</p>"
            f"<p class='intro'>{e(INTRO)}</p>"]
@@ -1001,15 +1026,18 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
             trs = [r for r in p.rows if r.set_key == k and r.trade == tname]
 
             def chk(r):
-                return (f"<span class='warn'>Yes, see note below</span>" if r.caveat else "<span class='yes'>Yes</span>") if r.checked else f"<span class='no'>{e(r.checked_text)}</span>"
+                if not r.checked:
+                    return f"<span class='no'>{e(r.checked_text)}</span>"
+                return f"<span class='warn'>{e(r.how)}, see note below</span>" if r.caveat else f"<span class='yes'>{e(r.how)}</span>"
             if not trs:
                 out.append(f"<h3>{e(trade_heading(tname))}</h3>")
             elif len(trs) > 5 and not any(r.caveat or r.why.startswith(NOT_COUNTED) for r in trs):   # long lists go two side by side to keep the page short
                 half = (len(trs) + 1) // 2
-                out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:31%'><col style='width:12%'><col style='width:7%'>"
-                           "<col style='width:31%'><col style='width:12%'><col style='width:7%'></colgroup>"
-                           "<tr><th width='31%'>Item</th><th width='12%' class='n'>How many</th><th width='7%'>Count sure?</th>"
-                           "<th width='31%' class='g'>Item</th><th width='12%' class='n'>How many</th><th width='7%'>Count sure?</th></tr>")
+                how = e(_W.LABELS["howWeKnow"])
+                out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:24%'><col style='width:10%'><col style='width:16%'>"
+                           "<col style='width:24%'><col style='width:10%'><col style='width:16%'></colgroup>"
+                           f"<tr><th width='24%'>Item</th><th width='10%' class='n'>How many</th><th width='16%'>{how}</th>"
+                           f"<th width='24%' class='g'>Item</th><th width='10%' class='n'>How many</th><th width='16%'>{how}</th></tr>")
                 for i in range(half):
                     cells = ""
                     for j, r in enumerate((trs[i], trs[i + half] if i + half < len(trs) else None)):
@@ -1018,8 +1046,8 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                                   if r else f"<td class='{g.strip()}'></td><td></td><td></td>")
                     out.append(f"<tr>{cells}</tr>")
             else:
-                out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:52%'><col style='width:11%'><col style='width:7%'>"
-                           "<col style='width:30%'></colgroup><tr><th width='52%'>Item</th><th width='11%' class='n'>How many</th><th width='7%'>Unit</th><th width='30%'>Count sure?</th></tr>")
+                out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:44%'><col style='width:11%'><col style='width:7%'>"
+                           f"<col style='width:38%'></colgroup><tr><th width='44%'>Item</th><th width='11%' class='n'>How many</th><th width='7%'>Unit</th><th width='38%'>{e(_W.LABELS['howWeKnow'])}</th></tr>")
                 for r in trs:
                     out.append(f"<tr><td class='i'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)}</td><td>{e(shown_unit(r.unit))}</td><td>{chk(r)}</td></tr>")
                     if r.caveat and r.checked:

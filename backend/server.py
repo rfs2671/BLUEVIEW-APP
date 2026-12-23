@@ -89590,7 +89590,7 @@ async def get_project_takeoff_summary(project_id: str, current_user=Depends(get_
     """What the takeoff downloads HOLD, as two numbers, so the screen never says "Ready" over a list
     where nothing was checked. READ ONLY and derived from the same build as takeoff.xlsx / takeoff.pdf
     (_takeoff_for with queue=False: no review-queue write). `checked`: items whose number is shown as
-    checked (the PDF's "Yes" rows). `not_checked`: the PDF's "Not checked (N)" count, the lines left
+    finished (read from the drawings, or checked by a person: `checked_by_person`). `not_checked`: the PDF's "Not checked (N)" count, the lines left
     out of the totals. `left_out`: [{trade, what, count}], one per Not-checked entry, in plain words.
     The cache key carries _code_sha(), so a deploy rebuilds it. Same gate as the downloads: admin or PM/SM."""
     return await _takeoff_summary_for(project_id)

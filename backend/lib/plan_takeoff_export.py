@@ -38,6 +38,7 @@ import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from lib import plan_areas as _areas
+from lib import plan_words as _W
 from lib import plan_schedule_marks as _psm
 from lib import plan_search as S
 from lib import plan_sources as _PSRC
@@ -1013,13 +1014,13 @@ def details(name: str) -> str:
     return (DETAILS + name)[:31]
 
 
-PLAIN_SHEET = "What to order"
+PLAIN_SHEET = "Takeoff"
 FLOOR_SHEET = "By floor"
 NOT_CHECKED_SHEET = "Not checked"
 
 
 def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only: Optional[str]) -> None:
-    """The three plain sheets, in this order: What to order, By floor, Not checked."""
+    """The three plain sheets, in this order: Takeoff, By floor, Not checked."""
     from openpyxl.styles import Alignment, Font, PatternFill
     from lib import plan_takeoff_plain as _pl
     p = _pl.plain(takeoff, takeoff.height)
@@ -1040,12 +1041,16 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
 
     ws = wb.active
     ws.title = PLAIN_SHEET
-    ws.append(["What to order"])
+    ws.append([_W.LABELS["takeoffTitle"]])
     ws["A1"].font = Font(bold=True, size=16)
+    if _W.BETA_LINE:
+        ws.append([_W.BETA_LINE])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=12, color="5C3900")
+    first = ws.max_row + 1
     ws.append(["Project", project_name or "-"])
     ws.append(["Drawings", " and ".join(_pl.SET_NAME[k] for k in sets) or "-"])
     ws.append(["Date", generated or "-"])
-    for r in range(2, 6):
+    for r in range(first, ws.max_row + 1):
         ws.cell(row=r, column=1).font = Font(bold=True)
     ws.append([_pl.INTRO])
     ws.cell(row=ws.max_row, column=1).font = Font(size=11)
@@ -1066,9 +1071,9 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
             ws.cell(row=ws.max_row, column=1).font = Font(bold=True, italic=True)
             trs = [r for r in p.rows if r.set_key == k and r.trade == tname]
             if trs:
-                head(ws, ["Item", "How many", "Unit", "Count sure?"])
+                head(ws, ["Item", "How many", "Unit", _W.LABELS["howWeKnow"]])
             for r in trs:
-                ws.append([r.what, r.qty, _pl.shown_unit(r.unit), "Yes, see the yellow line below" if (r.caveat and r.checked) else r.checked_text])
+                ws.append([r.what, r.qty, _pl.shown_unit(r.unit), f"{r.how}, see the yellow line below" if (r.caveat and r.checked) else r.checked_text])
                 if not r.checked:
                     ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")
                     ws.cell(row=ws.max_row, column=4).alignment = Alignment(wrap_text=True, vertical="top")

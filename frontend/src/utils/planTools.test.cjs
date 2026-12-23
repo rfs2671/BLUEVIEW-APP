@@ -133,7 +133,7 @@ const done = { running: false, last_written_at: '2026-12-15T10:00:00Z', rows: 5,
 const q1 = M.quantitiesCard({ load: 'ok', reading: rd(none), now: NOW });
 ok(q1.badge === 'Waiting for the drawings to be read' && q1.canOpen === false && q1.tone === 'idle', 'quantities: nothing read yet -> calm "waiting" line, not an error');
 const q2 = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'ok', data: { checked: 3, not_checked: 0 } } });
-ok(q2.badge === 'Ready: 3 items checked' && q2.note === 'Updated Dec 15' && q2.canOpen, 'quantities: ready, with the date');
+ok(q2.badge === 'Ready: 3 items read from the drawings' && q2.note === 'Updated Dec 15' && q2.canOpen, 'quantities: ready, with the date');
 ok(/Being made now/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: true, progress: { sheets_done: 1, sheets_total: 9 } }), now: NOW }).badge), 'quantities: reading now');
 ok(/did not finish/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: false, last_result: { result: 'failed' } }), now: NOW }).badge), 'quantities: a failed reading says so');
 ok(M.quantitiesCard({ load: 'loading' }).tone === 'wait' && M.quantitiesCard({ load: 'offline' }).badge === 'You are offline'
@@ -411,7 +411,7 @@ ok(/^Nothing could be counted from these drawings yet\./.test(qNone.badge || '')
 const qSome = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 12, not_checked: 40 }) });
 ok(/^Only some items could be counted: 12 counted, 40 left out/.test(qSome.badge) && !/Ready/.test(qSome.badge) && qSome.canOpen === true, 'truth 1: some checked -> the counts, as numbers');
 const qAll = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 1, not_checked: 0 }) });
-ok(qAll.badge === 'Ready: 1 item checked' && qAll.tone === 'ready', 'truth 1: everything checked -> plain ready, singular');
+ok(qAll.badge === 'Ready: 1 item read from the drawings' && qAll.tone === 'ready', 'truth 1: everything checked -> plain ready, singular');
 const qLoad = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'loading', data: null } });
 ok(qLoad.tone === 'wait' && !/Ready/.test(qLoad.badge), 'truth 1: counts still loading -> never "Ready"');
 const qUnk = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'unavailable', data: null } });

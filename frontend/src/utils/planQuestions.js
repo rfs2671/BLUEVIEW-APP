@@ -218,7 +218,7 @@ export function doneWords(data) {
   return {
     title: 'All done. Thank you.',
     body: 'Your answers are saved with your name and the date. The counts they finish now say '
-      + '"confirmed by a person from the drawing".',
+      + '"Checked by" with your name.',
     extra: notAsked ? `${notAsked} count${notAsked === 1 ? '' : 's'} could not be turned into a question here, `
       + 'so the app leaves it unconfirmed.' : '',
   };

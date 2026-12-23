@@ -20,6 +20,7 @@ import {
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
+import BetaLine from '../../../src/components/BetaLine';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
 import { useToast } from '../../../src/components/Toast';
@@ -395,6 +396,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
   const sens = clash.summary && clash.summary.sensitivity ? marginLine(clash.summary.sensitivity) : '';
   return (
     <View style={styles.panelBody}>
+      <BetaLine />
       {mine.length === 0 ? (
         <Text style={[styles.body2, { color: colors.text.primary }]}>
           {`Nothing found for the ${trackLabel(set).toLowerCase()}.`}
@@ -447,6 +449,7 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
   // "not shown" line; this panel only gives it the file, the size and what the server left out.
   return (
     <View style={styles.panelBody}>
+      <BetaLine />
       <ModelViewer
         url={track.url}
         fileName={`levelog_${track.track}_3d.glb`}
@@ -673,6 +676,7 @@ export default function ProjectPlanToolsScreen() {
                 {readyLine ? <StatusPill tone={readTone}>{readyLine}</StatusPill> : null}
               </View>
             </GlassCard>
+            <BetaLine style={styles.cardGap} />
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
                 <CloudOff size={22} color={colors.text.primary} />
@@ -716,7 +720,7 @@ export default function ProjectPlanToolsScreen() {
               <ResultTile
                 icon={(c) => <FileSpreadsheet size={26} color={c} />}
                 title="Quantities"
-                meaning="Download the Excel list of what to order."
+                meaning="Download the Excel list of what the drawings show."
                 card={cardQ}
                 note={dateNote(cardQ)}
                 busy={takeoff.busy}

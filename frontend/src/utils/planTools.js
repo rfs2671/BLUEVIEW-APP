@@ -863,6 +863,13 @@ function itemWords(n) {
   return `${n} ${n === 1 ? 'item' : 'items'}`;
 }
 
+/** What the finished numbers are: read by the app, checked by a person, never one word for both. */
+function foundWords(checked, person) {
+  if (!person) return `${itemWords(checked)} read from the drawings`;
+  if (person >= checked) return `${itemWords(checked)} checked by a person`;
+  return `${itemWords(checked - person)} read from the drawings, ${person} checked by a person`;
+}
+
 export function quantitiesCard({ load, reading, now, takeoff }) {
   if (load !== 'ok') {
     const b = loadBadge(load);
@@ -879,15 +886,17 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
   const when = shortDate(r.updatedAt, now);
   const note = when ? `Updated ${when}` : '';
   const t = takeoff || { load: 'unavailable', data: null };
-  if (t.load === 'loading') return { tone: 'wait', badge: 'Counting what was checked...', note, canOpen: true };
+  if (t.load === 'loading') return { tone: 'wait', badge: 'Counting what was read...', note, canOpen: true };
   const d = t.load === 'ok' && t.data && typeof t.data === 'object' ? t.data : null;
   const checked = d ? Math.max(0, Math.floor(Number(d.checked) || 0)) : null;
   const left = d ? Math.max(0, Math.floor(Number(d.not_checked) || 0)) : null;
   if (checked === null) {
     // The counts could not be had: say only what is known. Nothing here is promised as checked.
-    return { tone: 'idle', badge: 'The list can be downloaded. It shows each item and whether it was checked.', note, canOpen: true };
+    return { tone: 'idle', badge: 'The list can be downloaded. It says how each number was found, or that it is not finished.', note, canOpen: true };
   }
   const leftOut = leftOutList(d, left);
+  const person = Math.min(checked, Math.max(0, Math.floor(Number(d.checked_by_person) || 0)));
+  const byPerson = person ? ` ${person} of them ${person === 1 ? 'was' : 'were'} checked by a person.` : '';
   // One plain line per trade, each comparing like with like (types of types, rooms of rooms): from the server.
   const lines = tradeLines(d);
   if (lines.length) {
@@ -897,7 +906,7 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
                badge: 'Nothing could be counted from these drawings yet. Open "What was left out" below to see what and why.' };
     }
     if (left === 0 && checked > 0 && lines.every((l) => !/ left out| not counted|could not be matched|nothing could be counted/i.test(l))) {
-      return { tone: 'ready', badge: `Ready: ${itemWords(checked)} checked`, note, canOpen: true, leftOut, lines };
+      return { tone: 'ready', badge: `Ready: ${foundWords(checked, person)}`, note, canOpen: true, leftOut, lines };
     }
     return { tone: 'warn', canOpen: true, note, leftOut, lines,
              badge: `Part of this could be counted. The lines below say how much, trade by trade.${left > 0 ? ' Open "What was left out" to see what is missing and why.' : ''}` };
@@ -907,13 +916,13 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
              badge: left === 0 ? 'Nothing could be counted from the drawings yet.'
                : 'Nothing could be counted from these drawings yet. Open "What was left out" below to see what and why.' };
   }
-  if (left === 0) return { tone: 'ready', badge: `Ready: ${itemWords(checked)} checked`, note, canOpen: true, leftOut };
+  if (left === 0) return { tone: 'ready', badge: `Ready: ${foundWords(checked, person)}`, note, canOpen: true, leftOut };
   const total = checked + left;
   // "Ready" is only for a list that is whole. Most of it left out is said first, in plain words.
   const badge = checked * 2 < total
     ? `Only some items could be counted: ${checked} counted, ${left} left out (rooms, tags and sheets, one by one). Open "What was left out" below to see what is missing and why.`
     : `${itemWords(checked)} counted. ${left} more (rooms, tags and sheets, one by one) were left out. Open "What was left out" below to see which and why.`;
-  return { tone: 'warn', badge, note, canOpen: true, leftOut };
+  return { tone: 'warn', badge: `${badge}${byPerson}`, note, canOpen: true, leftOut };
 }
 
 /**
