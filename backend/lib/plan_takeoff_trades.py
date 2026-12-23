@@ -48,6 +48,7 @@ Pure: no database, no network, no PDF.
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
@@ -243,6 +244,16 @@ def _join(xs: Iterable[str]) -> str:
 # ══════════════════════════════════════════════════════════════════════════
 # WALLS
 # ══════════════════════════════════════════════════════════════════════════
+
+def _doorways_left(gap_ft: Sequence[float], door_ft: float) -> Optional[int]:
+    """How many of a row's unmatched gaps are the doorways still in its net: the gaps whose feet sum to `door_ft` (the
+    row's opening feet less its windows and its matched doorways). None when no set of them does, or sets of
+    different sizes do (a window cut from the wall is a gap too, and is not told apart by the row)."""
+    gs = [g for g in gap_ft if g >= DOORWAY_MIN_FT][:12]
+    sizes = {k for k in range(len(gs) + 1) for c in itertools.combinations(gs, k)
+             if abs(sum(c) - door_ft) <= RECONCILE_FT}
+    return sizes.pop() if len(sizes) == 1 else None
+
 
 def _gaps(payload: dict) -> List[Tuple[float, float, float, float]]:
     """The gaps between the pieces of one wall row along its axis, as
@@ -505,6 +516,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         unmatched_gaps: Dict[str, List[float]] = defaultdict(list)
         for gi, (r, g, ax, w) in enumerate(gap_list):
             rid = str(r.get("_id") or id(r))
+            if gi < n_row_gaps:
+                unmatched_gaps.setdefault(rid, [])
             if len(used_gap.get(gi, [])) == 1 and len(used_op[used_gap[gi][0]]) == 1:
                 if gi >= n_row_gaps:
                     cross_w[rid] += w
@@ -747,6 +760,14 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             a["col_faces"] = a.get("col_faces", 0.0) + on_cols
             a["matched"] += matched
             a["unm_gap"] += sum(unmatched_gaps.get(rid, []))
+            # THE NET SAYS THE DOORWAYS IT STILL HOLDS (ruled 2026-12-23): a doorway's width is drawn, its height is not
+            door_ft = max(0.0, open_lf - min(_f(p.get("window_lf")) or 0.0, open_lf) - min(matched_w.get(rid, 0.0), open_lf))
+            if door_ft > RECONCILE_FT:
+                gl = unmatched_gaps[rid] if rid in unmatched_gaps else [
+                    (g[1] - g[0]) / ppi / 12.0 for g in _gaps(p)]
+                nd = _doorways_left(gl, door_ft)
+                a["door_left_ft"] = a.get("door_left_ft", 0.0) + door_ft
+                a["door_left_n"] = None if nd is None or a.get("door_left_n", 0) is None else a.get("door_left_n", 0) + nd
             a["n"] += 1
             if p.get("confirmed_by"):
                 a.setdefault("people", defaultdict(float))[p["confirmed_by"]] += lf
@@ -861,9 +882,11 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            basis=gross_basis, qty=_r2(a["gross"]),
                            note="; ".join(note + gnote + [SF_REFUSED_NOTE]), **common))
         nn = list(note)
-        if a["unm_gap"]:
-            nn.append(f"{_r2(a['unm_gap'])} LF of bridged doorway has no door or window symbol at its "
-                      "position: not deducted")
+        if a.get("door_left_ft"):
+            nd, ft = a.get("door_left_n"), _r2(a["door_left_ft"])
+            nn.append((f"still includes {nd} doorway{'s' if nd != 1 else ''} ({ft:g} LF), not deducted" if nd
+                       else f"still includes {ft:g} LF of doorway, not deducted")
+                      + ": no door or window symbol is matched at them, and a doorway's height is not drawn")
         ins = _tag_counts([f"{t} {k}" for t, k, i, _o in a.get("touch", []) if i])
         outs = _tag_counts([f"{t} {k}" for t, k, i, _o in a.get("touch", []) if not i])
         if ins:
