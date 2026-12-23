@@ -915,6 +915,9 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         if h.get("class") == "width":
             item, shown = "Door tags by width", tag if tag.endswith("doors") else f"{tag} doors"
             said = f"counted from the width tags on the plan, not from a schedule mark: {h.get('detail')}"
+        elif h.get("class") == "tag_no_door":
+            item, shown = "Door tags with no door drawn", tag
+            said = str(h.get("detail"))
         elif h.get("class") == "untagged":
             item, shown = "Doors with no tag, by width", tag
             said = f"counted from the drawing: {h.get('detail')}"
@@ -926,12 +929,14 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         if h.get("counted") and levels:
             for lv in levels:
                 ctx.out.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level if len(levels) == 1 else _floor_word(lv),
-                                    n, "ea", label, sheet, sheet, said, f'{n} tags reading {tag} on {sheet}'))
+                                    n, "ea", label, sheet, sheet, said,
+                                    f'{n} drawn with no tag on {sheet}' if h.get("class") == "untagged"
+                                    else f'{n} tags reading {tag} on {sheet}'))
         elif h.get("counted"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not added up: which floor the sheet "
                                         f"is for is not read"))
-        elif h.get("class") == "untagged":
+        elif h.get("class") in ("untagged", "tag_no_door"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{h.get('detail')} (sheet {sheet})"))
         else:

@@ -59,6 +59,16 @@ class Plan:
         for p, q in zip(pts, pts[1:]):
             self.line(p, q)
 
+    def walls(self, at, deg, gap):
+        """A wall's two ends, `gap` points apart from `at` in the direction `deg`, running on away from the doorway."""
+        a = math.radians(deg)
+        u, v = (math.cos(a), math.sin(a)), (-math.sin(a), math.cos(a))
+        for start, away in ((0.0, -1), (gap, 1)):
+            end = [(at[0] + u[0] * start + v[0] * s, at[1] + u[1] * start + v[1] * s) for s in (-3.0, 3.0)]
+            far = [(p[0] + away * u[0] * 20, p[1] + away * u[1] * 20) for p in end]
+            for p, q in ((end[0], end[1]), (end[0], far[0]), (end[1], far[1])):
+                self.page.draw_line(p, q, color=(0, 0, 0), width=1.4)
+
     def text(self, at, words):
         self.page.insert_text((at[0] - 4 * len(words) / 2, at[1] + 3), words, fontsize=8)
 
@@ -69,6 +79,8 @@ class Plan:
         self.leaf(at, (tip.x, tip.y))
         if swing:
             self.swing(at, width * PPI, turn, 1)
+        if not self.oc:                                 # off a door layer a door is known by the wall it stands in
+            self.walls(at, turn + 90, width * PPI)
         label = f'{width}"' if text is None else text
         if label:
             mid = _turn((at[0] + length / 2, at[1] + 10), at, turn)
@@ -82,6 +94,8 @@ class Plan:
             h = _turn(hinge, at, turn)
             t = _turn(_turn((hinge[0] + length, hinge[1]), hinge, deg), at, turn)
             self.leaf((h.x, h.y), (t.x, t.y), 1.9 if deg == 45 else -1.9)
+        if not self.oc:
+            self.walls(at, turn, 2 * width * PPI)
         label = f'(2){width}"' if text is None else text
         if label:
             mid = _turn((at[0] + width * PPI, at[1] + 8), at, turn)

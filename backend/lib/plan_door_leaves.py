@@ -19,14 +19,20 @@ LEAF_IN = (10.0, 62.0)
 THICK_IN = (0.6, 2.8)
 #: the drawn leaf may be this much off the printed width (a frame's stop on each side)
 WIDTH_TOL_IN = 3.0
+#: the printed width and the wall opening drawn agree within this (inches)
+AGREE_IN = 1.5
+#: a leaf may be drawn this much short of its width: the frame's stops
+FRAME_IN = 2.0
 #: a swing must cover this much of the circle (degrees) to be a swing
 SWING_DEG = 40
 #: how far a width's text may stand from its leaf, in leaf lengths
 TEXT_REACH = 1.6
 #: how far a tag may stand from the opening it names (inches)
 TAG_REACH_IN = 60.0
+#: how far the word ELEVATOR may stand from the sliding panels it names (inches)
+ELEVATOR_REACH_IN = 96.0
 _DOOR_LAYER = re.compile(r"(?i)(?:^|[^A-Z])DOORS?(?![A-Z])")
-_NOT_LEAF_LAYER = re.compile(r"(?i)IDEN|TAG|TEXT|DEMO|DIM|HATCH|SCHED|NOTE")
+_NOT_LEAF_LAYER = re.compile(r"(?i)IDEN|TAG|TEXT|DEMO|DIM|HATCH|SCHED|NOTE|GLAZ|WINDOW")
 _WIDTH = re.compile(r"""^(?:\((\d)\))?\s*(\d{1,2})\s*(?:"|”|″)$""")
 
 Point = Tuple[float, float]
@@ -166,11 +172,13 @@ def swing_of(leaf: Dict[str, Any], ink: _Ink, ppi: float) -> Optional[Point]:
     return best[1] if best else None
 
 
-def _facing(a: Dict[str, Any], b: Dict[str, Any], ppi: float) -> bool:
+def _facing(a: Dict[str, Any], b: Dict[str, Any], ppi: float, angles: Sequence[float] = ()
+            ) -> Optional[Tuple[Point, Point]]:
     """Two leaves of one opening: hinged the sum of their lengths apart, each reaching toward the other's hinge,
-    both on one side of the opening."""
+    both on one side of the opening, the hinges on one wall: two single doors meeting at a corner mirror each other
+    too, across a line at 45 degrees. Returns the two hinges, else None."""
     if abs(a["len"] - b["len"]) > 2.0:
-        return False
+        return None
     for ha, ta in ((a["a"], a["b"]), (a["b"], a["a"])):
         for hb, tb in ((b["a"], b["b"]), (b["b"], b["a"])):
             span = math.dist(ha, hb)
@@ -183,9 +191,9 @@ def _facing(a: Dict[str, Any], b: Dict[str, Any], ppi: float) -> bool:
             side_a = -(ta[0] - ha[0]) * uy + (ta[1] - ha[1]) * ux
             side_b = -(tb[0] - hb[0]) * uy + (tb[1] - hb[1]) * ux
             if (along_a >= -1 and along_b >= -1 and abs(along_a - along_b) <= 0.25 * a["len"]
-                    and abs(side_a - side_b) <= 0.25 * a["len"]):
-                return True
-    return False
+                    and abs(side_a - side_b) <= 0.25 * a["len"] and _runs_as_a_wall(ha, hb, angles)):
+                return ha, hb
+    return None
 
 
 def _stacked(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
@@ -218,6 +226,153 @@ def _seg_dist(p: Point, a: Point, b: Point) -> float:
 def _opening_dist(o: Dict[str, Any], p: Point) -> float:
     return min([_seg_dist(p, lf["a"], lf["b"]) for lf in o["leaves"]] + [math.dist(p, o["centre"])])
 
+#: a wall ends in a CAP: a short line across the wall (a frame's end counts), this long in inches
+CAP_IN = (1.5, 18.0)
+#: a face of the wall runs on from the cap, away from the doorway, at least this far (inches)
+FACE_IN = 1.5
+
+
+class _Walls:
+    """Where walls END, on the drawing's own heavy lines: a cap across the wall with a face running on from it away
+    from the doorway, or a wall face running across the doorway line (a door hinged in a corner). A line lighter than
+    the door leaf is annotation, not wall."""
+
+    def __init__(self, drawings, ppi: float):
+        self.ppi = ppi
+        self.cells: Dict[Tuple[int, int], List[int]] = defaultdict(list)
+        self.segs: List[Tuple[Point, Point, float, float]] = []          # a, b, stroke weight, length
+        for d in drawings:
+            if not _dark(d.get("colour")) or _NOT_LEAF_LAYER.search(d.get("layer") or ""):
+                continue
+            w = d.get("width") or 0.0
+            for a, b in _segments([d]):
+                n = math.dist(a, b)
+                if n < 1.0 * ppi:
+                    continue
+                k = len(self.segs)
+                self.segs.append((a, b, w, n))
+                steps = int(n // 16) + 1
+                for c in {(int((a[0] + (b[0] - a[0]) * i / steps) // 32),
+                           int((a[1] + (b[1] - a[1]) * i / steps) // 32)) for i in range(steps + 1)}:
+                    self.cells[c].append(k)
+
+    def near(self, p: Point, r: float):
+        seen: set = set()
+        for i in range(int((p[0] - r) // 32), int((p[0] + r) // 32) + 1):
+            for j in range(int((p[1] - r) // 32), int((p[1] + r) // 32) + 1):
+                for k in self.cells.get((i, j), ()):
+                    if k not in seen:
+                        seen.add(k)
+                        yield self.segs[k]
+
+    def _face(self, end: Point, away: Point, weight: float) -> bool:
+        """A line of the wall leaves `end` in the direction `away`."""
+        ppi = self.ppi
+        for a, b, w, n in self.near(end, 2.0 * ppi):
+            if w < weight or n < FACE_IN * ppi or abs((b[0] - a[0]) * away[1] - (b[1] - a[1]) * away[0]) > 0.07 * n:
+                continue
+            if _seg_dist(end, a, b) <= 1.5 * ppi \
+                    and max((p[0] - end[0]) * away[0] + (p[1] - end[1]) * away[1] for p in (a, b)) >= FACE_IN * ppi:
+                return True
+        return False
+
+    def jambs(self, h: Point, u: Point, lo: float, hi: float, away: Point, weight: float):
+        """[(how far along `u` from `h`, is it a cap)] of the wall ends between `lo` and `hi` points."""
+        ppi, out = self.ppi, []
+        mid = (h[0] + u[0] * (lo + hi) / 2, h[1] + u[1] * (lo + hi) / 2)
+        for a, b, w, n in self.near(mid, (hi - lo) / 2 + 20 * ppi):
+            if w < weight:
+                continue
+            dx, dy = (b[0] - a[0]) / n, (b[1] - a[1]) / n
+            if abs(dx * u[0] + dy * u[1]) > 0.07:                        # not across the doorway line
+                continue
+            s = ((a[0] + b[0]) / 2 - h[0]) * u[0] + ((a[1] + b[1]) / 2 - h[1]) * u[1]
+            if not lo <= s <= hi:
+                continue
+            ta = -(a[0] - h[0]) * u[1] + (a[1] - h[1]) * u[0]
+            tb = -(b[0] - h[0]) * u[1] + (b[1] - h[1]) * u[0]
+            near_t = 0.0 if min(ta, tb) <= 0 <= max(ta, tb) else min(abs(ta), abs(tb))
+            if near_t > 6.0 * ppi:
+                continue
+            if CAP_IN[0] * ppi <= n <= CAP_IN[1] * ppi and (self._face(a, away, weight) or self._face(b, away, weight)):
+                out.append((s, True))
+            elif n >= 18.0 * ppi and near_t == 0.0:                      # a wall face across: the door is in a corner
+                out.append((s, False))
+        return out
+
+    def directions(self, h: Point, weight: float) -> List[Point]:
+        """The ways a doorway could run from a hinge at `h`: across any wall line near it."""
+        out: List[Point] = []
+        for a, b, w, n in self.near(h, 8.0 * self.ppi):
+            if w < weight or _seg_dist(h, a, b) > 8.0 * self.ppi:
+                continue
+            dx, dy = (b[0] - a[0]) / n, (b[1] - a[1]) / n
+            for u in ((-dy, dx), (dy, -dx)):
+                if not any(u[0] * o[0] + u[1] * o[1] > 0.995 for o in out):
+                    out.append(u)
+        return out
+
+
+def _gap_from(walls: _Walls, h: Point, u: Point, lo: float, hi: float, weight: float) -> List[float]:
+    """Every clear width (points) from a wall end at the hinge to a wall end along `u`, within [lo, hi]. A frame
+    draws two lines at each end, so one doorway has several."""
+    ppi = walls.ppi
+    near = walls.jambs(h, u, -7.0 * ppi, 4.0 * ppi, (-u[0], -u[1]), weight)
+    if not near:
+        return []
+    far = walls.jambs(h, u, lo - 4.0 * ppi, hi + 4.0 * ppi, u, weight)
+    return [s1 - s0 for s0, cap0 in near for s1, cap1 in far if (cap0 or cap1) and lo <= s1 - s0 <= hi]
+
+
+def gaps_of(o: Dict[str, Any], walls: _Walls, weight: float) -> List[float]:
+    """The widths, inches per leaf, of the wall gap one opening's leaves stand in; [] when no wall gap is found."""
+    ppi, leaves = walls.ppi, o["leaves"]
+    length = sum(lf["len"] for lf in leaves) / len(leaves)
+    found: List[float] = []
+    if len(leaves) == 2 and not o["sliding"]:
+        ha, hb = o["hinges"]
+        d = math.dist(ha, hb)
+        if d:
+            u = ((hb[0] - ha[0]) / d, (hb[1] - ha[1]) / d)
+            found = [g / 2 for g in _gap_from(walls, ha, u, d - 5.0 * ppi, d + 7.0 * ppi, weight)]
+    else:
+        lf = leaves[0]
+        for h, tip in ((lf["a"], lf["b"]), (lf["b"], lf["a"])):
+            if lf.get("hinge") and h != lf["hinge"]:
+                continue
+            for u in walls.directions(h, weight):
+                cos = (u[0] * (tip[0] - h[0]) + u[1] * (tip[1] - h[1])) / lf["len"]
+                if not o["sliding"] and not -0.2 <= cos <= 0.966:           # a leaf 15 to about 100 degrees open
+                    continue
+                hi = 2.2 * length if o["sliding"] else length + 7.0 * ppi
+                found += _gap_from(walls, h, u, 0.85 * length, hi, weight)
+    return sorted({round(g / ppi, 1) for g in found})
+
+
+def _wall_angles(walls: _Walls, weight: float) -> List[float]:
+    """The directions (degrees, mod 90) the walls of the sheet run in: those holding 5% of the heavy line length."""
+    hist: Dict[int, float] = defaultdict(float)
+    for a, b, w, n in walls.segs:
+        if w >= weight and n >= 12.0 * walls.ppi:
+            hist[int(round(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])))) % 90] += n
+    total = sum(hist.values())
+    return [k for k, v in hist.items() if v >= 0.05 * total] if total else []
+
+
+def _runs_as_a_wall(ha: Point, hb: Point, angles: Sequence[float]) -> bool:
+    if not angles:
+        return True
+    deg = math.degrees(math.atan2(hb[1] - ha[1], hb[0] - ha[0])) % 90
+    return any(min(abs(deg - k), 90 - abs(deg - k)) <= 8 for k in angles)
+
+
+def _weight_of(leaf: Dict[str, Any], walls: _Walls) -> float:
+    """The stroke weight the leaf itself is drawn in."""
+    mid = ((leaf["a"][0] + leaf["b"][0]) / 2, (leaf["a"][1] + leaf["b"][1]) / 2)
+    ws = [w for a, b, w, n in walls.near(mid, 4.0)
+          if abs(n - leaf["len"]) <= 1.0 and _seg_dist(mid, a, b) <= THICK_IN[1] * walls.ppi]
+    return max(ws) if ws else 0.0
+
 
 def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
     """Every drawn door opening: {"leaves", "n" (1 or 2), "centre", "box", "drawn_in" (one leaf's length, inches),
@@ -231,17 +386,25 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
     ink = _Ink(page.drawings)
     for lf in leaves:
         lf["hinge"] = swing_of(lf, ink, ppi)
+    walls = _Walls(page.drawings, ppi)
+    weights = sorted(_weight_of(lf, walls) for lf in leaves)
+    weight = 0.95 * weights[len(weights) // 2]
+    angles = _wall_angles(walls, weight)
     pairs: List[Tuple[float, int, int]] = []
     for i, a in enumerate(leaves):
         for j in range(i + 1, len(leaves)):
-            if math.dist(a["a"], leaves[j]["a"]) <= 3 * a["len"] and _facing(a, leaves[j], ppi):
-                pairs.append((math.dist(a["a"], leaves[j]["a"]), i, j))
+            if math.dist(a["a"], leaves[j]["a"]) <= 3 * a["len"]:
+                hinges = _facing(a, leaves[j], ppi, angles)
+                if hinges:
+                    pairs.append((math.dist(a["a"], leaves[j]["a"]), i, j, hinges))
     used: set = set()
     groups: List[List[Dict[str, Any]]] = []
     slid: set = set()
-    for _d, i, j in sorted(pairs):
+    hinged: Dict[int, Tuple[Point, Point]] = {}
+    for _d, i, j, hinges in sorted(pairs):
         if i not in used and j not in used:
             used |= {i, j}
+            hinged[len(groups)] = hinges
             groups.append([leaves[i], leaves[j]])
     for i, a in enumerate(leaves):
         for j in range(i + 1, len(leaves)):
@@ -250,7 +413,9 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
                 used |= {i, j}
                 slid.add(len(groups))
                 groups.append([a, leaves[j]])
-    groups += [[lf] for i, lf in enumerate(leaves) if i not in used and (layers or lf["hinge"])]
+    # A LEAF ALONE is a door off the door layer when a swing is drawn round it, or it stands open in a wall gap
+    groups += [[lf] for i, lf in enumerate(leaves) if i not in used
+               and (layers or lf["hinge"] or gaps_of({"leaves": [lf], "sliding": False}, walls, weight))]
     out = []
     for k, g in enumerate(groups):
         pts = [p for lf in g for p in (lf["a"], lf["b"])]
@@ -259,45 +424,75 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
                     "box": (min(p[0] for p in pts), min(p[1] for p in pts),
                             max(p[0] for p in pts), max(p[1] for p in pts)),
                     "drawn_in": sum(lf["len"] for lf in g) / len(g) / ppi, "width_in": None, "why": None,
-                    "sliding": k in slid})
+                    "sliding": k in slid, "hinges": hinged.get(k)})
+    for o in out:
+        o["gaps"] = gaps_of(o, walls, weight)
+        o["on_layer"] = bool(layers)
     _widths(out, boxes, ppi)
     for o in out:
         if o["sliding"]:
             o["width_in"], o["why"] = None, "two sliding panels are drawn here: whether this is a door to count is not said"
+            o["elevator"] = any(str(w[0]).upper().startswith("ELEV")
+                                and math.hypot((w[1] + w[3]) / 2 - o["centre"][0], (w[2] + w[4]) / 2 - o["centre"][1])
+                                <= ELEVATOR_REACH_IN * ppi for w in boxes)
     return sorted(out, key=lambda o: (o["centre"][1], o["centre"][0]))
 
 
+def _agrees(width: int, o: Dict[str, Any]) -> bool:
+    """The printed width and what is drawn say the same. The leaf itself within AGREE_IN; or a leaf drawn short by
+    its frame's stops with the wall opening within AGREE_IN (or, with no wall opening measured, short by no more
+    than the stops). A leaf is never drawn much longer than its door."""
+    short = width - o["drawn_in"]
+    if abs(short) <= AGREE_IN:
+        return True
+    if not -AGREE_IN <= short <= WIDTH_TOL_IN:
+        return False
+    return any(abs(width - g) <= AGREE_IN for g in o["gaps"]) if o["gaps"] else short <= FRAME_IN + 0.5
+
+
 def _widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float) -> None:
-    """One printed width to one opening, nearest first; then checked against the drawn leaf."""
+    """One printed width to one opening, nearest first (a pair may also carry one width over each leaf); then
+    checked against the drawn leaf and the wall opening."""
     texts = []
     for w in boxes:
         m = _WIDTH.match(str(w[0]).strip())
-        if m:
+        if m and LEAF_IN[0] <= int(m.group(2)) <= LEAF_IN[1]:           # 4" is a wall's thickness, not a door
             texts.append((int(m.group(1) or 1), int(m.group(2)), ((w[1] + w[3]) / 2, (w[2] + w[4]) / 2)))
     near = []
     for i, o in enumerate(found):
+        here = []
         for k, (n, width, p) in enumerate(texts):
             d = min(_seg_dist(p, lf["a"], lf["b"]) for lf in o["leaves"])
             if d <= TEXT_REACH * o["leaves"][0]["len"]:
-                agrees = n == o["n"] and abs(width - o["drawn_in"]) <= WIDTH_TOL_IN
-                near.append((0 if agrees else 1, d, i, k))
-    got: Dict[int, int] = {}
+                here.append((d, k, n, width))
+        for d, k, n, width in here:
+            keys = (k,)
+            if n == 1 and o["n"] == 2:
+                other = sorted((d2, k2) for d2, k2, n2, w2 in here if k2 != k and n2 == 1 and w2 == width)
+                if other:
+                    n, keys = 2, (k, other[0][1])
+            agrees = n == o["n"] and _agrees(width, o)
+            near.append((0 if agrees else 1, d, i, keys, n, width))
+    got: Dict[int, Tuple[int, int]] = {}
     taken: set = set()
-    for bad, d, i, k in sorted(near):
-        if i in got or k in taken or (bad and d > found[i]["leaves"][0]["len"]):
+    for bad, d, i, keys, n, width in sorted(near):
+        if i in got or taken.intersection(keys) or (bad and d > found[i]["leaves"][0]["len"]):
             continue
-        got[i] = k
-        taken.add(k)
+        got[i] = (n, width)
+        taken.update(keys)
     for i, o in enumerate(found):
         if i not in got:
-            o["why"] = "no width is printed at this door"
+            o["why"], o["unprinted"] = "no width is printed at this door", True
             continue
-        n, width, _p = texts[got[i]]
+        n, width = got[i]
         if n != o["n"]:
             o["why"] = (f"the text at this door says {n} leaf(s) and {o['n']} are drawn")
-        elif abs(width - o["drawn_in"]) > WIDTH_TOL_IN:
+        elif not _agrees(width, o):
             o["why"] = (f'the text at this door says {width}" and the leaf is drawn about '
                         f'{round(o["drawn_in"])}" wide')
+        elif not (o["gaps"] or o["on_layer"]):
+            o["why"] = (f'{width}" is printed at a leaf and no wall opening is found round it: a cabinet or a '
+                        f'shower door is drawn the same way')
         else:
             o["width_in"] = width
 
