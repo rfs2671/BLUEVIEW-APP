@@ -234,6 +234,167 @@ def read_evidence(page, bbox: Sequence[float]) -> Evidence:
     return Evidence((x0, y0), tan, dots, vtan)
 
 
+# -- concrete bodies (stair, elevator and shear walls; columns) -------------
+
+#: a stippled concrete body whose longer side is under this many inches is a COLUMN or a pier (a free-standing post, a
+#: pilaster in an exterior wall): it carries a load but it is not a run of wall and has no wall length. 12 x 24 in
+#: (Baily's columns), 12 x 30 in and 14 x 31 in are all under it.
+CONCRETE_COLUMN_MAX_IN = 36.0
+#: a wall body's length must be this many times its thickness
+CONCRETE_WALL_RATIO = 3.0
+#: a squat body (under 3 thicknesses long, or not a legend thickness) up to this long is a pier; a bigger one is a field
+CONCRETE_PIER_MAX_IN = 60.0
+
+
+def concrete_bodies(page, bbox: Sequence[float]) -> List[Tuple[float, float, float, float]]:
+    """The rectangle of every grey-filled body that holds at least CONCRETE_MARKS stipple marks, inside `bbox`: the
+    architectural sheet's own drawing of concrete (read_evidence reads the same bodies, but only to 200 pt and as raster
+    evidence; a stair core's wall runs longer). Only bodies drawn as ONE rectangle: an L or a hatch field is not read."""
+    marks = np.array([((d["rect"][0] + d["rect"][2]) / 2, (d["rect"][1] + d["rect"][3]) / 2)
+                      for d in page.drawings
+                      if d.get("colour") == (0, 0, 0) and not d.get("filled") and len(d["items"]) <= 3
+                      and d["rect"][2] - d["rect"][0] < 5 and d["rect"][3] - d["rect"][1] < 5], dtype=float).reshape(-1, 2)
+    out: List[Tuple[float, float, float, float]] = []
+    if not len(marks):
+        return out
+    for d in page.drawings:
+        c = d.get("colour")
+        if not (d.get("filled") and c and c[0] == c[1] == c[2] and 150 <= c[0] <= 235):
+            continue
+        a, b, c2, e = d["rect"]
+        if not (bbox[0] <= (a + c2) / 2 <= bbox[2] and bbox[1] <= (b + e) / 2 <= bbox[3]):
+            continue
+        rs = subpath_rects(d)
+        if not rs:
+            continue
+        # ONE rectangle, or several (a long wall painted as 2-3 strips in one path, Baily's parking-level walls: the gaps
+        # between the strips are other bodies). Each strip is a body of its own and must hold the stipple itself; a
+        # path of several subpaths whose strips are not rectangles (an L has a bounding box that is mostly air) is not read.
+        for r_ in rs:
+            ra, rb, rc, re_ = r_
+            if min(rc - ra, re_ - rb) < 3.0:                 # a hairline strip is a face, not a body
+                continue
+            if len(rs) == 1 and (rc - ra) * (re_ - rb) < 0.95 * (c2 - a) * (e - b):
+                continue
+            if len(rs) > 1 and len(d["items"]) > 6 * len(rs):
+                continue
+            n_in = int(((marks[:, 0] >= ra) & (marks[:, 0] <= rc) & (marks[:, 1] >= rb) & (marks[:, 1] <= re_)).sum())
+            if n_in >= CONCRETE_MARKS:
+                out.append((float(ra), float(rb), float(rc), float(re_)))
+    return out
+
+
+def split_concrete(bodies: Sequence[Tuple[float, float, float, float]], ppi: float, legend_in: Sequence[float]):
+    """(walls, columns): the bodies whose thickness is a legend thickness and whose length is a wall's, as Pieces; the
+    short ones as plain rectangles (columns, piers). Bodies of one wall that abut end to end are ONE piece."""
+    from lib.plan_walls import Piece
+    walls, columns, runs_ = [], [], []
+    for a, b, c, e in bodies:
+        w, h = c - a, e - b
+        ax = "h" if w >= h else "v"
+        t_in, l_in = min(w, h) / ppi, max(w, h) / ppi
+        if l_in < CONCRETE_COLUMN_MAX_IN:
+            columns.append((a, b, c, e))
+            continue
+        if l_in < CONCRETE_WALL_RATIO * t_in or not any(abs(t_in - x) <= THICK_SNAP_IN for x in legend_in):
+            if l_in <= CONCRETE_PIER_MAX_IN:               # a squat pier: no wall length; a large stippled field is neither
+                columns.append((a, b, c, e))
+            continue
+        runs_.append((ax, (b, e) if ax == "h" else (a, c), (a, c) if ax == "h" else (b, e)))
+    runs_.sort(key=lambda r: (r[0], round(r[1][0]), r[2][0]))
+    merged: List[List[Any]] = []
+    for ax, (s_, e_), (a_, b_) in runs_:
+        for m in merged:
+            if m[0] == ax and abs(m[1] - s_) <= 1.0 and abs(m[2] - e_) <= 1.0 and 0 <= a_ - m[4] <= 2.0:
+                m[4] = max(m[4], b_)
+                break
+        else:
+            merged.append([ax, s_, e_, a_, b_])
+    for ax, s_, e_, a_, b_ in merged:
+        walls.append(Piece(ax, s_, e_, a_, b_))
+    return walls, columns
+
+
+#: a wall's band never runs through the figure a room prints inside itself: a piece whose band lies within this many
+#: points (12 in at Baily's 13.5 pt / ft) of the centre of a printed room-area figure is a rail, a nosing or a fixture
+#: drawn under the label, not a wall. (Baily's 4th floor: the two bars across the stair flights lie 8 and 9 pt under the
+#: "STAIRS 68SF" figures, and one of them was proven by an 11'-11" dimension string.)
+LABEL_CLEAR_PT = 14.0
+LABEL_RULE = True
+#: a sheet whose legend samples are painted and whose plan paints its walls is read from the paint (plan_walls_ink)
+INK = True
+
+
+def drop_through_labels(pieces: Sequence[Any], figures: Sequence[Tuple[float, float]]):
+    """(kept, dropped): `pieces` less those whose band passes within LABEL_CLEAR_PT of a printed room figure."""
+    kept, dropped = [], []
+    for p in pieces:
+        r = p.rect()
+        hit = any(math.hypot(max(r[0] - x, 0.0, x - r[2]), max(r[1] - y, 0.0, y - r[3])) <= LABEL_CLEAR_PT for x, y in figures)
+        (dropped if hit else kept).append(p)
+    return kept, dropped
+
+
+#: an UNPROVEN piece shorter than this, thin, and touching no other wall, window or column at either end is a counter, a
+#: fixture or a chase edge drawn in the wall pen, not a wall. It is taken out of the walls and listed in not_walls.
+FIXTURE_MAX_IN = 36.0
+FIXTURE_THICK_IN = 6.5
+FIXTURE_TOUCH_PT = 3.0
+FIXTURE_RULE = True
+
+
+def drop_fixtures(walls: Sequence[Dict[str, Any]], extra: Sequence[Sequence[float]] = ()):
+    """(kept, dropped): `walls` less the unproven short thin free-standing ones (see FIXTURE_MAX_IN). `extra` are the
+    rectangles of windows and columns, which a wall may stand against."""
+    allr = [(i, list(r)) for i, w in enumerate(walls) for r in w["pieces"]]
+    gone = set()
+    for i, w in enumerate(walls):
+        if w["status"] != UNPROVEN or w.get("quads") or w["lf"] * 12.0 >= FIXTURE_MAX_IN or w["thick_in"] > FIXTURE_THICK_IN:
+            continue
+        mine = [list(r) for r in w["pieces"]]
+
+        def touches(r, q):
+            return (min(r[2], q[2]) - max(r[0], q[0]) >= -FIXTURE_TOUCH_PT and min(r[3], q[3]) - max(r[1], q[1]) >= -FIXTURE_TOUCH_PT)
+        if not any(touches(r, q) for r in mine for j, q in allr if j != i) and not any(touches(r, q) for r in mine for q in extra):
+            gone.add(i)
+    return ([w for i, w in enumerate(walls) if i not in gone], [w for i, w in enumerate(walls) if i in gone])
+
+
+def concrete_first(pieces: Sequence[Any], cwalls: Sequence[Any]) -> List[Any]:
+    """The stippled body IS the wall: every other reading of the same band (a leaf, a fragment between the stipple's own
+    outline strokes, a twin the dedupe kept instead of the whole body) is replaced by the body, once, whole. A piece
+    that only touches the body (a parallel finish layer beside it) is another wall and stays."""
+    out = []
+    for p in pieces:
+        gone = False
+        for c in cwalls:
+            if p.axis == c.axis and min(p.e, c.e) - max(p.s, c.s) >= 0.5 * min(p.t, c.t) \
+                    and min(p.b, c.b) - max(p.a, c.a) > 0:
+                gone = True
+                break
+        if not gone:
+            out.append(p)
+    return out + list(cwalls)
+
+
+def drop_columns(pieces: Sequence[Any], columns: Sequence[Tuple[float, float, float, float]]):
+    """(kept, dropped): a piece whose rectangle lies at least 60% inside a column's body (grown a point) is the column's
+    outline traced as a wall, not a wall."""
+    kept, dropped = [], []
+    for p in pieces:
+        r = p.rect()
+        area = max((r[2] - r[0]) * (r[3] - r[1]), 1e-6)
+        hit = False
+        for a, b, c, e in columns:
+            ix = max(0.0, min(r[2], c + 1.0) - max(r[0], a - 1.0))
+            iy = max(0.0, min(r[3], e + 1.0) - max(r[1], b - 1.0))
+            if ix * iy >= 0.6 * area:
+                hit = True
+                break
+        (dropped if hit else kept).append(p)
+    return kept, dropped
+
+
 # ── faces ──────────────────────────────────────────────────────────────────
 
 def pen_width(page, bbox: Sequence[float]) -> float:
@@ -284,6 +445,9 @@ CAVITY_SKIN_PT = 1.5
 EXTENDED = True         # the counted walls are read with the extended evidence (see floor_walls)
 VECTOR_TAN = True        # the wall fill is read from its paths as well as from the render
 TOUCH_AIR_IN = 2.0
+CORNER_DOORS = True      # a door at a corner (a partition that stops short of a perpendicular wall) is bridged when its size label names it
+SEAL = True              # a drawn door / opening / window found in a gap closes the gap for the ROOM-AREA test only (plan_walls_seal)
+CONCRETE = True          # stippled concrete bodies: walls read as pieces, columns kept out of the walls
 STRIP_FACES = True       # read the strip-faced walls too (the two kinds of face are never mixed in one band)
 
 
@@ -922,6 +1086,7 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
             thick.append((float(m.group(1)), (b[2] + b[4]) / 2, b[1]))
     by_tag: Dict[str, List[float]] = defaultdict(list)
     words = []
+    rows = []
     for b in ltr:
         if not is_wall_tag(b[0]):
             continue
@@ -931,9 +1096,21 @@ def legend_types(boxes: Sequence[tuple], plan_boxes: Sequence[Sequence[float]] =
         if cand:
             by_tag[norm_tag(b[0])].append(cand[0][1])
             words.append((round(x, 1), round(y, 1)))
+            # (the row's own words, left to right: what the legend says this wall is)
+            say = sorted((c for c in ltr if c is not b and abs((c[2] + c[4]) / 2 - y) <= 4 and c[1] > b[3] and c[1] - b[3] <= 700),
+                         key=lambda c: c[1])
+            # (the legend's own description of the type: the words of its column from the tag down to the next tag word, which say
+            # "EXT. WALL", "STUCCO" for an outside wall and "INTERIOR WALL" for an inside one)
+            nxt_y = min([(c[2] + c[4]) / 2 for c in ltr if is_wall_tag(c[0]) and abs((c[1] + c[3]) / 2 - x) <= 12 and (c[2] + c[4]) / 2 > y + 6] or [y + 40.0])
+            desc = " ".join(c[0] for c in sorted((c for c in ltr if y - 6 <= (c[2] + c[4]) / 2 < nxt_y - 4 and x + 10 <= c[1] <= x + 170),
+                                                  key=lambda c: ((c[2] + c[4]) // 6, c[1])))
+            up = desc.upper()
+            rows.append({"tag": norm_tag(b[0]), "thickness_in": cand[0][1], "x": round(x, 1), "y": round(y, 1),
+                         "text": " ".join(c[0] for c in say), "describes": desc,
+                         "exterior": bool(re.search(r"\bEXT\b|EXTERIOR|STUCCO|OUTSIDE", up)) and "INTERIOR" not in up})
     by_tag = {k: sorted(set(v)) for k, v in by_tag.items()}
     return {"by_tag": dict(sorted(by_tag.items())),
-            "thicknesses": sorted({t for v in by_tag.values() for t in v}), "words": words}
+            "thicknesses": sorted({t for v in by_tag.values() for t in v}), "words": words, "rows": rows}
 
 
 # ── the tags ───────────────────────────────────────────────────────────────
@@ -1056,7 +1233,57 @@ def piece_looks(rect, axis, occ, marks, ppi):
     return out
 
 
-def mark_windows(walls: Sequence[Dict[str, Any]], labels: Sequence[Tuple[float, float, float, str]], ppi: float) -> int:
+OPEN_AIR_FT = 10.0
+
+
+def piece_open_air(rect, axis, occ, ppi, looks):
+    """[lo, hi]: True for a long face that looks onto NO printed room (see piece_looks) and onto clear space for OPEN_FT feet
+    or off the drawn plan: a facade, a courtyard wall. A closet, a chase or a shaft face meets a wall within a few feet."""
+    x0, y0, x1, y1 = rect
+    horiz = axis == "h"
+    a0, a1 = (x0, x1) if horiz else (y0, y1)
+    faces = ((y0, -1.0), (y1, 1.0)) if horiz else ((x0, -1.0), (x1, 1.0))
+    reach = OPEN_AIR_FT * 12.0 * ppi
+    out = []
+    for (c, sign), lk in zip(faces, looks):
+        if lk:
+            out.append(False)
+            continue
+        clear = 0
+        for f in LOOK_SAMPLES:
+            along = a0 + (a1 - a0) * f
+            d, ok = LOOK_RIM_PT + 5.0, True        # (past the wall's own rim: the raster rounds it out a few points)
+            while d <= reach:
+                px, py = (along, c + sign * d) if horiz else (c + sign * d, along)
+                r, cc = occ.cell(px, py)
+                if not (0 <= r < occ.h and 0 <= cc < occ.w):
+                    break
+                if occ.a[r, cc]:
+                    ok = False
+                    break
+                d += 2.0
+            clear += ok
+        out.append(clear >= 2)
+    return out
+
+
+def in_window(rect: Sequence[float], labels: Sequence[Tuple[float, float, float, str]], ppi: float) -> bool:
+    """True when the centre of `rect` is inside a printed window's opening (mark_windows' test)."""
+    cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+    for lx, ly, width_in, d in labels:
+        along, across = (abs(cy - ly), abs(cx - lx)) if d != "ltr" else (abs(cx - lx), abs(cy - ly))
+        if across <= WINDOW_ACROSS_PT and along <= width_in * ppi / 2 + 10.0:
+            return True
+    return False
+
+
+#: a wall piece of a PAINTED set that is this much covered by the set's core (stud / masonry) paint is a wall body: a window
+#: label standing near it does not make it a window (a window opening has no core paint in it)
+PAINTED_WALL_SHARE = 0.5
+
+
+def mark_windows(walls: Sequence[Dict[str, Any]], labels: Sequence[Tuple[float, float, float, str]], ppi: float,
+                 painted: Any = None) -> int:
     """Give every wall whose EVERY piece sits inside a window opening the status WINDOW. A piece is in one when its
     centre is within the window's half width (plus a jamb) along the label's own direction and within 30 pt across.
     A wall with any piece outside every window is left alone (a wall is never half a window). -> how many."""
@@ -1077,6 +1304,15 @@ def mark_windows(walls: Sequence[Dict[str, Any]], labels: Sequence[Tuple[float, 
             if not hit:
                 inside = False
                 break
+        if inside and painted is not None and w.get("pieces"):
+            from shapely.geometry import Polygon as _Pg
+            tot = cov = 0.0
+            for k_, p in enumerate(w["pieces"]):
+                q = _Pg(w["quads"][k_]) if w.get("quads") else _Pg([(p[0], p[1]), (p[2], p[1]), (p[2], p[3]), (p[0], p[3])])
+                tot += q.area
+                cov += q.intersection(painted).area
+            if tot > 0 and cov / tot >= PAINTED_WALL_SHARE:
+                inside = False
         if inside:
             w["_window"] = True
             n += 1
@@ -1107,18 +1343,55 @@ def apartment_marks(boxes: Sequence[tuple], bbox: Sequence[float]) -> List[Dict[
     5A,6A,7A, within 70 pt of a # word (the table's APT 2A has none) and inside the drawing's own box (the Light & Air table lists "APT 2A" too,
     beside the drawing, and is not a place)."""
     apt = [b for b in boxes if b[0] == "#"]
+    words = [b for b in boxes if APT_WORD.match(str(b[0]).upper())]
+    area = [b for b in boxes if APT_AREA_WORD.match(str(b[0]).upper())]
+
+    def near(group, cx, cy, reach):
+        return any(math.hypot((a[1] + a[3]) / 2 - cx, (a[2] + a[4]) / 2 - cy) <= reach for a in group)
+
     out = []
     for b in boxes:
-        if not APT_TAG.match(b[0]):
+        text = str(b[0])
+        glued = text.startswith("#")                       # "#12C": the hash is written against the name
+        text = text[1:] if glued else text
+        if not text or not APT_TAG.match(text.upper()):
             continue
         cx, cy = (b[1] + b[3]) / 2, (b[2] + b[4]) / 2
         if not (bbox[0] <= cx <= bbox[2] and bbox[1] <= cy <= bbox[3]):
             continue
-        if not any(math.hypot((a[1] + a[3]) / 2 - cx, (a[2] + a[4]) / 2 - cy) <= 70 for a in apt):
+        if not glued and not near(apt, cx, cy, 70):
             continue
-        names = b[0].split(",")
+        names = [n.strip() for n in text.upper().split(",")]
+        if any(_apt_floor(n) is None for n in names):
+            continue
+        # A BARE NUMBER can be a room number, an area figure, a dimension or a column. It is an apartment only when the #
+        # is written directly before it AND an apartment word beside it or an area line UNDER it proves it; a number with
+        # the area unit after it on its own line is the area
+        if any(_bare(n) for n in names):
+            line = lambda a: abs((a[2] + a[4]) / 2 - cy) <= APT_LINE_DY        # noqa: E731
+            hash_before = glued or any(line(a) and 0 <= b[1] - a[3] <= APT_HASH_GAP_PT for a in apt)
+            is_area = any(line(a) and 0 <= a[1] - b[3] <= APT_HASH_GAP_PT * 2 for a in area)
+            under = any(APT_LINE_DY < (a[2] + a[4]) / 2 - cy <= APT_AREA_REACH_PT and abs((a[1] + a[3]) / 2 - cx) <= 120
+                        for a in area)
+            if not hash_before or is_area or not (near(words, cx, cy, APT_PROOF_REACH_PT) or under):
+                continue
         out.append({"name": names[0], "names": names, "x": round(cx, 1), "y": round(cy, 1)})
     return out
+
+
+def diamond_box(group: Sequence[Tuple[float, ...]], fallback: Tuple[float, float, float, float]) -> Tuple[float, float, float, float]:
+    """The box of the DIAMOND in a group of connected strokes: the 45-degree sides only. A drawing that crosses the diamond (a
+    bathtub's outline, a fixture's arcs) joins the group by touching it and stretches the box of every stroke (17 x 23 for a
+    13 x 13 diamond), which puts the four corners - where the leader starts - in the wrong places."""
+    sides = [q for q in group if q[4] == 1]
+    if len(sides) < 4:
+        return fallback
+    xs = [v for q in sides for v in (q[0], q[2])]
+    ys = [v for q in sides for v in (q[1], q[3])]
+    b = (min(xs), min(ys), max(xs), max(ys))
+    if b[2] - b[0] < 8 or b[3] - b[1] < 8:
+        return fallback
+    return b
 
 
 def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
@@ -1189,6 +1462,7 @@ def read_tags(page, boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
             box = (min(xs), min(ys), max(xs), max(ys))
             if sum(q[4] for q in g) >= 4 and box[2] - box[0] >= 8 and box[3] - box[1] >= 8 \
                     and box[0] - 1 <= cx <= box[2] + 1 and box[1] - 1 <= cy <= box[3] + 1:
+                box = diamond_box(g, box)
                 if best is None or (box[2] - box[0]) < (best[2] - best[0]):
                     best = box
         if best is None:
@@ -1230,7 +1504,18 @@ WINDOW_MAX_HEIGHT_IN = 72.0
 WINDOW_MAX_THICK_IN = 14.0
 #: how far across the wall the printed size can stand from the frame it sizes (the label sits in the room, the frame in the wall)
 WINDOW_ACROSS_PT = 60.0
-APT_TAG = re.compile(r"^\d[A-Z](?:,\d[A-Z])*$")
+#: the across extent (each side of the label) of a window's span kept for the picture
+WINDOW_SPAN_ACROSS_PT = 40.0
+#: an apartment's printed name: THE rule of lib.plan_wall_confirm, never a second pattern
+from lib.plan_wall_confirm import APARTMENT_NAME as APT_TAG, apartment_floor as _apt_floor, is_bare_number as _bare  # noqa: E402
+#: a bare apartment number ("101") is proven by an apartment word or an area line this near it
+APT_PROOF_REACH_PT = 70.0
+APT_AREA_REACH_PT = 40.0
+#: one printed line: words whose centres are this near in height; the # stands at most this far before its number
+APT_LINE_DY = 6.0
+APT_HASH_GAP_PT = 15.0
+APT_WORD = re.compile(r"^(?:APT\.?|APARTMENT|UNIT|D\.?U\.?)#?$")
+APT_AREA_WORD = re.compile(r"^(?:SQ\.?|SQFT\.?|SQ\.FT\.?|S\.F\.|SF)$")
 #: a wall is proven when at least this share of its length has a matched room beside it
 PROOF_SHARE = 0.9
 #: a drawing this much covered by images has its walls in pixels
@@ -1356,6 +1641,36 @@ def _proof_share(w: Dict[str, Any], ppi: float, grid, mask) -> float:
     return hit / tot if tot else 0.0
 
 
+def retotal(out: Dict[str, Any]) -> None:
+    """The result's totals from its walls: feet by type, untyped, ambiguous, unproven; for a painted set also the feet by
+    thickness (what a wall with no type still tells the takeoff) and the stubs. Called again after a type is inferred."""
+    from lib import plan_walls as pw
+    from lib.plan_walls import TYPED, UNTYPED, AMBIGUOUS
+    by_type: Counter = Counter()
+    out["untyped_lf"] = out["ambiguous_lf"] = out["unproven_lf"] = 0.0
+    for w in out["walls"]:
+        lf = pw.wall_lf(w)                 # THE wall's length: with what it carries from column faces
+        if w["status"] == TYPED:
+            by_type[w["type"]] += lf
+        elif w["status"] == UNTYPED:
+            out["untyped_lf"] += lf
+        elif w["status"] == AMBIGUOUS:
+            out["ambiguous_lf"] += lf
+        elif w["status"] == UNPROVEN:
+            out["unproven_lf"] += lf
+    out["by_type"] = {k: round(by_type[k], 2) for k in sorted(by_type)}
+    for kk in ("untyped_lf", "ambiguous_lf", "unproven_lf"):
+        out[kk] = round(out[kk], 2)
+    out["figures"] = pw.figures(out["by_type"], out["untyped_lf"], out["ambiguous_lf"])
+    if any(w.get("proof_by") for w in out["walls"]):
+        from lib import plan_walls_ink as pink
+        out["by_thickness"] = pink.by_thickness(out["walls"], out.get("legend") or {})
+        st = [w for w in out["walls"] if w.get("stub") and w["status"] != "window"]
+        out["stubs"] = {"count": len(st), "lf": round(sum(w["lf"] for w in st), 2), "included_in_totals": True,
+                        "rule": f"a painted body shorter than {pink.STUB_MAX_IN:g} inches (a pier between windows, a closet return, a corner) "
+                                "is a wall of its own length and is inside every total above; it is only never asked about"}
+
+
 def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[float] = None,
                 legend_thickest_in: Optional[float] = None, _debug: Optional[dict] = None) -> Dict[str, Any]:
     """plan_walls.floor_walls' answer for a plan with no wall layer (see the
@@ -1371,7 +1686,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                            "untyped_lf": 0.0, "ambiguous_lf": 0.0, "unproven_lf": 0.0, "tags": [],
                            "unattached": [], "short_pieces": [], "refused_viewports": [],
                            "off_viewport_pt": 0.0, "source": "unlayered", "legend": {}, "oracle": [],
-                           "skewed": [], "shaft_marks": []}
+                           "skewed": [], "shaft_marks": [], "columns": [], "not_walls": [], "window_openings": []}
     sheet = scale_sheet if scale_sheet is not None else plan_scale.read_sheet(page)
     boxes = page.directed_word_boxes
     out["shaft_marks"] = [{"name": b[0], "x": round((b[1] + b[3]) / 2, 1), "y": round((b[2] + b[4]) / 2, 1)}
@@ -1428,6 +1743,17 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         for ax in ("h", "v"):
             for s, e, a, b, lt in bands_legend(faces[ax], ppi, legend_in, ev0, ax):
                 base.append(Piece(ax, s, e, a, b, vp=k))
+        # CONCRETE: the stair, elevator and shear walls the architectural sheet draws as stippled bodies (no black face
+        # lines of the kind the bands need), and the columns it draws the same way. The walls are read as pieces; the
+        # columns never are (they are listed in out["columns"]).
+        cwalls, ccols = split_concrete(concrete_bodies(page, bbox), ppi, legend_in) if CONCRETE else ([], [])
+        old_cols_k = []
+        # (a stippled sill or head inside a printed window's opening is the window's, not a concrete wall)
+        wl0 = window_labels(boxes)
+        cwalls = [q for q in cwalls if not in_window(q.rect(), wl0, ppi)]
+        for q in cwalls:
+            q.vp = k
+        base = base + merge_new(base, cwalls)
         pieces = base
         full = base
         if EXTENDED:
@@ -1439,9 +1765,11 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             full += merge_new(full, heavy_pieces(page, bbox, ppi, legend_in, ev, k))
             if STRIP_FACES:
                 full += merge_new(full, strip_pieces(page, bbox, ppi, legend_in, ev, k))
+            full += merge_new(full, cwalls)
         paper = sum(p.length for p in pieces)
         out["viewports"].append({"title": v.title, "scale": v.scale_text, "verified": bool(v.verified),
-                                 "refusal": v.refusal, "wall_line_paper_pt": round(paper, 1)})
+                                 "refusal": v.refusal, "wall_line_paper_pt": round(paper, 1),
+                                 "bbox": [round(float(z), 1) for z in bbox]})
         if not pieces:
             continue
         grid = rooms.Grid(bbox)
@@ -1458,13 +1786,37 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         br2 = rooms.bridges(pieces, ppi, grid, rooms.DOORWAY_MAX_IN)     # the relaxed reading's (see below)
         br = rooms.bridges(pieces, ppi, grid, rooms.DOORWAY_MAX_IN, labels=rooms.opening_labels(boxes),
                           occluders=_occluders(page, boxes, bbox))
+        if CORNER_DOORS:
+            taken = [((a0, c0 - t / 2, a1, c1 + t / 2) if ax == "h" else (c0 - t / 2, a0, c1 + t / 2, a1))
+                     for ax, a0, a1, c0, c1, t in br]
+            br = br + rooms.perp_bridges(pieces, ppi, grid, rooms.opening_labels(boxes), taken=taken)
         openings = [((a0, c0 - t / 2, a1, c1 + t / 2) if ax == "h" else (c0 - t / 2, a0, c1 + t / 2, a1))
                     for ax, a0, a1, c0, c1, t in br]
         # (the rooms above were closed by the base pieces; from here on, the walls that are COUNTED)
         pieces = dedupe_pieces(full, ppi) if EXTENDED else full
+        if CONCRETE and cwalls:
+            pieces = concrete_first(pieces, cwalls)
+        if CONCRETE:
+            pieces, col_drop = drop_columns(pieces, ccols)
+            # (only those standing in the plan: the wall pieces' extent, plus a margin - not the sheet's legend and notes)
+            ex = [min(q.rect()[0] for q in pieces) - 60, min(q.rect()[1] for q in pieces) - 60,
+                  max(q.rect()[2] for q in pieces) + 60, max(q.rect()[3] for q in pieces) + 60] if pieces else bbox
+            ccols = [c_ for c_ in ccols if ex[0] <= c_[0] and c_[2] <= ex[2] and ex[1] <= c_[1] and c_[3] <= ex[3]]
+            old_cols = [{"rect": [round(z, 1) for z in c_], "viewport": v.title,
+                         "why": "a stippled concrete body too short to be a wall run: a column or pier, not wall length"}
+                        for c_ in ccols]
+            out["columns"] += old_cols
+            old_cols_k = old_cols
+            out["columns_dropped"] = out.get("columns_dropped", 0) + len(col_drop)
         faces = {ax: list(faces[ax]) + list(faces_x[ax]) for ax in ("h", "v")} if EXTENDED else faces
         # a stub about as long as it is thick (a door jamb's return, a column, a post) is not a wall run: it joins the
         # run it stands in, or is reported as a short piece, and carries no length of its own
+        if LABEL_RULE:
+            pr_ = rooms.printed_rooms(boxes)
+            pieces, thru = drop_through_labels(pieces, [q.at for q in pr_["oracle"] + pr_["single"]])
+            out["not_walls"] += [{"axis": q.axis, "rect": [round(z, 1) for z in q.rect()], "viewport": v.title,
+                                  "why": "its band runs through a printed room-area figure: a rail or a fixture drawn "
+                                         "under the label, not a wall"} for q in thru]
         stub = STUB_RATIO if EXTENDED else 1.0
         short = [p for p in pieces if p.length < stub * p.t]
         pieces = [p for p in pieces if p.length >= stub * p.t]
@@ -1476,7 +1828,18 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         out["short_pieces"] += [{"axis": q.axis, "rect": [round(z, 1) for z in q.rect()],
                                  "length_in": round(q.length / ppi, 1)} for q in short]
         tags_on: Dict[int, List[str]] = defaultdict(list)
+        ink = None
+        if INK:
+            from lib import plan_walls_ink as pink
+            ink = pink.read_viewport(page, bbox, ppi, legend, boxes,
+                                     [t for ti, t in enumerate(tags) if ti not in claimed
+                                      and bbox[0] <= t["x"] <= bbox[2] and bbox[1] <= t["y"] <= bbox[3]],
+                                     v.title, legend_in)
         for ti, t in enumerate(tags):
+            if ink is not None:
+                if bbox[0] <= t["x"] <= bbox[2] and bbox[1] <= t["y"] <= bbox[3]:
+                    claimed.add(ti)
+                continue
             if ti in claimed:
                 continue
             x0, y0, x1, y1 = bbox
@@ -1514,6 +1877,16 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                                              min(pieces[i].a for i in runs[r]))):
             for part, types in pw.split_types(runs[r], pieces, joints, tags_on):
                 walls.append(pw._wall(part, types, pieces, joints, ends, ppi, v, space, tags_on))
+        old_walls = walls
+        if ink is not None:
+            walls = ink["walls"]
+            out["unattached"] += ink["unattached"]
+            # (the painted reading lists its own columns: the stippled bodies the old reading listed are the same bodies, and
+            # its bounding boxes of turned ones read as slivers beside the walls)
+            for c_ in old_cols_k:
+                if c_ in out["columns"]:
+                    out["columns"].remove(c_)
+            out["columns"] += ink["columns"]
         # the proof: printed rooms closed by these walls
         # the fill itself closes a room too (a window's jamb, a skewed wall's body): added AFTER the
         # doorways are found, so a jamb cap beside a gap does not hide the gap
@@ -1524,11 +1897,16 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         grid.segs(_concrete_outlines(faces, ev))
         _close_under_annotations(grid, _occluders(page, boxes, bbox))
         pen = pen_width(page, bbox)
-        meas = rooms.measure(boxes, grid, br, ppi, grow_pt=pen / 2)
+        seal = {"segments": [], "items": []}
+        if SEAL:
+            from lib import plan_walls_seal as pseal
+            from lib import plan_doors as _pd
+            seal = pseal.seal_segments(page.drawings, [q.rect() for q in pieces], ppi, _pd.opening_size_labels(boxes))
+        meas = rooms.measure(boxes, grid, br, ppi, extra_segments=seal["segments"], grow_pt=pen / 2)
         meas["pen_pt"] = pen
         # a second reading, called RELAXED: every gap a free end faces is bridged whether or not a size
         # label stands beside it. Its rooms must match their printed areas to the same 2%.
-        meas2 = rooms.measure(boxes, grid, br2, ppi, grow_pt=pen / 2)
+        meas2 = rooms.measure(boxes, grid, br2, ppi, extra_segments=seal["segments"], grow_pt=pen / 2)
         for ra, rb in zip(meas["rooms"], meas2["rooms"]):
             if ra["status"] != "matched" and rb["status"] == "matched":
                 ra.update({k: rb[k] for k in ("status", "area", "diff_pct", "why", "group")})
@@ -1536,26 +1914,63 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         meas["relaxed_mask"] = meas2["matched_mask"] | meas2["once_mask"]
         meas["relaxed_twice_mask"] = meas2["matched_mask"]
         if _debug is not None:
-            _debug.update(grid=grid, br=br, br2=br2, meas=meas, pieces=pieces, ppi=ppi, bbox=bbox, faces=faces, ev=ev, sk=sk, boxes=boxes)
+            _debug.update(grid=grid, br=br, br2=br2, seal=seal, meas=meas, pieces=pieces, ppi=ppi, bbox=bbox, faces=faces, ev=ev, sk=sk, boxes=boxes)
         dimset = pwd.read_dimensions(page, boxes, ppi, bbox)
-        mark_windows(walls, window_labels(boxes), ppi)
+        wl = window_labels(boxes)
+        painted_u = None
+        if ink is not None:
+            from shapely.ops import unary_union as _uu
+            _pp = [s_["poly"].buffer(0) for s_ in ink["tr"]["inside"] if s_["colour"] in ink["paint"]["core"]]
+            painted_u = _uu(_pp) if _pp else None
+        mark_windows(walls, wl, ppi, painted=painted_u)
+        # every printed window is an OPENING IN A WALL LINE: its span along the wall, for the picture (an outside wall's blue
+        # runs through it) - never a wall, never counted
+        for lx, ly, width_in, dirn in wl:
+            if not (bbox[0] <= lx <= bbox[2] and bbox[1] <= ly <= bbox[3]):
+                continue
+            half = width_in * ppi / 2
+            r_ = ([lx - half, ly - WINDOW_SPAN_ACROSS_PT, lx + half, ly + WINDOW_SPAN_ACROSS_PT] if dirn == "ltr"
+                  else [lx - WINDOW_SPAN_ACROSS_PT, ly - half, lx + WINDOW_SPAN_ACROSS_PT, ly + half])
+            out["window_openings"].append({"rect": [round(z, 1) for z in r_], "width_in": width_in, "viewport": v.title})
         occ = copy.copy(grid)
         occ.a = grid.a.copy()
-        for p_ in pieces:
-            occ.rect(p_.rect())
+        if ink is not None:
+            occ.a[:] = False
+            grid_q = []
+            for w_ in walls:
+                for k_, r_ in enumerate(w_["pieces"]):
+                    if w_.get("quads"):
+                        grid_q.append(w_["quads"][k_])
+                    else:
+                        occ.rect(r_)
+            occ.polys(grid_q)
+            for c_ in ink["columns"]:
+                occ.rect(c_["rect"])
+        else:
+            for p_ in pieces:
+                occ.rect(p_.rect())
         marks = [(str(m["name"] or ""), float(m["at"][0]), float(m["at"][1])) for m in meas["rooms"] if m.get("at")]
         marks += [(m["name"], m["x"], m["y"]) for m in out["shaft_marks"]]
         for w in walls:
             if not w.get("quads"):
                 w["looks"] = [piece_looks(q, w["axis"], occ, marks, ppi) for q in w["pieces"]]
+                w["open_air"] = [piece_open_air(q, w["axis"], occ, ppi, lk) for q, lk in zip(w["pieces"], w["looks"])]
         drop_legend_swatches(walls, legend.get("words") or [])
         out["oracle"].append({"viewport": v.title, "rooms": meas["rooms"], "apartments": apartment_marks(boxes, bbox),
+                              "pt_per_in": round(ppi, 4),
                               "dimensions": {"strings": len(dimset["dims"]),
                                              "agree": sum(1 for d in dimset["dims"] if d["agrees"])}})
         for w in walls:
             if w.pop("_window", False):
                 w["status"], w["why"], w["proof_by"], w["proof_share"] = WINDOW, WINDOW_WHY, None, 0.0
                 w["viewport"] = v.title
+                continue
+            if ink is not None:
+                # PAINTED SET: the wall is proven by its paint; the printed rooms are a second check, kept beside it
+                w["viewport"] = v.title
+                if not w.get("quads") and w["kind"] != "leftover":
+                    s2 = _proof_share(w, ppi, grid, meas["matched_mask"] | meas["once_mask"])
+                    w["room_check"] = round(s2, 3)
                 continue
             share = _proof_share(w, ppi, grid, meas["matched_mask"])
             w["proof_by"] = "rooms printed twice" if share >= PROOF_SHARE else None
@@ -1597,21 +2012,41 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 w["type_note"] = (f"{w['type']} is listed in the legend {len(ts)} times with different thicknesses "
                                   f"({', '.join(f'{t:g}' for t in ts)}\"): its thickness and assembly are refused as "
                                   "ambiguous; the length is measured")
+        if ink is not None:
+            from lib import plan_walls_ink as pink
+            pink.finalize(walls, ink["leftovers"], ppi)
+            pink.infer_same_line(walls, ppi, near_tags=[(norm_tag(t_["text"]), t_["x"], t_["y"]) for t_ in out["tags"] if is_wall_tag(t_["text"])])
+            out.setdefault("types_taken_back", []).extend(pink.enforce_inference_rules(walls, legend))
+            acc = pink.accounting(ink, walls, ppi)
+            out["touching_overlap_ft"] = round(out.get("touching_overlap_ft", 0.0) + pink.touching_overlap_ft(walls, ppi), 2)
+            out.setdefault("paint", []).append({"viewport": v.title, "account": acc,
+                                                "core": sorted(ink["paint"]["core"]), "concrete": sorted(ink["paint"]["concrete"]),
+                                                "finish": sorted(ink["paint"]["finish"]),
+                                                "leftovers": ink["leftovers"], "corner_pieces": ink["corner_pieces"]})
+            # a pair of lines the old reading traced that carries no wall paint is not a wall: listed, never proven
+            from shapely.geometry import Polygon as _P
+            from shapely.ops import unary_union as _u
+            cores = ink["paint"]["core"]
+            pp = [s_["poly"] for s_ in ink["tr"]["inside"] if s_["colour"] in cores]
+            pu = _u([q.buffer(1.0) for q in pp]) if pp else None
+            for w_ in old_walls:
+                for k_, r_ in enumerate(w_["pieces"]):
+                    q_ = _P(w_["quads"][k_]) if w_.get("quads") else _P([(r_[0], r_[1]), (r_[2], r_[1]), (r_[2], r_[3]), (r_[0], r_[3])])
+                    if q_.area > 0 and (pu is None or q_.intersection(pu).area / q_.area < 0.1) and w_.get("lf", 0) * 12 >= 6:
+                        out["not_walls"].append({"axis": w_["axis"], "rect": [round(z, 1) for z in r_], "viewport": v.title,
+                                                 "lf": round(w_["lf"], 2),
+                                                 "why": "a pair of lines the drawing's faces make that carries no wall paint "
+                                                        "between them: a grating, a shaft outline, a rail, a counter, not a wall"})
+        elif FIXTURE_RULE:
+            walls, fixtures = drop_fixtures(walls, [q for w_ in walls if w_["status"] == WINDOW for q in w_["pieces"]] + list(ccols))
+            out["not_walls"] += [{"axis": w_["axis"], "rect": [min(r[0] for r in w_["pieces"]), min(r[1] for r in w_["pieces"]),
+                                                              max(r[2] for r in w_["pieces"]), max(r[3] for r in w_["pieces"])],
+                                  "viewport": v.title, "lf": w_["lf"],
+                                  "why": "a short thin piece that touches no wall, window or column and that no room "
+                                         "or dimension proves: a counter, a fixture or a chase edge, not a wall"}
+                                 for w_ in fixtures]
         out["walls"] += walls
-    by_type: Counter = Counter()
-    for w in out["walls"]:
-        if w["status"] == TYPED:
-            by_type[w["type"]] += w["lf"]
-        elif w["status"] == UNTYPED:
-            out["untyped_lf"] += w["lf"]
-        elif w["status"] == AMBIGUOUS:
-            out["ambiguous_lf"] += w["lf"]
-        elif w["status"] == UNPROVEN:
-            out["unproven_lf"] += w["lf"]
-    out["by_type"] = {k: round(by_type[k], 2) for k in sorted(by_type)}
-    for kk in ("untyped_lf", "ambiguous_lf", "unproven_lf"):
-        out[kk] = round(out[kk], 2)
-    out["figures"] = pw.figures(out["by_type"], out["untyped_lf"], out["ambiguous_lf"])
+    retotal(out)
     out["types_on_plan"] = sorted({t["text"] for t in tags if t["text"]})
     for i, w in enumerate(out["walls"], 1):
         w["id"] = i

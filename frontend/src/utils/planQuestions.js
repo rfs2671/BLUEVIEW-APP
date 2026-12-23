@@ -116,6 +116,48 @@ export function mergeWalls(spot, walls) {
   return { ...base, state, questions: [...(base.questions || []), ...w] };
 }
 
+// ── "Is this a column?" (backend lib/plan_column_questions.py): an outline the structural reader could not measure ──
+export const isColumnQuestion = (q) => !!q && q.kind === 'column_confirm';
+
+/** The list with the column questions after it. They are yes / no questions like the others and count among them
+ * ("Question 3 of 9"). A column list that failed or is empty changes nothing. */
+export function mergeColumns(spot, cols) {
+  const c = cols && Array.isArray(cols.questions) ? cols.questions : [];
+  if (!c.length) return spot;
+  const base = spot || { state: 'none', questions: [], summary: {} };
+  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
+  return { ...base, state, questions: [...(base.questions || []), ...c] };
+}
+
+/** What a button leaves behind on a column question, in plain words. */
+export const COLUMN_ANSWER_NOTES = {
+  yes: 'Yes: it is counted as a column. Its size is left to be measured on the structural drawing.',
+  no: 'No: it is left out of the column count.',
+  not_sure: 'Not sure: the column count of this floor stays unconfirmed. It is asked again later.',
+};
+
+// ── "Are these walls?" (backend lib/plan_layer_questions.py): a layer that draws paired faces and is not a wall layer by name ──
+// and the wall-legend questions asked the same way (backend lib/plan_wall_legend.py): two sheets that define one tag
+// differently, a stud with no width, walls drawn off their legend's thickness
+export const LAYER_KINDS = ['layer_confirm', 'legend_conflict', 'stud_width', 'legend_mismatch'];
+export const isLayerQuestion = (q) => !!q && LAYER_KINDS.includes(q.kind);
+
+/** The list with the layer questions after it: yes / no questions like the others. An empty or failed list changes nothing. */
+export function mergeLayers(spot, layers) {
+  const c = layers && Array.isArray(layers.questions) ? layers.questions : [];
+  if (!c.length) return spot;
+  const base = spot || { state: 'none', questions: [], summary: {} };
+  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
+  return { ...base, state, questions: [...(base.questions || []), ...c] };
+}
+
+/** What a button leaves behind on a layer question, in plain words. */
+export const LAYER_ANSWER_NOTES = {
+  yes: 'Yes: this layer is read as walls on every floor of this set the next time the drawings are read.',
+  no: 'No: this layer is left out of the walls and not asked about again.',
+  not_sure: 'Not sure: the walls of the floors it is on stay unconfirmed. It is asked again later.',
+};
+
 /** How many of the wall questions have an answer (yes, no or not sure), out of all of them. */
 export function wallCounts(questions) {
   const w = (Array.isArray(questions) ? questions : []).filter(isWallQuestion);

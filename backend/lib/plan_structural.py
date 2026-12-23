@@ -270,10 +270,10 @@ WALL_ELEMENTS = ("shear_wall", "bearing_wall")
 
 def _arch_wall_points(arch_sheet: dict) -> np.ndarray:
     """Points every 0.5pt along the A plan's WALL-layer lines (plan_space_layers)."""
-    from lib.plan_space_layers import role_of
+    from lib.plan_space_layers import ncs_role_of
     pts = []
     for (x1, y1, x2, y2), layer in arch_sheet.get("att") or ():
-        if role_of(layer) != "wall":
+        if ncs_role_of(layer) != "wall":
             continue
         n = max(int(math.hypot(x2 - x1, y2 - y1) / 0.5), 1)
         t = np.linspace(0.0, 1.0, n + 1)

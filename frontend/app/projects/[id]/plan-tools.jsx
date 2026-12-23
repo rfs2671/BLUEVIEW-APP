@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform,
 } from 'react-native';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
@@ -571,6 +571,12 @@ export default function ProjectPlanToolsScreen() {
       [projectId, allowed]), isOnline);
   const [summaryPart, reloadSummary] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.takeoffSummary(projectId) : NOT_YET), [projectId, allowed]), isOnline);
+  // Coming back to this screen (after answering the questions) asks for the counts again: the new lengths show at once.
+  const seenBefore = useRef(false);
+  useFocusEffect(useCallback(() => {
+    if (seenBefore.current) reloadSummary();
+    seenBefore.current = true;
+  }, [reloadSummary]));
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
   const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf');
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
@@ -822,6 +828,12 @@ export default function ProjectPlanToolsScreen() {
                 {cardQ.lines && cardQ.lines.length ? (
                   <View style={styles.tradeLines}>
                     {cardQ.lines.map((l) => <TradeLine key={l} line={l} colors={colors} />)}
+                  </View>
+                ) : null}
+                {cardQ.wallLines && cardQ.wallLines.length ? (
+                  <View style={styles.tradeLines}>
+                    <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>Walls, floor by floor</Text>
+                    {cardQ.wallLines.map((l) => <TradeLine key={l} line={l} colors={colors} />)}
                   </View>
                 ) : null}
                 {cardQ.leftOut && cardQ.leftOut.total > 0 ? <LeftOut info={cardQ.leftOut} colors={colors} /> : null}

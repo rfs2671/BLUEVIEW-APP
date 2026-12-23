@@ -48,8 +48,35 @@ PAIR_MIN = 0.5            # validation: half the wall-layer length has a partner
 COMMON_WORDS = ("CORRIDOR", "LOBBY", "STAIR", "STAIRS", "STAIRWAY", "VESTIBULE")
 ANNOTATION = {"IDEN", "TEXT", "DIMS", "DIM", "NOTE", "NOTES", "ANNO", "PATT"}
 
-def role_of(layer_name):
-    """'wall' / 'glaz' / 'door' / None for an NCS layer name."""
+# ── THE CLOSED LAYER VOCABULARY (2026-12-23, walls on any set) ──────────────
+# A layer is a wall layer ONLY when its own name - after every xref prefix - is one of these, and never by a
+# guess at what an unknown name means. Every other layer that draws paired faces is ASKED about, once per set
+# (lib.plan_layer_questions), and a floor holding one is never confirmed until a person has answered.
+#   NCS     <discipline>-WALL[-minor...]   every minor in WALL_MINORS (A-WALL, A-Wall, A-WALL-FULL, I-WALL-PRHT,
+#           A-WALL-EXST, A-WALL-DEMO - ink to be removed is still dropped by is_removal_layer). A minor that names
+#           annotation (A-WALL-IDEN / -PATT / -DIMS) is not a wall; ANY OTHER minor (A-Wall-Hidden, A-Wall-Open,
+#           A-WALL-CNTR, A-WALL-HEAD) is not a wall layer by name either: it is asked about.
+#   PLAIN   WALL, WALLS, PARTITION, PARTITIONS   (layered set A draws its walls on "PARTITION" and "WALL")
+# XREF PREFIXES: "<xref>|<layer>" (an attached reference) and "<xref>$0$<layer>" (a bound one) - the layer is the part
+# after the last "|" and the last "$<n>$".
+PLAIN_ROLES = {"WALL": "wall", "WALLS": "wall", "PARTITION": "wall", "PARTITIONS": "wall"}
+#: the NCS minors (and status fields) of a wall layer that still draws this floor's walls
+WALL_MINORS = frozenset("""FULL PRHT PART PARTIAL MOVE EXTR EXT EXTERIOR INTR INT INTERIOR CORE SHFT FIRE RATE RATED
+    CMU MASN CONC STUD MTL GYP NEW NEWW N EXST EXIST EXISTING E DEMO D""".split())
+
+_BOUND_XREF = re.compile(r"^.*\$\d+\$")
+
+
+def own_layer_name(layer_name) -> str:
+    """A layer's own name: every xref prefix taken off ("BASE|A-WALL" and "BASE$0$A-WALL" are A-WALL)."""
+    short = (layer_name or "").split("|")[-1].strip()
+    return _BOUND_XREF.sub("", short).strip()
+
+
+def ncs_role_of(layer_name):
+    """'wall' / 'glaz' / 'door' / None for an NCS layer name, as every reading but the wall count has always read it
+    (the room outlines, the plan's extent for registration, the structural wall check): the part after the last "|",
+    any minor but annotation. The WALL COUNT reads role_of, the closed vocabulary."""
     short = (layer_name or "").split("|")[-1].strip()
     m = re.fullmatch(r"([A-Za-z])-(WALL|GLAZ|DOOR)((?:-[A-Za-z0-9]+)*)", short,
                      re.I)
@@ -59,6 +86,77 @@ def role_of(layer_name):
     if minors & ANNOTATION:
         return None
     return m.group(2).lower()
+
+
+def role_of(layer_name):
+    """'wall' / 'glaz' / 'door' / None for a layer name in the closed vocabulary (NCS, or a plain WALL / PARTITION),
+    after every xref prefix. A wall layer's every minor is in WALL_MINORS; doors and glazing read as ncs_role_of."""
+    short = own_layer_name(layer_name)
+    plain = PLAIN_ROLES.get(short.upper())
+    if plain:
+        return plain
+    m = re.fullmatch(r"([A-Za-z])-(WALL|GLAZ|DOOR)((?:-[A-Za-z0-9]+)*)", short,
+                     re.I)
+    if not m:
+        return None
+    minors = {x.upper() for x in m.group(3).split("-") if x}
+    if minors & ANNOTATION:
+        return None
+    if m.group(2).upper() == "WALL" and not minors <= WALL_MINORS:
+        return None
+    return m.group(2).lower()
+
+
+#: LAYERS THAT ARE NOT WALLS BY NAME - a closed list too: a layer whose own name holds one of these WORDS (split on
+#: "-", "_", "." and spaces) is never asked about. Anything else that draws paired faces is asked. The plumbing fixtures
+#: (BATH ... VANITY, 2026-12-23) are a fixture's outline: layered set A's BATH layer draws a service sink.
+NOT_WALL_WORDS = frozenset("""
+    DOOR DOORS GLAZ GLAZING WINDOW WINDOWS WIND
+    DIM DIMS DIMENSION DIMENSIONS TEXT ANNO NOTE NOTES IDEN TAG TAGS SYMB SYMBOL SYMBOLS KEYN
+    HATCH HATCHING PATT PATTERN POCHE
+    GRID GRIDS COLS COLUMN COLUMNS
+    FURN FURNITURE EQPM EQUIP EQUIPMENT FIXT FIXTURE FIXTURES PFIX PLUMB PLUMBING CASE CASEWORK MILLWORK APPL
+    BATH BATHS BATHTUB BATHTUBS TUB TUBS SINK SINKS WC WCS TOILET TOILETS LAV LAVS LAVATORY LAVATORIES SHOWER SHOWERS
+    URINAL URINALS VANITY VANITIES
+    STAIR STAIRS STRS RAIL RAILS RAILING HRAL ELEV ELEVATOR
+    CLNG CEILING ROOF SITE PROP PROPERTY LOT BOUNDARY LANDSCAPE PLNT
+    TTLB TITLE BORDER VIEWPORT VPORT DEFPOINTS XREF
+    ROOM ROOMS AREA AREAS NPLT
+    FLOR FLOOR FINISH FNSH
+    TABLE TABLES KITCHEN CABINET CABINETS COUNTER COUNTERS LIGHTS LIGHTING SILL SILLS
+    ABOVE BELOW OVHD OVERHEAD HIDDEN HIDD DASHED DASH
+    SECT SECTION SECTIONS CUT ZONE ZONES ZON UTILITY UTILITIES UTIL ELEC ELECTRICAL MECH HVAC
+    CLOUD CLOUDS REVCLOUD REVISION REVISIONS DELTA TOPO CONTOUR CONTOURS ADJ ADJACENT NEIGHBOR NEIGHBOUR
+""".split())
+#: the NCS disciplines that never draw an architect's wall: civil, electrical, fire protection, general, hazardous,
+#: landscape, mechanical, plumbing, equipment, telecom, survey, distributed energy, contractor (E-Elec, G-IMPT, P-FIXT,
+#: Z-Zon-Deduc). A (architectural), I (interiors), S (structural) and X (other) are not on this list.
+NOT_WALL_DISCIPLINES = frozenset("CEFGHLMPQTVWZ")
+_NCS_DISCIPLINE = re.compile(r"^([A-Z])[A-Z]?-[A-Z]")
+#: the words of a layer that annotates or fills walls rather than drawing them: a wall layer carrying one of these
+#: (A-WALL-PATT, WALL HATCH, A-WALL-DIMS) is known not to be walls. A wall layer carrying any OTHER not-wall word
+#: (A-WALL-ABOVE, WALL-ROOF) is not known either way: it is asked, never dropped.
+ANNOTATION_WORDS = frozenset("""DIM DIMS DIMENSION DIMENSIONS TEXT ANNO NOTE NOTES IDEN TAG TAGS SYMB SYMBOL SYMBOLS KEYN
+    HATCH HATCHING PATT PATTERN POCHE NPLT DEFPOINTS""".split())
+
+#: a layer name's words: split at separators, at a lower-to-upper change (propertyLINES) and around digits (STAIR1).
+#: LIGHT is not a word of the list: "LIGHT-LINE" is a lineweight, and a lineweight says nothing about what it draws.
+_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def is_known_not_wall(layer_name) -> bool:
+    """True when the layer's own name says what it is and it is not a wall (doors, dimensions, hatch, columns...)."""
+    short = own_layer_name(layer_name)
+    if not short:
+        return False
+    words = [w.upper() for w in _WORDS.findall(short)]
+    if any(w in PLAIN_ROLES for w in words):
+        # named for walls: known not to be walls only when it says it annotates or fills them
+        return any(w in ANNOTATION_WORDS for w in words)
+    m = _NCS_DISCIPLINE.match(short.upper())
+    if m and m.group(1) in NOT_WALL_DISCIPLINES:
+        return True
+    return any(w in NOT_WALL_WORDS for w in words)
 
 
 #: A LAYER WHOSE INK IS TO BE REMOVED - the one predicate every reading
@@ -73,7 +171,7 @@ REMOVAL_LAYER = re.compile(r"(?i)^(?:TO REMOVE|.*-DEMO)$")
 
 def is_removal_layer(layer_name) -> bool:
     """True when `layer_name` (xref-prefixed or not) names ink to be removed."""
-    return bool(REMOVAL_LAYER.match((layer_name or "").split("|")[-1].strip()))
+    return bool(REMOVAL_LAYER.match(own_layer_name(layer_name)))
 
 def pair_fraction(segs, ppi, thick_in):
     """Fraction of axis-aligned wall length with a parallel face 2in..thick."""
@@ -179,13 +277,13 @@ def validate(page, sheet: dict) -> dict:
     roles = defaultdict(list)
     names = defaultdict(set)
     for s, layer in sheet["att"]:
-        r = role_of(layer)
+        r = ncs_role_of(layer)
         if r:
             roles[r].append(s)
             names[r].add(layer.split("|")[-1])
     door_boxes = []
     for d in page.drawings:
-        if role_of(d["layer"]) == "door":
+        if ncs_role_of(d["layer"]) == "door":
             names["door"].add(d["layer"].split("|")[-1])
             door_boxes.append(d["rect"])
     thick_in = thickest_legend_wall_in(sheet["words"])

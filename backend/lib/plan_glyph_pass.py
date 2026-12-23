@@ -25,6 +25,7 @@ NOTHING IS GUESSED, in order:
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from lib import plan_derive as derive
@@ -93,7 +94,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
              opening_schedules: Sequence[Dict[str, Any]] = (),
              set_answers: Optional[Dict[str, str]] = None,
              progress: Optional[Callable[[str, Dict[str, Any]], Any]] = None,
-             scale_sheets: Optional[Dict[Any, Any]] = None) -> Dict[str, Any]:
+             scale_sheets: Optional[Dict[Any, Any]] = None,
+             layer_answers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Every glyph row for the project's `track`, and what was done and
     refused.
 
@@ -127,6 +129,10 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     from this function's thread; one that raises is logged and ignored
     (plan_pass_progress.tell). It reads nothing the pass computes with, so
     the rows are the same with it or without it.
+
+    WALL LAYERS A PERSON ANSWERED (lib.plan_layer_questions, 2026-12-23): `layer_answers` is {layer name: yes | no}
+    for THIS track's set. A yes layer is read as a wall layer, a no layer is never asked about again; a layer
+    outside the closed vocabulary that nobody answered is written as an unlisted_layer row and its floor waits.
 
     MECHANICAL SCALES (ruling 5, 2026-10-28): every pair's mechanical plan's
     scale - its own, or borrowed from its architectural partner (mech_scale)
@@ -326,11 +332,32 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     # does not verify. Like areas, read BEFORE a void joins a unit, and on
     # every floor whether or not the set has an equipment schedule: a wall
     # needs none. A floor with no membership map gets no apartments.
+    # THE SET'S WALL LEGEND (lib.plan_wall_legend, 2026-12-23): every entry on every page of this track, keyed by tag.
+    # Read BEFORE the walls: a plan whose own sheet prints no legend is bounded by the set's thickest wall. After the
+    # walls, each tagged wall read from layers carries what its legend says (and whether its drawn thickness agrees
+    # within 1/2"), and each contradiction or stud with no width is a row to ask. A failure leaves the walls as read.
+    found = []
+    try:
+        from lib import plan_wall_legend as _wl
+        tell(progress, "stage", stage="wall_legend")
+        found = _wl.read_set(pages, open_page)
+        # a type whose thickness is the structural engineer's ("AS PER STRUCTURAL") takes the structural plan's
+        if any(e.per_structural for e, _p in found):
+            _wl.settle_structural(found, _wl.structural_thickness(pages, open_page))
+    except Exception as e:                       # noqa: BLE001 - never sinks the pass
+        summary["wall_legend"] = {"error": repr(e)[:200]}
     tell(progress, "stage", stage="walls")
     walls, summary["walls"] = floor_wall_rows(
         floors_in, open_page, track=track, widest_door_in=door["inches"],
         others=[p for p, _why, role in paired["refused"]
-                if role == derive.ROLE_ARCHITECTURAL and not p.get("sheet_reading")])
+                if role == derive.ROLE_ARCHITECTURAL and not p.get("sheet_reading")],
+        layer_answers=layer_answers, set_legend=found)
+    if found:
+        try:
+            walls = _wl.apply(found, walls, track=track)
+            summary["wall_legend"] = {"entries": len(found), "pages": sorted({e.page for e, _p in found})}
+        except Exception as e:                   # noqa: BLE001 - never sinks the pass
+            summary["wall_legend"] = {"error": repr(e)[:200]}
     # STAIRS (lib.plan_stairs, 2026-12-16): each plan's stairs read from the drawing itself - outline, tread
     # lines, label. Read-only of every structure above and below (it adds rows, it moves none), its own
     # collection, and off entirely under STAIRS_ENABLED=0.
@@ -785,9 +812,37 @@ def floor_area_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
     return rows, notes
 
 
+def _layer_kwargs(layer_answers: Optional[Dict[str, str]]) -> Dict[str, Any]:
+    """floor_walls' wall_layers / not_wall_layers from a track's answers; nothing when there are none (the call is
+    exactly the one made before)."""
+    if not layer_answers:
+        return {}
+    return {"wall_layers": sorted(k for k, v in layer_answers.items() if v == "yes"),
+            "not_wall_layers": sorted(k for k, v in layer_answers.items() if v == "no")}
+
+
+def _set_legend_kwargs(found: Sequence[Any], page: Dict[str, Any]) -> Dict[str, Any]:
+    """floor_walls' set_legend for one plan: the thickest wall the set's legend prints for its floor; nothing when the
+    set prints none (the call is exactly the one made before)."""
+    if not found:
+        return {}
+    from lib import plan_wall_legend as _wl
+    es = [e for e, _p in found]
+    t = _wl.thickest_in(es, str(page.get("sheet_title") or ""))
+    # every thickness it prints for the floor: what settles a wall drawn as overlapping bands (lib.plan_walls)
+    th = _wl.thicknesses_in(es, str(page.get("sheet_title") or ""))
+    # every tag it defines for the floor, with its thickness (None where it is open): a SYMBOL layer's diamonds of these
+    # tags are the plan's tags where no wall-tag layer draws one, and prove a layer of walls (lib.plan_walls.prove_layers)
+    tags = _wl.tags_in(es, str(page.get("sheet_title") or ""))
+    return {**({"set_legend": t} if t else {}), **({"legend_thicknesses": th} if th else {}),
+            **({"legend_tags": tags} if tags else {})}
+
+
 def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any], *,
                     track: str = "filed", widest_door_in: Optional[float] = None,
-                    others: Sequence[Dict[str, Any]] = ()) -> "tuple[List[Dict[str, Any]], List[str]]":
+                    others: Sequence[Dict[str, Any]] = (),
+                    layer_answers: Optional[Dict[str, str]] = None,
+                    set_legend: Sequence[Any] = ()) -> "tuple[List[Dict[str, Any]], List[str]]":
     """(wall rows, a line per plan) - lib.plan_walls on every floor's
     architectural plan (its membership map, when the pass built one, gives
     the apartments) and on each of `others` (plans the pairing refused: no
@@ -799,6 +854,7 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
     notes: List[str] = []
     seen = set()
     todo = [(f["arch_p"], f.get("space")) for f in floors] + [(p, None) for p in others]
+    results = []
     for page, space in todo:
         key = page.get("page_id") or (page.get("file_id"), page.get("page_number"))
         if key in seen:
@@ -806,11 +862,34 @@ def floor_wall_rows(floors: List[Dict[str, Any]], open_page: Callable[[Dict[str,
         seen.add(key)
         sheet = page.get("sheet_number")
         try:
-            res = plan_walls.floor_walls(open_page(page), space=space, widest_door_in=widest_door_in)
+            res = plan_walls.floor_walls(open_page(page), space=space, widest_door_in=widest_door_in,
+                                         **_layer_kwargs(layer_answers), **_set_legend_kwargs(set_legend, page))
         except Exception as e:                      # one plan never sinks the pass
             log.exception("walls %s failed: %r", sheet, e)
             notes.append(f"{sheet}: walls failed ({type(e).__name__}) - no wall rows")
             continue
+        results.append((page, sheet, res))
+    # a wall the drawing tags on one floor types its identical twin on another (painted sets only)
+    painted_pg = [(pg, r) for pg, _s, r in results if any(w.get("proof_by") for w in r.get("walls") or [])]
+    painted = [r for _pg, r in painted_pg]
+    if len(painted) > 1:
+        from lib import plan_walls_ink
+
+        def _floor_words(pg):
+            m = re.match(r"^FLOOR_(\d+)$", str(pg.get("level") or ""))
+            if not m:
+                return str(pg.get("sheet_title") or pg.get("sheet_number") or "") or None
+            n = int(m.group(1))
+            return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')} floor"
+        plan_walls_ink.infer_across_floors([r["walls"] for r in painted], legends=[r.get("legend") for r in painted],
+                                           labels=[_floor_words(pg) for pg, _r in painted_pg])
+        plan_walls_ink.infer_by_room([r["walls"] for r in painted])
+        for r in painted:
+            r.setdefault("types_taken_back", []).extend(plan_walls_ink.enforce_inference_rules(r["walls"], r.get("legend") or {}))
+        from lib import plan_walls_unlayered
+        for r in painted:
+            plan_walls_unlayered.retotal(r)
+    for page, sheet, res in results:
         got = plan_walls.wall_rows(res, page, track=track)
         rows += got
         kinds: Dict[str, int] = {}
