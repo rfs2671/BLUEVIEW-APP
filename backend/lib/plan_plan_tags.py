@@ -212,12 +212,16 @@ def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                         counted=False, places=_places(os_),
                         detail=f"{head}: no width is printed; drawn about {w}\" from the drawing (one answer settles "
                                f"all {k})"))
-    if lifts:
-        k = len(lifts)
-        out.append(dict(base, subject="elevator door", kind_of="elevator door", count=k, counted=False,
+    shafts = max((o.get("shafts") or 0 for o in found), default=0)
+    if lifts or shafts:
+        k, at = len(lifts), sum(bool(o.get("elevator")) for o in found)
+        whole = k > 0 and at == shafts
+        out.append(dict(base, subject="elevator door", kind_of="elevator door", count=k, counted=whole,
                         places=_places(lifts),
-                        detail=f"{k} elevator door(s) read at a shaft labelled ELEVATOR, on their own line and not among "
-                               f"the doors; panels drawn another way are not read, so this is not the number of them"))
+                        detail=("one at each shaft labelled ELEVATOR, on their own line and not among the doors"
+                                if whole else
+                                f"{shafts} shaft(s) are labelled ELEVATOR and {at} elevator door(s) are read: "
+                                f"not a count")))
     if asked:
         why = defaultdict(int)
         for o in asked:

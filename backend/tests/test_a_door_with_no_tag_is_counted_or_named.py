@@ -294,15 +294,43 @@ def test_a_pair_is_one_opening_at_any_angle(tmp_path, deg, arc):
         == [('pair of 32" doors', 4, True)]
 
 
-@pytest.mark.parametrize("word,is_lift", [("ELEVATOR", True), ("ELEV.", False), ("CLOSET", False)])
-def test_sliding_panels_at_an_elevator_are_an_elevator_door_on_their_own_line(word, is_lift):
-    a = {"a": (0.0, 0.0), "b": (54.0, 0.0), "len": 54.0}
+def _shafts(tmp_path, *, capped, words):
+    """One shaft a word: two sliding panels on two tracks under it, their ends closed or open."""
+    s = Sheet(layered=False)
+    for k, word in enumerate(words):
+        s.origin = (300 + 400 * k, 600)
+        s.walls(42)
+        for x0, y in ((0.0, -2.0), (21.0, -3.33)):
+            for dy in (0.0, 1.33):
+                s.line((x0, y + dy), (x0 + 21.0, y + dy), THIN)
+            if capped:
+                for x in (x0, x0 + 21.0):
+                    s.line((x, y), (x, y + 1.33), THIN)
+        s.words(21, 30, word)
+    return s.read(tmp_path)
+
+
+@pytest.mark.parametrize("capped", [True, False])
+def test_each_labelled_shaft_has_its_elevator_door_however_the_panels_end(tmp_path, capped):
+    pg = _shafts(tmp_path, capped=capped, words=["ELEVATOR", "ELEVATOR"])
+    found = dl.openings(pg, importlib.import_module("lib.plan_tag_symbols").word_frame(pg)[0], PPI)
+    for o in found:
+        o["tags"] = []
+    assert [(i["count"], i["counted"]) for i in ppt.untagged_items(found) if i["kind_of"] == "elevator door"] \
+        == [(2, True)]
+
+
+def test_a_labelled_shaft_with_no_door_read_is_not_a_count():
     o = {"n": 2, "tags": [], "gaps": [], "on_layer": False, "width_in": None, "centre": (40.0, 0.0),
-         "box": (0.0, 0.0, 80.0, 3.0), "drawn_in": 36.0, "leaves": [a], "why": "two sliding panels", "elevator": is_lift}
-    items = ppt.untagged_items([o])
-    # never a confirmed number: an elevator door drawn with open-ended panels is not read
-    assert [(i["kind_of"] == "elevator door", i["counted"]) for i in items] == [(is_lift, False)]
-    assert bool(__import__("re").fullmatch(r"(?i)ELEV(ATORS?)?", word)) is is_lift
+         "box": (0.0, 0.0, 80.0, 3.0), "drawn_in": 36.0, "why": "two sliding panels", "elevator": True, "shafts": 2}
+    assert [(i["count"], i["counted"]) for i in ppt.untagged_items([o])] == [(1, False)]
+
+
+def test_a_note_about_an_elevator_is_not_a_shaft():
+    boxes = [("ELEVATOR", 100, 100, 150, 108, "ltr"), ("#2", 154, 100, 164, 108, "ltr"),
+             ("SEE", 100, 300, 118, 308, "ltr"), ("ELEVATOR", 122, 300, 172, 308, "ltr"),
+             ("ELEVATOR", 100, 500, 150, 508, "ltr")]
+    assert len(dl.shaft_labels(boxes)) == 2
 
 
 def test_two_doors_opening_away_from_each_other_across_a_wall_are_not_a_pair(tmp_path):

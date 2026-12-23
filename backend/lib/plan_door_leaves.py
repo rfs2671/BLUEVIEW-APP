@@ -63,7 +63,7 @@ def _segments(drawings) -> List[Tuple[Point, Point]]:
     return out
 
 
-def find_leaves(segs: Sequence[Tuple[Point, Point]], ppi: float) -> List[Dict[str, Any]]:
+def find_leaves(segs: Sequence[Tuple[Point, Point]], ppi: float, capped_only: bool = True) -> List[Dict[str, Any]]:
     """Every thin closed rectangle of a leaf's length: two equal parallel sides a leaf's thickness apart, closed at
     both ends. [{"a", "b" (the two ends of its centre line), "len" (points)}]."""
     lo, hi = LEAF_IN[0] * ppi, LEAF_IN[1] * ppi
@@ -104,7 +104,8 @@ def find_leaves(segs: Sequence[Tuple[Point, Point]], ppi: float) -> List[Dict[st
                     if not (tlo <= t1 <= thi and abs(t1 - t2) <= 0.6):
                         continue
                     ux, uy = (b[0] - a[0]) / n, (b[1] - a[1]) / n
-                    if abs((c[0] - a[0]) * ux + (c[1] - a[1]) * uy) > 1.0 or not (capped(a, c) and capped(b, d)):
+                    if abs((c[0] - a[0]) * ux + (c[1] - a[1]) * uy) > 1.0 \
+                            or capped_only and not (capped(a, c) and capped(b, d)):
                         continue
                     leaf = {"a": ((a[0] + c[0]) / 2, (a[1] + c[1]) / 2), "b": ((b[0] + d[0]) / 2, (b[1] + d[1]) / 2),
                             "len": (n + n2) / 2}
@@ -217,7 +218,7 @@ def _parted(a: Dict[str, Any], b: Dict[str, Any], hinges: Tuple[Point, Point], w
                and side(c, d, p) * side(c, d, q) < 0 for c, d, w, n in walls.near(mid, math.dist(p, q) / 2 + 1))
 
 
-def _stacked(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+def _stacked(a: Dict[str, Any], b: Dict[str, Any], run: float = 1.0) -> bool:
     """Two leaves lying side by side along one line: sliding panels."""
     if abs(a["len"] - b["len"]) > 2.0:
         return False
@@ -226,7 +227,70 @@ def _stacked(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
         return False
     mx = (b["a"][0] + b["b"][0] - a["a"][0] - a["b"][0]) / 2
     my = (b["a"][1] + b["b"][1] - a["a"][1] - a["b"][1]) / 2
-    return abs(mx * uy - my * ux) <= 8.0 and abs(mx * ux + my * uy) <= a["len"]
+    return abs(mx * uy - my * ux) <= 8.0 and abs(mx * ux + my * uy) <= run * a["len"]
+
+
+def shaft_labels(boxes: Sequence[Any]) -> List[Point]:
+    """Where a shaft is labelled ELEVATOR: the word on its own, or with a number or SHAFT beside it. In a note or a
+    legend it stands among other words."""
+    out = []
+    for w in boxes:
+        if not re.fullmatch(r"(?i)ELEVATOR", str(w[0]).strip()):
+            continue
+        x, y = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
+        beside = [str(v[0]).strip() for v in boxes if v is not w and abs((v[2] + v[4]) / 2 - y) < 4
+                  and min(abs(v[1] - w[3]), abs(w[1] - v[3])) < 14]
+        if all(re.fullmatch(r"(?i)#?\d{1,2}|SHAFT|CAB", t) for t in beside):
+            out.append((x, y))
+    return out
+
+
+def _shaft_doors(out: List[Dict[str, Any]], draws, boxes: Sequence[Any], ppi: float) -> None:
+    """ONE ELEVATOR DOOR AT EACH LABELLED SHAFT, read by the shaft: the sliding panels nearest its label, drawn with
+    closed ends or (read only here, beside the label) with none."""
+    labels = shaft_labels(boxes)
+    reach = ELEVATOR_REACH_IN * ppi
+    for o in out:
+        o["elevator"], o["shafts"] = False, len(labels)
+    near = sorted((math.dist(o["centre"], p), k, i) for k, p in enumerate(labels) for i, o in enumerate(out)
+                  if o["sliding"] and math.dist(o["centre"], p) <= reach)
+    done: set = set()
+    for _d, k, i in near:
+        if k not in done and not out[i]["elevator"]:
+            out[i]["elevator"] = True
+            done.add(k)
+    segs = _segments(draws) if len(done) < len(labels) else []
+    for k, p in enumerate(labels):
+        if k in done:
+            continue
+        here = [(a, b) for a, b in segs if _seg_dist(p, a, b) <= reach]
+        panels = find_leaves(here, ppi, capped_only=False)
+        pairs = []
+        for i, a in enumerate(panels):
+            for b in panels[i + 1:]:
+                if not _stacked(a, b, 1.1):
+                    continue
+                g = _opening([a, b], ppi, sliding=True)
+                if math.dist(g["centre"], p) <= reach \
+                        and not any(_seg_dist(g["centre"], lf["a"], lf["b"]) < 12 * ppi for o in out if o["elevator"]
+                                    for lf in o["leaves"]):
+                    pairs.append((math.dist(g["centre"], p), len(pairs), g))
+        if pairs:
+            g = min(pairs)[2]
+            g.update(elevator=True, shafts=len(labels), gaps=[], on_layer=False,
+                     why="two sliding panels are drawn here: whether this is a door to count is not said")
+            out.append(g)
+
+
+def _opening(g: List[Dict[str, Any]], ppi: float, *, sliding: bool = False,
+             hinges: Optional[Tuple[Point, Point]] = None) -> Dict[str, Any]:
+    pts = [p for lf in g for p in (lf["a"], lf["b"])]
+    return {"leaves": g, "n": len(g),
+            "centre": (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)),
+            "box": (min(p[0] for p in pts), min(p[1] for p in pts),
+                    max(p[0] for p in pts), max(p[1] for p in pts)),
+            "drawn_in": sum(lf["len"] for lf in g) / len(g) / ppi, "width_in": None, "why": None,
+            "sliding": sliding, "hinges": hinges}
 
 
 def sheet_scale(boxes: Sequence[Any]) -> Optional[float]:
@@ -402,8 +466,12 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
     draws = [d for d in page.drawings if _dark(d.get("colour"))
              and ((d.get("layer") or "") in layers if layers else not _NOT_LEAF_LAYER.search(d.get("layer") or ""))]
     leaves = find_leaves(_segments(draws), ppi)
-    if not leaves:
-        return []
+    if not leaves:                          # a shaft's panels may still be drawn with open ends
+        lifts: List[Dict[str, Any]] = []
+        _shaft_doors(lifts, draws, boxes, ppi)
+        for o in lifts:
+            o["tags"] = []
+        return lifts
     ink = _Ink(page.drawings)
     for lf in leaves:
         lf["hinge"] = swing_of(lf, ink, ppi)
@@ -441,15 +509,7 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
     # A LEAF ALONE is a door off the door layer when a swing is drawn round it, or it stands open in a wall gap
     groups += [[lf] for i, lf in enumerate(leaves) if i not in used
                and (layers or lf["hinge"] or gaps_of({"leaves": [lf], "sliding": False}, walls, weight))]
-    out = []
-    for k, g in enumerate(groups):
-        pts = [p for lf in g for p in (lf["a"], lf["b"])]
-        out.append({"leaves": g, "n": len(g),
-                    "centre": (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)),
-                    "box": (min(p[0] for p in pts), min(p[1] for p in pts),
-                            max(p[0] for p in pts), max(p[1] for p in pts)),
-                    "drawn_in": sum(lf["len"] for lf in g) / len(g) / ppi, "width_in": None, "why": None,
-                    "sliding": k in slid, "hinges": hinged.get(k)})
+    out = [_opening(g, ppi, sliding=k in slid, hinges=hinged.get(k)) for k, g in enumerate(groups)]
     for o in out:
         o["gaps"] = gaps_of(o, walls, weight)
         o["on_layer"] = bool(layers)
@@ -457,9 +517,7 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
     for o in out:
         if o["sliding"]:
             o["width_in"], o["why"] = None, "two sliding panels are drawn here: whether this is a door to count is not said"
-            o["elevator"] = any(re.fullmatch(r"(?i)ELEV(ATORS?)?", str(w[0]).strip())
-                                and math.hypot((w[1] + w[3]) / 2 - o["centre"][0], (w[2] + w[4]) / 2 - o["centre"][1])
-                                <= ELEVATOR_REACH_IN * ppi for w in boxes)
+    _shaft_doors(out, draws, boxes, ppi)
     return sorted(out, key=lambda o: (o["centre"][1], o["centre"][0]))
 
 
