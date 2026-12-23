@@ -338,6 +338,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     f"{x.get('sheet')} calls it \"{x.get('title')}\"" for x in p_.get("places") or [])
     disagree: Dict[tuple, Dict[str, Any]] = {}       # walls of a two-material type: their LF on the "drawings disagree" line
     untagged: Dict[tuple, Dict[str, Any]] = {}       # layered walls no tag reaches: their LF under "type not shown"
+    parapets: Dict[tuple, Dict[str, Any]] = {}       # walls their own printed PARAPET note names: a line per height
     agg_notes: Dict[tuple, set] = defaultdict(set)
     lines: List[TLine] = []
     refused: List[TLine] = []
@@ -577,6 +578,10 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 refuse("Wall-type tag", str(p.get("tag") or ""), "tag names no wall: " + str(p.get("why") or ""),
                        basis="tag")
                 continue
+            if kind == "parapet_note":
+                refuse("Parapet note", str(p.get("text") or ""), "the note names no wall: " + str(p.get("why") or ""),
+                       basis="note")
+                continue
             if kind != "wall":
                 continue
             if r.get("status") == "window":      # a frame or jamb inside a window opening: not a wall, no line
@@ -585,6 +590,21 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             # continues its line, once (ruling 2026-12-22, P1-3)
             own_lf, on_cols = _pw.wall_lf_parts(p)
             lf, open_lf = (_pw.wall_lf(p) if own_lf is not None else None), _f(p.get("opening_lf")) or 0.0
+            if r.get("status") == _pw.PARAPET and p.get("parapet") and lf and lf > 0 and pt_per_inch(p.get("scale_text")):
+                # A WALL ITS OWN PRINTED PARAPET NOTE NAMES (ruled 2026-12-23): its own line, in feet, at the printed
+                # height when there is one; never a wall area from floor to floor
+                pp = p["parapet"]
+                pk = parapets.setdefault((label, track, sheet, level, pp.get("height_in")), {
+                    "lf": 0.0, "n": 0, "notes": [], "tags": [], "doubt": [], "file": first.get("file_name"),
+                    "page": first.get("page_number"), "scale": p.get("scale_text")})
+                pk["lf"] += lf
+                pk["n"] += 1
+                for k_, v_ in (("notes", pp.get("note")), ("doubt", pp.get("height_why"))):
+                    if v_ and v_ not in pk[k_]:
+                        pk[k_].append(v_)
+                if p.get("wall_type") and str(p["wall_type"]) not in pk["tags"]:
+                    pk["tags"].append(str(p["wall_type"]))
+                continue
             tc = p.get("tag_conflict")
             if tc:
                 ck = (label, tc.get("tag"), tuple(tc.get("legend_in") or ()), tc.get("legend_kind"), round(float(tc.get("measured_in") or 0)))
@@ -709,6 +729,17 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            "wall-layer faces (plan_walls); scale " + str(ut["scale"]) + " verified for the drawing",
                            _src(sheet_, ut["file"], ut["page"]), f"{ut['n']} wall run(s); no tag names their type", VERIFIED,
                            "part of the floor's wall total; the type of these walls is not shown on the drawing", ""))
+    for (label_, track_, sheet_, level_, h_), pk in sorted(parapets.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4] or 0)):
+        notes_ = "; ".join(f'"{x}"' for x in pk["notes"])
+        lines.append(TLine(WALLS, f"Parapet, {_pw.feet_inches(h_)} high" if h_ else "Parapet, height not printed",
+                           f"walls named a parapet by the printed note {notes_}",
+                           "Gross LF (parapet)", level_, sheet_, label_, _r2(pk["lf"]), "LF",
+                           "wall-layer faces (plan_walls) + the printed PARAPET note's leader; scale " + str(pk["scale"])
+                           + " verified for the drawing",
+                           _src(sheet_, pk["file"], pk["page"]),
+                           f"{pk['n']} wall run(s)" + (f"; tagged {', '.join(pk['tags'])}" if pk["tags"] else ""), VERIFIED,
+                           "; ".join(["part of the floor's wall total; length only: a parapet's area is never made from "
+                                      "the floor-to-floor height"] + pk["doubt"]), ""))
     for (label_, track_, sheet_, level_, wt_), dg in sorted(disagree.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
         lines.append(TLine(WALLS, f"Drawings disagree: wall type {wt_}",
                            f"the drawings disagree on wall type {wt_}'s material: {dg['said']}. Not framing, not concrete, "

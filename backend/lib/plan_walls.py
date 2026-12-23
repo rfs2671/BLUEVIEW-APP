@@ -172,6 +172,8 @@ WALL_TAG_LAYER = re.compile(r"(?i)(?:^|\|)(?:[A-Z]-)?WALL[ _-]?(?:TAGS?|IDEN)$")
 TAG_TEXT = re.compile(r"^[A-Z]{1,2}\d{1,2}[A-Z]?$")
 
 TYPED, UNTYPED, AMBIGUOUS = "typed", "untyped", "ambiguous"
+#: a wall its own printed PARAPET note names (read_parapet_notes): its own line, length only (ruled 2026-12-23)
+PARAPET = "parapet"
 INTERIOR, DEMISING, PERIMETER, NO_APARTMENT = "interior", "demising", "perimeter", "no apartment"
 
 
@@ -1376,7 +1378,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     out: Dict[str, Any] = {"refusal": None, "viewports": [], "walls": [], "by_type": {},
                            "untyped_lf": 0.0, "ambiguous_lf": 0.0, "tags": [], "unattached": [],
                            "short_pieces": [], "refused_viewports": [], "off_viewport_pt": 0.0,
-                           "fill": [], "not_counted": []}
+                           "fill": [], "not_counted": [], "parapet_lf": 0.0, "parapet_notes": []}
     _sheet: List[Any] = []
 
     def sheet_of():
@@ -1590,9 +1592,13 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         if ti not in claimed:
             out["unattached"].append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
                                       "why": "outside every drawing with a verified scale"})
+    # A PARAPET IS NAMED BY ITS OWN PRINTED NOTE, never by its look (ruled 2026-12-23)
+    notes = name_parapets(page, out["walls"]) if out["walls"] else []
     by_type: Counter = Counter()
     for w in out["walls"]:
-        if w["status"] == TYPED:
+        if w["status"] == PARAPET:
+            out["parapet_lf"] += w["lf"]
+        elif w["status"] == TYPED:
             by_type[w["type"]] += w["lf"]
         elif w["status"] == UNTYPED:
             out["untyped_lf"] += w["lf"]
@@ -1601,14 +1607,266 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     out["by_type"] = {k: round(by_type[k], 2) for k in sorted(by_type)}
     out["untyped_lf"] = round(out["untyped_lf"], 2)
     out["ambiguous_lf"] = round(out["ambiguous_lf"], 2)
+    out["parapet_lf"] = round(out["parapet_lf"], 2)
     out["figures"] = figures(out["by_type"], out["untyped_lf"], out["ambiguous_lf"])
     out["types_on_plan"] = sorted({t["text"] for t in tags if t["text"]})
     if out.get("unlisted_layers"):
         inner_lines(out, sheet, souts)
     for i, w in enumerate(out["walls"], 1):
         w["id"] = i
+    out["parapet_notes"] = [{k: v for k, v in n.items() if k != "_wall"} for n in notes]
+    for n, src in zip(out["parapet_notes"], notes):
+        n["wall"] = src["_wall"]["id"] if src.get("_wall") is not None else None
+    for w in out["walls"]:
         for key in [x for x in w if x.startswith("_")]:
             del w[key]
+    return out
+
+
+# ── a parapet, named by its own printed note ───────────────────────────────
+
+#: the note's word, and the words its head may hold: [height [HIGH]] PARAPET [WALL], then nothing or WITH ... (what its
+#: cap is). ANY other word in the head line ("PARAPET ABOVE", "LOW PARAPET") and the note names nothing: it is listed
+#: with its words. A closed vocabulary: a note is read only when every word of its head is known.
+PARAPET_WORD = re.compile(r"^PARAPETS?$")
+_HEIGHT = re.compile(r"""^(?:(\d{1,2})'(?:-?(\d{1,2})(?:")?)?|(\d{1,3})")$""")
+_AFTER_OK = frozenset({"WITH", "W/"})
+#: a line of the note: words this close (times the text height) along it are one line; a next line starts within this
+#: far below the one before
+LINE_GAP_H, NEXT_LINE_H = 1.3, 0.9
+#: a leader starts within this far of the note (points, plus half the text height) and ends with an arrowhead: a closed
+#: three-sided shape no bigger than ARROW_MAX_PT with a corner within ARROW_AT_PT of the leader's end
+LEADER_REACH_PT, ARROW_MAX_PT, ARROW_AT_PT = 2.5, 15.0, 2.0
+#: the arrow's tip names the wall its band holds, within this many points
+TIP_TOL_PT = 1.0
+
+
+def _norm_word(t: str) -> str:
+    return (str(t).upper().replace("\u2019", "'").replace("\u2032", "'").replace("\u2033", '"')
+            .replace("\u201d", '"').replace("\u201c", '"').strip(",.;:"))
+
+
+def height_in(token: str) -> Optional[float]:
+    """3'-6" -> 42.0, 3'6" -> 42.0, 4' -> 48.0, 42" -> 42.0; None for anything else."""
+    m = _HEIGHT.match(_norm_word(token))
+    if not m:
+        return None
+    if m.group(3):
+        return float(m.group(3))
+    inch = int(m.group(2) or 0)
+    return None if inch >= 12 else float(int(m.group(1)) * 12 + inch)
+
+
+def feet_inches(v: float) -> str:
+    """42.0 -> 3'-6\"."""
+    ft, inch = divmod(int(round(v)), 12)
+    return f"{ft}'-{inch}\""
+
+
+def _frame(b):
+    """A word box in its own reading frame: (u0, v0, u1, v1), u along the line, v down to the next line; None for
+    text read right to left."""
+    _t, x0, y0, x1, y1, d = b
+    if d == "ltr":
+        return (x0, y0, x1, y1)
+    if d == "btt":
+        return (-y1, x0, -y0, x1)
+    if d == "ttb":
+        return (y0, -x1, y1, -x0)
+    return None
+
+
+def _note_head(boxes, i):
+    """The words of the line PARAPET box `i` stands in, in reading order, and the boxes of the note's lines (the head
+    line and the lines under it)."""
+    me = _frame(boxes[i])
+    h = me[3] - me[1]
+    same = [b for b in boxes if b[5] == boxes[i][5] and _frame(b) is not None]
+    on = lambda f, g: min(f[3], g[3]) - max(f[1], g[1]) > 0.5 * h     # noqa: E731
+    line = [boxes[i]]
+    lo, hi = me[0], me[2]
+    grew = True
+    while grew:
+        grew = False
+        for b in same:
+            f = _frame(b)
+            if b in line or not on(f, me):
+                continue
+            if lo - LINE_GAP_H * h <= f[2] <= lo + 0.5 or hi - 0.5 <= f[0] <= hi + LINE_GAP_H * h:
+                line.append(b)
+                lo, hi = min(lo, f[0]), max(hi, f[2])
+                grew = True
+    line.sort(key=lambda b: _frame(b)[0])
+    block = list(line)
+    bottom = max(_frame(b)[3] for b in line)
+    while True:
+        nxt = [b for b in same if b not in block and bottom - 0.2 * h <= _frame(b)[1] <= bottom + NEXT_LINE_H * h
+               and _frame(b)[2] >= lo - h and _frame(b)[0] <= hi + h]
+        if not nxt:
+            break
+        block += nxt
+        bottom = max(_frame(b)[3] for b in nxt)
+    return line, block, h
+
+
+def _read_head(words):
+    """(height in inches or None, why not read or ""): the head line's words against the closed vocabulary."""
+    ws = [_norm_word(w) for w in words]
+    k = next(n for n, w in enumerate(ws) if PARAPET_WORD.match(w))
+    before, after = ws[:k], ws[k + 1:]
+    if after and after[0] == "WALL":
+        after = after[1:]
+    if after and after[0] not in _AFTER_OK:
+        return None, "its words are not all known: " + " ".join(words)
+    if not before:
+        return None, ""
+    if before[-1] in ("HIGH", "TALL"):
+        before = before[:-1]
+    if len(before) == 1 and height_in(before[0]) is not None:
+        return height_in(before[0]), ""
+    return None, "its words are not all known: " + " ".join(words)
+
+
+def _chains(page):
+    """Every open run of straight lines one drawing draws (not filled): [[its points, end to end]], and every small
+    filled three-sided shape: [corners]."""
+    runs, arrows = [], []
+    for d in page.drawings:
+        segs = [((it[1][0], it[1][1]), (it[2][0], it[2][1])) for it in d.get("items") or () if it[0] == "l"]
+        if not segs:
+            continue
+        if d.get("filled") and len(segs) == 3:
+            pts = [segs[0][0], segs[1][0], segs[2][0]]
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            if max(xs) - min(xs) <= ARROW_MAX_PT and max(ys) - min(ys) <= ARROW_MAX_PT and abs(
+                    segs[2][1][0] - segs[0][0][0]) < 0.6 and abs(segs[2][1][1] - segs[0][0][1]) < 0.6:
+                arrows.append(pts)
+            continue
+        if d.get("filled"):
+            continue
+        # a run: each line starts where the one before ends
+        pts = [segs[0][0], segs[0][1]]
+        for p, q in segs[1:]:
+            if abs(p[0] - pts[-1][0]) < 0.6 and abs(p[1] - pts[-1][1]) < 0.6:
+                pts.append(q)
+            else:
+                pts = None
+                break
+        runs.extend([pts] if pts else [list(sg) for sg in segs])
+    return runs, arrows
+
+
+def _near_box(pt, box, reach):
+    return box[0] - reach <= pt[0] <= box[2] + reach and box[1] - reach <= pt[1] <= box[3] + reach
+
+
+def _walls_at(pt, walls, tol):
+    hits = []
+    for w in walls:
+        for q in w["pieces"]:
+            x0, x1 = sorted((q[0], q[2]))
+            y0, y1 = sorted((q[1], q[3]))
+            if x0 - tol <= pt[0] <= x1 + tol and y0 - tol <= pt[1] <= y1 + tol:
+                hits.append(w)
+                break
+    return hits
+
+
+def _tips(bb, h, runs, arrows) -> List[Tuple[float, float]]:
+    """Where the leaders of the note in box `bb` point: the tip of each one's arrowhead."""
+    reach = LEADER_REACH_PT + 0.5 * h
+    tips = []
+    for pts in runs:
+        # a leader: one end outside the note, carrying the arrowhead (a note set just under its wall has a leader a few
+        # points long), and the run starting at the note (any other point of it within reach: a leader drawn with the
+        # note's underline turns at its corner)
+        for q, rest in ((pts[-1], pts[:-1]), (pts[0], pts[1:])):
+            if _near_box(q, bb, 0.5) or not any(_near_box(x, bb, reach) for x in rest):
+                continue
+            for ar in arrows:
+                if min((c[0] - q[0]) ** 2 + (c[1] - q[1]) ** 2 for c in ar) <= ARROW_AT_PT ** 2:
+                    tips.append(max(ar, key=lambda c: (c[0] - q[0]) ** 2 + (c[1] - q[1]) ** 2))
+                    break
+    return list(dict.fromkeys((round(t[0], 1), round(t[1], 1)) for t in tips))
+
+
+def name_parapets(page, walls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """EVERY PARAPET NOTE ON THE PLAN, and the wall each one names (ruled 2026-12-23).
+
+    A note is a line of text holding the word PARAPET whose head words are all known (_read_head). It names a wall:
+      by its LEADER - a run of lines from the note (starting within LEADER_REACH_PT of it) whose far end carries an
+        arrowhead (a small filled three-sided shape with a corner at that end); the arrow's TIP (its corner farthest
+        from the end) lies on exactly one wall's band;
+      or by being WRITTEN ON IT - the word PARAPET lies on exactly one wall's band.
+    A line from the note with no arrowhead (a hatch clipped around the text) is not a leader. A wall the note names
+    becomes status PARAPET with {"height_in" (the note's printed height, or None), "note", "how", "at"}; nothing else
+    about it changes. -> [{"text", "at", "height_in", "how", "why", "_wall"}] one per note (why "" when it names a
+    wall)."""
+    boxes = [b for b in getattr(page, "directed_word_boxes", None) or () if len(b) >= 6]
+    out: List[Dict[str, Any]] = []
+    if not boxes:
+        return out
+    runs = arrows = None
+    seen = set()
+    for i, b in enumerate(boxes):
+        if not PARAPET_WORD.match(_norm_word(b[0])) or _frame(b) is None or i in seen:
+            continue
+        line, block, h = _note_head(boxes, i)
+        seen.update(n for n, x in enumerate(boxes) if x in line and PARAPET_WORD.match(_norm_word(x[0])))
+        text = " ".join(str(x[0]) for x in line)
+        at = [round((b[1] + b[3]) / 2, 1), round((b[2] + b[4]) / 2, 1)]
+        note = {"text": text, "at": at, "height_in": None, "how": "", "why": "", "_wall": None}
+        hgt, why = _read_head([x[0] for x in line])
+        bb = (min(x[1] for x in block), min(x[2] for x in block), max(x[3] for x in block), max(x[4] for x in block))
+        if runs is None:
+            runs, arrows = _chains(page)
+        if why:
+            # a head of words that are not all known names nothing; it is LISTED when it points at something (a leader
+            # with an arrowhead) or is written on a wall - a paragraph of general notes that mentions parapets is text
+            if _tips(bb, h, runs, arrows) or _walls_at(((b[1] + b[3]) / 2, (b[2] + b[4]) / 2), walls, 0.0):
+                note["why"] = why
+                out.append(note)
+            continue
+        out.append(note)
+        note["height_in"] = hgt
+        tips = _tips(bb, h, runs, arrows)
+        named, how = [], ""
+        if tips:
+            hits = [_walls_at(t, walls, TIP_TOL_PT) for t in tips]
+            if any(len(x) > 1 for x in hits):
+                note["why"] = f"its leader's arrow reaches {max(len(x) for x in hits)} walls (a corner): names neither"
+                continue
+            named = list({id(x[0]): x[0] for x in hits if x}.values())
+            how = "leader"
+            if not named:
+                note["why"] = "its leader reaches no wall"
+                continue
+        else:
+            hits = _walls_at(((b[1] + b[3]) / 2, (b[2] + b[4]) / 2), walls, 0.0)
+            if len(hits) > 1:
+                note["why"] = f"it is written on {len(hits)} walls: names neither"
+                continue
+            if not hits:
+                note["why"] = "no leader with an arrowhead, and it is not written on a wall: it reaches no wall"
+                continue
+            named, how = hits, "written on it"
+        if len(named) > 1:
+            note["why"] = f"its leaders reach {len(named)} walls: names none of them"
+            continue
+        w = named[0]
+        note.update(how=how, _wall=w)
+        prev = w.get("parapet")
+        if prev and prev.get("height_in") != hgt:
+            heights = sorted({x for x in (prev.get("height_in"), hgt) if x is not None})
+            prev["height_in"] = None
+            prev["height_why"] = ("two notes on this wall give different heights: "
+                                  + " and ".join(feet_inches(x) for x in heights))
+            continue
+        if prev:
+            continue
+        w["parapet"] = {"height_in": hgt, "note": text, "how": how, "at": at}
+        w["status"] = PARAPET
+        w["why"] = f"named a parapet by the printed note \"{text}\" ({how})"
     return out
 
 
@@ -1876,6 +2134,8 @@ WALLS_VERSION = 1
 #: a row for a layer outside the closed vocabulary that draws paired faces (status OPEN: asked, not answered)
 UNLISTED_LAYER = "unlisted_layer"
 OPEN = "open"
+#: a row for a printed PARAPET note that names no wall (name_parapets): its words and why
+PARAPET_NOTE = "parapet_note"
 #: a row for what is drawn like a wall and is not one (a stair's rail, a dashed opening) and one per drawing for its hatch
 NOT_COUNTED, FILL = "not_counted", "fill"
 #: Rows of a LAYERLESS set (source "unlayered") also carry `unlayered_version`. 2 (2026-12-21): the concrete stair, elevator
@@ -1970,6 +2230,8 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        **({"joint_trimmed_lf": w["joint_trimmed_lf"]} if w.get("joint_trimmed_lf") else {}),
                        **({"corner_pieces": w["corner_pieces"]} if w.get("corner_pieces") else {}),
                        **({"corner_trim_lf": w["corner_trim_lf"]} if w.get("corner_trim_lf") else {}),
+                       # a wall its own printed PARAPET note names (name_parapets): the note, how it reaches it, its height
+                       **({"parapet": w["parapet"]} if w.get("parapet") else {}),
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),
                        why=w.get("why") or "",
                        **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),
@@ -2059,13 +2321,19 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        pieces_across_a_wall=f["pieces_across_a_wall"], pieces_across_lf=f["pieces_across_lf"],
                        why=(f"hatch: {f['strokes']} strokes of evenly spaced families and {f['pieces_across_a_wall']} "
                             f"pieces across another wall's band ({f['pieces_across_lf']:g} LF) are fill, not walls")))
+    # A PARAPET NOTE THAT NAMES NO WALL (2026-12-23), named with its words and why. LAST, so no other row's ordinal moves
+    for n in result.get("parapet_notes") or []:
+        if n.get("wall") is None:
+            out.append(row(PARAPET_NOTE, UNATTACHED, text=n["text"], at=n["at"], height_in=n.get("height_in"),
+                           why=n.get("why") or ""))
     for i, r in enumerate(out):
         r["ordinal"] = i
     return out
 
 
 __all__ = ["MIN_FACE_IN", "MIN_T_IN", "LAYER_GAP_IN", "THICK_MARGIN_IN", "CENTER_TOL_IN", "THICK_TOL_IN",
-           "SMALL_GAP_IN", "TYPED", "UNTYPED", "AMBIGUOUS", "Piece", "wall_lines", "bands",
+           "SMALL_GAP_IN", "TYPED", "UNTYPED", "AMBIGUOUS", "PARAPET", "PARAPET_NOTE", "name_parapets", "height_in",
+           "feet_inches", "Piece", "wall_lines", "bands",
            "opening_boxes", "read_tags", "attach", "join_runs", "absorb_short", "split_types", "scope_of",
            "apportion", "floor_walls", "figures", "floor_of", "wall_rows", "COLLECTION", "RECORD_TYPE",
            "WALLS_VERSION", "WALL", "COLUMN", "UNLISTED_LAYER", "OPEN", "NOT_COUNTED", "FILL", "fill_strokes",
