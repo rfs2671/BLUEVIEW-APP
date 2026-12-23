@@ -1508,6 +1508,12 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                "schedule_rows": len(schedule)}
     for r in pairing["refused"]:
         summary["refused"].append({"sheet": r["page"].get("sheet_number"), "reason": r["reason"]})
+    # concrete columns by their schedule mark (None when no sheet prints a column schedule): counted per floor in the summary
+    # whether or not the sheet pairs, and put among a paired sheet's elements below
+    from lib import plan_columns_by_mark as CM
+    columns = CM.read_set(pages, open_page)
+    if columns:
+        summary["columns_by_mark"] = CM.report(columns)
     staged: List[tuple] = []
     for pr in pairing["pairs"]:
         s, a, lv = pr["s"], pr["a"], pr["level"]
@@ -1538,7 +1544,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     _corroborate_below(staged)
     for pr, s, a, lv, levels, typical, rg, got, asheet in staged:
         rg = with_wall_check(rg, wall_check(got["elements"], asheet, rg))
-        els = got["elements"]
+        els = CM.merge(got["elements"], columns, s)
         els += hold_down_zones(els, [{"text": h["text"], "detail": h["detail"], "sheet": h["sheet"]}
                                      for h in hold_notes])
         for e in els:
@@ -1568,7 +1574,9 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             for e in els:
                 if not _floor_gets(e, floor, levels, typical):
                     continue
-                attrs = e["attrs"]
+                attrs = CM.for_floor(e, e["attrs"], columns, floor)
+                if attrs is None:
+                    continue
                 if typical:
                     attrs = dict(attrs, typical=True, typical_levels=list(levels))
                 pa = to_arch(e["polygon"], rg)
