@@ -613,6 +613,17 @@ def said_types(answers: Dict[str, Dict[str, Any]]) -> Dict[str, Tuple[str, Optio
     return out
 
 
+def _choices_of(pc: Dict[str, Any]) -> Tuple[int, List[Dict[str, Any]]]:
+    """(thickness group, legend types to offer) of a piece with no tag: the LEGEND's thickness it matches, and the
+    types the legend draws at that thickness, a concrete-filled one left out (this wall is not drawn as concrete)."""
+    opts = [o for o in pc.get("type_choices") or [] if o.get("fill") != CONCRETE]
+    sized = [o for o in opts if o.get("thickness_in")]
+    if not sized:
+        return thickness_group(pc["thick_in"]), opts
+    at = min((float(o["thickness_in"]) for o in sized), key=lambda x: (abs(x - pc["thick_in"]), x))
+    return thickness_group(at), [o for o in sized if float(o["thickness_in"]) == at]
+
+
 def type_questions(units: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     """ONE QUESTION PER THICKNESS PER SET for the walls with no tag (the concrete ones are the concrete trade's): the
     choices are the legend's types of that thickness. An answer covers the pieces it was given about; a piece read
@@ -624,11 +635,12 @@ def type_questions(units: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str,
             if pc["type"] != TYPE_NOT_SHOWN or pc["material"] != FRAMED or pc.get("wall_kind") == "furring" \
                     or pc.get("status") == "window":
                 continue
-            g = groups.setdefault((u["track"], thickness_group(pc["thick_in"])),
+            thick_, offered = _choices_of(pc)
+            g = groups.setdefault((u["track"], thick_),
                                   {"pieces": OrderedDict(), "units": {}, "opts": OrderedDict()})
             g["pieces"].setdefault(pc["id"], (pc, u["drawing"]))
             g["units"].setdefault(u["drawing"], u)
-            for o in pc.get("type_choices") or []:
+            for o in offered:
                 g["opts"].setdefault(str(o["tag"]), o.get("says") or "")
     by_set: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for (track, thick), g in groups.items():

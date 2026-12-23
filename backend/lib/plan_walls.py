@@ -1004,7 +1004,8 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        **({"legend_fill": legend_fill(w.get("type"), w["thick_in"])}
                           if w.get("type") and legend_fill(w.get("type"), w["thick_in"]) else {}),
                        # a wall with no type on a set with no paint: the legend entries of its thickness, to ask about
-                       **({"type_choices": [{"tag": r["tag"], "says": r.get("describes") or r.get("text") or ""}
+                       **({"type_choices": [{"tag": r["tag"], "says": r.get("describes") or r.get("text") or "",
+                                             "thickness_in": r["thickness_in"]}
                                             for r in leg_rows if abs(r["thickness_in"] - w["thick_in"]) <= 0.75]}
                           if result.get("source") and not w.get("kind") and w["status"] == "untyped"
                           and w.get("proof_by") else {}),
@@ -1021,7 +1022,9 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                            "room_check": w.get("room_check"), "thick_note": w.get("thick_note"), "thick_by": w.get("thick_by"),
                            **({"tag_conflict": w["tag_conflict"]} if w.get("tag_conflict") else {}),
                            # a painted wall whose type the drawing does not show: the legend entries of its thickness, quoted
-                           **({"type_options": [{"tag": r["tag"], "says": r.get("describes") or r.get("text") or ""}
+                           **({"type_options": [{"tag": r["tag"], "says": r.get("describes") or r.get("text") or "",
+                                                 "thickness_in": r["thickness_in"],
+                                                 **({"fill": r["fill"]} if r.get("fill") else {})}
                                                 for r in leg_rows if abs(r["thickness_in"] - w["thick_in"]) <= 0.75]}
                               if w["status"] == "untyped" and w.get("proof_by") else {})} if w.get("kind") else {})))
     for o in result.get("oracle") or []:

@@ -181,6 +181,16 @@ class NoTag(unittest.TestCase):
             self.assertEqual(order(h)[NOT_SHOWN][1], 35.5)
             self.assertEqual(next(x for x in self.types(h) if x["thickness_in"] == 4)["answer"], asked)
 
+    def test_the_group_is_the_legends_thickness_and_no_concrete_type_is_offered(self):
+        four = wall(10.0, 0, thick=4.6, options=("P2",))
+        four["payload"]["type_options"][0]["thickness_in"] = 4.0
+        ten = wall(10.0, 1, thick=10.0, options=("P1D", "S1"))
+        for o, fill in zip(ten["payload"]["type_options"], ("framed", "concrete")):
+            o.update({"thickness_in": 10.0, "fill": fill})
+        got = {q["thickness_in"]: [c["value"] for c in q["choices"]] for q in app(four, ten).questions()
+               if q["unit"] == "wall_type"}
+        self.assertEqual(got, {4: ["P2"], 10: ["P1D"]})
+
     def test_at_most_eight_thickness_questions_a_set(self):
         h = app(*[wall(10.0 + t, t, thick=float(t), options=("Q",)) for t in range(3, 14)])
         got = [q["thickness_in"] for q in h.questions() if q["unit"] == "wall_type"]
