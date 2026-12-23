@@ -212,11 +212,17 @@ ok(/if \(q\.tap && value === 'no'\)/.test(scrOnce) && /spotMissing\(projectId, f
 ok(/spot-questions\/missing/.test(read('src/utils/api.js')), 'the tapped places are sent');
 
 // places not counted without a question: named, with a picture and the button that reverses it
-const nc = { floor: '2nd floor', mark: 'D1', why: 'it is a cell of a table, with no tag outline round it', counted: false };
+const nc = { floor: '2nd floor', mark: 'D1', sheet: 'A-101', noun: 'door', why: "It's a line in a table on the sheet, not a real door.", counted: false };
+const ncYes = { ...nc, counted: true };
 ok(M.notCountedTitle([nc, nc]) === 'Not counted, and why (2)' && M.notCountedTitle(null) === 'Not counted, and why (0)', 'the list says how many');
-ok(M.notCountedLine(nc) === '2nd floor, D1: not counted: it is a cell of a table, with no tag outline round it.', 'each is named with its reason');
-ok(M.notCountedButton(nc) === 'This is a door / window' && M.notCountedVerdict(nc) === 'tag', 'one button says it is one');
-ok(M.notCountedVerdict({ ...nc, counted: true }) === 'not_a_tag' && /said it is/.test(M.notCountedLine({ ...nc, counted: true })), 'and it can be taken back');
+ok(M.notCountedTitle([nc, ncYes]) === 'Not counted, and why (1). Counted by a person (1)' && M.notCountedTitle([ncYes]) === 'Counted by a person (1)', 'a place a person counted is not said to be left out');
+ok(M.notCountedHead(nc) === '2nd floor, D1' && M.notCountedSheet(nc) === 'Sheet A-101' && M.notCountedReason(nc) === nc.why, 'each is named with its reason, as the server words it');
+ok(M.notCountedButton(nc) === 'Count it: this is a real door' && M.notCountedButton({ ...nc, noun: 'window' }) === 'Count it: this is a real window' && M.notCountedVerdict(nc) === 'tag', 'one button counts it');
+ok(M.notCountedButton({ ...nc, noun: 'item' }) === 'Count it: this is a real door or window', 'a kind the app cannot name is not guessed');
+ok(M.notCountedButton(ncYes) === 'Undo' && M.notCountedVerdict(ncYes) === 'not_sure' && M.notCountedReason(ncYes) === 'Counted. A person said this is a real door.', 'it says it was counted, and Undo leaves no answer behind');
+const ncSrc = read('src/components/NotCounted.jsx');
+ok(/\{open \? list\.map/.test(ncSrc) && /if \(!open\) return undefined;/.test(ncSrc) && /const \[leftOutOpen, setLeftOutOpen\] = useState\(false\)/.test(scrOnce), 'closed at first, and no picture is fetched before it is opened');
+ok(/setFailed\(\{ key: k, words \}\)/.test(ncSrc) && /return failWords\(e\);/.test(scrOnce), 'an answer that was not saved says so on its card');
 ok(/<NotCounted rows=\{data\.not_counted\}/.test(scrOnce) && (scrOnce.match(/\{notCounted\}/g) || []).length === 3, 'the list is on the finished screen, the laptop screen and the phone screen');
 ok(/spotAnswer\(projectId, r\.group_id, r\.spot_id, notCountedVerdict\(r\), r\.shown, r\.seen\)/.test(scrOnce), 'its button answers through the same call');
 

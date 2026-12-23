@@ -570,6 +570,64 @@ async function zoomOnOneLine(page, errors, tag) {
   if (z && z.vw < 768 && !(z.words === 'Bigger' && z.h >= 44 && z.h <= 56)) errors.push(`${tag}: the zoom button is not one line "Bigger", 44 px or more (${JSON.stringify(z)})`);
 }
 // WORDS NO SLAB SCREEN SAYS: engineer's wording, and a bare height on a button
+// NOT COUNTED, AND WHY: one plain row under the question, closed. Opened: a card a place, the picture left of the words on a
+// laptop and above them on a phone, one outlined button (48 high or more, 320 wide or less on a laptop). Tapping it says the
+// place was counted, and Undo takes that back.
+async function notCountedList(page, errors, viewW, theme) {
+  const shot = async (name) => {
+    if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${viewW}-${theme}.png`), fullPage: false });
+  };
+  const words = () => page.evaluate(() => document.body.innerText || '');
+  const row = page.getByText('Not counted, and why (2)', { exact: true }).first();
+  const count = 'Count it: this is a real door';
+  const why = ["It's a line in a table on the sheet, not a real door.", "It's in the drawing's legend, not a real window."];
+  const shut = await words();
+  if (why.some((w) => shut.includes(w)) || shut.includes(count)) errors.push('not counted: the list is open before anybody opened it');
+  await row.scrollIntoViewIfNeeded().catch(() => errors.push('not counted: no row on the question screen'));
+  const order = await page.evaluate(() => {
+    const at = (t) => { const e = [...document.querySelectorAll('div, span')].filter((x) => x.textContent === t).pop(); return e ? e.getBoundingClientRect().top : null; };
+    return { q: at('Is this a D36 door?'), row: at('Not counted, and why (2)') };
+  });
+  if (!(order.q !== null && order.row > order.q)) errors.push(`not counted: the row is not under the question (${JSON.stringify(order)})`);
+  await shot('not-counted-closed');
+  await row.click().catch(() => null);
+  await page.waitForTimeout(900);
+  const open = await words();
+  for (const w of [...why, '2nd floor, D1', '3rd floor, W1', 'Sheet A-101', count, 'Count it: this is a real window']) {
+    if (!open.includes(w)) errors.push(`not counted did not show: ${w}`);
+  }
+  await bannedWords(page, errors, 'not counted list');
+  const box = await page.evaluate((c) => {
+    const btn = [...document.querySelectorAll('[role="button"]')].find((e) => (e.textContent || '').trim() === c);
+    const pic = document.querySelector('[aria-label^="2nd floor, D1: the place on the drawing"]');
+    const head = [...document.querySelectorAll('div, span')].filter((x) => x.textContent === '2nd floor, D1').pop();
+    if (!btn || !pic || !head) return null;
+    const [b, p, h] = [btn, pic, head].map((e) => e.getBoundingClientRect());
+    return { w: b.width, h: b.height, rim: parseFloat(getComputedStyle(btn).borderTopWidth), left: p.right <= h.left, above: p.bottom <= h.top, off: b.right > window.innerWidth };
+  }, count);
+  if (!box) errors.push('not counted: no picture, name or button on the card');
+  else {
+    if (box.h < 48 || box.rim < 1 || box.off) errors.push(`not counted: the button is not a full-size outlined button (${JSON.stringify(box)})`);
+    if (viewW >= 768 ? !(box.left && box.w <= 320) : !box.above) errors.push(`not counted: the card is not laid out for this screen (${JSON.stringify(box)})`);
+  }
+  const btn = page.getByText(count, { exact: true }).first();
+  await btn.scrollIntoViewIfNeeded().catch(() => null);
+  await shot('not-counted');
+  await btn.click().catch(() => errors.push('not counted: the button could not be tapped'));
+  await page.waitForTimeout(900);
+  const after = await words();
+  for (const w of ['Counted. A person said this is a real door.', 'Undo', 'Not counted, and why (1). Counted by a person (1)']) {
+    if (!after.includes(w)) errors.push(`not counted: after counting it did not say: ${w}`);
+  }
+  await page.getByText('Undo', { exact: true }).first().scrollIntoViewIfNeeded().catch(() => null);
+  await shot('not-counted-done');
+  await page.getByText('Undo', { exact: true }).first().click().catch(() => null);
+  await page.waitForTimeout(900);
+  const back = await words();
+  if (!back.includes(count) || !back.includes('Not counted, and why (2)')) errors.push('not counted: Undo did not take it back');
+  await row.click().catch(() => null);
+  await page.waitForTimeout(400);
+}
 async function bannedWords(page, errors, tag) {
   const bad = await page.evaluate(() => {
     const body = document.body.innerText || '';
@@ -932,8 +990,15 @@ function apiHandler(req, res) {
     body = { answered: 2, answer: 'not_sure', groups: {} };
   }
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) {
-    body = process.env.SMOKE_SPOT_IMAGE
-      ? { image: 'data:image/png;base64,' + fs.readFileSync(process.env.SMOKE_SPOT_IMAGE).toString('base64'), width: 900, height: 700 }
+    // (local look only: SMOKE_SPOT_IMAGE=<a png>, or a folder with <spot id>.png, shows a real picture instead of the stub)
+    let real = process.env.SMOKE_SPOT_IMAGE || '';
+    if (real && fs.statSync(real).isDirectory()) {
+      real = path.join(real, `${url.match(/spot-questions\/[^/]+\/([^/]+)\/crop/)[1]}.png`);
+      if (!fs.existsSync(real)) real = '';
+    }
+    const png = real ? fs.readFileSync(real) : null;
+    body = png
+      ? { image: 'data:image/png;base64,' + png.toString('base64'), width: png.readUInt32BE(16), height: png.readUInt32BE(20) }
       : { image: SPOT_PNG, width: 900 };
     // SMOKE_CROP_DELAY_MS: the picture arrives late, as on a slow line. The checks must wait for it, not for the words.
     const late = Number(process.env.SMOKE_CROP_DELAY_MS) || 0;
@@ -946,6 +1011,17 @@ function apiHandler(req, res) {
       req.on('data', (c) => { raw += c; });
       // "Not sure" leaves the question open on the real server: only a yes or a no takes it off the list
       req.on('end', () => { try { if (JSON.parse(raw).verdict !== 'not_sure') seen.flow.spot.add(`${m[1]}/${m[2]}`); } catch (e) { /* not json */ } });
+    }
+    // a place of "Not counted, and why": counted by a person, or taken back
+    const left = url.match(/spot-questions\/sc-a\/([^/]+)\/answer/);
+    if (left) {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        try { seen.leftOut = { ...(seen.leftOut || {}), [left[1]]: JSON.parse(raw).verdict === 'tag' }; } catch (e) { /* not json */ }
+        res.writeHead(200, cors); res.end(JSON.stringify({ answer: 'yes' }));
+      });
+      return undefined;
     }
     body = { state: 'open', answer: 'yes' };
   }
@@ -980,6 +1056,7 @@ function apiHandler(req, res) {
   }
   else if (/\/spot-questions(\?|$)/.test(url)) {
     body = /^noslab/.test(current.pt || '') ? { state: 'none', questions: [], summary: {} } : PLAN_TOOLS.spot_questions;
+    if (seen.leftOut && body.not_counted) body = { ...body, not_counted: body.not_counted.map((r) => ({ ...r, counted: !!seen.leftOut[r.spot_id] })) };
     // the counting walk (seen.flow): the server stops listing what was answered, and says "done" when nothing is left
     if (seen.flow) {
       const left = body.questions.filter((q) => !seen.flow.spot.has(`${q.group_id}/${q.spot_id}`));
@@ -1341,21 +1418,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-questions-${theme}.png`), fullPage: true });
           }
-          // NOT COUNTED, AND WHY: the places the app left out without asking, closed until opened; each with its reason and
-          // the button that says it is a door or window after all
-          await page.getByText('Not counted, and why (2)', { exact: true }).first().click().catch(() => errors.push('not counted: no list on the question screen'));
-          await page.waitForTimeout(900);
-          const nct = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['2nd floor, D1: not counted: it is a cell of a table, with no tag outline round it.', '3rd floor, W1: not counted: it is a legend entry', 'This is a door / window']) {
-            if (!nct.includes(w)) errors.push(`not counted did not show: ${w}`);
-          }
-          await bannedWords(page, errors, 'not counted list');
-          if (process.env.SMOKE_SHOT_DIR) {
-            await page.getByText('This is a door / window', { exact: true }).last().scrollIntoViewIfNeeded().catch(() => null);
-            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `not-counted-${VIEW_W}-${theme}.png`), fullPage: false });
-          }
-          await page.getByText('Not counted, and why (2)', { exact: true }).first().click().catch(() => null);
-          await page.waitForTimeout(400);
+          await notCountedList(page, errors, VIEW_W, theme);
           // the slab questions (the wall heights) come after the tag questions: answer those "Not sure" to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');

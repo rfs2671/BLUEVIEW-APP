@@ -316,7 +316,20 @@ def mut_the_tag_legend_is_not_read():
     _la.legend_tags = lambda page: []
 
 
-MUTANTS = [mut_a_tables_row_is_not_a_table_row, mut_an_unlearned_shape_confirms_anyway, mut_an_old_check_is_trusted,
+def mut_a_half_saved_answer_stays():
+    import server
+
+    async def nothing(*a, **k):
+        return None
+    server._spot_put_back = nothing
+
+
+def mut_undo_is_a_no():
+    """taking back "count it" stored as a person's "this is no tag" """
+    Q.PLACE_ANSWER = dict(Q.PLACE_ANSWER, **{Q.V_UNSURE: Q.NO})
+
+
+MUTANTS = [mut_a_half_saved_answer_stays, mut_undo_is_a_no, mut_a_tables_row_is_not_a_table_row, mut_an_unlearned_shape_confirms_anyway, mut_an_old_check_is_trusted,
            mut_a_floor_yes_holds_for_other_tags, mut_no_cap_on_the_questions, mut_the_tag_legend_is_not_read,
            mut_sheet_check_finds_no_outline, mut_an_open_place_leaves_the_count_confirmed, mut_any_number_of_tags_outside_the_shape_is_still_proven,
            mut_floors_are_one_drawing_whatever_is_drawn, mut_legend_without_the_legend, mut_without_the_no_opening_fact,

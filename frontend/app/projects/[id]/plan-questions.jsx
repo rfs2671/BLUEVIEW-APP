@@ -13,6 +13,7 @@ import Text from '../../../src/components/PlanText';
 import ThicknessPicker from '../../../src/components/ThicknessPicker';
 import TapPicture from '../../../src/components/TapPicture';
 import ZoomPicture from '../../../src/components/ZoomPicture';
+import NotCounted from '../../../src/components/NotCounted';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import { planToolsAPI } from '../../../src/utils/api';
 import { useAuth } from '../../../src/context/AuthContext';
@@ -27,7 +28,7 @@ import {
   newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered,
   isWallQuestion, mergeWalls, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
-  TAG_TAP_TITLE, TAG_TAP_HELP, markValue, markOf, answersMany, notCountedTitle, notCountedLine, notCountedButton, notCountedVerdict,
+  TAG_TAP_TITLE, TAG_TAP_HELP, markValue, markOf, answersMany, notCountedVerdict,
   isGroupQuestion, expandGroup, leftWords, unreadWords, dropReadByApp, readByAppLines,
 } from '../../../src/utils/planQuestions';
 import { feetInches } from '../../../src/utils/slabPicker';
@@ -140,48 +141,6 @@ function ReadByApp({ summary, sub, colors }) {
     </View>);
 }
 
-// NOT COUNTED, AND WHY: closed until asked for (a picture is fetched per place), one place under another.
-function NotCounted({ rows, loadPic, onSay, busy, sub, text }) {
-  const [open, setOpen] = useState(false);
-  const [pics, setPics] = useState({});
-  const list = rows || [];
-  useEffect(() => {
-    let live = true;
-    if (!open) return undefined;
-    let at = 0;
-    const next = () => {
-      if (!live || at >= list.length) return;
-      const r = list[at]; at += 1;
-      loadPic(r)
-        .then((x) => { if (live) setPics((p) => ({ ...p, [r.spot_id]: { uri: x.image, w: x.width, h: x.height, state: 'ok' } })); })
-        .catch(() => { if (live) setPics((p) => ({ ...p, [r.spot_id]: { uri: '', w: 0, h: 0, state: 'failed' } })); })
-        .then(next);
-    };
-    for (let k = 0; k < 4; k += 1) next();
-    return () => { live = false; };
-  }, [open, list.length]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!list.length) return null;
-  return (
-    <View>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen((o) => !o)}
-        style={{ minHeight: 44, justifyContent: 'center' }}>
-        <Text style={[styles.label, text]}>{notCountedTitle(list)}</Text>
-      </Pressable>
-      {open ? list.map((r) => {
-        const pic = pics[r.spot_id] || { state: 'loading', uri: '', w: 0, h: 0 };
-        return (
-          <View key={`${r.group_id}/${r.spot_id}`} style={{ marginBottom: 14 }}>
-            <Text style={[styles.small, sub]}>{notCountedLine(r)}</Text>
-            <View style={{ maxWidth: 320 }}>
-              <ZoomPicture uri={pic.uri} state={pic.state} width={pic.w || 0} height={pic.h || 0}
-                bigName="Make the picture bigger" noBigButton label={`${r.floor}: the place not counted`} />
-            </View>
-            <PlanButton variant="plain" title={notCountedButton(r)} disabled={busy} onPress={() => onSay(r)} />
-          </View>);
-      }) : null}
-    </View>);
-}
-
 // Many places are small pictures, three across (all of them there by scrolling; a tap opens one large): one tall strip of
 // forty is too long to look through on a phone.
 function groupCellWidth(n, phone) {
@@ -250,6 +209,7 @@ export default function PlanQuestionsScreen() {
   const [note, setNote] = useState({ text: '', id: '' });   // an error: for one question, or '*' for the screen
   const [saved, setSaved] = useState(null);         // { text, n }: the line after an answer, gone in a moment
   const [helpOpen, setHelpOpen] = useState(false);
+  const [leftOutOpen, setLeftOutOpen] = useState(false);   // "Not counted, and why"
   const [notesFor, setNotesFor] = useState('');     // a question whose "other slab notes" are open
   const [alsoFor, setAlsoFor] = useState('');       // a question whose text list of notes with no thickness is open
   const notesOpen = useRef('');                     // the question whose note pictures are still being fetched
@@ -660,16 +620,17 @@ export default function PlanQuestionsScreen() {
   }
 
   const notCounted = (
-    <NotCounted rows={data.not_counted} sub={sub} text={text} busy={saving}
+    <NotCounted rows={data.not_counted} phone={phone} disabled={saving} open={leftOutOpen} onToggle={() => setLeftOutOpen((o) => !o)}
       loadPic={(r) => planToolsAPI.spotCrop(projectId, r.group_id, r.spot_id, true)}
       onSay={async (r) => {
         setSaving(true);
         try {
           await planToolsAPI.spotAnswer(projectId, r.group_id, r.spot_id, notCountedVerdict(r), r.shown, r.seen);
           await load();
+          return '';
         } catch (e) {
-          setNoteFor('');
           await load();
+          return failWords(e);
         } finally {
           setSaving(false);
         }

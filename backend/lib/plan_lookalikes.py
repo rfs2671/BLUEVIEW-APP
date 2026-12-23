@@ -184,9 +184,13 @@ def longer_line(line, x: float) -> bool:
 
 def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional[float], segs, words,
           listed=(), own_reach: float = 70.0, marks=(), tagged=()) -> Optional[Dict[str, str]]:
-    """{"kind", "why"} when two facts prove the printed place (x, y) of mark `t` is not a tag, else None: ask."""
+    """{"kind", "why"} when two facts prove the printed place (x, y) of mark `t` is not a tag, else None: ask. `why` is
+    read by a builder, on the screen and in the spreadsheet: whole sentences, his words."""
+    from lib.plan_spot_questions import noun
+    it = noun(family)                                  # door | window
+    none_near = "No door or window is drawn there."
     if _legend(page, words, x, y, listed) and no_opening(segs, x, y, reach or own_reach):
-        return {"kind": "legend", "why": "it is an entry of the drawing's legend, and no door or window is drawn there"}
+        return {"kind": "legend", "why": f"It's in the drawing's legend, not a real {it}. {none_near}"}
     mine = shapes.get(family) or []
     if not mine:
         return None
@@ -195,17 +199,19 @@ def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional
         return None
     kind = another_kind(o, tagged)
     if kind:
-        return {"kind": "other_symbol", "why": f"its outline is the one the drawing's legend calls a {kind.lower()} tag, not the "
-                                               "shape this set draws these tags in"}
+        a = "an" if kind[0] in "AEIOU" else "a"
+        return {"kind": "other_symbol", "why": f"The drawing's legend shows this shape as {a} {kind.lower()} tag. This set draws "
+                                               f"its {it} tags in another shape."}
     if o and no_opening(segs, x, y, reach):
         theirs = [f for f in op.shapes_of(o, shapes) if f != family]
         room = [str(w[0]) for w in words if abs((w[1] + w[3]) / 2 - x) <= 50 and abs((w[2] + w[4]) / 2 - y) <= 30
                 and ROOM_WORD.match(str(w[0]))]
-        said = (f"its outline is the shape of the {theirs[0].lower()} tags" if theirs
-                else "its outline is not the shape this set draws these tags in")
+        other = noun(theirs[0]) if theirs else it
+        said = (f"It's drawn like a {other} tag, not a {it} tag" if other != it
+                else f"It's in another shape than this set's {it} tags")
         if room:
-            said += f", over a room name ({' '.join(dict.fromkeys(room))})"
-        return {"kind": "other_symbol", "why": f"{said}, and no door or window is drawn within their reach"}
+            said += f", and it stands on a room name ({' '.join(dict.fromkeys(room))})"
+        return {"kind": "other_symbol", "why": f"{said}. {none_near}"}
     # words round a place prove nothing by themselves: a real tag stands beside a note or among dimension figures
     if not no_opening(segs, x, y, reach):
         return None
@@ -213,13 +219,13 @@ def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional
         from lib import plan_tag_symbols as pts
         here = [w for w in words if str(w[0]) == t and abs((w[1] + w[3]) / 2 - x) < 2 and abs((w[2] + w[4]) / 2 - y) < 2]
         if here and not pts._whole_word(here[0], words, set(marks)):
-            return {"kind": "note", "why": "it is one letter of a longer word, with no tag outline round it"}
+            return {"kind": "note", "why": f"It's one letter of a longer word, not a {it} tag. {none_near}"}
     if _in_table(page, words, x, y):
-        return {"kind": "table", "why": "it is a cell of a table, with no tag outline round it"}
+        return {"kind": "table", "why": f"It's a line in a table on the sheet, not a real {it}. {none_near}"}
     line = _line(words, x, y)
     if longer_line(line, x):
-        return {"kind": "note", "why": "it is a word in a line of writing ("
-                                       + " ".join(str(w[0]) for w in line)[:80] + "), with no tag outline round it"}
+        return {"kind": "note", "why": f"It's a word in a written note (\"{' '.join(str(w[0]) for w in line)[:80]}\"), "
+                                       f"not a {it} tag. {none_near}"}
     return None
 
 

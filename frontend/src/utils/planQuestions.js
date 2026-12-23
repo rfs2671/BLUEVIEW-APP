@@ -335,16 +335,25 @@ export const TAG_TAP_HELP = 'Tap the picture on every door or window tag that ha
 export const markValue = (mark) => `mark:${mark}`;
 export const markOf = (value) => (String(value).startsWith('mark:') ? String(value).slice(5) : null);
 /** A question about several floors' lists, or several places: answered in one call. */
-// PLACES THE APP DID NOT COUNT WITHOUT ASKING (server `not_counted`): each is named with its reason and its picture, and one
-// button says it IS a door or window (or takes that back).
-export const notCountedTitle = (rows) => `Not counted, and why (${(rows || []).length})`;
-export const notCountedLine = (r) => `${r.floor}, ${r.mark}: ${r.counted ? 'counted because a person said it is a door or window.' : `not counted: ${r.why}.`}`;
-export const notCountedButton = (r) => (r.counted ? 'It is not a door or window' : 'This is a door / window');
-export const notCountedVerdict = (r) => (r.counted ? 'not_a_tag' : 'tag');
-
 export const answersMany = (q) => isGroupQuestion(q) || !!(q && q.members && q.members.length);
 export const TAP_HELP = 'Tap the picture on each wall the blue lines miss. This is optional: you can skip it. '
   + 'It does not change any count; it only tells us where the app missed a wall.';
+
+// PLACES THE APP DID NOT COUNT WITHOUT ASKING (server `not_counted`): each is named with its reason and its picture, and one
+// button counts it. Undo leaves the place as if nobody had said anything ("not sure"): it is not a person's "this is no door".
+const nounOf = (r) => (r.noun === 'door' || r.noun === 'window' ? r.noun : 'door or window');
+export function notCountedTitle(rows) {
+  const all = rows || [];
+  const out = all.filter((r) => !r.counted).length;
+  const back = all.length - out;
+  if (!back) return `Not counted, and why (${out})`;
+  return out ? `Not counted, and why (${out}). Counted by a person (${back})` : `Counted by a person (${back})`;
+}
+export const notCountedHead = (r) => [r.floor, r.mark].filter(Boolean).join(', ');
+export const notCountedSheet = (r) => (r.sheet ? `Sheet ${r.sheet}` : '');
+export const notCountedReason = (r) => (r.counted ? `Counted. A person said this is a real ${nounOf(r)}.` : String(r.why || ''));
+export const notCountedButton = (r) => (r.counted ? 'Undo' : `Count it: this is a real ${nounOf(r)}`);
+export const notCountedVerdict = (r) => (r.counted ? 'not_sure' : 'tag');
 
 /** Where a picture of `ratio` (width / height) sits inside a box of boxW x boxH when it is shown whole (resizeMode contain). */
 export function pictureRect(boxW, boxH, ratio) {

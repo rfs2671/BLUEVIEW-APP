@@ -17,6 +17,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict, EmailStr, model_validator
 from typing import List, Literal, NamedTuple, Optional, Dict, Any, Tuple, Union
 from enum import Enum
+import copy
 import itertools
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -88986,6 +88987,37 @@ async def _spot_no_clashes(pid: str, groups: List[dict]) -> Dict[str, List[dict]
     return out
 
 
+async def _spot_within_cap(pid: str, questions: List[dict], ledger_ids: Dict[str, str], track_of
+                           ) -> Tuple[List[dict], List[dict]]:
+    """(the questions to show, the ones not asked). Which questions a drawing set is asked is chosen ONCE and written down.
+    Two people may open the list in the same second, so a choice is only shown once it is the one written down: the write
+    goes through only over the ledger this choice was made from; otherwise the ledger is read again and chosen again."""
+    from pymongo.errors import DuplicateKeyError
+    from lib import plan_sheet_check as sc
+    for _try in range(8):
+        had = {t: await db[sc.BUDGET].find_one({"_id": i_}) for t, i_ in ledger_ids.items()}
+        kept, chosen, left_over = sc.within_cap(questions, {t: (d or {}).get("chosen") or [] for t, d in had.items()}, track_of)
+        saved = True
+        for t, i_ in ledger_ids.items():
+            want = chosen.get(t) or []
+            if had[t] is None:
+                try:
+                    await db[sc.BUDGET].insert_one({"_id": i_, "project_id": pid, "chosen": want})
+                except DuplicateKeyError:
+                    saved = False
+            elif had[t].get("chosen") != want:
+                res = await db[sc.BUDGET].update_one({"_id": i_, "chosen": had[t].get("chosen")}, {"$set": {"chosen": want}})
+                saved = bool(getattr(res, "matched_count", 0))
+            if not saved:
+                break
+        if saved:
+            return kept, left_over
+    # others kept writing: only what is already written down is shown, nothing new is chosen
+    had = {t: await db[sc.BUDGET].find_one({"_id": i_}) for t, i_ in ledger_ids.items()}
+    kept, _chosen, left_over = sc.within_cap(questions, {t: (d or {}).get("chosen") or [] for t, d in had.items()}, track_of, most=0)
+    return kept, left_over
+
+
 @api_router.get("/projects/{project_id}/spot-questions",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def list_spot_questions(project_id: str, current_user=Depends(get_project_admin_user)):
@@ -89077,14 +89109,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     ledger_ids = {t: f"{pid}|{t}|" + hashlib.sha1("|".join(sorted(
         h for (t_, _s), h in cur_hash.items() if t_ == t)).encode()).hexdigest()[:20]
         for t in {track_of((q_.get("members") or [q_])[0]["group_id"]) for q_ in questions}}
-    had = {t: await db[sc.BUDGET].find_one({"_id": i_}) for t, i_ in ledger_ids.items()}
-    questions, chosen, left_over = sc.within_cap(questions, {t: (d or {}).get("chosen") or [] for t, d in had.items()},
-                                                 track_of)
-    for t, i_ in ledger_ids.items():
-        if had[t] is None:
-            await db[sc.BUDGET].insert_one({"_id": i_, "project_id": pid, "chosen": chosen.get(t) or []})
-        elif had[t].get("chosen") != chosen.get(t):
-            await db[sc.BUDGET].update_one({"_id": i_}, {"$set": {"chosen": chosen.get(t) or []}})
+    questions, left_over = await _spot_within_cap(pid, questions, ledger_ids, track_of)
     for q_ in left_over:
         for m_ in (q_.get("members") or [q_]):
             row_ = {"sheet": m_.get("sheet") or q_.get("sheet"), "tag": q_.get("tag") or "", "track": track_of(m_["group_id"]),
@@ -89363,10 +89388,35 @@ async def _floor_parts(pid: str, group: dict) -> Tuple[List[dict], Optional[dict
     return groups, check
 
 
+async def _spot_put_back(coll, pid: str, old: dict, fields, stamp) -> None:
+    """Undo one saved answer: every field the write touched exactly as it was (one the document did not have is removed),
+    only while the document is still the one that write left (`stamp`). Never raises: the others are still put back."""
+    gone = {k: "" for k in fields if k not in old}
+    try:
+        await coll.update_one({"_id": old["_id"], "project_id": pid, "updated_at": stamp},
+                              {"$set": {k: old[k] for k in fields if k in old}, **({"$unset": gone} if gone else {})})
+    except Exception as e:
+        # what stays saved is what the person said; the rest was not saved and is asked again
+        logger.exception("spot answers: %s was not put back: %r", old.get("_id"), e)
+
+
+_SHEET_WRITE_FIELDS = ("places", "completeness", "updated_at")
+
+
 async def _sheet_write_answers(pid: str, members: List[Dict[str, Any]], current_user: dict, *, shown: Optional[str],
                                many: bool) -> Dict[str, dict]:
-    """The answers about a sheet's doubtful outlines (and its floor look, when no group carries it): the same checks as
-    every other answer - the question as shown, what the person saw, the drawing current - then one write a sheet."""
+    """The answers about a sheet's doubtful outlines (and its floor look, when no group carries it): checked, then saved
+    on every sheet or on none."""
+    plan = await _sheet_check_answers(pid, members, current_user, shown=shown, many=many)
+    await _sheet_save(pid, plan)
+    await _sheet_audit(pid, plan)
+    return plan["docs"]
+
+
+async def _sheet_check_answers(pid: str, members: List[Dict[str, Any]], current_user: dict, *, shown: Optional[str],
+                               many: bool) -> Dict[str, Any]:
+    """The same checks as every other answer - the question as shown, what the person saw, the drawing current. Writes
+    nothing: returns what _sheet_save is to write."""
     from lib import plan_sheet_check as sc
     from lib import plan_spot_questions as psq
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
@@ -89384,14 +89434,14 @@ async def _sheet_write_answers(pid: str, members: List[Dict[str, Any]], current_
     _i, page_of, _f = await _spot_current_items(pid)
     now = datetime.now(timezone.utc)
     docs: Dict[str, dict] = {}
-    before: Dict[str, Any] = {}
+    was: Dict[str, dict] = {}
     for m in members:
         d = docs.get(m["group_id"]) or await db[sc.COLLECTION].find_one({"_id": m["group_id"], "project_id": pid})
         place = None if d is None else next((p for p in d.get("places") or [] if p.get("id") == m["spot_id"]), None)
         if d is None or (not floor and place is None) \
                 or not sc.current(d, page_of.get((d.get("track") or "filed", d.get("sheet_number")))):
             raise HTTPException(status_code=409, detail="that question is no longer open")
-        before.setdefault(d["_id"], d.get("updated_at"))
+        was.setdefault(d["_id"], copy.deepcopy(d))
         docs[d["_id"]] = d
         if m.get("seen") != sc.stamp(d, m["spot_id"]):
             raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
@@ -89414,18 +89464,39 @@ async def _sheet_write_answers(pid: str, members: List[Dict[str, Any]], current_
             stamped["mark"] = mark_
         place.pop("mark", None)
         place.update(stamped)
-    for cid, d in docs.items():
-        res = await db[sc.COLLECTION].update_one(
-            {"_id": cid, "project_id": pid, "updated_at": before[cid]},
-            {"$set": {"places": d["places"], "completeness": d.get("completeness"), "updated_at": now}})
-        if not getattr(res, "matched_count", 0):
-            raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
-        await audit_log("plan_spot_answered", who, "plan_sheet_check", cid,
+    return {"docs": docs, "was": was, "now": now, "members": members, "who": who}
+
+
+async def _sheet_save(pid: str, plan: Dict[str, Any]) -> None:
+    """One write a sheet, all or nothing: a sheet somebody else answered meanwhile (or a failed write) puts back the ones
+    already written."""
+    from lib import plan_sheet_check as sc
+    try:
+        for cid, d in plan["docs"].items():
+            res = await db[sc.COLLECTION].update_one(
+                {"_id": cid, "project_id": pid, "updated_at": plan["was"][cid].get("updated_at")},
+                {"$set": {"places": d["places"], "completeness": d.get("completeness"), "updated_at": plan["now"]}})
+            if not getattr(res, "matched_count", 0):
+                raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+            d["updated_at"] = plan["now"]
+    except BaseException:
+        await _sheet_put_back(pid, plan)
+        raise
+
+
+async def _sheet_put_back(pid: str, plan: Dict[str, Any]) -> None:
+    from lib import plan_sheet_check as sc
+    for old in plan["was"].values():
+        await _spot_put_back(db[sc.COLLECTION], pid, old, _SHEET_WRITE_FIELDS, plan["now"])
+
+
+async def _sheet_audit(pid: str, plan: Dict[str, Any]) -> None:
+    members = plan["members"]
+    for cid, d in plan["docs"].items():
+        await audit_log("plan_spot_answered", plan["who"], "plan_sheet_check", cid,
                         {"project_id": pid, "sheet": d.get("sheet_number"),
                          "spots": [m["spot_id"] for m in members if m["group_id"] == cid],
                          "verdict": members[0]["verdict"], "mark": members[0].get("mark")})
-        d["updated_at"] = now
-    return docs
 
 
 @api_router.post("/projects/{project_id}/spot-questions/missing",
@@ -89433,6 +89504,7 @@ async def _sheet_write_answers(pid: str, members: List[Dict[str, Any]], current_
 async def tap_missing_tags(project_id: str, body: SpotMissing, current_user=Depends(get_project_admin_user)):
     """"No, one has no circle": where on the floor picture. Each tapped place becomes a doubtful place that asks which
     mark it is; the floor is not confirmed until it is answered."""
+    from pymongo.errors import DuplicateKeyError
     from lib import plan_sheet_check as sc
     from lib import plan_spot_questions as psq
     from lib.plan_page import open_page
@@ -89468,19 +89540,32 @@ async def tap_missing_tags(project_id: str, body: SpotMissing, current_user=Depe
             item = {"sheet": key[1], "track": key[0], "places": [], "reads": [],
                     "marks": {x["tag"]: x.get("family") for x in groups}}
         check = sc.build(pid, item, page, None, now=now, company_id=g.get("company_id"))
-        await db[sc.COLLECTION].insert_one(dict(check, _id=cid))
-    added = []
+        try:
+            await db[sc.COLLECTION].insert_one(dict(check, _id=cid))
+        except DuplicateKeyError:             # somebody else tapped this floor first
+            pass
     for t in body.taps:
-        fx, fy = float(t.get("x", -1)), float(t.get("y", -1))
-        if not (0.0 <= fx <= 1.0 and 0.0 <= fy <= 1.0):
+        if not (0.0 <= float(t.get("x", -1)) <= 1.0 and 0.0 <= float(t.get("y", -1)) <= 1.0):
             raise HTTPException(status_code=422, detail="a tapped place is outside the picture")
-        p = sc.tapped(dict(check, places=check["places"] + added),
-                      box[0] + fx * (box[2] - box[0]), box[1] + fy * (box[3] - box[1]))
-        if p:
-            added.append(p)
+    # added to the sheet AS IT IS NOW: an answer another person gave while the drawing was being opened is never lost
+    for _try in range(5):
+        check = await db[sc.COLLECTION].find_one({"_id": check["_id"], "project_id": pid}) or check
+        added = []
+        for t in body.taps:
+            p = sc.tapped(dict(check, places=check["places"] + added),
+                          box[0] + float(t["x"]) * (box[2] - box[0]), box[1] + float(t["y"]) * (box[3] - box[1]))
+            if p:
+                added.append(p)
+        if not added:
+            break
+        res = await db[sc.COLLECTION].update_one(
+            {"_id": check["_id"], "project_id": pid, "updated_at": check.get("updated_at")},
+            {"$set": {"places": check["places"] + added, "updated_at": now}})
+        if getattr(res, "matched_count", 0):
+            break
+    else:
+        raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
     if added:
-        await db[sc.COLLECTION].update_one({"_id": check["_id"], "project_id": pid},
-                                           {"$set": {"places": check["places"] + added, "updated_at": now}})
         who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
         await audit_log("plan_spot_answered", who, "plan_sheet_check", check["_id"],
                         {"project_id": pid, "sheet": key[1], "tapped": len(added)})
@@ -89554,26 +89639,27 @@ async def _spot_write_answers(pid: str, members: List[Dict[str, Any]], current_u
             news[gid] = cur
         written: List[str] = []
         failed = False
-        for gid, new in news.items():
-            res = await coll.update_one(
-                {"_id": gid, "project_id": pid, "status": psq.READY, "updated_at": docs[gid].get("updated_at")},
-                {"$set": {"spots": new["spots"], "completeness": new.get("completeness"), "updated_at": now,
-                          "rev": new["rev"],
-                          **({"earlier_completeness": new["earlier_completeness"]} if new.get("earlier_completeness") else {})}})
-            if not getattr(res, "matched_count", 0):
-                failed = True
-                for done_gid in written:
-                    # PUT BACK EVERY FIELD THE WRITE TOUCHED, exactly as it was: a field the group did not have is removed,
-                    # never left behind (earlier_completeness, rev)
-                    old = docs[done_gid]
-                    back = {k: old[k] for k in psq.WRITE_FIELDS if k in old}
-                    gone = {k: "" for k in psq.WRITE_FIELDS if k not in old}
-                    await coll.update_one(
-                        {"_id": done_gid, "project_id": pid, "updated_at": now},
-                        {"$set": back, **({"$unset": gone} if gone else {})})
-                break
-            written.append(gid)
-        if not failed:
+        try:
+            for gid, new in news.items():
+                res = await coll.update_one(
+                    {"_id": gid, "project_id": pid, "status": psq.READY, "updated_at": docs[gid].get("updated_at")},
+                    {"$set": {"spots": new["spots"], "completeness": new.get("completeness"), "updated_at": now,
+                              "rev": new["rev"],
+                              **({"earlier_completeness": new["earlier_completeness"]} if new.get("earlier_completeness") else {})}})
+                if not getattr(res, "matched_count", 0):
+                    failed = True
+                    break
+                written.append(gid)
+            if not failed:
+                await _sheet_floor_looked(pid, [news[g] for g in written if any(m["spot_id"] == psq.COMPLETE for m in by_group[g])])
+        except BaseException:
+            for gid in news:
+                await _spot_put_back(coll, pid, docs[gid], psq.WRITE_FIELDS, now)
+            raise
+        if failed:
+            for gid in written:
+                await _spot_put_back(coll, pid, docs[gid], psq.WRITE_FIELDS, now)
+        else:
             for gid in written:
                 g = docs[gid]
                 await audit_log("plan_spot_answered", who, "plan_spot_question", gid,
@@ -89582,25 +89668,33 @@ async def _spot_write_answers(pid: str, members: List[Dict[str, Any]], current_u
                                  "verdict": by_group[gid][0]["verdict"], "tag": g.get("tag"), "sheet": g.get("sheet_number"),
                                  "page_hash": g.get("page_hash"),
                                  **({"via": via, "group_size": len(members)} if via else {})})
-            await _sheet_floor_looked(pid, [news[g] for g in written if any(m["spot_id"] == psq.COMPLETE for m in by_group[g])])
             return news, docs
     raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
 
 
 async def _sheet_floor_looked(pid: str, groups: List[dict]) -> None:
     """A floor picture answered through its groups is the look the sheet's check waits for too (its marks of an unlearned
-    shape are open until then): yes only when every group of the floor says yes, and for the tags the check holds now."""
+    shape are open until then): yes only when every group of the floor says yes, and for the tags the check holds now.
+    A write that fails puts back the ones before it and raises: the caller puts its groups back too."""
     from lib import plan_sheet_check as sc
     from lib import plan_spot_questions as psq
-    for g in groups:
-        mine, check = await _floor_parts(pid, g)
-        if check is None:
-            continue
-        yes = all((x.get("completeness") or {}).get("answer") == psq.YES for x in mine if psq.needs_completeness(x))
-        c = dict(g.get("completeness") or {}, tags=sc.signature(check))
-        c["answer"] = psq.YES if yes else c.get("answer") if c.get("answer") != psq.YES else psq.NOT_SURE
-        await db[sc.COLLECTION].update_one({"_id": check["_id"], "project_id": pid},
-                                           {"$set": {"completeness": c, "updated_at": datetime.now(timezone.utc)}})
+    done: List[Tuple[dict, Any]] = []
+    try:
+        for g in groups:
+            mine, check = await _floor_parts(pid, g)
+            if check is None:
+                continue
+            yes = all((x.get("completeness") or {}).get("answer") == psq.YES for x in mine if psq.needs_completeness(x))
+            c = dict(g.get("completeness") or {}, tags=sc.signature(check))
+            c["answer"] = psq.YES if yes else c.get("answer") if c.get("answer") != psq.YES else psq.NOT_SURE
+            stamp = datetime.now(timezone.utc)
+            done.append((check, stamp))
+            await db[sc.COLLECTION].update_one({"_id": check["_id"], "project_id": pid},
+                                               {"$set": {"completeness": c, "updated_at": stamp}})
+    except BaseException:
+        for check, stamp in reversed(done):
+            await _spot_put_back(db[sc.COLLECTION], pid, check, ("completeness", "updated_at"), stamp)
+        raise
 
 
 @api_router.post("/projects/{project_id}/spot-questions/{group_id}/{spot_id}/answer",
@@ -89663,20 +89757,29 @@ async def answer_spot_questions_many(project_id: str, body: SpotAnswerMany,
     if all(m.get("verdict") == psq.V_ONE_BY_ONE for m in members):
         return {"answered": 0, "opened": True, "groups": {}}
     from lib import plan_sheet_check as sc
-    # the one floor question of a set may cover floors of the sheet checks and floors of groups: each part is written its way
+    # the one floor question of a set may cover floors of the sheet checks and floors of groups: each part is written its
+    # way, and the answer is saved on every floor or on none
     if all(m.get("spot_id") == psq.COMPLETE for m in members) and body.shown == psq.shown_hash(
             "floorset", [(m["group_id"], m["spot_id"]) for m in members]):
         sheet_ = [m for m in members if str(m["group_id"]).startswith(sc.PREFIX)]
         rest_ = [m for m in members if not str(m["group_id"]).startswith(sc.PREFIX)]
-        news = {}
-        if rest_:
-            news, _b = await _spot_write_answers(
-                pid, rest_, current_user, via=psq.VIA_GROUP, many=len(rest_) > 1,
-                shown=psq.shown_hash("floors" if len(rest_) > 1 else "floor", psq.floor_places(
-                    [await db[psq.COLLECTION].find_one({"_id": m["group_id"], "project_id": pid}) or {} for m in rest_])))
+        news, plan = {}, None
         if sheet_:
-            await _sheet_write_answers(pid, sheet_, current_user, many=len(sheet_) > 1, shown=psq.shown_hash(
+            plan = await _sheet_check_answers(pid, sheet_, current_user, many=len(sheet_) > 1, shown=psq.shown_hash(
                 "floorset" if len(sheet_) > 1 else "floor", [(m["group_id"], m["spot_id"]) for m in sheet_]))
+            await _sheet_save(pid, plan)
+        if rest_:
+            try:
+                news, _b = await _spot_write_answers(
+                    pid, rest_, current_user, via=psq.VIA_GROUP, many=len(rest_) > 1,
+                    shown=psq.shown_hash("floors" if len(rest_) > 1 else "floor", psq.floor_places(
+                        [await db[psq.COLLECTION].find_one({"_id": m["group_id"], "project_id": pid}) or {} for m in rest_])))
+            except BaseException:
+                if plan:
+                    await _sheet_put_back(pid, plan)
+                raise
+        if plan:
+            await _sheet_audit(pid, plan)
         return {"answered": len(members), "groups": {gid: psq.state(new) for gid, new in news.items()}}
     if all(str(m["group_id"]).startswith(sc.PREFIX) for m in members):
         await _sheet_write_answers(pid, members, current_user, shown=body.shown, many=True)

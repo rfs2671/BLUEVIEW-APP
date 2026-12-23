@@ -226,7 +226,7 @@ def test_a_shape_the_legend_names_as_another_tag_needs_no_question(kind, says, e
     here = [e for e in excused["A-100"] if abs(e["y"] - T.Y) < 2]
     assert bool(here) is excused_, (excused, open_)
     if excused_:
-        assert "legend calls a wall tag" in here[0]["excused"] and not open_["A-100"]
+        assert "legend shows this shape as a wall tag" in here[0]["excused"] and not open_["A-100"]
     else:
         assert open_["A-100"] == {"D3"} or counted["A-100"]["D3"] == 5
 

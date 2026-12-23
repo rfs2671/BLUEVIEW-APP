@@ -2,6 +2,7 @@
 and a person can say it IS a door or window. One fact alone asks. A read tag is counted whatever else is printed, and while
 a place is open every figure is "at least". Synthetic drawings only."""
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -104,7 +105,10 @@ def test_two_facts_excuse_it_by_name_and_the_count_is_confirmed(kind, case):
     counted, open_, excused, res = run([(ws + w, dr + d)])
     assert counted["A-100"] == {"D3": 4} and not open_["A-100"], (counted, open_, excused)
     (e,) = excused["A-100"]
-    assert e["proof"] == case and e["mark_read"] == "D3" and e["excused"] and abs(e["x"] - X) < 2
+    assert e["proof"] == case and e["mark_read"] == "D3" and abs(e["x"] - X) < 2
+    # said to a builder: whole sentences, none of the app's own words
+    assert e["excused"][0].isupper() and e["excused"].endswith(".")
+    assert not re.search(r"(?i)\b(cell|entry|outline|symbol|census|layer|printed)\b", e["excused"]), e["excused"]
     assert all(r["payload"].get("count_confirmed", True) for r in res["rows"])
 
 
@@ -185,7 +189,7 @@ def test_random_architects_never_give_a_wrong_confirmed_total_and_never_lose_a_t
 def _excused_item():
     item = SHEETS._item(places=(), reads=((100.0, 100.0, "D36"),))
     item["excused"] = [{"x": 500.0, "y": 300.0, "families": [SHEETS.T.FAMILY], "words": "D36", "plain": False,
-                        "excused": "it is a cell of a table, with no tag outline round it", "proof": "table",
+                        "excused": "It's a line in a table on the sheet, not a real door. No door or window is drawn there.", "proof": "table",
                         "mark_read": "D36"}]
     return item
 
@@ -196,14 +200,36 @@ def test_an_excused_place_asks_nothing_is_listed_and_one_answer_counts_it():
     assert not any(ln.minimum for ln in w.lines()) and not [q for q in w.questions() if q["group_id"] == w.doc()["_id"]]
     got = w.run(lambda: SHEETS.server.list_spot_questions(SHEETS.T.PID, current_user=SHEETS.T.MARIA))
     (row,) = got["not_counted"]
-    assert row["mark"] == "D36" and "table" in row["why"] and row["counted"] is False
+    assert row["mark"] == "D36" and "table" in row["why"] and row["counted"] is False and row["noun"] == "door"
     q = {"group_id": row["group_id"], "spot_id": row["spot_id"], "seen": row["seen"],
          "shown": SHEETS.psq.shown_hash("outline", [(row["group_id"], row["spot_id"])])}
-    w.answer(q, "tag")                                   # "This is a door / window": the mark is the printed one
+    w.answer(q, "tag")                                   # "Count it: this is a real door": the mark is the printed one
     after = {ln.tag: ln.qty for ln in w.lines()}
     name = next(k for k in before if k.replace("Type ", "") == "D36")
     assert after[name] == before[name] + 1
     assert sc.not_counted([w.doc()])[0]["counted"] is True
+
+
+def test_undo_leaves_the_place_as_if_nobody_had_said_anything():
+    """Undo is not "it is not a door": a later reading that finds a tag there still counts it"""
+    w = SHEETS.World(_excused_item())
+    before = {ln.tag: ln.qty for ln in w.lines()}
+
+    def say(verdict):
+        (row,) = w.run(lambda: SHEETS.server.list_spot_questions(SHEETS.T.PID, current_user=SHEETS.T.MARIA))["not_counted"]
+        w.answer({"group_id": row["group_id"], "spot_id": row["spot_id"], "seen": row["seen"], "shown": row["shown"]}, verdict)
+    say("tag")
+    say("not_sure")
+    (row,) = sc.not_counted([w.doc()])
+    assert row["counted"] is False and {ln.tag: ln.qty for ln in w.lines()} == before
+    assert not any(ln.minimum for ln in w.lines()) and not [q for q in w.questions() if q["group_id"] == w.doc()["_id"]]
+    p = w.doc()["places"][0]
+    read = dict(w.doc(), reads=w.doc()["reads"] + [{"x": p["x"], "y": p["y"], "mark": "D36", "noun": "door"}])
+    rows = [{"record_type": "glyph", "sheet_number": SHEETS.SHEET, "page_id": "pg", "label": "D36",
+             "payload": {"label_at": [p["x"], p["y"]], "family": SHEETS.T.FAMILY, "mech_count": 1, "track": "filed"}}]
+    health = dict(_excused_item(), record_type="set_health", reads=read["reads"])
+    out = sc.apply(rows + [health], [read], {(w.page["file_hash"], w.page["page_number"]): w.page})
+    assert len([r for r in out if r["record_type"] == "glyph"]) == 1, "an undone yes took a real tag out of the count"
 
 
 def test_a_counted_tag_drawn_over_is_asked_about_and_a_no_takes_it_out():

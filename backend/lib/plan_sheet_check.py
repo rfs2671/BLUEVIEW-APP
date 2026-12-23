@@ -163,7 +163,8 @@ def not_counted(docs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     saying it is a door or window after all. One they took back shows as not counted again."""
     return [{"group_id": d["_id"], "spot_id": p["id"], "sheet": d.get("sheet_number"), "floor": _where(d),
              "track": str(d.get("track") or "filed"), "place": place_words(p),
-             "mark": p.get("mark_read"), "why": p["excused"], "counted": p.get("answer") == psq.YES,
+             "mark": p.get("mark_read"), "noun": psq.noun((p.get("families") or [None])[0]), "why": p["excused"],
+             "counted": p.get("answer") == psq.YES,
              "seen": stamp(d, p["id"]), "shown": psq.shown_hash("outline", [(d["_id"], p["id"])])}
             for d in sorted(docs, key=lambda d: psq.floor_order_key(_where(d)))
             for p in d.get("places") or [] if p.get("excused")]
@@ -368,11 +369,12 @@ def _slot(q: Dict[str, Any]) -> List[str]:
     return sorted(f"{m['group_id']}/{m['spot_id']}" for m in (q.get("members") or [q]))
 
 
-def within_cap(questions: Sequence[Dict[str, Any]], chosen: Dict[str, List[List[str]]], track_of: Callable[[str], str]
-               ) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[str]]], List[Dict[str, Any]]]:
+def within_cap(questions: Sequence[Dict[str, Any]], chosen: Dict[str, List[List[str]]], track_of: Callable[[str], str],
+               most: Optional[int] = None) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[str]]], List[Dict[str, Any]]]:
     """(the questions to show, what is now chosen per set, the ones not asked). The three most valuable questions of a set
     are chosen once: a place in dispute first, then the answers that settle the most places. A chosen question stays (its
     places opened one at a time are the same question); a place the person tapped follows from their own "No" and is free."""
+    most = MAX_QUESTIONS if most is None else most
     chosen = {t: [list(s) for s in slots] for t, slots in chosen.items()}
     order = sorted(range(len(questions)), key=lambda i: (not questions[i].get("dispute"),
                                                          -len(questions[i].get("members") or [1]), i))
@@ -386,7 +388,7 @@ def within_cap(questions: Sequence[Dict[str, Any]], chosen: Dict[str, List[List[
         key = _slot(q)
         if any(set(key) & set(s) for s in slots):
             keep.add(i)
-        elif len(slots) < MAX_QUESTIONS:
+        elif len(slots) < most:
             slots.append(key)
             keep.add(i)
         else:
