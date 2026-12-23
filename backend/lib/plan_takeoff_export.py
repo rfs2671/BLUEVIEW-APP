@@ -720,6 +720,26 @@ def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Gl
                         reason=detail + (f"; also: {old.reason}" if old.reason else ""))
 
 
+def _sheet_check_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """A SHEET WITH A DOUBTFUL TAG OUTLINE NOBODY HAS ANSWERED (lib.plan_sheet_check) IS NEVER CONFIRMED: the door and
+    window figures of its floor, and the building's, are minimums and say why."""
+    items = [h for h in records if h.get("record_type") == "set_health" and h.get("kind") == "tag_sheet_check"
+             and h.get("open", len(h.get("places") or []))]
+    for t, book in ob.tracks.items():
+        label = ob.labels.get(t) or S._FILED_LABEL
+        for h in items:
+            if str(h.get("track") or S._FILED) != str(t or S._FILED):
+                continue
+            sheet = str(h.get("sheet") or "")
+            levels = {str(r.get("sheet_title")) for r in book_rows(book) if str(r.get("sheet_number") or "") == sheet}
+            n = h.get("open", len(h.get("places") or []))
+            words = (f"not confirmed: {n} tag outline{'s' if n != 1 else ''} on {sheet} hold{'' if n != 1 else 's'} "
+                     f"no readable tag and nobody has checked {'them' if n != 1 else 'it'}")
+            for i, ln in enumerate(ctx.out):
+                if ln.trade == DOORS_WINDOWS and ln.set_label == label and (ln.scope == BUILDING or ln.level in levels):
+                    ctx.out[i] = ln._replace(minimum=True, check=_join_check(ln.check, words))
+
+
 def _level_words(levels) -> str:
     """"floors 2 to 4", "floor 1 and cellar", ... : every floor named, in order."""
     nums = sorted({int(x) for x in levels if str(x).isdigit()})
@@ -1035,6 +1055,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         _book_lines(ctx, book, set_label=ob.labels.get(t) or S._FILED_LABEL,
                     sets=len(ob.tracks), trade_of=lambda f: DOORS_WINDOWS)
     _opening_health_lines(ctx, records, ob)
+    _sheet_check_lines(ctx, records, ob)
     _not_found_lines(ctx, records, ob)
     _unscheduled_tag_lines(ctx, records, ob)
     _ambiguous_lines(ctx, records, ob)

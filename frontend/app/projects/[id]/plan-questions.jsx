@@ -24,6 +24,7 @@ import {
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
   isWallQuestion, mergeWalls, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
+  TAG_TAP_TITLE, TAG_TAP_HELP, markValue, markOf, answersMany,
   isGroupQuestion, expandGroup, leftWords, unreadWords, dropReadByApp, readByAppLines,
 } from '../../../src/utils/planQuestions';
 
@@ -315,7 +316,14 @@ export default function PlanQuestionsScreen() {
   const answer = useCallback(async (value, sameAs) => {
     if (!q || saving) return;
     // what this button SAYS, as the server wrote it for this question (wall and deck questions carry none)
-    const verdict = q.verdicts ? q.verdicts[value] : undefined;
+    const mark = markOf(value);
+    const verdict = q.verdicts ? q.verdicts[mark ? 'yes' : value] : undefined;
+    if (q.tap && value === 'no') {
+      // nothing is saved yet: the person taps the tag with no circle, and each place becomes its own question
+      setNoteFor('');
+      setFollow({ id: q.group_id, floor: true, taps: [], to: -1 });
+      return;
+    }
     if (isGroupQuestion(q) && verdict === 'open_one_by_one') {
       // "No, let me look one by one": nothing is saved; the places are asked one at a time instead
       // (a TABLE question's No is "these are table rows", saved for every entry; a set-aside question's Yes is "none is a tag")
@@ -328,7 +336,7 @@ export default function PlanQuestionsScreen() {
     setSavingKey(String(value));
     setNoteFor('');
     try {
-      if (isGroupQuestion(q)) {
+      if (answersMany(q)) {
         // ASK ONCE: one answer, stored on every place of the group with who and when. The list is read again so the
         // floors that now match (their places all answered) become one question too.
         await planToolsAPI.spotAnswerMany(projectId, q.members, verdict, q.shown);
@@ -340,9 +348,10 @@ export default function PlanQuestionsScreen() {
       }
       const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash)
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
-          : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, verdict, q.shown, q.seen);
+          : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, verdict, q.shown, q.seen, mark);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
       const picked = choice;
+      if (mark) value = 'yes';
       let next = withAnswer(questions, index, value, !!(res && res.reset_completeness), res && res.seen);
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
@@ -384,6 +393,22 @@ export default function PlanQuestionsScreen() {
     if (!f || saving) return;
     setSaving(true);
     setNoteFor('');
+    if (f.floor) {
+      try {
+        if (send && f.taps.length) await planToolsAPI.spotMissing(projectId, f.id, f.taps);
+        else if (answersMany(q)) await planToolsAPI.spotAnswerMany(projectId, q.members, q.verdicts.no, q.shown);
+        else await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, q.verdicts.no, q.shown, q.seen);
+        setFollow(null);
+        startedFor.current = '';
+        await load();
+        setIndex(0);
+      } catch (e) {
+        setNoteFor(failWords(e), q.id);
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     try {
       if (send && f.taps.length) await planToolsAPI.wallAnswer(projectId, f.id, 'no', f.hash, f.taps);
     } catch (e) {
@@ -396,7 +421,7 @@ export default function PlanQuestionsScreen() {
     } finally {
       setSaving(false);
     }
-  }, [follow, saving, projectId, load]);
+  }, [follow, saving, projectId, load, q]);
 
   // The question before this one in the list. Its saved answer is shown on its button, and a new answer replaces it (the
   // server keeps the latest answer of each question; there is no call that takes an answer away).
@@ -499,7 +524,7 @@ export default function PlanQuestionsScreen() {
   const wall = isWallQuestion(q);
   const sameAs = deck ? (sameAsFor(questions, index) || q.same_as) : null;
   const side = wall && isDesktop;       // a wall question on a laptop: the picture beside the question, both on the first screen
-  const following = wall && follow && follow.id === q.id && image.state === 'ok';
+  const following = !!follow && image.state === 'ok' && (follow.floor ? follow.id === q.group_id : wall && follow.id === q.id);
   // ONE number for every question of the flow (tags, floors, heights and walls): how many are still to be shown. Never also
   // "Question 1 of 6" or "12 of 64 answered".
   const heading = leftWords(questions);
@@ -509,7 +534,7 @@ export default function PlanQuestionsScreen() {
   const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
   const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
     : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.'
-      : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a big green circle.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
+      : isFloorQuestion(q) ? `The plan, sheet ${q.sheet}. Every counted door tag has a green circle and every window tag a blue one.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
   const bigName = isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger';
   const yesNo = !deck;                  // a wall, tag or whole-floor question: Yes / No / Not sure. A deck question picks a height.
 
@@ -538,9 +563,15 @@ export default function PlanQuestionsScreen() {
 
   const answerRow = (
     <View style={styles.answers}>
+      {q.marks ? (
+        <View style={styles.markRow}>
+          {q.marks.map((m) => (
+            <AnswerButton key={m} small text={`It is ${m}`} busy={saving && savingKey === markValue(m)}
+                          disabled={saving} onPress={() => answer(markValue(m))} />))}
+        </View>) : null}
       <View style={styles.pairRow}>
-        <AnswerButton text={q.buttons.yes} minHeight={phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
-                      disabled={saving} onPress={() => answer('yes')} />
+        {q.marks ? null : <AnswerButton text={q.buttons.yes} minHeight={phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
+                      disabled={saving} onPress={() => answer('yes')} />}
         <AnswerButton text={q.buttons.no} minHeight={phone ? 84 : 76} selected={q.answer === 'no'} busy={saving && savingKey === 'no'}
                       disabled={saving} onPress={() => answer('no')} />
       </View>
@@ -616,8 +647,8 @@ export default function PlanQuestionsScreen() {
   // ── after a No: tap where a wall is missing ───────────────────────────────
   const tapWordsBlock = following ? (
     <View>
-      <Text style={[phone ? styles.questionPhone : styles.question, text]}>{TAP_TITLE}</Text>
-      <Text style={[phone ? styles.helpPhone : styles.body2, sub]}>{TAP_HELP}</Text>
+      <Text style={[phone ? styles.questionPhone : styles.question, text]}>{follow.floor ? TAG_TAP_TITLE : TAP_TITLE}</Text>
+      <Text style={[phone ? styles.helpPhone : styles.body2, sub]}>{follow.floor ? TAG_TAP_HELP : TAP_HELP}</Text>
       <Text style={[styles.where, phone && styles.wherePhone, text]}>{tapWords(follow.taps.length)}</Text>
       {phone && myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}
     </View>) : null;
@@ -667,7 +698,7 @@ export default function PlanQuestionsScreen() {
                 <View>
                   <TapPicture uri={image.uri} width={image.width} height={image.height} taps={follow.taps}
                     maxHeight={Math.round(Math.max(win.height * 0.28, vp - 190 - 2 * PAD))} fitWidth={fitW}
-                    label="The drawing. Tap on a wall the blue lines miss."
+                    label={follow.floor ? 'The floor. Tap each tag with no circle.' : 'The drawing. Tap on a wall the blue lines miss.'}
                     onTap={(t) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t) } : f))} />
                   <View style={styles.afterPic}>{tapWordsBlock}</View>
                 </View>
@@ -699,13 +730,13 @@ export default function PlanQuestionsScreen() {
     const tapPic = (
       <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
         <TapPicture uri={image.uri} width={image.width} height={image.height} taps={follow.taps} maxHeight={picHeight}
-          label="The drawing. Tap on a wall the blue lines miss."
+          label={follow.floor ? 'The floor. Tap each tag with no circle.' : 'The drawing. Tap on a wall the blue lines miss.'}
           onTap={(t) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t) } : f))} />
       </GlassCard>);
     const tapping = (<View>{tapWordsBlock}{tapButtons}{myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}</View>);
     return wrap(
       <View>
-        <Text style={[styles.step, text]}>{heading}  ·  No. Thank you. Your No is saved.</Text>
+        <Text style={[styles.step, text]}>{heading}{follow.floor ? '' : '  ·  No. Thank you. Your No is saved.'}</Text>
         {side ? (
           <View style={styles.sideBySide}><View style={styles.sidePic}>{tapPic}</View><View style={styles.sideAsk}>{tapping}</View></View>
         ) : (<View>{tapPic}{tapping}</View>)}
@@ -738,6 +769,7 @@ export default function PlanQuestionsScreen() {
 }
 
 const styles = StyleSheet.create({
+  markRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
   flex: { flex: 1 },
   grow: { flex: 1 },
   spinner: { marginTop: spacing.xl },

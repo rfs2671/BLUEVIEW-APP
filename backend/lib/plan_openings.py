@@ -1614,6 +1614,46 @@ def _refused_tags(space: Optional[Dict[str, Any]]) -> List[str]:
                    | set(space.get("incomplete") or {})) - {"UNKNOWN"})
 
 
+def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: Dict[str, Dict[str, Any]],
+                 track: str) -> List[Dict[str, Any]]:
+    """EVERY PLAN SHEET, asked about or not: the tag shapes are learned from all of them together, then each is checked
+    for an outline of such a shape that holds no tag. One `tag_sheet_check` item a sheet. A sheet that cannot be checked
+    says no shape was learned (its floor is then asked about), never that it is clean."""
+    from lib import plan_sheet_check as sc
+    family_of = {t: n for n, f in fams.items() for t in f["tags"]}
+    noun = {n: ("door" if f.get("kind") == "door" or "DOOR" in n.upper() else "window") for n, f in fams.items()}
+    reads_on: List[List[Dict[str, Any]]] = []
+    learn: List[Tuple[str, str, Dict[str, Any], Sequence[Any]]] = []
+    for sheet, _title, pg, got in sheets:
+        here: List[Dict[str, Any]] = []
+        reads_on.append(here)
+        try:
+            for t, row in (got.get("census") or {}).items():
+                for r in row.get("read_at") or []:
+                    o = outline_round(pg, float(r["x"]), float(r["y"]), t)
+                    here.append({"x": r["x"], "y": r["y"], "mark": t, "noun": noun[family_of[t]],
+                                 "family": family_of[t], "outline": o})
+                    if o:
+                        learn.append((family_of[t], t, o, words_inside(_words_of(pg), o)))
+        except Exception as e:
+            log.exception("tag shapes of %s not read: %r", sheet, e)
+    shapes = learned_shapes(learn)
+    out = []
+    for (sheet, title, pg, got), here in zip(sheets, reads_on):
+        present = {r["family"] for r in here}
+        try:
+            places = unaccounted_outlines(pg, shapes, family_of, got.get("legend") or [])
+        except Exception as e:
+            log.exception("tag outlines of %s not checked: %r", sheet, e)
+            places, present_ok = [], set()
+        else:
+            # reconciled: a shape is learned and every tag the app read on the sheet stands in an outline of a known shape
+            present_ok = {f for f in present if f in shapes
+                          and all(r["outline"] and shapes_of(r["outline"], shapes) for r in here if r["family"] == f)}
+        out.append(sc.health_item(sheet, track, title, places, here, family_of, present - present_ok, shapes, present_ok))
+    return out
+
+
 def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any],
                  fams: Dict[str, Dict[str, Any]], *, track: str = "filed",
                  refused: Sequence[Tuple[Dict[str, Any], str]] = (),
@@ -1663,6 +1703,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
             r["payload"]["track"] = track
         return rs
 
+    sheets: List[Tuple[str, str, Any, Dict[str, Any]]] = []      # (sheet, title, page, its read)
     project_id = next((p.get("project_id") for p, _w in refused if p.get("project_id")), None)
     questions = psq.detect(project_id, track, refused)
     q_of = {str(pg.get("page_id")): q for q in questions for pg in q["pages"]}
@@ -1714,6 +1755,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                           f"outline(s) with no readable tag", pass_key=f"openings|{sheet}",
                     role=KIND)]
             elif got is not None:
+                sheets.append((sheet, str(page.get("sheet_title") or ""), pg, got))
                 # DRAWN ON A REMOVAL LAYER, on a plan under a set question
                 # too (ruling 39): flags, marked with the question when open
                 try:
@@ -1781,6 +1823,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                 pass_key=f"openings|{a_sheet}", role=KIND)])
             floor["refused"] = got["refused_reason"]
             continue
+        sheets.append((a_sheet, str(arch_p.get("sheet_title") or ""), pg, got))
         if got.get("tag_symbols"):
             floor["counted_from"] = "tag symbols"
             health.append({"kind": "openings_counted_from_tags", "sheet": a_sheet, "subject": a_sheet,
@@ -1885,6 +1928,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                            "subject": t, "family": name,
                            "detail": f"{t} is listed by more than one door/window schedule; "
                                      f"it is counted in none - state no count of {t}"})
+    health += sheet_checks(sheets, run, track)
     return {"rows": rows, "summary": summary, "health": health, "questions": questions}
 
 
@@ -2035,10 +2079,17 @@ def _round_word(outlines, cx: float, cy: float, w: float, h: float) -> Optional[
     return best
 
 
-def outline_round(page, x: float, y: float) -> Optional[Dict[str, Any]]:
+def outline_round(page, x: float, y: float, mark: str = "") -> Optional[Dict[str, Any]]:
     """the smallest outline drawn round the printed word at (x, y), at least as large as the word: a closed path, or one
     joined from the strokes drawn about it"""
     bx = _word_box_at(page, x, y)
+    if mark:
+        # the mark's own words only: a size written beside the tag is not part of it
+        from lib import plan_tag_symbols as pts
+        own = [w_ for w_ in _words_of(page) if abs((w_[1] + w_[3]) / 2 - x) <= 8 and abs((w_[2] + w_[4]) / 2 - y) <= 8
+               and pts.normal_mark(w_[0]) and pts.normal_mark(w_[0]) in mark]
+        if own:
+            bx = (min(w_[1] for w_ in own), min(w_[2] for w_ in own), max(w_[3] for w_ in own), max(w_[4] for w_ in own))
     w, h = bx[2] - bx[0], bx[3] - bx[1]
     cx, cy = (bx[0] + bx[2]) / 2.0, (bx[1] + bx[3]) / 2.0
     best = _round_word(_closed_outlines(page), cx, cy, w, h)

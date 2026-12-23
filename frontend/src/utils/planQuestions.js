@@ -276,6 +276,17 @@ export function failWords(error) {
 // us where the tracing fails (backend lib/plan_wall_confirm.make_answer, `missing_taps`).
 export const MAX_TAPS = 24;
 export const TAP_TITLE = 'Tap where a wall is missing';
+
+// ── "No, one has no circle": tap the tag on the floor picture; each place is then asked "which mark is it?" ──
+export const TAG_TAP_TITLE = 'Tap each tag with no circle';
+export const TAG_TAP_HELP = 'Tap the picture on every door or window tag that has no circle. You are then asked which mark '
+  + 'each one is. Make sure to tap the tag itself.';
+
+/** "It is a tag": one button for each mark of the schedule. The value carries the mark. */
+export const markValue = (mark) => `mark:${mark}`;
+export const markOf = (value) => (String(value).startsWith('mark:') ? String(value).slice(5) : null);
+/** A question about several floors' lists, or several places: answered in one call. */
+export const answersMany = (q) => isGroupQuestion(q) || !!(q && q.members && q.members.length);
 export const TAP_HELP = 'Tap the picture on each wall the blue lines miss. This is optional: you can skip it. '
   + 'It does not change any count; it only tells us where the app missed a wall.';
 
