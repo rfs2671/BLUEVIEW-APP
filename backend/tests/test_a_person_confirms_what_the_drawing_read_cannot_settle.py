@@ -555,8 +555,9 @@ class AnswersAreKeptWithWhoGaveThem(unittest.TestCase):
         self.assertEqual(qs[0]["question"], "Is this an F1 door?")
         self.assertEqual((qs[0]["number"], qs[0]["of"]), (1, len(qs)))
         self.assertIn("finishes", qs[0]["finishes"])
-        self.assertEqual(out["summary"]["open"], sum(len(g["spots"]) + bool(g["read_symbols"]) for g in _groups()),
-                         "every spot, and one 'is every tag boxed' per floor where a tag was read")
+        self.assertEqual(out["summary"]["open"], sum(len(g["spots"]) for g in _groups())
+                         + len({g["sheet_number"] for g in _groups() if g["read_symbols"]}),
+                         "every spot, and one 'are all tags circled' per floor where a tag was read")
         self.assertIn("quick question", out["summary"]["banner"])
 
     def test_a_not_sure_question_comes_back_later_not_never(self):
@@ -712,18 +713,19 @@ class AFloorIsConfirmedOnlyWhenAPersonSaysEveryTagIsBoxed(unittest.TestCase):
         qs = out["questions"]
         last = [q for q in qs if q["spot_id"] == COMPLETE]
         self.assertTrue(last)
-        by_group = {}
-        for q in qs:
-            by_group.setdefault(q["group_id"], []).append(q)
-        read = {g["_id"] for g in _groups() if g["read_symbols"]}
-        for gid, items in by_group.items():
-            self.assertEqual([q["spot_id"] for q in items].count(COMPLETE), 1 if gid in read else 0)
-            if gid in read:
-                self.assertEqual(items[-1]["spot_id"], COMPLETE, "the whole-floor question closes the group")
+        sheet_of = {g["_id"]: g["sheet_number"] for g in _groups()}
+        read = {g["sheet_number"] for g in _groups() if g["read_symbols"]}
+        for sheet in set(sheet_of.values()):
+            here = [i for i, q in enumerate(qs) if sheet in {sheet_of[m["group_id"]] for m in q.get("members") or [q]}]
+            floor = [i for i in here if qs[i]["spot_id"] == COMPLETE]
+            self.assertEqual(len(floor), 1 if sheet in read else 0)
+            if sheet in read:
+                self.assertEqual(floor[0], here[-1], "the whole-floor question closes the floor")
         c = last[0]
         self.assertEqual(c["kind"], "complete")
-        self.assertEqual(c["question"], f"Is every {c['tag']} on this floor inside a green circle?")
-        self.assertEqual(c["buttons"], {"yes": "Yes, every one has a circle", "no": "No, I found one without a circle", "not_sure": "Not sure"})
+        self.assertEqual(c["question"], "Are all the door and window tags on this floor circled?")
+        self.assertEqual(c["buttons"], {"yes": "Yes, every one has a circle", "no": "No, one has no circle", "not_sure": "Not sure"})
+        self.assertIs(c["tap"], True)
         self.assertTrue(all(q["kind"] == "spot" for q in qs if q["spot_id"] != COMPLETE))
 
     def test_the_answer_route_takes_the_completeness_answer_and_says_open_until_then(self):

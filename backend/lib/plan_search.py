@@ -1765,6 +1765,7 @@ def render_set_health(records: Sequence[Dict[str, Any]]) -> str:
     but does not hold."""
     # the drawings-against-themselves findings (lib.plan_disagree) have their own screen: not the agent's prompt
     items = [h for h in _set_health(records) if not str(h.get("kind")).startswith(_DISAGREE_KINDS)]
+    items = [h for h in items if h.get("kind") != "tag_sheet_check" or h.get("places")]
     if not items:
         return ""
     lines = ["Drawing-set health (what the set says about its own completeness):"]
