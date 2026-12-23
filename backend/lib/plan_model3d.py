@@ -1333,8 +1333,10 @@ def not_drawn(counts: Dict[str, int], wall_rows: Sequence[dict], structure_rows:
     structure (the two a person expects first); the reason is the one the stored rows give, never a guess."""
     out: List[Dict[str, str]] = []
     if not any(k in counts for k in ("wall", "shear wall", "bearing wall", "braced frame")):
+        # the refusals only: a layer asked about or a legend question is no reason a wall is missing
         whys = sorted({str((r.get("payload") or {}).get("why") or "") for r in wall_rows
-                       if (r.get("payload") or {}).get("kind") != "wall"} - {""})
+                       if (r.get("payload") or {}).get("kind") not in ("wall", "unlisted_layer", "legend_issue",
+                                                                       "legend_full_height")} - {""})
         if not any((r.get("payload") or {}).get("kind") == "wall" for r in wall_rows) and whys \
                 and all("no wall layer" in w for w in whys):
             why = "these drawings have no wall layers, so no wall is read from them"

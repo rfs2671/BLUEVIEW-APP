@@ -121,6 +121,19 @@ ok(/columnAnswer\(projectId, q\.id, value, q\.geometry_hash, version\)/.test(scr
   && /columnQuestions\(projectId\)/.test(scr) && /column-questions/.test(read('src/utils/api.js')),
   'the screen loads, shows and answers a column question against the outline its picture showed, through its own endpoints');
 
+// ── "Are these walls?" (backend lib/plan_layer_questions.py): one yes / no question per layer per set ──
+const LQ = (id, answer) => ({ kind: 'layer_confirm', id, group_id: 'layers', spot_id: id, answer, geometry_hash: 'h', layer: 'INT-PTN' });
+ok(M.isLayerQuestion(LQ('l1')) && !M.isLayerQuestion(CQ('c1')), 'a layer question is told by its kind');
+ok(['legend_conflict', 'stud_width', 'legend_mismatch'].every((k) => M.isLayerQuestion({ kind: k })), 'the wall-legend questions go through the same endpoints');
+const ml = M.mergeLayers({ state: 'none', questions: [] }, { questions: [LQ('l1')] });
+ok(ml.state === 'ready' && ml.questions.length === 1, 'layer questions make a list to answer');
+ok(M.mergeLayers({ state: 'none' }, null).state === 'none' && M.mergeLayers({ state: 'none' }, { questions: [] }).state === 'none', 'no layer list changes nothing');
+ok(/read as walls/.test(M.LAYER_ANSWER_NOTES.yes) && /not asked about again/.test(M.LAYER_ANSWER_NOTES.no) && /unconfirmed/.test(M.LAYER_ANSWER_NOTES.not_sure),
+  'each answer says what it does to the walls');
+ok(/layerAnswer\(projectId, q\.id, value, q\.geometry_hash, version\)/.test(scr) && /layerCrop\(projectId, q\.id\)/.test(scr)
+  && /layerQuestions\(projectId\)/.test(scr) && /layer-questions/.test(read('src/utils/api.js')),
+  'the screen loads, shows and answers a layer question through its own endpoints');
+
 // a wall question: the picture is on the first screen (a new question scrolls to the top; on a laptop the picture
 // sits beside the question; on a phone it is held to half the screen height so the question's first line shows).
 ok(/scrollRef\.current\.scrollTo\(\{ y: 0/.test(screen) && /\[q && q\.id\]/.test(screen), 'a new question starts at the top of the page');

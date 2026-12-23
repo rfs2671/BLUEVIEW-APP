@@ -1343,16 +1343,38 @@ def apartment_marks(boxes: Sequence[tuple], bbox: Sequence[float]) -> List[Dict[
     5A,6A,7A, within 70 pt of a # word (the table's APT 2A has none) and inside the drawing's own box (the Light & Air table lists "APT 2A" too,
     beside the drawing, and is not a place)."""
     apt = [b for b in boxes if b[0] == "#"]
+    words = [b for b in boxes if APT_WORD.match(str(b[0]).upper())]
+    area = [b for b in boxes if APT_AREA_WORD.match(str(b[0]).upper())]
+
+    def near(group, cx, cy, reach):
+        return any(math.hypot((a[1] + a[3]) / 2 - cx, (a[2] + a[4]) / 2 - cy) <= reach for a in group)
+
     out = []
     for b in boxes:
-        if not APT_TAG.match(b[0]):
+        text = str(b[0])
+        glued = text.startswith("#")                       # "#12C": the hash is written against the name
+        text = text[1:] if glued else text
+        if not text or not APT_TAG.match(text.upper()):
             continue
         cx, cy = (b[1] + b[3]) / 2, (b[2] + b[4]) / 2
         if not (bbox[0] <= cx <= bbox[2] and bbox[1] <= cy <= bbox[3]):
             continue
-        if not any(math.hypot((a[1] + a[3]) / 2 - cx, (a[2] + a[4]) / 2 - cy) <= 70 for a in apt):
+        if not glued and not near(apt, cx, cy, 70):
             continue
-        names = b[0].split(",")
+        names = [n.strip() for n in text.upper().split(",")]
+        if any(_apt_floor(n) is None for n in names):
+            continue
+        # A BARE NUMBER can be a room number, an area figure, a dimension or a column. It is an apartment only when the #
+        # is written directly before it AND an apartment word beside it or an area line UNDER it proves it; a number with
+        # the area unit after it on its own line is the area
+        if any(_bare(n) for n in names):
+            line = lambda a: abs((a[2] + a[4]) / 2 - cy) <= APT_LINE_DY        # noqa: E731
+            hash_before = glued or any(line(a) and 0 <= b[1] - a[3] <= APT_HASH_GAP_PT for a in apt)
+            is_area = any(line(a) and 0 <= a[1] - b[3] <= APT_HASH_GAP_PT * 2 for a in area)
+            under = any(APT_LINE_DY < (a[2] + a[4]) / 2 - cy <= APT_AREA_REACH_PT and abs((a[1] + a[3]) / 2 - cx) <= 120
+                        for a in area)
+            if not hash_before or is_area or not (near(words, cx, cy, APT_PROOF_REACH_PT) or under):
+                continue
         out.append({"name": names[0], "names": names, "x": round(cx, 1), "y": round(cy, 1)})
     return out
 
@@ -1484,7 +1506,16 @@ WINDOW_MAX_THICK_IN = 14.0
 WINDOW_ACROSS_PT = 60.0
 #: the across extent (each side of the label) of a window's span kept for the picture
 WINDOW_SPAN_ACROSS_PT = 40.0
-APT_TAG = re.compile(r"^\d[A-Z](?:,\d[A-Z])*$")
+#: an apartment's printed name: THE rule of lib.plan_wall_confirm, never a second pattern
+from lib.plan_wall_confirm import APARTMENT_NAME as APT_TAG, apartment_floor as _apt_floor, is_bare_number as _bare  # noqa: E402
+#: a bare apartment number ("101") is proven by an apartment word or an area line this near it
+APT_PROOF_REACH_PT = 70.0
+APT_AREA_REACH_PT = 40.0
+#: one printed line: words whose centres are this near in height; the # stands at most this far before its number
+APT_LINE_DY = 6.0
+APT_HASH_GAP_PT = 15.0
+APT_WORD = re.compile(r"^(?:APT\.?|APARTMENT|UNIT|D\.?U\.?)#?$")
+APT_AREA_WORD = re.compile(r"^(?:SQ\.?|SQFT\.?|SQ\.FT\.?|S\.F\.|SF)$")
 #: a wall is proven when at least this share of its length has a matched room beside it
 PROOF_SHARE = 0.9
 #: a drawing this much covered by images has its walls in pixels

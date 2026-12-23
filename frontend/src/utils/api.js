@@ -2244,6 +2244,25 @@ export const planToolsAPI = {
       { answer, geometry_hash: geometryHash, ...answerVersion(version) });
     return response.data;
   },
+  // ARE THESE WALLS? (backend lib/plan_layer_questions.py): one question per layer per set that draws paired faces and is
+  // not a wall layer by name. { state, questions: [{ kind: 'layer_confirm', layer, geometry_hash, buttons }], summary }
+  layerQuestions: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/layer-questions`);
+    return response.data;
+  },
+  // the floor where the layer draws the most, its paired faces in red
+  layerCrop: async (projectId, id) => {
+    const response = await apiClient.get(
+      `/api/projects/${projectId}/layer-questions/${encodeURIComponent(id)}/crop`, { timeout: 60000 });
+    return response.data;
+  },
+  // answer: 'yes' | 'no' | 'not_sure'; version: { rev, evidence_hash } as for wallAnswer
+  layerAnswer: async (projectId, id, answer, geometryHash, version) => {
+    const response = await apiClient.post(
+      `/api/projects/${projectId}/layer-questions/${encodeURIComponent(id)}/answer`,
+      { answer, geometry_hash: geometryHash, ...answerVersion(version) });
+    return response.data;
+  },
   // WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (backend lib/plan_disagree.py).
   // { state: not_read | unread | found | none | nothing_to_compare, count, compared, findings: [{ key, kind, sentence, places }] }
   drawingDisagreements: async (projectId) => {

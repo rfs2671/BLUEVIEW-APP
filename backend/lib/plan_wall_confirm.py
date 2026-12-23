@@ -130,18 +130,33 @@ def geometry_hash(pieces: Iterable[Dict[str, Any]]) -> str:
     return hashlib.sha256(repr(sorted(parts)).encode()).hexdigest()[:32]
 
 
-#: an apartment's name says its floor: "3M", "12B", "101", "1203"
-_APT_FLOOR = re.compile(r"^\s*(\d{1,2})(?=\s*-?\s*[A-Z])|^\s*(\d{1,2})\d{2}\s*$")
+#: AN APARTMENT'S NAME, the one rule (lib.plan_walls_unlayered.apartment_marks finds the names on the plan with it, and
+#: the floor below is read from it): a floor number and a letter, "3M", "12B", "10-A", or a BARE floor-and-unit number,
+#: "101", "1203". A name may be a list, "5A,6A,7A": each part is a name. The plan reader asks more proof of a bare
+#: number (it can be a room number, a dimension or a column).
+APARTMENT_NAME = re.compile(r"^\s*(?:(\d{1,2})\s*-?\s*[A-Z]|(\d{1,2})\d{2})(?:\s*,\s*(?:\d{1,2}\s*-?\s*[A-Z]|\d{3,4}))*\s*$")
+_ONE_NAME = re.compile(r"^\s*(?:(\d{1,2})\s*-?\s*[A-Z]|(\d{1,2})\d{2})\s*$")
+
+
+def apartment_floor(name: Any) -> Optional[int]:
+    """The floor ONE apartment name says ("12C" -> 12, "1203" -> 12, "101" -> 1), or None when it is no apartment name."""
+    m = _ONE_NAME.match(str(name or "").upper())
+    if not m:
+        return None
+    return int(m.group(1) or m.group(2)) or None
+
+
+def is_bare_number(name: Any) -> bool:
+    """True for a name that is digits only ("101"): an apartment only with more proof from the drawing."""
+    return bool(re.fullmatch(r"\s*\d{3,4}\s*", str(name or "")))
 
 
 def _floors_of(names: Sequence[str]) -> List[int]:
     out: List[int] = []
     for n in names:
-        m = _APT_FLOOR.match(str(n).upper())
-        if m:
-            f = int(m.group(1) or m.group(2))
-            if f and f not in out:
-                out.append(f)
+        f = apartment_floor(n)
+        if f and f not in out:
+            out.append(f)
     return out
 
 

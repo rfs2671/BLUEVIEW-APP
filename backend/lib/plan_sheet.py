@@ -598,8 +598,8 @@ def plan_extent(sheet: dict):
     tried as a fallback and span 0.39 again - tables and dimension lines
     are long too - so a sheet with no wall layer has NO plan extent, and
     its spread is not measured (register records that; see there)."""
-    from lib.plan_space_layers import role_of     # it imports this module
-    walls = [s for s, layer in sheet.get("att") or () if role_of(layer) == "wall"]
+    from lib.plan_space_layers import ncs_role_of     # it imports this module
+    walls = [s for s, layer in sheet.get("att") or () if ncs_role_of(layer) == "wall"]
     if not walls:
         return None
     a = np.asarray(walls, dtype=float).reshape(-1, 2)

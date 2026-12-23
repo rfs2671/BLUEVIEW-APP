@@ -668,7 +668,12 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             if l.trade != "Walls" or not l.basis.startswith("Gross"):
                 continue
             kind = "area" if l.basis.startswith("Gross SF") else "length"
-            d = wall.setdefault((which_set(l.track), l.item, kind), {"fl": OrderedDict(), "conf": False, "unit": l.unit, "meas": []})
+            d = wall.setdefault((which_set(l.track), l.item, kind), {"fl": OrderedDict(), "conf": False, "unit": l.unit, "meas": [],
+                                                                     "least": []})
+            # A FLOOR WITH AN OPEN LAYER (lib.plan_takeoff_trades.AT_LEAST): its proven walls, at least
+            note = str(getattr(l, "note", "") or "")
+            if note.startswith("at least:"):
+                d["least"].append(note.split(";")[1].strip() if ";" in note else "")
             # ONE PLAN TITLED FOR FLOORS 5, 6, 7 counts once per named floor (ruling 2026-12-17), as the doors do
             for f in ([str(x) for x in getattr(l, "typical", ())] or [floor_key(l.level)]):
                 d["fl"][f] = d["fl"].get(f, 0.0) + float(l.qty or 0)
@@ -687,8 +692,11 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 where = ", ".join(d["meas"])
                 cav = (f"some door headers are not counted (floor{'s' if len(d['meas']) > 1 else ''} {where}); "
                        "a framer must add those headers")
-            rows.append(Item(sk, TRADE_NAME["Walls"], what, _r(tot), _unit(d["unit"]), not d["conf"],
-                             "", tuple((f, _r(v)) for f, v in d["fl"].items()), caveat=cav))
+            least = list(dict.fromkeys(x for x in d["least"] if x))
+            rows.append(Item(sk, TRADE_NAME["Walls"], what + (AT_LEAST_NAME if d["least"] else ""), _r(tot), _unit(d["unit"]),
+                             not d["conf"] and not d["least"], "", tuple((f, _r(v)) for f, v in d["fl"].items()), caveat=cav,
+                             minimum=bool(d["least"]),
+                             minimum_why=("At least this many - " + "; ".join(least)) if d["least"] else ""))
         for t in tr.totals:
             if t.trade == "Walls":
                 continue
@@ -982,7 +990,9 @@ def trades_for(p: Plain, k: str) -> List[str]:
 
 
 def trade_heading(trade: str) -> str:
-    return "Walls (typed walls only)" if trade == TRADE_NAME["Walls"] else trade
+    # (2026-12-23) no longer "Walls (typed walls only)": a wall no tag reaches is counted, on its own line "Walls, type
+    # not shown"; what is left out is on the red "Not in these totals" line under the heading
+    return trade
 
 
 #: what one left-out item IS, by trade: (one, many); anything else is "item(s)"

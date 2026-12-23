@@ -24,6 +24,7 @@ import {
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   isColumnQuestion, mergeColumns, COLUMN_ANSWER_NOTES,
+  isLayerQuestion, mergeLayers, LAYER_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
 
@@ -155,7 +156,9 @@ export default function PlanQuestionsScreen() {
       try { walls = await planToolsAPI.wallQuestions(projectId); } catch (e) { walls = null; }
       let cols = null;
       try { cols = await planToolsAPI.columnQuestions(projectId); } catch (e) { cols = null; }
-      const d = mergeWalls(mergeColumns(mergeDeck(spot, deck), cols), walls);
+      let layers = null;
+      try { layers = await planToolsAPI.layerQuestions(projectId); } catch (e) { layers = null; }
+      const d = mergeWalls(mergeLayers(mergeColumns(mergeDeck(spot, deck), cols), layers), walls);
       setData(d);
       setLoadState('ok');
       return d;
@@ -215,6 +218,7 @@ export default function PlanQuestionsScreen() {
     if (!p) {
       p = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id)
         : isColumnQuestion(q) ? planToolsAPI.columnCrop(projectId, q.id)
+        : isLayerQuestion(q) ? planToolsAPI.layerCrop(projectId, q.id)
         : isDeckQuestion(q) ? planToolsAPI.deckCrop(projectId, q.id, 'wall', 0)
           : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
       crops.current.set(k, p);
@@ -254,6 +258,7 @@ export default function PlanQuestionsScreen() {
       const version = { rev: q.rev, evidence_hash: q.evidence_hash };
       const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash, null, version)
         : isColumnQuestion(q) ? await planToolsAPI.columnAnswer(projectId, q.id, value, q.geometry_hash, version)
+        : isLayerQuestion(q) ? await planToolsAPI.layerAnswer(projectId, q.id, value, q.geometry_hash, version)
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
           : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
@@ -293,6 +298,8 @@ export default function PlanQuestionsScreen() {
           ? `The drawings were read again, so the walls of ${q.title} changed. Look at the new picture, then answer again.`
           : isColumnQuestion(q)
             ? 'The drawings were read again, so this outline changed. Look at the new picture, then answer again.'
+          : isLayerQuestion(q)
+            ? 'The drawings were read again, so the red lines changed. Look at the new picture, then answer again.'
             : failWords(e), q.id);
         keepId.current = q.id; startedFor.current = ''; load();
       } else setNoteFor(failWords(e), q.id);
@@ -436,6 +443,8 @@ export default function PlanQuestionsScreen() {
   const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
     : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.'
       : isColumnQuestion(q) ? 'Left: the structural drawing. Right: the architect\'s drawing of the same place. The red box is the outline asked about.'
+      : isLayerQuestion(q) ? (q.kind === 'layer_confirm' ? `The floor plan ${q.where || ''}. Everything in red is drawn on the layer "${q.layer || ''}": are these walls?`
+        : `The wall legend ${q.where || ''}: the red box is the entry for wall type ${q.tag || ''}.`)
       : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
   const bigName = isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger';
   const yesNo = !deck;                  // a wall, tag or whole-floor question: Yes / No / Not sure. A deck question picks a height.
@@ -449,6 +458,7 @@ export default function PlanQuestionsScreen() {
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
   const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}`
     : isColumnQuestion(q) ? `${COLUMN_ANSWER_NOTES[q.answer] || ''}${q.provenance ? ` (${q.provenance})` : ''}`
+    : isLayerQuestion(q) ? `${(q.kind === 'layer_confirm' ? LAYER_ANSWER_NOTES[q.answer] : `You answered: ${(q.buttons || {})[q.answer] || q.answer}.`) || ''}${q.provenance ? ` (${q.provenance})` : ''}`
       : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
 

@@ -928,7 +928,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
           schedules: Sequence[Dict[str, Any]] = (),
           deck_height: Optional[Dict[str, Any]] = None,
           column_answers: Optional[Dict[str, Dict[str, Any]]] = None,
-          project_id: Any = "", wall_result: Optional[Dict[str, Any]] = None) -> Takeoff:
+          project_id: Any = "", layer_answers: Optional[Dict[str, Dict[str, Any]]] = None,
+          wall_result: Optional[Dict[str, Any]] = None) -> Takeoff:
     """Every candidate line, put to the gate. `records`: the located-symbol
     evidence (rows, censuses, set health) of every family; `area_rows`: the
     project's area rows; `sources`: {file_id: plan_sources.source_of};
@@ -982,7 +983,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
                            structure_rows=structure_rows, sources=sources,
                            height=_pps.for_takeoff(plan_settings), level_table_in=level_table_in,
                            schedules=schedules, deck_height=deck_height, column_answers=column_answers,
-                           project_id=project_id, wall_result=wall_result)
+                           project_id=project_id, layer_answers=layer_answers, wall_result=wall_result)
     from lib import plan_project_settings as _pps2
     return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings), wall_result)
 

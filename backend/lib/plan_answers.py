@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from lib.plan_column_questions import COLLECTION as COLUMN_ANSWERS
 from lib.plan_deck_height import COLLECTION as DECK_HEIGHT_ANSWERS
+from lib.plan_layer_questions import COLLECTION as LAYER_ANSWERS
 from lib.plan_spot_questions import COLLECTION as SPOT_ANSWERS
 from lib.plan_wall_confirm import COLLECTION as WALL_ANSWERS
 
-ANSWER_COLLECTIONS = (SPOT_ANSWERS, DECK_HEIGHT_ANSWERS, WALL_ANSWERS, COLUMN_ANSWERS)
+ANSWER_COLLECTIONS = (SPOT_ANSWERS, DECK_HEIGHT_ANSWERS, WALL_ANSWERS, COLUMN_ANSWERS, LAYER_ANSWERS)

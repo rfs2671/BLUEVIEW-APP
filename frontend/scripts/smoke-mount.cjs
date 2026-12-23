@@ -853,6 +853,10 @@ function apiHandler(req, res) {
   else if (/\/column-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'c1h' };
   else if (/\/column-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'col_1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 22, 2026' };
   else if (/\/column-questions(\?|$)/.test(url)) body = PLAN_TOOLS.column_questions || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
+  // ARE THESE WALLS (backend lib/plan_layer_questions.py): one question per layer per set; none on the fixture projects
+  else if (/\/layer-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'l1h' };
+  else if (/\/layer-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'layer_1', answer: 'no', provenance: 'answered by Roy, Admin, Dec 23, 2026' };
+  else if (/\/layer-questions(\?|$)/.test(url)) body = PLAN_TOOLS.layer_questions || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
   else if (/\/deck-height-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
   else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
   else if (/\/deck-height-questions(\?|$)/.test(url)) body = PLAN_TOOLS.deck_height;

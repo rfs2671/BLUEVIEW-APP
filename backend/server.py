@@ -69170,6 +69170,10 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     except Exception as e:                  # no answers read: every question stays open
         logger.warning("plan set questions unreadable for %s: %r", pid, e)
         set_answers = {}
+    # "Are these walls?" answers, per set (lib.plan_layer_questions): a yes layer is read as walls, a no layer is not
+    # asked again. Unreadable: none are handed in, and every unlisted layer stays an open question.
+    from lib import plan_layer_questions as _lq_pass
+    layer_by_track = _lq_pass.by_track(await _layer_answers(pid))
     tracks, files = await _glyph_pages(pid)
     # what the stored answers did to the track pages (_glyph_pages applied them):
     # kept in the result, so a replacement that could not be applied is read
@@ -69260,6 +69264,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             extra = {"opening_schedules": opening_schedules} if opening_schedules else {}
             if opening_schedules and set_answers:
                 extra["set_answers"] = set_answers
+            if layer_by_track.get(track):
+                extra["layer_answers"] = layer_by_track[track]
             if progress is not None:
                 extra["progress"] = progress.callback(track)
             out = await asyncio.to_thread(run_pass, pages, open_page, schedules,
@@ -88701,6 +88707,16 @@ async def _deck_build(pid: str):
     except Exception:
         logger.exception("deck height: level read failed for %s", pid)
     types = dh.full_height_types(rows)
+    if not types:
+        # a set whose legend the text records do not show as slab-to-deck may still draw a type to BOTTOM OF SLAB
+        # (lib.plan_wall_legend). Only where none was found: a set that already has full-height types keeps exactly
+        # those, so no answered question changes.
+        try:
+            from lib import plan_wall_legend as _wl
+            from lib.plan_walls import COLLECTION as _WALLS
+            types = _wl.full_height_types(await _takeoff_pass_rows(pid, _WALLS))
+        except Exception:
+            logger.exception("deck height: wall legend full-height types unreadable for %s", pid)
     facts = dh.slab_facts(rows)
     return dh.build_questions(pid, levels, facts, types), types, facts
 
@@ -89250,6 +89266,128 @@ async def answer_column_question(project_id: str, question_id: str, body: Column
             "evidence_hash": cq.evidence_hash({**u, "answer_doc": cur}, {**inp["answers"], question_id: cur})}
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# ARE THESE WALLS? (lib.plan_layer_questions; 2026-12-23)
+# One picture yes / no / not-sure question per layer per set: a layer outside the closed wall vocabulary that draws paired
+# faces, its faces in red on the floor where it draws the most. READ-ONLY on the plans; an answer is the only write
+# (plan_layer_answers: who, role, when, the layer, the set and the evidence it was given on). Admin and PM/SM only.
+# ══════════════════════════════════════════════════════════════════════════
+
+class LayerAnswer(BaseModel):
+    answer: Literal["yes", "no", "not_sure"]
+    geometry_hash: str          # the layer's paired faces the picture showed: a stale one is refused (409)
+    rev: Optional[int] = None
+    evidence_hash: Optional[str] = None
+
+
+_LAYER_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+async def _layer_answers(pid: str) -> Dict[str, dict]:
+    """The people's "Are these walls?" answers, keyed by question id. When they cannot be read the takeoff and the pass
+    get none: every floor with an unlisted layer stays refused (never confirmed on an answer nobody could read)."""
+    from lib import plan_layer_questions as lq
+    try:
+        return _one_answer_per_place(await db[lq.COLLECTION].find({"project_id": str(pid)}).to_list(2000),
+                                     lambda q: lq.answer_doc_id(str(pid), q))
+    except Exception:
+        logger.exception("layer answers could not be read for %s; built without them", pid)
+        return {}
+
+
+async def _layer_inputs(pid: str) -> dict:
+    from lib import plan_layer_questions as lq
+    from lib.plan_walls import COLLECTION as _WALLS
+    pid = str(pid)
+    walls = await _takeoff_pass_rows(pid, _WALLS)
+    return {"answers": await _layer_answers(pid), "units": lq.units(walls)}
+
+
+@api_router.get("/projects/{project_id}/layer-questions",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def list_layer_questions(project_id: str, current_user=Depends(get_project_admin_user)):
+    """"Are these walls?" - one question per layer per set that draws paired faces and is not a wall layer by name.
+    Admin and PM/SM only. Read only."""
+    from lib import plan_layer_questions as lq
+    inp = await _layer_inputs(str(project_id))
+    us = inp["units"]
+    out = [lq.person_question(u, inp["answers"], i, len(us)) for i, u in enumerate(us, 1)]
+    return {"state": "ready" if out else "none", "questions": out,
+            "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] in (lq.YES, lq.NO))}}
+
+
+@api_router.get("/projects/{project_id}/layer-questions/{question_id}/crop",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def layer_question_crop(project_id: str, question_id: str, current_user=Depends(get_project_admin_user)):
+    """The picture of one question: the floor where the layer draws the most, its paired faces in red. Base64 in JSON."""
+    from lib import plan_layer_questions as lq
+    pid = str(project_id)
+    inp = await _layer_inputs(pid)
+    u = next((x for x in inp["units"] if x["id"] == question_id), None)
+    if u is None:
+        raise HTTPException(status_code=404, detail="no such question on this project")
+    ck = (pid, question_id, u["geometry_hash"])
+    if ck in _LAYER_CROPS:
+        _LAYER_CROPS.move_to_end(ck)
+        return _LAYER_CROPS[ck]
+    targets = lq.crop_targets(u)
+    if not targets or not all(t.get("file_id") and t.get("page_number") for t in targets):
+        raise HTTPException(status_code=503, detail="the stored rows do not say which drawing page to show")
+    _items, _page_of, files = await _spot_current_items(pid)
+    try:
+        paths = [await _spot_pdf(files, t["file_id"], t.get("file_hash")) for t in targets]
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    from lib.plan_page import open_page as _open_page
+
+    def _render():
+        pgs = [_open_page(path, int(t["page_number"])) for path, t in zip(paths, targets)]
+        try:
+            return lq.render_crop(list(zip(pgs, targets)))
+        finally:
+            for pg in pgs:
+                pg.close()
+    png, w, h = await asyncio.to_thread(_render)
+    out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
+           "geometry_hash": u["geometry_hash"]}
+    _lru_put(_LAYER_CROPS, ck, out, 64)
+    return out
+
+
+@api_router.post("/projects/{project_id}/layer-questions/{question_id}/answer",
+                 dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def answer_layer_question(project_id: str, question_id: str, body: LayerAnswer,
+                                current_user=Depends(get_project_admin_user)):
+    """Record yes / no / not sure for a layer of a set, with who gave it, their role and the time. 409 when the picture is
+    no longer the layer's faces, the question is gone, or another person answered since the screen loaded. Admin and
+    PM/SM only, never the platform operator. Audit-logged."""
+    from lib import plan_layer_questions as lq
+    if is_platform_operator(current_user):
+        raise HTTPException(status_code=403, detail="the platform operator does not answer a project's drawing questions")
+    pid = str(project_id)
+    inp = await _layer_inputs(pid)
+    u = next((x for x in inp["units"] if x["id"] == question_id), None)
+    if u is None or u["geometry_hash"] != body.geometry_hash:
+        raise HTTPException(status_code=409, detail="that question is no longer open, or the drawing changed since the picture was made")
+    cur_rev = lq.rev_of(u, inp["answers"])
+    if body.rev is None or body.evidence_hash is None or int(body.rev) != cur_rev \
+            or body.evidence_hash != lq.evidence_hash(u, inp["answers"]):
+        raise HTTPException(status_code=409, detail=_answered_since(
+            lq.answer_of(u, inp["answers"]) if body.rev is not None and int(body.rev) != cur_rev else None, "question"))
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    doc = lq.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
+                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+    ok, cur = await _store_answer(db[lq.COLLECTION], lq.answer_doc_id(pid, question_id), cur_rev, doc)
+    if not ok:
+        raise HTTPException(status_code=409, detail=_answered_since(cur, "question"))
+    await audit_log("plan_layer_confirmed", who, lq.COLLECTION, question_id,
+                    {"project_id": pid, "answer": body.answer, "layer": u["layer"], "track": u["track"],
+                     "geometry_hash": u["geometry_hash"], "rev": cur["rev"]})
+    return {"id": question_id, "answer": body.answer, "provenance": lq.provenance(doc), "rev": cur["rev"],
+            "evidence_hash": lq.evidence_hash(u, {**inp["answers"], question_id: cur})}
+
+
 async def _takeoff_settings_inputs(project_id: str) -> dict:
     """READ ONLY. What the takeoff's square-foot lines need besides the pass
     rows: the project's confirmed plan settings (lib.plan_project_settings),
@@ -89306,6 +89444,7 @@ async def _takeoff_for(project_id: str, queue: bool = True):
                                       level_table_in=settings_in["level_table_in"],
                                       schedules=settings_in["schedules"], deck_height=deck_in,
                                       column_answers=await _column_answers(pid), project_id=pid,
+                                      layer_answers=await _layer_answers(pid),
                                       wall_result=await _wall_result(pid, wall_rows))
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
