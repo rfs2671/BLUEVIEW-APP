@@ -316,7 +316,7 @@ def test_each_labelled_shaft_has_its_elevator_door_however_the_panels_end(tmp_pa
     found = dl.openings(pg, importlib.import_module("lib.plan_tag_symbols").word_frame(pg)[0], PPI)
     for o in found:
         o["tags"] = []
-    assert [(i["count"], i["counted"]) for i in ppt.untagged_items(found) if i["kind_of"] == "elevator door"] \
+    assert [(i["count"], i["counted"]) for i in ppt.untagged_items(found) if i["class"] == "elevator"] \
         == [(2, True)]
 
 

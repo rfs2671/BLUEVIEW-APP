@@ -203,7 +203,10 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     said = _NOT_FOUND.search(raw)
     if said:
         return said.group(0)
-    said = re.search(r"\d+ doors? (?:has|have) no tag and (?:is|are) not in this count|doors with no tag were not counted here", raw)
+    said = re.search(r"Doors with no tag were not looked for on this set: (?:(?! \(sheet)[^;])+", raw)
+    if said:
+        return said.group(0)
+    said = re.search(r"\d+ doors? (?:has|have) no tag and (?:is|are) not in this count|doors with no tag are not read on this sheet|doors with no tag were not counted here", raw)
     if said:                        # the number is the point: a door total is never shown as complete
         return said.group(0)
     m = re.search(r"\((DOOR|WINDOW) SCHEDULE\): in the schedule, but not counted - .*no plan prints it", raw)
@@ -319,6 +322,9 @@ def only_set(takeoff, which: Optional[str]):
 
 _NOUN = {"ROOMS PTAC UNITS": "room AC unit", "EXHAUST FAN": "exhaust fan", "WALL ELECTRIC UNIT HEATER": "wall electric heater",
          "WINDOW": "window", "INTERIOR DOOR": "interior door", "EXTERIOR DOOR": "exterior door"}
+
+
+_UNIT_SAYS = re.compile(r"The (?:door|window|equipment) list was read from a picture of the schedule\. Check it against the drawing\.|(?:Size as scheduled|Schedule type|Schedule and plan disagree): [^;]+|[^;]+: size not read, [^;]+")
 
 
 def item_name(item: str, tag: str) -> str:
@@ -584,6 +590,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             _PERSON_SAYS.findall(str(getattr(ln, "check", "") or "")) + _COVERED_SAYS.findall(str(getattr(ln, "check", "") or "")))))
         said += list(dict.fromkeys(m for ln in lns for rx in (_NOT_FOUND, _ZERO)
                                    for m in rx.findall(str(getattr(ln, "check", "") or ""))))
+        # WHAT THE SCHEDULE SAYS OF THE UNIT: a count without a size cannot be ordered
+        said += list(dict.fromkeys(m for ln in lns for m in _UNIT_SAYS.findall(str(getattr(ln, "check", "") or ""))))
         if said:
             cav = "; ".join(x for x in [cav] + said if x)
         # A TAG THE SCHEDULE DOES NOT LIST, counted from the plans (lib.plan_takeoff_export._unlisted_counted)

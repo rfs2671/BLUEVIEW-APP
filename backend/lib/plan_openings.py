@@ -81,7 +81,7 @@ from lib import plan_emit as emit
 from lib import plan_schedule_marks as psm
 from lib import plan_symbols as psym
 from lib import plan_tally as ptal
-from lib.plan_records import tier_rank
+from lib.plan_records import schedule_proven, schedule_rank
 from lib.plan_space_layers import REMOVAL_LAYER as _REMOVAL_LAYER, is_removal_layer
 
 log = logging.getLogger(__name__)
@@ -200,7 +200,7 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         if not name or not schedule_kind(name):
             continue
         cur = best.get(name)
-        if cur is None or tier_rank(s.get("tier")) < tier_rank(cur.get("tier")):
+        if cur is None or schedule_rank(s) < schedule_rank(cur):
             best[name] = s
     out: Dict[str, Dict[str, Any]] = {}
     for name, s in sorted(best.items()):
@@ -219,6 +219,13 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                      "kind": schedule_kind(name)}
         out[name].update({k: v for k, v in more.items() if k != "tags"})
         out[name].update(psa.sizes(name, s))       # each mark's width, and the marks whose size is not read
+        for key, put in (("units", "units"), ("types", "types"), ("size_not_read", "no_size")):
+            if s.get(key):                          # a captioned panel: its unit size and its type
+                out[name][put] = dict(s[key])
+        if not schedule_proven(s.get("text_source"), s.get("tier")):
+            for key in ("widths", "no_size", "units", "types", "sizes"):     # no size is taken off a picture
+                out[name].pop(key, None)
+            out[name].update(picture=True, qty={})
     drawn: Dict[str, str] = {}
     for s in schedules:
         drawn.update(s.get("outlines") or {})
@@ -234,6 +241,29 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     for name, f in out.items():
         f["ambiguous"] = sorted(set(f["tags"]) & shared)
         f["tags"] = [t for t in f["tags"] if t not in shared]
+    return out
+
+
+def unit_health(fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """What the schedules say of each mark's unit, as set health: its size, a size that is not read, and a type
+    that is a grille or louver (not a window) or is not understood (printed as it is)."""
+    from lib import plan_schedule_any as psa
+    out: List[Dict[str, Any]] = []
+    for name, f in sorted(fams.items()):
+        at = f'{" on sheet " + str(f.get("sheet")) if f.get("sheet") else ""}'
+
+        def item(kind: str, t: str, detail: str) -> None:
+            out.append({"kind": kind, "sheet": f.get("sheet"), "subject": t, "family": name, "detail": detail})
+        for t, unit in sorted((f.get("units") or {}).items()):
+            item("schedule_unit_size", t, f"Size as scheduled: {unit['text']}")
+        for t, said in sorted((f.get("types") or {}).items()):
+            cls = psa.type_class(said)
+            if cls != "window":
+                item("schedule_unit_type", t, f"grille: the schedule's TYPE reads {said}" if cls == "grille"
+                     else f"Schedule type: {said}")
+        for t, cell in sorted((f.get("no_size") or {}).items()):
+            says = f'its schedule cell reads "{cell}"' if cell else "its schedule row states none"
+            item("schedule_size_not_read", t, f"{t}: size not read, {says}; see the {name}{at}")
     return out
 
 
@@ -396,6 +426,8 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
     shapes: Dict[str, Dict[str, str]] = {"door": {}, "window": {}}
     sizes: Dict[str, Dict[str, Any]] = {"door": {}, "window": {}}
     by_ocr: set = set()
+    scanned: Dict[str, str] = {}
+    facts: Dict[str, Dict[str, Any]] = {}        # what each captioned panel says of its unit
     sheets: Dict[str, str] = {}
     notes: List[str] = []
     seen: Dict[str, str] = {}
@@ -448,6 +480,7 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
                 seen[m] = None
                 continue
             seen[m] = where
+            facts.update({e["mark"]: e for e in read.get("entries") or [] if e["mark"] == m and "unit" in e})
             marks.setdefault(kind, {}).setdefault(where, []).append(m)
             v = votes.get(m) or {}
             if len(v) == 1:
@@ -455,6 +488,8 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
             if m in sz:
                 sizes[kind][m] = list(sz[m])
             sheets.setdefault(kind, p.get("sheet_number") or title)
+            if p.get("text_source"):                # set only on a scanned page
+                scanned[kind] = p["text_source"]
     out = []
     for kind, by_sheet in marks.items():
         ms = [m for ms_ in by_sheet.values() for m in ms_ if seen.get(m)]
@@ -467,6 +502,14 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
                         "shapes": {m: shapes[kind][m] for m in ms if m in shapes[kind]},
                         "sizes": {m: sizes[kind][m] for m in ms if m in sizes[kind]},
                         "read_from": sorted(by_sheet)})
+            for key, got in (("units", {m: facts[m]["unit"] for m in ms if m in facts and facts[m]["unit"]}),
+                             ("types", {m: facts[m]["type"] for m in ms if m in facts and facts[m]["type"]}),
+                             ("size_not_read", {m: facts[m]["unit_said"] for m in ms
+                                                if m in facts and not facts[m]["unit"]})):
+                if got:                     # only a captioned panel says these
+                    out[-1][key] = got
+            if kind in scanned:
+                out[-1]["text_source"] = scanned[kind]
     drawn = schedule_outlines(pages, open_page)
     if drawn:
         out.append(drawn)
@@ -732,7 +775,7 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
     # a gridline bubble: each is a place a person settles, never one the app excuses.
     census = layered_census(page, fams, family_of, recs, [])
     from lib import plan_mark_outlines as pmo
-    pmo.fold_pairs(page, recs, fams)        # a double door tagged over each leaf is one door
+    pmo.fold_pairs(page, recs, fams, census["table"])        # a double door tagged over each leaf is one door
     unlisted = unlisted_marks(page, got, fams, orphans)
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
             "tag_symbols": True, "count_refused": census["refused"], "count_numbers": census["numbers"],
@@ -1997,12 +2040,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                "detail": f"{d['mark']} ({name}): the schedule's QTY says "
                                          f"{d['schedule']}; the plans' tags count {d['plans']} on "
                                          f"the {track} set. Both are shown; neither is settled"})
+    health += unit_health(fams)
     for name, f in sorted(fams.items()):
-        for t, cell in sorted((f.get("no_size") or {}).items()):
-            says = f'its schedule cell reads "{cell}"' if cell else "its schedule row states none"
-            health.append({"kind": "schedule_size_not_read", "sheet": f.get("sheet"), "subject": t, "family": name,
-                           "detail": f"{t}: size not read, {says}; see the {name}"
-                                     f'{" on sheet " + str(f.get("sheet")) if f.get("sheet") else ""}'})
         for t in f.get("ambiguous") or []:
             health.append({"kind": "tag_in_two_schedules", "sheet": f.get("sheet"),
                            "subject": t, "family": name,

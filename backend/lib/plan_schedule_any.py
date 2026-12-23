@@ -227,7 +227,7 @@ def _entry(mark: str, note: str, name: str, sub: Optional[str], header: str, cel
         h = inches(cells.get("height"))
     return {"mark": mark, "note": note or None, "kind": _kind_for(name, sub, header, mark, words),
             "width_in": w, "height_in": h, "size_text": size_text, "type": _value(cells.get("type")),
-            "rating": _value(cells.get("rating"))}
+            "rating": _value(cells.get("rating")), "words": words}
 
 
 def _read_down(name: str, headers: List[str], rows: Sequence[Sequence[Any]], cand: Dict[str, Any]
@@ -475,6 +475,127 @@ def _captions(words) -> List[Tuple[float, float, float]]:
     return out
 
 
+# ── what a panel says of its unit ──────────────────────────────────────────
+
+#: a printed area agrees with the product of its sides within this (square feet; two decimals are printed)
+AREA_TOL_SF = 0.015
+_SIZE_TOKEN = re.compile(r"""\s*(\d+'(?:\s*-\s*\d+(?:\s+\d+/\d+)?")?|\d+(?:\s+\d+/\d+)?"|[X+()])""", re.I)
+
+
+def unit_size(text: str, across: Sequence[float], up: Sequence[float]) -> Optional[Dict[str, Any]]:
+    """{"text", "sf"} for a panel's "W x H = N SF" line, or for a unit made of parts ("(A + B) X C + (D X E)"),
+    ONLY when the drawing agrees: every width is drawn as a horizontal dimension (`across`, inches), every height as
+    a vertical one (`up`), and the parts make the printed area. Anything else is not read."""
+    m = re.match(r"^(.*?)=\s*(\d+(?:\.\d+)?)\s*SF\b", _clean(text), re.I)
+    if not m:
+        return None
+    lhs, said = m.group(1).strip(), float(m.group(2))
+    tokens, at = [], 0
+    while at < len(lhs):
+        t = _SIZE_TOKEN.match(lhs, at)
+        if not t:
+            return None
+        tokens.append(t.group(1).upper())
+        at = t.end()
+    tokens = [t for t in tokens if t not in "()"]
+    area, widths, i = 0.0, [], 0
+    while i + 1 < len(tokens):
+        w = inches(tokens[i])
+        if w is None or w not in across:
+            return None
+        widths.append(w)
+        if tokens[i + 1] == "+":
+            i += 2
+            continue
+        h = inches(tokens[i + 2]) if tokens[i + 1] == "X" and i + 2 < len(tokens) else None
+        if h is None or h not in up:
+            return None
+        area, widths, i = area + sum(widths) * h / 144.0, [], i + 3
+        if i < len(tokens):
+            if tokens[i] != "+":
+                return None
+            i += 1
+    if widths or i < len(tokens) or not area or abs(area - said) > AREA_TOL_SF:
+        return None
+    # the parentheses are kept as printed, a stray one dropped
+    shown, depth = [], 0
+    for ch in re.sub(r"\s+[Xx]\s+", " x ", lhs):
+        depth += (ch == "(") - (ch == ")")
+        if depth < 0:
+            depth = 0
+            continue
+        shown.append(ch)
+    return {"text": f"{''.join(shown).strip()} ({m.group(2)} SF)", "sf": said}
+
+
+_GRILLE_NOUNS = {"GRILLE", "GRILLES", "LOUVER", "LOUVERS", "VENT", "VENTS"}
+_GRILLE_WORDS = _GRILLE_NOUNS | {"ARCHITECTURAL", "ALUMINUM", "METAL", "STEEL", "DECORATIVE", "EXHAUST", "INTAKE",
+                                 "FIXED", "WALL", "BRICK"}
+_WINDOW_WORDS = {"CASEMENT", "FIXED", "AWNING", "HOPPER", "DOUBLE", "SINGLE", "HUNG", "SLIDING", "SLIDER", "PICTURE",
+                 "TRANSOM", "TILT", "AND", "TURN", "WINDOW", "VENT"}
+#: a word that says the unit is a window whatever else it says ("CASEMENT vent" is a window with a vent)
+_OPERATION = _WINDOW_WORDS - {"FIXED", "VENT", "AND"}
+
+
+def type_class(said: str) -> str:
+    """"grille" | "window" | "unknown" for a panel's TYPE line. Closed vocabulary: every word must be understood."""
+    words = [w for w in re.split(r"[^A-Z]+", str(said or "").upper()) if w]
+    if words and set(words) & _GRILLE_NOUNS and set(words) <= _GRILLE_WORDS and not set(words) & _OPERATION:
+        return "grille"
+    return "window" if words and set(words) <= _WINDOW_WORDS else "unknown"
+
+
+def _panel_type(words, x: float, bottom: float, half: float) -> Optional[str]:
+    """What the panel's "TYPE:" line says, with the line under it when that continues it."""
+    ltr = [w for w in words if w[5] == "ltr"]
+    heads = [w for w in ltr if w[0].upper() == "TYPE:" and bottom < w[2] <= bottom + 130 and x - half - 40 <= w[1] < x]
+    if not heads:
+        return None
+    head = max(heads, key=lambda w: w[1])
+
+    def chain(start: float, y: float) -> List[Any]:
+        out: List[Any] = []
+        for w in sorted((w for w in ltr if abs(w[2] - y) < 4 and w[1] >= start - 2), key=lambda w: w[1]):
+            if w[1] - (out[-1][3] if out else start) > 30 or w[0].endswith(":"):
+                break
+            out.append(w)
+        return out
+    said = chain(head[3], head[2])
+    if not said:
+        return None
+    for start in (head[1], said[0][1]):
+        under = [w for w in ltr if 4 <= w[2] - head[2] < 20 and abs(w[1] - start) < 6 and not w[0].endswith(":")]
+        # a line that carries its own label ("GLASS: ...") is the next entry, not more of the type
+        if under and not any(w[0].endswith(":") and abs(w[2] - under[0][2]) < 4 and head[1] - 8 <= w[1] < under[0][1]
+                             for w in ltr):
+            said = said + chain(under[0][1], under[0][2])
+            break
+    return " ".join(w[0] for w in said)
+
+
+def _panel_unit(words, x: float, top: float, bottom: float, head_y: float, half: float) -> Tuple[Any, str]:
+    """(unit size or None, what the size lines say)."""
+    across, up = [], []
+    for w in words:
+        if abs(_cx(w) - x) <= half and head_y < w[2] < top - 4:
+            v = inches(w[0])
+            if v:
+                (across if w[5] == "ltr" else up).append(v)
+    lines: List[List[Any]] = []
+    for w in sorted((w for w in words if w[5] == "ltr" and bottom - 2 <= w[2] <= bottom + 50
+                     and abs(_cx(w) - x) <= half), key=lambda w: (w[2], w[1])):
+        if lines and w[2] - lines[-1][0][2] < 6:
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    text = ""
+    for line in lines:
+        text = f"{text} {' '.join(w[0] for w in sorted(line, key=lambda w: w[1]))}".strip()
+        if re.search(r"\bSF\b", text):
+            break
+    return unit_size(text, across, up), text
+
+
 def read_captioned_panels(words) -> Optional[Dict[str, Any]]:
     """{"marks", "kinds", "entries", "why_not"} for a sheet of elevation panels, each headed by its mark bubble and
     captioned "UNIT SIZE"; None when the sheet has no such panels.
@@ -530,7 +651,10 @@ def read_captioned_panels(words) -> Optional[Dict[str, Any]]:
             line = " ".join(v[0] for v in words if v[5] == "ltr" and abs(v[2] - w[2]) < 6 and v[1] <= w[1])
             said.update(kind_of(line))
     entries, kinds = [], {}
-    for (x, _top, bottom), mark in zip(caps, marks):
+    for i, ((x, top, bottom), mark) in enumerate(zip(caps, marks)):
+        gaps = [abs(c[0] - x) for c in caps if abs(c[1] - top) <= 40 and c[0] != x]
+        half = min(150.0, min(gaps) / 2) if gaps else 150.0
+        unit, unit_said = _panel_unit(words, x, top, bottom, min(w[2] for w in heads[i]), half)
         under = sorted((w for w in words if w[5] == "ltr" and bottom - 2 <= w[2] <= bottom + 30
                         and abs(_cx(w) - x) <= 2 * CAPTION_REACH_PT), key=lambda w: (round(w[2] / 6), w[1]))
         line = _run_over([w for w in under if abs(w[2] - under[0][2]) < 5], x)
@@ -539,7 +663,8 @@ def read_captioned_panels(words) -> Optional[Dict[str, Any]]:
         kind = next(iter(said)) if len(said) == 1 else _kind_for("", None, "", mark, "")
         kinds[mark] = kind
         entries.append({"mark": mark, "note": None, "kind": kind, "width_in": w_in, "height_in": h_in,
-                        "size_text": text.strip() if w_in else None, "type": None, "rating": None})
+                        "size_text": text.strip() if w_in else None, "type": _panel_type(words, x, bottom, half),
+                        "rating": None, "unit": unit, "unit_said": unit_said})
     order = sorted(range(len(marks)), key=lambda i: int(re.sub(r"\D", "", marks[i]) or 0))
     return {"marks": [marks[i] for i in order], "kinds": kinds, "entries": [entries[i] for i in order],
             "why_not": None}

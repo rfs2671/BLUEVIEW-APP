@@ -563,6 +563,44 @@ def schedule_rows_missing(schedules: Sequence[dict]) -> List[dict]:
     return out
 
 
+#: a family whose schedule was read off a picture of a scanned page (lib.plan_records.schedule_proven)
+READ_FROM_PICTURE = "schedule_read_from_picture"
+
+
+def picture_says(noun: str) -> str:
+    return f"The {noun} list was read from a picture of the schedule. Check it against the drawing."
+
+
+def picture_check(items: Sequence[dict], families: Dict[str, dict]) -> List[dict]:
+    """The set's health where a family's schedule was read off a picture: the family says so, and nothing is said
+    to be absent, complete or in disagreement - only to be checked."""
+    picture = {n: f for n, f in families.items() if f.get("picture")}
+    if not picture:
+        return list(items)
+    out: List[dict] = []
+    for name, f in sorted(picture.items()):
+        noun = f.get("kind") or "equipment"
+        out.append({"kind": READ_FROM_PICTURE, "sheet": f.get("sheet"), "subject": name, "family": name,
+                    "kind_of": noun, "detail": picture_says(noun)})
+    openings = any(f.get("kind") for f in picture.values())
+    equipment = any(not f.get("kind") for f in picture.values())
+    for it in items:
+        kind, mark = it.get("kind"), it.get("subject")
+        if it.get("family") in picture:
+            if kind == "schedule_qty_disagrees":        # no figure was taken off the picture to disagree with
+                continue
+            if kind in (SCHEDULE_TAG_NOT_LOCATED, "schedule_tag_not_proven"):
+                it = dict(it, detail=f"{mark}: check the schedule against the drawing - no tag for it was read "
+                                     f"on the plans")
+        if kind == PLAN_TAG_NOT_IN_SCHEDULE:
+            mech = str(it.get("sheet") or "").upper().startswith("M")
+            if equipment if mech else openings:
+                it = dict(it, detail=f"{mark} is printed on {it.get('sheet')} and was not read from the picture of "
+                                     f"the schedule: check the schedule against the drawing")
+        out.append(it)
+    return out
+
+
 def dedupe(items: Iterable[dict]) -> List[dict]:
     out, seen = [], set()
     for it in items:

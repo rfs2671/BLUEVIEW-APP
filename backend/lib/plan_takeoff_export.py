@@ -655,17 +655,34 @@ def _ambiguous_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                                           "it is counted in none"))
 
 
+#: the line a schedule's grilles and louvers are counted on: they are not windows
+GRILLES = "Grilles and louvers"
+
+
 def _size_notes(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
-    """A MARK WHOSE SIZE IS NOT READ KEEPS ITS COUNT, and every line of it says so and where to look."""
-    said = {(str(h.get("family")), S._type_name(str(h.get("subject")))): str(h.get("detail"))
-            for h in records if h.get("record_type") == "set_health" and h.get("kind") == "schedule_size_not_read"}
-    if not said:
-        return
+    """EVERY LINE OF A MARK SAYS ITS UNIT: the scheduled size, or that it is not read and where to look; a type that
+    is not understood; and a mark the schedule types as a grille or louver goes on its own line."""
+    said: Dict[tuple, List[str]] = {}
+    grilles: set = set()
+    pictured = {str(h.get("family")): str(h.get("detail")) for h in records
+                if h.get("record_type") == "set_health" and h.get("kind") == "schedule_read_from_picture"}
+    for h in records:
+        if h.get("record_type") == "set_health" and h.get("kind") in (
+                "schedule_unit_size", "schedule_size_not_read", "schedule_unit_type", "schedule_plan_width_disagrees"):
+            key = (str(h.get("family")), S._type_name(str(h.get("subject"))))
+            if h["kind"] == "schedule_unit_type" and str(h.get("detail")).startswith("grille"):
+                grilles.add(key)
+            else:
+                said.setdefault(key, []).append(str(h.get("detail")))
     for lines in (ctx.out, ctx.refused):
         for i, ln in enumerate(lines):
-            note = said.get((ln.item, ln.tag))
-            if note:
-                lines[i] = ln._replace(check=f"{ln.check}; {note}" if ln.check else note)
+            picture = [pictured[ln.item]] if ln.item in pictured else []
+            notes = ([ln.check] if ln.check else []) + said.get((ln.item, ln.tag), []) + picture
+            if (ln.item, ln.tag) in said or picture:
+                ln = ln._replace(check="; ".join(notes))
+            if (ln.item, ln.tag) in grilles:
+                ln = ln._replace(item=GRILLES)
+            lines[i] = ln
 
 
 def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
@@ -861,7 +878,9 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                 if not missing or not (fam.rows or seen or zeros or still):
                     continue
                 shown = S._type_name(tag)
-                words = f"{shown} is in the {noun} schedule, but no {shown} {noun} tag was found on {_level_words(missing)}."
+                pictured = any(h.get("kind") == "schedule_read_from_picture" and str(h.get("family")) == name
+                               for h in records)
+                words = _not_found_words(shown, noun, _level_words(missing), pictured)
                 if seen:
                     words += f" A person checked the places where it is printed on {_level_words(seen)}: none is a tag."
                 counted = [i for i, ln in enumerate(ctx.out) if ln.trade == DOORS_WINDOWS and ln.item == name
@@ -878,6 +897,19 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                 else:
                     old = ctx.refused[hit]
                     ctx.refused[hit] = old._replace(reason=_join_check(old.reason, words))
+
+
+def _not_found_words(shown: str, noun: str, levels: str, pictured: bool) -> str:
+    if pictured:            # a list read off a picture: nothing is said to be in it and missing
+        return f"{shown}: check the {noun} schedule, no {shown} {noun} tag was read on {levels}."
+    return f"{shown} is in the {noun} schedule, but no {shown} {noun} tag was found on {levels}."
+
+
+def _unlisted_words(shown: str, sheets: str, kind: str, records: Sequence[Dict[str, Any]]) -> str:
+    if any(h.get("kind") == "schedule_read_from_picture" and str(h.get("kind_of")) in kind for h in records):
+        return (f"{shown} is drawn on the plans (sheets {sheets}) and was not read from the picture of the {kind} "
+                f"schedule, so it is not counted: check it against the drawing")
+    return f"{shown} is drawn on the plans (sheets {sheets}) but is not in the {kind} schedule, so it is not counted"
 
 
 def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
@@ -911,7 +943,7 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         sh = ", ".join(dict.fromkeys(sorted(sheets)))
         ctx.refused.append(Line(
             DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
-            f"{shown} is drawn on the plans (sheets {sh}) but is not in the {kind} schedule, so it is not counted"))
+            _unlisted_words(shown, sh, kind, records)))
 
 
 def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
@@ -931,8 +963,9 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         elif h.get("class") == "tag_no_door":
             item, shown = "Door tags with no door drawn", tag
             said = str(h.get("detail"))
-        elif h.get("kind_of") == "elevator door":
-            item, shown, said = "Elevator doors", tag, str(h.get("detail"))
+        elif h.get("class") == "elevator":
+            item, shown = "Elevator doors", "elevator doors"
+            said = str(h.get("detail"))
         elif h.get("class") == "untagged":
             item, shown = "Doors with no tag, by width", tag
             said = f"counted from the drawing: {h.get('detail')}"
@@ -952,7 +985,10 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not added up: which floor the sheet "
                                         f"is for is not read"))
-        elif h.get("class") in ("untagged", "tag_no_door"):
+        elif h.get("class") == "untagged" and str(h.get("detail")).startswith("Doors with no tag were not looked"):
+            ctx.refused.append(Line(DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, "", "", "",
+                                    "", str(h.get("detail"))))
+        elif h.get("class") in ("untagged", "tag_no_door", "elevator"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{h.get('detail')} (sheet {sheet})"))
         else:

@@ -32,7 +32,7 @@ from lib import plan_emit as emit
 from lib import plan_stairs
 from lib import plan_schedule_marks as psm
 from lib import plan_symbols as psym
-from lib.plan_records import tier_rank
+from lib.plan_records import schedule_proven, schedule_rank
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         if not name or psm.is_title_block_table(name, s.get("columns") or []):
             continue                    # a title block / revision table is not a schedule: no family, no "skipped" line
         cur = best.get(name)
-        if cur is None or tier_rank(s.get("tier")) < tier_rank(cur.get("tier")):
+        if cur is None or schedule_rank(s) < schedule_rank(cur):
             best[name] = s
     out = {}
     for name, s in sorted(best.items()):
@@ -75,6 +75,8 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         out[name] = {"tags": tags, "corroborations": corr, "tier": s.get("tier"),
                      "sheet": s.get("sheet_number") or s.get("sheet"),
                      "form": form, "why_not": why_not, "qty": qty}
+        if not schedule_proven(s.get("text_source"), s.get("tier")):
+            out[name].update(picture=True, qty={})      # marks to look for, and no figure
     return out
 
 

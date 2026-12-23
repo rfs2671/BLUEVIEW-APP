@@ -259,8 +259,10 @@ def test_one_double_door_tagged_over_each_leaf_is_one_door(tmp_path, width, kept
     page = plan.read(tmp_path)
     fams = {"DOOR SCHEDULE": {"kind": "door", "tags": ["D-11"], "widths": {"D-11": width} if width else {}}}
     recs = {"DOOR SCHEDULE": [{"tag": "D-11", "label_at": (420, 420)}, {"tag": "D-11", "label_at": (485, 420)}]}
-    pmo.fold_pairs(page, recs, fams)
+    table = {"D-11": {"counted": 2, "census": 2}}
+    pmo.fold_pairs(page, recs, fams, table)
     assert len(recs["DOOR SCHEDULE"]) == kept
+    assert table["D-11"]["counted"] == kept and table["D-11"]["counted"] + table["D-11"].get("paired", 0) == 2
 
 
 def test_width_tags_side_by_side_are_settled_by_the_door_drawn_at_each(tmp_path):
@@ -320,3 +322,110 @@ def test_a_schedule_that_states_no_size_at_all_names_no_mark():
                                         (['32"', '24"'], '32"24"'), (["D-", "4"], "D-4")])
 def test_a_dimension_crossing_a_tag_does_not_spoil_its_width(words, said):
     assert ppt.tag_text(words) == said
+
+
+# ── what the plan draws against what the schedule says ─────────────────────
+
+def _tagged(monkeypatch, tags, layered):
+    mod = importlib.import_module("lib.plan_plan_tags")
+    monkeypatch.setattr(mod, "page_tags", lambda p: ([dict(t) for t in tags], layered))
+    monkeypatch.setattr(mod.pts, "printed_places", lambda *a, **k: {})
+
+
+def _row(mark, width, words="", family="DOOR SCHEDULE"):
+    return {"mark": mark, "width_in": width, "words": words, "family": family, "sheet": "A-9", "kind": "door"}
+
+
+def _tag(text, x, y, kind="door"):
+    return {"text": text, "x": x, "y": y, "shape": "hexagon", "layer_kind": kind}
+
+
+def test_a_marked_door_whose_printed_width_is_not_the_scheduled_one_names_both_sheets(tmp_path, monkeypatch):
+    plan = Plan()
+    plan.door((300, 300), 36)
+    page = plan.read(tmp_path)
+    _tagged(monkeypatch, [_tag("D-4", 330, 270, None)], False)
+    rows = [_row("D-4", 38.0)]
+    got = [i for i in ppt.page_items(page, rows, {"door"}, ["D-4"]) if i["class"] == "schedule_plan"]
+    assert [(i["subject"], i["schedule_width"], i["plan_width"]) for i in got] == [("D-4", 38.0, 36.0)]
+    assert not [i for i in ppt.page_items(page, [_row("D-4", 36.0)], {"door"}, ["D-4"])
+                if i["class"] == "schedule_plan"]
+    said = ppt.disagreements([dict(i, sheet="p3") for i in got], "filed")
+    assert said[0]["kind"] == "schedule_plan_width_disagrees" and said[0]["subject"] == "D-4"
+    assert "A-9" in said[0]["detail"] and "p3" in said[0]["detail"] and '36"' in said[0]["detail"] \
+        and "3'-2\"" in said[0]["detail"] and ";" not in said[0]["detail"]
+
+
+def test_a_width_no_schedule_row_states_is_named_as_a_disagreement(tmp_path, monkeypatch):
+    plan = Plan()
+    plan.door((300, 300), 30, text="")
+    page = plan.read(tmp_path)
+    _tagged(monkeypatch, [_tag('30"', 320, 280)], True)
+    (item,) = ppt.page_items(page, [_row("1", 36.0), _row("3", 34.0)], {"door"})
+    assert item["count"] == 1 and item["counted"] and "Schedule and plan disagree" in item["detail"]
+    assert "A-9" in item["detail"] and '34", 36"' in item["detail"]
+    (item,) = ppt.page_items(page, [_row("1", 30.0)], {"door"})
+    assert "disagree" not in item["detail"]
+
+
+def test_a_drawn_pair_is_the_type_whose_row_says_double_door_and_a_single_at_a_named_closet_is_said(tmp_path,
+                                                                                                    monkeypatch):
+    rows = [_row("3", 32.0), _row("4", None, "@ CLOSETS, W/D & HWH CLOSETS DOUBLE DOOR")]
+    plan = Plan()
+    plan.door((300, 300), 32, turn=90, text="")                 # a pair: hinged at opposite jambs
+    plan.leaf((393, 300), (393, 345), thick=-1.9)
+    plan.swing((393, 300), 32 * PPI, 180, -1)
+    plan.door((600, 300), 32, text="")
+    plan.text((640, 330), "HWH")
+    page = plan.read(tmp_path)
+    _tagged(monkeypatch, [_tag('32"', 325, 320), _tag('32"', 370, 320), _tag('32"', 620, 280)], True)
+    items = ppt.page_items(page, rows, {"door"})
+    pair = next(i for i in items if i["subject"] == 'pair of 32" doors')
+    single = next(i for i in items if i["subject"] == '32" doors')
+    assert pair["count"] == 1 and pair["mark"] == "4" and "type 4" in pair["detail"]
+    assert single["count"] == 1 and single["counted"] and "HWH" in single["detail"] \
+        and "double door" in single["detail"]
+    # a row that does not say it is a double door names nothing
+    items = ppt.page_items(page, [_row("4", None, "CLOSETS")], {"door"})
+    assert next(i for i in items if i["subject"] == 'pair of 32" doors')["mark"] is None
+
+
+def test_sliding_panels_beside_an_elevator_label_are_elevator_doors_outside_the_total(tmp_path, monkeypatch):
+    plan = Plan()
+    for x, y in ((300, 300), (330, 305)):                       # two leaves along one line, overlapping
+        plan.leaf((x, y), (x + 34 * PPI, y))
+    plan.text((340, 350), "ELEVATOR")
+    plan.door((700, 300), 36)
+    page = plan.read(tmp_path)
+    _tagged(monkeypatch, [_tag("D-4", 730, 270, None)], False)
+    items = ppt.page_items(page, [_row("D-4", 36.0)], {"door"}, ["D-4"])
+    lift = [i for i in items if i["class"] == "elevator"]
+    assert [(i["subject"], i["count"]) for i in lift] == [("Elevator doors", 1)]
+    assert not [i for i in items if i["class"] == "untagged"]
+
+
+@pytest.mark.parametrize("families,layered,why", [
+    ({"DOOR SCHEDULE": {"kind": "door", "tags": ["D-1"], "widths": {"D-1": 36.0}}}, True, "door tag layers")])
+def test_a_set_where_doors_with_no_tag_are_not_looked_for_says_so(tmp_path, monkeypatch, families, layered, why):
+    page = Plan().read(tmp_path)
+    _tagged(monkeypatch, [], layered)
+    floors = [{"arch_p": {"sheet_number": "A-1", "page_number": 1, "sheet_title": "1ST FLOOR PLAN"}}]
+    said = [h for h in ppt.census(floors, lambda p: page, [], families) if h.get("class") == "untagged"]
+    assert len(said) == 1 and not said[0]["counted"]
+    assert said[0]["detail"].startswith("Doors with no tag were not looked for on this set") and why in said[0]["detail"]
+
+
+@pytest.mark.parametrize("families", [{"DOOR SCHEDULE": {"kind": "door", "tags": ["D-1"]}}, {}])
+def test_a_plan_with_no_tag_layers_is_looked_at_with_or_without_a_schedule(tmp_path, monkeypatch, families):
+    """Doors with no tag are read from the drawing there: nothing says they were not looked for."""
+    page = Plan().read(tmp_path)
+    _tagged(monkeypatch, [], False)
+    floors = [{"arch_p": {"sheet_number": "A-1", "page_number": 1, "sheet_title": "1ST FLOOR PLAN"}}]
+    assert not [h for h in ppt.census(floors, lambda p: page, [], families)
+                if "not looked for" in str(h.get("detail"))]
+
+
+def test_the_not_looked_for_statement_reaches_the_sheet():
+    from lib import plan_takeoff_plain as plain
+    said = "Doors with no tag were not looked for on this set: no door schedule was read"
+    assert plain.short_reason("Doors & windows", said + " (sheet (set))") == said
