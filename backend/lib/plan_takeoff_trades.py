@@ -47,6 +47,8 @@ Pure: no database, no network, no PDF.
 
 from __future__ import annotations
 
+from lib.plan_sheet_roles import typical_label
+
 import re
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
@@ -299,6 +301,13 @@ def opening_sizes(schedules: Iterable[dict]) -> Dict[str, Tuple[float, float]]:
     return {t: next(iter(v)) for t, v in found.items() if len(v) == 1}
 
 
+def _typical_floor_name(n: str) -> str:
+    """The floor a typical-plan line stands on, in words the floor readers take back ("4TH FLOOR (typical floor plan)")."""
+    k = int(n)
+    suffix = "TH" if 10 <= k % 100 <= 20 else {1: "ST", 2: "ND", 3: "RD"}.get(k % 10, "TH")
+    return f"{k}{suffix} FLOOR (typical floor plan)"
+
+
 def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                sources: Dict[str, dict], height: Optional[dict] = None,
                level_table_in: Sequence[float] = (),
@@ -337,6 +346,10 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         label = track_label(track, (first.get("payload") or {}).get("drawing_track_label"), fsrc)
         source = _src(sheet, first.get("file_name"), first.get("page_number"))
         level = f"{title}".strip() or sheet
+        # ONE drawing titled for several floors (payload.typical_levels): its walls count once on EACH floor it names
+        typical = next(([str(n) for n in (p.get("payload") or {}).get("typical_levels") or []] for p in prs
+                        if (p.get("payload") or {}).get("typical_levels")), [])
+        floors = [_typical_floor_name(n) for n in typical] if all(n.isdigit() for n in typical) and typical else [level]
 
         def refuse(kind_item, detail, reason, basis="Gross LF", qty_note=""):
             refused.append(TLine(WALLS, kind_item, detail, basis, level, sheet, label, None, "LF",
@@ -546,23 +559,26 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             gross = lf + open_lf + cross_w.get(rid, 0.0)
             matched = min(matched_w.get(rid, 0.0), open_lf) + win_w.get(rid, 0.0) + cross_w.get(rid, 0.0)
             net = gross - matched
-            k = (label, track, sheet, level, wt)
-            a = agg.setdefault(k, {"gross": 0.0, "net": 0.0, "matched": 0.0, "n": 0, "unm_gap": 0.0,
-                                   "file": first.get("file_name"), "page": first.get("page_number"),
-                                   "scale": p.get("scale_text"), "tags": 0})
-            a["gross"] += gross
-            a["net"] += net
-            a["matched"] += matched
-            a["unm_gap"] += sum(unmatched_gaps.get(rid, []))
-            a["n"] += 1
-            a["tags"] += len(p.get("tags") or [])
-            if p.get("source") == "unlayered":        # walls read from a drawing with no CAD layers
-                a["unlayered"] = True
-                if p.get("type_note"):
-                    a.setdefault("type_notes", set()).add(p["type_note"])
-            a.setdefault("mtags", []).extend(mtags.get(rid, []))
-            seen_t = {x[3] for x in a.setdefault("touch", [])}
-            a["touch"].extend(x for x in touch.get(rid, []) if x[3] not in seen_t)
+            for floor in floors:
+                k = (label, track, sheet, floor, wt)
+                a = agg.setdefault(k, {"gross": 0.0, "net": 0.0, "matched": 0.0, "n": 0, "unm_gap": 0.0,
+                                       "file": first.get("file_name"), "page": first.get("page_number"),
+                                       "scale": p.get("scale_text"), "tags": 0})
+                a["gross"] += gross
+                a["net"] += net
+                a["matched"] += matched
+                a["unm_gap"] += sum(unmatched_gaps.get(rid, []))
+                a["n"] += 1
+                a["tags"] += len(p.get("tags") or [])
+                if p.get("source") == "unlayered":        # walls read from a drawing with no CAD layers
+                    a["unlayered"] = True
+                    if p.get("type_note"):
+                        a.setdefault("type_notes", set()).add(p["type_note"])
+                a.setdefault("mtags", []).extend(mtags.get(rid, []))
+                seen_t = {x[3] for x in a.setdefault("touch", [])}
+                a["touch"].extend(x for x in touch.get(rid, []) if x[3] not in seen_t)
+                if len(floors) > 1:
+                    a["typical"] = typical_label(typical)
 
     # untyped LF beside each sheet's typed figures
     for k, a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
@@ -579,6 +595,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     f"{a['scale']} verified for the drawing")
             note = note + sorted(a.get("type_notes") or [])
         evid = f"{a['n']} wall run(s); typed by {a['tags']} tag read(s); scale verified"
+        if a.get("typical"):
+            note.append(a["typical"])
         source = _src(sheet, a["file"], a["page"])
         common = dict(trade=WALLS, item=f"Wall type {wt}", level=level, sheet=sheet, track=label,
                       unit="LF", method=meth, source=source, evidence=evid, status=VERIFIED)

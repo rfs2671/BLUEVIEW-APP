@@ -631,3 +631,17 @@ def test_a_door_at_a_runs_end_and_collinear_with_it_still_touches_it():
 
 async def _no_plumbing(pid):
     return []
+
+
+def test_a_typical_plans_walls_count_once_on_each_floor_it_names():
+    row = wall("w1", "P1", 10.0)
+    row["sheet_title"] = "PROPOSED 4th-6th FLOOR PLAN"
+    row["payload"]["typical_levels"] = ["4", "5", "6"]
+    got = T.wall_lines([row], [], {})
+    lines = by(got.lines, "Gross LF")
+    assert [ln.level for ln in lines] == [f"{n}TH FLOOR (typical floor plan)" for n in (4, 5, 6)]
+    assert all(ln.qty == 10.0 and "typical floor" in ln.note for ln in lines)
+    total = [t for t in got.totals if t.basis.startswith("Gross LF")]
+    assert len(total) == 1 and total[0].qty == 30.0
+    from lib.plan_deck_height import floor_token_of
+    assert [floor_token_of(ln.level) for ln in lines] == ["FLOOR_4", "FLOOR_5", "FLOOR_6"]

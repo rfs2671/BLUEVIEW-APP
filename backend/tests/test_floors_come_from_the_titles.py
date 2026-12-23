@@ -72,12 +72,25 @@ class FramingPlansPairByFloorTitle(unittest.TestCase):
 
     def test_the_architects_plan_of_a_level_whatever_its_number(self):
         got = T.pair_by_level(ELSEWHERE)
-        # TRIAL INTEGRATION, open question Q1: intake reads "1ST PROPOSED FLOOR PLAN" as a floor plan; the clash lane's
-        # grammar (plan_sheet_kind) refuses it. The merged code pairs through the refusing one until that is ruled.
         self.assertEqual(sorted((p["s"]["sheet_number"], p["a"]["sheet_number"]) for p in got["pairs"]),
-                         [("S-102.00", "A-003.00")])
+                         [("S-101.00", "A-002.00"), ("S-102.00", "A-003.00")])
         self.assertIsNone(got["offset"])
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheOtherReadersAgree(unittest.TestCase):
+    def test_a_typical_title_names_every_floor_to_every_reader(self):
+        from lib.plans.level_suggestion import tokens_in
+        for t in ("PROPOSED 4th-6th FLOOR PLAN", "FOURTH - SIXTH FLOOR PLAN", "4TH, 5TH & 6TH FLOOR PLAN"):
+            self.assertEqual(tokens_in(t)[0], ["FLOOR_4", "FLOOR_5", "FLOOR_6"], t)
+
+    def test_the_top_of_the_bulkhead_is_not_the_bulkhead_floor(self):
+        from lib.plan_sheet_roles import title_levels
+        from lib.plans.level_suggestion import tokens_in
+        for t in ("PROPOSED TOP OF BULKHEAD FLOOR PLAN", "PROPOSED T.O. BULKHEAD PLAN"):
+            self.assertEqual(title_levels(t), ["bulkhead_top"], t)
+            self.assertEqual(tokens_in(t)[0], [], t)
+        self.assertEqual(title_levels("PROPOSED ROOF/BULKHEAD FLOOR PLAN"), ["bulkhead", "roof"])

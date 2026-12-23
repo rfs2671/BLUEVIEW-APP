@@ -1396,3 +1396,36 @@ class NinthReview(unittest.TestCase):
         finally:
             P._parse_cached = saved
         self.assertEqual(n["c"], 1)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Titles a person reads at once: PROPOSED / NEW between the ordinal and FLOOR, and the plan of the top of the bulkhead.
+# ---------------------------------------------------------------------------------------------------------------------------
+class ProposedAndTopOfBulkhead(unittest.TestCase):
+    def test_proposed_or_new_between_the_ordinal_and_floor_changes_nothing(self):
+        for t, want in (("1ST PROPOSED FLOOR PLAN", fl(1)), ("FIRST NEW FLOOR PLAN", fl(1)), ("4TH-6TH PROPOSED FLOOR PLAN", fl(4, 5, 6)),
+                        ("2ND & 3RD NEW FLOOR PLAN", fl(2, 3))):
+            self.assertEqual((P.parse(t)["status"], P.parse(t)["tokens"]), ("named", want), t)
+
+    def test_the_top_of_the_bulkhead_is_its_own_level(self):
+        for t in ("TOP OF BULKHEAD", "TOP OF BULKHEAD PLAN", "T.O. BULKHEAD PLAN", "T.O BULKHEAD PLAN",
+                  "PROPOSED TOP OF BULKHEAD FLOOR PLAN", "PROPOSED T.O. BULKHEAD PLAN"):
+            self.assertEqual(P.parse(t)["tokens"], ["BULKHEAD_TOP"], t)
+        self.assertEqual(P.parse("PROPOSED ROOF/BULKHEAD FLOOR PLAN")["tokens"], ["ROOF", "BULKHEAD"])
+
+    def test_nothing_else_is_opened(self):
+        for t in ("TOP OF ROOF PLAN", "TOP FLOOR PLAN", "1ST EXISTING FLOOR PLAN", "1ST PROPOSED PLAN", "1ST PROPOSED MAIN FLOOR PLAN",
+                  "BOTTOM OF BULKHEAD PLAN", "TOP OF 3RD FLOOR", "TO BULKHEAD PLAN", "3RD FLOOR TO BULKHEAD PLAN"):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+
+    def test_fuzz_a_foreign_word_between_the_ordinal_and_floor_is_never_named(self):
+        rng = random.Random(int(__import__("os").environ.get("TITLE_SEED", "20261223")))
+        ords = (("1ST", 1), ("FIRST", 1), ("3RD", 3), ("12TH", 12))
+        foreign = "EXCEPT SEE ABOVE OVER BELOW AS HALF MIRROR AREA UNIT TOP BOTTOM UPPER LOWER MAIN SUB FRONT REAR NOT ONLY EXISTING".split()
+        for _ in range(20_000):
+            (o, n), mid = rng.choice(ords), [rng.choice(("PROPOSED", "NEW"))]
+            tail = rng.choice(("FLOOR PLAN", "FLOOR", "FLOOR FRAMING PLAN"))
+            self.assertEqual(P.parse(" ".join([o] + mid + [tail]))["tokens"], fl(n))
+            mid.insert(rng.randint(0, 1), rng.choice(foreign))
+            title = " ".join([o] + mid + [tail])
+            self.assertNotEqual(P.parse(title)["status"], "named", title)

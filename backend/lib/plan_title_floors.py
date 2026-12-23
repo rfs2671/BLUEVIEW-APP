@@ -18,6 +18,8 @@ The grammar (each rule has a test):
   * "," "&" "AND" "/" "+" list floors; "-" "TO" "THRU" "THROUGH" make an INCLUSIVE range whether the floor word is written
     once or on both ends ("2ND FLOOR THRU 6TH FLOOR", "2ND FL.-6TH FL.")
   * "(4TH-6TH SIMILAR)", "(4TH SIM.)", "TYP. 3RD-6TH" add those floors
+  * PROPOSED or NEW between an ordinal and FLOOR is dropped; "TOP OF BULKHEAD" / "T.O. BULKHEAD" is BULKHEAD_TOP, a level of its
+    own that is not modelled (status "other"), so it never competes with the BULKHEAD floor plan
   * ROOF is the main roof when nothing but a DESCRIBING word stands next to it (STRUCTURAL, TYPICAL, PARTIAL, MAIN, "AT ROOF",
     a plan word); BULKHEAD, LOW, UPPER, MECH, PENTHOUSE, ELEVATOR ... mean their OWN level; a word on neither list is "unparsed"
 """
@@ -92,6 +94,12 @@ def _guard(m):
 #: the projects at hand contain (FLOOR, LEVEL). The forms with NO witness are deleted, and a title that uses one is unparsed:
 #: dates, scales, sheet numbers, letter-number labels (B1, P2, L2, 2A), FL / FLR / LVL abbreviations, roman numerals, STORY, ordinals
 #: spelled past FIFTEENTH, cellar / basement levels, feet-inch and elevation dimensions, fire ratings, fractions.
+#: "TOP OF BULKHEAD" / "T.O. BULKHEAD": the plan of the bulkhead's top, a level of its own and not the bulkhead floor. Closed:
+#: these two spellings, directly before BULKHEAD. TOP OF anything else is not vocabulary and stays unread.
+TOP_OF_BULKHEAD = re.compile(r"(?:\bTOP\s+OF\s+|\bT\.\s?O\.?\s?)BULKHEAD\b", re.I)
+
+_BETWEEN = re.compile(r"\b(\d{1,2}(?:ST|ND|RD|TH)|" + "|".join(_ORD_WORDS) + r")\s+(?:PROPOSED|NEW)\s+(?=FLOORS?\b)")
+
 _PRE = [
     (re.compile(r"[\u2013\u2014\u2212]"), "-"),
     (re.compile(r"@"), " AT "),
@@ -99,6 +107,9 @@ _PRE = [
     (re.compile(r"\b\d{1,3}(?:ST|ND|RD|TH)\s+" + _STREET + r"\b"), _street),
     # ordinal words: FIRST..FIFTEENTH
     (re.compile(r"\b(" + "|".join(_ORD_WORDS) + r")\b"), lambda m: f" {_ORD_WORDS[m.group(1)]}{_suffix(_ORD_WORDS[m.group(1)])} "),
+    # "1ST PROPOSED FLOOR PLAN": PROPOSED or NEW written between an ordinal and its FLOOR says nothing about which floor
+    (_BETWEEN, r"\1 "),
+    (TOP_OF_BULKHEAD, " \u00a7LV:BULKHEAD_TOP "),
     (re.compile(r"\bMEZZ(?:ANINE)?\b\.?"), " \u00a7LV:MEZZANINE "),
     # CELLAR / BASEMENT / SUB-CELLAR: levels of their own, a constant of the trade (nearly every New York building has a cellar)
     (re.compile(r"\bSUB[- ]?CELLAR\b"), " \u00a7LV:SUBCELLAR "),
@@ -840,7 +851,7 @@ def _production(title: Any, tokens: Sequence[str]) -> Optional[str]:
         }
         _LEVEL_RX.extend((name, re.compile(wide.get(name, PRODUCTION_PATTERNS[name]))) for name in LEVEL_PRODUCTIONS)
     t = re.sub(r"[\u2010-\u2015\u2212]", "-", str(title or "").replace("\u00a7", " ").upper())
-    t = re.sub(r"\s+", " ", t).strip()
+    t = _BETWEEN.sub(r"\1 ", re.sub(r"\s+", " ", t).strip())       # the form under "1ST PROPOSED FLOOR" is "1ST FLOOR"
     hit = [name for name, rx in _LEVEL_RX if rx.search(t)]
     # EVERY kind of level the title names needs a production of its own kind among the hits (a roof's production cannot accept a floor)
     floor_prods = {"ordinal + FLOOR", "ordinal word + FLOOR", "range with a hyphen", "range with TO / THRU", "list with & / AND", "list with commas",

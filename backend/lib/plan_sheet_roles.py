@@ -114,6 +114,11 @@ def title_levels(title: Optional[str]) -> List[str]:
         k = _n(m)
         if k and not below:
             got.add(str(k))
+    # "TOP OF BULKHEAD" is its own level: it is not the bulkhead floor, so the two plans never compete
+    from lib.plan_title_floors import TOP_OF_BULKHEAD
+    if TOP_OF_BULKHEAD.search(t):
+        t = TOP_OF_BULKHEAD.sub(" ", t)
+        got.add("bulkhead_top")
     for key, rx in _NAMED:
         if rx.search(t):
             got.add(key)
