@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 import random
+import re
 from datetime import datetime, timezone
 
 import pytest
@@ -225,8 +226,15 @@ def test_random_floors_nothing_missing_is_missed_and_nothing_present_is_listed(s
     want = sum(len(v) for v in truth.values())
     assert n["matched"] == len(pipes) - want
     assert n["matched"] + n["taken"] + n["set_away_12_to_30"] + n["none_within_30"] == len(pipes)
-    got = {i["tag"]: i for i in payload(res)["items"]}
-    assert set(got) == {t for t, g in truth.items() if g}
+    items = payload(res)["items"]
+    # groups standing together where the sleeve drawing has nothing at all are one place, which names each of them
+    areas = [i for i in items if i["kind"] == "no_holes_in_area"]
+    named = [t for i in areas for d in i["detail"] if d["label"] == "Which pipe groups" for t in re.findall(r"P-\d+", d["value"])]
+    got = {i["tag"]: i for i in items if i not in areas}
+    assert len(named) == len(set(named)) and not set(named) & set(got)
+    assert set(got) | set(named) == {t for t, g in truth.items() if g}
+    kinds_of = {t: {k for p in pipes if p["tag_id"] == t for k in p["group_systems"]} for t in named}
+    assert all(truth[t] == kinds_of[t] for t in named)                                # every one of them lacks every hole
     for t, i in got.items():
         text = repr(i["detail"])
         after = text.split("o hole within 12 in for:")[1]

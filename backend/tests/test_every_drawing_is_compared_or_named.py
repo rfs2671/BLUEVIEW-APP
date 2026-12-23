@@ -16,9 +16,9 @@ from lib import plan_clash_pages as P
 from lib import plan_stacks as PS
 
 
-def run(pages, structure=(), plumbing=(), sleeves=(), sheets=(), diffs=(), refusals=()):
+def run(pages, structure=(), plumbing=(), sleeves=(), sheets=(), diffs=(), refusals=(), scales=None):
     tracks = {str(p["page_id"]): "t" for p in pages}
-    res = C.check_gated(list(structure), list(plumbing), pages, sleeves=list(sleeves), scales={"a3": T.PPI, "a4": T.PPI}, sleeve_sheets=list(sheets),
+    res = C.check_gated(list(structure), list(plumbing), pages, sleeves=list(sleeves), scales=scales or {"a3": T.PPI, "a4": T.PPI}, sleeve_sheets=list(sheets),
                         page_tracks=tracks, pair_refusals=list(refusals), facts=T.LABELS)
     res["plan_differences"] = list(diffs)
     res["more"] = C.more_checks(res, structure=structure, plumbing=plumbing, sleeves=sleeves, sleeve_sheets=sheets, pages=pages, page_tracks=tracks)
@@ -82,8 +82,10 @@ def test_random_sets_no_plan_page_is_silent(seed):
     rng = random.Random(seed)
     pages, st, pl, sl, sheets = [], [], [], [], []
     names = {"3": "THIRD", "4": "FOURTH", "5": "FIFTH", "6": "SIXTH"}
-    truth = {}
+    truth, scales = {}, {"a3": None}
     for f, w in names.items():
+        if rng.random() < 0.75:
+            scales[f"a{f}"] = T.PPI
         a = {"page_id": f"a{f}", "sheet_number": f"A-10{f}", "sheet_title": f"{w} FLOOR PLAN"}
         have = {k: rng.random() < 0.6 for k in ("s", "p", "h")}
         exists = {k: have[k] or rng.random() < 0.7 for k in have}
@@ -106,14 +108,15 @@ def test_random_sets_no_plan_page_is_silent(seed):
         if have["h"]:
             sl.append(dict(put(T.hole(500, 500, "vent")), floor=f, sheet={"page_id": f"h{f}", "sheet_number": None, "sheet_title": f"{w} FLOOR SLEEVES"}))
         n = sum(have.values())
-        truth[f"A-10{f}"] = n >= 2
+        done = n >= 2 and bool(scales.get(f"a{f}"))           # a floor whose scale cannot be read is never finished
+        truth[f"A-10{f}"] = done
         for k, no in (("s", f"S-20{f}"), ("p", f"P-10{f}"), ("h", f"{w} FLOOR SLEEVES")):
             if exists[k]:
-                truth[no] = have[k] and n >= 2
+                truth[no] = have[k] and done
     if not (st or sl):
         pytest.skip("nothing to compare in this draw")
     rng.shuffle(pages)
-    _res, pay = run(pages, st, pl, sl, sheets)
+    _res, pay = run(pages, st, pl, sl, sheets, scales=scales)
     got = {(r["sheet"] or r["title"]): r for r in pay["sheets_compared"]}
     assert set(got) == set(truth)
     text = " | ".join(words(pay))

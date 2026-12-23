@@ -1719,7 +1719,7 @@ def _check_gated_steel(structure: Iterable[dict], plumbing: Iterable[dict], page
 #: the limits clash v1 keeps, always listed, whatever the project (Roy, 2026-12-14)
 STANDING_LIMITS = [
     {"what": "the roof", "why": "roof stacks and pipes are placed on no plan where the "
-     "registration to the roof plan is refused, and a roof's walls are drawn below; nothing on the roof "
+     "roof plan could not be lined up, and a roof's walls are drawn below; nothing on the roof "
      "is checked, and no absence of a flag there means clear"},
     {"what": "sleeves through concrete", "why": "only plumbing against cold-formed steel shear walls and "
      "braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for"},
@@ -1931,9 +1931,10 @@ def _item_order(i: dict) -> Tuple:
 def _order_items(items: List[dict]) -> List[dict]:
     """Engineer items first, then check on site, then where the plans differ; inside each by consequence (a way out, the structure, a
     fixture, the rest), then the lower floors first. Of a long list the places past SHOWN_FIRST, by consequence before all else, are
-    marked `more`: they are in the list and the workbook, under "more" on the screen."""
+    marked `more`: they are in the list and the workbook, under "more" on the screen. A place for the engineer is never one of them."""
     if any(i.get("floors") for i in items):
-        first = sorted(items, key=lambda i: (i.get("rank", 1),) + _item_order(i))[:SHOWN_FIRST]
+        need = [i for i in items if _item_order(i)[0] == 0]
+        first = need + sorted((i for i in items if _item_order(i)[0] != 0), key=lambda i: (i.get("rank", 1),) + _item_order(i))[:max(SHOWN_FIRST - len(need), 0)]
         items = [i if any(i is f for f in first) else dict(i, more=True) for i in items]
     return sorted(items, key=_item_order)
 
@@ -1980,9 +1981,10 @@ def _unread_view(n: dict) -> Dict[str, Any]:
             "crosses": bool(n.get("crosses"))}
 
 
-def _coverage_lines(rows: Sequence[dict], gaps: Sequence[dict], out_nc: Sequence[dict]) -> Tuple[List[dict], List[dict], List[dict]]:
+def _coverage_lines(rows: Sequence[dict], gaps: Sequence[dict]) -> Tuple[List[dict], List[dict], List[dict]]:
     """(lines for the "not checked" list, every plan page with its state, the kinds of comparison made and not made): from what
-    more_checks stored. All empty for a list stored before it."""
+    more_checks stored. All empty for a list stored before it. A page is left out of these lines only when a refusal ABOUT that sheet is on the
+    list already (plan_clash_pages.sheets_named), of its own set."""
     from lib import plan_clash_pages as P
     out = [{"what": g["what"], "why": g["why"], "line": g["line"], "track": g.get("track"), "level": None} for g in gaps]
     more = [r for r in rows if r.get("record_type") == "clash_line" and r.get("state") == "not_compared"]
@@ -1990,9 +1992,7 @@ def _coverage_lines(rows: Sequence[dict], gaps: Sequence[dict], out_nc: Sequence
         w = str(r.get("what") or "").strip().rstrip(".")
         out.append({"what": w, "why": r.get("why"), "line": f"{w[:1].upper() + w[1:]}: {str(r.get('why') or '').strip().rstrip('.')}.", "track": r.get("track"), "level": None})
     pages = [r for r in rows if r.get("record_type") == "clash_page"]
-    for t in dict.fromkeys(r.get("track") for r in pages):          # what one set's lines name is still to be said for another
-        out += P.lines([r for r in pages if r.get("track") == t], " | ".join(
-            re.sub(r"\.00\b", "", str(n.get("what") or "")) for n in list(out_nc) + out if n.get("track") in (None, t)))
+    out += P.lines(pages, P.sheets_named([r for r in rows if r.get("record_type") == "clash_not_checked"]))
     kinds = [{k: r.get(k) for k in ("track", "done", "not_done")} for r in rows if r.get("record_type") == "clash_comparisons"]
     for k in kinds:
         if k["not_done"]:
@@ -2067,10 +2067,12 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     pd = [i for i in pd if i["status"] not in ("plan_note", "plan_not_checked", "plan_compared")]
     items = _order_items(items + pd)
     sm = summ.get("summary") or {}
+    from lib import plan_clash_pages as _P
     out_nc = [_unread_view(n) if n.get("what") == "concrete not read" or n.get("fill_style") else
               {"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
-               "track": n.get("track"), "level": n.get("level")} for n in nc] + list(summ.get("limits") or STANDING_LIMITS)
-    more_nc, sheets_, kinds_ = _coverage_lines(rows, gaps_, out_nc)
+               "track": n.get("track"), "level": n.get("level"), **({"line": line} if line else {})}
+              for n in nc for line in [_P.refusal_line(n)]] + list(summ.get("limits") or STANDING_LIMITS)
+    more_nc, sheets_, kinds_ = _coverage_lines(rows, gaps_)
     out_nc += more_nc
     payload = {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
             "summary": {"flags": sum(1 for i in items if i["status"] == STATUS_FLAG) if any(i.get("floors") for i in items) else len(flags),
@@ -2240,10 +2242,12 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     w2.append(["Track", "Level", "Where", "Note"])
     for it in payload.get("inconsistencies") or []:
         w2.append([it["track"], it["level"], it["where"], it["note"]])
+    from lib import plan_clash_pages as _P
     w3 = wb.create_sheet("Details - Not checked")
     w3.append(["What", "Why", "Track", "Level"])
     for n in payload.get("not_checked") or []:
-        w3.append([n["what"], n["why"], n.get("track"), n.get("level")])
+        # a line that says the same in plain words stands for a reason written for the program
+        w3.append([n["what"], n["line"] if n.get("line") and _P.is_program(n["why"]) else n["why"], n.get("track"), n.get("level")])
     sheets = [ws, w2, w3]
     if payload.get("sheets_compared"):
         w5 = wb.create_sheet("Details - Drawings")
@@ -2389,11 +2393,11 @@ def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumb
                 by_track=by_track, open_page=open_page)
     rows = M.gather(ctx)
     pd = result.get("plan_differences") or []
-    used = P.used_pages(result.get("gated") or {})
+    used = P.used_pages(result)
     used |= {(r.get("track"), str(p)) for r in rows if r.get("record_type") == "clash_line" and r.get("state") == "compared" for p in r.get("page_ids") or []}
     used |= {(r.get("track"), str(p)) for r in pd if r.get("status") == "plan_compared" for p in r.get("page_ids") or []}
     rows += P.page_rows(pages=pages, page_tracks=page_tracks, used=used, plumbing=plumbing, sleeve_sheets=sleeve_sheets,
-                        not_checked=result.get("not_checked") or [], gaps=[r for r in pd if r.get("status") == "plan_not_checked"])
+                        structure=ctx.structure + ctx.redraw, sleeves=ctx.sleeves, not_checked=result.get("not_checked") or [], gaps=[r for r in pd if r.get("status") == "plan_not_checked"])
     tracks = list(dict.fromkeys([page_tracks.get(str(p.get("page_id")), p.get("track")) for p in pages]))
     for t in tracks:
         rows.append({"record_type": "clash_comparisons", "track": t, "done": _kinds_done(result, rows, t), "not_done": M.missing_kinds(rows, t)})

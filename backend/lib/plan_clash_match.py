@@ -6,6 +6,11 @@ within MATCH_IN of one of its circles, and no hole is counted twice, not in the 
 (a maximum matching over the whole floor: a hole is only called taken when no other sharing works). A hole whose kind could
 not be read never proves anything and never disproves it.
 
+HOLES OF A SIZE NO PIPE STANDS ON. The big drain holes under toilets and tubs are drains too. A size that no drawn pipe stands on,
+and that few pipes need, is not counted as a pipe's own hole (`sizes_for_other_things`), and that is a guess about what the hole is
+for, never a proof that there is no hole: such a hole near a pipe is always named with the pipe (`beside`), and "none near" is never
+said over it.
+
 THE LINE-UP. Two sheets laid on one plan by a shift can share corners by chance. The pipes prove the shift when, at PROOF_IN, more
 of them stand on a hole of their kind than at any other shift within PROOF_REACH_IN: pipes among many holes find one within a
 foot wherever they are laid, so "within a foot" proves nothing."""
@@ -31,6 +36,9 @@ PROOF_MIN = 3
 
 #: a size of hole is "not for these pipes" when chance leaves no more than this that none of them stands on one
 SIZE_CHANCE = 0.05
+#: a size no pipe stands on is still the pipes' own when more than this share of its holes each stand within MATCH_IN of a pipe that has
+#: no other hole, after taking off those that stand as near a pipe that has one (a set that draws its stack holes beside the stack)
+SIZE_NEEDED = 0.5
 
 #: the pipe kinds plan_stacks names -> the sleeve sheet's legend names
 RISER_TO_SLEEVE = {"sanitary": ("sanitary",), "vent": ("vent",), "storm": ("storm", "cd drain"),
@@ -59,6 +67,47 @@ def _xy(t: dict) -> Tuple[float, float]:
     return t["footprint_arch"]["x"], t["footprint_arch"]["y"]
 
 
+class _Grid:
+    """Points in square cells: the ones within a distance, and the nearest one, without looking at all of them."""
+
+    def __init__(self, pts: Iterable[Tuple[float, float, int]], cell: float):
+        self.cell = max(float(cell), 1e-6)
+        self.at: Dict[Tuple[int, int], List[Tuple[float, float, int]]] = defaultdict(list)
+        for x, y, j in pts:
+            if math.isfinite(x) and math.isfinite(y):
+                self.at[(math.floor(x / self.cell), math.floor(y / self.cell))].append((x, y, j))
+        self.box = (min(k[0] for k in self.at), min(k[1] for k in self.at), max(k[0] for k in self.at), max(k[1] for k in self.at)) if self.at else None
+
+    def within(self, x: float, y: float, r: float) -> List[Tuple[float, int]]:
+        if not self.box or not (math.isfinite(x) and math.isfinite(y)):
+            return []
+        c, out = self.cell, []
+        for a in range(max(math.floor((x - r) / c), self.box[0]), min(math.floor((x + r) / c), self.box[2]) + 1):
+            for b in range(max(math.floor((y - r) / c), self.box[1]), min(math.floor((y + r) / c), self.box[3]) + 1):
+                for hx, hy, j in self.at.get((a, b), ()):
+                    d = math.hypot(hx - x, hy - y)
+                    if d <= r:
+                        out.append((d, j))
+        return out
+
+    def nearest(self, x: float, y: float) -> Optional[float]:
+        if not self.box or not (math.isfinite(x) and math.isfinite(y)):
+            return None
+        for n in (1, 2, 4):
+            got = self.within(x, y, n * self.cell)
+            if got:
+                return min(got)[0]
+        return min(math.hypot(hx - x, hy - y) for v in self.at.values() for hx, hy, _j in v)
+
+
+def _grids(holes: Sequence[dict], ppi: float, cell: float = NEAR_MAX_IN) -> Dict[Any, _Grid]:
+    """{hole kind: its holes, in inches}."""
+    by: Dict[Any, List[Tuple[float, float, int]]] = defaultdict(list)
+    for j, h in enumerate(holes):
+        by[h.get("system")].append((_xy(h)[0] / ppi, _xy(h)[1] / ppi, j))
+    return {k: _Grid(v, cell) for k, v in by.items()}
+
+
 def _systems(rz: dict) -> List[str]:
     return [str(s) for s in (rz.get("systems") or ([rz["system"]] if rz.get("system") else []))]
 
@@ -81,82 +130,113 @@ def slots_of(group: Sequence[dict]) -> List[dict]:
             + [{"kind": None, "kinds": kinds, "circles": list(group)} for _ in range(len(group) - len(kinds))])
 
 
-def _reach(slot: dict, holes: Sequence[dict], ppi: float, drawn: Set[str]) -> List[Tuple[float, int]]:
-    """[(inches, hole index)] nearest first, of every hole of the slot's kind (any pipe hole when its kind is not told)."""
-    want = {h for k in slot["kinds"] for h in holes_for(k, drawn)}
-    out = []
-    for j, h in enumerate(holes):
-        if h.get("system") not in want and slot["kinds"]:
-            continue
-        hx, hy = _xy(h)
-        out.append((min(math.hypot(hx - x, hy - y) for x, y in map(_xy, slot["circles"])) / ppi, j))
-    return sorted(out)
+def _wants(slot: dict, drawn: Set[str]) -> Set[str]:
+    return {h for k in slot["kinds"] for h in holes_for(k, drawn)}
 
 
-def match(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, drawn: Optional[Iterable[str]] = None) -> Dict[Any, List[dict]]:
-    """{group key: [{"kind", "state", "nearest_in", "hole"}]}, one per slot. state: "matched" (its own hole within MATCH_IN),
-    "away" (a hole of its own within NEAR_MAX_IN, `nearest_in` is that hole's distance), "taken" (the only holes that near serve
-    other pipes), "unread" (a hole of unread kind stands within MATCH_IN), "none"."""
-    drawn = set(drawn) if drawn is not None else {str(h.get("system")) for h in holes}
-    slots: List[Tuple[Any, dict]] = [(k, s) for k, g in groups.items() for s in slots_of(g)]
-    near = [_reach(s, holes, ppi, drawn) for _k, s in slots]
-    adj = [[j for d, j in n if d <= MATCH_IN] for n in near]
+def _reach(slot: dict, grids: Dict[Any, _Grid], ppi: float, drawn: Set[str]) -> Tuple[List[Tuple[float, int]], Optional[float]]:
+    """([(inches, hole index)] nearest first of the holes of the slot's kinds within NEAR_MAX_IN, the nearest of all (in))."""
+    best: Dict[int, float] = {}
+    pools = [grids[k] for k in sorted(_wants(slot, drawn)) if k in grids]
+    pts = [(x / ppi, y / ppi) for x, y in map(_xy, slot["circles"])]
+    for gr in pools:
+        for x, y in pts:
+            for d, j in gr.within(x, y, NEAR_MAX_IN):
+                if d < best.get(j, math.inf):
+                    best[j] = d
+    if best:
+        near = sorted((d, j) for j, d in best.items())
+        return near, near[0][0]
+    far = [d for gr in pools for x, y in pts for d in [gr.nearest(x, y)] if d is not None]
+    return [], min(far, default=None)
+
+
+def _give(adj: Sequence[Sequence[int]], order: Iterable[int]) -> Dict[int, int]:
+    """{slot: hole}: a maximum matching. The slots served first keep a hole for good: giving one to a later slot never takes one away."""
     owner: Dict[int, int] = {}
+    mine: Dict[int, int] = {}
+    for i in order:
+        come: Dict[int, int] = {}                       # hole -> the slot that asks for it
+        queue, free = [i], None
+        for u in queue:
+            for j in adj[u]:
+                if j not in come:
+                    come[j] = u
+                    if j not in owner:
+                        free = j
+                        break
+                    queue.append(owner[j])
+            if free is not None:
+                break
+        while free is not None:                         # each slot on the way passes its hole on and takes the next
+            u = come[free]
+            before = mine.get(u)
+            owner[free], mine[u] = u, free
+            free = None if u == i else before
+    return mine
 
-    def give(i: int, seen: Set[int]) -> bool:
-        for j in adj[i]:
-            if j not in seen:
-                seen.add(j)
-                if j not in owner or give(owner[j], seen):
-                    owner[j] = i
-                    return True
-        return False
-    # the kinds first, then the circles over: giving a hole to a later slot never takes one from an earlier slot for good
-    for i in sorted(range(len(slots)), key=lambda i: (slots[i][1]["kind"] is None, near[i][0][0] if near[i] else 1e9)):
-        give(i, set())
-    mine = {i: j for j, i in owner.items()}
+
+def _beside(near: Sequence[Tuple[float, int]], holes: Sequence[dict]) -> List[dict]:
+    """[{"size_in", "n", "nearest_in", "furthest_in"}] of holes of a size not counted for pipes, one row per size."""
+    by: Dict[Optional[float], List[float]] = defaultdict(list)
+    for d, j in near:
+        by[_size(holes[j])].append(d)
+    return [{"size_in": k, "n": len(v), "nearest_in": round(min(v), 1), "furthest_in": round(max(v), 1)}
+            for k, v in sorted(by.items(), key=lambda kv: min(kv[1]))]
+
+
+def match(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, drawn: Optional[Iterable[str]] = None,
+          other_sizes: Optional[Dict[str, List[float]]] = None) -> Dict[Any, List[dict]]:
+    """{group key: [{"kind", "state", "nearest_in", "hole", "beside"}]}, one per slot. state: "matched" (its own hole within MATCH_IN),
+    "away" (a hole of its own within NEAR_MAX_IN, `nearest_in` is that hole's distance), "taken" (the only holes that near serve
+    other pipes), "unread" (a hole of unread kind stands within MATCH_IN), "other_size" (within NEAR_MAX_IN there are only holes of a size
+    not counted for pipes, `other_sizes`), "not_drawn" (the set's sleeve drawings, `drawn`, draw no hole of its kinds anywhere), "none",
+    "not_told" (a kind of pipe whose hole has no name here).
+    `nearest_in` is the nearest COUNTED hole; `beside` names the holes of the other sizes within NEAR_MAX_IN, whatever the state."""
+    drawn = set(drawn) if drawn is not None else {str(h.get("system")) for h in holes}
+    own = [h for h in holes if serves_pipes(h, other_sizes)]
+    odd = [h for h in holes if not serves_pipes(h, other_sizes)]
+    slots: List[Tuple[Any, dict]] = [(k, s) for k, g in groups.items() for s in slots_of(g)]
+    grids, odd_grids = _grids(own, ppi), _grids(odd, ppi)
+    got = [_reach(s, grids, ppi, drawn) for _k, s in slots]
+    near = [n for n, _d in got]
+    # the kinds first, then the circles over
+    order = sorted(range(len(slots)), key=lambda i: (slots[i][1]["kind"] is None, near[i][0][0] if near[i] else 1e9))
+    mine = _give([[j for d, j in n if d <= MATCH_IN] for n in near], order)
     # then what is left: a hole drawn off to the side serves one pipe too, and never one that already has its hole
-    used = set(owner)
-    adj = [[] if i in mine else [j for d, j in n if d <= NEAR_MAX_IN and j not in used] for i, n in enumerate(near)]
-    owner = {}
-    for i in sorted(range(len(slots)), key=lambda i: (slots[i][1]["kind"] is None, near[i][0][0] if near[i] else 1e9)):
-        give(i, set())
-    side = {i: j for j, i in owner.items()}
+    used = set(mine.values())
+    side = _give([[] if i in mine else [j for _d, j in n if j not in used] for i, n in enumerate(near)], order)
     unread = [h for h in holes if not h.get("system") or h.get("system") == "unknown"]
+    unread_grid = _Grid([(_xy(h)[0] / ppi, _xy(h)[1] / ppi, n) for n, h in enumerate(unread)], MATCH_IN)
     spare: Set[int] = set()
     out: Dict[Any, List[dict]] = {k: [] for k in groups}
     for i, (k, s) in enumerate(slots):
-        d = near[i][0][0] if near[i] else None
+        d = got[i][1]
+        beside = _beside(_reach(s, odd_grids, ppi, drawn)[0], odd) if odd and i not in mine else []
         row = {"kind": s["kind"], "kinds": s["kinds"], "nearest_in": None if d is None else round(d, 1), "hole": None}
+        if beside:
+            row["beside"] = beside
         if i in mine:
             row.update(state="matched", hole=mine[i], nearest_in=round(next(q for q, j in near[i] if j == mine[i]), 1))
         else:
-            u = next((n for n, h in enumerate(unread) if n not in spare and any(
-                math.hypot(_xy(h)[0] - _xy(c)[0], _xy(h)[1] - _xy(c)[1]) / ppi <= MATCH_IN for c in s["circles"])), None)
+            u = min((n for c in s["circles"] for _q, n in unread_grid.within(_xy(c)[0] / ppi, _xy(c)[1] / ppi, MATCH_IN) if n not in spare), default=None)
             if u is not None:
                 spare.add(u)
                 row["state"] = "unread"
             elif i in side:
                 row.update(state="away", nearest_in=round(next(q for q, j in near[i] if j == side[i]), 1))
+            elif near[i]:
+                row["state"] = "taken"
             else:
-                row["state"] = "none" if d is None or d > NEAR_MAX_IN else "taken"
+                want = _wants(s, drawn)
+                row["state"] = "not_told" if not want else "other_size" if beside else "none" if d is not None or want & drawn else "not_drawn"
         out[k].append(row)
     return out
 
 
 def _pairs(near: Sequence[Sequence[int]]) -> int:
     """How many slots get a hole of their own (maximum matching)."""
-    owner: Dict[int, int] = {}
-
-    def give(i: int, seen: Set[int]) -> bool:
-        for j in near[i]:
-            if j not in seen:
-                seen.add(j)
-                if j not in owner or give(owner[j], seen):
-                    owner[j] = i
-                    return True
-        return False
-    return sum(give(i, set()) for i in range(len(near)))
+    return len(_give(near, range(len(near))))
 
 
 def _size(h: dict) -> Optional[float]:
@@ -164,27 +244,29 @@ def _size(h: dict) -> Optional[float]:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def sizes_for_other_things(floors: Sequence[Tuple[Sequence[dict], Sequence[dict], float]], drawn: Iterable[str]) -> Dict[str, List[float]]:
+def sizes_for_other_things(floors: Sequence[Tuple[Dict[Any, List[dict]], Sequence[dict], float]], drawn: Iterable[str]) -> Dict[str, List[float]]:
     """{hole kind: [printed sizes in inches]} that no drawn pipe of the set stands on, though pipes do stand on the kind's other sizes:
     the big drain holes under toilets and tubs are drains too, and a riser beside one has not found its own hole. `floors` is
-    [(pipes, holes, points per inch)], one per floor of the set. Said only when chance does not explain it: with the share of the
+    [(pipe groups, holes, points per inch)], one per floor of the set. Said only when chance does not explain it: with the share of the
     other sizes that carry a pipe, the holes of this size on ONE floor (floors repeat each other) would have none by chance less than
-    once in 1/SIZE_CHANCE. On drawings that do not line up no pipe stands on anything, and nothing is said."""
+    once in 1/SIZE_CHANCE. On drawings that do not line up no pipe stands on anything, and nothing is said.
+    And never of a size the pipes need: a set may draw its stack holes a few inches beside the stack (SIZE_NEEDED)."""
     drawn = set(drawn)
     seen: Dict[Tuple[str, float], List[int]] = defaultdict(lambda: [0, 0, 0])          # holes, with a pipe on them, most on one floor
-    for pipes, holes, ppi in floors:
-        at: Dict[str, List[Tuple[float, float]]] = defaultdict(list)
-        for rz in pipes:
+    for groups, holes, ppi in floors:
+        at: Dict[str, List[Tuple[float, float, int]]] = defaultdict(list)
+        for rz in (r for g in groups.values() for r in g):
             for k in {h for s in _systems(rz) for h in holes_for(s, drawn)}:
-                at[k].append(_xy(rz))
+                at[k].append((_xy(rz)[0] / ppi, _xy(rz)[1] / ppi, 0))
+        grid = {k: _Grid(v, MATCH_IN) for k, v in at.items()}
         here: Dict[Tuple[str, float], int] = defaultdict(int)
         for h in holes:
             k, d = str(h.get("system")), _size(h)
-            if d is None or not at.get(k):
+            if d is None or k not in grid:
                 continue
             q = seen[(k, d)]
             q[0] += 1
-            q[1] += any(math.hypot(_xy(h)[0] - x, _xy(h)[1] - y) / ppi <= PROOF_IN for x, y in at[k])
+            q[1] += bool(grid[k].within(_xy(h)[0] / ppi, _xy(h)[1] / ppi, PROOF_IN))
             here[(k, d)] += 1
             q[2] = max(q[2], here[(k, d)])
     out: Dict[str, List[float]] = defaultdict(list)
@@ -193,7 +275,29 @@ def sizes_for_other_things(floors: Sequence[Tuple[Sequence[dict], Sequence[dict]
         on2 = sum(v[1] for (k2, _d), v in seen.items() if k2 == k and v[1])
         if on == 0 and on2 >= PROOF_MIN and (1 - on2 / n2) ** most < SIZE_CHANCE:
             out[k].append(d)
-    return {k: sorted(v) for k, v in out.items()}
+    if out:
+        need = _needed(floors, drawn, out)
+        out = {k: [d for d in v if need.get((k, d), 0) <= SIZE_NEEDED * seen[(k, d)][0]] for k, v in out.items()}
+    return {k: sorted(v) for k, v in out.items() if v}
+
+
+def _needed(floors: Sequence[Tuple[Dict[Any, List[dict]], Sequence[dict], float]], drawn: Set[str], sizes: Dict[str, List[float]]) -> Dict[Tuple[str, float], int]:
+    """{(kind, size): how many of its holes are the only hole of a pipe}: within MATCH_IN of a pipe that has no hole of the other
+    sizes, one hole a pipe, less the holes that stand as near a pipe that has its own (those stand there for something else)."""
+    out: Dict[Tuple[str, float], int] = defaultdict(int)
+    for groups, holes, ppi in floors:
+        slots = [s for g in groups.values() for s in slots_of(g) if s["kinds"]]
+        grids = _grids([h for h in holes if serves_pipes(h, sizes)], ppi)
+        near = [_reach(s, grids, ppi, drawn)[0] for s in slots]
+        have = _give([[j for d, j in n if d <= MATCH_IN] for n in near], range(len(slots)))
+        for k, ds in sizes.items():
+            for d in ds:
+                mine = [h for h in holes if str(h.get("system")) == k and _size(h) == d]
+                gr = _grids(mine, ppi)
+                adj = [[j for q, j in _reach(s, gr, ppi, drawn)[0] if q <= MATCH_IN] for s in slots]
+                got = set(_give([[] if i in have else a for i, a in enumerate(adj)], range(len(slots))).values())
+                out[(k, d)] += len(got) - len({j for i in have for j in adj[i]} - got)
+    return out
 
 
 def serves_pipes(hole: dict, other: Optional[Dict[str, List[float]]]) -> bool:
@@ -205,20 +309,18 @@ def line_up(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, dr
     other shift. (Only a shift that could still be the best is matched one to one.)"""
     drawn = set(drawn) if drawn is not None else {str(h.get("system")) for h in holes}
     slots = [s for g in groups.values() for s in slots_of(g) if s["kinds"]]
-    by_kind: Dict[Any, List[Tuple[float, float, int]]] = defaultdict(list)
-    for j, h in enumerate(holes):
-        by_kind[h.get("system")].append((_xy(h)[0] / ppi, _xy(h)[1] / ppi, j))
     here: List[Set[int]] = [set() for _ in slots]
     shifted: Dict[Tuple[int, int], Dict[int, Set[int]]] = defaultdict(lambda: defaultdict(set))
     far = PROOF_REACH_IN + PROOF_IN
+    grids = _grids(holes, ppi, far)
+    at_ = [(_xy(h)[0] / ppi, _xy(h)[1] / ppi) for h in holes]
     around = int(PROOF_IN // PROOF_STEP_IN) + 1
     for i, s in enumerate(slots):
-        for k in {h for k_ in s["kinds"] for h in holes_for(k_, drawn)}:
-            for hx, hy, j in by_kind.get(k, ()):
-                for c in s["circles"]:
-                    dx, dy = hx - _xy(c)[0] / ppi, hy - _xy(c)[1] / ppi          # the shift that puts this circle on this hole
-                    if abs(dx) > far or abs(dy) > far:
-                        continue
+        for gr in (grids[k] for k in _wants(s, drawn) if k in grids):
+            for c in s["circles"]:
+                cx, cy = _xy(c)[0] / ppi, _xy(c)[1] / ppi
+                for _d, j in gr.within(cx, cy, far):
+                    dx, dy = at_[j][0] - cx, at_[j][1] - cy                      # the shift that puts this circle on this hole
                     if math.hypot(dx, dy) <= PROOF_IN:
                         here[i].add(j)
                     gx, gy = round(dx / PROOF_STEP_IN), round(dy / PROOF_STEP_IN)
