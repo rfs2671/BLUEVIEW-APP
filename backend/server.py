@@ -68914,10 +68914,13 @@ GLYPH_PASS_RUNS = "plan_glyph_pass_runs"
 _DOOR_SCHEDULE_TEXT = re.compile(r"DOOR\s+SCHEDULE", re.I)
 
 
-async def _scanned_pages(pid: str) -> Dict[str, str]:
+async def _scanned_pages(pid: str, records: List[dict]) -> Dict[str, str]:
     """{page_id: text_source} of the project's pages whose words are not the file's own text: a schedule read off
-    one by OCR or the vision model is not proven (lib.plan_records.schedule_proven)."""
-    from lib.plan_records import SCANNED_SOURCES
+    one by OCR or the vision model is not proven (lib.plan_records.schedule_proven). Asked only when one of
+    `records` (the schedule rows in hand) was read that way: any other reading is proven whatever the page."""
+    from lib.plan_records import PICTURE_TIERS, SCANNED_SOURCES
+    if not any(r.get("tier") in PICTURE_TIERS for r in records or []):
+        return {}
     rows = await db.document_page_index.find(
         {"project_id": str(pid), "text_source": {"$in": sorted(SCANNED_SOURCES)}},
         {"text_source": 1}).to_list(5000)
@@ -68941,7 +68944,7 @@ async def _opening_schedules(pid: str, page_ids: List[str]) -> List[dict]:
         {"sheet_number": 1, "page_id": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
          "payload.rows": 1},
     ).to_list(500)
-    scanned = await _scanned_pages(pid)
+    scanned = await _scanned_pages(pid, sched)
     return [{**_page_source(scanned, r.get("page_id")), "name": (r.get("payload") or {}).get("name"),
              "columns": (r.get("payload") or {}).get("columns"),
              "rows": (r.get("payload") or {}).get("rows"),
@@ -69223,7 +69226,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         {"sheet_number": 1, "page_id": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
          "payload.rows": 1, "payload.missing_ids": 1},
     ).to_list(2000)
-    scanned = await _scanned_pages(pid)
+    scanned = await _scanned_pages(pid, sched)
     schedules = [{**_page_source(scanned, s.get("page_id")), "name": (s.get("payload") or {}).get("name"),
                   "columns": (s.get("payload") or {}).get("columns"),
                   "rows": (s.get("payload") or {}).get("rows"),
@@ -73946,7 +73949,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         {"sheet_number": 1, "page_id": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
          "payload.rows": 1, "payload.contested_cells": 1},
     ).to_list(2000)
-    scanned = await _scanned_pages(pid)
+    scanned = await _scanned_pages(pid, sched)
     fams = _families([{**_page_source(scanned, s.get("page_id")), "name": (s.get("payload") or {}).get("name"),
                        "columns": (s.get("payload") or {}).get("columns"),
                        "rows": (s.get("payload") or {}).get("rows"),
@@ -74071,11 +74074,13 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
             best[nm] = s
     obest: Dict[str, dict] = {}
     if owant:
-        for r in await db[PLAN_RECORDS].find(
-                {"project_id": pid, "record_type": "schedule", "page_id": {"$in": page_ids},
-                 "sheet_number": {"$regex": "^A"}},
-                {"page_id": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
-                 "payload.rows": 1}).to_list(500):
+        orows = await db[PLAN_RECORDS].find(
+            {"project_id": pid, "record_type": "schedule", "page_id": {"$in": page_ids},
+             "sheet_number": {"$regex": "^A"}},
+            {"page_id": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
+             "payload.rows": 1}).to_list(500)
+        scanned.update(await _scanned_pages(pid, orows))
+        for r in orows:
             nm = str((r.get("payload") or {}).get("name") or "").strip().upper()
             if nm in owant and (nm not in obest or _rank(r) < _rank(obest[nm])):
                 obest[nm] = r
