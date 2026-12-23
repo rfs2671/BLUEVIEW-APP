@@ -160,6 +160,7 @@ def drawn_doors(page, tags: Sequence[Dict[str, Any]], door_marks: Sequence[str],
     _may_be(found, [t for t in loose if width_of(t["text"]) is None], ppi)
     if missed is not None:
         missed += loose
+    page.size_doors = found             # read once more by lib.plan_size_questions, from the same page
     return found, None
 
 

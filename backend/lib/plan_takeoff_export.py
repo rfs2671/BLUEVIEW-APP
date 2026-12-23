@@ -40,6 +40,7 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tu
 from lib import plan_areas as _areas
 from lib import plan_schedule_marks as _psm
 from lib import plan_search as S
+from lib import plan_size_questions as _psizeq
 from lib import plan_sources as _PSRC
 
 DOORS_WINDOWS = "Doors & windows"
@@ -1008,6 +1009,7 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         if h.get("class") == "width":
             item, shown = "Door tags by width", tag if tag.endswith("doors") else f"{tag} doors"
             said = f"counted from the width tags on the plan, not from a schedule mark: {h.get('detail')}"
+            shown += f" (type {h['type_mark']})" if h.get("type_mark") else ""
         elif h.get("class") == "tag_no_door":
             item, shown = "Door tags with no door drawn", tag
             said = str(h.get("detail"))
@@ -1256,6 +1258,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     _plan_tag_lines(ctx, records, ob)
     _unread_page_lines(ctx, records, ob)
     _size_notes(ctx, records)
+    _psizeq.order_lines(ctx, records)
     _ambiguous_lines(ctx, records, ob)
     _table_not_read_lines(ctx, records)
     _unread_schedule_lines(ctx, records)
