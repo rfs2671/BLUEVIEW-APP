@@ -590,6 +590,11 @@ def settle(sources: Dict[str, Any]) -> Dict[str, Any]:
 TITLE_ONLY = "floor name read from the title block only"
 
 
+def from_caption(page: dict) -> bool:
+    """The stored title is a drawing's caption and nothing else names the sheet."""
+    return bool(page.get("sheet_title")) and set((page.get("title_read") or {}).get("sources") or ()) == {"caption"}
+
+
 def single_source_floors(pages: Sequence[dict]) -> List[tuple]:
     """((floor, sheet number), ...): the floors whose architectural plan is named by ONE reading of its title and by no other
     sheet of another discipline (a structural or mechanical plan of the same floor is a second source)."""
@@ -606,7 +611,7 @@ def single_source_floors(pages: Sequence[dict]) -> List[tuple]:
         if not arch(p):
             second |= named(p)
     return sorted({(f, str(p.get("sheet_number") or "")) for p in pages
-                   if arch(p) and (p.get("title_read") or {}).get("status") == SINGLE
+                   if arch(p) and (p.get("title_read") or {}).get("status") == SINGLE and not from_caption(p)
                    for f in named(p) - second})
 
 

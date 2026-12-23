@@ -539,19 +539,34 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
     trade's left-out list names it. A framing or schedule sheet is the structure's; any other step's is every other trade's."""
     out, rows = [], list(rows)
     trades = [t for t in TRADE_NAME.values() if t != TRADE_NAME["Areas"]]
+    short: Dict[int, Dict[str, list]] = defaultdict(dict)     # row -> {what was wrong: the sheets}
+    floored: Dict[int, Dict[str, set]] = defaultdict(dict)    # row -> {what was wrong: the floors named that way}
     for u in not_read:
-        sk = which_set(u.get("track") or "filed")
-        structure = u.get("step") in ("framing", "schedule")
-        have = [t for t in trades if any(r.set_key == sk and r.trade == t for r in rows)]
-        hit = [TRADE_NAME["Structure"]] if structure else ([t for t in have if t != TRADE_NAME["Structure"]] or [TRADE_NAME["Equipment"]])
-        for trade in hit:
-            out.append(NotChecked(sk, trade, f"sheet {u['sheet']} could not be read, so a total is at least what it says", 1,
-                                  noun=("sheet", "sheets")))
-        if u.get("quantity", True):
+        note = u.get("note")
+        # a title problem is of no one track: it is said on every set shown
+        every = sorted({r.set_key for r in rows}) if note else []
+        structure = u.get("step") in ("framing", "schedule") or bool(u.get("structural"))
+        for sk in every or [which_set(u.get("track") or "filed")]:
+            have = [t for t in trades if any(r.set_key == sk and r.trade == t for r in rows)]
+            hit = [TRADE_NAME["Structure"]] if structure else (
+                [t for t in have if t != TRADE_NAME["Structure"]] or [TRADE_NAME["Equipment"]])
+            for trade in hit:
+                out.append(NotChecked(sk, trade, f"sheet {u['sheet']}{': ' + note if note else ' could not be read'}, "
+                                      "so a total is at least what it says", 1, noun=("sheet", "sheets")))
+            if not u.get("quantity", True):
+                continue
             for i, r in enumerate(rows):
                 if r.set_key == sk and r.trade in hit and r.qty is not None:
-                    rows[i] = r._replace(checked=False, minimum=True,
-                                         minimum_why=f"At least this many - sheet {u['sheet']} could not be read")
+                    short[i].setdefault(note or "", []).append(u["sheet"])
+                    named = {f for f, _q in r.floors} & set(u.get("floors") or ())
+                    if named:
+                        floored[i].setdefault(note, set()).update(named)
+    for i, why in short.items():
+        said = [f"{note} (sheet {', '.join(sheets)})" if note else f"sheet {', '.join(sheets)} could not be read"
+                for note, sheets in why.items()]
+        cav = [f"{floors_phrase(sorted(f, key=_floor_order))}: {note}" for note, f in floored.get(i, {}).items()]
+        rows[i] = rows[i]._replace(checked=False, minimum=True, minimum_why="At least this many - " + "; ".join(said),
+                                   caveat="; ".join(x for x in [rows[i].caveat] + cav if x))
     return rows, out
 
 
@@ -929,8 +944,11 @@ def _left_words(ns: Sequence["NotChecked"], has_rows: bool) -> str:
         head = f"{c} {one if c == 1 else many}"
         if len(g) == 1:
             head += f" ({g[0].what.rstrip('.')})"
-        elif g[0].what.startswith("sheet "):
+        elif g[0].what.startswith("sheet ") and many != "sheets":
             head += f" on {len(g)} sheets (the list below says which)"
+        elif g[0].what.startswith("sheet "):
+            names = list(dict.fromkeys(re.split(r": | could not be read|, so ", n.what[len("sheet "):])[0] for n in g))
+            head += f" on {len(names)} sheets ({', '.join(names[:8])}{f' and {len(names) - 8} more, listed below' if len(names) > 8 else ''})"
         parts.append(head)
     return "; ".join(parts)
 

@@ -70303,8 +70303,14 @@ async def _plumbing_evidence(project_id: str) -> List[dict]:
 async def _sheet_not_read_items(project_id: str) -> List[dict]:
     """The sheets the last reading could not read (lib.plan_set_health), for every output that shows a total."""
     from lib import plan_set_health as _health
-    return await db[_health.COLLECTION].find({"project_id": str(project_id), "kind": _health.SHEET_NOT_READ},
-                                             {"_id": 0, "created_at": 0}).to_list(2000)
+    failed = await db[_health.COLLECTION].find({"project_id": str(project_id), "kind": _health.SHEET_NOT_READ},
+                                               {"_id": 0, "created_at": 0}).to_list(2000)
+    # and the sheets read without a floor to trust: a title from a caption only, or none
+    pages = await db.document_page_index.find(
+        {"project_id": str(project_id), "superseded_by": None},
+        {"_id": 0, "file_name": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "title_read": 1,
+         "index_state": 1}).to_list(5000)
+    return list(failed) + _health.title_items(pages)
 
 
 async def _write_set_health(project_id: str, items: List[dict]) -> int:

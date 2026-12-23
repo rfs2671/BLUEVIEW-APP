@@ -581,6 +581,33 @@ def sheets_not_read(tracks: Dict[str, dict]) -> List[dict]:
 # Every step's failed sheet (and the structure step's) is a sheet_not_read item. The takeoff and its exports, the clash
 # list, the 3D model and the card's per-trade lines all read THAT list: a total never stands without the sheet's name.
 
+#: a sheet that was read and whose floor is still not known for sure; said in place of "could not be read"
+NOTES = {"caption": "Floor name read from the drawing's caption", "title": "Title could not be read"}
+
+
+def title_items(pages: Iterable[dict]) -> List[dict]:
+    """One item per current sheet whose floor is named only by a drawing's caption (a caption can leave out a floor), or
+    whose title could not be read at all. A page that was never read for a title (no title_read) or that failed is not one."""
+    from lib import plan_takeoff_plain as pl
+    from lib import plan_title_block as tb
+
+    out = []
+    for p in pages or ():
+        read = p.get("title_read")
+        if not read or p.get("index_state") == "failed":
+            continue
+        floors = [f for f in pl.floor_keys(p.get("sheet_title")) if f != "Other"] if tb.from_caption(p) else []
+        step = "caption" if floors else "title" if read.get("status") == tb.MISSING and not p.get("sheet_title") else None
+        if not step:
+            continue
+        where = f"{p.get('file_name')} p{p.get('page_number')}"
+        name = str(p.get("sheet_number") or "").strip() or where
+        out.append({"kind": SHEET_NOT_READ, "sheet": name, "track": None, "subject": f"{step} {where}",
+                    "floors": floors, "structural": str(p.get("sheet_number") or "").strip().upper().startswith("S"),
+                    "detail": f"{name}: {NOTES[step]}"})
+    return out
+
+
 #: steps whose failure leaves no quantity short (they draw; they do not count)
 _NO_QUANTITY = ("stairs", "level")
 
@@ -607,6 +634,8 @@ def unread_list(items: Iterable[dict]) -> List[dict]:
             seen.add(key)
             out.append({"sheet": name, "step": step, "track": it.get("track"),
                         "why": str(it.get("detail") or f"{name} could not be read"), "quantity": step not in _NO_QUANTITY})
+            if step in NOTES:
+                out[-1].update(note=NOTES[step], floors=list(it.get("floors") or []), structural=bool(it.get("structural")))
     return out
 
 
@@ -616,7 +645,7 @@ def add_to_clash(payload: dict, items: Iterable[dict]) -> dict:
     said = [str(n) for n in out.get("not_checked") or []]
     more = [{"record_type": "clash_not_checked", "status": "not checked", "what": "sheet", "label": u["sheet"],
              "track": u["track"], "level": None, "a_sheet": None, "reason": u["why"]}
-            for u in unread_list(items) if not any(u["sheet"] in n for n in said)]
+            for u in unread_list(items) if u.get("note") or not any(u["sheet"] in n for n in said)]
     if more:
         out["not_checked"] = more + list(out.get("not_checked") or [])
     return out
