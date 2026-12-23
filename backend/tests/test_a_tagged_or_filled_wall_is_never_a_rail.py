@@ -30,8 +30,8 @@ def flight():
     return [{"axis": "v", "rect": (X0, Y - 60, X1, Y + 60)}], ""
 
 
-def read(tag=False, hatch=False):
-    dr = [G._draw("A-WALL", G._seg(X0, Y, X1, Y), G._seg(X0, Y + 6 * Q, X1, Y + 6 * Q))]
+def read(tag=False, hatch=False, t=6.0):
+    dr = [G._draw("A-WALL", G._seg(X0, Y, X1, Y), G._seg(X0, Y + t * Q, X1, Y + t * Q))]
     ws = []
     if tag:
         d, w = G.tag("9", 300, Y + 50, leader_to=(300, Y + 6 * Q))
@@ -50,9 +50,17 @@ def stair_named(res):
 class ATaggedOrFilledWallIsNeverARail(unittest.TestCase):
 
     def test_a_bare_pair_along_a_flight_is_still_a_rail_and_is_named(self):
-        res = read()
+        res = read(t=2.0)                                          # a rail is drawn 1 1/2" to 2 1/2" in plan
         self.assertEqual([w for w in res["walls"] if w["axis"] == "h"], [])
         self.assertEqual(len(stair_named(res)), 1)                 # named, never silently dropped
+
+    def test_a_bare_pair_as_thick_as_a_wall_is_a_wall(self):
+        # the reference set's wall between its two flights: 6", untagged, 12'-6" along the flight - counted, untyped
+        # (this file's first version drew the rail 6" thick: a drawing proved that wrong)
+        res = read()
+        got = [(w["status"], round(w["lf"], 1)) for w in res["walls"] if w["axis"] == "h"]
+        self.assertEqual(got, [("untyped", round((X1 - X0) / Q / 12, 1))])
+        self.assertEqual(stair_named(res), [])
 
     def test_a_wall_tag_makes_it_a_wall(self):
         res = read(tag=True)

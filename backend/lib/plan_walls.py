@@ -161,6 +161,10 @@ LEGEND_FIT_IN = 0.5
 #: beyond the flight's sides, is the flight's rail or open edge: listed "not counted, stair", in no figure.
 STAIR_END_TOL_IN = 6.0
 STAIR_RAIL_REACH_IN = 8.0
+#: a rail, a guard or a flight's open edge is drawn no thicker than this (edfc8771's rail: 4"); a pair along a flight
+#: thicker - a stud wall with its board, 4 7/8" and up - is a wall (the reference set's 6" wall between its two
+#: flights, untagged: counted, untyped)
+STAIR_RAIL_MAX_IN = 4.5
 #: AN L CORNER IS TAKEN ONCE (2026-12-23). Where a wall's end meets the far face of a perpendicular wall's band and that
 #: wall's end meets this one's (both stop at the other's face: the square has one face per axis and is in neither band),
 #: the square goes to ONE of them - the longer, as a painted set's corner does (lib.plan_walls_ink.cut_rectangles); equal:
@@ -1180,7 +1184,10 @@ def stair_flights(page, sheet) -> Tuple[List[Dict[str, Any]], str]:
 
 
 def is_stair_line(w: Dict[str, Any], flights: Sequence[Dict[str, Any]], ppi: float) -> bool:
-    """A counted wall along a flight, starting and stopping with it, no farther than a rail from its sides."""
+    """A counted wall along a flight, starting and stopping with it, no farther than a rail from its sides, no thicker
+    than a rail (STAIR_RAIL_MAX_IN)."""
+    if float(w["thick_in"]) > STAIR_RAIL_MAX_IN:
+        return False
     lo, hi = w["_spans"][0][0], w["_spans"][-1][1]
     s, e = w["_band"]
     end, reach = STAIR_END_TOL_IN * ppi, STAIR_RAIL_REACH_IN * ppi
