@@ -896,7 +896,9 @@ QUARTER = (55.0, 115.0)
 OPEN_LESS = (28.0, 200.0)
 #: the longest piece an arc is drawn in (inches), and the widest gap between two dashes of it
 PIECE_IN, DASH_IN = 15.0, 6.5
-_NO_SWING_LAYER = re.compile(r"(?i)IDEN|TAG|TEXT|DEMO|DIM|HATCH|SCHED|NOTE")
+_NO_SWING_LAYER = re.compile(r"(?i)IDEN|TAG|TEXT|DEMO|DIM|HATCH|SCHED|NOTE|PLUMB|FIXT|SANIT|FURN|EQPM|EQUIP|APPL|TITLE")
+#: the lines of a stair's treads: this far apart (inches)
+TREAD_IN = (8.0, 14.5)
 _WINDOW_LAYER = re.compile(r"(?i)GLAZ|WINDOW")
 
 
@@ -933,12 +935,15 @@ def _circle(pts: Sequence[Point]) -> Optional[Tuple[float, float, float, float]]
 def swings(page, ppi: float) -> List[Dict[str, Any]]:
     """Every door swing drawn on the page, on any layer, solid or dashed, in curves or in short lines: [{"hinge",
     "r", "ends" (the two ends of the arc), "sweep" (degrees), "leaf" (the end a line from the hinge runs to, or None),
-    "layer"}]. A full circle (a turning space, a table) and an arc of no door's radius are not swings."""
+    "layer"}]. A full circle (a turning space, a table) and an arc of no door's radius are not swings. A leaf drawn
+    with two lines (a gate, a stock symbol stretched to size) is a door's by any curve that joins its tip to a point
+    a leaf's length from its hinge, whatever the curve's own centre."""
     from lib.plan_openings import is_removal_layer
     lo, hi = SWING_IN[0] * ppi, SWING_IN[1] * ppi
     longest, dash = PIECE_IN * ppi, DASH_IN * ppi
     pieces: List[Tuple[Point, Point, float, float, str]] = []           # ends, direction (degrees), length, layer
     leaf_lines: Dict[Tuple[int, int], List[Tuple[Point, Point]]] = defaultdict(list)
+    curves: List[Tuple[Point, Point, Point, str]] = []                  # end, end, middle, layer
     for d in page.drawings:
         layer = d.get("layer") or ""
         if not _seen(d.get("colour")) or _NO_SWING_LAYER.search(layer) or is_removal_layer(layer):
@@ -948,6 +953,8 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
                 runs = [(it[1][0], it[1][1]), (it[2][0], it[2][1])]
             elif it[0] == "c":
                 runs = _curve(it)
+                if 0.4 * lo <= math.dist(runs[0], runs[8]) <= 1.5 * hi:
+                    curves.append((runs[0], runs[8], runs[4], layer))
                 if math.dist(runs[0], runs[4]) + math.dist(runs[4], runs[8]) < 3.0 * ppi:
                     runs = [runs[0], runs[8]]
             else:
@@ -959,36 +966,63 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
                 if lo - 4 * ppi <= n <= hi + 4 * ppi and it[0] == "l":
                     for e, f in ((p, q), (q, p)):
                         leaf_lines[(int(e[0] // 8), int(e[1] // 8))].append((e, f))
-    grid: Dict[Tuple[int, int], List[Tuple[int, int]]] = defaultdict(list)
+    # by place and by the way the piece runs on from that end, 24 degrees to a slot
+    grid: Dict[Tuple[int, int, int], List[Tuple[int, int, float, float]]] = defaultdict(list)
     for k, pc in enumerate(pieces):
         for e in (0, 1):
-            grid[(int(pc[e][0] // 6), int(pc[e][1] // 6))].append((k, e))
+            on = (pc[2] + (180.0 if e else 0.0)) % 360.0
+            grid[(int(pc[e][0] // 4), int(pc[e][1] // 4), int(on // 24))].append((k, e, pc[e][0], pc[e][1]))
     used = bytearray(len(pieces))
+
+    def lines_at(c: Point, tol: float):
+        """The lines of a leaf's length that start within `tol` of `c`: (start, other end)."""
+        for i in range(int((c[0] - tol) // 8), int((c[0] + tol) // 8) + 1):
+            for j in range(int((c[1] - tol) // 8), int((c[1] + tol) // 8) + 1):
+                for e, f in leaf_lines.get((i, j), ()):
+                    if math.dist(e, c) <= tol:
+                        yield e, f
+
+    def beside(e: Point, f: Point, apart: Tuple[float, float]) -> int:
+        """How many lines as long as (e, f) run beside it, `apart` (points) from it."""
+        n = math.dist(e, f)
+        ux, uy = (f[0] - e[0]) / n, (f[1] - e[1]) / n
+        got = set()
+        for a, b in lines_at(e, apart[1] + 2.0 * ppi):
+            off = (a[0] - e[0]) * -uy + (a[1] - e[1]) * ux
+            if apart[0] <= abs(off) <= apart[1] and abs((b[0] - f[0]) * -uy + (b[1] - f[1]) * ux - off) <= 0.7 * ppi \
+                    and abs(math.dist(a, b) - n) <= 3.0 * ppi:
+                got.add(round(off / ppi))
+        return len(got)
+
+    def is_leaf(e: Point, f: Point) -> bool:
+        """The line is a leaf and not a stair's tread: no line as long runs beside it a tread away."""
+        return not beside(e, f, (TREAD_IN[0] * ppi, TREAD_IN[1] * ppi))
 
     def onward(at: Point, way: float, turned: float, skip: set) -> Optional[Tuple[int, int, float]]:
         """The piece an arc runs on in, from `at` going `way` degrees: (piece, its near end, the turn)."""
         best = None
         ux, uy = math.cos(math.radians(way)), math.sin(math.radians(way))
+        low, high = (0.0 if turned > 0 else -32.0), (0.0 if turned < 0 else 32.0)
+        slots = {int(((way + low + (high - low) * n / 3) % 360.0) // 24) for n in range(4)}
+        x, y = at
         for reach in (1.0, dash):
-            n = int(reach // 6) + 1
-            cx, cy = int(at[0] // 6), int(at[1] // 6)
-            for i in range(cx - n, cx + n + 1):
-                for j in range(cy - n, cy + n + 1):
-                    for k, e in grid.get((i, j), ()):
-                        if used[k] or k in skip:
-                            continue
-                        p = pieces[k][e]
-                        gap = math.dist(p, at)
-                        if gap > reach:
-                            continue
-                        turn = (pieces[k][2] + (180.0 if e else 0.0) - way + 180.0) % 360.0 - 180.0
-                        if not 0.4 <= abs(turn) <= 32.0 or turned and turn * turned < 0:
-                            continue
-                        if gap > 1.0 and ((p[0] - at[0]) * ux + (p[1] - at[1]) * uy < 0.9 * gap):
-                            continue
-                        cost = gap + 0.05 * abs(turn)
-                        if best is None or cost < best[0]:
-                            best = (cost, k, e, turn)
+            near = reach * reach
+            for i in range(int((x - reach) // 4), int((x + reach) // 4) + 1):
+                for j in range(int((y - reach) // 4), int((y + reach) // 4) + 1):
+                    for slot in slots:
+                        for k, e, px, py in grid.get((i, j, slot), ()):
+                            gap = (px - x) * (px - x) + (py - y) * (py - y)
+                            if gap > near or used[k] or k in skip:
+                                continue
+                            gap = math.sqrt(gap)
+                            turn = (pieces[k][2] + (180.0 if e else 0.0) - way + 180.0) % 360.0 - 180.0
+                            if not 0.4 <= abs(turn) <= 32.0 or turned and turn * turned < 0:
+                                continue
+                            if gap > 1.0 and (px - x) * ux + (py - y) * uy < 0.9 * gap:
+                                continue
+                            cost = gap + 0.05 * abs(turn)
+                            if best is None or cost < best[0]:
+                                best = (cost, k, e, turn)
             if best:
                 return best[1], best[2], best[3]
         return None
@@ -1030,17 +1064,29 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
             turn += (math.degrees(math.atan2(q[1] - cy, q[0] - cx) - math.atan2(p[1] - cy, p[0] - cx)) + 180) % 360 - 180
         ends, c = (pts[0], pts[-1]), (cx, cy)
         drawn_to = None
-        for i in range(int((cx - 4 * ppi) // 8), int((cx + 4 * ppi) // 8) + 1):
-            for j in range(int((cy - 4 * ppi) // 8), int((cy + 4 * ppi) // 8) + 1):
-                for e, f in leaf_lines.get((i, j), ()):
-                    if math.dist(e, c) <= 4 * ppi:
-                        for end in ends:
-                            if math.dist(f, end) <= 4.5 * ppi and (drawn_to is None or math.dist(f, end) < drawn_to[0]):
-                                drawn_to = (math.dist(f, end), end)
+        near = 4.0 if QUARTER[0] + 20 <= abs(turn) <= QUARTER[1] else 2.0    # a basin's edge comes close to its arc
+        for e, f in lines_at(c, near * ppi):
+            for end in ends:
+                if math.dist(f, end) <= (near + 0.5) * ppi and (drawn_to is None or math.dist(f, end) < drawn_to[0]) \
+                        and is_leaf(e, f):
+                    drawn_to = (math.dist(f, end), end)
         if not (QUARTER[0] <= abs(turn) <= QUARTER[1] or drawn_to and OPEN_LESS[0] <= abs(turn) <= OPEN_LESS[1]):
             continue
         out.append({"hinge": c, "r": r, "ends": ends, "sweep": abs(turn), "leaf": drawn_to[1] if drawn_to else None,
                     "layer": pieces[k0][4]})
+    for p, q, mid, layer in curves:
+        for tip, shut in ((p, q), (q, p)):
+            for f, h in lines_at(tip, 2.5 * ppi):
+                r = math.dist(f, h)
+                # the curve bows away from the hinge, and both its ends are a leaf's length from it
+                if not lo <= r <= hi or abs(math.dist(h, shut) - r) > 0.08 * r or math.dist(h, mid) < 0.9 * r:
+                    continue
+                turn = abs((math.degrees(math.atan2(shut[1] - h[1], shut[0] - h[0]) - math.atan2(f[1] - h[1], f[0] - h[0]))
+                            + 180) % 360 - 180)
+                if not OPEN_LESS[0] <= turn <= OPEN_LESS[1] or not beside(f, h, (0.5 * ppi, 3.2 * ppi)) \
+                        or not is_leaf(f, h) or any(math.dist(o["hinge"], h) <= 6 * ppi for o in out):
+                    continue
+                out.append({"hinge": h, "r": r, "ends": (tip, shut), "sweep": turn, "leaf": tip, "layer": layer})
     return out
 
 
@@ -1070,8 +1116,16 @@ def unread_doors(page, found: Sequence[Dict[str, Any]], ppi: float) -> List[Dict
     walls = _walls_of(page, ppi)
     weight = getattr(walls, "leaf_weight", 0.0)
     left: List[Dict[str, Any]] = []
+
+    def in_a_wall(s) -> bool:
+        """The swing closes a wall gap one leaf wide."""
+        return any(_fits(lf, way, ppi) for e in s["ends"]
+                   for lf in ({"a": s["hinge"], "b": e, "len": s["r"], "hinge": s["hinge"], "sweep": None},)
+                   for way in _doorways(lf, walls, weight))
     for s in kept[2]:
         if any(_explained(s, o, ppi) for o in found):
+            continue
+        if s["leaf"] is None and not in_a_wall(s):      # a car, a basin, a turning space: an arc is no door by itself
             continue
         twin = next((t for t in left if math.dist(t["hinge"], s["hinge"]) <= 2.5 * ppi and abs(t["r"] - s["r"]) <= 4 * ppi
                      and min(math.dist(p, q) for p in t["ends"] for q in s["ends"]) <= 3 * ppi), None)
@@ -1146,6 +1200,16 @@ def panels_elsewhere(page, boxes: Sequence[Any], found: Sequence[Dict[str, Any]]
     walls, out = _walls_of(page, ppi), []
     weight = getattr(walls, "leaf_weight", 0.0)
     used: set = set()
+
+    def framed(a, b) -> bool:
+        """A frame's post closes the track at an outer end of the panels: a short line across it."""
+        ux, uy = (a["b"][0] - a["a"][0]) / a["len"], (a["b"][1] - a["a"][1]) / a["len"]
+        run = [((p[0] - a["a"][0]) * ux + (p[1] - a["a"][1]) * uy, p) for p in (a["a"], a["b"], b["a"], b["b"])]
+        ends = [min(run)[1], max(run)[1]]
+        return any(1.5 * ppi <= math.dist(p, q) <= 12 * ppi and abs((q[0] - p[0]) * ux + (q[1] - p[1]) * uy) <= 0.3 * ppi
+                   and abs((p[0] - e[0]) * ux + (p[1] - e[1]) * uy) <= 5.0 * ppi and _seg_dist(e, p, q) <= 5.5 * ppi
+                   and abs((p[0] - e[0]) * ux + (p[1] - e[1]) * uy) >= 1.0 * ppi
+                   for e in ends for p, q in segs)
     for i, a in enumerate(panels):
         for j in range(i + 1, len(panels)):
             b = panels[j]
@@ -1160,7 +1224,7 @@ def panels_elsewhere(page, boxes: Sequence[Any], found: Sequence[Dict[str, Any]]
             if whole < 30.0 or not here or any(_opening_dist(f, o["centre"]) <= 12 * ppi for f in found):
                 continue
             o["gaps"] = gaps_of(o, walls, weight)
-            if not o["gaps"]:
+            if not o["gaps"] and not framed(a, b):
                 continue
             used |= {i, j}
             o.update(on_layer=False, tags=[], doorways=[], elsewhere=True, unread=True, why=SLIDING_WHY)

@@ -297,7 +297,7 @@ def read_tags(page) -> List[Dict[str, Any]]:
     when none). `legend` marks a legend key: the line continues, within
     LEGEND_REACH_PT to the right, with a word TAG ("W1  WINDOW TAG")."""
     boxes = [d["rect"] for d in page.drawings if IDEN_LAYER.search(d.get("layer") or "")]
-    words = page.words
+    words = getattr(page, "words", None) or []
     out = []
     for c in _clusters(boxes, OUTLINE_LINK_PT):
         inside = sorted((w for w in words
@@ -990,7 +990,8 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
                 recs[n].append({"tag": None, "unit": None, "glyph_status": ptal.UNREAD,
                                 "placement": None,
                                 "how": f"a {u['kind']} symbol no tag names",
-                                "reason": f"a {u['kind']} symbol no tag names{_at(page, u['box'])}: its type is unknown",
+                                "reason": f"a {u['kind']} symbol no tag names{_at(page, u['box'])}: its type is unknown"
+                                          + u.get("drawn", ""),
                                 "label_at": None, "label_box": None, "label_text": "",
                                 "symbol_at": ((u["box"][0] + u["box"][2]) / 2,
                                               (u["box"][1] + u["box"][3]) / 2),
@@ -1052,10 +1053,13 @@ def _symbols_left(page, symbols: Sequence[Dict[str, Any]], tags: Sequence[Dict[s
         used |= set(inside)
         open_ = [i for i in inside if not found[i]["tags"] and found[i]["width_in"] is None
                  and not found[i].get("elevator")]
+        drawn = {i: {"drawn": f"; drawn about {'a pair of ' if found[i]['n'] == 2 else ''}"
+                              f"{round(found[i]['drawn_in'])}\" wide"} for i in open_
+                 if found[i].get("unprinted") and found[i].get("drawn_in")}
         if len(open_) == 1 and len(inside) == 1:
-            out.append(u)
+            out.append(dict(u, **drawn.get(open_[0], {})))
         else:
-            out += [{"kind": "door", "box": [round(v, 1) for v in found[i]["box"]]} for i in open_]
+            out += [{"kind": "door", "box": [round(v, 1) for v in found[i]["box"]], **drawn.get(i, {})} for i in open_]
     return out
 
 

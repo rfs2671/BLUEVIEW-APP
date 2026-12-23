@@ -2,6 +2,7 @@
 layers, on one with a door layer only, and on one with door tag layers. Each test reads the "What to order" page, not a
 step on the way to it. Synthetic drawings only.
 Run alone: python -m pytest tests/test_every_drawn_door_is_counted_once_or_named.py"""
+import math
 import sys
 from pathlib import Path
 
@@ -147,6 +148,58 @@ def test_a_swing_no_leaf_explains_is_a_door_named(mode, kind, tmp_path):
         assert "sheet A-101.00" in line and "of the sheet" in line, line
 
 
+def _gate_stretched_to_size(s, layer):
+    """A gate open 45 degrees, its curve a stock one stretched to fit: its centre is not the hinge."""
+    a = math.radians(45)
+    s.leaf((0, 0), 45, 34, -1, layer)
+    tip, shut = (34 * math.cos(a), 34 * math.sin(a)), (34.0, 0.0)
+    mid = ((tip[0] + shut[0]) / 2 + 2.4, (tip[1] + shut[1]) / 2 + 1.0)      # flatter than the circle about the hinge
+    s.page.draw_bezier(s.at(*tip), s.at(mid[0] - 0.2, mid[1] + 3), s.at(mid[0] + 0.5, mid[1] - 3), s.at(*shut),
+                       color=(0, 0, 0), width=0.3, oc=s.layers.get(layer, 0))
+
+
+@pytest.mark.parametrize("mode", ["doors", "ncs"])
+def test_a_gate_whose_curve_has_another_centre_is_named(mode, tmp_path):
+    s = Sheet(mode)
+    s.layers["other"] = s.doc.add_ocg("RAILING")
+    _gate_stretched_to_size(s.cell(500, 500), "other")
+    n = _others(s)
+    got = _read(s, tmp_path)
+    assert (got.confirmed, got.named) == (n, 1), (got.order, got.left)
+
+
+def _no_door(s, kind):
+    """Arcs of a door's radius that are no door."""
+    if kind == "basin":                                     # a bowl against a wall, its rim a third of a circle
+        s.wall(-40, 40)
+        s.line((-11, 1), (11, 1), "other")
+        s.arc((0, 1), 21, 60, 120, "other")
+        s.line((-10.5, 19), (-11, 1), "other")
+        s.line((10.5, 19), (11, 1), "other")
+    elif kind == "car":
+        for r in (52, 60):
+            s.arc((0, 0), r, -28, 28, "other")
+    elif kind == "stair turning":                           # a way out round a newel, one of the treads its radius
+        for k in range(7):
+            s.line((11 * k, 0), (11 * k, 36), "other")
+        for a in range(90, 181, 15):
+            s.arc((0, 0), 36, a, a + 9, "other")
+    else:
+        s.arc((0, 0), 32, 100, 200, "other")
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("kind", ["basin", "car", "stair turning", "bare arc"])
+def test_an_arc_with_no_leaf_is_no_door(mode, kind, tmp_path):
+    s = Sheet(mode)
+    if mode:
+        s.layers["other"] = s.doc.add_ocg("SYMBOL")
+    _no_door(s.cell(500, 500), kind)
+    n = _others(s)
+    got = _read(s, tmp_path)
+    assert (got.confirmed, got.named) == (n, 0), (got.order, got.left)
+
+
 @pytest.mark.parametrize("mode", MODES)
 def test_doors_no_tag_names_are_said_with_their_number_and_place(mode, tmp_path):
     s = Sheet(mode)
@@ -179,6 +232,31 @@ def test_sliding_panels_off_the_door_layer_are_asked(tmp_path):
     n = _others(s)
     got = _read(s, tmp_path)
     assert (got.confirmed, got.named) == (n, 1), (got.order, got.left)
+
+
+def test_sliding_panels_in_a_thin_frame_on_the_window_layer_are_asked(tmp_path):
+    s = Sheet("doors")
+    s.layers["other"] = s.doc.add_ocg("WINDOW")
+    s.cell(500, 500)
+    for x0, x1 in ((-3, -1), (84, 86)):                     # a storefront's posts, and no wall end at the panels
+        s.poly([(x0, -4), (x1, -4), (x1, 0), (x0, 0)], "other", 0.36)
+    s.leaf((0, -4), 0, 42, 1, "other")
+    s.leaf((21, -2), 0, 42, 1, "other")
+    s.poly([(63, -4), (65, -4), (65, 0), (63, 0)], "other", 0.36)
+    s.text(30, 14, '42"')
+    n = _others(s)
+    got = _read(s, tmp_path)
+    assert (got.confirmed, got.named) == (n, 1), (got.order, got.left)
+
+
+def test_an_untagged_door_on_a_door_layer_says_its_drawn_width(tmp_path):
+    s = Sheet("ncs")
+    for k in range(3):
+        s.cell(300 + 400 * k, 500).door(36, tag="D1")
+    s.cell(300, 900).door(30)
+    got = _read(s, tmp_path, schedule(D1))
+    (line,) = [x for x in got.left if x.startswith("1 door has no tag")]
+    assert 'drawn about 30" wide' in line, line
 
 
 @pytest.mark.parametrize("mode", MODES)

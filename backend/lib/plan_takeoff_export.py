@@ -300,7 +300,8 @@ def _own_why(book: S.GlyphBook, fam: S.GlyphFamily) -> Optional[str]:
     return fam.why
 
 
-_NO_TAG = re.compile(r"a door symbol no tag names(?: \(at the ([^()]+?) of the sheet\))?")
+_NO_TAG = re.compile(r"a door symbol no tag names(?: \(at the ([^()]+?) of the sheet\))?"
+                     r"(?:: its type is unknown; drawn about (.+?) wide)?")
 
 
 def _no_tag_why(rows: Sequence[Dict[str, Any]], tag: str = "", tagged: int = 0) -> Optional[str]:
@@ -330,13 +331,16 @@ def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks
     """THE DOORS NO TAG NAMES, one line a sheet: how many, where, and that no number holds them. (Each is stored as an
     unread row of every door schedule, which is why no mark of those is counted.)"""
     seen: Dict[Tuple[str, str], Dict[Tuple[float, ...], str]] = {}
+    wide: Dict[Tuple[str, str], Dict[Tuple[float, ...], str]] = {}
     for r in records:
         p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
         m = _NO_TAG.match(str(p.get("reason") or "")) if r.get("record_type") == "glyph" else None
         if m:
             at = p.get("symbol_at") or p.get("symbol_bbox") or [r.get("ordinal") or 0]
-            seen.setdefault((str(p.get("track") or S._FILED), str(r.get("sheet_number"))), {})[
-                tuple(round(float(v), 1) for v in at)] = m.group(1) or ""
+            sheet, at = (str(p.get("track") or S._FILED), str(r.get("sheet_number"))), tuple(round(float(v), 1) for v in at)
+            seen.setdefault(sheet, {})[at] = m.group(1) or ""
+            if m.group(2):
+                wide.setdefault(sheet, {})[at] = m.group(2)
     for (t, sheet), here in sorted(seen.items()):
         n, by = len(here), {}
         for where in here.values():
@@ -344,10 +348,15 @@ def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks
         said = "" if "" in by else " (" + (f"at the {next(iter(by))}" if n == 1 else
                                            ", ".join(f"{k} at the {w}" for w, k in sorted(by.items()))) + " of the sheet)"
         head = f"{n} doors have no tag and are" if n > 1 else "1 door has no tag and is"
+        sizes: Dict[str, int] = {}
+        for v in wide.get((t, sheet), {}).values():
+            sizes[v] = sizes.get(v, 0) + 1
+        drawn = "; drawn about " + (next(iter(sizes)) if n == 1 else
+                                    ", ".join(f"{v} ({k})" for v, k in sorted(sizes.items()))) + " wide" if sizes else ""
         ctx.refused.append(Line(DOORS_WINDOWS, "Doors with no tag", "type not known", FLOOR, sheet, None, "ea",
                                 ob.labels.get(t) or S._FILED_LABEL, sheet, "", "", "",
                                 f"{head} not in this count: nothing at {'them' if n > 1 else 'it'} says the type"
-                                f"{said} (sheet {sheet})"))
+                                f"{drawn}{said} (sheet {sheet})"))
 
 
 def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str, tag: str = "", tagged: int = 0) -> str:
