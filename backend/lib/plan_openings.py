@@ -136,6 +136,27 @@ MIN_OPENING_PT = 6.0
 
 _DW_SCHEDULE_NAME = re.compile(r"(?i)(door|window)s?\b.*\bschedule")
 _LOUVER_NAME = re.compile(r"(?i)\bLOUV(?:ER|RE)S?\b")
+_DW_MARK = re.compile(r"(?i)^\s*[DW]-?\d{1,3}[A-Z]?\s*$")
+#: letters plan_text does not list that are another trade's too
+_OTHER_TRADE = frozenset({"C", "CV", "L", "H", "HV", "HVAC", "FPS", "FS", "FO", "SOE", "MEP"})
+
+
+def other_trade_sheet(sheet_number: Any) -> bool:
+    """A sheet numbered as structural, mechanical, electrical, plumbing, sprinkler, fire alarm, safety or civil. An
+    architectural or general number, one with no letters, and letters nobody else claims (ID, I) are not."""
+    head = re.match(r"\s*([A-Za-z]*)", str(sheet_number or "")).group(1).upper()
+    from lib.plan_text import discipline_from_sheet_number
+    return head in _OTHER_TRADE or discipline_from_sheet_number(sheet_number) not in (None, "AR", "GN")
+
+
+def says_doors_or_windows(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]]) -> bool:
+    """A table that calls itself a door or window schedule outright, or carries D or W marks under such a name."""
+    n = re.sub(r"\s+", " ", str(name or "")).strip()
+    if not _DW_SCHEDULE_NAME.search(n):
+        return False
+    cells = [str((c.get("header") if isinstance(c, dict) else c) or "") for c in columns or []]
+    cells += [str(c or "") for r in rows or [] for c in r or []]
+    return bool(re.match(r"(?i)(door|window)", n)) or any(_DW_MARK.match(c) for c in cells)
 
 
 def may_belong(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]]) -> bool:
@@ -148,7 +169,7 @@ def may_belong(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]])
         return False
     heads = [str((c.get("header") if isinstance(c, dict) else c) or "") for c in columns or []]
     cells = heads + [str(c or "") for r in rows or [] for c in r or []]
-    marks = {c.strip().upper() for c in cells if re.match(r"(?i)^\s*[DW]-?\d{1,3}[A-Z]?\s*$", c)}
+    marks = {c.strip().upper() for c in cells if _DW_MARK.match(c)}
     # a size heading, or figures that can be sizes: 3'-0", 36", 36, 3-0, 3068
     sized = any(re.search(r"(?i)\b(?:size|width|height)\b|\d\s*['\u2019]\s*-?\s*\d|^\s*(?:\d{2,5}(?:\.\d+)?(?:\s*\")?|\d-\d{1,2})\s*$|^\s*\d-\d{1,2}\s*[x\u00d7]|\d\s*\"\s*[x\u00d7]", c)
                 for c in cells)
@@ -268,7 +289,8 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     list belongs to neither (`ambiguous`): which family it counts in cannot
     be said."""
     from lib import plan_schedule_any as psa
-    schedules = psa.expand_schedules(schedules)      # door+window headings, two tables one heading
+    foreign = [s for s in schedules if s.get("other_trade")]
+    schedules = psa.expand_schedules([s for s in schedules if not s.get("other_trade")])
     best: Dict[str, Dict[str, Any]] = {}
     for s in schedules:
         name = (s.get("name") or "").strip().upper()
@@ -333,6 +355,13 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                                                                                o.get("rows") or [])[0]
                                       if psm.LABEL.match(t) and any(c.isdigit() for c in t)])
     _witnessed(psa, out, schedules)
+    for s in foreign:                                # another trade's sheet: named, never read
+        where = s.get("sheet_number") or s.get("sheet")
+        name = re.sub(r"\s+", " ", str(s.get("name") or "")).strip().upper()
+        out[f"{name} (SHEET {where})"] = {
+            "tags": [], "corroborations": {}, "tier": s.get("tier"), "kind": schedule_kind(name) or "door",
+            "sheet": where, "qty": {}, "numeric": [], "proof": False, "form": None,
+            "why_not": "it is on another trade's sheet"}
     drawn: Dict[str, str] = {}
     for s in schedules:
         drawn.update(s.get("outlines") or {})

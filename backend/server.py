@@ -68930,17 +68930,24 @@ async def _opening_schedules(pid: str, page_ids: List[str]) -> List[dict]:
     for name_rx in ("(?i)(door|window)s?\\b.*\\bschedule", "(?i)louv(er|re)|^(table)?$"):
         sched += await db[PLAN_RECORDS].find(
             {"project_id": pid, "record_type": "schedule", "page_id": {"$in": list(page_ids)},
-             "sheet_number": {"$regex": "^A"}, "payload.name": {"$regex": name_rx}},
+             "payload.name": {"$regex": name_rx}},
             {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
              "payload.rows": 1},
         ).to_list(500)
-    sched = [r for r in sched if _openings.may_belong((r.get("payload") or {}).get("name"),
-                                                      (r.get("payload") or {}).get("columns"),
-                                                      (r.get("payload") or {}).get("rows"))]
+    # any sheet number: a door schedule on ID-600 is one. On another trade's sheet it is only named, never read.
+    kept = []
+    for r in sched:
+        p = r.get("payload") or {}
+        if _openings.other_trade_sheet(r.get("sheet_number")):
+            if _openings.says_doors_or_windows(p.get("name"), p.get("columns"), p.get("rows")):
+                kept.append(dict(r, other_trade=True))
+        elif _openings.may_belong(p.get("name"), p.get("columns"), p.get("rows")):
+            kept.append(r)
     return [{"name": (r.get("payload") or {}).get("name"),
              "columns": (r.get("payload") or {}).get("columns"),
              "rows": (r.get("payload") or {}).get("rows"),
-             "tier": r.get("tier"), "sheet_number": r.get("sheet_number")} for r in sched]
+             "tier": r.get("tier"), "sheet_number": r.get("sheet_number"),
+             **({"other_trade": True} if r.get("other_trade") else {})} for r in kept]
 
 
 async def _write_opening_schedules(project_id: str, schedules: List[dict]) -> int:

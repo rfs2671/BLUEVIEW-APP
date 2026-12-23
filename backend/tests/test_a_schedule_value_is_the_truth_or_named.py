@@ -457,3 +457,41 @@ def test_the_server_hands_on_louver_and_headingless_tables_and_no_other(monkeypa
         return await server._opening_schedules("p", ["g"])
     got = asyncio.run(go())
     assert [s["name"] for s in got] == ["DOOR SCHEDULE", "LOUVER SCHEDULE", "TABLE"], got
+
+
+def server_families(monkeypatch, records):
+    """What the server hands the reader from STORED rows, read."""
+    server = pytest.importorskip("server")
+    from tests.async_fake_mongo import AsyncFakeDB
+    db = AsyncFakeDB()
+    monkeypatch.setattr(server, "db", db)
+
+    async def go():
+        for sheet, name, headers, rows in records:
+            await db[server.PLAN_RECORDS].insert_one(
+                {"project_id": "p", "record_type": "schedule", "page_id": "g", "sheet_number": sheet,
+                 "tier": "schedule_cell",
+                 "payload": {"name": name, "columns": [{"header": h, "role": column_role(h)} for h in headers],
+                             "rows": rows}})
+        return await server._opening_schedules("p", ["g"])
+    return popen.families(asyncio.run(go()))
+
+
+@pytest.mark.parametrize("sheet", ["A-600", "AD-101", "ID-600", "I-601", "D-600", "G-002", "T-001", "601", "", None])
+def test_a_door_schedule_is_read_whatever_its_sheet_number(monkeypatch, sheet):
+    fams = server_families(monkeypatch, [(sheet, "DOOR SCHEDULE", HEAD, rows_of(1, 3))])
+    assert sorted(fams["DOOR SCHEDULE"]["widths"]) == ["D1", "D2", "D3"], fams
+
+
+@pytest.mark.parametrize("sheet", ["S-100", "ST-2", "M-601", "MH-1", "P-101", "PL-1", "E-001", "FA-1", "FP-1", "SP-2",
+                                   "SSP-009.00", "H-101", "C-100", "SOE-1"])
+def test_another_trades_sheet_never_answers_for_doors_and_is_named(monkeypatch, sheet):
+    louvre = (sheet, "LOUVER SCHEDULE", ["MARK", "SIZE"], [["L1", "24x24"]])
+    loose = (sheet, "TABLE", ["D7", "3'-0\"", "7'-0\""], rows_of(8, 2))
+    access = (sheet, "ACCESS DOOR SCHEDULE", ["MARK", "SIZE"], [["AD-1", "12x12"]])
+    fams = server_families(monkeypatch, [("A-600", "DOOR SCHEDULE", HEAD, rows_of(1, 3)), louvre, loose, access])
+    assert list(fams) == ["DOOR SCHEDULE"] and sorted(fams["DOOR SCHEDULE"]["widths"]) == ["D1", "D2", "D3"], fams
+    fams = server_families(monkeypatch, [(sheet, "DOOR SCHEDULE", HEAD, rows_of(1, 3)), louvre, loose])
+    assert not any(f["tags"] or f.get("widths") for f in fams.values()), fams
+    health_ = popen.unit_health(fams)
+    assert [h["kind_of"] for h in health_] == ["door"] and sheet in health_[0]["detail"], health_
