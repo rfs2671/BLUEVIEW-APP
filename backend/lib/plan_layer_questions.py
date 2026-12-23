@@ -427,12 +427,130 @@ def _askable_thick(r: Dict[str, Any]) -> bool:
             and bool(p.get("thickness_options")) and not p.get("struct_mark") and float(p.get("lf") or 0) > 0)
 
 
+# ── THE SAME PLACE ON ANOTHER FLOOR: evidence in the question, never a second question, never copied ──
+#
+# Two floor plans of one set are lined up by a vote: every pair of walls (one on each plan, same direction, thickness
+# within REG_THICK_IN, at least REG_MIN_LF long) votes the shift between their matching corners. The shift is used only
+# when it wins decisively (REG_MIN_VOTES votes within REG_BIN_PT, and REG_RATIO times any other shift); otherwise the
+# plans are not compared. A wall is at the same place when, shifted, its centreline is within SAME_PLACE_PT of the
+# other's and they overlap along their length by more than SAME_OVERLAP of the shorter.
+
+REG_MIN_VOTES = 10
+REG_RATIO = 2.0
+REG_BIN_PT = 1.5
+REG_THICK_IN = 0.6
+REG_MIN_LF = 3.0
+SAME_PLACE_PT = 4.0
+SAME_OVERLAP = 0.5
+
+
+def _reg_walls(ws: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [w for w in ws if w.get("rect") and w.get("axis") in ("h", "v") and w.get("thick_in") is not None
+            and float(w.get("lf") or 0) >= REG_MIN_LF]
+
+
+def floor_offset(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> Optional[Tuple[float, float]]:
+    """The shift (points) that puts plan a's walls (payloads) on plan b's, or None when no shift wins decisively."""
+    votes: List[Tuple[float, float]] = []
+    bb = _reg_walls(b)
+    for wa in _reg_walls(a):
+        ra = wa["rect"]
+        for wb in bb:
+            if wa["axis"] != wb["axis"] or abs(float(wa["thick_in"]) - float(wb["thick_in"])) > REG_THICK_IN:
+                continue
+            rb = wb["rect"]
+            votes.append((rb[0] - ra[0], rb[1] - ra[1]))
+            votes.append((rb[2] - ra[2], rb[3] - ra[3]))
+    if not votes:
+        return None
+    from collections import Counter
+    bins = Counter((round(x), round(y)) for x, y in votes)
+    reach = int(REG_BIN_PT)
+
+    def score(c):
+        return sum(bins.get((c[0] + i, c[1] + j), 0) for i in range(-reach, reach + 1) for j in range(-reach, reach + 1))
+
+    def near(c):
+        return [v for v in votes if abs(v[0] - c[0]) <= REG_BIN_PT and abs(v[1] - c[1]) <= REG_BIN_PT]
+    scored = sorted(((score(k), k) for k, _n in bins.most_common(24)), reverse=True)
+    n, win = scored[0]
+    rival = max([m for m, k in scored[1:] if abs(k[0] - win[0]) > 2 * REG_BIN_PT or abs(k[1] - win[1]) > 2 * REG_BIN_PT]
+                or [0])
+    if n < REG_MIN_VOTES or n < REG_RATIO * rival:
+        return None
+    vs = near(win)
+    xs, ys = sorted(v[0] for v in vs), sorted(v[1] for v in vs)
+    return (xs[len(xs) // 2], ys[len(ys) // 2])
+
+
+def same_place(a: Dict[str, Any], b: Dict[str, Any], off: Tuple[float, float]) -> bool:
+    """Wall a, shifted by off, lies on wall b."""
+    if a.get("axis") != b.get("axis") or not a.get("rect") or not b.get("rect") \
+            or abs(float(a.get("thick_in") or 0) - float(b.get("thick_in") or 0)) > REG_THICK_IN:
+        return False
+    ra = (a["rect"][0] + off[0], a["rect"][1] + off[1], a["rect"][2] + off[0], a["rect"][3] + off[1])
+    rb = b["rect"]
+    i, j = (1, 0) if a["axis"] == "h" else (0, 1)          # i: across the wall, j: along it
+    if abs((ra[i] + ra[i + 2]) / 2 - (rb[i] + rb[i + 2]) / 2) > SAME_PLACE_PT:
+        return False
+    lo, hi = max(ra[j], rb[j]), min(ra[j + 2], rb[j + 2])
+    return hi - lo > SAME_OVERLAP * min(ra[j + 2] - ra[j], rb[j + 2] - rb[j])
+
+
+def _elsewhere(rs: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], options: Dict[str, str],
+               cache: Dict[Tuple[str, str], Optional[Tuple[float, float]]]) -> List[Dict[str, Any]]:
+    """[{"tag", "lf" (the asked walls' feet), "n", "sheets", "offered"}]: what the other floors' drawings tag at the
+    same place as these asked walls."""
+    on: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    sheet: Dict[str, str] = {}
+    for r in every:
+        if (r.get("payload") or {}).get("kind") == "wall" and (r.get("payload") or {}).get("source") != "unlayered":
+            on[str(r.get("page_id"))].append(r)
+            sheet[str(r.get("page_id"))] = str(r.get("sheet_number") or "")
+    got: Dict[str, Dict[str, Any]] = {}
+    for r in rs:
+        here = str(r.get("page_id"))
+        for there, others in on.items():
+            if there == here:
+                continue
+            if (here, there) not in cache:
+                cache[(here, there)] = floor_offset([x["payload"] for x in on[here]], [x["payload"] for x in others])
+            off = cache[(here, there)]
+            if off is None:
+                continue
+            tags = sorted({str(o["payload"]["wall_type"]) for o in others if o.get("status") == "typed"
+                           and o["payload"].get("wall_type") and same_place(r["payload"], o["payload"], off)})
+            for t in tags:
+                g = got.setdefault(t, {"tag": t, "lf": 0.0, "walls": set(), "sheets": set(), "offered": t in options})
+                if id(r) not in g["walls"]:
+                    g["walls"].add(id(r))
+                    g["lf"] += float(r["payload"]["lf"])
+                g["sheets"].add(sheet[there])
+    out = [{"tag": g["tag"], "lf": round(g["lf"], 2), "n": len(g["walls"]), "sheets": sorted(g["sheets"]),
+            "offered": g["offered"]} for g in got.values()]
+    out.sort(key=lambda e: (-e["lf"], e["tag"]))
+    return out
+
+
+def _evidence_words(ev: Sequence[Dict[str, Any]]) -> List[str]:
+    out = []
+    for e in ev:
+        on = " and ".join(e["sheets"]) if len(e["sheets"]) <= 2 else ", ".join(e["sheets"][:-1]) + " and " + e["sheets"][-1]
+        s = (f"The same wall on {on} is tagged {e['tag']}." if e["n"] == 1 else
+             f"{e['lf']:,.0f} ft of these walls are tagged {e['tag']} at the same place on {on}.")
+        if not e["offered"]:
+            s += f" Type {e['tag']} is not one of the types offered for this thickness."
+        out.append(s)
+    return out
+
+
 def thickness_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """One question per (set, thickness, types offered): every plan its walls are on, the plan with the most feet first."""
     by: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
     for r in wall_rows:
         if _askable_thick(r):
             by[(_track(r), thickness_key(r["payload"]))].append(r)
+    reg: Dict[Tuple[str, str], Optional[Tuple[float, float]]] = {}
     out = []
     for (track, key), rs in by.items():
         opts = rs[0]["payload"]["thickness_options"]
@@ -455,7 +573,9 @@ def thickness_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
                     "thickness_in": float(opts[0]["thick_in"]),
                     "options": {str(o["tag"]): str(o.get("says") or "") for o in opts},
                     "materials": {str(o["tag"]): str(o.get("material") or "") for o in opts},
-                    "pages": pages, "lf": lf, "paired_lf": lf, "n": len(rs), "covers": covers, "geometry_hash": geo})
+                    "pages": pages, "lf": lf, "paired_lf": lf, "n": len(rs), "covers": covers, "geometry_hash": geo,
+                    "elsewhere": _elsewhere(rs, [r for r in wall_rows if _track(r) == track],
+                                            {str(o["tag"]): "" for o in opts}, reg)})
     out.sort(key=lambda u: (-u["lf"], u["key"]))
     return out
 
@@ -568,6 +688,8 @@ def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], n
             "plans": [{"sheet": pg.get("sheet"), "title": pg.get("title"), "lf": pg.get("paired_lf")} for pg in u["pages"]],
             "floors": sheets, "sheets": sheets, "thickness_in": u["thickness_in"], "lf": u["lf"],
             "choices": [{"value": k, "text": f"All of them are type {k}: {v}"} for k, v in opts.items()],
+            # what the other floors' drawings tag at the same place: said, never copied, never a second question
+            "evidence": _evidence_words(u.get("elsewhere") or []),
             "prefill": next(iter(opts)) if len(opts) == 1 else None,
             "buttons": dict(THICK_BUTTONS), "geometry_hash": u["geometry_hash"], "rev": rev_of(u, answers),
             "evidence_hash": evidence_hash(u, answers), "disputed": st["disputed"], "stale": st["stale"],
@@ -577,7 +699,7 @@ def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], n
             **({"callout": " ".join(callout)} if callout else {})}
 
 
-__all__ = ["THICK", "thickness_units", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
+__all__ = ["THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
            "COLLECTION", "KIND", "YES", "NO", "NOT_SURE", "ANSWERS", "BUTTONS", "question_id", "answer_doc_id", "units",
            "state", "rev_of", "evidence_hash", "by_track", "lookup", "floor_hold", "person_question", "make_answer",
            "render_crop", "crop_targets", "layer_key", "legend_units", "layer_units", "legend_says", "mismatch_key"]

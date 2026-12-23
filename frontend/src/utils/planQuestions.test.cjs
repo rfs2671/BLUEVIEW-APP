@@ -143,6 +143,7 @@ ok(M.thicknessChoices(TQ).map((c) => c.value).join() === '2,3' && M.thicknessCho
 ok(/layerAnswer\(projectId, q\.id, value, q\.geometry_hash, version, pick\)/.test(scr) && /answer\('yes', null, c\.value\)/.test(scr)
   && /answer\('no'\)/.test(scr) && /choice \? \{ choice \}/.test(read('src/utils/api.js')),
   'a pick is sent as the choice with a yes; "They are different types" is a no');
+ok(/\(q\.evidence \|\| \[\]\)\.map/.test(scr), 'what the other floors tag at the same place is said on the question (evidence, never a pick)');
 ok(/thick \? thickBlock : deckBlock/.test(scr) && /\{thickBlock\}/.test(scr), 'the choices show on a laptop and on a phone');
 
 // a wall question: the picture is on the first screen (a new question scrolls to the top; on a laptop the picture

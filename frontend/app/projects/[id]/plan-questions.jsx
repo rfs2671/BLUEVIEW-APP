@@ -556,6 +556,7 @@ export default function PlanQuestionsScreen() {
   // ── walls with no tag, one thickness: pick the type (the pre-filled one first), or they are different types ──
   const thickBlock = thick ? (
     <View style={styles.buttons}>
+      {(q.evidence || []).map((e, i) => <Text key={`ev${i}`} style={[styles.body2, text]}>{e}</Text>)}
       {thicknessChoices(q).map((c) => (
         <PlanButton key={c.value} big variant={c.value === q.prefill || q.choice === c.value ? 'primary' : 'plain'} title={c.text}
                     busy={saving && savingKey === 'yes'} disabled={saving} onPress={() => answer('yes', null, c.value)} />

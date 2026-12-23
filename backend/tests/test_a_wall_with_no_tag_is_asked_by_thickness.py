@@ -194,6 +194,69 @@ class TheAnswer(unittest.TestCase):
         self.assertTrue(q["stale"])
 
 
+# ── THE SAME PLACE ON THE NEXT FLOOR (2026-12-23): evidence in the question, never a second question, never copied ──
+
+# a dozen walls both floors share, placed so no two pairs of them repeat one offset (only the true shift wins the vote)
+COMMON = [(520 + dy, 100 + dx, n, 6) for dy, dx, n in
+          [(0, 0, 70), (37, 61, 55), (81, 17, 90), (140, 133, 64), (211, 7, 77), (263, 191, 58),
+           (342, 44, 83), (401, 251, 61), (470, 89, 72), (552, 317, 66), (618, 23, 95), (707, 163, 59)]]
+
+
+def shifted(walls, dx, dy):
+    return [G.h_wall("A-WALL", y + dy, x0 + dx, n, t) for y, x0, n, t in walls]
+
+
+def next_floor_tagged(text="3", dx=7.0, dy=-5.0, common=True):
+    """p2: the 11 1/4" wall untagged. p3 (drawn shifted on its sheet): the same wall tagged `text`."""
+    p2 = floor([(300, 100, 240, 11.25)] + (COMMON if common else []), "p2", "A-102", "SECOND FLOOR PLAN")
+    d, w = G.tag(text, 150 + dx, 300 + dy + 60, leader_to=(150 + dx, 300 + dy + 11.25 * Q))
+    res = G.read(shifted([(300, 100, 240, 11.25)] + (COMMON if common else []), dx, dy) + [d], [w])
+    p3 = G._rows(res, sheet="A-103", title="THIRD FLOOR PLAN", page_id="p3")
+    return legend(p2 + p3)
+
+
+class TheSamePlaceOnTheNextFloor(unittest.TestCase):
+
+    def test_the_tag_at_the_same_place_on_the_next_floor_is_said_in_the_question(self):
+        rows = next_floor_tagged("3")
+        self.assertEqual([r["payload"]["wall_type"] for r in walls_of(rows) if r["page_id"] == "p3"
+                          and r["status"] == "typed"], ["3"])
+        u = next(u for u in thick_units(rows) if u["thickness_in"] == 11.25)
+        self.assertEqual([pg["sheet"] for pg in u["pages"]], ["A-102"])
+        q = lq().person_question(u, {}, 1, 2)
+        self.assertEqual(q["evidence"], ["The same wall on A-103 is tagged 3."])
+        self.assertIsNone(q["prefill"])                                # evidence, never a pre-filled answer
+
+    def test_it_is_never_copied_and_never_a_second_question(self):
+        rows = next_floor_tagged("3")
+        self.assertEqual(len([u for u in lq().units(rows) if u["kind"] == "wall_thickness"]), 2)   # 6" and 11 1/4"
+        got = dict(figures(takeoff(rows, {})))
+        self.assertEqual(got.get("Wall type 3"), 20.0)                 # only the wall the drawing tags
+        self.assertAlmostEqual(got["Walls, type not shown"], 20.0 + 2 * sum(n for _y, _x, n, _t in COMMON) / 12.0, places=1)
+
+    def test_a_tag_that_is_not_offered_is_said_as_not_one_of_the_types(self):
+        u = next(u for u in thick_units(next_floor_tagged("9")) if u["thickness_in"] == 11.25)
+        ev = lq().person_question(u, {}, 1, 2)["evidence"]
+        self.assertEqual(len(ev), 1)
+        self.assertIn("tagged 9", ev[0])
+        self.assertIn("not one of the types offered", ev[0])
+
+    def test_floors_that_do_not_line_up_give_no_evidence(self):
+        u = next(u for u in thick_units(next_floor_tagged("3", common=False)) if u["thickness_in"] == 11.25)
+        self.assertEqual(lq().person_question(u, {}, 1, 1)["evidence"], [])
+
+    def test_the_shift_is_found_by_a_decisive_vote_or_not_at_all(self):
+        rows = next_floor_tagged("3", dx=-23.0, dy=41.0)
+        by = {}
+        for r in walls_of(rows):
+            by.setdefault(r["page_id"], []).append(r["payload"])
+        off = lq().floor_offset(by["p2"], by["p3"])
+        self.assertIsNotNone(off)
+        self.assertAlmostEqual(off[0], -23.0, delta=1.0)
+        self.assertAlmostEqual(off[1], 41.0, delta=1.0)
+        self.assertIsNone(lq().floor_offset(by["p2"][:3], by["p3"][:3]))
+
+
 class TheWords(unittest.TestCase):
     def test_a_thickness_is_written_in_inches_as_a_legend_prints_it(self):
         self.assertEqual([lq()._inches(v) for v in (4.75, 6, 12.125, 17.5, 0.5)], ['4 3/4"', '6"', '12 1/8"', '17 1/2"', '1/2"'])
