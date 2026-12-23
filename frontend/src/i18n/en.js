@@ -268,6 +268,10 @@ export default {
     // does work. The code is now reachable from the create path too, which is
     // how the gap surfaced.
     code_FILED_LOG_DATA_IMMUTABLE: 'This day is already filed. It cannot be written over — open the filed log and create an amendment to correct it.',
+    // The save came from a copy that left the signature out, and the server
+    // could not find it to put it back. NO "try again": the same copy is
+    // refused every time. Opening the log with a signal gets a fresh one.
+    code_LIGHT_COPY_NOT_SAVED: 'This was not saved, because the worker\'s signature could not be found. Open this log again when you have a signal, and check his signature.',
     // Raised by the reconnect DRAIN, not by a screen — a pre-shift draft
     // written before the injury/PPE gate shipped replays with both answers
     // null, and no client gate can reach that path. It names the fix rather

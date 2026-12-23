@@ -124,9 +124,12 @@ class _Db:
         return self._logs if name == "logbooks" else self._inner[name]
 
 
-def call(*requests, who="ours"):
-    """Each (method, path, body) in order as `who`; (replies, stored logs)."""
+def call(*requests, who="ours", change=None):
+    """Each (method, path, body) in order as `who`; (replies, stored logs).
+    `change(rows by id)` edits what is stored before the first request."""
     inner, logs = _seed()
+    if change:
+        change({d["_id"]: d for d in logs.docs})
 
     async def go():
         user = next(u for u in inner.users.docs if u["email"].startswith(who))
@@ -243,9 +246,18 @@ class ALightReadOpensNoDoor(unittest.TestCase):
 
 class ALightCopyNeverErasesASignature(unittest.TestCase):
 
-    def light_row(self):
-        items = get(LIST + "?log_type=subcontractor_orientation&view=text").json()["items"]
+    def light_row(self, **k):
+        items = get(LIST + "?log_type=subcontractor_orientation&view=text", **k).json()["items"]
         return next(i for i in items if i["id"] == str(SIGNED))["data"]
+
+    def signed_later(self, data):
+        """What the phone sends once it has signal again: no record id."""
+        return ("POST", "/api/logbooks", {
+            "project_id": str(PROJ), "log_type": "subcontractor_orientation", "date": TODAY,
+            "data": {**data, "worker_trade": "Carpentry"},
+            "cp_signature": {"affirmed": True, "affirmedAt": datetime.now(timezone.utc).isoformat(),
+                             "signerName": "Casey Smith"},
+            "cp_name": "Casey Smith", "status": "submitted"})
 
     def test_assigning_a_trade_keeps_his_signature(self):
         data = {**self.light_row(), "worker_trade": "Carpentry"}
@@ -259,12 +271,7 @@ class ALightCopyNeverErasesASignature(unittest.TestCase):
     def test_signing_with_no_signal_and_sending_it_later_keeps_it(self):
         """The queued draft has no server id, so it goes out as a POST and the
         server finds the man's record by his worker id."""
-        body = {"project_id": str(PROJ), "log_type": "subcontractor_orientation", "date": TODAY,
-                "data": {**self.light_row(), "worker_trade": "Carpentry"},
-                "cp_signature": {"affirmed": True, "affirmedAt": datetime.now(timezone.utc).isoformat(),
-                                 "signerName": "Casey Smith"},
-                "cp_name": "Casey Smith", "status": "submitted"}
-        (r,), stored = call(("POST", "/api/logbooks", body))
+        (r,), stored = call(self.signed_later(self.light_row()))
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(len(stored), 4, "the man must not get a second record")
         self.assertEqual(stored[SIGNED]["status"], "submitted")
@@ -277,11 +284,70 @@ class ALightCopyNeverErasesASignature(unittest.TestCase):
         _, stored = call(("PUT", f"/api/logbooks/{SIGNED}", {"data": data, "status": "draft"}))
         self.assertEqual(stored[SIGNED]["data"]["worker_signature"], new)
 
-    def test_a_flag_never_invents_a_signature(self):
-        (_,), stored = call(("PUT", f"/api/logbooks/{UNSIGNED}", {"status": "draft", "data": {
+    def new_record(self, stored):
+        row, = [d for k, d in stored.items() if k not in (SIGNED, UNSIGNED, DAILY, PRESHIFT)]
+        return row
+
+    def test_his_record_was_deleted_while_the_phone_had_no_signal(self):
+        """The save makes a NEW record, and his signature is on it."""
+        def deleted(rows):
+            rows[SIGNED]["is_deleted"] = True
+        (r,), stored = call(self.signed_later(self.light_row()), change=deleted)
+        self.assertEqual(r.status_code, 200, r.text)
+        new = self.new_record(stored)
+        self.assertEqual((new["status"], new["data"]["worker_signature"]), ("submitted", MARK))
+        self.assertNotIn("worker_signature_deferred", new["data"])
+
+    def test_a_record_with_no_worker_id(self):
+        def odd(rows):
+            del rows[SIGNED]["data"]["worker_id"]
+        (r,), stored = call(self.signed_later(self.light_row(change=odd)), change=odd)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.new_record(stored)["data"]["worker_signature"], MARK)
+
+    def refused(self, request, change=None):
+        """409, and every stored record is as it was."""
+        _, before = call(change=change)
+        (r,), after = call(request, change=change)
+        self.assertEqual((r.status_code, r.json()["detail"]), (409, {"code": "LIGHT_COPY_NOT_SAVED"}))
+        strip = lambda rows: {k: {f: v for f, v in d.items() if not f.endswith("_at")} for k, d in rows.items()}
+        self.assertEqual(strip(after), strip(before))
+
+    def test_a_signature_that_cannot_be_found_is_never_dropped_in_silence(self):
+        light = self.light_row()
+
+        def gone(rows):
+            rows[SIGNED].update(is_deleted=True)
+            rows[SIGNED]["data"]["worker_signature"] = None
+        self.refused(self.signed_later(light), change=gone)
+        self.refused(("PUT", f"/api/logbooks/{UNSIGNED}", {"status": "draft", "data": {
             "worker_id": "w-2", "worker_name": "Bo Lee", "worker_signature_deferred": True}}))
-        self.assertFalse(stored[UNSIGNED]["data"].get("worker_signature"))
-        self.assertNotIn("worker_signature_deferred", stored[UNSIGNED]["data"])
+
+    def test_one_mans_signature_never_goes_under_another_name(self):
+        flag = self.light_row()["worker_signature_deferred"]
+        self.refused(("PUT", f"/api/logbooks/{UNSIGNED}", {"status": "draft", "data": {
+            "worker_id": "w-2", "worker_name": "Bo Lee", "worker_signature_deferred": flag}}))
+
+    def test_nor_from_another_job_or_company(self):
+        light = self.light_row()
+        for field in ("project_id", "company_id"):
+            def elsewhere(rows):
+                rows[SIGNED].update(is_deleted=True, **{field: str(CO_B)})
+            self.refused(self.signed_later(light), change=elsewhere)
+
+    def test_a_filed_record_still_says_it_is_filed(self):
+        """The app acts on these two answers; the light copy must not hide them."""
+        for state, status in (({"status": "submitted", "is_locked": True}, 423), ({"status": "submitted"}, 409)):
+            def filed(rows):
+                rows[SIGNED].update(state)
+                rows[SIGNED]["data"]["worker_signature"] = None
+            data = self.light_row()
+            for request in (self.signed_later(data),
+                            ("PUT", f"/api/logbooks/{SIGNED}", {"data": data, "status": "submitted"})):
+                (r,), _ = call(request, change=filed)
+                self.assertEqual(r.status_code, status, r.text)
+                if status == 409:
+                    self.assertEqual(r.json()["detail"]["code"], "FILED_LOG_DATA_IMMUTABLE")
 
     def test_a_light_copy_of_photos_is_refused_and_nothing_is_lost(self):
         light = get(f"/api/logbooks/{DAILY}?view=text").json()["data"]

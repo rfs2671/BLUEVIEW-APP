@@ -134,7 +134,7 @@ export function parseDraftKey(key) {
  * codeExtraction.test.cjs now asserts the two halves against each other, so the
  * next code with a new prefix fails a test instead of a CP's afternoon.
  */
-const GATE_CODE = /^(?:FINALIZE|SUBMIT|FILED)_[A-Z_]+$/;
+const GATE_CODE = /^(?:FINALIZE|SUBMIT|FILED|LIGHT)_[A-Z_]+$/;
 
 export function finalizeErrorCode(e) {
   const detail = e?.response?.data?.detail;

@@ -31846,8 +31846,15 @@ def _logbook_view(view):
 
 def _light_logbook(row: dict) -> dict:
     """The record without its pictures, each replaced by a `*_deferred` flag.
-    A copy: the caller's record is not changed."""
+    A copy: the caller's record is not changed.
+
+    THE ORIENTATION'S OWN FLAG IS THE RECORD'S ID, not `true`: it says where the
+    signature is. A phone with no signal can send this copy back as a NEW
+    record, and _restore_light_copy has to find the one it was read from."""
     row = _defer_photo_thumbs(_defer_signature_images(row))
+    flag = "worker_signature" + SIGNATURE_DEFERRED_SUFFIX
+    if isinstance(row.get("data"), dict) and row["data"].get(flag):
+        row = {**row, "data": {**row["data"], flag: str(row.get("id") or row.get("_id"))}}
     acts = (row.get("data") or {}).get("activities") if isinstance(row.get("data"), dict) else None
     if not isinstance(acts, list):
         return row
@@ -31863,9 +31870,16 @@ def _light_logbook(row: dict) -> dict:
     return {**row, "data": {**row["data"], "activities": acts}}
 
 
-def _restore_light_copy(data, stored):
+async def _restore_light_copy(data, stored, project_id, company_id):
     """`data` as it may be stored: a picture a light read left out is put back
     from the stored record, and no `*_deferred` flag is ever written.
+
+    `stored` is the record being saved over, None for a new one. When it does
+    not hold the signature, the record the copy was READ from is asked, deleted
+    or not: the office may have deleted it while the phone had no signal. It
+    must be on this job, in this company and about the same man. If nothing has
+    it, the save is refused (409): storing the record without it would file a
+    man who signed as one who never did.
 
     ONLY THE ORIENTATION'S OWN SIGNATURE CAN BE PUT BACK, because it sits at one
     fixed place. Inside a list (workers, attendees, photos) a row may have moved
@@ -31876,9 +31890,20 @@ def _restore_light_copy(data, stored):
         return data
     flag = "worker_signature" + SIGNATURE_DEFERRED_SUFFIX
     if flag in data:
+        source_id = data[flag]
         data = {k: v for k, v in data.items() if k != flag}
-        kept = (stored or {}).get("worker_signature") if isinstance(stored, dict) else None
-        if not _is_signature_image(data.get("worker_signature")) and kept:
+        if source_id and not _is_signature_image(data.get("worker_signature")):
+            kept = stored.get("worker_signature") if isinstance(stored, dict) else None
+            if not kept and isinstance(source_id, str):
+                source = ((await db.logbooks.find_one({
+                    "_id": to_query_id(source_id), "project_id": project_id, "company_id": company_id,
+                    "log_type": "subcontractor_orientation",
+                })) or {}).get("data") or {}
+                who = "worker_id" if source.get("worker_id") else "worker_name"
+                if source.get(who) == data.get(who):
+                    kept = source.get("worker_signature")
+            if not kept:
+                raise HTTPException(status_code=409, detail={"code": "LIGHT_COPY_NOT_SAVED"})
             data["worker_signature"] = kept
     for name in ("workers", "attendees", "activities"):
         for holder in data.get(name) if isinstance(data.get(name), list) else []:
@@ -33074,7 +33099,6 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
         # for a worse one.
 
     existing = await db.logbooks.find_one(dedupe_filter)
-    data.data = _restore_light_copy(data.data, (existing or {}).get("data"))
     if existing:
         # Tier 1 (1): a FINALIZED (locked) log is immutable (§28-211.1). An upsert
         # onto it is a tamper attempt — reject; corrections go through /amend.
@@ -33119,6 +33143,10 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
                 detail={"code": "FILED_LOG_DATA_IMMUTABLE"},
             )
 
+    # AFTER the two refusals above, which the app acts on by name.
+    data.data = await _restore_light_copy(
+        data.data, (existing or {}).get("data"), data.project_id, company_id)
+    if existing:
         # Update existing
         _set_ops = {
             "data": data.data,
@@ -33352,7 +33380,6 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
     # Tenant + project gate. Returns the doc, so the CP branch and the lock
     # check below reuse it instead of re-reading.
     existing_lb = await _authorize_logbook_write(logbook_id, current_user)
-    data.data = _restore_light_copy(data.data, (existing_lb or {}).get("data"))
 
     # PROJECT WRITE-SCOPE GATE: kept ahead of the general rule for its specific
     # message. Subsumed by the assigned branch above, and cheap.
@@ -33460,6 +33487,12 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
         raise HTTPException(
             status_code=409, detail={"code": "FILED_LOG_DATA_IMMUTABLE"},
         )
+
+    # A light copy made whole BEFORE anything below reads or compares `data`,
+    # and AFTER the refusals above, which the app acts on by name.
+    data.data = await _restore_light_copy(
+        data.data, existing_lb.get("data"),
+        existing_lb.get("project_id"), existing_lb.get("company_id"))
 
     # ── NEW CONTENT ON A SIGNED DRAFT NEEDS A FRESH SIGNATURE ───────────────
     #
@@ -34772,8 +34805,9 @@ async def amend_logbook(logbook_id: str, data: dict, current_user = Depends(get_
         "log_type": original.get("log_type"),
         "date": original.get("date"),
         # Start from the original's data unless the caller supplies corrected data.
-        "data": _restore_light_copy(
-            (data or {}).get("data", original.get("data")), original.get("data")),
+        "data": await _restore_light_copy(
+            (data or {}).get("data", original.get("data")), original.get("data"),
+            original.get("project_id"), original.get("company_id")),
         "cp_signature": None,      # an amendment must be re-signed
         "cp_name": None,
         "status": "draft",

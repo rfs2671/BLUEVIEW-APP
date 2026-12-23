@@ -29,10 +29,14 @@ TEXT_TYPES = frozenset({
     "image/svg+xml",
 })
 MIN_BYTES = 1024
-#: Level 6 is a few ms on an ordinary list. A megabyte and up is mostly inline
-#: pictures, where 6 costs half as much time again as 1 and saves 2% more.
+#: Level 6 is a few ms on an ordinary list; past a megabyte, 1 is enough.
 BIG_BYTES = 1_000_000
 THREAD_BYTES = 32 * 1024
+#: Inline pictures are already compressed: all there is to save is base64's
+#: spare quarter, and Huffman coding alone gets it in a third to a half of the
+#: time level 1 spends looking for repeats that are not there. A body is taken
+#: for pictures when level 1 leaves this much of a sample of it.
+PICTURES = 0.7
 
 
 def wants_gzip(accept_encoding: str) -> bool:
@@ -62,6 +66,17 @@ def compressible(status: int, headers: Headers) -> bool:
     return length.isdigit() and int(length) >= MIN_BYTES
 
 
+def packer_for(first: bytes, length: int):
+    """The compressor for a body of `length` bytes that starts with `first`."""
+    if length < BIG_BYTES:
+        return zlib.compressobj(6, zlib.DEFLATED, 31)
+    step = max(len(first) // 16, 1)
+    sample = b"".join(first[i:i + 4096] for i in range(0, len(first), step))
+    pictures = len(zlib.compress(sample, 1)) > PICTURES * len(sample)
+    return zlib.compressobj(1, zlib.DEFLATED, 31, zlib.DEF_MEM_LEVEL,
+                            zlib.Z_HUFFMAN_ONLY if pictures else zlib.Z_DEFAULT_STRATEGY)
+
+
 class JsonGzipMiddleware:
     def __init__(self, app):
         self.app = app
@@ -84,13 +99,13 @@ class JsonGzipMiddleware:
                     await send(message)
                     return
                 start = message
-                big = int(headers["content-length"]) >= BIG_BYTES
-                packer = zlib.compressobj(1 if big else 6, zlib.DEFLATED, 31)
                 return
-            if packer is None or message["type"] != "http.response.body":
+            if start is None or message["type"] != "http.response.body":
                 await send(message)
                 return
             chunk = message.get("body", b"")
+            if packer is None:
+                packer = packer_for(chunk, int(Headers(raw=start["headers"])["content-length"]))
             if chunk:
                 packed.append(await asyncio.to_thread(packer.compress, chunk)
                               if len(chunk) >= THREAD_BYTES else packer.compress(chunk))
@@ -102,8 +117,8 @@ class JsonGzipMiddleware:
             headers["Content-Encoding"] = "gzip"
             headers["Content-Length"] = str(len(body))
             headers.add_vary_header("Accept-Encoding")
-            packer = None
-            await send(start)
+            head, start = start, None
+            await send(head)
             await send({"type": "http.response.body", "body": body})
 
         await self.app(scope, receive, pack)

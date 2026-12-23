@@ -87,12 +87,12 @@ const logbooksAPI = new Function('apiClient', `${block}; return logbooksAPI;`)(a
   const body = home.slice(at, home.indexOf('const readProjectLogs'));
   ok(body.indexOf('readProjectLogs(projectId)') !== -1
     && body.indexOf('readProjectLogs(projectId)') < body.indexOf('syncLateArrivals'), 'both reads start together');
-  ok(/late\.created\) await readProjectLogs/.test(body), 'a correction it opened is read again');
+  ok(/late\.created && shown\.current\.job === projectId\) await readProjectLogs/.test(body), 'a correction it opened is read again');
 
   // The focus effect reads the selected project; choosing the cached one must
   // not ask a second time.
   ok(/if \(isAuthenticated && selectedProject\) \{\s*fetchProjectData\(/.test(home), 'selecting a project reads its logs');
-  ok(!/fetchProjectData\(picked/.test(home), 'and they are read once');
+  ok((home.match(/fetchProjectData\(/g) || []).length === 2, 'and nothing else asks, but picking the same job again');
 
   // ── the same words on the screen from a light record ──────────────────────
   const { logTypeStatus, collapseChains } = load('src', 'utils', 'amendmentChain.js');

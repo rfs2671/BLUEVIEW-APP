@@ -2,11 +2,14 @@
 nothing that is not text is touched."""
 
 import asyncio
+import base64
 import gzip
 import json
 import os
+import random
 import sys
 import unittest
+import zlib
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent
@@ -25,6 +28,9 @@ import server  # noqa: E402
 from lib.json_gzip import JsonGzipMiddleware, wants_gzip  # noqa: E402
 
 ROWS = [{"id": i, "worker_name": f"Worker {i}", "status": "submitted"} for i in range(400)]
+PICTURES = [{"worker_name": f"Worker {i}", "status": "submitted",
+             "worker_signature": base64.b64encode(random.Random(i).randbytes(31_000)).decode()}
+            for i in range(40)]
 HUGE = [{"n": i, "blob": "Zm9v" * 9000} for i in range(40)]
 
 
@@ -34,6 +40,7 @@ async def _lines():
 
 APP = Starlette(routes=[
     Route("/json", lambda r: JSONResponse(ROWS, headers={"ETag": '"v1"'})),
+    Route("/pictures", lambda r: JSONResponse(PICTURES)),
     Route("/huge", lambda r: JSONResponse(HUGE)),
     Route("/small", lambda r: JSONResponse({"ok": True})),
     Route("/refused", lambda r: JSONResponse(ROWS, status_code=403)),
@@ -89,6 +96,19 @@ class TextIsCompressed(unittest.TestCase):
             self.assertIn("Accept-Encoding", head["vary"])
             _, _, plain = ask(path, encoding="")
             self.assertLess(len(body), len(plain) / 5)
+
+    def test_a_picture_heavy_answer_is_not_searched_for_repeats(self):
+        """Pictures: Huffman only (much less work, the same size). Words: not."""
+        status, head, body = ask("/pictures")
+        self.assertEqual((status, head["content-encoding"]), (200, "gzip"))
+        plain = ask("/pictures", encoding="")[2]
+        self.assertEqual(gzip.decompress(body), plain)
+
+        def size(strategy):
+            c = zlib.compressobj(1, zlib.DEFLATED, 31, zlib.DEF_MEM_LEVEL, strategy)
+            return len(c.compress(plain) + c.flush())
+        self.assertEqual(len(body), size(zlib.Z_HUFFMAN_ONLY))
+        self.assertLess(len(body), 1.03 * size(zlib.Z_DEFAULT_STRATEGY))
 
     def test_the_servers_own_headers_stay(self):
         self.assertEqual(ask("/json")[1]["etag"], '"v1"')

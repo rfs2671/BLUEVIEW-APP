@@ -72,7 +72,7 @@ ok(/\n\s+BookOpen,\n\} from 'lucide-react-native';/.test(project), 'the tile\'s 
 const hub = read('app/logbooks/index.jsx');
 ok(/const \{ projectId: requestedProjectId \} = useLocalSearchParams\(\)/.test(hub), 'hub reads ?projectId=');
 ok(/if \(readOnly\) return pmLogbookProjects\(user, arr\);/.test(hub), 'hub lists the PM\'s jobs only');
-ok(/picked = initialProject\(cachedVisible\)/.test(hub) && /const first = initialProject\(visibleProjects\)/.test(hub),
+ok(/picked = initialProject\(cachedVisible\)/.test(hub) && /setSelectedProject\(initialProject\(visibleProjects\)\)/.test(hub),
   'hub opens on the job he tapped, cached and live');
 ok(/if \(readOnly && !pmMayOpen\(filed \? 'submitted' : null\)\) \{[\s\S]{0,500}?PM_NOT_FILED_TITLE[\s\S]{0,40}?return;/.test(hub),
   'an unfiled log is named, not opened');
