@@ -901,6 +901,39 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
             f"{shown} is drawn on the plans (sheets {sh}) but is not in the {kind} schedule, so it is not counted"))
 
 
+def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """Door and window tags counted off the plans that no schedule mark answers (set health
+    `tags_counted_from_plans`, lib.plan_plan_tags): tags holding a WIDTH, and marks on a set with no readable
+    schedule of their kind. A line per tag per plan sheet. No building figure: a sheet may serve several floors.
+    A count that is not settled is a refused line saying how many tags and why."""
+    for h in records:
+        if h.get("record_type") != "set_health" or h.get("kind") != "tags_counted_from_plans":
+            continue
+        tag, sheet, n = str(h.get("subject") or ""), str(h.get("sheet") or ""), int(h.get("count") or 0)
+        label = ob.labels.get(str(h.get("track") or S._FILED)) or S._FILED_LABEL
+        noun = "window" if h.get("kind_of") == "window" else "door"
+        if h.get("class") == "width":
+            item, shown = "Door tags by width", f'{tag} {noun}s'
+            said = f"counted from the width tags on the plan, not from a schedule mark: {h.get('detail')}"
+        else:
+            item, shown = f"{noun.capitalize()} tags with no readable schedule", tag
+            said = f"counted from the plans; {h.get('detail')}"
+        levels = list(h.get("levels") or [])
+        level = str(h.get("floor") or "") or sheet
+        if h.get("counted") and levels:
+            for lv in levels:
+                ctx.out.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level if len(levels) == 1 else _floor_word(lv),
+                                    n, "ea", label, sheet, sheet, said, f'{n} tags reading {tag} on {sheet}'))
+        elif h.get("counted"):
+            ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
+                                    "", f"{n} tag(s) reading {tag} on {sheet}, not added up: which floor the sheet "
+                                        f"is for is not read"))
+        else:
+            ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
+                                    "", f"{n} tag(s) reading {tag} on {sheet}, not counted as {noun}s: "
+                                        f"{h.get('detail')}"))
+
+
 def book_rows(book: S.GlyphBook) -> List[Dict[str, Any]]:
     return [r for f in book.families.values() for r in f.rows] + list(book.refused)
 
@@ -1108,6 +1141,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     _opening_health_lines(ctx, records, ob)
     _not_found_lines(ctx, records, ob)
     _unscheduled_tag_lines(ctx, records, ob)
+    _plan_tag_lines(ctx, records, ob)
     _ambiguous_lines(ctx, records, ob)
     _unread_schedule_lines(ctx, records)
     _unreconciled_lines(ctx, records)

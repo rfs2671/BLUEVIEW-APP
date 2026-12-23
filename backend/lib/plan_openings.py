@@ -192,6 +192,8 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     the schedule has one, else its panel heads. A tag two schedules both
     list belongs to neither (`ambiguous`): which family it counts in cannot
     be said."""
+    from lib import plan_schedule_any as psa
+    schedules = psa.expand_schedules(schedules)      # door+window headings, two tables one heading
     best: Dict[str, Dict[str, Any]] = {}
     for s in schedules:
         name = (s.get("name") or "").strip().upper()
@@ -548,6 +550,9 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
             ocr_read += len(o["symbols"])
             ocr_unread += len(o["unread"])
             ocr_ran = ocr_ran or bool(o["symbols"] or o["unread"] or o["other"])
+    # a mark printed on a LAYERED plan's opening-tag layer is a tag already (one roof plan drawn without
+    # layers must not unprove every mark of a set whose floors have them)
+    layered = {t["text"] for pg in plans if pg not in layerless for t in read_tags(pg) if not t["legend"]}
     for name, f in sorted(fams.items()):
         if not f["tags"] and not f.get("numeric"):
             continue
@@ -558,7 +563,11 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
             v = votes.get(t) or {}
             numeric = t in (f.get("numeric") or [])
             exp = have.get(t)
-            if exp is not None:
+            if t in layered and not numeric:
+                keep.append(t)
+                if exp is not None or len(v) == 1:
+                    shapes[t] = exp if exp is not None else next(iter(v))
+            elif exp is not None:
                 if v.get(exp):
                     keep.append(t)
                     shapes[t] = exp

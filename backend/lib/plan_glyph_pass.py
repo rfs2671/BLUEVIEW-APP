@@ -355,8 +355,10 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                  if role == derive.ROLE_ARCHITECTURAL],
         answers=set_answers, progress=progress)
     summary["openings"] = opening["summary"]
+    from lib import plan_plan_tags
     opening["health"] = (list(opening["health"]) + proof_health + area_health
-                         + typical_health(arch_only, track))
+                         + typical_health(arch_only, track)
+                         + plan_plan_tags.census(floors_in, open_page, opening_schedules, ofams, track=track))
 
     summary["mech_scales"] = []
     for i, f in enumerate(floors_in, 1):
