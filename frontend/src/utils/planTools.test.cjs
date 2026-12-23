@@ -691,6 +691,18 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
 
 // a long list: the places the server put under "more" wait for a tap, and what was compared is said for the chosen set
 {
+  // a line can hold several places of one sort: each counted, each with its own picture
+  const long = M.normalizeClash({ status: 'ready', items: [
+    { id: 's', title: '2 places where pipes are drawn in a wall', place: 'Floors 1 and 2.', status: 'flag', track: 'filed', places: [
+      { id: 'p1', title: 'Pipe in a wall', place: 'By the stairs. Floor 1.', status: 'flag', track: 'filed', crop: { page_id: 'x', box: [0, 0, 9, 9] } },
+      { id: 'p2', title: 'Pipe in a wall', place: 'By the hall. Floor 2.', status: 'flag', track: 'filed', places: [{ id: 'never' }] }, null] },
+    { id: 'q', title: 'Drain', place: 'Roof.', status: 'within_tolerance', track: 'filed' }] });
+  ok(long.items[0].places.length === 2 && long.items[0].places[0].hasCrop && long.items[0].places[1].places.length === 0 && long.items[1].places.length === 0,
+    'a line holds its places, one level deep');
+  ok(M.countClash(long.items).flags === 2 && M.countClash(long.items).withinTolerance === 1 && M.everyPlace(long.items).map((i) => i.id).join() === 'p1,p2,q', 'the places are what is counted');
+  ok(M.groupByFloor(long.items)[0].label === 'Needs an engineer (2)', 'the heading counts places, not lines');
+  ok(M.placesTap(long.items[0], false) === 'See the 2 places' && M.placesTap(long.items[0], true) === 'Hide the places' && M.placesTap(long.items[1], false) === '', 'the tap says how many');
+  ok(/2 for an engineer, 1 to check on site/.test(M.problemsCard({ load: 'ok', clash: long, set: 'filed' }).badge), 'the card counts places too');
   const c = M.normalizeClash({ status: 'ready', items: [{ id: 'a' }, { id: 'b', more: true }],
     comparisons: [{ track: 'filed', done: ['holes against beams'], not_done: ['x'] }, { track: 'post_co', done: ['y'] }] });
   ok(M.firstPlaces(c.items, false).map((i) => i.id).join() === 'a' && M.firstPlaces(c.items, true).length === 2, 'first places, then all');

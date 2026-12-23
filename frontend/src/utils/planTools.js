@@ -186,9 +186,7 @@ export function normalizeClash(body) {
   if (b.status !== 'ready') {
     return { status: 'not_ready', reason: UNREADABLE, computedAt: null, summary: null, items: [], inconsistencies: [], notChecked: [] };
   }
-  const items = (Array.isArray(b.items) ? b.items : [])
-    .filter((i) => i && typeof i === 'object')
-    .map((i, n) => ({
+  const oneItem = (i, n) => ({
       id: String(i.id != null ? i.id : `item-${n}`),
       level: i.level == null || i.level === '' ? null : String(i.level),
       track: typeof i.track === 'string' ? i.track : null,
@@ -217,7 +215,10 @@ export function normalizeClash(body) {
       // a long list: the server marks the places past the first ones, by consequence
       more: i.more === true,
       typical: Array.isArray(i.typical_floors) ? i.typical_floors.map(String) : [],
-    }));
+      // one line can hold several places of one sort: each keeps its own words and picture
+      places: (Array.isArray(i.places) ? i.places : []).filter((p) => p && typeof p === 'object').map((p, k) => oneItem({ ...p, places: null }, `${n}-${k}`)),
+    });
+  const items = (Array.isArray(b.items) ? b.items : []).filter((i) => i && typeof i === 'object').map(oneItem);
   const s = b.summary && typeof b.summary === 'object' ? b.summary : {};
   return {
     status: 'ready',
@@ -657,6 +658,18 @@ export function firstPlaces(items, all) {
   return all || !first.length ? list : first;
 }
 
+/** Every place of a list, the ones a folded line holds in its stead: what the counts count. */
+export function everyPlace(items) {
+  return (items || []).flatMap((i) => (i.places && i.places.length ? i.places : [i]));
+}
+
+/** "See the 5 places" / "Hide the places" on a line that holds several; '' on any other. */
+export function placesTap(item, open) {
+  const n = item && item.places ? item.places.length : 0;
+  if (!n) return '';
+  return open ? 'Hide the places' : `See the ${n} places`;
+}
+
 export function filterClash(items, { track, level } = {}) {
   return (items || []).filter((i) => (!track || i.track === track)
     && (!level || i.level === level));
@@ -666,7 +679,7 @@ export function countClash(items) {
   let flags = 0;
   let within = 0;
   let diffs = 0;
-  for (const i of items || []) {
+  for (const i of everyPlace(items)) {
     if (i.status === CLASH_STATUS.withinTolerance) within += 1;
     else if (i.status === CLASH_STATUS.planDifference) diffs += 1;
     else flags += 1;
@@ -735,9 +748,9 @@ export function groupByFloor(items) {
     const eng = items.filter((i) => i.status === CLASH_STATUS.flag);
     const site = items.filter((i) => i.status === CLASH_STATUS.withinTolerance);
     const diff = items.filter((i) => i.status === CLASH_STATUS.planDifference);
-    return [eng.length ? { level: null, label: `Needs an engineer (${eng.length})`, items: eng } : null,
-            site.length ? { level: null, label: `Check on site (${site.length})`, items: site } : null,
-            diff.length ? { level: null, label: `Where the plans differ (${diff.length})`, items: diff } : null].filter(Boolean);
+    return [eng.length ? { level: null, label: `Needs an engineer (${everyPlace(eng).length})`, items: eng } : null,
+            site.length ? { level: null, label: `Check on site (${everyPlace(site).length})`, items: site } : null,
+            diff.length ? { level: null, label: `Where the plans differ (${everyPlace(diff).length})`, items: diff } : null].filter(Boolean);
   }
   const by = new Map();
   for (const it of items || []) {

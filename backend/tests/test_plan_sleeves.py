@@ -146,3 +146,17 @@ class Place(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_an_occupant_load_note_names_no_room():
+    from lib import plan_sleeves as SL
+
+    class P:
+        words = [("OCCUPANT", 100, 100), ("LOAD", 140, 100), ("STORAGE", 118, 110), ("300", 100, 121), ("PER", 118, 121), ("SF", 140, 121),
+                 ("LAUNDRY", 300, 100), ("ROOM", 340, 100), ("STORAGE", 500, 100), ("120", 490, 111), ("SF", 510, 111)]
+
+        def close(self):
+            pass
+    got = SL.sheet_labels([("t", [{"page_id": "a"}])], lambda _p: P(), ["a"])["a"]
+    assert [l["text"] for l in got] == ["LAUNDRY ROOM", "STORAGE"]
+    assert got[1]["x"] == 500

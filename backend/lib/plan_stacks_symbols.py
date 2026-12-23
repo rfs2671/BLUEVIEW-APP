@@ -67,6 +67,11 @@ _EXPLAINS = {"DRAIN", "VENT", "CLEANOUT", "CLEAN", "ROOF", "FLOOR", "OVERFLOW", 
 REACH_HEIGHTS = 2.0
 #: two symbols whose distance to one label differs by less than this (points) are equally near: the label names neither
 TIE_PT = 1.0
+#: a line that leaves the words and ends without an arrowhead is a pointer when it is no longer than this many lettering heights, and means the symbol its end
+#: is in or this near to (points)
+OPEN_POINTER_HEIGHTS, OPEN_END_PT = 40.0, 2.0
+#: drawn work this large (points) that touches nothing else may be a symbol the app cannot read
+WORK_MAX_PT = 60.0
 #: words of one line stand no further apart than this many lettering heights
 WORD_GAP_HEIGHTS = 1.3
 #: symbols are one size when their radii differ by no more than this
@@ -143,6 +148,31 @@ def printed_labels(boxes: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
         return sorted(got, key=lambda g: g[0])
 
     out, used = [], set()
+
+    def letters(line):
+        return "".join(re.sub(r"[^A-Z]", "", x) for x in (_glued(str(g[5][0]).upper().strip())[0] for g in line) if not _SIZE.fullmatch(x) and x not in _FILLER)
+    for w in rows:                                          # a name printed on two lines, one under the other: ROOF / DRAIN
+        n, h = norm(_glued(str(w[5][0]).upper().strip())[0]), w[3] - w[2]
+        if n not in _FIRST_WORDS or id(w) in used:
+            continue
+        top = beside(w)
+        if letters(top) != n:
+            continue
+        for v in rows:
+            if v[4] != w[4] or id(v) in used or not 0.7 * h <= (v[2] + v[3] - w[2] - w[3]) / 2 <= 2.0 * h or v[0] > w[1] or v[1] < w[0] or abs((v[3] - v[2]) - h) > 0.3 * h:
+                continue
+            low = beside(v)
+            both = n + letters(low)
+            if both not in LABELS or norm(_glued(str(v[5][0]).upper().strip())[0]) in _FIRST_WORDS:
+                continue
+            line = [*top, *low]
+            words, on_word = zip(*(_glued(str(g[5][0]).upper().strip()) for g in line))
+            size = next((x for x in words if _SIZE.fullmatch(x) and _INCH.search(x)), None) or next((x for x in on_word if x), None)
+            used.update(id(g) for g in line)
+            kind, system, through = LABELS[both]
+            out.append({"text": " ".join(str(g[5][0]).strip() for g in line), "name": both, "kind": kind, "system": system, "through": through, "size": size,
+                        "box": (min(g[5][1] for g in line), min(g[5][2] for g in line), max(g[5][3] for g in line), max(g[5][4] for g in line)), "h": h})
+            break
     for w in rows:
         if id(w) in used:
             continue
@@ -192,9 +222,10 @@ def _explained(lab, rows) -> bool:
     return bool(right) and str(right[0][5][0]).upper().strip(".") in _EXPLAINS
 
 
-def _pointers(sheet, lab: dict) -> List[Dict[str, Any]]:
+def _pointers(sheet, lab: dict, inks: Sequence[str] = (), words: Sequence[tuple] = ()) -> List[Dict[str, Any]]:
     """[{tip, dir, arrow_len}]: the pointer lines that leave the label and end on an arrowhead (lib.plan_stacks.arrowhead_at, the rule a round
-    tag's leader ends by). Ink of one colour only; a line that branches more than the leader rule allows points nowhere."""
+    tag's leader ends by), on an open V, or bare. Ink of one colour only; a line that branches more than the leader rule allows points nowhere. A line
+    without a solid arrowhead is one only in the ink of the round tags (`inks`; any where there are none): the plan behind is full of lines."""
     from lib import plan_stacks as PS
     x0, y0, x1, y1 = lab["box"]
     h = lab["h"]
@@ -206,14 +237,22 @@ def _pointers(sheet, lab: dict) -> List[Dict[str, Any]]:
 
     def by_the_text(x, y):                                  # beside the line of text, level with it: a line under it is an underline
         return ((x >= x0 - h) & (x <= x0) | (x >= x1) & (x <= x1 + h)) & (y >= y0 - 1.0) & (y <= y1 + 1.0)
-    hit = by_the_text(seg[:, 0], seg[:, 1]) | by_the_text(seg[:, 2], seg[:, 3])
+    def far_side(x, y):                                     # the same, a little further out: only for a line in the ink of the tags
+        return ((x >= x0 - 2 * h) & (x <= x0) | (x >= x1) & (x <= x1 + 2 * h)) & (y >= y0 - 1.0) & (y <= y1 + 1.0)
+    flat = abs(seg[:, 1] - seg[:, 3]) <= 1.0                # the shoulder of a leader drawn as a line under the words
+    under = flat & (np.minimum(seg[:, 1], seg[:, 3]) > y1 - 1.0) & (np.maximum(seg[:, 1], seg[:, 3]) <= y1 + 0.8 * h) \
+        & (np.minimum(np.maximum(seg[:, 0], seg[:, 2]), x1) - np.maximum(np.minimum(seg[:, 0], seg[:, 2]), x0) >= 0.6 * (x1 - x0)) \
+        & (abs(seg[:, 0] - seg[:, 2]) <= 1.5 * (x1 - x0) + 2 * h)
+    hit = far_side(seg[:, 0], seg[:, 1]) | far_side(seg[:, 2], seg[:, 3]) | under
+    mine = lambda layer: not inks or layer in inks
+    alone = lambda j, f: not any(k != j and k not in sheet.arrow_segs and (PS._near(sheet.segs[k][0], f) or PS._near(sheet.segs[k][1], f)) for k in PS._segs_near(grid, f))
     out, spent = [], 0
     for i in np.nonzero(hit)[0].tolist():
         p, q, layer = sheet.segs[i]
         if i in sheet.arrow_segs:
             continue
         for a, b in ((p, q), (q, p)):
-            if not bool(by_the_text(a[0], a[1])) or bool(by_the_text(b[0], b[1])):
+            if not under[i] and (not bool(by_the_text(a[0], a[1])) and not (mine(layer) and bool(far_side(a[0], a[1]))) or bool(far_side(b[0], b[1]))) or under[i] and not mine(layer):
                 continue
             walk = [([a, b], {i})]
             while walk:
@@ -230,18 +269,40 @@ def _pointers(sheet, lab: dict) -> List[Dict[str, Any]]:
                     f = v if PS._near(u, e) else u if PS._near(v, e) else None
                     if f is not None and math.dist(f, e) > PS.JOIN_PT:
                         on.append((j, f))
-                if on:
+                vee = len(on) == 2 and mine(layer) and all(math.dist(f, e) <= 1.2 * h and alone(j, f) for j, f in on)
+                if on and not vee:
                     walk += [(path + [f], used | {j}) for j, f in on]
                     continue
-                arrow = PS.arrowhead_at(sheet, e, layer)
+                arrow = None if vee else PS.arrowhead_at(sheet, e, layer)
+                if under[i] and len(path) < 3:
+                    continue                                # an underline
+                if not arrow and len(path) == 2 and _underlines(words, a, b):
+                    continue                                # the line under the next words
+                if not arrow and mine(layer) and h <= sum(math.dist(u, v) for u, v in zip(path, path[1:])) <= OPEN_POINTER_HEIGHTS * h and len(path) <= 4:
+                    # a line from the words that ends bare: it means what it ends in or at, or the app does not know what it means
+                    u = path[-2]
+                    n = math.dist(u, e) or 1.0
+                    arrow = {"tip": e, "dir": ((e[0] - u[0]) / n, (e[1] - u[1]) / n), "length": OPEN_END_PT, "bare": True}
                 if arrow and not any(PS._near(arrow["tip"], o["tip"]) for o in out):
-                    out.append({"tip": arrow["tip"], "dir": arrow["dir"], "arrow_len": arrow["length"]})
+                    out.append({"tip": arrow["tip"], "dir": arrow["dir"], "arrow_len": arrow["length"], "from": path[0], "bare": arrow.get("bare", False)})
     return out
+
+
+def _underlines(words, a, b) -> bool:
+    """Whether the line from a to b is level and lies close under printed words, from end to end."""
+    if abs(a[1] - b[1]) > 1.0:
+        return False
+    x0, x1, y = min(a[0], b[0]), max(a[0], b[0]), (a[1] + b[1]) / 2
+    under = [w for w in words if -1.0 <= y - w[4] + 0.2 * (w[4] - w[2]) <= 0.8 * (w[4] - w[2]) and w[1] < x1 and w[3] > x0]
+    return bool(under) and min(w[1] for w in under) - 3.0 <= x0 and x1 <= max(w[3] for w in under) + 3.0
 
 
 def _pointed_at(pointer: dict, rings: Sequence[dict]) -> Optional[int]:
     """The one ring the arrow ends on or enters within its own length; None for none, or for two it could mean."""
     from lib import plan_stacks as PS
+    inside = [j for j, c in enumerate(rings) if math.dist(pointer["tip"], (c["x"], c["y"])) < c["r"]]
+    if len(inside) == 1:                                    # the line ends in the symbol
+        return inside[0]
     hits = sorted((t, j) for j, c in enumerate(rings) for t in [PS._ray_entry(pointer["tip"], pointer["dir"], c)]
                   if t is not None and t <= pointer["arrow_len"])
     if not hits or (len(hits) > 1 and hits[1][0] - hits[0][0] <= TIE_PT):
@@ -358,6 +419,101 @@ def _square(d: dict) -> bool:
         and math.dist(items[-1][2], items[0][1]) <= PS.JOIN_PT
 
 
+def _straight(items) -> bool:
+    """Whether a path is one straight stroke, or as good as one: a line, a dash of a door's swing."""
+    pts = [(float(p[0]), float(p[1])) for it in items for p in it[1:] if isinstance(p, (tuple, list)) and len(p) == 2]
+    if any(it[0] not in ("l", "c") for it in items) or len(pts) < 2:
+        return False
+    a = pts[0]
+    b = max(pts, key=lambda p: math.dist(p, a))
+    a = max(pts, key=lambda p: math.dist(p, b))
+    n = math.dist(a, b)
+    return n < 0.6 or max(abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / n for p in pts) < min(0.6, 0.12 * n)
+
+
+def _loose_work(page, sheet, labels, boxes=()) -> List[dict]:
+    """Small drawn things beside the labels that are no closed outline the app reads as one piece: strokes that touch, seen as one thing, each with its
+    box. A drain drawn as four lines, a cross, two arcs or a long grate is one: the name beside it is its name, not its neighbour's. A single straight line,
+    lettering, a balloon with a word in it and what the words themselves stand in are none; one round outline alone is read as such elsewhere."""
+    from lib import plan_stacks as PS
+    if not labels:
+        return []
+    words = [((b[1] + b[3]) / 2, (b[2] + b[4]) / 2) for b in boxes]
+    reach = lambda lb: REACH_HEIGHTS * lb["h"] + TIE_PT
+    parts: List[Tuple[tuple, bool, str]] = []
+    long: List[Tuple[tuple, str, dict]] = []
+    inks = [(int(k[1:3], 16) + int(k[3:5], 16) + int(k[5:7], 16)) / 3 for k in {PS.ink_key(d) for d in page.drawings} if re.fullmatch(r"~[0-9a-f]{6}", k)]
+    dark = min(inks, default=0.0)
+    for d in page.drawings:
+        x0, y0, x1, y1 = d["rect"]
+        if max(x1 - x0, y1 - y0) > WORK_MAX_PT and any(_box_gap(lb["box"], (x0, y0, x1, y1)) <= 2 * WORK_MAX_PT for lb in labels):
+            long.append(((x0, y0, x1, y1), PS.ink_key(d), d))
+        if x0 >= sheet.edge or max(x1 - x0, y1 - y0) > WORK_MAX_PT or _LETTERING_LAYER.search(d.get("layer") or "") \
+                or not any(_box_gap(lb["box"], (x0, y0, x1, y1)) <= reach(lb) + WORK_MAX_PT / 2 for lb in labels):
+            continue
+        if d.get("filled") and not d.get("width") and max(x1 - x0, y1 - y0) < PS.MIN_SYMBOL_DIAMETER_PT:
+            continue                                        # a dot, a piece of an arrowhead or of a letter
+        items = d.get("items") or ()
+        if y1 - y0 < 1.0 and _underlines(boxes, (x0, y0), (x1, y1)):
+            continue
+        ring = PS.ring_of(d)
+        parts.append(((x0, y0, x1, y1), _straight(items) or ring is not None and _round_all_round(d, ring), PS.ink_key(d)))
+    n = len(parts)
+    par = list(range(n))
+
+    def find(a):
+        while par[a] != a:
+            par[a] = par[par[a]]
+            a = par[a]
+        return a
+    for i in range(n if n <= 4000 else 0):
+        a = parts[i][0]
+        for j in range(i):
+            b = parts[j][0]
+            if parts[i][2] == parts[j][2] and a[0] <= b[2] + 0.6 and b[0] <= a[2] + 0.6 and a[1] <= b[3] + 0.6 and b[1] <= a[3] + 0.6:
+                par[find(i)] = find(j)
+    groups: Dict[int, List[int]] = defaultdict(list)
+    for i in range(n):
+        groups[find(i)].append(i)
+    out = []
+    whole = [(g, (min(parts[i][0][0] for i in g), min(parts[i][0][1] for i in g), max(parts[i][0][2] for i in g), max(parts[i][0][3] for i in g))) for g in groups.values()]
+
+    def letter(box) -> bool:
+        """One of three or more in a row, of one height and close together: words drawn as lines."""
+        t = box[3] - box[1]
+        row = [b for _g, b in whole if b is not box and abs(b[1] - box[1]) <= 0.15 * t and abs(b[3] - box[3]) <= 0.15 * t]
+        near = [b for b in row if max(b[0] - box[2], box[0] - b[2]) <= 1.5 * t]
+        return len(near) >= 2 or len(near) == 1 and any(b is not near[0] and max(b[0] - near[0][2], near[0][0] - b[2]) <= 1.5 * t for b in row)
+    def of_the_building(g, box) -> bool:
+        """In a grey lighter than the darkest ink and joined to a long line of it: a jamb, a wall end, a stair of the plan behind."""
+        ink = parts[g[0]][2]
+        if not re.fullmatch(r"~[0-9a-f]{6}", ink) or sum(int(ink[i:i + 2], 16) for i in (1, 3, 5)) / 3 <= dark + 40:
+            return False
+        edge = lambda p: box[0] - 0.6 <= p[0] <= box[2] + 0.6 and box[1] - 0.6 <= p[1] <= box[3] + 0.6
+        for rect, k, d in long:
+            if k != ink or _box_gap(rect, box) > 0.6:
+                continue
+            if min(rect[2] - rect[0], rect[3] - rect[1]) < 1.0 or any(edge(p) for it in d.get("items") or () for p in it[1:] if isinstance(p, (tuple, list)) and len(p) == 2):
+                return True
+        return False
+    for g, box in whole:
+        if len(g) == 1 and parts[g[0]][1]:
+            continue
+        w, h = box[2] - box[0], box[3] - box[1]
+        if max(w, h) > WORK_MAX_PT or min(w, h) < 0.7 * PS.MIN_SYMBOL_DIAMETER_PT or not any(_box_gap(lb["box"], box) <= reach(lb) for lb in labels):
+            continue
+        if any(box[0] <= (lb["box"][0] + lb["box"][2]) / 2 <= box[2] and box[1] <= (lb["box"][1] + lb["box"][3]) / 2 <= box[3] for lb in labels):
+            continue                                        # the frame round the words, or the words drawn as lines
+        if any(box[0] < x < box[2] and box[1] < y < box[3] for x, y in words) or letter(box) or of_the_building(g, box):
+            continue
+        out.append({"x": (box[0] + box[2]) / 2, "y": (box[1] + box[3]) / 2, "r": max(w, h) / 2, "box": box})
+    return out
+
+
+def _box_gap(a, b) -> float:
+    return math.hypot(max(a[0] - b[2], b[0] - a[2], 0.0), max(a[1] - b[3], b[1] - a[3], 0.0))
+
+
 def _by_a_label(labels, x, y, r) -> bool:
     """Whether an outline stands where one of the labels could mean it: beside the words, or where a pointer line ends."""
     return any(_gap(lb["box"], x, y, r) <= REACH_HEIGHTS * lb["h"] + TIE_PT
@@ -402,8 +558,9 @@ def candidates(page, sheet, tags: Sequence[dict]) -> Dict[str, Any]:
         return bool(words) and norm("".join(words)) not in LABELS
     out["labels"] = printed_labels(boxes)
     for lb in out["labels"]:
-        lb["pointers"] = _pointers(sheet, lb)
+        lb["pointers"] = _pointers(sheet, lb, out["tag_inks"], boxes)
     small = PS.PIPE_MAX_DIAMETER_PT / 2
+    out["work"] = _loose_work(page, sheet, out["labels"], boxes)
     if sheet.layerless:
         out["rings"] = [{"x": c["x"], "y": c["y"], "r": c["r"], "ink": c["layer"], "w": c.get("width")} for c in sheet.symbols
                         if not inside(c) and _round_all_round(page.drawings[c["pid"]], (c["x"], c["y"], c["r"]))]
@@ -519,6 +676,15 @@ def _of_pen(c, pens) -> bool:
     return any(c["ink"] == i and abs(float(c.get("w") or 0.0) - w) <= SAME_PEN_PT for i, w in pens)
 
 
+def _pale(ink, inks) -> bool:
+    """A grey lighter than every plumbing ink: the background plan. A colour is no background."""
+    rgb = lambda k: [int(k[-6:][i:i + 2], 16) for i in (0, 2, 4)] if re.search(r"[0-9a-fA-F]{6}$", str(k)) else None
+    c = rgb(ink)
+    if c is None or max(c) - min(c) > 40:
+        return False
+    return sum(c) / 3 > max((sum(v) / 3 for v in map(rgb, inks) if v), default=0) + 40
+
+
 def _sized(r, sizes) -> bool:
     return any(abs(r - s) <= SAME_SIZE * s for s in sizes)
 
@@ -548,15 +714,19 @@ def _assign(labels: Sequence[dict], rings: Sequence[dict], others: Sequence[dict
     symbol, nearest pair first, one label for one symbol. A label that two symbols could own names neither, unless the other
     symbol is named by a label of its own. `others` are outlines that can not be read as a pipe or a drain here ("why" on each): a
     label that stands as near to one of them, or points at it, names nothing. `fits(label, ring)`: whether the ring can be that at all."""
-    others = [o for o in others if not any(_one_symbol(o, c) for c in rings)]
+    # drawn work that a readable symbol is part of is that symbol, with whatever touches it (a pipe run, a leader)
+    others = [o for o in others if not any(_one_symbol(o, c) or "box" in o and o["box"][0] - TIE_PT <= c["x"] <= o["box"][2] + TIE_PT and o["box"][1] - TIE_PT <= c["y"] <= o["box"][3] + TIE_PT
+                                           for c in rings)]
     near: Dict[int, List[Tuple[float, int]]] = {}
     block: Dict[int, Tuple[float, str]] = {}
     why: Dict[int, str] = {}
     taken: Dict[int, int] = {}
+    both = list(rings) + list(others)
     for i, lb in enumerate(labels):
-        if lb.get("pointers"):
-            both = list(rings) + list(others)
-            ends = [_pointed_at(p, both) for p in lb["pointers"]]
+        # a bare line that starts at a symbol is its pipe run, no pointer of the words beside it
+        ways = [p for p in lb.get("pointers") or () if not (p.get("bare") and any(math.dist(p["from"], (r["x"], r["y"])) <= r["r"] + TIE_PT for r in both))]
+        if ways:
+            ends = [_pointed_at(p, both) for p in ways]
             taken.update({j: i for j in ends if j is not None and j < len(rings) and j not in taken and (fits is None or fits(lb, rings[j]))})
             if any(j is None for j in ends):
                 why[i] = "its pointer line ends on no pipe or drain symbol"
@@ -566,7 +736,8 @@ def _assign(labels: Sequence[dict], rings: Sequence[dict], others: Sequence[dict
         reach = REACH_HEIGHTS * lb["h"]
         near[i] = sorted((g, j) for j, c in enumerate(rings) for g in [_gap(lb["box"], c["x"], c["y"], c["r"])]
                          if g <= reach and (fits is None or fits(lb, c)))
-        block[i] = min(((g, o["why"]) for o in others for g in [_gap(lb["box"], o["x"], o["y"], o["r"])] if g <= reach), default=(math.inf, ""))
+        block[i] = min(((g, o["why"]) for o in others for g in [_box_gap(lb["box"], o["box"]) if "box" in o else _gap(lb["box"], o["x"], o["y"], o["r"])] if g <= reach),
+                       default=(math.inf, ""))
     todo = set(near)
     while todo:
         free = {i: [(g, j) for g, j in near[i] if j not in taken] for i in todo}
@@ -624,7 +795,8 @@ def _others(c, unlike: Sequence[dict] = ()) -> List[dict]:
     from lib import plan_stacks as PS
     return [{"x": x, "y": y, "r": r, "why": AT_A_TAGGED_PIPE} for x, y, r, _w, _l in c["claimed"]] + \
            [{"x": o["x"], "y": o["y"], "r": o["r"], "why": AT_ANOTHER if PS.is_own_layer(o.get("layer")) else AT_BACKGROUND}
-            for o in [*c["beside"], *c["open_drains"], *unlike]]
+            for o in [*c["beside"], *c["open_drains"], *unlike]] + \
+           [dict(o, why=AT_ANOTHER) for o in c.get("work") or ()]
 
 
 def _merged_rings(c, pens=None) -> List[dict]:
@@ -688,6 +860,9 @@ def _name_flat(c, pens, sizes, pen_from, tag_inks) -> Dict[str, Any]:
         elif sizes and r["r"] >= MAYBE_SIZE[0] * min(sizes):
             other += 1
     inks, read = {i for i, _w in pens}, [(r["x"], r["y"], r["r"], None, None) for r in rings] + list(c["claimed"])
+    # exactly a pipe's size in another colour: perhaps the pipes of another system
+    other += sum(1 for r in _merged([r for r in c["rings"] if r["ink"] not in inks and _sized(r["r"], sizes) and not _pale(r["ink"], inks)])
+                 if not any(math.hypot(x - r["x"], y - r["y"]) <= max(q, r["r"]) for x, y, q, _w, _l in read))
     other += sum(1 for r in _merged([r for r in c["rings"] if r["ink"] in inks and not _of_pen(r, pens)])
                  if _maybe(r["r"], sizes) and not any(math.hypot(x - r["x"], y - r["y"]) <= max(q, r["r"]) for x, y, q, _w, _l in read))
     return {"symbols": symbols, "unread": unread, "labels_alone": _alone(c, why), "other_round": other, "unproven": [], **base}

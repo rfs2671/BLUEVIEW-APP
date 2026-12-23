@@ -36,7 +36,7 @@ import {
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   coverageFor, limitsFor, unreadFor, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
-  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups, firstPlaces, comparedFor,
+  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups, firstPlaces, everyPlace, placesTap, comparedFor,
   plain, marginLine, shortDate,
 } from '../../../src/utils/planTools';
 
@@ -380,6 +380,8 @@ function PlacePicture({ projectId, item, colors }) {
 
 function ProblemRow({ item, colors, projectId }) {
   const [open, setOpen] = useState(false);
+  const [seePlaces, setSeePlaces] = useState(false);
+  const many = !!(item.places && item.places.length);
   const wash = useWash();
   const flag = item.status === CLASH_STATUS.flag;
   const rows = itemDetails(item);
@@ -389,7 +391,7 @@ function ProblemRow({ item, colors, projectId }) {
       <View style={[styles.grow, styles.problemBody]}>
         <Text style={[styles.problemLine, { color: colors.text.primary }]}>{meetsLine(item)}</Text>
         <Text style={[styles.small, { color: colors.text.secondary }]}>{whereWords(item)}</Text>
-        {item.title ? <PlacePicture projectId={projectId} item={item} colors={colors} /> : (item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null)}
+        {many ? null : item.title ? <PlacePicture projectId={projectId} item={item} colors={colors} /> : (item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null)}
         {item.story && item.story.length ? (
           <View style={styles.gap2}>
             {item.story.map((t, k) => (
@@ -399,12 +401,24 @@ function ProblemRow({ item, colors, projectId }) {
         ) : null}
         <View style={styles.rowWrap}>
           <StatusPill tone={flag ? 'warn' : 'info'}>{item.title ? placeStatusLabel(item.status) : clashStatusLabel(item.status)}</StatusPill>
-          {rows.length ? (
+          {many ? (
+            <PlanButton title={placesTap(item, seePlaces)} variant="plain" onPress={() => setSeePlaces((o) => !o)} style={styles.detailsTap} />
+          ) : rows.length ? (
             <PlanButton title={open ? 'Hide detail' : 'More detail'} variant="plain" onPress={() => setOpen((o) => !o)}
                         style={styles.detailsTap} />
           ) : null}
         </View>
-        {open ? (
+        {many && seePlaces ? (
+          <View>
+            {item.places.map((p, n) => (
+              <View key={p.id}>
+                {n > 0 ? <Rule colors={colors} /> : null}
+                <ProblemRow item={p} colors={colors} projectId={projectId} />
+              </View>
+            ))}
+          </View>
+        ) : null}
+        {open && !many ? (
           <View style={[styles.detailRows, { backgroundColor: wash }]}>
             {rows.map((r) => (
               <Text key={r.label} style={[styles.small, { color: colors.text.primary }]}>
@@ -482,7 +496,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
         <PlanButton title={`Show more (${mine.length - shown} left)`} onPress={() => setShown((n) => n + PAGE)} />
       ) : null}
       {mine.length <= shown && everything.length > mine.length ? (
-        <PlanButton title={`More places (${everything.length - mine.length})`} onPress={() => { setAll(true); setShown(everything.length); }} />
+        <PlanButton title={`More places (${everyPlace(everything).length - everyPlace(mine).length})`} onPress={() => { setAll(true); setShown(everything.length); }} />
       ) : null}
       {unread.places.length ? (
         <Collapsible title={`Areas the app could not read (${unread.places.length})`} colors={colors}>

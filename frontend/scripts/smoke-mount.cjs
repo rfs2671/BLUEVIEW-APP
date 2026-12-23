@@ -260,6 +260,8 @@ const ROUTES = [
   // A reading that finished and found nothing usable (the 3846 Bailey shape): every takeoff line refused, no level marks,
   // no steel walls. Every sentence on the screen must be TRUE of that: nothing says Ready, nothing blames the drawings.
   '/projects/p1/plan-tools?pt=baily',
+  // A long list of concrete places: the places of one sort are one line that opens, the rest is under "More places".
+  '/projects/p1/plan-tools?pt=problems',
   // Nothing to ask at all, but floors with no slab question: the way in from this page, and the screen it opens.
   '/projects/p1/plan-tools?pt=noslab',
   // The same with wall questions still open: "See why" opens the floor list itself, and a refused save there never says All done.
@@ -990,7 +992,7 @@ function apiHandler(req, res) {
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
   else if (/\/plan-clash(\?|$)/.test(url)) {
     body = current.pt === 'baily' ? PLAN_TOOLS.clash_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.clash_unread
-      : current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : PLAN_TOOLS.clash;
+      : current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : current.pt === 'problems' ? PLAN_TOOLS.clash_long : PLAN_TOOLS.clash;
   }
   else if (/\/plan-glyphs\/status(\?|$)/.test(url)) {
     body = { unread: PLAN_TOOLS.reading_unread, reading: PLAN_TOOLS.reading_running, failed: PLAN_TOOLS.reading_failed }[current.pt] || PLAN_TOOLS.reading;
@@ -1521,6 +1523,29 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (loose) errors.push(`Takeoff & Model (baily): ${loose} detail link(s) say nothing about what they open`);
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-baily-${theme}.png`), fullPage: true });
+          }
+        }
+        if (route === '/projects/p1/plan-tools?pt=problems') {
+          const long = PLAN_TOOLS.clash_long;
+          const text = () => page.evaluate(() => document.body.innerText || '');
+          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), long.summary.headline, { timeout: 20000 }).catch(() => null);
+          const t = await text();
+          if (!t.includes(long.summary.headline)) errors.push('the long problem list: the headline was not shown');
+          const open_ = long.items.filter((i) => !i.more);
+          if (open_.length > 12) errors.push('the long problem list: the fixture itself opens with more than 12 lines');
+          const lacking = open_.filter((i) => !t.includes(i.title)).map((i) => i.title);
+          if (lacking.length) errors.push(`the long problem list did not show: ${lacking.join(' | ')}`);
+          const many = long.items.find((i) => i.places && !i.more);
+          if (t.includes(many.places[1].title)) errors.push('the long problem list: the places of a line were open before anybody tapped it');
+          await page.getByText(`See the ${many.places.length} places`, { exact: true }).first().click();
+          await page.waitForTimeout(700);
+          const t2 = await text();
+          const gone = many.places.filter((p) => !t2.includes(p.title) || !t2.includes(p.place)).map((p) => p.title);
+          if (gone.length) errors.push(`the long problem list: opening a line did not show its places: ${gone.join(' | ')}`);
+          if (!t2.includes('Hide the places')) errors.push('the long problem list: an open line has no way to close it');
+          if (PLAN_TOOLS_NEVER.test(t2)) errors.push(`the long problem list shows jargon: ${(t2.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-problems-${PHONE ? 'phone-' : ''}${theme}.png`), fullPage: true });
           }
         }
         if (route === '/projects/p1/plan-tools?pt=noslab') {

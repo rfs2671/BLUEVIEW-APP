@@ -709,5 +709,81 @@ class TheComparison(unittest.TestCase):
                 self.assertIn(f"about {round(inches)} in" if inches < 36 else f"about {round(inches / 12)} ft", i["story"][0])
 
 
+class WhatTheReviewersFound(unittest.TestCase):
+    """A name goes to its own symbol or to none; a pipe in an opening is no missing hole; nothing is lost in silence."""
+
+    def _seg(self, a, b, pen=.7):
+        return _ink(_line(a, b, ""), BLACK, pen)
+
+    def test_a_drain_drawn_in_pieces_keeps_its_name_from_the_pipe_beside_it(self):
+        d, _c = _tagged()
+        sq = [(996, 796), (1004, 796), (1004, 804), (996, 804), (996, 796)]
+        box = _ink(_poly(sq, ""), BLACK, .7)
+        cross = _ink(_line((996, 796), (1004, 804), ""), BLACK, .7)
+        ring = _pipe(1000, 800, r=4, pen=.7)
+        half = lambda it: dict(ring, items=it, rect=(min(p[0] for i in it for p in i[1:]), min(p[1] for i in it for p in i[1:]), max(p[0] for i in it for p in i[1:]), max(p[1] for i in it for p in i[1:])))
+        n = len(ring["items"])
+        shapes = {"four lines": [self._seg(a, b) for a, b in zip(sq, sq[1:])], "square with a cross": [dict(box, items=[*box["items"], *cross["items"]])],
+                  "circle with a cross": [dict(ring, items=[*ring["items"], *cross["items"]])], "two arcs": [half(ring["items"][:n // 2]), half(ring["items"][n // 2:])],
+                  "short pieces": [half([i]) for i in ring["items"]],
+                  "a hexagon": [_ink(_poly([(1000 + 4 * math.cos(k * math.pi / 3), 800 + 4 * math.sin(k * math.pi / 3)) for k in range(7)], ""), BLACK, .7)],
+                  "a trench drain": [_ink(_poly([(964, 797), (1003, 797), (1003, 803), (964, 803), (964, 797)], ""), BLACK, .7)]}
+        for what, shape in shapes.items():
+            f, = _read(Page(d + shape + [_pipe(1026, 800)], [_w("FD", 1006, 800)]))
+            self.assertNotIn(1026.0, [s["x"] for s in f["symbols"]], what)
+            self.assertIn(1026.0, [u["x"] for u in f["unread"]], what)
+
+    def test_a_name_with_a_pipe_run_or_a_wall_past_it_keeps_its_symbol(self):
+        d, _c = _tagged()
+        for more in ([self._seg((900, 806), (1200, 806))], [self._seg((1000, 802.25), (1000, 1000), PEN)], [self._seg((985, 700), (985, 900)), self._seg((980, 700), (980, 900))]):
+            f, = _read(Page(d + more + [_pipe(1000, 800)], [_w("VTR", 1006, 800)]))
+            self.assertEqual(_kinds(f), ["vent through the roof"])
+
+    def test_a_line_from_the_name_without_a_solid_arrowhead_is_followed_too(self):
+        d, _c = _tagged()
+        near, real, lab = _pipe(1022, 800), _pipe(1080, 850), [_w("FD", 1006, 800)]
+        leader = lambda *p: _ink(_poly(list(p), ""), BLACK, .7)
+        for what, lines in {"bare": [leader((1005, 800), (990, 800), (990, 850), (1077.7, 850))], "ends inside": [leader((1005, 800), (990, 800), (990, 850), (1080, 850))],
+                            "open V": [leader((1005, 800), (990, 800), (990, 850), (1077.7, 850)), leader((1072, 847), (1077.7, 850)), leader((1077.7, 850), (1072, 853))],
+                            "starts further off": [leader((993, 800), (990, 800), (990, 850), (1077.7, 850))],
+                            "a line under the words": [leader((1016, 806), (1004, 806), (990, 850), (1077.7, 850))]}.items():
+            f, = _read(Page(d + [near, real] + lines, lab))
+            self.assertEqual([s["x"] for s in f["symbols"]], [1080.0], what)
+        f, = _read(Page(d + [near, leader((1005, 800), (990, 800), (990, 850), (1060, 850))], lab))
+        self.assertEqual((f["symbols"], len(f["labels_alone"])), ([], 1))                # it ends on nothing: the pipe beside the words is not its symbol
+
+    def test_a_name_on_two_lines(self):
+        d, _c = _tagged()
+        for a, b, kind in (("ROOF", "DRAIN", "roof drain"), ("FLOOR", "DRAIN", "floor drain"), ("AREA", "DRAIN", "area drain"), ("OVERFLOW", "DRAIN", "overflow drain")):
+            f, = _read(Page(d + [_pipe(1200, 800)], [_w(a, 1190, 812), _w(b, 1190, 822)]))
+            self.assertEqual(_kinds(f), [kind])
+
+    def test_circles_of_a_pipes_size_in_another_colour_are_counted(self):
+        d, _c = _tagged()
+        f, = _read(Page(d + [_pipe(1200 + 30 * i, 800, colour=(0, 0, 255)) for i in range(5)] + [_pipe(1200 + 30 * i, 900, colour=GREY, pen=.5) for i in range(4)]))
+        self.assertEqual((f["symbols"], f["other_round"]), ([], 5))
+
+    def test_a_pipe_in_a_drawn_opening_is_not_said_to_have_no_hole(self):
+        far = _hole("storm", 1000 + FAR, 800)
+        opening = dict(_hole("storm", 1000, 800), kind="opening", footprint_arch={"type": "rect", "x": 1000, "y": 800, "w": 60, "h": 60, "polygon": [[970, 770], [1030, 770], [1030, 830], [970, 830]]})
+        slab = dict(_column(960, 760, 80, 80), element="slab_opening")
+        self.assertEqual(len(_run(_row([_symbol("roof drain", 1000, 800)]), [far])[0]), 1)
+        self.assertEqual(_run(_row([_symbol("roof drain", 1000, 800)]), [far, opening])[0], [])
+        self.assertEqual(_run(_row([_symbol("roof drain", 1000, 800)]), [far], structure=[slab])[0], [])
+
+    def test_a_toilets_hole_is_no_floor_drains(self):
+        toilet = dict(_hole("sanitary", 1000 + 11 * PPI, 800), printed_size_in=10)
+        items, _l = _run(_row([_symbol("floor drain", 1000, 800, "drain", "FD")]), [toilet, _hole("sanitary", 1000 + FAR, 800)])
+        self.assertEqual(len(items), 1)
+        items, _l = _run(_row([_symbol("floor drain", 1000, 800, "drain", "FD")]), [dict(toilet, printed_size_in=6)])
+        self.assertEqual(items, [])
+
+    def test_a_vent_at_a_column_and_the_beam_that_meets_it_is_one_place(self):
+        items, _l = _run(_row([_symbol("vent through the roof", 600, 800, "vent", "VTR")]), [_hole("vent", 600, 800)],
+                         structure=[_column(590, 790, 20, 20), dict(_column(500, 795, 300, 10), element="beam", tag="B1")])
+        self.assertEqual(len(items), 1)
+        self.assertIn("B1", str(items[0]["detail"]) + str(items[0]["story"]))
+
+
 if __name__ == "__main__":
     unittest.main()

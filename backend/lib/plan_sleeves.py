@@ -645,6 +645,9 @@ def sheet_labels(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[
                     continue
                 if str(t).upper() not in ROOM_WORDS:
                     continue
+                beside = [(str(t2).upper(), y2 - y) for t2, x2, y2 in words if abs(x2 - x) <= 70 and 5 < abs(y2 - y) <= 16]
+                if any(dy < 0 and re.match(r"OCC(UP|\.?$)|LOAD$", w) for w, dy in beside) and any(dy > 0 and re.fullmatch(r"PER|S\.?F\.?|GROSS|NET|S\.?F\.?/\w+", w) for w, dy in beside):
+                    continue                                        # "OCCUPANT LOAD / STORAGE / 300 PER SF" is a count of people, no name of a room
                 parts = [str(t).upper()]
                 cx = x
                 for t2, x2, y2 in words:

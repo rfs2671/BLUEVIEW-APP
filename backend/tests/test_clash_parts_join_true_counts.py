@@ -13,13 +13,14 @@ from tests import test_a_missing_hole_is_said_truly as A
 from tests import test_every_drawing_is_compared_or_named as E
 from tests import test_pipes_and_holes_are_matched_one_to_one as T
 from lib import plan_clash as C
+from lib.plan_clash_list import every_place
 from lib import plan_clash_more as M
 
 FOUR = T.FOUR
 
 
 def says(pay):
-    return [A.said(i) for i in pay["items"]]
+    return [A.said(i) for i in every_place(pay["items"])]
 
 
 def run(pipes, holes, structure=(), pages=T.PAGES, labels=None):
@@ -34,19 +35,19 @@ def test_a_pipe_drawn_inside_a_duct_opening_is_a_place_for_the_engineer():
     pipes = T.group(240, 240) + T.group(600, 600, tag="P-2")
     holes = A.own_holes(240, 240) + A.own_holes(600, 600) + [T.opening(232, 232, 14, 14)]
     _res, pay = run(pipes, holes)
-    (it,) = [i for i in pay["items"] if i.get("kind") == "pipes_in_openings"]
+    (it,) = [i for i in every_place(pay["items"]) if i.get("kind") == "pipes_in_openings"]
     assert it["status"] == "flag" and "P-1" in A.said(it) and "duct opening" in A.said(it) and "P-103" in " ".join(it["sheets"])
     assert it["crop"]["page_id"] == "a3"
 
 
 def test_a_pipe_beside_a_duct_opening_is_no_place():
     _res, pay = run(T.group(240, 240), A.own_holes(240, 240) + [T.opening(262, 232, 14, 14)])
-    assert not [i for i in pay["items"] if i.get("kind") == "pipes_in_openings"]
+    assert not [i for i in every_place(pay["items"]) if i.get("kind") == "pipes_in_openings"]
 
 
 def test_a_pipe_inside_by_less_than_the_line_up_error_is_checked_on_site():
     _res, pay = run([T.pipe(240, 240, ("vent",), "P-1")] + T.group(600, 600, tag="P-2"), [T.hole(240, 241, "vent"), T.opening(239.4, 232, 14, 14)] + A.own_holes(600, 600))
-    (it,) = [i for i in pay["items"] if i.get("kind") == "pipes_in_openings"]
+    (it,) = [i for i in every_place(pay["items"]) if i.get("kind") == "pipes_in_openings"]
     assert it["status"] == "within_tolerance"
 
 
@@ -54,7 +55,7 @@ def test_a_pipe_inside_by_less_than_the_line_up_error_is_checked_on_site():
 def test_a_pipe_in_a_floor_opening_is_a_place_unless_pipes_belong_there(name, listed):
     lab = {"labels": {p: T.LABELS["labels"][p] + [{"text": name, "x": T.pt(290), "y": T.pt(280)}] for p in ("a3", "a4")}}
     _res, pay = run(T.group(260, 280) + T.group(700, 700, tag="P-2"), A.own_holes(700, 700), [T.member("slab_opening", 230, 230, 100, 90)], labels=lab)
-    got = [i for i in pay["items"] if i.get("kind") == "pipes_in_openings"]
+    got = [i for i in every_place(pay["items"]) if i.get("kind") == "pipes_in_openings"]
     assert bool(got) == listed
     if listed:
         assert ("elevator" in A.said(got[0])) == (name == "ELEVATOR") and "P-1" in A.said(got[0])
@@ -77,7 +78,7 @@ def test_a_near_hole_of_unread_kind_is_named_and_never_called_absent(system, off
     h["system"] = system
     _res, pay = run([T.pipe(240, 240, ("vent",), "P-1")] + T.group(600, 600, tag="P-2"), [h] + A.own_holes(600, 600))
     text = " ".join(says(pay))
-    (it,) = [i for i in pay["items"] if "P-1" in A.said(i)]
+    (it,) = [i for i in every_place(pay["items"]) if "P-1" in A.said(i)]
     assert it["status"] == "within_tolerance" and "does not say what kind" in A.said(it) and str(off) in A.said(it)
     assert "no hole of any kind" not in text and "no hole and no opening" not in text
 
@@ -126,7 +127,7 @@ def test_a_hole_only_one_of_two_sleeve_drawings_shows_is_a_place_to_check():
     old = A.own_holes(240, 240) + A.own_holes(600, 600)
     new = _again([h for h in old if not (h["system"] == "vent" and h["footprint_arch"]["y"] < T.pt(400))])
     _res, pay = run(pipes, old + new, pages=TWO)
-    (it,) = [i for i in pay["items"] if "P-1" in A.said(i)]
+    (it,) = [i for i in every_place(pay["items"]) if "P-1" in A.said(i)]
     assert it["status"] == "within_tolerance" and "only one of" in A.said(it) and "vent" in A.said(it)
     assert any("1 hole is on only one" in w for w in E.words(pay))
 
@@ -152,7 +153,7 @@ def test_one_tag_at_two_places_is_two_groups():
     res, pay = run(T.group(240, 240) + T.group(900, 900), A.own_holes(240, 240))
     n = T.summary(res)["counts"]
     assert n["groups"] == 2 and n["matched"] == 4
-    (it,) = [i for i in pay["items"] if "P-1" in A.said(i)]
+    (it,) = [i for i in every_place(pay["items"]) if "P-1" in A.said(i)]
     assert it["crop"]["box"][2] > T.pt(800)
 
 
@@ -188,8 +189,8 @@ def test_random_pipes_in_duct_openings(seed):
         else:
             outside.add(tag)
     _r, pay = run(pipes, holes)
-    got = {t for i in pay["items"] if i.get("kind") == "pipes_in_openings" for t in str(i.get("tag") or "").split(", ")}
-    text = " ".join(A.said(i) for i in pay["items"] if i.get("kind") == "pipes_in_openings")
+    got = {t for i in every_place(pay["items"]) if i.get("kind") == "pipes_in_openings" for t in str(i.get("tag") or "").split(", ")}
+    text = " ".join(A.said(i) for i in every_place(pay["items"]) if i.get("kind") == "pipes_in_openings")
     named = {t for t in inside | outside if any(w.strip(",.") == t for w in text.split())}
     assert named == inside, (inside, named, got)
 

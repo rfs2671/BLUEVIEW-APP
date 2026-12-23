@@ -90306,7 +90306,9 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
     from lib.plan_page import open_page as _open_page
     pid = str(project_id)
     payload = await _clash_payload(pid)
-    it = next((i for i in [*(payload.get("items") or []), *(payload.get("not_checked") or [])]    # a place not read has one too
+    lines = payload.get("items") or []
+    it = next((i for i in [*lines, *(p for i in lines for p in i.get("places") or []),             # a line can hold several places
+                           *(payload.get("not_checked") or [])]                                    # a place not read has one too
                if str(i.get("id")) == item_id), None)
     crop = (it or {}).get("crop")
     if not crop:

@@ -1922,8 +1922,8 @@ def group_same_place(items: List[dict]) -> List[dict]:
     return out
 
 
-#: the list a person sees first holds at most this many places; the rest is under "more"
-SHOWN_FIRST = 20
+#: the list a person sees first holds at most this many lines; the rest is under "more"
+SHOWN_FIRST = 12
 
 
 def _item_order(i: dict) -> Tuple:
@@ -1934,18 +1934,31 @@ def _item_order(i: dict) -> Tuple:
 
 def _order_items(items: List[dict]) -> List[dict]:
     """Engineer items first, then check on site, then where the plans differ; inside each by consequence (a way out, the structure, a
-    fixture, the rest), then the lower floors first. Of a long list the places past SHOWN_FIRST, by consequence before all else, are
-    marked `more`: they are in the list and the workbook, under "more" on the screen. A place for the engineer is never one of them."""
+    fixture, the rest), then the lower floors first. Two items of one place are one; of a long list the places of one sort are one line that
+    holds them (lib.plan_clash_list). The lines past SHOWN_FIRST of a set, by consequence before all else, are marked `more`: they are in the
+    list and the workbook, under "more" on the screen. A line for the engineer is never one of them."""
     if any(i.get("floors") for i in items):
-        need = [i for i in items if _item_order(i)[0] == 0]
-        first = need + sorted((i for i in items if _item_order(i)[0] != 0), key=lambda i: (i.get("rank", 1),) + _item_order(i))[:max(SHOWN_FIRST - len(need), 0)]
+        from lib import plan_clash_list as L
+        items = L.fold(L.tell_apart(sorted(L.join_same_place(items), key=_item_order)), floors_words, SHOWN_FIRST)
+        first: List[dict] = []
+        for t in dict.fromkeys(i.get("track") for i in items):
+            mine = [i for i in items if i.get("track") == t]
+            need = [i for i in mine if _item_order(i)[0] == 0]
+            first += need + sorted((i for i in mine if _item_order(i)[0] != 0), key=lambda i: (i.get("rank", 1),) + _item_order(i))[:max(SHOWN_FIRST - len(need), 0)]
         items = [i if any(i is f for f in first) else dict(i, more=True) for i in items]
     return sorted(items, key=_item_order)
+
+
+def _places(items: List[dict]) -> List[dict]:
+    """Every place, the ones a folded line holds in its stead: what is counted."""
+    from lib import plan_clash_list as L
+    return [dict(p, more=True) if i.get("more") else p for i in items for p in L.every_place([i])]
 
 
 def _headline(items: List[dict]) -> Optional[str]:
     if not any(i.get("floors") for i in items):
         return None
+    items = _places(items)
     e = sum(1 for i in items if i["status"] == STATUS_FLAG)
     t = sum(1 for i in items if i["status"] == STATUS_WITHIN)
     dif = sum(1 for i in items if i["status"] == STATUS_DIFF)
@@ -2079,8 +2092,8 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     more_nc, sheets_, kinds_ = _coverage_lines(rows, gaps_)
     out_nc += more_nc
     payload = {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
-            "summary": {"flags": sum(1 for i in items if i["status"] == STATUS_FLAG) if any(i.get("floors") for i in items) else len(flags),
-                        "within_tolerance": sum(1 for i in items if i["status"] == STATUS_WITHIN) if any(i.get("floors") for i in items) else len(tol),
+            "summary": {"flags": sum(1 for i in _places(items) if i["status"] == STATUS_FLAG) if any(i.get("floors") for i in items) else len(flags),
+                        "within_tolerance": sum(1 for i in _places(items) if i["status"] == STATUS_WITHIN) if any(i.get("floors") for i in items) else len(tol),
                         "drawing_inconsistencies": len(_inconsistency_lines(inc)) + len(notes_), "not_checked": len(out_nc),
                         "sensitivity": (sm.get("sensitivity") or {}).get("text") if (
                             (sm.get("sensitivity") or {}).get("flag_entries_worst_case") or
@@ -2120,7 +2133,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     if kinds_:
         payload["comparisons"] = kinds_
     if pd:
-        payload["summary"]["plan_differences"] = sum(1 for i in items if i["status"] == STATUS_DIFF)
+        payload["summary"]["plan_differences"] = sum(1 for i in _places(items) if i["status"] == STATUS_DIFF)
     tr_ = sorted({str(i.get("track")) for i in items if i.get("track") is not None})
     if len(tr_) > 1 and any(i.get("floors") for i in items):       # concrete lists only: a steel list's payload is unchanged
         payload["summary"]["headline_by_track"] = {t: _headline([i for i in items if str(i.get("track")) == t]) for t in tr_}
@@ -2159,9 +2172,9 @@ def plain_items(payload: Dict[str, Any]) -> List[tuple]:
     only; the numbers stay on the detail sheets."""
     from lib.plan_takeoff_plain import which_set
     out = []
-    for it in payload.get("items") or []:
+    for it in _places(payload.get("items") or []):
         where = re.sub(r"\s*\((?:filed|post_co|[^)]*set[^)]*)\)\s*$", "", str(it.get("where") or ""))
-        out.append((which_set(it.get("track")), str(it.get("level") or it.get("floors_text") or ""),
+        out.append((which_set(it.get("track")), str(it.get("floors_text") or it.get("level") or "") if it.get("title") else str(it.get("level") or it.get("floors_text") or ""),
                     str(it["title"]) if it.get("title") else f"{plain_label(it.get('a'))} meets {plain_label(it.get('b'))}", where,
                     ACTION_SITE if it.get("status") == STATUS_WITHIN else
                     ("Ask the engineer and the architect" if it.get("status") == STATUS_DIFF else ACTION_ENGINEER)))
@@ -2239,7 +2252,7 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     ws.append(head)
     for c in ws[ws.max_row]:
         c.font = Font(bold=True)
-    for it in payload.get("items") or []:
+    for it in _places(payload.get("items") or []):
         ws.append([TOLERANCE_LABEL if it["status"] == STATUS_WITHIN else ("Plans differ" if it["status"] == STATUS_DIFF else FLAG_LABEL), it["track"], it["level"],
                    it["where"], it["a"], it["b"], it.get("overlap_in"), it.get("residual_in"), it["note"]])
     w2 = wb.create_sheet("Details - Inconsistencies")

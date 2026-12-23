@@ -48,6 +48,8 @@ PLACES_BEFORE_ONE_ITEM = 6
 #: floor drain never is, and a drain in the ground is not the roof's
 SAME_DRAIN = {Y.ROOF_DRAIN: (Y.ROOF_DRAIN, Y.OVERFLOW, Y.AREA_DRAIN, Y.DRAIN), Y.OVERFLOW: (Y.ROOF_DRAIN, Y.OVERFLOW, Y.AREA_DRAIN, Y.DRAIN),
               Y.AREA_DRAIN: (Y.AREA_DRAIN, Y.DRAIN), Y.FLOOR_DRAIN: (Y.FLOOR_DRAIN, Y.DRAIN), Y.DRAIN: DRAINS}
+#: a sanitary hole this wide or wider is cored for a toilet
+TOILET_HOLE_IN = 8.0
 #: a room name further than this does not say where a place is
 NEAR_ROOM_IN = 192.0
 #: the same place on the next floor: middles within this, on plans of one paper size drawn in one frame
@@ -137,6 +139,14 @@ def _holes(ctx, track, a_pid, floor) -> List[dict]:
             and str(r.get("floor")) == str(floor) and r.get("footprint_arch") and r.get("kind") != "opening"]
 
 
+def _openings(ctx, track, a_pid, floor) -> List[Any]:
+    """The rectangular openings of the floor's sleeve plan and the floor openings of its structural plan, as outlines."""
+    out = [r["footprint_arch"]["polygon"] for r in (ctx.gated.get("sleeves") or ()) if r.get("track") == track and _pid(r.get("a_sheet")) == a_pid
+           and str(r.get("floor")) == str(floor) and r.get("kind") == "opening" and (r.get("footprint_arch") or {}).get("polygon")]
+    return out + [e["polygon_a"] for e in ctx.gated.get("structure") or () if e.get("element") == "slab_opening" and e.get("polygon_a") and e.get("track") == track
+                  and _pid(e.get("a_sheet")) == a_pid and (e.get("level") is None or str(e["level"]) == X.level_name(floor))]
+
+
 def hole_kinds(s: dict) -> Tuple[str, ...]:
     """The sleeve plan's names for a hole this pipe may use; () when the drawing does not say what it carries: any hole counts then."""
     if s["kind"] != Y.PIPE:
@@ -158,11 +168,13 @@ def match_holes(symbols: Sequence[dict], holes: Sequence[dict], ppi: float, tagg
     neighbour to its second hole). `tagged` pipes take the hole that stands at them (MATCH_IN) as the others do: it is not free for a
     neighbour. "nearest" is to any hole of its kind, used or not. A hole whose kind is not told counts for every kind: the plan has a
     hole there."""
-    def far(at, kinds, h):
+    def far(at, kinds, h, small=False):
         if kinds and h.get("system") and h["system"] not in kinds:
             return math.inf
+        if small and isinstance(h.get("printed_size_in"), (int, float)) and h["printed_size_in"] >= TOILET_HOLE_IN and h.get("system") == "sanitary":
+            return math.inf                                 # a toilet's hole is no floor drain's
         return math.dist(at, (h["footprint_arch"]["x"], h["footprint_arch"]["y"])) / ppi
-    d = [[far(s["at_arch"], hole_kinds(s), h) for h in holes] for s in symbols] + [[far(t["at_arch"], t["holes"], h) for h in holes] for t in tagged]
+    d = [[far(s["at_arch"], hole_kinds(s), h, s["kind"] in (Y.FLOOR_DRAIN, Y.AREA_DRAIN)) for h in holes] for s in symbols] + [[far(t["at_arch"], t["holes"], h) for h in holes] for t in tagged]
     options = [sorted((v, j) for j, v in enumerate(r) if v <= (X.NEAR_MAX_IN if i < len(symbols) else X.MATCH_IN)) for i, r in enumerate(d)]
     used: Dict[int, int] = {}
 
@@ -273,7 +285,7 @@ def _on_a_run(ctx, sh: "_Sheet", e: dict, s: dict) -> bool:
 
 
 def _concrete_items(sh: _Sheet, floor: str) -> List[dict]:
-    out = []
+    out: List[dict] = []
     view = C._margin_view(sh.row.get("registration"))
     for e in _elements(sh.ctx, sh.track, sh.a_pid, floor):
         hit = []
@@ -294,6 +306,15 @@ def _concrete_items(sh: _Sheet, floor: str) -> List[dict]:
         crop["member"] = [[round(q[0], 1), round(q[1], 1)] for q in e["polygon_a"]]
         s_no = _no((e.get("s_sheet") or {}).get("sheet_number"))
         inside = any(ent["centre_inside"] for _s2, ent in hit)
+        # the same pipe at a column and at the beam that meets it is one place: both are named
+        same = next((p for p in out if {id(s) for s in p["symbols"]} == {id(s) for s in symbols}), None)
+        if same is not None:
+            args = same["args"]
+            args["detail"] = [*args["detail"], ("Also " + ("in" if inside else "at the edge of"), f"a concrete {member}")]
+            args["crop"]["members"] = [*(args["crop"].get("members") or []), [[round(q[0], 1), round(q[1], 1)] for q in e["polygon_a"]]]
+            if sure and sh.lined and args["status"] != M.FLAG:
+                args["status"], args["story"] = M.FLAG, [args["story"][0], "Flag for engineer review before pouring."]
+            continue
         out.append({"kind": what, "with": "concrete", "x": x, "y": y, "sheet": sh, "floors": [floor], "symbols": symbols, "member": member, "args": dict(
             title=f"{what[0].upper()}{what[1:]} {'in' if inside else 'against'} a concrete {X._STRUCT_WORD[e['element']]}",
             story=[f"{sh.p_no} draws {_a(what)} {'inside' if inside else 'at the edge of'} a concrete {member}.",
@@ -350,7 +371,9 @@ def _sleeve_items(sh: _Sheet, floor: str, arch: Optional[List[dict]], at_concret
         return [], [], []
     got = match_holes(both, holes, sh.ppi, tagged_pipes(sh.ctx, sh.track, sh.a_pid))
     plan = _sleeve_name(holes)
-    off = [(s, g) for s, g in zip(both, got) if g["in"] is None or g["in"] > X.MATCH_IN]
+    # a pipe that stands in a drawn opening needs no hole of its own (what the opening is for is asked by plan_clash_boxes)
+    boxes = _openings(sh.ctx, sh.track, sh.a_pid, floor)
+    off = [(s, g) for s, g in zip(both, got) if (g["in"] is None or g["in"] > X.MATCH_IN) and not any(C.point_in_poly(tuple(s["at_arch"]), p) for p in boxes)]
     lost, loose = [p for p in off if p[0].get("through")], [p for p in off if not p[0].get("through")]
     said = [s for s, _g in lost]
 
@@ -620,7 +643,7 @@ def _unread_lines(ctx, row) -> List[dict]:
     small = row.get("other_round") or 0
     if small:
         line(f"{_s(small, 'other round symbol')} that may be {'a pipe, a valve or equipment' if small == 1 else 'pipes, valves or equipment'}",
-             "drawn in another size, line or layer than the pipes with round tags, or with a gap in the circle")
+             "drawn in another size, colour, line or layer than the pipes with round tags, or with a gap in the circle")
     lost = row.get("tags_lost") or []
     if lost:
         line(f"{_s(len(lost), 'round pipe tag')} whose pipe was not found", "the line from the tag could not be followed to a pipe"

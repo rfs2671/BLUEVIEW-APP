@@ -11,6 +11,7 @@ nothing). Every pipe of the gated plumbing plans is put against every such openi
 One place over all its floors; the picture is of a floor that shows it."""
 from __future__ import annotations
 
+import math
 import re
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -64,6 +65,18 @@ def _found(ctx: M.Ctx) -> Tuple[List[dict], Dict[Any, dict]]:
     for r in ctx.gated.get("plumbing") or []:
         if r.get("record_type") == "stack" and r.get("footprint_arch") and r.get("level") != C.BELOW_SLAB_LEVEL:
             pipes[X._a_key(r)].append(r)
+    # the vents, drains and pipes read without a round tag, on the plans proven to be of that floor
+    lined = {(r.get("track"), str(r.get("plumbing_page_id")), str(r.get("arch_page_id"))) for r in ctx.gated.get("plumbing") or () if r.get("record_type") in ("stack", "pipe_segments")}
+    for r in ctx.plumbing:
+        if r.get("record_type") == "pipe_symbols" and (r.get("track"), str(r.get("plumbing_page_id")), str(r.get("arch_page_id"))) in lined and not r.get("placement_refused") \
+                and r.get("level") != C.BELOW_SLAB_LEVEL:
+            have = [(q["footprint_arch"]["x"], q["footprint_arch"]["y"]) for q in pipes[X._a_key(r)]]
+            for s in r.get("symbols") or []:
+                at = s.get("at_arch")
+                if at and s.get("through") is not False and not any(math.dist(at, h) <= 3.0 for h in have):
+                    pipes[X._a_key(r)].append({"record_type": "stack", "track": r.get("track"), "a_sheet": r.get("a_sheet"), "registration": r.get("registration"), "tag_id": None,
+                                               "plumbing_page_id": r.get("plumbing_page_id"), "plumbing_sheet": r.get("plumbing_sheet"), "system": s.get("system"), "pipe_systems": [], "group_systems": [],
+                                               "footprint_arch": {"type": "circle", "x": at[0], "y": at[1], "r": float(s.get("r") or 2.25)}})
     boxes: Dict[Tuple, List[dict]] = defaultdict(list)
     for r in ctx.gated.get("sleeves") or []:
         poly = (r.get("footprint_arch") or {}).get("polygon")

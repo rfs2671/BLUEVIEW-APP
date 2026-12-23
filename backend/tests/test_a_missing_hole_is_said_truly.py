@@ -15,6 +15,7 @@ import pytest
 from tests import test_every_drawing_is_compared_or_named as E
 from tests import test_pipes_and_holes_are_matched_one_to_one as T
 from lib import plan_clash as C
+from lib.plan_clash_list import every_place
 from lib import plan_clash_match as M
 from lib import plan_clash_pages as P
 
@@ -22,7 +23,7 @@ FOUR = T.FOUR
 
 
 def places(pay):
-    return [i for i in pay["items"] if i.get("kind") in ("pipes_without_hole", "no_holes_in_area", "hole_kind_never_drawn") or "hole" in str(i.get("title")).lower()]
+    return [i for i in every_place(pay["items"]) if i.get("kind") in ("pipes_without_hole", "no_holes_in_area", "hole_kind_never_drawn") or "hole" in str(i.get("title")).lower()]
 
 
 def said(item):
@@ -170,8 +171,9 @@ def test_a_missing_hole_comes_before_touches_below_the_line_up_error():
     pipes += T.group(500, 1100, tag="P-99")
     pay = T.payload(T.check(pipes, holes, walls))
     (i,) = [i for i in places(pay) if "P-99" in said(i)]
-    touches = [t for t in pay["items"] if t is not i]
+    touches = [t for t in every_place(pay["items"]) if t is not i]
     assert len(touches) > C.SHOWN_FIRST and all(t["status"] == "within_tolerance" for t in touches)      # the list is long
+    assert len(pay["items"]) == 2                            # and reads as two lines
     assert i["status"] == "flag" and not i.get("more")
     # a hole missing for one kind only is for the site, and still comes before them
     holes += own_holes(500, 1100, skip=("vent",))
