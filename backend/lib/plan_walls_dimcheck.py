@@ -34,10 +34,12 @@ CHECK_MIN_IN = 3.0         # a disagreement this large or more is a line for the
 def printed_dimensions(page, sheet) -> List[Dict[str, Any]]:
     """[{text, inches, axis, a, b, line, viewport, ppi}] - every dimension whose ends agree with its viewport's scale."""
     from lib import plan_scale as ps
+    boxes = getattr(page, "directed_word_boxes", None)
+    if not boxes:
+        return []                                  # no words on the page: no printed dimension
     S, lay = ps._segments(page)
     if not len(S):
         return []
-    boxes = page.directed_word_boxes
     pieces = {True: ps._axis_pieces(S, True), False: ps._axis_pieces(S, False)}
     out = []
     for i, text, inches in ps.dimension_words(boxes):
