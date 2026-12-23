@@ -1139,8 +1139,10 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           // the first slab question also lists the notes of the sheets that cover every floor
           if (await until(/how thick is the slab\?[\s\S]*general slab notes? for every floor/)) {
             await page.waitForTimeout(1500);
-            await firstVisible('real floors 1 and 4 to 6');
+            await firstVisible('real first slab question');
             await grab('real-first-closed');
+            await grab('real-floor-1');
+            if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `real-floor-1-full-${theme}.png`), fullPage: true });
             await pickThickness(page, errors, `real picker (${theme})`, { inches: 10, part: '1/4', shot: `real-picker-${theme}` });
             await page.getByText(/(other|general) slab notes? (on these sheets|for every floor)/).first().click().catch(() => null);
             await page.waitForTimeout(2000);
@@ -1150,6 +1152,19 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.waitForTimeout(800);
             await page.getByText(/^Also on these sheets:/).first().scrollIntoViewIfNeeded().catch(() => null);
             await grab('real-first-also');
+          }
+          // floor 1 and floors 4 to 6 are two questions, each opening on its own structural sheet
+          for (const [name, re, sheet] of [['real-floor-1', /^The 1st floor: how thick is the slab\?$/, 'S-201.00'], ['real-floors-4-to-6', /^Floors 4 to 6: how thick is the slab\?$/, 'S-204.00']]) {
+            const mine = REAL_DECK.before.questions.find((q) => re.test(q.question));
+            if (!mine) continue;                                        // another variant of the captured data
+            if ((mine.pictures[0] || {}).sheet !== sheet) errors.push(`${name}: opens on ${(mine.pictures[0] || {}).sheet}, not ${sheet}`);
+            if (name === 'real-floors-4-to-6') {
+              if (!(await until(/Floors 4 to 6: how thick is the slab\?/))) { errors.push('real: floors 4 to 6 never showed'); continue; }
+              await page.waitForTimeout(1500);
+              if (!(await page.evaluate(() => document.body.innerText || '')).includes('These floors are different')) errors.push('real floors 4 to 6: no way to take the floors apart');
+              await grab(name);
+              if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-full-${theme}.png`), fullPage: true });
+            }
           }
           // the roof question (one figure): the same screen as a proposal
           if (!(await until(/The roof and bulkhead: 8" slab, read from S-206\.00\. Correct\?/))) errors.push('real: the roof question never showed');
