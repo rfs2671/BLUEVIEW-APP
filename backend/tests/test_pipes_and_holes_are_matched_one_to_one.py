@@ -285,3 +285,45 @@ def test_sideways_pipes_are_said_to_be_checked_only_when_there_were_some():
     some = check([pipe(240, 240)], [], col, [segments([(pt(100), pt(100), pt(400), pt(100))])])
     (cov,) = [c for c in some["coverage"] if c["floor"] == "3"]
     assert any("horizontal pipe" in c for c in cov["checked"])
+
+
+# ── a hole off to the side is not a missing hole ──────────────────────────────────────────────────────────────────────
+
+def test_a_hole_drawn_off_to_the_side_is_never_called_missing():
+    res = check(group(240, 240), [hole(240, 244, "cold water"), hole(246, 244, "sanitary"), hole(252, 244, "vent"), hole(278, 240, "hot water")])
+    n = summary(res)["counts"]
+    assert (n["matched"], n["set_away_12_to_30"], n["none_within_30"]) == (3, 1, 0)
+    (item,) = payload(res)["items"]
+    assert item["title"] == "Hole for hot water drawn 20 in from the pipes"
+    assert "o hole near" not in repr(item["title"]) and "missing" not in " ".join(item["story"])
+
+
+def test_one_hole_off_to_the_side_serves_one_pipe():
+    res = check([pipe(240, 240, ("vent",), "P-1"), pipe(240, 300, ("vent",), "P-2")], [hole(260, 270, "vent", 4), hole(1500, 1500, "vent")])
+    n = summary(res)["counts"]
+    assert n["none_within_30"] == 2                                                   # 36 in from both
+    res = check([pipe(240, 240, ("vent",), "P-1"), pipe(240, 280, ("vent",), "P-2")], [hole(250, 260, "vent"), hole(1500, 1500, "vent")])
+    n = summary(res)["counts"]
+    assert (n["set_away_12_to_30"], n["taken"]) == (1, 1)
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_random_distances_the_title_says_what_is_drawn(seed):
+    rng = random.Random(1000 + seed)
+    pipes, holes, truth = [], [], {}
+    for n in range(rng.randint(2, 9)):
+        x, y, kind, tag = 200 + 170 * (n % 3), 200 + 170 * (n // 3), rng.choice(FOUR + ("storm",)), f"P-{n + 1}"
+        r, a = rng.choice((rng.uniform(0, 11), rng.uniform(13, 29), rng.uniform(31.5, 45))), rng.uniform(0, 2 * math.pi)
+        pipes.append(pipe(x, y, (kind,), tag))
+        holes.append(hole(x + r * math.cos(a), y + r * math.sin(a), kind))
+        truth[tag] = r
+    holes += [hole(1900, 100 + 50 * i, k) for i, k in enumerate(HOLE)]
+    got = {i["tag"]: i["title"] for i in payload(check(pipes, holes))["items"]}
+    assert set(got) == {t for t, r in truth.items() if r > 12}
+    for t, title in got.items():
+        assert any(f"drawn {d} in from" in title for d in (int(truth[t]), int(truth[t]) + 1)) == (truth[t] <= 30), (truth[t], title)
+        assert ("no hole near" in title) == (truth[t] > 30)
+
+
+def test_a_label_printed_twice_side_by_side_is_said_once():
+    assert X._said_once("Bathroom Bathroom") == "Bathroom" and X._said_once("Living Room") == "Living Room" and X._said_once("Hall") == "Hall"

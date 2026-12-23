@@ -987,7 +987,8 @@ def missing_words(slots: Sequence[dict]) -> List[str]:
         if sl.get("state") not in NO_HOLE:
             continue
         d = sl.get("nearest_in")
-        how = ("no hole of that kind on this drawing" if d is None else "the only one near serves other pipes" if sl["state"] == "taken"
+        how = ("no hole of that kind on this drawing" if d is None else "what is near serves other pipes" if sl["state"] == "taken"
+               else f"one is drawn {d:.0f} in away" if sl["state"] == "away"
                else f"the nearest is {d:.0f} in away" if d < 36 else f"the nearest is about {d / 12:.0f} ft away")
         out.append(f"{_kinds_of(sl)} ({how})")
     return out
@@ -2902,6 +2903,13 @@ def _riser_plain(tot: Dict[str, int], floors: str) -> str:
     return f"The {tot['risers']} pipe circles drawn on {floors} were compared with the sleeve drawing, each hole counted for one pipe only."
 
 
+def _said_once(text: str) -> str:
+    """Two labels printed side by side are read as one text: "Bathroom Bathroom" is said once."""
+    w = str(text).split()
+    h = len(w) // 2
+    return " ".join(w[:h]) if h and len(w) == 2 * h and [x.lower() for x in w[:h]] == [x.lower() for x in w[h:]] else str(text)
+
+
 def no_hole_places(inc: Sequence[dict], floors_words) -> List[dict]:
     """The pipe groups with a hole missing, ONE place over all its floors: which tag, which kinds, how far the nearest hole is, and the
     picture (the pipes ringed, the holes of the sleeve drawing in green). A group with no hole at all, on drawings proven to line up,
@@ -2923,7 +2931,9 @@ def no_hole_places(inc: Sequence[dict], floors_words) -> List[dict]:
     for cl in clusters:
         first = _typical_first(cl)[0]
         fls = [str(m["floor"]) for m in cl]
-        missing = {str(m["floor"]): [_kinds_of(sl) for sl in m["slots"] if sl["state"] in NO_HOLE] for m in cl}
+        lacks = {str(m["floor"]): [_kinds_of(sl) for sl in m["slots"] if sl["state"] in ("none", "taken")] for m in cl}
+        aside = not any(lacks.values())                                # every hole is there, but drawn off to the side
+        missing = {str(m["floor"]): [_kinds_of(sl) for sl in m["slots"] if sl["state"] == "away"] for m in cl} if aside else lacks
         common = [w for w in dict.fromkeys(missing[str(first["floor"])]) if all(w in v for v in missing.values())]
         every = list(dict.fromkeys(w for v in missing.values() for w in v))
         bare = all(sl["state"] == "none" for m in cl for sl in m["slots"])
@@ -2937,12 +2947,20 @@ def no_hole_places(inc: Sequence[dict], floors_words) -> List[dict]:
         if bare:
             title = f"{'A pipe' if n == 1 else 'Pipes'} with no hole near on the sleeve drawing"
             one = f"The plumbing drawing draws {pipes} here ({_list_words(kinds) or 'kind not told'}); the sleeve drawing has no hole of {'that kind' if len(kinds) == 1 else 'those kinds'} within {NEAR_MAX_IN:g} in."
+        elif aside:
+            ds = [sl["nearest_in"] for m in cl for sl in m["slots"] if sl["state"] == "away" and _kinds_of(sl) in (common or every)]
+            lo, hi = f"{min(ds):.0f}", f"{max(ds):.0f}"
+            off = f"{lo} in" if lo == hi else f"{lo} to {hi} in"
+            title = f"Hole for {what} drawn {off} from the pipes" + ("" if common else " on some floors")
+            one = f"The plumbing drawing draws {pipes} here ({_list_words(kinds)}); the sleeve drawing draws the hole for {what} {off} away from them."
         else:
-            title = f"No hole drawn for {what}" + ("" if common else " on some floors")
-            one = f"The plumbing drawing draws {pipes} here ({_list_words(kinds)}); the sleeve drawing has no hole within {MATCH_IN:g} in for {what}" + (
-                "." if common else ", not the same on every floor.")
+            short = any(sl["state"] == "taken" and _kinds_of(sl) in (common or every) for m in cl for sl in m["slots"])
+            title = f"{'Not enough holes' if short else 'No hole'} near for {what}" + ("" if common else " on some floors")
+            one = (f"The plumbing drawing draws {pipes} here ({_list_words(kinds)}); within {NEAR_MAX_IN:g} in of them the sleeve drawing has "
+                   + (f"fewer holes than pipes for {what}" if short else f"no hole for {what}") + ("." if common else ", not the same on every floor."))
         two = ("Flag for engineer review before the pour: a hole may be missing." if flag else
-               "Check on site with the plumber before the pour: a hole may be missing, or meant a little away.")
+               "Check on site with the plumber before the pour: which of the two places is right." if aside else
+               "Check on site with the plumber before the pour: a hole may be missing, or meant further away.")
         said: Dict[str, List[str]] = {}
         for m in cl:
             said.setdefault(holes_words(m["slots"]), []).append(str(m["floor"]))
@@ -2956,7 +2974,7 @@ def no_hole_places(inc: Sequence[dict], floors_words) -> List[dict]:
             detail.append(("Pipe tag", "not read, so this place is named by the rooms round it"))
         detail.append(("In the picture", "The pipes of the plumbing drawing are ringed in pink. The holes of the sleeve drawing are drawn in green on the architect's plan."))
         by = _sides_of(dict(first, frame={"polygon_a": [[e["x"], e["y"]] for e in first["entries"]]}))
-        rooms = ([by["kind"].split()[0].capitalize()] if by.get("kind") else []) + [b_["text"] for b_ in by["by"]]
+        rooms = list(dict.fromkeys(([by["kind"].split()[0].capitalize()] if by.get("kind") else []) + [_said_once(b_["text"]) for b_ in by["by"]]))
         c = first["centre_pt"]
         ppi = first.get("scale_pt_per_in") or 1.0
         out.append(plan_clash_more.item(

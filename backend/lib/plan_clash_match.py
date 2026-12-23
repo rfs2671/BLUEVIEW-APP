@@ -92,8 +92,8 @@ def _reach(slot: dict, holes: Sequence[dict], ppi: float, drawn: Set[str]) -> Li
 
 def match(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, drawn: Optional[Iterable[str]] = None) -> Dict[Any, List[dict]]:
     """{group key: [{"kind", "state", "nearest_in", "hole"}]}, one per slot. state: "matched" (its own hole within MATCH_IN),
-    "taken" (the only holes that near serve other pipes), "unread" (a hole of unread kind stands within MATCH_IN), "away"
-    (nearest within NEAR_MAX_IN), "none"."""
+    "away" (a hole of its own within NEAR_MAX_IN, `nearest_in` is that hole's distance), "taken" (the only holes that near serve
+    other pipes), "unread" (a hole of unread kind stands within MATCH_IN), "none"."""
     drawn = set(drawn) if drawn is not None else {str(h.get("system")) for h in holes}
     slots: List[Tuple[Any, dict]] = [(k, s) for k, g in groups.items() for s in slots_of(g)]
     near = [_reach(s, holes, ppi, drawn) for _k, s in slots]
@@ -112,6 +112,13 @@ def match(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, draw
     for i in sorted(range(len(slots)), key=lambda i: (slots[i][1]["kind"] is None, near[i][0][0] if near[i] else 1e9)):
         give(i, set())
     mine = {i: j for j, i in owner.items()}
+    # then what is left: a hole drawn off to the side serves one pipe too, and never one that already has its hole
+    used = set(owner)
+    adj = [[] if i in mine else [j for d, j in n if d <= NEAR_MAX_IN and j not in used] for i, n in enumerate(near)]
+    owner = {}
+    for i in sorted(range(len(slots)), key=lambda i: (slots[i][1]["kind"] is None, near[i][0][0] if near[i] else 1e9)):
+        give(i, set())
+    side = {i: j for j, i in owner.items()}
     unread = [h for h in holes if not h.get("system") or h.get("system") == "unknown"]
     spare: Set[int] = set()
     out: Dict[Any, List[dict]] = {k: [] for k in groups}
@@ -126,8 +133,10 @@ def match(groups: Dict[Any, List[dict]], holes: Sequence[dict], ppi: float, draw
             if u is not None:
                 spare.add(u)
                 row["state"] = "unread"
+            elif i in side:
+                row.update(state="away", nearest_in=round(next(q for q, j in near[i] if j == side[i]), 1))
             else:
-                row["state"] = "none" if d is None or d > NEAR_MAX_IN else ("away" if d > MATCH_IN else "taken")
+                row["state"] = "none" if d is None or d > NEAR_MAX_IN else "taken"
         out[k].append(row)
     return out
 

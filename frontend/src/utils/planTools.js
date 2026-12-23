@@ -214,6 +214,8 @@ export function normalizeClash(body) {
       cropKey: i.crop && typeof i.crop === 'object' && i.crop.page_id ? cropFingerprint(i.crop) : '',
       spot: i.spot && typeof i.spot === 'object' && Array.isArray(i.spot.wall) ? i.spot : null,
       sizeConfirmed: i.size_confirmed === false ? false : null,
+      // a long list: the server marks the places past the first ones, by consequence
+      more: i.more === true,
       typical: Array.isArray(i.typical_floors) ? i.typical_floors.map(String) : [],
     }));
   const s = b.summary && typeof b.summary === 'object' ? b.summary : {};
@@ -248,6 +250,8 @@ export function normalizeClash(body) {
       .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, level: String(f.level || ''), status: String(f.status), text: String(f.text) })),
     unreadLines: (Array.isArray(s.unread_lines) ? s.unread_lines : []).filter((u) => u && u.text)
       .map((u) => ({ track: typeof u.track === 'string' ? u.track : null, text: String(u.text) })),
+    comparisons: (Array.isArray(b.comparisons) ? b.comparisons : []).filter((c) => c && typeof c === 'object')
+      .map((c) => ({ track: typeof c.track === 'string' ? c.track : null, done: (Array.isArray(c.done) ? c.done : []).map(String) })),
     coverageCommon: (Array.isArray(b.coverage_common) ? b.coverage_common : []).map(String),
     coverageCommonByTrack: b.coverage_common_by_track && typeof b.coverage_common_by_track === 'object'
       ? Object.fromEntries(Object.entries(b.coverage_common_by_track).map(([t, l]) => [t, (Array.isArray(l) ? l : []).map(String)])) : null,
@@ -639,6 +643,18 @@ export function floorGroupsFor(clash, set) {
 export function floorsNotChecked(clash, set) {
   const n = floorsFor(clash, set).filter((f) => f.status === 'not_checked').length;
   return n ? `${n} floor${n === 1 ? '' : 's'} not checked` : '';
+}
+
+/** The kinds of comparison that were made on ONE set, in words. [] for an older list. */
+export function comparedFor(clash, set) {
+  return ((clash && clash.comparisons) || []).filter((c) => !c.track || !set || c.track === set).flatMap((c) => c.done);
+}
+
+/** The list a person sees first: without the places the server put under "more", until they ask for them. */
+export function firstPlaces(items, all) {
+  const list = items || [];
+  const first = list.filter((i) => !i.more);
+  return all || !first.length ? list : first;
 }
 
 export function filterClash(items, { track, level } = {}) {
