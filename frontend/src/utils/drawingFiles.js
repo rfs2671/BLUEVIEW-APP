@@ -1,9 +1,10 @@
 /**
  * The drawing files, as GET /api/projects/{id}/drawing-files-status reports them:
  *   { files: [{ file_id, name, state: 'reading'|'read'|'waiting'|'not_used'|'failed',
- *               label, next_step, pages }],
- *     failed_count }
- * The words for one file are the server's; nothing is re-worded here. Anything missing reads as "nothing to say", never as "read".
+ *               label, next_step, pages, not_used }],
+ *     failed_count, drawings_changed: { sentence, on } | null }
+ * The words for one file and the "drawings changed" sentence are the server's; nothing
+ * is re-worded here. Anything missing reads as "nothing to say", never as "read".
  */
 
 export function filesById(data) {
@@ -22,15 +23,16 @@ export function failedLine(data) {
     : `${n} files could not be read. They are not in these numbers.`;
 }
 
-/** True when a file needs a person to look: it could not be read. */
+/** True when a file needs a person to look: it failed, or another file is used instead. */
 export function needsLooking(data) {
-  return [...filesById(data).values()].some((f) => f.state === 'failed');
+  return [...filesById(data).values()].some((f) => f.state === 'failed' || !!f.not_used);
 }
 
 export function anyReading(data) {
   return [...filesById(data).values()].some((f) => f.state === 'reading');
 }
-(data) {
+
+export function changedSentence(data) {
   const c = data && data.drawings_changed;
   return c && typeof c.sentence === 'string' ? c.sentence : '';
 }

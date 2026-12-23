@@ -1,12 +1,17 @@
-"""The drawing files themselves: where each one is stored and whether it could be
-read.
+"""The drawing files themselves: where each one is stored, whether it could be
+read, and whether the set changed after the numbers were made.
 
 No database and no network here: server.py passes rows in.
 """
 from __future__ import annotations
 
 import hashlib
-from typing import Optional
+import re
+from collections import Counter
+from datetime import datetime, timezone
+from html import escape as _escape
+from typing import Iterable, Optional
+from zoneinfo import ZoneInfo
 
 
 def new_object_key(company_id: str, project_id: str, filename: str, seed: str, data: bytes) -> str:
@@ -124,3 +129,161 @@ def nothing_to_read_words(rows: list) -> str:
         more = f" {len(failed) - 1} more could not be read either." if len(failed) > 1 else ""
         return f'None of the drawings could be read. "{name}": {why}. {s["next_step"]}{more}'
     return "None of the drawings has been read yet. Wait until a file on the Files screen says Read, then try again."
+
+
+# ── a file left out because another has the same sheet numbers ───────────────
+
+_ADDRESS_RE = re.compile(
+    r"\b(\d{1,5}(?:-\d{1,5})?)\s+((?:[A-Z][A-Z'.]*\s+){1,4}?)"
+    r"(STREET|AVENUE|BOULEVARD|ROAD|PLACE|PARKWAY|DRIVE|LANE|COURT|ST|AVE|BLVD|RD|PL)\b")
+_WAYS = {"STREET": "ST", "AVENUE": "AVE", "BOULEVARD": "BLVD", "ROAD": "RD", "PLACE": "PL"}
+
+
+def _addresses(text: str) -> set:
+    return {f"{n} {' '.join(mid.split())} {_WAYS.get(way, way)}"
+            for n, mid, way in _ADDRESS_RE.findall(str(text or "").upper())}
+
+
+def _different_addresses(mine: list, theirs: list) -> bool:
+    """Each file prints, on at least half its pages, a street address the other
+    never prints. An architect's office address is on both and does not count."""
+    a = [_addresses(p.get("raw_text")) for p in mine]
+    b = [_addresses(p.get("raw_text")) for p in theirs]
+
+    def own(sets: list, other: set) -> bool:
+        seen = Counter(x for s in sets for x in s)
+        return any(n * 2 >= len(sets) and x not in other for x, n in seen.items())
+    all_a, all_b = set().union(*a) if a else set(), set().union(*b) if b else set()
+    return own(a, all_b) and own(b, all_a)
+
+
+def files_left_out(files: list, pages: list) -> dict:
+    """{file_id: a sentence naming both files} where most of one file's sheets
+    are replaced by another's, or the two print different addresses. Read from
+    the index's own `superseded_by` marks: nothing is decided here."""
+    names = {str(f["_id"]): str(f.get("name") or "a file") for f in files}
+    by_file: dict = {}
+    for p in pages:
+        if str(p.get("file_id")) in names:
+            by_file.setdefault(str(p.get("file_id")), []).append(p)
+    out = {}
+    for fid, mine in by_file.items():
+        sheets = [p for p in mine if p.get("sheet_number")] or mine
+        winners = Counter(str(p.get("superseded_by")) for p in sheets
+                          if str(p.get("superseded_by")) in by_file and str(p.get("superseded_by")) != fid)
+        if not winners:
+            continue
+        winner, n = winners.most_common(1)[0]
+        apart = _different_addresses(mine, by_file[winner])
+        if n * 2 < len(sheets) and not apart:
+            continue
+        a, b = names[fid], names[winner]
+        how_much = "" if n == len(sheets) else f" for {n} of {len(sheets)} sheets"
+        tail = ("The two files print different addresses. If they are two different buildings, "
+                "keep only this job's drawings here." if apart else
+                "If they are two different buildings, keep only this job's drawings here.")
+        out[fid] = (f'"{a}" is not used{how_much}: "{b}" has the same sheet numbers, '
+                    f'and "{b}" is used instead. {tail}')
+    return out
+
+
+# ── did the set change after the numbers were read ───────────────────────────
+
+def file_identity(rec: dict) -> str:
+    """One version of one file. A rename does not change it."""
+    return (f"{rec.get('dropbox_content_hash') or ''}|{int(rec.get('cache_version') or 0)}"
+            f"|{int(rec.get('size') or 0)}")
+
+
+def _when(value) -> Optional[datetime]:
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _touched(rec: dict) -> Optional[datetime]:
+    return _when(rec.get("updated_at")) or _when(rec.get("created_at"))
+
+
+def _latest(dates: list) -> Optional[datetime]:
+    known = [d for d in dates if d]
+    return max(known) if known else None
+
+
+def set_changed(files: list, *, read_files: Optional[dict] = None, read_at=None,
+                record_file_ids: Iterable = (), removed: Optional[dict] = None):
+    """(changed, when). `files` are the job's drawing files now, ignored ones
+    included. `read_files` {file_id: identity} is what the last finished reading
+    started from; a reading made before that was recorded is judged by
+    `read_at` and by the files its rows name. `removed` {file_id: when}."""
+    removed = removed or {}
+    live = {str(f["_id"]): f for f in files if str(f.get("drawing_track") or "") != "ignored"}
+    set_aside = {str(f["_id"]): f for f in files if str(f["_id"]) not in live}
+    skipped = {k for k, f in live.items() if (f.get("index_status") or {}).get("state")}
+    dates = []
+    if read_files is not None:
+        for fid, f in live.items():
+            if fid not in read_files:
+                if fid not in skipped:
+                    dates.append(_touched(f))
+            elif read_files[fid] != file_identity(f):
+                dates.append(_touched(f))
+        gone = [fid for fid in read_files if fid not in live]
+    else:
+        since = _when(read_at)
+        if since is None:
+            return False, None
+        dates = [_touched(f) for fid, f in live.items()
+                 if fid not in skipped and (_touched(f) or since) > since]
+        gone = [str(x) for x in set(record_file_ids) if x and str(x) not in live]
+    for fid in gone:
+        dates.append(_when((set_aside.get(fid) or {}).get("drawing_track_set_at"))
+                     or _when(removed.get(fid)))
+    return bool(dates), _latest(dates)
+
+
+def changed_sentence(when: Optional[datetime]) -> str:
+    on = ""
+    if when:
+        local = _when(when).astimezone(ZoneInfo("America/New_York"))
+        on = f" on {local:%b} {local.day}"
+    return f"The drawings changed{on}, after these numbers were read. Press Update from drawings."
+
+
+# ── the sentence on a download ───────────────────────────────────────────────
+
+def stamp_page(html: str, sentence: Optional[str]) -> str:
+    """The "What to order" page with the sentence first."""
+    if not sentence:
+        return html
+    box = ('<p style="border:2pt solid #b45309;padding:8pt;font-size:13pt;font-weight:bold">'
+           f"{_escape(sentence)}</p>")
+    return re.sub(r"(<body[^>]*>)", lambda m: m.group(1) + box, html, count=1)
+
+
+def stamp_workbook(content: bytes, sentence: Optional[str]) -> bytes:
+    """The workbook with one more sheet, first and open, holding the sentence.
+    No existing sheet is moved by a row."""
+    if not sentence:
+        return content
+    import io
+    import openpyxl
+    from openpyxl.styles import Alignment, Font
+    wb = openpyxl.load_workbook(io.BytesIO(content))
+    ws = wb.create_sheet("Read this first", 0)
+    ws["A1"] = sentence
+    ws["A1"].font = Font(bold=True, size=14)
+    ws["A1"].alignment = Alignment(wrap_text=True, vertical="top")
+    ws.column_dimensions["A"].width = 90
+    ws.row_dimensions[1].height = 60
+    wb.active = 0
+    for other in wb.worksheets[1:]:
+        other.sheet_view.tabSelected = False
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()

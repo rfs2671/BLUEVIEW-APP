@@ -18699,6 +18699,8 @@ _PROJECT_OWNED_COLLECTIONS = [
     # Messages waiting for the end of Shabbos / Yom Tov (whole texts, photo
     # keys): never delivered for a job that is gone.
     "wa_quiet_queue",
+    # What the last finished reading started from (PLAN_READ_FILES).
+    "plan_reading_files",
 ]
 
 
@@ -31020,6 +31022,7 @@ async def delete_project_file(project_id: str, file_id: str, current_user = Depe
         logger.error(f"[file-delete] sheet tiles of file_id={file_id} not fully removed: {e!r}")
 
     delete_result = await db.project_files.delete_one({"_id": rec_oid})
+    await _record_file_removed(project_id, str(file_id))
 
     # ── THE SOURCE OBJECT IS THE ONE THING THAT CAN OUTLIVE THIS ───────────
     #
@@ -87958,6 +87961,8 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
         beat = asyncio.create_task(_glyph_pass_heartbeat(pid, tracker))
         finished_ok = False
         try:
+            # BEFORE the pass: a file added while it runs was not read by it.
+            read_from = await _drawing_identities(pid)
             summary = await _plan_glyph_pass(pid, actor=who or None, progress=tracker)
             counts = {k: summary[k] for k in ("written", "set_health", "areas_written",
                                               "walls_written", "structure_written")
@@ -87970,6 +87975,7 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
             elif summary.get("aborted"):
                 tracker.finish(ABORTED, summary=dict(counts, reindex=summary.get("reindex")))
             else:
+                await _record_reading_files(pid, read_from)
                 tracker.finish("ok", summary=counts)
                 finished_ok = True
         except asyncio.CancelledError as e:     # the server shutting down
@@ -89277,6 +89283,7 @@ async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None,
     takeoff, name, now = await _takeoff_for(project_id)
     content = await asyncio.to_thread(_tx.write, takeoff, project_name=name,
                                       generated=now.strftime("%Y-%m-%d"), code_sha=_code_sha(), only=only)
+    content = drawing_files.stamp_workbook(content, await _drawings_changed_sentence(project_id))
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(
         content=content,
@@ -89298,6 +89305,7 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
     takeoff, name, now = await _takeoff_for(project_id)
     page = _pl.html(_pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
                     generated=now.strftime("%Y-%m-%d"), only=only)
+    page = drawing_files.stamp_page(page, await _drawings_changed_sentence(project_id))
     from weasyprint import HTML  # type: ignore
 
     def _render_pdf(h: str) -> bytes:          # OFF THE EVENT LOOP, like the logbook PDF routes
@@ -89441,6 +89449,7 @@ async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_
     name = str((project or {}).get("name") or "project")
     content = await asyncio.to_thread(_clash.xlsx_bytes, payload, project_name=name,
                                       generated=now.strftime("%Y-%m-%d %H:%M UTC"))
+    content = drawing_files.stamp_workbook(content, await _drawings_changed_sentence(project_id))
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(
         content=content,
@@ -89561,9 +89570,13 @@ async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_proje
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# THE DRAWING FILES: COULD EACH BE READ
+# THE DRAWING FILES: COULD EACH BE READ, AND DID THE SET CHANGE SINCE
 # (words and rules: lib/drawing_files.py)
 # ══════════════════════════════════════════════════════════════════════════
+
+#: One document a project: {files: {file_id: identity}, read_at, removed: {file_id: when}}
+PLAN_READ_FILES = "plan_reading_files"
+
 
 async def _drawing_rows(pid: str) -> List[dict]:
     """The job's drawing files: its PDFs, our own reports left out."""
@@ -89611,16 +89624,90 @@ async def _no_usable_pages(pid: str, *, even_without_files: bool = False) -> Opt
         return None
 
 
+async def _drawing_identities(pid: str) -> Optional[Dict[str, str]]:
+    try:
+        return {str(f["_id"]): drawing_files.file_identity(f) for f in await _drawing_rows(pid)
+                if str(f.get("drawing_track") or "") != IGNORED_TRACK}
+    except Exception as e:
+        logger.warning("drawing files of %s unreadable: %r", pid, e)
+        return None
+
+
+async def _record_reading_files(pid: str, read_from: Optional[Dict[str, str]]) -> None:
+    """Keep what a finished reading started from. Never raises."""
+    if read_from is None:
+        return
+    try:
+        await db[PLAN_READ_FILES].delete_many({"project_id": str(pid)})
+        await db[PLAN_READ_FILES].insert_one(
+            {"project_id": str(pid), "files": read_from, "read_at": datetime.now(timezone.utc)})
+    except Exception as e:
+        logger.warning("drawing files of the reading of %s not recorded: %r", pid, e)
+
+
+async def _record_file_removed(pid: str, file_id: str) -> None:
+    """When a file was deleted: a deleted row has no date left. Never raises."""
+    try:
+        now = datetime.now(timezone.utc)
+        got = await db[PLAN_READ_FILES].update_one(
+            {"project_id": str(pid)}, {"$set": {f"removed.{file_id}": now}})
+        if not getattr(got, "matched_count", 0):
+            await db[PLAN_READ_FILES].insert_one({"project_id": str(pid), "removed": {file_id: now}})
+    except Exception as e:
+        logger.warning("removal of file %s not recorded: %r", file_id, e)
+
+
+async def _drawings_changed(pid: str) -> Optional[dict]:
+    """{sentence, on} when a drawing file was added, replaced or deleted after
+    the last finished reading; None when not, or when nothing was ever read."""
+    pid = str(pid)
+    kept = await db[PLAN_READ_FILES].find_one({"project_id": pid}) or {}
+    read_from = kept.get("files")
+    read_at, record_files = None, set()
+    if read_from is None:
+        # A reading made before what it read was recorded: its own times and rows.
+        run = await db[GLYPH_PASS_RUNS].find_one({"project_id": pid, "result": "ok"})
+        glyphs = await db[PLAN_RECORDS].find(
+            {"project_id": pid, "record_type": "glyph"}, {"file_id": 1, "created_at": 1}).to_list(50000)
+        times = [g.get("created_at") for g in glyphs if g.get("created_at")]
+        read_at = (run or {}).get("started_at") or (max(times) if times else None)
+        record_files = {g.get("file_id") for g in glyphs}
+    changed, when = drawing_files.set_changed(
+        await _drawing_rows(pid), read_files=read_from, read_at=read_at,
+        record_file_ids=record_files, removed=kept.get("removed"))
+    if not changed:
+        return None
+    return {"sentence": drawing_files.changed_sentence(when),
+            "on": when.isoformat() if when else None}
+
+
+async def _drawings_changed_sentence(pid: str) -> Optional[str]:
+    """The one line every download carries when the set changed. Never raises:
+    a download still goes out, and the failure is logged."""
+    try:
+        return ((await _drawings_changed(pid)) or {}).get("sentence")
+    except Exception as e:
+        logger.warning("could not tell whether the drawings of %s changed: %r", pid, e)
+        return None
+
+
 @api_router.get("/projects/{project_id}/drawing-files-status",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_drawing_files_status(project_id: str, current_user=Depends(get_project_admin_user)):
     """Read-only, for the Files screen and Takeoff & Model: what each drawing
-    file says about itself."""
+    file says about itself, which file is left out, and whether the set changed
+    after the last reading."""
     pid = str(project_id)
     states = await _drawing_states(pid)
-    out = [{"file_id": str(f["_id"]), "name": f.get("name"), **s} for f, s in states]
+    pages = await db.document_page_index.find(
+        {"project_id": pid},
+        {"file_id": 1, "sheet_number": 1, "superseded_by": 1, "raw_text": 1}).to_list(5000)
+    left_out = drawing_files.files_left_out([f for f, _s in states], pages)
+    out = [{"file_id": str(f["_id"]), "name": f.get("name"), **s,
+            "not_used": left_out.get(str(f["_id"]))} for f, s in states]
     return {"files": out,
-            "failed_count": sum(1 for f in out if f["state"] == "failed")}
+            "failed_count": sum(1 for f in out if f["state"] == "failed"),
+            "drawings_changed": await _drawings_changed(pid)}
 
 
 @api_router.get("/projects/{project_id}/plan-index/jobs/{job_id}",

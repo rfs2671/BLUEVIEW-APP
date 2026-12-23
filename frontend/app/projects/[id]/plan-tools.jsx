@@ -21,8 +21,8 @@ import ModelViewer from '../../../src/components/ModelViewer';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
-import { DrawingFileState } from '../../../src/components/DrawingFiles';
-import { failedLine, needsLooking, anyReading } from '../../../src/utils/drawingFiles';
+import { DrawingsChanged, DrawingFileState } from '../../../src/components/DrawingFiles';
+import { failedLine, needsLooking, anyReading, changedSentence } from '../../../src/utils/drawingFiles';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
 import { useAuth } from '../../../src/context/AuthContext';
@@ -652,8 +652,9 @@ export default function ProjectPlanToolsScreen() {
   const downloadsReady = cardQ.canOpen && isOnline;
   const downloadsWhy = downloadsWhyWords({ online: isOnline, load: readingPart.loadState, running: reading.running });
   const readyLine = hero.kind === 'ready' ? hero.title : null;
-  // Said while the numbers are on the screen: files that are not in them.
+  // Said while the numbers are on the screen: files that are not in them, and a set that changed since.
   const someFailed = failedLine(filesPart.data);
+  const changed = running ? '' : changedSentence(filesPart.data);
   const drawingFiles = (filesPart.data && filesPart.data.files) || [];
   // The date is true either way; the green check is for a reading that gave something usable.
   const readTone = readingTone({ quantities: cardQ, model: cardM, problems: cardP });
@@ -700,7 +701,7 @@ export default function ProjectPlanToolsScreen() {
                       : <Text style={[styles.jobName, text]}>This job</Text>}
                   <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
                 </View>
-                {readyLine ? <StatusPill tone={someFailed ? 'warn' : readTone}>{readyLine}</StatusPill> : null}
+                {readyLine ? <StatusPill tone={someFailed || changed ? 'warn' : readTone}>{readyLine}</StatusPill> : null}
               </View>
               {someFailed ? <Text style={[styles.body2, text]}>{someFailed}</Text> : null}
             </GlassCard>
@@ -718,6 +719,12 @@ export default function ProjectPlanToolsScreen() {
             {readingPart.loadState === 'ok' && officeText(reading.technical)
               ? <CardDetails text={officeText(reading.technical)} colors={colors} about="the last reading" label="More detail about the last reading" /> : null}
 
+            {/* a file added, replaced or deleted after the reading */}
+            <DrawingsChanged sentence={changed}
+              buttonLabel={mayRun ? 'Update from drawings' : ''}
+              onPress={() => setConfirmRun(true)} busy={starting}
+              disabled={!isOnline || !!(hero.again && hero.again.disabled)}
+              why={!mayRun ? 'Ask a company admin to update from drawings.' : ((hero.again && hero.again.why) || '')} />
             {/* each drawing file: reading, read, or why it could not be; first when one needs looking at */}
             {needsLooking(filesPart.data) ? <FileList files={drawingFiles} colors={colors} /> : null}
 

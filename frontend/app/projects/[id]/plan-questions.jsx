@@ -13,6 +13,7 @@ import TapPicture from '../../../src/components/TapPicture';
 import ZoomPicture from '../../../src/components/ZoomPicture';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import { planToolsAPI } from '../../../src/utils/api';
+import { StaleNotice } from '../../../src/components/DrawingFiles';
 import { useAuth } from '../../../src/context/AuthContext';
 import { useTheme } from '../../../src/context/ThemeContext';
 import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
@@ -337,11 +338,13 @@ export default function PlanQuestionsScreen() {
     </View>
   );
   const pageWidth = { maxWidth: isDesktop ? 1180 : 640, alignSelf: 'center', width: '100%' };
+  // a drawing added, replaced or deleted after the reading these questions came from
+  const stale = <StaleNotice projectId={projectId} allowed={allowed} onUpdate={() => router.push(`/projects/${projectId}/plan-tools`)} />;
   const wrap = (children) => (
     <AnimatedBackground>
       <SafeAreaView style={styles.flex} edges={['top']}>
         {header}
-        <ScrollView ref={scrollRef} contentContainerStyle={styles.body}><View style={pageWidth}>{children}</View></ScrollView>
+        <ScrollView ref={scrollRef} contentContainerStyle={styles.body}><View style={pageWidth}>{stale}{children}</View></ScrollView>
       </SafeAreaView>
     </AnimatedBackground>
   );
@@ -566,6 +569,7 @@ export default function PlanQuestionsScreen() {
           {topBar}
           <View style={styles.flex} onLayout={(e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - vp) > 2) setVp(h); }}>
             <ScrollView ref={scrollRef} style={styles.flex} contentContainerStyle={styles.phoneBody} showsVerticalScrollIndicator={false}>
+              {stale}
               {following ? (
                 <View>
                   <TapPicture uri={image.uri} width={image.width} height={image.height} taps={follow.taps}
