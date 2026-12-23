@@ -273,3 +273,25 @@ def test_many_tags_outside_the_shape_do_not_prove_it_for_the_floor():
         return len(h["covered"]), h["unlearned"]
     assert sheet_(2) == (2, [])
     assert sheet_(4) == (0, ["DOOR SCHEDULE"])
+
+
+# ── the spreadsheet lists what was left out, from the same list the screen reads ─────────────────────────────────────────
+
+def test_the_spreadsheet_lists_every_excused_place_and_only_of_its_own_set():
+    import io
+    from openpyxl import load_workbook
+    from lib import plan_takeoff_export as tx
+    rows = [{"floor": "2nd floor", "sheet": "A-101", "mark": "D1", "why": "it is a cell of a table", "place": "1.0 in from the left, 2.0 in from the top", "counted": False, "track": "filed"},
+            {"floor": "3rd floor", "sheet": "A-102", "mark": "W1", "why": "it is a legend entry", "counted": True, "track": "post_co"}]
+
+    def got(only):
+        wb = load_workbook(io.BytesIO(tx.write(tx.build([]), only=only, not_counted=rows)))
+        if tx.NOT_COUNTED_SHEET not in wb.sheetnames:
+            return wb.sheetnames, []
+        return wb.sheetnames, [r[:6] for r in wb[tx.NOT_COUNTED_SHEET].iter_rows(min_row=5, values_only=True)]
+    names, both = got(None)
+    assert [r[3] for r in both] == ["D1", "W1"] and names[-1] == tx.details(tx.REFUSED_SHEET)
+    assert both[0] == ("2nd floor", "A-101", "1.0 in from the left, 2.0 in from the top", "D1", "it is a cell of a table", "Not counted")
+    assert both[1][5].endswith("counted")
+    assert [r[3] for r in got("filed")[1]] == ["D1"] and [r[3] for r in got("latest")[1]] == ["W1"]
+    assert tx.NOT_COUNTED_SHEET not in load_workbook(io.BytesIO(tx.write(tx.build([])))).sheetnames

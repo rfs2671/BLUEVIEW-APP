@@ -554,7 +554,9 @@ class AnswersAreKeptWithWhoGaveThem(unittest.TestCase):
 
     def test_the_list_route_gives_few_ranked_questions_with_progress_and_no_expert_words(self):
         db = self._db(_groups())
-        with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers):
+        from lib import plan_sheet_check as sc                  # (ranking here; the cap of three is tested on its own)
+        with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers), \
+                patch.object(sc, "MAX_QUESTIONS", 99):
             out = asyncio.run(server.list_spot_questions(PID, current_user=MARIA))
         self.assertEqual(out["state"], "ready")
         qs = out["questions"]
@@ -563,9 +565,8 @@ class AnswersAreKeptWithWhoGaveThem(unittest.TestCase):
         self.assertEqual(qs[0]["question"], "Is this an F1 door?")
         self.assertEqual((qs[0]["number"], qs[0]["of"]), (1, len(qs)))
         self.assertIn("finishes", qs[0]["finishes"])
-        self.assertEqual(out["summary"]["open"], sum(len(g["spots"]) for g in _groups())
-                         + len({g["sheet_number"] for g in _groups() if g["read_symbols"]}),
-                         "every spot, and one 'are all tags circled' per floor where a tag was read")
+        self.assertEqual(out["summary"]["open"], sum(len(g["spots"]) for g in _groups()) + 1,
+                         "every spot, and one 'are all tags circled' for the floors where a tag was read")
         self.assertIn("quick question", out["summary"]["banner"])
 
     def test_a_not_sure_question_comes_back_later_not_never(self):
@@ -716,25 +717,27 @@ class AFloorIsConfirmedOnlyWhenAPersonSaysEveryTagIsBoxed(unittest.TestCase):
 
     def test_the_list_has_one_completeness_question_last_in_each_group(self):
         db, _ = _evidence(groups=_groups())
-        with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers):
+        from lib import plan_sheet_check as sc
+        with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers), \
+                patch.object(sc, "MAX_QUESTIONS", 99):
             out = asyncio.run(server.list_spot_questions(PID, current_user=MARIA))
         qs = out["questions"]
-        last = [q for q in qs if q["spot_id"] == COMPLETE]
+        last = [q for q in qs if q["kind"] in ("complete", "complete_group")]
         self.assertTrue(last)
         sheet_of = {g["_id"]: g["sheet_number"] for g in _groups()}
         read = {g["sheet_number"] for g in _groups() if g["read_symbols"]}
-        for sheet in set(sheet_of.values()):
-            here = [i for i, q in enumerate(qs) if sheet in {sheet_of[m["group_id"]] for m in q.get("members") or [q]}]
-            floor = [i for i in here if qs[i]["spot_id"] == COMPLETE]
-            self.assertEqual(len(floor), 1 if sheet in read else 0)
-            if sheet in read:
-                self.assertEqual(floor[0], here[-1], "the whole-floor question closes the floor")
+        self.assertEqual(len(last), 1, "the set's floor looks are one question, its floors swiped through")
         c = last[0]
-        self.assertEqual(c["kind"], "complete")
-        self.assertEqual(c["question"], "Are all the door and window tags on this floor circled?")
-        self.assertEqual(c["buttons"], {"yes": "Yes, every one has a circle", "no": "No, one has no circle", "not_sure": "Not sure"})
-        self.assertIs(c["tap"], True)
-        self.assertTrue(all(q["kind"] == "spot" for q in qs if q["spot_id"] != COMPLETE))
+        self.assertEqual({sheet_of[m["group_id"]] for m in c["members"]}, read)
+        self.assertEqual(c["question"], "Are all the door and window tags circled on each of these floors?")
+        self.assertEqual({s_["kind"] for s_ in c["singles"]}, {"complete"})
+        self.assertEqual(c["singles"][0]["buttons"], {"yes": "Yes, every one has a circle", "no": "No, one has no circle",
+                                                      "not_sure": "Not sure"})
+        self.assertIs(c["singles"][0]["tap"], True)
+        for i_, q in enumerate(qs):                                             # after that floor's places
+            if q is not c:
+                self.assertEqual(q["kind"], "spot")
+                self.assertLess(i_, qs.index(c))
 
     def test_the_answer_route_takes_the_completeness_answer_and_says_open_until_then(self):
         g = _groups({(3, "F1")})[0]

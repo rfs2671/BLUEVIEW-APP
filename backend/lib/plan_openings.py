@@ -953,14 +953,14 @@ def is_layered(page) -> bool:
     return bool(objs) or any(IDEN_LAYER.search(d.get("layer") or "") for d in page.drawings)
 
 
-def layered_places(page, fams: Dict[str, Dict[str, Any]], shapes=None, reach=None) -> Dict[str, Dict[str, Any]]:
+def layered_places(page, fams: Dict[str, Dict[str, Any]], shapes=None, reach=None, tagged=()) -> Dict[str, Dict[str, Any]]:
     """{mark: census row} of a layered page, as layered_census sees it (counted / census / credited / uncounted_at / read_at): the
     question flow reads the page the pass's way, so the numbers it is shown agree with the refusal."""
     family_of = {t: n for n, f in fams.items() for t in f["tags"]}
     got = floor_records(page, fams, None, "x")
     if shapes:                                       # the places the pass excused are excused here too
         from lib import plan_lookalikes as la
-        la.excuse(page, got, family_of, shapes, reach or {})
+        la.excuse(page, got, family_of, shapes, reach or {}, tagged or ())
     return got.get("census") or {}
 
 
@@ -1831,10 +1831,16 @@ def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: D
             log.exception("tag shapes of %s not read: %r", sheet, e)
     shapes = learned_shapes(learn)
     reach = la.reaches([got for _s, _t, _p, got in sheets])
+    tagged: List[Dict[str, Any]] = []                # the set's tag legend, wherever it is printed
+    for sheet, _title, pg, _got in sheets:
+        try:
+            tagged += [t for t in la.legend_tags(pg) if t not in tagged]
+        except Exception as e:
+            log.exception("tag legend of %s not read: %r", sheet, e)
     out, changed = [], []
     for (sheet, title, pg, got), here in zip(sheets, reads_on):
         try:
-            excused = la.excuse(pg, got, family_of, shapes, reach)
+            excused = la.excuse(pg, got, family_of, shapes, reach, tagged)
         except Exception as e:                      # not proven: every place stays in the census and is asked
             log.exception("look-alikes of %s not proven: %r", sheet, e)
             excused = []
@@ -1861,7 +1867,7 @@ def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: D
                     covered += odd
         out.append(sc.health_item(sheet, track, title, places, here, family_of, present - present_ok, shapes, present_ok,
                                   excused=excused, reach=reach, covered=covered,
-                                  drawing=drawing_print(pg) if present - present_ok else ""))
+                                  drawing=drawing_print(pg) if present - present_ok else "", tagged=tagged))
     return out, changed
 
 

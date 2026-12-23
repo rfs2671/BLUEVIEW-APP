@@ -6,15 +6,17 @@ asked about, unless TWO INDEPENDENT FACTS prove it is not a tag. The closed list
   legend   the whole text beside it is a legend entry, or it stands under a LEGEND heading,
            AND no door or window is drawn there;
   other    its outline differs from the shape this family's read tags are drawn in,
-           AND no opening is drawn within the reach the family's read tags have to theirs;
+           AND no opening is drawn within the reach the family's read tags have to theirs,
+           OR AND the legend of the same set names that outline as another kind of tag (WALL TAG, ROOM TAG);
   table    it stands in a ruled table or a row of 3 or more aligned columns,
-           AND no outline of the family's shape is round it;
-  note     it is part of a longer line of words,
-           AND no outline of the family's shape is round it.
+           AND no outline of the family's shape is round it,
+           AND no door or window is drawn there;
+  note     it is part of a longer line of words (or one letter of a longer word),
+           AND no outline of the family's shape is round it,
+           AND no door or window is drawn there.
 
 One fact alone asks. A family whose shape is not learned is asked (legend excepted: its second fact is not the shape).
-On a plan with no door and window layers the app cannot see that no opening is drawn, so `legend` and `other` never excuse
-there. An excused place is named with its picture and a person can say it IS a door or window (lib.plan_sheet_check)."""
+On a plan with no door and window layers the app cannot see that no opening is drawn, so nothing is excused there. An excused place is named with its picture and a person can say it IS a door or window (lib.plan_sheet_check)."""
 from __future__ import annotations
 
 import re
@@ -110,6 +112,31 @@ def _legend(page, words, x: float, y: float, listed) -> bool:
     return any(LEGEND_HEADING.match(str(w[0])) and 0 < y - w[4] <= 220 and w[1] - 60 <= x <= w[3] + 60 for w in words)
 
 
+def legend_tags(page) -> List[Dict[str, Any]]:
+    """[{"kind", "shape"}] of the page's tag legend: a sample mark inside its outline, then "<kind> TAG" on its line"""
+    words = op._words_of(page)
+    out = []
+    for w in words:
+        if str(w[0]).upper() not in ("TAG", "TAGS"):
+            continue
+        row = sorted((v for v in words if abs((v[2] + v[4]) / 2 - (w[2] + w[4]) / 2) <= 4 and v[3] <= w[1] + 1), key=lambda v: v[1])
+        if len(row) < 2 or str(row[-1][0]).upper() not in op.LEGEND_KINDS:
+            continue
+        kind, sample = str(row[-1][0]).upper().rstrip("S"), row[-2]
+        if w[1] - row[-1][3] > op.LEGEND_GAP_PT or row[-1][1] - sample[3] > op.LEGEND_GAP_PT + 12.0:
+            continue
+        o = op.outline_round(page, (sample[1] + sample[3]) / 2, (sample[2] + sample[4]) / 2, str(sample[0]))
+        if o:
+            out.append({"kind": kind, "shape": o["shape"]})
+    return out
+
+
+def another_kind(o, tagged) -> Optional[str]:
+    """the other kind of tag the set's legend draws in this outline's shape, or None (also when it draws doors or windows so)"""
+    kinds = {t["kind"] for t in tagged if o and op.same_shape(o["shape"], t["shape"])}
+    return sorted(kinds)[0] if kinds and not kinds & {"DOOR", "WINDOW"} else None
+
+
 def family_shaped(o, mine) -> bool:
     """an outline of the family's tag shape is round the place"""
     return bool(o) and any(op.same_shape(o["shape"], s["shape"]) for s in mine)
@@ -121,7 +148,7 @@ def longer_line(line, x: float) -> bool:
 
 
 def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional[float], segs, words,
-          listed=(), own_reach: float = 70.0, marks=()) -> Optional[Dict[str, str]]:
+          listed=(), own_reach: float = 70.0, marks=(), tagged=()) -> Optional[Dict[str, str]]:
     """{"kind", "why"} when two facts prove the printed place (x, y) of mark `t` is not a tag, else None: ask."""
     if _legend(page, words, x, y, listed) and no_opening(segs, x, y, reach or own_reach):
         return {"kind": "legend", "why": "it is an entry of the drawing's legend, and no door or window is drawn there"}
@@ -131,6 +158,10 @@ def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional
     o = op.outline_round(page, x, y, t)
     if family_shaped(o, mine):
         return None
+    kind = another_kind(o, tagged)
+    if kind:
+        return {"kind": "other_symbol", "why": f"its outline is the one the drawing's legend calls a {kind.lower()} tag, not the "
+                                               "shape this set draws these tags in"}
     if o and no_opening(segs, x, y, reach):
         theirs = [f for f in op.shapes_of(o, shapes) if f != family]
         room = [str(w[0]) for w in words if abs((w[1] + w[3]) / 2 - x) <= 50 and abs((w[2] + w[4]) / 2 - y) <= 30
@@ -140,6 +171,9 @@ def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional
         if room:
             said += f", over a room name ({' '.join(dict.fromkeys(room))})"
         return {"kind": "other_symbol", "why": f"{said}, and no door or window is drawn within their reach"}
+    # words round a place prove nothing by themselves: a real tag stands beside a note or among dimension figures
+    if not no_opening(segs, x, y, reach):
+        return None
     if len(t) == 1:                                # one letter of a longer word ("SLOPE DN" set one letter at a time)
         from lib import plan_tag_symbols as pts
         here = [w for w in words if str(w[0]) == t and abs((w[1] + w[3]) / 2 - x) < 2 and abs((w[2] + w[4]) / 2 - y) < 2]
@@ -154,7 +188,8 @@ def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional
     return None
 
 
-def excuse(page, got: Dict[str, Any], family_of: Dict[str, str], shapes, reach: Dict[str, float]) -> List[Dict[str, Any]]:
+def excuse(page, got: Dict[str, Any], family_of: Dict[str, str], shapes, reach: Dict[str, float],
+           tagged: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
     """Take the proven places out of this read's census (in place). A mark with none left open is no longer refused and
     its tags are confirmed again. Returns [{"x", "y", "mark", "family", "kind", "why"}]. A check that fails asks."""
     from lib.plan_openings import LAYERLESS_COUNT_CONFIRMED
@@ -168,7 +203,7 @@ def excuse(page, got: Dict[str, Any], family_of: Dict[str, str], shapes, reach: 
         left = []
         for x, y in row.get("uncounted_at") or []:
             p = proof(page, t, x, y, fam, shapes, reach.get(fam), segs, words, got.get("legend") or [],
-                      marks=family_of)
+                      marks=family_of, tagged=tagged)
             if p is None:
                 left.append((x, y))
             else:

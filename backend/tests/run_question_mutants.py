@@ -15,7 +15,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.dirname(HERE)
 PATTERN = re.compile(r"spot|group_lifecycle|review_113|changed_refusal|person_confirms|group_answer|not_sure_on|ask_once|"
-                     r"finished_reading|question_mutant_guards|unlisted")
+                     r"finished_reading|question_mutant_guards|unlisted|listed_mark|never_short")
 
 
 def files():
@@ -34,9 +34,17 @@ def run(mutant=None):
     cmd = [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--tb=line"]
     if mutant:
         cmd += ["-p", "question_mutants"]
-    r = subprocess.run(cmd + files(), cwd=BACKEND, env=env, capture_output=True, text=True)
-    lines = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("FAILED") or "Error" in l[:40]]
-    return r.returncode, (lines[0][:110] if lines else "")
+    # at most 12 test files to a process (the machine's memory); QMUTANT_HEAVY: the job runner each process goes through
+    lead = os.environ.get("QMUTANT_HEAVY")
+    if lead:
+        cmd = [sys.executable, lead, "--small", "--", "python"] + cmd[1:]
+    fs = files()
+    for i in range(0, len(fs), 12):
+        r = subprocess.run(cmd + fs[i:i + 12], cwd=BACKEND, env=env, capture_output=True, text=True)
+        if r.returncode not in (0, 5):
+            lines = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("FAILED") or "Error" in l[:40]]
+            return r.returncode, (lines[0][:110] if lines else "")
+    return 0, ""
 
 
 def main(argv):

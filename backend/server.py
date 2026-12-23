@@ -88258,7 +88258,8 @@ async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict
         return sc.mark_open(sc.apply(out, checks, pages))
     except Exception as e:
         logger.warning("person-confirmed counts unreadable for %s: %r", pid, e)
-        return records
+        from lib import plan_sheet_check as sc
+        return sc.mark_open(records)
 
 
 _SPOT_BLOCKERS: Dict[str, Tuple[str, Dict[Tuple[str, str], List[str]]]] = {}
@@ -88386,7 +88387,7 @@ def _table_places(pts, pg, mark: str, places, words, all_marks=None) -> list:
 
 
 def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional[dict] = None,
-                    shapes: Optional[dict] = None, reach: Optional[dict] = None) -> Dict[str, dict]:
+                    shapes: Optional[dict] = None, reach: Optional[dict] = None, tagged: Optional[list] = None) -> Dict[str, dict]:
     """A new read of one page: per tag, the symbols that read as it and the
     places the text layer prints it with no symbol round them. `fams`: the
     schedules' families, which give the sizes a covered tag is proven by (the
@@ -88405,7 +88406,7 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
             # the pass's records, the places to ask about are every printed place nothing counted. Nothing is excused here;
             # `aside` only says which places to ask about together and why.
             words, _note = pts.word_frame(pg)
-            cen = _openings.layered_places(pg, fams, shapes, reach)
+            cen = _openings.layered_places(pg, fams, shapes, reach, tagged or ())
             out: Dict[str, dict] = {}
             for t in tags:
                 row = cen.get(t) or {}
@@ -88528,7 +88529,7 @@ async def _spot_prepare(pid: str) -> dict:
             page = work[0][1]
             path = await _spot_pdf(files, fid, page.get("file_hash"))
             live = await asyncio.to_thread(_spot_read_page, path, pno, sorted({str(w[0]["subject"]) for w in work}), ofams,
-                                           shapes, sheet_item.get("reach"))
+                                           shapes, sheet_item.get("reach"), sheet_item.get("tag_legend"))
         except Exception as e:
             logger.warning("spot questions: page %s p%s not read: %r", fid, pno, e)
             live = {}
@@ -88749,14 +88750,35 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     held = {(d["track"], d["sheet_number"]) for d in checks if sc.open_places(d)}
     questions: List[dict] = psq.questions_for(ranked["ordered"], in_batch=ranked["batch"], hold=held)
     with_group = {(str(g.get("track") or "filed"), str(g.get("sheet_number"))) for g in live
-                  if g.get("status") == psq.READY and psq.needs_completeness(g)}
+                  if g.get("status") == psq.READY and psq.needs_completeness(g)
+                  and (g.get("completeness") or {}).get("answer") != psq.YES}
     questions = sc.questions(checks) + questions + sc.floor_questions(checks, with_group)
     # A PLACE IN DISPUTE WHOSE FLOOR HAS NO REFUSAL LEFT (the app counts the tag itself, and a person's no stands against one
     # of its rows) is asked again too, with both readings: the only way the app can settle it
     by_id = {g["_id"]: g for g in any_reader}
     disputes = [q_ for gid_, cl_ in clash_of.items() for c_ in cl_
                 for q_ in [psq.dispute_question(by_id[gid_], c_)] if q_ and by_id.get(gid_) is not None]
-    questions = disputes + questions
+    questions = [dict(q_, dispute=True) for q_ in disputes] + questions
+    track_by = {str(d["_id"]): str(d.get("track") or "filed") for d in list(by_id.values()) + list(checks)}
+    track_of = lambda gid: track_by.get(str(gid), "filed")
+    questions = sc.one_floor_question(questions, track_of)
+    ledger_ids = {t: f"{pid}|{t}|" + hashlib.sha1("|".join(sorted(
+        h for (t_, _s), h in cur_hash.items() if t_ == t)).encode()).hexdigest()[:20]
+        for t in {track_of((q_.get("members") or [q_])[0]["group_id"]) for q_ in questions}}
+    had = {t: await db[sc.BUDGET].find_one({"_id": i_}) for t, i_ in ledger_ids.items()}
+    questions, chosen, left_over = sc.within_cap(questions, {t: (d or {}).get("chosen") or [] for t, d in had.items()},
+                                                 track_of)
+    for t, i_ in ledger_ids.items():
+        if had[t] is None:
+            await db[sc.BUDGET].insert_one({"_id": i_, "project_id": pid, "chosen": chosen.get(t) or []})
+        elif had[t].get("chosen") != chosen.get(t):
+            await db[sc.BUDGET].update_one({"_id": i_}, {"$set": {"chosen": chosen.get(t) or []}})
+    for q_ in left_over:
+        for m_ in (q_.get("members") or [q_]):
+            row_ = {"sheet": m_.get("sheet") or q_.get("sheet"), "tag": q_.get("tag") or "", "track": track_of(m_["group_id"]),
+                    "why": sc.NOT_ASKED_WHY}
+            if row_ not in not_asked:
+                not_asked.append(row_)
     for i, q in enumerate(questions, 1):
         q["number"], q["of"] = i, len(questions)
     pending = [g for g in groups if g.get("status") == psq.PENDING]
@@ -88769,9 +88791,11 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
         st = "none"
     elif pending or pid in _SPOT_RUNNING:
         st = "preparing"
+    elif unbuilt:                       # a sheet was read again since its check was made: build it before asking
+        st = "needs_prepare"
     elif questions:
         st = "ready"
-    elif more or unbuilt or (items and not live):
+    elif more or (items and not live):
         st = "needs_prepare"
     else:
         st = "done"
@@ -89008,9 +89032,9 @@ async def _sheet_checks_now(pid: str, health: List[dict]) -> Tuple[List[dict], b
         if page is None:
             continue
         cid = sc.check_id(pid, key[0], key[1], psq.page_hash(page.get("file_hash"), page.get("page_number")))
-        if cid in docs:
+        if cid in docs and not sc.stale(docs[cid], h):
             out.append(docs[cid])
-        elif h.get("places") or h.get("unlearned") or h.get("excused"):
+        elif cid in docs or h.get("places") or h.get("unlearned") or h.get("excused") or h.get("covered"):
             unbuilt = True
     return out, unbuilt
 
@@ -89067,7 +89091,7 @@ async def _sheet_write_answers(pid: str, members: List[Dict[str, Any]], current_
         stamped = {"answer": table[m["verdict"]], "verdict": m["verdict"], "answered_by": who,
                    "answered_by_name": name, "answered_by_role": role, "answered_at": now.isoformat()}
         if floor:
-            d["completeness"] = stamped
+            d["completeness"] = dict(stamped, tags=sc.signature(d))
             continue
         place = next(p for p in d["places"] if p["id"] == m["spot_id"])
         if m["verdict"] == psq.V_TAG:
@@ -89246,8 +89270,25 @@ async def _spot_write_answers(pid: str, members: List[Dict[str, Any]], current_u
                                  "verdict": by_group[gid][0]["verdict"], "tag": g.get("tag"), "sheet": g.get("sheet_number"),
                                  "page_hash": g.get("page_hash"),
                                  **({"via": via, "group_size": len(members)} if via else {})})
+            await _sheet_floor_looked(pid, [news[g] for g in written if any(m["spot_id"] == psq.COMPLETE for m in by_group[g])])
             return news, docs
     raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+
+
+async def _sheet_floor_looked(pid: str, groups: List[dict]) -> None:
+    """A floor picture answered through its groups is the look the sheet's check waits for too (its marks of an unlearned
+    shape are open until then): yes only when every group of the floor says yes, and for the tags the check holds now."""
+    from lib import plan_sheet_check as sc
+    from lib import plan_spot_questions as psq
+    for g in groups:
+        mine, check = await _floor_parts(pid, g)
+        if check is None:
+            continue
+        yes = all((x.get("completeness") or {}).get("answer") == psq.YES for x in mine if psq.needs_completeness(x))
+        c = dict(g.get("completeness") or {}, tags=sc.signature(check))
+        c["answer"] = psq.YES if yes else c.get("answer") if c.get("answer") != psq.YES else psq.NOT_SURE
+        await db[sc.COLLECTION].update_one({"_id": check["_id"], "project_id": pid},
+                                           {"$set": {"completeness": c, "updated_at": datetime.now(timezone.utc)}})
 
 
 @api_router.post("/projects/{project_id}/spot-questions/{group_id}/{spot_id}/answer",
@@ -89310,6 +89351,21 @@ async def answer_spot_questions_many(project_id: str, body: SpotAnswerMany,
     if all(m.get("verdict") == psq.V_ONE_BY_ONE for m in members):
         return {"answered": 0, "opened": True, "groups": {}}
     from lib import plan_sheet_check as sc
+    # the one floor question of a set may cover floors of the sheet checks and floors of groups: each part is written its way
+    if all(m.get("spot_id") == psq.COMPLETE for m in members) and body.shown == psq.shown_hash(
+            "floorset", [(m["group_id"], m["spot_id"]) for m in members]):
+        sheet_ = [m for m in members if str(m["group_id"]).startswith(sc.PREFIX)]
+        rest_ = [m for m in members if not str(m["group_id"]).startswith(sc.PREFIX)]
+        news = {}
+        if rest_:
+            news, _b = await _spot_write_answers(
+                pid, rest_, current_user, via=psq.VIA_GROUP, many=len(rest_) > 1,
+                shown=psq.shown_hash("floors" if len(rest_) > 1 else "floor", psq.floor_places(
+                    [await db[psq.COLLECTION].find_one({"_id": m["group_id"], "project_id": pid}) or {} for m in rest_])))
+        if sheet_:
+            await _sheet_write_answers(pid, sheet_, current_user, many=len(sheet_) > 1, shown=psq.shown_hash(
+                "floorset" if len(sheet_) > 1 else "floor", [(m["group_id"], m["spot_id"]) for m in sheet_]))
+        return {"answered": len(members), "groups": {gid: psq.state(new) for gid, new in news.items()}}
     if all(str(m["group_id"]).startswith(sc.PREFIX) for m in members):
         await _sheet_write_answers(pid, members, current_user, shown=body.shown, many=True)
         return {"answered": len(members), "groups": {}}
@@ -90284,8 +90340,12 @@ async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None,
     from lib import plan_takeoff_export as _tx
     only = _takeoff_set(set)
     takeoff, name, now = await _takeoff_for(project_id)
+    from lib import plan_sheet_check as sc
+    health = await _spot_health_docs(str(project_id))
+    checks, _unbuilt = await _sheet_checks_now(str(project_id), health)
     content = await asyncio.to_thread(_tx.write, takeoff, project_name=name,
-                                      generated=now.strftime("%Y-%m-%d"), code_sha=_code_sha(), only=only)
+                                      generated=now.strftime("%Y-%m-%d"), code_sha=_code_sha(), only=only,
+                                      not_counted=sc.left_out(checks, sc.items_of(health)))
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(
         content=content,

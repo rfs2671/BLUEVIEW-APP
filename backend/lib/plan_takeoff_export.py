@@ -1138,6 +1138,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
 
 _COLUMNS = ("Item", "Tag / type", "Scope", "Level", "Qty", "Unit", "Set", "Sheets",
             "Source (file, page)", "Cross-check", "Verified as")
+NOT_COUNTED_SHEET = "Not counted, and why"
+_NOT_COUNTED_COLUMNS = ("Floor", "Sheet", "Where on the sheet", "Mark", "Why it was not counted", "Now", "Drawing set")
 _REFUSED_COLUMNS = ("Trade", "Item", "Tag / type", "Scope", "Level", "Set", "Sheets",
                     "Source (file, page)", "Reason")
 
@@ -1309,7 +1311,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
 
 
 def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
-          code_sha: str = "", only: Optional[str] = None) -> bytes:
+          code_sha: str = "", only: Optional[str] = None, not_counted: Sequence[Dict[str, Any]] = ()) -> bytes:
     """The .xlsx: "What to order" first (plain words), then every detailed
     sheet, "Details - <trade>", with the refused sheet last. `only` cuts the
     file to one drawing set ("filed" or "latest")."""
@@ -1375,6 +1377,14 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
              o.width_ft, o.note) for o in tr.openings])
         extra_refused = [(l.trade, l.item, l.detail, l.basis, l.level, l.track, l.sheet, l.source,
                           l.reason + (f" [{l.evidence}]" if l.evidence else "")) for l in tr.refused]
+    # NOT SILENT: the places left out without asking, the same list the questions screen reads (plan_sheet_check.not_counted)
+    left_out = [r for r in not_counted if only is None or ("filed" if r.get("track", "filed") == "filed" else "latest") == only]
+    if left_out:
+        ws = wb.create_sheet(NOT_COUNTED_SHEET)
+        sheet(ws, _NOT_COUNTED_COLUMNS, [
+            (r.get("floor"), r.get("sheet"), r.get("place"), r.get("mark"), r.get("why"),
+             "A person said it is a door or window: counted" if r.get("counted") else "Not counted",
+             "Filed set" if r.get("track", "filed") == "filed" else "Latest set") for r in left_out])
     ws = wb.create_sheet(details(REFUSED_SHEET))
     sheet(ws, _REFUSED_COLUMNS, [
         (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,

@@ -291,7 +291,34 @@ def mut_an_excused_place_is_not_named():
     _sc.not_counted = lambda docs: []
 
 
-MUTANTS = [mut_sheet_check_finds_no_outline, mut_an_open_place_leaves_the_count_confirmed, mut_any_number_of_tags_outside_the_shape_is_still_proven,
+def mut_a_tables_row_is_not_a_table_row():
+    pts.row_places = lambda page, marks: {}
+
+
+def mut_an_unlearned_shape_confirms_anyway():
+    real = _sc.apply
+    _sc.apply = lambda *a: [dict(r, unlooked=False) if r.get("kind") == _sc.HEALTH else r for r in real(*a)]
+
+
+def mut_an_old_check_is_trusted():
+    _sc.stale = lambda doc, item: False
+
+
+def mut_a_floor_yes_holds_for_other_tags():
+    _sc.floor_answer = lambda doc: (doc.get("completeness") or {}).get("answer")
+
+
+def mut_no_cap_on_the_questions():
+    _sc.MAX_QUESTIONS = 99
+
+
+def mut_the_tag_legend_is_not_read():
+    _la.legend_tags = lambda page: []
+
+
+MUTANTS = [mut_a_tables_row_is_not_a_table_row, mut_an_unlearned_shape_confirms_anyway, mut_an_old_check_is_trusted,
+           mut_a_floor_yes_holds_for_other_tags, mut_no_cap_on_the_questions, mut_the_tag_legend_is_not_read,
+           mut_sheet_check_finds_no_outline, mut_an_open_place_leaves_the_count_confirmed, mut_any_number_of_tags_outside_the_shape_is_still_proven,
            mut_floors_are_one_drawing_whatever_is_drawn, mut_legend_without_the_legend, mut_without_the_no_opening_fact,
            mut_without_the_other_outline_fact, mut_without_the_table_fact, mut_without_the_longer_line_fact,
            mut_an_unlearned_shape_still_excuses, mut_an_excused_place_is_not_named, mut_no_loses,

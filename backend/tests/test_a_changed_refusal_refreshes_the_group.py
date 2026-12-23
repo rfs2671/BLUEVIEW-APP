@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_a_person_confirms_what_the_drawing_read_cannot_settle import (  # noqa: E402
     PID, FAMILY, NOW, MARIA, _evidence, _groups, _health, _live, _page, _no_blockers, _noop)
 import server  # noqa: E402
+from lib import plan_sheet_check as sc  # noqa: E402
 from lib import plan_spot_questions as Q  # noqa: E402
 
 
@@ -26,7 +27,8 @@ def _improved():
 
 def test_a_refusal_that_changed_its_numbers_is_still_asked():
     gs, db = _improved()
-    with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers):
+    with patch.object(server, "db", db), patch.object(server, "_spot_blockers", _no_blockers), \
+            patch.object(sc, "MAX_QUESTIONS", 99):          # hidden or asked, apart from the cap of three
         out = asyncio.run(server.list_spot_questions(PID, current_user=MARIA))
     assert [q for q in out["questions"] if q["tag"] == "D36" and q["sheet"] == "A-102.00"], "the group was hidden"
     assert not [r for r in out["summary"].get("read_by_app", []) if r["sheet"] == "A-102.00"], \

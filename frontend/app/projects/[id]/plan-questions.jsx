@@ -191,7 +191,8 @@ function groupCellWidth(n, phone) {
 
 function GroupPictures({ q, loadPic, phone, colors }) {
   const [pics, setPics] = useState({});
-  const members = (q && q.members) || [];
+  // groups of one floor share that floor's picture
+  const members = ((q && q.members) || []).filter((m) => !m.same_picture);
   useEffect(() => {
     let live = true;
     setPics({});

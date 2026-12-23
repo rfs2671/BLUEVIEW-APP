@@ -9,7 +9,8 @@ One document per sheet (COLLECTION); its places keep their answers across readin
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import json
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_spot_questions as psq
 
@@ -23,7 +24,7 @@ def health_item(sheet: str, track: str, title: Any, places: Sequence[Dict[str, A
                 marks: Dict[str, str], unlearned: Sequence[str], shapes: Dict[str, List[Dict[str, Any]]],
                 reconciled: Sequence[str], excused: Sequence[Dict[str, Any]] = (),
                 reach: Optional[Dict[str, float]] = None, covered: Sequence[Dict[str, Any]] = (),
-                drawing: str = "") -> Dict[str, Any]:
+                drawing: str = "", tagged: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     n = len(places)
     detail = (f"{sheet} ({track} set): {n} tag outline{'s' if n != 1 else ''} hold{'' if n != 1 else 's'} no readable tag; "
               f"the door and window counts on this sheet are not confirmed until a person has looked"
@@ -38,6 +39,8 @@ def health_item(sheet: str, track: str, title: Any, places: Sequence[Dict[str, A
                          "words": p["mark"], "plain": False, "excused": p["why"], "proof": p["kind"], "mark_read": p["mark"]}
                         for p in excused],
             "reach": dict(reach or {}), "drawing": drawing,
+            "tag_legend": [{"kind": t["kind"], "shape": {k: (list(v) if isinstance(v, (list, tuple)) else v)
+                                                          for k, v in t["shape"].items()}} for t in tagged],
             "covered": [{"x": round(float(r["x"]), 2), "y": round(float(r["y"]), 2), "families": [r["family"]],
                          "words": r["mark"], "plain": False, "read": True, "mark_read": r["mark"]} for r in covered],
             "marks": dict(marks), "unlearned": sorted(unlearned), "reconciled_families": sorted(reconciled),
@@ -46,6 +49,30 @@ def health_item(sheet: str, track: str, title: Any, places: Sequence[Dict[str, A
                             "sym": s["shape"].get("sym", 1.0)} for s in ss]
                        for f, ss in shapes.items()},
             "detail": detail}
+
+
+def content_of(item: Dict[str, Any]) -> str:
+    """everything a reading of the sheet found, as one short string: a stored check made from another reading is out of date"""
+    keys = ("places", "excused", "covered", "reads", "marks", "unlearned", "reconciled_families", "shapes")
+    return hashlib.sha1(json.dumps([item.get(k) or [] for k in keys], sort_keys=True, default=str).encode()).hexdigest()
+
+
+def stale(doc: Dict[str, Any], item: Optional[Dict[str, Any]]) -> bool:
+    return item is not None and "detail" in item and doc.get("content") != content_of(item)
+
+
+def signature(doc: Dict[str, Any]) -> str:
+    """the exact set of tags (mark and place) a floor look is about: the ones the app read and the ones a person named"""
+    tags = [(str(r.get("mark")), round(float(r["x"])), round(float(r["y"]))) for r in doc.get("reads") or []]
+    tags += [(str(p.get("mark")), round(float(p["x"])), round(float(p["y"]))) for p in doc.get("places") or []
+             if p.get("answer") == psq.YES and p.get("mark") and not p.get("read")]
+    return hashlib.sha1(repr(sorted(tags)).encode()).hexdigest()[:16]
+
+
+def floor_answer(doc: Dict[str, Any]) -> Optional[str]:
+    """the floor look's answer, while the tags it was given on are still the tags"""
+    c = doc.get("completeness") or {}
+    return c.get("answer") if c.get("tags") == signature(doc) else None
 
 
 def items_of(health) -> List[Dict[str, Any]]:
@@ -81,12 +108,14 @@ def build(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], old: Opti
         if not any(_near(p, h) for h in places):
             prev = next((h for h in had if _near(h, p)), None)
             places.append(dict(p, **_place_id(cid, p), **_answer_of(prev)))
-    places += [h for h in had if h.get("tapped") and not any(_near(h, p) for p in places)]
+    # a person's yes or no stays with its place and tag, whether or not this reading lists the place again
+    places += [h for h in had if (h.get("tapped") or h.get("answer") in (psq.YES, psq.NO)) and not any(_near(h, p) for p in places)]
     return {"_id": cid, "project_id": str(project_id), "company_id": company_id, "track": track,
             "sheet_number": str(item["sheet"]), "sheet_title": page.get("sheet_title") or item.get("sheet_title"),
             "file_id": page.get("file_id"), "file_hash": page.get("file_hash"), "page_number": page.get("page_number"),
             "page_hash": ph, "places": places, "reads": item.get("reads") or [], "marks": item.get("marks") or {},
             "unlearned": item.get("unlearned") or [], "drawing": item.get("drawing") or "", "completeness": (old or {}).get("completeness"),
+            "content": content_of(item),
             "updated_at": now}
 
 
@@ -113,10 +142,27 @@ def open_places(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [p for p in doc.get("places") or [] if p.get("answer") not in (psq.YES, psq.NO) and not p.get("excused")]
 
 
+def place_words(p: Dict[str, Any]) -> str:
+    """where on the sheet, so a person can find it on the drawing itself"""
+    return f"{float(p['x']) / 72:.1f} in from the left, {float(p['y']) / 72:.1f} in from the top"
+
+
+def left_out(docs: Sequence[Dict[str, Any]], items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """not_counted, and every excused place of a sheet whose check is not built (or is out of date): nothing leaves without
+    a trace, whether or not anybody has opened the questions"""
+    have = {(str(d.get("track") or "filed"), str(d.get("sheet_number"))) for d in docs}
+    return not_counted(docs) + [
+        {"sheet": h["sheet"], "floor": psq.floor_name(h.get("sheet_title"), h["sheet"]), "track": str(h.get("track") or "filed"),
+         "mark": p.get("mark_read"), "why": p["excused"], "counted": False, "place": place_words(p)}
+        for h in items if (str(h.get("track") or "filed"), str(h["sheet"])) not in have
+        for p in h.get("excused") or []]
+
+
 def not_counted(docs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """NOT SILENT: every excused place, with its reason, its picture (group and spot) and the mark a person gives it by
     saying it is a door or window after all. One they took back shows as not counted again."""
     return [{"group_id": d["_id"], "spot_id": p["id"], "sheet": d.get("sheet_number"), "floor": _where(d),
+             "track": str(d.get("track") or "filed"), "place": place_words(p),
              "mark": p.get("mark_read"), "why": p["excused"], "counted": p.get("answer") == psq.YES,
              "seen": stamp(d, p["id"]), "shown": psq.shown_hash("outline", [(d["_id"], p["id"])])}
             for d in sorted(docs, key=lambda d: psq.floor_order_key(_where(d)))
@@ -130,7 +176,7 @@ def current(doc: Dict[str, Any], page: Optional[Dict[str, Any]]) -> bool:
 def stamp(doc: Dict[str, Any], place_id: str) -> str:
     if place_id == psq.COMPLETE:
         c = doc.get("completeness") or {}
-        return f"{c.get('answer')}|{c.get('answered_at')}"
+        return f"{c.get('answer')}|{c.get('answered_at')}|{signature(doc)}"
     p = next((p for p in doc.get("places") or [] if p.get("id") == place_id), {})
     return f"{p.get('answer')}|{p.get('mark')}|{p.get('answered_at')}"
 
@@ -159,7 +205,7 @@ def single_question(doc: Dict[str, Any], p: Dict[str, Any]) -> Dict[str, Any]:
              "finishes": "A sheet is not confirmed until every one of these is answered.", "building_blocked_by": []}
         return psq._stamp(q, "outline", [(doc["_id"], p["id"])])
     q = {"kind": "spot", "group_id": doc["_id"], "spot_id": p["id"], "tag": "", "sheet": doc.get("sheet_number"),
-         "floor": floor, "question": "Is this a door or window tag?",
+         "floor": floor, "question": "Is this a door or window tag?", "followup": bool(p.get("tapped")),
          "where": f"{floor} (sheet {doc.get('sheet_number')})",
          "help": ("The yellow box marks " + ("the place you tapped." if p.get("tapped") else
                   "an outline drawn like a tag with no tag the app can read in it.")
@@ -233,7 +279,7 @@ def floor_questions(docs: Sequence[Dict[str, Any]], with_group: Sequence[Tuple[s
     out = []
     same: Dict[Any, List[Tuple[Dict[str, Any], Dict[str, Any]]]] = {}
     for doc in sorted(docs, key=lambda d: psq.floor_order_key(_where(d))):
-        done = (doc.get("completeness") or {}).get("answer")
+        done = floor_answer(doc)
         if not doc.get("unlearned") or not doc.get("reads") or open_places(doc) \
                 or (doc.get("track"), doc.get("sheet_number")) in set(with_group):
             continue
@@ -269,6 +315,85 @@ def _same_floors(got) -> Dict[str, Any]:
     return psq._stamp(q, "floorset", [(d["_id"], psq.COMPLETE) for d, _q in got])
 
 
+# ── AT MOST THREE QUESTIONS A DRAWING SET ──
+MAX_QUESTIONS = 3
+BUDGET = "plan_question_budget"
+NOT_ASKED_WHY = ("the app asks at most three door and window questions for a drawing set, and this one was not among them: "
+                 "the count stays \"at least\", so count it on the drawing")
+_FLOOR_KINDS = ("complete", "complete_group")
+
+
+def _floor_members(q: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return q.get("members") or [{"group_id": q["group_id"], "spot_id": q["spot_id"], "seen": q.get("seen"),
+                                 "floor": q.get("floor"), "sheet": q.get("sheet")}]
+
+
+def one_floor_question(questions: Sequence[Dict[str, Any]], track_of: Callable[[str], str]) -> List[Dict[str, Any]]:
+    """The floor looks a set still has to take are ONE question, its floors swiped through."""
+    open_: Dict[str, List[Dict[str, Any]]] = {}
+    for q in questions:
+        if q.get("kind") in _FLOOR_KINDS and q.get("answer") not in (psq.YES, psq.NO):
+            open_.setdefault(track_of(_floor_members(q)[0]["group_id"]), []).append(q)
+    out = list(questions)
+    for qs in open_.values():
+        if len(qs) < 2:
+            continue
+        members, singles = [], []
+        for q in qs:
+            seen_floor = False
+            for m in _floor_members(q):
+                members.append(dict(m, label=m.get("label") or m.get("floor"), same_picture=seen_floor))
+                seen_floor = q["kind"] == "complete"        # the groups of one floor share its picture
+            singles += q.get("singles") or [q]
+        floors = list(dict.fromkeys(str(m.get("floor")) for m in members))
+        key = "sc-floors-" + hashlib.sha1("|".join(sorted(m["group_id"] for m in members)).encode()).hexdigest()[:16]
+        one = {"kind": "complete_group", "group_id": key, "spot_id": key, "tag": "", "sheet": None, "floor": ", ".join(floors),
+               "question": "Are all the door and window tags circled on each of these floors?",
+               "where": f"{len(floors)} floors: " + ", ".join(floors), "callout": "", "hidden": False, "answer": None,
+               "help": "Swipe through the floors and look at each picture.", "not_sure_opens_singles": True,
+               "buttons": {"yes": "Yes, every one has a circle", "no": "No: let me look floor by floor",
+                           "not_sure": "Not sure: show me floor by floor"},
+               "members": members, "singles": singles, "finishes": f"One answer confirms {len(floors)} floors.",
+               "building_blocked_by": []}
+        psq._stamp(one, "floorset", [(m["group_id"], m["spot_id"]) for m in members])
+        at = out.index(qs[-1])
+        out[at] = one
+        out = [q for q in out if not any(q is x for x in qs)]
+    return out
+
+
+def _slot(q: Dict[str, Any]) -> List[str]:
+    if q.get("kind") in _FLOOR_KINDS:
+        return ["floor"]
+    return sorted(f"{m['group_id']}/{m['spot_id']}" for m in (q.get("members") or [q]))
+
+
+def within_cap(questions: Sequence[Dict[str, Any]], chosen: Dict[str, List[List[str]]], track_of: Callable[[str], str]
+               ) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[str]]], List[Dict[str, Any]]]:
+    """(the questions to show, what is now chosen per set, the ones not asked). The three most valuable questions of a set
+    are chosen once: a place in dispute first, then the answers that settle the most places. A chosen question stays (its
+    places opened one at a time are the same question); a place the person tapped follows from their own "No" and is free."""
+    chosen = {t: [list(s) for s in slots] for t, slots in chosen.items()}
+    order = sorted(range(len(questions)), key=lambda i: (not questions[i].get("dispute"),
+                                                         -len(questions[i].get("members") or [1]), i))
+    keep, dropped = set(), []
+    for i in order:
+        q = questions[i]
+        if q.get("followup") or q.get("answer") in (psq.YES, psq.NO):      # nothing is being asked of anybody
+            keep.add(i)
+            continue
+        slots = chosen.setdefault(track_of((q.get("members") or [q])[0]["group_id"]), [])
+        key = _slot(q)
+        if any(set(key) & set(s) for s in slots):
+            keep.add(i)
+        elif len(slots) < MAX_QUESTIONS:
+            slots.append(key)
+            keep.add(i)
+        else:
+            dropped.append(q)
+    return [q for i, q in enumerate(questions) if i in keep], chosen, dropped
+
+
 # ── the takeoff ────────────────────────────────────────────────────────────
 
 def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
@@ -286,15 +411,19 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
         if doc is None:
             recs[i] = dict(h, open=len(h.get("places") or []), unlooked=bool(h.get("unlearned")))
             continue
-        unlooked = bool(doc.get("unlearned")) and (doc.get("completeness") or {}).get("answer") != psq.YES
-        recs[i] = dict(h, open=len(open_places(doc)), unlooked=unlooked)
+        unlooked = bool(h.get("unlearned") or doc.get("unlearned")) and floor_answer(doc) != psq.YES
+        # a check made from another reading of the sheet hides nothing: the sheet is open until it is built again
+        old = stale(doc, h)
+        recs[i] = dict(h, open=max(len(open_places(doc)), int(old)), unlooked=unlooked)
         for p in doc.get("places") or []:
-            if p.get("read") and p.get("answer") == psq.NO:
-                # a counted tag a person says is not one: its row is taken out
-                recs, _n = psq.withdraw_row(recs, str(doc.get("track")), str(doc.get("sheet_number")), p["mark_read"], p)
+            if p.get("answer") == psq.NO:
+                # a counted tag a person says is not one: its row is taken out, also when a later reading finds it there
+                for mark in [p["mark_read"]] if p.get("read") else [r["mark"] for r in h.get("reads") or [] if _near(r, p)]:
+                    recs, _n = psq.withdraw_row(recs, str(doc.get("track")), str(doc.get("sheet_number")), mark, p)
         named: Dict[str, List[Dict[str, Any]]] = {}
         for p in doc.get("places") or []:
-            if p.get("answer") == psq.YES and p.get("mark") and not p.get("read"):
+            if p.get("answer") == psq.YES and p.get("mark") and not p.get("read") \
+                    and not any(r["mark"] == p["mark"] and _near(r, p) for r in h.get("reads") or []):   # read since: counted once
                 named.setdefault(p["mark"], []).append(p)
         for mark, ps in sorted(named.items()):
             detail = f"{mark} on {doc['sheet_number']}: {len(ps)} added from outlines a person named"
@@ -307,6 +436,16 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
     if pseudo:
         out, _applied = psq.apply_to_records(recs + markers, pseudo, pages)
         recs = [r for r in out if not any(r is m for m in markers)]
+        # a yes that added no row (the answers could not be applied) is still a tag that is not counted: the sheet stays open
+        for g in pseudo:
+            have = sum(1 for r in recs if r.get("record_type") == "glyph" and str(r.get("label")) == g["tag"]
+                       and str(r.get("sheet_number")) == g["sheet_number"])
+            had = sum(1 for r in records if r.get("record_type") == "glyph" and str(r.get("label")) == g["tag"]
+                      and str(r.get("sheet_number")) == g["sheet_number"])
+            if have - had < len(g["spots"]):
+                recs = [dict(r, open=max(1, r.get("open") or 0)) if r.get("record_type") == "set_health" and r.get("kind") == HEALTH
+                        and str(r.get("sheet")) == g["sheet_number"] and str(r.get("track") or "filed") == g["track"] else r
+                        for r in recs]
     return recs
 
 
@@ -324,13 +463,23 @@ def mark_open(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if h.get("record_type") != "set_health":
             continue
         track, sheet = str(h.get("track") or "filed"), str(h.get("sheet"))
+        if h.get("kind") == HEALTH and h.get("unlooked", bool(h.get("unlearned"))):
+            # a tag shape that could not be learned: those marks are open until a person says every one has a circle
+            unknown = set(h.get("unlearned") or [])
+            marks = [m for m, f in (h.get("marks") or {}).items() if f in unknown]
+            if marks:
+                sheets.update((track, sheet, str(m)) for m in marks)
+                tags.update((track, str(m)) for m in marks)
+            else:
+                sets.add((track, sheet))
+                everywhere.add(track)
         if h.get("kind") == psq.KIND:
             sheets.add((track, sheet, str(h.get("subject"))))
             tags.add((track, str(h.get("subject"))))
         elif h.get("kind") == HEALTH and h.get("open", len(h.get("places") or [])):
             sets.add((track, sheet))
             everywhere.add(track)
-    if not sheets and not sets:
+    if not sheets and not sets and not tags:
         return list(records)
     out = []
     for r in records:
