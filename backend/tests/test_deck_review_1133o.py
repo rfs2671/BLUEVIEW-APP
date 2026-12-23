@@ -214,7 +214,7 @@ def test_not_sure_never_replaces_who_picked():
     j.build([note("S-202", 2, 10)])
     row = j.answer(j.plan()["asks"][0], dh.NOT_SURE, name="Bob")
     assert row["answered_by_name"] == "Ann" and row["unsure_by_name"] == "Bob"
-    assert j.screen()[0]["changed"].startswith('Ann said 8".'), j.screen()[0]["changed"]
+    assert 'Ann said 8".' in j.screen()[0]["read_note"] and j.screen()[0]["changed"].endswith("Bob was not sure."), j.screen()[0]["read_note"]
     assert dh.answer_words(row).startswith("Bob answered Not sure")
 
 

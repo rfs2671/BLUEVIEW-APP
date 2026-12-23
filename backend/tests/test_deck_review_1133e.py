@@ -109,10 +109,19 @@ def test_r4_the_figure_to_the_right_on_the_same_line_is_read_with_its_head():
 
 
 def test_r4_two_figure_rows_beside_the_head_cannot_be_joined_so_it_asks():
+    head, val = _head_and_value('10"', value_box=(305, 100, 340, 112))
+    other = note("S-105W", P5[1], '12"', "pw", bbox=[345, 100, 385, 112], ordinal=3)
+    facts, un = dh.slab_facts_ex([head, val, other], neighbour_pages=["pw"])
+    # neither figure is read; both are offered (never settled), and the head stays listed
+    assert sorted(float(f["inches"]) for f in facts) == [10.0, 12.0] and all(f["seen_only"] for f in facts)
+    assert [u["why"] for u in un] == ["note"]
+
+
+def test_r4_only_the_line_directly_under_the_head_is_read():
     head, val = _head_and_value('10"')
     other = note("S-105W", P5[1], '12"', "pw", bbox=[100, 128, 140, 140], ordinal=3)
     facts, un = dh.slab_facts_ex([head, val, other], neighbour_pages=["pw"])
-    assert facts == [] and [u["why"] for u in un] == ["note"]
+    assert [float(f["inches"]) for f in facts] == [10.0] and not any(f["seen_only"] for f in facts) and un == []
 
 
 def test_r4_a_head_with_no_figure_anywhere_beside_it_is_a_label_only_when_the_rows_were_read():

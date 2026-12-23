@@ -552,6 +552,28 @@ const PLAN_TOOLS_NEVER = /\b(rows?|stored|clash list|computed|glyph|registration
 // ── THE SLAB QUESTION (Roy's ruling 2026-12-22: the structural slab decides, so the question asks the SLAB) ───────────────
 // What an old person who never used an app needs: the title asks the thickness, two short lines say why, the long reasons are behind a
 // tap, the first picture is a STRUCTURAL sheet, and the answer buttons are on the first screen without scrolling.
+// every question screen has a way to make the picture bigger; on a phone it is a magnifier and "Bigger", the full words its label
+async function hasZoom(page) {
+  return page.evaluate(() => !!document.querySelector('[aria-label="Make the picture bigger"]') || (document.body.innerText || '').includes('Make the picture bigger'));
+}
+async function zoomOnOneLine(page, errors, tag) {
+  const z = await page.evaluate(() => {
+    const b = document.querySelector('[aria-label="Make the picture bigger"]');
+    return b ? { h: b.getBoundingClientRect().height, words: (b.textContent || '').trim(), vw: window.innerWidth } : null;
+  });
+  if (z && z.vw < 768 && !(z.words === 'Bigger' && z.h >= 44 && z.h <= 56)) errors.push(`${tag}: the zoom button is not one line "Bigger", 44 px or more (${JSON.stringify(z)})`);
+}
+// WORDS NO SLAB SCREEN SAYS: engineer's wording, and a bare height on a button
+async function bannedWords(page, errors, tag) {
+  const bad = await page.evaluate(() => {
+    const body = document.body.innerText || '';
+    const words = (body.match(/text layer|used: neither/gi) || []);
+    const bare = [...document.querySelectorAll('[role="button"]')].map((e) => (e.getAttribute('aria-label') || e.textContent || '').trim()).filter((l) => /^(Yes, )?\d+'\s?-?\s?\d/.test(l));
+    return [...words, ...bare];
+  });
+  if (bad.length) errors.push(`${tag}: banned words or a bare height as a button: ${bad.join(' | ')}`);
+}
+
 async function slabAskChecks(page, errors, tag, whyText) {
   const g = await page.evaluate(() => {
     const body = document.body.innerText || '';
@@ -1051,19 +1073,26 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const g = await page.evaluate(() => {
               const btns = [...document.querySelectorAll('[role="button"]')];
               const label = (e) => (e.getAttribute('aria-label') || e.textContent || '').trim();
-              const first = btns.find((e) => /^(Yes, )?\d+(\.\d+)?" slab( \(.*\))?$|^\d+'-\d/.test(label(e)));
+              const first = btns.find((e) => /^(Yes, )?\d+(\.\d+)?" slab( \(.*\))?$/.test(label(e)));
               const back = btns.find((e) => /Go back one question/.test(label(e)));
               const r = first && first.getBoundingClientRect();
               return { top: r && r.top, bottom: r && r.bottom, dockTop: back ? back.getBoundingClientRect().top : window.innerHeight };
             });
             if (g.bottom === undefined || g.bottom === null || g.top < 0 || g.bottom > g.dockTop) errors.push(`${tag} (${theme}): the first answer is not fully on the screen ${JSON.stringify(g)}`);
+            await bannedWords(page, errors, `${tag} (${theme})`);
+            await zoomOnOneLine(page, errors, `${tag} (${theme})`);
           };
           const conflict = REAL_DECK.before.questions.some((q) => q.conflict);
           if (conflict) {
-            if (!(await until(/do not agree on the 2nd floor/))) errors.push('real: the conflict question never showed');
+            if (!(await until(/The 2nd floor: S-202\.00 now prints an 8" slab\. Use 8"\?/))) errors.push('real: the conflict question never showed');
             await page.waitForTimeout(1500);
             await firstVisible('real conflict');
+            const c = await page.evaluate(() => document.body.innerText || '');
+            for (const w of ['It printed 10" when Admin answered on ', 'Full-height walls would be 9\'-8" (they were 9\'-6").', 'Yes, 8" slab', 'No, keep 10"', 'Not sure']) if (!c.includes(w)) errors.push(`real conflict: did not show ${w}`);
             await grab('real-conflict');
+            await page.getByText(/(other|general) slab notes? (on these sheets|for every floor)/).first().click().catch(() => null);
+            await page.waitForTimeout(1500);
+            await bannedWords(page, errors, `real conflict notes open (${theme})`);
           }
           // the first slab question also lists the notes of the sheets that cover every floor
           if (await until(/how thick is the slab\?[\s\S]*general slab notes? for every floor/)) {
@@ -1151,10 +1180,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         } else if (route === '/projects/p1/plan-questions') {
           // wait for the PICTURE too: the question's words are on screen before its picture arrives, and "Make the picture bigger"
           // is drawn only once it has (waiting for the words alone failed now and then on a loaded machine)
-          await page.waitForFunction(() => ['Is this a D36 door?', 'Make the picture bigger'].every((w) => (document.body.innerText || '').includes(w)),
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a D36 door?')
+            && (!!document.querySelector('[aria-label="Make the picture bigger"]') || (document.body.innerText || '').includes('Make the picture bigger')),
             null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Question 1 of 7', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
+          if (!(await hasZoom(page))) errors.push('spot question: no button to make the picture bigger');
+          for (const w of ['Question 1 of 7', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
             if (!t.includes(w)) errors.push(`quick questions did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`quick questions show jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
@@ -1169,7 +1200,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.waitForTimeout(500);
           }
           const dt = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['How tall are the full-height walls on the 3rd floor?', "Same as the 2nd floor (9'-8\")", 'pick the one the engineer confirms', 'See it on sheet S-202.00', 'See it on sheet A-501.00',
+          await bannedWords(page, errors, 'wall height question');
+          for (const w of ['How tall are the full-height walls on the 3rd floor?', 'Same as the 2nd floor: 8" slab (A-501.00, S-202.00)', 'pick the one the engineer confirms', 'See it on sheet S-202.00', 'See it on sheet A-501.00',
             'Already worked out from the structural plans', '4th floor: 9\'-8"', 'the structural plan prints (S-202)']) {
             if (!dt.includes(w)) errors.push(`deck question did not show: ${w}`);
           }
@@ -1192,6 +1224,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.waitForTimeout(500);
           }
           const pt = await page.evaluate(() => document.body.innerText || '');
+          await bannedWords(page, errors, 'proposal question');
           for (const w of ['Floors 5 and 6: 8" slab, read from S-202.00 and S-203.00. Correct?', "Yes, 8\" slab", 'No, that is not right', 'See it on sheet S-203.00',
             'See it on sheet A-501.00', "Then the full-height walls are 9'-8\" (floor to floor 10'-4\").", 'Nothing is counted until you confirm it']) {
             if (!pt.includes(w)) errors.push(`confirm question did not show: ${w}`);
@@ -1224,7 +1257,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           // the "Saved" line takes the count's place in the top bar for a moment after an answer: wait for the count
           await page.waitForFunction(() => /0 of 3 answered/.test(document.body.innerText || ''), null, { timeout: 5000 }).catch(() => null);
           const wt = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '0 of 3 answered', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure', 'Make the picture bigger']) {
+          for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '0 of 3 answered', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure']) {
             if (!wt.includes(w)) errors.push(`wall question did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(wt)) errors.push(`wall question shows jargon: ${(wt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
@@ -1273,10 +1306,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (ph.tooSmallTaps) errors.push(`phone: ${ph.tooSmallTaps} tap target(s) on the first screen are under 44 points`);
             if (ph.small.length) errors.push(`phone: words under 16px: ${ph.small.slice(0, 4).join(' | ')}`);
             // the picture opens bigger, and Bigger makes it bigger
-            await page.getByText('Make the picture bigger', { exact: true }).first().click();
+            await zoomOnOneLine(page, errors, 'wall question');
+            await page.locator('[aria-label="Make the picture bigger"]').first().click();
             await page.waitForTimeout(500);
             const bigA = await page.evaluate(() => { const i = [...document.querySelectorAll('img')].filter((x) => (x.src || '').startsWith('data:image')).map((x) => x.getBoundingClientRect().width); return Math.max(0, ...i); });
-            await page.getByText('Bigger', { exact: true }).first().click();
+            await page.getByText('Bigger', { exact: true }).last().click();      // the big view's own button, above the page's
             await page.waitForTimeout(400);
             const bigB = await page.evaluate(() => { const i = [...document.querySelectorAll('img')].filter((x) => (x.src || '').startsWith('data:image')).map((x) => x.getBoundingClientRect().width); return Math.max(0, ...i); });
             if (!(bigB > bigA && bigA >= ph.vw - 20)) errors.push(`phone: the big view did not open or Bigger did not enlarge (${bigA} -> ${bigB})`);

@@ -565,13 +565,13 @@ export default function PlanQuestionsScreen() {
     <View onLayout={phone ? (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - askH) > 2) setAskH(h); } : undefined}>
       <Text style={[phone ? styles.questionPhone : styles.question, text]}>{q.question}</Text>
       {phone ? (
-        <View style={[styles.whereRow, q.slab_ask && styles.whereStack]}>
-          <Text style={[styles.wherePhone, !q.slab_ask && styles.grow, sub]}>{q.where}</Text>
+        <View style={styles.whereRow}>
+          <Text style={[styles.wherePhone, styles.grow, sub]}>{q.where}</Text>
           {here && image.state === 'ok' ? (
             <Pressable onPress={() => zoomRef.current && zoomRef.current.open()} accessibilityRole="button" accessibilityLabel={bigName}
                        style={({ pressed }) => [styles.zoomBtn, { backgroundColor: colors.glass.backgroundHover, borderColor: colors.glass.border }, pressed && { opacity: 0.8 }]}>
               <Search size={22} color={colors.text.primary} strokeWidth={2.4} />
-              <Text style={[styles.zoomText, text]}>{bigName}</Text>
+              <Text style={[styles.zoomText, text]} numberOfLines={1}>Bigger</Text>
             </Pressable>) : null}
         </View>
       ) : <Text style={[styles.where, sub]}>{q.where}</Text>}
@@ -604,9 +604,11 @@ export default function PlanQuestionsScreen() {
               {q.earlier_option === o.id ? <Text style={[styles.small, styles.earlier, sub]}>Your earlier answer.</Text> : null}
               <PlanButton big variant="primary" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
             </View>))}
-          <PlanButton big variant="tonal" title={q.buttons.no} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} />
+          {q.options.filter((o) => o.keep).map((o) => (
+            <PlanButton key={o.id} big variant="tonal" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />))}
+          {q.buttons.no ? <PlanButton big variant="tonal" title={q.buttons.no} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} /> : null}
           <PlanButton big variant="plain" title={q.buttons.not_sure} busy={saving && savingKey === 'unsure'} disabled={saving} onPress={() => answer('unsure')} />
-          {q.options.filter((o) => !o.proposed).map((o) => (
+          {q.options.filter((o) => !o.proposed && !o.keep).map((o) => (
             <PlanButton key={o.id} big variant="tonal" title={`It is ${o.label}`} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />))}
         </View>) : (
         <View style={styles.buttons}>
@@ -616,7 +618,7 @@ export default function PlanQuestionsScreen() {
               <PlanButton big variant="primary" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
               {o.detail ? <Text style={[styles.small, sub]}>{o.detail}</Text> : null}
             </View>))}
-          <PlanButton big variant="tonal" title={q.buttons.not_sure} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} />
+          <PlanButton big variant="tonal" title={q.buttons.not_sure} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer(q.answer === 'yes' ? 'unsure' : 'not_sure')} />
         </View>)}
       {phone ? notesBlock : null}
       {q.unread_note ? <Text style={[styles.small, sub]}>{q.unread_note}</Text> : null}
@@ -864,10 +866,9 @@ const styles = StyleSheet.create({
   question: { fontSize: 32, lineHeight: 38, fontWeight: '800', letterSpacing: -0.5, marginTop: spacing.sm },
   questionPhone: { fontSize: 22, lineHeight: 28, fontWeight: '800', letterSpacing: -0.2 },
   where: { fontSize: 20, lineHeight: 26, fontWeight: '600', marginBottom: spacing.sm },
-  whereStack: { flexDirection: 'column', alignItems: 'stretch' },   // the reasons take the full width, the zoom button under them
   whereRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 2 },
-  zoomBtn: { minHeight: 52, maxWidth: 150, borderRadius: 14, borderWidth: 1.5, paddingHorizontal: 10, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  zoomText: { fontSize: 16, lineHeight: 19, fontWeight: '800', flexShrink: 1 },
+  zoomBtn: { minHeight: 48, borderRadius: 14, borderWidth: 1.5, paddingHorizontal: 10, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  zoomText: { fontSize: 16, lineHeight: 19, fontWeight: '800' },
   wherePhone: { fontSize: 16, lineHeight: 22, fontWeight: '600', marginTop: 2 },
   helpPhone: { fontSize: 17, lineHeight: 25, marginTop: spacing.sm },
   body2: { fontSize: 18, lineHeight: 26 },

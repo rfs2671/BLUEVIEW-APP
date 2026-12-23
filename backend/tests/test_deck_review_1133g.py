@@ -208,7 +208,7 @@ def test_b5_two_asks_on_one_page_survive_whatever_the_order():
 def test_b5b_a_bare_number_beside_an_empty_head_is_asked():
     rows = [rec(*S3[:2], "SLAB THICKNESS AT FLOOR, U.O.N.:", "p3", bbox=[100, 100, 300, 112]), rec(*S3[:2], "10", "p3", bbox=[305, 100, 320, 112])]
     facts, lost = dh.slab_facts_ex(rows, neighbour_pages={"p3"})
-    assert not facts and [u["why"] for u in lost] == ["note"], lost
+    assert all(f["seen_only"] for f in facts) and [u["why"] for u in lost] == ["note"], lost      # offered, never read
 
 
 def test_b6_property_every_record_with_an_unaccounted_number_is_read_or_shown():

@@ -109,7 +109,7 @@ ok(/SettledHeights/.test(read('app/projects/[id]/plan-questions.jsx')) && /settl
 const opt = (id, label) => ({ id, label });
 const D = (floor, labels, extra = {}) => ({ kind: 'deck_height', floor, options: labels.map((l, i) => opt(`o${i + 1}`, l)), answer: null, ...extra });
 const two = [D('1st floor', ["9'-8\"", "9'-7 1/2\""], { answer: 'yes', picked_option: 'o1' }), D('2nd floor', ["9'-8\"", "9'-7 1/2\""]), D('3rd floor', ["9'-8\""])];
-ok(M.sameAsFor(two, 1).label === "Same as the 1st floor (9'-8\")" && M.sameAsFor(two, 1).option_id === 'o1' && M.sameAsFor(two, 1).floor === '1st floor',
+ok(M.sameAsFor(two, 1).label === "Same as the 1st floor: 9'-8\"" && M.sameAsFor(two, 1).option_id === 'o1' && M.sameAsFor(two, 1).floor === '1st floor',
   'identical choices after a picked floor offer the shortcut, named for that floor and its height');
 ok(M.sameAsFor(two, 0) === null && M.sameAsFor(two, 2) === null, 'no shortcut for the first floor, or when the choices differ, or the previous floor is not answered');
 ok(M.sameAsFor([two[0], { ...two[1], answer: 'yes' }], 1) === null, 'a floor that is already answered has no shortcut');
@@ -177,5 +177,11 @@ ok((block.match(/q\.one_figure \? \(\s*<View style=\{styles\.buttons\}/g) || [])
   'a one-figure question has Yes, then No, then Not sure, and Not sure turns nothing down');
 ok(/phone && deck \? null : notesBlock/.test(screen) && block.indexOf('phone ? notesBlock : null') > block.indexOf("answer('unsure')"),
   'on a phone the notes of a slab question (a conflict too) sit under its answers');
+// on a phone the zoom button is a magnifier and "Bigger", on one line; the full words are its accessibility label
+ok(/accessibilityLabel=\{bigName\}[\s\S]{0,400}<Search [\s\S]{0,200}numberOfLines=\{1\}>Bigger</.test(screen) && !/whereStack/.test(screen),
+  'the zoom button on a phone says "Bigger" on one line, in the same place on every question');
+// the earlier figure can be kept on a conflict, and Not sure on a floor that had a yes turns nothing down
+ok(block.indexOf('options.filter((o) => o.keep)') > 0 && block.indexOf('options.filter((o) => o.keep)') < block.indexOf("answer('unsure')")
+  && /answer\(q\.answer === 'yes' \? 'unsure' : 'not_sure'\)/.test(block), 'a conflict offers to keep the earlier figure after Yes');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

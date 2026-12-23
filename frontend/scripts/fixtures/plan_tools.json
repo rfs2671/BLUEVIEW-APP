@@ -168,8 +168,8 @@
         "options": [
           {
             "id": "o1",
-            "label": "9'-8\"",
-            "detail": "9'-8\" (10'-4\" floor to floor, 8\" slab per A-501.00, S-202.00)",
+            "label": "8\" slab (A-501.00, S-202.00)",
+            "detail": "Walls would be 9'-8\" tall.",
             "sheets": [
               "A-501.00",
               "S-202.00"
@@ -177,8 +177,8 @@
           },
           {
             "id": "o2",
-            "label": "9'-7 1/2\"",
-            "detail": "9'-7 1/2\" (10'-4\" floor to floor, 8.5\" slab per A-401.00)",
+            "label": "8.5\" slab (A-401.00)",
+            "detail": "Walls would be 9'-7 1/2\" tall.",
             "sheets": [
               "A-401.00"
             ]
@@ -211,8 +211,8 @@
         "options": [
           {
             "id": "o1",
-            "label": "9'-8\"",
-            "detail": "9'-8\" (10'-4\" floor to floor, 8\" slab per A-501.00, S-202.00)",
+            "label": "8\" slab (A-501.00, S-202.00)",
+            "detail": "Walls would be 9'-8\" tall.",
             "sheets": [
               "A-501.00",
               "S-202.00"
@@ -220,8 +220,8 @@
           },
           {
             "id": "o2",
-            "label": "9'-7 1/2\"",
-            "detail": "9'-7 1/2\" (10'-4\" floor to floor, 8.5\" slab per A-401.00)",
+            "label": "8.5\" slab (A-401.00)",
+            "detail": "Walls would be 9'-7 1/2\" tall.",
             "sheets": [
               "A-401.00"
             ]

@@ -233,8 +233,9 @@ class AStoredPickThatTheStructuralPlanContradicts(unittest.TestCase):
         self._stored(h, 115.5)
         body = run(h.send("admin", "GET", "deck-height-questions")).json()
         conflict = next(q for q in body["questions"] if q["conflict"])
-        self.assertEqual([o["label"] for o in conflict["options"]], ["9'-8\"", "9'-7 1/2\""])
-        self.assertIn("Used: neither, until you choose", conflict["where"])
+        self.assertEqual([o["label"] for o in conflict["options"]], ['Yes, 8" slab', 'No, keep 8.5"'])
+        self.assertEqual(conflict["question"], 'The 2nd floor: S-202.00 prints an 8" slab. Use 8"?')
+        self.assertEqual(conflict["where"], 'Roy answered 8.5" on Dec 20. With 8", full-height walls would be 9\'-8" (with 8.5", 9\'-7 1/2").')
         self.assertEqual(body["settled"], [])                                               # the 2nd floor is NOT shown as settled
         self.assertEqual(h.db[dh.COLLECTION].docs[0]["picked_inches"], 115.5)
         r = run(h.again("admin", "POST", f"deck-height-questions/{conflict['id']}/answer", json={"choice": "o1"}))
@@ -264,7 +265,7 @@ class AQuestionTheScreenListsAsAnsweredCanBeOpenedAndChanged(unittest.TestCase):
         h = Harness()
         AStoredPickThatTheStructuralPlanContradicts._stored(None, h, 115.5)
         conflict = next(q for q in run(h.send("admin", "GET", "deck-height-questions")).json()["questions"] if q["conflict"])
-        keep = next(o["id"] for o in conflict["options"] if o["detail"].startswith("Your earlier pick"))
+        keep = next(o["id"] for o in conflict["options"] if o["keep"])
         r = run(h.again("admin", "POST", f"deck-height-questions/{conflict['id']}/answer", json={"choice": keep}))
         self.assertEqual(r.status_code, 200, r.text[:200])
         listed = run(h.again("admin", "GET", "deck-height-questions")).json()
@@ -361,7 +362,7 @@ class AConflictAnsweredStaysOpenableAndKeepsItsAcknowledgement(unittest.TestCase
         for first in ("Your earlier pick", "Structural plan"):
             h = Harness()
             c = self._conflict(h)
-            pick = lambda lead: next(o["id"] for o in c["options"] if o["detail"].startswith(lead))
+            pick = lambda lead: next(o["id"] for o in c["options"] if o["keep"] == (lead == "Your earlier pick"))
             self.assertEqual(self._answer(h, c["id"], pick(first)).status_code, 200)
             r = self._answer(h, c["id"], pick("Your earlier pick" if first == "Structural plan" else "Structural plan"))
             self.assertEqual(r.status_code, 200, (first, r.text[:200]))
@@ -379,7 +380,7 @@ class AConflictAnsweredStaysOpenableAndKeepsItsAcknowledgement(unittest.TestCase
     def test_saving_a_decided_floors_same_height_again_keeps_the_floor_decided(self):
         h = Harness()
         c = self._conflict(h)
-        keep = next(o["id"] for o in c["options"] if o["detail"].startswith("Your earlier pick"))
+        keep = next(o["id"] for o in c["options"] if o["keep"])
         self.assertEqual(self._answer(h, c["id"], keep).status_code, 200)
         floor2 = next(q for q in run(h.again("admin", "GET", "deck-height-questions")).json()["questions"] if q["floor"] == "2nd floor")
         same = next((o["id"] for o in floor2["options"] if o["label"] == "9'-7 1/2\"" or "Walls would be 9'-7 1/2\" tall." in o["detail"]), None)
@@ -397,7 +398,7 @@ class ARebuildNeverRaises(unittest.TestCase):
     def test_a_conflict_whose_structural_figure_is_gone_is_refused_not_a_crash(self):
         h = Harness()
         c = AConflictAnsweredStaysOpenableAndKeepsItsAcknowledgement._conflict(None, h)
-        keep = next(o["id"] for o in c["options"] if o["detail"].startswith("Your earlier pick"))
+        keep = next(o["id"] for o in c["options"] if o["keep"])
         self.assertEqual(run(h.again("admin", "POST", f"deck-height-questions/{c['id']}/answer", json={"choice": keep})).status_code, 200)
         h.slabs = [r for r in U.SLABS if r["sheet_number"] != "S-202.00"]           # revised drawings: no structural slab note
         h.db["plan_records"].docs.append({"_id": ObjectId(), "project_id": str(PROJ), "quote": "y", "created_at": "2026-12-19"})
@@ -551,7 +552,7 @@ class AKeptHeightTheDrawingsNoLongerOfferIsShownAndConfirmable(unittest.TestCase
         q = next(q for q in run(h.send("admin", "GET", "deck-height-questions")).json()["questions"] if q["floor"] == "2nd floor")
         self.assertEqual(q["answer"], "yes")
         picked = next(o for o in q["options"] if o["id"] == q["picked_option"])
-        self.assertEqual(picked["label"], "9'-9\"")
+        self.assertEqual(picked["label"], '7" slab (your earlier answer)')
         r = run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": picked["id"]}))
         self.assertEqual(r.status_code, 200, r.text[:200])
         self.assertEqual(r.json()["picked"], "9'-9\"")

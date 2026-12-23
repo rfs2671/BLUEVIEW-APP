@@ -46,10 +46,10 @@ def test_slab_on_grade_is_never_a_floors_slab():
 
 
 def _shows_height(opt, height, pq=None):
-    """A pick button names the height (a conflict) or, on a slab question, the slab with the height in its small words; on a
-    one-figure screen the height is in the one line above the buttons."""
+    """A button never names a bare height: it names the slab, with the height in its small words; on a one-figure screen
+    (a conflict too) the height is in the one line above the buttons."""
     return (opt["label"] == height or f"Walls would be {height} tall." in opt["detail"]
-            or bool(pq and pq["one_figure"] and f"walls are {height} (" in pq["where"]))
+            or bool(pq and pq["one_figure"] and height in pq["where"]))
 
 
 def _qs(slabs=SLABS, types=None):
@@ -157,8 +157,9 @@ def test_a_stored_pick_that_differs_is_never_overridden_silently_both_are_shown_
     assert c["conflict"] and [o["role"] for o in c["options"]] == ["structural", "pick"]
     assert [o["text"] for o in c["options"]] == ["9'-8\"", "9'-7 1/2\""]
     pq = dh.person_question(c, ans, 1, 1)
-    assert "Used: neither, until you choose" in pq["where"] and "Roy picked 9'-7 1/2\"" in pq["where"] and "The structural plan is shown first" in pq["help"]
-    assert pq["options"][0]["detail"].startswith("Structural plan: ") and pq["options"][1]["detail"].startswith("Your earlier pick: ")
+    assert pq["one_figure"] and pq["where"].startswith('Roy answered 8.5" on Dec 20.') and "Roy's answer: 8.5\"" in pq["read_note"]
+    assert [(o["label"], o["proposed"], o["keep"]) for o in pq["options"]] == [('Yes, 8" slab', True, False), ('No, keep 8.5"', False, True)]
+    assert pq["buttons"] == {"not_sure": "Not sure"}
     assert a["picked_inches"] == 115.5                  # the stored pick is untouched
     # choosing the structural height settles it; choosing the earlier pick AFTER seeing both is kept, not asked again
     now = datetime(2026, 12, 21, tzinfo=timezone.utc)

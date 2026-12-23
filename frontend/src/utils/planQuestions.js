@@ -108,7 +108,7 @@ export function sameAsFor(questions, index) {
   if (!mine || mine !== (p.options || []).map((o) => o.label).join('|')) return null;
   const picked = (p.options || []).find((o) => o.id === p.picked_option);
   const opt = picked && (q.options || []).find((o) => o.label === picked.label);
-  return opt ? { floor: p.floor, option_id: opt.id, label: `Same as the ${p.floor} (${opt.label})` } : null;
+  return opt ? { floor: p.floor, option_id: opt.id, label: `Same as the ${p.floor}: ${opt.label}` } : null;
 }
 
 export const isFloorQuestion = (q) => !!q && q.kind === 'complete';

@@ -121,3 +121,76 @@ def test_not_sure_through_the_route_leaves_the_proposal_a_proposal():
     again = next(x for x in _listed(R, h) if x["id"] == q["id"])
     assert again["proposal"] and again["answer"] == "not_sure" and not any(x["rejected"] for x in _listed(R, h))
     assert _post(R, h, "admin", again, "o1").status_code == 200
+
+
+# ── the structural slab changed after somebody answered: the same one-figure screen ─────────────────────────────
+
+BANNED = ("text layer", "used: neither")
+
+
+def _changed(before=10, after=8):
+    from tests.test_deck_review_1133g import Job, note
+    j = Job().build([note("S-202", 2, before)])
+    j.answer(j.plan()["asks"][0], "o1", name="Admin")          # yes to what was printed
+    j.build([note("S-202", 2, after)])
+    return j
+
+
+def test_a_changed_structural_slab_is_the_one_figure_screen():
+    j = _changed()
+    q = j.plan()["asks"][0]
+    pq = dh.person_question(q, j.a)
+    assert pq["one_figure"] and pq["conflict"]
+    assert pq["question"] == 'The 1st floor: S-202 now prints an 8" slab. Use 8"?'
+    assert pq["where"].startswith('It printed 10" when Admin answered on ')
+    assert pq["where"].endswith('Full-height walls would be 9\'-8" (they were 9\'-6").'), pq["where"]
+    assert [o["label"] for o in pq["options"]] == ['Yes, 8" slab', 'No, keep 10"'] and pq["buttons"] == {"not_sure": "Not sure"}
+    assert pq["changed"] == "" and 'Admin said 10".' in pq["read_note"]
+    assert not any(w in str(pq).lower() for w in BANNED)
+
+
+def test_keeping_the_old_figure_is_a_named_answer_and_a_listed_contradiction():
+    from lib import plan_disagree as D
+    j = _changed()
+    q = j.plan()["asks"][0]
+    pq = dh.person_question(q, j.a)
+    lv, facts = j.built.get("levels"), j.built.get("facts")
+    row = j.answer(q, pq["options"][1]["id"], name="Bob")
+    assert row["answer"] == dh.PICK and row["answered_by_name"] == "Bob" and row["picked_inches"] == 114.0 and row["evidence"]
+    assert not j.plan()["asks"]
+    ap = dh.resolve(j.qs[0], j.a)
+    assert ap["state"] == "decided" and "which it contradicts" in ap["answer"]["provenance"]
+    lv, facts = _levels_and_facts()
+    said = [i["sentence"] for i in D.slab_findings(lv, facts, j.qs, j.a)]
+    assert said == ['Bob answered a 10" slab on floor 2 on Dec 22, 2026. The structural plans print 8" (S-202). '
+                    "The walls are counted 9'-6\" high, as Bob answered. Check with the engineer before you order."], said
+
+
+def _levels_and_facts():
+    from tests.test_deck_review_1133g import iv, note
+    return {"sheet": "A-301", "title": "S", "levels": [], "intervals": [iv(1, 2)], "proof": True}, dh.slab_facts([note("S-202", 2, 8)])
+
+
+def test_saying_yes_to_the_new_figure_lists_no_contradiction():
+    from lib import plan_disagree as D
+    j = _changed()
+    q = j.plan()["asks"][0]
+    j.answer(q, dh.person_question(q, j.a)["options"][0]["id"])
+    lv, facts = _levels_and_facts()
+    assert D.slab_findings(lv, facts, j.qs, j.a) == []
+
+
+def test_not_sure_on_the_conflict_applies_neither():
+    j = _changed()
+    j.answer(j.plan()["asks"][0], dh.UNSURE)
+    assert dh.resolve(j.qs[0], j.a)["answer"] is None and j.plan()["asks"][0]["conflict"]
+
+
+def test_no_deck_button_is_ever_a_bare_height():
+    import re as _re
+    j = _changed()
+    screens = [dh.person_question(j.plan()["asks"][0], j.a)]
+    for name, job in _one_figure_jobs():
+        screens.append(dh.person_question(job.plan()["asks"][0], {}))
+    for pq in screens:
+        assert not any(_re.match(r"\d+'-", o["label"]) for o in pq["options"]), pq["options"]
