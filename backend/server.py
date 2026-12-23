@@ -88426,6 +88426,33 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     ranked = psq.rank(live, {**blockers, **finish["blocked"]})
     batch = set(ranked["batch"])
     by_id = {g["group"]["_id"]: g for g in ranked["ordered"]}
+    def cards(g: dict, finishes: str, finishes_last: str, blocked: list) -> List[dict]:
+        """One group's questions: each place, then the last look. `answered_by` is who gave the answer shown."""
+        out: List[dict] = []
+        gid = g["_id"]
+        for s in g["spots"]:
+            words = psq.question_text(g, s)
+            out.append({
+                "kind": "spot", "group_id": gid, "spot_id": s["id"], "tag": g["tag"], "sheet": g.get("sheet_number"),
+                "floor": psq.floor_name(g.get("sheet_title"), g.get("sheet_number")),
+                "question": words["question"], "where": words["where"], "help": words["help"],
+                "callout": words.get("callout") or "", "hidden": bool(s.get("hidden_by")),
+                "buttons": {"yes": words["yes"], "no": words["no"], "not_sure": words["not_sure"]},
+                "answer": s.get("answer"),
+                "answered_by": str(s.get("answered_by_name") or "") if s.get("answer") else "",
+                "finishes": finishes, "building_blocked_by": blocked})
+        cw = psq.complete_text(g)
+        last = g.get("completeness") or {}
+        out.append({
+            "kind": "complete", "group_id": gid, "spot_id": psq.COMPLETE, "tag": g["tag"],
+            "sheet": g.get("sheet_number"), "floor": psq.floor_name(g.get("sheet_title"), g.get("sheet_number")),
+            "question": cw["question"], "where": cw["where"], "help": cw["help"],
+            "buttons": {"yes": cw["yes"], "no": cw["no"], "not_sure": cw["not_sure"]},
+            "answer": last.get("answer"),
+            "answered_by": str(last.get("answered_by_name") or "") if last.get("answer") else "",
+            "finishes": finishes_last, "building_blocked_by": blocked})
+        return out
+
     questions: List[dict] = []
     for gid in [g["group"]["_id"] for g in ranked["ordered"] if g["group"]["_id"] in batch]:
         info = by_id[gid]
@@ -88433,26 +88460,12 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
         what = (f"the {psq.floor_name(g.get('sheet_title'), g.get('sheet_number'))} count of {g['tag']}")
         if info["finishes_building"]:
             what += f" and the whole-building total of {g['tag']}"
-        for s in g["spots"]:
-            words = psq.question_text(g, s)
-            questions.append({
-                "kind": "spot", "group_id": gid, "spot_id": s["id"], "tag": g["tag"], "sheet": g.get("sheet_number"),
-                "floor": psq.floor_name(g.get("sheet_title"), g.get("sheet_number")),
-                "question": words["question"], "where": words["where"], "help": words["help"],
-                "callout": words.get("callout") or "", "hidden": bool(s.get("hidden_by")),
-                "buttons": {"yes": words["yes"], "no": words["no"], "not_sure": words["not_sure"]},
-                "answer": s.get("answer"),
-                "finishes": f"Answering these finishes {what}.",
-                "building_blocked_by": info["building_blocked_by"]})
-        cw = psq.complete_text(g)
-        questions.append({
-            "kind": "complete", "group_id": gid, "spot_id": psq.COMPLETE, "tag": g["tag"],
-            "sheet": g.get("sheet_number"), "floor": psq.floor_name(g.get("sheet_title"), g.get("sheet_number")),
-            "question": cw["question"], "where": cw["where"], "help": cw["help"],
-            "buttons": {"yes": cw["yes"], "no": cw["no"], "not_sure": cw["not_sure"]},
-            "answer": (g.get("completeness") or {}).get("answer"),
-            "finishes": (f"This last look is what lets {what} count: a count is only as good as its list of places."),
-            "building_blocked_by": info["building_blocked_by"]})
+        questions += cards(g, f"Answering these finishes {what}.",
+                           f"This last look is what lets {what} count: a count is only as good as its list of places.",
+                           info["building_blocked_by"])
+    # finished groups leave the questions, and stay here to be seen and changed
+    answered = [q for g in live if g.get("status") == psq.READY and psq.state(g) == "complete"
+                for q in cards(g, "", "", [])]
     for i, q in enumerate(questions, 1):
         q["number"], q["of"] = i, len(questions)
     pending = [g for g in groups if g.get("status") == psq.PENDING]
@@ -88471,7 +88484,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     else:
         st = "done"
     banner = psq.banner(open_n, finish)
-    return {"state": st, "questions": questions,
+    return {"state": st, "questions": questions, "answered": answered,
             "progress": _spot_eta(groups, now) if (pending or pid in _SPOT_RUNNING) else None,
             "summary": {"open": open_n, "banner": banner,
                         "would_finish": {"building": finish["building"], "floors_only": finish["floors_only"]}, "more_to_prepare": bool(more and not pending),
@@ -88935,6 +88948,12 @@ async def list_deck_height_questions(project_id: str, current_user=Depends(get_p
     plan = dh.plan_asks(str(project_id), inp["built"]["questions"], inp["answers"])
     shown = plan["asks"] + [q for q, _r in plan["answered"]]
     out = [dh.person_question(q, inp["answers"], i, len(shown)) for i, q in enumerate(shown, 1)]
+    for q, card in zip(shown, out):
+        # who answered, for the question itself or for any floor it stands for
+        keys = list(q.get("floor_keys") or [dh.floor_key(q)])
+        stored = [inp["answers"].get(q["id"])] + [dh.floor_entry(k, inp["answers"]) for k in keys]
+        names = [str(a.get("unsure_by_name") if a.get("unsure") else a.get("answered_by_name") or "") for a in stored if a]
+        card["answered_by"] = " and ".join(dict.fromkeys(n for n in names if n and n != "None")) if card.get("answer") else ""
     # the floors the structural plans settle: nobody is asked; each says how its height was worked out
     settled = [{"floor": q["floor"], "height": r["answer"]["height_text"], "how": r["answer"]["provenance"]}
                for q, r in plan["settled"]]
@@ -89303,6 +89322,8 @@ async def list_wall_questions(project_id: str, current_user=Depends(get_project_
     inp = await _wall_inputs(str(project_id))
     qs = inp["built"]["questions"]
     out = [wc.person_question(u, i, len(qs)) for i, u in enumerate(qs, 1)]
+    for u, card in zip(qs, out):
+        card["answered_by"] = str((u.get("answer") or {}).get("answered_by_name") or "") if card["answer"] else ""
     t = wc.takeoff(inp["rows"], inp["answers"])
     return {"state": "ready" if out else "none", "questions": out, "summary": {
                 "apartments": t["apartments"], "settled": t["apartments_settled"], "by_drawings": t["by_drawings"],

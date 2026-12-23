@@ -7,6 +7,7 @@
  * "3 of 8", and the sentence a person reads when they are done. Every word is for somebody who has never
  * used an app.
  */
+import { nameList } from './planWords';
 
 export const STATES = ['none', 'needs_prepare', 'preparing', 'ready', 'done'];
 
@@ -81,13 +82,20 @@ export function mergeDeck(spot, deck) {
   // the floors nothing gives the slab of: never silent
   const noSlab = deck && Array.isArray(deck.no_slab) ? deck.no_slab : [];
   const extra = { ...(settled.length ? { deck_settled: settled } : {}), ...(noSlab.length ? { deck_no_slab: noSlab } : {}) };
+  const openDeck = d.some((q) => !q.answer);
   if (!d.length) return settled.length || noSlab.length ? { ...(spot || { state: 'none', questions: [], summary: {} }), ...extra } : spot;
   const base = spot || { state: 'none', questions: [], summary: {} };
   const qs = [...(base.questions || []), ...d];
   const total = qs.length;
   const numbered = qs.map((q, i) => ({ ...q, number: i + 1, of: total }));
-  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
-  return { ...base, state, questions: numbered, ...extra };
+  return { ...base, state: mergedState(base.state, openDeck), questions: numbered, ...extra };
+}
+
+// With questions added the screen is for answering them. While the tag pictures are still to be made, open questions of
+// another kind come first (the list is read again after them, and the pictures are offered then).
+function mergedState(state, anyOpen) {
+  if (state === 'none' || state === 'done') return 'ready';
+  return anyOpen && (state === 'needs_prepare' || state === 'preparing') ? 'ready' : state;
 }
 
 /** The floors whose wall height the structural plans settle, ready to show: [{ floor, height, how }]. */
@@ -107,21 +115,46 @@ export const NO_SLAB_TITLE = 'Wall square feet can\'t be worked out for these fl
 /** Every question has been given some answer (yes, no or not sure). */
 export const allAnswered = (questions) => (Array.isArray(questions) ? questions : []).every((q) => !!q.answer);
 
-/** The box on Takeoff & Model that leads to the questions screen: { words, small, button, primary }, or null. The
- * earlier questions word it (bannerWords); with none, the wall-height ones do; with nothing to ask at all, floors that
- * have no slab question still get their way in. */
-export function bannerFor(spot, deck) {
+/** Every answered question the lists still hold (a finished group of tags has left the open ones: `answered`). */
+export function answeredRows(data) {
+  const d = data || {};
+  return [...(d.answered || []), ...(d.questions || [])].filter((q) => q && q.answer);
+}
+
+/** "Yes, by Ann Lee" - what was answered, and who answered it. */
+export function answerWords(q) {
+  const word = q.answer === 'not_sure' ? 'Not sure' : isDeckQuestion(q) ? 'Answered' : q.answer === 'no' ? 'No' : 'Yes';
+  return q.answered_by ? `${word}, by ${q.answered_by}` : word;
+}
+
+/** The box on Takeoff & Model that leads to the questions screen: { words, small, button, primary }, or null. It counts
+ * every open question of every kind the server lists. With only tag questions the server words it (bannerWords). With
+ * nothing open, the answers can still be seen and changed, and floors that have no slab question still get their way in. */
+export function bannerFor(spot, deck, walls) {
   const small = 'Each one is a picture and a yes or no. It takes a few seconds.';
-  const words = bannerWords(spot);
-  if (words) return { words, small, button: 'Answer the questions', primary: true };
-  const open = ((deck && deck.questions) || []).filter((q) => !q.answer).length;
+  const openIn = (list) => ((list && list.questions) || []).filter((q) => !q.answer).length;
+  const tags = spot && spot.state === 'ready' ? Number(spot.summary && spot.summary.open) || 0 : 0;
+  const heights = openIn(deck);
+  const sides = openIn(walls);
+  const open = tags + heights + sides;
+  const many = `${open} quick question${open === 1 ? '' : 's'}`;
+  const tagWords = bannerWords(spot);
+  if (tagWords && tags === open && tags > 0) return { words: tagWords, small, button: 'Answer the questions', primary: true };
   if (open) {
-    return { words: `${open} quick question${open === 1 ? '' : 's'} about wall heights`, small, button: 'Answer the questions', primary: true };
+    const about = heights === open ? ' about wall heights' : sides === open ? ' about walls' : ' to answer';
+    return { words: `${many}${about}`, small, button: 'Answer the questions', primary: true };
   }
+  if (tagWords) return { words: tagWords, small, button: 'Answer the questions', primary: true };
   const n = noSlabRows(mergeDeck(null, deck)).length;
+  const floors = n ? `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}` : '';
+  const done = answeredRows(mergeWalls(mergeDeck(spot, deck), walls));
+  if (done.length) {
+    const who = [...new Set(done.flatMap((q) => String(q.answered_by || '').split(' and ')).filter(Boolean))];
+    return { words: floors || 'Your questions are answered', small: who.length ? `Answered by ${nameList(who)}.` : '',
+      button: 'See or change your answers', primary: false };
+  }
   if (!n) return null;
-  return { words: `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}`,
-    small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false };
+  return { words: floors, small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false };
 }
 
 export const SETTLED_TITLE = 'Already worked out from the structural plans';
@@ -155,8 +188,7 @@ export function mergeWalls(spot, walls) {
   const w = walls && Array.isArray(walls.questions) ? walls.questions : [];
   if (!w.length) return spot;
   const base = spot || { state: 'none', questions: [], summary: {} };
-  const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
-  return { ...base, state, questions: [...(base.questions || []), ...w] };
+  return { ...base, state: mergedState(base.state, w.some((q) => !q.answer)), questions: [...(base.questions || []), ...w] };
 }
 
 /** How many of the wall questions have an answer (yes, no or not sure), out of all of them. */

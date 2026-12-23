@@ -24,7 +24,7 @@ import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
   NOTHING_TO_ASK, SAVE_NOTE, SETTLED_HELP, SETTLED_TITLE, failWords, isDeckQuestion, mergeDeck, sameAsFor, settledRows, noSlabRows, NO_SLAB_TITLE, allAnswered,
-  isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
+  isWallQuestion, mergeWalls, answeredRows, answerWords, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
 import { feetInches } from '../../../src/utils/slabPicker';
@@ -114,6 +114,27 @@ function Notice({ tone, children, style }) {
 
 const WORD = { yes: 'Yes', no: 'No', not_sure: 'Not sure' };
 
+// "See or change your answers": every answered question, what was answered, who answered, and a button to change it.
+const ANSWER_PAGE = 20;
+function AnsweredList({ rows, onChange, text, sub }) {
+  const [shown, setShown] = useState(ANSWER_PAGE);
+  if (!rows.length) return null;
+  return (
+    <GlassCard style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
+      <Text style={[styles.label, text]}>See or change your answers</Text>
+      {rows.slice(0, shown).map((q) => (
+        <View key={`${q.group_id}/${q.spot_id}`} style={styles.optionBox}>
+          <Text style={[styles.body2, text]}>{q.question || q.where}</Text>
+          {q.question && q.where ? <Text style={[styles.small, sub]}>{q.where}</Text> : null}
+          <Text style={[styles.small, sub]}>{answerWords(q)}</Text>
+          <PlanButton variant="tonal" title="Change this answer" onPress={() => onChange(q)} />
+        </View>
+      ))}
+      {rows.length > shown ? <PlanButton variant="plain" title={`Show more (${rows.length - shown} left)`} onPress={() => setShown((n) => n + ANSWER_PAGE)} /> : null}
+    </GlassCard>
+  );
+}
+
 export default function PlanQuestionsScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams();
@@ -186,6 +207,7 @@ export default function PlanQuestionsScreen() {
 
   const prepare = useCallback(async () => {
     setNoteFor('');
+    setFinished(false);                        // new questions are coming: the finished screen must not hide them
     try { await planToolsAPI.spotPrepare(projectId); } catch (e) { setNoteFor(failWords(e)); return; }
     await load();
   }, [projectId, load]);
@@ -236,7 +258,8 @@ export default function PlanQuestionsScreen() {
       const i = nextToAnswer(questions, 0);
       setIndex(i < 0 ? 0 : i);
       // everything has an answer and some floors have no slab question: the finished screen, where they are listed
-      if (allAnswered(questions) && noSlabRows(data).length) setFinished(true);
+      // everything has an answer: the finished screen, where the answers can be seen and changed
+      if (allAnswered(questions)) setFinished(true);
     }
   }, [questions]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -378,6 +401,18 @@ export default function PlanQuestionsScreen() {
     setIndex(index - 1);
   }, [saving, index]);
 
+  // Open one answered question again. A finished group of tags has left the list: it is put back to be changed.
+  const change = useCallback((item) => {
+    const same = (x) => x.group_id === item.group_id && x.spot_id === item.spot_id;
+    const at = questions.findIndex(same);
+    const list = at >= 0 ? questions : [...questions, item];
+    startedFor.current = list.map((x) => x.spot_id).join(',');
+    setData((d) => ({ ...d, state: 'ready', questions: list }));
+    setIndex(at >= 0 ? at : list.length - 1);
+    setNoteFor('');
+    setFinished(false);
+  }, [questions]);
+
   const showSlab = useCallback(async (optIndex, optId, k) => {
     const n = (sideSeq.current += 1);
     const key = `${optId}:${k}`;
@@ -490,6 +525,7 @@ export default function PlanQuestionsScreen() {
         {finished && questions.length ? (
           <PlanButton big variant="plain" title="Go back to the questions" disabled={saving} onPress={() => { setFinished(false); setIndex(questions.length - 1); }} />) : null}
       </GlassCard>
+      <AnsweredList rows={answeredRows(data)} onChange={change} text={text} sub={sub} />
       <NoSlabFloors projectId={projectId} rows={noSlabRows(data)} saving={saving} onUse={enterSlab} text={text} sub={sub} />
       <SettledHeights rows={settledRows(data)} text={text} sub={sub} />
       {note.text ? <Notice tone="error">{note.text}</Notice> : null}

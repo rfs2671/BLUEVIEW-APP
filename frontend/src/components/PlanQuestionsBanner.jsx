@@ -15,16 +15,17 @@ import { bannerFor } from '../utils/planQuestions';
 export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
   const router = useRouter();
   const { colors } = useTheme();
-  const [data, setData] = useState({ spot: null, deck: null });
+  const [data, setData] = useState({ spot: null, deck: null, walls: null });
   useEffect(() => {
     if (!allowed || !projectId) return undefined;
     let live = true;
     const put = (key) => (d) => { if (live) setData((was) => ({ ...was, [key]: d })); };
     planToolsAPI.spotQuestions(projectId).then(put('spot')).catch(() => {});
     planToolsAPI.deckQuestions(projectId).then(put('deck')).catch(() => {});
+    planToolsAPI.wallQuestions(projectId).then(put('walls')).catch(() => {});
     return () => { live = false; };
   }, [projectId, allowed]);
-  const box = bannerFor(data.spot, data.deck);
+  const box = bannerFor(data.spot, data.deck, data.walls);
   // Tell the screen whether this box is showing: it is the dark (next-step) button while it is there.
   const shown = !!(box && box.primary);
   useEffect(() => { if (onShown) onShown(shown); }, [shown, onShown]);
@@ -35,9 +36,7 @@ export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
         <IconTile size={52}>{(c) => <HelpCircle size={26} color={c} />}</IconTile>
         <View style={styles.grow}>
           <Text style={[styles.title, { color: colors.text.primary }]}>{box.words}</Text>
-          <Text style={[styles.small, { color: colors.text.secondary }]}>
-            {box.small}
-          </Text>
+          {box.small ? <Text style={[styles.small, { color: colors.text.secondary }]}>{box.small}</Text> : null}
         </View>
       </View>
       <PlanButton big variant={box.primary ? 'primary' : 'tonal'} title={box.button}
