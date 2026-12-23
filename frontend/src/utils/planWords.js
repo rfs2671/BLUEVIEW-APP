@@ -13,6 +13,11 @@ export const LABELS = {
   "notFinished": "Not finished",
   "howWeKnow": "How we know",
   "takeoffTitle": "Takeoff: what the drawings show",
+  "noProblems": "No problems found in what the app could check",
+  "nothingCompared": "Nothing was compared",
+  "comparedLine": "Compared: the pipes on the plumbing plans with the steel walls and braces on the structural plans.",
+  "comparedUnknown": "An empty list does not mean the drawings are clear. Read what was not checked.",
+  "notCheckedHead": "What was not checked",
 };
 
 export function nameList(who) {

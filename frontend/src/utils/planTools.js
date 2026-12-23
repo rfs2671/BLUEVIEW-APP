@@ -30,6 +30,7 @@
  */
 
 import { isOfflineError } from './offlineState';
+import { LABELS } from './planWords';
 import { stoppedWords } from './readingProgress';
 
 // ── who ──────────────────────────────────────────────────────────────────────
@@ -194,6 +195,9 @@ export function normalizeClash(body) {
     computedAt: madeOnIso(b),
     summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0,
                sensitivity: typeof s.sensitivity === 'string' ? s.sensitivity : '' },
+    // what the check had on each side, when the server says: {frames, pipes}, and a status per floor
+    compared: s.compared && typeof s.compared === 'object' ? s.compared : null,
+    noFloorChecked: Array.isArray(b.floors) && b.floors.length > 0 && b.floors.every((f) => f && f.status === 'not_checked'),
     items,
     inconsistencies: (Array.isArray(b.inconsistencies) ? b.inconsistencies : [])
       .filter((i) => i && typeof i === 'object')
@@ -993,16 +997,38 @@ export function modelCard({ load, model, now, finished }) {
 }
 
 /** `set`: the chosen drawing set; the count is for that set only. */
+/** "Nothing was compared: ..." when the check had nothing on one side, else ''. */
+export function nothingCompared(clash) {
+  const got = clash && clash.compared;
+  if (got && !(got.frames && got.pipes)) {
+    const missing = [!got.pipes && 'no plumbing plans', !got.frames && 'no steel walls or braces'].filter(Boolean);
+    return `${LABELS.nothingCompared}: ${missing.join(' and ')} were read`;
+  }
+  return clash && clash.noFloorChecked ? `${LABELS.nothingCompared}: no floor could be checked` : '';
+}
+
+/** Under an empty list: what was compared, or that the list proves nothing. */
+export function emptyClashLine(clash) {
+  return clash && clash.compared ? LABELS.comparedLine : LABELS.comparedUnknown;
+}
+
 export function problemsCard({ load, clash, set, now, finished }) {
   if (load !== 'ok' || !clash) return { ...loadBadge(load), canOpen: load === 'failed', count: 0 };
   if (clash.status !== 'ready') {
+    // Written for the reader already: shown as it is, never reworded into a general "not ready".
+    if (String(clash.reason || '').startsWith(LABELS.nothingCompared)) {
+      return { tone: 'warn', badge: clash.reason, note: '', canOpen: false, count: 0 };
+    }
     return { ...notReady(clash.reason || NOT_READ_REASON, finished), note: '', detail: detailOf(clash.reason), canOpen: false, count: 0 };
   }
   const mine = filterClash(clash.items, { track: set });
   const { flags } = countClash(mine);
   const when = shortDate(clash.computedAt, now);
   const note = when ? `Updated ${when}` : '';
-  if (mine.length === 0) return { tone: 'none', badge: 'None found', note, canOpen: true, count: 0 };
+  const nothing = nothingCompared(clash);
+  if (nothing) return { tone: 'warn', badge: nothing, note, canOpen: true, count: 0 };
+  // Never the green of "all good": an empty list only speaks for what the app could check.
+  if (mine.length === 0) return { tone: 'info', badge: LABELS.noProblems, note, canOpen: true, count: 0 };
   return { tone: flags > 0 ? 'warn' : 'none', badge: toCheckLine(flags), note, canOpen: true, count: flags };
 }
 

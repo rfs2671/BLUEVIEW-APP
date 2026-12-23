@@ -1569,7 +1569,8 @@ def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     return {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
             "summary": {"flags": len(flags), "within_tolerance": len(tol),
                         "drawing_inconsistencies": len(inc), "not_checked": len(out_nc),
-                        "sensitivity": (sm.get("sensitivity") or {}).get("text")},
+                        "sensitivity": (sm.get("sensitivity") or {}).get("text"),
+                        **({"compared": sm["compared"]} if sm.get("compared") else {})},
             "items": items,
             "inconsistencies": [{"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),
                                  "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} {r.get('level')} "
@@ -1615,6 +1616,35 @@ def plain_items(payload: Dict[str, Any]) -> List[tuple]:
     return out
 
 
+def _long_line(ws, text: str, bold: bool = False) -> None:
+    """A sentence across the first sheet's four columns, wrapped: nothing is cut off."""
+    from openpyxl.styles import Alignment, Font
+    ws.append([text])
+    r = ws.max_row
+    ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=4)
+    ws.cell(row=r, column=1).alignment = Alignment(wrap_text=True, vertical="top")
+    ws.cell(row=r, column=1).font = Font(bold=bold, size=12 if bold else 11)
+    ws.row_dimensions[r].height = 17 * (1 + len(str(text)) // 130)
+
+
+def _empty_list(ws, payload: Dict[str, Any]) -> None:
+    """No item to list: what was compared, or that nothing was, then what was not checked."""
+    nothing = _W.nothing_compared(payload.get("summary"))
+    _long_line(ws, nothing or _W.LABELS["noProblems"], bold=True)
+    if not nothing:
+        compared = (payload.get("summary") or {}).get("compared")
+        _long_line(ws, _W.LABELS["comparedLine" if compared else "comparedUnknown"])
+    ws.append([])
+    _long_line(ws, _W.LABELS["notCheckedHead"], bold=True)
+    whats = [str(n.get("what") or "") for n in payload.get("not_checked") or []]
+    for what in whats:
+        if what in _W.PLAIN_LIMITS:
+            _long_line(ws, _W.PLAIN_LIMITS[what])
+    other = sum(1 for what in whats if what not in _W.PLAIN_LIMITS)
+    if other:
+        _long_line(ws, f"{other} other {'place' if other == 1 else 'places'}: see the Details - Not checked tab.")
+
+
 def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str) -> None:
     from openpyxl.styles import Font, PatternFill
     from lib.plan_takeoff_plain import SET_NAME, SET_ORDER
@@ -1635,7 +1665,10 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
         ws.cell(row=r, column=1).font = Font(bold=True)
     ws.append([])
     if payload.get("status") != "ready":
-        ws.append([payload.get("reason") or "Nothing has been checked yet."])
+        why = str(payload.get("reason") or "Nothing has been checked yet.")
+        _long_line(ws, why[:1].upper() + why[1:])
+    elif not items:
+        _empty_list(ws, payload)
     for k in sets:
         ws.append([SET_NAME[k]])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)

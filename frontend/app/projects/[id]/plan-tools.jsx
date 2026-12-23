@@ -21,6 +21,7 @@ import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import BetaLine from '../../../src/components/BetaLine';
+import { LABELS } from '../../../src/utils/planWords';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
 import { useToast } from '../../../src/components/Toast';
@@ -32,7 +33,7 @@ import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
 import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
-  clashStatusLabel, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
+  clashStatusLabel, readingTone, filterClash, nothingCompared, emptyClashLine, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
@@ -393,14 +394,25 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
   const mine = filterClash(clash.items, { track: set });
   const groups = pageGroups(groupByFloor(mine), shown);
   const disagree = filterClash(clash.inconsistencies, { track: set });
+  const nothing = nothingCompared(clash);
+  const empty = mine.length === 0 || !!nothing;
+  // With nothing listed the limits are written out above, not folded away.
+  const folded = empty ? [] : clash.notChecked;
   const sens = clash.summary && clash.summary.sensitivity ? marginLine(clash.summary.sensitivity) : '';
   return (
     <View style={styles.panelBody}>
       <BetaLine />
-      {mine.length === 0 ? (
-        <Text style={[styles.body2, { color: colors.text.primary }]}>
-          {`Nothing found for the ${trackLabel(set).toLowerCase()}.`}
-        </Text>
+      {empty ? (
+        <View style={styles.gap2}>
+          <Text style={[styles.body2, { color: colors.text.primary }]}>{nothing || LABELS.noProblems}</Text>
+          {nothing ? null : <Text style={[styles.small, { color: colors.text.secondary }]}>{emptyClashLine(clash)}</Text>}
+          {clash.notChecked.length ? (
+            <>
+              <Text style={[styles.floorHead, { color: colors.text.primary }]}>{LABELS.notCheckedHead}</Text>
+              <ReasonRows rows={clash.notChecked} colors={colors} />
+            </>
+          ) : null}
+        </View>
       ) : null}
       {groups.map((g) => (
         <View key={g.label}>
@@ -432,10 +444,10 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
           ))}
         </Collapsible>
       ) : null}
-      {clash.notChecked.length || sens ? (
-        <Collapsible title={clash.notChecked.length ? `What we could not check (${clash.notChecked.length})` : 'How sure is this?'}
+      {folded.length || sens ? (
+        <Collapsible title={folded.length ? `What we could not check (${folded.length})` : 'How sure is this?'}
                      colors={colors}>
-          <ReasonRows rows={clash.notChecked} colors={colors} />
+          <ReasonRows rows={folded} colors={colors} />
           {sens ? <Text style={[styles.small, { color: colors.text.primary }]}>{sens}</Text> : null}
         </Collapsible>
       ) : null}

@@ -149,7 +149,7 @@ const cl = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00
 const pc = M.problemsCard({ load: 'ok', clash: cl, set: 'post_co', now: NOW });
 ok(pc.badge === '2 to check' && pc.count === 2 && pc.note === 'Updated Dec 3' && pc.canOpen, 'problems card: the count for the chosen set only');
 ok(M.problemsCard({ load: 'ok', clash: cl, set: 'filed', now: NOW }).badge === '1 to check', 'problems card: the other set has its own count');
-ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [] }), set: 'post_co', now: NOW }).badge === 'None found', 'problems card: none found');
+ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [] }), set: 'post_co', now: NOW }).badge === 'No problems found in what the app could check', 'problems card: none found');
 ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).badge === 'Nothing to check',
   'problems card: only "probably fine" items is nothing to check');
 const pn = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: 'The last run could not finish. Why.' }), set: 'post_co', now: NOW });
@@ -158,7 +158,7 @@ ok(pn.badge === 'Not ready yet: ' + M.FALLBACK_REASON && !pn.canOpen && pn.count
 ok(pc.tone === 'warn' && M.problemsCard({ load: 'ok', clash: cl, set: 'filed', now: NOW }).tone === 'warn',
   'a problem count above 0 is amber (warn), never the green of all-good');
 ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).tone === 'none'
-  && M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [] }), set: 'post_co', now: NOW }).tone === 'none',
+  && M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [] }), set: 'post_co', now: NOW }).tone === 'info',
   'green only when there is nothing to check');
 const longWhy = 'The plan reading has not been run for this project yet, so there is nothing to build a model from at all.';
 const sr = M.shortReason(longWhy);   // still exported; the cards no longer cut anything

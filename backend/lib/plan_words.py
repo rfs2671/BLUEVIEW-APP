@@ -16,7 +16,30 @@ LABELS = {
     "notFinished": "Not finished",
     "howWeKnow": "How we know",
     "takeoffTitle": "Takeoff: what the drawings show",
+    "noProblems": "No problems found in what the app could check",
+    "nothingCompared": "Nothing was compared",
+    "comparedLine": "Compared: the pipes on the plumbing plans with the steel walls and braces on the structural plans.",
+    "comparedUnknown": "An empty list does not mean the drawings are clear. Read what was not checked.",
+    "notCheckedHead": "What was not checked",
 }
+
+#: the limits every project has (lib/plan_clash.STANDING_LIMITS, by their `what`), as one plain sentence each
+PLAIN_LIMITS = {
+    "the roof": "The roof is not fully checked.",
+    "sleeves through concrete": "Pipe sleeves through concrete walls and slabs are not checked.",
+    "ducts through shear walls": "Air ducts are not checked, only plumbing pipes.",
+    "anything with unproven height": "Heights are not checked: a pipe drawn through a wall may pass above or below it.",
+}
+
+
+def nothing_compared(summary: Any) -> str:
+    """The sentence when one side of the comparison had nothing in it (summary["compared"] = {frames, pipes}), else ""."""
+    got = (summary or {}).get("compared")
+    if not isinstance(got, dict) or (got.get("frames") and got.get("pipes")):
+        return ""
+    missing = [w for n, w in ((got.get("pipes"), "no plumbing plans"), (got.get("frames"), "no steel walls or braces")) if not n]
+    return f"{LABELS['nothingCompared']}: {' and '.join(missing)} were read"
+
 
 
 def names(who: Sequence[str]) -> str:
