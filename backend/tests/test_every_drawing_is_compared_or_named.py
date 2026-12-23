@@ -232,3 +232,36 @@ def test_plans_that_are_there_but_cannot_be_used_are_counted_and_named():
 def test_two_plans_for_one_floor_are_named_and_not_called_none():
     why = _pair("ROOF PLUMBING PLAN", ("A-105", "ROOF PLAN"), ("A-106", "ROOF PLAN"), ("A-107", "ROOF PLAN"))
     assert "3 architectural plans are titled for the roof (A-105, A-106, A-107)" in why
+
+
+def test_a_later_set_that_uses_the_first_sets_pipes_hears_about_them_too():
+    """The second set brings only its architect's plans: the first set's plumbing and structure serve it, and what was not compared of
+    them is said for it as well; a drawing of a kind the second set has itself is not."""
+    b3 = {"page_id": "b3", "sheet_number": "A-103", "sheet_title": "THIRD FLOOR PLAN"}
+    pages = T.PAGES + [UNDER, b3]
+    tracks = {str(p["page_id"]): "one" for p in pages}
+    tracks["b3"] = "two"
+    st = [dict(r, track="one") for r in T.FAR] + [dict(T.FAR[0], track="two", a_sheet=b3)]
+    pl = [dict(r, track="one") for r in T.group(240, 240) + [under()]] + [dict(T.pipe(240, 240), track="two", a_sheet=b3)]
+    res = C.check_gated(st, pl, pages, scales={"a3": T.PPI, "a4": T.PPI, "b3": T.PPI}, page_tracks=tracks)
+    res["more"] = C.more_checks(res, structure=st, plumbing=pl, pages=pages, page_tracks=tracks)
+    pay = T.payload(res)
+    for t in ("one", "two"):
+        mine = [n["line"] for n in pay["not_checked"] if n.get("track") == t and n.get("line")]
+        assert len([w for w in mine if "P-100" in w]) == 1, t
+        assert [r["state"] for r in pay["sheets_compared"] if r["track"] == t and r["sheet"] == "P-103"] == ["compared"]
+    assert {r["sheet"] for r in pay["sheets_compared"] if r["track"] == "two" and r["role"] == "architect"} == {"A-103"}
+
+
+def test_two_pages_with_one_number_are_told_apart():
+    twin = {"page_id": "x3", "sheet_number": "A-103", "sheet_title": "SEVENTH FLOOR PLAN"}
+    _res, pay = run(T.PAGES + [twin], T.FAR, T.group(240, 240), [])
+    assert any("A-103 (“SEVENTH FLOOR PLAN”)" in w for w in words(pay))
+
+
+@pytest.mark.parametrize("raw", [
+    "registration not usable: the offset (30.4, -58.4) holds 29 anchors", "P-107.00: series P-1xx has no majority offset ({2: 1, 1: 1}); not paired",
+    "no shear wall or braced frame is placed on this architectural plan (no structural sheet paired, every frame refused, or every frame drawn below)"])
+def test_a_reason_is_in_words_a_superintendent_knows(raw):
+    got = P.plain_reason(raw)
+    assert got and not any(w in got.lower() for w in ("registration", "offset", "anchor", "series", "paired", "refused"))

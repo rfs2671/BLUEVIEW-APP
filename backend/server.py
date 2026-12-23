@@ -69476,7 +69476,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                             clash_res, structure=clash_input, plumbing=stacks, sleeves=sleeve_read["sleeves"],
                             redraw=sleeve_read["redraw"], sleeve_sheets=sleeve_read["sheets"],
                             pages=[p for _t, ps in by_track for p in ps],
-                            page_tracks={str(p.get("page_id")): t for t, ps in by_track for p in ps},
+                            page_tracks={str(p.get("page_id")): t for t, ps in reversed(by_track) for p in ps},
                             scales=clash_scales, facts=clash_facts, skips=clash_skips, walls=walls, areas=areas,
                             doors=[r for r in model3d if r.get("record_type") == _model3d.RECORD_DOORS],
                             structure_results=structure_results, by_track=by_track, open_page=open_page))

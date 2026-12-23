@@ -1990,8 +1990,9 @@ def _coverage_lines(rows: Sequence[dict], gaps: Sequence[dict], out_nc: Sequence
         w = str(r.get("what") or "").strip().rstrip(".")
         out.append({"what": w, "why": r.get("why"), "line": f"{w[:1].upper() + w[1:]}: {str(r.get('why') or '').strip().rstrip('.')}.", "track": r.get("track"), "level": None})
     pages = [r for r in rows if r.get("record_type") == "clash_page"]
-    said = " | ".join(re.sub(r"\.00\b", "", str(n.get("what") or "")) for n in list(out_nc) + out)
-    out += P.lines(pages, said)
+    for t in dict.fromkeys(r.get("track") for r in pages):          # what one set's lines name is still to be said for another
+        out += P.lines([r for r in pages if r.get("track") == t], " | ".join(
+            re.sub(r"\.00\b", "", str(n.get("what") or "")) for n in list(out_nc) + out if n.get("track") in (None, t)))
     kinds = [{k: r.get(k) for k in ("track", "done", "not_done")} for r in rows if r.get("record_type") == "clash_comparisons"]
     for k in kinds:
         if k["not_done"]:
@@ -2389,8 +2390,8 @@ def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumb
     rows = M.gather(ctx)
     pd = result.get("plan_differences") or []
     used = P.used_pages(result.get("gated") or {})
-    used |= {str(p) for r in rows if r.get("record_type") == "clash_line" and r.get("state") == "compared" for p in r.get("page_ids") or []}
-    used |= {str(p) for r in pd if r.get("status") == "plan_compared" for p in r.get("page_ids") or []}
+    used |= {(r.get("track"), str(p)) for r in rows if r.get("record_type") == "clash_line" and r.get("state") == "compared" for p in r.get("page_ids") or []}
+    used |= {(r.get("track"), str(p)) for r in pd if r.get("status") == "plan_compared" for p in r.get("page_ids") or []}
     rows += P.page_rows(pages=pages, page_tracks=page_tracks, used=used, plumbing=plumbing, sleeve_sheets=sleeve_sheets,
                         not_checked=result.get("not_checked") or [], gaps=[r for r in pd if r.get("status") == "plan_not_checked"])
     tracks = list(dict.fromkeys([page_tracks.get(str(p.get("page_id")), p.get("track")) for p in pages]))
