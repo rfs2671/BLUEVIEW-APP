@@ -264,7 +264,7 @@ def test_one_place_a_person_calls_a_tag_brings_the_floor_question_back():
     assert psq.confirmed_count(g) == len(g["read_symbols"]) + 1
 
 
-def test_a_re_read_that_adds_a_place_asks_only_that_place():
+def test_a_second_reading_that_adds_a_place_asks_only_that_place():
     gs = two_floors()
     q = questions(gs)[0]
     gs = answer_all(gs, q, psq.YES)
