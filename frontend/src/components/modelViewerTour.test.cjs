@@ -193,5 +193,6 @@ ok(/^Not in this model: 5th floor, 6th floor, 7th floor and roof\. The drawings 
 
 ok(W.tappedLine('Room area', 'FLOOR_5', 'typical floor - drawn once, shown on floors 5, 6, 7') === 'Room area, 5th floor. Typical floor - drawn once, shown on floors 5, 6, 7.' && W.tappedLine('Room area', 'FLOOR_2') === 'Room area, 2nd floor', 'a part on a typical floor says it is drawn once and shown on each');
 ok(/typical=\{track\.typical\}/.test(read('app/projects/[id]/plan-tools.jsx')) && /tapSentence\(ex, part\.name, inchesWords\)/.test(webSrc) && /share one plan|typical\.map|Array\.isArray\(typical\)/.test(webSrc), 'the viewer says which floors share one plan and says so on a tap');
+ok(/if \(!litKinds \|\| !litKinds\.has\(MARKED\)\) return;/.test(scene) && /new THREE\.Points\(/.test(scene) && /unpick\(\); dropMarks\(\);/.test(scene), 'anchor spots wear a mark of one size only while their colour is lit, and the marks go with the building');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

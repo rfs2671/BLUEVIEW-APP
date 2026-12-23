@@ -19,6 +19,7 @@ import { bestTags, namedFloors, stairPlaces, stairsTag } from './modelViewerLabe
 import { BAR_FT, BAR_Z, BOARD_MARGIN, BOARD_T, makeStudio } from './modelViewerStudio';
 import { CUT_FT, fetchOrder, planOf } from './modelViewerPlans';
 
+const MARKED = 'hold-down zone';      // anchor spots: too small to find at their true size, so each wears a mark while its colour is lit
 const TAP_SLOP_PX = 6;
 const TURN_STEP = Math.PI / 6;       // one tap of "Turn left / right": 30 degrees
 const TURN_MS = 200;
@@ -153,7 +154,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       if (glowNo != null && q.stair === glowNo) return q.style === 'stair' ? { ...p, side: '#FFB020', top: '#FFB020', opacity: 0.62, lit: true } : { ...p, side: '#FFF0B0', top: '#FFF0B0', lit: true };
       const lit = !!litKinds && litKinds.has(q.kind);
       // An anchor spot lies flat under its post: when it is asked for by its colour it is drawn over what hides it.
-      if (lit && q.kind === 'hold-down zone') return { ...p, opacity: 0.9, striped: false, front: 1000, lit };
+      if (lit && q.kind === MARKED) return { ...p, opacity: 0.9, striped: false, front: 1000, lit };
       return lit && p.opacity < 0.6 ? { ...p, opacity: 0.75, lit } : { ...p, lit };
     }));
   };
@@ -802,6 +803,34 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     picked.renderOrder = 999;
     groups[slot].add(picked);
   };
+  // An anchor spot is a few inches across: at its true size it is a speck nobody finds. While its colour is lit every one of them wears a
+  // round mark of one size on the screen, smaller on the pulled-apart stack. The mark says where, never how big.
+  let marks = [];
+  let markDot = null; let markMat = null;
+  const unmark = () => { for (const m of marks) { if (m.parent) m.parent.remove(m); m.geometry.dispose(); } marks = []; };
+  const mark = (single) => {
+    unmark();
+    if (!litKinds || !litKinds.has(MARKED)) return;
+    if (!markMat) {
+      const c = document.createElement('canvas'); c.width = c.height = 32;
+      const g = c.getContext('2d');
+      g.beginPath(); g.arc(16, 16, 13, 0, Math.PI * 2); g.fillStyle = '#6B3FA0'; g.fill(); g.lineWidth = 5; g.strokeStyle = '#FFFFFF'; g.stroke();
+      markDot = new THREE.CanvasTexture(c); markDot.colorSpace = THREE.SRGBColorSpace;
+      markMat = new THREE.PointsMaterial({ map: markDot, sizeAttenuation: false, depthTest: false, transparent: true, toneMapped: false });
+    }
+    markMat.size = single ? 13 : 6;
+    bySlot.forEach((list, slot) => {
+      const at = [];
+      for (const pt of list) if (pt.legendKind === MARKED && drawnStyle(pt)) at.push((pt.box.min.x + pt.box.max.x) / 2, pt.box.min.y, (pt.box.min.z + pt.box.max.z) / 2);
+      if (!at.length) return;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
+      const m = new THREE.Points(g, markMat);
+      m.frustumCulled = false; m.renderOrder = 998;
+      groups[slot].add(m); marks.push(m);
+    });
+  };
+  const dropMarks = () => { unmark(); if (markMat) { markMat.dispose(); markDot.dispose(); markMat = null; } };
   let down = null;
   // ONE FINGER TURNS THE BUILDING SIDEWAYS AND NEVER TIPS IT. The browser takes a finger that goes up or down for the page, but only after
   // a few dots: until it is clear which way a finger is going the building does not hear of it, and then it hears of sideways only.
@@ -900,6 +929,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     studio.mood(v.above && v.floor != null, noWalls ? 0.62 : 1);
     const set = v.kind != null ? kindSets.get(v.kind) || new Set() : null;
     if (set !== litKinds) { litKinds = set; repaint(); glowT0 = set ? performance.now() : 0; studio.glow(set || glowNo != null ? 0.3 : 0); }
+    mark(v.floor != null);
     if (o.resetAzimuth) { az = AZIMUTH0; wasAbove = false; pickAz = true; }
     const framed = o.keepCamera ? false : framePose(v);
     if (o.keepCamera && !anim.cam) { measure(v); dirty(); }              // the walls grow or shrink: what is on show still fits, looked at the same way
@@ -1101,7 +1131,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     // The controls look their page up again to take their key listener off it. React has taken the picture off the page by then, so they
     // look in the wrong place, and the page would hold every building ever opened.
     pageRoot.removeEventListener('keydown', controls._interceptControlDown, { capture: true });
-    unpick();
+    unpick(); dropMarks();
     for (const g of geos) g.dispose();
     for (const t of planTex.values()) t.dispose();
     for (const el of overlay) if (el.parentNode) el.parentNode.removeChild(el);
