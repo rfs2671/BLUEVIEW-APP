@@ -1102,6 +1102,10 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       });
 
       try {
+        // The no-slab-question checks are a phone's: LOAD at phone width. Resizing a loaded desktop page across 1024 swaps
+        // the app's shell, which mounts the screen again and reads everything again, so a check made right after the
+        // resize saw the old page go and the new one not there yet.
+        if (/plan-tools\?pt=noslab/.test(route)) await page.setViewportSize({ width: 390, height: 844 });
         await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
         await page.waitForTimeout(1800);
         const boundary = await page.evaluate(() => {
@@ -1519,7 +1523,6 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
         }
         if (route === '/projects/p1/plan-tools?pt=noslab') {
-          await page.setViewportSize({ width: 390, height: 844 });   // a phone
           const want = 'Wall square feet can\'t be worked out for 2 floors';
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), want, { timeout: 20000 }).catch(() => null);
           if (!(await page.evaluate(() => document.body.innerText || '')).includes(want)) errors.push('no questions: Takeoff & Model has no way to the floors with no slab question');
@@ -1531,7 +1534,6 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-questions-no-slab-${theme}.png`), fullPage: false });
         }
         if (route === '/projects/p1/plan-tools?pt=noslab_walls') {
-          await page.setViewportSize({ width: 390, height: 844 });
           await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('walls open: could not tap See why'));
           await page.waitForFunction(() => (document.body.innerText || '').includes('Go to the questions'), null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
@@ -1549,7 +1551,6 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (!(await page.evaluate(() => document.body.innerText || '')).includes('how thick is the slab?')) errors.push('refused floor: Answer it did not open the new question');
         }
         if (route === '/projects/p1/plan-tools?pt=noslab_retry') {
-          await page.setViewportSize({ width: 390, height: 844 });
           await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('retry: could not tap See why'));
           await page.waitForFunction(() => (document.body.innerText || '').includes('Enter the slab thickness'), null, { timeout: 20000 }).catch(() => null);
           await pickThickness(page, errors, 'retry', { inches: 10, use: true });
