@@ -114,6 +114,7 @@ class TLine(NamedTuple):
     note: str = ""         # beside-figure / caveat on a verified line
     reason: str = ""       # why refused ("" on a verified line)
     typical: Tuple[str, ...] = ()   # the floors a TYPICAL-FLOOR sheet is counted for (plan_search.typical_levels), else ()
+    header_lf: float = 0.0   # on a wall's gross line: the feet of it that is header over doorways, not wall
 
 
 class Total(NamedTuple):
@@ -600,6 +601,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                                    "file": first.get("file_name"), "page": first.get("page_number"),
                                    "scale": p.get("scale_text"), "tags": 0})
             a["gross"] += gross
+            a["header"] = a.get("header", 0.0) + (gross - lf)
             a["net"] += net
             a["col_faces"] = a.get("col_faces", 0.0) + on_cols
             a["matched"] += matched
@@ -684,7 +686,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             gross_basis, gnote = "Gross LF (framing, plus headers)", []
         a["gross_basis"] = gross_basis
         lines.append(TLine(detail="whole runs, doorways bridged inside them included",
-                           basis=gross_basis, qty=_r2(a["gross"]),
+                           basis=gross_basis, qty=_r2(a["gross"]), header_lf=_r2(a.get("header", 0.0)),
                            note="; ".join(note + gnote + [SF_REFUSED_NOTE]), **common))
         nn = list(note)
         if a["unm_gap"]:
@@ -1530,6 +1532,8 @@ def build(*, wall_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
             walls_read = _wc.takeoff_rows(wall_rows, wall_result)
         parts.append(wall_lines(walls_read, opening_rows, sources, height, level_table_in,
                                 opening_sizes(schedules), deck_height))
+        if wall_result:
+            wall_rows = _wc.stamp_floors(wall_rows, wall_result)
         parts.append(column_lines(wall_rows, sources, deck_height, structure_rows, column_answers, project_id, proof=proof))
     if stack_rows:
         parts.append(stack_lines(stack_rows, sources))

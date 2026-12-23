@@ -12,6 +12,11 @@ drawing itself is replaced: the crop route draws nothing and records which walls
   floors 10+      read as themselves
   changed number  length, type, thickness or scale: asked again, with the earlier answer
   random          readings change, several people answer, group questions form and split
+  typical floors  counted once per named floor, on the order, by floor, in the details totals and in the 3D
+  floor sources   the title's floors and the stamped floors disagree: asked, never picked
+  partial         "No, at least N" while any floor is unfinished, naming it and why
+  a No stands     a re-read that proves the same walls makes a dispute, never a silent Yes
+  identity        all lines of What to order = every floor's length x its floors = screen = summary = PDF = 3D
 Run alone: python -m pytest tests/test_walls_confirmed_everywhere.py
 """
 from __future__ import annotations
@@ -19,6 +24,7 @@ from __future__ import annotations
 import copy
 import io
 import random
+import re
 import sys
 import types
 import unittest
@@ -166,6 +172,302 @@ def detail_wall_lf(wb):
     return out
 
 
+def number(v):
+    """A cell of the order sheets: 117, "at least 12", "1,234.50", None / "not finished" (0)."""
+    if v is None or v == "not finished":
+        return 0.0
+    return float(str(v).replace("at least ", "").replace(",", ""))
+
+
+def sheet_rows(wb, name):
+    """{item: [cells]} of the walls rows of 'What to order' or 'By floor' (the columns, under "#head")."""
+    out = {}
+    for r in wb[name].iter_rows(values_only=True):
+        if r and r[0] == "Item":
+            out["#head"] = list(r)
+        elif r and str(r[0]).endswith("(length)"):
+            out[str(r[0]).replace(" (at least)", "")] = list(r)
+    return out
+
+
+def model_wall_lf(h):
+    """Feet of wall standing in the 3D's input rows, every level a row stands on."""
+    from lib import plan_model3d
+    from lib.plan_walls import wall_lf
+    given = []
+    with patch.object(server, "db", h.db), patch.object(plan_model3d, "build_all", lambda **kw: given.append(kw) or {}):
+        run(server._model3d_build(str(PROJ)))
+    total = 0.0
+    for r in given[0]["wall_rows"]:
+        p = r.get("payload") or {}
+        if p.get("kind") == "wall" and r["status"] in ("typed", "untyped") and p.get("wall_type") != "furring":
+            total += wall_lf(p) * len(plan_model3d._levels_of(r))
+    return total
+
+
+def identity(t, h, where=None):
+    """ALL THE LINES OF WHAT TO ORDER = THE SUM OVER NAMED FLOORS OF THE FLOOR LENGTHS = SCREEN = SUMMARY = PDF = 3D.
+    Returns that number."""
+    screen = h.screen()
+    want = 0.0
+    for f in screen:
+        by = {}
+        for e in f["counted"]:
+            by[e["type"]] = by.get(e["type"], 0.0) + e["lf"]
+        length = sum(round(v, 2) for k, v in by.items() if k != "furring")
+        if f["lf_total"] is not None:
+            t.assertAlmostEqual(f["lf_total"], length, delta=0.005, msg=where)
+        want += length * (len(f["floors"]) or 1)
+    finished = all(f["status"] != "not_finished" for f in screen)
+    wb = h.workbook()
+    order = sheet_rows(wb, "What to order")
+    order.pop("#head", None)
+    types = sum(number(r[1]) for k, r in order.items() if k.startswith(("Wall type ", "Type not shown")))
+    total = number(order["All walls (length)"][1])
+    by_floor = sheet_rows(wb, "By floor")
+    head = by_floor.pop("#head")
+    row = by_floor["All walls (length)"]
+    n = len([x for x in head if x])
+    floors = sum(number(v) for v in row[1:n - 1])
+    for col in range(1, n):        # type by type, floor by floor, typed + not shown = the floor's length
+        t.assertAlmostEqual(sum(number(r[col]) for k, r in by_floor.items() if k.startswith(("Wall type ", "Type not shown"))),
+                            number(row[col]), delta=0.05, msg=(where, head[col]))
+    got = {"types": types, "total": total, "by floor": floors, "by floor, building": number(row[n - 1])}
+    summ = h.get("takeoff-summary").json()["walls"]["building"]
+    got["summary"] = sum(b["lf"] for b in summ.values())
+    got["screen"] = sum(b["lf"] for b in h.get("wall-takeoff").json()["building"].values())
+    page = h.pdf()
+    cell = re.search(r"<td[^>]*>All walls \(length\)(?: \(at least\))?</td><td class='n'>([\d,.]+)", page)
+    got["pdf"] = number(cell.group(1))
+    got["3d"] = model_wall_lf(h)
+    for k, v in got.items():
+        t.assertAlmostEqual(v, want, delta=0.05, msg=(where, k, got, want))
+    # "Count sure?" says yes exactly when every floor is finished
+    sure = str(order["All walls (length)"][3])
+    t.assertEqual(sure.startswith("Yes"), finished, (where, sure))
+    t.assertEqual(all(b["finished"] for b in summ.values()), finished, where)
+    if not finished:
+        t.assertTrue(sure.startswith("No, at least "), (where, sure))
+        for f in screen:
+            if f["status"] == "not_finished":
+                t.assertIn(f["name"], sure, where)
+    # a number of the Details sheets that is not this one is explained, in feet
+    detail = 0.0
+    for name in wb.sheetnames:
+        if name.startswith("Details") and name.endswith(" Walls"):
+            for r in wb[name].iter_rows(values_only=True):
+                item, basis, qty, lvl = str(r[0]), str(r[2]), r[6], str(r[3])
+                if basis.startswith("Gross LF") and "furring" not in item.lower() and "too thin" not in item:
+                    detail += float(qty or 0) * (3 if "5TH-7TH" in lvl else 1)
+    if abs(detail - want) > 0.05:
+        t.assertRegex(str(wb["What to order"].values and [c for r in wb["What to order"].values for c in r]),
+                      r"Details wall sheets add up to [\d,.]+ feet", where)
+    return want
+
+
+class TypicalFloors(unittest.TestCase):
+    def finish(self, h):
+        while True:
+            left = [q for q in h.questions() if q["answer"] != "yes"]
+            if not left:
+                return
+            self.assertEqual(h.answer("admin", left[0], "yes").status_code, 200)
+
+    def test_counted_once_per_named_floor_with_and_without_the_stamp(self):
+        for stamped in (True, False):
+            h = App(F.rows(stamped=stamped))
+            self.finish(h)
+            wb = h.workbook()
+            order, by_floor = sheet_rows(wb, "What to order"), sheet_rows(wb, "By floor")
+            self.assertEqual(order["Wall type W1 (length)"][1], 50 + 60 * 3, stamped)
+            self.assertEqual(order["Wall type P1A (length)"][1], 42 + 40 * 3, stamped)
+            self.assertEqual([x.split(" - ")[0] for x in by_floor["#head"] if x][1:-1],
+                             ["Floor 2", "Floor 5", "Floor 6", "Floor 7"], stamped)
+            self.assertEqual(identity(self, h, stamped), 117 + 100 * 3)
+            totals = [r for n in wb.sheetnames if n.startswith("Details") and n.endswith("Totals")
+                      for r in wb[n].values if r and "Wall type W1" in r]
+            if totals:
+                self.assertIn(230, totals[0])
+
+    def test_the_title_and_the_stamp_disagree_it_is_asked_and_neither_is_picked(self):
+        for value, floors in (("yes", [5, 6, 7]), ("no", [5, 6])):
+            h = App(F.stamp(F.rows(stamped=False), floors=("5", "6")))
+            q = next(x for x in h.questions() if x["unit"] == "floors")
+            for words in ("floors 5, 6 and 7", "floors 5 and 6"):
+                self.assertIn(words, q["question"])
+            self.assertEqual((q["buttons"]["yes"], q["buttons"]["no"]), ("Floors 5, 6 and 7", "Floors 5 and 6"))
+            for other in [x for x in h.questions() if x["unit"] != "floors"]:
+                h.answer("admin", h.q(other["covers"][0]["name"]), "yes")
+            f = h.screen()[1]
+            self.assertEqual((f["status"], f["lf_total"], f["floors"]), ("not_finished", None, [5, 6]))
+            self.assertIn("which floors: waiting for an answer", f["why_not"])
+            identity(self, h, "unsettled")
+            self.assertTrue(h.blue(q))
+            q = next(x for x in h.questions() if x["unit"] == "floors")
+            self.assertEqual(h.answer("admin", q, value).status_code, 200)
+            self.assertEqual(h.screen()[1]["floors"], floors)
+            self.assertEqual(h.screen()[1]["status"], "confirmed")
+            self.assertEqual(identity(self, h, value), 117 + 100 * len(floors))
+
+
+class PartialNumbers(unittest.TestCase):
+    def test_no_at_least_names_the_floor_and_the_true_reason(self):
+        h = App()
+        wb = h.workbook()
+        rows = sheet_rows(wb, "What to order")
+        for k, r in rows.items():
+            if k != "#head":
+                self.assertTrue(str(r[3]).startswith("No, at least "), (k, r))
+                self.assertIn("2nd floor (waiting for an answer: 2 of 3)", r[3])
+        page = h.pdf()
+        self.assertIn("No, at least", page)
+        said = str([c for r in wb["What to order"].values for c in r]) + page
+        self.assertNotIn("the wall type is not marked on the drawing", said)
+
+
+class ANoStands(unittest.TestCase):
+    def proven(self, rows):
+        again = copy.deepcopy(rows)
+        again[1]["status"] = "typed"
+        again[1]["payload"].update({"wall_type": "P1", "measured_type": "P1"})
+        return again
+
+    def test_a_reread_that_proves_the_same_walls_is_a_dispute(self):
+        rows = [F.oracle(15, [(["2A"], 100, 100)]), F.wall(15, 90, 90, lf=20.0, measured="P1")]
+        for name, change in (("same walls", {}), ("viewport renamed", {"viewport": "PLAN 2"})):
+            h = App(copy.deepcopy(rows))
+            self.assertEqual(h.answer("pm_full", h.questions()[0], "no").status_code, 200)
+            old = h.questions()[0]
+            again = self.proven(rows)
+            for r in again:
+                r["payload"].update(change)
+            h.read(again)
+            f = h.screen()[0]
+            self.assertEqual((f["status"], f["lf_total"], f["counted_lf"]), ("not_finished", None, 0.0), name)
+            qs = h.questions()
+            self.assertEqual(len(qs), 1, name)
+            for words in ("Pm_Full (Project Manager) said No on Dec 23, 2026", "drawings now read"):
+                self.assertIn(words, qs[0].get("callout", ""), name)
+            self.assertEqual(h.answer("admin", old, "yes").status_code, 409, name)     # proof status is evidence
+            identity(self, h, name)
+            self.assertEqual(h.answer("admin", qs[0], "yes").status_code, 200, name)
+            f = h.screen()[0]
+            self.assertEqual((f["status"], f["lf_total"]), ("confirmed", 20.0), name)
+            line = h.summary()[0]["line"]
+            self.assertIn("Confirmed by Admin (Admin) on Dec 23, 2026; Pm_Full (Project Manager) said No on Dec 23, 2026", line, name)
+            identity(self, h, name)
+
+    def test_the_proof_status_alone_makes_an_old_screen_stale(self):
+        rows = [F.oracle(15, [(["2A"], 100, 100)]), F.wall(15, 90, 90, lf=20.0, measured="P1"),
+                F.wall(15, 90, 150, lf=10.0, measured="P1")]
+        h = App(copy.deepcopy(rows))
+        old = h.questions()[0]
+        h.read(self.proven(rows))
+        self.assertEqual(h.answer("admin", old, "yes").status_code, 409)
+
+    def test_settled_by_a_yes_the_floor_line_still_says_the_no(self):
+        h = App(grouped_rows())
+        h.answer("pm_full", h.q("2A"), "no")
+        h.answer("admin", h.q("2A"), "yes")
+        for q in h.questions():
+            if q["answer"] != "yes":
+                h.answer("admin", q, "yes")
+        self.assertIn("Pm_Full (Project Manager) said No on Dec 23, 2026", h.summary()[0]["line"])
+        self.assertIn("Pm_Full (Project Manager) said No", h.pdf())
+
+
+class FloorLengthOnTheOrder(unittest.TestCase):
+    def test_typed_and_not_shown_add_up_to_the_floor_and_to_the_building(self):
+        h = App()
+        for q in h.questions():
+            h.answer("admin", q, "yes")
+        wb = h.workbook()
+        order, by_floor = sheet_rows(wb, "What to order"), sheet_rows(wb, "By floor")
+        self.assertEqual(order["Type not shown (length)"][1], 5)
+        self.assertEqual(order["All walls (length)"][1], 417)
+        self.assertEqual([number(v) for v in by_floor["All walls (length)"][1:6]], [117, 100, 100, 100, 417])
+        said = str([c for r in wb["What to order"].values for c in r])
+        self.assertIn("The Details wall sheets add up to 412 feet, not 417", said)
+        self.assertIn("leave out 5 feet", said)
+
+    def test_please_check_is_on_what_to_order(self):
+        for how in ("a room label", "a column body"):
+            o = F.oracle(15, [(["2A"], 100, 100)])
+            o["payload"]["pt_per_in"] = 1.125
+            w = F.wall(15, 190, 90, status="typed", lf=15.0, wtype="P1")
+            if how == "a room label":
+                o["payload"]["room_marks"] = [{"name": "BEDROOM", "x": 200, "y": 92, "value": 100.0}]
+            else:
+                o["payload"]["columns"] = [[188, 88, 232, 96]]
+            h = App([o, w])
+            said = str([c for r in h.workbook()["What to order"].values for c in r])
+            self.assertIn("Please check 15 feet", said, how)
+            self.assertIn("Please check 15 feet", h.pdf(), how)
+
+
+class Identity(unittest.TestCase):
+    """Random answers, typical plans (stamped and not), walls with no type, disputes and re-reads."""
+
+    def reading(self, state, stamped):
+        rows = []
+        for page, names in ((15, ("2A", "2B")), (18, ("5A", "5B"))):
+            o = F.oracle(page, [([n], 100 + 600 * i, 100) for i, n in enumerate(names)])
+            o["payload"]["room_marks"] = [{"name": "BEDROOM", "x": 110 + 600 * i, "y": 130, "value": 100.0} for i in range(2)]
+            o["payload"]["pt_per_in"] = 1.125
+            rows.append(o)
+            for i, n in enumerate(names):
+                for k, (lf, status, kind) in enumerate(state[n]):
+                    w = F.wall(page, 90 + 600 * i, 90 + 60 * k, status=status, lf=lf, w=80.0,
+                               measured=None if kind is None else "P1", wtype="P1" if status == "typed" else None)
+                    w["_id"] = f"w-{n}-{k}"
+                    rows.append(w)
+            outer = F.wall(page, 2500, 90, lf=50.0, thick=12.0, measured="W1")
+            outer["_id"] = f"outer-{page}"
+            rows.append(outer)
+        return F.stamp(rows) if stamped else rows
+
+    def new_state(self, rng):
+        out = [(rng.choice([10.0, 10.0, 12.25]), rng.choice(["unproven", "unproven", "typed"]), "P1")]
+        if rng.random() < 0.5:
+            out.append((rng.choice([8.0, 3.33]), rng.choice(["untyped", "unproven", "window"]), rng.choice(["P1", None])))
+        return out
+
+    def test_random(self):
+        seen = {"finished": 0, "partial": 0, "dispute": 0, "not shown": 0}
+        for seed in range(6):
+            rng = random.Random(seed)
+            stamped = seed % 2 == 0
+            state = {n: self.new_state(rng) for n in ("2A", "2B", "5A", "5B")}
+            h = App(self.reading(state, stamped))
+            identity(self, h, (seed, "start"))
+            for step in range(9):
+                if rng.random() < 0.3:
+                    n = rng.choice(list(state))
+                    said_no = sorted({d["name"] for d in h.db[wc.COLLECTION].docs if d["answer"] == "no" and d["name"] in state})
+                    if said_no and rng.random() < 0.7:      # the drawings are read again and now prove those walls
+                        n = rng.choice(said_no)
+                        state[n] = [(lf, "typed" if st == "unproven" else st, "P1") for lf, st, k in state[n]]
+                    elif rng.random() < 0.5:        # the same walls, now proven (or no longer)
+                        state[n] = [(lf, {"unproven": "typed", "typed": "unproven"}.get(st, st), k) for lf, st, k in state[n]]
+                    else:
+                        state[n] = self.new_state(rng)
+                    h.read(self.reading(state, stamped))
+                else:
+                    qs = h.questions()
+                    if qs:
+                        open_ = [q for q in qs if q["answer"] != "yes"] or qs
+                        h.answer(rng.choice(("admin", "pm_full", "pm_assigned")), rng.choice(open_),
+                                 rng.choice(["yes", "yes", "yes", "no", "no", "not_sure"]))
+                identity(self, h, (seed, step))
+                screen = h.screen()
+                done = all(f["status"] != "not_finished" for f in screen)
+                seen["finished" if done else "partial"] += 1
+                seen["dispute"] += any("a person said walls are missing" in f["reason"] and "drawings now read" in f["reason"]
+                                       for f in screen)
+                seen["not shown"] += any(e["type"] == "type not shown" for f in screen for e in f["counted"])
+        self.assertTrue(all(seen.values()), seen)
+
+
 class OneResult(unittest.TestCase):
     def test_after_the_last_answer_screen_summary_workbook_and_pdf_say_the_new_length(self):
         h = App()
@@ -188,9 +490,8 @@ class OneResult(unittest.TestCase):
         self.assertEqual(walls_sheet(wb)[0], screen)
         # (the 5 ft wall with no type at all is in the floor's length; the per-type lines say it apart, as they always did)
         self.assertEqual(detail_wall_lf(wb), {"A-15": 112.0, "A-18": 100.0})
-        first = "\n".join(str(c) for r in wb["What to order"].iter_rows(values_only=True) for c in r if c)
-        self.assertIn("117", first + str([list(r) for r in wb["By floor"].iter_rows(values_only=True)]) + str(screen))
         self.assertIn("117.0 LF", h.pdf())
+        self.assertEqual(identity(self, h), 117.0 + 100.0 * 3)
 
 
 class TheModelReadsTheSameResult(unittest.TestCase):

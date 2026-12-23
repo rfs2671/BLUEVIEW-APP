@@ -88987,7 +88987,8 @@ async def wall_question_crop(project_id: str, question_id: str, current_user=Dep
     from lib import plan_wall_confirm as wc
     pid = str(project_id)
     inp = await _wall_inputs(pid)
-    u = next((x for x in inp["built"]["units"] if x["id"] == question_id), None)
+    pool = inp["built"]["units"] + inp["built"]["floor_questions"]
+    u = next((x for x in pool if x["id"] == question_id), None)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
     ck = (pid, question_id, u["geometry_hash"], wc.picture_hash(u))
@@ -88996,7 +88997,7 @@ async def wall_question_crop(project_id: str, question_id: str, current_user=Dep
         return _WALL_CROPS[ck]
     _items, _page_of, files = await _spot_current_items(pid)
     # A YES COVERS EXACTLY WHAT IS DRAWN BLUE: one panel for every place this question covers
-    shown = wc.panels(u, inp["built"]["units"])
+    shown = wc.panels(u, pool)
     paths = {}
     try:
         for p_ in shown:
@@ -89094,7 +89095,8 @@ def _wall_summary(t: Optional[dict]) -> Optional[dict]:
     if not t or not t["floors"]:
         return None
     two = len({f["track"] for f in t["floors"]}) > 1
-    return {"floors": [{"name": f["name"], "track": f["track"], "status": f["status"], "lf_total": f["lf_total"],
+    return {"building": {k: {"lf": b["lf"], "finished": b["finished"]} for k, b in (t.get("building") or {}).items()},
+            "floors": [{"name": f["name"], "track": f["track"], "status": f["status"], "lf_total": f["lf_total"],
                         "line": (f"{'City-filed drawings' if f['track'] == 'filed' else 'Latest drawings'}, " if two else "")
                                 + wc.floor_line(f),
                         "left_out": wc.left_out_line(f), "check": wc.check_line(f),
@@ -89555,7 +89557,7 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
     t = await _wall_result(pid, inp["walls"])
     if t:
         from lib import plan_wall_confirm as _wc
-        inp["walls"] = _wc.takeoff_rows(inp["walls"], t)
+        inp["walls"] = _wc.takeoff_rows(inp["walls"], t, drop_left_out=True)
     return await asyncio.to_thread(
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],

@@ -433,7 +433,8 @@ export default function PlanQuestionsScreen() {
   const share = wall ? wallProgressShare(questions) : progressShare(others);
   const here = image.key === cropKey(q);
   const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
-  const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
+  const picAlt = wall && q.unit === 'floors' ? `The plan on ${q.sheet}, its walls drawn in blue.`
+    : wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
     : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.'
       : isColumnQuestion(q) ? 'Left: the structural drawing. Right: the architect\'s drawing of the same place. The red box is the outline asked about.'
       : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;

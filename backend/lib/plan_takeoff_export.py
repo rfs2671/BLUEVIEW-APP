@@ -1067,7 +1067,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
         ws.append([])
         banner(ws, _pl.SET_NAME[k])
         for tname in _pl.trades_for(p, k):
-            ws.append([_pl.trade_heading(tname)])
+            ws.append([_pl.trade_heading(tname, p.all_walls)])
             ws.cell(row=ws.max_row, column=1).font = Font(bold=True, italic=True)
             trs = [r for r in p.rows if r.set_key == k and r.trade == tname]
             if trs:
@@ -1079,6 +1079,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
                     ws.cell(row=ws.max_row, column=4).alignment = Alignment(wrap_text=True, vertical="top")
                 elif r.caveat:
                     ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="7A4A00")
+                if r.caveat:
                     ws.append([f"{_pl.CAVEAT_TITLE}: {r.what} - {r.caveat}."])
                     for col in range(1, 5):
                         ws.cell(row=ws.max_row, column=col).fill = amber_fill
