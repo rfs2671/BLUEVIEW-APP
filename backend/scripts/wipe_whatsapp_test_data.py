@@ -31,7 +31,7 @@ server.py and lib/ -- see build_selectors):
       punch_items  punch_sessions  punch_links  punch_counters  punch_leases
       brief_log  outbound_failures
   group_id of its groups (linked, pending, or seen on its messages)
-      whatsapp_send_log, plus the group-keyed rows above that carry no company
+      whatsapp_send_log, whatsapp_link_attempts, plus the group-keyed rows above that carry no company
   DM chat of its people (opt-in phone / chat, profile phone)
       whatsapp_conversation_state  whatsapp_dm_reply_windows
       whatsapp_contact_card_log, and the bot's own DM rows in whatsapp_messages
@@ -253,6 +253,7 @@ def build_selectors(s: SimpleNamespace, include_global: bool = False
          "company_id / project_id / group"),
         ("whatsapp_pending_groups", _or(co, grp), "company_id / group_id"),
         ("whatsapp_link_codes", _or(co, proj, grp), "company_id / project_id / group_id"),
+        ("whatsapp_link_attempts", grp, "group_id"),
         ("whatsapp_messages", _or(co, proj, usr, grp, dm_rows),
          "company_id / project_id / user_id / group_id / DM chat"),
         ("whatsapp_conversation_state",

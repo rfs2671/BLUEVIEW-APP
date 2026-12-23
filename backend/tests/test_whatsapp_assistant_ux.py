@@ -64,6 +64,8 @@ class GroupNames(unittest.TestCase):
         return FakeDb(whatsapp_groups=[{"_id": "g1", "wa_group_id": GROUP,
                                          "project_id": "proj_a", "company_id": CO_A,
                                          "active": True, **row}],
+                      # The group list is a job's page, so the job exists.
+                      projects=[{"_id": "proj_a", "company_id": CO_A}],
                       whatsapp_messages=[
                           {"group_id": GROUP, "sender": "15550001111", "body": "hi"},
                           {"group_id": GROUP, "sender": "bot", "body": "hello"}])
