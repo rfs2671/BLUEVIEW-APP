@@ -7,8 +7,10 @@ feet) and makes the clean picture of that patch.
   * `placements`  one row per floor of a built track. A floor gets a row ONLY when its sheet is the base plan or registers to it
                   (`usable`, the same test every part of that floor passed). Anything else gets none: a drawing laid down in
                   the wrong place would be worse than none.
-  * `picture`     the patch cut from the page image the indexer already stored, loose small writing taken out, scaled down, one
-                  grey channel. No PDF is opened and no model is asked anything.
+  * `picture`     the patch cut from the page image the indexer already stored, loose small writing taken out, scaled down to a few
+                  greys. The screen tints paper and ink itself, so one small file serves light and dark. No PDF is opened.
+  * `lines_up`    the last word: the walls and columns the model drew on that floor are laid over the finished picture, and it is
+                  shown only when they fit it best right where they are, not a foot or two to the side.
 
 The picture is an illustration: nothing is ever measured from it, and the viewer says small writing is left out of it."""
 from __future__ import annotations
@@ -19,15 +21,17 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: raised whenever `picture` would draw the same patch differently: it is part of the stored name, so an old one is never served
-PICTURE_VERSION = 1
+PICTURE_VERSION = 2
 #: the longest side of the picture, in dots
 MAX_EDGE = 2048
 #: the patch reaches this far past the parts of the model, in feet
 MARGIN_FT = 1.5
 #: loose marks smaller than this both ways (sheet points) are writing, ticks and dots: they are left out
 SMALL_MARK_PT = 15.0
-#: a patch larger than this (sheet points) is no floor plan on any real sheet
-_MAX_PT = 8000.0
+#: greys kept, paper and full ink among them: a line drawing needs no more, and it packs to a fraction
+INKS = 7
+#: a small mark with ink along at least this much of all four sides is a drawn box (a column standing on its own), not a letter
+BOXED = 0.86
 
 
 def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -47,6 +51,7 @@ def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
     for r in result.get("registrations") or []:
         regs.setdefault(str(r.get("sheet_number")), []).append(r)
     ft = {"x0": out["x0"] - MARGIN_FT, "z0": out["z0"] - MARGIN_FT, "x1": out["x1"] + MARGIN_FT, "z1": out["z1"] + MARGIN_FT}
+    stands = result.get("solids") or {}
     rows = []
     for level, sheets in parts.items():
         sheet = sheets.most_common(1)[0][0]
@@ -55,38 +60,44 @@ def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
             continue                      # not proven to line up, or two pages carry the number: no picture
         dx, dy = float(got[0]["dx"]), float(got[0]["dy"])
         box = (ft["x0"] * ppf + o["x"] + dx, ft["z0"] * ppf + o["y"] + dy, ft["x1"] * ppf + o["x"] + dx, ft["z1"] * ppf + o["y"] + dy)
-        rows.append({"level": level, "sheet": sheet, "page_id": str(got[0]["page_id"]),
-                     "made": str(got[0].get("created_at") or ""), "box_pt": tuple(round(v, 1) for v in box), "box_ft": {k: round(v, 3) for k, v in ft.items()}})
+        rows.append({"level": level, "sheet": sheet, "page_id": str(got[0]["page_id"]), "solids": sorted(map(tuple, stands.get(level) or [])),
+                     "box_pt": tuple(round(v, 1) for v in box), "box_ft": {k: round(v, 3) for k, v in ft.items()}})
+    # One sheet may be the plan of several floors: they share one picture, looked at with the parts of all of them.
+    for p in rows:
+        p["solids"] = sorted({q for o_ in rows if (o_["page_id"], o_["box_pt"]) == (p["page_id"], p["box_pt"]) for q in o_["solids"]})
     return rows
 
 
-def digest(page_id: str, made: str, box_pt: Sequence[float]) -> str:
-    """What the picture depends on, as a short name: another drawing, patch or way of drawing gives another name."""
-    said = "|".join([str(PICTURE_VERSION), page_id, made, *(f"{v:.1f}" for v in box_pt)])
+def digest(p: Dict[str, Any]) -> str:
+    """What the picture and the look at it depend on, as a short name: another page, patch, set of parts or way of drawing gives
+    another name, and the same ones give the same name after a new reading of the drawings."""
+    said = "|".join([str(PICTURE_VERSION), p["page_id"], *(f"{v:.1f}" for v in p["box_pt"]),
+                     *(f"{v:.2f}" for q in p.get("solids") or () for v in q)])
     return hashlib.sha256(said.encode()).hexdigest()[:16]
 
 
 def address(project_id: str, p: Dict[str, Any]) -> str:
     """Where the viewer fetches a placement's picture. The name changes when the picture would, so it may be kept for good."""
-    box = ",".join(f"{v:.1f}" for v in p["box_pt"])
-    return f"/api/projects/{project_id}/plan-model3d/floor/{p['page_id']}.webp?box={box}&v={digest(p['page_id'], p['made'], p['box_pt'])}"
+    return f"/api/projects/{project_id}/plan-model3d/floor/{p['page_id']}.webp?v={digest(p)}"
 
 
-def clean_box(values: Sequence[Any]) -> Optional[Tuple[float, float, float, float]]:
-    """Four numbers from an address, as a box, or None when they are not one."""
-    try:
-        x0, y0, x1, y1 = (round(float(v), 1) for v in values)
-    except (TypeError, ValueError):
-        return None
-    if not all(abs(v) < 1e5 for v in (x0, y0, x1, y1)) or not (1 < x1 - x0 < _MAX_PT and 1 < y1 - y0 < _MAX_PT):
-        return None
-    return x0, y0, x1, y1
+def clean_name(v: Any) -> Optional[str]:
+    """The `v` of an address when it is one of `digest`'s names, else None."""
+    v = str(v or "")
+    return v if len(v) == 16 and all(c in "0123456789abcdef" for c in v) else None
+
+
+def _boxed(m) -> bool:
+    """Ink along all four sides of a mark and in its four corners: a drawn box, not a letter (an O has no corners)."""
+    return (all(side.any(axis=ax).mean() >= BOXED for side, ax in ((m[:3], 0), (m[-3:], 0), (m[:, :3], 1), (m[:, -3:], 1)))
+            and all(c.any() for c in (m[:2, :2], m[:2, -2:], m[-2:, :2], m[-2:, -2:])))
 
 
 def _writing(dark, k: float):
-    """Where the loose small writing of `dark` (True = ink, `k` dots a point) is. A mark is writing when it is small both ways;
-    the stroke under a room's name, with whatever letters touch it, goes with the name. Whatever touches a wall, a door or a
-    long line stays. Worked in bands: a whole sheet's marks numbered at once would take a gigabyte of a small server."""
+    """Where the loose small writing of `dark` (True = ink, `k` dots a point) is. A mark is writing when it is small both
+    ways and not a box: a column standing on its own is as small, but it has ink all the way round, and it stays. The stroke
+    under a room's name, with whatever letters touch it, goes with the name. Whatever touches a wall, a door or a long line
+    stays. Worked in bands: a whole sheet's marks numbered at once would take a gigabyte of a small server."""
     import numpy as np
     from scipy import ndimage
     h, w = dark.shape
@@ -102,7 +113,7 @@ def _writing(dark, k: float):
         size = [(s[0].stop - s[0].start, s[1].stop - s[1].start) for s in found]
         drop = np.zeros(n + 1, bool)
         for i, (sh, sw) in enumerate(size, 1):
-            drop[i] = sh < small and sw < small
+            drop[i] = sh < small and sw < small and not (min(sh, sw) >= 4.5 * k and _boxed(lab[found[i - 1]] == i))
         marks = drop[lab]
         for i, (sh, sw) in enumerate(size, 1):
             if drop[i] or not ((sh < small and sw <= longest) or (sw < small and sh <= longest)):
@@ -122,16 +133,16 @@ def _writing(dark, k: float):
 
 
 def picture(page_image: bytes, dpi: float, box_pt: Sequence[float], *, max_edge: int = MAX_EDGE) -> Optional[bytes]:
-    """The patch `box_pt` (sheet points, top left origin) of a page image rendered at `dpi`, as a one-channel WebP: paper is
-    white, ink is dark. A patch that reaches past the sheet's edge is paper there, so the picture always covers exactly the
-    patch asked for. None when nothing of the patch is on the page."""
+    """The patch `box_pt` (sheet points, top left origin) of a page image rendered at `dpi`, as a small lossless WebP of a few
+    greys: paper is white, ink is dark. A patch that reaches past the sheet's edge is paper there, so the picture always covers
+    exactly the patch asked for. None when nothing of the patch is on the page."""
     import numpy as np
     from PIL import Image
     img = Image.open(io.BytesIO(page_image))
     said = (img.info.get("dpi") or (0, 0))[0]       # the renderer writes its own dots per inch into the picture: that is the truth
     k = (float(said) if round(said) in (250, 300) else float(dpi)) / 72.0
     if img.format == "JPEG":
-        img.draft("L", img.size)                     # grey straight from the file: a third of the memory
+        img.draft("L", img.size)       # grey straight from the file. Never at half size: the letters of a word run together there
     img = img.convert("L")
     x0, y0, x1, y1 = (int(round(v * k)) for v in box_pt)
     cx0, cy0, cx1, cy1 = max(x0, 0), max(y0, 0), min(x1, img.width), min(y1, img.height)
@@ -145,11 +156,80 @@ def picture(page_image: bytes, dpi: float, box_pt: Sequence[float], *, max_edge:
     h, w = a.shape
     r = max(h, w) / float(max_edge)
     im = Image.fromarray(a)
+    # a hairline thinner than a dot has gone grey in the scaling: it is brought back up, evenly for every line
+    up = 1.9 if r > 1 else 1.0
+    step = 255.0 / (INKS - 1)
+    lut = [255 - int(round(round(255 * min(1.0, ((255 - v) / 255.0) * up) ** (0.8 if r > 1 else 1.0) / step) * step)) for v in range(256)]
     if r > 1:
         im = im.resize((max(1, round(w / r)), max(1, round(h / r))), Image.BOX)
-        # a hairline thinner than a dot has gone grey in the scaling: it is brought back up, evenly for every line
-        lut = [255 - round(255 * min(1.0, ((255 - v) / 255.0) * 1.9) ** 0.8) for v in range(256)]
-        im = im.point(lut)
     buf = io.BytesIO()
-    im.save(buf, format="WEBP", quality=58, method=4)
+    im.point(lut).save(buf, format="WEBP", lossless=True, quality=60, method=4)
     return buf.getvalue()
+
+
+def _edge_points(solids: Sequence[Sequence[float]]):
+    """Eight points along each of the two long edges of every solid: (x, z, runs across?) as arrays."""
+    import numpy as np
+    q = np.asarray(solids, float).reshape(-1, 4)
+    x0, z0, x1, z1 = q.T
+    across = (x1 - x0) >= (z1 - z0)
+    t = np.linspace(0.1, 0.9, 8)[None, :]
+    along_x, along_z = x0[:, None] + (x1 - x0)[:, None] * t, z0[:, None] + (z1 - z0)[:, None] * t
+    xs = np.concatenate([np.where(across[:, None], along_x, e[:, None]) for e in (x0, x1)], axis=1)
+    zs = np.concatenate([np.where(across[:, None], e[:, None], along_z) for e in (z0, z1)], axis=1)
+    return xs.ravel(), zs.ravel(), np.repeat(across, 16)
+
+
+def _near_ink(shade, reach: int):
+    """Where a drawn line is within `reach` dots: looking up and down, and looking left and right."""
+    import numpy as np
+    ink = (shade < 170).astype(np.int32)
+    def near(a):
+        c = np.cumsum(np.pad(a, ((reach + 1, reach), (0, 0))), axis=0)
+        return (c[2 * reach + 1:] - c[:-(2 * reach + 1)]) > 0
+    return near(ink), near(ink.T).T
+
+
+def _share(near, box_ft, s: float, pts, shift_ft=(0.0, 0.0)) -> Optional[float]:
+    import numpy as np
+    xs, zs, across = pts
+    up, side = near
+    u = np.rint((xs + shift_ft[0] - box_ft["x0"]) * s).astype(int)
+    v = np.rint((zs + shift_ft[1] - box_ft["z0"]) * s).astype(int)
+    on = (u >= 0) & (u < up.shape[1]) & (v >= 0) & (v < up.shape[0])
+    if not on.any():
+        return None
+    u, v, across = u[on], v[on], across[on]
+    return float(np.where(across, up[v, u], side[v, u]).mean())
+
+
+#: fewer solids than this cannot tell a good place from a bad one
+FIT_MIN_SOLIDS = 6
+#: the least share of edges on a line; and how far off (feet) the best place may be found
+FIT_LEAST, FIT_OFF_FT = 0.6, 0.5
+
+
+def lines_up(webp: bytes, box_ft: Dict[str, float], solids: Sequence[Sequence[float]]) -> Tuple[bool, Dict[str, Any]]:
+    """Whether the picture sits under the parts drawn on it, by looking: the parts are tried where they are and up to 3 ft to
+    every side, and the best place must be where they are. A plan full of lines catches many edges anywhere, so the share alone
+    proves nothing; a wrong place is one where another place fits better. Too few parts to tell: the stored alignment stands."""
+    import numpy as np
+    from PIL import Image
+    solids = [tuple(float(v) for v in q) for q in solids]
+    if len(solids) < FIT_MIN_SOLIDS:
+        return True, {"looked": len(solids)}
+    shade = np.asarray(Image.open(io.BytesIO(webp)).convert("L"))
+    s = shade.shape[1] / (box_ft["x1"] - box_ft["x0"])
+    near, pts = _near_ink(shade, max(2, int(round(0.2 * s)))), _edge_points(solids)
+    here = _share(near, box_ft, s, pts)
+    if here is None:
+        return True, {"looked": 0}
+    best, at = here, (0.0, 0.0)
+    steps = (-3, -2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2, 3)
+    for dx in steps:
+        for dz in steps:
+            got = _share(near, box_ft, s, pts, (dx, dz))
+            if got is not None and got > best + 0.02:
+                best, at = got, (dx, dz)
+    ok = here >= FIT_LEAST and max(abs(at[0]), abs(at[1])) <= FIT_OFF_FT
+    return ok, {"looked": len(solids), "here": round(here, 3), "best": round(best, 3), "best_at_ft": at}

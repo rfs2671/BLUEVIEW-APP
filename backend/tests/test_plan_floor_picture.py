@@ -4,6 +4,7 @@ import io
 import os
 import sys
 import unittest
+from collections import OrderedDict
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -24,6 +25,13 @@ def page(draw=None, size=(700, 500), fmt="JPEG", **kw):
     b = io.BytesIO()
     im.save(b, format=fmt, **({"quality": 90} if fmt == "JPEG" else {}), **kw)
     return b.getvalue()
+
+
+def letter(d, x, y, w=6, h=10):
+    """An E: ink on the left, the top and the bottom, open on the right, as letters are. (A filled box is a drawn thing.)"""
+    rect(d, x, y, x + 1.5, y + h)
+    for at in (0, h / 2 - 0.7, h - 1.5):
+        rect(d, x, y + at, x + w, y + at + 1.5)
 
 
 def shade(webp):
@@ -62,17 +70,27 @@ class Placement(unittest.TestCase):
         self.assertEqual(F.placements({}), [])
 
     def test_the_address_changes_when_the_picture_would(self):
-        a = F.placements(model([reg("A-1", "p1")]))[0]
-        b = F.placements(model([reg("A-1", "p1", 1.0)]))[0]
+        solid = {"solids": {"FLOOR_1": [[0, -10, 0.5, 0]]}}
+        a = F.placements(dict(model([reg("A-1", "p1")]), **solid))[0]
+        b = F.placements(dict(model([reg("A-1", "p1", 1.0)]), **solid))[0]
+        c = F.placements(dict(model([reg("A-1", "p1")]), solids={"FLOOR_1": [[1, -10, 1.5, 0]]}))[0]
         self.assertNotEqual(F.address("p", a), F.address("p", b))
+        self.assertNotEqual(F.address("p", a), F.address("p", c))         # other walls: the look has to be taken again
         self.assertEqual(F.address("p", a), F.address("p", dict(a)))
-        self.assertNotEqual(F.address("p", a), F.address("p", dict(a, made="later")))
-        said = F.address("p", a).split("box=")[1].split("&")[0].split(",")
-        self.assertEqual(F.clean_box(said), a["box_pt"])
+        again = F.placements(dict(model([dict(reg("A-1", "p1"), created_at="later")]), **solid))[0]
+        self.assertEqual(F.address("p", a), F.address("p", again))        # a new reading of the same thing keeps the picture
+        self.assertEqual(F.clean_name(F.address("p", a).split("?v=")[1]), F.digest(a))
 
-    def test_a_box_that_is_not_one_is_refused(self):
-        for bad in ([], ["1", "2", "3"], ["a", "1", "2", "3"], ["5", "5", "5", "9"], ["nan", "0", "9", "9"], ["0", "0", "1e9", "9"], ["inf", "0", "9", "9"]):
-            self.assertIsNone(F.clean_box(bad), bad)
+    def test_one_drawing_of_several_floors_is_one_picture(self):
+        els = [{"level": lv, "sheet": "A-5", "kind": "wall"} for lv in ("FLOOR_5", "FLOOR_6")]
+        got = F.placements(dict(model([reg("A-5", "p5")], els), solids={"FLOOR_5": [[0, -9, 1, 0]], "FLOOR_6": [[3, -9, 4, 0]]}))
+        self.assertEqual(len(got), 2)
+        self.assertEqual(len({F.address("p", g) for g in got}), 1)
+        self.assertEqual(got[0]["solids"], [(0, -9, 1, 0), (3, -9, 4, 0)])
+
+    def test_a_name_that_is_not_one_is_refused(self):
+        for bad in (None, "", "x", "../../secrets.webp", "0" * 15, "G" * 16, "0" * 17):
+            self.assertIsNone(F.clean_name(bad), bad)
 
 
 class Picture(unittest.TestCase):
@@ -96,7 +114,7 @@ class Picture(unittest.TestCase):
             rect(d, 100, 100, 104, 300)                                  # a wall
             rect(d, 104, 200, 160, 203)                                  # a wall standing on it, no writing near
             for i in range(6):
-                rect(d, 200 + i * 9, 150, 206 + i * 9, 160)              # six letters
+                letter(d, 200 + i * 9, 150)              # six letters
             rect(d, 198, 163, 256, 164)                                  # the line under them
             rect(d, 300, 240, 360, 242)                                  # a loose line with no writing over it: a drawn line
         a = shade(F.picture(page(d_), DPI, (50, 50, 450, 350)))
@@ -110,7 +128,7 @@ class Picture(unittest.TestCase):
     def test_the_bands_a_tall_sheet_is_read_in_leave_no_seam(self):
         def d_(d):
             for y in range(20, 1180, 14):
-                rect(d, 60, y, 66, y + 8)                                # writing all the way down
+                letter(d, 60, y, 6, 8)                                # writing all the way down
             rect(d, 100, 10, 103, 1190)                                  # one wall all the way down
         a = shade(F.picture(page(d_, size=(200, 1200)), DPI, (0, 0, 200, 1200)))
         s = a.shape[0] / 1200.0
@@ -132,14 +150,76 @@ class Picture(unittest.TestCase):
         self.assertEqual(max(a.shape), F.MAX_EDGE)
 
 
+    def test_a_column_standing_on_its_own_is_not_taken_for_a_letter(self):
+        def d_(d):
+            rect(d, 100, 100, 112, 105)                                  # a small filled column, nothing touching it
+            d.rectangle([200 * K, 100 * K, 212 * K, 108 * K], outline=0, width=3)      # one drawn as an outline
+            d.ellipse([300 * K, 100 * K, 310 * K, 110 * K], outline=0, width=6)        # the letter O
+            for i in range(5):
+                d.rectangle([(320 + i * 9) * K, 100 * K, (322 + i * 9) * K, 110 * K], fill=0)      # letters like I and L
+                d.rectangle([(320 + i * 9) * K, 108 * K, (326 + i * 9) * K, 110 * K], fill=0)
+        a = shade(F.picture(page(d_), DPI, (50, 50, 450, 350)))
+        s = a.shape[1] / 400.0
+        box = lambda x0, y0, x1, y1: a[int((y0 - 50) * s):int((y1 - 50) * s), int((x0 - 50) * s):int((x1 - 50) * s)]  # noqa: E731
+        self.assertLess(box(101, 101, 111, 104).mean(), 60)
+        self.assertLess(box(199, 99, 213, 109).mean(), 200)
+        self.assertGreater(box(298, 98, 370, 112).min(), 230)
+
+    def test_a_few_greys_only_so_the_file_is_small(self):
+        a = shade(F.picture(page(lambda d: rect(d, 100, 100, 130, 300)), DPI, (50, 50, 450, 350)))
+        self.assertLessEqual(len(np.unique(a)), F.INKS)
+
+
+class LooksRight(unittest.TestCase):
+    """The parts the model drew are laid over the finished picture: right where they are, or the picture is not shown."""
+    BOX = {"x0": 0.0, "z0": -30.0, "x1": 40.0, "z1": 0.0}
+    WALLS = [(2, -28, 38, -27.5), (2, -3, 38, -2.5), (2, -28, 2.5, -2.5), (37.5, -28, 38, -2.5), (14, -28, 14.5, -15), (22, -15, 38, -14.5), (26, -14.5, 26.5, -3), (2, -12, 11, -11.5)]
+
+    def pic(self, dx=0.0, dz=0.0, extra=()):
+        im = Image.new("L", (1600, 1200), 255)
+        d = ImageDraw.Draw(im)
+        for x0, z0, x1, z1 in [*self.WALLS, *extra]:
+            d.rectangle([(x0 + dx) * 40, (z0 + dz + 30) * 40, (x1 + dx) * 40, (z1 + dz + 30) * 40], outline=0, width=4)
+        b = io.BytesIO()
+        im.save(b, format="WEBP", lossless=True)
+        return b.getvalue()
+
+    def test_in_its_place(self):
+        ok, said = F.lines_up(self.pic(), self.BOX, self.WALLS)
+        self.assertTrue(ok, said)
+        self.assertGreater(said["here"], 0.95)
+
+    def test_a_foot_or_two_off_is_refused_whichever_way(self):
+        for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -2), (1.5, 1.5), (2, -1)):
+            ok, said = F.lines_up(self.pic(dx, dz), self.BOX, self.WALLS)
+            self.assertFalse(ok, (dx, dz, said))
+
+    def test_another_floor_s_drawing_is_refused(self):
+        other = [(z0 + 32, x0 - 33, z1 + 32, x1 - 33) for x0, z0, x1, z1 in self.WALLS]
+        im = Image.new("L", (1600, 1200), 255)
+        d = ImageDraw.Draw(im)
+        for x0, z0, x1, z1 in other:
+            d.rectangle([x0 * 40, (z0 + 30) * 40, x1 * 40, (z1 + 30) * 40], outline=0, width=4)
+        b = io.BytesIO()
+        im.save(b, format="WEBP", lossless=True)
+        self.assertFalse(F.lines_up(b.getvalue(), self.BOX, self.WALLS)[0])
+
+    def test_too_few_parts_to_tell_leaves_it_to_the_stored_alignment(self):
+        self.assertTrue(F.lines_up(self.pic(2, 0), self.BOX, self.WALLS[:3])[0])
+
+
 class Route(unittest.TestCase):
     """GET .../plan-model3d/floor/{page_id}.webp through the app: the project's own pages only, made once, kept by the browser."""
 
     PID = "64b000000000000000000001"
+    #: eight walls in the model's feet, and the same walls in sheet points (10 to a foot, the model's corner at 100, 400)
+    STANDS = [list(map(float, w)) for w in LooksRight.WALLS]
+    DRAWN = [(100 + x0 * 10, 400 + z0 * 10, 100 + x1 * 10, 400 + z1 * 10) for x0, z0, x1, z1 in LooksRight.WALLS]
     FID = "64b000000000000000000002"
 
     def _client(self, owner="p1"):
         import server
+        self.warmed = []
         from fastapi.testclient import TestClient
 
         async def user():
@@ -169,19 +249,32 @@ class Route(unittest.TestCase):
 
         async def fetch(p):
             fetched.append(p)
-            return page(lambda d: rect(d, 100, 100, 110, 300))
+            return page(lambda d: [rect(d, *q) for q in self.DRAWN])
+
+        async def inputs(pid):
+            return {"pid": pid, "walls": self.STANDS}
+
+        async def build(inp):
+            m = dict(model([reg("A-1", self.PID)]), status="ready", glb=b"glb", label="City-filed", refused=[], counts={"wall": 1}, heights_basis="",
+                     solids={"FLOOR_1": inp["walls"]})
+            return {"filed": m}
         server.app.dependency_overrides[server.get_current_user] = user
         self.addCleanup(server.app.dependency_overrides.clear)
-        for name, v in (("db", Db()), ("_assert_project_access", yes), ("_r2_client", R2()), ("R2_BUCKET_NAME", "b"), ("_fetch_page_jpeg", fetch),
+        for name, v in (("db", Db()), ("_assert_project_access", yes), ("_r2_client", R2()), ("R2_BUCKET_NAME", "b"), ("_fetch_page_jpeg", fetch), ("_model3d_inputs", inputs), ("_model3d_build", build),
+                        ("_spawn_model3d_warm", lambda pid: self.warmed.append(pid)), ("_MODEL3D_KEPT", OrderedDict()), ("_MODEL3D_WARMED", {}),
                         ("_upload_to_r2", lambda data, key, ct: kept.__setitem__(key, data))):
             p = patch.object(server, name, v)
             p.start()
             self.addCleanup(p.stop)
         return TestClient(server.app), kept, fetched
 
+    def _named(self, c, project="p1"):
+        """The address the summary hands out."""
+        return c.get(f"/api/projects/{project}/plan-model3d").json()["tracks"][0]["floor_plans"][0]["url"]
+
     def test_made_once_then_served_from_the_store(self):
         c, kept, fetched = self._client()
-        u = f"/api/projects/p1/plan-model3d/floor/{self.PID}.webp?box=50,50,250,350&v=x"
+        u = self._named(c)
         a = c.get(u)
         self.assertEqual(a.status_code, 200, a.text)
         self.assertEqual(a.headers["content-type"], "image/webp")
@@ -192,12 +285,58 @@ class Route(unittest.TestCase):
         self.assertEqual((len(kept), len(fetched)), (1, 1))
         self.assertTrue(next(iter(kept)).startswith(f"plans/p1/{self.FID}/"))
 
+    def test_a_drawing_that_does_not_fit_under_the_parts_is_never_shown(self):
+        self.DRAWN = [(x0 + 15, y0, x1 + 15, y1) for x0, y0, x1, y1 in self.DRAWN]        # the sheet sits a foot and a half off
+        c, kept, fetched = self._client()
+        u = self._named(c)
+        for _ in range(2):
+            r = c.get(u)
+            self.assertEqual(r.status_code, 409)
+            self.assertIn("does not line up", r.json()["detail"])
+        self.assertEqual(len(fetched), 1)                                 # looked at once, and the answer kept
+
+    def test_the_picture_is_made_off_the_event_loop(self):
+        import threading
+        loop, where = [], []
+        c, _k, _f = self._client()
+        real = F.picture
+
+        def seen(*a, **k):
+            where.append(threading.current_thread().name)
+            return real(*a, **k)
+        import server
+        fetch = server._fetch_page_jpeg
+
+        async def on_loop(p):
+            loop.append(threading.current_thread().name)
+            return await fetch(p)
+        with patch.object(F, "picture", seen), patch.object(server, "_fetch_page_jpeg", on_loop):
+            self.assertEqual(c.get(self._named(c)).status_code, 200)
+        self.assertEqual(len(where), 1)
+        self.assertNotEqual(where, loop)
+
     def test_another_projects_page_and_nonsense_are_not_found(self):
         c, _k, fetched = self._client(owner="p2")
-        self.assertEqual(c.get(f"/api/projects/p1/plan-model3d/floor/{self.PID}.webp?box=50,50,250,350").status_code, 404)
-        self.assertEqual(c.get(f"/api/projects/p2/plan-model3d/floor/{self.PID}.webp?box=50,50").status_code, 404)
-        self.assertEqual(c.get("/api/projects/p2/plan-model3d/floor/zzz.webp?box=50,50,250,350").status_code, 404)
+        u = self._named(c)
+        self.assertEqual(c.get(u).status_code, 404)                                                      # the page is another project's
+        self.assertEqual(c.get(f"/api/projects/p2/plan-model3d/floor/{self.PID}.webp?v={'0' * 16}").status_code, 404)      # a name nobody handed out
+        self.assertEqual(c.get(f"/api/projects/p2/plan-model3d/floor/{self.PID}.webp").status_code, 404)
+        self.assertEqual(c.get("/api/projects/p2/plan-model3d/floor/zzz.webp?v=" + "0" * 16).status_code, 404)
         self.assertEqual(fetched, [])
+
+    def test_the_pictures_are_made_ahead_once_per_model(self):
+        import asyncio
+        import server
+        c, kept, fetched = self._client()
+        c.get("/api/projects/p1/plan-model3d")
+        self.assertEqual(self.warmed, ["p1"])
+        asyncio.run(server._model3d_warm("p1"))
+        self.assertEqual((len(kept), len(fetched)), (1, 1))
+        asyncio.run(server._model3d_warm("p1"))
+        c.get("/api/projects/p1/plan-model3d")
+        self.assertEqual((self.warmed, len(fetched)), (["p1"], 1))
+        self.assertEqual(c.get(self._named(c)).status_code, 200)
+        self.assertEqual(len(fetched), 1)                                 # the first person to look waits for nothing
 
 
 if __name__ == "__main__":

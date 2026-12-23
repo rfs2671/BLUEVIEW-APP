@@ -51,6 +51,7 @@ glyph pass calls with its page opener while the PDFs are on disk.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -359,6 +360,14 @@ def printed_wall_heights(records: Iterable[dict]) -> Dict[str, Any]:
 # geometry -> meshes
 # ══════════════════════════════════════════════════════════════════════════
 
+def _facing(a, b, c, n) -> float:
+    """How far the triangle a, b, c faces along `n` (below zero: it faces the other way). Plain arithmetic: this runs two
+    hundred thousand times for one building, and an array call for three numbers was most of the wait."""
+    ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+    vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+    return (uy * vz - uz * vy) * n[0] + (uz * vx - ux * vz) * n[1] + (ux * vy - uy * vx) * n[2]
+
+
 class Mesh:
     """Triangles of one element: positions (n,3) float32, normals, indices."""
     __slots__ = ("pos", "nrm", "idx")
@@ -370,9 +379,7 @@ class Mesh:
 
     def quad(self, a, b, c, d, n):
         """A quad whose triangles face along `n` (winding fixed to it)."""
-        u = np.subtract(b, a)
-        v = np.subtract(c, a)
-        if float(np.dot(np.cross(u, v), n)) < 0:
+        if _facing(a, b, c, n) < 0:
             a, b, c, d = d, c, b, a
         k = len(self.pos)
         for p in (a, b, c, d):
@@ -409,8 +416,7 @@ class Mesh:
             for i in range(sides):
                 a, b = c + 1 + i, c + 1 + (i + 1) % sides
                 tri = (c, a, b)
-                p0, p1, p2 = (np.array(self.pos[j]) for j in tri)
-                if float(np.dot(np.cross(p1 - p0, p2 - p0), (0, ny, 0))) < 0:
+                if _facing(self.pos[c], self.pos[a], self.pos[b], (0, ny, 0)) < 0:
                     tri = (c, b, a)
                 self.idx += list(tri)
 
@@ -424,8 +430,7 @@ class Mesh:
                 self.nrm.append((0, ny, 0))
             for i in range(1, n - 1):
                 tri = (k, k + i, k + i + 1)
-                p0, p1, p2 = (np.array(self.pos[j]) for j in tri)
-                if float(np.dot(np.cross(p1 - p0, p2 - p0), (0, ny, 0))) < 0:
+                if _facing(self.pos[k], self.pos[k + i], self.pos[k + i + 1], (0, ny, 0)) < 0:
                     tri = (k, k + i + 1, k + i)
                 self.idx += list(tri)
 
@@ -762,6 +767,10 @@ def floors_problem(rg: Optional[dict]) -> Optional[str]:
         return ("its source sheet's registration does not meet the confidence floors: " + "; ".join(c["reasons"])
                 + " (a row written before the floors stored no corner counts: run the pass again)")
     return None
+
+
+#: the parts that stand on a floor plan as drawn lines: a floor's drawing must fit under them (lib/plan_floor_picture.lines_up)
+_STANDS = frozenset(("wall", "shear wall", "bearing wall", "braced frame", "column"))
 
 
 def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequence[dict],
@@ -1229,6 +1238,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
 
     meshes: List[Mesh] = []
     outs: List[Dict[str, Any]] = []
+    solids: Dict[str, List[List[float]]] = {}
     for e in elements:
         m = Mesh()
         fx = lambda x: (x - x_min) / ppf          # noqa: E731
@@ -1258,6 +1268,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             elif sh[0] == "flat":
                 m.flat([(fx(x), fz(y)) for x, y in sh[1]], y0)
         meshes.append(m)
+        if plain(e["kind"]) in _STANDS and e["status"] != "window" and not (e.get("extra") or {}).get("above_opening"):
+            xs, zs = [p[0] for p in m.pos], [p[2] for p in m.pos]
+            solids.setdefault(e["level"], []).append([round(v, 2) for v in (min(xs), min(zs), max(xs), max(zs))])
         row = e["row"]
         rid = e.get("rid") or _rid(row)
         status = e["status"] or ""
@@ -1297,7 +1310,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
                 "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no),
                            "tread_nodes": tread_nodes, "columns": len(cols)},
-                "heights_basis": gmeta["heights_basis"], "glb": glb, "outline_ft": outline,
+                "heights_basis": gmeta["heights_basis"], "glb": glb, "outline_ft": outline, "solids": solids,
                 "origin_pt": {"x": x_min, "y": y_max, "pt_per_ft": ppf, "frame": f"{base.get('sheet_number')} display points"},
                 "registrations": [{k: r.get(k) for k in ("page_id", "created_at", "sheet_number", "level", "is_base", "usable", "dx", "dy",
                                                          "anchors", "margin", "anchor_fraction", "refused")}
@@ -1668,6 +1681,13 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
     return out
 
 
+def file_name(model: Dict[str, Any]) -> str:
+    """A short name for exactly this model file."""
+    if not model.get("sha"):
+        model["sha"] = hashlib.sha256(model.get("glb") or b"").hexdigest()[:16]
+    return model["sha"]
+
+
 def floor_plans(model: Dict[str, Any], project_id: str) -> List[Dict[str, Any]]:
     from lib.plan_floor_picture import address, placements
     return [{"level": p["level"], "sheet": p["sheet"], "box_ft": p["box_ft"], "url": address(project_id, p)} for p in placements(model)]
@@ -1686,7 +1706,8 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
             why.append(f"{m['label']}: {m['reason']}")
             continue
         tracks.append({"track": t, "label": m["label"],
-                       "url": f"/api/projects/{project_id}/plan-model3d/{t}.glb",
+                       # named after what is in the file, so a browser may keep it: another model has another name
+                       "url": f"/api/projects/{project_id}/plan-model3d/{t}.glb?v={file_name(m)}",
                        "elements": m["counts"], "refused": m["refused"],
                        "heights_basis": m["heights_basis"],
                        "levels": m.get("level_coverage") or {"shown": [], "missing": [], "note": None},

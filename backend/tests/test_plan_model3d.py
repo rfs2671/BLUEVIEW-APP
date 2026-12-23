@@ -516,7 +516,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels", "not_drawn", "scale", "typical",
                                                 "bytes", "floor_plans"})
         self.assertEqual(s["tracks"][0]["bytes"], len(out[s["tracks"][0]["track"]]["glb"]))
-        self.assertTrue(s["tracks"][0]["url"].endswith("/plan-model3d/filed.glb"))
+        self.assertTrue(s["tracks"][0]["url"].split("?v=")[0].endswith("/plan-model3d/filed.glb"))
 
     def test_summary_is_not_ready_with_the_reasons_when_no_track_can_be_built(self):
         W, S, K, A = rows("filed")
@@ -680,7 +680,7 @@ class Route(unittest.TestCase):
         self.assertEqual(j["status"], "ready")
         self.assertEqual([t["track"] for t in j["tracks"]], ["filed"])      # post_co has no rows
         t = j["tracks"][0]
-        self.assertEqual(t["url"], "/api/projects/p1/plan-model3d/filed.glb")
+        self.assertRegex(t["url"], r"^/api/projects/p1/plan-model3d/filed\.glb\?v=[0-9a-f]{16}$")
         self.assertIn("wall", t["elements"])
         g = c.get(t["url"])
         self.assertEqual(g.status_code, 200)
@@ -694,6 +694,46 @@ class Route(unittest.TestCase):
         self.assertEqual(t["bytes"], len(g.content))
         self.assertEqual(c.get("/api/projects/p1/plan-model3d/post_co.glb").status_code, 404)
         self.assertEqual(c.get("/api/projects/p1/plan-model3d/other.glb").status_code, 404)
+
+    def test_opening_builds_the_model_once_and_the_file_may_be_kept(self):
+        import server
+        from collections import OrderedDict
+        built = []
+        real = server._model3d_build
+
+        async def counted(inp):
+            built.append(1)
+            return await real(inp)
+        inputs = self._inputs()
+        c = self._client(inputs)
+        with patch.object(server, "_model3d_build", counted), patch.object(server, "_MODEL3D_KEPT", OrderedDict()):
+            t = c.get("/api/projects/p1/plan-model3d").json()["tracks"][0]
+            g = c.get(t["url"])
+            self.assertEqual(g.headers["cache-control"], "private, max-age=31536000, immutable")
+            c.get("/api/projects/p1/plan-model3d")
+            c.get(t["url"])
+            self.assertEqual(len(built), 1)                               # twice per open before this
+            # without its name, or with an old one, the newest file comes and is not kept by the browser
+            for u in ("/api/projects/p1/plan-model3d/filed.glb", "/api/projects/p1/plan-model3d/filed.glb?v=" + "0" * 16):
+                r = c.get(u)
+                self.assertEqual((r.headers["cache-control"], r.content), ("private, no-store", g.content))
+            # the drawings are read again and one wall is gone: the very next look builds again, and the file has another name
+            inputs["walls"] = inputs["walls"][1:]
+            t2 = c.get("/api/projects/p1/plan-model3d").json()["tracks"][0]
+            self.assertEqual(len(built), 2)
+            self.assertNotEqual(t2["url"], t["url"])
+            self.assertNotEqual(c.get(t2["url"]).content, g.content)
+
+    def test_every_wall_and_column_that_stands_on_the_plan_is_handed_to_the_look(self):
+        W, S, K, A = rows()
+        m = M.build_track("filed", wall_rows=W, structure_rows=S, stack_rows=K, area_rows=A, level_record=LEVELS, registrations=REGS)
+        kinds = [e["kind"] for e in m["elements"] if e["kind"] in M._STANDS and e["status"] != "window" and not e.get("above_opening")]
+        self.assertEqual(sum(len(v) for v in m["solids"].values()), len(kinds))
+        self.assertTrue(kinds)
+        o = m["outline_ft"]
+        for v in m["solids"].values():
+            for x0, z0, x1, z1 in v:
+                self.assertTrue(o["x0"] - 1.5 <= x0 < x1 <= o["x1"] + 1.5 and o["z0"] - 1.5 <= z0 < z1 <= o["z1"] + 1.5)
 
     def test_not_ready_names_the_reason(self):
         c = self._client(self._inputs(levels=None))

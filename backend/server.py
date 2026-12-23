@@ -69453,6 +69453,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["clash_written"] = await _write_clash_rows(pid, clash_rows, failure=clash_failure,
                                                         company_id=clash_company)
     summary["clash_queued"] = await _queue_clash_flags(clash_company, pid, clash_flags)
+    _MODEL3D_WARMED.pop(pid, None)
+    _spawn_model3d_warm(pid)                # the 3D building's floor pictures, made before anybody opens it
     try:
         summary["set_questions"] = await _store_set_questions(
             pid, set_questions, opening_rows, actor or "system:glyph_pass")
@@ -89746,10 +89748,11 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
 #
 # One GLB per drawing track, built from the rows the glyph pass stored
 # (plan_walls, plan_structural, plan_stacks, plan_areas, plan_model3d) and the
-# level marks a section prints. READ-ONLY: nothing is written here and no PDF
-# is opened; the registrations the model stacks its levels with are the
-# glyph pass's model3d step (an operator action). Building is numpy over
-# about two thousand rows - well under a second - so it is built per request.
+# level marks a section prints. No record is written here and no PDF is
+# opened; the registrations the model stacks its levels with are the glyph
+# pass's model3d step (an operator action). The build of a large set takes
+# seconds, so it runs in a thread and is kept (_MODEL3D_KEPT). The only thing
+# stored is each floor's small plan picture, beside the page's own image.
 
 async def _model3d_inputs(pid: str) -> dict:
     """Every stored row the model reads, and each track's printed levels and
@@ -89802,14 +89805,153 @@ async def _model3d_inputs(pid: str) -> dict:
             "registrations": regs, "doors": doors, "levels": levels, "wall_heights": heights, "floor_to_floor": ftf}
 
 
-async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
+async def _model3d_build(inp: dict) -> Dict[str, Dict[str, Any]]:
     from lib import plan_model3d as _m3
-    inp = await _model3d_inputs(pid)
     return await asyncio.to_thread(
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],
         wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"),
         stair_rows=inp.get("stairs") or [], door_rows=inp.get("doors") or [])
+
+
+#: THE BUILT MODEL IS KEPT. Opening the 3D building asks for the summary and then for the file, and each used to build the
+#: whole model again: seconds, twice. {project: {"mark", "summary", "files": {track: {"gz", "name"}}, "why", "plans"}}, the last
+#: few projects. It is used only for the very rows it was built from: `mark` is a hash of everything the model reads, read
+#: again for every summary, so a new reading or a changed setting builds again at once.
+_MODEL3D_KEPT: "OrderedDict[str, dict]" = OrderedDict()
+_MODEL3D_KEPT_MAX = 4
+_MODEL3D_LOCKS: Dict[str, asyncio.Lock] = {}
+_MODEL3D_WARMED: Dict[str, str] = {}
+
+
+def _model3d_pack(models: Dict[str, Dict[str, Any]], pid: str, mark: str) -> dict:
+    """What the routes need of a build, squeezed. Most of a file is the words that say where each part comes from: it
+    squeezes to about a tenth. Runs in a thread."""
+    import gzip as _gzip
+    from lib import plan_floor_picture as _fp, plan_model3d as _m3
+    files, why, plans = {}, {}, {}
+    for t, m in models.items():
+        if m["status"] == "ready" and m.get("glb"):
+            files[t] = {"gz": _gzip.compress(m["glb"], 5, mtime=0), "name": _m3.file_name(m)}
+            for p in _fp.placements(m):
+                plans[(p["page_id"], _fp.digest(p))] = p
+        else:
+            why[t] = m.get("reason")
+    return {"mark": mark, "summary": _m3.summary(models, pid), "files": files, "why": why, "plans": plans}
+
+
+async def _model3d_kept(pid: str) -> dict:
+    """The project's packed model, built only when what it is made of has changed. Two people opening it at once wait for
+    one build."""
+    inp = await _model3d_inputs(pid)
+    mark = await asyncio.to_thread(
+        lambda: hashlib.sha256(json.dumps(inp, sort_keys=True, default=str).encode()).hexdigest())
+    lock = _MODEL3D_LOCKS.setdefault(pid, asyncio.Lock())
+    async with lock:
+        kept = _MODEL3D_KEPT.get(pid)
+        if not kept or kept["mark"] != mark:
+            models = await _model3d_build(inp)
+            kept = await asyncio.to_thread(_model3d_pack, models, pid, mark)
+            _MODEL3D_KEPT[pid] = kept
+            while len(_MODEL3D_KEPT) > _MODEL3D_KEPT_MAX:
+                _MODEL3D_LOCKS.pop(_MODEL3D_KEPT.popitem(last=False)[0], None)
+        else:
+            _MODEL3D_KEPT.move_to_end(pid)
+    return kept
+
+
+#: pictures are made one at a time: each is a few seconds of one processor
+_MODEL3D_DRAWING = asyncio.Semaphore(1)
+#: what is stored in place of a picture that was looked at and does not line up
+_MODEL3D_NOT_SHOWN = b"does not line up"
+
+
+async def _model3d_floor_picture(pid: str, page_id: str, name: str) -> Optional[bytes]:
+    """One floor's plan drawing, from the store or made now and kept there. None when there is no such picture or it cannot
+    be made; _MODEL3D_NOT_SHOWN when it was made and does not fit under the parts drawn on it. The picture must be one the
+    project's own model asks for: a page of another project, or a name nobody handed out, is None."""
+    from bson import ObjectId as _Oid
+    from lib import plan_floor_picture as _fp
+    if not _fp.clean_name(name) or not _Oid.is_valid(page_id):
+        return None
+    page = await db.document_page_index.find_one(
+        {"_id": _Oid(page_id)}, {"file_id": 1, "page_number": 1, "page_jpeg_r2_key": 1, "file_hash": 1, "file_name": 1})
+    rec = None
+    if page and _Oid.is_valid(str(page.get("file_id"))):
+        rec = await db.project_files.find_one({"_id": _Oid(str(page["file_id"])), "project_id": pid,
+                                               "is_deleted": {"$ne": True}}, {"name": 1})
+    if not rec:
+        return None
+    n = int(page.get("page_number") or 1)
+    drawn_from = hashlib.sha256(str(page.get("file_hash") or "").encode()).hexdigest()[:8]
+    key = f"plans/{pid}/{page['file_id']}/page_{n}_floor_{drawn_from}_{name}.webp"
+
+    async def stored() -> Optional[bytes]:
+        if not (_r2_client and R2_BUCKET_NAME):
+            return None
+        try:
+            got = await asyncio.to_thread(_r2_client.get_object, Bucket=R2_BUCKET_NAME, Key=key)
+            return await asyncio.to_thread(got["Body"].read)
+        except Exception:
+            return None                   # not made yet
+    got = await stored()
+    if got:
+        return got
+    kept = _MODEL3D_KEPT.get(pid)
+    if not kept or (page_id, name) not in kept["plans"]:
+        kept = await _model3d_kept(pid)
+    place = kept["plans"].get((page_id, name))
+    if not place:
+        return None
+    async with _MODEL3D_DRAWING:
+        got = await stored()              # somebody else made it while this one waited
+        if got:
+            return got
+        jpeg = await _fetch_page_jpeg(page)
+        if not jpeg:
+            return None
+        dpi = _render_dpi_for(page.get("file_name") or rec.get("name") or "", n)
+
+        def make():
+            pic = _fp.picture(jpeg, dpi, place["box_pt"])
+            return (pic, _fp.lines_up(pic, place["box_ft"], place["solids"])) if pic else (None, None)
+        made, look = await asyncio.to_thread(make)
+        if not made:
+            return None
+        if not look[0]:
+            logger.warning("floor picture %s of %s is not shown: it does not line up %s", place["sheet"], pid, look[1])
+            made = _MODEL3D_NOT_SHOWN
+        try:
+            await asyncio.to_thread(_upload_to_r2, made, key, "image/webp")
+        except Exception as e:
+            logger.warning("floor picture %s not kept: %r", key, e)
+    return made
+
+
+_MODEL3D_TASKS: set = set()
+
+
+def _spawn_model3d_warm(pid: str) -> None:
+    """_model3d_warm in the background; the task is held so it is not collected half way."""
+    t = asyncio.create_task(_model3d_warm(pid))
+    _MODEL3D_TASKS.add(t)
+    t.add_done_callback(_MODEL3D_TASKS.discard)
+
+
+async def _model3d_warm(pid: str) -> None:
+    """Make the floor pictures before anybody asks, lowest floor first, once per model. Only where they can be kept."""
+    if not (_r2_client and R2_BUCKET_NAME):
+        return
+    try:
+        kept = _MODEL3D_KEPT.get(pid) or await _model3d_kept(pid)
+        if _MODEL3D_WARMED.get(pid) == kept["mark"]:
+            return
+        _MODEL3D_WARMED[pid] = kept["mark"]
+        for page_id, name in list(kept["plans"]):
+            await _model3d_floor_picture(pid, page_id, name)
+    except Exception as e:
+        _MODEL3D_WARMED.pop(pid, None)
+        logger.warning("floor pictures of %s were not made ahead: %r", pid, e)
 
 
 @api_router.get("/projects/{project_id}/plan-model3d",
@@ -89819,74 +89961,56 @@ async def get_project_plan_model3d(project_id: str, current_user=Depends(get_pro
     [{track, label, url, elements: {kind: n}, refused: [{what, why}],
     heights_basis}]}. A track the rows cannot support is named with its
     reason, never drawn broken; not_ready when none can be."""
-    from lib import plan_model3d as _m3
     pid = str(project_id)
-    models = await _model3d_build(pid)
-    return _m3.summary(models, pid)
+    kept = await _model3d_kept(pid)
+    if _MODEL3D_WARMED.get(pid) != kept["mark"]:
+        _spawn_model3d_warm(pid)
+    return kept["summary"]
 
 
 @api_router.get("/projects/{project_id}/plan-model3d/{track}.glb",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_plan_model3d_glb(project_id: str, track: str, request: Request,
+async def get_project_plan_model3d_glb(project_id: str, track: str, request: Request, v: str = "",
                                        current_user=Depends(get_project_admin_user)):
     """One track's model file (glTF binary, feet, X east / Y up / Z south).
-    404 when the track has no model, and the reason says why."""
+    404 when the track has no model, and the reason says why. `v` names the exact file (the summary's url carries it): asked
+    for by its name it comes from memory and the browser may keep it; without one, or when the model has changed since, it
+    is the newest and is not kept."""
     if track not in DRAWING_TRACKS:
         raise HTTPException(status_code=404, detail="no such drawing track")
-    models = await _model3d_build(str(project_id))
-    m = models.get(track)
-    if not m or m["status"] != "ready" or not m.get("glb"):
-        raise HTTPException(status_code=404,
-                            detail=(m or {}).get("reason") or "no plan rows are stored for this track")
-    headers = {"Content-Disposition": f'inline; filename="model_{track}.glb"', "Cache-Control": "private, no-store",
-               "Vary": "Accept-Encoding"}
-    body = m["glb"]
+    pid = str(project_id)
+    kept = _MODEL3D_KEPT.get(pid)
+    if not (v and kept and (kept["files"].get(track) or {}).get("name") == v):
+        kept = await _model3d_kept(pid)
+    f = kept["files"].get(track)
+    if not f:
+        raise HTTPException(status_code=404, detail=kept["why"].get(track) or "no plan rows are stored for this track")
+    headers = {"Content-Disposition": f'inline; filename="model_{track}.glb"', "Vary": "Accept-Encoding",
+               "Cache-Control": "private, max-age=31536000, immutable" if v == f["name"] else "private, no-store"}
+    body = f["gz"]
     if "gzip" in (request.headers.get("accept-encoding") or "").lower():
-        # Most of the file is the words that say where each part comes from: it squeezes to about a tenth.
-        import gzip as _gzip
-        body = await asyncio.to_thread(_gzip.compress, body, 4)
         headers["Content-Encoding"] = "gzip"
+    else:
+        import gzip as _gzip
+        body = await asyncio.to_thread(_gzip.decompress, body)
     return Response(content=body, media_type="model/gltf-binary", headers=headers)
 
 
 @api_router.get("/projects/{project_id}/plan-model3d/floor/{page_id}.webp",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_plan_model3d_floor(project_id: str, page_id: str, box: str = "",
+async def get_project_plan_model3d_floor(project_id: str, page_id: str, v: str = "",
                                          current_user=Depends(get_project_admin_user)):
     """A floor's own plan drawing, cut to the patch the 3D floor covers and cleaned of small writing (lib/plan_floor_picture.py).
-    The page image the indexer already stored is the only thing read. Made once, then kept beside the plan's other pictures."""
-    from bson import ObjectId as _Oid
-    from lib import plan_floor_picture as _fp
-    want = _fp.clean_box(box.split(","))
-    if want is None or not _Oid.is_valid(page_id):
+    The page image the indexer already stored is the only thing read. Made once, off the event loop, then kept beside the
+    plan's other pictures. 409 when it does not fit under the parts the model drew: it is never shown in the wrong place."""
+    got = await _model3d_floor_picture(str(project_id), page_id, v)
+    if got is None:
         raise HTTPException(status_code=404, detail="no such floor picture")
-    page = await db.document_page_index.find_one(
-        {"_id": _Oid(page_id)}, {"file_id": 1, "page_number": 1, "page_jpeg_r2_key": 1, "file_hash": 1, "file_name": 1})
-    rec = None
-    if page and _Oid.is_valid(str(page.get("file_id"))):
-        rec = await db.project_files.find_one({"_id": _Oid(str(page["file_id"])), "project_id": str(project_id),
-                                               "is_deleted": {"$ne": True}}, {"name": 1})
-    if not rec:
-        raise HTTPException(status_code=404, detail="no such floor picture")
-    headers = {"Cache-Control": "private, max-age=31536000, immutable"}
-    n = int(page.get("page_number") or 1)
-    key = (f"plans/{project_id}/{page['file_id']}/page_{n}_floor_"
-           f"{_fp.digest(page_id, str(page.get('file_hash') or ''), want)}.webp")
-    if _r2_client and R2_BUCKET_NAME:
-        try:
-            got = await asyncio.to_thread(_r2_client.get_object, Bucket=R2_BUCKET_NAME, Key=key)
-            return Response(content=await asyncio.to_thread(got["Body"].read), media_type="image/webp", headers=headers)
-        except Exception:
-            pass                          # not made yet
-    jpeg = await _fetch_page_jpeg(page)
-    made = await asyncio.to_thread(_fp.picture, jpeg, _render_dpi_for(page.get("file_name") or rec.get("name") or "", n), want) if jpeg else None
-    if not made:
-        raise HTTPException(status_code=404, detail="the drawing's picture is not stored")
-    try:
-        await asyncio.to_thread(_upload_to_r2, made, key, "image/webp")
-    except Exception as e:
-        logger.warning("floor picture %s not kept: %r", key, e)
-    return Response(content=made, media_type="image/webp", headers=headers)
+    if got == _MODEL3D_NOT_SHOWN:
+        raise HTTPException(status_code=409, detail="this drawing does not line up with the model, so it is not shown")
+    return Response(content=got, media_type="image/webp",
+                    headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
 
 async def _clash_payload(project_id: str) -> dict:
     """The stored clash list as the route contract's JSON. Reads the pass's rows only."""
