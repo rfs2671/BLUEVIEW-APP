@@ -437,6 +437,37 @@ def picture_copies(out: Dict[str, Any], winner: Dict[str, Any], others: Sequence
         out["also_listed"] = sorted(extra)
 
 
+#: the columns that can hold no size. Closed: a column under any other heading may hold one
+_NOT_A_SIZE = re.compile(
+    r"(?i)^(?:(?:door|window|frame)\s+)?(?:type|description|style|operation|material|mat'?l\.?|finish|frame|hardware|"
+    r"hdw\.?(?:\s+set)?|set|rating|fire(?:\s+rating)?|remarks?|notes?|comments?|qty\.?|quantity|location|room|"
+    r"glazing|glass)$")
+#: a printed length, or one the file gives backwards (\'4-"8)
+_FIGURE = re.compile("\\d\\s*['\u2019\u2032\"\u201d\u2033]|['\u2019\"\u201d]\\s*-?\\s*\\d")
+
+
+def states_no_sizes(s: Dict[str, Any], got: Dict[str, Any]) -> bool:
+    """True only for a table read in full that has no column and no cell that could hold a size. Anything else -
+    a size heading, a heading not understood, a printed figure, a contested cell, a table not read - is not proof."""
+    from lib.plan_records import CONTESTED_CELL
+    if not got["entries"] or got["layout"] == "across":
+        return False
+    heads = [_head(c) for c in s.get("columns") or []]
+    rows = [r for r in s.get("rows") or [] if isinstance(r, (list, tuple))]
+    cells = [_clean(c) for r in rows for c in r]
+    if any(_FIGURE.search(c) or c == CONTESTED_CELL for c in cells):
+        return False
+    marks = {e["mark"] for e in got["entries"]}
+    for i, h in enumerate(heads):
+        held = [_clean(r[i]) for r in rows if i < len(r) and _clean(r[i])]
+        if _NOT_A_SIZE.match(h) or (not h and not held):
+            continue
+        if held and all((code_of(x) or (None,))[0] in marks for x in held):
+            continue                                     # the mark column
+        return False
+    return True
+
+
 def sizes(name: str, s: Dict[str, Any]) -> Dict[str, Any]:
     """{"widths": {mark: inches}, "no_size": {mark: what the cell says}} for one schedule. A mark is in `no_size`
     when its width or height is not read and the same schedule does state sizes for others (a table with no size
@@ -463,7 +494,17 @@ def sizes(name: str, s: Dict[str, Any]) -> Dict[str, Any]:
         out["types"] = grilles
     if two:
         out["two_rows"] = two
+    if states_no_sizes(s, got):
+        out["sizes_none"] = True
+    elif not (widths or out.get("no_size") or two or out.get("sizes_not_read")):
+        out["sizes_unread"] = True
     return out
+
+
+def sizes_unread_says(name: str, sheet: Any) -> str:
+    """"The exterior door table's sizes could not be read. See sheet A-400.00." """
+    table = re.sub(r"(?i)\bschedule\b", "table", name.split(" - ")[0]).strip().lower()
+    return f"The {table}'s sizes could not be read. See sheet {sheet or 'with the schedule'}"
 
 
 # ── the records families() takes ───────────────────────────────────────────

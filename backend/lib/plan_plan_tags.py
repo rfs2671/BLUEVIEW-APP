@@ -387,7 +387,10 @@ def not_looked_reason(families: Dict[str, Dict[str, Any]], door_marks, layers: S
         why = [f["sizes_not_read"] for f in doors if f.get("sizes_not_read")]
         if unread or why:
             return f"the sizes in the door schedule were not read: {', '.join(unread[:3] or why[:1])}"
-        return "the door schedule read for this set states no door sizes to know a door tag by"
+        if all(f.get("sizes_none") for f in doors):
+            return "the door schedule read for this set states no door sizes to know a door tag by"
+        return ". ".join(psa.sizes_unread_says(n, f.get("sheet")) for n, f in sorted(families.items())
+                         if f.get("kind") == "door" and not f.get("sizes_none")).replace("The ", "the ", 1)
     if layers and all(layers):
         return "its plans draw door tag layers, and doors with no tag are not read on such plans"
     return "its floor plans could not be read for them"

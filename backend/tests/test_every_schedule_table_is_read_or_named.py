@@ -190,3 +190,40 @@ def test_an_equipment_heading_names_no_other_tables_marks():
                        "rows": [[x] for x in m], "sheet_number": "M-200", "tier": "schedule_cell"}
     fams = gp.families([rows("EF-1", "EF-2"), rows("SF-9")])
     assert fams and all("other_table_lists" not in f for f in fams.values())
+
+
+NONE_SAID = "states no door sizes"
+FIGURES = ["3'-0\"", "4'-8\" 1'-4\" 3'-4\"", "\"0-'8", "8'-0\"", "36\"", "APPLY SEALANT AT 3'-4\" HEAD"]
+
+
+def _jumbled(seed):
+    r = random.Random(seed)
+    cell = lambda: r.choice(FIGURES + ["GAMCO D350", "HINGED", "INSWING", "", "U = 0.65"])
+    if r.random() < 0.5:                                  # marks run across, headings over every other column
+        cols = ("D1 NUMBER", "", "D2 NUMBER", "")
+        rows = [[cell() + " " + r.choice(FIGURES), "", cell(), ""], ["TYPE", "INSWING", "TYPE", "INSWING"],
+                [cell(), "", cell(), ""]]
+    else:
+        cols = ("MARK", "TYPE", r.choice(["", "DETAIL ZONE", "OPENING", "DOOR SIZE", "REMARKS"]))
+        rows = [["D1", "SWING DOOR", r.choice(FIGURES)], ["D2", "SWING DOOR", cell()]]
+    return _sch(rows, cols, "EXTERIOR DOOR SCHEDULE", "A-400.00")
+
+
+@pytest.mark.parametrize("seed", range(80))
+def test_a_table_with_a_cell_not_read_never_states_no_sizes(seed):
+    s = _jumbled(seed)
+    fams = popen.families([s])
+    marks = [m for f in fams.values() for m in f.get("tags") or []]
+    why = ppt.not_looked_reason(fams, {m for f in fams.values() for m in f.get("widths") or {}}, [])
+    assert NONE_SAID not in why
+    if not any(f.get("widths") or f.get("no_size") for f in fams.values()):
+        want = "the exterior door table's sizes could not be read. See sheet A-400.00"
+        assert why == want, (why, fams)
+        if marks:
+            assert want[1:] in _said(fams), (_said(fams), fams)
+
+
+def test_a_table_read_in_full_with_no_size_column_states_none():
+    s = _sch([["D1", "SWING DOOR", "1", "VERIFY IN FIELD"]], ("MARK", "TYPE", "QTY", "REMARKS"))
+    fams = popen.families([s])
+    assert NONE_SAID in ppt.not_looked_reason(fams, set(), []) and "could not be read" not in _said(fams)

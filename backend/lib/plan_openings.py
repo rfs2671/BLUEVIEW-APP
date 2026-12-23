@@ -231,7 +231,7 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                 out[name][put] = {**(grilles if put == "types" else {}), **s[key]}
         unproven = not schedule_proven(s.get("tier"))
         partly = [t for t in s.get("picture_marks") or [] if t in tags]
-        for key in ("widths", "no_size", "no_unit", "sizes_not_read", "two_rows", "units", "types", "sizes"):
+        for key in ("widths", "no_size", "no_unit", "sizes_not_read", "sizes_unread", "sizes_none", "two_rows", "units", "types", "sizes"):
             if unproven:
                 out[name].pop(key, None)
             elif partly and isinstance(out[name].get(key), dict):
@@ -281,6 +281,8 @@ def unit_health(fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
                      else f"Schedule type: {said}")
         for t, rows in sorted((f.get("two_rows") or {}).items()):
             item("schedule_two_rows", t, f"{t}: two rows under this heading disagree: {rows}. Its size is not given")
+        if f.get("sizes_unread") and f.get("tags"):
+            item("schedule_sizes_not_read", name, psa.sizes_unread_says(name, f.get("sheet")) + ".")
         if f.get("sizes_not_read"):
             item("schedule_sizes_not_read", name, f"{name}: its sizes were not read: {f['sizes_not_read']}")
         for t, cell in sorted((f.get("no_size") or {}).items()):
