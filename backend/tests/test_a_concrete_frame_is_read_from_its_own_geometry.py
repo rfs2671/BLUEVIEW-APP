@@ -548,20 +548,13 @@ class Dispatch(NeedsReader):
             le.assert_called_once()
         self.assertEqual(ST.read_structure(FakePage(column_at(100, 100)))["elements"][0]["element"], "column")
 
-    def test_wall_faces_of_a_rotated_concrete_wall_are_its_long_edges(self):
+    def test_a_rotated_concrete_wall_is_measured_along_its_own_edges(self):
         L, T = 100.0, 10.0
         poly = rotate([(0, 0), (L, 0), (L, T), (0, T)], 4.0, (0, 0))
-        pts = ST._wall_faces([{"element": "shear_wall", "polygon": poly, "attrs": {"material": "concrete"}}])
-        self.assertGreater(len(pts), 190)
-        # every sampled point is on one of the two long edges (never on the bbox faces)
-        import numpy as np
-        a = np.array(poly)
-        for p in pts[::20]:
-            def off(i):
-                e, v = a[(i + 1) % 4] - a[i], p - a[i]
-                return abs(e[0] * v[1] - e[1] * v[0]) / np.linalg.norm(e)
-            d = min(off(i) for i in (0, 2))
-            self.assertLess(d, 1e-6)
+        _centre, u, length, thick = ST._oriented(poly)
+        self.assertAlmostEqual(length, L, delta=1e-6)          # never the bbox (which is longer and thicker)
+        self.assertAlmostEqual(thick, T, delta=1e-6)
+        self.assertAlmostEqual(abs(float(u[1] / u[0])), math.tan(math.radians(4.0)), delta=1e-6)
 
 
 if __name__ == "__main__":

@@ -260,83 +260,116 @@ def register_pair(arch: dict, struct: dict, *, coarse_pt: Optional[float] = None
                               census_arch=arch, census_other=struct, coarse_pt=coarse_pt, span_pt=span_pt)
 
 
-#: a structural wall face lies ON an architectural wall line within this
-#: (operator 2026-10-28: "within 2pt")
-WALL_ON_PT = 2.0
-#: S wall faces are sampled every this many pt; the share is of LENGTH
-FACE_STEP_PT = 1.0
-WALL_ELEMENTS = ("shear_wall", "bearing_wall")
+#: THE CHECK ON WHOLE WALLS (operator 2026-12-23). A structural wall or column counts only when its footprint lies inside an
+#: architect's wall body, or the body inside it, within BODY_TOL_IN, and their thicknesses differ by no more than BODY_FIT_IN.
+#: Half of BODY_FIT_IN plus BODY_TOL_IN is under the smallest rival shift, so a shift across a wall loses it.
+BODY_TOL_IN = 1.5
+BODY_FIT_IN = 4.0
+#: the rivals every placement must beat: every whole-inch shift this far, each way, and the other peaks
+RIVAL_SHIFTS_IN = tuple(range(4, 15))
+#: the structure's length is sampled every this many inches
+BODY_STEP_IN = 2.0
+#: the least length the placement must hold that a rival does not (a shift loses the walls that run across it)
+MIN_WON_IN = 48.0
+WALL_ELEMENTS = ("shear_wall", "bearing_wall", "wall", "braced_frame")
+COLUMN_ELEMENTS = ("column",)
 
 
-def _arch_wall_points(arch_sheet: dict) -> np.ndarray:
-    """Points every 0.5pt along the A plan's WALL-layer lines (plan_space_layers)."""
-    from lib.plan_space_layers import ncs_role_of
-    pts = []
-    for (x1, y1, x2, y2), layer in arch_sheet.get("att") or ():
-        if ncs_role_of(layer) != "wall":
-            continue
-        n = max(int(math.hypot(x2 - x1, y2 - y1) / 0.5), 1)
-        t = np.linspace(0.0, 1.0, n + 1)
-        pts.append(np.stack([x1 + t * (x2 - x1), y1 + t * (y2 - y1)], 1))
-    if not pts and len(arch_sheet.get("ink_pts") if arch_sheet.get("ink_pts") is not None else ()):
-        # a LAYERLESS architectural sheet names no wall layer: its dark linework stands in (the
-        # check then asks whether the structure's walls stand on the architect's LINES; its
-        # numbers are on the row and the runner-up peak must still do worse)
-        return np.asarray(arch_sheet["ink_pts"], dtype=float)
-    return np.vstack(pts) if pts else np.zeros((0, 2))
+def _oriented(poly) -> Optional[Tuple[np.ndarray, np.ndarray, float, float]]:
+    """(centre, unit vector along, length, thickness) of a polygon's box, along its longest edge."""
+    p = np.asarray(poly, dtype=float).reshape(-1, 2)
+    if len(p) < 3:
+        return None
+    e = np.roll(p, -1, axis=0) - p
+    n = np.linalg.norm(e, axis=1)
+    if not n.max() > 0:
+        return None
+    u = e[int(n.argmax())] / n.max()
+    R = np.stack([u, np.array([-u[1], u[0]])])
+    q = p @ R.T
+    lo, hi = q.min(0), q.max(0)
+    size = hi - lo
+    centre = ((lo + hi) / 2) @ R
+    if size[1] > size[0]:
+        u, size = np.array([-u[1], u[0]]), size[::-1]
+    return centre, u, float(size[0]), float(size[1])
 
 
-def _concrete_faces(poly) -> List[np.ndarray]:
-    """The two long edges of a (possibly rotated) rectangle, sampled every FACE_STEP_PT."""
-    if len(poly) != 4:
-        return []
-    edges = [(np.asarray(poly[i], float), np.asarray(poly[(i + 1) % 4], float)) for i in range(4)]
-    edges.sort(key=lambda ab: -float(np.linalg.norm(ab[1] - ab[0])))
-    out = []
-    for a, b in edges[:2]:
-        n = max(int(np.linalg.norm(b - a) / FACE_STEP_PT), 1)
-        t = np.linspace(0.0, 1.0, n + 1)[:, None]
-        out.append(a + t * (b - a))
+def arch_bodies(page, set_legend: Sequence[Any] = (), sheet_title: str = "") -> Dict[str, Any]:
+    """The architect's wall and column bodies of one plan, from the product's wall reader (lib.plan_walls.floor_walls,
+    called as the glyph pass calls it): {"ppi", "walls": [polygon], "columns": [polygon], "why"}. Display pt."""
+    from lib import plan_glyph_pass as GP
+    from lib import plan_scale, plan_walls
+    none = {"ppi": None, "walls": [], "columns": [], "why": None}
+    try:
+        sheet = plan_scale.read_sheet(page)
+        got = plan_walls.floor_walls(page, scale_sheet=sheet,
+                                     **GP._set_legend_kwargs(set_legend, {"sheet_title": sheet_title}))
+    except Exception as e:                      # one reader failing refuses the pair, never the track
+        return dict(none, why=f"the wall reader failed on the A plan ({type(e).__name__})")
+    return bodies_of(got, AL.plan_ppi(page), none)
+
+
+def bodies_of(got: Dict[str, Any], ppi: Optional[float], none: Optional[dict] = None) -> Dict[str, Any]:
+    """floor_walls' answer as bodies."""
+    def poly(r):
+        a = np.asarray(r, dtype=float)
+        if a.ndim == 1 and len(a) == 4:
+            x0, y0, x1, y1 = a.tolist()
+            return _rect_poly(x0, y0, x1, y1)
+        return a.reshape(-1, 2).tolist()
+
+    out = {"ppi": ppi, "walls": [], "columns": [], "why": None}
+    for w in got.get("walls") or ():
+        out["walls"] += [poly(r) for r in (w.get("pieces") or ())]
+    for c in got.get("columns") or ():
+        r = c.get("poly") or c.get("rect") or (c.get("pieces") or [None])[0]
+        if r is not None:
+            out["columns"].append(poly(r))
+    if not out["walls"] and not out["columns"]:
+        out["why"] = got.get("refusal") or "the wall reader reads no wall on the A plan"
+    elif not ppi:
+        out["why"] = "the A plan's scale is not proven"
     return out
 
 
-def _wall_faces(elements: Sequence[dict]) -> np.ndarray:
-    """Points every FACE_STEP_PT along the two long faces of every S shear
-    and bearing wall (S display pt)."""
-    pts = []
-    for e in elements:
-        if e["element"] not in WALL_ELEMENTS:
+def _covered(samples: np.ndarray, thick: np.ndarray, along: np.ndarray, whole: np.ndarray, bodies: list,
+             shifts: np.ndarray) -> np.ndarray:
+    """[sample, shift] True where the sample (of thickness `thick`, running `along`), moved by -shift, lies inside a
+    fitting body. A wall's sample is a point of its centre line (`whole` 0: it may lie anywhere along the body); a
+    column's is its centre with its length in `whole`: the whole footprint must lie inside the body, or the body in it.
+    All in inches."""
+    out = np.zeros((len(samples), len(shifts)), dtype=bool)
+    for (c, u, length, t) in bodies:
+        reach = length / 2 + t / 2 + BODY_TOL_IN
+        fits = np.abs(thick - t) <= BODY_FIT_IN
+        # a body nearly as wide as long (a column, a pier) is matched either way round
+        square = length < 1.5 * t
+        fits &= (np.abs(along @ u) >= math.cos(math.radians(2.0))) | square
+        if not fits.any():
             continue
-        if (e.get("attrs") or {}).get("material") == "concrete":
-            pts += _concrete_faces(e["polygon"])      # a rotated wall: its own long edges
-            continue
-        x0, y0, x1, y1 = _bbox(e["polygon"])
-        if (y1 - y0) >= (x1 - x0):
-            ys = np.arange(y0, y1 + 1e-9, FACE_STEP_PT)
-            pts += [np.stack([np.full_like(ys, x), ys], 1) for x in (x0, x1)]
-        else:
-            xs = np.arange(x0, x1 + 1e-9, FACE_STEP_PT)
-            pts += [np.stack([xs, np.full_like(xs, y)], 1) for y in (y0, y1)]
-    return np.vstack(pts) if pts else np.zeros((0, 2))
-
-
-def wall_share(faces: np.ndarray, arch_walls: np.ndarray, d) -> float:
-    """Share of the S wall-face length that lies within WALL_ON_PT of an A
-    wall line once moved into A by -d."""
-    if not len(faces) or not len(arch_walls):
-        return 0.0
-    from scipy.spatial import cKDTree
-    dist, _ = cKDTree(arch_walls).query(faces - np.asarray(d, dtype=float),
-                                        distance_upper_bound=WALL_ON_PT)
-    return float(np.isfinite(dist).mean())
-
+        for j0 in range(0, len(shifts), 64):
+            sh = shifts[j0:j0 + 64]
+            lo, hi = sh.min(0), sh.max(0)
+            idx = np.nonzero(fits & (samples[:, 0] - hi[0] <= c[0] + reach) & (samples[:, 0] - lo[0] >= c[0] - reach)
+                             & (samples[:, 1] - hi[1] <= c[1] + reach) & (samples[:, 1] - lo[1] >= c[1] - reach))[0]
+            if not len(idx):
+                continue
+            d = samples[idx][:, None, :] - sh[None, :, :] - c
+            a = d @ u
+            x = d @ np.array([-u[1], u[0]])
+            w = whole[idx]
+            room = np.where(w > 0, np.abs(length - w) / 2, length / 2)[:, None] + BODY_TOL_IN
+            hit = (np.abs(a) <= room) & (np.abs(x) <= np.abs(t - thick[idx])[:, None] / 2 + BODY_TOL_IN)
+            out[idx, j0:j0 + len(sh)] |= hit
+    return out
 
 def with_wall_check(registration: dict, wc: dict) -> dict:
     """The S pair's verdict: the shared offset rule AND the wall check.
     A copy; the shared function's own fields are kept as they were."""
     rg = dict(registration, wall_share_best=wc["wall_share_best"],
               wall_share_second=wc["wall_share_second"], wall_length_pt=wc["wall_length_pt"],
-              wall_check=wc["ok"])
+              wall_check=wc["ok"], wall_check_kind=wc.get("wall_check_kind"), fit_kinds=wc.get("fit_kinds"))
     if not wc["ok"]:
         rg["refused"] = "; ".join(x for x in (rg.get("refused"), f"wall check: {wc['why']}") if x)
         rg["usable"] = False
@@ -344,37 +377,88 @@ def with_wall_check(registration: dict, wc: dict) -> dict:
 
 
 def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -> dict:
-    """THE S-ONLY INDEPENDENT CHECK (operator 2026-10-28): "after the offset,
-    the share of S shear+bearing wall length lying on A-Wall lines (within
-    2pt) ... refuse a pair where the runner-up peak's offset scores as well
-    as the best. No tuned ratio threshold."
+    """THE S-ONLY INDEPENDENT CHECK (operator 2026-10-28, rebuilt 2026-12-23): do the STRUCTURE's walls and columns stand
+    in the ARCHITECT's wall and column bodies at this offset, and clearly better than at any rival - the runner-up peak and
+    every shift of 4 to 14 inches?
 
-    A different reading from the anchor count: corners vote for an offset;
-    this asks whether the STRUCTURE's walls then stand on the ARCHITECT'S
-    walls, at the chosen offset and at the census' runner-up peak.
-    {"wall_share_best", "wall_share_second", "wall_length_pt", "ok", "why"}."""
-    faces = _wall_faces(elements)
-    aw = _arch_wall_points(arch_sheet)
-    out = {"wall_length_pt": round(len(faces) * FACE_STEP_PT, 1), "wall_share_best": None,
-           "wall_share_second": None, "ok": False, "why": None}
-    if registration.get("dx") is None or registration.get("second_peak") is None:
+    It reads a kind of evidence the placement was not fitted on: the S walls when the fit holds without wall linework,
+    the S columns when it holds without columns. With neither left it refuses and says so.
+    `arch_sheet["bodies"]` is arch_bodies() (or a function returning it).
+    {"wall_share_best", "wall_share_second", "wall_length_pt", "wall_check_kind", "fit_kinds", "ok", "why"}."""
+    out = {"wall_length_pt": 0.0, "wall_share_best": None, "wall_share_second": None, "wall_check_kind": None,
+           "fit_kinds": None, "ok": False, "why": None}
+    if registration.get("dx") is None:
         out["why"] = "no registration to check"
         return out
-    if not len(faces):
-        out["why"] = "the S sheet has no shear or bearing wall to check"
+    fit = (sorted((registration.get("evidence") or {}).get("kinds") or ()) if registration.get("proven_by") == "evidence"
+           else ["corners"])            # the shift-only census votes on corners
+    out["fit_kinds"] = fit
+    groups = [("wall bodies", WALL_ELEMENTS, {"walls", "outline"}), ("column bodies", COLUMN_ELEMENTS, {"columns"})]
+    have = [(n, [e for e in elements if e["element"] in names], used) for n, names, used in groups]
+    have = [g for g in have if g[1]]
+    if not have:
+        out["why"] = "the S sheet has no shear or bearing wall and no column to check"
         return out
-    if not len(aw):
-        out["why"] = "the A plan has no wall layer to check against"
+    free = [(n, els) for n, els, used in have if set(fit) - used]
+    if not free:
+        out["why"] = (f"nothing independent is left to check with: the fit used {', '.join(fit) or 'nothing'}, and the S "
+                      f"sheet's structure ({' and '.join(n for n, _e, _u in have)}) is what that was read from")
         return out
-    # the faces in the A sheet's scale and turn; the offset is what is left
-    faces = AL.quarter(faces, int(registration.get("rotation") or 0)) * float(registration.get("ratio") or 1.0)
-    best = wall_share(faces, aw, (registration["dx"], registration["dy"]))
-    second = wall_share(faces, aw, registration["second_peak"])
-    out.update(wall_share_best=round(best, 4), wall_share_second=round(second, 4))
-    if second >= best:
-        out["why"] = (f"the runner-up peak ({registration['second_peak'][0]:.1f}, "
-                      f"{registration['second_peak'][1]:.1f}) puts {second:.1%} of the S wall "
-                      f"length on A walls, the offset {best:.1%}: the walls do not choose it")
+    bodies = arch_sheet.get("bodies")
+    bodies = bodies() if callable(bodies) else bodies
+    if not bodies or bodies.get("why") or not bodies.get("ppi"):
+        out["why"] = (bodies or {}).get("why") or "the architect's wall bodies were not read"
+        return out
+    ppi = float(bodies["ppi"])
+    k = float(registration.get("ratio") or 1.0)
+    rot = int(registration.get("rotation") or 0)
+    d0 = np.array([registration["dx"], registration["dy"]], dtype=float) / ppi
+    pts, thick, along, whole, weight, used_kinds, total = [], [], [], [], [], [], 0.0
+    for name, els in free:
+        n0 = len(pts)
+        for e in els:
+            got = _oriented(AL.quarter(np.asarray(e["polygon"], dtype=float), rot) * k / ppi)
+            if got is None:
+                continue
+            c, u, length, t = got
+            n = 1 if name == "column bodies" else max(int(length / BODY_STEP_IN), 1)
+            s = (np.arange(n) + 0.5) / n - 0.5
+            pts.extend(c - d0 + np.outer(s * length, u))
+            thick.extend([t] * n)
+            along.extend([u] * n)
+            whole.extend([length if name == "column bodies" else 0.0] * n)
+            weight.extend([length / n] * n)
+            total += length
+        if len(pts) > n0:
+            used_kinds.append(name)
+    out["wall_check_kind"] = " and ".join(used_kinds) or None
+    out["wall_length_pt"] = round(total * ppi, 1)
+    if not pts:
+        out["why"] = "the S sheet's walls and columns have no size to check"
+        return out
+    boxes = [b for b in (_oriented(np.asarray(p, dtype=float) / ppi) for p in bodies["walls"] + bodies["columns"]) if b]
+    shifts = [(0.0, 0.0)]
+    for r in RIVAL_SHIFTS_IN:
+        shifts += [(sx * r, sy * r) for sx in (-1, 0, 1) for sy in (-1, 0, 1) if sx or sy]
+    second = registration.get("second_peak")
+    if second is not None:
+        other = np.asarray(second, dtype=float) / ppi - d0
+        if np.abs(other).max() > BODY_TOL_IN:
+            shifts.append((float(other[0]), float(other[1])))
+    shifts = np.asarray(shifts, dtype=float)
+    cov = _covered(np.asarray(pts), np.asarray(thick), np.asarray(along), np.asarray(whole), boxes, shifts)
+    w = np.asarray(weight)
+    mine = cov[:, 0]
+    won = w @ (mine[:, None] & ~cov[:, 1:])
+    lost = w @ (~mine[:, None] & cov[:, 1:])
+    share = (w @ cov[:, 1:]) / w.sum()
+    out.update(wall_share_best=round(float(w @ mine / w.sum()), 4), wall_share_second=round(float(share.max()), 4))
+    bad = np.nonzero((won < MIN_WON_IN) | (won < AL.MIN_MARGIN * lost))[0]
+    if len(bad):
+        j = int(bad[np.argmax(lost[bad] - won[bad])])
+        sx, sy = shifts[j + 1]
+        out["why"] = (f"the {out['wall_check_kind']} do not choose this offset over one {sx:+.0f}in, {sy:+.0f}in from it "
+                      f"({won[j] / 12:.0f} ft stand only here, {lost[j] / 12:.0f} ft only there)")
     else:
         out["ok"] = True
     return out
@@ -1518,6 +1602,14 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     for r in pairing["refused"]:
         summary["refused"].append({"sheet": r["page"].get("sheet_number"), "reason": r["reason"]})
     staged: List[tuple] = []
+    _legend: List[Any] = []
+
+    def set_legend():
+        if not _legend:
+            from lib import plan_wall_legend as WL
+            _legend.append(WL.read_set(pages, open_page))
+        return _legend[0]
+
     for pr in pairing["pairs"]:
         s, a, lv = pr["s"], pr["a"], pr["level"]
         levels = pr.get("levels") or [lv]
@@ -1528,14 +1620,11 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             ssheet, asheet = PS.load_sheet(spg), PS.load_sheet(apg)
             reg_sheet = ssheet
             if not any(d.get("layer") for d in spg.drawings):
-                # a LAYERLESS S sheet (a concrete frame): register its underlay, and stand the
-                # A plan's dark linework in for a wall layer when the A plan has none either
+                # a LAYERLESS S sheet (a concrete frame): register its underlay
                 from lib import plan_structural_concrete as SC
                 under = SC.underlay_sheet(spg)
                 if under is not None:
                     reg_sheet, basis = under, SC.UNDERLAY_BASIS
-                if not any(layer for _seg, layer in asheet["att"]):
-                    asheet["ink_pts"] = SC.dark_ink_points(apg)
             # what lib.plan_align reads when the shift-only rule cannot place the pair; the scales only if asked
             for sh, pg, row in ((asheet, apg, a), (ssheet, spg, s)):
                 sh.update(name=str(row.get("sheet_number") or "a sheet"), drawings=getattr(pg, "drawings", None),
@@ -1544,6 +1633,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             if basis:
                 rg["basis"] = basis
             got = read_structure(spg)
+            if rg.get("dx") is not None:            # the independent check reads the A plan's wall bodies
+                asheet["bodies"] = arch_bodies(apg, set_legend(), str(a.get("sheet_title") or ""))
         finally:
             spg.close()
             apg.close()
@@ -1589,6 +1680,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
                     "wall_share_best", "wall_share_second", "usable",
                     "corners_arch", "corners_other", "anchor_fraction")}
+                reg_row.update({k: rg[k] for k in ("wall_check_kind", "independently_confirmed") if rg.get(k) is not None})
                 if rg.get("proven_by"):
                     reg_row.update({k: rg.get(k) for k in AL.ROW_KEYS})
                 if rg.get("basis"):
@@ -1736,7 +1828,7 @@ __all__ = [
     "pair_by_level", "read_structure",
     "peak_census", "register_pair", "read_elements", "hold_down_zones",
     "read_shear_wall_schedule", "read_hold_down_notes", "size_posts_from_schedule",
-    "to_arch", "run_track", "run_tracks", "plan_extent", "wall_check", "wall_share", "with_wall_check",
+    "to_arch", "run_track", "run_tracks", "plan_extent", "wall_check", "arch_bodies", "bodies_of", "with_wall_check",
     "structure_note", "OWNER_SET_NOTE", "pass_rows", "track_row", "unavailable",
     "RECORD_STRUCTURE", "RECORD_TRACK", "RECORD_UNAVAILABLE",
     "rows_for_store", "bands", "legend_entries", "sw_tags",

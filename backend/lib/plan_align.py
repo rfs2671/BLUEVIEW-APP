@@ -86,6 +86,8 @@ OUTLINE_BAND_IN = 36.0
 #: a segment this long (share of the paper) or this near its edge is the sheet's frame, not the building
 FRAME_SHARE, FRAME_MARGIN_PT = 0.8, 54.0
 MIN_COLUMN_SHARE = 0.30
+#: the scale assumed to read the census' own offset when neither sheet's is proven (1/4" = 1'-0")
+DEFAULT_PPI = 1.5
 #: the matches must span this much of the other sheet's structure, both ways
 MIN_SPREAD = reg.MIN_ANCHOR_SPREAD_FRAC
 CANDIDATES_PER_SOURCE = 12
@@ -730,6 +732,16 @@ def decide(reads: Sequence[dict], o_of: Dict[int, Features]) -> Dict[str, Any]:
             "margins": margins}
 
 
+def worst_in(best: dict) -> float:
+    """The worst disagreement of the matched features, as a distance in inches: what the clash check takes as its
+    tolerance. A column's residual has both axes; lines and grid names fix one each, so their worst two are combined."""
+    worst = [float(np.hypot(x, y)) for x, y in best["column_res"]]
+    axis = [max((abs(float(v)) for v in best["lines"][ax]["res"]), default=0.0) for ax in ("x", "y")]
+    worst.append(float(np.hypot(*axis)))
+    worst += [abs(float(v)) for v in best["grid_res"]]
+    return max(worst)
+
+
 def placements(arch: dict, other: dict, ppi_a: float, ppi_o: float,
                rotations: Sequence[int] = (0, 90, 180, 270)) -> Tuple[List[dict], Dict[int, Features]]:
     a = _features(arch, ppi_a, 0)
@@ -806,7 +818,7 @@ def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: st
         "rotation": best["rotation"], "dx": float(t_pt[0]), "dy": float(t_pt[1]),
         "skew_deg": round(float(skew), 4), "holdout_in": None if ho is None else round(ho, 3),
         "scale_check": None if sd is None else round(float(sd), 5), "spread": round(sp, 3),
-        "rms_in": float(math.sqrt((res ** 2).mean())), "max_in": float(res.max()),
+        "rms_in": float(math.sqrt((res ** 2).mean())), "max_in": worst_in(best) if np.isfinite(res).all() else float("inf"),
         "evidence": {"kinds": d.get("support") or [], "margins": d.get("margins") or {},
                      "columns": best["columns"], "columns_on_sheet": int(len(o.columns)),
                      "wall_lines": int(best["lines"]["x"]["n"] + best["lines"]["y"]["n"]),
@@ -850,6 +862,60 @@ def align(arch: dict, other: dict, *, ppi_arch: Optional[float] = None,
     out = dict(best)
     out["refused"] = "no standard scale lines the sheets up; nearest: " + str(best.get("refused"))
     return out
+
+
+CONFIRMED, UNCONFIRMED, CONTRADICTED = "confirmed", "not independently confirmed", "contradicted"
+
+
+def confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float) -> Tuple[str, str]:
+    """(verdict, why) of the evidence on the shift-only census' offset (A display pt), read at its own assumption of one scale.
+
+    CONTRADICTED only on positive evidence: the drawings decide another placement; a different placement beats this one on
+    grid names, columns or inner walls and loses on none of them; a shared grid name does not meet here; or both sheets
+    draw columns and next to none of them stands where the other's does. CONFIRMED when two kinds of evidence decide this
+    placement. Anything else is thin evidence: UNCONFIRMED, and the census' answer stands."""
+    a, o0 = _features(arch, ppi, 0), _features(other, ppi, 0)
+    t = np.array([dx, dy], dtype=float) / ppi
+    here = refine(a, o0, t)
+    if np.abs(here - t).max() > DISTINCT_IN:
+        here = t
+    p0 = read_placement(a, o0, here)
+    p0["rotation"] = 0
+    p0["explained"] = {k: on_the_sheet(v, 0) for k, v in p0.pop("sets").items()}
+    if p0["grid_bad"]:
+        return CONTRADICTED, f"{p0['grid_bad']} grid line(s) of the same name do not meet at this offset"
+    few = min(len(a.columns), len(o0.columns))
+    if few >= 2 * MIN_COLUMNS and p0["columns"] < MIN_COLUMNS and p0["columns"] < 0.1 * few:
+        return CONTRADICTED, (f"both sheets draw columns ({len(a.columns)} and {len(o0.columns)} column-sized outlines) and "
+                              f"{p0['columns']} stand on each other at this offset")
+    reads, o_of = placements(arch, other, ppi, ppi)
+    reads = [p0] + [q for q in reads if not (q["rotation"] == 0 and np.abs(q["t"] - here).max() <= 0.5)]
+    d = decide(reads, o_of)
+    best = d["best"]
+    if d["ok"] and not _same(best, p0):
+        return CONTRADICTED, _elsewhere(best, p0, "the drawings' evidence puts the sheet")
+    for q in reads:
+        if _same(q, p0):
+            continue
+        beats, loses = [], []
+        for k in ("grid", "columns", "walls"):
+            mine, theirs = only(k, q, p0)
+            if mine >= MIN_ONLY[k] and mine >= MIN_MARGIN * theirs and _speaks(k, q, o_of[q["rotation"]]):
+                beats.append(k)
+            if theirs >= MIN_ONLY[k] and theirs >= MIN_MARGIN * mine and _speaks(k, p0, o0):
+                loses.append(k)
+        if beats and not loses:
+            return CONTRADICTED, _elsewhere(q, p0, f"the {' and '.join(beats)} evidence puts the sheet")
+    if d["ok"]:
+        return CONFIRMED, "the " + " and ".join(d["support"]) + " evidence agrees"
+    return UNCONFIRMED, "; ".join(d["why"])
+
+
+def _elsewhere(q: dict, p: dict, who: str) -> str:
+    if q["rotation"] != p["rotation"]:
+        return f"{who} turned {q['rotation']} degrees from this"
+    x, y = q["t"] - p["t"]
+    return f"{who} {math.hypot(x, y) / 12:.1f} ft from this offset"
 
 
 #: what a stored row keeps of a placement the evidence decided, so the gates
@@ -897,10 +963,12 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
                     **census_kw) -> Dict[str, Any]:
     """The registration of a discipline pair.
 
-    `census` is plan_sheet.register_offset (the translation rule). Its answer
-    stands, unchanged, when it is usable, unless the two sheets' proven scales
-    differ: a shift cannot line those up. Otherwise the evidence decides, at
-    the ratio the proven scales give.
+    `census` is plan_sheet.register_offset (the translation rule). An offset it
+    accepts is read again against the drawings' evidence (`confirm`): a
+    contradiction refuses the pair by name, thin evidence keeps the answer and
+    says `independently_confirmed` False. The offset itself is never changed.
+    Where the two sheets' proven scales differ a shift cannot line them up, and
+    the evidence decides, at the ratio the proven scales give.
     `arch` / `other` may carry "pt_per_in" (a number or a function returning
     one) and "name". `census_arch` / `census_other` are the dicts the census
     reads when they differ (an underlay)."""
@@ -909,6 +977,15 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
     if old.get("usable"):
         pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
         if not (pa and po and abs(pa / po - 1) > MAX_SCALE_DEV):
+            if old.get("dx") is None:
+                return old
+            if arch.get("segs") and other.get("segs"):
+                verdict, why = confirm(arch, other, old["dx"], old["dy"], pa or po or DEFAULT_PPI)
+            else:
+                verdict, why = UNCONFIRMED, "a sheet has no linework to take evidence from"
+            old.update(independently_confirmed=verdict == CONFIRMED, confirmation=why)
+            if verdict == CONTRADICTED:
+                old.update(usable=False, refused=f"{_names(arch, other)}: the shift-only offset is not borne out: {why}")
             return old
         old.update(usable=False, refused="the two sheets are proven at different scales: a shift cannot line them up")
     if not arch.get("segs") or not other.get("segs"):

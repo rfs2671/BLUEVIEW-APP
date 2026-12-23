@@ -202,13 +202,50 @@ def test_the_refusal_names_both_sheets():
     assert "A-101" in got["refused"] and "S-101" in got["refused"]
 
 
-@pytest.mark.xfail(strict=True, reason="KNOWN, not fixed here: the shift-only census accepts two different "
-                                       "buildings on 8 corners that coincide; register_sheets returns a census "
-                                       "acceptance unchanged so that accepted pairs keep their shift")
-def test_the_shift_only_census_refuses_two_different_buildings():
-    A, _pa = sheet(Building(1).arch_inches(), 1.5, name="A-101")
-    S, _ps = sheet(Building(101).struct_inches(), 1.5, name="S-101")
-    assert not PS.register_offset(A, S)["usable"]
+@pytest.mark.parametrize("seed", range(40))
+def test_two_different_buildings_the_census_accepts_are_refused_by_name(seed):
+    """The shift-only census accepts most of these on eight corners that coincide."""
+    A, _pa = sheet(Building(seed).arch_inches(), 1.5, name="A-101")
+    S, _ps = sheet(Building(seed + 100).struct_inches(), 1.5, name="S-101")
+    if not PS.register_offset(A, S)["usable"]:
+        pytest.skip("the census refuses this pair by itself")
+    got = AL.register_sheets(A, S, census=PS.register_offset)
+    assert not got["usable"], got
+    assert "A-101" in got["refused"] and "S-101" in got["refused"]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_a_right_census_offset_keeps_its_answer_and_is_confirmed(seed):
+    A, S, _a, _s = pair(Building(seed), sa="1/4", ss="1/4")
+    old = PS.register_offset(A, S)
+    assert old["usable"], old["refused"]
+    got = AL.register_sheets(A, S, census=PS.register_offset)
+    assert got["usable"] and (got["dx"], got["dy"]) == (old["dx"], old["dy"])
+    assert got["independently_confirmed"] is True, got["confirmation"]
+
+
+def test_thin_evidence_keeps_the_census_answer_and_says_so():
+    """Nothing but scattered small corners: the drawings can neither confirm nor contradict."""
+    r = np.random.default_rng(3)
+    marks = []
+    for _ in range(40):
+        x, y = r.uniform(0, 900), r.uniform(0, 500)
+        marks += [(x, y, x + 4, y), (x, y, x, y + 4)]
+    A, _pa = sheet(marks, 1.5, name="A-101")
+    S, _ps = sheet(marks, 1.5, (320.0, 230.0), name="S-101")
+    old = PS.register_offset(A, S)
+    assert old["usable"], old["refused"]
+    got = AL.register_sheets(A, S, census=PS.register_offset)
+    assert got["usable"] and (got["dx"], got["dy"]) == (old["dx"], old["dy"])
+    assert got["independently_confirmed"] is False
+
+
+def test_a_census_offset_the_drawings_place_elsewhere_is_refused():
+    A, S, _a, _s = pair(Building(1), sa="1/4", ss="1/4")
+    wrong = lambda a, o, **kw: {"usable": True, "dx": -100.0, "dy": 90.0, "refused": None}
+    got = AL.register_sheets(A, S, census=wrong)
+    assert not got["usable"] and "not borne out" in got["refused"]
+    assert (got["dx"], got["dy"]) == (-100.0, 90.0)          # the offset is never moved
 
 
 def test_a_shift_accepted_between_two_scales_does_not_stand():

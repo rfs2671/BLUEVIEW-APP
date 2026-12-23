@@ -274,7 +274,11 @@ class TheWallsMustChooseTheOffset(unittest.TestCase):
             for y in (300, 309):
                 att.append(((200 - dx, y - dy, 500 - dx, y - dy), "XR FLOOR PLANS|A-Wall"))
         att.append(((0, 0, 900, 0), "A-Anno-Dims"))
-        return {"att": att}
+        walls = []
+        for dx, dy in [d] + ([extra_d] if extra_d else []):
+            walls.append([[x - dx, y - dy] for x, y in TheWallsMustChooseTheOffset.WALLS[0]["polygon"]])
+            walls.append([[x - dx, y - dy] for x, y in TheWallsMustChooseTheOffset.WALLS[1]["polygon"]])
+        return {"att": att, "bodies": {"ppi": 1.5, "walls": walls, "columns": [], "why": None}}
 
     def test_the_walls_choose_the_offset(self):
         _present()
@@ -282,7 +286,7 @@ class TheWallsMustChooseTheOffset(unittest.TestCase):
         wc = T.wall_check(self.WALLS, self._arch((6.0, -242.0)), rg)
         self.assertTrue(wc["ok"], wc["why"])
         self.assertEqual(wc["wall_share_best"], 1.0)
-        self.assertLess(wc["wall_share_second"], 0.5)        # a 46pt shift leaves part of one wall on its own line
+        self.assertLess(wc["wall_share_second"], wc["wall_share_best"])
         self.assertTrue(T.with_wall_check(rg, wc)["usable"])
 
     def test_a_runner_up_as_good_on_the_walls_refuses(self):
@@ -295,13 +299,13 @@ class TheWallsMustChooseTheOffset(unittest.TestCase):
         self.assertFalse(wc["ok"])
         got = T.with_wall_check(rg, wc)
         self.assertFalse(got["usable"])
-        self.assertIn("the walls do not choose it", got["refused"])
+        self.assertIn("do not choose this offset", got["refused"])
         self.assertEqual(rg["usable"], True)          # the shared verdict is not rewritten
 
     def test_only_shear_and_bearing_walls_on_wall_layers_count(self):
         _present()
         rg = {"dx": 0.0, "dy": 0.0, "second_peak": [40.0, 0.0]}
-        arch = {"att": [((100, 100, 100, 277), "A-Anno-Dims"), ((109, 100, 109, 277), "A-Anno-Dims")]}
+        arch = {"bodies": {"ppi": 1.5, "walls": [], "columns": [], "why": "no wall layer on this sheet"}}
         wc = T.wall_check(self.WALLS[:1], arch, rg)
         self.assertFalse(wc["ok"])
         self.assertIn("no wall layer", wc["why"])
@@ -622,6 +626,11 @@ class OnTheBoylandSet(unittest.TestCase):
             els = T.read_elements(pg)["elements"]
         finally:
             pg.close()
+        ap = _page(*self.A103)
+        try:
+            a["bodies"] = T.arch_bodies(ap)
+        finally:
+            ap.close()
         wc = T.wall_check(els, a, r)
         self.assertTrue(wc["ok"], wc["why"])
         self.assertGreater(wc["wall_share_best"], wc["wall_share_second"])
