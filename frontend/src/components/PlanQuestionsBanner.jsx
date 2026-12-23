@@ -7,14 +7,16 @@ import { GlassCard } from './GlassCard';
 import { PlanButton, IconTile } from './PlanUI';
 import { useAuth } from '../context/AuthContext';
 import { lastKey, peekLast, keepLast, dropLast } from '../utils/lastKnown';
-import { boxAhead, openAhead } from '../utils/questionsAhead';
+import { boxAhead, openAhead, answersIn } from '../utils/questionsAhead';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import { bannerFor } from '../utils/planQuestions';
+import { classifyFailure } from '../utils/planTools';
 
 // The one line on Takeoff & Model that says "a few questions would finish your counts" and opens them.
 // It reads the server's list by itself and says nothing when there is nothing to ask, or when it cannot read it.
-export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
+// `again` goes up when questions were answered: the lists are asked for once more, and the box says so until they are here.
+export default function PlanQuestionsBanner({ projectId, allowed, onShown, again = 0 }) {
   const router = useRouter();
   const { colors } = useTheme();
   const { user } = useAuth();
@@ -23,26 +25,35 @@ export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
   // it comes. It says that it is being checked, and it goes when both lists are here and have nothing.
   const key = lastKey(who, projectId, 'questions-box');
   const [data, setData] = useState({ spot: null, deck: null, done: false });
+  const [asking, setAsking] = useState('');          // '' | 'again' | 'failed'
   const [last, setLast] = useState(() => (allowed && peekLast(key) ? peekLast(key).data : null));
   useEffect(() => {
     if (!allowed || !projectId) return undefined;
     let live = true;
-    // The lists the screen already asked for. When there is something to answer, the wall list and the first picture
-    // are fetched too, so the questions open at once.
-    const { spot, deck } = boxAhead(who, projectId);
-    const put = (name) => (d) => { if (live) setData((was) => ({ ...was, [name]: d })); return d; };
-    Promise.all([spot.then(put('spot')), deck.then(put('deck'))]).then(([s, d]) => {
+    const read = async () => {
+      if (again) { setAsking('again'); await answersIn(); }
+      if (!live) return;
+      // The lists the screen already asked for. When there is something to answer, the wall list and the first picture
+      // are fetched too, so the questions open at once.
+      const { spot, deck } = boxAhead(who, projectId);
+      const put = (name) => (d) => { if (live && !again) setData((was) => ({ ...was, [name]: d })); return d; };
+      const [s, d] = await Promise.all([spot.then(put('spot')), deck.then(put('deck'))]);
       if (!live) return;
       const now = bannerFor(s, d);
-      setData((was) => ({ ...was, done: true }));
+      setData({ spot: s, deck: d, done: true });
+      setAsking('');
       if (now) keepLast(key, now); else dropLast(key);
-    }).catch(() => { if (live) setLast(null); });          // not read: only what was read now is shown
+    };
+    read().catch((e) => {                                     // not read: only what was read now is shown
+      if (['forbidden', 'unavailable'].includes(classifyFailure(e).state)) dropLast(key);
+      if (live) { setLast(null); if (again) setAsking('failed'); }
+    });
     return () => { live = false; };
-  }, [projectId, allowed, who, key]);
+  }, [projectId, allowed, who, key, again]);
   const now = bannerFor(data.spot, data.deck);
   const old = !now && !data.done && last && last.words ? last : null;
   const box = now || old;
-  const ready = !!(now && now.primary);
+  const ready = !asking && !!(now && now.primary);
   useEffect(() => { if (ready) openAhead(who, projectId); }, [ready, who, projectId]);
   // Tell the screen whether this box is showing: it is the dark (next-step) button while it is there.
   const shown = !!(box && box.primary);
@@ -55,7 +66,7 @@ export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
         <View style={styles.grow}>
           <Text style={[styles.title, { color: colors.text.primary }]}>{box.words}</Text>
           <Text style={[styles.small, { color: colors.text.secondary }]}>
-            {old ? 'Checking for new questions...' : box.small}
+            {old || asking === 'again' ? 'Checking for new questions...' : asking === 'failed' ? 'We could not check for new questions.' : box.small}
           </Text>
         </View>
       </View>

@@ -87,3 +87,24 @@ export async function openAhead(who, projectId) {
 export const pictureAhead = (who, projectId, key) => (fresh(who, projectId) ? held.pictures.get(key) : undefined);
 
 export function forgetAhead() { held = null; }
+
+// ── answers on their way ─────────────────────────────────────────────────────
+// Every answer goes through sendAnswer, so that the page before this one (Takeoff & Model) can tell that something was
+// answered, wait until it is in, and say so when it was not saved after the person had already left the questions.
+let sent = 0;
+let waiting = 0;
+let latest = Promise.resolve(true);
+
+/** Send one answer. What was fetched ahead does not know it, so it is thrown away now and again when the answer is in. */
+export function sendAnswer(ask) {
+  sent += 1;
+  waiting += 1;
+  forgetAhead();
+  const p = ask();
+  latest = p.then(() => true, () => false).then((ok) => { waiting -= 1; forgetAhead(); return ok; });
+  return p;
+}
+export const answersSent = () => sent;
+export const answersWaiting = () => waiting > 0;
+/** True when the last answer was saved, false when it was not; waits for it, never fails. */
+export const answersIn = () => latest;

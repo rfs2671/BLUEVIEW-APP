@@ -3,7 +3,7 @@ import {
   View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform,
 } from 'react-native';
 import Text from '../../../src/components/PlanText';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
@@ -38,9 +38,9 @@ import {
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
 } from '../../../src/utils/planTools';
-import { lastKey, readLast, peekLast, keepLast, dropLast, showLast, showFresh, showFailed, freshLine } from '../../../src/utils/lastKnown';
+import { lastKey, readLast, peekLast, keepLast, dropLast, showLast, showAgain, showFresh, showFailed, freshLine } from '../../../src/utils/lastKnown';
 import { cacheProject } from '../../../src/utils/projectCache';
-import { spotAhead } from '../../../src/utils/questionsAhead';
+import { spotAhead, answersSent, answersWaiting, answersIn } from '../../../src/utils/questionsAhead';
 
 // Project -> Takeoff & Model, for somebody who has never used an app. The job's name
 // comes first. Then ONE next step in a big box (read the drawings / how far the
@@ -72,8 +72,14 @@ function usePart(load, online, keep) {
   const peekedRef = useRef(peeked);
   peekedRef.current = peeked;
   const seq = useRef(0);
-  const run = useCallback(async () => {
+  // `after` (optional): ask again, once this has settled. Until the new answer is here the screen says it is being checked.
+  const run = useCallback(async ({ after = null } = {}) => {
     const n = (seq.current += 1);
+    if (after) {
+      setPart(showAgain);
+      await after;
+      if (n !== seq.current) return;
+    }
     // A refresh of a REAL answer already showing keeps showing it (no flicker every poll). An "ok" with nothing in it
     // is not an answer: it goes back to loading.
     setPart(startPart);
@@ -125,10 +131,21 @@ const seenOn = (ms) => {
   return d === shortDate(Date.now()) ? 'earlier today' : `on ${d}`;
 };
 
-// The line under the job's name that says how fresh this page is. Once it is there it stays there and only its words
-// change, so nothing under a thumb moves when the check is done.
-function FreshLine({ line, colors, onRetry, online }) {
+// The line under the job's name that says how fresh this page is. Once it is there its place stays there and only its
+// words change, so nothing under a thumb moves when the check is done. "Nothing has changed" is true for a moment only:
+// it goes after SAME_MS, and at once while the drawings are being read (`quiet`).
+const SAME_MS = 8000;
+function FreshLine({ line, colors, onRetry, online, quiet }) {
+  const kind = line ? line.kind : '';
+  const [gone, setGone] = useState(false);
+  useEffect(() => {
+    setGone(false);
+    if (kind !== 'same') return undefined;
+    const t = setTimeout(() => setGone(true), SAME_MS);
+    return () => clearTimeout(t);
+  }, [kind]);
   if (!line) return null;
+  if (kind === 'same' && (gone || quiet)) return <View style={styles.freshLine} />;
   const Icon = { checking: null, unchecked: CloudOff, changed: RefreshCw, same: CheckCircle2 }[line.kind];
   const loud = line.kind === 'changed' || line.kind === 'unchecked';
   return (
@@ -566,7 +583,9 @@ export default function ProjectPlanToolsScreen() {
     { key: kept('takeoff') });
   // The questions box needs its list too: asked for now, beside the rest, not after the reading's answer has come.
   useEffect(() => { if (who) spotAhead(who, projectId).catch(() => {}); }, [who, projectId]);
-  const fresh = freshLine([['Job details', projectRes], ['Drawings read', readingPart], ['Quantities', summaryPart],
+  // A reading that is going on is not a change to name: the box under this line shows how far it is.
+  const running = !!(readingPart.data && readingPart.data.running);
+  const fresh = freshLine([['Job details', projectRes], ['Drawings read', running ? null : readingPart], ['Quantities', summaryPart],
     ['3D building', modelPart], ['Problems to check', clashPart]], seenOn);
   const checkAgain = () => { reloadProject(); reloadReading(); reloadSummary(); reloadModel(); reloadClash(); };
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
@@ -575,7 +594,6 @@ export default function ProjectPlanToolsScreen() {
   const projectName = projectRes.data && projectRes.data.name ? String(projectRes.data.name) : '';
 
   // A reading in progress is looked at again every 10 seconds; when it ends, the lists are fetched again.
-  const running = !!(readingPart.data && readingPart.data.running);
   useEffect(() => {
     if (!running) return undefined;
     const t = setInterval(() => { reloadReading(); }, 10000);
@@ -583,9 +601,29 @@ export default function ProjectPlanToolsScreen() {
   }, [running, reloadReading]);
   const wasRunning = useRef(running);
   useEffect(() => {
-    if (wasRunning.current && !running) { reloadModel(); reloadClash(); reloadSummary(); }
+    if (wasRunning.current && !running) {
+      const after = Promise.resolve();
+      reloadModel({ after }); reloadClash({ after }); reloadSummary({ after });
+    }
     wasRunning.current = running;
   }, [running, reloadModel, reloadClash, reloadSummary]);
+
+  // Back from the questions, and something was answered there: the results and the questions box are asked for again, once
+  // the last answer is in. If that one was not saved, it is said here: its own screen is gone.
+  const [asksAgain, setAsksAgain] = useState(0);
+  const answersSeen = useRef(answersWaiting() ? -1 : answersSent());
+  useFocusEffect(useCallback(() => {
+    if (!allowed || answersSeen.current === answersSent()) return;
+    answersSeen.current = answersSent();
+    const after = answersIn();
+    if (answersWaiting()) {
+      after.then((saved) => {
+        if (!saved) toast?.error?.('Your last answer was not saved', 'The question is still open. Please answer it again.');
+      });
+    }
+    reloadSummary({ after }); reloadModel({ after }); reloadClash({ after });
+    setAsksAgain((n) => n + 1);
+  }, [allowed, reloadSummary, reloadModel, reloadClash])); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── which drawings: the latest unless somebody switches; one set at a time ─
   const model = modelPart.data;
@@ -611,7 +649,7 @@ export default function ProjectPlanToolsScreen() {
   // day does not repeat it.
   const readOn = reading && reading.updatedAt ? shortDate(reading.updatedAt) : null;
   // A result that is different from the one shown a moment ago says so on its own card as well.
-  const dateNote = (card, part) => (part && part.changed && !part.asOf ? 'Changed since your last visit'
+  const dateNote = (card, part) => (part && part.changed && !part.asOf && !part.again ? (part.since === 'now' ? 'Updated' : 'Changed since your last visit')
     : card.note && readOn && card.note === `Updated ${readOn}` ? '' : card.note);
 
   // Which card is open. Until somebody taps one, the list of problems opens by itself when there are some.
@@ -760,7 +798,7 @@ export default function ProjectPlanToolsScreen() {
                 </View>
                 {readyLine ? <StatusPill tone={readTone}>{readyLine}</StatusPill> : null}
               </View>
-              <FreshLine line={fresh} colors={colors} online={isOnline} onRetry={checkAgain} />
+              <FreshLine line={fresh} colors={colors} online={isOnline} onRetry={checkAgain} quiet={running} />
             </GlassCard>
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
@@ -777,7 +815,7 @@ export default function ProjectPlanToolsScreen() {
               ? <CardDetails text={officeText(reading.technical)} colors={colors} about="the last reading" label="More detail about the last reading" /> : null}
 
             {/* a few questions a person can answer by looking at the drawing */}
-            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} /> : null}
+            {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} again={asksAgain} /> : null}
             {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
               <View style={styles.switchBlock}>

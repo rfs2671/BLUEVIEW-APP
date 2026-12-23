@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { readNowJson } from './readNow';
+import { decodeJwtPayload } from './sessionSurvival';
 
 /**
  * WHAT A SCREEN SHOWED LAST TIME, kept on the device so the next visit opens on it at once while the server is asked.
@@ -9,23 +10,33 @@ import { readNowJson } from './readNow';
  * something changed). A refusal from the server deletes it.
  *
  * ONE PERSON'S ANSWERS ARE ONE PERSON'S. The key holds the account's id, and clearAuth / expireSession (utils/api.js)
- * delete all of them when somebody signs out.
+ * delete all of them when somebody signs out. An answer that was still on its way then is not kept: only what belongs to
+ * the person whose session is on the device is written.
  *
  * SMALL ON PURPOSE. A browser gives the app about 5 MB for everything, the unsent logs included: an answer over
- * MAX_ONE is not kept, and only the last MAX_KEPT are. If the device has no room, nothing is kept and nothing breaks.
+ * MAX_ONE is not kept, and only the last MAX_KEPT are, never more than MAX_ALL together. If the device has no room,
+ * nothing is kept and nothing breaks.
  */
 const PREFIX = 'bv_last:';
 const INDEX = 'bv_last_index';
 export const MAX_ONE = 400 * 1024;
 export const MAX_KEPT = 20;
+export const MAX_ALL = 1.5 * 1024 * 1024;
 
 export const lastKey = (who, projectId, part) => (who && projectId ? `${PREFIX}${who}:${projectId}:${part}` : null);
 
 let turn = Promise.resolve();       // one write at a time: the list of what is kept is read and written back
 const inTurn = (fn) => { turn = turn.then(fn, fn); return turn; };
 
-async function keptKeys() {
-  try { const l = JSON.parse(await AsyncStorage.getItem(INDEX)); return Array.isArray(l) ? l : []; } catch (_e) { return []; }
+// What is kept, oldest first: [[key, how long], ...]
+async function keptList() {
+  try { const l = JSON.parse(await AsyncStorage.getItem(INDEX)); return Array.isArray(l) ? l.filter(Array.isArray) : []; } catch (_e) { return []; }
+}
+
+// Is the person this key belongs to the one signed in on this device right now?
+async function stillTheirs(key) {
+  const payload = decodeJwtPayload(await AsyncStorage.getItem('blueview_token'));
+  return !!(payload && payload.sub && key.startsWith(`${PREFIX}${payload.sub}:`));
 }
 
 const whole = (kept) => (kept && kept.data != null && Number(kept.at) > 0 ? { data: kept.data, at: Number(kept.at) } : null);
@@ -44,11 +55,12 @@ export function keepLast(key, data, at = Date.now()) {
   return inTurn(async () => {
     let text = '';
     try { text = JSON.stringify({ at, data }); } catch (_e) { return; }
-    const list = (await keptKeys()).filter((k) => k !== key);
     try {
+      if (!(await stillTheirs(key))) return;
+      const list = (await keptList()).filter(([k]) => k !== key);
       if (text.length > MAX_ONE) { await AsyncStorage.removeItem(key); await AsyncStorage.setItem(INDEX, JSON.stringify(list)); return; }
-      list.push(key);
-      while (list.length > MAX_KEPT) await AsyncStorage.removeItem(list.shift());
+      list.push([key, text.length]);
+      while (list.length > MAX_KEPT || list.reduce((s, [, n]) => s + n, 0) > MAX_ALL) await AsyncStorage.removeItem(list.shift()[0]);
       await AsyncStorage.setItem(INDEX, JSON.stringify(list));
       await AsyncStorage.setItem(key, text);
     } catch (_e) {
@@ -60,7 +72,13 @@ export function keepLast(key, data, at = Date.now()) {
 
 export function dropLast(key) {
   if (!key) return Promise.resolve();
-  return inTurn(async () => { try { await AsyncStorage.removeItem(key); } catch (_e) { /* nothing kept, nothing shown */ } });
+  return inTurn(async () => {
+    try {
+      await AsyncStorage.removeItem(key);
+      const list = await keptList();
+      if (list.some(([k]) => k === key)) await AsyncStorage.setItem(INDEX, JSON.stringify(list.filter(([k]) => k !== key)));
+    } catch (_e) { /* nothing kept, nothing shown */ }
+  });
 }
 
 async function wipe() {
@@ -72,11 +90,14 @@ async function wipe() {
 export const wipeLast = () => inTurn(wipe);
 
 // ── what a part of a screen holds ────────────────────────────────────────────
-// { loadState, data, raw, asOf?, checkFailed?, changed?, checked? }
+// { loadState, data, raw, asOf?, checkFailed?, again?, seen?, since?, changed?, checked? }
 //   asOf         this is from an earlier visit, fetched then (ms)
 //   checkFailed  'offline' | 'failed': it could not be checked against the server
-//   changed      the server's answer was different from what was on the screen
-//   checked      it was on the screen from an earlier visit and the server has answered since
+//   again        it is on show and is being asked for once more
+//   seen, since  what every later answer is compared with, and what that was: 'visit' (the last visit) or 'now' (what was
+//                on the screen when it was asked again)
+//   changed      the server's newest answer is different from `seen`
+//   checked      the server has answered since `seen`
 
 // The time an answer was put together is not a change in it.
 const compared = (raw) => {
@@ -88,23 +109,30 @@ const compared = (raw) => {
 /** The last visit's answer, while the server is being asked. Never over an answer the server already gave. */
 export function showLast(prev, last, shape = (x) => x) {
   if (!last || (prev && prev.loadState === 'ok' && prev.data != null)) return prev;
-  return { loadState: 'ok', data: shape(last.data), raw: last.data, asOf: last.at };
+  return { loadState: 'ok', data: shape(last.data), raw: last.data, asOf: last.at, seen: compared(last.data), since: 'visit' };
+}
+
+/** What is on show is being asked for again (a reading finished, questions were answered). A change since the last visit stays named. */
+export function showAgain(prev) {
+  if (!prev || prev.asOf || prev.loadState !== 'ok' || prev.raw == null) return prev;
+  return prev.changed ? { ...prev, again: true } : { ...prev, again: true, seen: compared(prev.raw), since: 'now' };
 }
 
 /** The server's answer. The same answer keeps the object that is on show, so nothing on the screen is drawn twice. */
 export function showFresh(prev, raw, shape = (x) => x) {
-  const old = !!(prev && prev.asOf);
   const same = !!(prev && prev.loadState === 'ok' && prev.raw != null) && JSON.stringify(prev.raw) === JSON.stringify(raw);
   const next = { loadState: 'ok', data: same ? prev.data : shape(raw), raw };
-  if (old || (prev && prev.checked)) next.checked = true;
-  if ((old && compared(prev.raw) !== compared(raw)) || (prev && prev.changed)) next.changed = true;
+  if (prev && prev.seen != null) {
+    Object.assign(next, { seen: prev.seen, since: prev.since, checked: true });
+    if (compared(raw) !== prev.seen) next.changed = true;
+  }
   return next;
 }
 
 /** The server could not be asked: what is on show stays, with its date and the reason. Refused or gone: it goes. */
 export function showFailed(prev, state, now = Date.now()) {
   if ((state === 'offline' || state === 'failed') && prev && prev.loadState === 'ok' && prev.raw != null) {
-    return { ...prev, asOf: prev.asOf || now, checkFailed: state };
+    return { ...prev, again: false, asOf: prev.asOf || now, checkFailed: state };
   }
   return { loadState: state, data: null };
 }
@@ -125,8 +153,12 @@ export function freshLine(parts, when) {
     }
     return { kind: 'checking', text: `This is what you saw ${since}. Checking for changes...` };
   }
-  const changed = parts.filter(([, p]) => p && p.changed).map(([name]) => name);
-  if (changed.length) return { kind: 'changed', text: `Changed since your last visit: ${changed.join(', ')}.` };
+  if (parts.some(([, p]) => p && p.again)) return { kind: 'checking', text: 'Checking for changes...' };
+  const changed = (since) => parts.filter(([, p]) => p && p.changed && p.since === since).map(([name]) => name).join(', ');
+  const [visit, now] = [changed('visit'), changed('now')];
+  if (visit || now) {
+    return { kind: 'changed', text: [visit && `Changed since your last visit: ${visit}.`, now && `Updated: ${now}.`].filter(Boolean).join(' ') };
+  }
   if (parts.some(([, p]) => p && p.checked)) return { kind: 'same', text: 'Checked just now. Nothing has changed.' };
   return null;
 }

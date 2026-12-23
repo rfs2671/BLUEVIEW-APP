@@ -21,8 +21,11 @@ const section = async (title, fn) => {
 const tick = async (n = 12) => { for (let i = 0; i < n; i += 1) await new Promise((r) => setImmediate(r)); };
 const deferred = () => { let go; let no; const p = new Promise((a, b) => { go = a; no = b; }); return { p, go, no }; };
 
-function disk({ full = false } = {}) {
+// A session's token, for the person whose id it holds. The device starts with u1 signed in.
+const tokenOf = (sub) => ['h', Buffer.from(JSON.stringify({ sub })).toString('base64url'), 's'].join('.');
+function disk({ full = false, who = 'u1' } = {}) {
   const m = new Map();
+  if (who) m.set('blueview_token', tokenOf(who));
   return { m, getItem: async (k) => (m.has(k) ? m.get(k) : null), removeItem: async (k) => { m.delete(k); }, getAllKeys: async () => [...m.keys()],
     setItem: async (k, v) => { if (full && k.startsWith('bv_last:')) throw new Error('QuotaExceededError'); m.set(k, v); } };
 }
@@ -46,10 +49,18 @@ const when = () => 'on Dec 18';
     ok([...d.m.keys()].filter((k) => k.startsWith('bv_last:')).length === L.MAX_KEPT, 'only the newest few are kept');
     d.m.set('bv_drafts', 'unsent');
     await L.wipeLast();
-    ok([...d.m.keys()].join() === 'bv_drafts', 'signing out deletes all of them and nothing else');
+    ok([...d.m.keys()].join() === 'blueview_token,bv_drafts', 'signing out deletes all of them and nothing else');
     const f = disk({ full: true }); f.m.set('bv_last:u1:p0:clash', '{}'); f.m.set('bv_drafts', 'unsent');
     await lastWith(f).keepLast('bv_last:u1:p1:clash', { a: 1 });
-    ok([...f.m.keys()].join() === 'bv_drafts', 'no room left: the kept answers go, unsent work stays');
+    ok([...f.m.keys()].join() === 'blueview_token,bv_drafts', 'no room left: the kept answers go, unsent work stays');
+    const gone = disk({ who: null }); const other = disk({ who: 'u2' });
+    await lastWith(gone).keepLast('bv_last:u1:p1:clash', { a: 1 }); await lastWith(other).keepLast('bv_last:u1:p1:clash', { a: 1 });
+    ok(![...gone.m.keys(), ...other.m.keys()].some((k) => k.startsWith('bv_last')), 'an answer that comes after the person signed out is not kept, whoever is signed in by then');
+    const big = disk(); const B = lastWith(big);
+    for (let i = 0; i < 12; i += 1) await B.keepLast(B.lastKey('u1', `p${i}`, 'clash'), 'x'.repeat(300 * 1024));
+    const held = [...big.m].filter(([k]) => k.startsWith('bv_last')).reduce((s, [k, v]) => s + k.length + v.length, 0);
+    ok(held <= 1.6 * 1024 * 1024 && await B.readLast(B.lastKey('u1', 'p11', 'clash')) && !(await B.readLast(B.lastKey('u1', 'p0', 'clash'))),
+      `all of them together stay small, the oldest go first (${Math.round(held / 1024)} KB of about 5000)`);
     const api = code('src/utils/api.js');
     const body = (name) => { const i = api.indexOf(`export const ${name} = async () => {`); return api.slice(i, api.indexOf('\n};', i)); };
     ok(/wipeLast\(\)/.test(body('clearAuth')) && /wipeLast\(\)/.test(body('expireSession')), 'both ways of signing out do it');
@@ -69,6 +80,19 @@ const when = () => 'on Dec 18';
     ok(same.data === old.data && !same.changed && L.freshLine([['x', same]], when).kind === 'same', 'the same answer draws nothing again and is said to be checked');
     ok(!L.showFresh(old, { n: 40, computed_at: 'later' }, shape).changed, 'the time an answer was put together is not a change in it');
     ok(L.showFresh(changed, { n: 41, computed_at: 'b' }, shape).changed === true, 'a later look does not take the word "changed" away');
+    const later = L.showFresh(same, { n: 3, computed_at: 'c' }, shape);
+    ok(L.freshLine([['Problems to check', later]], when).text === 'Changed since your last visit: Problems to check.', 'the drawings were read again and the answer is another one: named, never "nothing has changed"');
+    ok(L.freshLine([['x', L.showFresh(later, { n: 40, computed_at: 'd' }, shape)]], when).kind === 'same', 'back to what it was: no change to name');
+    const now = L.showFresh(start, { n: 11 }, shape);
+    const again = L.showAgain(now);
+    ok(again.data === now.data && L.freshLine([['Quantities', again]], when).text === 'Checking for changes...', 'asked again while the page is open: it says so, and what is on show stays');
+    ok(L.freshLine([['Quantities', L.showFresh(again, { n: 12 }, shape)]], when).text === 'Updated: Quantities.', 'and the new answer is named');
+    ok(L.freshLine([['Quantities', L.showFresh(again, { n: 11 }, shape)]], when).kind === 'same', 'or said to be the same');
+    ok(L.freshLine([['Quantities', L.showFresh(L.showAgain(changed), { n: 41 }, shape)]], when).text === 'Changed since your last visit: Quantities.', 'a change since the last visit is not forgotten by asking again');
+    ok(L.freshLine([['Quantities', L.showFresh(again, { n: 12 }, shape)], ['3D building', changed]], when).text === 'Changed since your last visit: 3D building. Updated: Quantities.', 'both, each in its own words');
+    const lost = L.freshLine([['Quantities', L.showFailed(again, 'failed', 9)]], when);
+    ok(lost.kind === 'unchecked' && /could not check/.test(lost.text), 'asked again and no answer: said');
+    ok(L.showAgain(start) === start && L.showAgain(old) === old, 'nothing on show, or already being checked: nothing to mark');
     ok(L.showLast(changed, { data: { n: 1 }, at: 1 }, shape) === changed, 'an old answer never lands on top of a new one');
     ok(L.freshLine([['x', L.showFresh(start, { n: 1 }, shape)]], when) === null, 'a first visit says nothing about last time');
     const off = L.showFailed(old, 'offline');
@@ -78,8 +102,12 @@ const when = () => 'on Dec 18';
     ok(L.showFailed(start, 'failed').loadState === 'failed', 'nothing kept: a failure is a failure, as before');
     const scr = code('app/projects/[id]/plan-tools.jsx');
     ok(/ok: readingAtRest/.test(scr) && /!r\.running && !r\.failedLast/.test(scr), 'a reading in progress is never shown again on another day');
+    ok(/setTimeout\(\(\) => setGone\(true\), SAME_MS\)/.test(scr) && /quiet=\{running\}/.test(scr), '"Nothing has changed" goes away after a moment, and at once while the drawings are being read');
+    ok(/useFocusEffect\(/.test(scr) && /answersSent\(\)/.test(scr) && /reloadSummary\(\{ after \}\)/.test(scr) && /<PlanQuestionsBanner[^>]*again=\{asksAgain\}/.test(scr), 'back from the questions: the quantities and the questions box are asked for again');
+    ok(/\['Drawings read', running \? null : readingPart\]/.test(scr), 'a reading that is still going on is not named as a change');
     ok(/hero\.again && !readingPart\.asOf/.test(scr), '"Read again" waits for today\'s answer');
     ok(/state === 'forbidden' \|\| state === 'unavailable'\) dropLast\(key\)/.test(scr), 'a refusal deletes what was kept');
+    ok(/'forbidden', 'unavailable'\]\.includes\(classifyFailure\(e\)\.state\)\) dropLast\(key\)/.test(code('src/components/PlanQuestionsBanner.jsx')), 'and the questions box with it');
   });
 
   await section('the app opens on the stored account', async () => {
@@ -103,7 +131,7 @@ const when = () => 'on Dec 18';
     const auth = code('src/context/AuthContext.js');
     ok(/useState\(accountAtStart\)/.test(auth) && /isTokenExpired\(token\) \|\| isSiteDeviceToken\(token\)\) return null/.test(auth), 'the account too, never on a run-out token or a gate tablet');
     ok(/setTimeout\(\(\) => \{ stop = setupAdminPlanPrefetch/.test(code('app/_layout.jsx')), 'saving plans for offline waits until the app has opened');
-    ok(/if \(bannerWords\(d\)\) keepLast\(key/.test(code('src/components/PlanQuestionsBanner.jsx')), 'the questions box stands in its place from the start, and goes when there is nothing to ask');
+    ok(/if \(now\) keepLast\(key, now\); else dropLast\(key\)/.test(code('src/components/PlanQuestionsBanner.jsx')), 'the questions box stands in its place from the start, and goes when there is nothing to ask');
   });
 
   await section('no screen sends a signed-in person away before the router is up', async () => {
@@ -120,34 +148,77 @@ const when = () => 'on Dec 18';
   });
 
   await section('the questions are fetched ahead', async () => {
-    const calls = [];
-    const wait = { spot: deferred(), deck: deferred(), walls: deferred() };
+    const calls = []; let wait;
+    const ask = (name) => () => { calls.push(name); return wait[name].p; };
     const planToolsAPI = {
-      spotQuestions: () => { calls.push('spot'); return wait.spot.p; },
-      deckQuestions: () => { calls.push('deck'); return wait.deck.p; },
-      wallQuestions: () => { calls.push('walls'); return wait.walls.p; },
+      spotQuestions: ask('spot'), deckQuestions: ask('deck'), wallQuestions: ask('walls'),
       spotCrop: async (_p, g, s) => { calls.push(`picture ${g}/${s}`); return { image: 'x' }; },
-      deckCrop: async () => ({}), wallCrop: async () => ({}),
+      deckCrop: async (_p, id, part, n, k) => { calls.push(`slab picture ${id} ${part} ${n} ${k}`); return {}; },
+      wallCrop: async () => ({}),
     };
-    const A = loadEsm('src/utils/questionsAhead.js', { stubs: { './api': { planToolsAPI } } });
+    // a new visit, with nothing answered yet by the server
+    const open = () => {
+      calls.length = 0; wait = { spot: deferred(), deck: deferred(), walls: deferred() };
+      return loadEsm('src/utils/questionsAhead.js', { stubs: { './api': { planToolsAPI } } });
+    };
+    const refused = (status) => Object.assign(new Error(`HTTP ${status}`), { response: { status } });
+    const tags = { state: 'ready', questions: [{ group_id: 'g', spot_id: 'a', answer: 'yes' }, { group_id: 'g', spot_id: 'b', answer: null }] };
+    const slab = { kind: 'deck_height', id: 'd1', group_id: 'deck', spot_id: 'd1', evidence: 'e1', answer: null, pictures: [{ part: 'note', n: 2, k: 1, sheet: 'S-1' }] };
+
+    let A = open();
     A.spotAhead('u1', 'p1'); A.spotAhead('u1', 'p1');
     ok(calls.join() === 'spot', 'asked for once, however many parts of the screen want it');
+    A.boxAhead('u1', 'p1');
+    ok(calls.join() === 'spot,deck', 'the box on Takeoff & Model needs the slab questions too');
     const { all } = A.listsAhead('u1', 'p1');
     ok(calls.join() === 'spot,deck,walls', 'the three lists are asked for together, before the first has answered');
     A.openAhead('u1', 'p1');
-    wait.spot.go({ state: 'ready', questions: [{ group_id: 'g', spot_id: 'a', answer: 'yes' }, { group_id: 'g', spot_id: 'b', answer: null }] });
-    wait.deck.no(new Error('down')); wait.walls.go(null);
-    ok((await all).questions.length === 2, 'a list that fails is left out, the others open');
+    wait.spot.go(tags);
     await tick();
-    ok(calls.includes('picture g/b') && !!A.pictureAhead('u1', 'p1', 'g/b/'), 'the picture of the first OPEN question is already there');
-    ok(!A.pictureAhead('u2', 'p1', 'g/b/') && !A.pictureAhead('u1', 'p2', 'g/b/'), 'for this person and this job only');
-    A.forgetAhead(); A.spotAhead('u1', 'p1');
+    ok(calls.includes('picture g/b') && !!A.pictureAhead('u1', 'p1', 'g/b//'), 'the picture of the first OPEN question is there before the slower lists are');
+    ok(!A.pictureAhead('u2', 'p1', 'g/b//') && !A.pictureAhead('u1', 'p2', 'g/b//'), 'for this person and this job only');
+    wait.deck.go({ questions: [slab] }); wait.walls.go(null);
+    ok((await all).questions.length === 3, 'then the whole list');
+
+    A = open();
+    A.openAhead('u1', 'p1');
+    wait.spot.go({ state: 'done', questions: [] }); wait.deck.go({ questions: [slab] }); wait.walls.go(null);
+    await tick();
+    ok(calls.includes('slab picture d1 note 2 1') && !calls.some((c) => / wall /.test(c)), 'a slab question\'s picture is its own slab note, never the wall drawing');
+    ok(!!A.pictureAhead('u1', 'p1', A.pictureKey(slab)) && !A.pictureAhead('u1', 'p1', A.pictureKey({ ...slab, evidence: 'e2' })), 'and it is not used once the slab notes are other ones');
+    ok(await A.askPicture('p1', { ...slab, pictures: [] }).then(() => false, () => true), 'no slab note to show: no picture, not another one');
+
+    for (const [say, e, what] of [['the drawings could not be read', refused(503), 'fails'], ['no answer at all', new Error('Network Error'), 'fails'], ['refused for another reason', refused(404), 'opens']]) {
+      A = open();
+      const lists = A.listsAhead('u1', 'p1').all;
+      wait.spot.go(tags); wait.walls.go(null); wait.deck.no(e);
+      const got = await lists.then((d) => d.questions.length, () => 'fails');
+      ok(what === 'fails' ? got === 'fails' : got === 2, `the slab list, ${say}: ${what === 'fails' ? 'try again, never a partial list' : 'the others open'}`);
+      await tick();
+      A.listsAhead('u1', 'p1');
+      ok(calls.filter((c) => c === 'deck').length === 2, 'and the next opening asks for it again');
+    }
+
+    A = open(); A.spotAhead('u1', 'p1');
+    ok(A.answersSent() === 0 && !A.answersWaiting() && await A.answersIn() === true, 'nothing answered yet');
+    const one = deferred();
+    A.sendAnswer(() => one.p).catch(() => {});
+    A.spotAhead('u1', 'p1');
     ok(calls.filter((c) => c === 'spot').length === 2, 'after an answer the server is asked again');
+    ok(A.answersSent() === 1 && A.answersWaiting(), 'an answer on its way is known to the page before this one');
+    one.no(new Error('down'));
+    ok(await A.answersIn() === false && !A.answersWaiting(), 'and so is that it was not saved');
+    A.spotAhead('u1', 'p1');
+    ok(calls.filter((c) => c === 'spot').length === 3, 'a list asked for while it was on its way is not trusted afterwards');
+
     const scr = code('app/projects/[id]/plan-questions.jsx');
     ok(/listsAhead\(who, projectId\)/.test(scr) && !/await planToolsAPI\.(deck|wall)Questions/.test(scr), 'the questions screen uses them; no list waits for another');
-    ok(/sending\.current = sending\.current\.then/.test(scr) && /answer: before/.test(scr), 'an answer moves on at once, is sent behind, and comes back if it was not saved');
+    ok(!/await planToolsAPI\.(spot|wall|deck)Answer/.test(scr) && (scr.match(/sendAnswer\(\(\) => /g) || []).length >= 4, 'every answer goes through sendAnswer');
+    ok(/if \(onItsWay\.current\) \{/.test(scr) && /answer: before/.test(scr), 'a tap moves on at once; the next one waits until it is saved, so one answer at most can be lost; it comes back if it was not saved');
+    ok(/Saving your answer\.\.\./.test(scr) && /addEventListener\('beforeunload'/.test(scr), 'an answer still on its way is said, and closing the page then asks first');
     ok(/if \(!q \|\| saving \|\| checking\) return/.test(scr) && /const unseen = checking \|\|/.test(scr), 'a question from the last visit, or one whose picture is not up, cannot be answered');
     ok(/DOUBLE_TAP_MS\) return/.test(scr), 'a double tap is one answer');
+    ok(/if \(see !== 'floors'|see !== 'floors' && early/.test(scr) && /setFailSaid/.test(scr), 'the finished floors and the server\'s own reason still open as they did');
   });
 
   await section('requests that do not need each other do not wait for each other', async () => {
