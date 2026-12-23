@@ -896,6 +896,8 @@ QUARTER = (55.0, 115.0)
 OPEN_LESS = (28.0, 200.0)
 #: the longest piece an arc is drawn in (inches), and the widest gap between two dashes of it
 PIECE_IN, DASH_IN = 15.0, 6.5
+#: this much of a broken arc is ink, and this many gaps make a line of dashes and dots
+INK_SHARE, MANY_GAPS = 0.35, 8
 _NO_SWING_LAYER = re.compile(r"(?i)IDEN|TAG|TEXT|DEMO|DIM|HATCH|SCHED|NOTE|PLUMB|FIXT|SANIT|FURN|EQPM|EQUIP|APPL|TITLE")
 #: the lines of a stair's treads: this far apart (inches)
 TREAD_IN = (8.0, 14.5)
@@ -932,6 +934,23 @@ def _circle(pts: Sequence[Point]) -> Optional[Tuple[float, float, float, float]]
     return cx + mx, cy + my, r, max(abs(math.hypot(a - cx, b - cy) - r) for a, b in zip(u, v))
 
 
+def _turned(c: Point, p: Point, by: float) -> Point:
+    """`p` turned about `c` by `by` radians."""
+    x, y = p[0] - c[0], p[1] - c[1]
+    return (c[0] + x * math.cos(by) - y * math.sin(by), c[1] + x * math.sin(by) + y * math.cos(by))
+
+
+def _is_dashed_line(gaps: Sequence[float], sweep: float, ink: float) -> bool:
+    """The gaps in an arc are those of a dashed line: enough of it is ink, and the gaps are alike, or it is a whole
+    door's swing in many dashes and dots. The chips a concrete wall is filled with also lie on circles by chance."""
+    gaps = sorted(gaps)
+    if not gaps:
+        return True
+    usual = gaps[len(gaps) // 2] if len(gaps) % 2 else sum(gaps[len(gaps) // 2 - 1:len(gaps) // 2 + 1]) / 2
+    alike = sum(abs(g - usual) <= 0.15 * usual for g in gaps)
+    return ink >= INK_SHARE and (3 * alike >= 2 * len(gaps) or sweep >= 75.0 and len(gaps) >= MANY_GAPS)
+
+
 def swings(page, ppi: float) -> List[Dict[str, Any]]:
     """Every door swing drawn on the page, on any layer, solid or dashed, in curves or in short lines: [{"hinge",
     "r", "ends" (the two ends of the arc), "sweep" (degrees), "leaf" (the end a line from the hinge runs to, or None),
@@ -941,6 +960,7 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
     from lib.plan_openings import is_removal_layer
     lo, hi = SWING_IN[0] * ppi, SWING_IN[1] * ppi
     longest, dash = PIECE_IN * ppi, DASH_IN * ppi
+    door_on = set(door_layers(page))
     pieces: List[Tuple[Point, Point, float, float, str]] = []           # ends, direction (degrees), length, layer
     leaf_lines: Dict[Tuple[int, int], List[Tuple[Point, Point]]] = defaultdict(list)
     curves: List[Tuple[Point, Point, Point, str]] = []                  # end, end, middle, layer
@@ -968,10 +988,15 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
                         leaf_lines[(int(e[0] // 8), int(e[1] // 8))].append((e, f))
     # by place and by the way the piece runs on from that end, 24 degrees to a slot
     grid: Dict[Tuple[int, int, int], List[Tuple[int, int, float, float]]] = defaultdict(list)
+    fine_grid: Dict[Tuple[int, int, int], List[Tuple[int, int, float, float]]] = defaultdict(list)
+    wide_grid: Dict[Tuple[int, int, int], List[Tuple[int, int, float, float]]] = defaultdict(list)
     for k, pc in enumerate(pieces):
         for e in (0, 1):
             on = (pc[2] + (180.0 if e else 0.0)) % 360.0
-            grid[(int(pc[e][0] // 4), int(pc[e][1] // 4), int(on // 24))].append((k, e, pc[e][0], pc[e][1]))
+            end = (k, e, pc[e][0], pc[e][1])
+            grid[(int(pc[e][0] // 4), int(pc[e][1] // 4), int(on // 24))].append(end)
+            fine_grid[(int(pc[e][0]), int(pc[e][1]), int(on // 24))].append(end)
+            wide_grid[(int(pc[e][0] // dash), int(pc[e][1] // dash), int(on // 24))].append(end)
     used = bytearray(len(pieces))
 
     def lines_at(c: Point, tol: float):
@@ -998,33 +1023,40 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
         """The line is a leaf and not a stair's tread: no line as long runs beside it a tread away."""
         return not beside(e, f, (TREAD_IN[0] * ppi, TREAD_IN[1] * ppi))
 
-    def onward(at: Point, way: float, turned: float, skip: set) -> Optional[Tuple[int, int, float]]:
-        """The piece an arc runs on in, from `at` going `way` degrees: (piece, its near end, the turn)."""
-        best = None
+    after: Dict[Tuple[int, int, bool], List[Tuple[float, int, int, float]]] = {}
+
+    def follows(k0: int, e0: int, touching: bool) -> List[Tuple[float, int, int, float]]:
+        """The pieces that may carry an arc on past the end `e0` of piece `k0`, nearest first: those that touch it, or
+        those a dash's gap away. [(cost, piece, its near end, the turn)]"""
+        x, y = pieces[k0][e0]
+        way = pieces[k0][2] + (0.0 if e0 else 180.0)
         ux, uy = math.cos(math.radians(way)), math.sin(math.radians(way))
-        low, high = (0.0 if turned > 0 else -32.0), (0.0 if turned < 0 else 32.0)
-        slots = {int(((way + low + (high - low) * n / 3) % 360.0) // 24) for n in range(4)}
-        x, y = at
-        for reach in (1.0, dash):
-            near = reach * reach
-            for i in range(int((x - reach) // 4), int((x + reach) // 4) + 1):
-                for j in range(int((y - reach) // 4), int((y + reach) // 4) + 1):
-                    for slot in slots:
-                        for k, e, px, py in grid.get((i, j, slot), ()):
-                            gap = (px - x) * (px - x) + (py - y) * (py - y)
-                            if gap > near or used[k] or k in skip:
-                                continue
-                            gap = math.sqrt(gap)
-                            turn = (pieces[k][2] + (180.0 if e else 0.0) - way + 180.0) % 360.0 - 180.0
-                            if not 0.4 <= abs(turn) <= 32.0 or turned and turn * turned < 0:
-                                continue
-                            if gap > 1.0 and (px - x) * ux + (py - y) * uy < 0.9 * gap:
-                                continue
-                            cost = gap + 0.05 * abs(turn)
-                            if best is None or cost < best[0]:
-                                best = (cost, k, e, turn)
-            if best:
-                return best[1], best[2], best[3]
+        slots = {int(((way + a) % 360.0) // 24) for a in (-32.0, -12.0, 12.0, 32.0)}
+        reach, ends_at, cell = (1.0, fine_grid, 1.0) if touching else (dash, wide_grid, dash)
+        near, got = reach * reach, []
+        for i in range(int((x - reach) // cell), int((x + reach) // cell) + 1):
+            for j in range(int((y - reach) // cell), int((y + reach) // cell) + 1):
+                for slot in slots:
+                    for k, e, px, py in ends_at.get((i, j, slot), ()):
+                        dx, dy = px - x, py - y
+                        gap = dx * dx + dy * dy
+                        if gap > near or k == k0 or gap > 1.0 and dx * ux + dy * uy <= 0.0:
+                            continue
+                        gap = math.sqrt(gap)
+                        turn = (pieces[k][2] + (180.0 if e else 0.0) - way + 180.0) % 360.0 - 180.0
+                        if 0.4 <= abs(turn) <= 32.0 and (gap <= 1.0 or dx * ux + dy * uy >= 0.9 * gap):
+                            got.append((gap + 0.05 * abs(turn), k, e, turn))
+        return sorted(got)
+
+    def onward(k0: int, e0: int, turned: float, skip: set) -> Optional[Tuple[int, int, float]]:
+        """The piece an arc runs on in past the end `e0` of piece `k0`: (piece, its near end, the turn)."""
+        for touching in (True, False):
+            got = after.get((k0, e0, touching))
+            if got is None:
+                got = after[(k0, e0, touching)] = follows(k0, e0, touching)
+            for _cost, k, e, turn in got:
+                if not used[k] and k not in skip and turned * turn >= 0:
+                    return k, e, turn
         return None
 
     def dashed(c: Point, end: Point) -> bool:
@@ -1059,10 +1091,7 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
         for forward in (True, False):
             while len(chain) < 200 and abs(total) < 380:
                 k, e = chain[-1] if forward else chain[0]
-                at = pieces[k][1 - e] if forward else pieces[k][e]
-                way = pieces[k][2] + (180.0 if e else 0.0) + (0.0 if forward else 180.0)
-                sign = turned if forward else -turned
-                got = onward(at, way, sign, skip)
+                got = onward(k, 1 - e if forward else e, turned if forward else -turned, skip)
                 if got is None:
                     break
                 k2, e2, turn = got
@@ -1080,11 +1109,15 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
         if fit is None or not lo <= fit[2] <= hi or fit[3] > max(0.8, 0.02 * fit[2]):
             continue
         cx, cy, r, _off = fit
-        for k in skip:
-            used[k] = 1
         turn = 0.0
         for p, q in zip(pts, pts[1:]):
             turn += (math.degrees(math.atan2(q[1] - cy, q[0] - cx) - math.atan2(p[1] - cy, p[0] - cx)) + 180) % 360 - 180
+        ink = sum(pieces[k][3] for k in skip) / max(r * math.radians(abs(turn)), 1e-6)
+        gaps = [g for p, q in zip(pts[1::2], pts[2::2]) if (g := math.dist(p, q)) > 1.0]
+        if not _is_dashed_line(gaps, abs(turn), ink):
+            continue
+        for k in skip:
+            used[k] = 1
         ends, c = (pts[0], pts[-1]), (cx, cy)
         drawn_to = None
         near = 4.0 if QUARTER[0] + 20 <= abs(turn) <= QUARTER[1] else 2.0    # a basin's edge comes close to its arc
@@ -1094,9 +1127,14 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
                         and is_leaf(e, f):
                     drawn_to = (math.dist(f, end), end)
         if drawn_to is None and QUARTER[0] + 20 <= abs(turn) <= QUARTER[1]:
-            drawn_to = next(((0.0, end) for end in ends if dashed(c, end)), None)
+            # a dashed swing may stop one gap short of its leaf
+            short = math.copysign(max(gaps, default=0.0) / r, turn)
+            drawn_to = next(((0.0, end) for end, on in ((ends[0], -short), (ends[1], short))
+                             if dashed(c, end) or on and dashed(c, _turned(c, end, on))), None)
         if not (QUARTER[0] <= abs(turn) <= QUARTER[1] or drawn_to and OPEN_LESS[0] <= abs(turn) <= OPEN_LESS[1]):
             continue
+        if ink < 0.9 and len(gaps) < MANY_GAPS and not drawn_to and pieces[k0][4] not in door_on:
+            continue                                        # a few pieces with gaps between them and no leaf
         out.append({"hinge": c, "r": r, "ends": ends, "sweep": abs(turn), "leaf": drawn_to[1] if drawn_to else None,
                     "layer": pieces[k0][4], "pts": pts})
     for p, q, mid, layer in curves:
@@ -1106,12 +1144,13 @@ def swings(page, ppi: float) -> List[Dict[str, Any]]:
                 # the curve bows away from the hinge, and both its ends are a leaf's length from it
                 if not lo <= r <= hi or abs(math.dist(h, shut) - r) > 0.08 * r or math.dist(h, mid) < 0.9 * r:
                     continue
-                turn = abs((math.degrees(math.atan2(shut[1] - h[1], shut[0] - h[0]) - math.atan2(f[1] - h[1], f[0] - h[0]))
-                            + 180) % 360 - 180)
+                a, b = math.atan2(shut[1] - h[1], shut[0] - h[0]), math.atan2(f[1] - h[1], f[0] - h[0])
+                turn = abs((math.degrees(a - b) + 180) % 360 - 180)
                 if not OPEN_LESS[0] <= turn <= OPEN_LESS[1] or not beside(f, h, (0.5 * ppi, 3.2 * ppi)) \
                         or not is_leaf(f, h) or any(math.dist(o["hinge"], h) <= 6 * ppi for o in out):
                     continue
-                out.append({"hinge": h, "r": r, "ends": (tip, shut), "sweep": turn, "leaf": tip, "layer": layer, "pts": [p, mid, q]})
+                out.append({"hinge": h, "r": r, "ends": (tip, shut), "sweep": turn, "leaf": tip, "layer": layer,
+                            "pts": [p, mid, q]})
     return out
 
 

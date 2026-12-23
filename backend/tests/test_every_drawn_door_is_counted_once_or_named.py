@@ -213,6 +213,57 @@ def test_two_swings_that_meet_are_no_third_door(tmp_path):
     assert len(dl.unread_doors(page, [], PPI)) == 1         # with no door read there, the same arc is one
 
 
+def _chords(s, r, a, b, step=5.0):
+    """An arc in the short lines a CAD print makes of it, on the other layer."""
+    n = max(math.ceil((b - a) / step), 1)
+    s.poly([(r * math.cos(math.radians(a + (b - a) * k / n)), r * math.sin(math.radians(a + (b - a) * k / n)))
+            for k in range(n + 1)], "other", closed=False)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_gate_whose_swing_is_dashes_and_dots_is_named(mode, tmp_path):
+    s = Sheet(mode)
+    s.layers["other"] = s.doc.add_ocg("SITE") if mode else 0
+    s.cell(500, 500)
+    s.walls(36)
+    s.leaf((0, 0), 90, 36, layer="other")
+    for a in range(0, 90, 10):                              # one long dash and two dots, unlike gaps between them
+        for at, long in ((0, 3.0), (5, 0.8), (7.2, 0.8)):
+            _chords(s, 36, a + at, a + at + long)
+    n = _others(s)
+    got = _read(s, tmp_path)
+    assert (got.confirmed, got.named) == (n, 1), (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("runs", [[(0, 25), (34, 36), (44, 46), (53, 55), (63, 65)],         # one long, then specks
+                                  [(0, 3), (11, 13), (15, 18), (30, 32), (44, 47), (52, 54), (69, 72)]])
+def test_the_chips_a_concrete_wall_is_filled_with_are_no_swing(mode, runs, tmp_path):
+    s = Sheet(mode)
+    s.layers["other"] = s.doc.add_ocg("CONC") if mode else 0
+    s.cell(500, 500)
+    s.wall(-30, 0)
+    s.wall(24, 54)
+    for a, b in runs:
+        _chords(s, 24, a, b)
+    n = _others(s)
+    got = _read(s, tmp_path)
+    assert (got.confirmed, got.named) == (n, 0), (got.order, got.left)
+
+
+def test_a_mark_across_a_wall_line_from_its_door_does_not_say_no_door_is_drawn():
+    from lib import plan_plan_tags as ppt
+    from lib.plan_takeoff_plain import short_reason
+    tags = [{"text": "D1", "x": 10.0, "y": 10.0, "behind_wall": True}, {"text": "D1", "x": 90.0, "y": 10.0}]
+    here, across = ppt.tags_with_no_door(tags)
+    assert "no door is drawn at this mark" in here["detail"]
+    assert "no door is drawn" not in across["detail"] and "across a wall line" in across["detail"]
+    unsure = ppt.tags_with_no_door(tags[1:], sure=False)[0]     # the sheet's doors are not read
+    assert "no door could be read at this mark" in unsure["detail"]
+    for item in (here, across, unsure):                         # the page prints each of them whole
+        assert short_reason("Doors", item["detail"]) == item["detail"]
+
+
 def _no_door(s, kind):
     """Arcs of a door's radius that are no door."""
     if kind == "basin":                                     # a bowl against a wall, its rim a third of a circle

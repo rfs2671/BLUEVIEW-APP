@@ -331,14 +331,21 @@ def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def _no_door_words(text: str, n: int, by_width: bool) -> str:
-    """What the line says of a tag no drawn door is in reach of. A MARK on a sheet that also tags doors by width may be
+def _no_door_words(text: str, n: int, by_width: bool, across: bool = False, sure: bool = True) -> str:
+    """What the line says of a tag no drawn door is in reach of, or (`across`) of a mark whose nearest door stands on
+    the other side of a line drawn like a wall. Where the sheet's doors are not read (not `sure`) it never says that
+    none is drawn. A MARK on a sheet that also tags doors by width may be
     one of those doors, counted a second time: the line says so, and a mark with no width tags says where to look."""
     one = n == 1
     if width_of(text) is not None:
         return (f"{text} ({n}): no door is drawn at {'this width' if one else 'these widths'}, so "
                 f"{'it is' if one else 'they are'} not in the count. Check the plan there.")
     head = f"{text} ({n}): no door is drawn at {'this mark' if one else 'these marks'}. "
+    if not sure:
+        head = f"{text} ({n}): no door could be read at {'this mark' if one else 'these marks'}. "
+    if across:
+        head = (f"{text} ({n}): the {'door' if one else 'doors'} drawn at {'this mark' if one else 'these marks'} "
+                f"could not be told: the nearest one is across a wall line. ")
     if not by_width:
         return head + f"Check the plan at the {'mark' if one else 'marks'}."
     return head + ("It may be one of the doors counted by its width." if one
@@ -352,12 +359,15 @@ def _by_text(tags: Sequence[Dict[str, Any]]) -> List[Tuple[str, List[Dict[str, A
     return sorted(by.items())
 
 
-def tags_with_no_door(missed: Sequence[Dict[str, Any]], by_width: bool = False) -> List[Dict[str, Any]]:
-    """The door tags no drawn opening is in reach of. `by_width`: the sheet also counts doors by width tags."""
+def tags_with_no_door(missed: Sequence[Dict[str, Any]], by_width: bool = False, sure: bool = True
+                      ) -> List[Dict[str, Any]]:
+    """The door tags no drawn opening is in reach of. `by_width`: the sheet also counts doors by width tags. `sure`:
+    what is drawn as a door on the sheet is read."""
     return [{"subject": text, "class": "tag_no_door", "kind_of": "door", "count": len(ts), "counted": False,
              "mark": None, "places": [[round(t["x"], 1), round(t["y"], 1)] for t in ts],
-             "detail": _no_door_words(text, len(ts), by_width)}
-            for text, ts in _by_text(missed)]
+             "detail": _no_door_words(text, len(ts), by_width, across, sure)}
+            for across in (False, True)
+            for text, ts in _by_text([t for t in missed if bool(t.get("behind_wall")) == across])]
 
 
 def tags_of_unread_doors(found: Sequence[Dict[str, Any]],
@@ -870,7 +880,9 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
     if found is not None:
         if not understood(found):           # the doors known by a swing alone are named on every sheet
             out += [it for it in untagged_items([o for o in unlisted if o.get("unread")])]
-        out += tags_with_no_door(missed, bool(widths)) + tags_of_unread_doors(found, records) + widths_that_differ(found)
+            if not widths:                  # no door there has a width for its tag: such a length is a dimension
+                missed = [t for t in missed if width_of(t["text"]) is None]
+        out += tags_with_no_door(missed, bool(widths), understood(found)) + tags_of_unread_doors(found, records) + widths_that_differ(found)
         out += _marked_widths(found, rows)
         out += _symbols_to_check(doors["hold"])
     return with_places(out, page)
