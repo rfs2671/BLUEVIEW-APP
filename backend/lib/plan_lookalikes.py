@@ -112,6 +112,34 @@ def _legend(page, words, x: float, y: float, listed) -> bool:
     return any(LEGEND_HEADING.match(str(w[0])) and 0 < y - w[4] <= 220 and w[1] - 60 <= x <= w[3] + 60 for w in words)
 
 
+def _without_leader(page, x: float, y: float) -> Optional[Dict[str, Any]]:
+    """the outline round (x, y) of a legend sample drawn with its leader: the strokes that end nowhere taken off"""
+    for d in page.drawings:
+        r = d.get("rect")
+        if not r or not (r[0] <= x <= r[2] and r[1] <= y <= r[3]) or max(r[2] - r[0], r[3] - r[1]) > 60:
+            continue
+        items = [it for it in d.get("items") or [] if it]
+        if any(it[0] != "l" for it in items):
+            continue
+        while True:
+            ends: Dict[Any, int] = {}
+            for it in items:
+                for p in it[1:3]:
+                    k = (round(p[0]), round(p[1]))
+                    ends[k] = ends.get(k, 0) + 1
+            kept = [it for it in items if all(ends[(round(p[0]), round(p[1]))] > 1 for p in it[1:3])]
+            if len(kept) == len(items):
+                break
+            items = kept
+        pts = [p for it in items for p in it[1:3]]
+        if len(items) >= 3:
+            o = op._outline_of(dict(d, items=items, rect=(min(p[0] for p in pts), min(p[1] for p in pts),
+                                                          max(p[0] for p in pts), max(p[1] for p in pts))))
+            if o:
+                return o
+    return None
+
+
 def legend_tags(page) -> List[Dict[str, Any]]:
     """[{"kind", "shape"}] of the page's tag legend: a sample mark inside its outline, then "<kind> TAG" on its line"""
     words = op._words_of(page)
@@ -125,15 +153,22 @@ def legend_tags(page) -> List[Dict[str, Any]]:
         kind, sample = str(row[-1][0]).upper().rstrip("S"), row[-2]
         if w[1] - row[-1][3] > op.LEGEND_GAP_PT or row[-1][1] - sample[3] > op.LEGEND_GAP_PT + 12.0:
             continue
-        o = op.outline_round(page, (sample[1] + sample[3]) / 2, (sample[2] + sample[4]) / 2, str(sample[0]))
+        cx, cy = (sample[1] + sample[3]) / 2, (sample[2] + sample[4]) / 2
+        o = op.outline_round(page, cx, cy, str(sample[0])) or _without_leader(page, cx, cy)
         if o:
             out.append({"kind": kind, "shape": o["shape"]})
     return out
 
 
+def _drawn_like(a, b) -> bool:
+    """the same outline at a legend's own size: a key is often drawn smaller or larger than the tags on the plan"""
+    k = a["long"] / b["long"] if b.get("long") else 0.0
+    return 0.6 <= k <= 1.67 and op.same_shape(a, dict(b, long=b["long"] * k, short=b["short"] * k))
+
+
 def another_kind(o, tagged) -> Optional[str]:
     """the other kind of tag the set's legend draws in this outline's shape, or None (also when it draws doors or windows so)"""
-    kinds = {t["kind"] for t in tagged if o and op.same_shape(o["shape"], t["shape"])}
+    kinds = {t["kind"] for t in tagged if o and _drawn_like(o["shape"], t["shape"])}
     return sorted(kinds)[0] if kinds and not kinds & {"DOOR", "WINDOW"} else None
 
 

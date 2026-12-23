@@ -229,3 +229,19 @@ def test_a_shape_the_legend_names_as_another_tag_needs_no_question(kind, says, e
         assert "legend calls a wall tag" in here[0]["excused"] and not open_["A-100"]
     else:
         assert open_["A-100"] == {"D3"} or counted["A-100"]["D3"] == 5
+
+
+def test_a_legend_sample_drawn_smaller_with_a_leader_is_still_read():
+    from lib import plan_lookalikes as la
+    x, y, r = 100.0, 100.0, 7.5
+    pts = [(x, y - r), (x - r, y), (x, y + r), (x + r, y)]
+    lines = [(pts[0], pts[1]), (pts[1], pts[2]), (pts[2], pts[3]), (pts[3], pts[0]), (pts[3], (x + r + 7, y))]
+    sample = {"layer": "A-Text", "items": [("l", a, b) for a, b in lines], "rect": (x - r, y - r, x + r + 7, y + r), "colour": (0, 0, 0)}
+    words = [word("D3", x - 5, y - 4, x + 5, y + 4), word("WALL", x + 24, y - 2.5, x + 48, y + 2.5), word("TAG", x + 52, y - 2.5, x + 66, y + 2.5)]
+    (t,) = la.legend_tags(T.page(words, [sample]))
+    big = [(200.0, 186.0), (186.0, 200.0), (200.0, 214.0), (214.0, 200.0)]                # the plan's diamonds, a size up
+    plan = op._outline_of({"layer": "x", "items": [("l", big[i], big[(i + 1) % 4]) for i in range(4)], "rect": (186, 186, 214, 214)})
+    assert t["kind"] == "WALL" and la.another_kind(plan, [t]) is None            # twice the size is another thing
+    mid = [(200.0, 190.0), (190.0, 200.0), (200.0, 210.0), (210.0, 200.0)]
+    plan = op._outline_of({"layer": "x", "items": [("l", mid[i], mid[(i + 1) % 4]) for i in range(4)], "rect": (190, 190, 210, 210)})
+    assert la.another_kind(plan, [t]) == "WALL"
