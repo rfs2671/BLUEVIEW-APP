@@ -24,7 +24,7 @@ import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, allAnswered,
-  isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
+  isWallQuestion, wallSend, typeButtons, typeAnswerNote, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   isColumnQuestion, mergeColumns, COLUMN_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
@@ -314,7 +314,9 @@ export default function PlanQuestionsScreen() {
     setNoteFor('');
     try {
       const version = { rev: q.rev, evidence_hash: q.evidence_hash };
-      const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash, null, version)
+      const sent = isWallQuestion(q) ? wallSend(value) : null;
+      if (sent) value = sent.answer;
+      const res = sent ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash, null, version, sent.choice)
         : isColumnQuestion(q) ? await planToolsAPI.columnAnswer(projectId, q.id, value, q.geometry_hash, version)
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.evidence, q.floor_revs)
           : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
@@ -347,9 +349,15 @@ export default function PlanQuestionsScreen() {
       if (res && Number.isInteger(res.rev)) {
         next = next.map((x, i) => (i === index ? { ...x, rev: res.rev, evidence_hash: res.evidence_hash || x.evidence_hash } : x));
       }
+      if (q.choices) next = next.map((x, i) => (i === index ? { ...x, choice: sent.choice } : x));
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, floor_revs: (res && res.floor_revs) || x.floor_revs, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
       const to = nextToAnswer(next, index + 1);
       setSaved({ text: isDeckQuestion(q) ? 'Saved.' : `Saved: ${WORD[value] || ''}.`, n: Date.now() });
+      if (isWallQuestion(q) && value === 'no' && q.unit === 'wall_type') {
+        setData((d) => ({ ...d, questions: next }));        // "different types": nothing to tap on the picture
+        setIndex(to < 0 ? index : to);
+        return;
+      }
       if (isWallQuestion(q) && value === 'no') {
         // The No is saved. One optional follow-up before moving on: where is a wall missing?
         setData((d) => ({ ...d, questions: next }));
@@ -581,7 +589,7 @@ export default function PlanQuestionsScreen() {
   const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : 0.28), avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
-  const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}`
+  const answeredNote = q.answer && yesNo ? (wall ? `${q.choices ? typeAnswerNote(q) : WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}`
     : isColumnQuestion(q) ? `${COLUMN_ANSWER_NOTES[q.answer] || ''}${q.provenance ? ` (${q.provenance})` : ''}`
       : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
@@ -600,9 +608,15 @@ export default function PlanQuestionsScreen() {
 
   const answerRow = (
     <View style={styles.answers}>
+      {typeButtons(q).map((b) => (
+        <View key={b.value} style={styles.pairRow}>
+          <AnswerButton text={b.text} selected={b.selected} busy={saving && savingKey === b.value}
+                        disabled={saving} onPress={() => answer(b.value)} />
+        </View>
+      ))}
       <View style={styles.pairRow}>
-        <AnswerButton text={q.buttons.yes} minHeight={phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
-                      disabled={saving} onPress={() => answer('yes')} />
+        {q.choices ? null : <AnswerButton text={q.buttons.yes} minHeight={phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
+                      disabled={saving} onPress={() => answer('yes')} />}
         <AnswerButton text={q.buttons.no} minHeight={phone ? 84 : 76} selected={q.answer === 'no'} busy={saving && savingKey === 'no'}
                       disabled={saving} onPress={() => answer('no')} />
       </View>

@@ -159,7 +159,7 @@ class NoTag(unittest.TestCase):
         self.assertEqual((stored["choice"], len(stored["pieces"])), ("P2", 2))
         self.assertEqual(next(x for x in self.types(h) if x["thickness_in"] == 4)["answer"], "yes")
 
-    def test_a_re_read_that_adds_a_piece_asks_for_that_piece_only(self):
+    def test_reading_again_asks_only_for_the_added_piece(self):
         h = App(self.rows())
         q = next(x for x in self.types(h) if x["thickness_in"] == 4)
         self.assertEqual(self.pick(h, q, "yes", "P3").status_code, 200)
