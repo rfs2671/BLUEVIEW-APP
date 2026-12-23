@@ -88716,6 +88716,39 @@ def _lru_put(cache, key, value, cap):
         cache.popitem(last=False)
 
 
+#: said with a 503 when the drawings could not be read for the whole request: never a partial list in its place
+DECK_READ_FAILED = "The drawings could not be read just now. Try again in a few minutes."
+
+
+class DeckReadFailed(HTTPException):
+    """A read the wall-height questions are made from raised, timed out or came back short. Nothing is built, stored or
+    changed from it, and nothing that depends on it is kept in memory."""
+
+    def __init__(self):
+        super().__init__(status_code=503, detail=DECK_READ_FAILED)
+
+
+async def _deck_get(awaitable, what: str, pid: str):
+    try:
+        return await awaitable
+    except DeckReadFailed:
+        raise
+    except Exception as e:
+        logger.exception("deck height: %s read failed for %s", what, pid)
+        raise DeckReadFailed() from e
+
+
+async def _deck_records(flt: dict, cap: int, pid: str, what: str) -> list:
+    """The plan records of `flt`, at most cap + 1 of them. Counted first: a read that hands back fewer than there are is
+    a failed read, not a shorter drawing set."""
+    there = await _deck_get(db[PLAN_RECORDS].count_documents(flt), what, pid)
+    got = await _deck_get(db[PLAN_RECORDS].find(flt, {"_id": 0, "embedding": 0}).limit(cap + 1).to_list(cap + 1), what, pid)
+    if len(got) < min(there, cap + 1):
+        logger.warning("deck height: %s read for %s returned %d of %d records", what, pid, len(got), there)
+        raise DeckReadFailed()
+    return got
+
+
 async def _deck_fingerprint(pid: str) -> str:
     """A hash of the drawings the questions are read from (cheap reads): the project's plan_records (count + newest
     created_at: every writer deletes and inserts) and its pages (id, superseded_by, complete)."""
@@ -88733,14 +88766,21 @@ async def _deck_inputs(pid: str) -> dict:
     the stored answers (keyed by question id). The questions are built once per drawings fingerprint."""
     from lib import plan_deck_height as dh
     pid = str(pid)
-    fp = await _deck_fingerprint(pid)
+    fp = await _deck_get(_deck_fingerprint(pid), "fingerprint", pid)
     hit = _DECK_BUILT.get(pid)
     if hit and hit[0] == fp:
         built, types, facts = hit[1]
     else:
         built, types, facts = await _deck_build(pid)
-        _lru_put(_DECK_BUILT, pid, (fp, (built, types, facts)), _DECK_CACHE_MAX)
-    answers = {str(a["_id"]): a for a in await db[dh.COLLECTION].find({"project_id": pid}).to_list(2000)}
+        # built while the slab notes could not be checked: the next request reads them again
+        if not built.get("notes_unchecked"):
+            _lru_put(_DECK_BUILT, pid, (fp, (built, types, facts)), _DECK_CACHE_MAX)
+    stored = await _deck_get(db[dh.COLLECTION].find({"project_id": pid}).to_list(2000), "answers", pid)
+    answers = {str(a["_id"]): a for a in stored}
+    # a floor with no question keeps a stored entry against ALL its slab notes: without them it is neither applied nor
+    # called changed, so the request is refused instead
+    if built.get("notes_unchecked") and len(dh.with_answered(built, answers)["questions"]) > len(built["questions"]):
+        raise DeckReadFailed()
     from lib import plan_deck_height as _dh
     # a floor nothing asks about any more is still asked when somebody answered it: an answer never drops out silently
     return {"built": _dh.with_answered(built, answers), "types": types, "facts": facts, "answers": answers, "fingerprint": fp}
@@ -88756,9 +88796,9 @@ async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) ->
     from lib import plan_deck_height as dh
     try:
         rows = await _section_mark_rows({"project_id": pid, "page_id": str(page_id)})
-    except Exception:
+    except Exception as e:
         logger.exception("deck height: level proof read failed for %s", pid)
-        return False
+        raise DeckReadFailed() from e
     if rows is None:
         return False
     if not rows:
@@ -88780,7 +88820,7 @@ DECK_NEIGHBOUR_MAX = 4000
 
 async def _deck_build(pid: str):
     from lib import plan_deck_height as dh
-    page_ids = await _current_record_page_ids(pid, retrieval=True)
+    page_ids = await _deck_get(_current_record_page_ids(pid, retrieval=True), "current pages", pid)
     rows: List[dict] = []
     page_docs: List[dict] = []
     src: Dict[str, Any] = {}
@@ -88794,9 +88834,9 @@ async def _deck_build(pid: str):
         rx = dh.retrieval_regex()
         # One more than the cap is asked for: reaching the cap means the query returned SOME of the records in an order nobody
         # chose, so the build is refused (below) rather than made from whichever records came first.
-        hit = await db[PLAN_RECORDS].find(
+        hit = await _deck_records(
             {"project_id": pid, "page_id": {"$in": page_ids}, "quote": {"$regex": rx, "$options": "i"}},
-            {"_id": 0, "embedding": 0}).limit(LEVEL_EVIDENCE_MAX + 1).to_list(LEVEL_EVIDENCE_MAX + 1)
+            LEVEL_EVIDENCE_MAX, pid, "slab and wall records")
         truncated = len(hit) > LEVEL_EVIDENCE_MAX
         pages = sorted({str(r.get("page_id")) for r in hit
                         if re.search(r"UNDERSIDE\s+OF|\bSL-?\d\b", str(r.get("quote") or ""), re.I)
@@ -88805,10 +88845,10 @@ async def _deck_build(pid: str):
         if pages:
             # the legend's headers and tags, and the "SL-n" labels beside a detail, are other words on the same pages
             have = {(str(r.get("page_id")), r.get("ordinal"), r.get("source")) for r in rows}
-            more = await db[PLAN_RECORDS].find(
+            more = await _deck_records(
                 {"project_id": pid, "page_id": {"$in": pages}, "record_type": "text",
                  "quote": {"$regex": dh.legend_context_regex(), "$options": "i"}},
-                {"_id": 0, "embedding": 0}).limit(LEVEL_EVIDENCE_MAX + 1).to_list(LEVEL_EVIDENCE_MAX + 1)
+                LEVEL_EVIDENCE_MAX, pid, "legend records")
             truncated = truncated or len(more) > LEVEL_EVIDENCE_MAX
             rows += sorted((r for r in more if (str(r.get("page_id")), r.get("ordinal"), r.get("source")) not in have),
                            key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
@@ -88816,23 +88856,25 @@ async def _deck_build(pid: str):
         # list is not marked fetched, so its head asks)
         try:
             for hp in dh.label_head_pages(rows):
-                near = await db[PLAN_RECORDS].find({"project_id": pid, "page_id": hp}, {"_id": 0, "embedding": 0}).limit(DECK_NEIGHBOUR_MAX + 1).to_list(DECK_NEIGHBOUR_MAX + 1)
+                near = await _deck_records({"project_id": pid, "page_id": hp}, DECK_NEIGHBOUR_MAX, pid, "neighbour rows")
                 if len(near) > DECK_NEIGHBOUR_MAX:
                     continue
                 have2 = {(str(r.get("page_id")), r.get("ordinal"), r.get("source")) for r in rows}
                 rows += sorted((r for r in near if (str(r.get("page_id")), r.get("ordinal"), r.get("source")) not in have2),
                                key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0, str(r.get("source")), str(r.get("quote"))))
                 neighbour_pages.add(hp)
-        except Exception:                                    # a failed fetch leaves the pages unmarked: their heads ask
+        except DeckReadFailed:                               # a failed read never decides anything
+            raise
+        except Exception:                                    # a page that cannot be joined is left unmarked: its head asks
             logger.exception("deck height: neighbour rows failed for %s", pid)
             neighbour_pages = set()
     if rows:
         # A page read by the vision model (scanned: its text_source is not "vector") has no text layer of its own: nothing it
         # yields is the sheet's own text. Records written since the marker existed say so (`read_by`); older ones are marked
         # here from their page's own text_source, so a stored scanned page needs no re-index to stop counting as proof.
-        page_docs = await db.document_page_index.find(
+        page_docs = await _deck_get(db.document_page_index.find(
             {"project_id": pid}, {"text_source": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "file_id": 1,
-                                  "file_hash": 1, "page_number": 1, "superseded_by": 1}).to_list(50000)
+                                  "file_hash": 1, "page_number": 1, "superseded_by": 1}).to_list(50000), "page index", pid)
         src = {str(p["_id"]): p.get("text_source") for p in page_docs}
         rows = [r if (r.get("read_by") or src.get(str(r.get("page_id"))) in (None, "vector"))
                 else dict(r, read_by="vision") for r in rows]
@@ -88844,8 +88886,8 @@ async def _deck_build(pid: str):
         built["levels"], built["facts"] = None, []
         return built, [], []
     levels = None
+    lv = await _deck_get(_level_evidence(pid, False), "level marks", pid)
     try:
-        lv = await _level_evidence(pid, False)
         levels = dh.levels_from_record(lv[0]) if lv else None
     except Exception:
         logger.exception("deck height: level read failed for %s", pid)
@@ -88861,16 +88903,19 @@ async def _deck_build(pid: str):
     current = {str(i) for i in page_ids}
     unread = dh.unread_structural_safe([p for p in page_docs if str(p["_id"]) in current], facts, rows, unscoped=unscoped) if page_ids and rows else []
     # every structural slab note, figure or not: shown word for word under a floor that has no question (never read for one)
-    said = rows
-    try:
-        if page_ids:
-            said = rows + await db[PLAN_RECORDS].find(
+    said, unchecked = rows, False
+    if page_ids:
+        try:
+            more_said = await _deck_records(
                 {"project_id": pid, "page_id": {"$in": page_ids}, "quote": {"$regex": dh.SLAB_MENTION, "$options": "i"}},
-                {"_id": 0, "embedding": 0}).limit(LEVEL_EVIDENCE_MAX).to_list(LEVEL_EVIDENCE_MAX)
-    except Exception:
-        logger.exception("deck height: slab notes read failed for %s", pid)
+                LEVEL_EVIDENCE_MAX, pid, "slab notes")
+            unchecked = len(more_said) > LEVEL_EVIDENCE_MAX
+            said = rows + more_said
+        except DeckReadFailed:
+            # these records only show words under a floor that has no question: say they were not checked
+            unchecked = True
     built = dh.build_questions(pid, levels, facts, types, unread=unread, texts=dh.slab_texts(rows, neighbour_pages),
-                               mentions=dh.slab_mentions(said))
+                               mentions=dh.slab_mentions(said), notes_unchecked=unchecked)
     # the slab the structural plans print against the architect's is computed at request time from these
     # (lib.plan_disagree.slab_findings): never stored, and worded from the answers as they are then
     built["levels"], built["facts"] = levels, facts
@@ -89129,6 +89174,8 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
     asked = {dh.floor_key(q) for q in inp["built"]["questions"]}
     floors = list(inp["built"]["questions"]) + [q for q in inp["built"].get("quiet") or []
                                                 if q["id"] == question_id and dh.floor_key(q) not in asked]
+    if inp["built"].get("notes_unchecked") and any(q["id"] == question_id for q in inp["built"].get("quiet") or []):
+        raise DeckReadFailed()             # nothing is stored against notes that were not all read
     for _attempt in range(12):
         answers = {str(a["_id"]): a for a in await db[dh.COLLECTION].find({"project_id": pid}).to_list(2000)}
         stored = answers.get(doc_id)
@@ -89177,6 +89224,8 @@ async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
     from lib import plan_deck_height as dh
     try:
         inp = await _deck_inputs(str(project_id))
+    except DeckReadFailed:
+        raise                  # a takeoff without the stored picks would drop wall square feet without saying so
     except Exception:
         # the takeoff must never fail for want of a question: without the inputs it is exactly what it was
         logger.exception("deck height inputs failed for %s; takeoff built without them", project_id)
@@ -89187,7 +89236,8 @@ async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
                if x["level_token"]}
     if not no_slab and not any(dh.applied(q, inp["answers"]) for q in qs):
         return None
-    return {"questions": qs, "answers": inp["answers"], "types": inp["types"], "no_slab": no_slab}
+    return {"questions": qs, "answers": inp["answers"], "types": inp["types"], "no_slab": no_slab,
+            "notes_unchecked": bool(inp["built"].get("notes_unchecked"))}
 
 
 async def _deck_height_progress(project_id: str) -> Optional[dict]:
@@ -89195,6 +89245,8 @@ async def _deck_height_progress(project_id: str) -> Optional[dict]:
     from lib import plan_deck_height as dh
     try:
         inp = await _deck_inputs(str(project_id))
+    except DeckReadFailed:
+        raise
     except Exception:
         logger.exception("deck height progress failed for %s", project_id)
         return None
@@ -89506,7 +89558,13 @@ async def _takeoff_summary_build(project_id: str) -> dict:
     walls_line = await _wall_confirm_progress(project_id)
     if walls_line:
         out["by_trade"] = list(out.get("by_trade") or []) + [walls_line]
+    if (takeoff.height or {}).get("notes_unchecked"):
+        out[_DO_NOT_KEEP] = True
     return out
+
+
+#: a summary built while something could not be read: served, never kept (lib/plan_takeoff_cache.py)
+_DO_NOT_KEEP = "_do_not_keep"
 
 
 async def _takeoff_summary_for(project_id: str) -> dict:

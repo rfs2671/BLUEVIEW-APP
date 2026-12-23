@@ -259,6 +259,8 @@ const ROUTES = [
   // A reading that finished and found nothing usable (the 3846 Bailey shape): every takeoff line refused, no level marks,
   // no steel walls. Every sentence on the screen must be TRUE of that: nothing says Ready, nothing blames the drawings.
   '/projects/p1/plan-tools?pt=baily',
+  // Nothing to ask at all, but floors with no slab question: the way in from this page, and the screen it opens.
+  '/projects/p1/plan-tools?pt=noslab',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
   '/projects/p1/plan-questions',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
@@ -587,9 +589,9 @@ async function sheetsOnOneLine(page, errors, tag) {
   if (bad.length) errors.push(`${tag}: a sheet number can break across lines: ${bad[0]}`);
 }
 
-// "Another thickness": open it, tap the inches, read the wall height; `use` saves it, otherwise Cancel
+// "Another thickness" / "Enter the slab thickness": open it, tap the inches, read the wall height; `use` saves it, otherwise Cancel
 async function pickThickness(page, errors, tag, { inches, part, use, shot }) {
-  await page.getByText('Another thickness', { exact: true }).first().click().catch(() => null);
+  await page.getByText(/^(Another thickness|Enter the slab thickness)$/).first().click().catch(() => null);
   await page.getByText('1. Tap the inches', { exact: true }).first().waitFor({ timeout: 5000 }).catch(() => errors.push(`${tag}: the thickness picker did not open`));
   await page.getByRole('button', { name: `${inches} inches`, exact: true }).first().click().catch(() => errors.push(`${tag}: no ${inches} inches button`));
   if (part) await page.getByRole('button', { name: `and ${part} of an inch`, exact: true }).first().click().catch(() => errors.push(`${tag}: no ${part} button`));
@@ -919,7 +921,7 @@ function apiHandler(req, res) {
   // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
-  else if (/\/spot-questions(\?|$)/.test(url)) body = PLAN_TOOLS.spot_questions;
+  else if (/\/spot-questions(\?|$)/.test(url)) body = current.pt === 'noslab' ? { state: 'none', questions: [], summary: {} } : PLAN_TOOLS.spot_questions;
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings' own heights.
   // DO THE BLUE LINES COVER EVERY WALL (backend lib/plan_wall_confirm.py): one question per apartment, its picture, an answer.
   // (local look only: SMOKE_WALL_IMAGE=<a png> shows a real picture of an apartment instead of the stub)
@@ -936,7 +938,7 @@ function apiHandler(req, res) {
     req.on('end', () => { try { (seen.wallPosts = seen.wallPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
     body = { id: 'w1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 18, 2026', reason: '' };
   }
-  else if (/\/wall-questions(\?|$)/.test(url)) body = PLAN_TOOLS.wall_questions;
+  else if (/\/wall-questions(\?|$)/.test(url)) body = current.pt === 'noslab' ? { questions: [] } : PLAN_TOOLS.wall_questions;
   // LOCAL LOOK ONLY (SMOKE_REAL_DECK=<json outside the repo>): the questions, crops and answers captured from the real routes on a real
   // project, so the screenshots show the real printed notes. Never committed: they are a customer's drawings.
   else if (REAL_DECK && /\/deck-height-questions\/([^/?]+)\/crop/.test(url)) {
@@ -966,7 +968,9 @@ function apiHandler(req, res) {
     req.on('end', () => { try { (seen.deckPosts = seen.deckPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
     body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
   }
-  else if (/\/deck-height-questions(\?|$)/.test(url)) body = PLAN_TOOLS.deck_height;
+  else if (/\/deck-height-questions(\?|$)/.test(url)) {
+    body = current.pt === 'noslab' ? { state: 'none', questions: [], settled: [], no_slab: PLAN_TOOLS.deck_height.no_slab, why_none: 'stub' } : PLAN_TOOLS.deck_height;
+  }
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
   else if (/\/plan-clash(\?|$)/.test(url)) {
@@ -1442,8 +1446,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (ov.none) errors.push('the 409 notice has no alert role');
             else if (ov.imgs || ov.btns) errors.push(`the 409 notice overlaps the picture or a button (${JSON.stringify(ov)})`);
           }
-          // the floors with no slab question are never silent: after the last question they are named with their reason
-          for (let i = 0; i < 4; i += 1) {
+          // the floors with no slab question are never silent: on the finished screen, never under another question
+          if ((await page.evaluate(() => document.body.innerText || '')).includes('can\'t be worked out for these floors')) errors.push('the floors with no slab question were shown under a question');
+          for (let i = 0; i < 40; i += 1) {
             if ((await page.evaluate(() => document.body.innerText || '')).includes('can\'t be worked out for these floors')) break;
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(700);
@@ -1451,9 +1456,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const ns = await page.evaluate(() => document.body.innerText || '');
           await bannedWords(page, errors, 'floors with no slab question');
           for (const w of ['Wall square feet can\'t be worked out for these floors', 'The 3rd floor: the app could not read a slab thickness on S-203.00, the structural plan for this floor.',
-            'The bulkhead: S', 'but the app could not tell which floor it is.', 'Another thickness',
+            'The bulkhead: S', 'but the app could not tell which floor it is.', 'Enter the slab thickness', 'All done. Thank you.',
             'S-001.00: "ALL SLABS 10" THK. U.O.N."', 'S-002.00: "SLAB: SEE SCHEDULE"', 'S-203.00: "10" FLAT PLATE"', 'See sheet S-203.00']) {
             if (!ns.includes(w)) errors.push(`floors with no slab question did not show: ${w}`);
+          }
+          for (const w of ['Another thickness', 'Question 1 of', 'Yes, all walls are there', 'No, some are missing', 'Go back one question']) {
+            if (ns.includes(w)) errors.push(`the finished screen still shows: ${w}`);
           }
           if (process.env.SMOKE_SHOT_DIR) {
             await page.getByText('Wall square feet can\'t be worked out for these floors', { exact: true }).first().evaluate((e) => e.scrollIntoView({ block: 'start' })).catch(() => null);
@@ -1488,6 +1496,18 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-baily-${theme}.png`), fullPage: true });
           }
+        }
+        if (route === '/projects/p1/plan-tools?pt=noslab') {
+          await page.setViewportSize({ width: 390, height: 844 });   // a phone
+          const want = 'Wall square feet can\'t be worked out for 2 floors';
+          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), want, { timeout: 20000 }).catch(() => null);
+          if (!(await page.evaluate(() => document.body.innerText || '')).includes(want)) errors.push('no questions: Takeoff & Model has no way to the floors with no slab question');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-questions-banner-${theme}.png`), fullPage: false });
+          await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('no questions: could not tap See why'));
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Enter the slab thickness'), null, { timeout: 20000 }).catch(() => null);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['Nothing to ask right now.', 'can\'t be worked out for these floors', 'Enter the slab thickness']) if (!t.includes(w)) errors.push(`no questions: the screen did not show ${w}`);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-questions-no-slab-${theme}.png`), fullPage: false });
         }
         const ptState = (route.match(/plan-tools\?pt=(unread|reading|failed)$/) || [])[1];
         if (ptState) {

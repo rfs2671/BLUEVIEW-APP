@@ -51,15 +51,20 @@ class J(Job):
         return pdis.slab_findings(self.lv, self.facts, self.qs, self.a)
 
 
+def _label(screen):
+    """"Another thickness" only where a thickness is offered."""
+    return "Another thickness" if screen["options"] else "Enter the slab thickness"
+
+
 # ── 1: any thickness ────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_every_slab_question_has_another_thickness_as_its_last_choice():
     for j in (J().build([plan(8)]), J().build([arch(8)]), J().build([head()])):
         for s in j.screen():
-            assert s["other"]["label"] == "Another thickness" and s["other"]["floor_to_floor_in"] == 124.0
+            assert s["other"]["label"] == _label(s) and s["other"]["floor_to_floor_in"] == 124.0
     j = J().build([plan(8)])
     j.answer(j.ask(), dh.NOT_SURE)
-    assert j.screen()[0]["other"]["label"] == "Another thickness"
+    assert j.screen()[0]["other"]["label"] == _label(j.screen()[0])
 
 
 @pytest.mark.parametrize("choice,deck,words", [("slab:10", 114, '10"'), ("slab:10.25", 113.75, '10.25"'), ("slab:36.75", 87.25, '36.75"'),
@@ -226,7 +231,7 @@ def test_property_every_floor_with_a_head_is_asked_can_be_settled_and_nothing_ap
         true = R.choice((8, 10, 12))
         ask = j.ask()
         pq = dh.person_question(ask, j.a)
-        assert pq["other"]["label"] == "Another thickness", seed
+        assert pq["other"]["label"] == _label(pq), seed
         assert not any("It could be" in o["label"] for o in pq["options"] if pq["one_figure"]), (seed, pq["options"])
         j.answer(ask, f"slab:{true}")
         got = j.applied()[0]

@@ -227,7 +227,7 @@ PID = ObjectId()
 #: other pattern already fetched (a fire rating beside the thickness, the layers of a full-height assembly ...). A NEW pattern
 #: is in neither list, so this test fails until someone decides which it is - it can never be silently unfetched.
 NOT_A_TRIGGER = {"_FIRE", "_UL", "_LAYERS", "_EACH_SIDE", "_WALLISH_SHEET", "_PART_TAIL", "_TOTAL_RX", "_PAREN_RX", "_OTHER_SCOPE",
-                 "_CLAUSE_END", "_NOT_A_DECK", "_NOTE_KEY", "_NOTE_FILLER", "_NOTE_TOTAL", "_NOTE_CALLOUT", "_NOTE_PREFIX", "_ZERO_DEN", "_VALUE_SLOT",
+                 "_CLAUSE_END", "_NOT_A_DECK", "_MENTION", "_NOTE_KEY", "_NOTE_FILLER", "_NOTE_TOTAL", "_NOTE_CALLOUT", "_NOTE_PREFIX", "_ZERO_DEN", "_VALUE_SLOT",
                  "_NF_NOTE_NO", "_NF_STAIR_T", "_FIGURE_SHAPED", "_BARE_VALUE", "_ENTERED", "_DIGIT", "_OWN_HEAD", "_GENERAL_HEAD", "_RECORD_WORDS", "_SPELLED", "_REFERENCE_SHEET", "_SCALE", "_TABLE_NAME", "_FEET_INCHES", "_INCH_FIGURE",
     "_BARE_AFTER", "_BARE_BEFORE", "_NOTE_NUMBER",
     "_ELEVATION_SAID", "_EVIDENCE_SLAB", "_LIST_NUMBER", "_NOT_A_COUNT", "_NUMBER_WORD", "_THICK_SAID"}

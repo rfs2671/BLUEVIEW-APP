@@ -104,6 +104,26 @@ export function noSlabRows(data) {
 
 export const NO_SLAB_TITLE = 'Wall square feet can\'t be worked out for these floors';
 
+/** Every question has been given some answer (yes, no or not sure). */
+export const allAnswered = (questions) => (Array.isArray(questions) ? questions : []).every((q) => !!q.answer);
+
+/** The box on Takeoff & Model that leads to the questions screen: { words, small, button, primary }, or null. The
+ * earlier questions word it (bannerWords); with none, the wall-height ones do; with nothing to ask at all, floors that
+ * have no slab question still get their way in. */
+export function bannerFor(spot, deck) {
+  const small = 'Each one is a picture and a yes or no. It takes a few seconds.';
+  const words = bannerWords(spot);
+  if (words) return { words, small, button: 'Answer the questions', primary: true };
+  const open = ((deck && deck.questions) || []).filter((q) => !q.answer).length;
+  if (open) {
+    return { words: `${open} quick question${open === 1 ? '' : 's'} about wall heights`, small, button: 'Answer the questions', primary: true };
+  }
+  const n = noSlabRows(mergeDeck(null, deck)).length;
+  if (!n) return null;
+  return { words: `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}`,
+    small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false };
+}
+
 export const SETTLED_TITLE = 'Already worked out from the structural plans';
 export const SETTLED_HELP = 'Nobody needs to answer these. The engineer\'s drawing prints the slab, so the height is worked out. Tell the office if one looks wrong.';
 

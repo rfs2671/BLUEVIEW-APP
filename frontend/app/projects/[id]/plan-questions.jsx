@@ -23,7 +23,7 @@ import { withAlpha } from '../../../src/styles/semanticColors';
 import { canUsePlanTools } from '../../../src/utils/planTools';
 import {
   progressWords, progressShare, nextToAnswer, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
-  NOTHING_TO_ASK, SAVE_NOTE, SETTLED_HELP, SETTLED_TITLE, failWords, isDeckQuestion, mergeDeck, sameAsFor, settledRows, noSlabRows, NO_SLAB_TITLE,
+  NOTHING_TO_ASK, SAVE_NOTE, SETTLED_HELP, SETTLED_TITLE, failWords, isDeckQuestion, mergeDeck, sameAsFor, settledRows, noSlabRows, NO_SLAB_TITLE, allAnswered,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
@@ -141,7 +141,8 @@ export default function PlanQuestionsScreen() {
   const notesOpen = useRef('');                     // the question whose note pictures are still being fetched
   const [noteImgs, setNoteImgs] = useState({});     // their pictures, by "question:note"
   const [whyFor, setWhyFor] = useState('');         // a slab question whose "Why is the app asking?" is open
-  const [picking, setPicking] = useState('');       // a slab question whose "Another thickness" picker is open
+  const [picking, setPicking] = useState('');       // a slab question whose thickness picker is open
+  const [finished, setFinished] = useState(false);  // the screen after the last question
   const [dockH, setDockH] = useState(90);           // phone: the height of the bottom bar, kept clear under the last button
   const [vp, setVp] = useState(0);                  // phone: the height of the middle part (between the top and the answers)
   const [askH, setAskH] = useState(150);            // phone: the measured height of the question's words
@@ -157,7 +158,11 @@ export default function PlanQuestionsScreen() {
     try {
       const spot = await planToolsAPI.spotQuestions(projectId);
       let deck = null;
-      try { deck = await planToolsAPI.deckQuestions(projectId); } catch (e) { deck = null; }
+      try { deck = await planToolsAPI.deckQuestions(projectId); } catch (e) {
+        const status = e && e.response && e.response.status;
+        if (!status || status === 503) throw e;          // the drawings could not be read: "try again", never a partial list
+        deck = null;
+      }
       let walls = null;
       try { walls = await planToolsAPI.wallQuestions(projectId); } catch (e) { walls = null; }
       const d = mergeWalls(mergeDeck(spot, deck), walls);
@@ -196,17 +201,17 @@ export default function PlanQuestionsScreen() {
     try {
       await planToolsAPI.deckAnswer(projectId, row.question_id, choice, undefined, row.evidence, row.floor_revs);
       const d = await load();
-      const list = (d && d.questions) || [];
-      startedFor.current = list.map((x) => x.spot_id).join(',');
-      const at = q ? list.findIndex((x) => x.id === q.id) : -1;
-      setIndex(at >= 0 ? at : list.length);
+      startedFor.current = ((d && d.questions) || []).map((x) => x.spot_id).join(',');
+      setFinished(true);                     // entered on the finished screen: stay there
       setSaved({ text: 'Saved.', n: Date.now() });
     } catch (e) {
       setNoteFor(failWords(e));
+      // refused: the floors are read again, as after any other answer (the note says what happened)
+      if (e && e.response && e.response.status === 409) { setFinished(true); await load(); }
     } finally {
       setSaving(false);
     }
-  }, [projectId, load, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [projectId, load]);
   const scrollRef = useRef(null);
   const win = useWindowDimensions();
   const phone = win.width < PHONE_MAX;
@@ -230,8 +235,10 @@ export default function PlanQuestionsScreen() {
       if (kept >= 0) { setIndex(kept); return; }
       const i = nextToAnswer(questions, 0);
       setIndex(i < 0 ? 0 : i);
+      // everything has an answer and some floors have no slab question: the finished screen, where they are listed
+      if (allAnswered(questions) && noSlabRows(data).length) setFinished(true);
     }
-  }, [questions]);
+  }, [questions]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // One picture per question, per set of walls and per evidence: a drawing that was read again is fetched again.
   const fetchCrop = useCallback((q) => {
@@ -313,10 +320,14 @@ export default function PlanQuestionsScreen() {
         setFollow({ id: q.id, hash: q.geometry_hash, taps: [], to });
         return;
       }
-      if (to < 0) {
+      // the last answer, with floors that have no slab question: on to the finished screen (read again, it lists them)
+      if (to < 0 || (allAnswered(next) && noSlabRows(data).length)) {
         // The batch is finished: ask the server for what comes next (or "all done").
         startedFor.current = '';
-        await load();
+        const d = await load();
+        // floors with no slab question and nothing new to answer: the finished screen lists them
+        const seenBefore = new Set(next.map((x) => `${x.group_id}/${x.spot_id}`));
+        if (noSlabRows(d).length && ((d && d.questions) || []).every((x) => x.answer || seenBefore.has(`${x.group_id}/${x.spot_id}`))) setFinished(true);
         setIndex(0);
       } else {
         setData((d) => ({ ...d, questions: next }));
@@ -336,7 +347,7 @@ export default function PlanQuestionsScreen() {
       setSaving(false);
       setSavingKey('');
     }
-  }, [q, saving, questions, index, projectId, load]);
+  }, [q, saving, questions, index, projectId, load, data]);
 
   // After a No: send the places tapped (optional), then go on to the next question.
   const finishFollow = useCallback(async (send) => {
@@ -463,7 +474,7 @@ export default function PlanQuestionsScreen() {
   }
 
   // ── nothing to ask / all answered ─────────────────────────────────────────
-  if (data.state === 'none' || data.state === 'done' || !q) {
+  if (finished || data.state === 'none' || data.state === 'done' || !q) {
     const words = data.state === 'none' ? { ...NOTHING_TO_ASK, extra: '' } : doneWords(data);
     return wrap(
       <View>
@@ -474,10 +485,13 @@ export default function PlanQuestionsScreen() {
         </View>
         <Text style={[styles.body2, sub]}>{words.body}</Text>
         {words.extra ? <Text style={[styles.body2, sub]}>{words.extra}</Text> : null}
+        {unsureCount(questions) ? <Text style={[styles.body2, sub]}>{`${unsureCount(questions)} left as Not sure. Nothing is counted for ${unsureCount(questions) === 1 ? 'it' : 'them'}.`}</Text> : null}
         <PlanButton big variant="primary" title="Back to Takeoff & Model" onPress={() => router.back()} />
+        {finished && questions.length ? (
+          <PlanButton big variant="plain" title="Go back to the questions" disabled={saving} onPress={() => { setFinished(false); setIndex(questions.length - 1); }} />) : null}
       </GlassCard>
-      <SettledHeights rows={settledRows(data)} text={text} sub={sub} />
       <NoSlabFloors projectId={projectId} rows={noSlabRows(data)} saving={saving} onUse={enterSlab} text={text} sub={sub} />
+      <SettledHeights rows={settledRows(data)} text={text} sub={sub} />
       {note.text ? <Notice tone="error">{note.text}</Notice> : null}
       </View>);
   }
@@ -754,9 +768,6 @@ export default function PlanQuestionsScreen() {
 
   // the floors the structural plans settled: shown under a height question, so a person sees what they were NOT asked
   const settledBlock = deck ? <SettledHeights rows={settledRows(data)} text={text} sub={sub} /> : null;
-  // after the last question: the floors that have none
-  const noSlabBlock = index === questions.length - 1
-    ? <NoSlabFloors projectId={projectId} rows={noSlabRows(data)} saving={saving} onUse={enterSlab} text={text} sub={sub} /> : null;
 
   // ── after a No: tap where a wall is missing ───────────────────────────────
   const tapWordsBlock = following ? (
@@ -823,7 +834,6 @@ export default function PlanQuestionsScreen() {
                   {deckBlock}{proposalBlock}
                   {helpOpen || deck ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
                   {extras}
-                  {noSlabBlock}
                   {settledBlock}
                 </View>
               )}
@@ -869,7 +879,6 @@ export default function PlanQuestionsScreen() {
       {wall && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {saved ? <Text style={[styles.body2, { color: colors.status.success }]}>{saved.text}</Text> : null}
       {extras}
-      {noSlabBlock}
       {settledBlock}
       {index > 0 ? (
         <PlanButton variant="plain" title="Go back one question" disabled={saving} onPress={goBack} />
@@ -890,7 +899,7 @@ export default function PlanQuestionsScreen() {
 
 const SLAB_NOTES_SHOWN = 6;
 
-/** The floors with no slab question: one line each with the reason, and "Another thickness" for a person who knows it. */
+/** The floors with no slab question: one line each with the reason, and "Enter the slab thickness" for a person who knows it. */
 function NoSlabFloors({ projectId, rows, saving, onUse, text, sub }) {
   const [picking, setPicking] = useState('');
   const [all, setAll] = useState('');          // the floor whose slab notes are all shown

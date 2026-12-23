@@ -27,8 +27,7 @@ def whys(recs, pages):
 
 def test_the_reason_is_the_true_one():
     assert whys([], [])[1] == "No structural plan for this floor was found in the set."
-    assert whys([], [page("S-205.00", "FRAMING PLAN PART A")])[1] == (
-        "No structural plan for this floor was found in the set. "
+    assert whys([], [page("S-205.00", "FRAMING PLAN PART A")])[1] == (       # untied: none-was-found is not said
         "S-205.00 is a structural plan, but the app could not tell which floor it is.")
     noted = dh._why_not_asked([{"sheet": "S-205.00", "why": "floor", "structural": True, "quote": "x"}], {"S-205.00"})
     assert noted.endswith("S-205.00 has a slab note, but the app could not tell which floor it is."), noted
@@ -109,7 +108,7 @@ def test_the_route_lists_them_and_takes_the_entry():
     R.server._DECK_BUILT.clear()
     body = R.run(h.again("admin", "GET", "deck-height-questions")).json()
     rows = body["no_slab"]
-    assert rows and not body["questions"] and all(x["line"].startswith("The ") and x["other"]["label"] == "Another thickness"
+    assert rows and not body["questions"] and all(x["line"].startswith("The ") and x["other"]["label"] == "Enter the slab thickness"
                                                   for x in rows), body
     x = next(r for r in rows if r["floor"] == "1st floor")
     r = R.run(h.again("admin", "POST", f"deck-height-questions/{x['question_id']}/answer",
