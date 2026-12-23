@@ -654,7 +654,7 @@ class ACombinedSetIsNotSentToVision(unittest.TestCase):
 
     def test_the_gate_runs_before_any_page_is_indexed(self):
         src = inspect.getsource(server._index_pdf_file)
-        self.assertLess(src.index("_combined_set_gate("), src.index("_process_page(n)"))
+        self.assertLess(src.index("_combined_set_gate("), src.index("_index_page_or_mark(_process_page, n"))
 
 
 class TheSkipThresholdDidNotMove(unittest.TestCase):
@@ -684,8 +684,9 @@ class IndexingDoesNotLockOutWhatsApp(unittest.TestCase):
 class ChunksAreDeletedWithTheirPages(unittest.TestCase):
 
     def test_every_page_delete_site_deletes_chunks_too(self):
-        for fn in (server.hard_delete_project, server.delete_project_file,
-                   server.reindex_project_document, server.reindex_all_project_files):
+        # a re-index deletes nothing up front: each page's chunks are replaced
+        # with the page (test_a_reindex_keeps_the_earlier_reading)
+        for fn in (server.hard_delete_project, server.delete_project_file):
             with self.subTest(fn=fn.__name__):
                 src = inspect.getsource(fn)
                 self.assertIn("document_page_chunks.delete_many(", src,

@@ -83,7 +83,11 @@ def next_day_start(now: Optional[datetime] = None) -> datetime:
         return now + timedelta(days=1)
 
 
-def waiting_words(limit: int, done: int, total: Optional[int]) -> str:
+def waiting_words(limit: int, done: int, total: Optional[int], *, rereading: bool = False) -> str:
+    if rereading:
+        return (f"Your company's limit of {limit} drawing pages a day has no room for this file today. "
+                "It waits until after midnight (New York time); the earlier reading is still used. "
+                "If you need it sooner, ask the LeveLog office.")
     read = f"{done} of {total} pages of this file are read. " if total else ""
     return (f"Your company has reached today's limit of {limit} drawing pages. {read}"
             "The file is saved. Reading goes on by itself after midnight (New York time). "

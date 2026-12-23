@@ -70723,6 +70723,10 @@ async def _index_single_page(
         # True only once the row AND its chunks are written. The resume guard
         # in _index_pdf_file redoes any page without it.
         "page_complete": False,
+        # a new reading clears a re-index mark and an earlier failure
+        "reread": False,
+        "index_state": "read",
+        "index_error": None,
     }
 
     # Spec-sheet detection: must be BOTH long (>5000 chars — a drawing with
@@ -70855,6 +70859,8 @@ async def _index_single_page(
         return
 
     if not page_image_bytes:
+        if await _keeps_a_reading(file_id, page_number):
+            raise PageNotRead("the page could not be rendered")
         doc = dict(base_doc)
         doc.update({
             "sheet_number":       None,
@@ -71058,6 +71064,8 @@ async def _index_single_page(
             boilerplate=boilerplate,
         )
     fields = result["fields"]
+    if _sections_lost(result["flags"]) and await _keeps_a_reading(file_id, page_number):
+        raise PageNotRead("calls never answered: " + ",".join(_sections_lost(result["flags"])))
 
     # 3b. THE SCHEDULES THE TEXT LAYER CANNOT READ. A grid whose ruling lines
     # are printed and whose cells contain no characters is a schedule drawn as
@@ -71650,6 +71658,7 @@ async def _enqueue_plan_index(project_id: str, company_id: str, file_record: dic
         "resume": bool(resume), "not_before": None, "enqueued_at": now, "updated_at": now,
         "error": None, "attempts": 0, "deferrals": 0, "profile": None, "rerun": False,
         "worker": None, "lease_until": None, "wait_reason": None, "turn_yields": 0,
+        "failed_pages": [],
     }
     on_insert = {"created_at": now, "pages_total": None}
     if resume:
@@ -71661,7 +71670,8 @@ async def _enqueue_plan_index(project_id: str, company_id: str, file_record: dic
     try:
         # over the limit already: the file says what happens before the worker reaches it
         if await page_budget.pages_left(db, company_id) == 0:
-            await _mark_waiting_for_pages(project_id, file_id, company_id, 0, None)
+            earlier = bool(await db.document_page_index.find_one({"file_id": file_id, "reread": True}))
+            await _mark_waiting_for_pages(project_id, file_id, company_id, 0, None, rereading=earlier)
     except Exception as e:
         logger.warning(f"page limit not checked at enqueue for {file_id}: {e!r}")
     return "queued"
@@ -71716,14 +71726,14 @@ WAITING_DAILY_LIMIT = "waiting_daily_limit"
 
 
 async def _mark_waiting_for_pages(project_id: str, file_id: str, company_id: str,
-                                  done: int, total: Optional[int]) -> None:
+                                  done: int, total: Optional[int], *, rereading: bool = False) -> None:
     """On the file, where Plans & Files reads it: why it waits and what happens next."""
     limit = await page_budget.limit_for(db, company_id)
     await db.project_files.update_one(
         {"_id": to_query_id(file_id), "project_id": project_id},
         {"$set": {"index_status": {
             "state": WAITING_DAILY_LIMIT,
-            "reason": page_budget.waiting_words(limit or 0, done, total),
+            "reason": page_budget.waiting_words(limit or 0, done, total, rereading=rereading),
             "at": datetime.now(timezone.utc)}}})
 
 
@@ -71808,7 +71818,7 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
     if outcome == "turn":
         await jobs.update_one(key, {
             "$set": {"status": "queued", "worker": None, "lease_until": None, "updated_at": now,
-                     "not_before": None},
+                     "not_before": None, "failed_pages": result.get("failed_pages") or []},
             "$inc": {"turn_yields": 1, "attempts": -1},
         })
         return "queued"
@@ -71817,11 +71827,13 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
         await jobs.update_one(key, {
             "$set": {"status": "queued", "worker": None, "lease_until": None, "updated_at": now,
                      "not_before": page_budget.next_day_start(now),
-                     "wait_reason": page_budget.WAIT_REASON},
+                     "wait_reason": page_budget.WAIT_REASON,
+                     "failed_pages": result.get("failed_pages") or []},
             "$inc": {"attempts": -1},
         })
         await _mark_waiting_for_pages(project_id, file_id, company_id,
-                                      int(result.get("pages_done") or 0), result.get("pages_total"))
+                                      int(result.get("pages_done") or 0), result.get("pages_total"),
+                                      rereading=bool(result.get("rereading")))
         await _plan_alert("daily_page_limit_reached", project_id,
                           f"pages:{company_id}:{page_budget.eastern_day()}")
         return "queued"
@@ -71842,12 +71854,14 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
             {"$unset": {"index_status": ""}})
     if status == "failed":
         await _plan_alert("index_failed", project_id, f"index:{file_id}:{job.get('enqueued_at')}")
+    elif result.get("pages_failed"):
+        await _plan_alert("index_pages_failed", project_id, f"index:{file_id}:{job.get('enqueued_at')}:pages")
     fields = {"status": status, "finished_at": now, "updated_at": now, "worker": None,
               "lease_until": None, "error": result.get("error")}
     latest = await jobs.find_one(key, {"rerun": 1, "rerun_resume": 1})
     if latest and latest.get("rerun"):
         fields.update({"status": "queued", "rerun": False, "attempts": 0, "enqueued_at": now,
-                       "not_before": None, "resume": bool(latest.get("rerun_resume", True))})
+                       "not_before": None, "failed_pages": [], "resume": bool(latest.get("rerun_resume", True))})
     await jobs.update_one(key, {"$set": fields})
     return fields["status"]
 
@@ -72256,6 +72270,26 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                 todo = [p for p in todo if p not in done]
                 logger.info(f"Plan index: {file_name} resuming — {len(todo)} of {total} pages left")
 
+            # A RE-INDEX THAT DOES NOT FIT TODAY IS NOT STARTED: the earlier
+            # reading stays whole. A file bigger than a whole day's limit would
+            # never fit, so it is replaced page by page over several days.
+            rereading = bool(await db.document_page_index.find_one({"file_id": file_id, "reread": True}))
+            if rereading:
+                try:
+                    left = await page_budget.pages_left(db, company_id)
+                    day = await page_budget.limit_for(db, company_id)
+                except Exception as e:
+                    logger.error(f"page limit not checked for {company_id}: {e!r}")
+                    left = day = None
+                if left is not None and left < len(todo) <= (day or 0):
+                    return {"outcome": "daily_limit", "pages_done": total - len(todo),
+                            "pages_total": total, "rereading": True}
+
+            # A page that failed earlier in this pass is left for the next one:
+            # giving way and coming back must not pay for it again.
+            pages_failed = [p for p in (job.get("failed_pages") or []) if p <= total]
+            todo = [p for p in todo if p not in pages_failed]
+
             # The whole-file pass: each page's text and the facts the whole file
             # decides, one page parsed at a time. Falls back to pypdf's flat
             # text when the PDF library cannot read the file.
@@ -72375,13 +72409,20 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                     logger.error(f"page limit not checked for {company_id}: {e!r}")
                     left = None
                 if left is not None and left <= 0:
-                    return {"outcome": "daily_limit", "pages_done": pages_done, "pages_total": total}
+                    return {"outcome": "daily_limit", "pages_done": pages_done, "pages_total": total,
+                            "rereading": rereading, "failed_pages": pages_failed}
                 if job and this_turn >= _plan_index_turn_pages() and await _another_company_waits(company_id):
-                    return {"outcome": "turn"}
+                    return {"outcome": "turn", "failed_pages": pages_failed}
                 batch = waiting_pages[:PLAN_INDEX_BATCH if left is None else min(PLAN_INDEX_BATCH, left)]
                 del waiting_pages[:len(batch)]
                 this_turn += len(batch)
-                await asyncio.gather(*[_process_page(n) for n in batch])
+                pages_read = await asyncio.gather(*[
+                    _index_page_or_mark(_process_page, n, {
+                        "project_id": project_id, "company_id": company_id, "file_id": file_id,
+                        "file_name": file_name, "file_hash": file_hash, "page_number": n,
+                        "discipline": discipline})
+                    for n in batch])
+                pages_failed += [n for n, ok in zip(batch, pages_read) if not ok]
                 pages_done += len(batch)
                 await _plan_job_progress(job, project_id, file_id,
                                          pages_done=pages_done, pages_total=total)
@@ -72389,7 +72430,20 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
         finally:
             _shutil.rmtree(tmpdir, ignore_errors=True)
 
-        logger.info(f"Plan index complete: {file_name} ({total} pages)")
+        # no page of the file holds a reading that did not just fail
+        if pages_failed and not await db.document_page_index.find_one(
+                {"file_id": file_id, "index_version": {"$exists": True},
+                 "index_state": {"$ne": INDEX_FAILED}}):
+            return {"outcome": "failed", "error": f"none of {len(pages_failed)} pages could be read"}
+        logger.info(f"Plan index complete: {file_name} ({total} pages, {len(pages_failed)} failed)")
+
+        # pages an earlier version of the file had and this one does not
+        beyond = {"file_id": file_id, "page_number": {"$gt": total}}
+        try:
+            for collection in ("document_page_index", "document_page_chunks", PLAN_RECORDS):
+                await db[collection].delete_many(beyond)
+        except Exception as e:
+            logger.warning(f"old pages of {file_name} not removed: {e!r}")
 
         try:
             await _supersede_plan_pages(project_id)
@@ -72402,7 +72456,7 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
         # and the worker runs _index_pdf_file). Fire-and-forget so indexing
         # never waits on, or fails because of, aggregation.
         asyncio.create_task(_auto_aggregate_project_model(project_id))
-        return {"outcome": "done"}
+        return {"outcome": "done", "pages_failed": len(pages_failed)}
 
 
 async def _copy_twin_pages(project_id: str, company_id: str, file_id: str, file_name: str,
@@ -72421,7 +72475,8 @@ async def _copy_twin_pages(project_id: str, company_id: str, file_id: str, file_
             return False
         rows = await db.document_page_index.find(
             {"file_id": {"$in": others}, "file_hash": file_hash,
-             "index_version": PLAN_INDEX_VERSION, "page_complete": True}).to_list(20000)
+             "index_version": PLAN_INDEX_VERSION, "page_complete": True,
+             "reread": {"$ne": True}}).to_list(20000)
         by_file: Dict[str, Dict[int, dict]] = {}
         for r in rows:
             by_file.setdefault(r["file_id"], {})[int(r.get("page_number") or 0)] = r
@@ -72479,19 +72534,65 @@ async def _copy_twin_pages(project_id: str, company_id: str, file_id: str, file_
         return False
 
 
+async def _mark_for_rereading(file_id: str) -> None:
+    await db.document_page_index.update_many({"file_id": file_id}, {"$set": {"reread": True}})
+
+
+#: a row's state when its last reading failed: it never counts as done
+INDEX_FAILED = "failed"
+
+
+class PageNotRead(Exception):
+    """A new reading with less in it than the stored one: it is not written."""
+
+
+async def _stored_page(file_id: str, page_number: int) -> Optional[dict]:
+    """The page's stored row when it holds a reading (not a bare failure marker), else None."""
+    row = await db.document_page_index.find_one({"file_id": file_id, "page_number": page_number})
+    return row if row and row.get("index_version") else None
+
+
+async def _keeps_a_reading(file_id: str, page_number: int) -> bool:
+    """True when the stored row is one a worse reading must not overwrite."""
+    row = await _stored_page(file_id, page_number)
+    return bool(row) and bool(row.get("page_complete") or row.get("index_state") == INDEX_FAILED
+                              or (row.get("index_version") or 0) < PLAN_INDEX_VERSION)
+
+
+async def _index_page_or_mark(process, page_num: int, base: dict) -> bool:
+    """One page that fails to index costs that page, never the file. Its row says
+    it failed, so the next run reads it again; a page read before keeps that
+    reading. False when the page failed."""
+    try:
+        await process(page_num)
+        return True
+    except MemoryError:
+        raise
+    except Exception as e:
+        logger.warning("Plan index: %s page %s failed: %r", base.get("file_name"), page_num, e)
+        failed = {"page_complete": False, "index_state": INDEX_FAILED, "index_error": type(e).__name__}
+        if not await _stored_page(base["file_id"], page_num):
+            failed = {**base, "superseded_by": None, **failed}
+        await db.document_page_index.update_one(
+            {"file_id": base["file_id"], "page_number": page_num}, {"$set": failed}, upsert=True)
+        return False
+
+
 async def _pages_already_indexed(file_id: str, file_hash: str) -> Optional[set]:
     """Page numbers that need no work. None when the lookup failed — the caller
     then skips the file, which is what it did before resume existed."""
     try:
         rows = await db.document_page_index.find(
             {"file_id": file_id, "file_hash": file_hash},
-            {"page_number": 1, "index_version": 1, "page_complete": 1},
+            {"page_number": 1, "index_version": 1, "page_complete": 1,
+             "index_state": 1, "reread": 1},
         ).to_list(5000)
     except Exception as e:
         logger.warning(f"resume lookup failed for file {file_id}: {e!r}")
         return None
     return {r.get("page_number") for r in rows
-            if (r.get("index_version") or 0) < PLAN_INDEX_VERSION or r.get("page_complete")}
+            if r.get("index_state") != INDEX_FAILED and not r.get("reread")
+            and ((r.get("index_version") or 0) < PLAN_INDEX_VERSION or r.get("page_complete"))}
 
 
 def _file_upload_order(fr: dict) -> tuple:
@@ -87176,8 +87277,9 @@ async def reindex_project_document(
     resume: bool = False,
     current_user=Depends(get_admin_user),
 ):
-    """Admin-only: re-index a single PDF. Clears existing page entries first
-    so the file_hash cache can't block the re-run.
+    """Admin-only: re-index a single PDF. Every page is marked to be read again
+    (the file_hash cache then cannot block the re-run); the earlier reading is
+    used until a page's new one is written.
 
     `?resume=true` keeps the rows and indexes only pages not marked complete —
     for a re-index a deploy interrupted."""
@@ -87199,10 +87301,10 @@ async def reindex_project_document(
     if not file_rec.get("r2_key"):
         raise HTTPException(status_code=400, detail="File has no R2 storage key")
 
-    # Wipe existing entries for this file — unless resuming.
+    # Every page is to be read again — unless resuming. Nothing is removed:
+    # each page is replaced when its new reading is written.
     if not resume:
-        await db.document_page_index.delete_many({"file_id": str(file_rec["_id"])})
-        await db.document_page_chunks.delete_many({"file_id": str(file_rec["_id"])})
+        await _mark_for_rereading(str(file_rec["_id"]))
 
     # Count pages for the response (best-effort)
     total_pages = 0
@@ -87263,11 +87365,10 @@ async def reindex_all_project_files(
 
     queued, jobs = [], []
     for fr in files:
-        # Wipe existing index entries so stale v1 pages don't linger — unless
-        # resuming an interrupted run.
+        # Every page is to be read again — unless resuming an interrupted
+        # run. Nothing is removed before its replacement is written.
         if not resume:
-            await db.document_page_index.delete_many({"file_id": str(fr["_id"])})
-            await db.document_page_chunks.delete_many({"file_id": str(fr["_id"])})
+            await _mark_for_rereading(str(fr["_id"]))
         # Queued, not spawned. Sixteen asyncio tasks died with the container on
         # the first Boyland re-index; a queue row does not.
         await _enqueue_plan_index(project_id, fr.get("company_id") or company_id or "",
