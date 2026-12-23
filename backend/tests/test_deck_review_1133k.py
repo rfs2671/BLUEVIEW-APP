@@ -226,7 +226,7 @@ def test_k7_two_levels_that_share_a_token_are_two_answers(second):
     assert j.plan()["asks"] == [] and all(a is not None for a in j.applied()), j.states()
 
 
-def test_k8_a_changed_floor_to_floor_re_asks_and_never_offers_the_old_height():
+def test_k8_a_changed_floor_to_floor_asks_again_and_never_offers_the_old_height():
     j = G._yes([note("S-202", 2, 8)])
     j.build([note("S-202", 2, 8)], [iv(1, 2, 130)])
     pq = j.screen()[0]
@@ -366,7 +366,7 @@ def _respell(rng, recs):
 
 
 @pytest.mark.parametrize("real", [True, False])
-def test_property_re_asked_for_a_real_change_and_only_then(real):
+def test_property_asked_again_for_a_real_change_and_only_then(real):
     seen = 0
     for seed in range(500):
         rng = random.Random(seed)
