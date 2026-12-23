@@ -78,6 +78,8 @@ from lib import sheet_pipeline, sheet_serve, sheet_tiles  # noqa: E402
 from lib import owner_portal  # noqa: E402
 from lib import dob_penalty  # noqa: E402
 from lib import model_outage  # noqa: E402
+from lib import run_queue  # noqa: E402
+from pymongo.errors import DuplicateKeyError  # noqa: E402
 from lib import wa_sender_map  # noqa: E402
 from lib import wa_dm  # noqa: E402
 from lib import datefmt  # noqa: E402
@@ -71564,7 +71566,7 @@ async def _enqueue_plan_index(project_id: str, company_id: str, file_record: dic
         "file_name": file_record.get("name"), "status": "queued", "source": source,
         "resume": bool(resume), "not_before": None, "enqueued_at": now, "updated_at": now,
         "error": None, "attempts": 0, "deferrals": 0, "profile": None, "rerun": False,
-        "worker": None, "lease_until": None,
+        "worker": None, "lease_until": None, "turn_yields": 0,
     }
     on_insert = {"created_at": now, "pages_total": None}
     if resume:
@@ -71576,21 +71578,49 @@ async def _enqueue_plan_index(project_id: str, company_id: str, file_record: dic
     return "queued"
 
 
+def _plan_index_due(now: datetime) -> dict:
+    """Queued and due, or running on a lease nobody renewed."""
+    return {"$or": [
+        {"status": "queued", "$or": [{"not_before": None}, {"not_before": {"$lte": now}}]},
+        {"status": "running", "lease_until": {"$lt": now}},
+    ]}
+
+
 async def _claim_plan_index_job(worker: str) -> Optional[dict]:
-    """The oldest runnable job, atomically: queued and due, or running on a
-    lease nobody renewed (its worker died with the container)."""
+    """The next runnable job, atomically. COMPANIES TAKE TURNS: the company
+    served longest ago first, its oldest file (lib.run_queue.service_order),
+    so one company's big upload does not hold every other company's."""
     now = datetime.now(timezone.utc)
-    return await db[PLAN_INDEX_JOBS].find_one_and_update(
-        {"$or": [
-            {"status": "queued", "$or": [{"not_before": None}, {"not_before": {"$lte": now}}]},
-            {"status": "running", "lease_until": {"$lt": now}},
-        ]},
-        {"$set": {"status": "running", "worker": worker, "started_at": now, "updated_at": now,
-                  "lease_until": now + timedelta(seconds=PLAN_INDEX_LEASE_SECONDS)},
-         "$inc": {"attempts": 1}},
-        sort=[("enqueued_at", 1)],
-        return_document=_ReturnDocument.AFTER,
-    )
+    due = _plan_index_due(now)
+    rows = await db[PLAN_INDEX_JOBS].find(due).to_list(5000)
+    for row in run_queue.service_order(rows, await run_queue.turns_for(db, "index")):
+        job = await db[PLAN_INDEX_JOBS].find_one_and_update(
+            {"_id": row["_id"], **due},
+            {"$set": {"status": "running", "worker": worker, "started_at": now, "updated_at": now,
+                      "lease_until": now + timedelta(seconds=PLAN_INDEX_LEASE_SECONDS)},
+             "$inc": {"attempts": 1}},
+            return_document=_ReturnDocument.AFTER,
+        )
+        if job:
+            await run_queue.took_turn(db, "index", str(job.get("company_id") or ""))
+            return job
+    return None
+
+
+#: pages one company's file gets before it gives way to another company's
+PLAN_INDEX_TURN_PAGES = 30
+
+
+def _plan_index_turn_pages() -> int:
+    try:
+        return max(1, int(os.environ.get("PLAN_INDEX_TURN_PAGES", "").strip() or PLAN_INDEX_TURN_PAGES))
+    except ValueError:
+        return PLAN_INDEX_TURN_PAGES
+
+
+async def _another_company_waits(company_id: str) -> bool:
+    rows = await db[PLAN_INDEX_JOBS].find(_plan_index_due(datetime.now(timezone.utc))).to_list(5000)
+    return any(str(r.get("company_id") or "") != str(company_id or "") for r in rows)
 
 
 async def _plan_job_progress(job: Optional[dict], project_id: str, file_id: str, *,
@@ -71669,6 +71699,13 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
     result = result or {"outcome": "done"}
     now = datetime.now(timezone.utc)
     outcome = result.get("outcome", "done")
+    if outcome == "turn":
+        await jobs.update_one(key, {
+            "$set": {"status": "queued", "worker": None, "lease_until": None, "updated_at": now,
+                     "not_before": None},
+            "$inc": {"turn_yields": 1, "attempts": -1},
+        })
+        return "queued"
     if outcome == "deferred":
         await jobs.update_one(key, {
             "$set": {"status": "queued", "worker": None, "lease_until": None, "updated_at": now,
@@ -72110,8 +72147,11 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
             if ctx:
                 try:
                     from lib import plan_outlined_sheet as _pos
+                    # after giving way mid-way every page is compared, so two
+                    # pages claiming one number are still seen across turns
                     outlined_reads = await asyncio.to_thread(
-                        _pos.read_file, pdf_path, ctx, todo)
+                        _pos.read_file, pdf_path, ctx,
+                        list(range(1, total + 1)) if job.get("turn_yields") else todo)
                 except Exception as e:
                     logger.warning(f"Plan index: outlined title blocks unread for {file_name}: {e!r}")
                     outlined_reads = {}
@@ -72122,8 +72162,9 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
             set_prefixes = (list((ctx.get("profile") or {}).get("title_prefixes") or [])
                             if ctx else None)
 
-            # Before any page goes to the vision model.
-            if ctx and not job.get("profile"):
+            # Before any page goes to the vision model. Not asked again of a file
+            # that gave way mid-way: it was already let in.
+            if ctx and not job.get("profile") and not job.get("turn_yields"):
                 verdict = await _combined_set_gate(project_id, file_record, file_id,
                                                    ctx["profile"], deferrals, can_defer)
                 if verdict != "index":
@@ -72181,9 +72222,18 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                     drawing_titles=drawing_titles,
                 )
 
-            # Three pages at a time, progress written after each batch.
-            for i in range(0, len(todo), PLAN_INDEX_BATCH):
-                batch = todo[i:i + PLAN_INDEX_BATCH]
+            # Three pages at a time, progress written after each batch. Between
+            # batches: give way to
+            # another company after a turn's worth of pages. Finished pages
+            # are kept either way and are not read again.
+            waiting_pages = list(todo)
+            this_turn = 0
+            while waiting_pages:
+                if job and this_turn >= _plan_index_turn_pages() and await _another_company_waits(company_id):
+                    return {"outcome": "turn"}
+                batch = waiting_pages[:PLAN_INDEX_BATCH]
+                del waiting_pages[:len(batch)]
+                this_turn += len(batch)
                 await asyncio.gather(*[_process_page(n) for n in batch])
                 pages_done += len(batch)
                 await _plan_job_progress(job, project_id, file_id,
@@ -87861,53 +87911,188 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
     pid = str(project_id)
     if pid in _GLYPH_PASS_RUNNING:
         return {"started": False, "reason": "a pass is already running"}
-    busy = await _reindex_in_flight(pid)
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    # THE RESERVATION IS THE FIRST AWAIT: one atomic write in the database, so
+    # two taps (or two processes) cannot both start (lib.run_queue).
+    if not await run_queue.reserve(db, "read", pid, by=who or None):
+        return {"started": False, "reason": "a pass is already running"}
+    try:
+        busy = await _reindex_in_flight(pid)
+        if not busy:
+            await _run_set_company("read", pid)
+    except BaseException:
+        await run_queue.withdraw(db, "read", pid)
+        raise
     if busy:
+        await run_queue.withdraw(db, "read", pid)
         raise HTTPException(status_code=409, detail={
             "started": False,
             "reason": "a re-index is in progress for this project; run the pass when it is "
                       "done (GET .../plan-index/jobs/{job_id})",
             "jobs": busy})
-    _GLYPH_PASS_RUNNING.add(pid)
-    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    await _run_dispatch()
+    job = await run_queue.get(db, "read", pid)
+    if job and job.get("status") == "queued":
+        line = await _run_queue_view(job)
+        return {"started": True, "queued": True, "ahead": line["ahead"], "message": line["message"]}
+    return {"started": True}
 
-    async def _go():
-        # PROGRESS AND THE LAST RESULT (2026-10-27): the status route reads
-        # this pass's tracker while it runs, and its result after it ends.
-        from lib.plan_pass_progress import ABORTED, PassProgress
-        tracker = PassProgress(pid)
-        _GLYPH_PASS_PROGRESS[pid] = tracker
-        # THE TIME LEFT (lib.plan_eta) is made from this project's earlier finished runs, which the
-        # one run document keeps (2026-12-17): carried forward here, before this run replaces it.
-        tracker.set_history(await _glyph_pass_history(pid))
+
+async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
+    """One queued reading: (how the queue records it, the error's type name)."""
+    # PROGRESS AND THE LAST RESULT (2026-10-27): the status route reads
+    # this pass's tracker while it runs, and its result after it ends.
+    from lib.plan_pass_progress import ABORTED, PassProgress
+    who = job.get("requested_by")
+    tracker = PassProgress(pid)
+    _GLYPH_PASS_PROGRESS[pid] = tracker
+    # THE TIME LEFT (lib.plan_eta) is made from this project's earlier finished runs, which the
+    # one run document keeps (2026-12-17): carried forward here, before this run replaces it.
+    tracker.set_history(await _glyph_pass_history(pid))
+    await _record_glyph_pass_result(pid, tracker)
+    beat = asyncio.create_task(_glyph_pass_heartbeat(pid, tracker))
+    finished_ok = False
+    outcome: Tuple[str, Optional[str]] = ("failed", None)
+    try:
+        summary = await _plan_glyph_pass(pid, actor=who or None, progress=tracker)
+        counts = {k: summary[k] for k in ("written", "set_health", "areas_written",
+                                          "walls_written", "structure_written")
+                  if k in summary}
+        if summary.get("aborted"):
+            tracker.finish(ABORTED, summary=dict(counts, reindex=summary.get("reindex")))
+            outcome = ("stopped", None)
+        else:
+            tracker.finish("ok", summary=counts)
+            finished_ok = True
+            outcome = ("done", None)
+    except asyncio.CancelledError as e:     # the server shutting down
+        tracker.finish("failed", error=e)
+        raise
+    except Exception as e:
+        logger.exception("plan glyph pass %s failed: %r", pid, e)
+        tracker.finish("failed", error=e)
+        outcome = ("failed", type(e).__name__)
+    finally:
+        beat.cancel()
         await _record_glyph_pass_result(pid, tracker)
-        beat = asyncio.create_task(_glyph_pass_heartbeat(pid, tracker))
-        finished_ok = False
+        if finished_ok:             # the run record is final now, so the warmed answer is the one a page open finds
+            await _warm_takeoff_summary(pid)
+    return outcome
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# THE RUN QUEUE (lib.run_queue): one at a time across every project
+# ══════════════════════════════════════════════════════════════════════════
+#
+# The reading and the question preparation used to live in this process's
+# memory: two taps started two, every project ran at once, and a deploy lost
+# the run. They are rows in the database now. Every few seconds (_run_loop)
+# this process takes back what a dead process left and starts what waits.
+
+_RUN_OWNER = f"{os.getpid()}:{uuid.uuid4().hex}"
+#: job id -> the asyncio task running it in THIS process
+_RUN_LOCAL: Dict[str, Any] = {}
+
+
+async def _run_set_company(kind: str, pid: str) -> None:
+    """Whose run it is: the queue takes turns between companies."""
+    await db[run_queue.QUEUE].update_one(
+        {"_id": run_queue.job_id(kind, pid)},
+        {"$set": {"company_id": str(await _project_company_id(pid) or "")}})
+
+
+async def _run_ready(job: dict) -> bool:
+    """A reading waits, without using a start, while its pages are being re-indexed."""
+    if job.get("kind") != "read":
+        return True
+    return not await _reindex_in_flight(job["project_id"])
+
+
+async def _run_dispatch() -> None:
+    """Start as many queued runs as there are free slots."""
+    for _ in range(run_queue.concurrency()):
+        slot = await run_queue.claim_slot(db, _RUN_OWNER)
+        if not slot:
+            return
+        job = await run_queue.claim_next(db, _RUN_OWNER, slot, _run_ready)
+        if not job:
+            await run_queue.free_slot(db, slot, _RUN_OWNER)
+            return
+        (_GLYPH_PASS_RUNNING if job["kind"] == "read" else _SPOT_RUNNING).add(job["project_id"])
+        _RUN_LOCAL[job["_id"]] = asyncio.create_task(_run_job(job, slot))
+
+
+async def _run_beat(jid: str, slot: str) -> None:
+    while True:
+        await asyncio.sleep(run_queue.BEAT_SECONDS)
         try:
-            summary = await _plan_glyph_pass(pid, actor=who or None, progress=tracker)
-            counts = {k: summary[k] for k in ("written", "set_health", "areas_written",
-                                              "walls_written", "structure_written")
-                      if k in summary}
-            if summary.get("aborted"):
-                tracker.finish(ABORTED, summary=dict(counts, reindex=summary.get("reindex")))
+            await run_queue.beat(db, jid, _RUN_OWNER, slot)
+        except Exception as e:
+            logger.warning("plan run %s: lease not renewed: %r", jid, e)
+
+
+async def _run_job(job: dict, slot: str) -> None:
+    jid, kind, pid = job["_id"], job["kind"], job["project_id"]
+    beat = asyncio.create_task(_run_beat(jid, slot))
+    shutting_down = False
+    try:
+        try:
+            if kind == "read":
+                status, error_type = await _run_reading(pid, job)
             else:
-                tracker.finish("ok", summary=counts)
-                finished_ok = True
-        except asyncio.CancelledError as e:     # the server shutting down
-            tracker.finish("failed", error=e)
+                status, error_type = await _run_questions(pid)
+        except asyncio.CancelledError:
+            shutting_down = True
             raise
         except Exception as e:
-            logger.exception("plan glyph pass %s failed: %r", pid, e)
-            tracker.finish("failed", error=e)
-        finally:
-            beat.cancel()
-            _GLYPH_PASS_RUNNING.discard(pid)
-            await _record_glyph_pass_result(pid, tracker)
-            if finished_ok:             # the run record is final now, so the warmed answer is the one a page open finds
-                await _warm_takeoff_summary(pid)
+            logger.exception("plan run %s failed: %r", jid, e)
+            status, error_type = "failed", type(e).__name__
+        await run_queue.finish(db, jid, _RUN_OWNER, status, error_type)
+    finally:
+        beat.cancel()
+        _RUN_LOCAL.pop(jid, None)
+        (_GLYPH_PASS_RUNNING if kind == "read" else _SPOT_RUNNING).discard(pid)
+        await run_queue.free_slot(db, slot, _RUN_OWNER)
+        if not shutting_down:
+            await _run_dispatch()
 
-    asyncio.create_task(_go())
-    return {"started": True}
+
+async def _run_wait_estimate(line: dict) -> Optional[int]:
+    """Seconds until a queued run starts, only when every run ahead has a basis:
+    the running one's measured time left, and each waiting project's own last
+    finished reading. Otherwise None."""
+    if run_queue.concurrency() != 1 or not (line["running"] or line["before"]):
+        return None
+    total = 0.0
+    for j in line["running"]:
+        if j.get("kind") != "read":
+            return None
+        est = await _glyph_pass_estimate(j["project_id"], _GLYPH_PASS_PROGRESS.get(j["project_id"]))
+        if not est or est.get("high_s") is None:
+            return None
+        total += float(est["high_s"])
+    for j in line["before"]:
+        if j.get("kind") != "read":
+            return None
+        prev = await db[GLYPH_PASS_RUNS].find_one({"project_id": j["project_id"], "result": "ok"})
+        if not (prev or {}).get("duration_s"):
+            return None
+        total += float(prev["duration_s"])
+    return int(total)
+
+
+async def _run_queue_view(job: Optional[dict]) -> Optional[dict]:
+    """What a person is told about a run that is queued or running; else None."""
+    if not job or job.get("status") not in run_queue.ACTIVE:
+        return None
+    if job["status"] == "running":
+        return {"state": "running", "ahead": 0, "message": None, "eta_s": None}
+    line = await run_queue.place_in_line(db, job)
+    if not await _run_ready(job):
+        return {"state": "queued", "ahead": line["ahead"], "eta_s": None,
+                "message": "Waiting until the drawings are sorted."}
+    return {"state": "queued", "ahead": line["ahead"], "message": run_queue.line_words(line["ahead"]),
+            "eta_s": await _run_wait_estimate(line)}
 
 
 async def _record_glyph_pass_result(pid: str, tracker) -> None:
@@ -88350,23 +88535,21 @@ async def _spot_prepare(pid: str) -> dict:
     return {"pages": done, "groups": sum(len(w) for w in todo.values())}
 
 
-def _spot_run(pid: str) -> bool:
-    """Start the preparation in the background, once per project at a time."""
+async def _run_questions(pid: str) -> Tuple[str, Optional[str]]:
+    """One queued question preparation."""
+    await _spot_prepare(pid)
+    await _spot_blockers(pid)      # warm: the list answers at once
+    return "done", None
+
+
+async def _spot_run(pid: str, *, by: Optional[str] = None, auto: bool = False) -> bool:
+    """Queue the preparation, once per project at a time."""
     if pid in _SPOT_RUNNING:
         return False
-    _SPOT_RUNNING.add(pid)
-
-    async def _go():
-        try:
-            await _spot_prepare(pid)
-            await _spot_blockers(pid)      # warm: the list answers at once
-        except Exception as e:
-            logger.exception("spot questions: preparing %s failed: %r", pid, e)
-        finally:
-            _SPOT_RUNNING.discard(pid)
-    t = asyncio.create_task(_go())
-    _SPOT_TASKS.add(t)
-    t.add_done_callback(_SPOT_TASKS.discard)
+    if not await run_queue.reserve(db, "questions", pid, by=by, auto=auto):
+        return False
+    await _run_set_company("questions", pid)
+    await _run_dispatch()
     return True
 
 
@@ -88398,8 +88581,10 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     pid = str(project_id)
     now = datetime.now(timezone.utc)
     groups = await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)
+    job = await run_queue.get(db, "questions", pid)
+    preparing = pid in _SPOT_RUNNING or bool(job and job.get("status") in run_queue.ACTIVE)
     live = [g for g in groups if g.get("status") != psq.VOID]
-    blockers = await _spot_blockers(pid) if (live and pid not in _SPOT_RUNNING) else {}
+    blockers = await _spot_blockers(pid) if (live and not preparing) else {}
     items = psq.refusal_items(await _spot_health_docs(pid))
     # what answering EVERYTHING would finish: a tag with a refusal nobody can put to a person,
     # or a sheet nobody read, never reaches a whole-building total
@@ -88441,9 +88626,9 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     asked_for = {(g.get("track"), g.get("sheet_number"), g.get("tag")) for g in live}
     more = any((str(i.get("track") or "filed"), str(i["sheet"]), str(i["subject"])) not in asked_for
                for i in items)
-    if not items and not live:
+    if not items and not live and not preparing:
         st = "none"
-    elif pending or pid in _SPOT_RUNNING:
+    elif pending or preparing:
         st = "preparing"
     elif questions:
         st = "ready"
@@ -88452,8 +88637,13 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     else:
         st = "done"
     banner = psq.banner(open_n, finish)
-    return {"state": st, "questions": questions,
-            "progress": _spot_eta(groups, now) if (pending or pid in _SPOT_RUNNING) else None,
+    progress = None
+    if pending or preparing:
+        progress = _spot_eta(groups, now)
+        view = await _run_queue_view(job)
+        if view and view["state"] == "queued":
+            progress = dict(progress, seconds_left=None, waiting=view["message"])
+    return {"state": st, "questions": questions, "progress": progress,
             "summary": {"open": open_n, "banner": banner,
                         "would_finish": {"building": finish["building"], "floors_only": finish["floors_only"]}, "more_to_prepare": bool(more and not pending),
                         "groups": len([g for g in live if g.get("status") == psq.READY]),
@@ -88468,7 +88658,8 @@ async def prepare_spot_questions(project_id: str, current_user=Depends(get_proje
     """Start finding where the printed tags are (a new read of each refused
     page; about half a minute a page). Safe to call again: a project is
     prepared once at a time, and a page already prepared is not read again."""
-    started = _spot_run(str(project_id))
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    started = await _spot_run(str(project_id), by=who or None)
     return {"started": started, "state": "preparing"}
 
 
@@ -89462,7 +89653,16 @@ async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_proje
     # A pass this process does not know, whose heartbeat is fresh, is another process still working
     # (a redeploy overlap): running, never "stopped". Stale for three beats: it ended.
     elsewhere = tracker is None and still_alive_elsewhere(recorded, stale_s)
-    return {"running": pid in _GLYPH_PASS_RUNNING or elsewhere,
+    # THE QUEUE SAYS WHETHER IT IS WAITING OR RUNNING: a run waiting to start
+    # again after a restart is not a stopped one.
+    job = await run_queue.get(db, "read", pid)
+    queue = await _run_queue_view(job)
+    running = pid in _GLYPH_PASS_RUNNING or (queue["state"] == "running" if queue else elsewhere)
+    last = reported_result(tracker, recorded, stale_after_s=stale_s)
+    if queue:
+        last = dict(last, interrupted=False, result="running" if running else "queued")
+    return {"running": running,
+            "queue": queue,
             "last_written_at": (newest or {}).get("created_at"),
             "rows": await db[PLAN_RECORDS].count_documents({"project_id": pid, "record_type": "glyph"}),
             "set_health_items": await db[SET_HEALTH].count_documents({"project_id": pid}),
@@ -89473,7 +89673,7 @@ async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_proje
                                 "sheets_total": 0, "sub": None, "eta_s": None}
                                if elsewhere else None)),
             "estimate": await _glyph_pass_estimate(pid, tracker),
-            "last_result": reported_result(tracker, recorded, stale_after_s=stale_s)}
+            "last_result": last}
 
 
 @api_router.get("/projects/{project_id}/plan-index/jobs/{job_id}",

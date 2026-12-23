@@ -154,7 +154,7 @@ function Rule({ colors, style }) {
 function Hero({ hero, onAction, colors, isDesktop }) {
   const pct = hero.fraction == null ? null : Math.round(hero.fraction * 100);
   const bad = hero.kind === 'failed' || hero.kind === 'problem';
-  const busy = hero.kind === 'checking' || hero.kind === 'reading';
+  const busy = hero.kind === 'checking' || hero.kind === 'reading' || hero.kind === 'waiting';
   const button = hero.button;
   const off = !!(button && button.disabled);
   return (
@@ -494,11 +494,12 @@ export default function ProjectPlanToolsScreen() {
 
   // A reading in progress is looked at again every 10 seconds; when it ends, the lists are fetched again.
   const running = !!(readingPart.data && readingPart.data.running);
+  const waiting = !!(readingPart.data && readingPart.data.queue && readingPart.data.queue.state === 'queued');
   useEffect(() => {
-    if (!running) return undefined;
+    if (!running && !waiting) return undefined;
     const t = setInterval(() => { reloadReading(); }, 10000);
     return () => clearInterval(t);
-  }, [running, reloadReading]);
+  }, [running, waiting, reloadReading]);
   const wasRunning = useRef(running);
   useEffect(() => {
     if (wasRunning.current && !running) { reloadModel(); reloadClash(); reloadSummary(); }

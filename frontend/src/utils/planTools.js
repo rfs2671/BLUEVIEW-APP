@@ -686,7 +686,7 @@ export function etaWords(seconds) {
 export function describePlanReading(status) {
   const s = status && typeof status === 'object' ? status : null;
   if (!s) {
-    return { known: false, running: false, hasData: false, updatedAt: null, failedLast: false, stoppedLast: false, interrupted: false, stoppedWords: null,
+    return { known: false, queued: false, waitingLine: '', running: false, hasData: false, updatedAt: null, failedLast: false, stoppedLast: false, interrupted: false, stoppedWords: null,
              busyReindex: false, progressLine: '', done: 0, total: 0, fraction: null, etaLine: '', technical: '' };
   }
   const lr = s.last_result && typeof s.last_result === 'object' ? s.last_result : {};
@@ -697,12 +697,21 @@ export function describePlanReading(status) {
   const hasData = lr.result === 'ok' || !!s.last_written_at || Number(s.rows) > 0;
   const busyReindex = !!(s.reindex_in_flight && (!Array.isArray(s.reindex_in_flight) || s.reindex_in_flight.length));
   const running = !!s.running;
+  // Waiting its turn: one reading runs at a time across all jobs.
+  const q = s.queue && typeof s.queue === 'object' ? s.queue : null;
+  const queued = !running && !!q && q.state === 'queued';
+  const wait = queued ? etaWords(q.eta_s) : '';
+  const waitingLine = queued
+    ? `${q.message || 'Your drawings are waiting their turn.'}${wait ? ` About ${wait.replace(/^about /, '').replace(/ left$/, '')} until it starts.` : ''}`
+    : '';
   // The server that ran the reading ended (a restart or a crash): the reading STOPPED. It is said so, with a button to start again.
-  const interrupted = !running && lr.interrupted === true;
-  const failedLast = !running && (lr.result === 'failed' || lr.result === 'aborted' || interrupted);
+  const interrupted = !running && !queued && lr.interrupted === true;
+  const failedLast = !running && !queued && (lr.result === 'failed' || lr.result === 'aborted' || interrupted);
   const err = lr.error && typeof lr.error === 'object' ? JSON.stringify(lr.error) : (lr.error || lr.why || '');
   return {
     known: true,
+    queued,
+    waitingLine,
     running,
     hasData,
     updatedAt: hasData && stamp && !Number.isNaN(new Date(stamp).getTime()) ? String(stamp) : null,
@@ -746,6 +755,9 @@ export function runOutcome(body, error) {
       return { started: false, text: reason ? plainReason(reason) : 'The drawings are still being sorted. Try again in a little while.' };
     }
     return { started: false, text: 'The reading did not start. Tap the button to try again.' };
+  }
+  if (body && body.started === true && body.queued) {
+    return { started: true, text: `${body.message || 'Your drawings are waiting their turn.'} You can leave this screen; the reading starts by itself.` };
   }
   if (body && body.started === true) {
     return { started: true, text: `Reading started. It can take ${PLAN_READING_TAKES}. You can leave this screen.` };
@@ -794,6 +806,12 @@ export function readingHero({ load, reading, mayRun, online, starting, now, know
       body: r.total > 0 ? `${r.done} of ${r.total} sheets read.${left}` : 'Getting started. This can take a few minutes to show progress.',
       note: 'You can leave this screen and come back. The reading keeps going.',
       fraction: r.fraction, button: null,
+    };
+  }
+  if (r.queued) {
+    return {
+      kind: 'waiting', title: 'Waiting to read the drawings', body: r.waitingLine,
+      note: 'You can leave this screen and come back. The reading starts by itself.', button: null,
     };
   }
   if (r.interrupted) {

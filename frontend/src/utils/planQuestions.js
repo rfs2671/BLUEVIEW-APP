@@ -153,6 +153,8 @@ export function nextZoom(zoom, dir) {
  * and the time the pages already read took. Nothing is invented before one page is done. */
 export function preparingWords(progress) {
   const p = progress || {};
+  // Waiting its turn behind other jobs' work: the server's own words.
+  if (p.waiting) return `${p.waiting} This starts by itself.`;
   const total = Number(p.pages_total) || 0;
   const done = Number(p.pages_done) || 0;
   const head = total ? `Looking at drawing ${Math.min(done + 1, total)} of ${total}` : 'Getting the questions ready';
