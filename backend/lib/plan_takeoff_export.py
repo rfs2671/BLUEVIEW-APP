@@ -913,8 +913,11 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         label = ob.labels.get(str(h.get("track") or S._FILED)) or S._FILED_LABEL
         noun = "window" if h.get("kind_of") == "window" else "door"
         if h.get("class") == "width":
-            item, shown = "Door tags by width", f'{tag} {noun}s'
+            item, shown = "Door tags by width", tag if tag.endswith("doors") else f"{tag} doors"
             said = f"counted from the width tags on the plan, not from a schedule mark: {h.get('detail')}"
+        elif h.get("class") == "untagged":
+            item, shown = "Doors with no tag, by width", tag
+            said = f"counted from the drawing: {h.get('detail')}"
         else:
             item, shown = f"{noun.capitalize()} tags with no readable schedule", tag
             said = f"counted from the plans; {h.get('detail')}"
@@ -928,6 +931,9 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not added up: which floor the sheet "
                                         f"is for is not read"))
+        elif h.get("class") == "untagged":
+            ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
+                                    "", f"{h.get('detail')} (sheet {sheet})"))
         else:
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not counted as {noun}s: "

@@ -302,6 +302,22 @@ def read_entries(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]
     return {"entries": _read_down(name, headers, rows, cands[0]), "why_not": None, "ask": None, "layout": "down"}
 
 
+def sizes(name: str, s: Dict[str, Any]) -> Dict[str, Any]:
+    """{"widths": {mark: inches}, "no_size": {mark: what the cell says}} for one schedule. A mark is in `no_size`
+    when its width or height is not read and the same schedule does state sizes for others (a table with no size
+    column at all says nothing about any one mark)."""
+    entries = read_entries(name, s.get("columns") or [], s.get("rows") or [])["entries"]
+    widths = {e["mark"]: e["width_in"] for e in entries if e.get("width_in")}
+    missing = {e["mark"]: e.get("size_text") or "" for e in entries
+               if not (e.get("width_in") and e.get("height_in"))}
+    out: Dict[str, Any] = {}
+    if widths:
+        out["widths"] = widths
+    if missing and len(missing) < len(entries):
+        out["no_size"] = missing
+    return out
+
+
 # ── the records families() takes ───────────────────────────────────────────
 
 #: the header of a record that stands for a schedule this module refuses, with why

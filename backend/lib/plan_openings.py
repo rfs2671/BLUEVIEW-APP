@@ -218,6 +218,7 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                      "sheet": s.get("sheet_number") or s.get("sheet"),
                      "kind": schedule_kind(name)}
         out[name].update({k: v for k, v in more.items() if k != "tags"})
+        out[name].update(psa.sizes(name, s))       # each mark's width, and the marks whose size is not read
     drawn: Dict[str, str] = {}
     for s in schedules:
         drawn.update(s.get("outlines") or {})
