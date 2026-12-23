@@ -453,9 +453,49 @@ def test_a_floor_beside_a_street_is_still_the_floor(title, floor):
     assert R.title_levels(title) == [floor] and floor_keys(title) == [floor]
 
 
-def test_a_roof_plan_shows_its_bulkhead_and_underground_pipe_is_no_cellar():
-    pages = [page(1, "A-101", "1ST FLOOR PLAN"), page(2, "A-102", "ROOF AND BULKEAD PLAN"),
-             page(3, "S-101", "1ST FLOOR FRAMING PLAN"), page(4, "S-102", "ROOF FRAMING PLAN"),
-             page(5, "P-100", "UNDERGROUND FLOOR PLUMBING PLAN"), page(6, "P-101", "1ST FLOOR PLUMBING PLAN"),
-             page(7, "P-102", "ROOF PLUMBING PLAN")]
+def _with_bulkhead(**roof):
+    """A set whose architect's and engineer's roof plans are `roof`, and whose plumbing draws a bulkhead plan."""
+    pages = [page(1, "A-101", "1ST FLOOR PLAN"), dict(page(2, "A-102", "ROOF PLAN"), **roof),
+             page(3, "S-101", "1ST FLOOR FRAMING PLAN"), dict(page(4, "S-102", "ROOF FRAMING PLAN"), **roof),
+             page(6, "P-101", "1ST FLOOR PLUMBING PLAN"), page(7, "P-102", "ROOF PLUMBING PLAN"),
+             page(8, "P-103", "BULKHEAD PLUMBING PLAN")]
+    for p in pages:
+        p["discipline"] = {"A": "AR", "S": "ST", "P": "PL"}[p["sheet_number"][0]]
+    return pages
+
+
+@pytest.mark.parametrize("roof", [
+    {"raw_text": "1 ROOF PLAN\nSCALE 1/4\n2 BULKHEAD PLAN"},
+    {"raw_text": "ELEVATOR MACHINE ROOM"}, {"spaces": [{"name": "STAIR BULKHEAD"}]},
+    {"sheet_title": "ROOF AND BULKEAD PLAN"},
+    {"title_read": {"status": "single", "sources": {"title_block": "ROOF PLAN", "caption": ["BULKHEAD PLAN"]}}}])
+def test_a_roof_sheet_that_shows_the_bulkhead_covers_it(roof):
+    assert H.title_items(_with_bulkhead(**roof)) == []
+
+
+@pytest.mark.parametrize("roof", [{}, {"raw_text": "SEE SHEET A-103 FOR BULKHEAD PLAN"},
+                                  {"summary": "a roof plan with a bulkhead"}])
+def test_a_roof_sheet_that_shows_no_bulkhead_leaves_the_line(roof):
+    got = H.title_items(_with_bulkhead(**roof))
+    assert [(i["detail"].split(":")[0], i["trades"]) for i in got] == [
+        ("No architectural plan is used for the bulkhead", ["A"]),
+        ("No structural plan is used for the bulkhead", ["S"])]
+
+
+@pytest.mark.parametrize("letter,title,disc", [("P", "PLUMBING PLAN", "PL"), ("M", "MECHANICAL PLAN", "ME")])
+def test_a_bulkhead_no_pipe_or_duct_plan_draws_is_a_line_and_no_total(letter, title, disc):
+    pages = [page(1, "A-101", "1ST FLOOR PLAN"), page(2, "A-102", "ROOF PLAN"), page(3, "A-103", "BULKHEAD PLAN"),
+             dict(page(4, f"{letter}-101", f"1ST FLOOR {title}"), discipline=disc),
+             dict(page(5, f"{letter}-102", f"ROOF {title}"), discipline=disc)]
+    got = H.title_items(pages)
+    assert [(i["trades"], i["floors"], i["can_hold"]) for i in got] == [([], ["bulkhead"], False)]
+    assert H.unread_list(got)[0]["quantity"] is False
+
+
+@pytest.mark.parametrize("title", ["PLUMBING - UNDERGROUND PLAN", "UNDER SLAB PLUMBING PLAN"])
+def test_a_plan_under_the_slab_is_used_as_below_slab_work_and_proves_no_cellar(title):
+    pages = [page(1, "A-101", "1ST FLOOR PLAN"), dict(page(2, "P-101", "1ST FLOOR PLUMBING PLAN"), discipline="PL"),
+             dict(page(3, "P-300", title), discipline="PL")]
+    got = entry(*pages)["p3"]
+    assert (got["group"], got["what"]) == ("used", "the below-slab plumbing plan")
     assert H.title_items(pages) == []

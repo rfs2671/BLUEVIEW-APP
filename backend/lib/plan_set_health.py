@@ -587,6 +587,8 @@ NOTES = {"caption": "Floor name read from the drawing's caption", "title": "Titl
          "failed": "The page could not be read", "unused": "Not used", "second": "A second set of floor plans",
          "gap": "No plan is used for a floor", "paper": "Papers, not drawings"}
 
+#: the trades whose totals are "at least" when only the bulkhead has no plan
+_BULKHEAD_SHORT = ("A", "S")
 _TRADE_WORD = {"A": "architectural", "M": "mechanical", "P": "plumbing", "S": "structural"}
 
 
@@ -628,11 +630,17 @@ def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels
                     "trades": e["trades"], "own": sorted(e["own"] or ()), "can_hold": bool(e["trades"]),
                     "detail": detail})
     for t, floors in sorted(missing.items()):
-        word, said = _TRADE_WORD[t], floors_said(floors)
-        out.append({"kind": SHEET_NOT_READ, "sheet": f"the {word} plans", "track": None, "subject": f"gap {t}",
-                    "file": None, "reason": f"no {word} plan is used for {said}", "floors": floors,
-                    "structural": t == "S", "trades": [t], "own": [t], "can_hold": True,
-                    "detail": f"No {word} plan is used for {said}: what is there is not counted"})
+        # a bulkhead with no plan of its own is said of every trade; only architectural and structural totals are "at
+        # least" for it (what stands in a bulkhead for the others is drawn on the floors below and the roof)
+        aside = [f for f in floors if f == "bulkhead" and t not in _BULKHEAD_SHORT]
+        for part, short, name in (([f for f in floors if f not in aside], True, "plans"), (aside, False, "bulkhead plan")):
+            if not part:
+                continue
+            word, said = _TRADE_WORD[t], floors_said(part)
+            out.append({"kind": SHEET_NOT_READ, "sheet": f"the {word} {name}", "track": None,
+                        "subject": f"gap {t} {name}", "file": None, "reason": f"no {word} plan is used for {said}",
+                        "floors": part, "structural": t == "S", "trades": [t] if short else [], "own": [t],
+                        "can_hold": short, "detail": f"No {word} plan is used for {said}: what is there is not counted"})
     return out
 
 

@@ -47,6 +47,11 @@ _PURPOSE = ((r"\b(DEMOLITION|DEMO)\b", "a demolition plan"), (r"\b(REFLECTED|CEI
 _NO_FLOOR_PREFIX = {"G", "Z", "L", "C"}
 #: a floor's plan, by its title
 _FLOOR_PLAN = r"\b(FLOOR|CELLAR|BASEMENT|ROOF|BULKHEAD|MEZZANINE|PENTHOUSE)\b.*\bPLANS?\b|\bFLOOR\s+PLANS?\b"
+#: what on a roof sheet shows that it draws the bulkhead too: the bulkhead itself, or what stands in one
+_BULKHEAD = (r"BULK?H?EAD|BLKHD|\bELEV(ATOR|\.)?\s*(MACHINE|MOTOR)\s*(ROOM|RM)\b|\bELEV(ATOR|\.)?\s+OVERRUN\b"
+             r"|\bE\.?M\.?R\.?(?![A-Z])")
+#: a pointer to the bulkhead's own sheet, which shows nothing of it here
+_SEE_ELSEWHERE = r"\bSEE\b[^\n]{0,60}?(BULK?H?EAD|BLKHD)[^\n]*"
 #: a drawing's scale: the word, or an architect's or engineer's ratio
 _SCALE = r"\bSCALE\b|\d\s*/\s*\d+\s*\"\s*=|\d\s*\"\s*=\s*\d+\s*'"
 #: words a floor's plan is titled with
@@ -97,6 +102,14 @@ def can_hold_a_floor(p: dict) -> bool:
         return False
     names = _candidates(p)
     return not names or any(re.search(_FLOOR_WORDS, n.upper()) or _levels([n]) for n in names)
+
+
+def shows_bulkhead(p: dict) -> bool:
+    """Whether the sheet itself shows a bulkhead: in its title, a drawing's caption, its own text or a room's label. The
+    page reader's summary of the sheet is not the sheet."""
+    said = _candidates(p) + [str(p.get("raw_text") or ""), str(p.get("spaces") or "")]
+    text = "\n".join(said).upper().replace("\\N", "\n")
+    return bool(re.search(_BULKHEAD, re.sub(_SEE_ELSEWHERE, " ", text)))
 
 
 def _used_by_pairing(groups: Sequence[Tuple[str, List[dict]]]) -> Tuple[Dict[str, str], Dict[str, str], Dict[str, set]]:
@@ -193,6 +206,7 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
     from lib import plan_sheet_roles as R
     from lib import plan_title_block as tb
     from lib import plan_title_floors as TF
+    from lib.plan_stacks import below_slab_title
 
     pages = list(pages or ())
     if tracks is None:
@@ -251,6 +265,10 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
                 and not re.search(r"\b(DETAILS?|SECTIONS?|SCHEDULES?|NOTES?)\b", up):
             put(p, USED, "the foundation plan", caption)
             continue
+        # pipe under the slab is read by the plumbing stacks (lib.plan_stacks.below_slab_title), whatever floor is named
+        if "P" in own and below_slab_title(title) and re.search(r"\bPLANS?\b", up) and not purpose:
+            put(p, USED, "the below-slab plumbing plan", caption)
+            continue
         # a structural or plumbing floor plan, an underground one included, unless it shows only part of its floor
         if (discs | own) & {"S", "P"} and floor_plan and not purpose and K.coverage_of(title) != "partial" \
                 and TF.purpose(title) != "secondary":
@@ -278,8 +296,13 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
     for e in out:
         if e["group"] != USED or not e["own"]:
             continue
-        got = set(_levels([e["page"].get("sheet_title")])) | partner.get(e["key"], set())
-        pipe_only = not got and bool(R.title_levels(e["page"].get("sheet_title")))      # an underground plan
+        got = set(_levels([e["page"].get("sheet_title")]))
+        below = e["what"] == "the below-slab plumbing plan"
+        pipe_only = not got and (below or bool(R.title_levels(e["page"].get("sheet_title"))))   # an underground plan
+        if not got and not pipe_only:
+            got = set(partner.get(e["key"], set()))       # a plan that names no floor covers its partner's
+        if "roof" in got and shows_bulkhead(e["page"]):
+            got.add("bulkhead")
         num = str(e["page"].get("sheet_number") or "").strip()
         for t in e["own"]:
             if num:
@@ -297,9 +320,6 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
     for t in foundation:       # a foundation plan is the lowest level's
         covers[t].add("cellar" if "cellar" in known or not known else "1")
         known.add("cellar" if "cellar" in known or not known else "1")
-    for have in covers.values():       # a roof plan shows the bulkheads that stand on the roof
-        if "roof" in have and "bulkhead" in known:
-            have.add("bulkhead")
     missing = {t: sorted(known - have, key=_floor_order) for t, have in covers.items()
                if have and t not in floorless and known - have}
 
