@@ -198,6 +198,57 @@ def test_doors_with_no_tag_become_lines_and_the_unsettled_ones_say_how_many(tmp_
     assert plain.short_reason(out.refused[0].trade, out.refused[0].reason) == "4 doors have no tag and are not in this count"
 
 
+@pytest.mark.parametrize("seed", range(12))
+def test_a_mark_in_its_familys_outline_is_a_tag_whatever_crosses_it(tmp_path, seed):
+    rnd = random.Random(seed)
+    plan = Plan("")
+    marks = [f"W-{n}" for n in range(1, 4)] + ["W-11", "W-12"]
+    want = {}
+    cells = [(150 + 170 * i, 150 + 130 * j) for i in range(10) for j in range(8)]
+    rnd.shuffle(cells)
+    proven = 0
+    for k, at in enumerate(cells[:30]):
+        mark = marks[k % len(marks)]
+        crossed = k >= 10 and rnd.random() < 0.6        # the first ten are drawn clean
+        plan.oval(at, mark, crossed=crossed)
+        want[mark] = want.get(mark, 0) + 1
+    page = plan.read(tmp_path)
+    fams = {"WINDOW SCHEDULE": {"kind": "window", "tags": marks, "shapes": {}}}
+    pmo.extend([page], fams)
+    got = {}
+    for s in popen.tag_symbols_of(page)["symbols"]:
+        if s["text"] in marks:
+            got[s["text"]] = got.get(s["text"], 0) + 1
+    assert got == want
+
+
+def test_a_mark_standing_in_no_outline_is_not_made_a_tag(tmp_path):
+    plan = Plan("")
+    for i in range(4):
+        plan.oval((200 + 100 * i, 200), "W-1")
+    plan.text((800, 800), "W-2")
+    plan.line((790, 790), (830, 790), door=False)
+    page = plan.read(tmp_path)
+    fams = {"WINDOW SCHEDULE": {"kind": "window", "tags": ["W-1", "W-2"], "shapes": {}}}
+    assert pmo.extend([page], fams).get("W-2") is None
+    assert [s["text"] for s in popen.tag_symbols_of(page)["symbols"] if s["text"] == "W-2"] == []
+
+
+@pytest.mark.parametrize("width,kept", [(72, 1), (36, 2), (None, 2), (60, 2)])
+def test_one_double_door_tagged_over_each_leaf_is_one_door(tmp_path, width, kept):
+    plan = Plan()
+    left, right = (400, 400), (400 + 72 * PPI, 400)
+    for hinge, way, start in ((left, 1, 0), (right, -1, 180)):
+        tip = (hinge[0], hinge[1] + 34 * PPI)
+        plan.leaf(hinge, tip, -1.9 if way > 0 else 1.9)
+        plan.swing(hinge, 36 * PPI, start, way)
+    page = plan.read(tmp_path)
+    fams = {"DOOR SCHEDULE": {"kind": "door", "tags": ["D-11"], "widths": {"D-11": width} if width else {}}}
+    recs = {"DOOR SCHEDULE": [{"tag": "D-11", "label_at": (420, 420)}, {"tag": "D-11", "label_at": (485, 420)}]}
+    pmo.fold_pairs(page, recs, fams)
+    assert len(recs["DOOR SCHEDULE"]) == kept
+
+
 def test_width_tags_side_by_side_are_settled_by_the_door_drawn_at_each(tmp_path):
     plan = Plan()
     plan.door((300, 300), 24, turn=90, text="")         # two narrow doors, hinged back to back
@@ -221,3 +272,37 @@ def test_a_length_that_is_not_counted_as_a_tag_takes_no_door(tmp_path, monkeypat
     monkeypatch.setattr(importlib.import_module("lib.plan_plan_tags"), "page_tags", lambda p: ([dimension, tag], False))
     items = ppt.page_items(page, [], {"door"}, ["D-4"])
     assert [(i["subject"], i["count"]) for i in items if i["class"] == "untagged"] == [('36" doors', 1)]
+
+
+@pytest.mark.parametrize("cells,held", [(("5", "5", "W-1"), False), (("W-1", "W-2", "W-3"), True)])
+def test_a_column_that_repeats_a_value_is_not_a_schedule_for_an_outlined_mark(cells, held):
+    region = {"x0": 0, "y0": 0, "x1": 200, "y1": 200, "cells": [(c, (c, 90, 90, 110, 100, "ltr")) for c in cells]}
+    assert (not pmo._only_in_repeating_columns("W-1", (90, 90, 110, 100), [region])) is held
+
+
+def test_a_mark_with_a_size_not_read_keeps_its_count_and_says_so():
+    from lib import plan_schedule_any as psa
+    from lib import plan_takeoff_export as export
+    s = {"columns": [{"header": h} for h in ("TAG NO", "SIZE", "DESCRIPTION", "FIRE RATING")],
+         "rows": [["D-1", "3'-0\" x 6'-8\"", "WOOD", ""], ["D-2", "VARIES", "WOOD", ""], ["D-3", "", "METAL", ""]]}
+    got = psa.sizes("DOOR SCHEDULE", s)
+    assert got["no_size"] == {"D-2": "VARIES", "D-3": ""}
+    line = export.Line("Doors and windows", "DOOR SCHEDULE", "D-2", "Floor", "2", 3, "ea", "filed", "A-1", "", "", "s")
+
+    class Ctx:
+        out, refused = [line], []
+    export._size_notes(Ctx, [{"record_type": "set_health", "kind": "schedule_size_not_read", "subject": "D-2",
+                              "family": "DOOR SCHEDULE", "detail": "D-2: size not read"}])
+    assert Ctx.out[0].qty == 3 and Ctx.out[0].check == "D-2: size not read"
+
+
+def test_a_schedule_that_states_no_size_at_all_names_no_mark():
+    from lib import plan_schedule_any as psa
+    s = {"columns": [{"header": "TAG NO"}, {"header": "DESCRIPTION"}], "rows": [["D-1", "WOOD"], ["D-2", "METAL"]]}
+    assert "no_size" not in psa.sizes("DOOR SCHEDULE", s)
+
+
+@pytest.mark.parametrize("words,said", [(['32"', '4"'], '32"'), (['4"', '30"'], '30"'), (['32"'], '32"'),
+                                        (['32"', '24"'], '32"24"'), (["D-", "4"], "D-4")])
+def test_a_dimension_crossing_a_tag_does_not_spoil_its_width(words, said):
+    assert ppt.tag_text(words) == said

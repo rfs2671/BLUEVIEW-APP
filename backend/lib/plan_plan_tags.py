@@ -63,11 +63,21 @@ def _layer_tags(page) -> List[Dict[str, Any]]:
             inside = sorted((w for w in words
                              if c[0] <= (w[1] + w[3]) / 2 <= c[2] and c[1] <= (w[2] + w[4]) / 2 <= c[3]),
                             key=lambda w: w[1])
-            text = "".join(w[0] for w in inside).strip().upper()
+            text = tag_text([w[0] for w in inside])
             if text:
                 out.append({"text": text, "x": (c[0] + c[2]) / 2, "y": (c[1] + c[3]) / 2,
                             "layer_kind": kind, "shape": None})
     return out
+
+
+def tag_text(words: Sequence[str]) -> str:
+    """What the tag says. A dimension drawn across the oval puts a second length inside it: one door-sized width
+    with only lengths under a foot beside it is that width."""
+    sizes = [w.strip() for w in words if width_of(w.strip().upper()) is not None]
+    rest = [w.strip() for w in words if width_of(w.strip().upper()) is None]
+    if len(sizes) == 1 and rest and all(re.fullmatch(r'(?:[1-9]|1[01])"', w) for w in rest):
+        return sizes[0].upper()
+    return "".join(words).strip().upper()
 
 
 def page_tags(page) -> Tuple[List[Dict[str, Any]], bool]:
