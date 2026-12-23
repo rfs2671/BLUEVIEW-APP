@@ -1139,36 +1139,27 @@ def inside_perpendicular(pieces: Sequence[Piece]) -> List[bool]:
             # its ends read as faces across it), they are one wall - the reading along its length (the thinner) stays
             mutual = (p.s - t <= qs[:, 2]) & (qs[:, 3] <= p.e + t) & (p.a - t <= qs[:, 0]) & (qs[:, 1] <= p.b + t)
             thinner = (p.e - p.s) < (qs[:, 1] - qs[:, 0])
-            out[i] = bool((hit & ~(mutual & thinner)).any())
+            # A WALL'S END AT A JUNCTION: held only by a box shorter than it is thick (a junction's square, two end
+            # lines read across it) and itself ending on the face of a wall that crosses it - it is that wall's stem,
+            # not a stroke (the reference set's corridor wall lost every junction to its door jambs)
+            short = (qs[:, 3] - qs[:, 2]) < (qs[:, 1] - qs[:, 0])
+            held = hit & ~(mutual & thinner)
+            if held.any() and short[held].all() and _ends_on_a_face(p, pieces):
+                held[:] = False
+            out[i] = bool(held.any())
     return out
 
 
-#: a piece inside a perpendicular wall's band that a wall on its own line runs into (its band the same within this,
-#: its end within CONTINUE_GAP_IN) is that wall crossing the junction, not a stroke across the other wall
-CONTINUE_BAND_PT = 1.0
-CONTINUE_GAP_IN = 1.0
-
-
-def spare_continuing(pieces: Sequence[Piece], across: Sequence[bool], ppi: float) -> List[bool]:
-    """`across` with every piece spared that continues a kept wall on its own line: the same band (both faces within
-    CONTINUE_BAND_PT) and an end within CONTINUE_GAP_IN of the kept piece's, repeated until nothing changes - a wall's
-    faces through a junction are that wall; a stroke from face to face of the other wall has no wall on its line."""
-    out = list(across)
-    g, tb = CONTINUE_GAP_IN * ppi, CONTINUE_BAND_PT
-    changed = True
-    while changed:
-        changed = False
-        kept = [q for q, x in zip(pieces, out) if not x]
-        for i, p in enumerate(pieces):
-            if not out[i]:
-                continue
-            for q in kept:
-                if (q.axis == p.axis and abs(q.s - p.s) <= tb and abs(q.e - p.e) <= tb
-                        and q.a - g <= p.b and p.a <= q.b + g):
-                    out[i] = False
-                    changed = True
-                    break
-    return out
+def _ends_on_a_face(p: Piece, pieces: Sequence[Piece]) -> bool:
+    """Does an end of `p` lie on a face line of a perpendicular piece longer than it is thick that reaches p's band
+    (spans it, or stops at its edge: the crossing wall's faces broken where p's wall meets it)."""
+    for q in pieces:
+        if q.axis == p.axis or q.b - q.a < q.e - q.s:
+            continue
+        if q.a - INSIDE_TOL_PT <= p.e and p.s <= q.b + INSIDE_TOL_PT and any(
+                abs(end - f) <= INSIDE_TOL_PT for end in (p.a, p.b) for f in (q.s, q.e)):
+            return True
+    return False
 
 
 def stair_flights(page, sheet) -> Tuple[List[Dict[str, Any]], str]:
@@ -1907,7 +1898,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         pieces = [Piece(ax, s, e, a, b, vp=k) for ax in ("h", "v")
                   for s, e, a, b in bands(ink[ax], ppi, max_t_in, stubs[ax], fits)]
         # ... and a piece inside a perpendicular wall's band is a stroke across that wall
-        across = spare_continuing(pieces, inside_perpendicular(pieces), ppi)
+        across = inside_perpendicular(pieces)
         fill_lf = sum(p.length for p, x in zip(pieces, across) if x) / ppi / 12
         pieces = [p for p, x in zip(pieces, across) if not x]
         # A WINDOW DRAWN IN A WALL: the piece is cut where its fill stops and glass is drawn (window_stretches)
