@@ -1633,8 +1633,9 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             if basis:
                 rg["basis"] = basis
             got = read_structure(spg)
-            if rg.get("dx") is not None:            # the independent check reads the A plan's wall bodies
-                asheet["bodies"] = arch_bodies(apg, set_legend(), str(a.get("sheet_title") or ""))
+            # the independent check reads the A plan's wall bodies: the wall reader is slow, so only for a placed pair
+            asheet["bodies"] = (arch_bodies(apg, set_legend(), str(a.get("sheet_title") or "")) if rg.get("usable")
+                                else {"why": "the registration was refused, so the walls were not read"})
         finally:
             spg.close()
             apg.close()
