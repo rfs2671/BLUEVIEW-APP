@@ -90,12 +90,16 @@ def find_leaves(segs: Sequence[Tuple[Point, Point]], ppi: float, capped_only: bo
         return any(math.dist(m, cm) <= 0.8 and abs(ct - t) <= 0.8
                    for i in (-1, 0, 1) for j in (-1, 0, 1)
                    for cm, ct in caps.get((int(m[0] // 4) + i, int(m[1] // 4) + j), ()))
+    # the two long sides of one leaf have their middles a thickness apart: cells that size keep a hatched sheet, with
+    # hundreds of thousands of short lines, from being compared line with line
+    cell = max(3.0, thi + 2.0)
     grid = defaultdict(list)
     for k, (a, b, n) in enumerate(longs):
-        grid[(int((a[0] + b[0]) // 24), int((a[1] + b[1]) // 24))].append(k)
+        grid[(int((a[0] + b[0]) / 2 // cell), int((a[1] + b[1]) / 2 // cell))].append(k)
     out: List[Dict[str, Any]] = []
+    kept: Dict[Tuple[int, int], List[Dict[str, Any]]] = defaultdict(list)
     for k, (a, b, n) in enumerate(longs):
-        cx, cy = int((a[0] + b[0]) // 24), int((a[1] + b[1]) // 24)
+        cx, cy = int((a[0] + b[0]) / 2 // cell), int((a[1] + b[1]) / 2 // cell)
         for i in (-1, 0, 1):
             for j in (-1, 0, 1):
                 for m in grid.get((cx + i, cy + j), ()):
@@ -115,8 +119,11 @@ def find_leaves(segs: Sequence[Tuple[Point, Point]], ppi: float, capped_only: bo
                         continue
                     leaf = {"a": ((a[0] + c[0]) / 2, (a[1] + c[1]) / 2), "b": ((b[0] + d[0]) / 2, (b[1] + d[1]) / 2),
                             "len": (n + n2) / 2}
-                    if not any(math.dist(leaf["a"], o["a"]) < 4 and math.dist(leaf["b"], o["b"]) < 4 for o in out):
+                    at = (int(leaf["a"][0] // 4), int(leaf["a"][1] // 4))
+                    if not any(math.dist(leaf["a"], o["a"]) < 4 and math.dist(leaf["b"], o["b"]) < 4
+                               for di in (-1, 0, 1) for dj in (-1, 0, 1) for o in kept.get((at[0] + di, at[1] + dj), ())):
                         out.append(leaf)
+                        kept[at].append(leaf)
     return out
 
 
