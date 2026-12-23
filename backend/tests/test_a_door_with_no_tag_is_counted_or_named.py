@@ -385,3 +385,18 @@ def test_a_thing_standing_before_an_unbroken_wall_has_no_gap(tmp_path):
             s.line((x, -5), (x, 0), WALL)
         s.leaf((0, 0), 45, 30)
     assert not any(gap for _n, _w, gap in _gaps(tmp_path, s))
+
+
+@pytest.mark.parametrize("arc", [True, False])
+def test_two_doors_facing_each_other_across_a_corridor_are_not_a_pair(tmp_path, arc):
+    """Both stand open into a corridor two leaves wide, tip to tip; each hinge is in its own long wall."""
+    s = Sheet(layered=False)
+    s.origin = (300, 400)
+    for y, deg in ((0, 90), (64, -90)):
+        out = -5 if deg > 0 else 5                       # a 5" wall behind each, its doorway 32" wide
+        for x0, x1 in ((-60, 0), (32, 90)):
+            s.poly([(x0, y + out), (x1, y + out), (x1, y), (x0, y)], WALL)
+        s.leaf((0, y), deg, 32)
+        if arc:
+            s.arc((0, y), 32, 0 if deg > 0 else 270, 90 if deg > 0 else 360)
+    assert [n for n, _w, _gap in _gaps(tmp_path, s)] == [1, 1]

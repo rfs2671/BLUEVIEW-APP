@@ -231,6 +231,22 @@ def _parted(a: Dict[str, Any], b: Dict[str, Any], hinges: Tuple[Point, Point], w
                and side(c, d, p) * side(c, d, q) < 0 for c, d, w, n in walls.near(mid, math.dist(p, q) / 2 + 1))
 
 
+def _face_each_other(a: Dict[str, Any], b: Dict[str, Any], hinges: Tuple[Point, Point], walls: "_Walls",
+                     weight: float) -> bool:
+    """Two doors on the two sides of a corridor, both standing open: the leaves run along the line between the
+    hinges, and at each hinge a long wall crosses that line. A pair's hinges are in one wall, which runs ALONG it."""
+    (ha, hb), ppi = hinges, walls.ppi
+    d = math.dist(ha, hb)
+    ux, uy = (hb[0] - ha[0]) / d, (hb[1] - ha[1]) / d
+    for lf, h in ((a, ha), (b, hb)):
+        tip = max((lf["a"], lf["b"]), key=lambda e: math.dist(e, h))
+        if abs(-(tip[0] - h[0]) * uy + (tip[1] - h[1]) * ux) > 0.17 * lf["len"]:
+            return False
+    return all(any(w >= weight and n >= 18.0 * ppi and abs((q[0] - p[0]) * ux + (q[1] - p[1]) * uy) <= 0.1 * n
+                   and _seg_dist(h, p, q) <= 8.0 * ppi for p, q, w, n in walls.near(h, 8.0 * ppi))
+               for h in (ha, hb))
+
+
 def _stacked(a: Dict[str, Any], b: Dict[str, Any], run: float = 1.0) -> bool:
     """Two leaves lying side by side along one line: sliding panels."""
     if abs(a["len"] - b["len"]) > 2.0:
@@ -524,6 +540,8 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
                 # other are also a door's width apart: a wall runs between those, and between no pair's free ends
                 if hinges and not (a["hinge"] and leaves[j]["hinge"]) and _parted(a, leaves[j], hinges, walls, weight):
                     hinges = None
+                if hinges and _face_each_other(a, leaves[j], hinges, walls, weight):
+                    hinges = None
                 if hinges:
                     pairs.append((math.dist(a["a"], leaves[j]["a"]), i, j, hinges))
     used: set = set()
@@ -538,7 +556,9 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
     for i, a in enumerate(leaves):
         for j in range(i + 1, len(leaves)):
             if i not in used and j not in used and not (a["hinge"] and leaves[j]["hinge"]) \
-                    and _stacked(a, leaves[j]):
+                    and _stacked(a, leaves[j]) and not _face_each_other(
+                        a, leaves[j], max(((p, q) for p in (a["a"], a["b"]) for q in (leaves[j]["a"], leaves[j]["b"])),
+                                          key=lambda e: math.dist(*e)), walls, weight):
                 used |= {i, j}
                 slid.add(len(groups))
                 groups.append([a, leaves[j]])
