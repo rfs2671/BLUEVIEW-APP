@@ -1563,10 +1563,14 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             from lib import plan_structural_concrete as SC
             around = got.get("around_areas") or []
             pair_summary["unread_areas"] = SC.unread_concrete(
-                got["texture_pieces"], (got.get("evidence") or {}).get("ppi"), els) + around
+                got["texture_pieces"], (got.get("evidence") or {}).get("ppi"), els) + around + (got.get("fill_areas") or [])
             pair_summary["reader"] = "concrete"
             pair_summary["note_symbols"] = got.get("note_symbols") or 0
             pair_summary["untied_marks"] = got.get("untied_marks") or []
+            pair_summary.update(marks_checked=bool(got.get("marks_checked")), ppi=(got.get("evidence") or {}).get("ppi"),
+                                viewport=got.get("viewport"),
+                                members=[[e["element"], [[round(float(x), 1), round(float(y), 1)] for x, y in e["polygon"]]]
+                                         for e in els if e.get("element") != "slab_opening" and e.get("polygon")])
             if not (got.get("evidence") or {}).get("ppi"):
                 pair_summary["unreadable"] = ("prints two scales" if got.get("printed_scales", 0) > 1
                                               else "prints no scale")

@@ -61,6 +61,8 @@ from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_clash as C
+from lib import plan_fill_styles
+from lib import plan_member_marks
 from lib.plan_sheet import PT_PER_INCH
 
 CONCRETE = "concrete"
@@ -664,11 +666,13 @@ def unread_areas(skips: Sequence[dict]) -> Tuple[Dict[Tuple, List[dict]], List[d
         sheet = _plain_sheet_no(pr.get("s_sheet"))
         reg = pr.get("registration") or {}
         for k in pr.get("areas") or []:
-            if not k.get("round"):
+            if not (k.get("round") or k.get("style")):
                 counts[(track, sheet)].add(tuple(k["box"]))
             if not a_pid:
                 continue
             polys = [S.to_arch([[c[0], c[1]], [c[2], c[1]], [c[2], c[3]], [c[0], c[3]]], reg) for c in k["cells"]]
+            if k.get("poly"):
+                polys = [S.to_arch(k["poly"], reg)]                  # a band drawn at its own angle
             if not polys or polys[0] is None:
                 continue
             b = k["box"]
@@ -680,10 +684,17 @@ def unread_areas(skips: Sequence[dict]) -> Tuple[Dict[Tuple, List[dict]], List[d
                 ring = (c_[0], c_[1], r_)
                 polys = [S.to_arch(k["square"], reg)]
                 shape = polys[0]
-            by[(track, a_pid)].append({"polys": polys, "shape": shape, "ring": ring, "levels": set(pr.get("levels") or []),
+            by[(track, a_pid)].append({"polys": polys, "shape": shape, "ring": ring, "style": k.get("style"), "levels": set(pr.get("levels") or []),
                                        "s_view": C._margin_view(reg), "s_sheet": pr.get("s_sheet"), "a_sheet": pr.get("a_sheet")})
     rows = [{"track": t, "sheet": sh, "count": len(v)} for (t, sh), v in sorted(counts.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))]
     return by, rows
+
+
+FILL_WHAT = "Hatched or filled area the app could not identify"
+
+
+def _fill_words(style: str) -> str:
+    return "a hatched area" if "hatching" in style else ("a filled area" if "fill" in style else "a marked area")
 
 
 def unread_line(row: dict) -> str:
@@ -803,11 +814,21 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
                 "member": [], "tint": [[[round(q[0], 1), round(q[1], 1)] for q in p_] for p_ in z["polys"]], "hits": [],
                 "marks": [[round(v, 2) for v in m] for m in marks], "runs": [[[round(q[0], 1), round(q[1], 1)] for q in r] for r in runs]}
         crosses = sorted(f["labels"])
-        item = C._not_checked(UNREAD_WHAT, floors_words(floors), track, level_name(floors[0]), C._sheet(a_ref),
-                              AROUND_WHY if z.get("ring") else UNREAD_WHY,
+        what, why = UNREAD_WHAT, AROUND_WHY if z.get("ring") else UNREAD_WHY
+        style = z.get("style")
+        if style and crosses:
+            what = FILL_WHAT
+            why = f"Check on site: goes through {_fill_words(style)} the app could not identify."
+        elif style:
+            what = f"{style[0].upper()}{style[1:]} not checked as concrete"
+            why = f"{style[0].upper()}{style[1:]} ({f.get('n', 1)} area{'s' if f.get('n', 1) != 1 else ''}) " \
+                  "was not checked as concrete."
+        item = C._not_checked(what, floors_words(floors), track, level_name(floors[0]), C._sheet(a_ref), why,
                               material=CONCRETE, floors=floors, floors_text=floors_words(floors), place=place,
                               crosses=crosses, crop=crop, structural_sheet=_plain_sheet_no(z["s_sheet"]))
         item["id"] = C._flag_id("unread", track, a_pid, cx, cy)
+        if style:
+            item["fill_style"] = style
         out.append(item)
     return out
 
@@ -1236,12 +1257,15 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     f["runs"].append(hit["run"])
             here: Dict[str, int] = defaultdict(int)
             for z in areas:
-                if level_name(fl) in z["levels"] and not z.get("ring"):
+                if level_name(fl) in z["levels"] and not z.get("ring") and not z.get("style"):
                     here[_plain_sheet_no(z["s_sheet"])] += 1
             for row_ in unread_sheets:
                 if row_["track"] == track and row_["sheet"] in here:
                     nc.insert(0, unread_line(row_) + ": a pipe or sleeve crossing one is listed to check on site")
             for sk_ in skips or ():
+                if sk_.get("marks_checked") is False and sk_.get("track") == track and _pid(sk_.get("a_sheet")) == a_pid \
+                        and level_name(fl) in (sk_.get("levels") or []):
+                    nc.append(f"{_plain_sheet_no(sk_.get('s_sheet'))}: {plan_member_marks.NOT_CROSS_CHECKED}")
                 if sk_.get("untied_marks") and sk_.get("track") == track and _pid(sk_.get("a_sheet")) == a_pid \
                         and level_name(fl) in (sk_.get("levels") or []):
                     for m_ in sk_["untied_marks"]:
@@ -1251,6 +1275,12 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     n_ = sk_["note_symbols"]
                     nc.append(f"{_plain_sheet_no(sk_.get('s_sheet'))}: {n_} note symbol{'s' if n_ != 1 else ''}, "
                               "not checked as concrete")
+            styles: Dict[Tuple, int] = defaultdict(int)
+            for z in areas:
+                if z.get("style") and level_name(fl) in z["levels"]:
+                    styles[(_plain_sheet_no(z["s_sheet"]), z["style"])] += 1
+            for (sheet_, style_), n_ in sorted(styles.items()):
+                nc.append(plan_fill_styles.line(sheet_, style_, n_))
             labels_here = (facts.get("labels") or {}).get(str(a_pid)) or []
             for it_ in flags[n0f:] + tol_items[n0t:]:
                 _attach_surroundings(it_, elements, labels_here, ppi)
@@ -1260,8 +1290,17 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
         it["approval"] = opening_for(facts, it.get("track")).get("approval_note")
     # every unread area is listed with its place and picture, crossed or not
     for (track, a_pid), areas in unread_by.items():
+        # a fill style gets ONE listed place per sheet, its areas tinted together, never one per area
+        by_style: Dict[Tuple, List[dict]] = defaultdict(list)
         for z in areas:
-            if z.get("ring") or not z["levels"]:
+            if z.get("style") and z["levels"]:
+                by_style[(_plain_sheet_no(z["s_sheet"]), z["style"])].append(z)
+        for (sheet_, style_), zs in sorted(by_style.items()):
+            z = dict(zs[0], polys=[p for one in zs for p in one["polys"]])
+            found[(track, a_pid, sheet_, style_)] = {
+                "z": z, "floors": {floor_of_level(v) for v in z["levels"]}, "labels": set(), "marks": [], "runs": [], "n": len(zs)}
+        for z in areas:
+            if z.get("ring") or z.get("style") or not z["levels"]:
                 continue
             xs_, ys_ = [q[0] for q in z["shape"]], [q[1] for q in z["shape"]]
             f = found.setdefault((track, a_pid, round((min(xs_) + max(xs_)) / 8), round((min(ys_) + max(ys_)) / 8)),

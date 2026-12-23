@@ -96,8 +96,9 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
         placed_sl = [r for r in srows if r.get("footprint_arch")]
         if any(str(n.get("what", "")).startswith("plumbing pair") for n in refused):
             placed_p = []
-        areas = sum(len([a for a in (r.get("areas") or []) if not a.get("round")]) + len(r.get("untied_marks") or [])
-                    for r in mine_reads)
+        areas = sum(len([a for a in (r.get("areas") or []) if not (a.get("round") or a.get("style"))])
+                    + len(r.get("untied_marks") or []) for r in mine_reads)
+        hatched = len({a["style"] for r in mine_reads for a in (r.get("areas") or []) if a.get("style")})
 
         why_s: List[str] = []                       # what is missing on the concrete side
         for r in mine_reads:
@@ -125,6 +126,13 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
             why_p.append(NOT_LINED_P if prows or srows else NO_PIPES)
         elif len(placed_p) < len([r for r in prows]) and not placed_p:
             why_p.append(NOT_LINED_P)
+        # the refusal's own cause, where the gate gave one: a title that could not be read is not a failed line-up
+        for side, why_, lined in (("plumbing", why_p, NOT_LINED_P), ("structure", why_s, NOT_LINED_S)):
+            untitled = sorted({str(n.get("label") or "the plan").split(" ")[0] for n in refused
+                               if str(n.get("what", "")).startswith(side + " pair")
+                               and "title cannot be read" in str(n.get("reason"))})
+            if untitled and lined in why_:
+                why_[why_.index(lined)] = "the title of " + ", ".join(untitled) + " could not be read"
         extra: List[str] = []
         unplaced = sorted({str(r.get("plumbing_sheet")) for r in prows if r not in placed_p and r.get("plumbing_sheet")})
         if unplaced and (placed_p or placed_sl):
@@ -143,10 +151,13 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
             text = f"{_words(floor)}: NOT CHECKED. " + "; ".join(r[0].upper() + r[1:] for r in reasons) + "."
         else:
             reasons = list(dict.fromkeys(why_s + extra))
-            if areas or reasons:
+            if areas or reasons or hatched:
                 status = PARTIAL
-                bits = ([f"{areas} concrete area{'s' if areas != 1 else ''} or members not read"] if areas else []) + reasons
-                text = f"{_words(floor)}: checked, with " + "; ".join(bits) + "."
+                bits = ([f"{areas} concrete area{'s' if areas != 1 else ''} or members not read"] if areas else []) \
+                    + ([f"{hatched} hatching{'s' if hatched != 1 else ''} not checked"] if hatched else []) + reasons
+                # "checked, with" takes a count; a reason is a sentence of its own
+                lead = "checked, with " if areas or hatched else "checked in part: "
+                text = f"{_words(floor)}: {lead}" + "; ".join(bits) + "."
             else:
                 status, text = FULL, f"{_words(floor)}: checked in full."
         out.append({"record_type": "clash_floor", "emit_version": C.EMIT_VERSION, "track": track, "floor": floor, "level": level,

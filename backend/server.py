@@ -69449,13 +69449,15 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                     clash_facts["openings"] = (await asyncio.to_thread(_clash.opening_facts, by_track, open_page))["by_track"]
                 except Exception as e:
                     logger.exception("plan clash opening notes %s failed: %r", pid, e)
-                clash_res = await asyncio.to_thread(
-                    _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps],
-                    sleeves=sleeve_read["sleeves"], scales=clash_scales,
-                    sleeve_sheets=sleeve_read["sheets"], redraw=sleeve_read["redraw"], facts=clash_facts,
-                    skips=clash_skips, page_tracks={str(p.get("page_id")): t for t, ps in by_track for p in ps},
-                    pair_refusals=[dict(r, track=t) for t, _res in structure_results.items()
-                                   for r in ((_res.get("summary") or {}).get("refused") or [])])
+                def clash_again(skips_):
+                    return _clash.check_gated(
+                        clash_input, stacks, [p for _t, ps in by_track for p in ps],
+                        sleeves=sleeve_read["sleeves"], scales=clash_scales,
+                        sleeve_sheets=sleeve_read["sheets"], redraw=sleeve_read["redraw"], facts=clash_facts,
+                        skips=skips_, page_tracks={str(p.get("page_id")): t for t, ps in by_track for p in ps},
+                        pair_refusals=[dict(r, track=t) for t, _res in structure_results.items()
+                                       for r in ((_res.get("summary") or {}).get("refused") or [])])
+                clash_res = await asyncio.to_thread(clash_again, clash_skips)
                 # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list;
                 # a failure here leaves it out and never sinks the list
                 try:
@@ -69499,6 +69501,22 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["clash_written"] = await _write_clash_rows(pid, clash_rows, failure=clash_failure,
                                                         company_id=clash_company)
     summary["clash_queued"] = await _queue_clash_flags(clash_company, pid, clash_flags)
+    # PRINTED MARKS drawn as outlines are read AFTER the list is stored (it is never delayed), once per sheet content;
+    # where that finds anything to say, the list is worked out again with it (lib.plan_member_marks).
+    if clash_rows and any(p.get("marks_checked") is False for p in clash_skips):
+        try:
+            from lib import plan_member_marks as _marks
+            checked, more = await asyncio.to_thread(
+                _marks.cross_check, clash_skips, [p for _t, ps in by_track for p in ps], open_page)
+            if more:
+                again = await asyncio.to_thread(clash_again, checked)
+                again["plan_differences"] = clash_res.get("plan_differences")
+                summary["clash_written"] = await _write_clash_rows(
+                    pid, _clash.pass_rows(again, project_id=pid, company_id=clash_company, now=datetime.now(timezone.utc)),
+                    company_id=clash_company)
+                summary["clash_queued"] = await _queue_clash_flags(clash_company, pid, again["flags"])
+        except Exception as e:
+            logger.exception("plan printed marks %s failed: %r", pid, e)
     try:
         summary["set_questions"] = await _store_set_questions(
             pid, set_questions, opening_rows, actor or "system:glyph_pass")

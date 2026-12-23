@@ -1931,7 +1931,9 @@ def _unread_view(n: dict) -> Dict[str, Any]:
     picture's box."""
     where = ", ".join(x for x in (n.get("floors_text"), n.get("place")) if x)
     crosses = ", ".join(n.get("crosses") or [])
-    return {"what": "Concrete the app could not read" + (f": {where}" if where else ""),
+    # a hatched or filled area keeps its own name: nothing says it is concrete
+    name = str(n.get("what")) if n.get("fill_style") else "Concrete the app could not read"
+    return {"what": name + (f": {where}" if where else ""),
             "why": str(n.get("reason") or "") + (f" Crosses it on the drawing: {crosses}." if crosses else ""),
             "track": n.get("track"), "level": n.get("level"), "id": n.get("id"), "crop": n.get("crop")}
 
@@ -2194,7 +2196,9 @@ def skipped_shapes(results: Dict[str, dict]) -> List[dict]:
             out.append({"track": t, "s_sheet": p.get("s_sheet") or {"sheet_number": p.get("s")}, "a_sheet": p.get("a_sheet"),
                         "levels": [str(v) for v in (p.get("levels") or [p.get("level")])], "registration": p.get("registration"),
                         "areas": p.get("unread_areas") or [], "elements": p.get("elements"), "unreadable": p.get("unreadable"),
-                        "note_symbols": p.get("note_symbols") or 0, "untied_marks": p.get("untied_marks") or []})
+                        "note_symbols": p.get("note_symbols") or 0, "untied_marks": p.get("untied_marks") or [],
+                        "marks_checked": p.get("marks_checked"), "ppi": p.get("ppi"), "viewport": p.get("viewport"),
+                        "members": p.get("members")})
     return out
 
 

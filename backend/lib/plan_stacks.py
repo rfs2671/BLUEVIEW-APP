@@ -1819,6 +1819,17 @@ def _K_whole(page: dict) -> Optional[str]:
             or K.other_purpose_why(page.get("sheet_number"), page.get("sheet_title")))
 
 
+def _K_named(page: dict) -> Tuple[str, ...]:
+    from lib import plan_sheet_kind as K
+    st, lv, _why = K.floors_status(page.get("sheet_title"))
+    return tuple(lv) if st == "named" else ()
+
+
+def _K_same(level: str, levels: Sequence[str]) -> bool:
+    from lib import plan_sheet_kind as K
+    return K.same_floor([level], levels)
+
+
 def is_riser_diagram(page: dict) -> bool:
     return bool(re.search(r"\bRISER\s+DIAGRAM\b", str(page.get("sheet_title") or ""), re.I))
 
@@ -1847,6 +1858,8 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
     arch_excluded: List[str] = []
     #: a plan titled for SEVERAL numbered floors ("5TH, 6TH, 7TH FLOOR PLAN"), by those floors
     arch_typical: Dict[Tuple[str, ...], List[dict]] = defaultdict(list)
+    #: a plan titled for two or more named levels ("ROOF AND BULKHEAD PLAN"): it covers each of them (plan_sheet_kind.same_floor)
+    arch_compound: List[Tuple[Tuple[str, ...], dict]] = []
     for a in arch:
         s = _series(a.get("sheet_number"))
         if not s or not _K_is_arch(a) or not is_plan(a):
@@ -1860,6 +1873,10 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
             arch_by_level[lvl].append(a)
         elif typical_floors_of(a.get("sheet_title")):
             arch_typical[tuple(typical_floors_of(a.get("sheet_title")))].append(a)
+        else:
+            levels = _K_named(a)
+            if len(levels) > 1:
+                arch_compound.append((levels, a))
     typical: List[Tuple[dict, dict, List[str]]] = []
     refused: List[Tuple[dict, str]] = []
     below: List[Tuple[dict, dict]] = []
@@ -1901,7 +1918,9 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
             cand[f"{s[0]}-{s[1]}"].append((p, a, s[2] - _series(a["sheet_number"])[2]))
             typical.append((p, a, floors))
             continue
-        match = arch_by_level.get(lvl) or []
+        # the level's own plan first; else, for the roof, the compound plan that names it ("ROOF AND BULKHEAD PLAN"). A bulkhead plan
+        # is not given that sheet: it stays refused, as before
+        match = arch_by_level.get(lvl) or [a for levels, a in arch_compound if lvl == "ROOF" and _K_same(lvl, levels)]
         if not match and _K_off(lvl, arch_by_level):
             refused.append((p, f"{num}: the level {lvl} is compared with plans named by the other numbering: {_K_off(lvl, arch_by_level)}"))
             continue

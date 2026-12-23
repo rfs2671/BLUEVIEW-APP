@@ -46,6 +46,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from lib import plan_fill_styles
 from lib.plan_member_marks import census as member_census
 
 #: a stroke/fill is ink when its mean channel is at most this (0-255)
@@ -693,7 +694,7 @@ def note_symbols(page, ink: dict, ppi: Optional[float]) -> List[tuple]:
         for it in d["items"]:
             if it[0] == "l":
                 lines.append((it[1][0], it[1][1], it[2][0], it[2][1]))
-            elif it[0] == "c" and not d.get("filled"):
+            elif it[0] == "c" and not d.get("filled") and _lum(d.get("colour")) <= DARK_MAX:   # not the faint door swings
                 curves.append((it[1][0], it[1][1], it[-1][0], it[-1][1]))
     if not curves or not lines:
         return []
@@ -1651,7 +1652,10 @@ def read_concrete(page) -> Dict[str, Any]:
     els = mem["elements"] + opn["elements"] + dsh["elements"] + blw["elements"]
     squares = _around_areas(mem.get("around") or [], mem.get("ppi"))
     skipped = mem["skipped"] + opn["skipped"] + dsh["skipped"] + blw["skipped"]
-    notes = note_symbols(page, ink, mem.get("ppi"))
+    # (a member that was read is never a note symbol, whatever lines and arcs stand round it)
+    notes = [b for b in note_symbols(page, ink, mem.get("ppi"))
+             if not any(e.get("element") != "slab_opening" and _count_inside(e["polygon"], np.array(
+                 [[(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]])) for e in els)]
     # a note symbol is not concrete: its pieces count nowhere, and it is named as what it is
     skipped = [k for k in skipped if not (k.get("box") and any(all(abs(k["box"][i] - b[i]) <= 3.0 for i in range(4))
                                                                 for b in notes))]
@@ -1671,15 +1675,20 @@ def read_concrete(page) -> Dict[str, Any]:
     pieces = pieces[pieces[:, 0] < edge]
     if squares:
         pieces = pieces[~_in_members(pieces[:, :2], [a["square"] for a in squares])]
-    return {"elements": els, "unassigned_tags": [],
+    unread = unread_concrete(pieces, mem.get("ppi"), els)
+    fills = plan_fill_styles.fill_areas(page, mem.get("ppi"), els, unread + squares, ink["segs"], _min_area_rect, edge)
+    return {"elements": els, "unassigned_tags": [], "fill_areas": fills,
             "skipped": skipped,
             "viewport": [0.0, 0.0, round(float(edge), 1), round(float(page.height), 1)],
             "texture_pieces": pieces.round(2).tolist(),
-            "unread_areas": unread_concrete(pieces, mem.get("ppi"), els),
+            "unread_areas": unread,
             "around_areas": squares,
             "note_symbols": len(notes),
             "printed_scales": len(printed_scales(page)),
             "untied_marks": _untied_marks(page, els, mem.get("ppi")),
+            # marks printed as text are checked here; outlined lettering is read later, from the picture (plan_member_marks)
+            "marks_checked": bool(member_census([{"text": t, "x": x, "y": y} for t, x, y in (getattr(page, "words", None) or [])],
+                                                els, mem.get("ppi"))["tied"]),
             "evidence": {"reader": "concrete", "ppi": mem.get("ppi"), "outlines": len(ink["outlines"])}}
 
 

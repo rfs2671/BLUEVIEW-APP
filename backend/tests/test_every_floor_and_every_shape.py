@@ -245,3 +245,37 @@ def test_the_end_of_a_long_hatched_band_is_never_a_column_question():
     lone = {"what": "hatched area", "why": "x", "box": [100.0, 100.0, 140.0, 114.0]}
     got = SC._hatched_ends([band, end, lone], I)
     assert [g["what"] for g in got] == ["hatched area", "end of a hatched wall", "hatched area"]
+
+
+def test_a_fill_the_app_cannot_name_is_one_style_and_one_question_and_a_symbol_is_neither():
+    from lib import plan_fill_styles as F
+    x0, y0 = 500.0, 500.0
+    hatch = [_d([("l", (x0 + i, y0), (x0, y0 + i))], width=0.12) for i in range(4, 27, 4)]
+    hatch += [_d([("l", (x0 + 27, y0 + i), (x0 + i, y0 + 27))], width=0.12) for i in range(0, 27, 4)]
+    page = FakePage(hatch)
+    got = F.fill_areas(page, I, [], [], SC._ink(page)["segs"], SC._min_area_rect, 2000.0)
+    assert len(got) == 1 and "hatching" in got[0]["style"]
+    assert F.fill_areas(page, I, [{"polygon": [[x0, y0], [x0 + 27, y0], [x0 + 27, y0 + 27], [x0, y0 + 27]]}], [],
+                        SC._ink(page)["segs"], SC._min_area_rect, 2000.0) == []
+    arrow = FakePage([_d([("l", (x0, y0), (x0 + 20, y0 + 30)), ("l", (x0 + 20, y0 + 30), (x0, y0 + 30)),
+                          ("l", (x0, y0 + 30), (x0, y0))], filled=True)])
+    assert F.fill_areas(arrow, I, [], [], SC._ink(arrow)["segs"], SC._min_area_rect, 2000.0) == []
+    qs = F.questions([{"track": "t", "s_sheet": {"sheet_number": "S-200.00", "page_id": "p"}, "areas": got},
+                      {"track": "t", "s_sheet": {"sheet_number": "S-201.00", "page_id": "q"}, "areas": got}])
+    assert len(qs) == 1 and qs[0]["question"] == F.QUESTION and qs[0]["sheets"] == ["S-200", "S-201"]
+    assert F.apply_answers(got, {got[0]["style"]: "existing"}) == []
+    assert "style" not in F.apply_answers(got, {got[0]["style"]: "concrete"})[0]
+    assert F.apply_answers(got, None) == got
+
+
+def test_a_plumbing_plan_pairs_with_the_compound_plan_that_names_its_level_when_no_plan_is_that_level_alone():
+    from lib import plan_stacks as PS
+    pg = lambda n, t: {"sheet_number": n, "sheet_title": t, "page_id": n}
+    arch = [pg("A-101.00", "FIRST FLOOR PLAN"), pg("A-102.00", "ROOF AND BULKHEAD PLAN")]
+    others = [pg("P-101.00", "FIRST FLOOR SANITARY PLAN"), pg("P-102.00", "ROOF SANITARY PLAN")]
+    got = PS.pair_by_title_level(others, arch)
+    assert {p["sheet_number"]: a["sheet_number"] for p, a, _o in got["pairs"]} == {"P-101.00": "A-101.00", "P-102.00": "A-102.00"}
+    got = PS.pair_by_title_level(others, arch + [pg("A-103.00", "ROOF PLAN")])      # the level's own plan comes first
+    assert ("P-102.00", "A-102.00") not in [(p["sheet_number"], a["sheet_number"]) for p, a, _o in got["pairs"]]
+    got = PS.pair_by_title_level(others + [pg("P-103.00", "BULKHEAD SANITARY PLAN")], arch)
+    assert "0 architectural plans titled at level BULKHEAD" in dict((p["sheet_number"], w) for p, w in got["refused"])["P-103.00"]
