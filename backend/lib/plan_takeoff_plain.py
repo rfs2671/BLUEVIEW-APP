@@ -189,11 +189,34 @@ def _named_levels(reason: str) -> List[int]:
     return [int(x) for x in re.findall(r"\d+", m.group(1))] if m else []
 
 
+#: lib.plan_takeoff_trades.COLUMN_ITEM
+COLUMN_ITEM = "Concrete column"
+
+
+def _column_row(sk: str, t, lines) -> "Item":
+    """One size of concrete column, floor by floor; "at least" when a floor has an unfinished item."""
+    floors: Dict[str, float] = OrderedDict()
+    for l in lines:
+        if l.trade == "Structure" and l.item == t.item and l.track == t.track:
+            k = floor_key(l.level)
+            k = l.level if k == "Other" else k
+            floors[k] = floors.get(k, 0.0) + float(l.qty or 0)
+    what = "Concrete columns " + t.item[len(COLUMN_ITEM):].strip()
+    if "structure per the filed set" in t.track:
+        what += " (from the city-filed drawings)"
+    least = bool(t.missing)
+    return Item(sk, TRADE_NAME.get(t.trade, t.trade), what + (AT_LEAST_NAME if least else ""), _r(t.qty), _unit(t.unit),
+                not least, "", tuple((f, _r(v)) for f, v in floors.items()), minimum=least,
+                minimum_why=t.missing[:1].upper() + t.missing[1:] if least else "")
+
+
 def short_reason(trade: str, reason: str, level: str = "") -> str:
     """A refused line's reason in the words a contractor reads. `level` (the line's floor title) lets a short
     count say which floor. Every wording here is true of the line it is for; none says "a tag could not be read"
     of a sheet that holds three floors or of a mark no plan prints."""
     raw = str(reason or "")
+    if raw.startswith(("Column ", "Columns, ")):
+        return raw          # lib.plan_takeoff_trades.column_lines writes each whole, naming the column and both sheets
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
     m = re.search(r"\((DOOR|WINDOW) SCHEDULE\): in the schedule, but not counted - .*no plan prints it", raw)
@@ -626,6 +649,9 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             if t.trade == "Walls":
                 continue
             sk = which_set(t.track)
+            if t.trade == "Structure" and t.item.startswith(COLUMN_ITEM):
+                rows.append(_column_row(sk, t, tr.lines))
+                continue
             if t.trade == "Plumbing stacks":
                 what = _STACK_ITEM.get(t.item, t.item)
             else:

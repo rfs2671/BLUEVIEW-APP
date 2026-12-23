@@ -869,8 +869,95 @@ def _detail(r: dict) -> str:
     return ""
 
 
+#: the item of a concrete column line, before its size (lib.plan_takeoff_plain builds its rows from the floor lines)
+COLUMN_ITEM = "Concrete column"
+_COLUMN_METHOD = "columns counted by their schedule mark on the structural plan; size from the column schedule"
+
+
+def floor_words(level: str) -> str:
+    """"FLOOR_4" -> "4th floor", "ELEVATOR_BULKHEAD" -> "Elevator bulkhead"."""
+    m = re.fullmatch(r"FLOOR_(\d+)", str(level))
+    if not m:
+        return str(level).replace("_", " ").capitalize()
+    n = int(m.group(1))
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')} floor"
+
+
+def _level_order(level: str):
+    m = re.fullmatch(r"FLOOR_(\d+)", level)
+    return (1, int(m.group(1)), "") if m else (0 if level in ("CELLAR", "FOUNDATION") else 2, 0, level)
+
+
+def column_lines(track_rows: Sequence[dict]) -> Result:
+    """The concrete columns of each drawing set, by size and floor, from the structure step's track rows. Every item that
+    keeps a floor's count from being complete, and every difference between two sheets, is a refused line in words that
+    name the column and both sheets."""
+    lines: List[TLine] = []
+    refused: List[TLine] = []
+    totals: List[Total] = []
+    for r in track_rows:
+        col = r.get("columns_by_mark") if r.get("record_type") == "structure_track" else None
+        if not col:
+            continue
+        track = str(r.get("track") or "filed")
+        label = track_label(track, None, None)
+        if r.get("structure_notes"):
+            label = f"{label} (structure per the filed set)"
+        sched = ", ".join(str(x) for x in col.get("schedule_sheets") or [])
+        by_item: Dict[str, List[TLine]] = defaultdict(list)
+        unfinished: List[str] = []
+        for lv in sorted(col.get("floors") or {}, key=_level_order):
+            f = col["floors"][lv]
+            words = floor_words(lv)
+            sheet = str(f.get("sheet") or "")
+
+            def left(what: str, why: str, where: str = sheet):
+                refused.append(TLine(STRUCTURE, COLUMN_ITEM, what, "Count", words, where, label, None, "ea",
+                                     _COLUMN_METHOD, where or sched, "", REFUSED, "", why))
+            open_ = [n for n in f.get("named") or [] if n.get("open")]
+            if open_ or f.get("count") is None:
+                unfinished.append(words)
+            for size, n in sorted((f.get("by_size") or {}).items()):
+                item = f"{COLUMN_ITEM} {size.lower()}"
+                ln = TLine(STRUCTURE, item, size, "Count", words, sheet, label, float(n), "ea", _COLUMN_METHOD,
+                           f"{sheet}; column schedule {sched}", "", VERIFIED,
+                           "at least this many on this floor" if open_ else "")
+                lines.append(ln)
+                by_item[item].append(ln)
+            for n in open_:
+                mark = f"Column {n['mark']}" if n.get("mark") else "Columns"
+                why = str(n.get("why") or "")
+                if n["kind"] == "contradiction":
+                    why = why.replace("contradiction: ", "").replace(" in, scheduled", f" in on {sheet}, scheduled") + f" on {sched}"
+                elif n["kind"] == "outline_without_mark":
+                    why = f"an outline on {sheet} is drawn like a column and carries no mark"
+                elif n["kind"] == "two_plans":
+                    why = why.replace("not counted: ", "")
+                else:
+                    why = f"{why} ({sheet}, schedule {sched})"
+                left(str(n.get("mark") or ""), f"{mark}, {words}: {why}.", f"{sheet}, {sched}" if sheet else sched)
+            arch = f.get("architect") or {}
+            for d in arch.get("differences") or []:
+                mark, _, said = d.partition(": ")
+                left(mark, f"Column {mark}, {words}: the structural and architect's plans differ - {said}. The structural "
+                           "plan's count is used.", f"{arch.get('s_sheet')}, {arch.get('a_sheet')}")
+        missing = f"at least this many: {', '.join(unfinished)} unfinished" if unfinished else ""
+        for item, ls in sorted(by_item.items()):
+            totals.append(Total(STRUCTURE, item, "Count", label, float(sum(l.qty or 0 for l in ls)), "ea", len(ls), missing))
+    return Result(lines, refused, totals, [])
+
+
+def _counted_by_mark(row: dict, by_mark: set) -> bool:
+    return (row.get("element") == "column" and (row.get("attrs") or {}).get("system") == "concrete_column"
+            and str(row.get("track") or "filed") in by_mark)
+
+
 def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict]) -> Result:
-    rows = [r for r in rows_in if r.get("record_type") == "structure"]
+    by_mark = {str(r.get("track") or "filed") for r in rows_in
+               if r.get("record_type") == "structure_track" and r.get("columns_by_mark")}
+    cols = column_lines(rows_in)
+    # a column counted from the track's column schedule is not counted again from its placed outline
+    rows = [r for r in rows_in if r.get("record_type") == "structure" and not _counted_by_mark(r, by_mark)]
     lines: List[TLine] = []
     refused: List[TLine] = []
     agg: Dict[tuple, Dict[str, Any]] = {}
@@ -942,7 +1029,7 @@ def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict]) -> Result
                                if x.track == track and x.item == item and x.basis == "Count"])
         totals.append(Total(STRUCTURE, item, "Count", track, float(sum(l.qty or 0 for l in ls)), "ea", len(ls),
                             ("not in it: " + miss) if miss else ""))
-    return Result(lines, refused, totals, [])
+    return Result(lines + cols.lines, refused + cols.refused, totals + cols.totals, [])
 
 
 # ══════════════════════════════════════════════════════════════════════════

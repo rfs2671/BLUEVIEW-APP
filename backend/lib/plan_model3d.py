@@ -114,7 +114,7 @@ COLOURS: Dict[str, Tuple[float, float, float, float]] = {
 WALL_UNTYPED = (0.80, 0.80, 0.80, 1.0)
 
 #: the structural elements this module draws as SOLIDS level to level
-SOLID_STRUCTURE = ("shear_wall", "braced_frame", "bearing_wall", "post")
+SOLID_STRUCTURE = ("shear_wall", "braced_frame", "bearing_wall", "post", "column")
 #: and as FLAT outlines at the level line (no depth in any stored row)
 FLAT_STRUCTURE = ("beam", "header", "joist_bay", "hold_down")
 

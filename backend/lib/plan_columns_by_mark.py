@@ -879,6 +879,11 @@ def resolve(col: dict, schedule: dict, level: str, rising: bool = False) -> Dict
     return {"confirmed": True, "size": size_text(shape_ok[0]), "why": None}
 
 
+#: names that mean a column of that floor may be missing from its count (the floor then says "at least")
+OPEN_KINDS = ("contradiction", "two_marks", "mark_not_in_schedule", "mark_without_outline", "outline_without_mark")
+SIZE_OPEN = "size not settled"
+
+
 def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False) -> Dict[str, Any]:
     """The count of one floor from one plan: confirmed columns, and everything else by name."""
     named = list(plan["named"])
@@ -895,6 +900,7 @@ def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False) -
         else:
             named.append({"kind": "ends_here" if r.get("ends_here") else "contradiction", "mark": c["mark"], "at": c["at"], "why": r["why"]})
     drawn = {c["mark"] for c in plan["columns"]}
+    seen_below = {n["mark"] for n in plan["named"] if n["kind"] == "dashed"}
     below, above = stories_at(schedule, level)
     for m in schedule["marks"]:
         row = schedule["cells"].get(m, {})
@@ -902,10 +908,15 @@ def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False) -
         must = below in row and above in row
         may = not must and (below in row or above in row)
         if m not in drawn and (must or may):
+            # not unfinished: a column that only ends here, where the plan shows it below the slab or the set's plans
+            # show the columns that rise
+            settled = not must and (m in seen_below or (rising and ends_at(schedule, m, level)))
             named.append({"kind": "scheduled_not_found" if must else "scheduled_one_side_not_found", "mark": m, "at": None,
-                          "why": f"the schedule has {m} {'under and over' if must else 'under or over'} {level} "
+                          "open": not settled, "why": f"the schedule has {m} {'under and over' if must else 'under or over'} {level} "
                                  "and no confirmed outline carries it on the plan"})
+    named = [n if "open" in n else dict(n, open=n["kind"] in OPEN_KINDS) for n in named]
     return {"level": level, "count": len(confirmed), "by_mark": dict(Counter(c["mark"] for c in confirmed)),
+            "by_size": dict(Counter(c["size"] or SIZE_OPEN for c in confirmed)),
             "columns": confirmed, "named": named}
 
 
@@ -987,8 +998,8 @@ def read_set(pages: Sequence[dict], open_page: Callable[[dict], Any]) -> Optiona
         if len(ps) > 1:
             # never added together and never picked between: each sheet's own reading is said
             shows = "; ".join(f"{p.get('sheet_number')} shows {len(floor_result(plan_of(p), schedule, lv, rising)['columns'])}" for p in ps)
-            floors[lv] = {"level": lv, "count": None, "by_mark": {}, "columns": [], "named": [
-                {"kind": "two_plans", "mark": None, "at": None,
+            floors[lv] = {"level": lv, "count": None, "by_mark": {}, "by_size": {}, "columns": [], "named": [
+                {"kind": "two_plans", "mark": None, "at": None, "open": True,
                  "why": f"not counted: more than one plan is titled {lv} ({shows})"}]}
             continue
         p = ps[0]
@@ -1028,7 +1039,7 @@ def merge(elements: List[dict], colset: Optional[dict], page_row: dict) -> List[
     out = [e for e in elements if not same(e)]
     for c in plan["columns"]:
         out.append({"element": "column", "polygon": c["polygon"], "tag": c["mark"],
-                    "attrs": {"system": "concrete_column", "mark": c["mark"], "drawn_as": "at_level", "shape": c["shape"],
+                    "attrs": {"system": "concrete_column", "material": "concrete", "mark": c["mark"], "drawn_as": "at_level", "shape": c["shape"],
                               "drawn_in": c["drawn_in"], "size_from": "column schedule"},
                     "evidence": {"mark_is": c["by"], "printed": c["printed"], "column_by_mark": c,
                                  "schedule": colset["schedule"]["sheets"]}})

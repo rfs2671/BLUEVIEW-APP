@@ -1698,7 +1698,10 @@ def track_row(track: str, result: Dict[str, Any], *, project_id: str,
                                  if (p.get("registration") or {}).get("basis") else {})}
                              for p in s.get("pairs") or []],
                    "refused": s.get("refused") or [], "rows": len(result.get("rows") or []),
-                   "structure_notes": notes})
+                   "structure_notes": notes,
+                   # concrete columns counted per floor from the structural plans (lib.plan_columns_by_mark): a count needs
+                   # no registration, so it stands whether or not a sheet paired
+                   **({"columns_by_mark": s["columns_by_mark"]} if s.get("columns_by_mark") else {})})
 
 
 def pass_rows(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any], *,
