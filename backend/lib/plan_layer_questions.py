@@ -655,11 +655,18 @@ def thickness_units(wall_rows: Sequence[Dict[str, Any]], *, evidence: bool = Tru
         covers = sorted(wall_sig(r) for r in rs)
         geo = hashlib.sha1(repr([key, covers]).encode()).hexdigest()[:16]
         lf = round(sum(float(r["payload"]["lf"]) for r in rs), 2)
+        # a tag in the inside of a corner, its leader into the other leg, SUGGESTS its type (lib.plan_walls CORNER_TAG_IN):
+        # pre-filled only when every suggestion of the question agrees and the type is offered; never chosen
+        sug: Dict[str, float] = defaultdict(float)
+        for r in rs:
+            if r["payload"].get("suggested_type"):
+                sug[str(r["payload"]["suggested_type"])] += float(r["payload"]["lf"])
         out.append({"id": question_id(track, key), "kind": THICK, "track": track, "key": key, "layer": "", "tag": "",
                     "thickness_in": float(opts[0]["thick_in"]),
                     "options": {str(o["tag"]): str(o.get("says") or "") for o in opts},
                     "materials": {str(o["tag"]): str(o.get("material") or "") for o in opts},
                     "pages": pages, "lf": lf, "paired_lf": lf, "n": len(rs), "covers": covers, "geometry_hash": geo,
+                    "suggested": {k: round(v, 2) for k, v in sorted(sug.items())},
                     "elsewhere": _elsewhere(rs, [r for r in wall_rows if _track(r) == track],
                                             {str(o["tag"]): "" for o in opts}, reg) if evidence else []})
     out.sort(key=lambda u: (-u["lf"], u["key"]))
@@ -758,6 +765,20 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" + ("" if n == 1 else "s")
 
 
+def _thick_prefill(u: Dict[str, Any]) -> Optional[str]:
+    """The type the question opens on: the one a corner tag suggests when all its suggestions agree and it is offered,
+    else the only type offered, else none."""
+    opts, sug = u["options"], u.get("suggested") or {}
+    if len(sug) == 1 and next(iter(sug)) in opts:
+        return next(iter(sug))
+    return next(iter(opts)) if len(opts) == 1 else None
+
+
+def _suggested_words(u: Dict[str, Any]) -> str:
+    return " ".join(f"{v:,.0f} ft of these walls are in the corner of a tag {k} whose leader ends in the wall they meet."
+                    for k, v in u["suggested"].items())
+
+
 def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
     st = thickness_state(u, answers)
     a = answer_of(u, answers)
@@ -788,8 +809,8 @@ def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], n
             "floors": sheets, "sheets": sheets, "thickness_in": u["thickness_in"], "lf": u["lf"],
             "choices": [{"value": k, "text": f"All of them are type {k}: {v}"} for k, v in opts.items()],
             # what the other floors' drawings tag at the same place: said, never copied, never a second question
-            "evidence": _evidence_words(u.get("elsewhere") or []),
-            "prefill": next(iter(opts)) if len(opts) == 1 else None,
+            "evidence": _evidence_words(u.get("elsewhere") or []) + ([_suggested_words(u)] if u.get("suggested") else []),
+            "prefill": _thick_prefill(u),
             "buttons": dict(THICK_BUTTONS), "geometry_hash": u["geometry_hash"], "rev": rev_of(u, answers),
             "evidence_hash": evidence_hash(u, answers), "disputed": st["disputed"], "stale": st["stale"],
             "answer": None if (st["disputed"] or not standing) else st["answer"],

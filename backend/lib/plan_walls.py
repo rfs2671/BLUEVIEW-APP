@@ -497,14 +497,17 @@ def attach(tag: Dict[str, Any], pieces: Sequence[Piece]) -> Tuple[Optional[int],
     return None, f"no leader, and the diamond touches {len(hits)} walls"
 
 
-#: A TAG AT A CORNER NAMES BOTH ITS WALLS (ruled 2026-12-23): a diamond set in the inside of an L or T corner, its
-#: leader into one leg within CORNER_TAG_IN of the corner, names the other leg too when it is as thick. Layered set B draws the same plan
-#: on two sheets with the leader into the other leg: one wall was typed on one sheet, the other on the next.
+#: A TAG TYPES ONLY THE WALL ITS LEADER ENDS IN OR CROSSES (ruled 2026-12-23, replacing that day's "a tag at a corner
+#: names both its walls"). A diamond set in the inside of an L or T corner, its leader into one leg within CORNER_TAG_IN of
+#: the corner, never types the other leg: the reference set's four closet walls of one design were typed on two of them
+#: only because the drafter set the diamond on the closet side there, and a stair end wall was cut in two by the tag of
+#: the wall meeting it. The other leg stays untyped; when it is as thick, the tag is its SUGGESTED answer in the one
+#: question per thickness per set (lib.plan_layer_questions), never its type.
 CORNER_TAG_IN = 18.0
 
 
 def corner_mate(tag: Dict[str, Any], i: int, pieces: Sequence[Piece], ppi: float) -> Optional[int]:
-    """The other leg of the corner whose inside the tag sits in (see CORNER_TAG_IN), or None."""
+    """The other leg of the corner whose inside the tag sits in (see CORNER_TAG_IN), or None: a suggestion only."""
     ld = tag.get("leader")
     if not ld:
         return None
@@ -746,15 +749,28 @@ def credit_windows(walls: List[Dict[str, Any]], windows: Sequence[tuple], ppi: f
 
 
 def share_through_openings(walls: List[Dict[str, Any]], openings: Sequence[tuple],
-                           hatch: Sequence[Tuple[float, float]], ppi: float, max_t_in: float) -> None:
-    """ONE WALL BROKEN BY ITS OWN OPENINGS (see the section note), in place: an untyped wall on one line with typed
+                           hatch: Sequence[Tuple[float, float]], ppi: float, max_t_in: float,
+                           legend_tags: Optional[Dict[str, Optional[float]]] = None) -> None:
+    """ONE WALL BROKEN BY ITS OWN OPENINGS (see the section note), in place: an untyped wall on one line with tagged
     walls, past openings only, takes their type when they agree, and is marked between_types when the nearest tagged
-    wall on each side differs (status stays AMBIGUOUS-asked: never chosen). No length moves."""
+    wall on each side differs (status AMBIGUOUS-asked: never chosen). Only a TAG types along the line: a wall typed this
+    way never types the next one. PAST A PIER (a column wrap of another type in the line) the type is taken only when
+    walls tagged on BOTH sides agree and no wall on that line is tagged with another type the legend draws as thick
+    (layered set A: types 2 and 3 are both 11 1/4"); otherwise it is asked, the one side's type suggested. No length
+    moves."""
     reach = 2 * (max_t_in + THICK_TOL_IN) * ppi
     tol_t, tol_c = THICK_TOL_IN * ppi, CENTER_TOL_IN * ppi
     live = [w for w in walls if w.get("status") in (TYPED, UNTYPED) and w.get("pieces")]
     boxes = {id(w): _box(w["pieces"]) for w in walls if w.get("pieces")}
     hatched = dict(zip((id(w) for w in live), _hatched([boxes[id(w)] for w in live], hatch)))
+
+    def ext(w):
+        """a pier's box along its whole counted extent: its absorbed ends are the pier (a column wrap from its jog)"""
+        x0, y0, x1, y1 = boxes[id(w)]
+        f, t = w.get("from_pt"), w.get("to_pt")
+        if f is None or t is None:
+            return x0, y0, x1, y1
+        return (min(x0, f), y0, max(x1, t), y1) if w["axis"] == "h" else (x0, min(y0, f), x1, max(y1, t))
 
     def line(w):
         x0, y0, x1, y1 = boxes[id(w)]
@@ -766,6 +782,7 @@ def share_through_openings(walls: List[Dict[str, Any]], openings: Sequence[tuple
         ws.sort(key=lambda w: line(w)[0])
         nxt: Dict[int, Dict[str, Any]] = {}
         prv: Dict[int, Dict[str, Any]] = {}
+        via_pier: set = set()
         for i, w in enumerate(ws):
             a0, a1, s0, s1 = line(w)
             for o in ws[i + 1:]:
@@ -781,10 +798,10 @@ def share_through_openings(walls: List[Dict[str, Any]], openings: Sequence[tuple
                 # A PIER IN LINE is passed like an opening: a wall on this axis, thicker, whose band holds this line's
                 # whole band and whose length lies inside the gap (a column wrap in a facade keeps its own type)
                 piers = [x for x in walls if id(x) in boxes and x is not w and x is not o and x.get("axis") == ax
-                         and _overlaps(boxes[id(x)], gap) and _holds(boxes[id(x)], ax, lo, hi, g0, g1, tol_t)]
+                         and _overlaps(ext(x), gap) and _holds(ext(x), ax, lo, hi, g0, g1, tol_t)]
                 # the openings' cover of the gap: a door drawn as two leaves, or as panel and frame, is many boxes
                 cover = _union([(max(c0 if ax == "h" else c2, g0), min(c1 if ax == "h" else c3, g1))
-                                for c0, c2, c1, c3 in list(openings) + [boxes[id(x)] for x in piers]
+                                for c0, c2, c1, c3 in list(openings) + [ext(x) for x in piers]
                                 if (c1 - c0 if ax == "h" else c3 - c2) <= (g1 - g0) + reach
                                 and (c2 if ax == "h" else c0) <= hi + near and (c3 if ax == "h" else c1) >= lo - near
                                 and min(c1 if ax == "h" else c3, g1) > max(c0 if ax == "h" else c2, g0)])
@@ -796,21 +813,50 @@ def share_through_openings(walls: List[Dict[str, Any]], openings: Sequence[tuple
                     continue
                 if id(w) not in nxt and id(o) not in prv:
                     nxt[id(w)], prv[id(o)] = o, w
+                    if piers:
+                        via_pier.add(frozenset((id(w), id(o))))
                 break
-        for w in ws:
-            if w["status"] != UNTYPED or w.get("struct_mark") or w.get("unknown_tags"):
-                continue
-            sides = []
+        def tagged(x):
+            return x["status"] == TYPED and bool(x.get("tags")) and x.get("type_from") != "opening"
+        legend = {str(k): float(v) for k, v in (legend_tags or {}).items() if v is not None}
+        todo = [w for w in ws if w["status"] == UNTYPED and not w.get("struct_mark") and not w.get("unknown_tags")]
+        for w in todo:
+            sides, pier = [], False
             for step in (prv, nxt):
-                x, seen = step.get(id(w)), 0
-                while x is not None and x["status"] != TYPED and not x.get("unknown_tags") and seen < 50:
-                    x, seen = step.get(id(x)), seen + 1
+                y, x, seen = w, step.get(id(w)), 0
+                while x is not None:
+                    pier = pier or frozenset((id(y), id(x))) in via_pier
+                    if tagged(x) or x.get("unknown_tags") or seen >= 50:
+                        break
+                    y, x, seen = x, step.get(id(x)), seen + 1
                 # a wall tagged with a type the legend does not define stops it: the line past it is not known
-                sides.append(x["type"] if x is not None and x["status"] == TYPED else None)
+                sides.append(x["type"] if x is not None and tagged(x) else None)
             types = sorted({t for t in sides if t})
-            if len(types) == 1:
+            if len(types) == 1 and None in sides and not pier:
                 w.update(status=TYPED, type=types[0], type_from="opening",
                          why=f"one wall with the wall tagged {types[0]} past a drawn door or window on its line")
+            elif len(types) == 1 and None in sides:
+                if not w.get("suggested_type"):
+                    w["suggested_type"] = types[0]
+                w["why"] = (f"on one line with a wall tagged {types[0]} past a column wrap of another type, on one side "
+                            "only: asked, never typed")
+            elif len(types) == 1 and not pier:
+                w.update(status=TYPED, type=types[0], type_from="opening",
+                         why=f"one wall with the wall tagged {types[0]} past a drawn door or window on its line")
+            elif len(types) == 1:
+                a0, a1, s0, s1 = line(w)
+                same = {t_ for x in ws if x.get("tags") and x["status"] == TYPED and x.get("type") != types[0]
+                        for t_ in [x["type"]] if t_ in legend and types[0] in legend
+                        and abs(legend[t_] - legend[types[0]]) <= PROOF_AGREE_IN
+                        and abs((line(x)[2] + line(x)[3]) - (s0 + s1)) / 2 <= tol_c}
+                if same:
+                    w.update(status=AMBIGUOUS, type=None, between_types=sorted({types[0]} | same),
+                             why=f"on one line with walls tagged {types[0]} past drawn doors or windows, but the line also "
+                                 f"carries type {', '.join(sorted(same))}, drawn as thick: asked")
+                else:
+                    w.update(status=TYPED, type=types[0], type_from="opening",
+                             why=f"one wall with the walls tagged {types[0]} on both sides past a column wrap and drawn "
+                                 f"doors or windows on its line, no other type of that thickness on it")
             elif len(types) == 2:
                 w.update(status=AMBIGUOUS, type=None, between_types=types,
                          why=f"between walls tagged {types[0]} and {types[1]} past drawn doors or windows: asked")
@@ -906,6 +952,7 @@ def absorb_short(short: Sequence[Piece], pieces: Sequence[Piece], run_of: Sequen
     got, left = [], []
     for q in short:
         hit: Dict[int, int] = {}
+        bridged: Dict[int, Piece] = {}
         for i, p in enumerate(pieces):
             if p.axis != q.axis:
                 continue
@@ -916,8 +963,24 @@ def absorb_short(short: Sequence[Piece], pieces: Sequence[Piece], run_of: Sequen
             at_start = abs(p.a - q.b) <= small and abs(p.a - lo) <= EPS_PT
             if at_end or at_start:
                 hit[run_of[i]] = i
+                continue
+            # A STRETCH IS THE THICKNESS DRAWN AT IT, whatever wall abuts there: a short piece as thick as the run's
+            # end, separated from it only by the end of a wall abutting the band's face (its face broken by it), is
+            # that end, the abutting wall's width included (layered set A: a column wrap below its jog, a closet wall
+            # abutting it - the stretch was counted in the thinner wall above the jog)
+            if abs(q.s - p.s) > 0.5 or abs(q.e - p.e) > 0.5:
+                continue
+            g = (q.b, p.a) if (q.b < p.a and abs(p.a - lo) <= EPS_PT) else \
+                (p.b, q.a) if (p.b < q.a and abs(p.b - hi) <= EPS_PT) else None
+            if g is None or g[1] - g[0] <= small or g[1] - g[0] > p.t:
+                continue
+            if any(r.axis != q.axis and r.s <= g[0] + small and r.e >= g[1] - small and (r.e - r.s) <= (g[1] - g[0]) + small
+                   and any(abs(z - f) <= small for z in (r.a, r.b) for f in (p.s, p.e)) for r in pieces):
+                hit[run_of[i]] = i
+                bridged[run_of[i]] = Piece(q.axis, q.s, q.e, min(q.a, g[0]), max(q.b, g[1]), q.vp, q.jamb)
         if len(hit) == 1:
-            got.append((q, next(iter(hit.values()))))
+            r_ = next(iter(hit))
+            got.append((bridged.get(r_, q), hit[r_]))
         else:
             left.append(q)
     return got, left
@@ -1957,7 +2020,6 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         tags_on: Dict[int, List[str]] = defaultdict(list)
         mates: List[Tuple[int, str]] = []
         unknown_on: Dict[int, List[Tuple[str, str]]] = defaultdict(list)
-        corner_tags: Dict[int, List[str]] = defaultdict(list)
         for ti, t in enumerate(tags):
             if ti in claimed:
                 continue
@@ -1987,14 +2049,11 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 j = corner_mate(t, i, pieces, ppi)
                 if j is not None:
                     mates.append((j, t["text"]))
-        # A TAG AT A CORNER NAMES BOTH ITS WALLS (ruled 2026-12-23): only a leg no tag of its own names - its own run's:
-        # a piece of a wall tagged elsewhere along it is that wall's (the reference set's stair end wall, cut where a P2
-        # wall meets it, is P1 past the P2 diamond beside that wall)
+        # A TAG TYPES ONLY THE WALL ITS LEADER ENDS IN OR CROSSES (see CORNER_TAG_IN): the other leg of its corner is
+        # only SUGGESTED that type, for the question of its thickness
+        suggest_on: Dict[int, set] = defaultdict(set)
         for j, text in mates:
-            if not any(tags_on.get(x) for x, r in enumerate(run_of) if r == run_of[j]):
-                corner_tags[j].append(text)
-        for j, ts in corner_tags.items():
-            tags_on[j].extend(ts)
+            suggest_on[j].add(text)
         runs: Dict[int, List[int]] = defaultdict(list)
         for i, r in enumerate(run_of):
             runs[r].append(i)
@@ -2009,6 +2068,9 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             between: Dict[int, set] = {}
             for part, types in split_types(runs[r], pieces, joints, tags_on, between, hatch_at):
                 vp_walls.append(_wall(part, types, pieces, joints, ends, ppi, v, space, tags_on))
+                sug = sorted({t_ for i in part for t_ in suggest_on.get(i, ())})
+                if len(sug) == 1 and vp_walls[-1]["status"] == UNTYPED:
+                    vp_walls[-1]["suggested_type"] = sug[0]
                 unk = sorted({u for i in part for u in unknown_on.get(i, ())})
                 if unk and vp_walls[-1]["status"] == UNTYPED:
                     vp_walls[-1].update(
@@ -2057,7 +2119,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         vp_walls = merge_overlaps(vp_walls, fits, ppi, space, v)
         vp_walls = take_corners(vp_walls, ppi, space, stub_legs)
         vp_walls = merge_overlaps(vp_walls, fits, ppi, space, v)
-        share_through_openings(vp_walls, kin_openings + vp_windows, hatch_pts + fill_at, ppi, max_t_in)
+        share_through_openings(vp_walls, kin_openings + vp_windows, hatch_pts + fill_at, ppi, max_t_in, legend_tags)
         for rect in credit_windows(vp_walls, vp_windows, ppi):
             for n_ in out["not_counted"]:
                 if n_.get("why", "").startswith("window:") and n_.get("rect") == [round(z, 1) for z in rect]:
@@ -2762,6 +2824,10 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        **({"struct_mark": w["struct_mark"]} if w.get("struct_mark") else {}),
                        # an untagged wall between two tags of different types (split_types): asked which it is
                        **({"between_types": w["between_types"]} if w.get("between_types") else {}),
+                       # untyped, in the inside of a corner whose tag's leader ends in the other leg: that tag is the
+                       # suggested answer of its thickness question, never its type (see CORNER_TAG_IN)
+                       **({"suggested_type": w["suggested_type"]}
+                          if w.get("suggested_type") and w.get("status") == UNTYPED else {}),
                        # tagged with a type the legend does not define (14A beside 14): named, never typed
                        **({"unknown_tags": w["unknown_tags"]} if w.get("unknown_tags") else {}),
                        # windows cut out of it (window_stretches): in opening_lf, never in lf - gross = lf + opening_lf

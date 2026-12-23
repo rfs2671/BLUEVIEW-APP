@@ -87,3 +87,35 @@ def doubles(walls: Iterable[Dict[str, Any]], ppi: float, min_sf: float = 0.25) -
                                                            [round(z, 1) for z in _box(w, ppi).bounds]) for w in (ws[i], ws[j])],
                             "at": [round(z, 1) for z in bs[i].intersection(bs[j]).bounds]})
     return sorted(out, key=lambda d: -d["sf"])
+
+
+#: A ROW'S LENGTH IS ITS DRAWN BOX (2026-12-23): a wall row's gross (lf + opening_lf) may differ from the length of its
+#: drawn box (`rect`, along its axis) only by what the corner-square rule explains (corner_lf added, corner_trim_lf taken)
+BOX_TOL_FT = 0.05
+
+
+def box_gap_ft(payload: Dict[str, Any], ppi: float) -> float:
+    """gross - drawn box - corner squares, in feet, of one wall row's payload (0.0 when nothing is unexplained)."""
+    x0, y0, x1, y1 = payload["rect"]
+    box = ((x1 - x0) if payload.get("axis") == "h" else (y1 - y0)) / ppi / 12
+    gross = float(payload.get("lf") or 0) + float(payload.get("opening_lf") or 0)
+    return gross - box - float(payload.get("corner_lf") or 0) + float(payload.get("corner_trim_lf") or 0)
+
+
+def box_offenders(rows: Iterable[Dict[str, Any]], ppi_of) -> List[Dict[str, Any]]:
+    """Every wall row whose length its drawn box and the corner-square rule do not explain (BOX_TOL_FT). `ppi_of(row)` is
+    the row's points per inch (None: not checked)."""
+    out = []
+    for r in rows:
+        p = r.get("payload") or {}
+        if p.get("kind") != "wall" or not p.get("rect") or p.get("lf") is None:
+            continue
+        ppi = ppi_of(r)
+        if not ppi:
+            continue
+        d = box_gap_ft(p, ppi)
+        if abs(d) > BOX_TOL_FT:
+            out.append({"ft": round(d, 2), "page_id": r.get("page_id"), "axis": p.get("axis"), "status": r.get("status"),
+                        "type": p.get("wall_type"), "lf": p.get("lf"), "opening_lf": p.get("opening_lf"),
+                        "corner_lf": p.get("corner_lf"), "rect": [round(z, 1) for z in p["rect"]]})
+    return sorted(out, key=lambda o: -abs(o["ft"]))

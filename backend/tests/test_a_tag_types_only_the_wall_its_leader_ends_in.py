@@ -1,12 +1,13 @@
-"""A TAG AT A CORNER NAMES BOTH ITS WALLS (ruled 2026-12-23, walls on any set; lib.plan_walls.corner_mate).
+"""A TAG TYPES ONLY THE WALL ITS LEADER ENDS IN OR CROSSES (ruled 2026-12-23; lib.plan_walls CORNER_TAG_IN).
 
-Layered set B draws the same floor on two sheets. Its corner diamonds sit in the inside of an L, the leader into one
-leg on one sheet and into the other leg on the next: one wall was typed on p6 and the other on p7 (274 against 125 ft
-untyped on one plan). A diamond in the inside of a corner, its leader into either leg within CORNER_TAG_IN of the
-corner, names both legs when they are as thick - the leg no tag of its own names takes it; a leg with its own tag
-keeps its own; a leg of another thickness is another type and is never named by it.
+This replaces "a tag at a corner names both its walls" of the same day. On the reference set's second floor the four
+short closet walls are one design drawn four times; that rule typed two of them P3 only because the drafter set the
+diamond on the closet side of the long wall there, and it cut a stair end wall in two by the tag of the wall meeting it.
+A diamond in the inside of a corner, its leader into one leg, types that leg and nothing else. The other leg, when it
+is as thick, stays untyped and carries the tag as its SUGGESTED type: the pre-filled answer of the one question per
+thickness per set (lib.plan_layer_questions), never its type.
 
-INVARIANT: the same drawing shifted, turned or mirrored gives the same types.
+INVARIANT: the same drawing shifted, turned, mirrored or flipped gives the same types.
 """
 from __future__ import annotations
 
@@ -71,26 +72,41 @@ def by_leg(res, turned=False):
     return [(round(w["lf"], 1), w.get("type")) for w in ws]
 
 
-class ATagAtACornerNamesBothWalls(unittest.TestCase):
+class ATagTypesOnlyItsLeadersWall(unittest.TestCase):
 
-    def test_leader_into_either_leg_types_both(self):
-        for into in ("h", "v"):
+    def _legs(self, res):
+        """{axis: (type, suggested type)}"""
+        return {w["axis"]: (w.get("type"), w.get("suggested_type")) for w in res["walls"]}
+
+    def test_the_leader_types_its_leg_and_only_suggests_the_other(self):
+        for into, other in (("h", "v"), ("v", "h")):
             _t, res = types(*plan(into))
-            self.assertEqual([t for _l, t in by_leg(res)], ["2", "2"], (into, by_leg(res)))
+            legs = self._legs(res)
+            self.assertEqual(legs[into], ("2", None), (into, legs))
+            self.assertEqual(legs[other], (None, "2"), (into, legs))
+            self.assertEqual([w["status"] for w in res["walls"] if w["axis"] == other], ["untyped"])
 
     def test_a_leg_with_its_own_tag_keeps_it(self):
         _t, res = types(*plan("h", own="3"))
         self.assertEqual(sorted(t for _l, t in by_leg(res)), ["2", "3"])
 
-    def test_a_leg_of_another_thickness_is_not_named(self):
+    def test_a_leg_of_another_thickness_is_not_suggested(self):
         dr, words = plan("h")
         dr[1] = G._draw("A-WALL", G._seg(400 - 10 * Q, 100, 400 - 10 * Q, 300), G._seg(400, 100, 400, 300))
         _t, res = types(dr, words)
-        self.assertEqual(sorted(str(t) for _l, t in by_leg(res)), ["2", "None"])
+        self.assertEqual(self._legs(res)["v"], (None, None))
 
-    def test_a_leader_far_from_the_corner_names_one_wall(self):
+    def test_a_leader_far_from_the_corner_suggests_nothing(self):
         _t, res = types(*plan("h", far=True))
-        self.assertEqual(sorted(str(t) for _l, t in by_leg(res)), ["2", "None"])
+        self.assertEqual(self._legs(res)["v"], (None, None))
+
+    def test_the_suggestion_is_the_thickness_questions_prefill_never_a_type(self):
+        from lib import plan_layer_questions as lq
+        u = {"options": {"2": "a", "3": "b"}, "suggested": {"2": 12.0}}
+        self.assertEqual(lq._thick_prefill(u), "2")
+        self.assertIsNone(lq._thick_prefill(dict(u, suggested={"2": 5.0, "3": 7.0})))   # they disagree: none
+        self.assertIsNone(lq._thick_prefill(dict(u, suggested={"9": 5.0})))             # not offered: none
+        self.assertEqual(lq._thick_prefill({"options": {"4": "a"}, "suggested": {}}), "4")
 
 
 class TheSameDrawingMovedGivesTheSameTypes(unittest.TestCase):

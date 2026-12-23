@@ -161,9 +161,35 @@ class APierInLineIsPassedThrough(unittest.TestCase):
         self.assertEqual([s for _x, s, _t in got][1:3], ["ambiguous", "ambiguous"], got)
 
     def test_a_partition_standing_in_the_gap_still_stops_it(self):
-        # past the partition the line is another wall: each side takes its own neighbour's tag, nothing is asked
+        # past the partition the line is another wall. Each middle wall reaches a tag on ONE side only, past a pier:
+        # asked, that side's type suggested, never typed (ruled 2026-12-23: past a pier the type is taken only from tags
+        # on both sides; before, each took its one neighbour's tag)
         got = self.facade(right_tag="9", cross=True)
-        self.assertEqual([t for _x, _s, t in got], ["2", "2", "9", "9"], got)
+        self.assertEqual([t for _x, _s, t in got], ["2", None, None, "9"], got)
+        self.assertEqual([s for _x, s, _t in got], ["typed", "untyped", "untyped", "typed"], got)
+
+    def test_one_side_past_a_pier_is_asked_with_its_type_suggested(self):
+        dr = [piece(100, 200), window(200, 280), pier(280, 320), piece(320, 360)]
+        d, w = tag_on("2", 150)
+        d5, w5 = tag_on("5", 300, t=10.0)
+        res = read(dr + [d, d5], [w, w5], legend_tags={"2": 6.0, "5": 10.0})
+        last = [x for x in res["walls"] if x["axis"] == "h" and x["thick_in"] < 8 and min(r[0] for r in x["pieces"]) > 300]
+        self.assertEqual([(x["status"], x.get("type"), x.get("suggested_type")) for x in last], [("untyped", None, "2")])
+
+    def test_both_sides_past_a_pier_with_a_same_thickness_type_on_the_line_is_asked(self):
+        # the facade tagged 2 at both ends; further along the same line, past a plain gap, a wall tagged 3 - which the
+        # legend draws as thick as 2: the walls between the piers are asked, never typed 2
+        dr = [piece(100, 200), window(200, 280), pier(280, 320), piece(320, 360), window(360, 440), piece(440, 480),
+              pier(480, 520), window(520, 600), piece(600, 700), piece(800, 900)]
+        ws = []
+        for text, x, t in (("2", 150, 6.0), ("5", 300, 10.0), ("5", 500, 10.0), ("2", 650, 6.0), ("3", 850, 6.0)):
+            d, w = tag_on(text, x, t=t)
+            dr.append(d)
+            ws.append(w)
+        res = read(dr, ws, legend_tags={"2": 6.0, "3": 6.0, "5": 10.0})
+        got = [(round(min(r[0] for r in w["pieces"])), w["status"]) for w in walls(res)
+               if w["axis"] == "h" and abs(w["thick_in"] - 6.0) < 0.6]
+        self.assertEqual([s_ for x_, s_ in got if 300 < x_ < 500], ["ambiguous", "ambiguous"], got)
 
 
 class TheThreeStops(unittest.TestCase):
