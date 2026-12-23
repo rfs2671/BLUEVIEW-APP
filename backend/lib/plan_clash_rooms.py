@@ -1184,7 +1184,7 @@ def _straight_tub(drains: np.ndarray, hs: Dict[float, list], vs: Dict[float, lis
 #: what a printed room name may be made of: anything else on the line makes it a note
 _NAME_WORDS = {"MAIN", "ROOM", "RM", "AREA", "SPACE", "INDOOR", "OUTDOOR", "PRIVATE", "PUBLIC", "COMMON", "BIKE", "BICYCLE", "PACKAGE", "PARKING",
                "GARAGE", "REFUSE", "RECYCLING", "METER", "SERVICE", "ELEVATOR", "EXIT", "ENTRY", "ENTRANCE", "TENANT", "HALLWAY", "PASSAGE",
-               "PASSAGEWAY", "EGRESS", "FIRE", "RATED", "COMPACTOR", "TRASH", "DWELLING", "OPEN", "BOILER", "PUMP", "WATER", "GAS", "ROOF", "TERRACE", "&", "/"}
+               "PASSAGEWAY", "EGRESS", "FIRE", "RATED", "COMPACTOR", "TRASH", "DWELLING", "OPEN", "BOILER", "PUMP", "WATER", "GAS", "ROOF", "TERRACE", "LOT", "&", "/"}
 
 
 def clean_name(text: Any) -> str:
@@ -1207,10 +1207,13 @@ def names_seen(S: np.ndarray, x: float, y: float, labels: Sequence[dict], ppi: f
     often printed outside its door, and a note may use a room's word: so where several different names are seen near one another, none of
     them is taken to be the room (room_of)."""
     got: List[Tuple[float, str]] = []
+    named = [(clean_name(l.get("text")), l["x"], l["y"]) for l in labels]
     for l in labels:
         name = clean_name(l.get("text"))
         if not is_room_name(name):
             continue
+        if any(len(o) > len(name) and set(name.split()) <= set(o.split()) and abs(oy - l["y"]) <= 3 and abs(ox - l["x"]) <= 12.0 * len(o) and is_room_name(o) for o, ox, oy in named):
+            continue                                               # "STORAGE" of the printed "REFUSE STORAGE" is no second room
         d = math.hypot(l["x"] - x, l["y"] - y)
         if d > REACH_IN * ppi or d < 1e-6:
             continue
@@ -1230,7 +1233,17 @@ def room_of(S: np.ndarray, x: float, y: float, labels: Sequence[dict], ppi: floa
     return n[0] if len(n) == 1 else None
 
 
+def part_of_sheet(x: float, y: float, size: Optional[Sequence[float]]) -> str:
+    """"upper left", "middle", ... : the third of the sheet the point is in, as it lies in front of a person."""
+    if not size or not size[0] or not size[1]:
+        return ""
+    row = ("upper", "", "lower")[min(2, max(0, int(3 * y / size[1])))]
+    col = ("left", "middle", "right")[min(2, max(0, int(3 * x / size[0])))]
+    return f"{row} {col}".strip()
+
+
 def _words(names: Sequence[str]) -> str:
+    names = [n for n in names if not any(o != n and set(n.split()) <= set(o.split()) for o in names)]
     q = [f'"{n.lower()}"' for n in names[:2]]
     return f"near the word{'s' if len(q) > 1 or ' ' in (names or [''])[0] else ''} {' and '.join(q)} on the plan" if q else ""
 
@@ -1470,9 +1483,10 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
     hits: List[Any] = []
     psg = g.get("passage")
     long_ = bool(psg and psg["long_in"] >= HALL_LONG_IN and not g.get("names"))
+    part = part_of_sheet(*g["centre"], f["sheet"].get("size"))
     exit_ = bool(room or exit_names(g.get("names")) or g.get("stair") or g["kind"] == "stair" or long_)
     rank = M.EXIT if exit_ else M.FIXTURE                          # a door or passage inside an apartment comes after the way out
-    spot = "on the open floor, in no wall or shaft that could be made out"
+    spot = f"on the open floor, with no wall or shaft found around {'it' if n == 1 else 'them'}"
     if g["kind"] == "door":
         h = g["door"]
         d = h["door"]
@@ -1489,7 +1503,7 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
     elif g["kind"] == "tub":
         title, place, rank = f"{word} drawn in a bathtub", "In a bathtub" + by, M.FIXTURE
         hits = [g["outline"]]
-        spot = "inside the outline of a bathtub, in no wall that could be made out"
+        spot = f"inside the outline of a bathtub, with no wall found around {'it' if n == 1 else 'them'}"
     elif g["kind"] == "stair":
         title, place = f"{word} drawn on stair treads or stripes", (f"In the {room}" if room else "On lines spaced like stair treads" + by)
         spot = f"on a row of lines about {round(g['floor']['pitch_in'])} in apart, as stair treads or ramp stripes are drawn, in no wall or shaft"
@@ -1505,11 +1519,14 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
     elif g.get("stair"):
         title, place = f"{word} drawn in the open by a stair", "In sight of a flight of stairs" + by
     else:
-        title, place = f"{word} drawn in the open", by.lstrip(", ").capitalize() or "Where no room name could be read"
+        nowhere = f"{part.capitalize()} of sheet {_sheet_of(page)}, where no room name could be read" if part else "Where no room name could be read"
+        title, place = f"{word} drawn in the open", by.lstrip(", ").capitalize() or nowhere
         if not exit_:
             rank = M.OTHER if g.get("names") else M.FIXTURE        # without a name it may be the way out as well as a room
         if g.get("beside"):
             place += ", close beside a wall"
+    if part and not room and not by and " of sheet " not in place:
+        place += f", {part} of sheet {_sheet_of(page)}"            # a door or a tub without a room name: where on the sheet to look
     if psg:
         detail.append(("Passage width", _ft(psg["width_in"])))
     if g["kind"] != "tub":
@@ -1706,7 +1723,7 @@ def width_item(f: Dict[str, Any], page: dict, track: Any, floors: Sequence[str],
     story = [first,
              ("Ask the architect and the engineer whether this width is enough before pouring." if status == M.FLAG else
               f"The two sheets can be off by about {round(err_in)} in where they are laid over each other. Check on site." if proven else
-              "Nothing second proves how the sheets of this floor lie over each other. Check on site.")]
+              "The app could not fully prove how these two sheets line up, so measure the width on site. Check on site.")]
     tags = ", ".join(dict.fromkeys(str(r["tag"]) for r in rows if r.get("tag")))
     return M.item(kind=KIND_WIDTH, key=(page.get("page_id"), round(f["at"][0] / 12), round(f["at"][1] / 12)), track=track, floors=floors,
                   sheets=[s_no, f.get("arch_sheet"), p_no],
@@ -1776,6 +1793,7 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
         if bg["why"]:
             return {**out, "why": bg["why"]}
         S = out["lines"] = bg["lines"]
+        out["size"] = (getattr(pg, "width", None), getattr(pg, "height", None))
         labels = list(SL.sheet_labels([("", [page_row])], lambda _p: _Open(pg), [page_row["page_id"]]).get(str(page_row["page_id"])) or [])
         if offset:
             labels += [dict(l, x=l["x"] + offset[0], y=l["y"] + offset[1]) for l in ((ctx.facts or {}).get("labels") or {}).get(arch_id) or []]
@@ -2008,7 +2026,7 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
     floors_done = [fl for fl in floors_done if fl not in loose]
     if loose:
         lines.append(M.not_compared(KIND_WIDTH, track=track, what=f"{want}, {_floors(loose)}",
-                                    why="nothing second proves how the sheets lie over each other; a place found there is to be checked on site"))
+                                    why="the app could not fully prove how the sheets line up there; a place found there is to be checked on site"))
     if floors_done:
         lines.append(M.compared(KIND_WIDTH, track=track, text=("the other " if unnamed or unmeasured else "") + "columns and concrete walls against the width of the named corridors and lobbies, " +
                                 _floors(floors_done) + f"; a loss under {WIDTH_MIN_IN:g} in that leaves {_ft(TIGHT_IN)} or more is not listed" + (f" ({small} here)" if small else "")

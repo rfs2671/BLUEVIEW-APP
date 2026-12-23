@@ -87,7 +87,7 @@ def test_random_no_hole_near_is_true_and_every_bare_group_is_said(seed):
             word = M.kind_word(kd)
             hit = near(kd, pts)
             for i in places(pay):
-                if i["title"].startswith("No hole near for") and re.search(rf"\b{tag}\b", str(i.get("where") or i.get("place"))) \
+                if i["title"].startswith("No hole drawn near the pipes for") and re.search(rf"\b{tag}\b", str(i.get("where") or i.get("place"))) \
                         and re.search(rf"\b{word}\b", i["title"].split(" for ", 1)[1].replace("hot water", "hot water ")):
                     assert not hit, (tag, kd, i["title"])
             if hit and "ipes with no hole near" in text[tag]:

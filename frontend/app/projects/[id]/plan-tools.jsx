@@ -36,7 +36,7 @@ import {
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   coverageFor, limitsFor, unreadFor, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
-  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups, firstPlaces, everyPlace, placesTap, comparedFor,
+  quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups, firstPlaces, everyPlace, placesTap, comparedFor, neverCompared,
   plain, marginLine, shortDate,
 } from '../../../src/utils/planTools';
 
@@ -477,7 +477,8 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
       ) : null}
       {mine.length === 0 ? (
         <Text style={[styles.body2, { color: colors.text.primary }]}>
-          {unread.lines.length || missed ? `Nothing found in what could be read of the ${trackLabel(set).toLowerCase()}.`
+          {neverCompared(clash, set) ? `The ${trackLabel(set).toLowerCase()} were not compared. Pick the other set above to see its list.`
+            : unread.lines.length || missed ? `Nothing found in what could be read of the ${trackLabel(set).toLowerCase()}.`
             : `Nothing found for the ${trackLabel(set).toLowerCase()}.`}
         </Text>
       ) : null}

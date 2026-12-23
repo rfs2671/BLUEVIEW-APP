@@ -651,6 +651,12 @@ export function comparedFor(clash, set) {
   return ((clash && clash.comparisons) || []).filter((c) => !c.track || !set || c.track === set).flatMap((c) => c.done);
 }
 
+/** The check says which sets it compared, and this one is not among them: nothing found there means nothing. False for an older list. */
+export function neverCompared(clash, set) {
+  const c = (clash && clash.comparisons) || [];
+  return !!set && c.length > 0 && c.every((x) => x.track && x.track !== set);
+}
+
 /** The list a person sees first: without the places the server put under "more", until they ask for them. */
 export function firstPlaces(items, all) {
   const list = items || [];
@@ -1205,6 +1211,7 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const spots = unreadFor(clash, set).places.filter((p) => p.crosses).length;
   const toSee = spots ? `${spots} ${mine.length ? 'more ' : ''}place${spots === 1 ? '' : 's'} to check on site` : '';
   if (mine.length === 0) {
+    if (neverCompared(clash, set)) return { tone: 'warn', badge: 'These drawings were not compared', note, canOpen: true, count: 0 };
     const open = unread || toSee;
     return { tone: open ? 'warn' : 'none', badge: beside([open ? 'Nothing found yet' : 'None found', toSee].filter(Boolean).join(', ')), note, canOpen: true, count: 0 };
   }

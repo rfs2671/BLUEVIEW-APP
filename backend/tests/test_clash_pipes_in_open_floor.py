@@ -825,3 +825,32 @@ def test_no_open_pipe_is_missed_and_no_pipe_in_a_wall_is_listed(seed):
             silent += not got
             lost += [] if got else [(round(x, 1), round(y, 1))]
     assert silent <= told_of(items, lines)[1], (lost, extra, c)          # what is not listed is counted and named
+
+
+def test_a_place_without_a_room_name_says_where_on_the_sheet_it_is_and_one_printed_name_is_said_once():
+    p = plan()
+    items, _ = run(p, rows_for(p, [(60, -80), (420, 140)]))
+    parts = [i["place"].split(" of sheet ")[0].lower() for i in items]
+    size = (p.width, p.height)
+    assert len(items) == 2 and all(q in {"upper left", "upper middle", "upper right", "left", "middle", "right", "lower left", "lower middle", "lower right"} for q in parts), parts
+    assert sorted(parts) == sorted(R.part_of_sheet(*p.at(*q), size) for q in [(60, -80), (420, 140)])
+    p = plan()
+    x, y = p.at(440, 150)
+    # one printed line, read as two labels: its first word with the rest, and its last word alone
+    names = [{"text": "REFUSE STORAGE", "x": x, "y": y}, {"text": "STORAGE", "x": x + 45, "y": y}]
+    items, _ = run(p, rows_for(p, [(420, 140)]), names)
+    assert len(items) == 1 and '"refuse storage"' in items[0]["place"] and items[0]["place"].count("storage") == 1, items[0]["place"]
+    # the same word printed for itself elsewhere is another name and is still seen
+    far = {"text": "STORAGE", "x": x, "y": y + 60}
+    assert R.names_seen(__import__('numpy').array([[0.0, 0.0, 1.0, 0.0]]), x + 5, y + 20, [names[0], far], 1.0) == ["REFUSE STORAGE", "STORAGE"]
+
+
+@pytest.mark.parametrize("x,y,says", [(10, 10, "upper left"), (150, 10, "upper middle"), (290, 100, "right"), (150, 100, "middle"), (10, 190, "lower left")])
+def test_the_part_of_the_sheet_is_the_third_the_point_is_in(x, y, says):
+    assert R.part_of_sheet(x, y, (300, 200)) == says and R.part_of_sheet(x, y, None) == ""
+
+
+def test_a_tub_or_a_door_without_a_room_name_says_where_on_the_sheet_it_is():
+    p = plan()
+    items, _ = run(p, rows_for(p, [(232, 145)]))
+    assert items[0]["place"].lower().startswith("in a bathtub, ") and f"{R.part_of_sheet(*p.at(232, 145), (p.width, p.height))} of sheet " in items[0]["place"], items[0]["place"]

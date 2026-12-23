@@ -543,7 +543,7 @@ class PlanDifferencesAndNotes(unittest.TestCase):
         self.assertEqual(out["items"][0]["title"], "Doors drawn through solid concrete walls")
         self.assertEqual(st[-1], "plan_difference")
         self.assertEqual(out["summary"]["plan_differences"], 1)
-        self.assertIn("1 plan difference", out["summary"]["headline"])
+        self.assertIn("1 where the two plans differ", out["summary"]["headline"])
         self.assertEqual(out["summary"]["flags"], 2)
 
 

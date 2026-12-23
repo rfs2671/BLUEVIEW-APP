@@ -150,6 +150,10 @@ const pc = M.problemsCard({ load: 'ok', clash: cl, set: 'post_co', now: NOW });
 ok(pc.badge === '2 to check' && pc.count === 2 && pc.note === 'Updated Dec 3' && pc.canOpen, 'problems card: the count for the chosen set only');
 ok(M.problemsCard({ load: 'ok', clash: cl, set: 'filed', now: NOW }).badge === '1 to check', 'problems card: the other set has its own count');
 ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [] }), set: 'post_co', now: NOW }).badge === 'None found', 'problems card: none found');
+const onlyFiled = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'filed', done: ['pipes against columns'], not_done: [] }] });
+ok(M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'post_co', now: NOW }).badge === 'These drawings were not compared' && M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'post_co', now: NOW }).tone === 'warn',
+  'problems card: a set the check never compared does not say none found');
+ok(M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'filed', now: NOW }).badge === 'None found', 'problems card: the compared set may say none found');
 ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).badge === 'Nothing to check',
   'problems card: only "probably fine" items is nothing to check');
 const pn = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: 'The last run could not finish. Why.' }), set: 'post_co', now: NOW });

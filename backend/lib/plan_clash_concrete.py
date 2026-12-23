@@ -3316,12 +3316,12 @@ def no_hole_places(inc: Sequence[dict], floors_words) -> List[dict]:
             one = f"The plumbing drawing draws {pipes} here ({_list_words(kinds)}); the sleeve drawing has no hole for {what} within {NEAR_MAX_IN:g} in that says so."
             ask = "Check on site with the plumber before the pour which pipe that hole is for."
         elif not any(lacks.values()):
-            title = f"The only hole near for {what} may be for a fixture" + ("" if common else ", on some floors")
+            title = f"The only hole near the pipes for {what} may be for a fixture" + ("" if common else ", on some floors")
             one = f"The plumbing drawing draws {pipes} here ({_list_words(kinds)})." + _doubt_words(cl)
             ask = "Check on site with the plumber before the pour whether these pipes still need a hole of their own."
         else:
             short = any(sl["state"] == "taken" and _kinds_of(sl) in (common or every) for m in cl for sl in m["slots"])
-            title = f"{'Not enough holes' if short else 'No hole'} near for {what}" + ("" if common else " on some floors")
+            title = f"{'Not enough holes' if short else 'No hole'} drawn near the pipes for {what}" + ("" if common else " on some floors")
             one = (f"The plumbing drawing draws {pipes} here ({_list_words(kinds)}); within {NEAR_MAX_IN:g} in of them the sleeve drawing has "
                    + (f"fewer holes than pipes for {what}" if short else f"no hole for {what}") + ("." if common else ", not the same on every floor.")
                    + _doubt_words(cl))

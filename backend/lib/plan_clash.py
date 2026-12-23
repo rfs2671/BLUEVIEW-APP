@@ -1969,7 +1969,7 @@ def _headline(items: List[dict]) -> Optional[str]:
     if t:
         parts.append(f"{t} to check on site")
     if dif:
-        parts.append(f"{dif} plan difference{'s' if dif != 1 else ''}")
+        parts.append(f"{dif} where the two plans differ")
     more = sum(1 for i in items if i.get("more"))
     if more:
         parts.append(f"{more} of them under \u201cmore\u201d")

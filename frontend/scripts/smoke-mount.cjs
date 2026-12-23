@@ -1527,6 +1527,13 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         }
         if (route === '/projects/p1/plan-tools?pt=problems') {
           const long = PLAN_TOOLS.clash_long;
+          // the list is of the city-filed set; on the other set the card must not say that nothing was found
+          await page.getByText('Problems to check', { exact: true }).first().waitFor({ timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(1500);
+          if (/None found/.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('the long problem list: a set that was never compared says "None found"');
+          await page.getByText('City-filed drawings', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(700);
+          await page.getByText('See the list', { exact: true }).first().click().catch(() => null);
           const text = () => page.evaluate(() => document.body.innerText || '');
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), long.summary.headline, { timeout: 20000 }).catch(() => null);
           const t = await text();

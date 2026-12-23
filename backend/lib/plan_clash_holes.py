@@ -1523,7 +1523,7 @@ def _moved_items(b: Building, st: dict) -> List[dict]:
         runs = ("" if not pipes else
                 f"A sideways pipe is drawn between {'the two places' if n == 1 else f'the places of {odd} of them'} on {sh}, but the app could not read what it carries." if odd
                 else f"No sideways pipe of {their} kind that joins {'it to one' if n == 1 else 'them'} was read on {sh}." if lo.runs or hi.runs
-                else f"The app read no sideways pipe at all on {sh}: look there for one." if sh
+                else f"The app could not read any sideways pipe on {sh}: look there for one that joins {'the two places' if n == 1 else 'them'}." if sh
                 else f"The {ordinal(lo.key)} plumbing plan was not read, so a sideways pipe there would not be seen.")
         end = (FLAG_WORDS if sure else SITE_WORDS + ("the line-up of the two sleeve plans is not proven." if not proven else
                                                      f"the app could not place {lost} hole{'s' if lost != 1 else ''} of the {_sleeve_words(lo)}."))
