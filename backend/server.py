@@ -84085,8 +84085,12 @@ LINK_ATTEMPT_MAX = 10
 LINK_ATTEMPT_WINDOW = timedelta(minutes=15)
 LINK_SENDER_MAX = 20
 LINK_SENDER_WINDOW = timedelta(hours=1)
+#: Messages with a number inside other words, counted apart: ordinary chat.
+LINK_SENTENCE_MAX = 60
 LINK_LIMITED = ("Too many numbers were posted in this group. Wait 15 minutes "
                 "and post the code again.")
+LINK_LIMITED_HOUR = ("Too many numbers were posted in this group. Wait an hour "
+                     "and post the code again.")
 LINK_CODE_MAX_RUNS = 2
 LINK_CODE_SHARED = (
     "This code was posted in more than one group. Get a new code and post it "
@@ -84102,21 +84106,26 @@ def _is_only_a_code(body: str) -> bool:
 
 
 async def _link_tries(group_id: str, sender: str, now: datetime) -> tuple:
-    """(this group's tries, this sender's tries over all groups), recent ones."""
-    group = await db[LINK_ATTEMPTS].count_documents(
-        {"group_id": group_id, "created_at": {"$gte": now - LINK_ATTEMPT_WINDOW}})
+    """Recent tries: this group's with a number alone, this sender's with a
+    number alone over all groups, this group's inside other words."""
+    since = {"$gte": now - LINK_ATTEMPT_WINDOW}
+    alone = await db[LINK_ATTEMPTS].count_documents(
+        {"group_id": group_id, "kind": "bare", "created_at": since})
     person = await db[LINK_ATTEMPTS].count_documents(
-        {"sender": sender, "created_at": {"$gte": now - LINK_SENDER_WINDOW}}
-    ) if sender else 0
-    return group, person
+        {"sender": sender, "kind": "bare",
+         "created_at": {"$gte": now - LINK_SENDER_WINDOW}}) if sender else 0
+    worded = await db[LINK_ATTEMPTS].count_documents(
+        {"group_id": group_id, "kind": "sentence", "created_at": since})
+    return alone, person, worded
 
 
-async def _mark_code_limited(group_id: str, code_val: str, now: datetime) -> None:
-    """A live code was posted past the limit: verify says why it is unheld."""
+async def _mark_code_limited(group_id: str, code_val: str, limit: str,
+                             now: datetime) -> None:
+    """A live code was posted past a limit: verify says why it is unheld."""
     await db.whatsapp_link_codes.update_one(
         {"code": code_val, "verified": False, "group_id": None,
          "expires_at": {"$gt": now}},
-        {"$set": {"limited": True}})
+        {"$set": {"limited": limit}})
     logger.info(f"whatsapp link: group {group_id} is over the code limit")
 
 
@@ -84124,37 +84133,48 @@ async def _register_link_code(group_id: str, sender: str, body: str,
                               now: datetime) -> None:
     """Record `group_id` on the live link code a group message carries.
 
-    Tries are limited for a group that is not linked yet, and only a message
-    that is nothing but the number counts as one."""
+    Tries are limited for a group that is not linked yet. A number posted
+    alone and a number inside other words are counted apart."""
     runs = re.findall(r"\b(\d{6})\b", body)
     if not runs or len(runs) > LINK_CODE_MAX_RUNS:
         return
-    linked = await db.whatsapp_groups.find_one(
-        {"wa_group_id": group_id, "active": True}, {"_id": 1})
-    counted = not linked and _is_only_a_code(body)
-    for code_val in runs:
-        attempt = None
-        if counted:
-            # Counted first, taken back on success: messages that arrive
-            # together cannot all slip under the limit. A refused try is not
-            # kept, so the limit lifts when the window passes.
-            attempt = {"group_id": group_id, "sender": sender, "created_at": now,
-                       "expires_at": now + LINK_SENDER_WINDOW}
-            await db[LINK_ATTEMPTS].insert_one(attempt)
-        over = False
-        if not linked:
-            group, person = await _link_tries(group_id, sender, now)
-            # A counted try is already in both totals.
-            spare = 1 if counted else 0
-            over = (group >= LINK_ATTEMPT_MAX + spare
-                    or person >= LINK_SENDER_MAX + spare)
-        if over:
-            if attempt:
-                await db[LINK_ATTEMPTS].delete_many({"_id": attempt["_id"]})
-            await _mark_code_limited(group_id, code_val, now)
-        elif await _claim_link_code(group_id, code_val, now):
-            if attempt:
-                await db[LINK_ATTEMPTS].delete_many({"_id": attempt["_id"]})
+    if await db.whatsapp_groups.find_one(
+            {"wa_group_id": group_id, "active": True}, {"_id": 1}):
+        for code_val in runs:
+            if await _claim_link_code(group_id, code_val, now):
+                return
+        return
+    alone = _is_only_a_code(body)
+    # A number alone is a try each; a sentence is one try for the message.
+    for batch in ([[r] for r in runs] if alone else [runs]):
+        # Counted first, taken back on success: messages that arrive together
+        # cannot all slip under a limit. A refused try is not kept, so the
+        # limit lifts when the window passes.
+        attempt = {"group_id": group_id, "sender": sender,
+                   "kind": "bare" if alone else "sentence", "created_at": now,
+                   "expires_at": now + LINK_SENDER_WINDOW}
+        await db[LINK_ATTEMPTS].insert_one(attempt)
+        group, person, worded = await _link_tries(group_id, sender, now)
+        # This try is already in its own totals.
+        own = 1 if alone else 0
+        limit = None
+        if person >= LINK_SENDER_MAX + own:
+            limit = "sender"
+        elif group >= LINK_ATTEMPT_MAX + own or (
+                not alone and worded > LINK_SENTENCE_MAX):
+            limit = "group"
+        claimed = False
+        if not limit:
+            for code_val in batch:
+                claimed = await _claim_link_code(group_id, code_val, now)
+                if claimed:
+                    break
+        if limit or claimed:
+            await db[LINK_ATTEMPTS].delete_many({"_id": attempt["_id"]})
+        if limit:
+            for code_val in batch:
+                await _mark_code_limited(group_id, code_val, limit, now)
+        if claimed:
             logger.info(f"whatsapp link: group {group_id} registered a code")
             return
 
@@ -84388,7 +84408,8 @@ async def whatsapp_group_link_verify(
         raise HTTPException(status_code=409, detail=LINK_CODE_SHARED)
     group_id = code_doc.get("group_id")
     if not group_id and code_doc.get("limited"):
-        raise HTTPException(status_code=429, detail=LINK_LIMITED)
+        raise HTTPException(status_code=429, detail=(
+            LINK_LIMITED_HOUR if code_doc["limited"] == "sender" else LINK_LIMITED))
     if not group_id and not code_doc.get("group_verified"):
         raise HTTPException(status_code=400, detail="Code not yet verified by group. Send the code in the WhatsApp group first.")
     if not group_id:

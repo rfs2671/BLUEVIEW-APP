@@ -708,6 +708,8 @@ class DirectChatHistory(_Base):
 class TriesAtACode(_Base):
     LIMITED = ("Too many numbers were posted in this group. Wait 15 minutes "
                "and post the code again.")
+    LIMITED_HOUR = ("Too many numbers were posted in this group. Wait an hour "
+                    "and post the code again.")
 
     def numbers(self, n, start=300000):
         return ["%06d" % i for i in range(start, start + n)]
@@ -715,12 +717,32 @@ class TriesAtACode(_Base):
     def held_by(self):
         return self.db.whatsapp_link_codes.docs[0]["group_id"]
 
-    async def test_only_a_message_that_is_just_a_number_is_a_try(self):
+    async def test_numbers_alone_and_in_sentences_are_counted_apart(self):
         for body in self.numbers(8):
             await self.say(G1, f"permit {body} is in")
         await self.say(G1, "@levelog 400000")
         await self.say(G1, "  400001 ")
-        self.assertEqual(len(self.db.whatsapp_link_attempts.docs), 2)
+        kinds = [r["kind"] for r in self.db.whatsapp_link_attempts.docs]
+        self.assertEqual((kinds.count("sentence"), kinds.count("bare")), (8, 2))
+
+    async def test_ordinary_chat_with_numbers_does_not_block(self):
+        for body in self.numbers(59):
+            await self.say(G1, f"permit {body} is in")
+        code = await self.code_for(A1)
+        await self.say(G1, f"our code is {code}")
+        self.assertEqual(self.held_by(), G1)
+
+    async def test_past_the_sentence_limit_only_a_number_alone_is_read(self):
+        for body in self.numbers(60):
+            await self.say(G1, f"permit {body} is in")
+        code = await self.code_for(A1)
+        await self.say(G1, f"our code is {code}")
+        self.assertIsNone(self.held_by())
+        st, body = await self.verify(code, A1, confirm_by_name=True)
+        self.assertEqual((st, body["detail"]), (429, self.LIMITED))
+        self.assertEqual(len(self.db.whatsapp_link_attempts.docs), 60)
+        await self.say(G1, code)
+        self.assertEqual(self.held_by(), G1)
 
     async def test_a_linked_group_is_not_counted(self):
         self.bind(G1, A1)
@@ -748,7 +770,7 @@ class TriesAtACode(_Base):
         await self.say(G1, code)
         self.assertIsNone(self.held_by())
         st, body = await self.verify(code, A1)
-        self.assertEqual((st, body["detail"]), (429, self.LIMITED))
+        self.assertEqual((st, body["detail"]), (429, self.LIMITED_HOUR))
 
 
 class TheTestStore(unittest.TestCase):
