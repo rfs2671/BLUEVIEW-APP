@@ -691,6 +691,14 @@ def legend_for(idx: Dict[str, Any], tag: str, floor_words: str = "") -> Tuple[Op
 
 #: the row kind of a legend question the drawings raise (lib.plan_layer_questions asks it)
 LEGEND_ISSUE = "legend_issue"
+#: a wall no tag reaches is offered the legend's types drawn within this many inches of it (the nearest thickness only):
+#: the layerless walls' rule (lib.plan_walls.wall_rows' type_options)
+OPTION_IN = 0.75
+
+
+def _tag_order(t: str) -> Tuple[int, str]:
+    m = re.match(r"^(\d+)", str(t))
+    return (int(m.group(1)) if m else 10 ** 6, str(t))
 #: the row kind of a full-height wall type the legend draws to the bottom of the slab
 LEGEND_FULL_HEIGHT = "legend_full_height"
 
@@ -748,6 +756,37 @@ def apply(found: Sequence[Tuple[Entry, Dict[str, Any]]], wall_rows: List[Dict[st
         if ent["thick_in"] is not None and p.get("thick_in") is not None \
                 and abs(float(p["thick_in"]) - float(ent["thick_in"])) > AGREE_IN:
             p["legend_mismatch"] = True
+    # A WALL NO TAG REACHES (2026-12-23): the legend's types of the thickness it is drawn at - within OPTION_IN, the
+    # nearest only - for the one question per thickness per set (lib.plan_layer_questions). A wall with a structural
+    # wall mark is never offered a type: the structural rule settles it.
+    cache: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
+    tags = sorted(idx.get("by_tag") or {}, key=_tag_order)
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") != "wall" or r.get("status") != "untyped" or p.get("source") == "unlayered" \
+                or p.get("thick_in") is None:
+            continue
+        if p.get("struct_mark"):
+            p["thickness_options"] = []
+            p["options_why"] = f"a structural wall mark ({p['struct_mark']}) is on it: the structural rule settles it"
+            continue
+        title = str(r.get("sheet_title") or "")
+        near = []
+        for t in tags:
+            if (t, title) not in cache:
+                cache[(t, title)] = legend_for(idx, t, title)[0]
+            ent = cache[(t, title)]
+            if ent is not None and ent.get("thick_in") is not None \
+                    and abs(float(ent["thick_in"]) - float(p["thick_in"])) <= OPTION_IN:
+                near.append(ent)
+        if near:
+            at = min((float(e["thick_in"]) for e in near), key=lambda v: (abs(v - float(p["thick_in"])), v))
+            near = [e for e in near if float(e["thick_in"]) == at]
+        p["thickness_options"] = [{"tag": e["tag"], "thick_in": float(e["thick_in"]), "material": kind_of(e["title"] or ""),
+                                   "says": f"{e['title']}, {_fi(e['thick_in'])}" + (f", {e['rating']} hour" if e.get("rating") else ""),
+                                   "sheet": e.get("sheet")} for e in near]
+        if not near:
+            p["options_why"] = f"no type of the legend is within {_fi(OPTION_IN)} of {_fi(float(p['thick_in']))}"
     out = list(wall_rows)
     seen_fh = set()
     for e, pg in found:

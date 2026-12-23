@@ -325,6 +325,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
     from lib import plan_layer_questions as _lq
     layer_says = _lq.lookup(layer_answers or {})
     legend_says = _lq.legend_says(layer_answers or {})
+    # WHAT TYPE ARE THESE WALLS? (2026-12-23): the walls no tag reaches that a person typed, by their thickness question
+    thick_says = _lq.thickness_says(layer_answers or {})
     # what the set's legend leaves to ask, per (track, tag): two sheets disagree / a stud with no width (lib.plan_wall_legend)
     legend_open: Dict[Tuple[str, str], set] = defaultdict(set)
     # A TYPE WHOSE SHEETS NAME TWO MATERIALS (ruled 2026-12-23): (track, tag) -> what each sheet calls it
@@ -628,6 +630,13 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             layered = p.get("source") != "unlayered"
             status = r.get("status")
             leg_note = ""
+            by_answer = ""
+            if layered and status == "untyped" and p.get("thickness_options") and not p.get("struct_mark"):
+                hit = thick_says.get((track, _lq.thickness_key(p), _lq.wall_sig(r)))
+                if hit:
+                    wt, status = hit[0], "typed"
+                    by_answer = (f"{_lq._inches(p['thickness_options'][0]['thick_in'])} walls with no tag, typed {hit[0]} by "
+                                 f"{hit[1] or 'a person'}'s answer: not tagged on the drawing")
             if layered and status == "typed" and wt:
                 issues = legend_open.get((track, str(wt))) or set()
                 if "legend_conflict" in issues:
@@ -701,6 +710,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             k = (label, track, sheet, level, wt)
             if leg_note:
                 agg_notes[k].add(leg_note)
+            if by_answer:
+                agg_notes[k].add(by_answer)
             a = agg.setdefault(k, {"gross": 0.0, "net": 0.0, "matched": 0.0, "n": 0, "unm_gap": 0.0,
                                    "file": first.get("file_name"), "page": first.get("page_number"),
                                    "scale": p.get("scale_text"), "tags": 0})

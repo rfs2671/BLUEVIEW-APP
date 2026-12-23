@@ -139,8 +139,17 @@ export const COLUMN_ANSWER_NOTES = {
 // ── "Are these walls?" (backend lib/plan_layer_questions.py): a layer that draws paired faces and is not a wall layer by name ──
 // and the wall-legend questions asked the same way (backend lib/plan_wall_legend.py): two sheets that define one tag
 // differently, a stud with no width, walls drawn off their legend's thickness
-export const LAYER_KINDS = ['layer_confirm', 'legend_conflict', 'stud_width', 'legend_mismatch'];
+// and the walls no tag reaches, asked one question per thickness per set: a type is PICKED from the legend's types of that
+// thickness (q.choices, pre-filled when there is one: q.prefill), or "They are different types" (no), or "Not sure"
+export const LAYER_KINDS = ['layer_confirm', 'legend_conflict', 'stud_width', 'legend_mismatch', 'wall_thickness'];
 export const isLayerQuestion = (q) => !!q && LAYER_KINDS.includes(q.kind);
+export const isThicknessQuestion = (q) => !!q && q.kind === 'wall_thickness';
+/** The choices of a thickness question in the order shown: the pre-filled one first. */
+export function thicknessChoices(q) {
+  const cs = (q && Array.isArray(q.choices)) ? q.choices : [];
+  const pre = q && q.prefill;
+  return pre ? [...cs.filter((c) => c.value === pre), ...cs.filter((c) => c.value !== pre)] : cs;
+}
 
 /** The list with the layer questions after it: yes / no questions like the others. An empty or failed list changes nothing. */
 export function mergeLayers(spot, layers) {

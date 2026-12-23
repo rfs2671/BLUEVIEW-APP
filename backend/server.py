@@ -89278,6 +89278,8 @@ class LayerAnswer(BaseModel):
     geometry_hash: str          # the layer's paired faces the picture showed: a stale one is refused (409)
     rev: Optional[int] = None
     evidence_hash: Optional[str] = None
+    # a question per thickness (lib.plan_layer_questions.THICK): the type picked with a yes, one of those offered
+    choice: Optional[str] = None
 
 
 _LAYER_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -89376,14 +89378,19 @@ async def answer_layer_question(project_id: str, question_id: str, body: LayerAn
             lq.answer_of(u, inp["answers"]) if body.rev is not None and int(body.rev) != cur_rev else None, "question"))
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
-    doc = lq.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
-                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+    try:
+        doc = lq.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
+                             role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
+                             choice=body.choice, prior=lq.answer_of(u, inp["answers"]))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     ok, cur = await _store_answer(db[lq.COLLECTION], lq.answer_doc_id(pid, question_id), cur_rev, doc)
     if not ok:
         raise HTTPException(status_code=409, detail=_answered_since(cur, "question"))
     await audit_log("plan_layer_confirmed", who, lq.COLLECTION, question_id,
                     {"project_id": pid, "answer": body.answer, "layer": u["layer"], "track": u["track"],
-                     "geometry_hash": u["geometry_hash"], "rev": cur["rev"]})
+                     "geometry_hash": u["geometry_hash"], "rev": cur["rev"],
+                     **({"choice": doc.get("choice"), "kind": u["kind"]} if u.get("kind") == lq.THICK else {})})
     return {"id": question_id, "answer": body.answer, "provenance": lq.provenance(doc), "rev": cur["rev"],
             "evidence_hash": lq.evidence_hash(u, {**inp["answers"], question_id: cur})}
 

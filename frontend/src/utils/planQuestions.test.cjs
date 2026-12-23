@@ -130,9 +130,20 @@ ok(ml.state === 'ready' && ml.questions.length === 1, 'layer questions make a li
 ok(M.mergeLayers({ state: 'none' }, null).state === 'none' && M.mergeLayers({ state: 'none' }, { questions: [] }).state === 'none', 'no layer list changes nothing');
 ok(/read as walls/.test(M.LAYER_ANSWER_NOTES.yes) && /not asked about again/.test(M.LAYER_ANSWER_NOTES.no) && /unconfirmed/.test(M.LAYER_ANSWER_NOTES.not_sure),
   'each answer says what it does to the walls');
-ok(/layerAnswer\(projectId, q\.id, value, q\.geometry_hash, version\)/.test(scr) && /layerCrop\(projectId, q\.id\)/.test(scr)
+ok(/layerAnswer\(projectId, q\.id, value, q\.geometry_hash, version(, pick)?\)/.test(scr) && /layerCrop\(projectId, q\.id\)/.test(scr)
   && /layerQuestions\(projectId\)/.test(scr) && /layer-questions/.test(read('src/utils/api.js')),
   'the screen loads, shows and answers a layer question through its own endpoints');
+
+// ── walls with no tag, ONE QUESTION PER THICKNESS PER SET (backend lib/plan_layer_questions.THICK): a type is PICKED ──
+const TQ = { kind: 'wall_thickness', id: 't1', prefill: null, buttons: { yes: '', no: 'They are different types', not_sure: 'Not sure' },
+  choices: [{ value: '2', text: 'All of them are type 2: ...' }, { value: '3', text: 'All of them are type 3: ...' }] };
+ok(M.isLayerQuestion(TQ) && M.isThicknessQuestion(TQ) && !M.isThicknessQuestion(LQ('l1')), 'a thickness question goes through the layer endpoints and is told by its kind');
+ok(M.thicknessChoices(TQ).map((c) => c.value).join() === '2,3' && M.thicknessChoices({ ...TQ, prefill: '3' }).map((c) => c.value).join() === '3,2',
+  'every type offered is a choice; a pre-filled one comes first, none is pre-filled when two share the thickness');
+ok(/layerAnswer\(projectId, q\.id, value, q\.geometry_hash, version, pick\)/.test(scr) && /answer\('yes', null, c\.value\)/.test(scr)
+  && /answer\('no'\)/.test(scr) && /choice \? \{ choice \}/.test(read('src/utils/api.js')),
+  'a pick is sent as the choice with a yes; "They are different types" is a no');
+ok(/thick \? thickBlock : deckBlock/.test(scr) && /\{thickBlock\}/.test(scr), 'the choices show on a laptop and on a phone');
 
 // a wall question: the picture is on the first screen (a new question scrolls to the top; on a laptop the picture
 // sits beside the question; on a phone it is held to half the screen height so the question's first line shows).

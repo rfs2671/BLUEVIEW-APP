@@ -24,7 +24,7 @@ import {
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   isColumnQuestion, mergeColumns, COLUMN_ANSWER_NOTES,
-  isLayerQuestion, mergeLayers, LAYER_ANSWER_NOTES,
+  isLayerQuestion, mergeLayers, LAYER_ANSWER_NOTES, isThicknessQuestion, thicknessChoices,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
 
@@ -248,7 +248,7 @@ export default function PlanQuestionsScreen() {
     if (to >= 0 && to !== index) fetchCrop(questions[to]).catch(() => null);
   }, [image.state, index]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const answer = useCallback(async (value, sameAs) => {
+  const answer = useCallback(async (value, sameAs, pick) => {
     if (!q || saving) return;
     const choice = value;
     setSaving(true);
@@ -258,7 +258,7 @@ export default function PlanQuestionsScreen() {
       const version = { rev: q.rev, evidence_hash: q.evidence_hash };
       const res = isWallQuestion(q) ? await planToolsAPI.wallAnswer(projectId, q.id, value, q.geometry_hash, null, version)
         : isColumnQuestion(q) ? await planToolsAPI.columnAnswer(projectId, q.id, value, q.geometry_hash, version)
-        : isLayerQuestion(q) ? await planToolsAPI.layerAnswer(projectId, q.id, value, q.geometry_hash, version)
+        : isLayerQuestion(q) ? await planToolsAPI.layerAnswer(projectId, q.id, value, q.geometry_hash, version, pick)
         : isDeckQuestion(q) ? await planToolsAPI.deckAnswer(projectId, q.id, value, sameAs)
           : await planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, value);
       if (isDeckQuestion(q)) value = res && res.answer === 'yes' ? 'yes' : 'not_sure';
@@ -443,11 +443,13 @@ export default function PlanQuestionsScreen() {
   const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
     : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.'
       : isColumnQuestion(q) ? 'Left: the structural drawing. Right: the architect\'s drawing of the same place. The red box is the outline asked about.'
+      : thick ? `The floor plans ${q.where || ''}, one under the other. Every wall in red is drawn ${q.title || ''}: no wall-type tag reaches it.`
       : isLayerQuestion(q) ? (q.kind === 'layer_confirm' ? `The floor plan ${q.where || ''}. Everything in red is drawn on the layer "${q.layer || ''}": are these walls?`
         : `The wall legend ${q.where || ''}: the red box is the entry for wall type ${q.tag || ''}.`)
       : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
   const bigName = isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger';
-  const yesNo = !deck;                  // a wall, tag or whole-floor question: Yes / No / Not sure. A deck question picks a height.
+  const thick = isThicknessQuestion(q);   // walls with no tag, one thickness: a type is picked from the legend's types
+  const yesNo = !deck && !thick;        // a wall, tag or whole-floor question: Yes / No / Not sure. A deck question picks a height.
 
   // The picture's height on a phone: what is left of the middle part under the question's words, never less than 28% of the
   // screen. A deck question has its choices under the picture, so it takes a third of the screen and the page scrolls.
@@ -456,7 +458,8 @@ export default function PlanQuestionsScreen() {
   const phoneH = deck ? Math.round(win.height * 0.36) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : 0.28), avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
-  const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}`
+  const answeredNote = q.answer && thick ? `${q.answer === 'yes' ? `You picked type ${q.choice}.` : `You answered: ${(q.buttons || {})[q.answer] || q.answer}.`}${q.provenance ? ` (${q.provenance})` : ''}`
+    : q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}`
     : isColumnQuestion(q) ? `${COLUMN_ANSWER_NOTES[q.answer] || ''}${q.provenance ? ` (${q.provenance})` : ''}`
     : isLayerQuestion(q) ? `${(q.kind === 'layer_confirm' ? LAYER_ANSWER_NOTES[q.answer] : `You answered: ${(q.buttons || {})[q.answer] || q.answer}.`) || ''}${q.provenance ? ` (${q.provenance})` : ''}`
       : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
@@ -550,6 +553,17 @@ export default function PlanQuestionsScreen() {
       {q.provenance ? <Text style={[styles.small, sub]}>Answered: {q.provenance}.</Text> : null}
     </View>) : null;
 
+  // ── walls with no tag, one thickness: pick the type (the pre-filled one first), or they are different types ──
+  const thickBlock = thick ? (
+    <View style={styles.buttons}>
+      {thicknessChoices(q).map((c) => (
+        <PlanButton key={c.value} big variant={c.value === q.prefill || q.choice === c.value ? 'primary' : 'plain'} title={c.text}
+                    busy={saving && savingKey === 'yes'} disabled={saving} onPress={() => answer('yes', null, c.value)} />
+      ))}
+      <PlanButton big variant="plain" title={q.buttons.no} disabled={saving} onPress={() => answer('no')} />
+      {phone ? null : <PlanButton big variant="plain" title={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} />}
+    </View>) : null;
+
   // ── after a No: tap where a wall is missing ───────────────────────────────
   const tapWordsBlock = following ? (
     <View>
@@ -613,7 +627,8 @@ export default function PlanQuestionsScreen() {
                   {words}
                   <View style={styles.picGap}>{picture}</View>
                   {deckBlock}
-                  {helpOpen || deck ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
+                  {thickBlock}
+                  {helpOpen || deck || thick ? <Text style={[styles.helpPhone, sub]}>{q.help}</Text> : null}
                   {extras}
                 </View>
               )}
@@ -652,7 +667,7 @@ export default function PlanQuestionsScreen() {
     <View>
       {words}
       <Text style={[styles.body2, sub]}>{q.help}</Text>
-      {yesNo ? <View style={styles.buttons}>{answerRow}</View> : deckBlock}
+      {yesNo ? <View style={styles.buttons}>{answerRow}</View> : thick ? thickBlock : deckBlock}
       {answeredNote && !wall ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {wall && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {saved ? <Text style={[styles.body2, { color: colors.status.success }]}>{saved.text}</Text> : null}

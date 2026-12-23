@@ -1592,6 +1592,13 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         if ti not in claimed:
             out["unattached"].append({"text": t["text"], "x": round(t["x"], 1), "y": round(t["y"], 1),
                                       "why": "outside every drawing with a verified scale"})
+    # A WALL CARRYING A STRUCTURAL WALL MARK (SW2): named, never asked its type - the structural rule settles it
+    marks = [(_norm_word(w_[0]), float(w_[1]), float(w_[2])) for w_ in (getattr(page, "words", None) or ())
+             if len(w_) >= 3 and STRUCT_MARK.match(_norm_word(w_[0]))]
+    for w in out["walls"] if marks else ():
+        on = [t for t, x, y in marks if _walls_at((x, y), [w], STRUCT_MARK_TOL_PT)]
+        if on:
+            w["struct_mark"] = on[0]
     # A PARAPET IS NAMED BY ITS OWN PRINTED NOTE, never by its look (ruled 2026-12-23)
     notes = name_parapets(page, out["walls"]) if out["walls"] else []
     by_type: Counter = Counter()
@@ -1639,6 +1646,9 @@ LINE_GAP_H, NEXT_LINE_H = 1.3, 0.9
 LEADER_REACH_PT, ARROW_MAX_PT, ARROW_AT_PT = 2.5, 15.0, 2.0
 #: the arrow's tip names the wall its band holds, within this many points
 TIP_TOL_PT = 1.0
+#: a structural wall's mark written on a wall (SW2, SW-3A): the structural plan's wall, never asked its type here
+STRUCT_MARK = re.compile(r"^SW-?\d{1,2}[A-Z]?$")
+STRUCT_MARK_TOL_PT = 2.0
 
 
 def _norm_word(t: str) -> str:
@@ -2232,6 +2242,8 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        **({"corner_trim_lf": w["corner_trim_lf"]} if w.get("corner_trim_lf") else {}),
                        # a wall its own printed PARAPET note names (name_parapets): the note, how it reaches it, its height
                        **({"parapet": w["parapet"]} if w.get("parapet") else {}),
+                       # a structural wall's mark written on it (SW2): never asked its type (lib.plan_layer_questions)
+                       **({"struct_mark": w["struct_mark"]} if w.get("struct_mark") else {}),
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),
                        why=w.get("why") or "",
                        **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),
