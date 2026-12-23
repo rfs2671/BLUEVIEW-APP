@@ -1987,9 +1987,11 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 j = corner_mate(t, i, pieces, ppi)
                 if j is not None:
                     mates.append((j, t["text"]))
-        # A TAG AT A CORNER NAMES BOTH ITS WALLS (ruled 2026-12-23): only a leg no tag of its own names
+        # A TAG AT A CORNER NAMES BOTH ITS WALLS (ruled 2026-12-23): only a leg no tag of its own names - its own run's:
+        # a piece of a wall tagged elsewhere along it is that wall's (the reference set's stair end wall, cut where a P2
+        # wall meets it, is P1 past the P2 diamond beside that wall)
         for j, text in mates:
-            if not tags_on.get(j):
+            if not any(tags_on.get(x) for x, r in enumerate(run_of) if r == run_of[j]):
                 corner_tags[j].append(text)
         for j, ts in corner_tags.items():
             tags_on[j].extend(ts)
