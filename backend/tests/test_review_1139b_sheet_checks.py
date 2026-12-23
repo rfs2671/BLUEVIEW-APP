@@ -185,3 +185,22 @@ def test_two_tags_in_a_set_leave_the_floor_to_be_looked_at():
     pg, got = _sheet(n=2)
     item = op.sheet_checks([("A1", "1", pg, got)], FAMS, "filed")[0]
     assert item["places"] == [] and item["unlearned"] == ["DOOR SCHEDULE"] and item["reconciled_families"] == []
+
+
+# ── a tag that was read is never thrown away because other places print the same letters ──
+
+def test_a_mark_with_unsettled_places_keeps_its_read_tags_held_and_states_no_row():
+    got = {"records": {"DOOR SCHEDULE": [{"tag": "D1", "held": True}, {"tag": "B"}]}}
+    assert [r["tag"] for r in op._stated(got)["records"]["DOOR SCHEDULE"]] == ["B"]
+
+
+def test_the_takeoff_says_at_least_the_tags_read_on_a_floor_that_is_waiting():
+    db, page_ids = T._evidence()
+    health = next(h for h in db.plan_set_health.docs if h["subject"] == "D36")
+    health["counted"] = 3
+    with patch.object(server, "db", db), patch.object(server, "_glyph_page_ids", page_ids):
+        records = asyncio.run(server._glyph_evidence(T.PID, "", everything=True))
+    t = T.TX.build(records, [], {})
+    mine = [ln for ln in T._dw(t.lines) if ln.tag.replace("Type ", "") == "D36" and ln.minimum and ln.qty == 3]
+    assert mine and "other places" in mine[0].check, T._dw(t.lines)
+    assert not any(ln.tag.replace("Type ", "") == "D36" and ln.scope == "Building" for ln in T._dw(t.lines))
