@@ -168,6 +168,14 @@ export function keepForward(prev, key, fraction) {
  */
 export function stoppedWords(lastResult, hasData) {
   const at = clockWords(lastResult && lastResult.stopped_at);
+  // The server started it again twice and then gave up (lib.run_queue).
+  if (lastResult && lastResult.gave_up) {
+    return {
+      title: 'The reading stopped',
+      body: `The LeveLog server restarted every time this reading ran, so it was stopped. The LeveLog office has been told. ${hasData ? 'The lists below are from the reading before. ' : ''}You can tap the button to try again.`,
+      startLabel: 'Start again',
+    };
+  }
   return {
     title: 'The reading stopped',
     body: `The LeveLog server was restarted${at ? `, and the last sign of the reading was at ${at}` : ''}. `

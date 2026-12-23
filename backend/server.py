@@ -87992,6 +87992,8 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
 _RUN_OWNER = f"{os.getpid()}:{uuid.uuid4().hex}"
 #: job id -> the asyncio task running it in THIS process
 _RUN_LOCAL: Dict[str, Any] = {}
+_RUN_LOOP_TASK = None
+RUN_LOOP_SECONDS = 10
 
 
 async def _run_set_company(kind: str, pid: str) -> None:
@@ -88043,6 +88045,7 @@ async def _run_job(job: dict, slot: str) -> None:
                 status, error_type = await _run_questions(pid)
         except asyncio.CancelledError:
             shutting_down = True
+            await run_queue.hand_back(db, jid, _RUN_OWNER)
             raise
         except Exception as e:
             logger.exception("plan run %s failed: %r", jid, e)
@@ -88055,6 +88058,49 @@ async def _run_job(job: dict, slot: str) -> None:
         await run_queue.free_slot(db, slot, _RUN_OWNER)
         if not shutting_down:
             await _run_dispatch()
+
+
+async def _record_run_gave_up(pid: str) -> None:
+    """The reading's run document after the last restart: stopped, and why."""
+    prev = await db[GLYPH_PASS_RUNS].find_one({"project_id": pid}) or {}
+    doc = dict(prev, project_id=pid, result="failed", gave_up=True, error_class="CancelledError",
+               error="the server restarted every time this reading ran",
+               ended_at=datetime.now(timezone.utc).isoformat())
+    doc.pop("_id", None)
+    await db[GLYPH_PASS_RUNS].delete_many({"project_id": pid})
+    await db[GLYPH_PASS_RUNS].insert_one(doc)
+
+
+async def _run_tick() -> None:
+    """Take back the runs a dead process left, then start what is waiting."""
+    _again, given_up = await run_queue.reap(db, _RUN_LOCAL)
+    for job in given_up:
+        pid = job["project_id"]
+        if job["kind"] == "read":
+            try:
+                await _record_run_gave_up(pid)
+            except Exception as e:
+                logger.warning("plan run %s: stopped state not recorded: %r", job["_id"], e)
+    await _run_dispatch()
+
+
+async def _run_loop() -> None:
+    while True:
+        try:
+            await _run_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"plan run queue tick failed: {e!r}")
+        await asyncio.sleep(RUN_LOOP_SECONDS)
+
+
+async def _run_shutdown() -> None:
+    """A deploy: hand the running jobs back so the next process starts them at once."""
+    tasks = [t for t in [_RUN_LOOP_TASK, *_RUN_LOCAL.values()] if t is not None and not t.done()]
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _run_wait_estimate(line: dict) -> Optional[int]:
@@ -91634,6 +91680,10 @@ async def annotation_short_link(annotation_id: str, request: Request):
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
+    try:
+        await _run_shutdown()
+    except Exception as e:
+        logger.warning(f"plan run queue shutdown: {e!r}")
     if scheduler.running:
         scheduler.shutdown()
     client.close()
@@ -91753,6 +91803,10 @@ async def startup_event():
 
     global _SHEET_TILE_WORKER_TASK
     _SHEET_TILE_WORKER_TASK = asyncio.create_task(_sheet_tile_worker())
+
+    # The plan-reading queue: resumes what the last process was running.
+    global _RUN_LOOP_TASK
+    _RUN_LOOP_TASK = asyncio.create_task(_run_loop())
 
     # ── EVERY UNIQUE BUILD GOES THROUGH THE RESILIENT HELPER ───────────────
     #

@@ -549,6 +549,7 @@ const wh = M.readingHero({ load: 'ok', reading: w, mayRun: true, online: true })
 ok(wh.kind === 'waiting' && wh.body === '2 projects are ahead of yours.' && wh.button === null, 'queued: the big box says where he is, no button');
 ok(/About 1 hour until it starts/.test(M.describePlanReading({ ...WAITING, queue: { ...WAITING.queue, eta_s: 3600 } }).waitingLine), 'queued: a time only when the server measured one');
 ok(/Your drawings are next\. You can leave/.test(M.runOutcome({ started: true, queued: true, message: 'Your drawings are next.' }).text), 'queued: the tap answers with the place in line');
+ok(/restarted every time/.test(M.describePlanReading({ running: false, last_result: { result: 'failed', interrupted: true, gave_up: true } }).stoppedWords.body), 'given up: says the restarts and that the office knows');
 ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the screen keeps asking');
 
 console.log(`\n${pass} passed, ${fail} failed`);
