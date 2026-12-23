@@ -54098,11 +54098,11 @@ async def _chase_owner_messages(group_id: str, item: dict, after: datetime,
     if not ids:
         return []
     try:
-        job = (await _group_job_clause(item["project_id"], [group_id])
-               if item.get("project_id") else {})
+        job = (await _group_job_branches(item["project_id"], [group_id])
+               if item.get("project_id") else [{}])
         rows = await db.whatsapp_messages.find(
             {"group_id": group_id, "sender": {"$in": sorted(ids)},
-             "created_at": {"$gt": after, "$lte": until}, **job}).sort(
+             "created_at": {"$gt": after, "$lte": until}, "$or": job}).sort(
             [("created_at", 1)]).to_list(200)
     except Exception:
         return []
@@ -60480,10 +60480,10 @@ async def _voice_rows_newest_first(company_id: str, project_id: str, gids: List[
     max_rows."""
     before = None
     seen = 0
-    job = await _group_job_clause(project_id, gids)
+    job = await _group_job_branches(project_id, gids)
     while seen < max_rows:
         q = {"group_id": {"$in": gids}, "company_id": _company_id_filter(company_id),
-             "has_audio": True, "sender": {"$ne": "bot"}, **job}
+             "has_audio": True, "sender": {"$ne": "bot"}, "$or": job}
         if before is not None:
             q["created_at"] = {"$lt": before}
         batch = await db.whatsapp_messages.find(q).sort(
@@ -66106,7 +66106,7 @@ async def _voice_prompt(company_id: Any, project_id: Any) -> Optional[str]:
             recent = await db.whatsapp_messages.find(
                 {"group_id": {"$in": groups}, "sender": {"$ne": "bot"},
                  "company_id": _company_id_filter(company_id),
-                 **await _group_job_clause(project_id, groups)},
+                 "$or": await _group_job_branches(project_id, groups)},
                 {"sender_jid": 1, "sender_name": 1}).sort([("created_at", -1)]).limit(
                 300).to_list(None) if groups else []
             jids = list(dict.fromkeys(r.get("sender_jid") for r in recent if r.get("sender_jid")))
@@ -84191,8 +84191,8 @@ async def _past_project_ids(company_id: Any, group_id: str, project_id: str) -> 
     return [x for x in dict.fromkeys(ids) if x != str(project_id)]
 
 
-async def _group_job_clause(project_id: Any, gids: List[str]) -> dict:
-    """The filter that keeps a read of these groups' whatsapp_messages to one
+async def _group_job_branches(project_id: Any, gids: List[str]) -> list:
+    """The "$or" branches that keep a read of these groups' whatsapp_messages to one
     job. A row with no project id counts only for a group that has never
     answered for another job."""
     pid = str(project_id)
@@ -84209,10 +84209,10 @@ async def _group_job_clause(project_id: Any, gids: List[str]) -> dict:
                for x in [r.get("project_id"), *(r.get("past_project_ids") or [])] if x):
             continue
         never_moved.append(gid)
-    return {"$or": [
+    return [
         {"project_id": pid},
         {"group_id": {"$in": never_moved}, "project_id": {"$in": [None, ""]}},
-    ]}
+    ]
 
 
 @api_router.post("/whatsapp/group-link/initiate", dependencies=[Depends(require_approved)])
@@ -84488,7 +84488,7 @@ async def whatsapp_get_groups(project_id: str, current_user=Depends(get_current_
         # People's messages only: the bot's own rows are not "messages".
         msg_count = await db.whatsapp_messages.count_documents(
             {"group_id": g["wa_group_id"], "sender": {"$ne": "bot"},
-             **await _group_job_clause(project_id, [g["wa_group_id"]])})
+             "$or": await _group_job_branches(project_id, [g["wa_group_id"]])})
         results.append({
             "id": str(g["_id"]),
             "wa_group_id": g["wa_group_id"],
@@ -86846,10 +86846,10 @@ async def _people_senders(company_id: str, project_id: str,
     # THIS COMPANY'S ROWS ONLY. A group id can be unlinked from one company
     # and linked to another; the earlier company's history keeps its own
     # company_id and is never shown here.
-    job = {} if company_wide else await _group_job_clause(project_id, list(names))
+    job = [{}] if company_wide else await _group_job_branches(project_id, list(names))
     rows = await db.whatsapp_messages.find(
         {"group_id": {"$in": list(names)}, "sender": {"$ne": "bot"},
-         "company_id": _company_id_filter(company_id), **job},
+         "company_id": _company_id_filter(company_id), "$or": job},
         {"sender": 1, "sender_jid": 1, "sender_name": 1, "group_id": 1,
          "created_at": 1, "timestamp": 1, "from_me": 1,
          "sender_phone": 1, "sender_phone_at": 1},

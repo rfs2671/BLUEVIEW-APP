@@ -104,6 +104,15 @@ class TheWalk(_Walk):
 
     def test_the_chats_last_turns_go_with_it(self):
         now = datetime.now(timezone.utc)
+        # Chat history is read for a connected account, and a walk only ever
+        # starts in one (the webhook routes a DM by its opt-in).
+        phone = WALK_CHAT.split("@")[0]
+        self.db.users.rows.append({"_id": "u_roy", "company_id": self.ident["company_id"],
+                                   "role": "admin", "name": "Roy", "phone": phone})
+        self.db[server.WA_OPTINS].rows.append({
+            "_id": "o_roy", "phone": phone, "user_id": "u_roy", "status": "active",
+            "company_id": self.ident["company_id"], "chat_id": WALK_CHAT,
+            "chat_digits": phone, "phone_verified": True})
         self.db.whatsapp_messages.rows.extend([
             {"_id": "m1", "group_id": WALK_CHAT, "is_dm": True, "body": "we're on the 3rd floor now",
              "sender": "17185550100", "created_at": now - timedelta(minutes=3)},
