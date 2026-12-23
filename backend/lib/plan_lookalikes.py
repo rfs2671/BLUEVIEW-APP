@@ -110,6 +110,16 @@ def _legend(page, words, x: float, y: float, listed) -> bool:
     return any(LEGEND_HEADING.match(str(w[0])) and 0 < y - w[4] <= 220 and w[1] - 60 <= x <= w[3] + 60 for w in words)
 
 
+def family_shaped(o, mine) -> bool:
+    """an outline of the family's tag shape is round the place"""
+    return bool(o) and any(op.same_shape(o["shape"], s["shape"]) for s in mine)
+
+
+def longer_line(line, x: float) -> bool:
+    """three words or more, one of the others a word and not only figures"""
+    return len(line) >= 3 and any(re.search(r"[A-Za-z]{2}", str(w[0])) and not (w[1] - 2 <= x <= w[3] + 2) for w in line)
+
+
 def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional[float], segs, words,
           listed=(), own_reach: float = 70.0, marks=()) -> Optional[Dict[str, str]]:
     """{"kind", "why"} when two facts prove the printed place (x, y) of mark `t` is not a tag, else None: ask."""
@@ -119,7 +129,7 @@ def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional
     if not mine:
         return None
     o = op.outline_round(page, x, y, t)
-    if o and any(op.same_shape(o["shape"], s["shape"]) for s in mine):
+    if family_shaped(o, mine):
         return None
     if o and no_opening(segs, x, y, reach):
         theirs = [f for f in op.shapes_of(o, shapes) if f != family]
@@ -138,7 +148,7 @@ def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional
     if _in_table(page, words, x, y):
         return {"kind": "table", "why": "it is a cell of a table, with no tag outline round it"}
     line = _line(words, x, y)
-    if len(line) >= 3 and any(re.search(r"[A-Za-z]{2}", str(w[0])) and not (w[1] - 2 <= x <= w[3] + 2) for w in line):
+    if longer_line(line, x):
         return {"kind": "note", "why": "it is a word in a line of writing ("
                                        + " ".join(str(w[0]) for w in line)[:80] + "), with no tag outline round it"}
     return None

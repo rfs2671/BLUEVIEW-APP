@@ -10,6 +10,8 @@ import re
 from lib import plan_spot_questions as Q
 from lib import plan_tag_symbols as pts
 from lib import plan_openings as _op
+from lib import plan_lookalikes as _la
+from lib import plan_sheet_check as _sc
 
 orig = {k: getattr(Q, k) for k in ("write_conflict", "no_clashes", "raw_refusals", "unparseable_refusals", "current_reader",
                                    "rebuild_reason", "build_group", "refresh_group", "answer_spot")}
@@ -189,7 +191,63 @@ def mut_a_reconciled_floor_is_still_asked():
     Q.needs_completeness = lambda group, *a, **k: real(dict(group, outlines_reconciled=False), *a, **k)
 
 
-MUTANTS = [mut_stale_write, mut_no_loses, mut_unparseable_is_gone, mut_old_reader_trusted, mut_wrong_shape_counted,
+# ── the sheet check, and each look-alike proof with one of its two facts removed ────────────────────────────────────────
+def mut_sheet_check_finds_no_outline():
+    _op.unaccounted_outlines = lambda *a, **k: []
+
+
+def mut_an_open_place_leaves_the_count_confirmed():
+    _sc.mark_open = lambda records: list(records)
+
+
+def mut_any_number_of_tags_outside_the_shape_is_still_proven():
+    _op.COVERED_FEW = 10 ** 6
+
+
+def mut_floors_are_one_drawing_whatever_is_drawn():
+    _op.drawing_print = lambda page: "one"
+
+
+def mut_legend_without_the_legend():
+    """no door drawn there is enough"""
+    _la._legend = lambda *a, **k: True
+
+
+def mut_without_the_no_opening_fact():
+    """a legend entry, or another outline, excused though a door is drawn there"""
+    _la.no_opening = lambda segs, x, y, reach: True
+
+
+def mut_without_the_other_outline_fact():
+    _la.family_shaped = lambda o, mine: False
+
+
+def mut_without_the_table_fact():
+    _la._in_table = lambda *a, **k: True
+
+
+def mut_without_the_longer_line_fact():
+    _la.longer_line = lambda *a, **k: True
+
+
+def mut_an_unlearned_shape_still_excuses():
+    real = _la.proof
+    def p(page, t, x, y, family, shapes, *a, **k):
+        return real(page, t, x, y, family, shapes if shapes.get(family) else {family: [{"shape": {
+            "corners": [1.0], "long": 1.0, "short": 1.0, "fill": 1.0}}]}, *a, **k)
+    _la.proof = p
+
+
+def mut_an_excused_place_is_not_named():
+    _sc.not_counted = lambda docs: []
+
+
+MUTANTS = [mut_sheet_check_finds_no_outline, mut_an_open_place_leaves_the_count_confirmed,
+           mut_any_number_of_tags_outside_the_shape_is_still_proven, mut_floors_are_one_drawing_whatever_is_drawn,
+           mut_legend_without_the_legend, mut_without_the_no_opening_fact, mut_without_the_other_outline_fact,
+           mut_without_the_table_fact, mut_without_the_longer_line_fact, mut_an_unlearned_shape_still_excuses,
+           mut_an_excused_place_is_not_named,
+           mut_stale_write, mut_no_loses, mut_unparseable_is_gone, mut_old_reader_trusted, mut_wrong_shape_counted,
            mut_unmatched_sticks, mut_stale_flag_survives, mut_earlier_no_asked_fresh,
            mut_redecided_ungated, mut_not_sure_drops_dispute, mut_dispute_flag_ignored, mut_dispute_never_flagged,
            mut_no_clash_asked_never, mut_automatic_exclusion_on_a_plan_sheet, mut_layered_census_off,

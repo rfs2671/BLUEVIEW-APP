@@ -259,3 +259,17 @@ def test_one_yes_answers_every_floor_of_the_group():
          "verdict": "all_marked"} for d in w.db[sc.COLLECTION].docs])
     w.run(lambda: SHEETS.server.answer_spot_questions_many(SHEETS.T.PID, body, current_user=SHEETS.T.MARIA))
     assert [d["completeness"]["answer"] for d in w.db[sc.COLLECTION].docs] == ["yes", "yes"]
+
+
+def test_many_tags_outside_the_shape_do_not_prove_it_for_the_floor():
+    """one or two drawn over are asked one by one; more than that and the shape is not proven on the plan"""
+    def sheet_(odd):
+        ws, dr, _at = real("pill", n=6)
+        for i in range(odd):
+            w, d = tag("D3", 100 + 80 * i, 300, ("hex", "rect")[i % 2])
+            ws, dr = ws + w, dr + d + [door(100 + 80 * i, 300)]
+        _c, _o, _e, res = run([(ws, dr)])
+        (h,) = [h for h in res["health"] if h["kind"] == "tag_sheet_check"]
+        return len(h["covered"]), h["unlearned"]
+    assert sheet_(2) == (2, [])
+    assert sheet_(4) == (0, ["DOOR SCHEDULE"])
