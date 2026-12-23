@@ -43,4 +43,16 @@ export function downloadName(project, name, at = new Date()) {
   return `${clean} - ${what} - ${at.toISOString().slice(0, 10)}.${ext}`;
 }
 
-export const SCANS_LINE = 'These drawings are scans. The app can read very little from scans. Ask your architect for the original PDF.';
+export const ASK_ORIGINAL_LINE = 'Ask your architect for the original PDF.';
+
+/** What to say about pages the app could not read the text on: { words, ask, rows: [{ file, words }] }, or null. */
+export function scanNotice(r) {
+  const unread = Number(r && r.unread) || 0;
+  const pages = Number(r && r.pages) || 0;
+  if (!unread || !pages) return null;
+  return {
+    words: `The app could not read the text on ${unread} of ${pages} page${pages === 1 ? '' : 's'}.`,
+    ask: r.ask_for_original ? ASK_ORIGINAL_LINE : '',
+    rows: (r.where || []).map((w) => ({ file: w.file, words: (w.pages || []).join(', ') })),
+  };
+}
