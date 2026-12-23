@@ -88577,7 +88577,7 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
     """The places the drawings contradict themselves, as the last reading stored them. `state`:
     `not_read` (no reading yet), `unread` (the check itself failed), `found` (disagreements) or
     `none` (compared, and nothing disagreed). `compared` says what was compared. `slab_unread`: the slab thickness
-    comparison could not be made just now; the stored findings are still listed."""
+    comparison or the wall one could not be made just now (the words say which); the other findings are still listed."""
     from lib import plan_disagree as pd
     docs = await _spot_health_docs(str(project_id), strict=True)
     found = [d for d in docs if d.get("kind") in pd.FINDING_KINDS]
@@ -88590,11 +88590,9 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
         slab = await _slab_contradictions(str(project_id))     # computed from the stored text rows, not stored
     except DeckReadFailed as e:                                # only the slab part is "try again"
         slab, slab_unread = [], str(e.detail)
-    from lib import plan_wall_evidence as _wev
-    from lib.plan_walls import COLLECTION as _WALLS
-    wall_rows = await _takeoff_pass_rows(str(project_id), _WALLS)
-    legend = _wev.legend_findings(wall_rows) + _wev.thickness_findings(await _wall_result(str(project_id), wall_rows))
+    legend, wall_unread = await _wall_contradictions(str(project_id))
     found = slab + legend + found
+    slab_unread = " ".join(x for x in (slab_unread, wall_unread) if x)   # every part that could not be checked is said
     if slab_unread:                                            # never "nothing differs" over an unchecked part
         state = "found" if found else "unread"
     elif not docs and not slab and not legend:
@@ -88617,6 +88615,32 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
                                       "page_number": pl.get("page_number")}
                                      for i, pl in enumerate(d.get("places") or [])]}
                          for d in found]}
+
+
+WALL_DIFF_UNREAD = "The app could not check the walls for differences just now. Try again in a few minutes."
+
+
+async def _wall_contradictions(pid: str) -> Tuple[List[dict], str]:
+    """What the walls add to the list of disagreements: the legend's (lib.plan_wall_evidence.legend_findings) and two
+    thicknesses in one place (thickness_findings). -> (findings, "" or WALL_DIFF_UNREAD): a part that cannot be worked
+    out is said, never left off in silence."""
+    from lib import plan_wall_confirm as wc
+    from lib import plan_wall_evidence as _wev
+    from lib.plan_walls import COLLECTION as _WALLS
+    out: List[dict] = []
+    try:
+        rows = await _takeoff_pass_rows(pid, _WALLS, strict=True)
+        out += _wev.legend_findings(rows)
+        mine = [r for r in rows if (r.get("payload") or {}).get("source") == "unlayered"
+                or (r.get("payload") or {}).get("kind") == "oracle_proof"]
+        if mine:
+            answers = await _wall_answers(pid, strict=True)
+            structure = await _wall_structure(pid, strict=True)
+            out += _wev.thickness_findings(await asyncio.to_thread(wc.takeoff, rows, answers, structure))
+    except Exception as e:
+        logger.exception("wall contradictions failed for %s: %s", pid, type(e).__name__)
+        return out, WALL_DIFF_UNREAD
+    return out, ""
 
 
 async def _slab_contradictions(pid: str) -> List[dict]:

@@ -244,6 +244,50 @@ class AnotherThickness(unittest.TestCase):
             for part in ("12 in", "10 in", "40 ft", "Ask the architect"):
                 self.assertIn(part, found[0], name)
 
+    def test_counted_is_said_only_of_a_wall_that_is_counted(self):
+        _h, found = self.build([wall(40.0, 0, thick=12.0, kind="concrete")])
+        self.assertIn("They are counted at 12 in.", found[0])
+        w = wall(40.0, 0, thick=12.0, kind="concrete")
+        w["status"] = "unproven"
+        w["payload"].pop("proof_by", None)
+        h, found = self.build([w])
+        self.assertNotIn("Concrete walls, 12 in (length)", h.order())            # (open: in no figure)
+        self.assertEqual(len(found), 1, found)
+        self.assertNotIn("are counted at", found[0])
+        self.assertIn("Not counted yet, it waits for your answer.", found[0])
+        self.assertIn("40 ft", found[0])
+        second = wall(20.0, 1, thick=12.0, kind="concrete")
+        second["status"] = "unproven"
+        second["payload"].pop("proof_by", None)
+        _h, found = self.build([wall(10.0, 0, thick=12.0, kind="concrete"), second],
+                               [shear(89, 89, 131, 95, thick=10.0), shear(89, 119, 131, 125, thick=10.0)])
+        for part in ("30 ft", "10 ft are counted at 12 in", "20 ft not counted yet"):
+            self.assertIn(part, found[0])
+
+    def test_a_wall_check_that_fails_is_said_and_drops_nothing_else(self):
+        from unittest.mock import patch
+        import server
+        h = Set([self.s1(), wall(5.0, 1, thick=6.0, kind="concrete", wtype="P1E", legend_missing=True)],
+                [shear(89, 89, 131, 95, thick=10.0)])
+        whole = h.get("drawing-disagreements").json()
+        self.assertEqual(whole["slab_unread"], "")
+        others = [f for f in whole["findings"] if f["kind"] != "drawings_disagree_wall"]
+        self.assertTrue(others)
+
+        def boom(*a, **kw):
+            raise KeyError("a row the takeoff cannot take")
+        for name, target in (("takeoff", (wc, "takeoff")), ("structure", (server, "_wall_structure"))):
+            with patch.object(*target, boom), self.assertLogs(server.logger, "ERROR") as logs:
+                r = h.get("drawing-disagreements")
+            self.assertEqual(r.status_code, 200, (name, r.text[:200]))
+            got = r.json()
+            self.assertEqual(got["findings"], others, name)
+            self.assertEqual(got["slab_unread"], server.WALL_DIFF_UNREAD, name)
+            self.assertIn("KeyError", " ".join(logs.output), name)
+        with patch.object(wc, "takeoff", boom):
+            got = h.get("drawing-disagreements").json()
+        self.assertNotEqual(got["state"], "none", got)
+
     def test_once_per_type_and_pair_with_the_feet(self):
         second = wall(20.0, 1, thick=12.0, kind="concrete")
         h, found = self.build([wall(10.0, 0, thick=12.0, kind="concrete"), second],

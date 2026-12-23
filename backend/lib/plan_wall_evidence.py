@@ -185,28 +185,47 @@ def _unproven(used: Sequence[Dict[str, Any]], here: Sequence[Dict[str, Any]], dr
 def thickness_findings(result: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The list of disagreements: walls the architect and the structural plan draw in the same place at two
     thicknesses, once per type and pair, with the feet in the building (lib.plan_wall_confirm.takeoff)."""
-    from lib.plan_wall_confirm import CONCRETE, TYPE_NOT_SHOWN, floor_count, thickness_group
+    from lib.plan_wall_confirm import CONCRETE, NOT_CONFIRMED, REASON, TYPE_NOT_SHOWN, floor_count, thickness_group
     seen: Dict[tuple, Dict[str, Any]] = {}
     for f in (result or {}).get("floors") or []:
-        for e in f["counted"] + f["open"]:
+        for e, is_open in [(x, False) for x in f["counted"]] + [(x, True) for x in f["open"]]:
             o = e.get("other_thickness")
             if not o:
                 continue
             key = (f["track"], str(e["type"]), str(thickness_group(e["thick_in"])),
-                   tuple(str(thickness_group(x)) for x in o["in"]), e["material"] == CONCRETE)
-            got = seen.setdefault(key, {"lf": 0.0, "sheets": {}})
-            got["lf"] += e["lf"] * floor_count(f)
+                   tuple(str(thickness_group(x)) for x in o["in"]))
+            got = seen.setdefault(key, {"lf": 0.0, "counted": 0.0, "why": {}, "sheets": {}})
+            # WHY THE FEET ARE IN NO FIGURE, where they are in none
+            n = floor_count(f)
+            why = ("the plan waits for its floors" if not n else
+                   str(e.get("why") or "") if is_open else
+                   "" if e["material"] == CONCRETE else "it is drawn one way and tagged another")
+            if why == REASON[NOT_CONFIRMED]:
+                why = "it waits for your answer"
+            lf = e["lf"] * (n or 1)                         # (floors not known: the feet on the drawing, once)
+            got["lf"] += lf
+            if why:
+                got["why"][why] = None
+            else:
+                got["counted"] += lf
             got["sheets"][str(o["sheet"] or "")] = None
     out = []
-    for (track, wtype, arch, struct, counted), got in sorted(seen.items()):
+    for (track, wtype, arch, struct), got in sorted(seen.items()):
         who = "Concrete walls with no tag" if wtype == TYPE_NOT_SHOWN else f"{wtype} walls"
         sheets = _list_words([x for x in got["sheets"] if x])
+        waiting = got["lf"] - got["counted"]
+        why = "; ".join(got["why"])
+        if not got["why"]:
+            counted = f"They are counted at {arch} in."
+        elif got["counted"] < 0.5:
+            counted = f"Not counted yet, {why}."
+        else:
+            counted = (f"{got['counted']:,.0f} ft are counted at {arch} in; {waiting:,.0f} ft not counted yet, {why}.")
         out.append({"kind": "drawings_disagree_wall", "track": track, "sheet": None,
                     "key": f"wall-{track}-{wtype}-{arch}-{'-'.join(struct)}",
                     "sentence": f"{who}: the architect draws {arch} in and the structural plan"
                                 f"{f' ({sheets})' if sheets else ''} draws {_list_words(struct)} in in the same place, "
-                                f"{got['lf']:,.0f} ft. " + (f"They are counted at {arch} in. " if counted else "")
-                                + "Ask the architect.",
+                                f"{got['lf']:,.0f} ft. {counted} Ask the architect.",
                     "places": []})
     return out
 
