@@ -1295,6 +1295,10 @@ def _one_wall(members: Sequence[Dict[str, Any]], fits: Sequence[float], ppi: flo
         w.update(status=AMBIGUOUS, type=None, why=next(m["why"] for m in members if m["status"] == AMBIGUOUS))
     else:
         w.update(status=UNTYPED, type=None, why="no wall-type tag reaches this wall")
+        # a corner tag's suggestion survives the merge when its members' suggestions agree (CORNER_TAG_IN)
+        sug = {m["suggested_type"] for m in members if m.get("suggested_type")}
+        if len(sug) == 1:
+            w["suggested_type"] = next(iter(sug))
     if space is not None:
         w["apartments"] = {k: round(f * w["lf"], 2) for k, f in apportion(space, ps, ppi).items()}
     w.update(_ps=ps, _ptags=[t for m in members for t in m["_ptags"]], _spans=spans, _open=opens,

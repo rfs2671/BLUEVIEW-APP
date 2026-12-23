@@ -74,6 +74,15 @@ def by_leg(res, turned=False):
 
 class ATagTypesOnlyItsLeadersWall(unittest.TestCase):
 
+    def test_the_suggestion_survives_a_leg_drawn_as_overlapping_bands(self):
+        # the other leg drawn twice over half its length (bands 2 pt apart): one wall, still suggested "2" (set B's
+        # facade lost its suggestion in the merge and so had no question)
+        dr, words = plan(into="v")
+        dr.append(G._draw("A-WALL", G._seg(150, 302, 300, 302), G._seg(150, 302 + T, 300, 302 + T)))
+        res = G.read(dr, words, widest_door_in=36.0, legend_tags={"2": 6.0, "3": 6.0})
+        self.assertEqual(sorted((w["axis"], w["status"], w.get("type"), w.get("suggested_type"), len(w["pieces"]))
+                                for w in res["walls"]), [("h", "untyped", None, "2", 3), ("v", "typed", "2", None, 1)])
+
     def _legs(self, res):
         """{axis: (type, suggested type)}"""
         return {w["axis"]: (w.get("type"), w.get("suggested_type")) for w in res["walls"]}

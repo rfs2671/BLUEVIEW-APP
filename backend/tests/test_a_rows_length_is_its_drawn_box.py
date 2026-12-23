@@ -31,6 +31,16 @@ class ARowsLengthIsItsDrawnBox(unittest.TestCase):
         r = row([0, 0, 17, 88.9], 5.55, corner_lf=0.61)
         self.assertEqual(A.box_offenders([r], lambda _r: PPI), [])
 
+    def test_a_corner_trim_explains_a_shorter_row(self):
+        r = row([0, 0, 17, 88.9], 4.33, corner_trim_lf=0.61)
+        self.assertEqual(A.box_offenders([r], lambda _r: PPI), [])
+        r = row([0, 0, 17, 88.9], 4.0, corner_trim_lf=0.61)    # 0.33 ft shorter than the trim explains
+        self.assertEqual([o["ft"] for o in A.box_offenders([r], lambda _r: PPI)], [-0.33])
+
+    def test_a_trim_of_the_joint_alone_leaves_the_row_at_its_box(self):
+        r = row([0, 0, 17, 88.9], 4.94, corner_trim_lf=0.39)
+        self.assertEqual(A.box_offenders([r], lambda _r: PPI), [])
+
     def test_openings_count_in_the_gross(self):
         r = row([0, 0, 17, 180.0], 8.0, opening_lf=2.0)    # 10 ft box: 8 ft solid + a 2 ft doorway
         self.assertEqual(A.box_offenders([r], lambda _r: PPI), [])

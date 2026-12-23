@@ -99,7 +99,10 @@ def box_gap_ft(payload: Dict[str, Any], ppi: float) -> float:
     x0, y0, x1, y1 = payload["rect"]
     box = ((x1 - x0) if payload.get("axis") == "h" else (y1 - y0)) / ppi / 12
     gross = float(payload.get("lf") or 0) + float(payload.get("opening_lf") or 0)
-    return gross - box - float(payload.get("corner_lf") or 0) + float(payload.get("corner_trim_lf") or 0)
+    d = gross - box - float(payload.get("corner_lf") or 0)
+    # a corner trim explains a row SHORTER than its box, up to its feet; a trim that took only the row's joint (outside
+    # the drawn box) leaves the row at its box, which is no offence
+    return min(0.0, d + float(payload.get("corner_trim_lf") or 0)) if d < 0 else d
 
 
 def box_offenders(rows: Iterable[Dict[str, Any]], ppi_of) -> List[Dict[str, Any]]:
