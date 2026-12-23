@@ -138,7 +138,7 @@ def test_random_lists_lose_nothing_and_say_nothing_twice():
         assert len(where) == len(set(where)), trial
         ids = [i["id"] for i in got]
         assert len(ids) == len(set(ids)), trial
-        numbers = sum(int(x) for x in re.findall(r"(\d+)(?= place| to check| plan)", C._headline(got)))
+        numbers = sum(int(x) for x in re.findall(r"(\d+)(?= place| to check| where the two)", C._headline(got)))
         assert numbers == len(items), (trial, C._headline(got))
 
 
