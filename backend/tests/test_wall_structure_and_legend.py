@@ -219,6 +219,51 @@ class ShearWall(unittest.TestCase):
         self.assertNotIn("Concrete walls, 10 in (length)", rows)
 
 
+class AnotherThickness(unittest.TestCase):
+    """A structural wall of another thickness in the same place decides no quantity, and is not silent."""
+    SAID = "draws a 10 in wall here. Ask the architect"
+
+    def build(self, walls, st=None, **kw):
+        h = Set(walls, st if st is not None else [shear(89, 89, 131, 95, thick=10.0)], **kw)
+        found = [f for f in h.get("drawing-disagreements").json()["findings"] if f["kind"] == "drawings_disagree_wall"]
+        return h, [f["sentence"] for f in found]
+
+    def s1(self, k=0):
+        return wall(40.0, k, thick=12.0, kind="concrete",
+                    tag_conflict={"tag": "S1", "legend_in": [10.0], "legend_kind": "concrete", "measured_in": 12.0})
+
+    def test_the_feet_stay_and_the_note_and_the_list_say_it(self):
+        for name, w in (("tagged", self.s1()), ("no tag", wall(40.0, 0, thick=12.0, kind="concrete"))):
+            h, found = self.build([w])
+            rows = h.order()
+            self.assertEqual(rows["Concrete walls, 12 in (length)"][1], 40, name)
+            self.assertNotIn("Concrete walls, 10 in (length)", rows, name)
+            self.assertRegex(everything(h), r"The structural plan \(S-[\w.]+\) " + self.SAID, name)
+            self.assertEqual(len(found), 1, name)
+            for part in ("12 in", "10 in", "40 ft", "Ask the architect"):
+                self.assertIn(part, found[0], name)
+
+    def test_once_per_type_and_pair_with_the_feet(self):
+        second = wall(20.0, 1, thick=12.0, kind="concrete")
+        h, found = self.build([wall(10.0, 0, thick=12.0, kind="concrete"), second],
+                              [shear(89, 89, 131, 95, thick=10.0), shear(89, 119, 131, 125, thick=10.0)])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("30 ft", found[0])
+
+    def test_an_alignment_that_is_not_proven_says_nothing_of_thickness(self):
+        w = wall(40.0, 0, thick=12.0, kind="concrete")
+        for name, st, kw in (("registration", [shear(89, 89, 131, 95, registration=reg(max_in=6.0))], {}),
+                             ("no members", [shear(89, 89, 131, 95)], {"anchors": False})):
+            h, found = self.build([w], st, **kw)
+            self.assertEqual(found, [], name)
+            self.assertNotIn("draws a 10 in wall", everything(h), name)
+
+    def test_the_same_thickness_says_nothing(self):
+        h, found = self.build([wall(40.0, 0, thick=10.0, kind="concrete")])
+        self.assertEqual(found, [])
+        self.assertNotIn("draws a 10 in wall", everything(h))
+
+
 def box(word, x, y):
     return (word, x, y - 3, x + 5.0 * len(word), y + 3, "ltr")
 

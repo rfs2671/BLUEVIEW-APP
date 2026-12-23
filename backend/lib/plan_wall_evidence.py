@@ -112,7 +112,9 @@ def shear_wall_at(walls: Sequence[Dict[str, Any]], drawing: Dict[str, Any], floo
     """Does the structural plan of THIS FLOOR draw this very wall in concrete?
 
     -> {"thick_in", "sheet"} where it does; {"why": words} where it draws a wall there that cannot settle it (the
-    registration is not exact enough, or nothing else shows it is the right one); {} where it draws none.
+    registration is not exact enough, or nothing else shows it is the right one); {"other_in", "sheet"} where, the
+    alignment proven, the wall it draws there is of ANOTHER thickness (it decides no quantity; somebody is wrong); {}
+    where it draws none, or one of another thickness under an alignment that is not proven.
     This very wall: the tagged wall's centre line runs inside it for the whole length, and the two are as thick as each
     other. `drawing` carries the architect's `columns`; `concrete` is the architect's concrete pieces of the drawing."""
     here = [w for w in walls
@@ -120,24 +122,64 @@ def shear_wall_at(walls: Sequence[Dict[str, Any]], drawing: Dict[str, Any], floo
             and ((w["page_id"] is not None and str(w["page_id"]) == str(drawing.get("page_id")))
                  or (w["file_id"] is not None and str(w["file_id"]) == str(drawing.get("file_id"))
                      and w["page_number"] == drawing.get("page_number")))]
-    used = _covers(rect, [w for w in here if w["kind"] == "wall"
-                          and abs(w["thick_in"] - float(thick_in or 0)) <= THICK_TOL_IN])
-    if not used or len({round(w["thick_in"]) for w in used}) != 1:
+    stood = [w for w in here if w["kind"] == "wall"]
+    used = _covers(rect, [w for w in stood if abs(w["thick_in"] - float(thick_in or 0)) <= THICK_TOL_IN])
+    if used and len({round(w["thick_in"]) for w in used}) != 1:
         return {}
+    if not used:
+        used = _covers(rect, stood)
+        differing = [w for w in used if abs(w["thick_in"] - float(thick_in or 0)) > THICK_TOL_IN]
+        if not differing or _unproven(used, here, drawing, thick_in, concrete):
+            return {}
+        return {"other_in": sorted({w["thick_in"] for w in differing}), "sheet": differing[0]["sheet"]}
+    why = _unproven(used, here, drawing, thick_in, concrete)
+    return {"why": why} if why else {"thick_in": used[0]["thick_in"], "sheet": used[0]["sheet"]}
+
+
+def _unproven(used: Sequence[Dict[str, Any]], here: Sequence[Dict[str, Any]], drawing: Dict[str, Any], thick_in: float,
+              concrete: Sequence[Sequence[float]]) -> str:
+    """Why the alignment cannot say that `used` is the wall in question, or "" where it is proven."""
     thinner = min([float(thick_in)] + [w["thick_in"] for w in used])
     off = max(w["off_in"] for w in used)
     if not off < thinner / 2.0:
-        return {"why": f"the structural plan's alignment is off by up to {off:g} in here, too much to tell that it is "
-                       "this wall"}
+        return f"the structural plan's alignment is off by up to {off:g} in here, too much to tell that it is this wall"
     others: set = set()
     for m in here:
         if m["reg"] in {w["reg"] for w in used} and not any(m["box"] == w["box"] for w in used) \
                 and _stands_on(m, drawing.get("columns") or [], concrete):
             others.add((m["kind"], tuple(round(v) for v in m["box"])))
     if len(others) < MIN_OTHER_MEMBERS:
-        return {"why": "the structural plan's alignment here could not be checked against two other members on this "
-                       "floor"}
-    return {"thick_in": used[0]["thick_in"], "sheet": used[0]["sheet"]}
+        return "the structural plan's alignment here could not be checked against two other members on this floor"
+    return ""
+
+
+def thickness_findings(result: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The list of disagreements: walls the architect and the structural plan draw in the same place at two
+    thicknesses, once per type and pair, with the feet in the building (lib.plan_wall_confirm.takeoff)."""
+    from lib.plan_wall_confirm import CONCRETE, TYPE_NOT_SHOWN, floor_count, thickness_group
+    seen: Dict[tuple, Dict[str, Any]] = {}
+    for f in (result or {}).get("floors") or []:
+        for e in f["counted"] + f["open"]:
+            o = e.get("other_thickness")
+            if not o:
+                continue
+            key = (f["track"], str(e["type"]), str(thickness_group(e["thick_in"])),
+                   tuple(str(thickness_group(x)) for x in o["in"]), e["material"] == CONCRETE)
+            got = seen.setdefault(key, {"lf": 0.0, "sheets": {}})
+            got["lf"] += e["lf"] * floor_count(f)
+            got["sheets"][str(o["sheet"] or "")] = None
+    out = []
+    for (track, wtype, arch, struct, counted), got in sorted(seen.items()):
+        who = "Concrete walls with no tag" if wtype == TYPE_NOT_SHOWN else f"{wtype} walls"
+        sheets = _list_words([x for x in got["sheets"] if x])
+        out.append({"kind": "drawings_disagree_wall", "track": track, "sheet": None,
+                    "key": f"wall-{track}-{wtype}-{arch}-{'-'.join(struct)}",
+                    "sentence": f"{who}: the architect draws {arch} in and the structural plan"
+                                f"{f' ({sheets})' if sheets else ''} draws {_list_words(struct)} in in the same place, "
+                                f"{got['lf']:,.0f} ft. " + (f"They are counted at {arch} in. " if counted else "")
+                                + "Ask the architect.",
+                    "places": []})
+    return out
 
 
 # ── the legend's words ──────────────────────────────────────────────────────

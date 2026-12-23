@@ -284,6 +284,8 @@ class FeetAsked(unittest.TestCase):
             if stamped == ("2", "3"):
                 seen["no floor in common"] += 1
                 self.assertIn("waits for its floors", q.get("callout", ""), (case, q["question"]))
+                self.assertRegex(q["question"], r"ft[^.]* on 1 floor plan; [SA]-[\w.]+ waits for its floors\. ",
+                                 (case, q["question"]))
             for x in h.questions():
                 if x["unit"] not in ("wall_type", "floors"):
                     h.answer("admin", x, "yes")

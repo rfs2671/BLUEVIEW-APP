@@ -1072,7 +1072,12 @@ def _how_many(u: Dict[str, Any]) -> str:
     now, more = u["lf_now"], u["lf_waiting"]
     said = (f"{_ft(now)} now, {_ft(more)} more when {who} confirmed," if now and more else
             f"{_ft(more)} when {who} confirmed," if more else _ft(now))
-    return f"{said} on {_plural(len(u['plans']), 'floor plan')}"
+    sheets = list(dict.fromkeys(str(x or "a sheet") for x in u.get("floor_wait") or []))
+    if not sheets:
+        return f"{said} on {_plural(len(u['plans']), 'floor plan')}"
+    wait = f"{' and '.join(sheets)} wait{'s' if len(sheets) == 1 else ''} for {'its' if len(sheets) == 1 else 'their'} floors"
+    counted = len(u["plans"]) - len(u["floor_wait"])            # a plan waiting is not among the plans the feet are on
+    return f"{said} on {_plural(counted, 'floor plan')}; {wait}" if counted > 0 else wait
 
 
 def _floor_wait(u: Dict[str, Any]) -> str:
@@ -1374,10 +1379,19 @@ def _what_it_is(e: Dict[str, Any], pc: Dict[str, Any], d: Dict[str, Any], a_: Op
     # A WALL FILLED AS CONCRETE AND TAGGED OTHERWISE, where the structural plan of the same floor draws a concrete wall
     # in the same place: two independent facts. It is concrete, as thick as the structure draws it
     tc = pc.get("tag_conflict")
-    if pc.get("wall_kind") != CONCRETE or e["material"] == BLOCK or not (tc or e["material"] == CONFLICT):
+    if pc.get("wall_kind") != CONCRETE or e["material"] not in (CONCRETE, CONFLICT):
         return
     found = _structure_says(pc, d, walls)
     if found is None:
+        return
+    if "other_in" in found:                       # ANOTHER THICKNESS decides no quantity, and somebody is wrong
+        other = " or ".join(str(thickness_group(x)) for x in found["other_in"])
+        said = f"The structural plan ({found['sheet']}) draws a {other} in wall here. Ask the architect"
+        before = f"Tagged {e['type']} (framed) here" if e["material"] == CONFLICT else str(e.get("note") or "")
+        e.update({"note": f"{before}. {said}" if before else said,
+                  "other_thickness": {"in": found["other_in"], "sheet": found["sheet"]}})
+        return
+    if not (tc or e["material"] == CONFLICT):
         return
     if "why" in found:
         if e["material"] == CONFLICT:
@@ -1396,12 +1410,16 @@ def _what_it_is(e: Dict[str, Any], pc: Dict[str, Any], d: Dict[str, Any], a_: Op
 def _structure_says(pc: Dict[str, Any], d: Dict[str, Any], walls: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """What the structural plans say of one piece on drawing `d`, asked floor by floor: every floor of `d` must have its
     own evidence (the floors are split into groups that agree before this is asked, lib.takeoff)."""
-    concrete = [q["rect"] for w in d.get("walls") or [] if _p(w).get("wall_kind") == CONCRETE
-                for q in pieces_of(w, d["page_number"], d["file_hash"]) if q["id"] != pc["id"]]
+    if not walls:
+        return None
+    if "_concrete" not in d:                     # the drawing's own concrete pieces, read once
+        d["_concrete"] = [q for w in d.get("walls") or [] if _p(w).get("wall_kind") == CONCRETE
+                          for q in pieces_of(w, d["page_number"], d["file_hash"])]
+    concrete = [q["rect"] for q in d["_concrete"] if q["id"] != pc["id"]]
     got = [ev.shear_wall_at(walls, d, fl, pc["rect"], pc["thick_in"], concrete) for fl in d.get("floors") or []]
     if not got or not any(got):
         return None
-    if all("thick_in" in g for g in got):
+    if all("thick_in" in g for g in got) or all("other_in" in g for g in got):
         return got[0]
     return next((g for g in got if "why" in g), None)
 
@@ -1412,7 +1430,7 @@ def _floor_groups(d: Dict[str, Any], walls: Sequence[Dict[str, Any]]) -> List[Li
     floors = list(d.get("floors") or [])
     if len(floors) < 2 or not walls:
         return [floors]
-    asked = [pc for w in d["walls"] if _p(w).get("wall_kind") == CONCRETE and _p(w).get("tag_conflict")
+    asked = [pc for w in d["walls"] if _p(w).get("wall_kind") == CONCRETE
              for pc in pieces_of(w, d["page_number"], d["file_hash"])]
     groups: "OrderedDict[tuple, List[int]]" = OrderedDict()
     for fl in floors:

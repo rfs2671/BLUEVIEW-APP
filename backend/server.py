@@ -88592,7 +88592,8 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
         slab, slab_unread = [], str(e.detail)
     from lib import plan_wall_evidence as _wev
     from lib.plan_walls import COLLECTION as _WALLS
-    legend = _wev.legend_findings(await _takeoff_pass_rows(str(project_id), _WALLS))
+    wall_rows = await _takeoff_pass_rows(str(project_id), _WALLS)
+    legend = _wev.legend_findings(wall_rows) + _wev.thickness_findings(await _wall_result(str(project_id), wall_rows))
     found = slab + legend + found
     if slab_unread:                                            # never "nothing differs" over an unchecked part
         state = "found" if found else "unread"
