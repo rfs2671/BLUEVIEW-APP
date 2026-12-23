@@ -319,7 +319,8 @@ def test_a_typical_plan_counts_once_per_named_floor_and_not_by_sheet_number(tmp_
     assert all(Counter(f["by_mark"]) == made["truth"] for f in got["floors"].values())
 
 
-def test_the_architects_solid_fills_are_compared_by_mark_and_the_structural_plan_decides(tmp_path):
+@pytest.mark.parametrize("grey", [(0, 0, 0), (0.5, 0.5, 0.5)])
+def test_the_architects_solid_fills_are_compared_by_mark_and_the_structural_plan_decides(tmp_path, grey):
     made = make_set(5, tmp_path, style="C", rotation=0)
     doc = fitz.open(made["path"])
     a = Sheet(doc, 0, False)
@@ -336,7 +337,7 @@ def test_the_architects_solid_fills_are_compared_by_mark_and_the_structural_plan
             sh = a.page.new_shape()
             for tri in (((r[0], r[1]), (r[2], r[1]), (r[2], r[3])), ((r[0], r[1]), (r[2], r[3]), (r[0], r[3]))):
                 sh.draw_polyline([a._p(*q) for q in tri + (tri[0],)])
-            sh.finish(color=None, fill=(0, 0, 0), width=0)
+            sh.finish(color=None, fill=grey, width=0)
             sh.commit()
             a.text(x, r[1] - 6, m)
     a.circle(1400, 900, 9)                                               # an unfilled tag holding a mark

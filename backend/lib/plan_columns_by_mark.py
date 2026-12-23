@@ -34,6 +34,7 @@ SIDE_MIN_IN, SIDE_MAX_IN, ASPECT_MAX = 6.0, 60.0, 5.0
 #: without a proven scale, a column outline is no longer than this on paper (pt)
 SIDE_MAX_PT, SIDE_MIN_PT = 90.0, 4.0
 WORD_PT = 2.0                     # a mark's text may touch or just cross its outline
+PLAN_PPI = (0.37, 6.1)            # points per inch of a 1/16" to a 1" = 1'-0" plan
 STUB_PT = 1.2                     # a stroke shorter than this is a dot or a speckle, never part of a column's side
 #: a mark stands beside an outline when the gap is at most this many text heights
 BESIDE_H = 1.2
@@ -491,12 +492,14 @@ def column_shapes(page, ppi: Optional[float], dashed: Sequence[tuple] = ()) -> L
         stroked = d.get("width") is not None
         lum = SC._lum(d.get("colour"))
         dark_fill = bool(d.get("filled")) and lum <= SC.DARK_MAX
-        if not (dark_fill or (stroked and lum < SC.UNDERLAY_MIN)):
+        # a column filled grey (an architect's usual way) is a fill too: anything darker than the pale underlay and masks
+        body_fill = bool(d.get("filled")) and lum < SC.UNDERLAY_MIN
+        if not (body_fill or (stroked and lum < SC.UNDERLAY_MIN)):
             continue
         if (r[0] + r[2]) / 2 > edge or len(d["items"]) > 80:
             continue
         runs = SC._closed_runs(d)
-        if dark_fill and _two_triangles(d):
+        if body_fill and _two_triangles(d):
             corners = [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]
             runs = [{"vertices": corners, "samples": corners, "curved": False}]
         for run in runs:
@@ -517,8 +520,9 @@ def column_shapes(page, ppi: Optional[float], dashed: Sequence[tuple] = ()) -> L
             s = out.get(key)
             if s is None:
                 s = out[key] = {"polygon": [list(p) for p in poly], "box": box, "shape": shape, "sides": sides,
-                                "dark": False, "hint": False, "dashed": False, "texture": 0}
+                                "dark": False, "filled": False, "hint": False, "dashed": False, "texture": 0}
             s["dark"] |= dark_fill
+            s["filled"] |= body_fill
             s["hint"] |= "COL" in str(d.get("layer") or "").split("|")[-1].upper()
     shapes = list(out.values())
     grid: Dict[tuple, list] = defaultdict(list)
@@ -613,15 +617,16 @@ def _leader_out(segs, s) -> bool:
 
 def sheet_scale(page) -> Optional[float]:
     """Points per real inch: the concrete reader's scale reading, else the one scale printed with its "=" run into a word
-    ('=1\'-0"'). None when the sheet prints none or two different ones."""
+    ('=1\'-0"'). Only a scale a building plan is drawn at is taken (1/16" to 1" to the foot): anything else is a figure
+    misread as a scale. None when the sheet gives none or two different ones; the outlines are then judged in points."""
     got = SC.sheet_pt_per_in(page)
-    if got:
+    if got and PLAN_PPI[0] <= got <= PLAN_PPI[1]:
         return got
     seen = set()
     for p in phrases(page):
         for m in re.finditer(r"(?<![\d/])(\d+)(?:/(\d+))?\"\s*=\s*1'-\s*0\"", p["text"]):
             num, den = int(m.group(1)), int(m.group(2) or 1)
-            if num and den:
+            if num and den and PLAN_PPI[0] <= 72.0 * num / den / 12.0 <= PLAN_PPI[1]:
                 seen.add(72.0 * num / den / 12.0)
     return seen.pop() if len(seen) == 1 else None
 
@@ -710,13 +715,18 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
     inside_first = sorted(ours + other, key=lambda w: w["in_text"])
     held: Dict[int, list] = defaultdict(list)
     free = []
+    drawn_closed = len(shapes)
+    # words standing in a closed outline first: an outline put together from loose strokes (below) never takes a mark
+    # away from a closed one
+    inside_first.sort(key=lambda w: not any(_in_shape(s, *_centre(w["box"])) for s in shapes))
     for w in inside_first:
         x, y = _centre(w["box"])
-        inner = [k for k, s in enumerate(shapes) if _in_shape(s, x, y)]
+        inner = [k for k, s in enumerate(shapes[:drawn_closed]) if _in_shape(s, x, y)] \
+            or [k for k, s in enumerate(shapes) if k >= drawn_closed and _in_shape(s, x, y)]
         if inner:
             k = min(inner, key=lambda k: shapes[k]["sides"][0] * shapes[k]["sides"][1])
             sh = shapes[k]
-            evidence = sh["texture"] >= SC.SPECKLE_MIN or sh["dark"] or sh["hint"]
+            evidence = sh["texture"] >= SC.SPECKLE_MIN or sh["dark"] or sh.get("filled") or sh["hint"]
             if not w["in_text"] or evidence and not any(not x["in_text"] for x in held[k]):
                 held[k].append(w)
             continue
@@ -735,7 +745,7 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
     pairs = []
     for i, w in enumerate(free):
         for k, s in enumerate(shapes):
-            if k not in held and (s["texture"] >= SC.SPECKLE_MIN or s["dark"] or s["hint"]):
+            if k not in held and (s["texture"] >= SC.SPECKLE_MIN or s["dark"] or s.get("filled") or s["hint"]):
                 g = _box_gap(w["box"], s["box"])
                 if g <= BESIDE_H * w["h"]:
                     pairs.append((g, i, k))
@@ -776,7 +786,7 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
                                "bubble, not counted", (cx, cy), w["mark"])
                 continue
         col = {"mark": w["mark"], "printed": w["printed"], "polygon": s["polygon"], "shape": s["shape"], "by": by,
-               "at": [round(cx, 1), round(cy, 1)], "h": w["h"], "solid": s["dark"],
+               "at": [round(cx, 1), round(cy, 1)], "h": w["h"], "solid": s["dark"] or s.get("filled", False),
                "drawn_in": ([round(s["sides"][0] / ppi, 1), round(s["sides"][1] / ppi, 1)] if ppi else None)}
         if s["dashed"]:
             name("dashed", "the outline is dashed: a column below or above this slab, not counted", (cx, cy), w["mark"])
@@ -908,7 +918,11 @@ def architect_check(structural: dict, arch_plan: Optional[dict], s_sheet: str, a
     if not theirs:
         return {"compared": False, "why": f"{a_sheet} shows no filled column carrying a mark of the schedule"}
     ours = Counter(structural["by_mark"])
-    diffs = [f"{m}: {s_sheet} shows {ours.get(m, 0)}, {a_sheet} shows {theirs.get(m, 0)}"
+    # a column the structural plan draws and this reader did not confirm is said as that, not as "shows 0"
+    held = Counter(n["mark"] for n in structural.get("named", []) if n["kind"] == "contradiction")
+    diffs = [f"{m}: {s_sheet} shows {ours.get(m, 0)}"
+             + (f" confirmed and {held[m]} drawn but not confirmed" if held.get(m) else "")
+             + f", {a_sheet} shows {theirs.get(m, 0)}"
              for m in sorted(set(ours) | set(theirs), key=_natural) if ours.get(m, 0) != theirs.get(m, 0)]
     return {"compared": True, "agrees": not diffs, "differences": diffs, "s_sheet": s_sheet, "a_sheet": a_sheet,
             "architect_count": sum(theirs.values())}
