@@ -231,6 +231,13 @@ def test_a_tag_that_other_linework_runs_up_to_is_still_found(deg):
             lines.append({"layer": pill["layer"], "items": [("l", far, nxt)], "colour": (0, 0, 0),
                           "rect": (min(far[0], nxt[0]), min(far[1], nxt[1]), max(far[0], nxt[0]), max(far[1], nxt[1]))})
             far = nxt
+    for i in range(len(ends)):           # and the far ends run together, as a stair's stringers join its treads
+        ring = [lines[4 * i + 3]["items"][0][2], lines[4 * ((i + 1) % len(ends)) + 3]["items"][0][2]]
+        for k in range(6):
+            u = (ring[0][0] + (ring[1][0] - ring[0][0]) * k / 6, ring[0][1] + (ring[1][1] - ring[0][1]) * k / 6)
+            v = (ring[0][0] + (ring[1][0] - ring[0][0]) * (k + 1) / 6, ring[0][1] + (ring[1][1] - ring[0][1]) * (k + 1) / 6)
+            lines.append({"layer": pill["layer"], "items": [("l", u, v)], "colour": (0, 0, 0),
+                          "rect": (min(u[0], v[0]), min(u[1], v[1]), max(u[0], v[0]), max(u[1], v[1]))})
     pg = page([mark_word("D3", 200, 200)], _strokes(pill) + lines)
     got = op.outline_round(pg, 200, 200, "D3")
     assert got and max(got["w"], got["h"]) < 23 and len(got["shape"]["corners"]) == 0, got
