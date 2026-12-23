@@ -1007,11 +1007,12 @@ def floor_notes(p: Plain, k: str) -> List[str]:
     return [f"{CAVEAT_TITLE}: {', '.join(names)} - {cav}." for cav, names in by.items()]
 
 
-def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optional[str] = None) -> str:
+def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optional[str] = None, code_sha: str = "") -> str:
     e = _html.escape
     sets = _sets(p, only)
     floors = p.floors_used()
-    out = [f"<!doctype html><html><head><meta charset='utf-8'><style>{_CSS}</style></head><body>",
+    build = f"<meta name='keywords' content='build {e(code_sha[:12])}'>" if code_sha else ""
+    out = [f"<!doctype html><html><head><meta charset='utf-8'>{build}<style>{_CSS}</style></head><body>",
            f"<h1>{e(_W.LABELS['takeoffTitle'])}</h1>",
            (f"<p class='beta'>{e(_W.BETA_LINE)}</p>" if _W.BETA_LINE else ""),
            f"<p class='meta'><b>Project:</b> {e(project_name or '-')} &nbsp;&nbsp; <b>Date:</b> {e(generated or '-')}<br>"
@@ -1101,4 +1102,6 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
     for n in nc:
         out.append(f"<li><b>{(e(SET_NAME[n.set_key]) + ' - ') if len(sets) > 1 else ''}{e(n.trade)}:</b> {(((left_out_words(n.trade, n.count, n.noun) + ' - ') if n.noun else (str(n.count) + ' x ')) if n.kind == 'gap' else '')}{e(n.what)}</li>")
     out.append("</ul></body></html>")
-    return "".join(out)
+    head, body = "".join(out).split("<body>", 1)
+    keep = [e(project_name)]
+    return head + "<body>" + re.sub(r">([^<]+)<", lambda m: ">" + _W.plain_keeping(m.group(1), keep) + "<", body)

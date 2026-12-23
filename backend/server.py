@@ -89632,7 +89632,7 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
     only = _takeoff_set(set)
     takeoff, name, now = await _takeoff_for(project_id)
     page = _pl.html(_pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
-                    generated=now.strftime("%Y-%m-%d"), only=only)
+                    generated=now.strftime("%Y-%m-%d"), only=only, code_sha=_code_sha())
     from weasyprint import HTML  # type: ignore
 
     def _render_pdf(h: str) -> bytes:          # OFF THE EVENT LOOP, like the logbook PDF routes
@@ -89775,7 +89775,7 @@ async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_
     now = datetime.now(timezone.utc)
     name = str((project or {}).get("name") or "project")
     content = await asyncio.to_thread(_clash.xlsx_bytes, payload, project_name=name,
-                                      generated=now.strftime("%Y-%m-%d %H:%M UTC"))
+                                      generated=now.strftime("%Y-%m-%d"), code_sha=_code_sha())
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(
         content=content,

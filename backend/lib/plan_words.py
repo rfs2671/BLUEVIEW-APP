@@ -3,7 +3,8 @@
 frontend/src/utils/planWords.js holds the same words (a test keeps the two equal). Pure: no I/O."""
 from __future__ import annotations
 
-from typing import Sequence
+import re
+from typing import Any, Sequence
 
 #: on every screen and export of the plan tools while they are in beta. EMPTY IT TO REMOVE IT (and in planWords.js).
 BETA_LINE = "Beta. Check these numbers against the drawings before you order or build."
@@ -38,3 +39,92 @@ def not_finished(why: str) -> str:
         if w.startswith(lead):
             w = w[len(lead):]
     return f"{LABELS['notFinished']}. {w[:1].upper()}{w[1:]}" if w else LABELS["notFinished"]
+
+
+# ── no insides in a customer's file ──────────────────────────────────────────
+# The reasons come from the reading code, worded for whoever wrote it. Every export passes them through here. Phrases
+# only: "track" and "rows" are also words of the trade.
+_PLAIN = [(re.compile(p, re.I), r) for p, r in (
+    (r"[,;]?\s*(?:\b(?:in|by|see)\s+)?\blib[/\\][\w./\\]*\w", ""),
+    (r"[,;]?\s*\b\w+\.py\b", ""),
+    (r"\s*\(plan_\w+\)", ""),
+    (r"\bplan_[a-z_]+\b", "the app"),
+    (r"\s*\(\s*\)", ""),
+    (r"\s*\(P-105, P-206\)", ""),          # one customer's drawing numbers, in a limit every project gets
+    (r"\bthe registration to (the [\w ]+? plan) is refused", r"\1 cannot be lined up"),
+    (r"\bbuild [0-9a-f]{6,}\b", ""),
+    (r"((?:pass|reader) failed on this sheet):.*", "could not read this sheet"),
+    (r"(could not compare plumbing with structure):[^;]*", r"\1"),
+    (r"\b\w+(?:Error|Exception)\b(?::[^;.]*)?", "an error"),
+    (r"\bthe stored clash list is from an older version of the check: the glyph pass must be run again",
+     "this list is from an older version of the app: read the drawings again"),
+    (r"\bno clash list is stored for this project.*", "no problem list yet: it is made when the drawings are read"),
+    (r"\bclash list\b", "problem list"),
+    (r"\bthe stack\b(?= pass)", "the pipe"),
+    (r"\bglyph pass\b", "drawing reading"),
+    (r"\bthe (?:last )?pass\b", "the last reading"),
+    (r"\bpass of\b", "reading of"),
+    (r"\bstored rows\b", "saved figures"),
+    (r"\brows\b", "lines"),
+    (r"\bplan gate\b|\bthe gate\b", "the check"),
+    (r"\bregistration residual\b", "lining-up gap"),
+    (r"\bregist(?:ration|er(?=ed))", "lining up"),
+    (r"\blining uped\b", "lined up"),
+    (r"\bresiduals?\b", "gap"),
+    (r"\bglyphs?\b", "symbol"),
+    (r"\b(?:sigma|rms)\b", "margin"),
+    (r"\bpost[-_]co\b(?: track\b)?", "latest drawings"),
+    (r"\bfiled track\b", "city-filed drawings"),
+    (r"\b(this|each|the other|the) track\b", r"\1 drawing set"),
+    (r"\bOCR\b", "picture reading"),
+    (r"\bpayload\b", "details"),
+    (r"\bbbox\b", "box"),
+    (r"\bnot verified\b|\bunverified\b", "not checked"),
+    (r"\bverified\b", "checked"),
+    (r"\brefused\b", "left out"),
+)]
+
+
+def plain_text(value: Any) -> Any:
+    """A cell or a sentence with the program's words swapped for plain ones; anything not text is returned as it is."""
+    if not isinstance(value, str):
+        return value
+    if value == "Verified":
+        return LABELS["read"]
+    if value == "Refused":
+        return "Left out"
+    out = value
+    for pattern, repl in _PLAIN:
+        out = pattern.sub(repl, out)
+    if out != value:
+        out = re.sub(r"  +", " ", out).strip()
+        if value[:1].isupper():
+            out = out[:1].upper() + out[1:]
+    return out
+
+
+def plain_keeping(value: str, keep: Sequence[str] = ()) -> str:
+    """plain_text, with the customer's own names (`keep`) left exactly as they are."""
+    names = [k for k in keep if k and k in value]
+    for n, k in enumerate(names):
+        value = value.replace(k, f"\x00{n}\x00")
+    value = plain_text(value)
+    for n, k in enumerate(names):
+        value = value.replace(f"\x00{n}\x00", k)
+    return value
+
+
+#: a cell that names one of the customer's drawing files is theirs: never reworded
+_THEIR_FILE = re.compile(r"\.pdf\b", re.I)
+
+
+def clean_workbook(wb: Any, build: str = "", keep: Sequence[str] = ()) -> None:
+    """Every text cell in plain words; the build id only in the file's hidden properties. The customer's own names are
+    left as they are: a cell with a drawing file name, and `keep` (the project's name) wherever it stands."""
+    for ws in wb:
+        for row in ws.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str) and not _THEIR_FILE.search(cell.value):
+                    cell.value = plain_keeping(cell.value, keep)
+    if build:
+        wb.properties.keywords = f"build {build[:12]}"

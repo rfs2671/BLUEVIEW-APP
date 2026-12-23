@@ -986,7 +986,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
 # ── the workbook ───────────────────────────────────────────────────────────
 
 _COLUMNS = ("Item", "Tag / type", "Scope", "Level", "Qty", "Unit", "Set", "Sheets",
-            "Source (file, page)", "Cross-check", "Verified as")
+            "Source (file, page)", "Cross-check", "What it says")
 _REFUSED_COLUMNS = ("Trade", "Item", "Tag / type", "Scope", "Level", "Set", "Sheets",
                     "Source (file, page)", "Reason")
 
@@ -994,7 +994,7 @@ _REFUSED_COLUMNS = ("Trade", "Item", "Tag / type", "Scope", "Level", "Set", "She
 TOTALS_SHEET = "Totals by drawing set"
 OPENINGS_SHEET = "Wall openings"
 _TRADE_COLUMNS = ("Item", "Type / size / detail", "Basis", "Level", "Sheet", "Drawing set", "Qty", "Unit",
-                  "Status", "Method", "Source (file, page)", "What the rows say", "Note")
+                  "Status", "How it was found", "Source (file, page)", "What the drawings say", "Note")
 _TOTAL_COLUMNS = ("Trade", "Item", "Basis", "Drawing set", "Total", "Unit", "Lines added",
                   "What is missing from it")
 _OPENING_COLUMNS = ("Sheet", "Drawing set", "Tag", "Kind", "Match by position", "Wall type", "Width (ft)", "Note")
@@ -1175,12 +1175,9 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
     wb = Workbook()
     bold = Font(bold=True)
     head = (f"Takeoff - {project_name}" if project_name else "Takeoff")
-    note = ("Every figure here is one the plan check binds to the drawings (counts, areas) or one "
-            "whose stored rows meet the written standard in lib/plan_takeoff_trades.py (walls, "
-            "stacks, structure); anything not verified is on the '" + REFUSED_SHEET +
-            "' sheet with its reason. Drawing sets are never added together.")
-    meta = " · ".join(x for x in (f"Generated {generated}" if generated else "",
-                                   f"build {code_sha[:12]}" if code_sha else "") if x)
+    note = ("Every number here was read from the drawings or checked by a person. What could not be finished is on "
+            f"the '{details(REFUSED_SHEET)}' sheet with its reason. Drawing sets are never added together.")
+    meta = f"Made on {generated}" if generated else ""
 
     def sheet(ws, columns, rows):
         ws.append([head])
@@ -1232,6 +1229,7 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
     sheet(ws, _REFUSED_COLUMNS, [
         (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,
          ln.source, ln.reason) for ln in takeoff.refused] + extra_refused)
+    _W.clean_workbook(wb, code_sha, keep=[project_name])
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

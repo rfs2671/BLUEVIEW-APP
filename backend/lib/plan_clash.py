@@ -1653,7 +1653,7 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
         ws.column_dimensions[col].width = w
 
 
-def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: str = "") -> bytes:
+def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: str = "", code_sha: str = "") -> bytes:
     """The same list as a workbook: Items (flags and within tolerance), Drawing inconsistencies, Not checked."""
     import io
     from openpyxl import Workbook
@@ -1661,31 +1661,36 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     wb = Workbook()
     _plain_sheet(wb.active, payload, project_name, generated)
     ws = wb.create_sheet("Details - Items")
-    ws.append([f"Clash list for {project_name}".strip(), "", "", "", "", "", "", ""])
+    from lib.plan_takeoff_plain import SET_NAME, which_set
+
+    def drawings(track):
+        return SET_NAME[which_set(track)] if track else track
+    ws.append([f"Problems list for {project_name}".strip(), "", "", "", "", "", "", ""])
     ws.append([f"{FLAG_LABEL}; never a pass or fail. File made {generated}".strip()])
     ca = payload.get("computed_at")
     ws.append([(payload.get("reason") or "") if payload.get("status") != "ready" else
-               f"List computed by the pass of {str(ca)[:16].replace('T', ' ')} UTC. "
+               f"List made on {str(ca)[:10]}. "
                + ((payload.get("summary") or {}).get("sensitivity") or "")])
     ws.append([])
-    head = ["Status", "Track", "Level", "Where", "A", "B", "Overlap (in)", "Residual (in)", "Note"]
+    head = ["Status", "Drawings", "Level", "Where", "A", "B", "Overlap (in)", "Drawings line up within (in)", "Note"]
     ws.append(head)
     for c in ws[ws.max_row]:
         c.font = Font(bold=True)
     for it in payload.get("items") or []:
-        ws.append([TOLERANCE_LABEL if it["status"] == STATUS_WITHIN else FLAG_LABEL, it["track"], it["level"],
+        ws.append([TOLERANCE_LABEL if it["status"] == STATUS_WITHIN else FLAG_LABEL, drawings(it["track"]), it["level"],
                    it["where"], it["a"], it["b"], it.get("overlap_in"), it.get("residual_in"), it["note"]])
     w2 = wb.create_sheet("Details - Inconsistencies")
-    w2.append(["Track", "Level", "Where", "Note"])
+    w2.append(["Drawings", "Level", "Where", "Note"])
     for it in payload.get("inconsistencies") or []:
-        w2.append([it["track"], it["level"], it["where"], it["note"]])
+        w2.append([drawings(it["track"]), it["level"], it["where"], it["note"]])
     w3 = wb.create_sheet("Details - Not checked")
-    w3.append(["What", "Why", "Track", "Level"])
+    w3.append(["What", "Why", "Drawings", "Level"])
     for n in payload.get("not_checked") or []:
-        w3.append([n["what"], n["why"], n.get("track"), n.get("level")])
+        w3.append([n["what"], n["why"], drawings(n.get("track")), n.get("level")])
     for w in (ws, w2, w3):
         for col, width in zip("ABCDEFGHI", (28, 30, 40, 40, 36, 36, 14, 14, 110)):
             w.column_dimensions[col].width = width
+    _W.clean_workbook(wb, code_sha, keep=[project_name])
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
