@@ -33,6 +33,7 @@ SIZE_TOL_IN = 1.0
 SIDE_MIN_IN, SIDE_MAX_IN, ASPECT_MAX = 6.0, 60.0, 5.0
 #: without a proven scale, a column outline is no longer than this on paper (pt)
 SIDE_MAX_PT, SIDE_MIN_PT = 90.0, 4.0
+WORD_PT = 2.0                     # a mark's text may touch or just cross its outline
 STUB_PT = 1.2                     # a stroke shorter than this is a dot or a speckle, never part of a column's side
 #: a mark stands beside an outline when the gap is at most this many text heights
 BESIDE_H = 1.2
@@ -532,7 +533,7 @@ def column_shapes(page, ppi: Optional[float], dashed: Sequence[tuple] = ()) -> L
     return shapes
 
 
-def _segment_box(segs_h, segs_v, x, y, ppi) -> Optional[dict]:
+def _segment_box(segs_h, segs_v, x, y, ppi, word=None) -> Optional[dict]:
     """A rectangle of column size drawn as separate strokes round (x, y): solid, or dashed when its sides are broken."""
     reach = (SIDE_MAX_IN * ppi) if ppi else SIDE_MAX_PT
     # a speckle or a dot is no piece of a side; and a side passes near the mark it surrounds (else the dots and short
@@ -565,13 +566,16 @@ def _segment_box(segs_h, segs_v, x, y, ppi) -> Optional[dict]:
                     w, h = ri - le, bo - t
                     if not _fits(min(w, h), max(w, h), ppi):
                         continue
+                    # the outline surrounds its mark: a bar or a leader through the text is no side of it
+                    if word and (le > word[0] + WORD_PT or ri < word[2] - WORD_PT):
+                        continue
                     cov = [cover(near_h, t, le, ri), cover(near_h, bo, le, ri), cover(near_v, le, t, bo), cover(near_v, ri, t, bo)]
                     low = min(c for c, _n in cov)
                     if low < 0.4:
                         continue
                     if low >= 0.95:
                         dashed = False
-                    elif sum(1 for c, n in cov if n >= 2) >= 2:
+                    elif any(n >= 2 for _c, n in cov):     # a side open in its middle (another line may close the opposite one)
                         dashed = True
                     else:
                         continue
@@ -716,7 +720,7 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
             if not w["in_text"] or evidence and not any(not x["in_text"] for x in held[k]):
                 held[k].append(w)
             continue
-        box = _segment_box(segs_h, segs_v, x, y, ppi)
+        box = _segment_box(segs_h, segs_v, x, y, ppi, w["box"])
         if box is not None and box["box"][2] - box["box"][0] >= w["box"][2] - w["box"][0]:
             dup = next((k for k, s in enumerate(shapes) if all(abs(s["box"][i] - box["box"][i]) <= 1.5 for i in range(4))), None)
             if dup is None:

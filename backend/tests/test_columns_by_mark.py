@@ -150,7 +150,7 @@ def make_set(seed, tmp_path, **force):
     draw_schedule(sched, marks, cells, layout, rng)
     plan = Sheet(doc, rotation, layered)
     col_layer = "XR|S-CONCRETE_COLUMN_WALL"
-    spots = [(260 + 190 * i, 260 + 190 * j) for j in range(4) for i in range(6)]
+    spots = [(260 + 190 * i, 260 + 190 * j) for j in range(4) for i in range(7)]
     rng.shuffle(spots)
     truth = Counter()
     beside = force.get("beside", rng.random() < 0.3)
@@ -218,6 +218,14 @@ def make_set(seed, tmp_path, **force):
         plan.line((x + dx, y + dy), (x + dx + 0.3, y + dy), width=0.1)
     plan.line((r[2] + 6, r[1] - 40), (r[2] + 6, r[3] + 40), width=2.0)
     plan.text(x, y, printed[0])
+    x, y = spots.pop()                                                # below the slab, open top and bottom, but a beam line
+    r = outline(plan, x, y, cells[marks[0]][0], True)                 # runs along the bottom and closes that side
+    mid = (r[0] + r[2]) / 2
+    for a, b in (((r[0], r[1]), (mid - 2.3, r[1])), ((mid + 2.3, r[1]), (r[2], r[1])),
+                 ((r[0], r[1]), (r[0], r[3])), ((r[2], r[1]), (r[2], r[3]))):
+        plan.line(a, b, width=0.42)
+    plan.line((r[0] - 80, r[3]), (r[2] + 80, r[3]), width=0.8)
+    plan.text(x, y, printed[0])
     x, y = spots.pop()                                                # a section tag in a box: a sheet reference, not a mark
     plan.rect(x - 14, y - 8, x + 14, y + 8, layer=col_layer)
     speckle(plan, x - 14, y - 8, x + 14, y + 8, rng)
@@ -280,7 +288,7 @@ def check(made):
         a, b = made["cells"][c["mark"]][1]
         assert c["size"] == f"{min(a, b)}X{max(a, b)}", c
     kinds = Counter(n["kind"] for n in floor["named"])
-    assert kinds["dashed"] >= 3, floor["named"]
+    assert kinds["dashed"] >= 4, floor["named"]
     assert not any("A-300" in n["why"] for n in floor["named"]), floor["named"]
     for kind in ("dashed", "mark_not_in_schedule", "outline_without_mark", "mark_without_outline", "bubble"):
         assert kinds[kind] >= 1, (kind, floor["named"])
