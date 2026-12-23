@@ -950,7 +950,10 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
     kinds = {t: fams[n]["kind"] for t, n in family_of.items()}
     while give_missed_symbols(named, no_tag_names(), objs, kinds, _pts(LABEL_SEARCH_IN)):
         pass                            # a tag that moves to its own opening frees the one it had picked up
-    untagged = no_tag_names()
+    # A DOOR COUNTED BY ITS WIDTH TAG is not also a symbol no tag names (lib.plan_plan_tags counts it)
+    by_width = doors_counted_by_width(page, named, [t for t, n in family_of.items() if fams[n]["kind"] == "door"])
+    untagged = [u for u in no_tag_names()
+                if u["kind"] != "door" or not any(_touch((*c, *c), u["box"], 1.0) for c in by_width)]
     recs: Dict[str, List[Dict[str, Any]]] = {n: [] for n in fams}
     for t in sorted(named, key=lambda t: (t["y"], t["x"])):
         fam = family_of[t["text"]]
@@ -996,6 +999,22 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
     return {"records": recs, "orphans": orphans, "legend": legend,
             "untagged": untagged, "unreadable": unreadable, "unlisted": unlisted_layered(page, orphans, named, fams),
             "count_refused": census["refused"], "count_numbers": census["numbers"], "census": census["table"]}
+
+
+def doors_counted_by_width(page, named: Sequence[Dict[str, Any]], marks: Sequence[str]) -> List[Tuple[float, float]]:
+    """The centres of the drawn doors a width tag on a door tag layer counts. A symbol drawn round one of them is that
+    door's: listed again as a symbol no tag names, a person sees a door the plan does not draw. An untagged door the
+    same symbol takes in is still counted, from the drawing (lib.plan_plan_tags)."""
+    from lib import plan_plan_tags as ppt
+
+    if not _has_word_boxes(page):
+        return []
+    widths = [t for t in ppt.page_tags(page)[0]
+              if t["layer_kind"] == "door" and ppt.width_of(t["text"]) is not None]
+    if not widths:
+        return []
+    found, _why = ppt.drawn_doors(page, widths + [t for t in named if t["text"] in marks], marks)
+    return [o["centre"] for o in found or [] if any(ppt.width_of(t["text"]) is not None for t in o["tags"])]
 
 
 def give_missed_symbols(named: Sequence[Dict[str, Any]], spare: Sequence[Dict[str, Any]], objs, kinds: Dict[str, str],

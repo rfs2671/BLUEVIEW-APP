@@ -261,14 +261,27 @@ def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def tags_with_no_door(missed: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The door tags no drawn opening is in reach of."""
+def _no_door_words(text: str, n: int, by_width: bool) -> str:
+    """What the line says of a tag no drawn door is in reach of. A MARK on a sheet that also tags doors by width may be
+    one of those doors, counted a second time: the line says so, and a mark with no width tags says where to look."""
+    if width_of(text) is not None:
+        return f"{n} tag(s) reading {text} have no door drawn beside them that could be read"
+    one = n == 1
+    head = f"{text} ({n}): no door drawn beside the {'mark' if one else 'marks'}. "
+    if not by_width:
+        return head + f"Check the plan at the {'mark' if one else 'marks'}."
+    return head + ("It may be one of the doors counted by its width." if one
+                   else "They may be among the doors counted by their width.")
+
+
+def tags_with_no_door(missed: Sequence[Dict[str, Any]], by_width: bool = False) -> List[Dict[str, Any]]:
+    """The door tags no drawn opening is in reach of. `by_width`: the sheet also counts doors by width tags."""
     by: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for t in missed:
         by[t["text"]].append(t)
     return [{"subject": text, "class": "tag_no_door", "kind_of": "door", "count": len(ts), "counted": False,
              "mark": None, "places": [[round(t["x"], 1), round(t["y"], 1)] for t in ts],
-             "detail": f"{len(ts)} tag(s) reading {text} have no door drawn beside them that could be read"}
+             "detail": _no_door_words(text, len(ts), by_width)}
             for text, ts in sorted(by.items())]
 
 
@@ -502,7 +515,7 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
                     "detail": "doors with no tag were not counted here: most of what is drawn like a door has "
                               "neither a tag nor a printed width that agrees"})
     elif found is not None:
-        drawn = untagged_items(unlisted) + tags_with_no_door(missed)
+        drawn = untagged_items(unlisted) + tags_with_no_door(missed, bool(widths))
         if any(found[i].get("elevator") for i in there):      # the layer path lists those: no count of them here
             drawn = [it for it in drawn if it["class"] != "elevator"]
         out += drawn

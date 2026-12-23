@@ -206,6 +206,9 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     said = _NOT_FOUND.search(raw)
     if said:
         return said.group(0)
+    said = re.search(r"\S+ \(\d+\): no door drawn beside the marks?\. (?:It may|They may|Check)[^.]*\.", raw)
+    if said:                        # it says what to do about the mark: kept whole
+        return said.group(0)
     said = re.search(r"Doors with no tag were not looked for on this set: (?:(?! \(sheet)[^;])+", raw)
     if said:
         return said.group(0)
