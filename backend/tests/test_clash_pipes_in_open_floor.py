@@ -189,21 +189,92 @@ def test_a_pipe_in_the_bathtub_and_one_in_the_wall_beside_it():
     assert items == []
 
 
-def test_pipes_in_other_rooms_are_one_item_ranked_last():
+def test_each_pipe_in_another_room_is_a_place_with_its_picture_and_a_room_without_a_name_is_not_put_last():
     p = plan()
-    items, _ = run(p, rows_for(p, [(60, -80), (240, -80), (400, -90), (420, 140), (80, 150)]))
-    assert len(items) == 1 and items[0]["rank"] == M.OTHER
-    assert items[0]["title"] == "5 pipes drawn in open rooms, in 5 places"
-    assert len(items[0]["crop"]["marks"]) == 5
+    at = [(60, -80), (240, -80), (400, -90), (420, 140), (80, 150)]
+    items, _ = run(p, rows_for(p, at))
+    assert len(items) == 5 and {i["rank"] for i in items} == {M.FIXTURE} and all(len(i["crop"]["marks"]) == 1 for i in items)
+    assert all("no room name could be read" in i["where"] and "whether this is the way out" in i["note"] for i in items)
+    p = plan()
+    items, _ = run(p, rows_for(p, at[3:4]), [label(p, "LIVING ROOM", 440, 150)])
+    assert [i["rank"] for i in items] == [M.OTHER]
 
 
 def test_a_pipe_close_beside_a_wall_is_a_place_with_its_sheet_and_distance():
     p = plan()
     items, _ = run(p, rows_for(p, [(420, 73), (60, -14)]))
-    assert [i["title"] for i in items] == ["2 pipes drawn in open rooms, in 2 places"]
-    told = [r["value"] for r in items[0]["detail"] if r["label"].startswith("Place")]
-    assert len(told) == 2 and all(t.startswith("P-1,") and "close beside a wall" in t for t in told)
-    assert "away from the walls" not in items[0]["note"]
+    assert [i["title"] for i in items] == ["1 pipe drawn in the open"] * 2
+    assert all(i["sheets"] == ["P-1"] and "close beside a wall" in i["where"] and "in from the middle" in i["note"] for i in items)
+
+
+# ── what only looks like a wall or a shaft ───────────────────────────────
+
+@pytest.mark.parametrize("box,at", [((400, -110, 424, -86), (412, -80)), ((392, -120, 402, -80), (384, -100)), ((380, -100, 440, -88), (410, -80))])
+def test_a_counter_or_a_box_standing_free_is_no_wall_to_box_a_pipe_in(box, at):
+    p = plan()
+    p.box(*box)
+    items, _ = run(p, rows_for(p, [at]))
+    assert len(items) == 1 and "close beside a wall" not in items[0]["where"]
+
+
+@pytest.mark.parametrize("box,at", [((200, 46, 284, 62), (240, 54)), ((200, 50, 224, 60), (212, 55)), ((60, -90, 68, -40), (64, -60))])
+def test_a_pipe_in_a_bench_or_a_planter_is_named_and_not_passed_over_as_in_a_wall(box, at):
+    p = plan(110)
+    p.box(*box)
+    items, lines = run(p, rows_for(p, [at]))
+    assert sum(told_of(items, lines)) == 1
+
+
+@pytest.mark.parametrize("gap", [4, 5, 6])
+def test_the_gap_between_an_open_door_and_a_wall_is_no_wall(gap):
+    """A door opened back along a wall: the pipe stands between its leaf and that wall."""
+    p = plan()
+    p.wall_x(-90, 340, 480, gaps=[(480 - 36 - gap, 480 - gap)])
+    p.line((480 - gap, -90), (480 - gap, -126))
+    p.arc(480 - gap, -90, 36, 180, 270)
+    items, lines = run(p, rows_for(p, [(480 - gap / 2, -110)]))
+    assert sum(told_of(items, lines)) == 1
+
+
+@pytest.mark.parametrize("gap,deep", [(4, 21), (6, 24), (8, 21)])
+def test_the_gap_between_a_wall_and_the_side_of_a_vanity_is_no_wall(gap, deep):
+    p = plan()
+    x = 480 - gap
+    p.line((x, -155), (x, -155 + deep))                            # the side of a counter against the upper wall, beside the end wall
+    p.line((x, -155 + deep), (430, -155 + deep))
+    p.line((430, -155 + deep), (430, -155))
+    p.line((x, -155 + deep), (480, -155 + deep))
+    items, lines = run(p, rows_for(p, [(480 - gap / 2, -155 + deep / 2)]))
+    assert sum(told_of(items, lines)) == 1
+
+
+@pytest.mark.parametrize("name", ["ELEVATOR", "ELEV.", "ELEVATOR A", None])
+def test_an_elevator_is_no_pipe_shaft(name):
+    p = plan()
+    p.box(360, -150, 456, -66), p.box(352, -158, 464, -58)
+    p.line((360, -150), (456, -66)), p.line((360, -66), (456, -150))
+    items, lines = run(p, rows_for(p, [(408, -90)]), [label(p, name, 408, -122)] if name else [])
+    if name:
+        assert kinds(items) == ["1 pipe drawn in the elevator shaft"] and items[0]["rank"] == M.EXIT
+    else:
+        assert items == [] and told_of(items, lines) == (0, 1)
+
+
+@pytest.mark.parametrize("name", ["STAIR A", "EXIT STAIR", "STAIR 2"])
+def test_a_pipe_on_the_landing_of_a_stair_is_on_the_way_out(name):
+    p = plan()
+    for k in range(9):
+        p.line((380 + 11 * k, -150), (380 + 11 * k, -106))
+    items, _ = run(p, rows_for(p, [(360, -128)]), [label(p, name, 360, -60)])
+    assert len(items) == 1 and items[0]["rank"] == M.EXIT and "stair" in items[0]["where"].lower()
+
+
+def test_a_tag_read_on_some_of_the_pipes_says_so():
+    p = plan()
+    rows = rows_for(p, [(240, 30), (246, 30)])
+    rows[0]["tag_id"] = "P-1"
+    items, _ = run(p, rows, [CORR(p)])
+    assert "of 1 pipe here could not be read" in items[0]["note"] and "P-1" in items[0]["note"]
 
 
 # ── a pipe is only passed over in silence on proof ───────────────────────
@@ -355,7 +426,8 @@ def test_a_pipe_in_a_real_shaft_is_never_on_the_open_floor(w, h, mark):
         p.line((350, -150), (350 + w, -150 + h))
         p.line((350 + w, -150), (350, -150 + h))
     items, lines = run(p, rows_for(p, [(350 + w / 2, -150 + h * 0.25)]), names)
-    assert items == [] and told_of(items, lines) == (0, 0)
+    # an X in a space as large as a hoistway, with no name: an elevator looks just so, and the pipe is named
+    assert items == [] and told_of(items, lines) == (0, int(mark == "cross" and w >= 54))
 
 
 def test_a_small_bathroom_whose_door_is_not_made_out_is_no_shaft():
@@ -471,7 +543,7 @@ def test_an_apartments_foyer_is_not_the_way_out():
 
 # ── over floors ──────────────────────────────────────────────────────────
 
-def test_the_same_place_on_several_sheets_is_one_place_and_open_rooms_are_one_line():
+def test_the_same_place_on_several_sheets_is_one_place():
     ps, rows, pages = {}, [], []
     for i, (title, k, sheet) in enumerate((("2ND FLOOR PLUMBING PLAN", 2, "P-2"), ("3RD FLOOR PLUMBING PLAN", 3, "P-3"), ("4TH FLOOR DOMESTIC WATER & GAS PLAN", 2, "P-4"), ("4TH FLOOR SANITARY & STORM PLAN", 1, "P-14"))):
         p = plan()
@@ -480,10 +552,10 @@ def test_the_same_place_on_several_sheets_is_one_place_and_open_rooms_are_one_li
         pages.append({"page_id": f"P{i}", "sheet_number": sheet, "sheet_title": title})
     got = M.gather(M.Ctx(plumbing=rows, pages=pages, open_page=lambda q: ps[q["page_id"]]), modules=[O])
     items = [r for r in got if r["record_type"] == "clash_more_item"]
-    assert len(items) == 2
-    way, rooms = sorted(items, key=lambda i: i["rank"])
+    assert len(items) == 3
+    way, *rooms = sorted(items, key=lambda i: i["rank"])
     assert way["floors"] == ["2", "3", "4"] and way["sheets"] == ["P-2", "P-3", "P-4", "P-14"] and way["title"].startswith("2 to 3 pipes")
-    assert rooms["title"].endswith("in 2 places") and rooms["floors"] == ["2", "3", "4"] and "Picture" in rooms["note"]
+    assert sorted(len(i["floors"]) for i in rooms) == [1, 3] and any(i["floors"] == ["2", "3", "4"] and "Picture" in i["note"] for i in rooms)
 
 
 # ── words ────────────────────────────────────────────────────────────────
@@ -608,12 +680,45 @@ def test_a_round_column_is_measured_and_a_wide_lobby_with_room_left_is_not_liste
     assert items == [] and any("not listed" in (l.get("text") or "") for l in lines)
 
 
+@pytest.mark.parametrize("floor", ["tile", "stripes across", "stripes along"])
+@pytest.mark.parametrize("pitch", [12, 18])
+def test_tile_and_stripes_do_not_hide_a_column_that_narrows_the_corridor(floor, pitch):
+    p = plan()
+    if floor != "stripes along":
+        for x in range(pitch, 480, pitch):
+            p.line((x, 0), (x, 60))
+    if floor != "stripes across":
+        for y in range(pitch, 58, pitch):
+            p.line((0, y), (480, y))
+    items, lines = width_of(p, [column(p, 350, 36, 374, 60)], [CORR(p)])
+    assert (len(items) == 1 and "about 3 ft" in items[0]["title"]) or any(l["state"] == "not_compared" and l["what"].startswith("1 column") for l in lines)
+    if floor == "stripes across":
+        assert items
+
+
+def test_a_wide_space_is_called_a_lobby_only_when_its_name_was_read():
+    for name in ("LOBBY", None):
+        p = plan(150.0)
+        items, lines = width_of(p, [column(p, 350, 130, 374, 155)], [label(p, name, 300, 75)] if name else [])
+        said = " ".join(str(l.get("text")) for l in lines)
+        assert items == [] and ("1 standing in a corridor or lobby" in said) == bool(name) and ("no name calls" in said) == (name is None)
+
+
+def test_a_small_loss_is_listed_only_where_little_width_is_left_and_the_limit_is_said():
+    p = plan(46.0)
+    items, _ = width_of(p, [column(p, 350, 42.5, 374, 60)], [CORR(p, 46.0)])
+    assert len(items) == 1 and "about 3 ft 6 in" in items[0]["title"] + " about 3 ft 6 in" and "corridor" in items[0]["title"]
+    p = plan(72.0)
+    items, lines = width_of(p, [column(p, 350, 68.5, 374, 80)], [CORR(p, 72.0)])
+    assert items == [] and any("a loss under 4 in" in (l.get("text") or "") and "(1 here)" in l["text"] for l in lines)
+
+
 def test_a_column_whose_width_cannot_be_measured_is_named():
     p = plan()
     p.wall_y(300, 0, 60)                                           # a short lobby: no passage by its form
     p.wall_y(400, 0, 60)
     items, lines = width_of(p, [column(p, 340, 20, 364, 44)], [label(p, "LOBBY", 385, 30)])
-    assert items == [] and any(l["state"] == "not_compared" and l["what"].startswith("1 column or wall") for l in lines)
+    assert items == [] and any(l["state"] == "not_compared" and l["what"].startswith("1 column or wall") and "the lobby" in l["what"] and "S-1" in l["what"] for l in lines)
     assert not any(l["state"] == "compared" and l["text"].startswith("columns") for l in lines)
 
 

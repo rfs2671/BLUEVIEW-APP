@@ -61,6 +61,8 @@ ON_LINE_IN = 2.0
 SHAFT_SF, SMALL_SF = 120.0, 16.0
 #: the share of a shaft's sides, seen from the pipe, that must be walls
 SHAFT_WALLED = 0.9
+#: both sides of an elevator's hoistway are at least this
+HOISTWAY_IN = 54.0
 #: a pipe whose centre is this close to a wall face can be boxed in against the wall
 AGAINST_WALL_IN = 12.0
 #: a passage: walls on both sides, no wider than this and at least this long
@@ -82,10 +84,14 @@ TUB_SHORT_IN, TUB_LONG_IN = (26.0, 38.0), (52.0, 74.0)
 TUB_DECK_IN = 9.0
 #: a tub's basin, its straight sides without the rounded corners
 BASIN_SHORT_IN, BASIN_LONG_IN = (18.0, 36.0), (36.0, 72.0)
+#: how deep a counter, a vanity or a tank is
+CABINET_IN = (12.0, 30.0)
 #: circles this close stand together and are one place
 TOGETHER_IN = 24.0
 #: concrete that takes less than this from a passage is not listed
 WIDTH_MIN_IN = 4.0
+#: but where less than TIGHT_IN is left, a loss of this much is
+WIDTH_SMALL_IN, TIGHT_IN = 2.0, 44.0
 #: lettering and dashes: a connected scrap of line no larger than this
 SCRAP_IN = 14.0
 #: how far round a pipe its surroundings are read
@@ -554,6 +560,14 @@ def _is_wall(cross: np.ndarray, x: float, y: float, ppi: float, base: float, at,
         if mates and t <= TUB_DECK_IN and any(WALL_THIN_IN <= sg * (w[0] - v) <= WALL_THICK_IN for v in vs) \
                 and any(ok(sg * (v - o[0]), m) and abs(r[0] - o[1][0]) <= 3.0 and abs(r[1] - o[1][1]) <= 3.0 for v, r in at for m in mates):
             return False
+    # the gap between a wall and the side of a cabinet or a fixture: that side is no longer than a counter is deep, and past the long face stands the
+    # wall's own other face
+    for w, o in ((a, b), (b, a)):
+        sg = 1.0 if o[0] > w[0] else -1.0
+        deep = o[1][1] - o[1][0]
+        if CABINET_IN[0] <= deep <= CABINET_IN[1] and w[1][1] - w[1][0] >= 1.5 * deep \
+                and any(WALL_THIN_IN <= sg * (w[0] - v) <= WALL_PLAIN_IN + 1.0 and r[1] - r[0] >= 1.5 * deep for v, r in at):
+            return False
     c, s = math.cos(math.radians(base)), math.sin(math.radians(base))
     at_ = lambda u, v: (x + (u * c - v * s) * ppi, y + (u * s + v * c) * ppi)
     for i, e in ((0, lo), (1, hi)):                                # where the first face stops, another line meets it
@@ -614,7 +628,8 @@ def floor_lines(S: np.ndarray, x: float, y: float, ppi: float, least: int = ROW_
         take = list(range(a, b + 1))
         for end, step in ((a, -1), (b, 1)):                        # the last line may be a wall's face: it stays
             nx = end + step
-            if 0 <= nx < len(at) and WALL_THIN_IN <= abs(at[nx][0] - at[end][0]) <= 14.0:
+            if 0 <= nx < len(at) and WALL_THIN_IN <= abs(at[nx][0] - at[end][0]) <= 14.0 \
+                    and not (0 <= nx + step < len(at) and WALL_THIN_IN <= abs(at[nx + step][0] - at[nx][0]) <= WALL_PLAIN_IN):    # those two are the wall
                 take.remove(end)
         best = {"pitch_in": g, "lines": b - a + 1, "base": base, "at": [at[k] for k in take]}
         return best
@@ -707,8 +722,10 @@ def without_cross(S: np.ndarray, x: float, y: float, ppi: float) -> np.ndarray:
     return S
 
 
-def shaft_at(S: np.ndarray, x: float, y: float, ppi: float, doors: Sequence[dict] = (), named: Sequence[Tuple[float, float]] = ()) -> Tuple[Optional[str], Optional[float]]:
-    """(PROOF that the point is in a shaft: "name", "cross" or "walls", else None; the square feet of the closed space it is in). A shaft is closed, has no door, and either has the
+def shaft_at(S: np.ndarray, x: float, y: float, ppi: float, doors: Sequence[dict] = (), named: Sequence[Tuple[float, float]] = (),
+             lifts: Sequence[Tuple[float, float]] = ()) -> Tuple[Optional[str], Optional[float]]:
+    """(PROOF that the point is in a shaft: "name", "cross" or "walls"; "elevator" where that word stands in it (`lifts`); "large" for an X in a space as large as a
+    hoistway without a name; else None; the square feet of the closed space it is in). A shaft is closed, has no door, and either has the
     word printed in it (`named`: where such words stand) or has walls of two lines all round: larger than SMALL_SF only with an X in it."""
     T = without_cross(S, x, y, ppi)
     got = closed_space(T, x, y, ppi)
@@ -723,10 +740,15 @@ def shaft_at(S: np.ndarray, x: float, y: float, ppi: float, doors: Sequence[dict
         return bool(cells[max(0, i - k):max(0, i + k + 1), max(0, j - k):max(0, j + k + 1)].any())
     if any(inside((d["hinge"][0] + d["shut"][0]) / 2, (d["hinge"][1] + d["shut"][1]) / 2, 10) for d in doors):
         return None, None                                         # it has a door: a room or a closet, and open to one
+    if any(inside(px, py, 0) for px, py in lifts):
+        return "elevator", sf
     if any(inside(px, py, 0) for px, py in named):
         return "name", sf
     if sf > SMALL_SF and len(T) == len(S):
         return None, sf
+    r_, c_ = np.nonzero(cells)
+    if len(T) < len(S) and min(np.ptp(r_), np.ptp(c_)) + 1 >= HOISTWAY_IN:
+        return "large", sf                                         # an X in a space as large as a hoistway, and no name: an elevator or a shaft
     near = _near(T, x, y, 300.0 * ppi)
     degs = np.arange(RAYS) * (360.0 / RAYS)
     t = cast(near, x, y, degs, all_hits=True) / ppi
@@ -801,7 +823,7 @@ def passage_at(S: np.ndarray, x: float, y: float, ppi: float, most_in: float = P
 
 
 def place_of_pipe(S: np.ndarray, x: float, y: float, ppi: float, solid: Sequence[np.ndarray] = (), doors: Sequence[dict] = (),
-                  shafts: Sequence[Tuple[float, float]] = ()) -> Dict[str, Any]:
+                  shafts: Sequence[Tuple[float, float]] = (), lifts: Sequence[Tuple[float, float]] = ()) -> Dict[str, Any]:
     """{"where": "wall" | "chase" | "open" | "unknown", "gap_in", "clear_in" (to the nearest line), "floor" (the equally spaced lines it
     stands on, floor_lines)}."""
     if in_solid(solid, x, y) or in_wall(S, x, y, ppi):
@@ -818,8 +840,12 @@ def place_of_pipe(S: np.ndarray, x: float, y: float, ppi: float, solid: Sequence
         out["floor"] = {k: v for k, v in lines.items() if k != "rest"}
     if not math.isfinite(gap):
         return out                                                 # nothing drawn round it: not on the plan
-    proof, sf = shaft_at(near, x, y, ppi, doors, shafts)
-    if proof:
+    proof, sf = shaft_at(near, x, y, ppi, doors, shafts, lifts)
+    if proof == "elevator":
+        out.update(where="open", closed_sf=sf, lift=True)
+    elif proof == "large":
+        pass                                                       # not told: it is named, with its reason
+    elif proof:
         out.update(where="chase", by=proof)
     elif clear >= ON_LINE_IN and gap >= OPEN_GAP_IN and (sf is None or sf > SMALL_SF):
         out["where"] = "open"
@@ -829,7 +855,7 @@ def place_of_pipe(S: np.ndarray, x: float, y: float, ppi: float, solid: Sequence
 
 def against_wall(S: np.ndarray, x: float, y: float, ppi: float) -> Optional[float]:
     """The distance (in) to a WALL the pipe can be boxed in against: a line within AGAINST_WALL_IN with another line running the same way
-    3 to 14 in behind it. None: no wall that near."""
+    3 to 14 in behind it, the two of them a wall by the same proof as a wall a pipe stands in (`in_wall`), and no box standing alone. None: no wall that near."""
     near = _near(S, x, y, 40.0 * ppi)
     if not len(near):
         return None
@@ -843,9 +869,51 @@ def against_wall(S: np.ndarray, x: float, y: float, ppi: float) -> Optional[floa
             continue
         behind = t[k] - t[k, j]
         par = np.abs((ang - ang[j] + 90.0) % 180.0 - 90.0) <= 4.0
-        if (par & (behind >= 3.0) & (behind <= 14.0)).any() and (best is None or t[k, j] < best):
+        back = behind[par & (behind >= 3.0) & (behind <= 14.0)]
+        if not len(back) or (best is not None and t[k, j] >= best):
+            continue
+        a, far = math.radians(degs[k]), (float(t[k, j]) + float(back.min()) / 2.0) * ppi
+        px, py = x + math.cos(a) * far, y + math.sin(a) * far
+        if in_wall(S, px, py, ppi) and not stands_alone(S, px, py, ppi):
             best = float(t[k, j])
     return best
+
+
+#: a box of lines no longer than this that touches nothing else is a bench, a planter or a machine as well as it is a piece of wall
+ALONE_IN = 120.0
+
+
+def stands_alone(S: np.ndarray, x: float, y: float, ppi: float) -> bool:
+    """The lines round the point touch no other line of the plan and end within ALONE_IN of one another: a box standing by itself."""
+    from scipy import ndimage
+    half = int(ALONE_IN) + 12
+    near = _near(S, x, y, half * ppi)
+    px, py, _i = _along(near, 0.6 * ppi)
+    gx, gy = np.round((px - x) / ppi).astype(int) + half, np.round((py - y) / ppi).astype(int) + half
+    n = 2 * half + 1
+    ok = (gx >= 0) & (gy >= 0) & (gx < n) & (gy < n)
+    m = np.zeros((n, n), dtype=bool)
+    m[gy[ok], gx[ok]] = True
+    lab, _k = ndimage.label(m, np.ones((3, 3)))
+    d, j = nearest(near, x, y)
+    if j < 0:
+        return False
+    q = near[j]
+    mine = {int(lab[int(round((q[i + 1] - y) / ppi)) + half, int(round((q[i] - x) / ppi)) + half]) for i in (0, 2)
+            if abs(q[i] - x) < half * ppi - ppi and abs(q[i + 1] - y) < half * ppi - ppi}
+    if len(mine) != 1 or 0 in mine:
+        return False
+    it = lab == mine.pop()
+    r, c = np.nonzero(it)
+    if min(r.min(), c.min()) <= 1 or max(r.max(), c.max()) >= n - 2:
+        return False                                               # it runs on out of sight
+    if max(np.ptp(r), np.ptp(c)) + 1 > ALONE_IN or min(np.ptp(r), np.ptp(c)) < 2:
+        return False
+    from scipy.spatial import ConvexHull
+    full = ndimage.binary_fill_holes(it)
+    r, c = np.nonzero(full)
+    # one plain box: a corner or a tee of walls is no box
+    return bool(full[half, half]) and full.sum() >= 0.85 * (ConvexHull(np.stack([r, c], 1)).volume + (np.ptp(r) + np.ptp(c)))
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1122,7 +1190,8 @@ _NAME_WORDS = {"MAIN", "ROOM", "RM", "AREA", "SPACE", "INDOOR", "OUTDOOR", "PRIV
 def clean_name(text: Any) -> str:
     """A printed name without its area and its room number ("CORRIDOR 101", "LOBBY 1", "BATHROOM 38 SF")."""
     t = re.sub(r"\s+\d+\s?SF$", "", str(text or "").upper()).strip(" .,:-")
-    return re.sub(r"\s+#?\d{1,4}[A-Z]?$", "", t).strip(" .,:-")
+    t = re.sub(r"\s+#?\d{1,4}[A-Z]?$", "", t).strip(" .,:-")
+    return re.sub(r"\b(STAIRS?|CORRIDOR|ELEVATOR|ELEV|LOBBY)\.?\s+[\"'(]?[A-H][\"')]?$", r"\1", t)
 
 
 def is_room_name(name: str) -> bool:
@@ -1233,6 +1302,13 @@ def read_group(S: np.ndarray, ink: Any, rows: Sequence[dict], labels: Sequence[d
     from lib.plan_clash import point_in_poly
     whole = S
     walls = {id(r): None if in_solid(solid, *r["_xy"]) else in_wall(S, *r["_xy"], ppi) or False for r in rows}
+    for r in rows:                                                 # the leaf of an open door beside a wall is no face of a wall
+        w = walls[id(r)]
+        if w and w["long_in"] <= DOOR_IN[1]:
+            near_doors = door_swings(S, ink() if callable(ink) else ink, *r["_xy"], ppi)
+            if near_doors:
+                walls[id(r)] = in_wall(without_doors(S, near_doors, ppi), *r["_xy"], ppi) or False
+    alone = {id(r) for r in rows if walls[id(r)] and walls[id(r)]["long_in"] <= ALONE_IN and stands_alone(whole, *r["_xy"], ppi)}
     proof = {k: w is not False for k, w in walls.items()}
     # two lines no longer than a tub may be its rim
     short = [r for r in rows if walls[id(r)] and walls[id(r)]["long_in"] <= TUB_LONG_IN[1]]
@@ -1245,15 +1321,18 @@ def read_group(S: np.ndarray, ink: Any, rows: Sequence[dict], labels: Sequence[d
     in_tub = [r for r in (look if tub and tub.get("straight") else rows) if tub and point_in_poly(r["_xy"], [tuple(q) for q in tub["outline"]])
               and (tub.get("straight") or not proof[id(r)])]
     proof = {k: v and not any(id(r) == k for r in in_tub) for k, v in proof.items()}
+    boxed = [r for r in rows if proof[id(r)] and id(r) in alone]
     if all(proof.values()):
-        out.update(where="in", places=[walled for _r in rows])
+        out.update(where="unknown" if boxed else "in", places=[walled for _r in rows], unsure=boxed)
         return out
     loose = [r for r in rows if not proof[id(r)]]
     # most pipes stand in a wall: doors and tubs are looked for only round the others
     doors = door_swings(S, ink() if callable(ink) else ink, *loose[0]["_xy"], ppi)
     S = without_doors(S, doors, ppi) if doors else S
     shafts = [(l["x"], l["y"]) for l in labels if re.fullmatch(r"(?:\w+ )?(?:SHAFT|CHASE)", clean_name(l.get("text")))]
-    pl = [(r, walled if proof[id(r)] else place_of_pipe(S, *r["_xy"], ppi, solid, doors, shafts)) for r in rows]
+    lifts = [(l["x"], l["y"]) for l in labels if re.fullmatch(r"(?:\w+ )?(?:ELEVATORS?|ELEV|HOISTWAY)(?: (?:SHAFT|HOISTWAY|PIT|CAR|[A-Z]))?", clean_name(l.get("text")))
+             and not re.search(r"MACHINE|LOBBY|VEST", clean_name(l.get("text")))]
+    pl = [(r, dict(walled, where="unknown" if id(r) in alone else "wall") if proof[id(r)] else place_of_pipe(S, *r["_xy"], ppi, solid, doors, shafts, lifts)) for r in rows]
     for r, p in pl:                                                # a tub nobody could make out and a small shaft with walls round it look alike
         if p["where"] == "chase" and p.get("by") == "walls" and tub_at(whole, *r["_xy"], ppi, size_only=True):
             p["where"] = "unknown"
@@ -1269,6 +1348,10 @@ def read_group(S: np.ndarray, ink: Any, rows: Sequence[dict], labels: Sequence[d
         out["where"] = "unknown" if out["unsure"] else "in"
         return out
     clear = {id(r): p["clear_in"] for r, p in pl}
+    lifted = [r for r, p in pl if p.get("lift")]
+    if lifted:
+        out.update(where="open", open_rows=lifted, names=["ELEVATOR"], kind="elevator", clear_in=min(clear[id(r)] for r in lifted), unsure=out["unsure"] + [r for r in opened if not any(r is q for q in lifted)])
+        return out
     mid = sorted(opened, key=lambda r: math.dist(r["_xy"], c))[0]
     names = None
     under = next((p["floor"] for r, p in pl if r is mid and p.get("floor")), None)
@@ -1309,6 +1392,7 @@ def read_group(S: np.ndarray, ink: Any, rows: Sequence[dict], labels: Sequence[d
         out["kind"] = "room"
         w = [against_wall(S, *r["_xy"], ppi) for r in opened]
         out["beside"] = all(v is not None for v in w)
+        out["stair"] = (not names or any(re.search(r"\bSTAIRS?\b", n) for n in names)) and sees_stair(S, *mid["_xy"], ppi)
     return out
 
 
@@ -1409,23 +1493,35 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
     elif g["kind"] == "stair":
         title, place = f"{word} drawn on stair treads or stripes", (f"In the {room}" if room else "On lines spaced like stair treads" + by)
         spot = f"on a row of lines about {round(g['floor']['pitch_in'])} in apart, as stair treads or ramp stripes are drawn, in no wall or shaft"
+    elif g["kind"] == "elevator":
+        title, place, rank = f"{word} drawn in the elevator shaft", "In the elevator shaft", M.EXIT
+        spot = "in the space the plan names as the elevator, where no pipe may stand"
     elif g["kind"] == "corridor":
         title, place = f"{word} drawn in the open in the {room}", f"In the {room}"
     elif g["kind"] == "passage":
         title, place = f"{word} drawn in a passage {_ft(psg['width_in'])} wide", "In a passage" + (" in sight of a stair" if g.get("stair") else "") + by
         if long_:
             detail.append(("Passage length", f"at least {_ft(psg['long_in'])}"))
+    elif g.get("stair"):
+        title, place = f"{word} drawn in the open by a stair", "In sight of a flight of stairs" + by
     else:
-        title, place = f"{word} drawn in the open", by.lstrip(", ").capitalize() or "In an open room"
+        title, place = f"{word} drawn in the open", by.lstrip(", ").capitalize() or "Where no room name could be read"
+        if not exit_:
+            rank = M.OTHER if g.get("names") else M.FIXTURE        # without a name it may be the way out as well as a room
+        if g.get("beside"):
+            place += ", close beside a wall"
     if psg:
         detail.append(("Passage width", _ft(psg["width_in"])))
     if g["kind"] != "tub":
         detail.append(("Nearest line of the plan", f"{round(g['clear_in'])} in from the middle of the nearest pipe"))
-    if g["kind"] in ("door", "passage", "stair") and not g.get("names"):
+    if g["kind"] in ("door", "passage", "stair", "room") and not g.get("names"):
         detail.append(("Room name", "could not be read here: check whether this is the way out"))
     detail.append(("What the pipe note says", " / ".join(notes) or "not read"))
     if not tags:
         detail.append(("Pipe tag", "could not be read"))
+    elif any(not r.get("tag_id") for q in grp for r in q["g"]["open_rows"]):
+        k = max(sum(1 for r in q["g"]["open_rows"] if not r.get("tag_id")) for q in grp)
+        detail.append(("Pipe tag", f"of {_n(k)} here could not be read" if k else "could not be read on one of the floors"))
     if len(grp) > 1:
         detail.append(("Picture", _sheet_of(page)))
     story = [f"{_names(sheets)} draw{'s' if len(sheets) == 1 else ''} {'this pipe' if n == 1 else 'these pipes'}{' (' + tags + ')' if tags else ''} {spot}.",
@@ -1435,47 +1531,6 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
                   status=M.FLAG if going in ("down", "some") else M.SITE, rank=rank,
                   crop=M.picture(page["page_id"], _sheet_of(page), *g["centre"],
                                  marks=[[*r["_xy"], max(6.0, 1.6 * float(r.get("stack_radius_pt") or 3.0))] for r in g["open_rows"]], hits=hits),
-                  detail=detail)
-
-
-def rooms_item(places: Sequence[Sequence[Dict[str, Any]]], track: Any) -> dict:
-    """The pipes in other open rooms of the whole set: one line, every place named in the details with its sheets, one picture of the sheet
-    that has most of them."""
-    by_sheet: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
-    for grp in places:
-        for f in grp:
-            by_sheet[id(f["sheet"])].append(f)
-    shown = max(by_sheet.values(), key=len)
-    page = shown[0]["sheet"]["page"]
-    mine = [r for f in shown for r in f["g"]["open_rows"]]
-    xs, ys = [r["_xy"][0] for r in mine], [r["_xy"][1] for r in mine]
-    half = (max(190.0, (max(xs) - min(xs)) / 2 + 60.0), max(140.0, (max(ys) - min(ys)) / 2 + 60.0))
-    counts = [_count(grp) for grp in places]
-    detail = []
-    for i, (grp, (lo, hi)) in enumerate(zip(places, counts), 1):
-        every = [r for f in grp for r in f["g"]["rows"]]
-        g = max(grp, key=lambda q: len(q["g"]["open_rows"]))["g"]
-        near = min(f["g"]["clear_in"] for f in grp)
-        t = _tags(every)
-        w = {"up": "note: goes up", "down": "note: goes down", "some": "note: at least one goes down", "": "no plain direction read"}[way(every)]
-        side = f"close beside a wall, {round(near)} in from its line" if g.get("beside") else f"{round(near)} in from the nearest line"
-        sh = _names([_sheet_of(f["sheet"]["page"]) for f in grp])
-        detail.append((f"Place {i}", ", ".join(q for q in (sh, t or "tag not read", _pipes(lo, hi), _words((g.get("names") or [])[:1]), side, w) if q)))
-    ways = [way([r for f in grp for r in f["g"]["rows"]]) for grp in places]
-    n = sum(hi for _lo, hi in counts)
-    sheets = list(dict.fromkeys(_sheet_of(f["sheet"]["page"]) for grp in places for f in grp))
-    title = f"{_n(n)} drawn in open rooms, in {_n(len(places), 'place')}"
-    second = ("The notes say they go up from here, so they may turn at the ceiling. Check on site." if all(w == "up" for w in ways) else
-              "Some go down through this floor. Check on site where they will be boxed in." if any(w in ("down", "some") for w in ways) else
-              "Whether they turn at the ceiling could not be read from the sheets. Check on site.")
-    if len(sheets) > 1:
-        detail.append(("Picture", f"{_sheet_of(page)}. The places on the other sheets are not in it."))
-    return M.item(kind=KIND_PIPES, key=("rooms",), track=track, floors=_floors_of([f for grp in places for f in grp]), sheets=sheets, title=title,
-                  place="In open rooms, some close beside a wall" if any(f["g"].get("beside") for grp in places for f in grp) else "In open rooms",
-                  story=[f"{_names(sheets)} draw{'s' if len(sheets) == 1 else ''} these pipes outside every wall and shaft that could be made out.", second],
-                  status=M.SITE, rank=M.OTHER,
-                  crop=M.picture(page["page_id"], _sheet_of(page), (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, half=half,
-                                 marks=[[*r["_xy"], 7.0] for r in mine]),
                   detail=detail)
 
 
@@ -1495,8 +1550,8 @@ def narrowing(S: np.ndarray, poly: Sequence[Sequence[float]], ppi: float, others
     """What a structural outline takes from the passage it stands in or reaches into. The passage is cut across every 2 in along the
     outline: from line to line of the plan is the width the plan draws; what the outline and every other structural outline leave of it, in
     one piece, is the width left. {"drawn_in", "left_in", "takes_in", "from", "to" (the ends of the clear width left), "mid", "deg",
-    "how": "side" | "free" (stands clear of both sides) | "shut" (nothing passes), "with": other outlines that take part}, or {"how": "wide"}
-    (enough is left of a wide lobby) or {"how": "agreed"} (the plan too draws a wall across), or None: no passage could be measured there."""
+    "how": "side" | "free" (stands clear of both sides) | "shut" (nothing passes), "with": other outlines that take part}, or {"how": "wide", "mid"}
+    (enough is left of a wide space) or {"how": "small", "mid"} (it takes less than WIDTH_MIN_IN) or {"how": "agreed"} (the plan too draws a wall across), or None: no passage could be measured there."""
     P = np.array(poly, dtype=float)
     if len(P) < 3:
         return None
@@ -1536,7 +1591,7 @@ def narrowing(S: np.ndarray, poly: Sequence[Sequence[float]], ppi: float, others
                     if v[i] >= p1:
                         break
                     w = float(v[i + 1] - v[i])
-                    if min(p1, v[i + 1]) - max(p0, v[i]) < WIDTH_MIN_IN or not PASSAGE_MIN_IN <= w <= LOBBY_MAX_IN or not (lv[i] and lv[i + 1]):
+                    if min(p1, v[i + 1]) - max(p0, v[i]) < WIDTH_SMALL_IN or not PASSAGE_MIN_IN <= w <= LOBBY_MAX_IN or not (lv[i] and lv[i + 1]):
                         continue
                     blocks, with_ = [(p0, p1)], []
                     for k, G in rest:
@@ -1576,13 +1631,28 @@ def narrowing(S: np.ndarray, poly: Sequence[Sequence[float]], ppi: float, others
                     break
             left = q["left"][0]
             if q["w"] > PASSAGE_MAX_IN and left >= WIDE_LEFT_IN:
-                verdict = verdict or {"how": "wide"}
+                verdict = verdict or {"how": "wide", "mid": back(q["u"], m)}
+                break
+            if q["w"] - left < WIDTH_MIN_IN and left >= TIGHT_IN:
+                verdict = verdict or {"how": "small", "mid": back(q["u"], m)}
                 break
             found.append({"drawn_in": q["w"], "left_in": left, "takes_in": q["w"] - left, "from": back(q["u"], q["left"][1]), "to": back(q["u"], q["left"][2]),
                           "mid": back(q["u"], m), "deg": along, "long_in": psg["long_in"], "with": sorted(set(q["with"])), "narrower": psg["width_in"] > q["w"] + WIDTH_MIN_IN,
                           "how": "shut" if left < 2.0 else "free" if q["free"] else "side"})
             break
     return min(found, key=lambda q: q["left_in"]) if found else verdict
+
+
+def without_floor(S: np.ndarray, poly: np.ndarray, ppi: float) -> np.ndarray:
+    """The lines without the tile, stripes or treads the outline stands on: looked for just outside each of its sides and at its corners."""
+    lo, hi = poly.min(0), poly.max(0)
+    mid, off = (lo + hi) / 2, 5.0 * ppi
+    for x, y in ((lo[0] - off, mid[1]), (hi[0] + off, mid[1]), (mid[0], lo[1] - off), (mid[0], hi[1] + off),
+                 (lo[0] - off, lo[1] - off), (hi[0] + off, lo[1] - off), (lo[0] - off, hi[1] + off), (hi[0] + off, hi[1] + off)):
+        got = floor_lines(S, float(x), float(y), ppi, 3)
+        if got:
+            S = got["rest"]
+    return S
 
 
 def stands_in_named(S: np.ndarray, poly: Sequence[Sequence[float]], labels: Sequence[dict], ppi: float) -> Optional[str]:
@@ -1831,15 +1901,8 @@ def check(ctx: "M.Ctx") -> Dict[str, List[dict]]:
                     unsure[_sheet_no(sh["page"])] += g["unsure"]
                 if g["where"] == "open":
                     found.append({"g": g, "sheet": sh})
-        rooms = []
-        for grp in _over_floors(found):
-            # near the words of a corridor or a lobby a pipe is a place of its own, though which of the rooms it is in is not said
-            if all(f["g"]["kind"] == "room" and not exit_names(f["g"].get("names")) for f in grp):
-                rooms.append(grp)
-            else:
-                items.append(pipe_item(grp, track))
-        if rooms:
-            items.append(rooms_item(rooms, track))
+        for grp in _over_floors(found):                             # each its own picture; the reader's list folds the many open rooms into one line
+            items.append(pipe_item(grp, track))
         if unsure:
             n = sum(len(v) for v in unsure.values())
             lines.append(M.not_compared(KIND_PIPES, track=track, what=_n(n) + ": " + "; ".join(f"{len(v)} on {k} ({_tags(v) or 'tag not read'})" for k, v in unsure.items()),
@@ -1868,7 +1931,7 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
     if not members:
         return {"items": [], "lines": [M.not_compared(KIND_WIDTH, track=track, what=want, why="no structural plan is lined up with the architect's plan")]}
     by_arch = {q["arch"]: q for q in read if q["arch"]}
-    found, seen, missed, floors_done, unnamed, unmeasured, wide = [], set(), set(), [], [], [], 0
+    found, seen, missed, floors_done, unnamed, unmeasured, wide, roomy, small = [], set(), set(), [], [], [], 0, 0, 0
     beside: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for m in members:
         beside[(str((m.get("a_sheet") or {}).get("page_id")), X.floor_of_level(m.get("level")))].append(m)
@@ -1888,15 +1951,21 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
         seen.add(key)
         mates = [q for q in beside[(str(ref.get("page_id")), fl)] if q is not m]
         shift = np.array(sh["offset"])
-        w = narrowing(sh["lines"], poly.tolist(), sh["ppi"], [(np.array(q["polygon_a"], dtype=float) + shift).tolist() for q in mates])
+        others = [(np.array(q["polygon_a"], dtype=float) + shift).tolist() for q in mates]
+        L = without_floor(sh["lines"], poly, sh["ppi"])            # a line of tile or a stripe is no side of a corridor
+        w = narrowing(L, poly.tolist(), sh["ppi"], others)
         if not w:
-            if stands_in_named(sh["lines"], poly.tolist(), sh["labels"], sh["ppi"]):
-                unmeasured.append((fl, m))
+            name = stands_in_named(L, poly.tolist(), sh["labels"], sh["ppi"])
+            if name:
+                unmeasured.append((fl, m, name, sh))
             continue
+        room = room_of(L, *w["mid"], sh["labels"], sh["ppi"]) if w.get("mid") else None
         if "left_in" not in w:
-            wide += w["how"] == "wide"
+            named = bool(room and EXIT_NAME.search(room))
+            wide += w["how"] == "wide" and named
+            roomy += w["how"] == "wide" and not named
+            small += w["how"] == "small" and named
             continue
-        room = room_of(sh["lines"], *w["mid"], sh["labels"], sh["ppi"])
         if not (room and EXIT_NAME.search(room)):                  # a passage nobody calls a corridor or a lobby may be furniture
             unnamed.append(fl)
             continue
@@ -1930,8 +1999,10 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
                                     why="no single printed name says whether the passage is a corridor"))
     if unmeasured:
         n = len(unmeasured)
-        tags = ", ".join(dict.fromkeys(str(m["tag"]) for _fl, m in unmeasured if m.get("tag")))
-        lines.append(M.not_compared(KIND_WIDTH, track=track, what=f"{'1 column or wall' if n == 1 else str(n) + ' columns or walls'} reaching into a corridor, a lobby or a door of it{' (' + tags + ')' if tags else ''}, {_floors({fl for fl, _m in unmeasured})}",
+        tags = ", ".join(dict.fromkeys(str(m["tag"]) for _fl, m, _r, _s in unmeasured if m.get("tag")))
+        rooms_ = _names([f"the {r.lower()}" for _fl, _m, r, _s in unmeasured])
+        on = _names([M._no(v) for v in dict.fromkeys([(m.get("s_sheet") or {}).get("sheet_number") for _fl, m, _r, _s in unmeasured] + [_sheet_of(s["page"]) for *_q, s in unmeasured]) if v])
+        lines.append(M.not_compared(KIND_WIDTH, track=track, what=f"{'1 column or wall' if n == 1 else str(n) + ' columns or walls'} reaching into {rooms_} or a door of it{' (' + tags + ')' if tags else ''}, {_floors({q[0] for q in unmeasured})}, {on}",
                                     why="the width beside it could not be measured on the plan"))
     loose = [fl for fl in floors_done if not M.lined_up(ctx, track, fl)]
     floors_done = [fl for fl in floors_done if fl not in loose]
@@ -1940,7 +2011,9 @@ def check_width(ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]) -> Dic
                                     why="nothing second proves how the sheets lie over each other; a place found there is to be checked on site"))
     if floors_done:
         lines.append(M.compared(KIND_WIDTH, track=track, text=("the other " if unnamed or unmeasured else "") + "columns and concrete walls against the width of the named corridors and lobbies, " +
-                                _floors(floors_done) + (f"; {wide} standing in a lobby wider than {_ft(PASSAGE_MAX_IN)} leaving {_ft(WIDE_LEFT_IN)} or more not listed" if wide else ""), page_ids=[q["page"]["page_id"] for q in by_arch.values()]))
+                                _floors(floors_done) + f"; a loss under {WIDTH_MIN_IN:g} in that leaves {_ft(TIGHT_IN)} or more is not listed" + (f" ({small} here)" if small else "")
+                                + (f"; {wide} standing in a corridor or lobby wider than {_ft(PASSAGE_MAX_IN)} leaving {_ft(WIDE_LEFT_IN)} or more not listed" if wide else "")
+                                + (f"; {roomy} standing in a wide space that no name calls a corridor or a lobby, leaving {_ft(WIDE_LEFT_IN)} or more, not listed" if roomy else ""), page_ids=[q["page"]["page_id"] for q in by_arch.values()]))
     left = [f for f in missed if f not in floors_done + loose]
     if left:
         lines.append(M.not_compared(KIND_WIDTH, track=track, what=f"{want}, {_floors(left)}", why="no plumbing plan of the floor shows the walls lined up with the architect's plan"))
@@ -1953,5 +2026,5 @@ def _floors(fl: Iterable[str]) -> str:
 
 
 __all__ = ["KIND_PIPES", "KIND_WIDTH", "background", "place_of_pipe", "passage_at", "door_swings", "at_door", "tub_at", "against_wall",
-           "room_of", "read_group", "together", "way", "note_way", "pipe_item", "rooms_item", "segments", "without_scraps", "narrowing", "check",
+           "room_of", "read_group", "together", "way", "note_way", "pipe_item", "segments", "without_scraps", "narrowing", "check",
            "check_width", "read_sheet", "in_wall", "shaft_at", "floor_lines", "sees_stair"]
