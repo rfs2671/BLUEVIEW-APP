@@ -2105,6 +2105,12 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     for w in out["walls"]:
         for key in [x for x in w if x.startswith("_")]:
             del w[key]
+    # A PRINTED DIMENSION THE COUNT MISSES IS A LINE TO CHECK (ruled 2026-12-23): beside the wall total, never a number
+    from lib import plan_walls_dimcheck as _dc
+    cks = _dc.checks(page, sheet, out)
+    if cks:
+        out["dim_checks"] = [{k: q[k] for k in ("text", "printed_in", "measured_in", "residual_in", "axis", "a", "b",
+                                                 "line", "viewport", "types", "say")} for q in cks]
     return out
 
 
@@ -2683,6 +2689,9 @@ WALL, REFUSED_VIEWPORT, REFUSED_SHEET, UNATTACHED_TAG = (
 #: a wall's length stops at its faces. Status MEASURED: the geometry is the paint's; no length of it is in any wall.
 COLUMN, MEASURED = "column", "measured"
 REFUSED, UNATTACHED = "refused", "unattached"
+#: a printed dimension the counted run disagrees with (plan_walls_dimcheck.checks): status CHECK, a line for the person
+#: beside the wall total, never a number and never a question
+DIM_CHECK, CHECK = "dim_check", "check"
 #: The page fields every row cites (plan_areas.CITE).
 CITE = ("project_id", "company_id", "file_id", "file_hash", "file_name",
         "page_id", "page_number", "sheet_number", "sheet_title", "discipline")
@@ -2850,6 +2859,9 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
         if n.get("wall") is None:
             out.append(row(PARAPET_NOTE, UNATTACHED, text=n["text"], at=n["at"], height_in=n.get("height_in"),
                            why=n.get("why") or ""))
+    # A PRINTED DIMENSION THE COUNT MISSES (2026-12-23): a line to check. LAST, so no other row's ordinal moves
+    for q in result.get("dim_checks") or ():
+        out.append(row(DIM_CHECK, CHECK, **{("line_at" if k == "line" else k): v for k, v in q.items()}))
     for i, r in enumerate(out):
         r["ordinal"] = i
     return out

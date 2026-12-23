@@ -28,6 +28,7 @@ END_TOL_IN = 1.5           # a run's end stands on a dimension's end within this
 LINE_TOL_IN = 1.0          # walls on one line: centres within this
 AGREE_MIN_IN = 1.0         # a printed and a measured length agree within this, or DIM_TOL of the length
 REACH_FT = 40.0            # a dimension lies this near the line it dimensions
+CHECK_MIN_IN = 3.0         # a disagreement this large or more is a line for the person (ruled 2026-12-23)
 
 
 def printed_dimensions(page, sheet) -> List[Dict[str, Any]]:
@@ -144,9 +145,53 @@ def compare(page, sheet, res: Dict[str, Any], dims: Optional[Sequence[Dict[str, 
                     "beyond_in": round(counted - covered, 2),
                     "split": len(ws) > 1, "walls": [w["lf"] for w in ws], "types": [w.get("type") for w in ws],
                     "axis": d["axis"], "line": round(best[0], 1), "a": round(lo, 1), "b": round(hi, 1),
-                    "viewport": d["viewport"], "uncounted_at": holes,
+                    "viewport": d["viewport"], "uncounted_at": holes, "band": [round(band[0], 1), round(band[1], 1)],
+                    "ppi": ppi,
                     "drawn_in_gaps": sorted(drawn_in(page, d["axis"], band, holes))})
     return out
+
+
+def checks(page, sheet, res: Dict[str, Any], pairs: Optional[Sequence[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """THE LINES TO CHECK (ruled 2026-12-23): each printed dimension the counted run disagrees with by CHECK_MIN_IN or
+    more, once the drawing's own explanation is taken out - a gap between two walls in which nothing wall-like is drawn
+    (no layer whose role is wall, no hatch) is OPEN: the dimension runs across an opening the reader rightly left out.
+    A gap holding wall hatch or a wall layer is not open. -> the pairs (compare) with open_in, residual_in and `say`,
+    the line for the person. Nothing here is counted or asked."""
+    pairs = compare(page, sheet, res) if pairs is None else pairs
+    out = []
+    for q in pairs:
+        if q["agrees"]:
+            continue
+        open_in, held = 0.0, []
+        for h in q.get("uncounted_at") or ():
+            lay = drawn_in(page, q["axis"], q["band"], [h])
+            if any(_wall_like(x) for x in lay):
+                held.append(((h[1] - h[0]) / q["ppi"], sorted(x for x in lay if _wall_like(x))))
+            else:
+                open_in += (h[1] - h[0]) / q["ppi"]
+        residual = q["diff_in"] + open_in
+        if abs(residual) < CHECK_MIN_IN:
+            continue
+        out.append({**q, "open_in": round(open_in, 2), "residual_in": round(residual, 2),
+                    "say": _say_check(q, open_in, held)})
+    return out
+
+
+def _say_check(q: Dict[str, Any], open_in: float, held) -> str:
+    """The line for the person: what the plan prints, what the app counts, what is open and what is drawn uncounted."""
+    from lib.plan_wall_legend import _fi as fmt_in
+    parts = [f"The plan prints {q['text']} here; the app counts {fmt_in(q['printed_in'] + q['diff_in'])} of wall and "
+             f"opening on that line"]
+    if open_in > 0:
+        parts.append(f"{fmt_in(open_in)} of it is open (nothing wall-like drawn there)")
+    for g, lay in held:
+        parts.append(f"{fmt_in(g)} between walls holds {', '.join(lay)} and is not counted")
+    return "; ".join(parts) + "; check."
+
+
+def _wall_like(layer: str) -> bool:
+    from lib import plan_walls as pw
+    return pw.role_of(layer) == "wall" or "HATCH" in layer.upper() or "PATT" in layer.upper().split("-")
 
 
 def drawn_in(page, axis: str, band, holes) -> set:

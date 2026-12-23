@@ -245,6 +245,38 @@ def _join(xs: Iterable[str]) -> str:
 # WALLS
 # ══════════════════════════════════════════════════════════════════════════
 
+def _beside_checks(lines: List[TLine], wall_rows: Sequence[dict], sources: Dict[str, dict]) -> List[TLine]:
+    """A PRINTED DIMENSION THE COUNT MISSES IS A LINE TO CHECK (ruled 2026-12-23): each `dim_check` row's sentence goes
+    beside the wall total of its floor - the gross line of the run's type, else the floor's first wall gross line - as
+    "check: ...", and so into the export. One line per place: the same dimension at the same place on several floors
+    is said once, on the first, with the others named. It is no question and moves no number."""
+    seen: Dict[tuple, List[Tuple[str, str, dict]]] = {}
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") != "dim_check" or not p.get("say"):
+            continue
+        track = str(p.get("track") or p.get("drawing_track") or "filed")
+        label = track_label(track, p.get("drawing_track_label"), sources.get(str(r.get("file_id") or "")))
+        key = (label, p.get("text"), p.get("axis"), *(round(float(p.get(k) or 0)) for k in ("a", "b", "line_at")),
+               round(float(p.get("measured_in") or 0)))
+        seen.setdefault(key, []).append((label, str(r.get("sheet_number") or ""), p))
+    said: Dict[int, List[str]] = defaultdict(list)
+    for places in seen.values():
+        label, sheet, p = sorted(places, key=lambda x: x[1])[0]
+        gross = [i for i, l in enumerate(lines) if l.trade == WALLS and l.track == label and l.sheet == sheet
+                 and l.basis.startswith("Gross")]
+        if not gross:
+            continue
+        types = [t for t in p.get("types") or () if t]
+        pick = next((i for i in gross if any(lines[i].item == f"Wall type {t}" for t in types)), None)
+        if pick is None:
+            pick = next((i for i in gross if lines[i].item == "Walls, type not shown"), gross[0])
+        others = sorted({s_ for _l, s_, _p in places} - {sheet})
+        said[pick].append("check: " + str(p["say"]) + (f" (the same on {', '.join(others)})" if others else ""))
+    return [l._replace(note="; ".join([l.note] * bool(l.note) + said[i])) if i in said else l
+            for i, l in enumerate(lines)]
+
+
 def _doorways_left(gap_ft: Sequence[float], door_ft: float) -> Optional[int]:
     """How many of a row's unmatched gaps are the doorways still in its net: the gaps whose feet sum to `door_ft` (the
     row's opening feet less its windows and its matched doorways). None when no set of them does, or sets of
@@ -910,6 +942,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             track_missing[label][(sheet, f"type {wt}: header span of unmatched opening(s) {unm}")] += 0.0
 
     _square_feet(agg, lines, refused, height, level_table_in, sizes or {}, deck_height)
+    lines = _beside_checks(lines, wall_rows, sources)
     if held:
         lines = [l._replace(note=at_least_note(held[(l.track, l.sheet, l.level)]) + (f"; {l.note}" if l.note else ""))
                  if (l.track, l.sheet, l.level) in held else l for l in lines]
