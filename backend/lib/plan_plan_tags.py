@@ -159,10 +159,14 @@ def _places(found: Sequence[Dict[str, Any]]) -> List[List[float]]:
     return [[round(v, 1) for v in o["box"]] for o in found]
 
 
-def _from_drawing(o: Dict[str, Any], frame: Dict[int, float]):
-    """The stock width the drawn leaf says, with what this sheet's proven doors add to their own leaves (a frame's
-    stops), or None."""
-    got = o["drawn_in"] + frame.get(o["n"], frame.get(1, 0.0))
+def _from_drawing(o: Dict[str, Any], proven: Sequence[Tuple[float, float]]):
+    """The stock width the drawn leaf says, or None. A sheet's proven doors say how much its drawing leaves off a
+    leaf (a frame's stops), and a narrow closet door is not drawn as a wide door is: the doors drawn nearest this
+    one's length answer. `proven` is [(drawn leaf, printed width)]."""
+    d = o["drawn_in"]
+    close = min(abs(leaf - d) for leaf, _w in proven)
+    off = sorted(w - leaf for leaf, w in proven if abs(leaf - d) <= close + 1.0)
+    got = d + off[len(off) // 2]
     near = min(STOCK_IN, key=lambda w: abs(w - got))
     return near if abs(near - got) <= 2.0 else None
 
@@ -170,12 +174,8 @@ def _from_drawing(o: Dict[str, Any], frame: Dict[int, float]):
 def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The doors no tag names: a count for each settled width; one question for each width the drawing alone gives;
     the elevator doors, as elevator doors; and everything else that may be a door, named with its place."""
-    settled: Dict[int, List[float]] = defaultdict(list)
-    for o in found:
-        if o["width_in"] is not None:
-            settled[o["n"]].append(o["width_in"] - o["drawn_in"])
-    proven = sum(map(len, settled.values())) >= PROOF_DOORS
-    frame = {n: sorted(v)[len(v) // 2] for n, v in settled.items()}
+    printed = [(o["drawn_in"], o["width_in"]) for o in found if o["width_in"] is not None]
+    proven = len(printed) >= PROOF_DOORS
     by: Dict[Tuple[int, float], List[Dict[str, Any]]] = defaultdict(list)
     about: Dict[Tuple[int, int], List[Dict[str, Any]]] = defaultdict(list)
     lifts, asked = [], []
@@ -186,8 +186,8 @@ def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             lifts.append(o)
         elif o["width_in"] is not None:
             by[(o["n"], o["width_in"])].append(o)
-        elif proven and o.get("unprinted") and (o["gaps"] or o["on_layer"]) and _from_drawing(o, frame):
-            about[(o["n"], _from_drawing(o, frame))].append(o)
+        elif proven and o.get("unprinted") and (o["gaps"] or o["on_layer"]) and _from_drawing(o, printed):
+            about[(o["n"], _from_drawing(o, printed))].append(o)
         else:
             asked.append(o)
     base = {"class": "untagged", "kind_of": "door", "mark": None}
