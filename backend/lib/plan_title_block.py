@@ -286,6 +286,13 @@ _MAX_TITLE_LINES = 6
 _JOINER = re.compile(r"^(?:&|\+|/|-|\u2013|,)$")
 
 
+def _set_as_one(a, b) -> bool:
+    """b is set directly under a as more of the same text: the same size, tight and overlapping it."""
+    return (a is not b and not _is_label(a["text"].strip()) and _value_like(a["text"].strip())
+            and 0.92 <= b["size"] / max(a["size"], 0.1) <= 1.08 and -0.6 * a["size"] <= b["v0"] - a["v1"] <= 0.5 * a["size"]
+            and b["u0"] <= a["u1"] and b["u1"] >= a["u0"])
+
+
 def _labelled_title(page, strip) -> Optional[tuple]:
     """(title, whole) from the cell labelled SHEET TITLE / DRAWING TITLE / TITLE, or None. The cell is everything under the label
     down to the next label (or the sheet number): EVERY line of it is the title, whatever its size or spacing. `whole` is False
@@ -307,7 +314,9 @@ def _labelled_title(page, strip) -> Optional[tuple]:
                        and ln["v0"] - lab["v1"] <= 0.2 * span and (not strip or _inside(strip, ln))
                        and lab["u0"] - 0.03 * span <= (ln["u0"] + ln["u1"]) / 2 <= lab["u0"] + 0.25 * span),
                       key=lambda ln: (ln["v0"], ln["u0"]))
-        closers = [ln["v0"] for ln in band if (_is_label(ln["text"].strip()) or is_number(ln["text"].strip()))
+        # "... COMPLIANCE / SHEET": set as one with the line above, it ends the title and labels nothing
+        ends = [ln for ln in band if _squash(ln["text"]) in ("SHEET", "DRAWING") and any(_set_as_one(a, ln) for a in band)]
+        closers = [ln["v0"] for ln in band if ln not in ends and (_is_label(ln["text"].strip()) or is_number(ln["text"].strip()))
                    and ln["u0"] <= lab["u0"] + 0.25 * span and ln["u1"] >= lab["u0"] - 0.03 * span]
         closer = min(closers, default=None)
         # the next cell starts at its label: a value set on the label's own line is that cell's, however tall
@@ -315,7 +324,7 @@ def _labelled_title(page, strip) -> Optional[tuple]:
         got, whole = [], True
         for ln in cell:
             t = ln["text"].strip()
-            if _is_label(t) or is_number(t):
+            if ln not in ends and (_is_label(t) or is_number(t)):
                 continue                              # a label beside the title, not a line of it
             if _DATE.match(t) or _REVISION.search(t) or (_PAGE_COUNT.match(t) and "(" not in t):
                 continue

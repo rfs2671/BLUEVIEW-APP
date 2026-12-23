@@ -143,3 +143,13 @@ def test_a_joiner_on_its_own_line_is_part_of_the_title():
 def test_a_joiner_with_nothing_after_it_is_not_a_whole_title():
     got = read(block("A-101", [("1ST FLOOR PLAN", 1475, 18), ("&", 1499, 18)]), other())[0]
     assert got["title_read"]["status"] == tb.PARTIAL
+
+
+def test_the_word_sheet_ending_a_title_is_not_a_label():
+    got = read(block("EN-100", [("MECHANICAL", 1475, 18), ("ENERGY COMPLIANCE", 1498, 18), ("SHEET", 1521, 18)]), other())[0]
+    assert (got["sheet_title"], got["title_read"]["status"]) == ("MECHANICAL ENERGY COMPLIANCE SHEET", "single")
+
+
+def test_a_small_sheet_label_under_a_title_still_closes_the_cell():
+    got = read(block("A-101", [("1ST FLOOR PLAN", 1475, 18), ("SHEET", 1496, 9), ("PART OF SET", 1510, 9)]), other())[0]
+    assert got["sheet_title"] == "1ST FLOOR PLAN"
