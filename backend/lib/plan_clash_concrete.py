@@ -2563,6 +2563,26 @@ def _level_plain(level: Any) -> str:
     return f"floor {m.group(1)}" if m else "one floor"
 
 
+def _plain_line(what: str, why: str, level: Any) -> Optional[str]:
+    """One whole sentence with the real reason, for the entries this knows; None keeps what and why as they are."""
+    if what.startswith("sleeve sheet"):
+        who = _level_plain(level)
+        who = f"{who[0].upper()}{who[1:]}'s sleeve drawing"
+        if "only PART" in why:
+            return f"{who} shows only part of the floor, so its holes were not compared."
+        if any(k in why for k in ("plans are titled", "register", "scale of the plan", "not placed")):
+            return f"{who} doesn't match a floor plan, so its holes were not compared."
+        return f"{who} could not be read, so its holes were not compared."
+    if what.startswith("structure pair"):
+        sheet = what[len("structure pair"):].strip().replace(".00", "")
+        m = re.search(r"is titled ([A-Z0-9 ]+?) \(", why)
+        reason = (f"no architect's floor plan is titled {m.group(1).lower()}" if m
+                  else "it could not be matched to an architect's floor plan")
+        return f"Structural drawing {sheet} was not compared: {reason}."
+    return {"the roof": "The roof is checked only where this list says so, floor by floor.",
+            "slab penetrations": "Whether each opening through a floor is approved is not checked."}.get(what)
+
+
 def plain_not_checked(entries: Sequence[Any]) -> List[dict]:
     """The reader's "not checked" list: short plain sentences, no sheet titles or page words. Entries it does not know are kept
     as they are (never dropped); a sleeve sheet that was not read says which floor."""
@@ -2584,6 +2604,9 @@ def plain_not_checked(entries: Sequence[Any]) -> List[dict]:
                     row = {"what": what, "why": why}
                     break
         row = row or {"what": w, "why": str(e.get("why") or "")}
+        line = _plain_line(w, str(e.get("why") or ""), e.get("level"))
+        if line:
+            row = dict(row, line=line)
         if e.get("track"):
             row["track"] = e["track"]                       # a line of one set is never merged into, or shown for, the other
         k = (row["what"], row["why"], row.get("track"))
@@ -2615,6 +2638,27 @@ def merge_inconsistencies(inc: Sequence[dict], floors_words) -> List[dict]:
     return out
 
 
+def _riser_plain(tot: Dict[str, int], floors: str) -> str:
+    n, away = tot["none_within_30"], tot["set_away_12_to_30"]
+    if n:
+        who = f"{n} pipes on {floors} have no sleeve near them" if n != 1 else f"1 pipe on {floors} has no sleeve near it"
+        return who + " on the sleeve drawing."
+    if away:
+        return f"{away} pipe{'s' if away != 1 else ''} on {floors} {'are' if away != 1 else 'is'} drawn away from the nearest sleeve on the sleeve drawing."
+    return f"The pipes and the sleeve drawing were compared on {floors}."
+
+
+def _difference_plain(r: dict, floors_words) -> str:
+    thing = _STRUCT_WORD.get(r.get("element"), "part").replace("concrete ", "")
+    names = {"structural sheet": "structural plan", "sleeve sheet": "sleeve drawing"}
+    on = r.get("drawn_on") or "structural sheet"
+    other = "sleeve sheet" if on == "structural sheet" else "structural sheet"
+    fls = sorted({str(f).replace("FLOOR_", "") for f in r.get("floors") or [r.get("floor")] if f}, key=_floor_rank)
+    where = f" ({floors_words(fls)})" if fls else ""
+    how = "not on" if "does not cover" in str(r.get("message")) else "only partly on"
+    return f"A {thing} on the {names[on]} is {how} the {names[other]}{where}."
+
+
 def _merge_inconsistencies_one(inc: Sequence[dict], floors_words) -> List[dict]:
     """The "drawings disagree" lines for the reader: ONE summary line for the building (riser against sleeve counts added
     over the floors); riser groups with no sleeve within 30 in merged over floors by place and kinds; structure members as
@@ -2626,6 +2670,7 @@ def _merge_inconsistencies_one(inc: Sequence[dict], floors_words) -> List[dict]:
         tot = {k: sum((r.get("counts") or {}).get(k, 0) for r in summ) for k in keys}
         fl = floors_words(sorted({str(r.get("floor")).replace("FLOOR_", "") for r in summ}, key=_floor_rank))
         out.append({"id": "riser-sleeve-summary", "level": None, "track": summ[0].get("track"), "where": fl,
+                    "plain": _riser_plain(tot, fl),
                     "note": (f"Pipes against the sleeve drawing, {fl}, counted over all floors: {tot['risers']} drawn pipes; "
                              f"{tot['matched']} have a sleeve of their kind within {MATCH_IN:g} in; {tot['set_away_12_to_30']} have one "
                              f"{MATCH_IN:g} to {NEAR_MAX_IN:g} in away (the next chase over: the plumbing notes say pipe places are approximate, "
@@ -2660,10 +2705,12 @@ def _merge_inconsistencies_one(inc: Sequence[dict], floors_words) -> List[dict]:
             f = c[0]
             fls = sorted({str(x.get("floor")).replace("FLOOR_", "") for x in c}, key=_floor_rank)
             out.append({"id": f.get("flag_id"), "level": None, "track": f.get("track"), "where": f"{floors_words(fls)}",
+                        "plain": f"{max(x.get('pipes', 0) for x in c)} pipes on {floors_words(fls)} have no sleeve near them on the sleeve drawing.",
                         "note": f"{max(x.get('pipes', 0) for x in c)} drawn pipes on {floors_words(fls)} have no sleeve within {NEAR_MAX_IN:g} in on the sleeve drawing"})
     for r in inc:
         if r.get("difference") in ("summary", "no_sleeve"):
             continue
         out.append({"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),
-                    "where": f"{(r.get('a_sheet') or {}).get('sheet_number')}", "note": (r.get("message") or "") + ": " + (r.get("detail") or "")})
+                    "where": f"{(r.get('a_sheet') or {}).get('sheet_number')}", "note": (r.get("message") or "") + ": " + (r.get("detail") or ""),
+                    **({"plain": _difference_plain(r, floors_words)} if r.get("element") else {})})
     return out

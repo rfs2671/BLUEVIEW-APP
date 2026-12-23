@@ -766,6 +766,8 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
     scales: Dict[str, float] = {}
     for track, pages in tracks:
         by_floor, picks = _K_floor_plans(pages)
+        from lib import plan_sheet_kind as _KD
+        drawings_of = _KD.drawings_reader(open_page)
         for p in candidate_pages(pages):
             ref = _page_ref(p)
             try:
@@ -807,6 +809,10 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                                                 + f"; the sleeves for floor {floor} are not placed"))
                         continue
                     cands = whole
+                # the one rule for a plan titled for two or more levels, as for plumbing and structural
+                alone = [c for c in cands if _KK.floor_keys(c.get("sheet_title")) == [floor]]
+                if alone:
+                    cands = alone
                 if len(cands) != 1:
                     sheets.append(sheet_row(ref, None, track, floor, "refused",
                                             f"{len(cands)} architectural plans are titled for floor {floor}: "
@@ -815,6 +821,14 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                     continue
                 a = cands[0]
                 a_ref = _page_ref(a)
+                level = f"FLOOR_{floor}" if floor.isdigit() else floor.upper()
+                several = len(_KK.floor_keys(a.get("sheet_title"))) > 1 and not alone
+                refusal = _KK.compound_refusal(level, a, drawings_of) if several else None
+                if refusal:
+                    sheets.append(sheet_row(ref, a_ref, track, floor, "refused",
+                                            refusal + f"; the sleeves for floor {floor} are not placed"))
+                    continue
+                view = _KK.compound_view(level, a, drawings_of) if several else None
                 read = read_sheet(pg)
                 if read.get("refused"):
                     sheets.append(sheet_row(ref, a_ref, track, floor, "refused", read["refused"], read))
@@ -835,7 +849,11 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                     ks.append((1.0, "the sheet drawn at the plan's scale"))
                     if s_note:
                         ks.append((a_scale_pt / s_note, "the sheet's printed scale note"))
-                    arch = PS.load_sheet(apg)
+                    if view:
+                        from lib.plan_sheet_roles import MaskedPage
+                        arch = PS.load_sheet(MaskedPage(apg, view[0], view[1]))
+                    else:
+                        arch = PS.load_sheet(apg)
                     k, reg = _try_registrations(arch, pg, ks, reg_fn)
                 finally:
                     apg.close()

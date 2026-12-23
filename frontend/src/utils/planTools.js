@@ -145,7 +145,8 @@ function cleanLevels(l) {
 function cleanReasons(list) {
   return (Array.isArray(list) ? list : [])
     .filter((r) => r && (r.what || r.why))
-    .map((r) => ({ what: String(r.what || ''), why: String(r.why || ''), ...(typeof r.track === 'string' && r.track ? { track: r.track } : {}) }));
+    .map((r) => ({ what: String(r.what || ''), why: String(r.why || ''), ...(typeof r.track === 'string' && r.track ? { track: r.track } : {}),
+      ...(typeof r.line === 'string' && r.line ? { line: r.line } : {}) }));
 }
 
 // ── reading a server answer ──────────────────────────────────────────────────
@@ -230,7 +231,8 @@ export function normalizeClash(body) {
       .map((i, n) => ({ id: String(i.id != null ? i.id : `inc-${n}`),
         level: i.level == null || i.level === '' ? null : String(i.level),
         track: typeof i.track === 'string' ? i.track : null,
-        where: String(i.where || ''), note: String(i.note || '') })),
+        where: String(i.where || ''), note: String(i.note || ''), plain: String(i.plain || '') })),
+    neverChecked: typeof b.never_checked === 'string' ? b.never_checked : '',
     // Places where the drawing has concrete the app could not read, and a pipe or sleeve crosses it: each with its picture.
     notChecked: cleanReasons((Array.isArray(b.not_checked) ? b.not_checked : []).filter((r) => !(r && r.crop && r.id))),
     unreadPlaces: (Array.isArray(b.not_checked) ? b.not_checked : [])
@@ -511,6 +513,19 @@ export function plainReasonRows(rows) {
   }));
 }
 
+/**
+ * The clash list's "could not check" rows: the real reason first. A row the server worded is shown as worded; any other real
+ * reason replaces the generic sentence. Only a raw exception keeps the generic one, with its text behind "More detail".
+ */
+export function clashReasonRows(rows) {
+  return (Array.isArray(rows) ? rows : []).map((row) => {
+    if (row && row.line) return { what: '', why: row.line, raw: row.line, office: '' };
+    const r = plainReasonRows([row])[0];
+    if (r.why !== FALLBACK_REASON || !r.office || /(?:Error|Exception)\b/.test(String(row && row.why))) return r;
+    return { ...r, why: r.office.charAt(0).toUpperCase() + r.office.slice(1), office: '' };
+  });
+}
+
 /** "Moving any wall 1 in would change 3 of the 24 items listed." ->"3 of these 24 depend on less than an inch. Check those on site." */
 export function marginLine(sensitivity) {
   const t = String(sensitivity == null ? '' : sensitivity);
@@ -638,11 +653,15 @@ export function toCheckLine(flags) {
 
 /** Where an item is, in words: its floor and the place, without the drawing sheet (that is a detail). */
 export function whereWords(item) {
-  if (item && item.place) return plain(item.place);
+  // a room's figure stays with its unit on a narrow screen (no-break space)
+  if (item && item.place) return plain(item.place).replace(/(\d) (SF|LF)\b/g, '$1\u00a0$2');
   const where = plain(item && item.where)
     .replace(/,?\s*\bsheets?\s+[A-Z0-9][A-Z0-9.\-]*/gi, '')
     .replace(/\s+/g, ' ').trim().replace(/^[,;\s]+|[,;\s]+$/g, '');
-  return [levelLabel(item && item.level), where].filter(Boolean).join(', ');
+  // no level is not a place: a line over several floors says its floors ("Floors 2 to 7"), never "No level"
+  const level = item && item.level ? levelLabel(item.level) : '';
+  const words = [level, where].filter(Boolean).join(', ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /** "Duct D-1 meets Beam B-4". */

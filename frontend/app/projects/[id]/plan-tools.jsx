@@ -33,7 +33,7 @@ import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
-  coverageFor, limitsFor, unreadFor, floorsFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
+  coverageFor, limitsFor, unreadFor, floorsFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
@@ -303,7 +303,7 @@ function Collapsible({ title, children, colors }) {
 // A list of "what, and why", in plain words; the server's text is behind "More detail".
 function ReasonRows({ rows, colors }) {
   const [more, setMore] = useState(false);
-  const plainRows = plainReasonRows(rows);
+  const plainRows = clashReasonRows(rows);
   return (
     <View style={styles.panelBody}>
       {plainRows.map((r, i) => (
@@ -442,7 +442,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
           <Text style={[styles.small, { color: colors.text.primary }]}>This list is not complete. Check those on site.</Text>
         </View>
       ) : null}
-      <FloorLines floors={floors} colors={colors} />
+      <FloorLines floors={floors} never={clash.neverChecked} colors={colors} />
       {mine.length === 0 ? (
         <Text style={[styles.body2, { color: colors.text.primary }]}>
           {unread.lines.length || missed ? `Nothing found in what could be read of the ${trackLabel(set).toLowerCase()}.`
@@ -485,7 +485,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
           {disagree.map((r) => (
             <View key={r.id} style={styles.gap2}>
               <Text style={[styles.small, { color: colors.text.primary }]}>{whereWords(r)}</Text>
-              <Text style={[styles.small, { color: colors.text.secondary }]}>Two drawings do not match here. Ask the engineer to look.</Text>
+              <Text style={[styles.small, { color: colors.text.secondary }]}>{r.plain ? `${plain(r.plain)} Ask the engineer to look.` : 'Two drawings do not match here. Ask the engineer to look.'}</Text>
               {r.note ? <Text selectable style={[styles.small, { color: colors.text.secondary }]}>{`For the office: ${plain(r.note)}`}</Text> : null}
             </View>
           ))}
@@ -528,10 +528,11 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
 }
 
 /** One line for every floor: what was checked, what was not and why. */
-function FloorLines({ floors, colors }) {
+function FloorLines({ floors, never, colors }) {
   if (!floors.length) return null;
   return (
     <View style={styles.gap2}>
+      {never ? <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>{never}</Text> : null}
       {floors.map((f) => (
         <Text key={`${f.track}-${f.level}`} style={[styles.small, { color: f.status === 'not_checked' ? colors.status.error : colors.text.primary }]}>
           {plain(f.text)}
@@ -541,7 +542,7 @@ function FloorLines({ floors, colors }) {
   );
 }
 
-function ModelPanel({ track, colors, isDesktop, online, onRetry, floors }) {
+function ModelPanel({ track, colors, isDesktop, online, onRetry, floors, never }) {
   const [failed, setFailed] = useState(false);
   // The viewer draws its own floor picker, turn / zoom / start-over buttons, hint and
   // "not shown" line; this panel only gives it the file, the size and what the server left out.
@@ -560,7 +561,7 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry, floors }) {
       />
       {floors.length ? (
         <Collapsible title="Pipes against structure, by floor" colors={colors}>
-          <FloorLines floors={floors} colors={colors} />
+          <FloorLines floors={floors} never={never} colors={colors} />
         </Collapsible>
       ) : null}
       {Platform.OS === 'web' && failed ? <PlanButton title="Try again" disabled={!online} onPress={onRetry} /> : null}
@@ -741,7 +742,7 @@ export default function ProjectPlanToolsScreen() {
                  icon={<Box size={26} color={colors.primary} />}>
         {track ? (
           <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
-                      online={isOnline} onRetry={reloadModel} floors={floorsFor(clash, activeSet)} />
+                      online={isOnline} onRetry={reloadModel} floors={floorsFor(clash, activeSet)} never={clash ? clash.neverChecked : ''} />
         ) : (
           <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
         )}

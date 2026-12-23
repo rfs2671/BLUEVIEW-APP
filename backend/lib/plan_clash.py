@@ -1803,16 +1803,22 @@ def _with_plan_picks(parts: Dict[str, Any], shs: Sequence[dict]) -> Dict[str, An
     return parts
 
 
+def _never(line: str) -> bool:
+    from lib import plan_clash_floors as F
+    return F.is_never_line(line)
+
+
 def _coverage_parts(cov: Sequence[dict]) -> Dict[str, Any]:
     """The per-floor coverage for the screen, each floor with ITS track, and the lines every floor shares said once PER TRACK (the screen shows
     one set at a time, so a "checked" line of one set is never read as the other's). One track: `coverage_common` exactly as before."""
     tracks = sorted({str(r.get("track")) for r in cov})
-    common = {t: _common_not_checked([r for r in cov if str(r.get("track")) == t]) for t in tracks}
+    common = {t: [x for x in _common_not_checked([r for r in cov if str(r.get("track")) == t]) if not _never(x)] for t in tracks}
     out: Dict[str, Any] = {"coverage": [
         {"track": r.get("track"), "level": r.get("level"), "floor": r.get("floor"), "typical_floors": r.get("typical_floors") or [],
          "where": f"{(r.get('a_sheet') or {}).get('sheet_number')} ({r.get('track')})",
          **({"area": _K.plan_area((r.get("a_sheet") or {}).get("sheet_title"))} if _K.plan_area((r.get("a_sheet") or {}).get("sheet_title")) else {}),
-         "checked": r.get("checked") or [], "not_checked": [x for x in (r.get("not_checked") or []) if x not in common[str(r.get("track"))]],
+         "checked": r.get("checked") or [], "not_checked": [x for x in (r.get("not_checked") or [])
+                                                            if x not in common[str(r.get("track"))] and not _never(x)],
          "counts": r.get("counts") or {}}
         for r in sorted(cov, key=lambda r: (str(r.get('track')), _level_rank(dict(r, concrete=True)), str(r.get('a_sheet'))))]}
     if len(tracks) > 1:
@@ -1946,6 +1952,9 @@ def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
         out["summary"]["headline"] = h
         from lib import plan_clash_concrete as _X
         out["not_checked"] = _X.plain_not_checked(out.get("not_checked") or [])
+        if out.get("never_checked"):                 # said once, at the top: not again as three rows of the list
+            out["not_checked"] = [n for n in out["not_checked"] if n.get("what") not in ("Reinforcing steel", "Ducts", "Heights")]
+        out["summary"]["not_checked"] = len(out["not_checked"])
     return out
 
 
@@ -2002,7 +2011,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
             "items": items,
             "inconsistencies": _inconsistency_lines(inc) + [
                 {"id": n_["id"], "level": None, "track": n_.get("track"), "where": n_["place"],
-                 "note": f"{n_['title']}: " + " ".join(n_["story"][:1]) + (" This is counted here and not listed above: the architect's column cannot be separated from the wall, so no size was compared."
+                 "plain": " ".join(n_["story"][:1]), "note": f"{n_['title']}: " + " ".join(n_["story"][:1]) + (" This is counted here and not listed above: the architect's column cannot be separated from the wall, so no size was compared."
                                                                       if n_.get("joined") else
                                                                       " This is within the drawings' own size limit, so it is counted here and not listed above.")}
                 for n_ in notes_],
@@ -2016,7 +2025,10 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
                                    "scale_note_matches_drawing": r.get("scale_note_matches_drawing")}
                                   for r in shs]} if (cov or shs) else {})}
     if floors_:
+        from lib import plan_clash_floors as _F
         payload["floors"] = floors_
+        payload["never_checked"] = _F.never_checked(
+            concrete=bool(cov), sleeves=any((r.get("counts") or {}).get("sleeves") for r in cov))
     if sm.get("unread_sheets"):
         from lib import plan_clash_concrete as _X
         payload["summary"]["unread_lines"] = [{"track": r.get("track"), "text": _X.unread_line(r)} for r in sm["unread_sheets"]]
@@ -2092,6 +2104,9 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
         if f.get("status") != "full":
             ws.cell(row=ws.max_row, column=2).font = Font(bold=True, color="8A1C1C")
+    if payload.get("never_checked"):
+        ws.append(["Every floor", payload["never_checked"]])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
     ws.append([])
     if payload.get("status") != "ready":
         ws.append([payload.get("reason") or "Nothing has been checked yet."])

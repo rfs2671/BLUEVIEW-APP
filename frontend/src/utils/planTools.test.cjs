@@ -644,5 +644,22 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   ok(M.summaryFor(h1, 'filed').headline === 'only' && M.summaryFor(h1, 'filed').sensitivity === 's', 'summary: one track looks as before');
 }
 
+// a real reason comes first; a null level is never "No level"
+{
+  ok(M.whereWords({ place: 'Core wall by Stairs (67 SF). 1st floor.' }).includes('67\u00a0SF'), 'where: a figure and its SF never split');
+  ok(M.whereWords({ level: null, where: 'floors 2 to 7' }) === 'Floors 2 to 7', 'where: a list over several floors says the floors, not "No level"');
+  ok(M.whereWords({ level: null, where: 'Column. Floors 2 to 7.' }) === 'Column. Floors 2 to 7.', 'where: no level, no "No level"');
+  const b = M.normalizeClash({ status: 'ready', items: [], summary: {}, never_checked: 'Not part of this check: ducts.',
+    inconsistencies: [{ id: 'x', where: 'floors 2 to 7', note: 'long', plain: '48 pipes have no sleeve near them.' }],
+    not_checked: [{ what: 'The roof', why: 'w', line: 'The roof is checked only where this list says so, floor by floor.' },
+      { what: 'frame SW 1', why: 'its end posts are not drawn on this sheet' }, { what: 'x', why: 'RuntimeError: boom' }] });
+  ok(b.neverChecked === 'Not part of this check: ducts.', 'what is never checked is kept');
+  ok(b.inconsistencies[0].plain === '48 pipes have no sleeve near them.', 'drawings that disagree keep their plain reason');
+  const rows = M.clashReasonRows(b.notChecked);
+  ok(rows[0].what === '' && rows[0].why === 'The roof is checked only where this list says so, floor by floor.' && !rows[0].office, 'a reason leads with the plain sentence');
+  ok(rows[1].why === 'Its end posts are not drawn on this sheet' && !rows[1].office, 'an unknown real reason replaces the generic sentence');
+  ok(rows[2].why === M.FALLBACK_REASON && !/RuntimeError/.test(rows[2].office), 'a raw exception keeps the generic sentence');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -2,10 +2,11 @@
 
 The list of floors starts from what there is to check (the plumbing rows, the sleeve sheets and the plumbing plans' printed
 titles), never from what the check happened to find, so a step that fails for a floor cannot make the floor disappear: the floor
-is still named, with the reason. Three statuses: checked in full; checked, with N concrete areas or members not read (or a
-part of its drawings not read); NOT CHECKED, with the reason."""
+is still named, with the reason. A floor's line says what WAS checked and names its own gaps on the same line; what is never
+checked on any floor is said once (`never_checked`). Three statuses: full (no gap of its own), partial, NOT CHECKED."""
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from lib import plan_clash as C
@@ -37,6 +38,66 @@ def _words(floor: str) -> str:
     if floor.isdigit():
         return f"Floor {floor}"
     return floor.replace("_", " ").capitalize()
+
+
+#: coverage lines that are true of every floor of every project: said once, never on a floor
+NEVER_LINES = ("ducts and sprinklers are not checked", "rebar is not read", "beam depth and pipe height are not drawn",
+               "pipe heights are not drawn")
+_GAPS = (("no beam is placed on this plan", "Pipes through beams not checked: no beam is placed on this plan"),
+         ("no design riser is placed", "Risers not checked: none is placed on this plan"),
+         ("no sleeve sheet is placed", "Sleeves not checked: no sleeve sheet is placed for this floor"),
+         ("no horizontal pipe is placed", "Pipe runs not checked: none is placed on this plan"),
+         ("ceiling pipes hang under", "Ceiling pipes not checked against the beams above"),
+         ("printed beam and wall marks were not cross-checked", "Beam and wall marks not cross-checked"))
+
+
+SHEET_NOT_USED = "sleeves not checked: the sleeve drawing for this floor could not be used"
+
+
+def is_never_line(line: str) -> bool:
+    return str(line).startswith(NEVER_LINES)
+
+
+def never_checked(*, concrete: bool, sleeves: bool) -> str:
+    ducts = "ducts (other than openings on the sleeve drawing)" if sleeves else "ducts"
+    return f"Not part of this check: {ducts}, sprinklers, {'rebar, ' if concrete else ''}pipe heights."
+
+
+def _join(words: Sequence[str]) -> str:
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def _sentence(s: str) -> str:
+    s = s.strip().rstrip(".")
+    return s[:1].upper() + s[1:] + "."
+
+
+def _gaps(covs: Sequence[dict], areas: int, hatched: int) -> List[str]:
+    """The floor's own "not checked" lines, short. A line this does not know is kept as it is."""
+    out: List[str] = []
+    for line in (l for c in covs for l in c.get("not_checked") or []):
+        if is_never_line(line):
+            continue
+        short = next((w for k, w in _GAPS if k in line), None)
+        if short is None:
+            short = re.sub(r"^[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", line).replace(", not checked", " not checked")
+            if hatched and short.endswith("was not checked as concrete") or areas and "could not be read" in short:
+                continue                                  # already counted on the line
+        out.append(short)
+    return list(dict.fromkeys(out))
+
+
+def _what_was_checked(covs: Sequence[dict], sleeves: int, placed: Sequence[dict]) -> str:
+    if not covs:
+        return "pipes checked against the structural walls and frames" if placed else "structure checked"
+    counts = [c.get("counts") or {} for c in covs]
+    total = lambda k: sum(n.get(k, 0) or 0 for n in counts)
+    runs = any(str(l).startswith("horizontal pipe runs") for c in covs for l in c.get("checked") or [])
+    things = (["pipes"] if total("risers") or runs else []) + (["sleeves", "openings"] if total("sleeves") else [])
+    against = [w for k, w in (("columns", "columns"), ("shear_walls", "walls"), ("beams", "beams")) if total(k)]
+    if not things or not against:
+        return "nothing drawn here to compare"
+    return f"{_join(things)} checked against {_join(against)}"
 
 
 def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[dict],
@@ -138,7 +199,7 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
         if unplaced and (placed_p or placed_sl):
             extra.append("some pipes on " + ", ".join(unplaced) + " are not placed on the plan")
         if any(r.get("track") == track and str(r.get("floor")) == floor and r.get("status") != "read" for r in sleeve_sheets):
-            extra.append("the sleeve sheet could not be read")
+            extra.append(SHEET_NOT_USED)
         if not covs and compared and not why_p:
             steel = not any((r.get("attrs") or {}).get("material") == "concrete" for r in placed_struct)
             if not steel:
@@ -151,15 +212,13 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
             text = f"{_words(floor)}: NOT CHECKED. " + "; ".join(r[0].upper() + r[1:] for r in reasons) + "."
         else:
             reasons = list(dict.fromkeys(why_s + extra))
-            if areas or reasons or hatched:
-                status = PARTIAL
-                bits = ([f"{areas} concrete area{'s' if areas != 1 else ''} or members not read"] if areas else []) \
-                    + ([f"{hatched} hatching{'s' if hatched != 1 else ''} not checked"] if hatched else []) + reasons
-                # "checked, with" takes a count; a reason is a sentence of its own
-                lead = "checked, with " if areas or hatched else "checked in part: "
-                text = f"{_words(floor)}: {lead}" + "; ".join(bits) + "."
-            else:
-                status, text = FULL, f"{_words(floor)}: checked in full."
+            bits = ([f"{areas} concrete area{'s' if areas != 1 else ''} or members not read"] if areas else []) \
+                + ([f"{hatched} hatching{'s' if hatched != 1 else ''} not checked"] if hatched else []) + reasons \
+                + [g for g in _gaps(covs, areas, hatched)
+                   if not (SHEET_NOT_USED in reasons and g.startswith("Sleeves not checked: no sleeve sheet"))]
+            status = PARTIAL if bits else FULL
+            done = _what_was_checked(covs, len(placed_sl), placed_p)
+            text = " ".join([f"{_words(floor)}: {done}."] + [_sentence(s) for s in bits])
         out.append({"record_type": "clash_floor", "emit_version": C.EMIT_VERSION, "track": track, "floor": floor, "level": level,
                     "status": status, "count": areas, "reasons": reasons, "text": text})
     return out

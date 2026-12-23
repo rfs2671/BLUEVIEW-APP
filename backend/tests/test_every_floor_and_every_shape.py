@@ -136,7 +136,7 @@ def test_a_floor_whose_sheet_prints_two_scales_is_named():
 def test_breaking_any_step_still_names_the_floor():
     sheets = [(BASE, L3, A3, None)]
     res, pay = go(sheets, stacks=[stack(514, 514, 3.0)])
-    assert status(pay)["3"][0] == "full", status(pay)["3"]
+    assert status(pay)["3"][0] == "partial" and "checked against columns" in status(pay)["3"][1], status(pay)["3"]   # no beam, no sleeves: its own gaps
     for drop in ("reads", "structure", "registration", "pipes_placed", "pipes"):
         res, pay = go(sheets, stacks=[stack(514, 514, 3.0)], drop=drop)
         st = status(pay)
