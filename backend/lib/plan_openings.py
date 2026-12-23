@@ -219,6 +219,9 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                      "kind": schedule_kind(name)}
         out[name].update({k: v for k, v in more.items() if k != "tags"})
         out[name].update(psa.sizes(name, s))       # each mark's width, and the marks whose size is not read
+        for key, put in (("units", "units"), ("types", "types"), ("size_not_read", "no_size")):
+            if s.get(key):                          # a captioned panel: its unit size and its type
+                out[name][put] = dict(s[key])
     drawn: Dict[str, str] = {}
     for s in schedules:
         drawn.update(s.get("outlines") or {})
@@ -234,6 +237,29 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     for name, f in out.items():
         f["ambiguous"] = sorted(set(f["tags"]) & shared)
         f["tags"] = [t for t in f["tags"] if t not in shared]
+    return out
+
+
+def unit_health(fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """What the schedules say of each mark's unit, as set health: its size, a size that is not read, and a type
+    that is a grille or louver (not a window) or is not understood (printed as it is)."""
+    from lib import plan_schedule_any as psa
+    out: List[Dict[str, Any]] = []
+    for name, f in sorted(fams.items()):
+        at = f'{" on sheet " + str(f.get("sheet")) if f.get("sheet") else ""}'
+
+        def item(kind: str, t: str, detail: str) -> None:
+            out.append({"kind": kind, "sheet": f.get("sheet"), "subject": t, "family": name, "detail": detail})
+        for t, unit in sorted((f.get("units") or {}).items()):
+            item("schedule_unit_size", t, f"Size as scheduled: {unit['text']}")
+        for t, said in sorted((f.get("types") or {}).items()):
+            cls = psa.type_class(said)
+            if cls != "window":
+                item("schedule_unit_type", t, f"grille: the schedule's TYPE reads {said}" if cls == "grille"
+                     else f"Schedule type: {said}")
+        for t, cell in sorted((f.get("no_size") or {}).items()):
+            says = f'its schedule cell reads "{cell}"' if cell else "its schedule row states none"
+            item("schedule_size_not_read", t, f"{t}: size not read, {says}; see the {name}{at}")
     return out
 
 
@@ -396,6 +422,7 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
     shapes: Dict[str, Dict[str, str]] = {"door": {}, "window": {}}
     sizes: Dict[str, Dict[str, Any]] = {"door": {}, "window": {}}
     by_ocr: set = set()
+    facts: Dict[str, Dict[str, Any]] = {}        # what each captioned panel says of its unit
     sheets: Dict[str, str] = {}
     notes: List[str] = []
     seen: Dict[str, str] = {}
@@ -448,6 +475,7 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
                 seen[m] = None
                 continue
             seen[m] = where
+            facts.update({e["mark"]: e for e in read.get("entries") or [] if e["mark"] == m and "unit" in e})
             marks.setdefault(kind, {}).setdefault(where, []).append(m)
             v = votes.get(m) or {}
             if len(v) == 1:
@@ -466,6 +494,9 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
                         "marks": ms, "qty": {},
                         "shapes": {m: shapes[kind][m] for m in ms if m in shapes[kind]},
                         "sizes": {m: sizes[kind][m] for m in ms if m in sizes[kind]},
+                        "units": {m: facts[m]["unit"] for m in ms if m in facts and facts[m]["unit"]},
+                        "types": {m: facts[m]["type"] for m in ms if m in facts and facts[m]["type"]},
+                        "size_not_read": {m: facts[m]["unit_said"] for m in ms if m in facts and not facts[m]["unit"]},
                         "read_from": sorted(by_sheet)})
     drawn = schedule_outlines(pages, open_page)
     if drawn:
@@ -1997,12 +2028,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                "detail": f"{d['mark']} ({name}): the schedule's QTY says "
                                          f"{d['schedule']}; the plans' tags count {d['plans']} on "
                                          f"the {track} set. Both are shown; neither is settled"})
+    health += unit_health(fams)
     for name, f in sorted(fams.items()):
-        for t, cell in sorted((f.get("no_size") or {}).items()):
-            says = f'its schedule cell reads "{cell}"' if cell else "its schedule row states none"
-            health.append({"kind": "schedule_size_not_read", "sheet": f.get("sheet"), "subject": t, "family": name,
-                           "detail": f"{t}: size not read, {says}; see the {name}"
-                                     f'{" on sheet " + str(f.get("sheet")) if f.get("sheet") else ""}'})
         for t in f.get("ambiguous") or []:
             health.append({"kind": "tag_in_two_schedules", "sheet": f.get("sheet"),
                            "subject": t, "family": name,

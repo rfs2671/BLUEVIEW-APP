@@ -321,6 +321,9 @@ _NOUN = {"ROOMS PTAC UNITS": "room AC unit", "EXHAUST FAN": "exhaust fan", "WALL
          "WINDOW": "window", "INTERIOR DOOR": "interior door", "EXTERIOR DOOR": "exterior door"}
 
 
+_UNIT_SAYS = re.compile(r"(?:Size as scheduled|Schedule type): [^;]+|[^;]+: size not read, [^;]+")
+
+
 def item_name(item: str, tag: str) -> str:
     """'INTERIOR DOOR SCHEDULE' + 'type F' -> 'Type F interior door'; 'EXHAUST FAN SCHEDULE' + 'EF-1' -> 'EF-1 exhaust fan'."""
     item, tag = str(item or "").strip(), str(tag or "").strip()
@@ -584,6 +587,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             _PERSON_SAYS.findall(str(getattr(ln, "check", "") or "")) + _COVERED_SAYS.findall(str(getattr(ln, "check", "") or "")))))
         said += list(dict.fromkeys(m for ln in lns for rx in (_NOT_FOUND, _ZERO)
                                    for m in rx.findall(str(getattr(ln, "check", "") or ""))))
+        # WHAT THE SCHEDULE SAYS OF THE UNIT: a count without a size cannot be ordered
+        said += list(dict.fromkeys(m for ln in lns for m in _UNIT_SAYS.findall(str(getattr(ln, "check", "") or ""))))
         if said:
             cav = "; ".join(x for x in [cav] + said if x)
         # A TAG THE SCHEDULE DOES NOT LIST, counted from the plans (lib.plan_takeoff_export._unlisted_counted)

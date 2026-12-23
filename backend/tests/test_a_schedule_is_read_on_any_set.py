@@ -311,3 +311,105 @@ def test_a_typical_plan_counts_once_for_each_floor_it_names_and_an_unnamed_floor
         out = export.build([dict(i, record_type="set_health") for i in items])
         assert [ln.qty for ln in out.lines] == want
         assert bool(out.refused) is not bool(want)
+
+
+# ── a panel's unit size and type ───────────────────────────────────────────
+
+def _v(text, cx, y):
+    return (text, cx - 6, y - 14, cx + 6, y + 14, "btt")
+
+
+def _line(text, x, y):
+    out = []
+    for t in text.split():
+        out.append((t, x, y, x + 6 * len(t), y + 12, "ltr"))
+        x += 6 * len(t) + 4
+    return out
+
+
+def _sized(caption, wide=("5'-0\"",), high=("5'-0\"",), type_=("CASEMENT vent",), glass="Double pane"):
+    """Three panels; the first carries the caption, dimensions and type under test."""
+    words = [_w("WINDOW", 500, 20), _w("SCHEDULE", 570, 20)]
+    for i in range(3):
+        x, y = 150 + 300 * i, 80
+        words.append(_w(f"W-{i + 1}", x, y))
+        for k, t in enumerate(wide if i == 0 else ("3'-0\"",)):
+            words.append(_w(t, x - 30 + 60 * k, y + 180))
+        for k, t in enumerate(high if i == 0 else ("4'-0\"",)):
+            words.append(_v(t, x - 90, y + 80 + 50 * k))
+        words += [_w("UNIT", x - 15, y + 250, 26), _w("SIZE", x + 15, y + 250, 26)]
+        for k, t in enumerate(caption if i == 0 else ("3'-0\" X 4'-0\" = 12.00 SF",)):
+            words += _line(t, x - 70, y + 265 + 15 * k)
+        for k, t in enumerate(type_ if i == 0 else ("CASEMENT",)):
+            words += _line(("TYPE: " if k == 0 else "") + t, x - 100, y + 310 + 15 * k)
+        below = y + 310 + 15 * len(type_ if i == 0 else ("CASEMENT",))
+        words += _line("GLASS:", x - 100, below) + _line(glass, x - 100 + 6 * 6 + 4, below)
+    return words
+
+
+def _first(words):
+    return next(e for e in psm.read_panels(words)["entries"] if e["mark"] == "W-1")
+
+
+def test_a_unit_size_that_the_drawn_dimensions_agree_with_is_read():
+    e = _first(_sized(("5'-0\" X 5'-0\" = 25.00 SF",)))
+    assert e["unit"] == {"text": "5'-0\" x 5'-0\" (25.00 SF)", "sf": 25.0}
+
+
+def test_a_unit_made_of_parts_is_one_size_when_every_part_is_drawn():
+    e = _first(_sized(("(6'-4\" + 2'-4\") X 2'-0\") + (2'-4\"", "X 7'-0\") = 33.66 SF"),
+                      wide=("6'-4\"", "2'-4\""), high=("2'-0\"", "7'-0\"")))
+    assert e["unit"] == {"text": "(6'-4\" + 2'-4\") x 2'-0\" + (2'-4\" x 7'-0\") (33.66 SF)", "sf": 33.66}
+
+
+@pytest.mark.parametrize("caption,wide,high", [
+    ("5'-0\" X 5'-0\" = 25.00 SF", ("4'-0\"",), ("5'-0\"",)),      # the drawing says another width
+    ("5'-0\" X 5'-0\" = 25.00 SF", ("5'-0\"",), ()),               # no height drawn
+    ("5'-0\" X 5'-0\" = 24.00 SF", ("5'-0\"",), ("5'-0\"",)),      # the area is not the product
+    ("VARIES X 5'-0\" = 25.00 SF", ("5'-0\"",), ("5'-0\"",)),
+    ("5'-0\" X 5'-0\"", ("5'-0\"",), ("5'-0\"",))])                # no area: not the form
+def test_a_unit_size_that_does_not_agree_is_not_read(caption, wide, high):
+    assert _first(_sized((caption,), wide=wide, high=high))["unit"] is None
+
+
+@pytest.mark.parametrize("lines,said,cls", [
+    (("ARCHITECTURAL", "GRILLE"), "ARCHITECTURAL GRILLE", "grille"),
+    (("ALUMINUM LOUVER",), "ALUMINUM LOUVER", "grille"),
+    (("EXHAUST VENT",), "EXHAUST VENT", "grille"),
+    (("CASEMENT vent",), "CASEMENT vent", "window"),
+    (("FIXED",), "FIXED", "window"),
+    (("BAY ORIEL",), "BAY ORIEL", "unknown"),
+    (("LOUVERED SHUTTER GRILLE DOOR",), "LOUVERED SHUTTER GRILLE DOOR", "unknown")])
+def test_the_type_line_of_a_panel_is_read_with_a_closed_vocabulary(lines, said, cls):
+    e = _first(_sized(("5'-0\" X 5'-0\" = 25.00 SF",), type_=lines))
+    assert e["type"] == said and psa.type_class(e["type"]) == cls
+
+
+def _panel_families():
+    rec = {"name": "WINDOW SCHEDULE", "columns": [], "rows": [], "tier": "text_layer", "sheet_number": "A-1",
+           "form": "panels_text", "marks": ["W-1", "W-2", "W-3"], "qty": {}, "shapes": {}, "sizes": {},
+           "units": {"W-1": {"text": "5'-0\" x 5'-0\" (25.00 SF)", "sf": 25.0}}, "types": {"W-2": "ARCHITECTURAL GRILLE",
+           "W-3": "BAY ORIEL"}, "size_not_read": {"W-2": "3'-2\" X 8\" = 9 SF", "W-3": ""}}
+    return popen.families([rec])
+
+
+def test_the_families_keep_each_panels_size_and_type_and_the_pass_says_them():
+    fams = _panel_families()
+    got = popen.unit_health(fams)
+    by = {(h["kind"], h["subject"]): h["detail"] for h in got}
+    assert "5'-0\" x 5'-0\" (25.00 SF)" in by[("schedule_unit_size", "W-1")]
+    assert by[("schedule_unit_type", "W-2")].startswith("grille")
+    assert "BAY ORIEL" in by[("schedule_unit_type", "W-3")]
+    assert sorted(fams["WINDOW SCHEDULE"]["no_size"]) == ["W-2", "W-3"]
+
+
+def test_a_grille_is_its_own_line_and_every_window_line_says_its_size():
+    records = [dict(h, record_type="set_health") for h in popen.unit_health(_panel_families())]
+    lines = [export.Line("Doors & windows", "WINDOW SCHEDULE", export.S._type_name(t), "Floor", "2ND FLOOR", 2, "ea",
+                         "", "", "", "", "") for t in ("W-1", "W-2", "W-3")]
+    ctx = export._Ctx([], None, {}, list(lines), [])
+    export._size_notes(ctx, records)
+    one, two, three = ctx.out
+    assert one.item == "WINDOW SCHEDULE" and "Size as scheduled: 5'-0\" x 5'-0\" (25.00 SF)" in one.check
+    assert two.item == export.GRILLES and three.item == "WINDOW SCHEDULE"
+    assert "Schedule type: BAY ORIEL" in three.check

@@ -655,17 +655,31 @@ def _ambiguous_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                                           "it is counted in none"))
 
 
+#: the line a schedule's grilles and louvers are counted on: they are not windows
+GRILLES = "Grilles and louvers"
+
+
 def _size_notes(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
-    """A MARK WHOSE SIZE IS NOT READ KEEPS ITS COUNT, and every line of it says so and where to look."""
-    said = {(str(h.get("family")), S._type_name(str(h.get("subject")))): str(h.get("detail"))
-            for h in records if h.get("record_type") == "set_health" and h.get("kind") == "schedule_size_not_read"}
-    if not said:
-        return
+    """EVERY LINE OF A MARK SAYS ITS UNIT: the scheduled size, or that it is not read and where to look; a type that
+    is not understood; and a mark the schedule types as a grille or louver goes on its own line."""
+    said: Dict[tuple, List[str]] = {}
+    grilles: set = set()
+    for h in records:
+        if h.get("record_type") == "set_health" and h.get("kind") in (
+                "schedule_unit_size", "schedule_size_not_read", "schedule_unit_type"):
+            key = (str(h.get("family")), S._type_name(str(h.get("subject"))))
+            if h["kind"] == "schedule_unit_type" and str(h.get("detail")).startswith("grille"):
+                grilles.add(key)
+            else:
+                said.setdefault(key, []).append(str(h.get("detail")))
     for lines in (ctx.out, ctx.refused):
         for i, ln in enumerate(lines):
-            note = said.get((ln.item, ln.tag))
-            if note:
-                lines[i] = ln._replace(check=f"{ln.check}; {note}" if ln.check else note)
+            notes = ([ln.check] if ln.check else []) + said.get((ln.item, ln.tag), [])
+            if (ln.item, ln.tag) in said:
+                ln = ln._replace(check="; ".join(notes))
+            if (ln.item, ln.tag) in grilles:
+                ln = ln._replace(item=GRILLES)
+            lines[i] = ln
 
 
 def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
