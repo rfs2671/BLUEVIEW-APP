@@ -1048,7 +1048,7 @@ function apiHandler(req, res) {
   else if (/\/deck-height-questions(\?|$)/.test(url)) {
     body = !/^noslab/.test(current.pt || '') ? PLAN_TOOLS.deck_height
       : { state: seen.floorRefused ? 'ready' : 'none', questions: seen.floorRefused ? [PLAN_TOOLS.deck_height.questions.find((q) => !q.answer)] : [], no_slab: PLAN_TOOLS.deck_height.no_slab, why_none: 'stub' };
-    if (seen.flow) { const left = body.questions.filter((q) => !seen.flow.deck.has(q.id)); body = left.some((q) => q.answer !== 'yes') ? { ...body, questions: left } : { ...body, state: 'none', questions: [] }; }
+    if (seen.flow) { const left = body.questions.filter((q) => !seen.flow.deck.has(q.id)); body = left.some((q) => q.answer !== 'yes') ? { ...body, questions: left } : { ...body, state: 'none', questions: [] }; body = { ...body, no_slab: [] }; }  // (the floors with no slab question end the run on their own list: checked on ?pt=noslab)
   }
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
