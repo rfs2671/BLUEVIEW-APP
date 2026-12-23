@@ -194,8 +194,11 @@ def test_the_page_and_the_export_say_what_is_drawn(mode, seed, tmp_path):
 
     # the tags with no door, and those whose door is not read, each said for what it is
     def tags(words):
-        return Counter({m.group(1): int(m.group(2)) for x in got.left
-                        if (m := re.match(r"(\S+) \((\d+)\): (.*)", x)) and re.match(words, m.group(3))})
+        n = Counter()                                       # a mark may have a line for each of two reasons
+        for x in got.left:
+            if (m := re.match(r"(\S+) \((\d+)\): (.*)", x)) and re.match(words, m.group(3)):
+                n[m.group(1)] += int(m.group(2))
+        return n
     assert tags(r"no doors? (?:is|are) drawn") == t.no_door, about
     assert tags(r"the doors? drawn at th\S+ marks? could not be read") == t.unread, about
 

@@ -251,13 +251,13 @@ def test_the_chips_a_concrete_wall_is_filled_with_are_no_swing(mode, runs, tmp_p
     assert (got.confirmed, got.named) == (n, 0), (got.order, got.left)
 
 
-def test_a_mark_across_a_wall_line_from_its_door_does_not_say_no_door_is_drawn():
+def test_a_mark_across_a_wall_line_from_the_nearest_door_says_so():
     from lib import plan_plan_tags as ppt
     from lib.plan_takeoff_plain import short_reason
     tags = [{"text": "D1", "x": 10.0, "y": 10.0, "behind_wall": True}, {"text": "D1", "x": 90.0, "y": 10.0}]
     here, across = ppt.tags_with_no_door(tags)
-    assert "no door is drawn at this mark" in here["detail"]
-    assert "no door is drawn" not in across["detail"] and "across a wall line" in across["detail"]
+    assert "no door is drawn at this mark. " in here["detail"]
+    assert "on the mark's side of a wall line; the nearest door is across it" in across["detail"]
     unsure = ppt.tags_with_no_door(tags[1:], sure=False)[0]     # the sheet's doors are not read
     assert "no door could be read at this mark" in unsure["detail"]
     for item in (here, across, unsure):                         # the page prints each of them whole

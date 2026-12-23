@@ -333,9 +333,9 @@ def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def _no_door_words(text: str, n: int, by_width: bool, across: bool = False, sure: bool = True) -> str:
     """What the line says of a tag no drawn door is in reach of, or (`across`) of a mark whose nearest door stands on
-    the other side of a line drawn like a wall. Where the sheet's doors are not read (not `sure`) it never says that
-    none is drawn. A MARK on a sheet that also tags doors by width may be
-    one of those doors, counted a second time: the line says so, and a mark with no width tags says where to look."""
+    the other side of a line drawn like a wall: both are said. Where the sheet's doors are not read (not `sure`) it
+    never says that none is drawn. A MARK on a sheet that also tags doors by width may be one of those doors, counted a
+    second time: the line says so, and a mark with no width tags says where to look."""
     one = n == 1
     if width_of(text) is not None:
         return (f"{text} ({n}): no door is drawn at {'this width' if one else 'these widths'}, so "
@@ -344,8 +344,8 @@ def _no_door_words(text: str, n: int, by_width: bool, across: bool = False, sure
     if not sure:
         head = f"{text} ({n}): no door could be read at {'this mark' if one else 'these marks'}. "
     if across:
-        head = (f"{text} ({n}): the {'door' if one else 'doors'} drawn at {'this mark' if one else 'these marks'} "
-                f"could not be told: the nearest one is across a wall line. ")
+        head = (f"{text} ({n}): no door is drawn at {'this mark' if one else 'these marks'} on the mark's side of a "
+                f"wall line; the nearest door is across it. ")
     if not by_width:
         return head + f"Check the plan at the {'mark' if one else 'marks'}."
     return head + ("It may be one of the doors counted by its width." if one
