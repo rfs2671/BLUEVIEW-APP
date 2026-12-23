@@ -94,6 +94,7 @@ import {
   downloadSource, downloadFraction, signedUrlErrorKey,
 } from '../../../src/utils/fileDownloadPlan';
 import HeaderBrand from '../../../src/components/HeaderBrand';
+import ScanNotice from '../../../src/components/ScanNotice';
 import ConfirmDialog from '../../../src/components/ConfirmDialog';
 
 const DROPBOX_BLUE = '#0061FF';
@@ -985,6 +986,7 @@ export default function ProjectFilesScreen() {
           contentContainerStyle={s.scrollContent}
           showsVerticalScrollIndicator={false}
         >
+          <ScanNotice projectId={projectId} version={files.length} />
           {/* Title row: name, count, and the three everyday actions. */}
           <View style={s.titleSection}>
             <View style={s.titleRow}>

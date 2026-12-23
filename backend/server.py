@@ -89787,6 +89787,21 @@ async def get_plan_clash(project_id: str, current_user=Depends(get_project_admin
     return await _clash_payload(project_id)
 
 
+@api_router.get("/projects/{project_id}/plan-scan-check",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_plan_scan_check(project_id: str, current_user=Depends(get_current_user)):
+    """Are the drawings scans: most current pages are pictures with no text of their own (the index's
+    `text_source`). Read only; `pages` is 0, and nothing is claimed, until the drawings have been read."""
+    live = await _live_plan_file_ids(str(project_id))
+    flt: Dict[str, Any] = {"project_id": str(project_id)}
+    if live is not None:
+        flt["file_id"] = {"$in": live}
+    rows = await db.document_page_index.find(flt, {"_id": 0, "text_source": 1, "superseded_by": 1}).to_list(20000)
+    pages = [r for r in rows if r.get("text_source") and not r.get("superseded_by")]
+    scanned = sum(1 for r in pages if r["text_source"] != "vector")
+    return {"pages": len(pages), "scanned": scanned, "scans": scanned * 2 > len(pages)}
+
+
 @api_router.get("/projects/{project_id}/plan-clash.xlsx",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_admin_user)):

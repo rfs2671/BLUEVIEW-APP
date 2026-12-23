@@ -2130,6 +2130,11 @@ export const planToolsAPI = {
     });
     return { blob: response.data };
   },
+  // { pages, scanned, scans }: are the drawings scans.
+  scanCheck: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-scan-check`);
+    return response.data;
+  },
   // { floor_to_floor_in, confirmed_by, confirmed_at, history }. 404 = not deployed yet.
   planSettings: async (projectId) => {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-settings`);

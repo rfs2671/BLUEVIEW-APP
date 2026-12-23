@@ -42,3 +42,5 @@ export function downloadName(project, name, at = new Date()) {
     .replace(/^[ .]+|[ .]+$/g, '').slice(0, 60).replace(/[ .]+$/, '') || 'Project';
   return `${clean} - ${what} - ${at.toISOString().slice(0, 10)}.${ext}`;
 }
+
+export const SCANS_LINE = 'These drawings are scans. The app can read very little from scans. Ask your architect for the original PDF.';

@@ -21,6 +21,7 @@ import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import BetaLine from '../../../src/components/BetaLine';
+import ScanNotice from '../../../src/components/ScanNotice';
 import { LABELS, downloadName } from '../../../src/utils/planWords';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
@@ -689,6 +690,7 @@ export default function ProjectPlanToolsScreen() {
               </View>
             </GlassCard>
             <BetaLine style={styles.cardGap} />
+            {allowed ? <ScanNotice projectId={projectId} /> : null}
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
                 <CloudOff size={22} color={colors.text.primary} />

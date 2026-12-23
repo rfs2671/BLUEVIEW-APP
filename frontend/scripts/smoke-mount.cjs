@@ -547,7 +547,7 @@ const PLAN_TOOLS_STATES = {
 const PLAN_TOOLS_BAILY = ['Nothing could be counted from these drawings yet.',
   'Cannot be made from these drawings. The floor levels could not be read from them, so the floors cannot be stacked into a building.',
   'Cannot be made from these drawings. The structural drawings could not be read for walls and braces, so pipes cannot be checked against them.',
-  'Drawings read on Dec 3'];
+  'Drawings read on Dec 3', 'These drawings are scans. The app can read very little from scans. Ask your architect for the original PDF.'];
 const PLAN_TOOLS_BAILY_NEVER = /Ready: |The drawings do not print|could not finish the problem check/;
 const PLAN_TOOLS_NEVER = /\b(rows?|stored|clash list|computed|glyph|registration|track|post_co|basis)\b/i;
 
@@ -971,6 +971,7 @@ function apiHandler(req, res) {
   else if (/\/deck-height-questions(\?|$)/.test(url)) {
     body = current.pt === 'noslab' ? { state: 'none', questions: [], settled: [], no_slab: PLAN_TOOLS.deck_height.no_slab, why_none: 'stub' } : PLAN_TOOLS.deck_height;
   }
+  else if (/\/plan-scan-check(\?|$)/.test(url)) body = { pages: 12, scanned: current.pt === 'baily' ? 12 : 0, scans: current.pt === 'baily' };
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
   else if (/\/plan-clash(\?|$)/.test(url)) {
