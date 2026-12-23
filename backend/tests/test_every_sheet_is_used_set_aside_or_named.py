@@ -35,7 +35,7 @@ def entry(*pages):
 
 
 def item(second):
-    got = H.title_items([FIRST, second])
+    got = [i for i in H.title_items([FIRST, second]) if not i["subject"].startswith("gap")]
     assert len(got) == 1, got
     return got[0]
 
@@ -52,7 +52,7 @@ def test_a_title_the_block_and_the_drawing_list_disagree_on_is_named():
 
 def test_a_cut_title_is_named():
     got = item(page(2, "A-102", f"2ND FLOOR PLAN {TB.TITLE_CUT}", TB.PARTIAL))
-    assert "part of its title could not be read" in got["detail"] and got["floors"] == ["2"]
+    assert "part of its title could not be read" in got["detail"] and got["floors"] == []   # what is cut is not known
 
 
 def test_a_failed_page_with_no_title_is_named():
@@ -96,7 +96,9 @@ def test_a_document_that_can_hold_no_floor_is_named_and_shortens_nothing():
 
 @pytest.mark.parametrize("p", [page(2, "A-102", "ZEBRA PLAN"), page(2, "A-102", None, "missing")])
 def test_a_sheet_that_could_be_a_floor_plan_shortens_the_total(p):
-    assert H.unread_list(H.title_items([FIRST, p]))[0]["quantity"] is True
+    second_floor = page(3, "P-102", "2ND FLOOR PLUMBING PLAN")
+    assert H.unread_list(H.title_items([FIRST, second_floor, p]))[0]["quantity"] is True
+    assert H.unread_list(H.title_items([FIRST, p]))[0]["quantity"] is False      # floor 1 has its plan: an extra sheet
 
 
 # ── the invariant ─────────────────────────────────────────────────────────
@@ -300,3 +302,160 @@ def test_every_pair_main_reads_and_this_does_not_is_listed_with_its_reason():
                     unlisted.append((name, title))
     assert not unlisted, unlisted
     assert used == set(NEWLY_REFUSED), set(NEWLY_REFUSED) - used
+
+
+# ── "at least" means something of this kind may really be missing ─────────
+
+_ORDINAL = {"cellar": "CELLAR", "roof": "ROOF", "1": "1ST FLOOR", "2": "2ND FLOOR", "3": "3RD FLOOR"}
+_KIND = {"A": ("A", "PLAN", "AR"), "M": ("M", "MECHANICAL PLAN", "ME"), "P": ("P", "PLUMBING PLAN", "PL"),
+         "S": ("S", "FRAMING PLAN", "ST")}
+_TRADES_OF = {"A": ("Doors & windows", "Walls"), "M": ("Equipment",),
+              "P": ("Plumbing", "Plumbing stacks", "Roof drains"), "S": ("Structure",)}
+
+
+def _floor_name(f):
+    return _ORDINAL.get(f) or f"{f}TH FLOOR"
+
+
+def _complete_set(rng):
+    floors = (["cellar"] if rng.random() < .5 else []) + [str(n) for n in range(1, rng.randint(2, 7) + 1)] + ["roof"]
+    pages, n = [], 0
+    for t, (letter, words, disc) in _KIND.items():
+        for k, f in enumerate(floors):
+            n += 1
+            p = page(n, f"{letter}-1{k:02d}", f"{_floor_name(f)} {words}")
+            p["discipline"] = disc
+            pages.append(p)
+    return floors, pages
+
+
+def _rows(floors, items):
+    from lib import plan_takeoff_plain as PL
+    rows = []
+    for trades in _TRADES_OF.values():
+        for trade in trades:
+            rows.append(PL.Item(**{f: None for f in PL.Item._fields})._replace(
+                set_key="filed", trade=PL.TRADE_NAME[trade], what=trade, qty=5, checked=True, minimum=False,
+                floors=tuple((PL.floor_keys(_floor_name(f))[0], 1) for f in floors), caveat="", minimum_why=""))
+    got, left = PL._with_unread(rows, H.unread_list(items))
+    return rows, got, left
+
+
+def test_property_a_removed_plan_makes_its_trade_at_least_and_names_the_floor():
+    from lib import plan_takeoff_plain as PL
+    rng = random.Random(11)
+    for _ in range(300):
+        floors, pages = _complete_set(rng)
+        assert H.title_items(pages) == [], [p["sheet_title"] for p in pages]
+        gone = rng.choice(pages)
+        t = gone["sheet_number"][0]
+        floor = floors[int(gone["sheet_number"][-2:])]
+        items = H.title_items([p for p in pages if p is not gone])
+        assert [(i["trades"], i["floors"]) for i in items] == [([t], [floor])], (gone["sheet_title"], items)
+        _before, after, _left = _rows(floors, items)
+        short = {r.what for r in after if r.minimum}
+        assert short == set(_TRADES_OF[t]), (gone["sheet_title"], short)
+        said = "cellar" if floor == "cellar" else "roof" if floor == "roof" else f"floor {floor}"
+        assert all(said in r.minimum_why for r in after if r.minimum)
+
+
+def _extra(rng, n, floors):
+    f = rng.choice(floors)
+    kind = rng.randrange(11)
+    if kind == 0:
+        return page(n, f"A.1.{n}", "FLOOR PLAN")
+    if kind == 1:
+        return page(n, f"A.4.{n}", "PLUMBING PLAN")
+    if kind == 2:
+        return page(n, f"A-9{n:02d}", None, "missing")
+    if kind == 3:
+        return page(n, f"A-9{n:02d}", None, "conflict",
+                    sources={"title_block": f"{_floor_name(f)} PLAN", "drawing_list": f"{_floor_name(f)} PLAN"})
+    if kind == 4:
+        return page(n, None, "TYPICAL PLAN")
+    if kind == 5:
+        return page(n, f"A-9{n:02d}", f"{_floor_name(f)} REFLECTED CEILING PLAN")
+    if kind == 6:
+        return page(n, f"A-9{n:02d}", f"{_floor_name(f)} PLAN {TB.TITLE_CUT}", TB.PARTIAL)
+    if kind == 7:
+        return dict(page(n, None, None, "missing"), sheet_type="notes", is_document=True,
+                    notes="The owner grants the contractor a license to enter the premises for the term stated. " * 3)
+    if kind == 8:
+        return page(n, f"E-1{n:02d}", f"{_floor_name(f)} ELECTRICAL PLAN")
+    if kind == 9:
+        return page(n, f"A-9{n:02d}", "DOOR SCHEDULE")
+    return page(n, None, None, "missing", "failed")
+
+
+def test_property_extra_sheets_change_no_total():
+    rng = random.Random(12)
+    for _ in range(300):
+        floors, pages = _complete_set(rng)
+        extra = [_extra(rng, 40 + k, floors) for k in range(rng.randint(1, 8))]
+        items = H.title_items(pages + extra)
+        before, after, _left = _rows(floors, items)
+        changed = [(a.what, a.minimum_why) for a, b in zip(after, before) if a != b]
+        assert not changed, ([p["sheet_title"] for p in extra], changed[:2])
+
+
+def test_a_named_sheet_touches_only_its_own_kind():
+    floors, pages = _complete_set(random.Random(1))
+    one = [p for p in pages if not (p["sheet_number"][0] == "A" and p["sheet_number"].endswith("01"))]
+    items = H.title_items(one + [page(90, "A.4.1", "PLUMBING PLAN")])
+    assert {tuple(i["trades"]) for i in items} == {(), ("A",)}
+    assert [i for i in items if i["subject"].startswith("unused")][0]["own"] == ["P"]
+
+
+def test_a_second_set_is_asked_about_once():
+    floors, pages = _complete_set(random.Random(2))
+    extra = [page(90 + k, f"A.1.{k}", "FLOOR PLAN") for k in range(1, 8)]
+    lines = H.grouped(H.unread_list(H.title_items(pages + extra)))
+    last = [p["sheet_number"] for p in pages if p["sheet_number"][0] == "A"]
+    assert [u["why"] for u in lines] == [
+        f"A second set of floor plans (A.1.1 to A.1.7) is in the files. The numbers come from {last[0]} to "
+        f"{last[-1]}. Is that the right set?"]
+    assert not lines[0]["quantity"]
+
+
+def test_papers_are_one_line():
+    floors, pages = _complete_set(random.Random(3))
+    letters = [dict(page(90 + k, None, None, "missing"), sheet_type="notes", file_name=f"letter{k}.pdf",
+                    notes="We are writing to confirm that the cross connection control report was filed. " * 2)
+               for k in range(3)]
+    lines = H.grouped(H.unread_list(H.title_items(pages + letters)))
+    assert [u["why"] for u in lines] == ["Papers, not drawings (3 pages)"]
+
+
+@pytest.mark.parametrize("change", [{"sheet_type": "plan"}, {"sheet_number": "A-900"},
+                                    {"notes": "SCALE: 1/4\" = 1'-0\" " * 8}, {"notes": "3"}])
+def test_an_untitled_page_that_may_be_a_drawing_stays_named_and_touching(change):
+    floors, pages = _complete_set(random.Random(3))
+    one = [p for p in pages if not (p["sheet_number"][0] == "A" and p["sheet_number"].endswith("01"))]
+    p = dict(page(90, None, None, "missing"), sheet_type="notes",
+             notes="We are writing to confirm that the cross connection control report was filed. " * 2)
+    p.update(change)
+    got = [i for i in H.title_items(one + [p]) if i["subject"].startswith("title")]
+    assert got and got[0]["trades"] == ["A"], got
+
+
+@pytest.mark.parametrize("title", [
+    "TWENTY-FIRST STREET ELEVATION", "21ST STREET", "PLAN AT 71ST AVENUE", "SEVENTY-FIRST STREET PLAN",
+    "PLAN AT 21 ST STREET", "THIRD AVE. ELEVATION", "FLOOR PLAN - 3RD PLACE", "1ST FLOOR PLAN - 21ST STREET",
+    "3RD FLOOR FRAMING PLAN - SEE 5TH FLOOR FOR TRANSFER GIRDERS", "FLOOR PLAN SEE ROOF FOR DRAINS"])
+def test_a_street_or_a_floor_after_see_is_no_floor(title):
+    assert R.title_levels(title) == [] and floor_keys(title) == ["Other"] and not K.floors_of(title)
+
+
+@pytest.mark.parametrize("title,floor", [
+    ("SEVENTY-FIRST FLOOR PLAN", "71"), ("1ST FLOOR PLAN 21ST STREET", "1"),
+    ("FIRST FLOOR PLAN AT TWENTY-FIRST ST.", "1"), ("2ND FLOOR PLAN SEE NOTES", "2")])
+def test_a_floor_beside_a_street_is_still_the_floor(title, floor):
+    assert R.title_levels(title) == [floor] and floor_keys(title) == [floor]
+
+
+def test_a_roof_plan_shows_its_bulkhead_and_underground_pipe_is_no_cellar():
+    pages = [page(1, "A-101", "1ST FLOOR PLAN"), page(2, "A-102", "ROOF AND BULKEAD PLAN"),
+             page(3, "S-101", "1ST FLOOR FRAMING PLAN"), page(4, "S-102", "ROOF FRAMING PLAN"),
+             page(5, "P-100", "UNDERGROUND FLOOR PLUMBING PLAN"), page(6, "P-101", "1ST FLOOR PLUMBING PLAN"),
+             page(7, "P-102", "ROOF PLUMBING PLAN")]
+    assert H.title_items(pages) == []

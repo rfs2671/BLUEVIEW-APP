@@ -537,42 +537,66 @@ def _type_gaps_of(takeoff, rows: Sequence[Item]) -> Tuple[Tuple[str, str, Tuple[
     return tuple((k[0], k[1], tuple(v)) for k, v in out.items())
 
 
+def _row_floor(level: str) -> str:
+    """A ledger floor as a takeoff row names it."""
+    return level if level.isdigit() else {"roof": "Roof", "mezzanine": "Mezz", "penthouse": "Penthouse"}.get(level, "Other")
+
+
+#: the trade of drawing each total is taken from
+_TAKEN_FROM = {"Doors & windows": "A", "Walls": "A", "Equipment": "M", "Roof drains": "P", "Plumbing": "P",
+               "Plumbing stacks": "P", "Structure": "S"}
+
+
 def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["Item"], List["NotChecked"]]:
-    """A SHEET NOT READ IS NAMED WHERE THE TOTAL IS: every number of a trade it could have added to is "at least", and the
-    trade's left-out list names it. A framing or schedule sheet is the structure's; any other step's is every other trade's."""
+    """A SHEET NOT READ IS NAMED WHERE THE TOTAL IS: every number it could have added to is "at least", and the trade's
+    left-out list names it. The ledger's sheets (lib.plan_sheet_ledger) say which trades they may leave short, and their
+    lines are grouped. A sheet a step failed to read: a framing or schedule sheet is the structure's; any other step's is
+    every other trade's."""
+    from lib.plan_set_health import grouped
     out, rows = [], list(rows)
     trades = [t for t in TRADE_NAME.values() if t != TRADE_NAME["Areas"]]
+    code = {TRADE_NAME[k]: v for k, v in _TAKEN_FROM.items()}
     short: Dict[int, Dict[str, list]] = defaultdict(dict)     # row -> {what was wrong: the sheets}
     floored: Dict[int, Dict[str, set]] = defaultdict(dict)    # row -> {what was wrong: the floors named that way}
-    for u in not_read:
-        note = u.get("note")
+    for u in grouped(not_read):
+        note, sheets = u.get("note"), u["sheets"]
         # a title problem is of no one track: it is said on every set shown
         every = sorted({r.set_key for r in rows}) if note else []
-        structure = u.get("step") in ("framing", "schedule") or bool(u.get("structural"))
+        structure = u.get("step") in ("framing", "schedule")
+        short_of = u.get("quantity", True)
         for sk in every or [which_set(u.get("track") or "filed")]:
             have = [t for t in trades if any(r.set_key == sk and r.trade == t for r in rows)]
-            hit = [TRADE_NAME["Structure"]] if structure else (
-                [t for t in have if t != TRADE_NAME["Structure"]] or [TRADE_NAME["Equipment"]])
+            if note:
+                of = u.get("trades") if short_of else u.get("own")
+                hit = [t for t in have if code[t] in (of or ())] or [t for t in trades if code[t] in (of or ())][:1] \
+                    or [TRADE_NAME["Equipment"]]
+            else:
+                hit = [TRADE_NAME["Structure"]] if structure else (
+                    [t for t in have if t != TRADE_NAME["Structure"]] or [TRADE_NAME["Equipment"]])
             # a sheet with a reason of its own says it; "not read" and "from a caption" are one sentence for many sheets
-            # and a sheet that cannot hold a floor is named without shortening any total
-            short_of = u.get("quantity", True)
-            if u["step"] in ("conflict", "cut", "failed", "unused"):
-                said = f"sheet {u['why'].rstrip('.')}" + (". So a total is at least what it says" if short_of else "")
+            # and a sheet that leaves no total short is named without shortening any
+            tail = ". So a total is at least what it says" if short_of else ""
+            if len(sheets) == 1 and u["step"] in ("conflict", "cut", "failed", "unused"):
+                said = f"sheet {u['why'].rstrip('.')}" + tail
+            elif note and (len(sheets) > 1 or u["step"] in ("paper", "second", "gap")):
+                said = u["why"].rstrip(".?") + ("?" if u["why"].endswith("?") else "") + tail
             else:
                 said = f"sheet {u['sheet']}{': ' + note if note else ' could not be read'}" \
                        + (", so a total is at least what it says" if short_of else "")
             for trade in hit:
-                out.append(NotChecked(sk, trade, said, 1, noun=("sheet", "sheets")))
-            if not u.get("quantity", True):
+                out.append(NotChecked(sk, trade, said, len(sheets), noun=("sheet", "sheets")))
+            if not short_of:
                 continue
             for i, r in enumerate(rows):
                 if r.set_key == sk and r.trade in hit and r.qty is not None:
-                    short[i].setdefault(note or "", []).append(u["sheet"])
-                    named = {f for f, _q in r.floors} & set(u.get("floors") or ())
-                    if named:
+                    why = u["why"] if u["step"] in ("gap", "second") else note or ""
+                    short[i].setdefault(why, []).extend(sheets)
+                    named = {f for f, _q in r.floors} & {_row_floor(f) for f in u.get("floors") or ()}
+                    if named and u["step"] != "gap":
                         floored[i].setdefault(note, set()).update(named)
     for i, why in short.items():
-        said = [f"{note} (sheet {', '.join(sheets)})" if note else f"sheet {', '.join(sheets)} could not be read"
+        said = [note.rstrip(".") if note.startswith(("No ", "no ", "A second set of floor plans ("))
+                else f"{note} (sheet {', '.join(sheets)})" if note else f"sheet {', '.join(sheets)} could not be read"
                 for note, sheets in why.items()]
         cav = [f"{floors_phrase(sorted(f, key=_floor_order))}: {note}" for note, f in floored.get(i, {}).items()]
         rows[i] = rows[i]._replace(checked=False, minimum=True, minimum_why="At least this many - " + "; ".join(said),

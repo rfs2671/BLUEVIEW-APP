@@ -236,6 +236,27 @@ _SEE_BRACKET = re.compile(r"[(\[]\s*SEE\b[^()\[\]]*?(?:\b(?:FLOORS?|PLANS?|NOTES
 _PLAN_ENDING = re.compile(r"\b(PLANS?)\s*(?:&|\bAND\b|/|\+|,|\bW/|\bWITH\b)\s*(?:(?:GENERAL|KEY)\s+)?(?:NOTES?|DETAILS?|SCHEDULES?|LEGENDS?)"
                           r"(?:\s*(?:&|\bAND\b|,|/)\s*(?:NOTES?|DETAILS?|SCHEDULES?|LEGENDS?))*(?=\s*(?:$|[(\[]))", re.I)
 _CONSTRUCTION = re.compile(r"\bCONSTRUCTION\s+(?=PLANS?\b)", re.I)
+#: a numbered street is never a floor: "21ST STREET", "TWENTY-FIRST ST.", "71 ST AVENUE"
+_NUMBERED_STREET = re.compile(r"\b(?:\d{1,3}\s?(?:ST|ND|RD|TH)|" + "|".join(_WRITTEN) + r")\s+"
+                     r"(STREET|ST(?![A-Z])\.?|AVENUE|AVE(?![A-Z])\.?|ROAD|RD(?![A-Z])\.?|PLACE|PL\.|BOULEVARD|BLVD\.?|"
+                     r"DRIVE|LANE|COURT|TERRACE|PARKWAY)", re.I)
+#: a floor named after SEE, outside a bracket: the title is about two floors or about one and points at another
+_SEE_FLOOR = re.compile(r"\bSEE\b.{0,40}?\b(?:\d{1,3}\s?(?:ST|ND|RD|TH)|" + "|".join(_WRITTEN) +
+                        r"|ROOF|CELLAR|BASEMENT|BULKHEAD|MEZZANINE|PENTHOUSE)\b", re.I)
+
+
+def _unbracketed(title: Any) -> str:
+    t = _SEE_BRACKET.sub(" ", str(title or ""))
+    return _COMPOUND_RX.sub(lambda m: _digits(_TENS[m.group(1).upper()] + _UNIT_ORD[m.group(2).upper()]), t)
+
+
+def _no_streets(title: Any) -> str:
+    """The title without its numbered streets, for a reader that only takes floors out of it (the title grammar reads a
+    street itself). Right after a list or range separator it may be the next floor of the list: left as printed."""
+    return _NUMBERED_STREET.sub(lambda m: m.group(0) if _AFTER_SEP.search(m.string[:m.start()]) else m.group(1),
+                                _unbracketed(title))
+
+
 #: words that may stand before a written ordinal without being part of the number (besides the vocabulary below)
 _BEFORE_ORDINAL = frozenset(("AND TO THRU THROUGH OR FLOOR FLOORS LEVEL ROOF BULKHEAD BULKHEADS CELLAR BASEMENT "
                              "MEZZANINE PENTHOUSE NOTES DETAILS SCHEDULE CONSTRUCTION RCP RISER FINISH FURNITURE DEMO "
@@ -257,9 +278,8 @@ def _understood_before(word: str) -> bool:
 def readable(title: Any, *, digits: bool = False) -> str:
     """The title as every reader reads it (see above). A written number this cannot read is left as it was printed.
     FIRST to FIFTEENTH are left written for this module's own grammar unless `digits`."""
-    t = _SEE_BRACKET.sub(" ", str(title or ""))
-    t = _COMPOUND_RX.sub(lambda m: _digits(_TENS[m.group(1).upper()] + _UNIT_ORD[m.group(2).upper()]), t)
-    if not floor_unknown(t):
+    t = _no_streets(title) if digits else _unbracketed(title)
+    if not floor_unknown(title):
         t = _WRITTEN_RX.sub(lambda m: _digits(_WRITTEN[m.group(1).upper()])
                             if digits or _WRITTEN[m.group(1).upper()] > 15 else m.group(1), t)
     t = _CONSTRUCTION.sub("", t)
@@ -269,9 +289,11 @@ def readable(title: Any, *, digits: bool = False) -> str:
 
 def floor_unknown(title: Any) -> bool:
     """A written ordinal whose word in front is not understood ("HUNDRED FIRST", "TWNETY-FIRST"): the floor is unknown,
-    never the last word on its own. A dash with a space on both sides separates; it does not join."""
-    t = _SEE_BRACKET.sub(" ", str(title or "")).upper()
-    t = _COMPOUND_RX.sub(" 1ST ", t)
+    never the last word on its own. A dash with a space on both sides separates; it does not join. So is the floor of
+    a title that names another floor after SEE outside a bracket."""
+    t = _no_streets(title).upper()
+    if _SEE_FLOOR.search(t) or _NUMBERED_STREET.search(t):
+        return True
     for m in _WRITTEN_RX.finditer(t):
         before = re.search(r"(?<![0-9A-Z])([A-Z]+)(\s*-\s*|\s+)$", t[:m.start()])
         if before and not re.fullmatch(r"\s+-\s+", before.group(2)) and not _understood_before(before.group(1)):

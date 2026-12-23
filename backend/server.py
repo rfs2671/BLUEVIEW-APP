@@ -70311,7 +70311,13 @@ async def _sheet_not_read_items(project_id: str) -> List[dict]:
     raw, files, live = await _glyph_inputs(pid)
     pages = [p for p in raw if str(p.get("file_id")) in live]
     tracks = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
-    return list(failed) + _health.title_items(pages, tracks)
+    try:        # the floors the building section prints: a level no plan is used for is one that may be missing
+        levels = [str(lv.get("name")) for r in await _level_evidence(pid, False)
+                  for lv in (r.get("payload") or {}).get("levels") or []]
+    except Exception as e:                                   # noqa: BLE001 - the used plans still name the floors
+        logger.warning("sheet ledger: the section's levels could not be read (%r)", e)
+        levels = []
+    return list(failed) + _health.title_items(pages, tracks, levels)
 
 
 async def _write_set_health(project_id: str, items: List[dict]) -> int:

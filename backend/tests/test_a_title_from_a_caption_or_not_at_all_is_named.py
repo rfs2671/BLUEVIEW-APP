@@ -29,7 +29,7 @@ def pg(n, title, sources, number=None, status="single", **extra):
 
 
 PAGES = [
-    pg(4, "ROOF PLAN", {"caption": ["ROOF PLAN"]}, discipline="PL"),
+    pg(4, "ROOF PLAN", {"caption": ["ROOF PLAN"]}, discipline="ME"),
     pg(5, None, {}, number="M-201.00", status="missing"),
     pg(6, "1ST FLOOR PLAN", {"title_block": "1ST FLOOR PLAN"}, number="A-101.00"),
     pg(7, "3RD FLOOR PLAN", {"model": "3RD FLOOR PLAN", "caption": ["3RD FLOOR PLAN"]}, number="A-103.00"),
@@ -42,7 +42,7 @@ def takeoff(not_read, title_only=()):
 
 
 def test_only_the_caption_and_the_unread_sheets_are_listed():
-    got = H.title_items(PAGES)
+    got = [i for i in H.title_items(PAGES) if not i["subject"].startswith("gap")]
     assert [(g["kind"], g["sheet"]) for g in got] == [(H.SHEET_NOT_READ, "set.pdf p4"), (H.SHEET_NOT_READ, "M-201.00")]
     assert CAPTION in got[0]["detail"] and UNREAD in got[1]["detail"]
 
@@ -127,4 +127,4 @@ def test_the_one_list_the_routes_read_holds_them(monkeypatch):
     monkeypatch.setattr(server, "_glyph_inputs", inputs)
     monkeypatch.setattr(server, "_set_decisions", none)
     got = asyncio.run(server._sheet_not_read_items("p"))
-    assert [g["sheet"] for g in got] == ["set.pdf p4", "M-201.00"]
+    assert [g["sheet"] for g in got if not g["subject"].startswith("gap")] == ["set.pdf p4", "M-201.00"]

@@ -584,29 +584,98 @@ def sheets_not_read(tracks: Dict[str, dict]) -> List[dict]:
 #: a sheet whose floor is not known for sure, or that nothing uses; said in place of "could not be read"
 NOTES = {"caption": "Floor name read from the drawing's caption", "title": "Title could not be read",
          "conflict": "Its title is read two ways", "cut": "Part of its title could not be read",
-         "failed": "The page could not be read", "unused": "Not used"}
+         "failed": "The page could not be read", "unused": "Not used", "second": "A second set of floor plans",
+         "gap": "No plan is used for a floor", "paper": "Papers, not drawings"}
+
+_TRADE_WORD = {"A": "architectural", "M": "mechanical", "P": "plumbing", "S": "structural"}
 
 
-def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None) -> List[dict]:
-    """One item per current sheet the ledger (lib.plan_sheet_ledger) says something about: every sheet that is not read
-    or not used, and a used one whose floor is named only by a drawing's caption."""
+def floors_said(floors: Sequence[str]) -> str:
+    """"floors 3, 4 and the roof"."""
+    nums = [f for f in floors if f.isdigit()]
+    out = [("floor " if len(nums) == 1 else "floors ") + ", ".join(nums)] if nums else []
+    out += [f"the {f.replace('_', ' ')}" for f in floors if not f.isdigit()]
+    return out[0] if len(out) == 1 else ", ".join(out[:-1]) + " and " + out[-1]
+
+
+def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels: Sequence[str] = ()) -> List[dict]:
+    """What the ledger of sheets (lib.plan_sheet_ledger) says: one item per current sheet that is not read or not used
+    (and a used one whose floor is named only by a drawing's caption), and one per trade that has no used plan for a
+    floor the building has."""
     from lib import plan_sheet_ledger as ledger
 
     out = []
-    for e in ledger.ledger(pages, tracks):
+    entries, missing = ledger.read(pages, tracks, levels)
+    for e in entries:
         step = e["step"]
         if not step:
             continue
         p = e["page"]
         where = f"{p.get('file_name')} p{p.get('page_number')}"
+        what = e["what"]
+        for lead in (f"{e['name']}: ", f"{e['name']} "):
+            what = what[len(lead):] if what.startswith(lead) else what
         if step in ("caption", "title"):
-            detail = f"{e['name']}: {NOTES[step]}"
+            what, detail = NOTES[step], f"{e['name']}: {NOTES[step]}"
+        elif step == "second":
+            detail = what
+        elif step == "paper":
+            detail = f"{where}: {NOTES[step].lower()}"
         else:
-            what = e["what"]
-            said = what if what.startswith((f"{e['name']}:", f"{e['name']} ")) else f"{e['name']}: {what}"
-            detail = f"{said}. Not used."
+            detail = f"{e['name']}: {what}. Not used."
         out.append({"kind": SHEET_NOT_READ, "sheet": e["name"], "track": None, "subject": f"{step} {where}",
-                    "floors": e["floors"], "structural": e["structural"], "can_hold": e["can_hold"], "detail": detail})
+                    "file": p.get("file_name"), "reason": what, "floors": e["floors"], "structural": e["structural"],
+                    "trades": e["trades"], "own": sorted(e["own"] or ()), "can_hold": bool(e["trades"]),
+                    "detail": detail})
+    for t, floors in sorted(missing.items()):
+        word, said = _TRADE_WORD[t], floors_said(floors)
+        out.append({"kind": SHEET_NOT_READ, "sheet": f"the {word} plans", "track": None, "subject": f"gap {t}",
+                    "file": None, "reason": f"no {word} plan is used for {said}", "floors": floors,
+                    "structural": t == "S", "trades": [t], "own": [t], "can_hold": True,
+                    "detail": f"No {word} plan is used for {said}: what is there is not counted"})
+    return out
+
+
+def _listed(names: Sequence[str]) -> str:
+    return ", ".join(names[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")
+
+
+def grouped(unread: Sequence[dict]) -> List[dict]:
+    """The lines a screen or a sheet says: the ledger's sheets one line per file and reason (papers, one line in all), so
+    a set of 200 pages says a handful of lines. Each line keeps every sheet's name in "sheets". A sheet a step failed to
+    read stays its own line."""
+    by: Dict[tuple, dict] = {}
+    out: List[dict] = []
+    for u in unread:
+        step = u["step"]
+        if not u.get("note"):
+            out.append(dict(u, sheets=[u["sheet"]]))
+            continue
+        if step == "paper":
+            key: tuple = (step,)
+        elif step == "second":
+            key = (step, u.get("reason"))
+        elif step == "gap":
+            key = (step, u["sheet"])
+        else:
+            key = (step, u.get("file"), None if step == "conflict" else u.get("reason"),
+                   u["sheet"] if step == "conflict" else None, tuple(u.get("trades") or ()), u["quantity"])
+        g = by.get(key)
+        if g is None:
+            g = by[key] = dict(u, sheets=[], trades=list(u.get("trades") or []), own=list(u.get("own") or []),
+                               floors=list(u.get("floors") or []))
+            out.append(g)
+        g["sheets"].append(u["sheet"])
+        g["quantity"] = g["quantity"] or u["quantity"]
+        for k in ("trades", "own", "floors"):
+            g[k] += [v for v in u.get(k) or [] if v not in g[k]]
+    for g in by.values():
+        n = len(g["sheets"])
+        if g["step"] == "paper":
+            g["why"] = f"{NOTES['paper']} ({n} page{'s' if n != 1 else ''})"
+        elif n > 1 and g["step"] not in ("second", "gap"):
+            said = str(g.get("reason") or g["note"])
+            g["why"] = f"{g.get('file')}: {n} sheets ({_listed(g['sheets'])}): {said}. Not used."
     return out
 
 
@@ -638,7 +707,9 @@ def unread_list(items: Iterable[dict]) -> List[dict]:
                         "why": str(it.get("detail") or f"{name} could not be read"),
                         "quantity": step not in _NO_QUANTITY and it.get("can_hold", True)})
             if step in NOTES:
-                out[-1].update(note=NOTES[step], floors=list(it.get("floors") or []), structural=bool(it.get("structural")))
+                out[-1].update(note=NOTES[step], floors=list(it.get("floors") or []), structural=bool(it.get("structural")),
+                               trades=list(it.get("trades") or []), own=list(it.get("own") or []), file=it.get("file"),
+                               reason=it.get("reason"))
     return out
 
 
@@ -646,9 +717,9 @@ def add_to_clash(payload: dict, items: Iterable[dict]) -> dict:
     """The clash list, naming every sheet not read among what was not checked."""
     out = dict(payload)
     said = [str(n) for n in out.get("not_checked") or []]
-    more = [{"record_type": "clash_not_checked", "status": "not checked", "what": "sheet", "label": u["sheet"],
+    more = [{"record_type": "clash_not_checked", "status": "not checked", "what": "sheet", "label": _listed(u["sheets"]),
              "track": u["track"], "level": None, "a_sheet": None, "reason": u["why"]}
-            for u in unread_list(items) if u.get("note") or not any(u["sheet"] in n for n in said)]
+            for u in grouped(unread_list(items)) if u.get("note") or not any(u["sheet"] in n for n in said)]
     if more:
         out["not_checked"] = more + list(out.get("not_checked") or [])
     return out
@@ -656,11 +727,11 @@ def add_to_clash(payload: dict, items: Iterable[dict]) -> dict:
 
 def add_to_model(summary: dict, items: Iterable[dict]) -> dict:
     """The 3D model's answer, naming every sheet not read: on its track, or in the reason when no model is shown."""
-    unread = unread_list(items)
+    unread = grouped(unread_list(items))
     if not unread:
         return summary
-    out = dict(summary, not_read=[{"what": u["sheet"], "why": u["why"]} for u in unread])
-    out["tracks"] = [dict(t, refused=list(t.get("refused") or []) + [{"what": u["sheet"], "why": u["why"]}
+    out = dict(summary, not_read=[{"what": _listed(u["sheets"]), "why": u["why"]} for u in unread])
+    out["tracks"] = [dict(t, refused=list(t.get("refused") or []) + [{"what": _listed(u["sheets"]), "why": u["why"]}
                           for u in unread if u["track"] in (None, t.get("track"))]) for t in out.get("tracks") or []]
     if not out["tracks"]:
         out["reason"] = "; ".join([x for x in [out.get("reason")] if x] + [u["why"] for u in unread])
