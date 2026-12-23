@@ -257,7 +257,7 @@ class _Page:
 
 
 def _doors(*widths):
-    return [{"name": "DOOR SCHEDULE", "columns": cols("DOOR #", "SIZE"),
+    return [{"name": "DOOR SCHEDULE", "columns": cols("DOOR #", "SIZE"), "tier": "schedule_cell",
              "rows": [[f"D-{i}", f"{ft(w) if w else 'VARIES'} x 7'-0\""] for i, w in enumerate(widths, 1)]}]
 
 

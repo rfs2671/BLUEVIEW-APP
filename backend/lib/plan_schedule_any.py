@@ -13,7 +13,7 @@ Pure: no database, no PDF, no model.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_schedule_marks as psm
 
@@ -300,6 +300,62 @@ def read_entries(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]
     if not cands:
         return no("no column holds one distinct short code on every row, at the left or under a mark heading")
     return {"entries": _read_down(name, headers, rows, cands[0]), "why_not": None, "ask": None, "layout": "down"}
+
+
+def row_figures(columns: Sequence[Any], rows: Sequence[Sequence[Any]], marks: Sequence[str]) -> Dict[str, Dict[str, str]]:
+    """{mark: {"size": the cell(s), "qty": the cell}} as one reading of a schedule has them, for a table with a row per
+    mark. Words to show and to compare between two readings, never a figure."""
+    from lib.plan_records import CONTESTED_CELL, column_role
+    heads = [_clean(c.get("header") if isinstance(c, dict) else c) for c in columns or []]
+    roles, named = _roles(heads), [column_role(h) for h in heads]
+    size = roles["size"] if roles["size"] is not None else next((i for i, r in enumerate(named) if r == "size"), None)
+    qty = next((i for i, r in enumerate(named) if r == "quantity"), None)
+    wanted, out = set(marks), {}
+    for row in rows or []:
+        cells = ["" if _clean(c) == CONTESTED_CELL else _clean(c) for c in row]     # two readings: neither is shown
+
+        def cell(i):
+            return cells[i] if i is not None and i < len(cells) else ""
+        mark = next((c.upper() for c in cells if c.upper() in wanted), None)
+        if mark is None or mark in out:
+            continue
+        said = cell(size) or " x ".join(x for x in (cell(roles["width"]), cell(roles["height"])) if x)
+        got = {k: v for k, v in (("size", said), ("qty", cell(qty))) if v}
+        if got:
+            out[mark] = got
+    return out
+
+
+def figures_text(got: Dict[str, str]) -> str:
+    return ", ".join(x for x in (got.get("size"), f"QTY {got['qty']}" if got.get("qty") else None) if x)
+
+
+def picture_copies(out: Dict[str, Any], winner: Dict[str, Any], others: Sequence[Dict[str, Any]],
+                   marks_of: Callable[[Dict[str, Any]], Sequence[str]]) -> None:
+    """What a family carries of its schedule's picture readings. A family read from one: the figures the picture reads
+    (`reads`, shown only). A proven family with a picture copy too: where the two differ (`differs`: mark -> (picture,
+    own text)) and the marks only the picture lists (`also_listed`)."""
+    from lib.plan_records import schedule_proven
+    mine = row_figures(winner.get("columns"), winner.get("rows"), out.get("tags") or [])
+    if not schedule_proven(winner.get("tier")):
+        if mine:
+            out["reads"] = {m: figures_text(v) for m, v in mine.items()}
+        return
+    differs, extra = {}, set()
+    for s in others:
+        if schedule_proven(s.get("tier")):
+            continue
+        theirs = row_figures(s.get("columns"), s.get("rows"), out.get("tags") or [])
+        for m, got in theirs.items():
+            both = [k for k in got if k in mine.get(m, {})]
+            if any(re.sub(r"\s+", "", got[k]).upper() != re.sub(r"\s+", "", mine[m][k]).upper() for k in both):
+                differs[m] = (figures_text(got), figures_text(mine[m]))
+        if out.get("tags"):
+            extra |= set(marks_of(s)) - set(out["tags"])
+    if differs:
+        out["differs"] = differs
+    if extra:
+        out["also_listed"] = sorted(extra)
 
 
 def sizes(name: str, s: Dict[str, Any]) -> Dict[str, Any]:

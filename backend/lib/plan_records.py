@@ -63,22 +63,21 @@ RECORD_VERSION = 1
 # Ranked best first. Retrieval ranks on this before similarity, and an answer
 # never cites a lower tier when a higher one exists for the same attribute on
 # the same sheet.
-#: a page whose words are not the file's own text (lib.plan_extract.classify_text_source)
-SCANNED_SOURCES = frozenset({"none", "sparse", "ocr"})
-#: tiers read off a picture: OCR'd cells or regions, and the vision model
-PICTURE_TIERS = frozenset({TIER_OCR_GRID, TIER_OCR_FREEFORM, TIER_VISION})
+#: the tiers read from the page's own text: the only ones that prove a schedule
+OWN_TEXT_TIERS = frozenset({TIER_SCHEDULE_CELL, TIER_TEXT_LAYER})
 
 
-def schedule_proven(text_source, tier) -> bool:
-    """False for a schedule on a scanned page that OCR or the vision model read. Such a schedule offers marks to
-    look for on the plans (a mark found there is proven by the plan) and states nothing: no absence, no
-    completeness, no QTY, no size. Doors, windows and equipment alike ask here."""
-    return not (text_source in SCANNED_SOURCES and tier in PICTURE_TIERS)
+def schedule_proven(tier) -> bool:
+    """A schedule is proven only when it was read from the page's own text. One read from a picture of it (OCR, the
+    vision model), or at a tier nobody knows, offers marks to look for on the plans (a mark found there is proven by
+    the plan) and states nothing: no absence, no completeness, and no QTY or size that is used. Doors, windows and
+    equipment alike ask here."""
+    return tier in OWN_TEXT_TIERS
 
 
 def schedule_rank(s) -> tuple:
     """Which reading of one schedule wins: a proven one first, then the better tier."""
-    return (not schedule_proven(s.get("text_source"), s.get("tier")), tier_rank(s.get("tier")))
+    return (not schedule_proven(s.get("tier")), tier_rank(s.get("tier")))
 
 
 TIER_ORDER = (TIER_SCHEDULE_CELL, TIER_OCR_GRID, TIER_TAG_LEGEND,

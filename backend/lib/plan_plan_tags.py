@@ -95,7 +95,7 @@ def door_rows(schedules: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out, seen = [], set()
     for s in schedules or []:
         name = str(s.get("name") or "").upper()
-        if not popen.schedule_kind(name) or not schedule_proven(s.get("text_source"), s.get("tier")):
+        if not popen.schedule_kind(name) or not schedule_proven(s.get("tier")):
             continue
         for e in psa.read_entries(name, s.get("columns") or [], s.get("rows") or [])["entries"]:
             if e["kind"] == "door" and (e["mark"], e["width_in"]) not in seen:

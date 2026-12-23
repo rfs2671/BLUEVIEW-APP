@@ -324,7 +324,9 @@ _NOUN = {"ROOMS PTAC UNITS": "room AC unit", "EXHAUST FAN": "exhaust fan", "WALL
          "WINDOW": "window", "INTERIOR DOOR": "interior door", "EXTERIOR DOOR": "exterior door"}
 
 
-_UNIT_SAYS = re.compile(r"The (?:door|window|equipment) list was read from a picture of the schedule\. Check it against the drawing\.|(?:Size as scheduled|Schedule type|Schedule and plan disagree): [^;]+|[^;]+: size not read, [^;]+")
+_UNIT_SAYS = re.compile(r"The (?:door|window|equipment) list was read from a picture of the schedule\. Check it against the drawing\.|"
+                        r"(?:The picture of the schedule (?:reads|also lists) |[\w.\-]+ was read from a picture of the schedule\.)"
+                        r"(?:.*?Check it against the drawing\.|)|(?:Size as scheduled|Schedule type|Schedule and plan disagree): [^;]+|[^;]+: size not read, [^;]+")
 
 
 def item_name(item: str, tag: str) -> str:
