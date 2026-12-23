@@ -68,6 +68,7 @@ ok(P.planOf(plans, 'F2') === null && P.planOf(plans, 'F6').url === '/5' && P.pla
 ok(P.fetchOrder(plans, ['F1', 'F2', 'F3', 'F4', 'F5', 'F6'], 'F5').join() === '/5,/1' && P.fetchOrder(plans, ['F1', 'F2', 'F5', 'F6'], 'F1').join() === '/1,/5', 'the floor on show is fetched first, a shared drawing once');
 ok(P.fetchOrder([], ['F1'], 'F1').length === 0 && P.planOrder(undefined).length === 0, 'no drawings, nothing fetched');
 ok(/drawing A-1\b/.test(P.planLine(plans, 'F1')) && /do not read sizes/.test(P.planLine(plans, 'F1')), 'under the picture: whose drawing it is, and that sizes are not read from it');
+ok(/did not download/.test(P.planLine(plans, 'F1', ['/1'])) && !/Under the model/.test(P.planLine(plans, 'F1', ['/1'])), 'a drawing that did not come down is said so, not called one that does not fit');
 ok(/could not line/.test(P.planLine(plans, 'F2')) && P.planLine([], 'F2') === '' && P.planLine(plans, null) === '', 'a floor with no drawing under it says so');
 ok(/planAt\[i\]\.url !== next/.test(VIEWER) && /studio\.setPlan\(i, tex, planAt\[i\]\.box\)/.test(VIEWER), 'the viewer prints a drawing only on its own floor, in the place the server gave');
 ok(VIEWER.indexOf('fetchPlans();') > VIEWER.indexOf("ctl.setView(first, { instant: true"), 'the building is on screen before any drawing is asked for');

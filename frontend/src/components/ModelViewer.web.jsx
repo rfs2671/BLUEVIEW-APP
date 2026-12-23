@@ -425,6 +425,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       host.appendChild(dom);
 
       const scene = new THREE.Scene();
+      renderer.debug.checkShaderErrors = !!window.__mvStats;   // asking for the error log makes the page wait for the graphics card: only the tests ask
       renderer.setClearColor(0x000000, 0);              // the table's colour is the page's own, behind the picture
       // A long lens: a model is photographed from a step back, so its walls stay upright and its floors stay even.
       const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 1000);
@@ -1574,7 +1575,7 @@ const ModelViewer = forwardRef(function ModelViewer(
             if (stats) window.__mvPlansAt = [...(window.__mvPlansAt || []), Math.round(performance.now() - firstFrame)];
             wake();
           } catch (_e) {
-            // The picture is an extra: without it the floor stands on a plain board and the words under the picture say so.
+            // The picture is an extra: without it the floor stands on a plain board, and the words under the picture say it did not come.
             if (!disposed) setNoPlan((q) => (q.includes(next) ? q : [...q, next]));
           }
         }
@@ -1606,6 +1607,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         window.__mvInfo = () => ({
           calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries,
           drawnMeshes: drawn.length, parts: parts.length, floors: NF, parseMs, buildMs,
+          prints: floors.filter((_, i) => studio.boards[i] && studio.boards[i].hasPlan),
           // how much of the picture the shown floor covers (the box's corners on screen), for the smoke
           fill: (() => {
             camera.updateMatrixWorld();
@@ -1682,8 +1684,13 @@ const ModelViewer = forwardRef(function ModelViewer(
   const lighterLine = lighterNote(countsHere.get('lighter wall') || 0, lvl == null ? 'in the building' : 'on this floor');
   const allCounts = info.counts.get('') || new Map();
   // Whose drawing lies under the floor, and that the walls are cut: said under the picture, never left for somebody to guess.
-  const plans = useMemo(() => planOrder(floorPlans).filter((p) => !noPlan.includes(p.url)), [floorPlans, noPlan]);
-  const underLine = [planLine(plans, lvl), low && (lvl != null || view.split) ? 'The walls are cut low so you can see inside.' : ''].filter(Boolean).join(' ');
+  const plans = useMemo(() => planOrder(floorPlans), [floorPlans]);
+  const apart = lvl != null || view.split;
+  const underLine = [
+    printed ? planLine(plans, lvl, noPlan) : '',
+    apart && low ? 'Walls and columns are cut low so you can see inside.' : '',
+    apart ? 'The white board is only a stand. It is not the floor slab.' : '',
+  ].filter(Boolean).join(' ');
   const hasNames = (allCounts.get('area label') || 0) + (allCounts.get('apartment label') || 0) > 0;
   const notShownList = notShownRows(refused);
   const hasFloors = info.floors.length > 1;
@@ -1821,7 +1828,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       <View style={styles.btnRow}>
         <PlanButton grow title={low ? 'Show full walls' : 'Cut walls low'} selected={!low} icon={(c) => <Scissors size={20} color={c} />}
                     onPress={() => setLow((q) => !q)} />
-        {lvl != null && planOf(plans, lvl) ? (
+        {lvl != null && planOf(plans, lvl) && !noPlan.includes(planOf(plans, lvl).url) ? (
           <PlanButton grow title={printed ? 'Hide the floor plan' : 'Show the floor plan'} selected={!printed} icon={(c) => <FileText size={20} color={c} />}
                       onPress={() => setPrinted((q) => !q)} />
         ) : null}

@@ -722,6 +722,11 @@ async function modelLookChecks(page, errors, phone, theme) {
     if (first.info.calls > 24) errors.push(`${tag}: ${first.info.calls} draw calls for one floor of ${V3_PARTS.length} parts (want 24 or fewer: parts are merged per floor and look)`);
     if (first.info.drawnMeshes >= first.info.parts) errors.push(`${tag}: ${first.info.drawnMeshes} meshes for ${first.info.parts} parts: nothing was merged`);
   }
+  // THE PLAN UNDER THE FLOOR: printed only on the floor the server named one for, and the page says whose drawing it is.
+  const prints = await page.waitForFunction(() => { const i = window.__mvInfo && window.__mvInfo(); return i && i.prints && i.prints.length ? i.prints : null; }, null, { timeout: 8000 }).then((h) => h.jsonValue()).catch(() => []);
+  if (prints.join() !== 'FLOOR_1') errors.push(`${tag}: the server named a plan drawing for the 1st floor only; the viewer printed one on "${prints.join() || 'nothing'}"`);
+  if (!/architect's own floor plan, drawing A-101\.00/.test(first.body)) errors.push(`${tag}: the page does not say which drawing lies under the floor`);
+  if (!first.body.includes('It is not the floor slab.')) errors.push(`${tag}: the page does not say the white board is only a stand`);
   // THE NAMES ARE ON THEIR PLACES: each name's dot is within 2px of a fresh projection of the place it names, and no name sits under the
   // floor's name or the note. (Names used to be placed with the PREVIOUS frame's camera: on a phone's first open they were 74px off.)
   const checkNames = async (when) => {
@@ -909,6 +914,11 @@ function apiHandler(req, res) {
   // That mounts green while executing none of the retention branches.
   else if (url.includes('/api/projects/pending-deletion')) body = PENDING_DELETION;
   // The Takeoff & Model reads, BEFORE the generic /api/projects match below.
+  // A floor's plan drawing, printed under it (backend lib/plan_floor_picture.py): an invented line on white. (SPOT_PNG will not do: it does not decode).
+  else if (/\/plan-model3d\/floor\//.test(url)) {
+    res.writeHead(200, { ...cors, 'Content-Type': 'image/png' });
+    return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAAAAADhZOFXAAAAFklEQVR4nGP8zwABTFAaCwMOGHErBgBixAIL9nRkCgAAAABJRU5ErkJggg==', 'base64'));
+  }
   else if (/\/plan-model3d\/(filed|post_co)\.glb(\?|$)/.test(url)) {
     res.writeHead(200, { ...cors, 'Content-Type': 'model/gltf-binary' });
     return res.end(/post_co\.glb/.test(url) ? PLAN_TOOLS_GLB_V3 : PLAN_TOOLS_GLB);

@@ -41,10 +41,14 @@ export function fetchOrder(plans, floors, level) {
   return urls;
 }
 
-/** What is said about the drawing under the floor on show: where it comes from, or that there is none. '' with no plans at all. */
-export function planLine(plans, level) {
+/**
+ * What is said about the drawing under the floor on show: where it comes from, or why there is none. '' with no plans at all.
+ * `failed` the addresses that did not download.
+ */
+export function planLine(plans, level, failed = []) {
   if (!plans || !plans.length || level == null) return '';
   const p = planOf(plans, level);
+  if (p && failed.includes(p.url)) return 'The floor plan picture did not download. Open the building again to try once more.';
   if (p) return `Under the model: the architect's own floor plan${p.sheet ? `, drawing ${p.sheet}` : ''}. Small writing is left out, so do not read sizes from it.`;
   return 'No floor plan is shown under this floor: we could not line its drawing up with the model.';
 }
