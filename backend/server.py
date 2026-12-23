@@ -69379,6 +69379,12 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             structure_step_failed = True
             logger.exception("plan structure %s failed: %r", pid, e)
             structure = [_structural.unavailable(e, datetime.now(timezone.utc), project_id=pid)]
+            unread_structure = _health.structure_not_read({}, e, [t for t, _ps in by_track])
+        else:
+            unread_structure = _health.structure_not_read(structure_results)
+        # one list of the sheets not read: the structure step's join the others'
+        if unread_structure:
+            health = _health.dedupe([h for h in health if h.get("kind") != _health.SET_HEALTH_CLEAN] + unread_structure)
         # 3D MODEL, LEVEL REGISTRATIONS (lane MODEL, lib.plan_model3d), while
         # the PDFs are still here: each level's architectural plan registered
         # to the track's base plan by the one offset rule, one stored row per
@@ -70294,6 +70300,13 @@ async def _plumbing_evidence(project_id: str) -> List[dict]:
                                      {"_id": 0, "created_at": 0}).to_list(5000)
 
 
+async def _sheet_not_read_items(project_id: str) -> List[dict]:
+    """The sheets the last reading could not read (lib.plan_set_health), for every output that shows a total."""
+    from lib import plan_set_health as _health
+    return await db[_health.COLLECTION].find({"project_id": str(project_id), "kind": _health.SHEET_NOT_READ},
+                                             {"_id": 0, "created_at": 0}).to_list(2000)
+
+
 async def _write_set_health(project_id: str, items: List[dict]) -> int:
     """Replace the project's set-health items with one pass's (own collection:
     they are no plan record, so search never returns them and the eval's
@@ -70675,7 +70688,7 @@ def _sheet_names(sheet_read: Optional[dict], number: Optional[str], title: Optio
         return _ptb.page_fields(sheet_read, number, title)
     except Exception as e:                  # one page's title never fails the page
         logger.warning(f"plan title block unread: {e!r}")
-        return {"sheet_number": number, "sheet_title": title, "number_read": None, "title_read": None}
+        return {"sheet_number": number, "sheet_title": title, "title_read": None}
 
 
 async def _index_single_page(
@@ -70726,6 +70739,9 @@ async def _index_single_page(
         # True only once the row AND its chunks are written. The resume guard
         # in _index_pdf_file redoes any page without it.
         "page_complete": False,
+        # a reading clears an earlier failure
+        "index_state": "read",
+        "index_error": None,
     }
 
     # Spec-sheet detection: must be BOTH long (>5000 chars — a drawing with
@@ -70816,7 +70832,6 @@ async def _index_single_page(
             named = _sheet_names(sheet_read, spec_fields["sheet_number"], None)
             spec_fields.update(sheet_number=named["sheet_number"], sheet_title=named["sheet_title"])
             doc.update({
-                "number_read":      named["number_read"],
                 "title_read":       named["title_read"],
                 "sheet_number":     spec_fields["sheet_number"],
                 "sheet_position":   spec_fields["sheet_position"],
@@ -70862,10 +70877,15 @@ async def _index_single_page(
         return
 
     if not page_image_bytes:
+        if await _stored_page(file_id, page_number):
+            # the render failed on a re-read: the last good reading stays, and the page is read again next time
+            await db.document_page_index.update_one(
+                {"file_id": file_id, "page_number": page_number},
+                {"$set": {"page_complete": False, "index_state": INDEX_FAILED, "render_failed": True}})
+            return
         doc = dict(base_doc)
         named = _sheet_names(sheet_read, None, None)
         doc.update({
-            "number_read":        named["number_read"],
             "title_read":         named["title_read"],
             "sheet_number":       named["sheet_number"],
             "sheet_title":        named["sheet_title"],
@@ -71052,6 +71072,11 @@ async def _index_single_page(
             boilerplate=boilerplate,
         )
     fields = result["fields"]
+    if "title_block" in _sections_lost(result["flags"]):
+        # THE TITLE BLOCK NEVER ANSWERED: the number and title read before are kept, not replaced by nothing
+        before = await _stored_page(file_id, page_number) or {}
+        for key in ("sheet_number", "sheet_title"):
+            fields[key] = fields.get(key) or before.get(key)
     named = _sheet_names(sheet_read, fields.get("sheet_number"), fields.get("sheet_title"))
     fields.update(sheet_number=named["sheet_number"], sheet_title=named["sheet_title"])
 
@@ -71120,7 +71145,6 @@ async def _index_single_page(
         "is_document":        bool(legacy["sheet_number"]) and not
                               plan_text.looks_like_a_sheet_number(legacy["sheet_number"]),
         "sheet_title":        legacy["sheet_title"],
-        "number_read":        named["number_read"],
         "title_read":         named["title_read"],
         # ── THE SHEET DECIDES ITS DISCIPLINE, NOT THE FILE NAME ────────────
         #
@@ -72048,21 +72072,31 @@ async def compile_sheet_tiles(project_id: str, file_id: str, force: bool = False
     return {"outcome": outcome}
 
 
+#: a row's state when its last reading failed: it never counts as done
+INDEX_FAILED = "failed"
+
+
+async def _stored_page(file_id: str, page_number: int) -> Optional[dict]:
+    """The page's stored row when it holds a reading worth keeping (not a bare failure marker), else None."""
+    row = await db.document_page_index.find_one({"file_id": file_id, "page_number": page_number})
+    return row if row and row.get("index_version") else None
+
+
 async def _index_page_or_mark(process, page_num: int, sheet_read: Optional[dict], base: dict) -> None:
-    """One page that fails to index costs that page, never the file. It is left
-    incomplete, so the next run reads it again; the number and title the sheet
-    prints are kept meanwhile."""
+    """One page that fails to index costs that page, never the file. Its row says it failed, so the next run reads it again.
+    A page read before keeps that reading (number and title, the vision model's included); a page never read gets the number
+    and title the sheet prints."""
     try:
         await process(page_num)
     except MemoryError:
         raise
     except Exception as e:
         logger.exception("Plan index: %s page %s failed: %r", base.get("file_name"), page_num, e)
+        failed = {"page_complete": False, "index_state": INDEX_FAILED, "index_error": type(e).__name__}
+        if not await _stored_page(base["file_id"], page_num):
+            failed = {**base, "superseded_by": None, **_sheet_names(sheet_read, None, None), **failed}
         await db.document_page_index.update_one(
-            {"file_id": base["file_id"], "page_number": page_num},
-            {"$set": {**base, "page_complete": False, "superseded_by": None,
-                      "index_error": type(e).__name__, **_sheet_names(sheet_read, None, None)}},
-            upsert=True)
+            {"file_id": base["file_id"], "page_number": page_num}, {"$set": failed}, upsert=True)
 
 
 async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
@@ -72322,13 +72356,13 @@ async def _pages_already_indexed(file_id: str, file_hash: str) -> Optional[set]:
     try:
         rows = await db.document_page_index.find(
             {"file_id": file_id, "file_hash": file_hash},
-            {"page_number": 1, "index_version": 1, "page_complete": 1},
+            {"page_number": 1, "index_version": 1, "page_complete": 1, "index_state": 1},
         ).to_list(5000)
     except Exception as e:
         logger.warning(f"resume lookup failed for file {file_id}: {e!r}")
         return None
-    return {r.get("page_number") for r in rows
-            if (r.get("index_version") or 0) < PLAN_INDEX_VERSION or r.get("page_complete")}
+    return {r.get("page_number") for r in rows if r.get("index_state") != INDEX_FAILED
+            and ((r.get("index_version") or 0) < PLAN_INDEX_VERSION or r.get("page_complete"))}
 
 
 def _file_upload_order(fr: dict) -> tuple:
@@ -89575,12 +89609,19 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     for r in plumbing:
         fids.update(pl.get("file_id") for pl in (r.get("places") or []) if isinstance(pl, dict))
     sources = await _plan_file_sources(pid, fids)
+    from lib import plan_set_health as _health
+    not_read = _health.unread_list(await _sheet_not_read_items(pid))
+    from lib import plan_title_block as _ptb
+    title_only = _ptb.single_source_floors(await db.document_page_index.find(
+        {"project_id": pid, "superseded_by": None},
+        {"_id": 0, "sheet_number": 1, "sheet_title": 1, "title_read": 1}).to_list(5000))
     takeoff = await asyncio.to_thread(_tx.build, records, areas, sources, legend,
                                       light_rows=lights, plumbing_rows=plumbing, wall_rows=wall_rows,
                                       stack_rows=stack_rows, structure_rows=structure_rows,
                                       plan_settings=settings_in["plan_settings"],
                                       level_table_in=settings_in["level_table_in"],
-                                      schedules=settings_in["schedules"], deck_height=deck_in)
+                                      schedules=settings_in["schedules"], deck_height=deck_in, not_read=not_read,
+                                      title_only=title_only)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
@@ -89871,7 +89912,8 @@ async def get_project_plan_model3d(project_id: str, current_user=Depends(get_pro
     from lib import plan_empty as _pe
     if _pe.model_has_no_rows(out):
         out = _pe.model_answer(out, *(await _plan_sheet_index(pid)))
-    return out
+    from lib import plan_set_health as _health
+    return _health.add_to_model(out, await _sheet_not_read_items(pid))
 
 
 @api_router.get("/projects/{project_id}/plan-model3d/{track}.glb",
@@ -89895,7 +89937,8 @@ async def _clash_payload(project_id: str) -> dict:
     from lib import plan_clash as _clash
     rows = await db[_clash.COLLECTION].find({"project_id": str(project_id)},
                                             {"_id": 0, "created_at": 0}).to_list(20000)
-    return _clash.route_payload(rows)
+    from lib import plan_set_health as _health
+    return _health.add_to_clash(_clash.route_payload(rows), await _sheet_not_read_items(project_id))
 
 
 @api_router.get("/projects/{project_id}/plan-clash",

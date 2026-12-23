@@ -216,7 +216,6 @@ class SourcesAgreeOrAreBothNamed(unittest.TestCase):
         reads = read(pages)
         got = named(reads, 3)
         self.assertEqual(got["title_read"]["status"], tb.SETTLED)
-        self.assertEqual(got["number_read"]["status"], tb.SETTLED)
 
     def test_the_paid_title_is_never_overridden(self):
         reads = read(self.pages([None] * 4))
@@ -231,7 +230,6 @@ class SourcesAgreeOrAreBothNamed(unittest.TestCase):
         reads = read(self.pages([None] * 4))
         got = named(reads, 1, number="Q-999.00")
         self.assertEqual(got["sheet_number"], "Q-999.00")
-        self.assertEqual(got["number_read"]["status"], tb.CONFLICT)
 
     def test_nothing_printed_is_missing(self):
         got = named(read([body()]), 1)

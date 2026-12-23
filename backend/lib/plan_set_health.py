@@ -577,6 +577,64 @@ def sheets_not_read(tracks: Dict[str, dict]) -> List[dict]:
             for track, s in sorted((tracks or {}).items()) for f in (s or {}).get("sheet_failures") or []]
 
 
+# ── ONE LIST OF THE SHEETS NOT READ ─────────────────────────────────────
+# Every step's failed sheet (and the structure step's) is a sheet_not_read item. The takeoff and its exports, the clash
+# list, the 3D model and the card's per-trade lines all read THAT list: a total never stands without the sheet's name.
+
+#: steps whose failure leaves no quantity short (they draw; they do not count)
+_NO_QUANTITY = ("stairs", "level")
+
+
+def structure_not_read(results: Dict[str, dict], error: Optional[BaseException] = None,
+                       tracks: Sequence[str] = ()) -> List[dict]:
+    """The structure step's items: its failed sheets per track, or (the whole step failed) one per track."""
+    if error is not None:
+        return [{"kind": SHEET_NOT_READ, "sheet": "the structural sheets", "track": t, "subject": "framing all sheets",
+                 "detail": f"the structural sheets could not be read ({type(error).__name__})"} for t in tracks]
+    return sheets_not_read({t: (r or {}).get("summary") or {} for t, r in (results or {}).items()})
+
+
+def unread_list(items: Iterable[dict]) -> List[dict]:
+    """[{"sheet", "step", "track", "why", "quantity"}], one per sheet, step and track, from stored health items."""
+    out, seen = [], set()
+    for it in items or ():
+        if it.get("kind") != SHEET_NOT_READ:
+            continue
+        step = (str(it.get("subject") or "").split() or ["plan"])[0]
+        name = str(it.get("sheet") or "").strip() or " ".join(str(it.get("subject") or "a sheet").split()[1:])
+        key = (name, step, it.get("track"))
+        if key not in seen:
+            seen.add(key)
+            out.append({"sheet": name, "step": step, "track": it.get("track"),
+                        "why": str(it.get("detail") or f"{name} could not be read"), "quantity": step not in _NO_QUANTITY})
+    return out
+
+
+def add_to_clash(payload: dict, items: Iterable[dict]) -> dict:
+    """The clash list, naming every sheet not read among what was not checked."""
+    out = dict(payload)
+    said = [str(n) for n in out.get("not_checked") or []]
+    more = [{"record_type": "clash_not_checked", "status": "not checked", "what": "sheet", "label": u["sheet"],
+             "track": u["track"], "level": None, "a_sheet": None, "reason": u["why"]}
+            for u in unread_list(items) if not any(u["sheet"] in n for n in said)]
+    if more:
+        out["not_checked"] = more + list(out.get("not_checked") or [])
+    return out
+
+
+def add_to_model(summary: dict, items: Iterable[dict]) -> dict:
+    """The 3D model's answer, naming every sheet not read: on its track, or in the reason when no model is shown."""
+    unread = unread_list(items)
+    if not unread:
+        return summary
+    out = dict(summary, not_read=[{"what": u["sheet"], "why": u["why"]} for u in unread])
+    out["tracks"] = [dict(t, refused=list(t.get("refused") or []) + [{"what": u["sheet"], "why": u["why"]}
+                          for u in unread if u["track"] in (None, t.get("track"))]) for t in out.get("tracks") or []]
+    if not out["tracks"]:
+        out["reason"] = "; ".join([x for x in [out.get("reason")] if x] + [u["why"] for u in unread])
+    return out
+
+
 def dedupe(items: Iterable[dict]) -> List[dict]:
     out, seen = [], set()
     for it in items:

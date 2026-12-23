@@ -91,6 +91,10 @@ class Takeoff(NamedTuple):
     trades: Any = None
     #: the confirmed floor-to-floor (lib.plan_project_settings.for_takeoff) or None
     height: Any = None
+    #: lib.plan_set_health.unread_list: the sheets the last reading could not read
+    not_read: Sequence[Dict[str, Any]] = ()
+    #: lib.plan_title_block.single_source_floors: ((floor, sheet), ...)
+    title_only: Sequence[tuple] = ()
 
     def by_trade(self) -> Dict[str, List[Line]]:
         out: Dict[str, List[Line]] = {t: [] for t in TRADES}
@@ -924,7 +928,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
           plan_settings: Optional[Dict[str, Any]] = None,
           level_table_in: Sequence[float] = (),
           schedules: Sequence[Dict[str, Any]] = (),
-          deck_height: Optional[Dict[str, Any]] = None) -> Takeoff:
+          deck_height: Optional[Dict[str, Any]] = None,
+          not_read: Sequence[Dict[str, Any]] = (), title_only: Sequence[tuple] = ()) -> Takeoff:
     """Every candidate line, put to the gate. `records`: the located-symbol
     evidence (rows, censuses, set health) of every family; `area_rows`: the
     project's area rows; `sources`: {file_id: plan_sources.source_of};
@@ -979,7 +984,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
                            height=_pps.for_takeoff(plan_settings), level_table_in=level_table_in,
                            schedules=schedules, deck_height=deck_height)
     from lib import plan_project_settings as _pps2
-    return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings))
+    return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings), tuple(not_read or ()), tuple(title_only or ()))
 
 
 # ── the workbook ───────────────────────────────────────────────────────────

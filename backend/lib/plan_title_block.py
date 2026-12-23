@@ -548,6 +548,32 @@ def settle(sources: Dict[str, Any]) -> Dict[str, Any]:
     return res
 
 
+# ── a floor one source names ─────────────────────────────────────────────
+
+#: said on a floor's lines until a second source agrees; it never blocks
+TITLE_ONLY = "floor name read from the title block only"
+
+
+def single_source_floors(pages: Sequence[dict]) -> List[tuple]:
+    """((floor, sheet number), ...): the floors whose architectural plan is named by ONE reading of its title and by no other
+    sheet of another discipline (a structural or mechanical plan of the same floor is a second source)."""
+    from lib.plan_takeoff_plain import floor_keys
+
+    def named(p):
+        return {f for f in floor_keys(p.get("sheet_title")) if f != "Other"}
+
+    def arch(p):
+        return str(p.get("sheet_number") or "").upper().startswith("A")
+
+    second = set()
+    for p in pages:
+        if not arch(p):
+            second |= named(p)
+    return sorted({(f, str(p.get("sheet_number") or "")) for p in pages
+                   if arch(p) and (p.get("title_read") or {}).get("status") == SINGLE
+                   for f in named(p) - second})
+
+
 # ── the set ──────────────────────────────────────────────────────────────
 
 def file_trade(numbers: Iterable[str]) -> str:
@@ -617,18 +643,11 @@ def read_set(pages: Sequence[Optional[Dict[str, Any]]],
 def page_fields(read: Optional[Dict[str, Any]], number: Optional[str],
                 model_title: Optional[str]) -> Dict[str, Any]:
     """What the indexer stores for one page: {"sheet_number", "sheet_title",
-    "number_read", "title_read"}. A number or a model title the indexer
+    "title_read"}. A number or a model title the indexer
     already had is kept; this only fills what was missing and records what the
     sheet prints."""
     read = read or {}
     own = read.get("number")
-    have = _squash(number) if number else None
-    if have and own:
-        number_status = SETTLED if have == own else CONFLICT
-    elif have or own:
-        number_status = SETTLED if read.get("listed") else SINGLE
-    else:
-        number_status = MISSING
     title = settle({"model": model_title, "title_block": read.get("title_block"),
                     "drawing_list": read.get("drawing_list"), "caption": read.get("caption")})
     stored = model_title or title["title"]
@@ -638,7 +657,5 @@ def page_fields(read: Optional[Dict[str, Any]], number: Optional[str],
     return {
         "sheet_number": number or own,
         "sheet_title": stored,
-        "number_read": {"status": number_status, "indexed": number, "title_block": own,
-                        "how": read.get("number_how")},
         "title_read": {"status": title["status"], "sources": title["sources"]},
     }

@@ -237,6 +237,9 @@ class TheIndexer(unittest.TestCase):
             async def update_one(self, q, u, **kw):
                 writes.append((q, u["$set"]))
 
+            async def find_one(self, q, *a):
+                return None                # the page was never read
+
         class _Db:
             document_page_index = _Coll()
 

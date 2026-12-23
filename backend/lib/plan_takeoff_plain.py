@@ -296,7 +296,8 @@ def only_set(takeoff, which: Optional[str]):
         tr = type(tr)([l for l in tr.lines if keep(l.track)], [l for l in tr.refused if keep(l.track)],
                       [t for t in tr.totals if keep(t.track)], [o for o in tr.openings if keep(o.track)])
     return takeoff._replace(lines=[l for l in takeoff.lines if keep(l.set_label)],
-                            refused=[l for l in takeoff.refused if keep(l.set_label)], trades=tr)
+                            refused=[l for l in takeoff.refused if keep(l.set_label)], trades=tr,
+                            not_read=tuple(u for u in takeoff.not_read if keep(u.get("track") or "filed")))
 
 
 # ── names ──────────────────────────────────────────────────────────────────
@@ -533,6 +534,41 @@ def _type_gaps_of(takeoff, rows: Sequence[Item]) -> Tuple[Tuple[str, str, Tuple[
     return tuple((k[0], k[1], tuple(v)) for k, v in out.items())
 
 
+def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["Item"], List["NotChecked"]]:
+    """A SHEET NOT READ IS NAMED WHERE THE TOTAL IS: every number of a trade it could have added to is "at least", and the
+    trade's left-out list names it. A framing or schedule sheet is the structure's; any other step's is every other trade's."""
+    out, rows = [], list(rows)
+    trades = [t for t in TRADE_NAME.values() if t != TRADE_NAME["Areas"]]
+    for u in not_read:
+        sk = which_set(u.get("track") or "filed")
+        structure = u.get("step") in ("framing", "schedule")
+        have = [t for t in trades if any(r.set_key == sk and r.trade == t for r in rows)]
+        hit = [TRADE_NAME["Structure"]] if structure else ([t for t in have if t != TRADE_NAME["Structure"]] or [TRADE_NAME["Equipment"]])
+        for trade in hit:
+            out.append(NotChecked(sk, trade, f"sheet {u['sheet']} could not be read, so a total is at least what it says", 1,
+                                  noun=("sheet", "sheets")))
+        if u.get("quantity", True):
+            for i, r in enumerate(rows):
+                if r.set_key == sk and r.trade in hit and r.qty is not None:
+                    rows[i] = r._replace(checked=False, minimum=True,
+                                         minimum_why=f"At least this many - sheet {u['sheet']} could not be read")
+    return rows, out
+
+
+def _with_title_only(rows: List["Item"], title_only: Sequence[tuple]) -> List["Item"]:
+    """A FLOOR ONE SOURCE NAMES SAYS SO on its lines. It changes no number and blocks nothing."""
+    from lib.plan_title_block import TITLE_ONLY
+    single = {f for f, _sheet in title_only}
+    out = []
+    for r in rows:
+        floors = sorted({f for f, _q in r.floors if f in single}, key=_floor_order)
+        if floors:
+            said = f"{floors_phrase(floors)}: {TITLE_ONLY}"
+            r = r._replace(caveat="; ".join(x for x in (r.caveat, said) if x))
+        out.append(r)
+    return out
+
+
 def plain(takeoff, height: Optional[dict] = None) -> Plain:
     """One row per item for the whole building. An old line set for one item is its floor rows
     (summed) and, where the source states one, a building total: the two must agree, and
@@ -639,6 +675,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                                  f"{NOT_COUNTED} - part of it could not be counted (see the Not checked list)"))
                 continue
             rows.append(Item(sk, TRADE_NAME.get(t.trade, t.trade), what, _r(t.qty), _unit(t.unit), True, ""))
+    rows, unread = _with_unread(rows, getattr(takeoff, "not_read", ()) or ())
+    rows = _with_title_only(rows, getattr(takeoff, "title_only", ()) or ())
     order = {v: i for i, v in enumerate(TRADE_NAME.values())}
     rank = {k: i for i, k in enumerate(SET_ORDER)}
     rows.sort(key=lambda r: (rank[r.set_key], order.get(r.trade, 99)))
@@ -705,7 +743,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     notc.sort(key=lambda n: (rank[n.set_key], order.get(n.trade, 99), n.kind == "sf"))
     printed.sort(key=lambda q: (rank[q.set_key], q.unit == "", q.unit, q.name, q.figure or 0.0))
     arows, aleft = area_rows(printed, _sheet_floors(takeoff))
-    return Plain(rows, notc, height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows))
+    return Plain(rows, unread + list(notc), height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows))
 
 
 # ── the page ───────────────────────────────────────────────────────────────

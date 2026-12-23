@@ -347,6 +347,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
             got = plan_areas_stated(p, open_page, track)
         except Exception as e:                      # one plan never sinks the pass
             log.exception("stated areas %s failed: %r", p.get("sheet_number"), e)
+            sheet_failed(failures, p, "rooms", e)
             continue
         areas += got
         summary["areas"].append(f"{p.get('sheet_number')}: {len(got)} stated, not checked (frame offset)")
