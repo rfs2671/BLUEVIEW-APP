@@ -76,7 +76,7 @@ def test_a_place_directly_followed_by_a_family_word_and_tag_is_set_aside_as_a_le
         ws.append(word(t, x, 497, x + 6 * len(t), 503))
         x += 6 * len(t) + 4
     n, refused, g = verdict(bare_d3(ws))
-    assert refused and n == 0 and reasons(g) == ["legend"]
+    assert refused and reasons(g) == ["legend"]
     _n, _r, g2 = verdict(missed_d3(ws))           # the same words after a place drawn in the schedule's own shape
     assert reasons(g2) == ["legend"], "a legend entry drawn like a tag belongs to the one legend question"  # ruled 2026-12-22
 
@@ -112,7 +112,7 @@ def facade(gridlines, layer="XR FLOOR PLANS|A-GRID"):
 @pytest.mark.parametrize("gridlines", [False, True])
 def test_aligned_equal_circles_are_never_excused_with_or_without_lines(gridlines):
     n, refused, g = verdict(facade(gridlines), "W1", FAMS_W)
-    assert refused and n == 0, "window tags in a row were excused as gridline bubbles"
+    assert refused, "window tags in a row were excused as gridline bubbles"
     assert g["census"]["W1"]["census"] == 4
 
 
@@ -125,7 +125,7 @@ def test_a_diagonal_keynote_leader_over_a_missed_tag_does_not_set_it_aside_as_an
 def test_a_closed_outline_on_another_tag_layer_round_the_place_is_set_aside_as_another_kind():
     box = _box("A-ANNO-KEYNOTE-TAG", 988, 490, 1012, 510)
     n, refused, g = verdict(bare_d3(extra_draws=[box]))
-    assert refused and n == 0 and reasons(g) == ["other_kind"], reasons(g)
+    assert refused and reasons(g) == ["other_kind"], reasons(g)
 
 
 def test_a_place_in_the_schedules_own_shape_is_never_set_aside():

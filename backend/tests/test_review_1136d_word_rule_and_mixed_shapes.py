@@ -81,7 +81,9 @@ def _word_sheet(rows, title):
 def test_F5_a_one_or_two_row_schedule_is_never_counted_as_doors_by_the_word_rule(rows, title):
     got = _T._run(_word_sheet(rows, title))
     n = len(got["records"]["DOOR SCHEDULE"])
-    assert n == 0 and [c["tag"] for c in got["count_refused"]] == ["S36"], (rows, title, n, got["count_refused"])
+    # what was read is kept, never as a confirmed count
+    assert not any(r.get("count_confirmed") for r in got["records"]["DOOR SCHEDULE"])
+    assert n <= 1 and [c["tag"] for c in got["count_refused"]] == ["S36"], (rows, title, n, got["count_refused"])
 
 
 def test_F6_a_sheet_that_prints_an_unlisted_mark_but_read_no_outline_is_not_left_out_of_the_total():

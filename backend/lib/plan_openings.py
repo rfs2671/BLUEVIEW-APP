@@ -72,6 +72,7 @@ Pure of the database and of R2, like plan_glyph_pass.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import re
@@ -907,7 +908,8 @@ def _more(got, c_) -> int:
 
 def _count_refused_health(got, sheet, track) -> List[Dict[str, Any]]:
     return [{"kind": "tag_count_refused", "sheet": sheet, "subject": c_["tag"], "track": track,
-             "detail": f"{c_['tag']} on {sheet} ({track} set): not counted - the text layer prints it "
+             "counted": int((got.get("count_numbers") or {}).get(c_["tag"], {}).get("symbols_read") or 0),
+             "detail": f"{c_['tag']} on {sheet} ({track} set): not confirmed - the text layer prints it "
                        f"{_more(got, c_)} more time(s) than a tag symbol was read for "
                        f"({(got.get('count_numbers') or {}).get(c_['tag'], {}).get('symbols_read', 0)} tag "
                        f"symbol(s) read, "
@@ -1043,11 +1045,14 @@ def is_layered(page) -> bool:
     return bool(objs) or any(IDEN_LAYER.search(d.get("layer") or "") for d in page.drawings)
 
 
-def layered_places(page, fams: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+def layered_places(page, fams: Dict[str, Dict[str, Any]], shapes=None, reach=None) -> Dict[str, Dict[str, Any]]:
     """{mark: census row} of a layered page, as layered_census sees it (counted / census / credited / uncounted_at / read_at): the
     question flow reads the page the pass's way, so the numbers it is shown agree with the refusal."""
     family_of = {t: n for n, f in fams.items() for t in f["tags"]}
     got = floor_records(page, fams, None, "x")
+    if shapes:                                       # the places the pass excused are excused here too
+        from lib import plan_lookalikes as la
+        la.excuse(page, got, family_of, shapes, reach or {})
     return got.get("census") or {}
 
 
@@ -1247,7 +1252,55 @@ def outline_look(page, x: float, y: float) -> Tuple[str, str]:
 _JOIN_PT = 0.75
 
 
-def _stroked_outlines(page, layers, tag: float) -> Tuple[List[Dict[str, Any]], bool]:
+def _curve_points(it, n: int = 6) -> List[Tuple[float, float]]:
+    """points along one drawn curve, its ends included"""
+    p0, c1, c2, p1 = (tuple(v) for v in it[1:5])
+    out = [p0]
+    for k in range(1, n):
+        t = k / float(n)
+        u = 1 - t
+        out.append(tuple(u ** 3 * p0[i] + 3 * u * u * t * c1[i] + 3 * u * t * t * c2[i] + t ** 3 * p1[i] for i in (0, 1)))
+    return out + [p1]
+
+
+def _comes_back(d) -> bool:
+    """the path ends where it starts. A tag's rounded end drawn as many tiny lines meets itself at every corner within
+    the joining distance and still does not come back: it is half an outline."""
+    items = d.get("items") or []
+    if not items or items[0][0] not in ("l", "c") or items[-1][0] not in ("l", "c"):
+        return True
+    a, b = items[0][1], items[-1][2] if items[-1][0] == "l" else items[-1][4]
+    return math.hypot(b[0] - a[0], b[1] - a[1]) <= _JOIN_PT
+
+
+def _faces(core, left, pts_, tag: float) -> List[List[int]]:
+    """The small regions a joined drawing encloses, of a tag's size: a tag whose outline other linework runs up to (a
+    hidden-line cut stair tread ending on it) is joined to all of it, and is still the one region round its mark."""
+    ring = {n: sorted(left[n], key=lambda m: math.atan2(pts_[m][1] - pts_[n][1], pts_[m][0] - pts_[n][0])) for n in core}
+    at = {n: {m: i for i, m in enumerate(ring[n])} for n in ring}
+    done: set = set()
+    out = []
+    for u in core:
+        for v in ring[u]:
+            if (u, v) in done:
+                continue
+            face, a, b = [], u, v
+            while (a, b) not in done:
+                done.add((a, b))
+                face.append(a)
+                a, b = b, ring[b][at[b][a] - 1]
+            if not 3 <= len(face) <= 400:
+                continue
+            xs, ys = [pts_[n][0] for n in face], [pts_[n][1] for n in face]
+            if not 0.7 * tag <= max(max(xs) - min(xs), max(ys) - min(ys)) <= 1.5 * tag:
+                continue
+            area = sum(xs[i - 1] * ys[i] - xs[i] * ys[i - 1] for i in range(len(face))) / 2.0
+            if area > 0.2 * tag * tag:                 # the inside of a region (the way round it is the other sign)
+                out.append(face)
+    return out
+
+
+def _stroked_outlines(page, layers, tag: float, faces: bool = False) -> Tuple[List[Dict[str, Any]], bool]:
     """Outlines of a tag's size DRAWN AS SEPARATE STROKES, and whether a stroke cluster of a tag's size could not be
     joined. Strokes of paths that are not closed on their own, on the layers in `layers`, are joined where their ends
     meet (any order, any direction, a stroke drawn twice once); stubs (leaders) are trimmed off and what is left closed
@@ -1267,13 +1320,16 @@ def _stroked_outlines(page, layers, tag: float) -> Tuple[List[Dict[str, Any]], b
         return len(pts_) - 1
 
     found: List[Dict[str, Any]] = []
-    on: Dict[str, List[Dict[str, Any]]] = {}
+    unjoinable = False
+    on: Dict[Tuple[str, Any], List[Dict[str, Any]]] = {}
     for d in page.drawings:
-        on.setdefault(str(d.get("layer") or ""), []).append(d)
-    for layer in layers:
+        # one pen's colour at a time when regions are wanted: a dimension line across a tag does not cut it in two
+        on.setdefault((str(d.get("layer") or ""), tuple(d.get("colour") or ()) if faces else ()), []).append(d)
+    for key in [k for l_ in layers for k in on if k[0] == l_]:
+        layer = key[0]
         edges: Dict[Tuple[int, int], None] = {}
-        for d in on.get(layer) or []:
-            if _closed_segments(d):
+        for d in on[key]:
+            if _closed_segments(d) and _comes_back(d):
                 continue
             for it in d.get("items") or []:
                 if not it or it[0] not in ("l", "c"):
@@ -1281,9 +1337,11 @@ def _stroked_outlines(page, layers, tag: float) -> Tuple[List[Dict[str, Any]], b
                 a, b = tuple(it[1]), tuple(it[-1] if it[0] == "l" else it[4])
                 if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.4 * tag:
                     continue
-                i, j = node(a), node(b)
-                if i != j:
-                    edges[(min(i, j), max(i, j))] = None
+                path = [a, b] if it[0] == "l" else _curve_points(it)
+                for p_, q_ in zip(path, path[1:]):
+                    i, j = node(p_), node(q_)
+                    if i != j:
+                        edges[(min(i, j), max(i, j))] = None
         if not edges:
             continue
         links: Dict[int, set] = {}
@@ -1321,6 +1379,11 @@ def _stroked_outlines(page, layers, tag: float) -> Tuple[List[Dict[str, Any]], b
             of = core or part
             xs, ys = [pts_[n][0] for n in of], [pts_[n][1] for n in of]
             size = max(max(xs) - min(xs), max(ys) - min(ys))
+            if faces and core and size > 1.4 * tag:
+                for face in _faces(core, left, pts_, tag):
+                    xs, ys = [pts_[n][0] for n in face], [pts_[n][1] for n in face]
+                    out_layer.append({"layer": layer, "rect": (min(xs), min(ys), max(xs), max(ys)),
+                                      "items": [("l", pts_[face[i - 1]], pts_[n]) for i, n in enumerate(face)]})
             if not 0.7 * tag <= size <= 1.4 * tag:
                 continue
             if core:
@@ -1328,12 +1391,11 @@ def _stroked_outlines(page, layers, tag: float) -> Tuple[List[Dict[str, Any]], b
                                   "items": [("l", pts_[n], pts_[m]) for n in core for m in left[n] if n < m]})
             elif min(max(xs) - min(xs), max(ys) - min(ys)) > _JOIN_PT and len(part) >= 3:
                 bad = True               # not a straight line, and it closes nowhere
-        if bad:
-            return [], True
+        unjoinable = unjoinable or bad
         found.extend(out_layer)
         nodes.clear()
         pts_.clear()
-    return found, False
+    return found, unjoinable
 
 
 def outlines_reconciled(page, mark: str, read_at: Sequence[Dict[str, Any]], outline: Optional[str],
@@ -1549,9 +1611,13 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
             if left or orphan_recs:
                 refused.append({"tag": t, "printed_unseated": len(left) + orphan_recs})
                 numbers[t] = {"symbols_read": len(rs), "printed": len(rs) + len(left)}
-        for t in {r["tag"] for r in refused}:
-            for name in recs:
-                recs[name] = [r for r in recs[name] if r.get("tag") != t]
+        # A TAG THAT WAS READ IS ALWAYS COUNTED AND STORED, whatever else prints the same letters: while a place is open
+        # its count is "at least N" wherever it is said (mark_open).
+        short = {r["tag"] for r in refused}
+        for name in recs:
+            for r in recs[name]:
+                if r.get("tag") in short:
+                    r["count_confirmed"] = False
         return {"refused": sorted(refused, key=lambda c: c["tag"]), "numbers": numbers, "table": table}
     except Exception as e:                          # never silently count without the check
         log.exception("census guard failed: %r", e)
@@ -1814,6 +1880,83 @@ def _unlisted_unproven_sheets(floors, open_page, health, track) -> List[Dict[str
     return out
 
 
+def drawing_print(page) -> str:
+    """EVERY LINE OF THE DRAWING, to the point, and nothing of its words: two plans with the same one are one drawing
+    (a typical floor), and one look covers both. "" when it cannot be told."""
+    try:
+        boxes = sorted(tuple(int(round(v)) for v in d["rect"]) for d in page.drawings if d.get("rect"))
+    except Exception:
+        return ""
+    return hashlib.sha1(repr(boxes).encode()).hexdigest() if boxes else ""
+
+
+#: how many read tags of one family on a sheet may stand outside its shape and still be asked about one by one
+COVERED_FEW = 2
+
+
+def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: Dict[str, Dict[str, Any]],
+                 track: str) -> Tuple[List[Dict[str, Any]], List[Tuple[str, Dict[str, Any]]]]:
+    """EVERY PLAN SHEET, asked about or not: the tag shapes are learned from all of them together, then each is checked
+    for an outline of such a shape that holds no tag. One `tag_sheet_check` item a sheet. A sheet that cannot be checked
+    says no shape was learned (its floor is then asked about), never that it is clean.
+
+    With the shapes and the reach learned, the printed places proven not to be tags are excused (lib.plan_lookalikes):
+    returns (the items, [(sheet, its read)] of the sheets where some were)."""
+    from lib import plan_sheet_check as sc
+    from lib import plan_lookalikes as la
+    family_of = {t: n for n, f in fams.items() for t in f["tags"]}
+    noun = {n: ("door" if f.get("kind") == "door" or "DOOR" in n.upper() else "window") for n, f in fams.items()}
+    reads_on: List[List[Dict[str, Any]]] = []
+    learn: List[Tuple[str, str, Dict[str, Any], Sequence[Any]]] = []
+    for sheet, _title, pg, got in sheets:
+        here: List[Dict[str, Any]] = []
+        reads_on.append(here)
+        try:
+            for t, row in (got.get("census") or {}).items():
+                for r in row.get("read_at") or []:
+                    o = outline_round(pg, float(r["x"]), float(r["y"]), t)
+                    here.append({"x": r["x"], "y": r["y"], "mark": t, "noun": noun[family_of[t]],
+                                 "family": family_of[t], "outline": o})
+                    if o:
+                        learn.append((family_of[t], t, o, words_inside(_words_of(pg), o)))
+        except Exception as e:
+            log.exception("tag shapes of %s not read: %r", sheet, e)
+    shapes = learned_shapes(learn)
+    reach = la.reaches([got for _s, _t, _p, got in sheets])
+    out, changed = [], []
+    for (sheet, title, pg, got), here in zip(sheets, reads_on):
+        try:
+            excused = la.excuse(pg, got, family_of, shapes, reach)
+        except Exception as e:                      # not proven: every place stays in the census and is asked
+            log.exception("look-alikes of %s not proven: %r", sheet, e)
+            excused = []
+        if excused:
+            changed.append((sheet, got))
+        present = {r["family"] for r in here}
+        try:
+            places = unaccounted_outlines(pg, shapes, family_of, got.get("legend") or [])
+        except Exception as e:
+            log.exception("tag outlines of %s not checked: %r", sheet, e)
+            places, present_ok, covered = [], set(), []
+        else:
+            # reconciled: the family's shape is learned and the tags read on the sheet stand in it. A FEW that do not
+            # (a tag partly under another symbol or a dimension line) are each a doubtful place of their own and do
+            # not unprove the shape for the floor; more than a few, and the shape is not proven here
+            present_ok, covered = set(), []
+            for f in present:
+                if f not in shapes:
+                    continue
+                mine = [r for r in here if r["family"] == f]
+                odd = [r for r in mine if not (r["outline"] and f in shapes_of(r["outline"], shapes))]
+                if len(odd) <= max(COVERED_FEW, len(mine) // 10) and len(odd) < len(mine):
+                    present_ok.add(f)
+                    covered += odd
+        out.append(sc.health_item(sheet, track, title, places, here, family_of, present - present_ok, shapes, present_ok,
+                                  excused=excused, reach=reach, covered=covered,
+                                  drawing=drawing_print(pg) if present - present_ok else ""))
+    return out, changed
+
+
 def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any],
                  fams: Dict[str, Dict[str, Any]], *, track: str = "filed",
                  refused: Sequence[Tuple[Dict[str, Any], str]] = (),
@@ -1863,6 +2006,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
             r["payload"]["track"] = track
         return rs
 
+    sheets: List[Tuple[str, str, Any, Dict[str, Any]]] = []      # (sheet, title, page, its read)
     project_id = next((p.get("project_id") for p, _w in refused if p.get("project_id")), None)
     questions = psq.detect(project_id, track, refused)
     q_of = {str(pg.get("page_id")): q for q in questions for pg in q["pages"]}
@@ -1914,6 +2058,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                           f"outline(s) with no readable tag", pass_key=f"openings|{sheet}",
                     role=KIND)]
             elif got is not None:
+                sheets.append((sheet, str(page.get("sheet_title") or ""), pg, got))
                 # DRAWN ON A REMOVAL LAYER, on a plan under a set question
                 # too (ruling 39): flags, marked with the question when open
                 try:
@@ -1981,6 +2126,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                 pass_key=f"openings|{a_sheet}", role=KIND)])
             floor["refused"] = got["refused_reason"]
             continue
+        sheets.append((a_sheet, str(arch_p.get("sheet_title") or ""), pg, got))
         if got.get("tag_symbols"):
             floor["counted_from"] = "tag symbols"
             health.append({"kind": "openings_counted_from_tags", "sheet": a_sheet, "subject": a_sheet,
@@ -2088,4 +2234,310 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                            "subject": t, "family": name,
                            "detail": f"{t} is listed by more than one door/window schedule; "
                                      f"it is counted in none - state no count of {t}"})
+    checks, excused = sheet_checks(sheets, run, track)
+    health += checks
+    for sheet, got in excused:
+        # places proven not to be tags: this sheet's refusals are said again from what is left, and a mark with none
+        # left open is confirmed
+        health = [h for h in health if not (h.get("kind") == "tag_count_refused" and h.get("sheet") == sheet)]
+        health += _count_refused_health(got, sheet, track)
+        short = {c["tag"] for c in got.get("count_refused") or []}
+        for r in rows:
+            if (str(r.get("sheet_number")) == sheet and r.get("label") not in short
+                    and r["payload"].get("count_confirmed") is False):
+                r["payload"]["count_confirmed"] = True
     return {"rows": rows, "summary": summary, "health": health, "questions": questions}
+
+
+# ── EVERY OUTLINE OF A TAG'S SHAPE HOLDS A TAG ─────────────────────────────
+#: how many tags read in one shape make it a shape this architect draws tags in
+SHAPE_PROOF = 3
+
+
+def shape_of_hull(hull) -> Dict[str, Any]:
+    """WHAT AN OUTLINE'S SHAPE IS, at any rotation and any size: its sharp corners (how much the edge turns at each), and
+    the long side, short side and filled share of the tightest rectangle round it. A pill and a circle have no sharp
+    corner; a rectangle has four of 90 degrees and fills its rectangle; a hexagon has six."""
+    ring: List[Tuple[float, float]] = []
+    for p in hull:                                   # a corner drawn twice (stroked and filled) is one corner
+        if not ring or math.hypot(p[0] - ring[-1][0], p[1] - ring[-1][1]) > 0.6:
+            ring.append(p)
+    if len(ring) > 1 and math.hypot(ring[0][0] - ring[-1][0], ring[0][1] - ring[-1][1]) <= 0.6:
+        ring.pop()
+    n = len(ring)
+    corners, area = [], 0.0
+    for i in range(n):
+        a, b, c = ring[i - 1], ring[i], ring[(i + 1) % n]
+        turn = math.degrees(math.atan2(c[1] - b[1], c[0] - b[0]) - math.atan2(b[1] - a[1], b[0] - a[0]))
+        turn = abs((turn + 180.0) % 360.0 - 180.0)
+        if turn >= SHARP_DEG:
+            corners.append(turn)
+        area += b[0] * c[1] - c[0] * b[1]
+    rects = []
+    for i in range(n):
+        a, b = ring[i], ring[(i + 1) % n]
+        d = math.hypot(b[0] - a[0], b[1] - a[1])
+        if d <= 0:
+            continue
+        ux, uy = (b[0] - a[0]) / d, (b[1] - a[1]) / d
+        along = [p[0] * ux + p[1] * uy for p in ring]
+        across = [p[1] * ux - p[0] * uy for p in ring]
+        w, h = max(along) - min(along), max(across) - min(across)
+        rects.append((w * h, max(w, h), min(w, h)))
+    # two rectangles can tie for tightest (a hexagon's side and its slant): the longer one, whichever way it is turned
+    least = min((r[0] for r in rects), default=0.0)
+    box, long_, short_ = max((r for r in rects if r[0] <= 1.02 * least), key=lambda r: r[1], default=(0.0, 0.0, 0.0))
+    return {"corners": tuple(sorted(corners)), "long": long_, "short": short_,
+            "fill": abs(area) / 2.0 / box if box else 0.0, "sym": _symmetry(ring)}
+
+
+SHARP_DEG = 30.0
+
+
+def _symmetry(ring) -> float:
+    """the share of the outline that has a twin across the centre. A tag's outline has (a pill has BOTH rounded ends);
+    a door jamb traced with one slanted end has not."""
+    if len(ring) < 3:
+        return 0.0
+    cx = (min(p[0] for p in ring) + max(p[0] for p in ring)) / 2.0
+    cy = (min(p[1] for p in ring) + max(p[1] for p in ring)) / 2.0
+    edges = [(ring[i], ring[(i + 1) % len(ring)]) for i in range(len(ring))]
+    samples = []
+    for a, b in edges:
+        n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1])))
+        samples += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(n)]
+
+    def near(x, y):
+        for a, b in edges:
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            d = dx * dx + dy * dy
+            k = 0.0 if not d else max(0.0, min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / d))
+            if math.hypot(x - a[0] - k * dx, y - a[1] - k * dy) <= 1.2:
+                return True
+        return False
+    return round(sum(near(2 * cx - x, 2 * cy - y) for x, y in samples) / len(samples), 3)
+
+
+def same_shape(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """the same outline drawn: as many sharp corners turning as much, the same proportions and filled share, and the same
+    size (one architect's tags are drawn at one size)"""
+    return (len(a["corners"]) == len(b["corners"]) and all(abs(x - y) <= 18.0 for x, y in zip(a["corners"], b["corners"]))
+            and a["short"] > 0 and b["short"] > 0
+            and abs(math.log((a["long"] / a["short"]) / (b["long"] / b["short"]))) <= math.log(1.2)
+            and abs(a["fill"] - b["fill"]) <= 0.08
+            and 0.8 * b["long"] <= a["long"] <= 1.25 * b["long"] and 0.8 * b["short"] <= a["short"] <= 1.25 * b["short"]
+            and abs(a.get("sym", 1.0) - b.get("sym", 1.0)) <= 0.15)
+
+
+def is_plain_shape(sh: Dict[str, Any]) -> bool:
+    """a plain rectangle or circle: what half the things on a drawing are"""
+    c = sh["corners"]
+    return ((len(c) == 4 and all(72.0 <= x <= 108.0 for x in c) and sh["fill"] >= 0.93)
+            or (not c and sh["short"] > 0 and sh["long"] / sh["short"] <= 1.15))
+
+
+def _unseen(d) -> bool:
+    """drawn in white: the blank mask behind a dimension's text, not an outline anyone sees"""
+    c = d.get("colour")
+    return bool(c) and tuple(c)[:3] == (255, 255, 255)
+
+
+def _outline_of(d) -> Optional[Dict[str, Any]]:
+    if _unseen(d):
+        return None
+    geom = outline_geometry(d)
+    if not geom:
+        return None
+    r = d["rect"]
+    hull = _outline_hull(d)
+    return {"geometry": geom, "x": (r[0] + r[2]) / 2.0, "y": (r[1] + r[3]) / 2.0, "w": r[2] - r[0], "h": r[3] - r[1],
+            "layer": str(d.get("layer") or ""), "rect": tuple(r), "hull": hull, "shape": shape_of_hull(hull)}
+
+
+def _closed_outlines(page) -> List[Dict[str, Any]]:
+    got = getattr(page, "_closed_outlines", None)
+    if got is None:
+        got = [o for o in (_outline_of(d) for d in page.drawings) if o]
+        try:
+            page._closed_outlines = got
+        except Exception:
+            pass
+    return got
+
+
+#: the stroke length two arcs or sides of a tag are joined at: tags stand between 0.7 and 1.4 of it
+STROKE_TAG_PT = 14.0
+
+
+def _stroke_outlines_on(page, layer: str) -> List[Dict[str, Any]]:
+    """the tag-sized outlines one layer draws as separate strokes"""
+    cache = getattr(page, "_stroke_outlines", None)
+    if cache is None:
+        cache = {}
+        try:
+            page._stroke_outlines = cache
+        except Exception:
+            pass
+    if layer not in cache:
+        cache[layer] = [o for o in (_outline_of(d) for d in _stroked_outlines(page, (layer,), STROKE_TAG_PT, faces=True)[0]) if o]
+    return cache[layer]
+
+
+def drawn_outlines(page, layers: Sequence[str] = ()) -> List[Dict[str, Any]]:
+    """[{"geometry", "x", "y", "w", "h", "layer"}] - every outline of a tag's size on the sheet, one per place (a shape
+    stroked and filled is one): the closed paths, and the outlines drawn as separate strokes on a layer named for tags or
+    one of `layers` (those the plan's read tags are drawn on)."""
+    named = {str(d.get("layer") or "") for d in page.drawings if re.search(r"IDEN|TAG", str(d.get("layer") or ""), re.I)}
+    got, seen = [], {}
+    every = list(_closed_outlines(page))
+    for layer in sorted(named | set(layers)):
+        every += _stroke_outlines_on(page, layer)
+    for o in every:
+        x, y = o["x"], o["y"]
+        cell = (int(x // 4), int(y // 4))
+        near = [p for i in (-1, 0, 1) for j in (-1, 0, 1) for p in seen.get((cell[0] + i, cell[1] + j), ())]
+        if any(abs(p["x"] - x) < 2 and abs(p["y"] - y) < 2 and abs(p["w"] - o["w"]) < 3 and abs(p["h"] - o["h"]) < 3
+               for p in near):
+            continue
+        seen.setdefault(cell, []).append(o)
+        got.append(o)
+    return got
+
+
+def _round_word(outlines, cx: float, cy: float, w: float, h: float) -> Optional[Dict[str, Any]]:
+    best = None
+    for o in outlines:
+        r = o["rect"]
+        if (r[0] <= cx <= r[2] and r[1] <= cy <= r[3] and max(o["w"], o["h"]) >= 0.95 * max(w, h)
+                and max(o["w"], o["h"]) <= 4 * max(w, h) and _in_outline(cx, cy, _sides(o["hull"]))
+                and (best is None or o["w"] * o["h"] < best["w"] * best["h"])):
+            best = o
+    return best
+
+
+def outline_round(page, x: float, y: float, mark: str = "") -> Optional[Dict[str, Any]]:
+    """the smallest outline drawn round the printed word at (x, y), at least as large as the word: a closed path, or one
+    joined from the strokes drawn about it"""
+    bx = _word_box_at(page, x, y)
+    if mark:
+        # the mark's own words only: a size written beside the tag is not part of it
+        from lib import plan_tag_symbols as pts
+        own = [w_ for w_ in _words_of(page) if abs((w_[1] + w_[3]) / 2 - x) <= 8 and abs((w_[2] + w_[4]) / 2 - y) <= 8
+               and not re.search(r"[\"']", str(w_[0])) and pts.normal_mark(w_[0]) and pts.normal_mark(w_[0]) in mark]
+        if own:
+            bx = (min(w_[1] for w_ in own), min(w_[2] for w_ in own), max(w_[3] for w_ in own), max(w_[4] for w_ in own))
+    w, h = bx[2] - bx[0], bx[3] - bx[1]
+    cx, cy = (bx[0] + bx[2]) / 2.0, (bx[1] + bx[3]) / 2.0
+    best = _round_word(_closed_outlines(page), cx, cy, w, h)
+    if best:
+        return best
+    reach = STROKE_TAG_PT
+    layers = {str(d.get("layer") or "") for d in page.drawings
+              if d.get("rect") and d["rect"][0] >= cx - reach and d["rect"][2] <= cx + reach
+              and d["rect"][1] >= cy - reach and d["rect"][3] <= cy + reach}
+    for layer in sorted(layers):
+        o = _round_word(_stroke_outlines_on(page, layer), cx, cy, w, h)
+        if o and (best is None or o["w"] * o["h"] < best["w"] * best["h"]):
+            best = o
+    return best
+
+
+def words_inside(words, o: Dict[str, Any]) -> List[Any]:
+    r, sides = o["rect"], _sides(o["hull"])
+    return [w for w in words if r[0] <= (w[1] + w[3]) / 2 <= r[2] and r[1] <= (w[2] + w[4]) / 2 <= r[3]
+            and _in_outline((w[1] + w[3]) / 2, (w[2] + w[4]) / 2, sides)]
+
+
+def texts_of(words) -> List[str]:
+    """the whole text of these words, read either way (text turned a quarter or half is listed backwards)"""
+    got = [str(w[0]).strip() for w in sorted(words, key=lambda w: (round(w[2]), w[1]))]
+    across = [str(w[0]).strip() for w in sorted(words, key=lambda w: (round(w[1]), -w[2]))]
+    return list(dict.fromkeys(" ".join(x) for x in (got, got[::-1], across, across[::-1]) if x))
+
+
+def holds_only(words, mark: str) -> bool:
+    """the outline's text is exactly this mark (one word, or the mark stacked in two)"""
+    from lib import plan_tag_symbols as pts
+    return any(pts.normal_mark(t.replace(" ", "")) == mark for t in texts_of(words))
+
+
+_FT_IN = r"""\d+'\s?-?\s?(?:\d+(?:\s\d+/\d+)?")?"""
+_IN = r'\d+(?:\s\d+/\d+|\.\d+)?"'
+_LEN = rf"(?:{_FT_IN}|{_IN})"
+#: TEXT THAT IS SOMETHING ELSE, by its whole form (a closed list: a room name is not on it)
+OTHER_TEXT = tuple(re.compile(p, re.I) for p in (
+    rf"{_LEN}\s?[xX]\s?{_LEN}",                          # a size
+    _LEN,                                                 # one dimension
+    r"\d[\d,]*(?:\.\d+)?\s?(?:SF|SQ\.?\s?FT\.?)",          # an area
+    r"(?:APT|UNIT)\.?\s?#?\s?[A-Z0-9][A-Z0-9-]{0,4}",        # an apartment's name
+))
+
+
+def is_other_text(words) -> bool:
+    return any(p.fullmatch(t) for t in texts_of(words) for p in OTHER_TEXT)
+
+
+def learned_shapes(reads: Sequence[Tuple[str, str, Dict[str, Any], Sequence[Any]]]) -> Dict[str, List[Dict[str, Any]]]:
+    """[(family, mark, the outline round a read tag, the words in it)] over every plan of the set -> {family: the shapes it
+    draws tags in}. A shape is learned only from outlines that hold nothing but the tag's own mark, at least SHAPE_PROOF of
+    them alike. A shape ANOTHER family draws more of its tags in is not learned by a family that has a shape of its own
+    with more tags: those few are that family's tags put in the other's shape."""
+    by: Dict[str, List[List[Dict[str, Any]]]] = {}
+    for fam, mark, o, words in reads:
+        if not holds_only(words, mark):
+            continue
+        groups = by.setdefault(fam, [])
+        for g in groups:
+            if same_shape(o["shape"], g[0]["shape"]):
+                g.append(o)
+                break
+        else:
+            groups.append([o])
+    found = {fam: [_learned(g) for g in gs if len(g) >= SHAPE_PROOF] for fam, gs in by.items()}
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for fam, shapes in found.items():
+        for sh in shapes:
+            theirs = any(f != fam and t["tags"] > sh["tags"] and same_shape(sh["shape"], t["shape"])
+                         for f, ts in found.items() for t in ts)
+            if not (theirs and any(t["tags"] > sh["tags"] for t in shapes)):
+                out.setdefault(fam, []).append(sh)
+    return out
+
+
+def _learned(outlines: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    mid = sorted(outlines, key=lambda o: o["shape"]["long"])[len(outlines) // 2]
+    return {"shape": mid["shape"], "tags": len(outlines), "layers": sorted({o["layer"] for o in outlines}),
+            "plain": is_plain_shape(mid["shape"])}
+
+
+def shapes_of(o: Dict[str, Any], shapes: Dict[str, List[Dict[str, Any]]]) -> List[str]:
+    """the families one of whose tag shapes this outline is"""
+    return sorted(f for f, ss in shapes.items() if any(same_shape(o["shape"], s["shape"]) for s in ss))
+
+
+def unaccounted_outlines(page, shapes: Dict[str, List[Dict[str, Any]]], family_of: Dict[str, str],
+                         legend: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
+    """Every outline of a known tag shape that holds no mark the app accounts for: empty, letters drawn as strokes, or
+    words that are neither a mark nor plainly something else (OTHER_TEXT). A mark of the schedule inside it is a printed
+    place the census counts or asks about; a mark-like word no schedule lists is reported as not in the schedule. Legend
+    entries and schedule tables are not plan tags. [{"x", "y", "rect", "families", "words", "plain"}]"""
+    from lib import plan_tag_symbols as pts
+    words = _words_of(page) if _has_word_boxes(page) else []
+    regions = pts.proven_schedule_regions(page) if words else []
+    out = []
+    for o in drawn_outlines(page, sorted({l for ss in shapes.values() for s in ss for l in s["layers"]})):
+        fams_ = shapes_of(o, shapes)
+        if not fams_:
+            continue
+        inside = words_inside(words, o)
+        texts = [pts.normal_mark(w[0]) for w in inside]
+        joined = [pts.normal_mark(t.replace(" ", "")) for t in texts_of(inside)]
+        if any(t in family_of or reads_as_one_mark(t, family_of) for t in texts + joined if t) or is_other_text(inside):
+            continue
+        if pts.in_proven_region(("", o["x"], o["y"], o["x"], o["y"], "ltr"), regions) or any(
+                l["box"][0] - 3 <= o["x"] <= l["box"][2] + 3 and l["box"][1] - 3 <= o["y"] <= l["box"][3] + 3
+                for l in legend) or _is_legend_key(page, o["x"], o["y"]):
+            continue
+        out.append({"x": o["x"], "y": o["y"], "rect": o["rect"], "families": fams_, "words": [str(w[0]) for w in inside],
+                    "plain": all(s["plain"] for f in fams_ for s in shapes[f] if same_shape(o["shape"], s["shape"]))})
+    return out

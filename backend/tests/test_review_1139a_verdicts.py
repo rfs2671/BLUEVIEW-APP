@@ -276,7 +276,7 @@ def test_a_mark_spelt_oddly_is_asked_never_counted_and_never_dropped(spelt):
     assert g is not None and len(live["read"]) == 3 and len(g["spots"]) == 1
     with patch.object(op, "ocr_symbols_of", lambda a, b: NO_OCR):
         got = op.floor_records(page(ws, dr), FAMS, None, "x")
-    assert not any(got["records"].values()) and got["count_refused"][0]["printed_unseated"] == 1
+    assert got["count_refused"][0]["printed_unseated"] == 1
 
 
 # ── one place, one question; dependants wait ─────────────────────────────────

@@ -1026,6 +1026,21 @@ def _is_a_place(page, w, mark: str) -> bool:
     return bool(op.outline_look(page, (w[1] + w[3]) / 2, (w[2] + w[4]) / 2)[0])
 
 
+def row_places(page, marks: Sequence[str]) -> Dict[str, List[Tuple[float, float]]]:
+    """mark -> the printed places where the table-row test fires (in_table_row: a long rule tight above and below; a
+    table's entry is read left to right, so a word turned a quarter is never one). printed_places leaves none of them
+    out; a rule that must not count a word standing in a table asks here."""
+    try:
+        from lib.plan_light_fixtures import _h_rules, in_table_row
+        boxes, _note = word_frame(page)
+        rules = _h_rules(page.drawings)
+        return {m: [((w[1] + w[3]) / 2, (w[2] + w[4]) / 2) for w in _print_hits(boxes or [], m)
+                    if w[5] not in ("btt", "ttb") and in_table_row((w[0], w[1], w[2], w[3], w[4], "ltr"), rules)]
+                for m in marks}
+    except Exception:                               # no words or no rules read: no row is known
+        return {}
+
+
 def printed_places(page, marks: Sequence[str], *, tables: bool = False) -> Dict[str, List[Tuple[float, float]]]:
     """mark -> where the text layer prints it, symbol or no symbol: EVERY printed place on the sheet, the number a count of
     the mark must match. Nothing is left out because it looks like a table row (that is asked about, never assumed); `tables`

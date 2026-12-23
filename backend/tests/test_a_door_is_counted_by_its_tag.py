@@ -241,6 +241,69 @@ def _page(name, number):
     return PlanPage(str(require_pdf(name)), number)
 
 
+def _stored(name, number, units=None, space=None):
+    """The same plan THROUGH THE WHOLE PASS: the opening rows as they are STORED (run_openings -> emit), by family.
+    A read tag is stored whether or not its mark's count is confirmed."""
+    P = _P()
+    fams = P.families(A400)
+    arch = {"project_id": "p", "company_id": "c", "file_id": "f", "file_hash": "h", "file_name": name,
+            "page_id": f"pg{number}", "page_number": number, "sheet_number": f"p{number}",
+            "sheet_title": "PROPOSED FLOOR PLAN", "discipline": "architectural", "drawing_track": "filed",
+            "drawing_track_label": None}
+    floor = {"arch_p": arch, "a_sheet": f"p{number}", "space": space,
+             "units": units if units is not None else {"tags": None, "why": "test: sheet scope"}}
+    res = P.run_openings([floor], lambda _p: _page(name, number), fams)
+    out = {n: [] for n in fams}
+    for r in res["rows"]:
+        pay = r.get("payload") or {}
+        if pay.get("kind") == "opening" and pay.get("family") in out:
+            out[pay["family"]].append(dict(pay, tag=r.get("label"), label_text=r.get("quote"), unit=r.get("unit"),
+                                           glyph_status=r.get("glyph_status")))
+    return out
+
+
+class TheStoredRowsKeepEveryReadTag(unittest.TestCase):
+    """main's numbers, on the rows that are stored."""
+
+    def test_exterior_doors(self):
+        got = _stored("AR - 8.18.26.pdf", 6)
+        self.assertEqual(sorted(r["label_text"] for r in got[EXT] if r["label_text"]), ["D1", "D2", "D2"])
+        self.assertFalse([r for r in got[WIN] if r["label_text"] in ("D1", "D2")])
+
+    def test_owners_contested_tags(self):
+        got = _stored("Owners set - 6.9.26.pdf", 1)
+        by = {}
+        for r in got[INT] + got[WIN]:
+            by.setdefault(r["label_text"], []).append(r)
+        contested = [r for r in by["F"] + by["G"] + by["W1"] + by["E"]
+                     if "nearest door/window symbol is" in (r.get("reason") or "")]
+        self.assertEqual(sorted(r["label_text"] for r in contested), ["F", "G", "W1"])
+        self.assertTrue(all(r["glyph_status"] == "resolved" and r["tag"] for r in contested))
+
+    def test_owners_mezzanine_untagged(self):
+        got = _stored("Owners set - 6.9.26.pdf", 5)
+        for name in (INT, EXT):
+            self.assertEqual(sum(1 for r in got[name] if r["glyph_status"] == "unread"), 4)
+        self.assertEqual(sum(1 for r in got[WIN] if r["glyph_status"] == "unread"), 0)
+
+    def test_the_second_floor_by_apartment(self):
+        from collections import Counter
+        from lib import plan_derive as derive
+        from lib import plan_openings as P
+        from lib.plan_sheet import load_sheet
+        from lib.plan_space import build_space
+        pg = _page("AR - 3.28.25.pdf", 12)
+        data = load_sheet(pg)
+        units = derive.unit_tags(data["words"], data["corners"])
+        door = derive.widest_door_in(_page("AR - 3.28.25.pdf", 23).directed_words)
+        got = _stored("AR - 3.28.25.pdf", 12, units, build_space(pg, units["tags"], door["inches"], data))
+        recs = [r for rs in got.values() for r in rs]
+        self.assertEqual(dict(Counter(r["tag"] for r in recs if r["unit"] == "2C")),
+                         {"B": 1, "F": 3, "G": 1, "W1": 2, "W2": 1})
+        self.assertEqual(Counter(r["tag"] for r in recs if r["unit"] == "2A"),
+                         Counter({"B": 1, "F": 2, "G": 1, "W1": 2, "W2": 1}))
+
+
 class TheTagsAreReadOffThePlan(unittest.TestCase):
 
     def test_filed_second_floor_tags_by_type(self):
