@@ -2117,6 +2117,12 @@ export const planToolsAPI = {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-clash`);
     return response.data;
   },
+  // What each drawing file says about itself, and whether the set changed after the last reading
+  // (src/utils/drawingFiles.js).
+  drawingFiles: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/drawing-files-status`);
+    return response.data;
+  },
   // { checked, not_checked }: what the takeoff list holds (items checked / lines that could not be).
   takeoffSummary: async (projectId) => {
     const response = await apiClient.get(`/api/projects/${projectId}/takeoff-summary`);

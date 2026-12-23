@@ -29620,6 +29620,8 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
                 # files (lib.drawing_files.new_object_key).
                 r2_key = drawing_files.new_object_key(
                     company_id, project_id, filename, dropbox_path, file_bytes)
+                problem = (await asyncio.to_thread(drawing_files.pdf_problem, file_bytes)
+                           if filename.lower().endswith(".pdf") else None)
                 ct = mimetypes.guess_type(filename)[0] or "application/octet-stream"
                 r2_url = ""
 
@@ -29643,6 +29645,7 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
                     "source": "dropbox_sync",
                     "last_synced_at": now,
                     "updated_at": now,
+                    "read_problem": problem,
                 }
 
                 if existing:
@@ -29668,6 +29671,7 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
                     QWEN_API_KEY
                     and filename.lower().endswith(".pdf")
                     and r2_url
+                    and not problem
                 ):
                     try:
                         await _enqueue_plan_index(project_id, company_id, dict(file_record),
@@ -29950,6 +29954,9 @@ async def upload_project_file(project_id: str, request: Request, file: UploadFil
 
     r2_key = drawing_files.new_object_key(
         company_id, project_id, filename, uuid.uuid4().hex, file_bytes)
+    # A locked or damaged file is kept, and SAID: never "uploaded" and then a
+    # failure in the queue that nobody sees.
+    problem = await asyncio.to_thread(drawing_files.pdf_problem, file_bytes)
     try:
         r2_url = await asyncio.to_thread(_upload_to_r2, file_bytes, r2_key, "application/pdf")
     except Exception as e:
@@ -29973,6 +29980,7 @@ async def upload_project_file(project_id: str, request: Request, file: UploadFil
         "created_at": now,
         "updated_at": now,
         "uploaded_by": current_user.get("id"),
+        "read_problem": problem,
     }
     try:
         result = await db.project_files.insert_one(file_record)
@@ -29985,13 +29993,13 @@ async def upload_project_file(project_id: str, request: Request, file: UploadFil
     file_record.pop("updated_at", None)
 
     # Sprint 3: spawn plan indexing for PDFs (no-op if QWEN_API_KEY unset)
-    if filename.lower().endswith(".pdf") and QWEN_API_KEY:
+    if filename.lower().endswith(".pdf") and QWEN_API_KEY and not problem:
         try:
             await _enqueue_plan_index(project_id, company_id, file_record, source="upload")
         except Exception as q_err:
             # The upload has succeeded; a queue write must not fail it.
             logger.error(f"plan index enqueue failed for {filename}: {q_err!r}")
-    if filename.lower().endswith(".pdf"):
+    if filename.lower().endswith(".pdf") and not problem:
         try:
             await _enqueue_sheet_tiles(project_id, company_id, file_record, source="upload")
         except Exception as q_err:
@@ -30012,6 +30020,7 @@ async def upload_project_file(project_id: str, request: Request, file: UploadFil
         "r2_url": proxy_url,
         "size": len(file_bytes),
         "source": "direct_upload",
+        "read": drawing_files.read_state(file_record),
     }
 
 
@@ -69479,6 +69488,14 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         logger.warning("plan glyph pass %s aborted, nothing written: re-index during the pass %s",
                        pid, late)
         return summary
+    if not any(rows_ for _t, rows_ in tracks):
+        # NOTHING TO READ IS NOT A READING. It ended "ok" over no page and the
+        # screen said "Drawings read on <date>". Where the job's files say why,
+        # nothing is written and the pass says so.
+        refused = await _no_usable_pages(pid)
+        if refused:
+            summary["refused"] = refused
+            return summary
     summary["written"] = await _write_glyph_records(pid, rows)
     summary["set_health"] = await _write_set_health(pid, health)
     summary["opening_schedules_read"] = await _write_opening_schedules(pid, schedules_read)
@@ -72102,7 +72119,16 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
             total = _pdf_total_pages(pdf_path)
             if total <= 0:
                 logger.error(f"Plan index: page count = 0 for {file_name}")
+                problem = await asyncio.to_thread(drawing_files.pdf_problem, pdf_path)
+                await db.project_files.update_one(
+                    {"_id": to_query_id(file_id), "project_id": project_id},
+                    {"$set": {"read_problem": problem or drawing_files.DAMAGED}})
                 return {"outcome": "failed", "error": "page count is 0"}
+
+            if file_record.get("read_problem"):
+                await db.project_files.update_one(
+                    {"_id": to_query_id(file_id), "project_id": project_id},
+                    {"$unset": {"read_problem": ""}})
 
             # ── RESUME, DON'T RESTART, AND DON'T SKIP A HALF-DONE FILE ─────
             #
@@ -87913,6 +87939,9 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
             "reason": "a re-index is in progress for this project; run the pass when it is "
                       "done (GET .../plan-index/jobs/{job_id})",
             "jobs": busy})
+    no_pages = await _no_usable_pages(pid)
+    if no_pages:
+        return {"started": False, "reason": no_pages, "plain": True}
     _GLYPH_PASS_RUNNING.add(pid)
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
 
@@ -87933,7 +87962,12 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
             counts = {k: summary[k] for k in ("written", "set_health", "areas_written",
                                               "walls_written", "structure_written")
                       if k in summary}
-            if summary.get("aborted"):
+            # A job with no drawing file at all: nothing was read either.
+            if summary.get("written") == 0 and not summary.get("aborted") and not summary.get("refused"):
+                summary["refused"] = await _no_usable_pages(pid, even_without_files=True)
+            if summary.get("refused"):
+                tracker.finish("failed", error=RuntimeError(summary["refused"]))
+            elif summary.get("aborted"):
                 tracker.finish(ABORTED, summary=dict(counts, reindex=summary.get("reindex")))
             else:
                 tracker.finish("ok", summary=counts)
@@ -89507,9 +89541,14 @@ async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_proje
     # A pass this process does not know, whose heartbeat is fresh, is another process still working
     # (a redeploy overlap): running, never "stopped". Stale for three beats: it ended.
     elsewhere = tracker is None and still_alive_elsewhere(recorded, stale_s)
-    return {"running": pid in _GLYPH_PASS_RUNNING or elsewhere,
+    count = await db[PLAN_RECORDS].count_documents({"project_id": pid, "record_type": "glyph"})
+    # Only where nothing was ever counted: a job with no usable page is not "read",
+    # whatever an earlier run recorded.
+    nothing = None if count else await _no_usable_pages(pid, even_without_files=True)
+    return {**({"no_usable_pages": True, "refused_reason": nothing} if nothing else {}),
+            "running": pid in _GLYPH_PASS_RUNNING or elsewhere,
             "last_written_at": (newest or {}).get("created_at"),
-            "rows": await db[PLAN_RECORDS].count_documents({"project_id": pid, "record_type": "glyph"}),
+            "rows": count,
             "set_health_items": await db[SET_HEALTH].count_documents({"project_id": pid}),
             "reindex_in_flight": await _reindex_in_flight(pid),
             "progress": (tracker.snapshot() if tracker is not None
@@ -89519,6 +89558,69 @@ async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_proje
                                if elsewhere else None)),
             "estimate": await _glyph_pass_estimate(pid, tracker),
             "last_result": reported_result(tracker, recorded, stale_after_s=stale_s)}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# THE DRAWING FILES: COULD EACH BE READ
+# (words and rules: lib/drawing_files.py)
+# ══════════════════════════════════════════════════════════════════════════
+
+async def _drawing_rows(pid: str) -> List[dict]:
+    """The job's drawing files: its PDFs, our own reports left out."""
+    rows = await db.project_files.find(
+        {"project_id": str(pid), "is_deleted": {"$ne": True}}).to_list(2000)
+    return [r for r in rows if str(r.get("name") or "").lower().endswith(".pdf")
+            and not is_generated_report(str(r.get("name") or ""))]
+
+
+async def _drawing_states(pid: str) -> List[Tuple[dict, dict]]:
+    """[(file row, its read state)]."""
+    files = await _drawing_rows(pid)
+    jobs = {str(j["_id"]): j for j in await db[PLAN_INDEX_JOBS].find(
+        {"project_id": str(pid)}, {"status": 1, "error": 1}).to_list(5000)}
+    pages = await db.document_page_index.find(
+        {"project_id": str(pid)}, {"file_id": 1}).to_list(50000)
+    count: Dict[str, int] = {}
+    for p in pages:
+        count[str(p.get("file_id"))] = count.get(str(p.get("file_id")), 0) + 1
+    return [(f, drawing_files.read_state(f, jobs.get(str(f["_id"])), count.get(str(f["_id"]), 0)))
+            for f in files]
+
+
+async def _nothing_to_read(pid: str) -> str:
+    return drawing_files.nothing_to_read_words(
+        [(str(f.get("name") or "a file"), s) for f, s in await _drawing_states(pid)
+         if str(f.get("drawing_track") or "") != IGNORED_TRACK])
+
+
+async def _no_usable_pages(pid: str, *, even_without_files: bool = False) -> Optional[str]:
+    """The reason when no page of any drawing file is indexed, else None. Never
+    raises: a failed lookup refuses nothing. A job with no drawing file row is
+    left to the pass itself unless `even_without_files`."""
+    try:
+        files = [f for f in await _drawing_rows(pid)
+                 if str(f.get("drawing_track") or "") != IGNORED_TRACK]
+        if not files and not even_without_files:
+            return None
+        if files and await db.document_page_index.count_documents(
+                {"project_id": str(pid), "file_id": {"$in": [str(f["_id"]) for f in files]}}):
+            return None
+        return await _nothing_to_read(pid)
+    except Exception as e:
+        logger.warning("usable pages of %s unreadable: %r", pid, e)
+        return None
+
+
+@api_router.get("/projects/{project_id}/drawing-files-status",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_drawing_files_status(project_id: str, current_user=Depends(get_project_admin_user)):
+    """Read-only, for the Files screen and Takeoff & Model: what each drawing
+    file says about itself."""
+    pid = str(project_id)
+    states = await _drawing_states(pid)
+    out = [{"file_id": str(f["_id"]), "name": f.get("name"), **s} for f, s in states]
+    return {"files": out,
+            "failed_count": sum(1 for f in out if f["state"] == "failed")}
 
 
 @api_router.get("/projects/{project_id}/plan-index/jobs/{job_id}",

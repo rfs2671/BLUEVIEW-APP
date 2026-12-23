@@ -21,6 +21,8 @@ import ModelViewer from '../../../src/components/ModelViewer';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
+import { DrawingFileState } from '../../../src/components/DrawingFiles';
+import { failedLine, needsLooking, anyReading } from '../../../src/utils/drawingFiles';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
 import { useAuth } from '../../../src/context/AuthContext';
@@ -462,6 +464,23 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
   );
 }
 
+// The job's drawing files, each with what it says about itself.
+function FileList({ files, colors }) {
+  if (!files.length) return null;
+  return (
+    <GlassCard style={styles.cardGap} contentStyle={styles.hero} hoverEffect={false}>
+      <Text style={[styles.panelTitle, { color: colors.text.primary }]}>Your drawing files</Text>
+      {files.map((f, i) => (
+        <View key={f.file_id} style={styles.gap2}>
+          {i > 0 ? <Rule colors={colors} /> : null}
+          <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>{f.name}</Text>
+          <DrawingFileState file={f} />
+        </View>
+      ))}
+    </GlassCard>
+  );
+}
+
 export default function ProjectPlanToolsScreen() {
   const router = useRouter();
   const { id: projectId } = useLocalSearchParams();
@@ -487,6 +506,8 @@ export default function ProjectPlanToolsScreen() {
       [projectId, allowed]), isOnline);
   const [summaryPart, reloadSummary] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.takeoffSummary(projectId) : NOT_YET), [projectId, allowed]), isOnline);
+  const [filesPart, reloadFiles] = usePart(
+    useCallback(async () => (allowed ? planToolsAPI.drawingFiles(projectId) : NOT_YET), [projectId, allowed]), isOnline);
   const [takeoff, downloadTakeoff] = useWorkbook(projectId, 'takeoff.xlsx');
   const [takeoffPdf, downloadTakeoffPdf] = useWorkbook(projectId, 'takeoff.pdf');
   const [clashSheet, downloadClashSheet] = useWorkbook(projectId, 'plan-clash.xlsx');
@@ -501,9 +522,16 @@ export default function ProjectPlanToolsScreen() {
   }, [running, reloadReading]);
   const wasRunning = useRef(running);
   useEffect(() => {
-    if (wasRunning.current && !running) { reloadModel(); reloadClash(); reloadSummary(); }
+    if (wasRunning.current && !running) { reloadModel(); reloadClash(); reloadSummary(); reloadFiles(); }
     wasRunning.current = running;
-  }, [running, reloadModel, reloadClash, reloadSummary]);
+  }, [running, reloadModel, reloadClash, reloadSummary, reloadFiles]);
+  // A file still being read is looked at again every 10 seconds.
+  const readingFile = anyReading(filesPart.data);
+  useEffect(() => {
+    if (!readingFile) return undefined;
+    const t = setInterval(() => { reloadFiles(); reloadReading(); }, 10000);
+    return () => clearInterval(t);
+  }, [readingFile, reloadFiles, reloadReading]);
 
   // ── which drawings: the latest unless somebody switches; one set at a time ─
   const model = modelPart.data;
@@ -624,6 +652,9 @@ export default function ProjectPlanToolsScreen() {
   const downloadsReady = cardQ.canOpen && isOnline;
   const downloadsWhy = downloadsWhyWords({ online: isOnline, load: readingPart.loadState, running: reading.running });
   const readyLine = hero.kind === 'ready' ? hero.title : null;
+  // Said while the numbers are on the screen: files that are not in them.
+  const someFailed = failedLine(filesPart.data);
+  const drawingFiles = (filesPart.data && filesPart.data.files) || [];
   // The date is true either way; the green check is for a reading that gave something usable.
   const readTone = readingTone({ quantities: cardQ, model: cardM, problems: cardP });
 
@@ -669,8 +700,9 @@ export default function ProjectPlanToolsScreen() {
                       : <Text style={[styles.jobName, text]}>This job</Text>}
                   <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
                 </View>
-                {readyLine ? <StatusPill tone={readTone}>{readyLine}</StatusPill> : null}
+                {readyLine ? <StatusPill tone={someFailed ? 'warn' : readTone}>{readyLine}</StatusPill> : null}
               </View>
+              {someFailed ? <Text style={[styles.body2, text]}>{someFailed}</Text> : null}
             </GlassCard>
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
@@ -685,6 +717,9 @@ export default function ProjectPlanToolsScreen() {
             {runMessage ? <Text style={[styles.body2, styles.errLine, { color: colors.status.error }]}>{runMessage}</Text> : null}
             {readingPart.loadState === 'ok' && officeText(reading.technical)
               ? <CardDetails text={officeText(reading.technical)} colors={colors} about="the last reading" label="More detail about the last reading" /> : null}
+
+            {/* each drawing file: reading, read, or why it could not be; first when one needs looking at */}
+            {needsLooking(filesPart.data) ? <FileList files={drawingFiles} colors={colors} /> : null}
 
             {/* a few questions a person can answer by looking at the drawing */}
             {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} /> : null}

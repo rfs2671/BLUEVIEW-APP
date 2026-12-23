@@ -480,9 +480,16 @@ ok(M.readingHero({ load: 'ok', reading: M.describePlanReading(null), mayRun: tru
 ok(M.modelCard({ load: 'ok', model: null }).tone === 'wait' && M.problemsCard({ load: 'ok', clash: null, set: null }).tone === 'wait'
   && !/Could not load/.test(M.modelCard({ load: 'ok', model: null }).badge), 'ux 1: an "ok" with no answer is "Checking...", never "Could not load"');
 const scrU = read('app/projects/[id]/plan-tools.jsx');
-ok(!/allowed \? [^:]+ : null\)/.test(scrU) && (scrU.match(/: NOT_YET\)/g) || []).length === 5 && /known: readingPart\.data != null/.test(scrU),
-  'ux 1: the five loaders say NOT_YET before the account is known, and the hero is told whether the reading state is known');
+ok(!/allowed \? [^:]+ : null\)/.test(scrU) && (scrU.match(/: NOT_YET\)/g) || []).length === (scrU.match(/= usePart\(/g) || []).length && /known: readingPart\.data != null/.test(scrU),
+  'ux 1: every loader says NOT_YET before the account is known, and the hero is told whether the reading state is known');
 ok(/setPart\(startPart\)/.test(scrU) && /setPart\(settlePart\(data\)\)/.test(scrU), 'ux 1: usePart uses the pure start/settle rules');
+
+// A reading over no usable page is never a read, and the reason is shown as the server wrote it.
+const noPages = M.describePlanReading({ no_usable_pages: true, refused_reason: 'None of the drawings could be read. "A.pdf": it is locked with a password.', rows: 0, last_result: { result: 'ok' }, last_written_at: null });
+ok(noPages.hasData === false && /locked with a password/.test(noPages.cannotRead || ''), 'no usable page: an "ok" record is not a reading');
+const noPagesHero = M.readingHero({ load: 'ok', reading: noPages, mayRun: true, online: true, known: true });
+ok(noPagesHero.button === null && /cannot be read/.test(noPagesHero.title) && /locked with a password/.test(noPagesHero.body),
+  'no usable page: the hero says why and offers no reading that would be refused');
 
 // 2. ConfirmDialog: both buttons shrink to fit and stay 44 high.
 const cd = read('src/components/ConfirmDialog.jsx');
