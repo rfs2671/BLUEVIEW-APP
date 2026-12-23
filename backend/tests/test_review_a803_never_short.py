@@ -188,7 +188,7 @@ def test_a_set_is_asked_at_most_three_questions_ever(seed):
         qs = sc.one_floor_question(sc.questions(docs) + sc.floor_questions(docs, []), lambda g: "filed")
         assert sum(q["kind"] in ("complete", "complete_group") and q.get("answer") not in (psq.YES, psq.NO) for q in qs) <= 1
         shown, chosen, left = sc.within_cap(qs, chosen, lambda g: "filed")
-        assert sum(q.get("answer") not in (psq.YES, psq.NO) for q in shown) <= sc.MAX_QUESTIONS and len(chosen.get("filed", [])) <= sc.MAX_QUESTIONS
+        assert sum(q.get("answer") not in (psq.YES, psq.NO) for q in shown) <= 3 and len(chosen.get("filed", [])) <= 3
         assert len(shown) + len(left) == len(qs)
         if not shown:
             break
@@ -200,7 +200,7 @@ def test_a_set_is_asked_at_most_three_questions_ever(seed):
                 d["completeness"] = {"answer": psq.YES, "tags": _sig(d)}
             else:
                 next(p for p in d["places"] if p["id"] == m["spot_id"]).update(answer=psq.NO, answered_at="t")
-    assert len(asked) <= sc.MAX_QUESTIONS
+    assert len(asked) <= 3                            # the number itself: three
 
 
 # ── the set's own tag legend is the second fact (a wall tag that carries a window's mark) ──────────────────────────────
