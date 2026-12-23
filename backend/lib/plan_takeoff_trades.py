@@ -1223,10 +1223,10 @@ def _deck_pick(deck_height: Optional[dict], level: str) -> Optional[Dict[str, An
     tok = _dh.floor_token_of(level)
     q = next((q for q in deck_height.get("questions") or [] if tok and q.get("level_token") == tok), None)
     a = _dh.applied(q, deck_height.get("answers") or {}) if q else None
-    if a is None:
+    if a is None or a.get("height_in") is None:
         return None
     from fractions import Fraction
-    return {"inches": float(Fraction(a["picked_inches"]).limit_denominator(64)), "text": a["picked_text"],
+    return {"inches": float(Fraction(a["height_in"]).limit_denominator(64)), "text": a["height_text"],
             "provenance": _dh.provenance(a)}
 
 
