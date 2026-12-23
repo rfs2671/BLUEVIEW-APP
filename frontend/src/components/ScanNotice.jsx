@@ -12,35 +12,37 @@ import { PlanButton } from './PlanUI';
 export default function ScanNotice({ projectId, version, style }) {
   const { colors } = useTheme();
   const [notice, setNotice] = useState(null);
-  const [open, setOpen] = useState({});
+  const [open, setOpen] = useState(false);
   useEffect(() => {
     let live = true;
     setNotice(null);
-    setOpen({});
+    setOpen(false);
     if (projectId) planToolsAPI.scanCheck(projectId).then((r) => { if (live) setNotice(scanNotice(r)); }).catch(() => {});
     return () => { live = false; };
   }, [projectId, version]);
   if (!notice) return null;
   return (
     <View accessibilityRole="alert" style={[styles.box, { backgroundColor: colors.status.warningBg }, style]}>
-      {notice.lines.map((line, at) => (
-        <View key={line.words} style={styles.line}>
-          <Text style={[styles.text, { color: colors.text.primary }]}>{line.words}</Text>
-          {line.more ? (
-            <PlanButton variant="plain" title={open[at] ? line.more.hide : line.more.show} onPress={() => setOpen((v) => ({ ...v, [at]: !v[at] }))} />
-          ) : null}
-          {line.more && open[at] ? line.more.rows.map((row, n) => (
+      {notice.lines.map((line) => (
+        <View key={line.first} style={styles.line}>
+          <Text style={[styles.text, { color: colors.text.primary }]}>
+            <Text style={styles.first}>{line.first}</Text>
+            {` ${line.rest}`}
+          </Text>
+          {open ? line.rows.map((row, n) => (
             <Text key={`${n} ${row}`} style={[styles.list, { color: colors.text.primary }]}>{row}</Text>
           )) : null}
         </View>
       ))}
+      {notice.show ? <PlanButton variant="plain" title={open ? notice.hide : notice.show} onPress={() => setOpen((v) => !v)} /> : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   box: { borderRadius: 14, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, marginBottom: spacing.md },
-  text: { fontSize: 16, lineHeight: 23, fontWeight: '700' },
-  line: { marginBottom: spacing.xs },
-  list: { fontSize: 16, lineHeight: 23, marginBottom: spacing.xs },
+  text: { fontSize: 16, lineHeight: 23 },
+  first: { fontWeight: '700' },
+  line: { marginBottom: spacing.sm },
+  list: { fontSize: 16, lineHeight: 23, marginTop: spacing.xs },
 });

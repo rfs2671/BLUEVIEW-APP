@@ -89793,14 +89793,18 @@ async def get_plan_scan_check(project_id: str, current_user=Depends(get_current_
     """Pages with no text of their own, from what the index stored. A file with no readable page is named in
     `unread_files`; unreadable pages (`text_source` "none" / "sparse") of a file that was otherwise read are listed by
     number in `partial`. `ocr` pages had their text read from the picture; `where_ocr` names them when they are only some
-    of the pages. Read only; nothing is opened, and nothing is claimed until the drawings have been read."""
+    of the pages. Read only; nothing is opened. A file is not mentioned until its reading has finished: a job that is
+    queued, running or stopped short has not said what it could not read."""
     live = await _live_plan_file_ids(str(project_id))
     flt: Dict[str, Any] = {"project_id": str(project_id)}
     if live is not None:
         flt["file_id"] = {"$in": live}
     rows = await db.document_page_index.find(flt, {"_id": 0, "text_source": 1, "superseded_by": 1, "file_id": 1,
                                                    "file_name": 1, "page_number": 1}).to_list(20000)
-    pages = sorted((r for r in rows if r.get("text_source") and not r.get("superseded_by")),
+    jobs = await db[PLAN_INDEX_JOBS].find({"project_id": str(project_id)}, {"status": 1}).to_list(5000)
+    unfinished = {str(j["_id"]) for j in jobs if j.get("status") != "done"}
+    pages = sorted((r for r in rows if r.get("text_source") and not r.get("superseded_by")
+                    and str(r.get("file_id")) not in unfinished),
                    key=lambda r: (str(r.get("file_name") or ""), str(r.get("file_id")), r.get("page_number") or 0))
     files: Dict[str, List[dict]] = {}
     for r in pages:

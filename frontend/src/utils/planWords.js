@@ -44,38 +44,47 @@ export function downloadName(project, name, at = new Date()) {
 }
 
 
-/** What to say about pages with no text of their own: { lines: [{ words, more: { show, hide, rows } | null }] }, or
- * null. A file with no readable page is named (nobody guesses from its name what it is); single pages of a read file are
- * listed by number; pages read from their picture are their own line. */
+/** What to say about pages with no text of their own: { lines: [{ first, rest, rows }], show, hide }, or null.
+ * `first` is read in bold, `rest` is what to do; `rows` are behind the one button (show / hide, "" when there are none).
+ * One or two names or page numbers are said in the sentence, more are behind the button. */
 export function scanNotice(r) {
   const names = (r && r.unread_files) || [];
   const ocr = Number(r && r.ocr) || 0;
   const lines = [];
+  const opens = [];
   if (names.length) {
-    const many = names.length > 3;
-    const said = many ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : nameList(names);
+    const few = names.length < 3;
+    const count = `The app could not read ${names.length} file${names.length === 1 ? '' : 's'}`;
     lines.push({
-      words: `The app could not read ${names.length} file${names.length === 1 ? '' : 's'}: ${said}. `
-        + `If ${names.length === 1 ? 'it' : 'one of them'} is a drawing, upload the original PDF.`,
-      more: many ? { show: 'Show which files', hide: 'Hide the files', rows: names } : null,
+      first: few ? `${count}: ${nameList(names)}.` : `${count}.`,
+      rest: `If ${names.length === 1 ? 'it' : 'one of them'} is a drawing, upload the original PDF.`,
+      rows: few ? [] : names,
     });
+    if (!few) opens.push('files');
   }
+  let pageRows = false;
   ((r && r.partial) || []).forEach(({ file, pages }) => {
     const one = pages.length === 1;
+    const few = pages.length < 3;
+    const said = `${pages.length} page${one ? '' : 's'} of ${file} could not be fully read`;
     lines.push({
-      words: `${pages.length} page${one ? '' : 's'} of ${file} could not be fully read (page${one ? '' : 's'} ${pages.join(', ')}). `
-        + `Check anything the app shows from ${one ? 'it' : 'them'} against the drawing.`,
-      more: null,
+      first: few ? `${said} (page${one ? '' : 's'} ${pages.join(', ')}).` : `${said}.`,
+      rest: `Check ${one ? 'it' : 'those'} against the drawing.`,
+      rows: few ? [] : [`Pages ${pages.join(', ')}`],
     });
+    pageRows = pageRows || !few;
   });
   if (ocr) {
     const rows = (r.where_ocr || []).map((w) => `${w.file}: ${(w.pages || []).join(', ')}`);
     lines.push({
-      words: ocr === 1
-        ? '1 page has no text of its own. The app read it from the picture, so check those numbers against the drawing.'
-        : `${ocr} pages have no text of their own. The app read them from the picture, so check those numbers against the drawing.`,
-      more: rows.length ? { show: 'Show which pages', hide: 'Hide the pages', rows } : null,
+      first: ocr === 1 ? '1 page was read from the picture.' : `${ocr} pages were read from the picture.`,
+      rest: `Check ${ocr === 1 ? 'its' : 'those'} numbers against the drawing.`,
+      rows,
     });
+    pageRows = pageRows || rows.length > 0;
   }
-  return lines.length ? { lines } : null;
+  if (!lines.length) return null;
+  if (pageRows) opens.push('pages');
+  const what = opens.join(' and ');
+  return { lines, show: what ? `Show which ${what}` : '', hide: what ? `Hide the ${what}` : '' };
 }

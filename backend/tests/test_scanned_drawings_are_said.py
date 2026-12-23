@@ -66,6 +66,20 @@ class WhatIsSaid(unittest.TestCase):
         got = _ask(h).json()
         self.assertEqual((got["unread_files"], got["partial"]), ([], []))
 
+    def test_a_file_still_being_read_is_not_mentioned(self):
+        for status in ("queued", "running", "failed", "cancelled", "skipped"):
+            h = _project({"new.pdf": ["none"], "half.pdf": ["vector", "none", "ocr"]})
+            for f in h.db.project_files.docs:
+                if f["name"] in ("new.pdf", "half.pdf"):
+                    h.db.plan_index_jobs.docs.append({"_id": str(f["_id"]), "project_id": str(W.PROJ), "status": status})
+            self.assertEqual(_ask(h).json(), {"unread_files": [], "partial": [], "ocr": 0, "where_ocr": []}, status)
+
+    def test_a_file_whose_reading_finished_is(self):
+        h = _project({"old.pdf": ["none"]})
+        for f in h.db.project_files.docs:
+            h.db.plan_index_jobs.docs.append({"_id": str(f["_id"]), "project_id": str(W.PROJ), "status": "done"})
+        self.assertEqual(_ask(h).json()["unread_files"], ["old.pdf"])
+
     def test_a_pending_account_is_refused(self):
         self.assertEqual(_ask(_project({"A.pdf": ["vector"]}), "pending_pm").status_code, 403)
 
