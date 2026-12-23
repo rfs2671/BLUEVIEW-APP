@@ -741,6 +741,9 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                                    "scale": p.get("scale_text"), "tags": 0})
             a["gross"] += gross
             a["net"] += net
+            # SOLID AND GROSS BOTH KEPT (ruled 2026-12-23): the solid feet and the windows cut from the wall drawing
+            a["solid"] = a.get("solid", 0.0) + lf
+            a["window"] = a.get("window", 0.0) + min(_f(p.get("window_lf")) or 0.0, open_lf)
             a["col_faces"] = a.get("col_faces", 0.0) + on_cols
             a["matched"] += matched
             a["unm_gap"] += sum(unmatched_gaps.get(rid, []))
@@ -848,6 +851,11 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             gnote = [f"header span NOT in this figure for: {unm}; a framer must add those headers"]
         else:
             gross_basis, gnote = "Gross LF (framing, plus headers)", []
+        # the figure says which feet it shows: solid wall, and the openings inside it (windows cut from the drawing)
+        gnote = gnote + [f"gross {_r2(a['gross'])} LF = solid wall {_r2(a.get('solid', 0.0))} LF + openings "
+                         f"{_r2(a['gross'] - a.get('solid', 0.0))} LF"
+                         + (f" (of which {_r2(a['window'])} LF windows where the wall's fill stops at the jambs; "
+                            "deducted from the net only where a window symbol is matched)" if a.get("window") else "")]
         a["gross_basis"] = gross_basis
         lines.append(TLine(detail="whole runs, doorways bridged inside them included",
                            basis=gross_basis, qty=_r2(a["gross"]),

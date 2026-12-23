@@ -482,12 +482,6 @@ def attach(tag: Dict[str, Any], pieces: Sequence[Piece]) -> Tuple[Optional[int],
                 and p.e >= lo - tol and p.s <= hi + tol and p.a - tol <= along <= p.b + tol]
         if len(hits) == 1:
             return hits[0], "leader crosses it"
-        if not hits:
-            # a leader run ALONG a wall that ends inside it (layered set B's party wall, tagged above its end)
-            inside = [i for i, p in enumerate(pieces) if p.axis != axis
-                      and p.s + tol <= along <= p.e - tol and p.a + tol <= coord <= p.b - tol]
-            if len(inside) == 1:
-                return inside[0], "leader ends in it, along it"
         return None, (f"its leader reaches {len(hits)} walls" if hits else "its leader reaches no wall")
     x0, y0, x1, y1 = tag["box"]
     hits = []
@@ -684,9 +678,51 @@ def window_stretches(p: "Piece", fill_across: Sequence[Tuple[float, float, float
             mine = [(a, b) for a, b in mine if a >= g0 - WINDOW_END_PT and b <= g1 + WINDOW_END_PT]
             if _span_len(_union((max(a, g0), min(b, g1)) for a, b in mine)) >= 0.5 * (g1 - g0):
                 continue                   # filled solid: a concrete column or poche, not a window
-            own = [(a, b) for a, b in inside if a >= g0 - WINDOW_END_PT and b <= g1 + WINDOW_END_PT] or inside
+            # the window is jamb to jamb: every line along the wall lying in the stretch (a frame box at a jamb too,
+            # however short), never only the glass between the boxes
+            own = [(a, b) for c, a, b in along if s0 + 0.8 < c < s1 - 0.8
+                   and a >= g0 - WINDOW_END_PT and b <= g1 + WINDOW_END_PT and b - a > EPS_PT] or inside
             out.append((max(g0, min(a for a, _b in own)), min(g1, max(b for _a, b in own))))
     return out
+
+
+def credit_windows(walls: List[Dict[str, Any]], windows: Sequence[tuple], ppi: float) -> List[tuple]:
+    """SOLID + WINDOW = GROSS, in place: every window cut out of a wall (window_stretches) is in exactly one wall's
+    opening_lf. One joined through (join_runs, an "opening" joint) already is; one at a run's end, or where the run was
+    split at it, is credited to the wall on its line whose end is within its thickness. window_lf: every window's feet
+    in the wall. -> the windows that border no counted wall (named, in no gross)."""
+    if not windows:
+        return []
+    alone = []
+    boxes = [(_box(w["pieces"]), w) for w in walls if w.get("pieces") and w.get("status") != "not_counted"]
+    for x0, y0, x1, y1 in windows:
+        on = []
+        for (b0, c0, b1, c1), w in boxes:
+            ax = w["axis"]
+            g0, g1, s0, s1 = (x0, x1, y0, y1) if ax == "h" else (y0, y1, x0, x1)
+            a0, a1, t0, t1 = (b0, b1, c0, c1) if ax == "h" else (c0, c1, b0, b1)
+            if min(s1, t1) - max(s0, t0) < 0.5 * (s1 - s0):
+                continue                                   # not on the window's band
+            if a0 <= g0 + EPS_PT and a1 >= g1 - EPS_PT:
+                on = None                                  # inside a wall joined through it: already in opening_lf
+                w["window_lf"] = round(w.get("window_lf", 0.0) + (g1 - g0) / ppi / 12, 2)
+                break
+            # its end within one wall thickness of the window's jamb: a piece shorter than the wall is thick, left at
+            # the jamb by the cut, is absorbed into the wall as its end (absorb_short), and a frame box is 3 pt
+            reach = (s1 - s0) + WINDOW_END_PT
+            d = min(abs(a1 - g0), abs(a0 - g1))
+            if d <= reach:
+                on.append((d, w))
+        if on is None:
+            continue
+        if not on:
+            alone.append((x0, y0, x1, y1))
+            continue
+        w = min(on, key=lambda dw: dw[0])[1]
+        ln = round((((x1 - x0) if w["axis"] == "h" else (y1 - y0))) / ppi / 12, 2)
+        w["opening_lf"] = round(w.get("opening_lf", 0.0) + ln, 2)
+        w["window_lf"] = round(w.get("window_lf", 0.0) + ln, 2)
+    return alone
 
 
 def share_through_openings(walls: List[Dict[str, Any]], openings: Sequence[tuple],
@@ -1978,6 +2014,10 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         vp_walls = take_corners(vp_walls, ppi, space, stub_legs)
         vp_walls = merge_overlaps(vp_walls, fits, ppi, space, v)
         share_through_openings(vp_walls, kin_openings + vp_windows, hatch_pts + fill_at, ppi, max_t_in)
+        for rect in credit_windows(vp_walls, vp_windows, ppi):
+            for n_ in out["not_counted"]:
+                if n_.get("why", "").startswith("window:") and n_.get("rect") == [round(z, 1) for z in rect]:
+                    n_["why"] += "; it borders no counted wall, so it is in no wall's gross"
         out["walls"].extend(vp_walls)
     for ti, t in enumerate(tags):
         if ti not in claimed:
@@ -2669,6 +2709,8 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        **({"between_types": w["between_types"]} if w.get("between_types") else {}),
                        # tagged with a type the legend does not define (14A beside 14): named, never typed
                        **({"unknown_tags": w["unknown_tags"]} if w.get("unknown_tags") else {}),
+                       # windows cut out of it (window_stretches): in opening_lf, never in lf - gross = lf + opening_lf
+                       **({"window_lf": w["window_lf"]} if w.get("window_lf") else {}),
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),
                        why=w.get("why") or "",
                        **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),

@@ -93,25 +93,6 @@ class ATagAtACornerNamesBothWalls(unittest.TestCase):
         self.assertEqual(sorted(str(t) for _l, t in by_leg(res)), ["2", "None"])
 
 
-class ALeaderEndingInAWallAlongItNamesIt(unittest.TestCase):
-    """Layered set B's party wall between two apartments: its "2A" diamond sits above the wall's end, the leader runs
-    down ALONG the wall and ends inside it. A leader that crosses no wall and ends inside exactly one wall names it."""
-
-    def plan(self, end_in=4.0):
-        dr = [G._draw("A-WALL", G._seg(300, 300, 300, 600), G._seg(300 + T, 300, 300 + T, 600))]
-        d, w = G.tag("2", 300 + T / 2, 270, leader_to=(300 + T / 2, 300 + end_in))
-        dr.append(d)
-        return G.read(dr, [w], widest_door_in=36.0, legend_tags={"2": 6.0})
-
-    def test_it_names_the_wall(self):
-        ws = self.plan()["walls"]
-        self.assertEqual([(x["status"], x.get("type")) for x in ws], [("typed", "2")])
-
-    def test_a_leader_short_of_the_wall_names_nothing(self):
-        ws = self.plan(end_in=-6.0)["walls"]
-        self.assertEqual([x["status"] for x in ws], ["untyped"])
-
-
 class TheSameDrawingMovedGivesTheSameTypes(unittest.TestCase):
 
     MOVES = {

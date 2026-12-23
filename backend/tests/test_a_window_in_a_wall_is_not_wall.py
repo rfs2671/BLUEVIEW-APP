@@ -76,6 +76,42 @@ class AWindowInAWallIsNotWall(unittest.TestCase):
         self.assertEqual(len(windows(res)), 1)
         self.assertAlmostEqual(windows(res)[0]["lf"], (WIN[1] - WIN[0]) / Q / 12, delta=0.1)
 
+    def test_the_cut_runs_jamb_to_jamb_not_frame_to_frame(self):
+        # layered set B: the fill stops at the jamb, a 2" frame box sits at each jamb and the glass runs between the
+        # boxes. The window is the masonry opening (the hand count's 6'-0"), never the glass's 5'-8"
+        m, b = Y + T * Q / 2, 3.0
+        box = lambda x0, x1: G._draw("A-Glaz", G._seg(x0, m - 3, x1, m - 3), G._seg(x0, m + 3, x1, m + 3))
+        dr = [faces(*RUN), fill(RUN[0], WIN[0]), fill(WIN[1], RUN[1]), box(WIN[0], WIN[0] + b),
+              box(WIN[1] - b, WIN[1]), glass(WIN[0] + b, WIN[1] - b)]
+        res = read(dr)
+        self.assertEqual(len(windows(res)), 1)
+        self.assertAlmostEqual(windows(res)[0]["lf"], (WIN[1] - WIN[0]) / Q / 12, delta=0.02)
+        # solid + window = gross: the run's length before the cut
+        gross = sum(w["lf"] + w["opening_lf"] for w in h_walls(res))
+        self.assertAlmostEqual(gross, (RUN[1] - RUN[0]) / Q / 12, delta=0.05)
+        self.assertAlmostEqual(sum(w["lf"] for w in h_walls(res)) + windows(res)[0]["lf"], gross, delta=0.02)
+
+    def test_a_window_at_the_end_of_a_run_stays_in_its_gross(self):
+        # a corner window: the run's faces stop at its far jamb, no wall beyond it to join to
+        res = read([faces(RUN[0], WIN[1]), fill(RUN[0], WIN[0]), glass(*WIN)])
+        ws = h_walls(res)
+        self.assertEqual(len(windows(res)), 1)
+        self.assertAlmostEqual(sum(w["lf"] for w in ws), (WIN[0] - RUN[0]) / Q / 12, delta=0.05)
+        self.assertAlmostEqual(sum(w["lf"] + w["opening_lf"] for w in ws), (WIN[1] - RUN[0]) / Q / 12, delta=0.05)
+
+    def test_the_takeoff_says_which_feet_it_shows(self):
+        from lib import plan_takeoff_trades as tt
+        d, w = G.tag("2", 200, Y - 50, leader_to=(200, Y + T * Q / 2))
+        res = G.read([faces(*RUN), fill(RUN[0], WIN[0]), fill(WIN[1], RUN[1]), glass(*WIN), d], [w],
+                     widest_door_in=36.0, legend_thicknesses=[10.0])
+        out = tt.wall_lines(G._rows(res), [], {})
+        gross = [l for l in out.lines if l.basis.startswith("Gross LF (") and l.item == "Wall type 2"]
+        self.assertEqual(len(gross), 1, [(l.item, l.basis) for l in out.lines])
+        self.assertAlmostEqual(gross[0].qty, (RUN[1] - RUN[0]) / Q / 12, delta=0.05)
+        solid = ((RUN[1] - RUN[0]) - (WIN[1] - WIN[0])) / Q / 12
+        self.assertIn(f"solid wall {round(solid, 2):g} LF", gross[0].note)
+        self.assertIn(f"{round((WIN[1] - WIN[0]) / Q / 12, 2):g} LF windows", gross[0].note)
+
     def test_whatever_the_glass_layer_is_called(self):
         res = read([faces(*RUN), fill(RUN[0], WIN[0]), fill(WIN[1], RUN[1]), glass(*WIN, layer="0")])
         self.assertEqual(len(windows(res)), 1)
