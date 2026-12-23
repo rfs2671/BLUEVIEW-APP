@@ -1576,7 +1576,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
         }
         if (route === '/projects/p1/plan-tools') {
-          await page.waitForFunction(() => (document.body.innerText || '').includes('Drawings read on'), null, { timeout: 20000 }).catch(() => null);
+          // The questions line comes from its own request and can arrive after the drawings' date: wait for every
+          // line that is asserted, not for one of them.
+          await page.waitForFunction((want) => want.every((s) => (document.body.innerText || '').includes(s)), PLAN_TOOLS_MUST_SHOW, { timeout: 20000 }).catch(() => null);
           const seenText = await page.evaluate((want) => {
             const body = document.body.innerText || '';
             return { missing: want.filter((s) => !body.includes(s)), canvas: !!document.querySelector('[data-testid="model-canvas"]') };
