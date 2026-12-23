@@ -1288,6 +1288,14 @@ export default function ProjectFilesScreen() {
                               is not sent to the drawing model: its sheets are
                               already indexed from the discipline sets. Said
                               here so a missing index reads as a decision. */}
+                          {/* The company's daily drawing-page limit: the file
+                              is saved and is read after midnight. */}
+                          {file.index_status?.state === 'waiting_daily_limit' && (
+                            <Text style={s.indexSkippedNote}>
+                              <Text style={s.indexSkippedLabel}>Saved — reading waits. </Text>
+                              {file.index_status.reason}
+                            </Text>
+                          )}
                           {file.index_status?.state === 'skipped_combined_set' && (
                             <Text style={s.indexSkippedNote} numberOfLines={3}>
                               <Text style={s.indexSkippedLabel}>Combined set — skipped. </Text>

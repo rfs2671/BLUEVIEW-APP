@@ -79,6 +79,7 @@ from lib import owner_portal  # noqa: E402
 from lib import dob_penalty  # noqa: E402
 from lib import model_outage  # noqa: E402
 from lib import run_queue  # noqa: E402
+from lib import page_budget  # noqa: E402
 from pymongo.errors import DuplicateKeyError  # noqa: E402
 from lib import wa_sender_map  # noqa: E402
 from lib import wa_dm  # noqa: E402
@@ -70836,6 +70837,19 @@ async def _index_single_page(
         project_id, file_id, page_number, page_image_bytes
     )
 
+    # THE PAGE IS COUNTED AGAINST THE COMPANY'S DAY at its first paid call, once.
+    counted = False
+
+    async def _count_this_page():
+        nonlocal counted
+        if counted:
+            return
+        counted = True
+        try:
+            await page_budget.count_page(db, company_id)
+        except Exception as e:
+            logger.warning(f"page count failed for {file_name} p{page_number}: {e!r}")
+
     # 2. The words on the page. A CAD export carries them exactly in its text
     # layer; a scan carries next to none, and only then is the page OCR'd.
     text_flags = []
@@ -70848,6 +70862,8 @@ async def _index_single_page(
         page_text = layout.get("text") or ""
     text_source = "vector" if vector_layout else plan_extract.classify_text_source(page_text)
     if text_source == "sparse":
+        if _ocr_configured():
+            await _count_this_page()
         ocr_text, ocr_flag = await _ocr_page_text(project_id, page_image_bytes)
         if ocr_flag:
             text_flags.append(ocr_flag)
@@ -70901,6 +70917,7 @@ async def _index_single_page(
             )
         call_timeout = min(PLAN_INDEX_CALL_TIMEOUT, remaining)
 
+        await _count_this_page()
         await record_vision_call(
             db, endpoint=VISION_PLAN_INDEX_PAGE, project_id=project_id,
         )
@@ -71566,7 +71583,7 @@ async def _enqueue_plan_index(project_id: str, company_id: str, file_record: dic
         "file_name": file_record.get("name"), "status": "queued", "source": source,
         "resume": bool(resume), "not_before": None, "enqueued_at": now, "updated_at": now,
         "error": None, "attempts": 0, "deferrals": 0, "profile": None, "rerun": False,
-        "worker": None, "lease_until": None, "turn_yields": 0,
+        "worker": None, "lease_until": None, "wait_reason": None, "turn_yields": 0,
     }
     on_insert = {"created_at": now, "pages_total": None}
     if resume:
@@ -71575,6 +71592,12 @@ async def _enqueue_plan_index(project_id: str, company_id: str, file_record: dic
         fields["pages_done"] = 0
     await jobs.update_one({"_id": file_id, "project_id": project_id},
                           {"$set": fields, "$setOnInsert": on_insert}, upsert=True)
+    try:
+        # over the limit already: the file says what happens before the worker reaches it
+        if await page_budget.pages_left(db, company_id) == 0:
+            await _mark_waiting_for_pages(project_id, file_id, company_id, 0, None)
+    except Exception as e:
+        logger.warning(f"page limit not checked at enqueue for {file_id}: {e!r}")
     return "queued"
 
 
@@ -71621,6 +71644,21 @@ def _plan_index_turn_pages() -> int:
 async def _another_company_waits(company_id: str) -> bool:
     rows = await db[PLAN_INDEX_JOBS].find(_plan_index_due(datetime.now(timezone.utc))).to_list(5000)
     return any(str(r.get("company_id") or "") != str(company_id or "") for r in rows)
+
+
+WAITING_DAILY_LIMIT = "waiting_daily_limit"
+
+
+async def _mark_waiting_for_pages(project_id: str, file_id: str, company_id: str,
+                                  done: int, total: Optional[int]) -> None:
+    """On the file, where Plans & Files reads it: why it waits and what happens next."""
+    limit = await page_budget.limit_for(db, company_id)
+    await db.project_files.update_one(
+        {"_id": to_query_id(file_id), "project_id": project_id},
+        {"$set": {"index_status": {
+            "state": WAITING_DAILY_LIMIT,
+            "reason": page_budget.waiting_words(limit or 0, done, total),
+            "at": datetime.now(timezone.utc)}}})
 
 
 async def _plan_job_progress(job: Optional[dict], project_id: str, file_id: str, *,
@@ -71708,6 +71746,19 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
             "$inc": {"turn_yields": 1, "attempts": -1},
         })
         return "queued"
+    if outcome == "daily_limit":
+        company_id = str(job.get("company_id") or rec.get("company_id") or "")
+        await jobs.update_one(key, {
+            "$set": {"status": "queued", "worker": None, "lease_until": None, "updated_at": now,
+                     "not_before": page_budget.next_day_start(now),
+                     "wait_reason": page_budget.WAIT_REASON},
+            "$inc": {"attempts": -1},
+        })
+        await _mark_waiting_for_pages(project_id, file_id, company_id,
+                                      int(result.get("pages_done") or 0), result.get("pages_total"))
+        await _plan_alert("daily_page_limit_reached", project_id,
+                          f"pages:{company_id}:{page_budget.eastern_day()}")
+        return "queued"
     if outcome == "deferred":
         await jobs.update_one(key, {
             "$set": {"status": "queued", "worker": None, "lease_until": None, "updated_at": now,
@@ -71718,6 +71769,11 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
         return "queued"
 
     status = outcome if outcome in ("done", "skipped", "failed") else "done"
+    if status == "done":
+        await db.project_files.update_one(
+            {"_id": to_query_id(file_id), "project_id": project_id,
+             "index_status.state": WAITING_DAILY_LIMIT},
+            {"$unset": {"index_status": ""}})
     if status == "failed":
         await _plan_alert("index_failed", project_id, f"index:{file_id}:{job.get('enqueued_at')}")
     fields = {"status": status, "finished_at": now, "updated_at": now, "worker": None,
@@ -72102,6 +72158,20 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                 logger.error(f"Plan index: page count = 0 for {file_name}")
                 return {"outcome": "failed", "error": "page count is 0"}
 
+            # ── THE SAME BYTES UPLOADED AGAIN ARE NOT READ AGAIN ───────────
+            # A second copy of a file this project has already read in full
+            # takes its pages. Only for a new upload or sync: a re-index asks
+            # for a new read.
+            if job.get("source") in ("upload", "dropbox_sync") and await _copy_twin_pages(
+                    project_id, company_id, file_id, file_name, file_hash, total):
+                await _plan_job_progress(job, project_id, file_id, pages_done=total, pages_total=total)
+                try:
+                    await _supersede_plan_pages(project_id)
+                except Exception as e:
+                    logger.warning(f"plan supersession failed for {project_id}: {e!r}")
+                asyncio.create_task(_auto_aggregate_project_model(project_id))
+                return {"outcome": "done"}
+
             # ── RESUME, DON'T RESTART, AND DON'T SKIP A HALF-DONE FILE ─────
             #
             # Only pages that are done are skipped: a version 2 row, or a
@@ -72227,15 +72297,22 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                 )
 
             # Three pages at a time, progress written after each batch. Between
-            # batches: give way to
+            # batches: stop at the company's daily page limit, and give way to
             # another company after a turn's worth of pages. Finished pages
             # are kept either way and are not read again.
             waiting_pages = list(todo)
             this_turn = 0
             while waiting_pages:
+                try:
+                    left = await page_budget.pages_left(db, company_id)
+                except Exception as e:      # a limit that cannot be read stops nobody's reading
+                    logger.error(f"page limit not checked for {company_id}: {e!r}")
+                    left = None
+                if left is not None and left <= 0:
+                    return {"outcome": "daily_limit", "pages_done": pages_done, "pages_total": total}
                 if job and this_turn >= _plan_index_turn_pages() and await _another_company_waits(company_id):
                     return {"outcome": "turn"}
-                batch = waiting_pages[:PLAN_INDEX_BATCH]
+                batch = waiting_pages[:PLAN_INDEX_BATCH if left is None else min(PLAN_INDEX_BATCH, left)]
                 del waiting_pages[:len(batch)]
                 this_turn += len(batch)
                 await asyncio.gather(*[_process_page(n) for n in batch])
@@ -72260,6 +72337,80 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
         # never waits on, or fails because of, aggregation.
         asyncio.create_task(_auto_aggregate_project_model(project_id))
         return {"outcome": "done"}
+
+
+async def _copy_twin_pages(project_id: str, company_id: str, file_id: str, file_name: str,
+                           file_hash: str, total: int) -> bool:
+    """Give `file_id` the pages, chunks, records and page images of another live
+    file of THIS project with the same bytes, read in full. False (and nothing
+    kept) when there is none or a copy fails: the file is then read as usual."""
+    try:
+        if await db.document_page_index.find_one({"file_id": file_id}):
+            return False
+        live = await db.project_files.find(
+            {"project_id": project_id, "company_id": company_id, "is_deleted": {"$ne": True}},
+            {"_id": 1}).to_list(2000)
+        others = [str(f["_id"]) for f in live if str(f["_id"]) != file_id]
+        if not others:
+            return False
+        rows = await db.document_page_index.find(
+            {"file_id": {"$in": others}, "file_hash": file_hash,
+             "index_version": PLAN_INDEX_VERSION, "page_complete": True}).to_list(20000)
+        by_file: Dict[str, Dict[int, dict]] = {}
+        for r in rows:
+            by_file.setdefault(r["file_id"], {})[int(r.get("page_number") or 0)] = r
+        source = next((fid for fid, pages in by_file.items()
+                       if set(pages) >= set(range(1, total + 1))), None)
+        if source is None:
+            return False
+
+        def moved(value):
+            if isinstance(value, str):
+                return value.replace(source, file_id)
+            if isinstance(value, dict):
+                return {k: moved(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [moved(v) for v in value]
+            return value
+
+        chunks = await db.document_page_chunks.find({"file_id": source}).to_list(100000)
+        records = await db[PLAN_RECORDS].find(
+            {"file_id": source, "record_type": {"$ne": "glyph"}}).to_list(100000)
+        now = datetime.now(timezone.utc)
+        page_ids: Dict[str, str] = {}
+        for number, row in sorted(by_file[source].items()):
+            doc = {k: moved(v) for k, v in row.items() if k != "_id"}
+            for field in ("page_jpeg_r2_key", "page_thumb_r2_key", "page_base_r2_key"):
+                # ITS OWN IMAGE: deleting the first file deletes the first file's keys.
+                if row.get(field):
+                    await asyncio.to_thread(
+                        _r2_client.copy_object, Bucket=R2_BUCKET_NAME, Key=doc[field],
+                        CopySource={"Bucket": R2_BUCKET_NAME, "Key": row[field]})
+            doc.update({"_id": ObjectId(), "file_name": file_name, "indexed_at": now, "superseded_by": None})
+            page_ids[str(row["_id"])] = str(doc["_id"])
+            await db.document_page_index.insert_one(doc)
+        for collection, items in (("document_page_chunks", chunks), (PLAN_RECORDS, records)):
+            copies = []
+            for item in items:
+                doc = {k: moved(v) for k, v in item.items() if k != "_id"}
+                if "file_name" in doc:
+                    doc["file_name"] = file_name
+                if str(item.get("page_id") or "") in page_ids:
+                    doc["page_id"] = page_ids[str(item["page_id"])]
+                copies.append(doc)
+            if copies:
+                await db[collection].insert_many(copies)
+        logger.info(f"Plan index: {file_name} is the same bytes as a file already read — copied")
+        return True
+    except Exception as e:
+        logger.warning(f"Plan index: could not copy the pages of an identical file for {file_name}: {e!r}")
+        try:
+            await db.document_page_index.delete_many({"file_id": file_id})
+            await db.document_page_chunks.delete_many({"file_id": file_id})
+            await db[PLAN_RECORDS].delete_many({"file_id": file_id})
+        except Exception:
+            pass
+        return False
 
 
 async def _pages_already_indexed(file_id: str, file_hash: str) -> Optional[set]:
@@ -87929,6 +88080,12 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
         raise
     if busy:
         await run_queue.withdraw(db, "read", pid)
+        if await db[PLAN_INDEX_JOBS].count_documents(
+                {"project_id": pid, "status": "queued", "wait_reason": page_budget.WAIT_REASON}):
+            raise HTTPException(status_code=409, detail={
+                "started": False, "jobs": busy,
+                "reason": "some drawings are waiting for the daily page limit; read them when "
+                          "they are done"})
         raise HTTPException(status_code=409, detail={
             "started": False,
             "reason": "a re-index is in progress for this project; run the pass when it is "
@@ -89798,6 +89955,36 @@ async def plan_index_job_status(project_id: str, job_id: str, current_user=Depen
         raise HTTPException(status_code=404, detail="No such job on this project")
     return {k: j.get(k) for k in ("status", "file_name", "pages_done", "pages_total", "enqueued_at",
                                   "started_at", "finished_at", "error", "attempts")} | {"job_id": str(j["_id"])}
+
+
+class PlanPageLimitLift(BaseModel):
+    company_id: str
+    pages: Optional[int] = Field(default=None, ge=1)   # the new daily limit; null: no limit
+    days: int = Field(default=1, ge=1, le=31)          # today counts as one
+
+
+@api_router.post("/admin/plan-page-limit/lift", tags=["Admin"],
+                 dependencies=[Depends(require_operator_404), Depends(require_approved)])
+async def lift_plan_page_limit(body: PlanPageLimitLift, current_user=Depends(require_operator_404)):
+    """Operator only: raise or remove one company's daily drawing-page limit,
+    and start its waiting files now."""
+    company_id = body.company_id.strip()
+    if not company_id:
+        raise HTTPException(status_code=422, detail="company_id is required")
+    await page_budget.lift(db, company_id, limit=body.pages, days=body.days,
+                           by=str((current_user or {}).get("id") or ""))
+    waiting = await db[PLAN_INDEX_JOBS].find(
+        {"company_id": company_id, "status": "queued",
+         "wait_reason": page_budget.WAIT_REASON}).to_list(5000)
+    for job in waiting:
+        await db[PLAN_INDEX_JOBS].update_one(
+            {"_id": job["_id"], "status": "queued"},
+            {"$set": {"not_before": None, "wait_reason": None}})
+        await db.project_files.update_one(
+            {"_id": to_query_id(str(job["_id"])), "index_status.state": WAITING_DAILY_LIMIT},
+            {"$unset": {"index_status": ""}})
+    return {"company_id": company_id, "limit": body.pages, "days": body.days,
+            "used_today": await page_budget.used_today(db, company_id), "released": len(waiting)}
 
 
 @api_router.post("/projects/{project_id}/plan-index/{file_id}/retry",
