@@ -209,7 +209,8 @@ def extend(pages: Sequence[Any], fams: Dict[str, Dict[str, Any]]) -> Dict[str, i
     return dict(added)
 
 
-def fold_pairs(page, recs: Dict[str, List[Dict[str, Any]]], fams: Dict[str, Dict[str, Any]]) -> None:
+def fold_pairs(page, recs: Dict[str, List[Dict[str, Any]]], fams: Dict[str, Dict[str, Any]],
+               table: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
     """ONE DOUBLE DOOR TAGGED OVER EACH LEAF IS ONE DOOR. Where two tags of one door mark stand on a drawn pair of
     swung leaves and the schedule's width is the two leaves together, the second tag's row is dropped. Anything else
     is left as read."""
@@ -239,3 +240,6 @@ def fold_pairs(page, recs: Dict[str, List[Dict[str, Any]]], fams: Dict[str, Dict
         if width and abs(width - 2 * o["drawn_in"]) <= 2 * dl.WIDTH_TOL_IN:
             second = o["tags"][1]["row"]
             recs[name] = [r for r in recs[name] if r is not second]
+            if table and t in table:            # the census line says the same number as the rows
+                table[t]["counted"] -= 1
+                table[t]["paired"] = table[t].get("paired", 0) + 1

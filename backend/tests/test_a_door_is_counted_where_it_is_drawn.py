@@ -245,8 +245,10 @@ def test_one_double_door_tagged_over_each_leaf_is_one_door(tmp_path, width, kept
     page = plan.read(tmp_path)
     fams = {"DOOR SCHEDULE": {"kind": "door", "tags": ["D-11"], "widths": {"D-11": width} if width else {}}}
     recs = {"DOOR SCHEDULE": [{"tag": "D-11", "label_at": (420, 420)}, {"tag": "D-11", "label_at": (485, 420)}]}
-    pmo.fold_pairs(page, recs, fams)
+    table = {"D-11": {"counted": 2, "census": 2}}
+    pmo.fold_pairs(page, recs, fams, table)
     assert len(recs["DOOR SCHEDULE"]) == kept
+    assert table["D-11"]["counted"] == kept and table["D-11"]["counted"] + table["D-11"].get("paired", 0) == 2
 
 
 def test_width_tags_side_by_side_are_settled_by_the_door_drawn_at_each(tmp_path):

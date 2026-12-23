@@ -763,7 +763,7 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
     # a gridline bubble: each is a place a person settles, never one the app excuses.
     census = layered_census(page, fams, family_of, recs, [])
     from lib import plan_mark_outlines as pmo
-    pmo.fold_pairs(page, recs, fams)        # a double door tagged over each leaf is one door
+    pmo.fold_pairs(page, recs, fams, census["table"])        # a double door tagged over each leaf is one door
     unlisted = unlisted_marks(page, got, fams, orphans)
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
             "tag_symbols": True, "count_refused": census["refused"], "count_numbers": census["numbers"],
