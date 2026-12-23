@@ -88127,6 +88127,7 @@ async def amend_plan_set_question(project_id: str, question_id: str, body: PlanS
 
 class SpotAnswer(BaseModel):
     answer: Literal["yes", "no", "not_sure"]
+    seen: Optional[str] = None      # what the person's screen showed for this question (the list's `seen`)
 
 
 _SPOT_TASKS: set = set()
@@ -88164,7 +88165,11 @@ async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict
     try:
         groups = await db[psq.COLLECTION].find(
             {"project_id": str(pid), "status": {"$in": [psq.READY, psq.UNASKABLE]}}).to_list(2000)
-        groups = [g for g in groups if g.get("status") == psq.UNASKABLE or psq.confirmed_count(g)]
+        # (the count-apply reads exactly psq.COUNT_FIELDS of each group; the takeoff's cache key hashes the same fields)
+        groups += await db[psq.COLLECTION].find(
+            {"project_id": str(pid), "status": psq.UNMATCHED, "person_no_overruled": {"$exists": True}}).to_list(2000)
+        groups = [g for g in groups if g.get("status") == psq.UNASKABLE or psq.confirmed_count(g)
+                  or any(sp.get("answer") == psq.NO for sp in list(g.get("spots") or []) + list(g.get("earlier_spots") or []))]
         if not groups:
             return records
         pages = await _spot_pages_now(str(pid), page_ids)
@@ -88236,7 +88241,10 @@ async def _spot_pdf(files: Dict[str, dict], file_id: str, file_hash: Any) -> str
         raise FileNotFoundError("the drawing file is not available")
     root = os.path.join(_tf.gettempdir(), "levelog-spot-pdfs")
     os.makedirs(root, exist_ok=True)
-    path = os.path.join(root, f"{re.sub(r'[^A-Za-z0-9]', '', str(file_hash or file_id))}.pdf")
+    # keyed by the content hash AND the stored object: a replaced file never reuses (or overwrites) the copy of the
+    # file a group was built from
+    path = os.path.join(root, f"{re.sub(r'[^A-Za-z0-9]', '', str(file_hash or file_id))}-"
+                              f"{hashlib.sha1(str(rec['r2_key']).encode('utf-8')).hexdigest()[:10]}.pdf")
     if not os.path.exists(path):
         def _fetch():
             obj = _r2_client.get_object(Bucket=R2_BUCKET_NAME, Key=rec["r2_key"])
@@ -88260,30 +88268,87 @@ def psq_cover(*a, **k):
     return _psq.cover_of(*a, **k)
 
 
+def psq_look(*a, **k):
+    from lib import plan_spot_questions as _psq
+    return _psq.look_of(*a, **k)
+
+
 def psq_uncounted(*a, **k):
     from lib import plan_spot_questions as _psq
     return _psq.uncounted_places(*a, **k)
 
 
-def _spot_read_page(path: str, page_number: int, tags: List[str]) -> Dict[str, dict]:
+def _table_places(pts, pg, mark: str, places, words) -> list:
+    """[(x, y, table id)] of the places of `mark` that stand in a table-like structure (a proven region, or a column that reads
+    like a schedule's): asked as "a tag on the plan, or a row of a table?", and ONE question for each table."""
+    regions = pts.proven_schedule_regions(pg)
+    like = pts.schedule_like_places(pg, [mark], boxes=words).get(mark, [])
+    out = []
+    for p_ in places:
+        tid = pts.table_id_of(mark, p_, regions, like)
+        if tid:
+            out.append((p_[0], p_[1], tid))
+    return out
+
+
+def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional[dict] = None) -> Dict[str, dict]:
     """A new read of one page: per tag, the symbols that read as it and the
-    places the text layer prints it with no symbol round them."""
+    places the text layer prints it with no symbol round them. `fams`: the
+    schedules' families, which give the sizes a covered tag is proven by (the
+    pass's own proof, lib.plan_covered_tags), so a place the pass counts is
+    never asked."""
     from lib import plan_tag_symbols as pts
+    from lib import plan_openings as _openings
     from lib.plan_page import open_page
     pg = open_page(path, page_number)
     try:
         got = pts.tag_symbols(pg)
         if got.get("why"):
             return {}
+        if fams:
+            got = _openings.with_covered_tags(pg, got, fams, {t: n for n, f in fams.items() for t in f["tags"]})
+        if fams and _openings.is_layered(pg):
+            # A LAYERED PAGE is read the pass's own way (lib.plan_openings.layered_census): the symbols counted are the tag
+            # layer's outlines, the places to ask about are the printed places nothing counted or credited
+            words, _note = pts.word_frame(pg)
+            cen = _openings.layered_places(pg, fams)
+            out: Dict[str, dict] = {}
+            for t in tags:
+                row = cen.get(t) or {}
+                places = [tuple(p_) for p_ in row.get("uncounted_at") or []]
+                out[t] = {"read": list(row.get("read_at") or []), "accounted": [], "unseated": places,
+                          "looks": [(x, y, psq_look(pg.drawings, x, y)) for x, y in places],
+                          "covers": [(x, y, c) for x, y in places
+                                     for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],
+                          "other": [], "tables": _table_places(pts, pg, t, places, words)}
+            return out
         miss = pts.unseated_labels(pg, got["symbols"], tags)
         words, _note = pts.word_frame(pg)
+        # a place the table test set aside that is NOT a table row (a tag over tile lines) is a printed place the pass
+        # refuses on (plan_openings: table-like refusals): it is asked like an unseated one
+        flat = [p_ for ws_ in miss.values() for p_ in ws_]
+        tiled = pts.table_like_places(pg, got["symbols"], tags, flat)
+        regions = pts.proven_schedule_regions(pg)
         out: Dict[str, dict] = {}
+        # THE PASS'S OWN RULE FOR WHAT IT COUNTS (plan_openings.layerless_records): a symbol counts only in the shape the
+        # schedule draws the tag in; a symbol of the tag in ANOTHER shape is accounted for (it is in the pass's "read"
+        # number) and never counted. The group counts exactly the first and only accounts for the second.
+        shapes = {t_: (f.get("shapes") or {}).get(t_) for f in (fams or {}).values() for t_ in f["tags"]}
         for t in tags:
-            read = [s for s in got["symbols"] if s["text"] == t and not s.get("table") and not s.get("grid")]
-            other = psq_uncounted(words or [], t, [s["box"] for s in read], miss.get(t, []),
-                                  pair_pt=getattr(pts, "PAIR_PT", 12.0))
-            places = list(miss.get(t, [])) + list(other)
-            out[t] = {"read": read, "unseated": miss.get(t, []),
+            seen_ = [s for s in got["symbols"] if s["text"] == t and not s.get("table") and not s.get("grid")]
+            if fams:
+                read = [s for s in seen_ if shapes.get(t) == s["shape"]]
+                accounted = [s for s in seen_ if shapes.get(t) and shapes.get(t) != s["shape"]]
+            else:
+                read, accounted = seen_, []
+            unseated = list(miss.get(t, [])) + [p_ for p_ in tiled.get(t, [])
+                                                 if not any(abs(p_[0] - q[0]) < 6 and abs(p_[1] - q[1]) < 6 for q in miss.get(t, []))]
+            other = psq_uncounted(words or [], t, [s["box"] for s in read + accounted], unseated,
+                                  pair_pt=getattr(pts, "PAIR_PT", 12.0), regions=regions)
+            places = list(unseated) + list(other)
+            # a place in a table-like structure (a proven region, or a column that reads like a schedule's) is asked as such
+            out[t] = {"tables": _table_places(pts, pg, t, places, words), "read": read, "accounted": [{"x": s["x"], "y": s["y"]} for s in accounted], "unseated": unseated,
+                      "looks": [(x, y, psq_look(pg.drawings, x, y)) for x, y in places],
                       "covers": [(x, y, c) for x, y in places
                                  for c in [psq_cover(words or [], pg.drawings, t, x, y)] if c],
                       "other": other}
@@ -88309,7 +88374,17 @@ async def _spot_prepare(pid: str) -> dict:
     health_docs = await _spot_health_docs(pid)
     have = {str(d["_id"]): d for d in await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)}
     now = datetime.now(timezone.utc)
+    # A RE-UPLOADED DRAWING RETIRES THE GROUPS MADE FROM THE OLD ONE: their answers stay on record (status void), they are
+    # never listed beside the new ones, and nothing is rendered from them
+    current_hash = {k: psq.page_hash(p.get("file_hash"), p.get("page_number")) for k, p in page_of.items()}
+    for g_ in psq.stale_groups(list(have.values()), current_hash):
+        res_ = await db[psq.COLLECTION].update_one(
+            {"_id": g_["_id"], "project_id": pid, "updated_at": g_.get("updated_at")},
+            {"$set": {"status": psq.VOID, "void_reason": "the drawing was replaced", "updated_at": now}})
+        if getattr(res_, "matched_count", 0):
+            have[str(g_["_id"])] = dict(g_, status=psq.VOID)
     todo: Dict[Tuple[str, int], List[Tuple[dict, dict, str]]] = {}
+    refresh: Dict[str, dict] = {}
     for it in items:
         page = page_of.get((str(it.get("track") or "filed"), str(it["sheet"])))
         fam = family_of.get(str(it["subject"]))
@@ -88317,8 +88392,13 @@ async def _spot_prepare(pid: str) -> dict:
             continue
         gid = psq.group_id(pid, it.get("track") or "filed", it["sheet"], it["subject"],
                            psq.page_hash(page.get("file_hash"), page.get("page_number")))
+        # ONE DECISION for every group on every prepare (psq.rebuild_reason): new, refusal changed, made by an older reader,
+        # or unmatched (a read may have failed once; its reason may be stale) -> read the page again and rebuild with the
+        # answers carried over; otherwise leave it
         if gid in have and have[gid].get("status") in (psq.READY, psq.UNMATCHED, psq.UNASKABLE):
-            continue
+            if psq.rebuild_reason(have[gid], it) is None:
+                continue
+            refresh[gid] = have[gid]
         todo.setdefault((str(page["file_id"]), int(page["page_number"])), []).append((it, page, fam))
         if gid not in have:
             stub = {"_id": gid, "project_id": pid, "company_id": company_id, "kind": psq.KIND,
@@ -88333,7 +88413,7 @@ async def _spot_prepare(pid: str) -> dict:
         try:
             page = work[0][1]
             path = await _spot_pdf(files, fid, page.get("file_hash"))
-            live = await asyncio.to_thread(_spot_read_page, path, pno, sorted({str(w[0]["subject"]) for w in work}))
+            live = await asyncio.to_thread(_spot_read_page, path, pno, sorted({str(w[0]["subject"]) for w in work}), ofams)
         except Exception as e:
             logger.warning("spot questions: page %s p%s not read: %r", fid, pno, e)
             live = {}
@@ -88341,12 +88421,72 @@ async def _spot_prepare(pid: str) -> dict:
             doc = psq.build_group(pid, it, page, fam, live.get(str(it["subject"])) or {"read": [], "unseated": []},
                                   now=datetime.now(timezone.utc), company_id=company_id,
                                   typical=psq.typical_levels_of(health_docs, it.get("track") or "filed", it["sheet"]))
+            if doc["_id"] in refresh and not live.get(str(it["subject"])):
+                continue        # the re-read failed: the old group stays as it was, and the next prepare tries again
             if not live.get(str(it["subject"])):
                 doc["status"] = psq.UNMATCHED
                 doc["unmatched_reason"] = "the page could not be read again"
-            await db[psq.COLLECTION].update_one({"_id": doc["_id"]}, {"$set": {
-                k: v for k, v in doc.items() if k != "_id" and k != "created_at"}})
+                doc["read_failed"] = True
+            if doc["_id"] not in refresh:
+                # only over the stub / void group this prepare saw: never over a group another prepare made READY meanwhile
+                await db[psq.COLLECTION].update_one(
+                    {"_id": doc["_id"], "status": (have.get(doc["_id"]) or {}).get("status", psq.PENDING)},
+                    {"$set": {k: v for k, v in doc.items() if k != "_id" and k != "created_at"}})
+                continue
+            # A REFRESH NEVER ERASES AN ANSWER SAVED WHILE THE PAGE WAS BEING READ: merge against the group as it is NOW
+            # and write only if it is still that version (compare-and-set on updated_at), a few tries, else leave the
+            # group as it is for the next prepare.
+            for _try in range(5):
+                latest = await db[psq.COLLECTION].find_one({"_id": doc["_id"]})
+                if latest is None:
+                    break
+                merged = psq.refresh_group(latest, doc)
+                # the merged group REPLACES the stored one: fields the new build does not have (a stale conflict flag, an
+                # old reason) are removed, never left behind by a merge
+                res = await db[psq.COLLECTION].update_one(
+                    {"_id": doc["_id"], "updated_at": latest.get("updated_at")},
+                    {"$set": {k: v for k, v in merged.items() if k != "_id" and k != "created_at"},
+                     "$unset": {k: "" for k in latest if k not in merged and k not in ("_id", "created_at")}})
+                if getattr(res, "matched_count", 0):
+                    break
+            else:
+                logger.warning("spot questions: group %s kept as it was (answers kept arriving during the refresh)", doc["_id"])
         done += 1
+    # BACKFILL WHAT A PLACE LOOKS LIKE (ask once) on groups made before it was read. Only the `look` of each place is
+    # written, one field each; no answer, no status and no count is touched.
+    need: Dict[Tuple[str, int], List[dict]] = {}
+    for d in have.values():
+        if d.get("status") == psq.READY and d.get("spots") and any("look" not in sp for sp in d["spots"]) \
+                and str(d["_id"]) not in refresh and psq.refusal_current(d, items):
+            need.setdefault((str(d.get("file_id")), int(d.get("page_number") or 0)), []).append(d)
+    for (fid, pno), docs_ in sorted(need.items()):
+        try:
+            path = await _spot_pdf(files, fid, docs_[0].get("file_hash"))
+            live = await asyncio.to_thread(_spot_read_page, path, pno, sorted({str(d["tag"]) for d in docs_}), ofams)
+        except Exception as e:
+            logger.warning("spot questions: looks of page %s p%s not read: %r", fid, pno, e)
+            continue
+        for d in docs_:
+            looks = [(float(x), float(y), lk) for x, y, lk in (live.get(str(d["tag"])) or {}).get("looks") or []]
+            # Written against the group AS IT IS NOW (never the snapshot above, which a refresh or an answer may have
+            # outdated), whole spots, matched by position on that document, and only if it is still that version:
+            # a spot is never created or reshaped here, and an answer saved meanwhile is never overwritten.
+            for _try in range(5):
+                cur = await db[psq.COLLECTION].find_one({"_id": d["_id"], "project_id": pid})
+                if not cur or cur.get("status") != psq.READY or not any("look" not in sp for sp in cur.get("spots") or []):
+                    break
+                spots = []
+                for sp in cur["spots"]:
+                    if "look" in sp:
+                        spots.append(sp)
+                        continue
+                    lk = next((lk for x, y, lk in looks if abs(x - sp["x"]) < 6 and abs(y - sp["y"]) < 6), None)
+                    spots.append(dict(sp, look=lk))
+                res = await db[psq.COLLECTION].update_one(
+                    {"_id": d["_id"], "project_id": pid, "status": psq.READY, "updated_at": cur.get("updated_at")},
+                    {"$set": {"spots": spots}})
+                if getattr(res, "matched_count", 0):
+                    break
     return {"pages": done, "groups": sum(len(w) for w in todo.values())}
 
 
@@ -88387,6 +88527,34 @@ def _spot_eta(groups: List[dict], now: datetime) -> dict:
     return {"pages_done": len(done), "pages_total": len(by_page), "seconds_left": left}
 
 
+async def _spot_no_clashes(pid: str, groups: List[dict]) -> Dict[str, List[dict]]:
+    """{group id: the places a person said no to that the pass's OWN rows now count} for groups with a no - the same
+    test the takeoff's count-apply makes (psq.no_clashes), so the screen and the takeoff cannot disagree."""
+    from lib import plan_spot_questions as psq
+    mine = [g for g in groups if any(sp.get("answer") == psq.NO
+                                     for sp in list(g.get("spots") or []) + list(g.get("earlier_spots") or []))]
+    if not mine:
+        return {}
+    try:
+        _i, page_of, _f = await _spot_current_items(pid)
+        rows = await db[PLAN_RECORDS].find(
+            {"project_id": pid, "record_type": "glyph", "label": {"$in": sorted({g["tag"] for g in mine})}},
+            {"_id": 0, "embedding": 0}).to_list(GLYPH_EVIDENCE_MAX)
+    except Exception as e:
+        logger.warning("spot questions: rows unreadable for %s: %r", pid, e)
+        return {}
+    out: Dict[str, List[dict]] = {}
+    for g in mine:
+        page = page_of.get((str(g.get("track") or "filed"), str(g.get("sheet_number"))))
+        if page is None:
+            continue
+        here = [r for r in rows if r.get("label") == g["tag"] and str(r.get("page_id")) == str(page.get("page_id"))]
+        c = psq.no_clashes(g, here)
+        if c:
+            out[g["_id"]] = c
+    return out
+
+
 @api_router.get("/projects/{project_id}/spot-questions",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def list_spot_questions(project_id: str, current_user=Depends(get_project_admin_user)):
@@ -88398,50 +88566,82 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     pid = str(project_id)
     now = datetime.now(timezone.utc)
     groups = await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)
-    live = [g for g in groups if g.get("status") != psq.VOID]
+    health_now = await _spot_health_docs(pid)
+    items = psq.refusal_items(health_now)
+    finished = psq.reading_finished(health_now)
+    live_all = [g for g in groups if g.get("status") != psq.VOID]
+    # a group made from another version of its page (the drawing was re-uploaded) is not listed beside the new one
+    try:
+        tracks_, _files_ = await _glyph_pages(pid)
+        cur_hash = {(t_, str(p_.get("sheet_number"))): psq.page_hash(p_.get("file_hash"), p_.get("page_number"))
+                    for t_, rows_ in tracks_ for p_ in rows_ if p_.get("sheet_number")}
+    except Exception as e:
+        logger.warning("spot questions: current pages unreadable for %s: %r", pid, e)
+        cur_hash = {}
+    old_ids = {g["_id"] for g in psq.stale_groups(live_all, cur_hash)}
+    live_all = [g for g in live_all if g["_id"] not in old_ids]
+    # a group made by an older reader is not asked until the next prepare rebuilds it (its answers are kept)
+    any_reader = live_all
+    live_all = [g for g in live_all if psq.current_reader(g)]
+    # A GROUP WHOSE REFUSAL IS GONE IS NOT ASKED. When a later reading of the drawings counts the tag itself the pass no
+    # longer refuses it, and the answers given for the old refusal are kept on record and applied to nothing (the app's
+    # own count stands). Said plainly on the screen, never silently overridden. "Gone" is decided from whether the
+    # refusal still EXISTS, not from whether its numbers parse (a refusal in words nobody can read is still a refusal).
+    superseded = psq.superseded_groups(live_all, health_now)
+    gone = {g["_id"] for g in superseded}
+    # a group whose refusal now stands in words nobody can read can never be rebuilt: it is not asked (the refusal is named
+    # in not_asked), never answered into a count that nothing would apply
+    unreadable = {(str(h.get("track") or "filed"), str(h.get("sheet")), str(h.get("subject"))) for h in psq.unparseable_refusals(health_now)}
+    live = [g for g in live_all if g["_id"] not in gone
+            and (str(g.get("track") or "filed"), str(g.get("sheet_number")), str(g.get("tag"))) not in unreadable]
+    # A PERSON'S NO ALWAYS WINS: a tag the app now reads itself that includes a place a person said no to is a conflict, not
+    # "read by the app" - the count is refused (psq.apply_to_records) and the screen says so
+    clash_of = await _spot_no_clashes(pid, psq.superseded_groups(any_reader, health_now))
+    superseded_ok = [g for g in superseded if g["_id"] not in clash_of]
+    raw = psq.raw_refusals(health_now)
     blockers = await _spot_blockers(pid) if (live and pid not in _SPOT_RUNNING) else {}
-    items = psq.refusal_items(await _spot_health_docs(pid))
+    # EVERYTHING THAT IS NOT ASKED: the groups that cannot be asked, the refusals whose words cannot be read, and the
+    # conflicts; the banner and the finish-the-building promise are computed from ALL refusals, so they never say a tag
+    # would be finished while any of these is left
+    not_asked = ([{"sheet": g.get("sheet_number"), "tag": g.get("tag"), "track": g.get("track"), "why": g.get("unmatched_reason")}
+                  for g in live if g.get("status") in (psq.UNMATCHED, psq.UNASKABLE)]
+                 + [{"sheet": g.get("sheet_number"), "tag": g.get("tag"), "track": g.get("track"),
+                     "why": f"{g.get('tag')} on the {psq.floor_name(g.get('sheet_title'), g.get('sheet_number'))}: every place was looked at "
+                            "but the floor is not confirmed (someone found a tag with no circle, or the numbers do not add up), "
+                            "so the app leaves the count unconfirmed: count it on the drawing"}
+                    for g in live if g.get("status") == psq.READY and not psq.open_items(g) and psq.confirmed_count(g) is None]
+                 + [{"sheet": h.get("sheet"), "tag": h.get("subject"), "track": h.get("track") or "filed",
+                     "why": "the app refuses this tag in words the questions cannot read, so no place "
+                            "can be put to a person: count it on the drawing"}
+                    for h in psq.unparseable_refusals(health_now)
+                    if not any(str(h.get("sheet")) == str(g.get("sheet_number"))
+                               and str(h.get("subject")) == str(g.get("tag")) for g in live)]
+                 + [{"sheet": g.get("sheet_number"), "tag": g.get("tag"), "track": g.get("track"),
+                     "why": psq.no_conflict_sentence(g, clash_of[g["_id"]])} for g in psq.superseded_groups(any_reader, health_now)
+                    if g["_id"] in clash_of])
+    blockers = {**blockers}
+    for n_ in not_asked:
+        blockers.setdefault((str(n_.get("track") or "filed"), str(n_["tag"])), []).append(str(n_["why"] or "not asked")[:200])
     # what answering EVERYTHING would finish: a tag with a refusal nobody can put to a person,
     # or a sheet nobody read, never reaches a whole-building total
-    finish = psq.would_finish(live, blockers, items)
-    ranked = psq.rank(live, {**blockers, **finish["blocked"]})
-    batch = set(ranked["batch"])
-    by_id = {g["group"]["_id"]: g for g in ranked["ordered"]}
-    questions: List[dict] = []
-    for gid in [g["group"]["_id"] for g in ranked["ordered"] if g["group"]["_id"] in batch]:
-        info = by_id[gid]
-        g = info["group"]
-        what = (f"the {psq.floor_name(g.get('sheet_title'), g.get('sheet_number'))} count of {g['tag']}")
-        if info["finishes_building"]:
-            what += f" and the whole-building total of {g['tag']}"
-        for s in g["spots"]:
-            words = psq.question_text(g, s)
-            questions.append({
-                "kind": "spot", "group_id": gid, "spot_id": s["id"], "tag": g["tag"], "sheet": g.get("sheet_number"),
-                "floor": psq.floor_name(g.get("sheet_title"), g.get("sheet_number")),
-                "question": words["question"], "where": words["where"], "help": words["help"],
-                "callout": words.get("callout") or "", "hidden": bool(s.get("hidden_by")),
-                "buttons": {"yes": words["yes"], "no": words["no"], "not_sure": words["not_sure"]},
-                "answer": s.get("answer"),
-                "finishes": f"Answering these finishes {what}.",
-                "building_blocked_by": info["building_blocked_by"]})
-        cw = psq.complete_text(g)
-        questions.append({
-            "kind": "complete", "group_id": gid, "spot_id": psq.COMPLETE, "tag": g["tag"],
-            "sheet": g.get("sheet_number"), "floor": psq.floor_name(g.get("sheet_title"), g.get("sheet_number")),
-            "question": cw["question"], "where": cw["where"], "help": cw["help"],
-            "buttons": {"yes": cw["yes"], "no": cw["no"], "not_sure": cw["not_sure"]},
-            "answer": (g.get("completeness") or {}).get("answer"),
-            "finishes": (f"This last look is what lets {what} count: a count is only as good as its list of places."),
-            "building_blocked_by": info["building_blocked_by"]})
+    finish = psq.would_finish(live, blockers, raw)
+    ranked = psq.rank(live, {**blockers, **finish["blocked"]}, batch=psq.BATCH_ASK_ONCE)
+    questions: List[dict] = psq.questions_for(ranked["ordered"], in_batch=ranked["batch"])
+    # A PLACE IN DISPUTE WHOSE FLOOR HAS NO REFUSAL LEFT (the app counts the tag itself, and a person's no stands against one
+    # of its rows) is asked again too, with both readings: the only way the app can settle it
+    by_id = {g["_id"]: g for g in any_reader}
+    disputes = [q_ for gid_, cl_ in clash_of.items() for c_ in cl_
+                for q_ in [psq.dispute_question(by_id[gid_], c_)] if q_ and by_id.get(gid_) is not None]
+    questions = disputes + questions
     for i, q in enumerate(questions, 1):
         q["number"], q["of"] = i, len(questions)
     pending = [g for g in groups if g.get("status") == psq.PENDING]
-    open_n = ranked["open_spots"]
+    # the screen counts QUESTIONS (a group of places that look the same is one), not places
+    open_n = len([q for q in questions if q.get("answer") not in ("yes", "no")])
     asked_for = {(g.get("track"), g.get("sheet_number"), g.get("tag")) for g in live}
     more = any((str(i.get("track") or "filed"), str(i["sheet"]), str(i["subject"])) not in asked_for
                for i in items)
-    if not items and not live:
+    if not raw and not live and not not_asked:
         st = "none"
     elif pending or pid in _SPOT_RUNNING:
         st = "preparing"
@@ -88457,9 +88657,15 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
             "summary": {"open": open_n, "banner": banner,
                         "would_finish": {"building": finish["building"], "floors_only": finish["floors_only"]}, "more_to_prepare": bool(more and not pending),
                         "groups": len([g for g in live if g.get("status") == psq.READY]),
-                        "not_asked": [{"sheet": g.get("sheet_number"), "tag": g.get("tag"),
-                                       "why": g.get("unmatched_reason")} for g in live
-                                      if g.get("status") in (psq.UNMATCHED, psq.UNASKABLE)]}}
+                        "left": open_n,
+                        "places_open": ranked["open_spots"],
+                        "read_by_app": [{"group_id": g["_id"], "sheet": g.get("sheet_number"), "tag": g.get("tag"),
+                                         "says": psq.read_by_app_sentence(g)}
+                                        for g in sorted(superseded_ok, key=lambda x: psq.floor_order_key(psq.floor_name(x.get("sheet_title"), x.get("sheet_number"))))],
+                        # the places the app could not read and nobody has answered yet (asked or not): the number the
+                        # screen may say, and the takeoff lists them
+                        "unread_places": psq.unread_places(live),
+                        "not_asked": [{"sheet": n_["sheet"], "tag": n_["tag"], "why": n_["why"]} for n_ in not_asked]}}
 
 
 @api_router.post("/projects/{project_id}/spot-questions/prepare",
@@ -88474,7 +88680,7 @@ async def prepare_spot_questions(project_id: str, current_user=Depends(get_proje
 
 @api_router.get("/projects/{project_id}/spot-questions/{group_id}/{spot_id}/crop",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
+async def spot_question_crop(project_id: str, group_id: str, spot_id: str, tight: bool = False,
                              current_user=Depends(get_project_admin_user)):
     """The picture for one question: the exact spot cut from the drawing, the
     printed tag in a yellow box, the tags already counted in green. As base64
@@ -88489,6 +88695,12 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
     if g is None or spot is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
     _items, _page_of, files = await _spot_current_items(pid)
+    # NEVER A PICTURE FROM A FILE OTHER THAN THE ONE THE GROUP WAS BUILT FROM: if the sheet's page is another version now,
+    # the coordinates mean nothing on it
+    cur_ = _page_of.get((str(g.get("track") or "filed"), str(g.get("sheet_number"))))
+    if cur_ is not None and psq.page_hash(cur_.get("file_hash"), cur_.get("page_number")) != (
+            g.get("page_hash") or psq.page_hash(g.get("file_hash"), g.get("page_number"))):
+        raise HTTPException(status_code=409, detail="the drawing was replaced; this question is no longer open")
     try:
         path = await _spot_pdf(files, g["file_id"], g.get("file_hash"))
     except Exception:
@@ -88497,7 +88709,7 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
     def _render():
         pg = open_page(path, int(g["page_number"]))
         try:
-            return psq.render_floor(pg, g) if spot_id == psq.COMPLETE else psq.render_crop(pg, g, spot)
+            return psq.render_floor(pg, g) if spot_id == psq.COMPLETE else psq.render_crop(pg, g, spot, tight=tight)
         finally:
             pg.close()
     png = await asyncio.to_thread(_render)
@@ -88581,45 +88793,134 @@ async def drawing_disagreement_crop(project_id: str, key: str, n: int,
             "width": w, "height": h, "sheet": place.get("sheet"), "printed": place.get("printed")}
 
 
+async def _spot_write_answers(pid: str, members: List[Dict[str, Any]], answer: str, current_user: dict, *,
+                              via: Optional[str] = None) -> Tuple[Dict[str, dict], Dict[str, dict]]:
+    """THE ONE WRITE every answer goes through (the single-answer route, the group answer, any other writer).
+
+    `members`: [{"group_id", "spot_id", "seen"}] - `seen` is what the person's screen showed for that question (the
+    list's `seen`: psq.answer_stamp). Before anything is written each member is checked by psq.write_conflict: its group
+    is asked, its drawing is the current one, and the stored answer is the one the person saw. Any failure is a 409 that
+    says why, and NOTHING is written. The write is all or nothing across the groups: a compare-and-set on each group's
+    stamp, put back if a later group fails, a few tries when only an unrelated part of a group moved. The audit lines
+    follow, once everything is saved. Returns ({group_id: the group as written}, {group_id: the group as it was})."""
+    from lib import plan_spot_questions as psq
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    role = str((current_user or {}).get("role") or "")
+    coll = db[psq.COLLECTION]
+    by_group: Dict[str, List[Dict[str, Any]]] = {}
+    for m in members:
+        by_group.setdefault(m["group_id"], []).append(m)
+    try:
+        _i, page_of, _f = await _spot_current_items(pid)
+    except Exception as e:
+        logger.warning("spot answers: current pages unreadable for %s: %r", pid, e)
+        page_of = {}
+    for _try in range(4):
+        docs = {gid: await coll.find_one({"_id": gid, "project_id": pid}) for gid in by_group}
+        now = datetime.now(timezone.utc)
+        news: Dict[str, dict] = {}
+        for gid, ms in by_group.items():
+            g = docs[gid]
+            cur_ = page_of.get((str((g or {}).get("track") or "filed"), str((g or {}).get("sheet_number")))) if g else None
+            cur_hash = psq.page_hash(cur_.get("file_hash"), cur_.get("page_number")) if cur_ else None
+            cur = g
+            # THE PLACES IN DISPUTE ON THIS GROUP, decided from the pass's own rows (the same test the screen listed them by)
+            clashes_ = (await _spot_no_clashes(pid, [g])).get(gid, []) if g else []
+            for m in ms:
+                sp_ = next((x for x in (g or {}).get("spots") or [] if x.get("id") == m["spot_id"]), None)
+                in_dispute = bool(sp_ and any(abs(sp_["x"] - c_["x"]) < 6 and abs(sp_["y"] - c_["y"]) < 6 for c_ in clashes_))
+                # every member is checked against the group AS STORED (what the person saw), never against this call's
+                # own earlier answers in the same group
+                why = psq.write_conflict(g, m["spot_id"], m.get("seen"), cur_hash, dispute=in_dispute)
+                if why:
+                    raise HTTPException(status_code=409, detail=why)
+                cur = psq.answer_spot(cur, m["spot_id"], answer, user_id=who, name=name, role=role, now=now,
+                                      via=via, group_size=(len(members) if via else None),
+                                      dispute=(True if in_dispute else None))
+                if cur is None:
+                    raise HTTPException(status_code=409, detail="that question is no longer open")
+            news[gid] = cur
+        written: List[str] = []
+        failed = False
+        for gid, new in news.items():
+            res = await coll.update_one(
+                {"_id": gid, "project_id": pid, "status": psq.READY, "updated_at": docs[gid].get("updated_at")},
+                {"$set": {"spots": new["spots"], "completeness": new.get("completeness"), "updated_at": now,
+                          "rev": new["rev"],
+                          **({"earlier_completeness": new["earlier_completeness"]} if new.get("earlier_completeness") else {})}})
+            if not getattr(res, "matched_count", 0):
+                failed = True
+                for done_gid in written:
+                    # PUT BACK EVERY FIELD THE WRITE TOUCHED, exactly as it was: a field the group did not have is removed,
+                    # never left behind (earlier_completeness, rev)
+                    old = docs[done_gid]
+                    back = {k: old[k] for k in psq.WRITE_FIELDS if k in old}
+                    gone = {k: "" for k in psq.WRITE_FIELDS if k not in old}
+                    await coll.update_one(
+                        {"_id": done_gid, "project_id": pid, "updated_at": now},
+                        {"$set": back, **({"$unset": gone} if gone else {})})
+                break
+            written.append(gid)
+        if not failed:
+            for gid in written:
+                g = docs[gid]
+                await audit_log("plan_spot_answered", who, "plan_spot_question", gid,
+                                {"project_id": pid, "spots": [m["spot_id"] for m in by_group[gid]], "spot": by_group[gid][0]["spot_id"],
+                                 "answer": answer, "tag": g.get("tag"), "sheet": g.get("sheet_number"),
+                                 "page_hash": g.get("page_hash"),
+                                 **({"via": via, "group_size": len(members)} if via else {})})
+            return news, docs
+    raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+
+
 @api_router.post("/projects/{project_id}/spot-questions/{group_id}/{spot_id}/answer",
                  dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def answer_spot_question(project_id: str, group_id: str, spot_id: str, body: SpotAnswer,
                                current_user=Depends(get_project_admin_user)):
-    """Record one answer - yes, no or not sure - with who gave it, their role
-    and the time. 409 when the question is no longer open (its drawing changed,
-    or it was never this project's). Audit-logged. Never the platform operator."""
+    """Record one answer - yes, no or not sure - with who gave it, their role and the time. 409 (with the reason) when the
+    question is no longer open, its drawing was replaced, or somebody else answered it since this person's screen was
+    loaded (`seen`). Audit-logged. Never the platform operator."""
     from lib import plan_spot_questions as psq
     if is_platform_operator(current_user):
         raise HTTPException(status_code=403,
                             detail="the platform operator does not answer a project's drawing questions")
     pid = str(project_id)
-    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
-    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
-    coll = db[psq.COLLECTION]
-    for _try in range(4):
-        g = await coll.find_one({"_id": group_id, "project_id": pid})
-        if not g or g.get("status") != psq.READY:
-            break
-        now = datetime.now(timezone.utc)
-        new = psq.answer_spot(g, spot_id, body.answer, user_id=who, name=name,
-                              role=str((current_user or {}).get("role") or ""), now=now)
-        if new is None:
-            break
-        res = await coll.update_one({"_id": group_id, "project_id": pid, "status": psq.READY,
-                                     "updated_at": g.get("updated_at")},
-                                    {"$set": {"spots": new["spots"], "completeness": new.get("completeness"),
-                                              "updated_at": now}})
-        if getattr(res, "matched_count", 0):
-            await audit_log("plan_spot_answered", who, "plan_spot_question", group_id,
-                            {"project_id": pid, "spot": spot_id, "answer": body.answer,
-                             "tag": g.get("tag"), "sheet": g.get("sheet_number"),
-                             "page_hash": g.get("page_hash")})
-            return {"group_id": group_id, "spot_id": spot_id, "answer": body.answer,
-                    "state": psq.state(new), "count": psq.confirmed_count(new),
-                    # a spot's new answer takes the floor's "every tag is boxed" back
-                    "reset_completeness": bool(spot_id != psq.COMPLETE and (g.get("completeness") or {}).get("answer")),
-                    "provenance": psq.provenance(new) if psq.state(new) == "complete" else ""}
-    raise HTTPException(status_code=409, detail="that question is no longer open")
+    news, before = await _spot_write_answers(pid, [{"group_id": group_id, "spot_id": spot_id, "seen": body.seen}], body.answer, current_user)
+    new = news[group_id]
+    return {"group_id": group_id, "spot_id": spot_id, "answer": body.answer,
+            "state": psq.state(new), "count": psq.confirmed_count(new),
+            "seen": psq.answer_stamp(new, spot_id),
+            # a spot's new answer takes the floor's "every tag is boxed" back
+            "reset_completeness": bool(spot_id != psq.COMPLETE and (before[group_id].get("completeness") or {}).get("answer")),
+            "provenance": psq.provenance(new) if psq.state(new) == "complete" else ""}
+
+
+class SpotAnswerMany(BaseModel):
+    answer: Literal["yes", "no", "not_sure"]
+    members: List[Dict[str, str]]
+
+
+@api_router.post("/projects/{project_id}/spot-questions/answer-many",
+                 dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def answer_spot_questions_many(project_id: str, body: SpotAnswerMany,
+                                     current_user=Depends(get_project_admin_user)):
+    """ASK ONCE: one answer for places that look the same (lib.plan_spot_questions.spot_clusters). Every place still gets
+    its OWN stored answer - who, role, when - marked `via: group` with how many places the one answer covered. All or
+    nothing, through the same write as a single answer (_spot_write_answers): a member that is no longer open, whose
+    drawing was replaced, or that somebody else answered since the list was loaded makes the call 409 before anything
+    is written."""
+    from lib import plan_spot_questions as psq
+    if is_platform_operator(current_user):
+        raise HTTPException(status_code=403,
+                            detail="the platform operator does not answer a project's drawing questions")
+    pid = str(project_id)
+    members = [m for m in body.members if m.get("group_id") and m.get("spot_id")]
+    if not (2 <= len(members) <= 60):
+        raise HTTPException(status_code=422, detail="a group answer covers 2 to 60 places")
+    news, _before = await _spot_write_answers(pid, members, body.answer, current_user, via=psq.VIA_GROUP)
+    return {"answered": len(members), "answer": body.answer,
+            "groups": {gid: psq.state(new) for gid, new in news.items()}}
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -89120,7 +89421,9 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     questions = await db[_psq.COLLECTION].find(by_project).to_list(2000)
     # A PERSON'S ANSWERS CHANGE THE LIST (lib.plan_spot_questions): every answer is an input
     from lib import plan_spot_questions as _spq
-    spots = (await db[_spq.COLLECTION].find(by_project, {"status": 1, "spots": 1, "page_hash": 1}).to_list(5000)
+    # the very fields the count-apply reads (psq.COUNT_FIELDS): the floor-complete answer, an earlier no, the read symbols
+    # and the rest can never be missing from the key
+    spots = (await db[_spq.COLLECTION].find(by_project, {k: 1 for k in _spq.COUNT_FIELDS}).to_list(5000)
              if with_answers else [])
     # A PERSON'S PICKED WALL HEIGHT makes wall square feet (lib.plan_deck_height): every pick is an input
     from lib import plan_deck_height as _dhh

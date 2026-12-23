@@ -59,13 +59,14 @@ export function bannerWords(data) {
 
 /** The list after one answer: that question holds the answer, and when the server says a spot's new answer
  * took the floor's "is every tag boxed?" back, that last question is open again. */
-export function withAnswer(questions, index, value, resetCompleteness) {
+export function withAnswer(questions, index, value, resetCompleteness, seen) {
   const qs = Array.isArray(questions) ? questions : [];
   const q = qs[index];
   if (!q) return qs;
   return qs.map((x, i) => {
-    if (i === index) return { ...x, answer: value };
-    if (resetCompleteness && x.group_id === q.group_id && x.kind === 'complete') return { ...x, answer: null };
+    // `seen` is the version of this question the server saved (the next answer to it is checked against it)
+    if (i === index) return seen === undefined ? { ...x, answer: value } : { ...x, answer: value, seen };
+    if (resetCompleteness && x.group_id === q.group_id && x.kind === 'complete') return { ...x, answer: null, seen: '' };
     return x;
   });
 }
@@ -101,6 +102,55 @@ export function sameAsFor(questions, index) {
 }
 
 export const isFloorQuestion = (q) => !!q && q.kind === 'complete';
+
+// ── ASK ONCE: places that look the same are one question with every picture ──
+export const isGroupQuestion = (q) => !!q && (q.kind === 'spot_group' || q.kind === 'complete_group');
+
+/** "No, let me look one by one": the group question is replaced by its own single questions (nothing is saved by this).
+ * The numbers are given again so "Question 3 of 9" stays true. */
+export function expandGroup(questions, index) {
+  const qs = Array.isArray(questions) ? questions : [];
+  const q = qs[index];
+  if (!isGroupQuestion(q) || !Array.isArray(q.singles) || !q.singles.length) return qs;
+  const out = [...qs.slice(0, index), ...q.singles, ...qs.slice(index + 1)];
+  return out.map((x, i) => (x.number ? { ...x, number: i + 1, of: out.length } : x));
+}
+
+/** How many questions this person will still be shown before the done screen: tags, floors, heights and walls together,
+ * as the person sees them (a group of places that look the same is ONE question). A question already answered yes or no
+ * is not shown again and is not counted. A "Not sure" IS shown again (the flow comes back to it after the others), so it
+ * stays counted: the number goes down with every answer and never up, except when "No, let me look one by one" splits a
+ * group into its places (then it says the new number). */
+export function openCount(questions) {
+  return (Array.isArray(questions) ? questions : []).filter((x) => x.answer !== 'yes' && x.answer !== 'no').length;
+}
+
+/** The ONE number a person sees at the top, on every kind of question of this flow: "4 questions left". There is no
+ * "Question 1 of 6" and no "12 of 64 answered" beside it. */
+export function leftWords(questions) {
+  const open = openCount(questions);
+  if (!open) return 'No questions left';
+  return `${open} question${open === 1 ? '' : 's'} left`;
+}
+
+/** What is true about the tags the app could not read, and nothing else: how many places it could not read and that the
+ * takeoff lists them. Said only when the server says there are some (`summary.unread_places`). */
+export function unreadWords(summary) {
+  const n = Number(summary && summary.unread_places) || 0;
+  if (!n) return '';
+  return `The app could not read ${n} tag${n === 1 ? '' : 's'} by itself. The takeoff lists them.`;
+}
+
+/** A tag the app now reads itself is never asked: any question about a tag in `summary.read_by_app` is dropped (the server
+ * does not send one; this keeps a stale list or a mixed fixture from asking about a tag and saying nobody has to count it). */
+export function dropReadByApp(questions, summary) {
+  const done = new Set(((summary && summary.read_by_app) || []).map((r) => r.group_id).filter(Boolean));
+  if (!done.size) return Array.isArray(questions) ? questions : [];
+  return (Array.isArray(questions) ? questions : []).filter((q) => {
+    const ids = q && q.members ? q.members.map((m) => m.group_id) : [q && q.group_id];
+    return !ids.every((g) => done.has(g));
+  });
+}
 
 // ── the wall questions (backend lib/plan_wall_confirm.py): "Do the blue lines cover every wall inside apartment 3M?" ──
 export const isWallQuestion = (q) => !!q && q.kind === 'wall_confirm';
@@ -169,6 +219,22 @@ export function preparingShare(progress) {
   return total ? Math.min(1, (Number(p.pages_done) || 0) / total) : 0;
 }
 
+/** What the app now reads by itself, said ONCE per tag however many floors it covers: one short line, and the per-floor
+ *  sentences (the server's `says`, in building order) kept for a "More detail" tap. */
+export function readByAppLines(summary) {
+  const by = new Map();
+  for (const r of ((summary && summary.read_by_app) || [])) {
+    if (!r || !r.tag) continue;
+    if (!by.has(r.tag)) by.set(r.tag, []);
+    if (r.says) by.get(r.tag).push(r.says);
+  }
+  return [...by.entries()].map(([tag, details]) => ({
+    tag,
+    line: `The app now reads the ${tag} doors by itself. Your earlier answers are kept on record.`,
+    details,
+  }));
+}
+
 /** The screen when nothing is left to ask. */
 export function doneWords(data) {
   const notAsked = ((data && data.summary && data.summary.not_asked) || []).length;
@@ -176,8 +242,12 @@ export function doneWords(data) {
     title: 'All done. Thank you.',
     body: 'Your answers are saved with your name and the date. The counts they finish now say '
       + '"confirmed by a person from the drawing".',
-    extra: notAsked ? `${notAsked} count${notAsked === 1 ? '' : 's'} could not be turned into a question here, `
-      + 'so the app leaves it unconfirmed.' : '',
+    // one paragraph each: what could not be turned into a question, what could not be read, then each tag the app now reads
+    extra: [
+      notAsked ? `${notAsked} count${notAsked === 1 ? '' : 's'} could not be turned into a question here, `
+        + 'so the app leaves it unconfirmed.' : '',
+      unreadWords(data && data.summary),
+    ].filter(Boolean).join(' '),
   };
 }
 
@@ -192,6 +262,10 @@ export const SAVE_NOTE = 'Your answer is saved with your name and today\'s date.
 
 export function failWords(error) {
   const status = error && error.response && error.response.status;
+  const detail = error && error.response && error.response.data && String(error.response.data.detail || '');
+  if (status === 409 && /someone else answered/i.test(detail)) {
+    return 'Someone else answered this since you loaded it. The list was reloaded: look at it again and answer.';
+  }
   if (status === 409) return 'This question is no longer open. The drawings may have changed. Going back to the list.';
   if (status === 403) return 'Only a company admin or a project manager can answer these questions.';
   return 'The answer was not saved. Check the internet and tap the button again.';

@@ -52,7 +52,7 @@ ok((tools.match(/^import PlanQuestionsBanner /gm) || []).length === 1 && (tools.
 ok(/hero\.kind === 'ready' \? <PlanQuestionsBanner projectId=\{projectId\} allowed=\{allowed\}( onShown=\{setAskingQuestions\})? \/>/.test(tools), 'only after the drawings are read, and only for who may use plan tools');
 const api = read('src/utils/api.js');
 ok(['spotQuestions', 'spotPrepare', 'spotCrop', 'spotAnswer'].every((n) => api.includes(`${n}: async`)), 'the four calls exist');
-ok(/spot-questions\/\$\{groupId\}\/\$\{spotId\}\/answer`, \{ answer \}/.test(api), 'an answer is sent as { answer }');
+ok(/spot-questions\/\$\{groupId\}\/\$\{spotId\}\/answer`, \{ answer, seen: seen || '' \}/.test(api), 'an answer is sent as { answer, seen }');
 const screen = read('app/projects/[id]/plan-questions.jsx');
 ok(/canUsePlanTools\(user\)/.test(screen), 'the screen is for who may use plan tools');
 ok(/q\.buttons\.yes/.test(screen) && /q\.buttons\.no/.test(screen) && /q\.buttons\.not_sure/.test(screen) && /big/.test(screen), 'three big buttons: yes, no, not sure');
@@ -71,6 +71,11 @@ ok(/q\.callout \? <Text/.test(screen), 'a place whose tag text is covered shows 
 const L = [{ group_id: 'g', kind: 'spot', answer: null }, { group_id: 'g', kind: 'spot', answer: 'yes' }, { group_id: 'g', kind: 'complete', answer: 'yes' }];
 ok(M.withAnswer(L, 0, 'yes', false)[0].answer === 'yes' && M.withAnswer(L, 0, 'yes', false)[2].answer === 'yes', 'an answer lands on its own question');
 ok(M.withAnswer(L, 0, 'no', true)[2].answer === null, 'a changed spot takes the floor\'s "every tag boxed" answer back');
+ok(M.withAnswer(L, 0, 'yes', false, 'yes|u|t')[0].seen === 'yes|u|t' && M.withAnswer(L, 0, 'no', true, 'x')[2].seen === '', 'the answer keeps the version the server saved; a reset floor question is back to unseen');
+ok(/someone else answered/i.test(M.failWords({ response: { status: 409, data: { detail: 'someone else answered this since you loaded it' } } })), 'a stale screen is told plainly that someone else answered');
+const apiSrcSeen = read('src/utils/api.js');
+ok(/seen: seen \|\| ''/.test(apiSrcSeen) && /seen: m\.seen \|\| ''/.test(apiSrcSeen), 'both answer calls send the version of the question the screen showed');
+ok(/spotAnswer\(projectId, q\.group_id, q\.spot_id, value, q\.seen\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen sends the version it saw');
 ok(M.isFloorQuestion(L[2]) && !M.isFloorQuestion(L[0]), 'the last question of a group is the whole-floor one');
 ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(4, 1) === 4 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
 
@@ -140,5 +145,49 @@ ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps\)/.test(screen) && /fin
   'the screen saves the No first, then offers the taps with a Skip');
 ok(/if \(isWallQuestion\(q\) && value === 'no'\)/.test(screen), 'only a No on a wall question goes to the follow-up');
 ok(/MARKER = 48/.test(read('src/components/TapPicture.jsx')), 'the markers are big (48pt)');
+
+// ── ASK ONCE: places that look the same are one question ────────────────────
+const grp = { kind: 'spot_group', group_id: 'many-1', spot_id: 'many-1', question: 'Are all 3 of these G2 doors?', number: 2, of: 4,
+  members: [{ group_id: 'g3', spot_id: 'a' }, { group_id: 'g4', spot_id: 'b' }, { group_id: 'g5', spot_id: 'c' }],
+  singles: [{ kind: 'spot', group_id: 'g3', spot_id: 'a', number: 2, of: 4 }, { kind: 'spot', group_id: 'g4', spot_id: 'b', number: 2, of: 4 },
+    { kind: 'spot', group_id: 'g5', spot_id: 'c', number: 2, of: 4 }] };
+const list = [{ kind: 'spot', answer: 'yes', number: 1, of: 4 }, grp, { kind: 'complete_group', answer: null, number: 3, of: 4 }, { kind: 'complete', answer: null, number: 4, of: 4 }];
+ok(M.isGroupQuestion(grp) && M.isGroupQuestion(list[2]) && !M.isGroupQuestion(list[0]) && !M.isGroupQuestion(null), 'a group question is told from a single one');
+const exp = M.expandGroup(list, 1);
+ok(exp.length === 6 && exp[1].group_id === 'g3' && exp[3].group_id === 'g5' && exp[4].kind === 'complete_group', '"No, let me look one by one" puts the places in, one each, in place');
+ok(exp.every((x, i) => x.number === i + 1 && x.of === 6), 'the numbers are given again so "Question 3 of 6" stays true');
+ok(M.expandGroup(list, 0) === list, 'expanding a single question changes nothing');
+ok(M.leftWords(list) === '3 questions left', 'says how many are left, as the one number on the screen');
+ok(M.leftWords([{ kind: 'spot', answer: 'yes' }]) === 'No questions left' && M.leftWords([{ kind: 'spot', answer: null }]) === '1 question left', 'one left is singular, none left says so');
+// ONE number for the whole flow: tags, floors, heights and walls together; answered yes/no is not shown again and is not counted;
+// "not sure" is shown again and stays counted
+const flow = [{ kind: 'spot', answer: null }, { kind: 'complete', answer: null }, { kind: 'deck_height', answer: 'yes' }, { kind: 'deck_height', answer: null }, { kind: 'wall_confirm', answer: null }, { kind: 'wall_confirm', answer: 'not_sure' }];
+ok(M.leftWords(flow) === '5 questions left', 'heights and walls count with the tags; an answered height is not counted');
+ok(M.leftWords(M.withAnswer(flow, 0, 'yes')) === '4 questions left' && M.leftWords(M.withAnswer(flow, 0, 'not_sure')) === '5 questions left', 'an answer takes one off; "not sure" is shown again so the number does not move, and never goes up');
+// ROUND 2: one number, and only what is true
+ok(!/by itself/.test(M.leftWords(list)) && !/read all/i.test(JSON.stringify(M.doneWords({ summary: { unread_places: 3 } }))), 'the screen never says the app read all the other tags');
+ok(M.unreadWords({ unread_places: 4 }) === 'The app could not read 4 tags by itself. The takeoff lists them.' && M.unreadWords({ unread_places: 1 }).includes('1 tag by itself') && M.unreadWords({}) === '' && M.unreadWords(null) === '', 'it says how many tags could not be read, and nothing when none');
+ok(M.doneWords({ summary: { unread_places: 2, not_asked: [] } }).extra.includes('could not read 2 tags'), 'the done screen says the same');
+ok(M.doneWords({ summary: { unread_places: 0, read_by_app: [{ tag: 'G2', says: 'G2 on the 3rd floor: x.' }] } }).extra === '', 'the done screen text holds nothing per floor');
+const rl = M.readByAppLines({ read_by_app: [{ tag: 'G2', says: 'G2 on the 2nd floor: a' }, { tag: 'G2', says: 'G2 on the 3rd floor: b' }, { tag: 'G2', says: 'G2 on the 5th to 7th floor: c' }, { tag: 'S36', says: 'S36 on the 2nd floor: d' }] });
+ok(rl.length === 2 && rl[0].line === 'The app now reads the G2 doors by itself. Your earlier answers are kept on record.', 'one short line per tag, however many floors');
+ok(rl[0].details.length === 3 && rl[0].details[0].includes('2nd') && rl[0].details[2].includes('5th to 7th'), 'the per-floor sentences are kept for More detail, in the server order');
+ok(rl[1].tag === 'S36' && rl[1].details.length === 1, 'the same rule for any tag');
+ok(M.readByAppLines({}).length === 0, 'nothing read by the app, no line');
+const jsxSrc = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'app', 'projects', '[id]', 'plan-questions.jsx'), 'utf8');
+ok(jsxSrc.includes('<ReadByApp summary={data.summary}') && jsxSrc.split('<ReadByApp summary').length === 3 && jsxSrc.includes('More detail'), 'both screens use the one short line with a More detail tap');
+ok(!/read_by_app\) \|\| \[\]\)\.map\(\(r\) => \(/.test(jsxSrc), 'the screen no longer prints a sentence per floor');
+const sup = M.dropReadByApp([{ kind: 'spot_group', group_id: 'gA', members: [{ group_id: 'gA' }, { group_id: 'gB' }] }, { kind: 'spot_group', group_id: 'gC', members: [{ group_id: 'gC' }] }, { kind: 'complete', group_id: 'gB' }], { read_by_app: [{ group_id: 'gA' }, { group_id: 'gB' }] });
+ok(sup.length === 1 && sup[0].group_id === 'gC', 'a tag the app now reads is never asked (a stale or mixed list cannot ask it)');
+ok(M.dropReadByApp(list, { read_by_app: [] }) === list, 'nothing read by the app, nothing dropped');
+const scrOnce = read('app/projects/[id]/plan-questions.jsx');
+ok(/spotAnswerMany\(projectId, q\.members, value\)/.test(scrOnce) && /isGroupQuestion\(q\) && value === 'no'/.test(scrOnce), 'the screen sends one answer for a group and does not save "look one by one"');
+ok(/isGroupQuestion\(q\) && value === 'no' && !q\.all_or_none/.test(scrOnce), 'a table question (all_or_none) saves its No for every entry instead of expanding to one-by-one');
+ok(/if \(isFloorQuestion\(q\)\) return planToolsAPI\.spotCrop/.test(scrOnce), 'the whole-floor picture is never kept from before an answer');
+ok(/loadPic=\{\(m\) => planToolsAPI\.spotCrop\(projectId, m\.group_id, m\.spot_id, q\.kind === 'spot_group'\)/.test(scrOnce) && /\/crop\$\{tight \? '\?tight=true' : ''\}/.test(read('src/utils/api.js')), 'a place in a group is cut close (the tag, the door and its size)');
+ok(/const heading = leftWords\(questions\)/.test(scrOnce) && !/progressWords\(index/.test(scrOnce) && !/wallProgressWords\(questions\)/.test(scrOnce.replace(/import[\s\S]*?from/, '')) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');
+ok(/!isFloorQuestion\(questions\[to\]\)/.test(scrOnce), 'the whole-floor picture is never fetched ahead of the last answer');
+ok(/spot-questions\/answer-many/.test(read('src/utils/api.js')), 'the group answer call is wired');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
