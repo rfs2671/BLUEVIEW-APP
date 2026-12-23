@@ -357,7 +357,8 @@ class PairByTitleLevel(unittest.TestCase):
         arch = ARCH[:-1] + [_pg("A-105.01", "ROOF PLAN")]          # a plan titled for the roof alone serves no bulkhead
         got = PS.pair_by_title_level(P2 + [_pg("P-207.00", "BULKHEAD SANITARY & STORM PLAN")], arch)
         refused = dict((p["sheet_number"], w) for p, w in got["refused"])
-        self.assertIn("0 architectural plans titled at level BULKHEAD", refused["P-207.00"])
+        self.assertIn("no architectural plan that could be used is titled for the bulkhead", refused["P-207.00"])
+        self.assertIn("the ones that could are titled for", refused["P-207.00"])
 
     def test_a_series_with_no_majority_offset_refuses_every_sheet(self):
         PS = _ps("pair_by_title_level")

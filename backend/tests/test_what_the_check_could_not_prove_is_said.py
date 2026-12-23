@@ -83,9 +83,10 @@ def test_a_floor_whose_pipe_drawing_has_no_second_proof_is_never_called_checked(
 
 
 def test_pipes_landing_in_their_sleeves_prove_both_line_ups():
-    summary = lambda matched: [{"difference": "summary", "track": "t", "floor": "3", "counts": {"risers": 10, "matched": matched}}]
-    assert F._lands_in_sleeves(summary(6), "t", "3")
-    assert not F._lands_in_sleeves(summary(2), "t", "3") and not F._lands_in_sleeves(summary(6), "t", "4")
+    # the proof is plan_clash_match.line_up's, never the count of pipes that have some hole within a foot
+    summary = lambda proven: [{"difference": "summary", "track": "t", "floor": "3", "counts": {"risers": 10, "matched": 9}, "line_up": {"proven": proven}}]
+    assert F._lands_in_sleeves(summary(True), "t", "3")
+    assert not F._lands_in_sleeves(summary(False), "t", "3") and not F._lands_in_sleeves(summary(True), "t", "4")
     assert not F._lands_in_sleeves([], "t", "3")
 
 

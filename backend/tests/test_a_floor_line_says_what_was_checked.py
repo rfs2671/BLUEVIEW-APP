@@ -24,7 +24,8 @@ GAPS = {"S-202: printed beam and wall marks were not cross-checked on this sheet
 
 
 # the pipes of floor 3 stand in their sleeves: the line-up is proven (what an unproven one says is pinned elsewhere)
-PROVEN = [{"difference": "summary", "track": "t", "floor": "3", "counts": {"risers": 4, "matched": 4}}]
+PROVEN = [{"difference": "summary", "track": "t", "floor": "3", "counts": {"risers": 4, "matched": 4},
+           "line_up": {"on_a_hole": 4, "elsewhere": 0, "proven": True}}]
 
 
 def floor(gaps=(), **counts):

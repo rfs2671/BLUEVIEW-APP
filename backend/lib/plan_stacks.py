@@ -1835,6 +1835,11 @@ def _K_compound(level: str, page: dict, drawings_of) -> Optional[str]:
     return K.compound_refusal(level, page, drawings_of)
 
 
+def K_level_words(levels: Sequence[str]) -> str:
+    from lib import plan_sheet_kind as K
+    return K.level_words(levels)
+
+
 def _K_view(level: str, page: dict, drawings_of):
     from lib import plan_sheet_kind as K
     return K.compound_view(level, page, drawings_of)
@@ -1890,6 +1895,8 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
             levels = _K_named(a)
             if len(levels) > 1:
                 arch_compound.append((levels, a))
+            else:
+                arch_excluded.append(f"{a.get('sheet_number')} ({_w})")
     typical: List[Tuple[dict, dict, List[str]]] = []
     refused: List[Tuple[dict, str]] = []
     below: List[Tuple[dict, dict]] = []
@@ -1949,10 +1956,17 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
             refused.append((p, f"{num}: the level {lvl} is compared with plans named by the other numbering: {_K_off(lvl, arch_by_level)}"))
             continue
         if len(match) != 1:
-            refused.append((p, f"{num}: {len(match)} architectural plans titled at level "
-                               f"{lvl}" + (f" ({', '.join(a['sheet_number'] for a in match)})"
-                                           if match else "")
-                               + (("; not compared: " + "; ".join(arch_excluded)) if not match and arch_excluded else "")))
+            word = K_level_words([lvl])
+            if match:
+                refused.append((p, f"{num}: {len(match)} architectural plans are titled for {word} "
+                                   f"({', '.join(a['sheet_number'] for a in match)}), and nothing says which one to use"))
+            else:
+                # the count of plans that ANSWERED is not the count of plans there are: say what there is, and why each was not used
+                there = sorted({w for w in arch_by_level} | {l for lv, _a in arch_compound for l in lv} | {f"FLOOR_{f}" for t in arch_typical for f in t})
+                refused.append((p, f"{num}: no architectural plan that could be used is titled for {word}"
+                                   + (f" (the ones that could are titled for {K_level_words(there)})" if there else "")
+                                   + (f"; {len(arch_excluded)} architectural plan{'s' if len(arch_excluded) != 1 else ''} could not be used: "
+                                      + "; ".join(arch_excluded) if arch_excluded else "")))
             continue
         a = match[0]
         cand[f"{s[0]}-{s[1]}"].append((p, a, s[2] - _series(a["sheet_number"])[2]))

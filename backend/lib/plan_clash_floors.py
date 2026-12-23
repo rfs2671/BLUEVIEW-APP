@@ -47,6 +47,7 @@ _GAPS = (("no beam is placed on this plan", "Pipes through beams not checked: no
          ("no design riser is placed", "Risers not checked: none is placed on this plan"),
          ("no sleeve sheet is placed", "Sleeves not checked: no sleeve sheet is placed for this floor"),
          ("no horizontal pipe is placed", "Pipe runs not checked: none is placed on this plan"),
+         ("no sideways pipe could be read", "Sideways pipes not checked: none could be read on this floor's plumbing plan"),
          ("ceiling pipes hang under", "Ceiling pipes not checked against the beams above"),
          ("printed beam and wall marks were not cross-checked", "Beam and wall marks not cross-checked"))
 
@@ -133,7 +134,9 @@ def _what_was_checked(covs: Sequence[dict], sleeves: int, placed: Sequence[dict]
     counts = [c.get("counts") or {} for c in covs]
     total = lambda k: sum(n.get(k, 0) or 0 for n in counts)
     runs = any(str(l).startswith("horizontal pipe runs") for c in covs for l in c.get("checked") or [])
-    things = (["pipes"] if total("risers") or runs else []) + (["sleeves", "openings"] if total("sleeves") else [])
+    old = not any("openings" in n for n in counts)              # a row from before the two were counted apart
+    things = (["pipes"] if total("risers") or runs else []) + (["sleeves"] if total("sleeves") else []) \
+        + (["openings"] if total("openings") or (old and total("sleeves")) else [])
     against = [w for k, w in (("columns", "columns"), ("shear_walls", "walls"), ("beams", "beams")) if total(k)]
     if not things or not against:
         return "nothing drawn here to compare"
@@ -141,14 +144,11 @@ def _what_was_checked(covs: Sequence[dict], sleeves: int, placed: Sequence[dict]
 
 
 def _lands_in_sleeves(inconsistencies: Sequence[dict], track: Any, floor: str) -> bool:
-    """The second proof a pipe drawing and a sleeve drawing give each other: each was lined up on the plan on its own, and
-    the drawn pipes then stand in the sleeves (riser_sleeve_differences: at least half of the floor's, never under three)."""
-    for d in inconsistencies or ():
-        n = d.get("counts") or {}
-        if d.get("difference") == "summary" and d.get("track") == track and str(d.get("floor")) == floor:
-            if n.get("matched", 0) >= 3 and n["matched"] * 2 >= n.get("risers", 0):
-                return True
-    return False
+    """The second proof a pipe drawing and a sleeve drawing give each other: each was lined up on the plan on its own, and the drawn pipes
+    then stand ON holes of their own kind, each on its own hole, in greater number than at any other shift of the two drawings
+    (plan_clash_match.line_up). That a pipe has some hole within a foot is no proof: among many holes it would, wherever it was laid."""
+    return any(d.get("difference") == "summary" and d.get("track") == track and str(d.get("floor")) == floor
+               and (d.get("line_up") or {}).get("proven") for d in inconsistencies or ())
 
 
 def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[dict],

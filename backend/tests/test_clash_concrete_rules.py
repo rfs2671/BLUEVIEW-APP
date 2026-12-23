@@ -225,7 +225,7 @@ class Differences(unittest.TestCase):
         r = run([struct("column", box(300, 300, 20, 20))], [stack(110, 110)], [sleeve(500, 500, 4)])
         groups = [i for i in self._diffs(r) if i["difference"] == "no_sleeve"]
         self.assertEqual(len(groups), 1)
-        self.assertIn("no sleeve at 1 drawn pipe", groups[0]["message"])
+        self.assertIn("no hole for 1 of 1 drawn pipe", groups[0]["message"])
         self.assertEqual(r["flags"], [])
 
     def test_a_sleeve_within_12_in_matches_and_nothing_is_listed_one_by_one(self):
