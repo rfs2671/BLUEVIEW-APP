@@ -138,7 +138,8 @@ class SheetrockFromTheDeckAnswers(unittest.TestCase):
         from lib import plan_deck_height as dh
         import test_deck_height as D
         types = dh.full_height_types(D.LEGEND)
-        qs = dh.build_questions("p", D.LEVELS, dh.slab_facts(D.SLABS), types)["questions"]
+        # no structural slab note here (the structural plans would SETTLE the floor, nobody picks): the floor is asked and picked
+        qs = dh.build_questions("p", D.LEVELS, dh.slab_facts([r for r in D.SLABS if r["sheet_number"] != "S-202.00"]), types)["questions"]
         q2 = next(x for x in qs if x["floor"] == "2nd floor")
         pick = dh.make_answer("p", "c", q2, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 18, tzinfo=timezone.utc))
         deck = {"questions": qs, "answers": {q2["id"]: pick}, "types": types}
@@ -147,7 +148,7 @@ class SheetrockFromTheDeckAnswers(unittest.TestCase):
         text = "\n".join(wc.takeoff_text(t, deck))
         self.assertIn("2nd floor: 100.0 LF of wall in all (P1A 100.0 LF)", text)
         self.assertIn("Sheetrock board (full height", text)
-        self.assertIn("100 LF x 9'-8\"", text)
+        self.assertIn("100 LF x 9'-7 1/2\"", text)
         self.assertIn("height picked by Ann", text)
         self.assertFalse(any("Sheetrock" in ln for ln in wc.takeoff_text(t, {**deck, "answers": {}})))      # no pick, no square feet
         waiting = wc.takeoff([F.oracle(15, [(["2A"], 100, 100)]), F.wall(15, 90, 90, status="unproven", lf=100.0, measured="P1A")], {})

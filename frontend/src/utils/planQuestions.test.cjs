@@ -82,19 +82,39 @@ ok(merged.state === 'ready' && merged.questions.length === 1 && merged.questions
 ok(M.mergeDeck({ state: 'ready', questions: [{ spot_id: 's' }] }, { questions: deckQ }).questions[1].of === 2, 'it comes after the tag questions and the count includes it');
 ok(M.mergeDeck({ state: 'none' }, null).state === 'none' && M.mergeDeck({ state: 'none' }, { questions: [] }).state === 'none', 'no deck list changes nothing');
 ok(M.isDeckQuestion(deckQ[0]) && !M.isDeckQuestion({ kind: 'spot' }), 'a deck question is told by its kind');
-ok(/deckAnswer\(projectId, q\.id, value, sameAs\)/.test(read('app/projects/[id]/plan-questions.jsx')) && /deck-height-questions/.test(read('src/utils/api.js')),
+ok(/deckAnswer\(projectId, q\.id, value, sameAs, q\.evidence, q\.floor_revs\)/.test(read('app/projects/[id]/plan-questions.jsx')) && /deck-height-questions/.test(read('src/utils/api.js')),
   'the screen answers a deck question through its own endpoint');
+
+// ROY'S RULING (2026-12-22): a slab thickness is always confirmed. The proposal question carries the revision it was read at,
+// a No reads the list again (those floors are now asked), and a stale answer (409) is told to the person.
+ok(/q\.one_figure && choice === 'not_sure'/.test(read('app/projects/[id]/plan-questions.jsx')) && /body\.evidence = evidence/.test(read('src/utils/api.js')) && /body\.floor_revs = floorRevs/.test(read('src/utils/api.js')),
+  'a No on a proposed height reads the list again, and an answer echoes what the screen showed');
+const said = (code, detail) => M.failWords({ response: { status: 409, data: { code, detail } } });
+ok(said('drawings_changed', 'x') === M.DRAWINGS_CHANGED && said('answered_by_other', 'Someone else just answered this. Ann.') === 'Someone else just answered this. Ann.'
+  && said('refresh', 'Please close and reopen.') === 'Please close and reopen.' && said(undefined, 'x').startsWith('This question is no longer open'),
+  'each refusal has its own words');
+ok(/\$\{q\.evidence \|\| ''\}/.test(read('app/projects/[id]/plan-questions.jsx')) && /\$\{q\.id\}:\$\{q\.evidence\}/.test(read('app/projects/[id]/plan-questions.jsx')),
+  'a picture is kept for the evidence it was fetched with');
+
+// ── the floors the structural plans settle are SHOWN (not only asked about): carried through the merge, even with no question ──
+const SET = [{ floor: '2nd floor', height: "9'-8\"", how: 'height worked out from the drawings: ... (S-202)' }, { floor: '', height: 'x' }];
+ok(M.settledRows(M.mergeDeck({ state: 'none' }, { questions: [], settled: SET })).length === 1, 'a settled floor is listed even when no question is left');
+ok(M.mergeDeck({ state: 'none' }, { questions: [], settled: SET }).state === 'none', 'and it does not open a question list');
+ok(M.settledRows(M.mergeWalls(M.mergeDeck({ state: 'ready', questions: [{ spot_id: 's' }] }, { questions: deckQ, settled: SET }), null)).length === 1, 'it survives the merge with questions');
+ok(M.settledRows(M.mergeDeck({ state: 'none' }, { questions: [] })).length === 0 && M.settledRows(null).length === 0, 'nothing settled shows nothing');
+ok(/showUnread/.test(read('app/projects/[id]/plan-questions.jsx')) && /'unread'/.test(read('app/projects/[id]/plan-questions.jsx')), 'an unread structural sheet opens its picture');
+ok(/SettledHeights/.test(read('app/projects/[id]/plan-questions.jsx')) && /settledRows\(data\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen shows them');
 
 // ── "Same as the 2nd floor (9'-8")": a quicker way to answer THIS floor, only for identical choices ──
 const opt = (id, label) => ({ id, label });
 const D = (floor, labels, extra = {}) => ({ kind: 'deck_height', floor, options: labels.map((l, i) => opt(`o${i + 1}`, l)), answer: null, ...extra });
 const two = [D('1st floor', ["9'-8\"", "9'-7 1/2\""], { answer: 'yes', picked_option: 'o1' }), D('2nd floor', ["9'-8\"", "9'-7 1/2\""]), D('3rd floor', ["9'-8\""])];
-ok(M.sameAsFor(two, 1).label === "Same as the 1st floor (9'-8\")" && M.sameAsFor(two, 1).option_id === 'o1' && M.sameAsFor(two, 1).floor === '1st floor',
+ok(M.sameAsFor(two, 1).label === "Same as the 1st floor: 9'-8\"" && M.sameAsFor(two, 1).option_id === 'o1' && M.sameAsFor(two, 1).floor === '1st floor',
   'identical choices after a picked floor offer the shortcut, named for that floor and its height');
 ok(M.sameAsFor(two, 0) === null && M.sameAsFor(two, 2) === null, 'no shortcut for the first floor, or when the choices differ, or the previous floor is not answered');
 ok(M.sameAsFor([two[0], { ...two[1], answer: 'yes' }], 1) === null, 'a floor that is already answered has no shortcut');
 const scr = read('app/projects/[id]/plan-questions.jsx');
-ok(/answer\(sameAs\.option_id, sameAs\.floor\)/.test(scr) && /deckAnswer\(projectId, q\.id, value, sameAs\)/.test(scr) && scr.indexOf('sameAs ? (') < scr.indexOf('q.options.map'),
+ok(/answer\(sameAs\.option_id, sameAs\.floor\)/.test(scr) && /deckAnswer\(projectId, q\.id, value, sameAs, q\.evidence, q\.floor_revs\)/.test(scr) && scr.indexOf('sameAs ? (') < scr.indexOf('q.options.map', scr.indexOf('const deckBlock')),
   'the shortcut is a big first button that sends the same choice for this floor, above the full list');
 
 // ── the wall questions (backend lib/plan_wall_confirm.py): one per apartment, "12 of 64 answered" ──
@@ -140,5 +160,46 @@ ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps\)/.test(screen) && /fin
   'the screen saves the No first, then offers the taps with a Skip');
 ok(/if \(isWallQuestion\(q\) && value === 'no'\)/.test(screen), 'only a No on a wall question goes to the follow-up');
 ok(/MARKER = 48/.test(read('src/components/TapPicture.jsx')), 'the markers are big (48pt)');
+// the slab note lists, and "Your earlier answer" above its button so No is directly below Yes
+const at = (t, from = 0) => screen.indexOf(t, from);
+const block = screen.slice(at('const proposalBlock'), at('const deckBlock'));
+ok(block.indexOf('Your earlier answer') >= 0 && block.indexOf('Your earlier answer') < block.indexOf('<PlanButton big variant="primary"'),
+  'the earlier answer is said above its button, never between Yes and No');
+ok(/q\.general_line/.test(screen) && /q\.also_line/.test(screen) && /q\.also_notes/.test(screen) && /q\.general_notes/.test(screen),
+  'the screen shows the counted notes, the general ones and the list of notes with no thickness');
+// a slab question never falls back to the wall drawing, and a picture opened by a button never drops the question's own
+ok(!/deckCrop\(projectId, q\.id, 'wall'/.test(screen), 'no deck question asks for the wall drawing');
+const side = screen.slice(screen.indexOf('const showSlab'), screen.indexOf('const header'));
+ok(/sideSeq\.current \+= 1/.test(side) && !/[^e]seq\.current/.test(side), 'the pictures a button opens are counted apart from the question picture');
+// ONE template for one figure: the same Yes, No, Not sure, in that order; No and Not sure are not the same answer
+ok((block.match(/q\.one_figure \? \(\s*<View style=\{styles\.buttons\}/g) || []).length === 1 && block.indexOf('title={q.buttons.no}') > 0
+  && block.indexOf('title={q.buttons.no}') < block.indexOf("answer('unsure')") && /title=\{q\.buttons\.no\}[^\n]*answer\('not_sure'\)/.test(block),
+  'a one-figure question has Yes, then No, then Not sure, and Not sure turns nothing down');
+ok(/phone && deck \? null : notesBlock/.test(screen) && block.indexOf('phone ? notesBlock : null') > block.indexOf("answer('unsure')"),
+  'on a phone the notes of a slab question (a conflict too) sit under its answers');
+// on a phone the zoom button is a magnifier and "Bigger", on one line; the full words are its accessibility label
+ok(/accessibilityLabel=\{bigName\}[\s\S]{0,400}<Search [\s\S]{0,200}numberOfLines=\{1\}>Bigger</.test(screen) && !/whereStack/.test(screen),
+  'the zoom button on a phone says "Bigger" on one line, in the same place on every question');
+// the earlier figure can be kept on a conflict, and Not sure on a floor that had a yes turns nothing down
+ok(block.indexOf('options.filter((o) => o.keep)') > 0 && block.indexOf('options.filter((o) => o.keep)') < block.indexOf("answer('unsure')")
+  && /answer\(q\.answer === 'yes' \? 'unsure' : 'not_sure'\)/.test(block), 'a conflict offers to keep the earlier figure after Yes');
+// ── floors with no slab question are never silent ───────────────────────────
+const row = { floor: '3rd floor', line: 'The 3rd floor: no structural plan for this floor was found in the set.', question_id: 'x', other: { label: 'Enter the slab thickness' } };
+const none = M.mergeDeck({ state: 'done', questions: [], summary: {} }, { questions: [], settled: [], no_slab: [row] });
+ok(M.noSlabRows(none).length === 1 && none.state === 'done' && none.questions.length === 0, 'the floors are listed when nothing is left to ask, and are no open question');
+const some = M.mergeDeck({ state: 'none', questions: [], summary: {} }, { questions: [{ kind: 'deck_height', id: 'q', answer: null }], no_slab: [row] });
+ok(M.noSlabRows(some).length === 1 && some.questions.length === 1 && M.nextToAnswer(some.questions, 0) === 0, 'and beside the questions they are not one of them');
+ok(M.noSlabRows(M.mergeDeck({ state: 'done', questions: [] }, { questions: [] })).length === 0, 'no floors, no block');
+ok(M.NO_SLAB_TITLE === "Wall square feet can't be worked out for these floors", 'the words of the block');
+const noSlabScreen = read('app/projects/[id]/plan-questions.jsx');
+ok((noSlabScreen.match(/<NoSlabFloors /g) || []).length === 1 && !/noSlabBlock/.test(noSlabScreen), 'shown on the finished screen only, never under a question');
+ok(M.allAnswered([{ answer: 'yes' }, { answer: 'not_sure' }]) && !M.allAnswered([{ answer: null }]) && M.allAnswered([]), 'every question has an answer');
+const nothing = { state: 'none', questions: [], summary: {} };
+const way = M.bannerFor(nothing, { questions: [], no_slab: [row] });
+ok(way && way.words === "Wall square feet can't be worked out for 1 floor" && way.button === 'See why' && !way.primary, 'no questions at all: the floors still have a way in');
+const asks = M.bannerFor(nothing, { questions: [{ kind: 'deck_height', answer: null }], no_slab: [row] });
+ok(asks && asks.words === '1 quick question about wall heights' && asks.primary, 'open wall-height questions have a way in');
+ok(M.bannerFor(nothing, { questions: [], no_slab: [] }) === null && M.bannerFor(null, null) === null, 'nothing, no box');
+ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions would finish X' } }, null).words === '2 quick questions would finish X', 'the server words come first');
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

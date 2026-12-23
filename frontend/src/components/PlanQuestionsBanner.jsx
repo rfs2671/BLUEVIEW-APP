@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, StyleSheet } from 'react-native';
+import Text from './PlanText';
 import { useRouter } from 'expo-router';
 import { HelpCircle } from 'lucide-react-native';
 import { GlassCard } from './GlassCard';
@@ -7,37 +8,39 @@ import { PlanButton, IconTile } from './PlanUI';
 import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
-import { bannerWords } from '../utils/planQuestions';
+import { bannerFor } from '../utils/planQuestions';
 
 // The one line on Takeoff & Model that says "a few questions would finish your counts" and opens them.
 // It reads the server's list by itself and says nothing when there is nothing to ask, or when it cannot read it.
 export default function PlanQuestionsBanner({ projectId, allowed, onShown }) {
   const router = useRouter();
   const { colors } = useTheme();
-  const [data, setData] = useState(null);
+  const [data, setData] = useState({ spot: null, deck: null });
   useEffect(() => {
     if (!allowed || !projectId) return undefined;
     let live = true;
-    planToolsAPI.spotQuestions(projectId).then((d) => { if (live) setData(d); }).catch(() => {});
+    const put = (key) => (d) => { if (live) setData((was) => ({ ...was, [key]: d })); };
+    planToolsAPI.spotQuestions(projectId).then(put('spot')).catch(() => {});
+    planToolsAPI.deckQuestions(projectId).then(put('deck')).catch(() => {});
     return () => { live = false; };
   }, [projectId, allowed]);
-  const words = bannerWords(data);
+  const box = bannerFor(data.spot, data.deck);
   // Tell the screen whether this box is showing: it is the dark (next-step) button while it is there.
-  const shown = !!words;
+  const shown = !!(box && box.primary);
   useEffect(() => { if (onShown) onShown(shown); }, [shown, onShown]);
-  if (!words) return null;
+  if (!box) return null;
   return (
     <GlassCard style={styles.gap} contentStyle={styles.pad} hoverEffect={false}>
       <View style={styles.row}>
         <IconTile size={52}>{(c) => <HelpCircle size={26} color={c} />}</IconTile>
         <View style={styles.grow}>
-          <Text style={[styles.title, { color: colors.text.primary }]}>{words}</Text>
+          <Text style={[styles.title, { color: colors.text.primary }]}>{box.words}</Text>
           <Text style={[styles.small, { color: colors.text.secondary }]}>
-            Each one is a picture and a yes or no. It takes a few seconds.
+            {box.small}
           </Text>
         </View>
       </View>
-      <PlanButton big variant="primary" title="Answer the questions"
+      <PlanButton big variant={box.primary ? 'primary' : 'tonal'} title={box.button}
                   onPress={() => router.push(`/projects/${projectId}/plan-questions`)} />
     </GlassCard>
   );
