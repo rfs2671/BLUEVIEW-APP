@@ -768,10 +768,14 @@ def _square_feet(agg, lines, refused, height, level_table_in, sizes, deck_height
         common = dict(trade=WALLS, item=f"Wall type {wt}", level=level, sheet=sheet, track=_lab, unit="SF",
                       source=_src(sheet, a["file"], a["page"]),
                       evidence=f"{a['n']} wall run(s); scale verified; no wall height is read from a drawing")
+        why = SF_REFUSED
+        if deck_height and deck_height.get("no_slab"):
+            from lib import plan_deck_height as _dh
+            why = _dh.no_slab_reason(deck_height, level, wt) or SF_REFUSED
         for basis in ("Gross SF (framing, plus headers)", "Net SF (sheetrock)"):
             refused.append(TLine(detail="", basis=basis, qty=None,
                                  method="not made: wall height is not read", status=REFUSED, note="",
-                                 reason=SF_REFUSED, **common))
+                                 reason=why, **common))
 
 
 def _deck_lines(deck_height: dict, k, a) -> List[TLine]:
@@ -788,8 +792,11 @@ def _deck_lines(deck_height: dict, k, a) -> List[TLine]:
     for g in got:
         out.append(TLine(trade=WALLS, item=f"Wall type {wt}", detail=g["arithmetic"], basis=g["basis"], level=level,
                          sheet=sheet, track=_lab, qty=g["qty"], unit="SF",
-                         method="wall LF (wall-layer faces + wall-type tag) x the height a person picked from the "
-                                "drawings' options" + (" x board layers on side 1 + side 2 as printed" if "Sheetrock" in g["basis"] else ""),
+                         method=("wall LF (wall-layer faces + wall-type tag) x the height "
+                                 + ("worked out from the drawings (floor to floor less the structural slab)" if g.get("settled")
+                                    else "entered by a person" if g.get("entered")
+                                    else "a person picked from the drawings' options"))
+                                + (" x board layers on side 1 + side 2 as printed" if "Sheetrock" in g["basis"] else ""),
                          source=_src(sheet, a["file"], a["page"]),
                          evidence=f"{g['provenance']}; {g['floor']}", status=VERIFIED, note=g["provenance"]))
     return out
@@ -1110,12 +1117,15 @@ def _deck_pick(deck_height: Optional[dict], level: str) -> Optional[Dict[str, An
         return None
     from lib import plan_deck_height as _dh
     tok = _dh.floor_token_of(level)
-    q = next((q for q in deck_height.get("questions") or [] if tok and q.get("level_token") == tok), None)
-    a = _dh.applied(q, deck_height.get("answers") or {}) if q else None
-    if a is None:
+    # the same rule the walls' square feet use (plan_deck_height.wall_square_feet): every question of this floor has an
+    # applied answer and they give one height, else there is no height
+    same = [q for q in deck_height.get("questions") or [] if tok and q.get("level_token") == tok]
+    got = [_dh.applied(q, deck_height.get("answers") or {}) for q in same]
+    if not got or not all(g and abs(float(g["height_in"]) - float(got[0]["height_in"])) < 0.01 for g in got):
         return None
+    a = got[0]
     from fractions import Fraction
-    return {"inches": float(Fraction(a["picked_inches"]).limit_denominator(64)), "text": a["picked_text"],
+    return {"inches": float(Fraction(a["height_in"]).limit_denominator(64)), "text": a["height_text"],
             "provenance": _dh.provenance(a)}
 
 

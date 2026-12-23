@@ -214,7 +214,13 @@ class FurringOnColumnsInTheTakeoff(unittest.TestCase):
 
     def test_board_square_feet_once_a_height_is_picked(self):
         import test_deck_height as DH
-        types, qs, answers = DH._pick("2nd floor")
+        # a person's pick as the drawings' slab options store it: the slab; the height is worked out from it
+        types = DH.dh.full_height_types(DH.LEGEND)
+        qs = list(DH._qs().values())
+        q2 = DH._qs()["2nd floor"]
+        a = DH.dh.make_answer("p", "c", q2, "o1", user_id="u", name="Ann", role="pm",
+                              now=DH.datetime(2026, 12, 18, tzinfo=DH.timezone.utc))
+        answers = {a["_id"]: a}
         rows = [with_pieces(col_row(1000, 500), [piece(ink.FACE_FURRING, 24.0, board_in=24.0)])]
         r = build(wall_rows=rows, structure_rows=[s_col(1000, 500)],
                   deck_height={"questions": qs, "answers": answers, "types": types})

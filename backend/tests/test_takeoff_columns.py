@@ -76,7 +76,12 @@ def lines_of(r, trade=None, basis=None):
 
 
 def deck():
-    types, qs, answers = DH._pick("2nd floor")
+    # a person's pick as the drawings' slab options store it: the slab; the height is worked out from it
+    types = DH.dh.full_height_types(DH.LEGEND)
+    qs = list(DH._qs().values())
+    a = DH.dh.make_answer("p", "c", DH._qs()["2nd floor"], "o1", user_id="u", name="Ann", role="pm",
+                          now=DH.datetime(2026, 12, 18, tzinfo=DH.timezone.utc))
+    answers = {a["_id"]: a}
     return {"questions": qs, "answers": answers, "types": types}
 
 
@@ -102,7 +107,7 @@ def test_formwork_and_wrap_square_feet_use_the_picked_deck_height_and_only_the_f
     h_ft = 9 + 8 / 12                                                    # the pick DH._pick makes (o1: 9'-8")
     fw = lines_of(r, T.CONCRETE, "Formwork SF (around x height)")
     assert len(fw) == 1 and fw[0].qty == round(3 * 72 / 12 * h_ft, 2) and fw[0].status == T.VERIFIED
-    assert "picked by Ann" in fw[0].note
+    assert "Ann picked" in fw[0].note                                   # the structural slab settles it; her pick is on record
     wr = lines_of(r, T.SHEETROCK, "Wrap SF (faces shown wrapped x height)")
     assert len(wr) == 1 and wr[0].qty == round(3 * 24 / 12 * h_ft, 2)
     assert lines_of(r, T.SHEETROCK, "Faces left exposed (LF)")[0].note == "board shown on 6 ft of these faces"

@@ -93,6 +93,8 @@ class Takeoff(NamedTuple):
     height: Any = None
     #: THE wall result of a layerless set (lib.plan_wall_confirm.takeoff) or None
     walls: Any = None
+    #: what a person's or the structural plans' slab gives per floor (server._deck_height_for_takeoff) or None
+    deck: Any = None
 
     def by_trade(self) -> Dict[str, List[Line]]:
         out: Dict[str, List[Line]] = {t: [] for t in TRADES}
@@ -984,7 +986,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
                            schedules=schedules, deck_height=deck_height, column_answers=column_answers,
                            project_id=project_id, wall_result=wall_result)
     from lib import plan_project_settings as _pps2
-    return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings), wall_result)
+    return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings), wall_result, deck_height)
 
 
 # ── the workbook ───────────────────────────────────────────────────────────

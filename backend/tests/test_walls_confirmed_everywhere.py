@@ -787,3 +787,77 @@ class RandomSequences(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SlabThenWallsThenSquareFeet(unittest.TestCase):
+    """END TO END through the real routes: confirm the slab, confirm the walls, read the wall square feet on What to
+    order. P1A runs from slab to underside of deck (2 layers each side, test_deck_height.LEGEND); the 2nd floor's height
+    is 10'-4" floor to floor less the 8" slab = 9'-8"."""
+
+    def rows_of(self, h, typed):
+        return {k: v for k, v in ((str(r[0]), list(r)) for r in h.workbook()["What to order"].iter_rows(values_only=True) if r and r[0])
+                if typed in k}
+
+    def test_slab_confirmed_walls_confirmed_square_feet_on_the_order(self):
+        import test_deck_height as U
+        from lib import plan_deck_height as dh
+        types = dh.full_height_types(U.LEGEND)
+        built = dh.build_questions(str(PROJ), U.LEVELS, dh.slab_facts(U.SLABS), types, texts=dh.slab_texts(U.SLABS))
+        built["levels"], built["facts"] = U.LEVELS, dh.slab_facts(U.SLABS)
+
+        async def deck_build(pid):
+            return copy.deepcopy(built), types, []
+        rows = [F.oracle(15, [(["2A"], 100, 100)]), F.wall(15, 90, 90, lf=30.0, measured="P1A"),
+                F.wall(15, 90, 150, status="typed", lf=12.0, wtype="P1A")]
+        h = App(rows)
+        h.db["plan_records"].docs.append({"_id": "rec", "project_id": str(PROJ), "quote": "x", "created_at": "2026-12-01"})
+        col = h.db[dh.COLLECTION]
+        plain = col.update_one
+
+        async def upserting(flt, update, upsert=False, **kw):       # the shared fake ignores upsert=True
+            r = await plain(flt, update, **kw)
+            if r.matched_count == 0 and upsert:
+                col.docs.append({**{k: v for k, v in flt.items() if not k.startswith("$")}, **update.get("$set", {})})
+            return r
+        col.update_one = upserting
+
+        with patch.object(server, "_deck_build", deck_build):
+            server._DECK_BUILT.clear()
+            qs = h.get("deck-height-questions").json()["questions"]
+            q = next(x for x in qs if "2nd floor" in x["floor"] or "2nd floor" in str(x.get("where")))
+            r = run(h.send("admin", "POST", f"deck-height-questions/{q['id']}/answer",
+                           json={"choice": q["options"][0]["id"], "evidence": q["evidence"], "floor_revs": q["floor_revs"]}))
+            self.assertEqual(r.status_code, 200, r.text[:300])
+            server._DECK_BUILT.clear()
+            # the walls are not confirmed yet: only the drawing-proven 12 ft, and only "at least"
+            before = self.rows_of(h, "Wall type P1A framing wall area")
+            self.assertEqual(before["Wall type P1A framing wall area"][1], 116)                    # 12 ft x 9'-8"
+            self.assertTrue(str(before["Wall type P1A framing wall area"][3]).startswith("No, at least 116 SF"), before)
+            for wq in h.questions():
+                self.assertEqual(h.answer("admin", wq, "yes").status_code, 200)
+            server._DECK_BUILT.clear()
+            after = self.rows_of(h, "Wall type P1A")
+            framing = after["Wall type P1A framing wall area"]
+            board = after["Wall type P1A sheetrock board"]
+            self.assertEqual(framing[1], 406)                                                       # 42 ft x 9'-8"
+            self.assertEqual(board[1], 1624)                                                        # x 2 + 2 layers
+            self.assertEqual(framing[2], "sq ft")
+            self.assertTrue(str(framing[3]).startswith("Yes"), framing)
+            said = str([c for r in h.workbook()["What to order"].values for c in r])
+            self.assertNotIn("Wall square feet: not given", said)
+            self.assertIn("406", h.pdf())
+            self.assertNotIn("add up to 0 SF", said)                  # no Details figure is not a figure of zero
+            self.assertNotIn("ceiling height", str([r for r in h.workbook()["What to order"].values if r[0] == "Wall square feet"]))
+
+
+class TheSlabPickOnTheColumns(unittest.TestCase):
+    def test_the_column_takeoff_reads_a_confirmed_slab(self):
+        """plan_takeoff_trades._deck_pick read keys the slab answers no longer store (KeyError once a slab was confirmed)."""
+        import test_deck_height as U
+        from lib import plan_deck_height as dh
+        from lib import plan_takeoff_trades as T
+        qs = list(U._qs().values())
+        q2 = U._qs()["2nd floor"]
+        a = dh.make_answer("p", "c", q2, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 18, tzinfo=timezone.utc))
+        got = T._deck_pick({"questions": qs, "answers": {a["_id"]: a}}, "2ND FLOOR PLAN")
+        self.assertEqual((got["inches"], got["text"]), (116.0, "9'-8\""))

@@ -67,6 +67,8 @@ import hashlib
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib.plan_dates import local_day
+
 COLLECTION = "plan_set_questions"
 KIND_MEMBERSHIP = "set_membership"
 
@@ -320,7 +322,7 @@ def status_text(q: Dict[str, Any]) -> str:
     code = q.get("code") or "That question"
     if q.get("status") == ANSWERED:
         who = q.get("answered_by_name") or "the PM"
-        when = str(q.get("answered_at") or "")[:10]
+        when = str(local_day(q.get("answered_at")) or "")
         by = f"({who}, {q.get('answered_via') or 'WhatsApp'}, {when})"
         if q.get("answer") == REPLACES:
             return (f"{code} is recorded: {replaces_phrase(q)} in {_track_name(q)} {by}. "
