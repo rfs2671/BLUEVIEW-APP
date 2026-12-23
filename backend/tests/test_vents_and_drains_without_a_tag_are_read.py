@@ -187,8 +187,19 @@ class ASheetWithLayers(unittest.TestCase):
         bare = _poly([(1700, 900), (1704, 900), (1704, 904), (1700, 904), (1700, 900)], "P-Fixt-Dran-Flor")
         f, = _read(self._sheet(*rings, square, _circle(1502, 902, 1.7, "P-Fixt-Dran-Flor"), bare,
                                _circle(1900, 900, 2.25, "XREF|P-Fixt-Dran-Flor"), _circle(1800, 900, 2.25, "P-Fixt-Dran-Text")))
-        self.assertEqual(_kinds(f), ["floor drain", "roof drain", "roof drain"])
+        self.assertEqual(_kinds(f), ["drain", "roof drain", "roof drain"])
         self.assertEqual([round(u["x"]) for u in f["unread"]], [1702])
+
+    def test_a_tank_on_the_drain_layer_is_no_drain(self):
+        """A storage tank's outline with its pipe ends inside; beside it the drain of the same room, and a dome drain with bolts about its rim."""
+        lay = "P-Fixt-Dran-Flor"
+        for r in (9.0, 16.0, 21.0):
+            ports = [_circle(1000 + r * dx, 800 + r * dy, r / 16, lay) for dx, dy in ((-.3, 0), (0, 0), (.3, 0), (0, .9), (0, -.9), (.9, 0), (-.9, 0))]
+            dome = [_circle(1200, 800, q, lay) for q in (r, .6 * r, .4 * r)] + [
+                _circle(1200 + .85 * r * dx, 800 + .85 * r * dy, r / 16, lay) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+            f, = _read(self._sheet(_circle(1000, 800, r, lay), *ports, _circle(1000 + 2 * r, 800, 2.6, lay), *dome))
+            self.assertEqual(sorted(round(s["x"]) for s in f["symbols"]), sorted([1000 + 2 * round(r), 1200]), r)
+            self.assertEqual((f["unread"], f["other_round"]), ([], 1), r)
 
 
 class NothingMissedNothingInvented(unittest.TestCase):
@@ -359,6 +370,12 @@ class TheComparison(unittest.TestCase):
         self.assertIn("AREA DRAIN", items[0]["story"][0])
         near = [_w("R.D.", 1005, 812)]
         self.assertEqual(_run(_row([_symbol("roof drain", 1000, 800)]), arch=near)[0], [])
+
+    def test_a_round_outline_wider_than_a_drain_is_not_compared_and_said(self):
+        s = dict(_symbol("drain", 1000, 800, "drain"), r=14 * PPI)
+        items, lines = _run(_row([s]), [_hole("sanitary", 1000 + FAR, 800)])
+        self.assertEqual(items, [])
+        self.assertTrue(any("wider than 24 in" in l["why"] for l in lines if l["state"] == "not_compared"), lines)
 
     def test_a_drain_of_another_sort_says_nothing(self):
         far = [_w("R.D.", 1000 + FAR, 800)]

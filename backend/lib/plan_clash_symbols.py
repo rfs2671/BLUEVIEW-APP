@@ -34,6 +34,8 @@ DRAINS = (Y.ROOF_DRAIN, Y.OVERFLOW, Y.FLOOR_DRAIN, Y.AREA_DRAIN, Y.DRAIN)
 ONE_PLACE_IN = 24.0
 #: the architect's printed word stands beside its symbol, not on it: only a drain further than this from every such word is said to differ
 ARCH_WORD_IN = 60.0
+#: a drain's body is not wider than this on the building: a wider round outline is not compared as one
+DRAIN_MAX_IN = 24.0
 #: more places than this on one plan with the same difference are one item for the plan: its drains were moved, not each of them
 PLACES_BEFORE_ONE_ITEM = 6
 #: which of the architect's printed drains is the same drain as the plumbing plan's: a roof's drain is often called an area drain, a
@@ -454,7 +456,7 @@ def _unread_lines(ctx, row) -> List[dict]:
              f"{why}. Where: {_places(ctx, row, un)}")
     small = row.get("other_round") or 0
     if small:
-        line(f"{_s(small, 'small circle')} that may be {'a pipe, a valve or a fixture outlet' if small == 1 else 'pipes, valves or fixture outlets'}",
+        line(f"{_s(small, 'other round symbol')} that may be {'a pipe, a valve or equipment' if small == 1 else 'pipes, valves or equipment'}",
              "drawn thinner, smaller or larger than the pipes of this set, with no round tag")
     lost = row.get("tags_lost") or []
     if lost:
@@ -486,7 +488,7 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
         named = [s for s in row["symbols"] if s["kind"] != Y.PIPE]
         pipes = len(row["symbols"]) - len(named)
         if pipes:
-            did[track].append(f"{p_no}: {_s(pipes, 'pipe')} without a round tag, named by the drawing's layers, against the concrete with the pipe runs")
+            did[track].append(f"{p_no}: {_s(pipes, 'pipe')} that no round tag was followed to, named by the drawing's layers, against the concrete with the pipe runs")
 
         def not_done(what, why, row=row, track=track, p_no=p_no):
             lines.append(M.not_compared(KIND, track=track, what=f"{p_no}: {what}", why=why, page_id=row.get("plumbing_page_id"),
@@ -516,6 +518,12 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
             not_done(_names(through), "read, but the sheet's title does not say which floor it is")
             continue
         sh = _Sheet(ctx, row, floors)
+        wide = [s for s in through if s["kind"] in DRAINS and 2 * float(s["r"]) > DRAIN_MAX_IN * sh.ppi]
+        if wide:
+            not_done(_names(wide), f"drawn wider than {DRAIN_MAX_IN:g} in, so {'it is' if len(wide) == 1 else 'they are'} more likely equipment")
+            through = sh.through = [s for s in through if not any(s is w for w in wide)]
+            if not through:
+                continue
         arch, arch_why = architect_drains(ctx, sh.a_pid) if any(s["kind"] in DRAINS for s in through) else ([], None)
         against = []
         concrete = [f for f in floors if _elements(ctx, track, sh.a_pid, f)]

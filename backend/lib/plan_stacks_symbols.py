@@ -65,6 +65,8 @@ SAME_PEN_PT = 0.05
 SAME_CENTRE_PT = 0.3
 #: a round symbol that is no pipe by its size or its pen is worth a word when its radius is this part of a pipe symbol's: a dot is not
 MAYBE_SIZE = (0.5, 1.5)
+#: a pipe end drawn inside a tank's outline is at most this part of the outline's radius
+PORT_SIZE = 0.25
 
 DRAIN_LAYER = re.compile(r"^P[-_ ].*(DRAN|DRAIN|DRN)|^P[-_ ](FD|RD|AD)\b", re.I)
 _LETTERING_LAYER = re.compile(r"TEXT|ANNO|NOTE|TAG|DIM|SYMB|LEGEND|IDEN", re.I)
@@ -300,12 +302,29 @@ def candidates(page, sheet, tags: Sequence[dict]) -> Dict[str, Any]:
         return out
     out["rings"] = [{"x": c["x"], "y": c["y"], "r": c["r"], "systems": [c["system"]] if c["system"] else [], "layer": c["layer"]}
                     for c in sheet.pipes if c["closed"]]
-    out["drains"], out["open_drains"] = _layer_drains(page, sheet)
+    out["drains"], out["open_drains"], out["tanks"] = _layer_drains(page, sheet)
     return out
 
 
-def _layer_drains(page, sheet) -> Tuple[List[dict], List[dict]]:
-    """(round, not round): the symbols on the drawing's own drain layers. Strokes that touch are one symbol."""
+def _ports(ring, boxes) -> int:
+    """How many small separate marks stand off the middle inside a round outline: the pipe ends of a tank. A drain's own strokes are rings
+    about its middle and the bars of its grate, long and thin."""
+    cx, cy, r = ring
+    marks: List[Tuple[float, float]] = []
+    for x0, y0, x1, y1 in boxes:
+        w, h, x, y = x1 - x0, y1 - y0, (x0 + x1) / 2, (y0 + y1) / 2
+        far = math.hypot(x - cx, y - cy)
+        if not 0 < max(w, h) <= PORT_SIZE * r or max(w, h) >= far or far + max(w, h) / 2 >= r:
+            continue
+        if min(w, h) < max(w, h) / 3 or any(math.hypot(x - a, y - b) <= PORT_SIZE * r for a, b in marks):
+            continue
+        marks.append((x, y))
+    return len(marks)
+
+
+def _layer_drains(page, sheet) -> Tuple[List[dict], List[dict], int]:
+    """(round, not round, tanks): the symbols on the drawing's own drain layers. Strokes that touch are one symbol. A round outline with pipe
+    ends inside is a tank somebody drew on the drain layer: counted, never a drain."""
     from lib import plan_stacks as PS
     parts = []
     for d in page.drawings:
@@ -324,6 +343,9 @@ def _layer_drains(page, sheet) -> Tuple[List[dict], List[dict]]:
             a = par[a]
         return a
     order = sorted(range(n), key=lambda i: parts[i][0][0])
+    boxes: Dict[str, List[tuple]] = defaultdict(list)
+    for p in parts:
+        boxes[p[1]].append(p[0])
     active: List[int] = []
     for i in order:
         r = parts[i][0]
@@ -336,11 +358,11 @@ def _layer_drains(page, sheet) -> Tuple[List[dict], List[dict]]:
     groups: Dict[int, List[int]] = defaultdict(list)
     for i in range(n):
         groups[find(i)].append(i)
-    round_, other = [], []
+    round_, other, tanks = [], [], []
     for g in groups.values():
         layer = parts[g[0]][1].upper()
+        # one block stands for floor, area and trench drains on the floor drain layer: the layer proves a drain, not which
         kind, system = ((ROOF_DRAIN, "storm") if "ROOF" in layer or re.search(r"[-_ ]RD\b", layer) else
-                        (FLOOR_DRAIN, "drain") if re.search(r"FLOR|FLOOR|[-_ ]FD\b", layer) else
                         (AREA_DRAIN, "storm") if re.search(r"AREA|[-_ ]AD\b", layer) else (DRAIN, "drain"))
         box = (min(parts[i][0][0] for i in g), min(parts[i][0][1] for i in g), max(parts[i][0][2] for i in g), max(parts[i][0][3] for i in g))
         rings = [parts[i][2] for i in g if parts[i][2]]
@@ -349,8 +371,14 @@ def _layer_drains(page, sheet) -> Tuple[List[dict], List[dict]]:
             other.append(dict(base, x=(box[0] + box[2]) / 2, y=(box[1] + box[3]) / 2, r=max(box[2] - box[0], box[3] - box[1]) / 2))
         # two drains whose outlines touch are two symbols: the rings say how many
         for c in _merged([{"x": c[0], "y": c[1], "r": c[2]} for c in rings]):
-            round_.append(dict(base, x=c["x"], y=c["y"], r=c["r"]))
-    return round_, other
+            # a drain's dome or grate is a second ring about its middle; a tank has only its outline and its pipe ends
+            dome = any(PORT_SIZE * c["r"] < q[2] < 0.95 * c["r"] and math.hypot(q[0] - c["x"], q[1] - c["y"]) <= 0.1 * c["r"] for q in rings)
+            tank = not dome and _ports((c["x"], c["y"], c["r"]), boxes[base["layer"]]) >= 2
+            (tanks if tank else round_).append(dict(base, x=c["x"], y=c["y"], r=c["r"]))
+
+    def in_tank(d):
+        return any(math.hypot(d["x"] - t["x"], d["y"] - t["y"]) + d["r"] <= t["r"] + 0.6 for t in tanks)
+    return [d for d in round_ if not in_tank(d)], [d for d in other if not in_tank(d)], len(tanks)
 
 
 # ── naming ─────────────────────────────────────────────────────────────────
@@ -475,7 +503,7 @@ def _name_flat(c, pens, sizes, pen_from) -> Dict[str, Any]:
 
 
 def _name_layered(c, sizes) -> Dict[str, Any]:
-    symbols, unread, other = [], [], 0
+    symbols, unread, other = [], [], c.get("tanks") or 0
     drains = c["drains"]
     symbols += [_sym(d, d["kind"], d["system"], True, "layer") for d in drains]
     unread += [_left(d, f"a {d['kind']} drawing without a round outline", kind=d["kind"]) for d in c["open_drains"]]
