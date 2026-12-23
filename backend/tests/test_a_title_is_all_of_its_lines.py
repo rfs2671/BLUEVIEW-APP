@@ -133,3 +133,13 @@ def test_a_bigger_caption_beside_the_block_is_not_the_title():
 def test_a_taller_value_beside_the_next_label_is_not_part_of_the_title():
     got = read(block("A-101", [("1ST FLOOR PLAN", 1475, 18), ("DOB JOB #", 1520, 9), ("X0123-I1", 1515, 18)]), other())[0]
     assert (got["sheet_title"], got["title_read"]["status"]) == ("1ST FLOOR PLAN", "single")
+
+
+def test_a_joiner_on_its_own_line_is_part_of_the_title():
+    got = read(block("T-100", [("TITLE SHEET", 1475, 18), ("&", 1499, 18), ("PLOT PLAN", 1523, 18)]), other())[0]
+    assert (got["sheet_title"], got["title_read"]["status"]) == ("TITLE SHEET & PLOT PLAN", "single")
+
+
+def test_a_joiner_with_nothing_after_it_is_not_a_whole_title():
+    got = read(block("A-101", [("1ST FLOOR PLAN", 1475, 18), ("&", 1499, 18)]), other())[0]
+    assert got["title_read"]["status"] == tb.PARTIAL

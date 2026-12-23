@@ -283,6 +283,9 @@ _REVISION = re.compile(r"\b(?:REVIS(?:ED|IONS?)|ISSUED|(?:RE)?SUBMISSION|SUBMITT
 _MAX_TITLE_LINES = 6
 
 
+_JOINER = re.compile(r"^(?:&|\+|/|-|\u2013|,)$")
+
+
 def _labelled_title(page, strip) -> Optional[tuple]:
     """(title, whole) from the cell labelled SHEET TITLE / DRAWING TITLE / TITLE, or None. The cell is everything under the label
     down to the next label (or the sheet number): EVERY line of it is the title, whatever its size or spacing. `whole` is False
@@ -317,7 +320,8 @@ def _labelled_title(page, strip) -> Optional[tuple]:
             if _DATE.match(t) or _REVISION.search(t) or (_PAGE_COUNT.match(t) and "(" not in t):
                 continue
             open_bracket = bool(got) and got[-1]["text"].count("(") > got[-1]["text"].count(")")
-            if not (_value_like(t) or _PAGE_COUNT.match(t) or (open_bracket and t.endswith(")") and len(t) <= 8)):
+            joiner = bool(got) and _JOINER.match(t)     # "&" on its own line between two halves of a title
+            if not (_value_like(t) or joiner or _PAGE_COUNT.match(t) or (open_bracket and t.endswith(")") and len(t) <= 8)):
                 whole = False
                 continue
             got.append(ln)
@@ -329,6 +333,8 @@ def _labelled_title(page, strip) -> Optional[tuple]:
                     break
                 run.append(ln)
             got = run
+        while got and _JOINER.match(got[-1]["text"].strip()):
+            got, whole = got[:-1], False              # joined to nothing: the other half was not read
         if len(got) > _MAX_TITLE_LINES:
             got, whole = got[:_MAX_TITLE_LINES], False
         if not got:
