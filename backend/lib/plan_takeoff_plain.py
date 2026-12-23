@@ -827,7 +827,10 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
             rows.append(row(f"Block walls (CMU), {t_} in (length)", block[t_], total=True, trade="Masonry"))
         for t in sorted(bad):
             rows.append(row(f"{t}: the drawing and the legend disagree (length)", bad[t], total=True,
-                            cav="in neither the framed walls nor the concrete walls until the architect says which",
+                            cav=". ".join(["in neither the framed walls nor the concrete walls until the architect says which"]
+                                          + list(dict.fromkeys(e["note"] for f in fs for e in f["counted"]
+                                                               if e.get("material") == wc.CONFLICT and e["type"] == t
+                                                               and "structural plan" in str(e.get("note"))))),
                             open_=[DISAGREE_WHY]))
         areas, spoken = _wall_area_rows(takeoff, sk, fs)
         rows += areas
@@ -838,8 +841,9 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
         # A LINE WITH NOTHING FOUND is left out; where it could still find something, it says none yet and why - never
         # "at least 0 feet"
         rows[first:] = [r if not (r.total and r.unit == "LF" and not r.qty) else
-                        r._replace(what=r.what.replace(" (length)", "") + NONE_YET, qty=None, minimum=False, floors=(),
-                                   unfinished=(), minimum_why="", why=r.minimum_why.split(" - ", 1)[-1])
+                        r._replace(what=r.what.replace(" (length)", "") + NONE_YET, qty=None, minimum=False, caveat="",
+                                   floors=tuple((k, 0.0) for k in keys), unfinished=tuple(keys), minimum_why="",
+                                   why=r.minimum_why.split(" - ", 1)[-1])
                         for r in rows[first:] if r.qty or r.minimum or not (r.total and r.unit == "LF")]
     return rows, covered, area_types
 
@@ -1324,6 +1328,23 @@ BY_FLOOR_INTRO = ("The same numbers, split by floor. The last column is the whol
                   "drawings did not let us count that floor; an empty box means there are none on that floor.")
 
 
+def floor_name_cell(r: "Item") -> str:
+    """A by-floor row's first cell: the unit is said where the name does not."""
+    plain_name = r.unit == "each" or r.what.endswith("(length)") or r.what.endswith(NONE_YET)
+    return r.what if plain_name else f"{r.what} ({shown_unit(r.unit)})"
+
+
+def footnote(p: "Plain") -> str:
+    """The order page's footnote. With no floor to show, it does not send anyone to the By floor page."""
+    return FOOTNOTE if p.floors_used() else FOOTNOTE.replace(" (the By floor page shows which floors)", "")
+
+
+def no_floors(p: "Plain") -> str:
+    """Why the By floor page has no floor columns."""
+    why = list(dict.fromkeys(r.minimum_why or r.why for r in p.rows if r.minimum_why or r.why))
+    return "No floor is shown yet: nothing on a known floor has been counted" + (". " + why[0] if why else "") + "."
+
+
 def floor_cells(r: "Item", floors: Sequence[str]) -> List[Any]:
     """One by-floor row: the number, "not counted" for a refused floor, None (blank) for none on that floor,
     then the whole building (a number only when the row is checked)."""
@@ -1335,7 +1356,7 @@ def floor_cells(r: "Item", floors: Sequence[str]) -> List[Any]:
         if f in r.unfinished:
             return f"at least {_fmt(d[f])}" if d.get(f) else "not finished"
         return d.get(f)
-    whole = NOT_COUNTED_CELL if r.qty is None else f"at least {_fmt(r.qty)}" if r.unfinished else r.qty
+    whole = "none counted yet" if r.what.endswith(NONE_YET) else NOT_COUNTED_CELL if r.qty is None else f"at least {_fmt(r.qty)}" if r.unfinished else r.qty
     return [cell(f) for f in floors] + [whole]
 
 
@@ -1396,7 +1417,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
             nit = not_in_totals(p, k, tname)
             if nit:
                 out.append(f"<p class='gap'>{e(nit[1])}</p>")
-    out.append(f"<p class='small'>{e(FOOTNOTE)}</p>")
+    out.append(f"<p class='small'>{e(footnote(p))}</p>")
     if walls:
         out.append(_walls_html(walls))
     for k in [k for k in sets if any(a.set_key == k for a in p.areas)]:
@@ -1422,7 +1443,9 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                                f"<td class='{cls}'>{e(q.sentence)}</td><td>{e(q.sheets)}</td></tr>")
             out.append("</table>")
     out.append(f"<h1 class='pb'>By floor</h1><p class='intro'>{e(BY_FLOOR_INTRO)}</p>")
-    for k in [k for k in sets if any(r.set_key == k for r in p.rows)]:
+    if not floors:
+        out.append(f"<p>{e(no_floors(p))}</p>")
+    for k in [k for k in sets if floors and any(r.set_key == k for r in p.rows)]:
         out.append((f"<h2>{e(SET_NAME[k])}</h2>" if len(sets) > 1 else "") + "<table><tr><th>Item</th>"
                    + "".join(f"<th class='n'>{e(p.floor_heading(f))}</th>" for f in floors) + "<th class='n'>Whole building</th></tr>")
         for r in p.rows:
@@ -1432,7 +1455,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                 def cell(v, last=False):
                     t = (f"<span class='no'>{e(v)}</span>" if isinstance(v, str) else _fmt(v))
                     return f"<td class='n'>{'<b>' + t + '</b>' if last and v != NOT_COUNTED_CELL else t}</td>"
-                out.append(f"<tr><td>{e(r.what)}{'' if r.unit == 'each' or r.what.endswith('(length)') else ' (' + e(shown_unit(r.unit)) + ')'}</td>"
+                out.append(f"<tr><td>{e(floor_name_cell(r))}</td>"
                            + "".join(cell(v) for v in cells[:-1]) + cell(cells[-1], True) + "</tr>")
         out.append("</table>")
         for note in floor_notes(p, k):

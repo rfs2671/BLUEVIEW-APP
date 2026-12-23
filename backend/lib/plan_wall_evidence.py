@@ -12,54 +12,76 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 # ── the structural plan ─────────────────────────────────────────────────────
 
-_CONCRETE_ELEMENTS = ("shear_wall", "bearing_wall", "wall")
-#: rounding slack only (the measured registration error is added to it)
+_WALL_ELEMENTS = ("shear_wall", "bearing_wall", "wall")
+#: rounding slack only
 EPS_PT = 0.5
+#: how far a drawn thickness may sit from the one it is compared with (the tolerance a legend row is read with)
+THICK_TOL_IN = 0.75
+#: other structural members of the floor that must stand on the architect's own, under the same registration, before the
+#: registration is trusted to say WHICH wall a structural wall is (a wrong one can land on a parallel wall)
+MIN_OTHER_MEMBERS = 2
+
+
+def _floors_of(r: Dict[str, Any]) -> set:
+    """The floors a structural row is evidence for: its level or levels, and every floor its own sheet is titled for."""
+    from lib.plan_wall_confirm import title_floors
+    said = [r.get("level"), *(r.get("levels") or [])]
+    got = {int(n) for x in said for n in re.findall(r"FLOOR_(\d+)", str(x or ""))}
+    return got | set(title_floors((r.get("s_sheet") or {}).get("sheet_title")))
 
 
 def concrete_walls(struct_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The structural plans' concrete walls that stand on an architectural page: placed, drawn at this level, under a
-    registration that is proven (lib.plan_column_proof.stored_registration), with its worst residual in points."""
+    """The structural plans' concrete walls and columns that stand on an architectural page: placed, drawn at this level,
+    under a registration that is proven (lib.plan_column_proof.stored_registration). `tol` is its worst residual in
+    points and `off_in` the same in inches."""
     from lib.plan_column_proof import stored_registration
     out: List[Dict[str, Any]] = []
     for r in struct_rows or []:
         a = r.get("attrs") or {}
         poly = r.get("polygon_a")
-        if r.get("element") not in _CONCRETE_ELEMENTS or r.get("placement") != "placed" or not poly \
+        kind = "wall" if r.get("element") in _WALL_ELEMENTS else "column" if r.get("element") == "column" else None
+        if kind is None or r.get("placement") != "placed" or not poly \
                 or a.get("material") != "concrete" or a.get("drawn_as", "at_level") != "at_level":
             continue
-        state, res, _why = stored_registration(r.get("registration"))
-        m = re.match(r"FLOOR_(\d+)$", str(r.get("level") or ""))
-        if state != "usable" or res is None or not m:
+        reg = r.get("registration") or {}
+        state, res, _why = stored_registration(reg)
+        floors = _floors_of(r)
+        if state != "usable" or res is None or not floors:
             continue
         xs, ys = [float(p[0]) for p in poly], [float(p[1]) for p in poly]
-        box = [min(xs), min(ys), max(xs), max(ys)]
-        # a wall turned off the axes has no across-band to compare: it settles nothing
+        # a member turned off the axes has no band to compare: it settles nothing and checks nothing
         if abs(float(a.get("skew_deg") or 0.0)) > 0.5:
             continue
         sheet = r.get("a_sheet") or {}
-        out.append({"box": box, "thick_in": float(a.get("thickness_in") or 0), "tol": res, "floor": int(m.group(1)),
+        out.append({"kind": kind, "box": [min(xs), min(ys), max(xs), max(ys)],
+                    "thick_in": float(a.get("thickness_in") or 0), "tol": res, "off_in": float(reg["max_in"]),
+                    "floors": floors, "reg": (reg.get("dx"), reg.get("dy")),
                     "track": str(r.get("track") or "filed"), "page_id": sheet.get("page_id"),
                     "file_id": sheet.get("file_id"), "page_number": sheet.get("page_number"),
                     "sheet": (r.get("s_sheet") or {}).get("sheet_number")})
     return out
 
 
+def _axes(rect: Sequence[float]) -> tuple:
+    return (0, 1) if (rect[2] - rect[0]) >= (rect[3] - rect[1]) else (1, 0)
+
+
+def _on(rect: Sequence[float], w: Dict[str, Any]) -> bool:
+    """The centre line of `rect` runs inside the wall `w`'s own faces, somewhere along it."""
+    i, j = _axes(rect)
+    b = w["box"]
+    c = (rect[j] + rect[j + 2]) / 2.0
+    return b[j] - EPS_PT <= c <= b[j + 2] + EPS_PT and min(rect[i + 2], b[i + 2] + w["tol"]) > max(rect[i], b[i] - w["tol"])
+
+
 def _covers(rect: Sequence[float], walls: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The structural walls that together run the whole length of `rect` with their bands on its band, or []."""
-    horizontal = (rect[2] - rect[0]) >= (rect[3] - rect[1])
-    i, j = (0, 1) if horizontal else (1, 0)
-    a0, a1, c0, c1 = rect[i], rect[i + 2], rect[j], rect[j + 2]
-    on = []
-    for w in walls:
-        b, tol = w["box"], w["tol"]
-        sa0, sa1, sc0, sc1 = b[i], b[i + 2], b[j], b[j + 2]
-        over = min(c1, sc1 + tol) - max(c0, sc0 - tol)
-        if over >= min(c1 - c0, sc1 - sc0) / 2.0 and min(a1, sa1 + tol) > max(a0, sa0 - tol):
-            on.append((sa0 - tol, sa1 + tol, w))
-    at = a0
-    used = []
-    for lo, hi, w in sorted(on, key=lambda t: (t[0], t[1])):
+    """The structural walls that together run the whole length of `rect`, its centre line inside each, or []."""
+    i, _j = _axes(rect)
+    a0, a1 = rect[i], rect[i + 2]
+    on = sorted(((w["box"][i] - w["tol"], w["box"][i + 2] + w["tol"], k, w) for k, w in enumerate(walls) if _on(rect, w)),
+                key=lambda t: t[:3])
+    at, used = a0, []
+    for lo, hi, _k, w in on:
         if lo > at + EPS_PT:
             break
         if hi > at:
@@ -68,26 +90,54 @@ def _covers(rect: Sequence[float], walls: Sequence[Dict[str, Any]]) -> List[Dict
     return used if at >= a1 - EPS_PT else []
 
 
-def shear_wall_at(walls: Sequence[Dict[str, Any]], drawing: Dict[str, Any], rect: Sequence[float]) -> Optional[Dict[str, Any]]:
-    """{"thick_in", "sheet"} when the structural plans draw a concrete wall the whole way along `rect` on this drawing,
-    on EVERY floor of the drawing the structure was read for; else None."""
-    mine = [w for w in walls
-            if w["track"] == drawing.get("track") and w["floor"] in (drawing.get("floors") or [])
+def _stands_on(m: Dict[str, Any], columns: Sequence[Sequence[float]], concrete: Sequence[Sequence[float]]) -> bool:
+    """A structural member stands on the architect's own drawing of it: a column on a column (each one's centre inside
+    the other), a wall with the architect's concrete wall centred inside it over half the shorter of the two."""
+    b, tol = m["box"], m["tol"]
+    mid = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+
+    def inside(p, box):
+        return box[0] - tol <= p[0] <= box[2] + tol and box[1] - tol <= p[1] <= box[3] + tol
+    if m["kind"] == "column":
+        return any(inside(mid, c) and inside(((c[0] + c[2]) / 2.0, (c[1] + c[3]) / 2.0), b) for c in columns)
+    for r in concrete:
+        i, _j = _axes(r)
+        if _on(r, m) and min(r[i + 2], b[i + 2]) - max(r[i], b[i]) >= min(r[i + 2] - r[i], b[i + 2] - b[i]) / 2.0:
+            return True
+    return False
+
+
+def shear_wall_at(walls: Sequence[Dict[str, Any]], drawing: Dict[str, Any], floor: int, rect: Sequence[float],
+                  thick_in: float, concrete: Sequence[Sequence[float]] = ()) -> Dict[str, Any]:
+    """Does the structural plan of THIS FLOOR draw this very wall in concrete?
+
+    -> {"thick_in", "sheet"} where it does; {"why": words} where it draws a wall there that cannot settle it (the
+    registration is not exact enough, or nothing else shows it is the right one); {} where it draws none.
+    This very wall: the tagged wall's centre line runs inside it for the whole length, and the two are as thick as each
+    other. `drawing` carries the architect's `columns`; `concrete` is the architect's concrete pieces of the drawing."""
+    here = [w for w in walls
+            if w["track"] == drawing.get("track") and floor in w["floors"]
             and ((w["page_id"] is not None and str(w["page_id"]) == str(drawing.get("page_id")))
                  or (w["file_id"] is not None and str(w["file_id"]) == str(drawing.get("file_id"))
                      and w["page_number"] == drawing.get("page_number")))]
-    if not mine:
-        return None
-    found: List[Dict[str, Any]] = []
-    for floor in sorted({w["floor"] for w in mine}):
-        used = _covers(rect, [w for w in mine if w["floor"] == floor])
-        if not used:
-            return None
-        found += used
-    thick = {round(w["thick_in"]) for w in found}
-    if len(thick) != 1 or not max(thick):
-        return None                                        # two thicknesses along one wall: nothing is decided
-    return {"thick_in": found[0]["thick_in"], "sheet": found[0]["sheet"]}
+    used = _covers(rect, [w for w in here if w["kind"] == "wall"
+                          and abs(w["thick_in"] - float(thick_in or 0)) <= THICK_TOL_IN])
+    if not used or len({round(w["thick_in"]) for w in used}) != 1:
+        return {}
+    thinner = min([float(thick_in)] + [w["thick_in"] for w in used])
+    off = max(w["off_in"] for w in used)
+    if not off < thinner / 2.0:
+        return {"why": f"the structural plan's alignment is off by up to {off:g} in here, too much to tell that it is "
+                       "this wall"}
+    others: set = set()
+    for m in here:
+        if m["reg"] in {w["reg"] for w in used} and not any(m["box"] == w["box"] for w in used) \
+                and _stands_on(m, drawing.get("columns") or [], concrete):
+            others.add((m["kind"], tuple(round(v) for v in m["box"])))
+    if len(others) < MIN_OTHER_MEMBERS:
+        return {"why": "the structural plan's alignment here could not be checked against two other members on this "
+                       "floor"}
+    return {"thick_in": used[0]["thick_in"], "sheet": used[0]["sheet"]}
 
 
 # ── the legend's words ──────────────────────────────────────────────────────

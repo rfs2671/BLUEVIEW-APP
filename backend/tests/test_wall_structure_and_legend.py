@@ -42,6 +42,13 @@ def w1(k=0, lf=16.0, thick=10.0, page=15):
                 tag_conflict={"tag": "W1", "legend_in": [12.0], "legend_kind": "framed", "measured_in": thick})
 
 
+def everything(h):
+    return str([c for r in h.workbook()["What to order"].values for c in r]) + " " + h.head()
+
+
+TYPICAL = "PROPOSED 5TH-7TH FLOOR PLAN"
+
+
 def reg(**over):
     return {"verdict": "usable", "usable": True, "max_in": 1.0, "rms_in": 0.4, "best_peak_anchors": 900, "margin": 5.0,
             "anchor_fraction": 0.9, **over}
@@ -55,10 +62,37 @@ def shear(x0, y0, x1, y1, *, level="FLOOR_2", thick=10.0, page=15, registration=
             "attrs": {"material": material, "thickness_in": thick, "drawn_as": "at_level", "skew_deg": 0.0}}
 
 
+#: two columns both plans draw: what shows a registration puts the structural plan on THIS floor where it belongs
+ARCH_COLUMNS = [[300.0, 100.0, 312.0, 118.0], [500.0, 300.0, 512.0, 318.0]]
+
+
+def column(box, like, k):
+    x0, y0, x1, y1 = box
+    return {**like, "_id": f"col-{like['level']}-{like['a_sheet']['page_number']}-{k}", "element": "column",
+            "polygon_a": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+            "attrs": {"material": "concrete", "thickness_in": 16.0, "drawn_as": "at_level", "skew_deg": 0.0}}
+
+
+def anchored(structure, boxes=ARCH_COLUMNS):
+    """The structural rows with the two columns of every level and page they stand on."""
+    seen = {}
+    for r in structure:
+        seen.setdefault((r["level"], r["a_sheet"]["page_number"]), r)
+    return list(structure) + [column(b, r, k) for r in seen.values() for k, b in enumerate(boxes)]
+
+
 class Set(App):
-    def __init__(self, walls, structure=(), page=15):
-        super().__init__([F.oracle(page, [(["2A"], 100, 100)]), *walls])
-        self.db["plan_structural"].docs[:] = [{**r, "project_id": str(PROJ)} for r in structure]
+    def __init__(self, walls, structure=(), page=15, anchors=True, title=None, stamped=None, columns=ARCH_COLUMNS):
+        oracle = F.oracle(page, [(["2A"], 100, 100)])
+        oracle["payload"]["columns"] = columns
+        rows = [oracle, *walls]
+        for r in rows:
+            r["sheet_title"] = title or r["sheet_title"]
+            if stamped:
+                r["payload"]["typical_levels"] = list(stamped)
+        super().__init__(rows)
+        self.db["plan_structural"].docs[:] = [{**r, "project_id": str(PROJ)}
+                                              for r in (anchored(structure) if anchors else structure)]
 
     def order(self):
         return sheet_rows(self.workbook(), "What to order")
@@ -100,6 +134,77 @@ class ShearWall(unittest.TestCase):
             rows = Set([w1()], st).order()
             self.assertEqual(rows.get(DIS, [0, None])[1], 16, name)
 
+    def settled(self, st, **kw):
+        rows = Set([w1()], st, **kw).order()
+        return rows.get("Concrete walls, 10 in (length)", [0, 0])[1], rows.get(DIS, [0, 0])[1], rows
+
+    def test_every_floor_needs_its_own_evidence(self):
+        on5 = shear(89, 89, 131, 95, level="FLOOR_5", page=18)
+        h = Set([w1(page=18)], [on5], page=18, title=TYPICAL)
+        rows = h.order()
+        self.assertEqual(rows["Concrete walls, 10 in (length)"][1], 16)          # floor 5
+        self.assertEqual(rows[DIS][1], 32)                                       # floors 6 and 7
+        floors = {tuple(f["floors"]): (f["now_concrete"], f["now_conflict"]) for f in h.screen()}
+        self.assertEqual(floors, {(5,): ({"10": 16.0}, {}), (6, 7): ({}, {"W1": 16.0})})
+        b = h.get("wall-takeoff").json()["building"]["filed"]
+        self.assertEqual((b["concrete"], b["conflict"], b["lf"]), ({"10": 16.0}, {"W1": 32.0}, 48.0))
+        self.assertAlmostEqual(model_wall_lf(h), 48.0, delta=0.05)
+        by_floor = sheet_rows(h.workbook(), "By floor")
+        head = by_floor["#head"]
+        at = lambda row, fl: number(by_floor[row][head.index(next(x for x in head if x and str(x).startswith(f"Floor {fl}")))] or 0)   # noqa: E731
+        self.assertEqual([at("Concrete walls, 10 in (length)", f) for f in "567"], [16, 0, 0])
+        self.assertEqual([at(DIS, f) for f in "567"], [0, 16, 16])
+        details = [r for n in h.workbook().sheetnames if n.startswith("Details") and n.endswith("Concrete")
+                   for r in h.workbook()[n].iter_rows(values_only=True)]
+        self.assertTrue(details)
+
+    def test_a_structural_sheet_titled_for_the_three_floors_covers_all_three(self):
+        one = shear(89, 89, 131, 95, level="FLOOR_5", page=18)
+        one["s_sheet"] = {"sheet_number": "S-204.00", "sheet_title": "5TH-7TH FLOOR FRAMING PLAN"}
+        rows = Set([w1(page=18)], [one], page=18, title=TYPICAL).order()
+        self.assertEqual(rows["Concrete walls, 10 in (length)"][1], 48)
+        self.assertNotIn(DIS, rows)
+
+    def test_the_wall_must_lie_on_the_structural_wall(self):
+        for name, st in {"touching a face": shear(89, 94, 131, 104),       # the tagged wall runs y 90..94
+                         "a point clear": shear(89, 95, 131, 105),
+                         "the centre just outside": shear(89, 92.6, 131, 102.6)}.items():
+            self.assertEqual(self.settled([st])[:2], (0, 16), name)
+        self.assertEqual(self.settled([shear(89, 87, 131, 97)])[:2], (16, 0))
+
+    def test_a_thinner_wall_inside_a_thick_one_is_not_that_wall(self):
+        thin = w1(thick=4.0)
+        rows = Set([thin], [shear(89, 86, 131, 98, thick=12.0)]).order()
+        self.assertEqual(rows[DIS][1], 16)
+        self.assertNotIn("Concrete walls, 12 in (length)", rows)
+
+    def test_the_registration_error_is_capped_at_half_the_thinner_wall(self):
+        got = self.settled([shear(89, 89, 131, 95, registration=reg(max_in=4.9))])
+        self.assertEqual(got[:2], (16, 0))
+        h = Set([w1()], [shear(89, 89, 131, 95, registration=reg(max_in=6.0))])
+        self.assertEqual(h.order()[DIS][1], 16)
+        self.assertIn("alignment is off by up to 6 in", everything(h))
+
+    def test_two_other_members_must_stand_where_the_architect_draws_them(self):
+        st = [shear(89, 89, 131, 95)]
+        for name, kw in {"no other member": {"anchors": False},
+                         "the architect draws no column there": {"columns": []},
+                         "only one matches": {"columns": ARCH_COLUMNS[:1]},
+                         "they stand a wall's spacing away": {"columns": [[x0, y0 + 40, x1, y1 + 40]
+                                                                         for x0, y0, x1, y1 in ARCH_COLUMNS]}}.items():
+            h = Set([w1()], st, **kw)
+            self.assertEqual(h.order()[DIS][1], 16, name)
+            self.assertIn("could not be checked against two other members", everything(h), name)
+
+    def test_one_floor_in_the_stored_rows_is_a_list_of_one(self):
+        h = Set([w1(page=18)], [], page=18, title=TYPICAL, stamped=("5",))
+        rows = h.order()
+        self.assertEqual(rows[DIS][1], 16)                                       # floor 5 only, not three times
+        asked = [q for q in h.questions() if q["unit"] == "floors"]
+        self.assertEqual(len(asked), 1)
+        self.assertIn("the plan on A-18", str(rows[DIS]))
+        self.assertTrue(str(rows[DIS][3]).startswith("No, at least "))
+
     def test_the_structural_thickness_stands(self):
         s1 = wall(40.0, 0, thick=12.0, kind="concrete",
                   tag_conflict={"tag": "S1", "legend_in": [10.0], "legend_kind": "concrete", "measured_in": 12.0})
@@ -108,8 +213,10 @@ class ShearWall(unittest.TestCase):
         self.assertEqual(rows["Concrete walls, 12 in (length)"][1], 40)
         self.assertIn("S1: Legend says 10 in, drawn 12 in. The structural plan draws it 12 in. Ask the architect",
                       str([c for r in h.workbook()["What to order"].values for c in r]))
+        # a structural wall of another thickness is not this wall: it decides nothing
         rows = Set([s1], [shear(89, 89, 131, 95, thick=10.0)]).order()
-        self.assertEqual(rows["Concrete walls, 10 in (length)"][1], 40)
+        self.assertEqual(rows["Concrete walls, 12 in (length)"][1], 40)
+        self.assertNotIn("Concrete walls, 10 in (length)", rows)
 
 
 def box(word, x, y):

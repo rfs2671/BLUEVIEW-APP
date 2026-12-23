@@ -1093,7 +1093,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
                 for col in range(1, 5):
                     ws.cell(row=ws.max_row, column=col).fill = red_fill
     ws.append([])
-    ws.append([_pl.FOOTNOTE])
+    ws.append([_pl.footnote(p)])
     ws.cell(row=ws.max_row, column=1).font = Font(size=9, color="444444")
     for k in [k for k in sets if any(r.set_key == k for r in p.areas)]:
         cols, arows, atot, notes = _pl.area_table(p, k)
@@ -1132,13 +1132,15 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     wf.append(["By floor"])
     wf["A1"].font = Font(bold=True, size=16)
     wf.append([_pl.BY_FLOOR_INTRO])
-    for k in [k for k in sets if any(r.set_key == k for r in p.rows)]:
+    if not floors:
+        wf.append([_pl.no_floors(p)])
+    for k in [k for k in sets if floors and any(r.set_key == k for r in p.rows)]:
         wf.append([])
         banner(wf, _pl.SET_NAME[k])
         head(wf, ["Item"] + [p.floor_heading(f) for f in floors] + ["Whole building"])
         for r in p.rows:
             if r.set_key == k and (r.floors or r.not_counted):
-                wf.append([r.what + ("" if r.unit == "each" or r.what.endswith("(length)") else f" ({_pl.shown_unit(r.unit)})")] + _pl.floor_cells(r, floors))
+                wf.append([_pl.floor_name_cell(r)] + _pl.floor_cells(r, floors))
                 for col in range(2, len(floors) + 3):
                     if wf.cell(row=wf.max_row, column=col).value == _pl.NOT_COUNTED_CELL:
                         wf.cell(row=wf.max_row, column=col).font = Font(bold=True, color="8A1C1C")

@@ -70,6 +70,11 @@ CONFIRMED = "Operator-confirmed height"
 SF_REFUSED = ("Square feet not given: the wall height comes from the ceiling height on the drawings, "
               "which is not read yet")
 SF_REFUSED_NOTE = SF_REFUSED[0].lower() + SF_REFUSED[1:]
+#: beside square feet made from the wall result's lengths (lib.plan_wall_confirm)
+SF_OPENINGS_IN = "door and window openings not taken out"
+SF_FROM_WHOLE = ("openings are taken off this length; the square feet beside it are made from the whole length, "
+                 "openings not taken out")
+SF_NO_HEIGHT_HERE = "Square feet not given: no wall height for this floor yet"
 #: the printed level table and the confirmed height may differ by this (inches)
 LEVEL_TABLE_TOL_IN = 0.12
 FILED_LABEL = "the filed set"
@@ -309,6 +314,11 @@ def opening_sizes(schedules: Iterable[dict]) -> Dict[str, Tuple[float, float]]:
             for tag, wf, wi, hf, hi in _SIZE.findall(c):
                 found[tag].add((int(wf) * 12.0 + int(wi), int(hf) * 12.0 + int(hi)))
     return {t: next(iter(v)) for t, v in found.items() if len(v) == 1}
+
+
+def _floors_said(floors: Sequence[str]) -> str:
+    fl = [str(x) for x in floors]
+    return ("floor " + fl[0]) if len(fl) == 1 else "floors " + ", ".join(fl[:-1]) + " and " + fl[-1]
 
 
 def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
@@ -582,6 +592,11 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     key = (label, track, sheet, level, f"Block walls (CMU), {_wc.thickness_group(p.get('thick_in'))} in")
                 else:
                     key = (label, track, sheet, level, f"Wall type {said_type}, drawings disagree")
+                if p.get("split_floors"):
+                    # one plan of several floors that reads differently on some: each group is its own line
+                    said_ = p["split_floors"]
+                    key = (label, track, sheet, f"{level} ({_floors_said(said_)})", key[4])
+                    typ_of[(label, sheet, key[3])] = tuple(said_)
                 m_ = made_of.setdefault(key, {"lf": 0.0, "n": 0, "notes": {}, "file": first.get("file_name"),
                                               "page": first.get("page_number"), "material": material})
                 m_["lf"] += lf
@@ -777,6 +792,13 @@ def _tag_counts(items: Sequence[str]) -> str:
     return ", ".join(f"{k} x{n}" for k, n in sorted(c.items()))
 
 
+def _say(line: "TLine", more: Optional[str], **over) -> "TLine":
+    """A takeoff line with one more sentence on its note."""
+    if more:
+        over["note"] = "; ".join(x for x in (over.get("note", line.note), more) if x)
+    return line._replace(**over)
+
+
 def _result_square_feet(agg, lines, refused, deck_height: dict, wall_result: dict) -> Tuple[set, Dict[tuple, str]]:
     """THE SQUARE FEET OF A WALL THE WALL RESULT HOLDS (lib.plan_wall_confirm.takeoff): for every NAMED floor of every
     drawing, that floor's length x that floor's own height - the same figures What to order adds up. A plan titled for
@@ -815,13 +837,21 @@ def _result_square_feet(agg, lines, refused, deck_height: dict, wall_result: dic
                 if t2 == track and wt in (g.get("now_by_type") or {})):
             continue                                        # no floor of the set has a height: the refused lines stand
         spoken.update(keys)
+        made = [_say(m, SF_OPENINGS_IN) for m in made]
+        # THE ROWS BESIDE THEM say nothing that contradicts them: not "square feet not given", and the net length says
+        # that the square feet are not made from it
+        for i, ln in enumerate(lines):
+            if ln.item == f"Wall type {wt}" and ln.track == label and ln.sheet == sheet and ln.unit == "LF":
+                note = str(ln.note or "").replace("; " + SF_REFUSED_NOTE, "").replace(SF_REFUSED_NOTE, "")
+                ln = _say(ln, None, note=note)
+                lines[i] = _say(ln, SF_FROM_WHOLE) if ln.basis.startswith("Net LF") else ln
         lines.extend(made)
         common = dict(trade=WALLS, item=f"Wall type {wt}", sheet=sheet, track=label, unit="SF",
                       source=_src(sheet, a["file"], a["page"]),
                       evidence=f"{a['n']} wall run(s); scale verified; no wall height is read from a drawing")
         for fl in missing:
             level = wc._level_title(fl, next(f for f in floors if str(f["sheet"]) == sheet and f["track"] == track))
-            why = (_dh.no_slab_reason(deck_height, level, wt) or SF_REFUSED)
+            why = (_dh.no_slab_reason(deck_height, level, wt) or SF_NO_HEIGHT_HERE)
             for basis in ("Gross SF (framing, plus headers)", "Net SF (sheetrock)"):
                 refused.append(TLine(detail="", basis=basis, qty=None, level=level, method="not made: wall height is not read",
                                      status=REFUSED, note="", reason=why, **common))

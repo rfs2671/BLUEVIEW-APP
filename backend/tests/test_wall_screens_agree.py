@@ -234,6 +234,116 @@ class SquareFeet(unittest.TestCase):
         self.assertEqual(sorted({str(r[3]) for r in sf}), ["2ND FLOOR PLAN", "7TH FLOOR PLAN"])
 
 
+def unproven(page, k, lf):
+    """A piece whose apartment has not been confirmed: not counted until it is."""
+    w = piece(page, k, lf)
+    w["status"] = "unproven"
+    for key in ("proof_by",):
+        w["payload"].pop(key, None)
+    w["payload"]["why"] = "nothing printed proves it"
+    return w
+
+
+def feet_asked(question):
+    """(feet now, feet more) of "4 in walls with no tag: 300 ft now, 240 ft more when ..."."""
+    said = question.split(": ", 1)[1]
+    now = re.match(r"([\d,]+) ft now, ([\d,]+) ft more when ", said)
+    if now:
+        return number(now.group(1)), number(now.group(2))
+    later = re.match(r"([\d,]+) ft when ", said)
+    if later:
+        return 0.0, number(later.group(1))
+    return number(re.match(r"([\d,]+) ft on ", said).group(1)), 0.0
+
+
+class FeetAsked(unittest.TestCase):
+    """FEET ASKED = FEET MOVED NOW + FEET NAMED AS WAITING, on drawings drawn at random."""
+
+    def typed(self, h):
+        return (h.get("wall-takeoff").json()["building"].get("filed") or {}).get("by_type", {}).get("P1", 0.0)
+
+    def test_the_feet_asked_are_the_feet_that_move(self):
+        rng = random.Random(1223)
+        seen = {"waiting": 0, "no floor in common": 0, "several floors": 0, "plain": 0}
+        for case in range(16):
+            pieces = {}
+            for page in (15, 18):
+                ws = [rng.choice((piece, piece, unproven))(page, k, float(rng.choice([10, 30, 80, 100])))
+                      for k in range(rng.randint(1, 3))]
+                pieces[page] = ws
+            stamped = (None, ("5", "6"), ("5",), ("2", "3"))[case % 4]
+            h = Deck(reading(pieces, stamped=stamped))
+            self.addCleanup(h.close)
+            asked = h.tq()
+            if not asked:
+                continue
+            q = asked[0]
+            now, more = feet_asked(q["question"])
+            h.pick("admin", q, "P1")
+            self.assertAlmostEqual(self.typed(h), now, delta=0.5, msg=(case, stamped, q["question"]))
+            if stamped == ("2", "3"):
+                seen["no floor in common"] += 1
+                self.assertIn("waits for its floors", q.get("callout", ""), (case, q["question"]))
+            for x in h.questions():
+                if x["unit"] not in ("wall_type", "floors"):
+                    h.answer("admin", x, "yes")
+            self.assertAlmostEqual(self.typed(h), now + more, delta=0.5, msg=(case, stamped, q["question"]))
+            seen["waiting" if more else "plain"] += 1
+            seen["several floors"] += any(w["page_number"] == 18 for w in reading(pieces))
+        self.assertTrue(all(seen.values()), seen)
+
+
+class NothingCounted(unittest.TestCase):
+    def sheet(self, h, name):
+        return [[c for c in r if c not in (None, "")] for r in h.workbook()[name].iter_rows(values_only=True)]
+
+    def test_by_floor_keeps_its_floors_and_no_line_says_counted_3_times(self):
+        h = Deck(reading({18: [unproven(18, 0, 40.0)]}))
+        self.addCleanup(h.close)
+        order = str(self.sheet(h, "What to order"))
+        self.assertIn("Framed walls: none counted yet", order)
+        self.assertNotIn("counted 3 times", order)
+        rows = self.sheet(h, "By floor")
+        head = next(r for r in rows if r and r[0] == "Item")
+        self.assertEqual([x.split(" -")[0] for x in head[1:-1]], ["Floor 5", "Floor 6", "Floor 7"])
+        row = next(r for r in rows if r and str(r[0]).startswith("Framed walls"))
+        self.assertEqual(row, ["Framed walls: none counted yet", "not finished", "not finished", "not finished",
+                               "none counted yet"])
+        self.assertNotIn("counted 3 times", str(rows))
+
+    def test_no_floor_at_all_by_floor_says_why_and_the_order_page_does_not_point_to_it(self):
+        h = Deck(reading({18: [piece(18, 0, 40.0)]}, stamped=("2", "3")))
+        self.addCleanup(h.close)
+        rows = self.sheet(h, "By floor")
+        self.assertIn("No floor is shown yet", str(rows))
+        self.assertIn("which floors", str(rows))
+        self.assertNotIn("By floor page shows", str(self.sheet(h, "What to order")) + h.pdf())
+
+
+class DetailsWords(unittest.TestCase):
+    def test_square_feet_say_the_openings_are_in_and_nothing_beside_them_says_not_given(self):
+        h = Deck(reading(base_pieces()))
+        self.addCleanup(h.close)
+        h.heights("the 2nd floor", "the 5th floor", "the 6th floor")
+        rows = details(h.workbook(), " Walls")
+        p1a = [[str(c or "") for c in r] for r in rows if r and r[0] == "Wall type P1A"]
+        sf = [r for r in p1a if "SF" in r and "area" in r[2].lower() + r[1].lower() or ("SF" in r and "Sheetrock" in r[2])]
+        self.assertTrue(sf)
+        for r in sf:
+            self.assertIn("openings not taken out", " ".join(r), r[:4])
+        for r in p1a:
+            said = " ".join(r)
+            self.assertNotIn("which is not read yet", said, r[:4])
+            self.assertNotIn("square feet not given: the wall height comes from", said.lower(), r[:4])
+            if "Net LF (sheetrock)" in r:
+                self.assertIn("the square feet beside it are made from the whole length", said, r[:4])
+        refused = [" ".join(str(c or "") for c in r) for r in details(h.workbook(), "Not checked")
+                   if r and "Wall type P1A" in [str(c) for c in r]]
+        self.assertTrue(refused)                                                # the 7th floor has no height
+        for said in refused:
+            self.assertIn("no wall height for this floor yet", said)
+
+
 class FloorsInCommon(unittest.TestCase):
     def test_only_the_floors_both_name_are_counted_everywhere(self):
         for stamped, floors in ((("5", "6"), 2), (("2", "3"), 0), (("7", "8"), 1)):
