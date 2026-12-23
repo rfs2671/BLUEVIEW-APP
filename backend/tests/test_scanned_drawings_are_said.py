@@ -78,12 +78,12 @@ class WhatIsSaid(unittest.TestCase):
 
 
 # ── every state a file can be left in ────────────────────────────────────────
-READ, BEING_READ, NAMED = "read", "being read", "named"
+READ, BEING_READ, NAMED, SILENT = "read", "being read", "named", "not a drawing"
 #: job status (None: no job row) -> what a file in it is
 JOB = {None: READ, "done": READ, "queued": BEING_READ, "running": BEING_READ,
        "failed": NAMED, "cancelled": NAMED, "skipped": NAMED}
 #: index_status.state on the file row (None: none) -> the same, when no job is queued or running
-SKIPS = {None: None, "skipped_combined_set": (NAMED, "copy_of_others"), "skipped_generated_report": (NAMED, "report")}
+SKIPS = {None: None, "skipped_combined_set": (NAMED, "copy_of_others"), "skipped_generated_report": (SILENT, None)}
 
 
 def _file(job=None, skip=None, pages=(), page_count=4, error=None):
@@ -124,8 +124,8 @@ class EveryState(unittest.TestCase):
             for skip, forced in SKIPS.items():
                 pages = ["none"] if kind == READ and not skip else []
                 got = _file(job=job, skip=skip, pages=pages, page_count=1)
-                want = BEING_READ if kind == BEING_READ else NAMED
-                self.assertEqual(len(_named(got)), 0 if want == BEING_READ else 1, (job, skip, got))
+                want = BEING_READ if kind == BEING_READ else forced[0] if forced else NAMED
+                self.assertEqual(len(_named(got)), 1 if want == NAMED else 0, (job, skip, got))
                 if want == NAMED and forced:
                     self.assertEqual(got["left_out"], [{"file": "f.pdf", "why": forced[1]}], (job, skip))
                 elif want == NAMED and job in ("failed", "cancelled"):

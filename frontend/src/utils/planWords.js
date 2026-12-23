@@ -48,7 +48,6 @@ export function downloadName(project, name, at = new Date()) {
 const LEFT_WHY = {
   open: ['It would not open.', 'They would not open.'],
   copy: ['It did not finish copying.', 'They did not finish copying.'],
-  report: ['It is a report this app made, not a drawing.', 'They are reports this app made, not drawings.'],
   copy_of_others: ['Its sheets look like they are already in other files.', 'Their sheets look like they are already in other files.'],
 };
 

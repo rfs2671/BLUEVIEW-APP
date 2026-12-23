@@ -89807,7 +89807,7 @@ async def get_plan_scan_check(project_id: str, current_user=Depends(get_current_
     by_file: Dict[str, List[dict]] = {}
     for r in sorted(rows, key=lambda r: r.get("page_number") or 0):
         by_file.setdefault(str(r.get("file_id")), []).append(r)
-    why_skipped = {COMBINED_SET_SKIPPED: "copy_of_others", GENERATED_REPORT_SKIPPED: "report"}
+    why_skipped = {COMBINED_SET_SKIPPED: "copy_of_others"}
     why_stopped = {"page count is 0": "open", "no R2 object for this file": "copy"}
     unread_files: List[str] = []
     partial: List[dict] = []
@@ -89822,6 +89822,8 @@ async def get_plan_scan_check(project_id: str, current_user=Depends(get_current_
         if status in PLAN_INDEX_ACTIVE:
             continue
         skipped = (f.get("index_status") or {}).get("state")
+        if skipped == GENERATED_REPORT_SKIPPED:
+            continue                # a report this app made is not a drawing: nothing to say
         if skipped:
             left_out.append({"file": name, "why": why_skipped.get(skipped, "")})
             continue
