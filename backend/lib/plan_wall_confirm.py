@@ -32,6 +32,8 @@ import re
 from collections import OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib.plan_dates import local_day
+
 COLLECTION = "plan_wall_answers"
 
 YES, NO, NOT_SURE = "yes", "no", "not_sure"
@@ -374,10 +376,8 @@ def provenance(a: Dict[str, Any]) -> str:
 
 
 def _when(d: Any) -> str:
-    try:
-        return d.strftime("%b %d, %Y").replace(" 0", " ")
-    except Exception:
-        return str(d or "")[:10]
+    day = local_day(d)
+    return day.strftime("%b %d, %Y").replace(" 0", " ") if day else str(d or "")[:10]
 
 
 def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
@@ -496,6 +496,16 @@ def takeoff_text(t: Dict[str, Any], deck: Optional[Dict[str, Any]] = None) -> Li
     out = [headline(t)] if headline(t) else []
     for f in t["floors"]:
         nm = f["name"][:1].upper() + f["name"][1:]
+        if deck and deck.get("no_slab"):
+            from lib import plan_deck_height as dh
+            said = []
+            for fl in (f["floors"] or [None]):
+                for x in deck.get("types") or []:
+                    for ty in x.get("tags") or []:
+                        why = (f.get("lf_by_type") is None or ty in f["lf_by_type"]) and dh.no_slab_reason(deck, _level_title(fl, f), ty)
+                        if why and why not in said:
+                            said.append(why)
+            out += [f"{nm} wall square feet: not given. {w.replace('Square feet not given: the', 'The')}" for w in said]
         if f["state"] != "complete":
             n = f["left"]
             out.append(f"{nm}: no wall length yet. {n} of {f['units']} question{'s' if f['units'] != 1 else ''} still to answer "

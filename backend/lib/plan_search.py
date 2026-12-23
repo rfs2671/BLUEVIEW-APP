@@ -53,6 +53,7 @@ from lib import plan_floor_to_floor as _f2f
 from lib import plan_sources as _PS
 from lib.plan_records import TIER_ORDER, column_role, tier_rank
 from lib.plan_text import SHEET_ID_RE
+from lib.plan_dates import local_day
 
 # What a reader is entitled to see is a printed string. These are the fields a
 # render may draw on; `label` is deliberately not among them.
@@ -3742,7 +3743,7 @@ def render_set_questions(records: Sequence[Dict[str, Any]], books: GlyphBooks) -
                            f"{s.get('label') or short} - answered {said} by "
                            f"{s.get('answered_by_name') or 'the PM'} "
                            f"({s.get('answered_via') or 'WhatsApp'}, "
-                           f"{str(s.get('answered_at') or '')[:10]}); it is applied at the next "
+                           f"{local_day(s.get('answered_at')) or ''}); it is applied at the next "
                            f"drawing check, so until then every figure that depends on it is "
                            f"still stated with its reading and never alone.")
                 continue

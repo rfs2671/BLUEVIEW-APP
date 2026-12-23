@@ -77,13 +77,54 @@ export const isDeckQuestion = (q) => !!q && q.kind === 'deck_height';
  * empty changes nothing. The state turns 'ready' when only deck questions are open. */
 export function mergeDeck(spot, deck) {
   const d = deck && Array.isArray(deck.questions) ? deck.questions : [];
-  if (!d.length) return spot;
+  // the floors nothing gives the slab of: never silent
+  const noSlab = deck && Array.isArray(deck.no_slab) ? deck.no_slab : [];
+  const extra = noSlab.length ? { deck_no_slab: noSlab } : {};
+  if (!d.length) return noSlab.length ? { ...(spot || { state: 'none', questions: [], summary: {} }), ...extra } : spot;
   const base = spot || { state: 'none', questions: [], summary: {} };
   const qs = [...(base.questions || []), ...d];
   const total = qs.length;
   const numbered = qs.map((q, i) => ({ ...q, number: i + 1, of: total }));
   const state = (base.state === 'none' || base.state === 'done') ? 'ready' : base.state;
-  return { ...base, state, questions: numbered };
+  return { ...base, state, questions: numbered, ...extra };
+}
+
+/** The floors with full-height walls that have no slab question: each with its reason, ready to enter a thickness. */
+export function noSlabRows(data) {
+  const s = data && Array.isArray(data.deck_no_slab) ? data.deck_no_slab : [];
+  return s.filter((x) => x && x.line && x.question_id && x.other);
+}
+
+export const NO_SLAB_TITLE = 'Wall square feet can\'t be worked out for these floors';
+
+/** Every question has been given some answer (yes, no or not sure). */
+export const allAnswered = (questions) => (Array.isArray(questions) ? questions : []).every((q) => !!q.answer);
+
+/** The box on Takeoff & Model that leads to the questions screen: { words, small, button, primary }, or null. The
+ * earlier questions word it (bannerWords); with none, the wall-height ones do; with nothing to ask at all, floors that
+ * have no slab question still get their way in. */
+export function bannerFor(spot, deck) {
+  const small = 'Each one is a picture and a yes or no. It takes a few seconds.';
+  const words = bannerWords(spot);
+  if (words) return { words, small, button: 'Answer the questions', primary: true };
+  const open = ((deck && deck.questions) || []).filter((q) => !q.answer).length;
+  if (open) {
+    return { words: `${open} quick question${open === 1 ? '' : 's'} about wall heights`, small, button: 'Answer the questions', primary: true };
+  }
+  const n = noSlabRows(mergeDeck(null, deck)).length;
+  if (!n) return null;
+  return { words: `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}`,
+    small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false, see: 'floors' };
+}
+
+/** A save was refused because the drawings changed, and the finished screen now has questions it did not: said in
+ * words. `before`: the list as it was; `after`: as read again. '' when nothing new is open. */
+export function newQuestionWords(before, after) {
+  const key = (q) => `${q.group_id}/${q.spot_id}`;
+  const had = new Set((before || []).map(key));
+  const n = (after || []).filter((q) => !q.answer && !had.has(key(q))).length;
+  if (!n) return '';
+  return `The drawings changed. There ${n === 1 ? 'is 1 new question' : `are ${n} new questions`}.`;
 }
 
 /** The "Same as the 2nd floor (9'-8")" shortcut for question `index`: the floor just answered before it in the list
@@ -94,11 +135,12 @@ export function sameAsFor(questions, index) {
   const q = qs[index];
   const p = index > 0 ? qs[index - 1] : null;
   if (!isDeckQuestion(q) || !isDeckQuestion(p) || p.answer !== 'yes' || q.answer === 'yes' || !p.picked_option) return null;
-  const mine = (q.options || []).map((o) => o.label).join('|');
-  if (!mine || mine !== (p.options || []).map((o) => o.label).join('|')) return null;
+  const same = (o) => `${o.label}~${o.source || ''}`;      // the same slab, printed in the same place
+  const mine = (q.options || []).map(same).join('|');
+  if (!mine || mine !== (p.options || []).map(same).join('|')) return null;
   const picked = (p.options || []).find((o) => o.id === p.picked_option);
-  const opt = picked && (q.options || []).find((o) => o.label === picked.label);
-  return opt ? { floor: p.floor, option_id: opt.id, label: `Same as the ${p.floor} (${opt.label})` } : null;
+  const opt = picked && (q.options || []).find((o) => same(o) === same(picked));
+  return opt ? { floor: p.floor, option_id: opt.id, label: `Same as the ${p.floor}: ${opt.label}` } : null;
 }
 
 export const isFloorQuestion = (q) => !!q && q.kind === 'complete';
@@ -260,8 +302,15 @@ export const NOTHING_TO_ASK = {
 /** What a button does to the count, in one plain sentence under the buttons. */
 export const SAVE_NOTE = 'Your answer is saved with your name and today\'s date.';
 
+export const DRAWINGS_CHANGED = 'The drawings changed since this question was shown, so your answer was not saved. '
+  + 'Look at the question again, then answer.';
+
 export function failWords(error) {
   const status = error && error.response && error.response.status;
+  // a deck-height 409 says which of three things happened (`code`), each in its own words
+  const data = (error && error.response && error.response.data) || {};
+  if (status === 409 && data.code === 'drawings_changed') return DRAWINGS_CHANGED;
+  if (status === 409 && (data.code === 'answered_by_other' || data.code === 'refresh') && typeof data.detail === 'string') return data.detail;
   const detail = error && error.response && error.response.data && String(error.response.data.detail || '');
   if (status === 409 && /someone else answered/i.test(detail)) {
     return 'Someone else answered this since you loaded it. The list was reloaded: look at it again and answer.';
