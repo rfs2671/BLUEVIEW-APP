@@ -2214,7 +2214,7 @@ def outline_round(page, x: float, y: float, mark: str = "") -> Optional[Dict[str
         # the mark's own words only: a size written beside the tag is not part of it
         from lib import plan_tag_symbols as pts
         own = [w_ for w_ in _words_of(page) if abs((w_[1] + w_[3]) / 2 - x) <= 8 and abs((w_[2] + w_[4]) / 2 - y) <= 8
-               and pts.normal_mark(w_[0]) and pts.normal_mark(w_[0]) in mark]
+               and not re.search(r"[\"']", str(w_[0])) and pts.normal_mark(w_[0]) and pts.normal_mark(w_[0]) in mark]
         if own:
             bx = (min(w_[1] for w_ in own), min(w_[2] for w_ in own), max(w_[3] for w_ in own), max(w_[4] for w_ in own))
     w, h = bx[2] - bx[0], bx[3] - bx[1]
