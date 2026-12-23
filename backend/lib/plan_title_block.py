@@ -279,7 +279,7 @@ def _tidy(title: str) -> str:
 
 #: what a revision block prints. Never a sheet's title, wherever it is labelled.
 _REVISION = re.compile(r"\b(?:REVIS(?:ED|IONS?)|ISSUED|(?:RE)?SUBMISSION|SUBMITTED|OBJECTIONS?|ADDENDUM|BULLETIN|PER\s+DOB|"
-                       r"COMMENTS|PERMIT\s+SET|FILING|FOR\s+APPROVAL)\b", re.I)
+                       r"COMMENTS|PERMIT\s+SET|FILING|FOR\s+APPROVAL|(?:PE|RA|DOB)['\u2019]?S?\s+APPROVAL)\b", re.I)
 _MAX_TITLE_LINES = 6
 
 
@@ -344,10 +344,10 @@ def _adjacent_title(page, number, strip, repeated) -> Optional[tuple]:
     (firm, address, project) are not a sheet's title."""
     span = min(page["w"], page["h"])
 
-    def ok(ln):
+    def ok(ln, repeats=False):
         t = ln["text"].strip()
         return (ln["dir"] == number["dir"] and _inside(strip, ln) and _value_like(t) and not _is_label(t)
-                and not _REVISION.search(t) and (_squash(t) not in repeated or _DRAWING_WORD.search(t)) and abs(ln["v0"] - number["v0"]) <= 0.25 * span
+                and not _REVISION.search(t) and (repeats or _squash(t) not in repeated or _DRAWING_WORD.search(t)) and abs(ln["v0"] - number["v0"]) <= 0.25 * span
                 and abs((ln["u0"] + ln["u1"]) / 2 - (number["u0"] + number["u1"]) / 2) <= 0.22 * span)
 
     near = [ln for ln in page["lines"] if ln is not number and ok(ln)]
@@ -358,16 +358,27 @@ def _adjacent_title(page, number, strip, repeated) -> Optional[tuple]:
     if not pool:
         return None
     seed = min(pool, key=lambda ln: (-round(ln["size"]), abs(ln["v0"] - number["v0"])))
+    # a line most sheets repeat CONTINUES a title when it is set as one with it: the same size, tight and under it
+    also = [ln for ln in page["lines"] if ln is not number and ok(ln, repeats=True) and ln not in near]
+
+    def gap(ln, b):
+        return max(ln["v0"] - b["v1"], b["v0"] - ln["v1"])
+
     block = [seed]
     grew = True
-    while grew and len(block) < 5:
+    while grew and len(block) < _MAX_TITLE_LINES:
         grew = False
-        for ln in near:
+        for ln in near + also:
             if ln in block or not 0.8 <= ln["size"] / max(seed["size"], 0.1) <= 1.25:
                 continue
-            # lines set tight overlap a little; a line on the same baseline is another cell
-            if any(-0.6 * seed["size"] <= max(ln["v0"] - b["v1"], b["v0"] - ln["v1"]) <= 1.0 * seed["size"]
-                   for b in block):
+            if ln in near:
+                # lines set tight overlap a little; a line on the same baseline is another cell
+                fits = any(-0.6 * seed["size"] <= gap(ln, b) <= 1.0 * seed["size"] for b in block)
+            else:
+                fits = 0.92 <= ln["size"] / seed["size"] <= 1.08 and any(
+                    -0.6 * seed["size"] <= gap(ln, b) <= 0.5 * seed["size"] and ln["u0"] <= b["u1"] and ln["u1"] >= b["u0"]
+                    for b in block)
+            if fits and len(block) < _MAX_TITLE_LINES:
                 block.append(ln)
                 grew = True
     # a line set against the block that is not in it was left out: the title is not whole
@@ -437,7 +448,7 @@ _FILLER = {"PROPOSED", "NEW", "THE", "AND", "OF", "SHEET", "DRAWING"}
 
 def _words(title: str) -> set:
     out = set()
-    for w in re.findall(r"[A-Z0-9]+", str(title or "").upper()):
+    for w in re.findall(r"[A-Z0-9]+", str(title or "").upper().replace("BULKEAD", "BULKHEAD")):
         w = _ORDINALS.get(w, w)
         if len(w) > 3 and w.endswith("S") and not w.endswith("SS"):
             w = w[:-1]
@@ -536,10 +547,10 @@ def settle(sources: Dict[str, Any]) -> Dict[str, Any]:
         confirmed = sum(1 for k in keys if _confirms(title, named[k])) > 1
         floors_of_caps = frozenset().union(*[meaning(c)["floors"] for c in caps]) if caps else frozenset()
         if own and floors_of_caps:
-            if floors_of_caps == own:
-                confirmed = confirmed or any(_confirms(title, c) for c in caps)
-            elif not floors_of_caps <= own:
+            # other drawings on the sheet have their own captions: a conflict only when NO caption is of the sheet's floors
+            if not any(meaning(c)["floors"] and meaning(c)["floors"] <= own for c in caps):
                 return dict(res, status=CONFLICT)
+            confirmed = confirmed or any(_confirms(title, c) for c in caps)
         elif not own:
             confirmed = confirmed or any(_confirms(title, c) for c in caps)
         return dict(res, status=SETTLED if confirmed else SINGLE, title=title)

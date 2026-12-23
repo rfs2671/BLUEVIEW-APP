@@ -91,3 +91,15 @@ def test_the_fire_alarm_sheets_keep_both_lines():
 def test_the_riser_sheets_keep_both_lines():
     pages = [block(f"P-{300 + k}", [(a, 1470, 18), (b, 1492, 18)], label="DRAWING TITLE :") for k, (a, b) in enumerate(RISERS)]
     assert [g["sheet_title"] for g in read(*pages)] == [f"{a} {b}" for a, b in RISERS]
+
+
+def test_without_a_label_the_lines_every_sheet_repeats_still_finish_the_title():
+    pages = [page([L(a, 2300, 1400, 24), L("SPRINKLER SYSTEM", 2300, 1426, 24), L("PLANS", 2300, 1452, 24),
+                   L("12 ELM STREET", 2300, 1300, 18), L("SP-00%d" % k, 2300, 1600, 36)])
+             for k, a in enumerate(["1ST & 2ND FLOOR", "3RD & 4TH FLOOR", "5TH & 6TH FLOOR", "ROOF FLOOR"], 1)]
+    assert read(*pages)[0]["sheet_title"] == "1ST & 2ND FLOOR SPRINKLER SYSTEM PLANS"
+
+
+def test_an_approval_stamp_is_not_part_of_the_title():
+    got = read(block("A-101", [("PLOT PLAN", 1475, 18), ("PE'S APPROVAL", 1500, 18)]), other())[0]
+    assert got["sheet_title"] == "PLOT PLAN"

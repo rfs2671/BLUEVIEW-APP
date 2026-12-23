@@ -49,3 +49,9 @@ def test_a_title_block_field_is_no_drawing_list_row():
     for k, t in enumerate(["DRAWN: ED", "CHK BY: AB", "DATE: 1/2/26", "SCALE: AS NOTED", "JOB NO: 12", "DWG #:"]):
         rows += [line(f"A-10{k}", 100, 100 + 30 * k), line(t, 200, 100 + 30 * k)]
     assert tb.drawing_list({"w": 2592.0, "h": 1728.0, "lines": tb.lines_from_words(rows)}) == {}
+
+
+@pytest.mark.parametrize("title,caps", [("ROOF FRAMING PLAN", ["ROOF FRAMING PLAN", "BULKHEAD ROOF FRAMING PLAN"]),
+                                        ("ROOF AND BULKEAD PLAN", ["BULKHEAD PLAN", "ROOF PLAN"])])
+def test_another_drawing_on_the_sheet_does_not_contradict_its_title(title, caps):
+    assert tb.settle({"title_block": title, "caption": caps})["title"] == title
