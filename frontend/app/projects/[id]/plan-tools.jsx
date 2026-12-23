@@ -19,6 +19,7 @@ import {
 } from '../../../src/components/PlanUI';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
+import { warmModelViewer } from '../../../src/components/modelViewerWarm';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import ReadingProgress from '../../../src/components/ReadingProgress';
@@ -45,7 +46,7 @@ import {
 // The words and the rules are in src/utils/planTools.js: every reason the server
 // gives is turned into a plain sentence there, and the server's own text stays
 // behind a "More detail" tap. Each card fills in on its own: nothing waits for the
-// 3D library or the model file, which load only when the 3D card is opened.
+// 3D library (fetched quietly once the page has settled) or the model file, which loads only when the 3D card is opened.
 // Every word is 16 points or more, every tap 48 or more, in light and in dark.
 
 const PAGE = 30;
@@ -441,6 +442,15 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
   );
 }
 
+// The 3D library comes down quietly once the page has settled and there IS a building to open, so the first tap does not wait for it.
+function useWarmViewer(ready) {
+  useEffect(() => {
+    if (!ready) return undefined;
+    const t = setTimeout(warmModelViewer, 1200);
+    return () => clearTimeout(t);
+  }, [ready]);
+}
+
 function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
   const [failed, setFailed] = useState(false);
   // The viewer draws its own floor picker, turn / zoom / start-over buttons, hint and
@@ -456,6 +466,8 @@ function ModelPanel({ track, colors, isDesktop, online, onRetry }) {
         notDrawn={track.notDrawn}
         scaleNote={track.scaleNote}
         typical={track.typical}
+        floorPlans={track.floorPlans}
+        fileBytes={track.bytes}
         onFail={() => setFailed(true)}
       />
       {Platform.OS === 'web' && failed ? <PlanButton title="Try again" disabled={!online} onPress={onRetry} /> : null}
@@ -526,6 +538,7 @@ export default function ProjectPlanToolsScreen() {
   const cardM = modelCard({ load: modelPart.loadState, model, finished });
   const cardP = problemsCard({ load: clashPart.loadState, clash, set: activeSet, finished });
   const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
+  useWarmViewer(!!track);
   // The date a result was made is said once: the header says when the drawings were read, so a result made the same
   // day does not repeat it.
   const readOn = reading && reading.updatedAt ? shortDate(reading.updatedAt) : null;

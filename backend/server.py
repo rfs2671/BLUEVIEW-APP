@@ -89827,7 +89827,8 @@ async def get_project_plan_model3d(project_id: str, current_user=Depends(get_pro
 
 @api_router.get("/projects/{project_id}/plan-model3d/{track}.glb",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_plan_model3d_glb(project_id: str, track: str, current_user=Depends(get_project_admin_user)):
+async def get_project_plan_model3d_glb(project_id: str, track: str, request: Request,
+                                       current_user=Depends(get_project_admin_user)):
     """One track's model file (glTF binary, feet, X east / Y up / Z south).
     404 when the track has no model, and the reason says why."""
     if track not in DRAWING_TRACKS:
@@ -89837,9 +89838,55 @@ async def get_project_plan_model3d_glb(project_id: str, track: str, current_user
     if not m or m["status"] != "ready" or not m.get("glb"):
         raise HTTPException(status_code=404,
                             detail=(m or {}).get("reason") or "no plan rows are stored for this track")
-    return Response(content=m["glb"], media_type="model/gltf-binary",
-                    headers={"Content-Disposition": f'inline; filename="model_{track}.glb"',
-                             "Cache-Control": "private, no-store"})
+    headers = {"Content-Disposition": f'inline; filename="model_{track}.glb"', "Cache-Control": "private, no-store",
+               "Vary": "Accept-Encoding"}
+    body = m["glb"]
+    if "gzip" in (request.headers.get("accept-encoding") or "").lower():
+        # Most of the file is the words that say where each part comes from: it squeezes to about a tenth.
+        import gzip as _gzip
+        body = await asyncio.to_thread(_gzip.compress, body, 4)
+        headers["Content-Encoding"] = "gzip"
+    return Response(content=body, media_type="model/gltf-binary", headers=headers)
+
+
+@api_router.get("/projects/{project_id}/plan-model3d/floor/{page_id}.webp",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_plan_model3d_floor(project_id: str, page_id: str, box: str = "",
+                                         current_user=Depends(get_project_admin_user)):
+    """A floor's own plan drawing, cut to the patch the 3D floor covers and cleaned of small writing (lib/plan_floor_picture.py).
+    The page image the indexer already stored is the only thing read. Made once, then kept beside the plan's other pictures."""
+    from bson import ObjectId as _Oid
+    from lib import plan_floor_picture as _fp
+    want = _fp.clean_box(box.split(","))
+    if want is None or not _Oid.is_valid(page_id):
+        raise HTTPException(status_code=404, detail="no such floor picture")
+    page = await db.document_page_index.find_one(
+        {"_id": _Oid(page_id)}, {"file_id": 1, "page_number": 1, "page_jpeg_r2_key": 1, "file_hash": 1, "file_name": 1})
+    rec = None
+    if page and _Oid.is_valid(str(page.get("file_id"))):
+        rec = await db.project_files.find_one({"_id": _Oid(str(page["file_id"])), "project_id": str(project_id),
+                                               "is_deleted": {"$ne": True}}, {"name": 1})
+    if not rec:
+        raise HTTPException(status_code=404, detail="no such floor picture")
+    headers = {"Cache-Control": "private, max-age=31536000, immutable"}
+    n = int(page.get("page_number") or 1)
+    key = (f"plans/{project_id}/{page['file_id']}/page_{n}_floor_"
+           f"{_fp.digest(page_id, str(page.get('file_hash') or ''), want)}.webp")
+    if _r2_client and R2_BUCKET_NAME:
+        try:
+            got = await asyncio.to_thread(_r2_client.get_object, Bucket=R2_BUCKET_NAME, Key=key)
+            return Response(content=await asyncio.to_thread(got["Body"].read), media_type="image/webp", headers=headers)
+        except Exception:
+            pass                          # not made yet
+    jpeg = await _fetch_page_jpeg(page)
+    made = await asyncio.to_thread(_fp.picture, jpeg, _render_dpi_for(page.get("file_name") or rec.get("name") or "", n), want) if jpeg else None
+    if not made:
+        raise HTTPException(status_code=404, detail="the drawing's picture is not stored")
+    try:
+        await asyncio.to_thread(_upload_to_r2, made, key, "image/webp")
+    except Exception as e:
+        logger.warning("floor picture %s not kept: %r", key, e)
+    return Response(content=made, media_type="image/webp", headers=headers)
 
 async def _clash_payload(project_id: str) -> dict:
     """The stored clash list as the route contract's JSON. Reads the pass's rows only."""

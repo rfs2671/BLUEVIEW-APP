@@ -112,6 +112,8 @@ function cleanTracks(list) {
         .map((n) => ({ kind: String(n.kind || ''), what: String(n.what), why: String(n.why) })),
       typical: (Array.isArray(t.typical) ? t.typical : []).filter((x) => typeof x === 'string' && x).map(String),
       scaleNote: typeof t.scale === 'string' ? t.scale : '',
+      floorPlans: (Array.isArray(t.floor_plans) ? t.floor_plans : []).filter((p) => p && p.level && p.url && p.box_ft),
+      bytes: Number(t.bytes) > 0 ? Number(t.bytes) : null,
     });
   }
   // The latest drawings first: they are the ones shown unless somebody switches.

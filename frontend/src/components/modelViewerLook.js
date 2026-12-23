@@ -13,19 +13,20 @@
 
 /** How each kind of part is painted. `side` the faces, `top` the faces that point up (walls only), `opacity` 1 = solid. */
 export const LOOK = {
-  wall: { side: '#EDE6D4', top: '#36414F', opacity: 1 },
-  wall_light: { side: '#FFFCF3', top: '#8E9BAC', opacity: 1 },
-  window: { side: '#9AD3F5', top: '#9AD3F5', opacity: 0.5 },
-  door: { side: '#FF6A13', top: '#C2480A', opacity: 1 },
-  opening: { side: '#F2C230', top: '#C79A12', opacity: 0.95 },
-  stair: { side: '#36B8A6', top: '#36B8A6', opacity: 0.3 },
-  'stair treads': { side: '#0F6F63', top: '#0F6F63', opacity: 1 },
-  // A concrete column: a calm grey-blue, a darker top, clearly neither a wall nor a door.
-  column: { side: '#A7B1BE', top: '#56626F', opacity: 1 },
+  // An architect's card model: warm card, and a dark top where a wall is cut through, as a drawing inks a cut wall.
+  wall: { side: '#F4ECDC', top: '#2C3742', opacity: 1 },
+  wall_light: { side: '#FFFCF5', top: '#93A0AD', opacity: 1 },
+  window: { side: '#8CC6E4', top: '#8CC6E4', opacity: 0.55 },
+  door: { side: '#D08A4A', top: '#8C4F1C', opacity: 1 },
+  opening: { side: '#EBBE3C', top: '#C79A12', opacity: 0.85 },
+  stair: { side: '#3FAE93', top: '#3FAE93', opacity: 0.34 },
+  'stair treads': { side: '#0F6F5C', top: '#0F6F5C', opacity: 1 },
+  // A concrete column: cool grey with a dark top, clearly neither a wall nor a door.
+  column: { side: '#A9B0B7', top: '#37424E', opacity: 1 },
 };
 
-/** Structural kinds (beams, joist bays, posts, pipe runs...) are painted muted until the person asks for their colours. */
-export const STRUCTURE_MUTE = { toward: '#B9C1CB', mix: 0.72, opacity: 0.34 };
+/** Structural kinds (beams, joist bays, posts, pipe runs...) are painted in quiet concrete until the person asks for their colours. */
+export const STRUCTURE_MUTE = { toward: '#8F969C', mix: 0.94, opacity: 0.15 };
 
 function norm(x) {
   return String(x == null ? '' : x).replace(/_/g, ' ').trim().toLowerCase();

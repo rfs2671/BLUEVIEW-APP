@@ -513,7 +513,9 @@ class Refusals(unittest.TestCase):
         s = M.summary(out, "p1")
         self.assertEqual(s["status"], "ready")
         self.assertEqual({t["track"] for t in s["tracks"]}, {"filed", "post_co"})
-        self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels", "not_drawn", "scale", "typical"})
+        self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels", "not_drawn", "scale", "typical",
+                                                "bytes", "floor_plans"})
+        self.assertEqual(s["tracks"][0]["bytes"], len(out[s["tracks"][0]["track"]]["glb"]))
         self.assertTrue(s["tracks"][0]["url"].endswith("/plan-model3d/filed.glb"))
 
     def test_summary_is_not_ready_with_the_reasons_when_no_track_can_be_built(self):
@@ -685,6 +687,11 @@ class Route(unittest.TestCase):
         self.assertEqual(g.headers["content-type"], "model/gltf-binary")
         js, _b = M.read_glb(g.content)
         self.assertEqual(len(M.element_nodes(js)), sum(t["elements"].values()))
+        self.assertEqual(g.headers.get("content-encoding"), "gzip")          # squeezed for whoever can read it
+        plain = c.get(t["url"], headers={"accept-encoding": "identity"})
+        self.assertIsNone(plain.headers.get("content-encoding"))
+        self.assertEqual(plain.content, g.content)
+        self.assertEqual(t["bytes"], len(g.content))
         self.assertEqual(c.get("/api/projects/p1/plan-model3d/post_co.glb").status_code, 404)
         self.assertEqual(c.get("/api/projects/p1/plan-model3d/other.glb").status_code, 404)
 

@@ -1299,7 +1299,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                            "tread_nodes": tread_nodes, "columns": len(cols)},
                 "heights_basis": gmeta["heights_basis"], "glb": glb, "outline_ft": outline,
                 "origin_pt": {"x": x_min, "y": y_max, "pt_per_ft": ppf, "frame": f"{base.get('sheet_number')} display points"},
-                "registrations": [{k: r.get(k) for k in ("sheet_number", "level", "is_base", "usable", "dx", "dy",
+                "registrations": [{k: r.get(k) for k in ("page_id", "created_at", "sheet_number", "level", "is_base", "usable", "dx", "dy",
                                                          "anchors", "margin", "anchor_fraction", "refused")}
                                   for r in regs.values()]})
     return res
@@ -1668,6 +1668,11 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
     return out
 
 
+def floor_plans(model: Dict[str, Any], project_id: str) -> List[Dict[str, Any]]:
+    from lib.plan_floor_picture import address, placements
+    return [{"level": p["level"], "sheet": p["sheet"], "box_ft": p["box_ft"], "url": address(project_id, p)} for p in placements(model)]
+
+
 def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any]:
     """The route's JSON (GET .../plan-model3d). The contract:
     {"status": "ready"|"not_ready", "reason", "tracks": [{"track", "label",
@@ -1686,7 +1691,11 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
                        "heights_basis": m["heights_basis"],
                        "levels": m.get("level_coverage") or {"shown": [], "missing": [], "note": None},
                        "not_drawn": m.get("not_drawn") or [], "scale": scale_sentence(m.get("scale")),
-                       "typical": m.get("typical") or []})
+                       "typical": m.get("typical") or [],
+                       # the file's size, so a page can show honest progress while the file comes down squeezed
+                       "bytes": len(m.get("glb") or b""),
+                       # each floor's own plan drawing, for the floors whose sheet is proven to line up (lib/plan_floor_picture.py)
+                       "floor_plans": floor_plans(m, project_id)})
     if not tracks:
         return {"status": "not_ready", "reason": "; ".join(why) or "no plan rows are stored for this project",
                 "tracks": []}

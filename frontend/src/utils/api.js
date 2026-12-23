@@ -2113,6 +2113,11 @@ export const planToolsAPI = {
     });
     return response.data;
   },
+  // A floor's plan drawing, printed under the 3D floor: a small picture. The address changes when the drawing does, so the browser keeps it.
+  floorPicture: async (url) => {
+    const response = await apiClient.get(url, { responseType: 'blob', timeout: 60000 });
+    return response.data;
+  },
   clash: async (projectId) => {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-clash`);
     return response.data;
