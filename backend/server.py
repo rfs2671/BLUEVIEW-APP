@@ -1868,6 +1868,13 @@ class CountingCORSMiddleware(CORSMiddleware):
                 pass
 
 
+# TEXT ANSWERS LEAVE COMPRESSED -- see lib/json_gzip.py. Registered here so it
+# sits just INSIDE CORS (which must stay outermost, see below) and outside
+# everything that writes a body.
+from lib.json_gzip import JsonGzipMiddleware  # noqa: E402
+app.add_middleware(JsonGzipMiddleware)
+
+
 # ── CORS — REGISTERED LAST, WHICH MAKES IT THE OUTERMOST LAYER ────────────
 #
 # Starlette's add_middleware PREPENDS, so the LAST registration wraps every
@@ -31741,8 +31748,18 @@ async def get_project_logbooks(
     limit: int = Query(50, ge=1, le=500),
     skip: int = Query(0, ge=0),
     include_withdrawn: bool = False,
+    view: Optional[str] = Query(
+        None, max_length=16,
+        description="`index`: which records there are and their state, no "
+                    "content. `text`: whole records with each picture replaced "
+                    "by a `*_deferred` flag. Omit for whole records.",
+    ),
 ):
     """Get all logbooks for a project, optionally filtered by type and date.
+
+    `view` IS OPT-IN and absent means the body this route has always sent: an
+    installed app that has not updated asks without it. See LIGHT LOGBOOK
+    READS below for what each form leaves out and who may use it.
 
     ── WITHDRAWN AMENDMENTS ARE OUT BY DEFAULT, AND THIS IS THE LEVERAGE POINT ─
     This is the read every editor and the CP home makes, and TWELVE client
@@ -31778,12 +31795,110 @@ async def get_project_logbooks(
         query["log_type"] = log_type
     if date:
         query["date"] = date
+    if _logbook_view(view) == "index":
+        return await paginated_query(
+            db.logbooks, query, sort_field="date", limit=limit, skip=skip,
+            projection=LOGBOOK_STATUS_FIELDS)
     result = await paginated_query(db.logbooks, query, sort_field="date", limit=limit, skip=skip)
+    if view == "text":
+        result["items"] = [_light_logbook(row) for row in result["items"]]
     return result
 
+
+# ══ LIGHT LOGBOOK READS ══════════════════════════════════════════════════════
+#
+# A record carries its pictures inline: each worker's signature is ~42 KB, each
+# photo's small copy ~32 KB and, until the log is filed, its full copy ~200 KB.
+# So the list of 186 orientations was 8 MB, for a screen that shows names and
+# never draws a signature, and the CP's home was sent today's photos and every
+# signature at the gate to print "Filed" or "Draft".
+#
+#   view=index  the home screen. What logTypeStatus / collapseChains
+#               (frontend/src/utils/amendmentChain.js) and isPhotoWindowOpen
+#               read, and nothing else.
+#   view=text   the orientation list and the filed-record view. Everything but
+#               the pictures; `<field>_deferred: true` stands where each was, so
+#               a man whose picture is merely absent is never read as unsigned.
+#
+# A LIGHT RECORD MUST NEVER BE SAVED OVER A WHOLE ONE. The orientation screen
+# saves a row it got from its list, and a save replaces `data` whole -- so
+# without _restore_light_copy, assigning a man's trade would erase his
+# signature. Every route that stores a client's `data` calls it.
+LOGBOOK_STATUS_FIELDS = {
+    "date": 1, "log_type": 1, "status": 1, "is_locked": 1,
+    "is_amendment": 1, "parent_logbook_id": 1,
+    "created_at": 1, "updated_at": 1, "project_id": 1,
+    "data.worker_id": 1, "data.worker_name": 1,
+}
+
+
+def _logbook_view(view):
+    """The view asked for, or None. A misspelt one is a 400: falling through to
+    the whole body would send megabytes with nothing saying why."""
+    if not isinstance(view, str):   # the Query() default, when called directly
+        return None
+    if view not in SUBMITTED_LOGBOOK_VIEWS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown view {view!r}; expected one of {sorted(SUBMITTED_LOGBOOK_VIEWS)}")
+    return view
+
+
+def _light_logbook(row: dict) -> dict:
+    """The record without its pictures, each replaced by a `*_deferred` flag.
+    A copy: the caller's record is not changed."""
+    row = _defer_photo_thumbs(_defer_signature_images(row))
+    acts = (row.get("data") or {}).get("activities") if isinstance(row.get("data"), dict) else None
+    if not isinstance(acts, list):
+        return row
+
+    def light(photo):
+        if not isinstance(photo, dict) or not photo.get("base64"):
+            return photo
+        return {**{k: v for k, v in photo.items() if k != "base64"},
+                "base64" + SIGNATURE_DEFERRED_SUFFIX: True}
+    acts = [{**a, "photos": [light(p) for p in a["photos"]]}
+            if isinstance(a, dict) and isinstance(a.get("photos"), list) else a
+            for a in acts]
+    return {**row, "data": {**row["data"], "activities": acts}}
+
+
+def _restore_light_copy(data, stored):
+    """`data` as it may be stored: a picture a light read left out is put back
+    from the stored record, and no `*_deferred` flag is ever written.
+
+    ONLY THE ORIENTATION'S OWN SIGNATURE CAN BE PUT BACK, because it sits at one
+    fixed place. Inside a list (workers, attendees, photos) a row may have moved
+    since the light copy was read, and guessing would put one man's signature
+    under another man's name. No screen saves such a copy; if one ever does, it
+    is refused with the stored record untouched."""
+    if not isinstance(data, dict):
+        return data
+    flag = "worker_signature" + SIGNATURE_DEFERRED_SUFFIX
+    if flag in data:
+        data = {k: v for k, v in data.items() if k != flag}
+        kept = (stored or {}).get("worker_signature") if isinstance(stored, dict) else None
+        if not _is_signature_image(data.get("worker_signature")) and kept:
+            data["worker_signature"] = kept
+    for name in ("workers", "attendees", "activities"):
+        for holder in data.get(name) if isinstance(data.get(name), list) else []:
+            if not isinstance(holder, dict):
+                continue
+            photos = holder.get("photos") if isinstance(holder.get("photos"), list) else []
+            if any(str(k).endswith(SIGNATURE_DEFERRED_SUFFIX) and v is True
+                   for h in (holder, *photos) if isinstance(h, dict) for k, v in h.items()):
+                raise HTTPException(status_code=409, detail={"code": "LIGHT_COPY_NOT_SAVED"})
+    return data
+
+
 @api_router.get("/logbooks/{logbook_id}")
-async def get_logbook(logbook_id: str, current_user = Depends(get_current_user)):
-    """Get a single logbook entry.
+async def get_logbook(
+    logbook_id: str,
+    current_user = Depends(get_current_user),
+    view: Optional[str] = Query(None, max_length=16),
+):
+    """Get a single logbook entry. `view=text` leaves the pictures out (see
+    LIGHT LOGBOOK READS); without it the whole record, as always.
 
     This read used to match on `_id` alone — no company, no project, no
     is_deleted — so any authenticated user could read any company's logbook,
@@ -31810,6 +31925,8 @@ async def get_logbook(logbook_id: str, current_user = Depends(get_current_user))
     project = await db.projects.find_one({"_id": to_query_id(project_id)})
     if not project or not user_can_act_on_project(project, project_id, current_user):
         raise HTTPException(status_code=403, detail="Not authorized for this logbook")
+    if _logbook_view(view) == "text":
+        logbook = _light_logbook(logbook)
     return serialize_id(logbook)
 
 def _parse_iso_dt(raw):
@@ -32957,6 +33074,7 @@ async def create_logbook(data: LogbookCreate, current_user = Depends(get_current
         # for a worse one.
 
     existing = await db.logbooks.find_one(dedupe_filter)
+    data.data = _restore_light_copy(data.data, (existing or {}).get("data"))
     if existing:
         # Tier 1 (1): a FINALIZED (locked) log is immutable (§28-211.1). An upsert
         # onto it is a tamper attempt — reject; corrections go through /amend.
@@ -33234,6 +33352,7 @@ async def update_logbook(logbook_id: str, data: LogbookUpdate, current_user = De
     # Tenant + project gate. Returns the doc, so the CP branch and the lock
     # check below reuse it instead of re-reading.
     existing_lb = await _authorize_logbook_write(logbook_id, current_user)
+    data.data = _restore_light_copy(data.data, (existing_lb or {}).get("data"))
 
     # PROJECT WRITE-SCOPE GATE: kept ahead of the general rule for its specific
     # message. Subsumed by the assigned branch above, and cheap.
@@ -34653,7 +34772,8 @@ async def amend_logbook(logbook_id: str, data: dict, current_user = Depends(get_
         "log_type": original.get("log_type"),
         "date": original.get("date"),
         # Start from the original's data unless the caller supplies corrected data.
-        "data": (data or {}).get("data", original.get("data")),
+        "data": _restore_light_copy(
+            (data or {}).get("data", original.get("data")), original.get("data")),
         "cp_signature": None,      # an amendment must be re-signed
         "cp_name": None,
         "status": "draft",
@@ -35757,30 +35877,37 @@ async def get_logbook_notifications(project_id: str, current_user = Depends(get_
                 covered_worker_ids.add(a["worker_id"])
 
     # Missing workers = on site this week but not in toolbox
+    #
+    # THE COMPANY IS PER PROJECT, and the workers document deliberately does not
+    # carry one — see the note at the register_and_checkin insert: "no `trade` /
+    # `company` here. Those are per-project and live in worker_project_trades; a
+    # worker-level copy is what bled across jobs."
+    #
+    # So worker.get("company") was ALWAYS None, and the CP home rendered "Andre
+    # Duval ()" — a worker nobody can place, against a Tool Box Talk somebody
+    # has to go and give.
+    #
+    # _get_worker_project_trade returns None rather than reaching for the worker
+    # doc, so an absent pairing stays absent: the client is told there is no
+    # company, not given a wrong one.
+    #
+    # EVERY MAN AT ONCE. Two round trips each, one man after another, is what
+    # the CP's home waited for every time it was opened.
     missing_toolbox = []
-    for wid in worker_ids_this_week:
-        if wid not in covered_worker_ids:
-            worker = await db.workers.find_one({"_id": to_query_id(wid)})
-            if worker:
-                # THE COMPANY IS PER PROJECT, and the workers document
-                # deliberately does not carry one — see the note at the
-                # register_and_checkin insert: "no `trade` / `company` here.
-                # Those are per-project and live in worker_project_trades; a
-                # worker-level copy is what bled across jobs."
-                #
-                # So worker.get("company") was ALWAYS None, and the CP home
-                # rendered "Andre Duval ()" — a worker nobody can place,
-                # against a Tool Box Talk somebody has to go and give.
-                #
-                # _get_worker_project_trade returns None rather than reaching
-                # for the worker doc, so an absent pairing stays absent: the
-                # client is told there is no company, not given a wrong one.
-                _pairing = await _get_worker_project_trade(wid, project_id)
-                missing_toolbox.append({
-                    "worker_id": wid,
-                    "worker_name": worker.get("name"),
-                    "company": (_pairing or {}).get("company") or None,
-                })
+
+    async def _missing(wid):
+        worker = await db.workers.find_one({"_id": to_query_id(wid)}, {"name": 1})
+        if not worker:
+            return None
+        _pairing = await _get_worker_project_trade(wid, project_id)
+        return {
+            "worker_id": wid,
+            "worker_name": worker.get("name"),
+            "company": (_pairing or {}).get("company") or None,
+        }
+    missing_toolbox.extend(row for row in await asyncio.gather(*(
+        _missing(wid) for wid in worker_ids_this_week
+        if wid not in covered_worker_ids)) if row)
 
     # Count orientation docs that haven't been CP-signed yet.
     #
@@ -36598,7 +36725,7 @@ async def get_weather(lat: Optional[float] = None, lng: Optional[float] = None, 
         raise HTTPException(status_code=502, detail="Could not fetch weather data")
 
 @api_router.get("/logbooks/project/{project_id}/checkins-today")
-async def get_project_checkins_today(project_id: str, date: Optional[str] = None, envelope: bool = False, current_user = Depends(get_current_user), _proj = Depends(require_project_access)):
+async def get_project_checkins_today(project_id: str, date: Optional[str] = None, envelope: bool = False, signatures: bool = True, current_user = Depends(get_current_user), _proj = Depends(require_project_access)):
     """Get all workers checked in to a project on a given date (for
     auto-populating log books).
 
@@ -36629,6 +36756,12 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
     two id spaces have no join key (WorkerEnrollment carries no worker_id;
     card_audit.py:272-290). So the drop is COUNTED rather than silently taken,
     and a non-zero count means the headcount may be short by that many.
+
+    SIGNATURES (`?signatures=0`) — OPT-OUT, AND THE DEFAULT SENDS THEM. A
+    legacy row carries the man's signature picture inline (~42 KB each, 2.5 MB
+    for a gate of sixty) and only the pre-shift sheet draws it. The other four
+    screens ask without it; such a row then says `worker_signature_deferred:
+    true`, so a picture left out is never read as a man who did not sign.
 
     Merges two sources so the rollout from the legacy `checkins`
     collection to the new gate-based `sign_ins` + `worker_enrollments`
@@ -36906,6 +37039,17 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
         project_id, [c.get("worker_id") for c in legacy],
     )
 
+    # AT ONCE, NOT ONE AFTER ANOTHER. This was one round trip per man, in
+    # line, on the roster every log waits for. Same reads, only the fields the
+    # row below uses.
+    _legacy_wids = list(dict.fromkeys(
+        c.get("worker_id") for c in legacy if c.get("worker_id")))
+    _worker_by_wid = dict(zip(_legacy_wids, await asyncio.gather(*(
+        db.workers.find_one({"_id": to_query_id(w)}, {
+            "name": 1, "company": 1, "osha_number": 1,
+            "certifications": 1, "signature": 1,
+        }) for w in _legacy_wids))))
+
     seen_legacy_wids: set = set()
     for c in legacy:
         wid = c.get("worker_id")
@@ -36915,7 +37059,7 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
         if wid and str(wid) in seen_worker_ids:
             _collapsed += 1
             continue          # same id, already emitted by an earlier pass
-        worker = await db.workers.find_one({"_id": to_query_id(wid)}) if wid else None
+        worker = _worker_by_wid.get(wid)
         # Same rule as the first pass: a token meaning "nothing was
         # read" must not be a dedupe key. See lib/ocr_text.py.
         name = norm_ocr_str(c.get("worker_name")
@@ -37090,6 +37234,12 @@ async def get_project_checkins_today(project_id: str, date: Optional[str] = None
             "review_decision": None,
             "cert_warnings": [],
         })
+
+    if signatures is False:
+        for row in result:
+            if row.get("worker_signature"):
+                row["worker_signature"] = None
+                row["worker_signature" + SIGNATURE_DEFERRED_SUFFIX] = True
 
     if not envelope:
         # The shape three screens already parse. Unchanged, deliberately.

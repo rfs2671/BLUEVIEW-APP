@@ -1373,18 +1373,37 @@ export const logbooksAPI = {
     return Array.isArray(data) ? data : (data?.items ?? []);
   },
 
-  // A per-worker log (the orientation) holds one row per man and outgrows the
-  // server's default page of 50 on a real job. Same read, the server's max page.
-  getAllByProject: async (projectId, logType) => {
+  // THE CP HOME'S READ: which logs exist today and whether each is filed, with
+  // no content. The whole records carry every photo and signature of the day,
+  // megabytes for a screen that prints "Filed" or "Draft". A server older than
+  // this app ignores `view` and answers with the whole records, which the
+  // screen reads the same way.
+  getDayStatus: async (projectId, date) => {
     const response = await apiClient.get(`/api/logbooks/project/${projectId}`, {
-      params: { log_type: logType, limit: 500 },
+      params: { date, view: 'index' },
     });
     const data = response.data;
     return Array.isArray(data) ? data : (data?.items ?? []);
   },
 
-  getById: async (logbookId) => {
-    const response = await apiClient.get(`/api/logbooks/${logbookId}`);
+  // A per-worker log (the orientation) holds one row per man and outgrows the
+  // server's default page of 50 on a real job. Same read, the server's max page.
+  // `view: 'text'` leaves out each man's signature picture (~42 KB, which this
+  // list never draws) and says `worker_signature_deferred` in its place. SAVING
+  // SUCH A ROW IS SAFE: the server puts the picture back (_restore_light_copy).
+  getAllByProject: async (projectId, logType) => {
+    const response = await apiClient.get(`/api/logbooks/project/${projectId}`, {
+      params: { log_type: logType, limit: 500, view: 'text' },
+    });
+    const data = response.data;
+    return Array.isArray(data) ? data : (data?.items ?? []);
+  },
+
+  // `light` leaves the pictures out of the record. Only for a screen that draws
+  // its photos from their own address and never saves what it read.
+  getById: async (logbookId, { light = false } = {}) => {
+    const response = await apiClient.get(`/api/logbooks/${logbookId}`,
+      light ? { params: { view: 'text' } } : undefined);
     return response.data;
   },
 
@@ -1484,8 +1503,11 @@ export const logbooksAPI = {
     return response.data;
   },
 
-  getCheckinsForDate: async (projectId, date = null) => {
+  // `marks: false` leaves out each man's signature picture. Only the pre-shift
+  // sheet puts it on its form, so only that screen asks with it.
+  getCheckinsForDate: async (projectId, date = null, { marks = true } = {}) => {
     const params = date ? { date } : {};
+    if (!marks) params.signatures = 0;
     const response = await apiClient.get(`/api/logbooks/project/${projectId}/checkins-today`, { params });
     return response.data;
   },
@@ -1511,7 +1533,8 @@ export const logbooksAPI = {
    * never has to guess whether it got the list or the wrapper.
    */
   getCheckinsRoster: async (projectId, date = null) => {
-    const params = { envelope: 1 };
+    // No signature pictures: the daily log counts men and never draws one.
+    const params = { envelope: 1, signatures: 0 };
     if (date) params.date = date;
     const response = await apiClient.get(
       `/api/logbooks/project/${projectId}/checkins-today`, { params },

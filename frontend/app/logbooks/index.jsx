@@ -325,21 +325,29 @@ export default function LogBooksScreen() {
   };
 
   const fetchProjectData = async (projectId) => {
+    // SIDE BY SIDE, not one after the other: the list used to wait for the late
+    // arrivals before it even asked for the logs. A failure costs only the card.
+    const reading = readProjectLogs(projectId);
+    if (readOnly) {
+      setLateArrivals(null);
+      await reading;
+      return;
+    }
+    const late = await logbooksAPI.syncLateArrivals(projectId).catch(() => null);
+    // Either half is worth a card: men waiting on a correction the CP must
+    // sign, or men already RECORDED on the signed log (nothing to sign).
+    const waiting = late && Array.isArray(late.late_workers) ? late.late_workers.length : 0;
+    const recorded = late && Array.isArray(late.recorded_workers) ? late.recorded_workers.length : 0;
+    setLateArrivals(waiting || recorded ? late : null);
+    await reading;
+    // It opened a correction the first read may have missed. Read again.
+    if (late && late.created) await readProjectLogs(projectId);
+  };
+
+  const readProjectLogs = async (projectId) => {
     try {
-      // FIRST, so the logs read below already includes the correction it may
-      // open. A failure costs only the card; nothing else waits on it.
-      if (!readOnly) {
-        const late = await logbooksAPI.syncLateArrivals(projectId).catch(() => null);
-        // Either half is worth a card: men waiting on a correction the CP must
-        // sign, or men already RECORDED on the signed log (nothing to sign).
-        const waiting = late && Array.isArray(late.late_workers) ? late.late_workers.length : 0;
-        const recorded = late && Array.isArray(late.recorded_workers) ? late.recorded_workers.length : 0;
-        setLateArrivals(waiting || recorded ? late : null);
-      } else {
-        setLateArrivals(null);
-      }
       const [logs, notifs, scaffoldInfo, reqLogbooks, catalog] = await Promise.all([
-        logbooksAPI.getByProject(projectId, null, today).catch(() => []),
+        logbooksAPI.getDayStatus(projectId, today).catch(() => []),
         logbooksAPI.getNotifications(projectId).catch(() => ({ missing_toolbox_talk: [], unsigned_orientations: 0, unaffirmed_logbooks: 0, unaffirmed_logbook_refs: [], stale_unsigned_logbooks: 0, stale_unsigned_logbook_refs: [], attestation_gaps: [] })),
         logbooksAPI.getScaffoldInfo(projectId).catch(() => null),
         projectsAPI.getRequiredLogbooks(projectId).catch(() => null),
