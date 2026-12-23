@@ -461,6 +461,18 @@ def _fits(short, long_, ppi) -> bool:
     return SIDE_MIN_PT <= short and long_ <= SIDE_MAX_PT and long_ <= ASPECT_MAX * short
 
 
+def _two_triangles(d: dict) -> bool:
+    """A solid rectangle filled as two triangles: six lines, each three closing on itself, together covering their box."""
+    items, r = d["items"], d["rect"]
+    if len(items) != 6 or any(i[0] != "l" for i in items):
+        return False
+    halves = [items[:3], items[3:]]
+    if any(math.dist(h[0][1], h[-1][-1]) > 0.5 for h in halves):
+        return False
+    box = (r[2] - r[0]) * (r[3] - r[1])
+    return bool(box) and abs(sum(SC.area([i[1] for i in h]) for h in halves) - box) <= 0.05 * box
+
+
 def column_shapes(page, ppi: Optional[float], dashed: Sequence[tuple] = ()) -> List[dict]:
     """Every closed rectangle or circle of column size drawn in ink, once: {"polygon","box","shape","sides","dark","hint",
     "dashed","texture"}."""
@@ -481,7 +493,11 @@ def column_shapes(page, ppi: Optional[float], dashed: Sequence[tuple] = ()) -> L
             continue
         if (r[0] + r[2]) / 2 > edge or len(d["items"]) > 80:
             continue
-        for run in SC._closed_runs(d):
+        runs = SC._closed_runs(d)
+        if dark_fill and _two_triangles(d):
+            corners = [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]
+            runs = [{"vertices": corners, "samples": corners, "curved": False}]
+        for run in runs:
             circ = SC._circle_of(run)
             if circ:
                 cx, cy, rad = circ
@@ -586,6 +602,21 @@ def _leader_out(segs, s) -> bool:
     return False
 
 
+def sheet_scale(page) -> Optional[float]:
+    """Points per real inch: the concrete reader's scale reading, else the one scale printed with its "=" run into a word
+    ('=1\'-0"'). None when the sheet prints none or two different ones."""
+    got = SC.sheet_pt_per_in(page)
+    if got:
+        return got
+    seen = set()
+    for p in phrases(page):
+        for m in re.finditer(r"(?<![\d/])(\d+)(?:/(\d+))?\"\s*=\s*1'-\s*0\"", p["text"]):
+            num, den = int(m.group(1)), int(m.group(2) or 1)
+            if num and den:
+                seen.add(72.0 * num / den / 12.0)
+    return seen.pop() if len(seen) == 1 else None
+
+
 def _has_round(schedule: dict, mark: str) -> bool:
     return any(z and z[0] == "round" for z in schedule["cells"].get(mark, {}).values())
 
@@ -629,7 +660,7 @@ def plan_word_marks(page, marks: Sequence[str]) -> Tuple[List[dict], List[dict],
 
 def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None) -> Dict[str, Any]:
     """Columns of one plan by mark. {"columns": [...], "named": [...], "ppi", "alias"}; floor-independent."""
-    ppi = SC.sheet_pt_per_in(page)
+    ppi = sheet_scale(page)
     from lib import plan_cells as pc
     from lib import plan_sheet as PS
     segments = PS.display_segments(page)

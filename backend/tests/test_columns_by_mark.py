@@ -306,7 +306,12 @@ def test_the_architects_solid_fills_are_compared_by_mark_and_the_structural_plan
         for _ in range(n):
             x, y = next(spot)
             r = outline(a, x, y, made["cells"][m][1], False)
-            a.rect(*r, fill=(0, 0, 0))
+            a.rect(*r)                                                   # outline, and the fill as two triangles
+            sh = a.page.new_shape()
+            for tri in (((r[0], r[1]), (r[2], r[1]), (r[2], r[3])), ((r[0], r[1]), (r[2], r[3]), (r[0], r[3]))):
+                sh.draw_polyline([a._p(*q) for q in tri + (tri[0],)])
+            sh.finish(color=None, fill=(0, 0, 0), width=0)
+            sh.commit()
             a.text(x, r[1] - 6, m)
     a.circle(1400, 900, 9)                                               # an unfilled tag holding a mark
     a.text(1400, 900, gone)
