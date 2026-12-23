@@ -2130,7 +2130,7 @@ export const planToolsAPI = {
     });
     return { blob: response.data };
   },
-  // { pages, unread, ask_for_original, where: [{ file, pages }] }: the pages with no readable text.
+  // { pages, unread, ocr, ask_for_original, where, where_ocr }: the pages with no text of their own.
   scanCheck: async (projectId) => {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-scan-check`);
     return response.data;

@@ -1,6 +1,7 @@
 """Pages the app could not read are said, truthfully: how many of how many, which ones, and "ask for the original PDF"
 only when most pages are pictures. A CAD sheet with its lettering drawn as lines is not a scan."""
 import os
+import random
 import sys
 import tempfile
 import unittest
@@ -66,6 +67,48 @@ class APageIsAScanOnlyWhenItIsAPicture(unittest.TestCase):
     def test_an_unreadable_file_says_nothing(self):
         from lib import plan_page_kind as K
         self.assertIsNone(K.is_picture("no such file.pdf", 1))
+
+
+def _strips(boxes, extra=b""):
+    return _pdf(b" ".join(b"q %d 0 0 %d %d %d cm /Im Do Q" % (w, h, x, y) for x, y, w, h in boxes) + b" " + extra, True)
+
+
+class AScanSavedAsStrips(unittest.TestCase):
+    """Strips count together: the area they cover, not the sum of their areas."""
+
+    def _picture(self, path):
+        from lib import plan_page_kind as K
+        try:
+            return K.is_picture(path, 1)
+        finally:
+            os.unlink(path)
+
+    def test_four_strips_cover_the_page(self):
+        self.assertIs(self._picture(_strips([(0, y, 1000, 200) for y in (0, 200, 400, 600)])), True)
+
+    def test_the_same_strip_drawn_four_times_is_not_the_page(self):
+        self.assertIs(self._picture(_strips([(0, 0, 1000, 200)] * 4)), False)
+
+    def test_the_covered_area_of_random_strips(self):
+        from lib import plan_page_kind as K
+        rng = random.Random(20261223)
+        for case in range(300):
+            boxes = []
+            for _ in range(rng.randrange(0, 9)):
+                x, y = rng.randrange(-4, 36), rng.randrange(-4, 28)
+                boxes.append((x, y, x + rng.randrange(1, 36), y + rng.randrange(1, 28)))
+            cells = {(i, j) for x0, y0, x1, y1 in boxes for i in range(x0, x1) for j in range(y0, y1)}
+            self.assertEqual(K.covered(boxes), len(cells), (case, boxes))
+
+    def test_random_strip_pages(self):
+        rng = random.Random(7)
+        for case in range(40):
+            boxes = []
+            for _ in range(rng.randrange(1, 7)):
+                x, y = rng.randrange(0, 10) * 100, rng.randrange(0, 8) * 100
+                boxes.append((x, y, rng.randrange(1, 11 - x // 100) * 100, rng.randrange(1, 9 - y // 100) * 100))
+            cells = {(i, j) for x, y, w, h in boxes for i in range(x // 100, (x + w) // 100) for j in range(y // 100, (y + h) // 100)}
+            self.assertIs(self._picture(_strips(boxes)), len(cells) > 40, (case, boxes))
 
 
 class TheIndexDecidesItOnce(unittest.TestCase):
@@ -152,8 +195,18 @@ TEXT = ("vector", None, "A-100")
 class WhatIsSaid(unittest.TestCase):
     def test_some_pages_are_listed_by_sheet_or_page_number(self):
         h = _project([TEXT, ("sparse", False, "P-101"), ("none", False, None), TEXT, TEXT])
-        self.assertEqual(_ask(h).json(), {"pages": 5, "unread": 2, "ask_for_original": False,
-                                          "where": [{"file": "A.pdf", "pages": ["P-101", "page 3"]}]})
+        self.assertEqual(_ask(h).json(), {"pages": 5, "unread": 2, "ocr": 0, "ask_for_original": False,
+                                          "where": [{"file": "A.pdf", "pages": ["P-101", "page 3"]}], "where_ocr": []})
+
+    def test_a_page_read_from_its_picture_is_its_own_count(self):
+        got = _ask(_project([TEXT, ("ocr", True, "P-101"), ("none", False, None), TEXT])).json()
+        self.assertEqual((got["unread"], got["ocr"]), (1, 1))
+        self.assertEqual(got["where"], [{"file": "A.pdf", "pages": ["page 3"]}])
+        self.assertEqual(got["where_ocr"], [{"file": "A.pdf", "pages": ["P-101"]}])
+
+    def test_an_ocr_picture_page_counts_toward_the_original(self):
+        got = _ask(_project([("ocr", True, None), ("ocr", True, None), TEXT])).json()
+        self.assertEqual((got["unread"], got["ocr"], got["ask_for_original"]), (0, 2, True))
 
     def test_most_pictures_asks_for_the_original(self):
         h = _project([("ocr", True, None), ("none", True, None), TEXT])
@@ -162,6 +215,8 @@ class WhatIsSaid(unittest.TestCase):
     def test_every_page_unread_lists_nothing(self):
         got = _ask(_project([("none", True, None), ("none", True, None)])).json()
         self.assertEqual((got["unread"], got["where"]), (2, []))
+        got = _ask(_project([("ocr", True, None), ("ocr", True, None)])).json()
+        self.assertEqual((got["ocr"], got["where_ocr"]), (2, []))
 
     def test_lettering_drawn_as_lines_is_never_a_scan(self):
         got = _ask(_project([("sparse", False, None), ("sparse", False, None), ("sparse", False, None)])).json()
@@ -169,10 +224,11 @@ class WhatIsSaid(unittest.TestCase):
 
     def test_an_old_row_is_counted_unread_and_never_called_a_picture(self):
         got = _ask(_project([("none", None, None), ("ocr", None, None), TEXT])).json()
-        self.assertEqual((got["unread"], got["ask_for_original"]), (2, False))
+        self.assertEqual((got["unread"], got["ocr"], got["ask_for_original"]), (1, 1, False))
 
     def test_nothing_read_yet_nothing_claimed(self):
-        self.assertEqual(_ask(_project([])).json(), {"pages": 0, "unread": 0, "ask_for_original": False, "where": []})
+        self.assertEqual(_ask(_project([])).json(), {"pages": 0, "unread": 0, "ocr": 0, "ask_for_original": False,
+                                                     "where": [], "where_ocr": []})
 
     def test_an_old_replaced_page_and_a_deleted_file_are_not_counted(self):
         h = _project([("ocr", True, None), TEXT], superseded=(0,))

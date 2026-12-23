@@ -89798,26 +89798,33 @@ async def get_plan_clash(project_id: str, current_user=Depends(get_project_admin
 @api_router.get("/projects/{project_id}/plan-scan-check",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_plan_scan_check(project_id: str, current_user=Depends(get_current_user)):
-    """The pages the app could not read the text on, from what the index stored. `ask_for_original` only when most pages
-    are pictures (`page_is_picture`; an older row without it is never called one). `where` names the pages, by file,
-    when only some are affected. Read only; nothing is opened, and nothing is claimed until the drawings have been read."""
+    """Pages with no text of their own, from what the index stored. `unread`: nothing could be read off them as text
+    (`text_source` "none" / "sparse"; the vision model may still have read things off the picture). `ocr`: their text was
+    read from the picture. `ask_for_original` only when most pages are pictures (`page_is_picture`; an older row without
+    it is never called one). `where` / `where_ocr` name each group's pages, by file, when it is only some of the pages.
+    Read only; nothing is opened, and nothing is claimed until the drawings have been read."""
     live = await _live_plan_file_ids(str(project_id))
     flt: Dict[str, Any] = {"project_id": str(project_id)}
     if live is not None:
         flt["file_id"] = {"$in": live}
     rows = await db.document_page_index.find(flt, {"_id": 0, "text_source": 1, "page_is_picture": 1, "superseded_by": 1,
                                                    "file_name": 1, "page_number": 1, "sheet_number": 1}).to_list(20000)
-    pages = [r for r in rows if r.get("text_source") and not r.get("superseded_by")]
-    unread = sorted((r for r in pages if r["text_source"] != "vector"),
-                    key=lambda r: (str(r.get("file_name") or ""), r.get("page_number") or 0))
-    pictures = sum(1 for r in unread if r.get("page_is_picture") is True)
-    where: Dict[str, List[str]] = {}
-    if len(unread) < len(pages):
-        for r in unread:
-            where.setdefault(str(r.get("file_name") or ""), []).append(
-                str(r.get("sheet_number") or f"page {r.get('page_number')}"))
-    return {"pages": len(pages), "unread": len(unread), "ask_for_original": pictures * 2 > len(pages),
-            "where": [{"file": f, "pages": p} for f, p in where.items()]}
+    pages = sorted((r for r in rows if r.get("text_source") and not r.get("superseded_by")),
+                   key=lambda r: (str(r.get("file_name") or ""), r.get("page_number") or 0))
+    unread = [r for r in pages if r["text_source"] in ("none", "sparse")]
+    ocr = [r for r in pages if r["text_source"] == "ocr"]
+    pictures = sum(1 for r in unread + ocr if r.get("page_is_picture") is True)
+
+    def where(group):
+        out: Dict[str, List[str]] = {}
+        if len(group) < len(pages):
+            for r in group:
+                out.setdefault(str(r.get("file_name") or ""), []).append(
+                    str(r.get("sheet_number") or f"page {r.get('page_number')}"))
+        return [{"file": f, "pages": p} for f, p in out.items()]
+
+    return {"pages": len(pages), "unread": len(unread), "ocr": len(ocr), "ask_for_original": pictures * 2 > len(pages),
+            "where": where(unread), "where_ocr": where(ocr)}
 
 
 @api_router.get("/projects/{project_id}/plan-clash.xlsx",
