@@ -1170,7 +1170,34 @@ def _comes_back(d) -> bool:
     return math.hypot(b[0] - a[0], b[1] - a[1]) <= _JOIN_PT
 
 
-def _stroked_outlines(page, layers, tag: float) -> Tuple[List[Dict[str, Any]], bool]:
+def _faces(core, left, pts_, tag: float) -> List[List[int]]:
+    """The small regions a joined drawing encloses, of a tag's size: a tag whose outline other linework runs up to (a
+    hidden-line cut stair tread ending on it) is joined to all of it, and is still the one region round its mark."""
+    ring = {n: sorted(left[n], key=lambda m: math.atan2(pts_[m][1] - pts_[n][1], pts_[m][0] - pts_[n][0])) for n in core}
+    at = {n: {m: i for i, m in enumerate(ring[n])} for n in ring}
+    done: set = set()
+    out = []
+    for u in core:
+        for v in ring[u]:
+            if (u, v) in done:
+                continue
+            face, a, b = [], u, v
+            while (a, b) not in done:
+                done.add((a, b))
+                face.append(a)
+                a, b = b, ring[b][at[b][a] - 1]
+            if not 3 <= len(face) <= 400:
+                continue
+            xs, ys = [pts_[n][0] for n in face], [pts_[n][1] for n in face]
+            if not 0.7 * tag <= max(max(xs) - min(xs), max(ys) - min(ys)) <= 1.5 * tag:
+                continue
+            area = sum(xs[i - 1] * ys[i] - xs[i] * ys[i - 1] for i in range(len(face))) / 2.0
+            if area > 0.2 * tag * tag:                 # the inside of a region (the way round it is the other sign)
+                out.append(face)
+    return out
+
+
+def _stroked_outlines(page, layers, tag: float, faces: bool = False) -> Tuple[List[Dict[str, Any]], bool]:
     """Outlines of a tag's size DRAWN AS SEPARATE STROKES, and whether a stroke cluster of a tag's size could not be
     joined. Strokes of paths that are not closed on their own, on the layers in `layers`, are joined where their ends
     meet (any order, any direction, a stroke drawn twice once); stubs (leaders) are trimmed off and what is left closed
@@ -1191,12 +1218,14 @@ def _stroked_outlines(page, layers, tag: float) -> Tuple[List[Dict[str, Any]], b
 
     found: List[Dict[str, Any]] = []
     unjoinable = False
-    on: Dict[str, List[Dict[str, Any]]] = {}
+    on: Dict[Tuple[str, Any], List[Dict[str, Any]]] = {}
     for d in page.drawings:
-        on.setdefault(str(d.get("layer") or ""), []).append(d)
-    for layer in layers:
+        # one pen's colour at a time when regions are wanted: a dimension line across a tag does not cut it in two
+        on.setdefault((str(d.get("layer") or ""), tuple(d.get("colour") or ()) if faces else ()), []).append(d)
+    for key in [k for l_ in layers for k in on if k[0] == l_]:
+        layer = key[0]
         edges: Dict[Tuple[int, int], None] = {}
-        for d in on.get(layer) or []:
+        for d in on[key]:
             if _closed_segments(d) and _comes_back(d):
                 continue
             for it in d.get("items") or []:
@@ -1247,6 +1276,11 @@ def _stroked_outlines(page, layers, tag: float) -> Tuple[List[Dict[str, Any]], b
             of = core or part
             xs, ys = [pts_[n][0] for n in of], [pts_[n][1] for n in of]
             size = max(max(xs) - min(xs), max(ys) - min(ys))
+            if faces and core and size > 1.4 * tag:
+                for face in _faces(core, left, pts_, tag):
+                    xs, ys = [pts_[n][0] for n in face], [pts_[n][1] for n in face]
+                    out_layer.append({"layer": layer, "rect": (min(xs), min(ys), max(xs), max(ys)),
+                                      "items": [("l", pts_[face[i - 1]], pts_[n]) for i, n in enumerate(face)]})
             if not 0.7 * tag <= size <= 1.4 * tag:
                 continue
             if core:
@@ -2064,12 +2098,6 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
 SHAPE_PROOF = 3
 
 
-def _unseen(d) -> bool:
-    """drawn in white: the blank mask behind a dimension's text, not an outline anyone sees"""
-    c = d.get("colour")
-    return bool(c) and tuple(c)[:3] == (255, 255, 255)
-
-
 def shape_of_hull(hull) -> Dict[str, Any]:
     """WHAT AN OUTLINE'S SHAPE IS, at any rotation and any size: its sharp corners (how much the edge turns at each), and
     the long side, short side and filled share of the tightest rectangle round it. A pill and a circle have no sharp
@@ -2170,7 +2198,7 @@ def _stroke_outlines_on(page, layer: str) -> List[Dict[str, Any]]:
         except Exception:
             pass
     if layer not in cache:
-        cache[layer] = [o for o in (_outline_of(d) for d in _stroked_outlines(page, (layer,), STROKE_TAG_PT)[0]) if o]
+        cache[layer] = [o for o in (_outline_of(d) for d in _stroked_outlines(page, (layer,), STROKE_TAG_PT, faces=True)[0]) if o]
     return cache[layer]
 
 

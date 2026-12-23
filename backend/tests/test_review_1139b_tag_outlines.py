@@ -209,3 +209,28 @@ def test_a_size_written_beside_the_tag_is_not_part_of_the_mark():
     ws = [mark_word("D36", 200, 200), mark_word('36"', 208, 192)]
     pg = page(ws, [outline("pill", 200, 200, scale=0.7)])
     assert op.outline_round(pg, 200, 200, "D36") is not None
+
+
+def _strokes(d):
+    """the same outline drawn one stroke at a time"""
+    return [dict(d, items=[it], rect=(min(it[1][0], it[2][0]), min(it[1][1], it[2][1]),
+                                      max(it[1][0], it[2][0]), max(it[1][1], it[2][1]))) for it in d["items"]]
+
+
+@pytest.mark.parametrize("deg", [0, 90, 33])
+def test_a_tag_that_other_linework_runs_up_to_is_still_found(deg):
+    import math as m
+    pill = outline("pill", 200, 200, deg=deg, scale=0.9)
+    ends = [it[1] for it in pill["items"]][::4]                          # a tread cut off where it meets the tag
+    lines = []
+    for x, y in ends:
+        r = m.hypot(x - 200, y - 200)
+        far = (x, y)
+        for _ in range(4):
+            nxt = (far[0] + (x - 200) / r * 12, far[1] + (y - 200) / r * 12)
+            lines.append({"layer": pill["layer"], "items": [("l", far, nxt)], "colour": (0, 0, 0),
+                          "rect": (min(far[0], nxt[0]), min(far[1], nxt[1]), max(far[0], nxt[0]), max(far[1], nxt[1]))})
+            far = nxt
+    pg = page([mark_word("D3", 200, 200)], _strokes(pill) + lines)
+    got = op.outline_round(pg, 200, 200, "D3")
+    assert got and max(got["w"], got["h"]) < 23 and len(got["shape"]["corners"]) == 0, got
