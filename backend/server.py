@@ -69267,6 +69267,15 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 paths[fid] = path
             return PlanPage(paths[fid], int(page["page_number"]), cache_dir=tmp)
 
+        dense: set = set()
+        opened = open_page
+
+        def open_page(page):
+            pg = opened(page)
+            if getattr(pg, "too_dense", False):   # not parsed (lib.plan_page): the takeoff says so for this page
+                dense.add((str(page["file_id"]), int(page["page_number"])))
+            return pg
+
         sweeps: Dict[Any, Any] = {}
         rows: List[dict] = []
         opening_rows: List[dict] = []
@@ -69298,6 +69307,9 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             set_questions += out.get("set_questions") or []
             summary["tracks"][track] = out["summary"]
         rows += opening_rows
+        from lib import plan_page as _pp
+        opening_health += [_pp.too_dense_health(p, track) for track, pages in by_track for p in pages
+                           if (str(p.get("file_id")), int(p.get("page_number") or 0)) in dense]
         # SET HEALTH (PR 5), while the PDFs are still here - a callout bubble
         # is read from the page's geometry. A failure is logged, never sinks
         # the pass: its rows stand on their own.

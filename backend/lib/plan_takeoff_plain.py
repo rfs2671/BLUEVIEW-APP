@@ -200,6 +200,9 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     raw = str(reason or "")
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
+    said = re.search(r"This page is too dense to read\. Its doors, windows and walls are not counted", raw)
+    if said:
+        return said.group(0)
     said = _NOT_FOUND.search(raw)
     if said:
         return said.group(0)
