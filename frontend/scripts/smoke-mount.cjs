@@ -1203,7 +1203,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (PLAN_TOOLS_NEVER.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('Takeoff & Model (ready) shows jargon on the first screen');
           const dis = await page.evaluate((want) => { const b = document.body.innerText || ''; return want.filter((x) => !b.includes(x)); }, PLAN_TOOLS_DISAGREE_MUST_SHOW);
           if (dis.length) errors.push(`Takeoff & Model did not show (drawings that disagree): ${dis.join(' | ')}`);
+          const walls = await page.evaluate(() => ['Walls, floor by floor', 'Confirmed by Ann Rivera', 'no wall length yet'].filter((x) => !(document.body.innerText || '').includes(x)));
+          if (walls.length) errors.push(`Takeoff & Model did not show the walls floor by floor: ${walls.join(' | ')}`);
           if (process.env.SMOKE_SHOT_DIR) {
+            await page.getByText('Walls, floor by floor', { exact: true }).evaluate((el) => el.scrollIntoView({ block: 'start' })).catch(() => null);
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-walls-${theme}.png`) });
             await page.getByText('Drawings that disagree (3)', { exact: true }).scrollIntoViewIfNeeded();
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-closed-${theme}.png`) });
           }

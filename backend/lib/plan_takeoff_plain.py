@@ -23,6 +23,10 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tu
 SET_NAME = {"filed": "City-filed drawings", "latest": "Latest drawings"}
 SET_ORDER = ("latest", "filed")
 
+WALLS_TITLE = "Walls, floor by floor"
+WALLS_INTRO = ("Wall length measured along the wall, doors not taken out. A floor has a length only when all of it is "
+               "read from the drawings or confirmed by a person. Pieces left out and still open are listed with their length.")
+
 #: the old trade names -> the words on the plain page
 TRADE_NAME = OrderedDict([
     ("Doors & windows", "Doors and windows"),
@@ -313,6 +317,35 @@ def only_set(takeoff, which: Optional[str]):
                       [t for t in tr.totals if keep(t.track)], [o for o in tr.openings if keep(o.track)])
     return takeoff._replace(lines=[l for l in takeoff.lines if keep(l.set_label)],
                             refused=[l for l in takeoff.refused if keep(l.set_label)], trades=tr)
+
+
+def wall_floors(takeoff, only: Optional[str] = None) -> List[Tuple[str, dict]]:
+    """[(label, floor)] of the wall result (lib.plan_wall_confirm.takeoff) for the set(s) asked for."""
+    floors = list((getattr(takeoff, "walls", None) or {}).get("floors") or [])
+    keys = [("filed" if f["track"] == "filed" else "latest") for f in floors]
+    two = len(set(keys)) > 1
+    return [((f"{SET_NAME[k]}: " if two else "") + f["name"][:1].upper() + f["name"][1:], f)
+            for k, f in zip(keys, floors) if only in (None, k)]
+
+
+def wall_words(f: dict) -> str:
+    """One floor's line with what was left out: the words the screen says."""
+    from lib import plan_wall_confirm as wc
+    return " ".join(x for x in (wc.floor_line(f), wc.left_out_line(f), wc.check_line(f)) if x)
+
+
+def _walls_html(takeoff_walls: Sequence[Tuple[str, dict]]) -> str:
+    e = _html.escape
+    out = [f"<h2>{e(WALLS_TITLE)}</h2><p class='intro'>{e(WALLS_INTRO)}</p><ul>"]
+    out += [f"<li>{e(wall_words(f))}</li>" for _label, f in takeoff_walls]
+    out.append("</ul>")
+    rows = [(label, what, x) for label, f in takeoff_walls
+            for what, entries in (("Left out", f["excluded"]), ("Still open", f["open"])) for x in entries]
+    if rows:
+        out.append("<table><tr><th>Floor</th><th></th><th class='n'>Feet</th><th>Why</th></tr>"
+                   + "".join(f"<tr><td>{e(label)}</td><td>{what}</td><td class='n'>{x['lf']:,.2f}</td><td>{e(x['why'])}</td></tr>"
+                             for label, what, x in rows) + "</table>")
+    return "".join(out)
 
 
 # ── names ──────────────────────────────────────────────────────────────────
@@ -1007,7 +1040,8 @@ def floor_notes(p: Plain, k: str) -> List[str]:
     return [f"{CAVEAT_TITLE}: {', '.join(names)} - {cav}." for cav, names in by.items()]
 
 
-def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optional[str] = None) -> str:
+def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optional[str] = None,
+         walls: Sequence[Tuple[str, dict]] = ()) -> str:
     e = _html.escape
     sets = _sets(p, only)
     floors = p.floors_used()
@@ -1054,6 +1088,8 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
             if nit:
                 out.append(f"<p class='gap'>{e(nit[1])}</p>")
     out.append(f"<p class='small'>{e(FOOTNOTE)}</p>")
+    if walls:
+        out.append(_walls_html(walls))
     for k in [k for k in sets if any(a.set_key == k for a in p.areas)]:
         cols, arows, atot, notes = area_table(p, k)
         out.append(f"<h2>{e(AREA_TITLE)}{(' - ' + e(SET_NAME[k])) if len(sets) > 1 else ''}</h2><p class='intro'>{e(AREA_INTRO)}</p>"

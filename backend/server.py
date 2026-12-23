@@ -88933,10 +88933,33 @@ async def _wall_inputs(pid: str) -> dict:
     from lib.plan_walls import COLLECTION as _WALLS
     pid = str(pid)
     rows = [r for r in await _takeoff_pass_rows(pid, _WALLS)
-            if (r.get("payload") or {}).get("source") == "unlayered" or (r.get("payload") or {}).get("kind") == "oracle_proof"]
-    answers = _one_answer_per_place(await db[wc.COLLECTION].find({"project_id": pid}).to_list(5000),
-                                    lambda q: wc.answer_doc_id(pid, q))
+            if (r.get("payload") or {}).get("source") == "unlayered"
+            or (r.get("payload") or {}).get("kind") in ("oracle_proof", "refused_viewport", "refused_sheet")]
+    answers = await _wall_answers(pid)
     return {"rows": rows, "answers": answers, "built": wc.questions(rows, answers)}
+
+
+async def _wall_answers(pid: str) -> Dict[str, dict]:
+    """The people's wall answers, keyed by question id, one document per place."""
+    from lib import plan_wall_confirm as wc
+    return _one_answer_per_place(await db[wc.COLLECTION].find({"project_id": str(pid)}).to_list(5000),
+                                 lambda q: wc.answer_doc_id(str(pid), q))
+
+
+async def _wall_result(pid: str, wall_rows: list) -> Optional[dict]:
+    """THE wall result of a project (lib.plan_wall_confirm.takeoff) from the stored wall rows and the answers; None for
+    a set with no layerless walls. When the answers cannot be read the result is built with none: nothing a person
+    was needed for is counted."""
+    from lib import plan_wall_confirm as wc
+    if not any((r.get("payload") or {}).get("source") == "unlayered" or (r.get("payload") or {}).get("kind") == "oracle_proof"
+               for r in wall_rows):
+        return None
+    try:
+        answers = await _wall_answers(pid)
+    except Exception:
+        logger.exception("wall answers could not be read for %s; walls built without them", pid)
+        answers = {}
+    return await asyncio.to_thread(wc.takeoff, wall_rows, answers)
 
 
 @api_router.get("/projects/{project_id}/wall-questions",
@@ -88967,24 +88990,31 @@ async def wall_question_crop(project_id: str, question_id: str, current_user=Dep
     u = next((x for x in inp["built"]["units"] if x["id"] == question_id), None)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
-    ck = (pid, question_id, u["geometry_hash"])
+    ck = (pid, question_id, u["geometry_hash"], wc.picture_hash(u))
     if ck in _WALL_CROPS:
         _WALL_CROPS.move_to_end(ck)
         return _WALL_CROPS[ck]
-    others = [x for x in inp["built"]["units"] if x["drawing"] == u["drawing"] and x["id"] != u["id"]]
     _items, _page_of, files = await _spot_current_items(pid)
+    # A YES COVERS EXACTLY WHAT IS DRAWN BLUE: one panel for every place this question covers
+    shown = wc.panels(u, inp["built"]["units"])
+    paths = {}
     try:
-        path = await _spot_pdf(files, u["file_id"], u.get("file_hash"))
+        for p_ in shown:
+            paths[p_["id"]] = await _spot_pdf(files, p_["file_id"], p_.get("file_hash"))
     except Exception:
         raise HTTPException(status_code=503, detail="the drawing is not available right now")
     from lib.plan_page import open_page as _open_page
 
     def _render():
-        pg = _open_page(path, int(u["page_number"]))
-        try:
-            return wc.render_crop(pg, u, others)
-        finally:
-            pg.close()
+        out_ = []
+        for p_ in shown:
+            others = [x for x in inp["built"]["units"] if x["drawing"] == p_["drawing"] and x["id"] != p_["id"]]
+            pg = _open_page(paths[p_["id"]], int(p_["page_number"]))
+            try:
+                out_.append(wc.render_crop(pg, {**p_, "covers": []}, others))
+            finally:
+                pg.close()
+        return wc.stack_pictures(out_)
     png, w, h = await asyncio.to_thread(_render)
     out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
            "geometry_hash": u["geometry_hash"]}
@@ -89020,7 +89050,7 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
     docs = wc.make_group_answers(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
                                  role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
                                  missing_taps=[(round(t.x, 4), round(t.y, 4)) for t in (body.missing_taps or [])]
-                                 if body.answer == wc.NO else None)
+                                 if body.answer == wc.NO else None, previous=inp["answers"])
     revs = {c["id"]: int(c.get("rev") or 0) for c in (u.get("covers") or [])}
     revs[question_id] = int(u.get("rev") or 0)
     docs.sort(key=lambda d: d["question_id"] != question_id)            # the asked place first: it decides the 409
@@ -89056,6 +89086,20 @@ async def wall_takeoff(project_id: str, current_user=Depends(get_project_admin_u
     t = wc.takeoff(inp["rows"], inp["answers"])
     return {**{k: v for k, v in t.items()}, "headline": wc.headline(t),
             "lines": wc.takeoff_text(t, await _deck_height_for_takeoff(str(project_id)))}
+
+
+def _wall_summary(t: Optional[dict]) -> Optional[dict]:
+    """The wall result as the takeoff screen shows it: one line per floor, the same words the downloads print."""
+    from lib import plan_wall_confirm as wc
+    if not t or not t["floors"]:
+        return None
+    two = len({f["track"] for f in t["floors"]}) > 1
+    return {"floors": [{"name": f["name"], "track": f["track"], "status": f["status"], "lf_total": f["lf_total"],
+                        "line": (f"{'City-filed drawings' if f['track'] == 'filed' else 'Latest drawings'}, " if two else "")
+                                + wc.floor_line(f),
+                        "left_out": wc.left_out_line(f), "check": wc.check_line(f),
+                        "excluded": [{"lf": round(e["lf"], 2), "why": e["why"], "at": e["at"]} for e in f["excluded"]]}
+                       for f in t["floors"]]}
 
 
 async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
@@ -89261,7 +89305,8 @@ async def _takeoff_for(project_id: str, queue: bool = True):
                                       plan_settings=settings_in["plan_settings"],
                                       level_table_in=settings_in["level_table_in"],
                                       schedules=settings_in["schedules"], deck_height=deck_in,
-                                      column_answers=await _column_answers(pid), project_id=pid)
+                                      column_answers=await _column_answers(pid), project_id=pid,
+                                      wall_result=await _wall_result(pid, wall_rows))
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
@@ -89306,7 +89351,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
                                                         floors, superseded_by, page_complete (updated in place)
     project_files (live files, tracks, names)           hash of every file row of the project (updated in place)
     plan_set_questions (answers shape the pages)        hash of every question row of the project
-    plan_spot_questions (a person's counted places)     hash of every group's status, spots and page hash
+    people's answers (lib.plan_answers, the registry)   hash of every answer document, whole
     projects.plan_settings                              hash of the value
     plan_glyph_pass_runs                                the last pass's result and times
     the code that builds it                             _code_sha()
@@ -89332,18 +89377,12 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
         "superseded_by": 1, "page_complete": 1}).to_list(50000)
     files = await db.project_files.find(by_project).to_list(5000)
     questions = await db[_psq.COLLECTION].find(by_project).to_list(2000)
-    # A PERSON'S ANSWERS CHANGE THE LIST (lib.plan_spot_questions): every answer is an input
-    from lib import plan_spot_questions as _spq
-    spots = (await db[_spq.COLLECTION].find(by_project, {"status": 1, "spots": 1, "page_hash": 1}).to_list(5000)
-             if with_answers else [])
-    # A PERSON'S PICKED WALL HEIGHT makes wall square feet (lib.plan_deck_height): every pick is an input
-    from lib import plan_deck_height as _dhh
-    spots += (await db[_dhh.COLLECTION].find(by_project, {"input_hash": 1, "answer": 1, "picked_inches": 1})
-              .to_list(2000)) if with_answers else []
-    # A PERSON'S WALL CONFIRMATIONS (lib.plan_wall_confirm): every answer is an input
-    from lib import plan_wall_confirm as _wcc
-    spots += (await db[_wcc.COLLECTION].find(by_project, {"question_id": 1, "answer": 1, "geometry_hash": 1})
-              .to_list(5000)) if with_answers else []
+    # EVERY STORED ANSWER OF A PERSON IS AN INPUT, whole document: the collections are the registry's (lib.plan_answers)
+    from lib.plan_answers import ANSWER_COLLECTIONS
+    spots: list = []
+    if with_answers:
+        for coll in ANSWER_COLLECTIONS:
+            spots += [{"in": coll, **d} for d in await db[coll].find(by_project).to_list(10000)]
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
     run = await db[GLYPH_PASS_RUNS].find_one(by_project, {"_id": 0})
     return _tc.digest(
@@ -89364,6 +89403,9 @@ async def _takeoff_summary_build(project_id: str) -> dict:
     walls_line = await _wall_confirm_progress(project_id)
     if walls_line:
         out["by_trade"] = list(out.get("by_trade") or []) + [walls_line]
+    walls = _wall_summary(takeoff.walls)
+    if walls:
+        out["walls"] = walls
     return out
 
 
@@ -89432,7 +89474,7 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
     only = _takeoff_set(set)
     takeoff, name, now = await _takeoff_for(project_id)
     page = _pl.html(_pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
-                    generated=now.strftime("%Y-%m-%d"), only=only)
+                    generated=now.strftime("%Y-%m-%d"), only=only, walls=_pl.wall_floors(takeoff, only))
     from weasyprint import HTML  # type: ignore
 
     def _render_pdf(h: str) -> bytes:          # OFF THE EVENT LOOP, like the logbook PDF routes
@@ -89510,6 +89552,10 @@ async def _model3d_inputs(pid: str) -> dict:
 async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
     from lib import plan_model3d as _m3
     inp = await _model3d_inputs(pid)
+    t = await _wall_result(pid, inp["walls"])
+    if t:
+        from lib import plan_wall_confirm as _wc
+        inp["walls"] = _wc.takeoff_rows(inp["walls"], t)
     return await asyncio.to_thread(
         _m3.build_all, wall_rows=inp["walls"], structure_rows=inp["structure"], stack_rows=inp["stacks"],
         area_rows=inp["areas"], level_records=inp["levels"], registrations=inp["registrations"],

@@ -112,6 +112,9 @@ function Notice({ tone, children, style }) {
 
 const WORD = { yes: 'Yes', no: 'No', not_sure: 'Not sure' };
 
+// One picture per question, per set of walls and per set of places drawn: any of them changing fetches it again.
+const cropKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.picture_hash || ''}`;
+
 export default function PlanQuestionsScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams();
@@ -207,7 +210,7 @@ export default function PlanQuestionsScreen() {
 
   // One picture per question and per set of walls: a drawing that was read again has new walls, so it is fetched again.
   const fetchCrop = useCallback((q) => {
-    const k = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
+    const k = cropKey(q);
     let p = crops.current.get(k);
     if (!p) {
       p = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id)
@@ -224,7 +227,7 @@ export default function PlanQuestionsScreen() {
   // The picture of the question on screen.
   useEffect(() => {
     if (!q || !allowed) return undefined;
-    const key = `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
+    const key = cropKey(q);
     const n = (seq.current += 1);
     setImage({ key, uri: '', state: 'loading', width: 0, height: 0 });
     setSlab({ key: '', uri: '', state: 'idle', option: '' });
@@ -232,7 +235,7 @@ export default function PlanQuestionsScreen() {
       .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
       .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
     return undefined;
-  }, [q && q.group_id, q && q.spot_id, q && q.geometry_hash, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q && q.group_id, q && q.spot_id, q && q.geometry_hash, q && q.picture_hash, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Once this picture is up, fetch the next question's: tapping an answer then shows the next picture at once.
   useEffect(() => {
@@ -428,7 +431,7 @@ export default function PlanQuestionsScreen() {
   const heading = wall ? `Question ${Math.max(1, walls.findIndex((x) => x.id === q.id) + 1)} of ${walls.length}` : progressWords(index, others.length);
   const answeredWords = wall ? wallProgressWords(questions) : '';
   const share = wall ? wallProgressShare(questions) : progressShare(others);
-  const here = image.key === `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}`;
+  const here = image.key === cropKey(q);
   const myNote = note.text && (note.id === '*' || note.id === q.id) ? note.text : '';
   const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
     : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.'
@@ -440,7 +443,8 @@ export default function PlanQuestionsScreen() {
   // The picture's height on a phone: what is left of the middle part under the question's words, never less than 28% of the
   // screen. A deck question has its choices under the picture, so it takes a third of the screen and the page scrolls.
   const avail = vp > 0 ? vp - askH - 2 * 8 - 6 : win.height * 0.4;
-  const phoneH = deck ? Math.round(win.height * 0.36) : Math.round(Math.max(win.height * 0.28, avail));
+  // (a question with something to read first - who said what - keeps a usable picture: the page scrolls instead)
+  const phoneH = deck ? Math.round(win.height * 0.36) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : 0.28), avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
   const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}`

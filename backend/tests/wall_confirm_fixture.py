@@ -11,7 +11,7 @@ def wall(page, x, y, *, status="unproven", lf=10.0, thick=4.0, wtype=None, measu
             "page_number": page, "sheet_number": f"A-{page}", "sheet_title": {15: "PROPOSED 2ND FLOOR PLAN", 18: "PROPOSED 5TH-7TH FLOOR PLAN"}[page],
             "record_type": "wall", "status": status, "ordinal": _n[0],
             "payload": {"kind": "wall", "track": "filed", "floor": "FLOOR_2" if page == 15 else None, "source": "unlayered",
-                        "viewport": "PLAN", "lf": lf, "thick_in": thick, "axis": axis, "rect": rect, "pieces": [rect],
+                        "viewport": "PLAN", "scale_text": '1/8" = 1\'-0"', "lf": lf, "thick_in": thick, "axis": axis, "rect": rect, "pieces": [rect],
                         "wall_type": wtype, "measured_type": measured}}
 
 

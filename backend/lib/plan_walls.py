@@ -894,6 +894,13 @@ def wall_lf(w: Dict[str, Any]) -> float:
     return round((own or 0.0) + on, 4) if on else (own or 0.0)
 
 
+def wall_length_share(payload: Dict[str, Any], share: float) -> Dict[str, Any]:
+    """`payload` holding only `share` (0 to 1) of its wall's length, both parts of it: some of a row's pieces as a row
+    of their own (lib.plan_wall_confirm.takeoff_rows)."""
+    own, on = wall_lf_parts(payload)
+    return {**payload, "lf": (own or 0.0) * share, **({"lf_on_column_faces": on * share} if on else {})}
+
+
 COLLECTION = "plan_walls"
 RECORD_TYPE = "wall"
 #: 1 (2026-10-28): first version. Rows of a LAYERED set carry this and nothing else; they are unchanged.

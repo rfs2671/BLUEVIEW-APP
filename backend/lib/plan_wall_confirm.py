@@ -14,8 +14,18 @@ The rest are traced but unproven. This module turns them into a few plain yes / 
   (lib.plan_walls_unlayered, status "window").
 
 THE ANSWER: yes | no | not_sure, stored with who gave it, their role and when, in its own collection, bound to a
-hash of the traced wall geometry the picture showed. When a later read changes those walls the answer is kept but
-no longer applies and the question comes back; a submit made against an old picture is refused (409).
+hash of everything that changes the number the picture stood for: each piece's place, length (with what it carries
+from column faces), type, thickness and scale. When a later read changes any of them the answer is kept but no longer
+applies, the question comes back and shows it; a submit made against an old picture is refused (409). Every earlier
+answer of a place is kept in its document's `history`.
+
+A YES COVERS EXACTLY WHAT THE PICTURE DRAWS BLUE (panels(): one panel per place the question covers). A "no" is
+never overwritten by an answer given on another place's picture. Identical apartments whose answers differ are a
+DISPUTE: both are named, both pictured, neither counted until somebody answers the question that shows both.
+
+ONE RESULT. takeoff(rows, answers) is the only place a layerless floor's wall length is decided; the takeoff
+screen, the summary, the export (xlsx and PDF), the questions screen and the 3D model all read it (takeoff_rows()
+is the stored rows as that result says to read them).
   yes       the apartment is CONFIRMED by a person
   no        "a person said walls are missing" - not counted
   not_sure  "not confirmed" - not counted
@@ -48,7 +58,7 @@ def doc_rev(a: Optional[Dict[str, Any]]) -> int:
 def evidence_hash(u: Dict[str, Any]) -> str:
     """What a question's picture showed and which answers stood when it was made: the walls (geometry hash) of it and of
     every place it covers, their answer revisions and the drawing's file. The screen echoes it back; any other is 409."""
-    cov = [(c["id"], c["geometry_hash"], int(c.get("rev") or 0)) for c in (u.get("covers") or [])]
+    cov = [(c["id"], c["geometry_hash"], int(c.get("rev") or 0), c.get("state")) for c in (u.get("covers") or [])]
     return hashlib.sha1(repr([u["id"], u["geometry_hash"], int(u.get("rev") or 0), cov,
                               str(u.get("file_hash") or "")]).encode()).hexdigest()[:16]
 
@@ -66,17 +76,18 @@ CLOSET_MAX_LF = 12.0
 CLOSET_MAX_IN = 6.5
 
 PROVEN, CONFIRMED, MISSING, NOT_CONFIRMED = "proven", "confirmed", "missing", "not_confirmed"
-REASON = {MISSING: "a person said walls are missing", NOT_CONFIRMED: "not confirmed"}
+DISPUTED = "disputed"
+REASON = {MISSING: "a person said walls are missing", NOT_CONFIRMED: "not confirmed",
+          DISPUTED: "two answers about identical apartments disagree"}
+#: what a floor's walls ARE (takeoff()["floors"][i]["status"])
+BY_PERSON, FROM_DRAWINGS, NOT_FINISHED = "confirmed", "read", "not_finished"
 
 ROLE_NAMES = {"admin": "Admin", "owner": "Owner", "pm": "Project Manager", "sm": "Site Manager"}
 
 BUTTONS = {YES: "Yes, all walls are there", NO: "No, some are missing or wrong", NOT_SURE: "Not sure"}
 
-_ORD = {1: "1st", 2: "2nd", 3: "3rd"}
-
-
 def _ordinal(n: int) -> str:
-    return _ORD.get(n, f"{n}th")
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
 
 
 def role_name(role: Any) -> str:
@@ -108,22 +119,48 @@ def wall_type_of(r: Dict[str, Any]) -> str:
 
 
 def geometry_hash(pieces: Iterable[Dict[str, Any]]) -> str:
-    """What a picture showed: the page, and every traced piece's rectangle, direction and thickness, rounded to a tenth
-    of a point. Not the proof status (a better proof does not change the walls a person looked at), not row ids."""
+    """What a picture stood for: the page, and every traced piece's rectangle, direction, thickness (to a tenth of a
+    point), LENGTH (with what it carries from column faces), TYPE and SCALE. Not the proof status (a better proof does
+    not change what a person looked at), not row ids."""
     parts = []
     for pc in pieces:
         parts.append((str(pc.get("file_hash") or ""), pc.get("page_number"), pc.get("axis"), round(float(pc.get("thick_in") or 0), 1),
-                      tuple(round(float(v), 1) for v in pc["rect"])))
+                      tuple(round(float(v), 1) for v in pc["rect"]), round(float(pc.get("lf") or 0), 2), str(pc.get("type") or ""),
+                      str(pc.get("scale") or ""), round(float(pc.get("ppi") or 0), 4)))
     return hashlib.sha256(repr(sorted(parts)).encode()).hexdigest()[:32]
 
 
+#: an apartment's name says its floor: "3M", "12B", "101", "1203"
+_APT_FLOOR = re.compile(r"^\s*(\d{1,2})(?=\s*-?\s*[A-Z])|^\s*(\d{1,2})\d{2}\s*$")
+
+
 def _floors_of(names: Sequence[str]) -> List[int]:
-    out = []
+    out: List[int] = []
     for n in names:
-        m = re.match(r"^(\d)", n)
-        if m and int(m.group(1)) not in out:
-            out.append(int(m.group(1)))
+        m = _APT_FLOOR.match(str(n).upper())
+        if m:
+            f = int(m.group(1) or m.group(2))
+            if f and f not in out:
+                out.append(f)
     return out
+
+
+def title_floors(sheet_title: Any) -> List[int]:
+    """The floors a sheet's TITLE names (the shared parser, lib.plan_title_floors), or []."""
+    from lib import plan_title_floors as tf
+    got = tf.parse(str(sheet_title or ""))
+    if got.get("status") != "named":
+        return []
+    return [int(t[6:]) for t in got.get("tokens") or [] if re.fullmatch(r"FLOOR_\d+", t)]
+
+
+def drawing_floors(sheet_title: Any, floor: Any, names: Sequence[str]) -> List[int]:
+    """The floors one drawing stands for: what its title names; else the reader's one floor; else its apartment names."""
+    got = title_floors(sheet_title)
+    if got:
+        return got
+    m = re.match(r"FLOOR[_ ]?(\d+)$", str(floor or ""), re.I)
+    return [int(m.group(1))] if m else sorted(_floors_of(names))
 
 
 def floors_label(floors: Sequence[int]) -> str:
@@ -133,7 +170,7 @@ def floors_label(floors: Sequence[int]) -> str:
     return f"floor {fl[0]}" if fl else ""
 
 
-def drawings(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def drawings(rows: Sequence[Dict[str, Any]], *, empty: bool = False) -> List[Dict[str, Any]]:
     """One entry per traced drawing (page + track + viewport) of an unlayered set:
     {key, page_id, page_number, file_id, file_hash, sheet_number, sheet_title, track, viewport, floor, apartments, walls}.
     `apartments` are the names printed on it (the oracle row); `walls` its wall rows, windows left out."""
@@ -149,7 +186,7 @@ def drawings(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                            "file_id": r.get("file_id"), "file_hash": r.get("file_hash"),
                            "sheet_number": r.get("sheet_number"), "sheet_title": r.get("sheet_title"),
                            "track": p.get("track") or "filed", "viewport": p.get("viewport"), "floor": p.get("floor"),
-                           "apartments": [], "walls": [], "layered": False, "windows": [], "columns": [], "not_walls": [], "window_openings": [],
+                           "apartments": [], "walls": [], "layered": False, "windows": [], "window_rows": [], "columns": [], "not_walls": [], "window_openings": [],
                            "room_marks": []}
         d["floor"] = d["floor"] or p.get("floor")
         if p.get("kind") == "oracle_proof":
@@ -165,9 +202,10 @@ def drawings(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 d["walls"].append(r)
             else:                                   # a window's frame: never asked about, but the blue of an outside wall runs through it
                 d["windows"] += [list(map(float, q)) for q in (p.get("pieces") or [])]
+                d["window_rows"].append(r)
         else:
             d["layered"] = True
-    return [d for d in by.values() if d["walls"] and not d["layered"]]
+    return [d for d in by.values() if (d["walls"] or empty) and not d["layered"]]
 
 
 #: a thin piece is in EVERY apartment whose printed name is within this many times the nearest one's distance (or this
@@ -236,6 +274,7 @@ def pieces_of(w: Dict[str, Any], page_number: Any = None, file_hash: Any = None)
              "thick_in": float(p.get("thick_in") or 0), "status": w.get("status"), "type": wall_type_of(w),
              "proof_by": p.get("proof_by"), "wall_kind": p.get("wall_kind"), "type_by": p.get("type_by"),
              "type_options": p.get("type_options"),
+             "scale": p.get("scale_text"), "proof": p.get("proof_by"),
              "file_hash": file_hash if file_hash is not None else w.get("file_hash"),
              "page_number": page_number if page_number is not None else w.get("page_number")} for i, q in enumerate(rects)]
 
@@ -311,7 +350,8 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
     core = {"kind": CORE, "name": "core", "names": [], "pieces": [], "floors": []}
     for a in apts:
         units[a["name"]] = {"kind": APARTMENT, "name": a["name"], "names": list(a.get("names") or [a["name"]]),
-                            "pieces": [], "x": a["x"], "y": a["y"], "floors": _floors_of(a.get("names") or [a["name"]]),
+                            "pieces": [], "x": a["x"], "y": a["y"],
+                            "floors": title_floors(d.get("sheet_title")) or _floors_of(a.get("names") or [a["name"]]),
                             "rooms": []}
     rows_by_id: Dict[str, Dict[str, Any]] = {}
     room_owner: List[Tuple[float, float, str]] = []
@@ -335,6 +375,7 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
                 d["excluded"].append({"id": pc["id"], "rect": pc["rect"], "why": skip[pc["id"]]})
                 continue
             pc["n_units"] = 1
+            pc["ppi"] = d.get("pt_per_in")
             if apts and pc["thick_in"] < OUTER_IN and pc.get("looks") is not None and "looks" in pc:
                 # THE FACE RULE: a piece is in apartment X's question only when a long face looks directly onto a room
                 # that is X's. Two apartments' rooms on its two faces: both (a party wall). Faces that look onto nothing
@@ -436,7 +477,8 @@ def questions(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]
                 floors = u["floors"]
                 title = f"apartment {u['name']}"
             else:
-                floors = _floors_of([n for a in d["apartments"] for n in (a.get("names") or [a["name"]])])
+                floors = drawing_floors(d["sheet_title"], d["floor"],
+                                        [n for a in d["apartments"] for n in (a.get("names") or [a["name"]])])
                 title = "the corridor, stairs and outer walls"
             rec = {"id": uid, "kind": u["kind"], "name": u["name"], "names": u["names"], "title": title,
                    "drawing": d["key"], "page_id": d["page_id"], "page_number": d["page_number"], "file_id": d["file_id"],
@@ -497,64 +539,127 @@ def _has_valid_answer(u: Dict[str, Any]) -> bool:
     return u["state"] in (CONFIRMED, MISSING) or bool(u.get("answer") and not u["stale"] and u["answer"].get("answer") == NOT_SURE)
 
 
+def last_verdict(a: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The newest yes or no a place was ever given (its history included), or None."""
+    for e in [a] + list(reversed((a or {}).get("history") or [])):
+        if e and e.get("answer") in (YES, NO):
+            return e["answer"]
+    return None
+
+
+def _held(u: Dict[str, Any]) -> bool:
+    """A "no" nobody has answered on this place's own picture since (its walls changed, or "not sure" came after):
+    no answer given on another place's picture is written over it."""
+    return u.get("state") not in (CONFIRMED, MISSING, PROVEN) and last_verdict(u.get("answer")) == NO
+
+
+def _situation(u: Dict[str, Any]) -> str:
+    """Which places one answer may cover: those that stand the same way."""
+    st = u.get("state")
+    if st in (DISPUTED, MISSING, CONFIRMED):
+        return st
+    return f"held:{u['id']}" if _held(u) else "open"
+
+
+def _cover(u: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": u["id"], "kind": u["kind"], "name": u["name"], "names": u["names"], "floors": u["floors"], "sheet": u["sheet"],
+            "geometry_hash": u["geometry_hash"], "state": u["state"], "rev": u.get("rev", 0),
+            "walls": sorted(pc["id"] for pc in u["pieces"]), "lf": u.get("lf"), "doc": u.get("answer"), "stale": u.get("stale")}
+
+
 def group_questions(units: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The questions to ask. A unit that needs an answer is asked on its own, except that identical apartments (same
-    printed rooms, same traced walls within GROUP_TOL_IN) are ONE question: its `covers` lists every place it answers.
-    The question is shown on the first apartment that has no answer yet (the first of the group when all have one); every
-    covered unit gets `group` = the question's id. Biggest first."""
+    printed rooms, same traced walls within GROUP_TOL_IN) that stand the same way are ONE question: its `covers` lists
+    every place it answers, and its picture draws each of them (panels()). Identical apartments answered yes AND no are
+    DISPUTED: one question showing all of them. A "no" (current or held) is never covered by another place's question.
+    Every covered unit gets `group` = the question's id. Biggest first."""
     need = [u for u in units if u["needs_answer"]]
     for u in need:
-        u["covers"] = [{"id": u["id"], "kind": u["kind"], "name": u["name"], "names": u["names"], "floors": u["floors"], "sheet": u["sheet"],
-                        "geometry_hash": u["geometry_hash"], "state": u["state"], "rev": u.get("rev", 0)}]
+        u["covers"] = [_cover(u)]
         u["group"] = u["id"]
-    groups: List[List[Dict[str, Any]]] = []
+    clusters: List[List[Dict[str, Any]]] = []
     keys: List[Tuple[Any, ...]] = []
     geos: List[Any] = []
     for u in sorted((x for x in need if x["kind"] == APARTMENT), key=lambda x: x["id"]):
         tol = GROUP_TOL_IN * float(u.get("pt_per_in") or 1.125)
         key = (_rooms_sig(u), u["pt_per_in"])
         geo = _geometry_of(u)
-        for g, gk, gg in zip(groups, keys, geos):
+        for g, gk, gg in zip(clusters, keys, geos):
             # no printed rooms to compare = no evidence the two apartments are the same place: never grouped
             if key[0] and gk == key and same_walls(gg, geo, tol):
                 g.append(u)
                 break
         else:
-            groups.append([u])
+            clusters.append([u])
             keys.append(key)
             geos.append(geo)
     qs: List[Dict[str, Any]] = [u for u in need if u["kind"] != APARTMENT]
-    for g in groups:
-        rep_ = next((m for m in g if not _has_valid_answer(m)), g[0])
-        rep_["covers"] = [{"id": m["id"], "kind": m["kind"], "name": m["name"], "names": m["names"], "floors": m["floors"], "sheet": m["sheet"],
-                           "geometry_hash": m["geometry_hash"], "state": m["state"], "rev": m.get("rev", 0)} for m in g]
-        for m in g:
-            m["group"] = rep_["id"]
-        rep_["tolerance_in"] = GROUP_TOL_IN
-        qs.append(rep_)
-    # ONE SPOT, ONE QUESTION: a wall in doubt that stands between an apartment and the corridor is in both units. When every
-    # piece in doubt of the corridor-and-outer-walls unit is also in doubt in an apartment's question (or the other way round),
-    # the one question covers both: one answer is stored for each place, each bound to its own picture.
-    def _doubt(u):
-        return {pc["id"] for pc in u["pieces"] if _unproven(pc)}
+    for cl in clusters:
+        if {CONFIRMED, MISSING} <= {m["state"] for m in cl}:
+            for m in cl:                                       # COUNT NEITHER until somebody settles it
+                m["state"], m["reason"] = DISPUTED, REASON[DISPUTED]
+        by: "OrderedDict[str, List[Dict[str, Any]]]" = OrderedDict()
+        for m in cl:
+            by.setdefault(_situation(m), []).append(m)
+        for g in by.values():
+            rep_ = next((m for m in g if not m.get("answer")), g[0])
+            rep_["covers"] = [_cover(m) for m in g]
+            for m in g:
+                m["group"] = rep_["id"]
+            rep_["tolerance_in"] = GROUP_TOL_IN
+            # an identical apartment asked on its own because it stands another way: the question names it
+            rep_["twins"] = [_cover(m) for m in cl if m not in g]
+            qs.append(rep_)
+    # ONE SPOT, ONE QUESTION: a wall in doubt that stands between an apartment and the corridor is in both units. One
+    # question covers both ONLY when every wall of the other place is blue in the host's picture: a yes covers exactly
+    # what it draws. Otherwise each is asked.
+    def _blue(q):
+        return {i for c in q["covers"] for i in c["walls"]} if q.get("covers") else set()
     for c in [x for x in qs if x["kind"] != APARTMENT]:
-        mine = _doubt(c)
-        host = next((q for q in qs if q is not c and q["kind"] == APARTMENT and q["drawing"] == c["drawing"] and mine and mine <= _doubt(q)), None)
-        if host is None:
-            host = next((q for q in qs if q is not c and q["kind"] == APARTMENT and q["drawing"] == c["drawing"] and _doubt(q) and _doubt(q) <= mine), None)
-            if host is not None:               # the corridor's question holds the apartment's doubt too: it is the host
-                qs.remove(host)
-                for m in host["covers"]:
-                    c["covers"].append(m)
-                for g in units:
-                    if g.get("group") == host["id"]:
-                        g["group"] = c["id"]
-                continue
+        mine = {pc["id"] for pc in c["pieces"]}
+        how = _situation(c)
+        same = [q for q in qs if q is not c and q["kind"] == APARTMENT and q["drawing"] == c["drawing"] and _situation(q) == how
+                and how != DISPUTED]
+        host = next((q for q in same if mine and mine <= _blue(q)), None)
         if host is not None:
             host["covers"].append(c["covers"][0])
             c["group"] = host["id"]
             qs.remove(c)
+            continue
+        host = next((q for q in same if len(q["covers"]) == 1 and _blue(q) and _blue(q) <= mine), None)
+        if host is not None:               # the corridor's picture draws every wall of the apartment: it is the host
+            qs.remove(host)
+            for m in host["covers"]:
+                c["covers"].append(m)
+            for g in units:
+                if g.get("group") == host["id"]:
+                    g["group"] = c["id"]
     return sorted(qs, key=lambda u: (-u["lf_unproven"], u["id"]))
+
+
+def panels(q: Dict[str, Any], units: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The units a question's picture draws in blue, one panel each: every place the answer covers, leaving out a
+    place whose every wall is already blue in an earlier panel. `q` is a unit that hosts a question."""
+    by_id = {u["id"]: u for u in units}
+    first = q["id"]
+    cov = sorted((c["id"] for c in q.get("covers") or [{"id": first}]), key=lambda i: i != first)
+    out: List[Dict[str, Any]] = []
+    blue: set = set()
+    for cid in cov:
+        u = by_id.get(cid)
+        if u is None:
+            continue
+        ids = {pc["id"] for pc in u["pieces"]}
+        if out and ids <= blue:
+            continue
+        out.append(u)
+        blue |= ids
+    return out
+
+
+def picture_hash(q: Dict[str, Any]) -> str:
+    """Changes when the picture would: which places it draws and their walls."""
+    return hashlib.sha1(repr([(c["id"], c["geometry_hash"]) for c in q.get("covers") or []] or [q["geometry_hash"]]).encode()).hexdigest()[:16]
 
 
 #: what a painted set's walls say they were proven by (plan_walls_ink.PROOF_BY)
@@ -635,7 +740,10 @@ def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
                                   f"{u.get('tolerance_in', GROUP_TOL_IN):g} in: {places}. One answer is stored for each, marked as a group answer.")}
     a = u.get("answer")
     st = u["state"]
-    return {"kind": "wall_confirm", "id": u["id"], "group_id": "walls", "spot_id": u["id"], "number": number, "of": of,
+    callout = " ".join(earlier_words(u))
+    return {**({"callout": callout} if callout else {}),
+            "kind": "wall_confirm", "id": u["id"], "group_id": "walls", "spot_id": u["id"], "number": number, "of": of,
+            "picture_hash": picture_hash(u), "disputed": st == DISPUTED,
             "name": u["name"], "unit": u["kind"], "title": u["title"], "floors": u["floors"], "typical": u["typical"],
             "covers": [{"id": c["id"], "kind": c.get("kind"), "name": c["name"], "floors": c["floors"], "sheet": c["sheet"], "state": c["state"]} for c in cov],
             "sheet": u["sheet"], "lf": u["lf"], "lf_unproven": u["lf_unproven"], "geometry_hash": u["geometry_hash"],
@@ -649,34 +757,82 @@ def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
             "provenance": provenance(a) if a and not u["stale"] else ""}
 
 
+def _said(a: Dict[str, Any]) -> str:
+    word = {YES: "Yes", NO: "No", NOT_SURE: "Not sure"}.get(a.get("answer"), str(a.get("answer")))
+    return f"{a.get('answered_by_name')} ({role_name(a.get('answered_by_role'))}) said {word} on {_when(a.get('answered_at'))}"
+
+
+def earlier_words(u: Dict[str, Any]) -> List[str]:
+    """What a person must see before answering: who already said what about the places this question covers (and about
+    an identical apartment asked apart)."""
+    out: List[str] = []
+    cov = u.get("covers") or [_cover(u)]
+    for c in cov:
+        a = c.get("doc")
+        if not a:
+            continue
+        where = f"{'Apartment ' + c['name'] if c['kind'] == APARTMENT else 'The corridor and outer walls'}: "
+        if c.get("stale"):
+            then = f" when this was {float(a['lf']):.1f} ft of wall" if a.get("lf") is not None else ""
+            now = f" (now {float(c['lf']):.1f} ft)" if c.get("lf") is not None else ""
+            out.append(f"{where}{_said(a)}{then}{now}. The walls, their length, type or scale changed since, so you are asked again.")
+        else:
+            out.append(f"{where}{_said(a)}" + (": walls are missing." if a.get("answer") == NO else "."))
+        older = next((e for e in reversed(a.get("history") or []) if e.get("answer") == NO), None)
+        if older is not None and a.get("answer") != NO:
+            out.append(f"Before that, {_said(older)}: walls are missing.")
+    for c in u.get("twins") or []:
+        a = c.get("doc")
+        if a and last_verdict(a) == NO:
+            out.append(f"Apartment {c['name']} has the same walls. {_said(a)} about it.")
+    if u.get("state") == DISPUTED:
+        out.insert(0, "These apartments are identical and the answers disagree, so none of them is counted until "
+                      "somebody settles it. Look at every picture, then answer for all of them.")
+    return out
+
+
+def _history_of(prev: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A place's earlier answers, oldest first, `prev` (the document about to be replaced) last."""
+    if not prev:
+        return []
+    keep = ("answer", "answered_by", "answered_by_name", "answered_by_role", "answered_at", "geometry_hash", "lf", "from_group")
+    return list(prev.get("history") or []) + [{k: prev.get(k) for k in keep if k in prev}]
+
+
 def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str, *, user_id: str, name: str,
-                role: str, now: Any, missing_taps: Optional[Sequence[Tuple[float, float]]] = None) -> Dict[str, Any]:
-    """The stored answer. `missing_taps` ((x, y) as fractions of the picture) is what a person who said No tapped as
-    "a wall is missing here". It is kept and counted nowhere: no total, no state reads it. Always written (an empty list
-    after a later answer without taps) so a new answer replaces the old taps."""
+                role: str, now: Any, missing_taps: Optional[Sequence[Tuple[float, float]]] = None,
+                previous: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The stored answer. `walls` are the pieces the picture drew blue for this place. `missing_taps` ((x, y) as
+    fractions of the picture) is what a person who said No tapped as "a wall is missing here". It is kept and counted
+    nowhere. `previous` is the place's answer this one replaces: it moves to `history`, never dropped."""
+    walls = u.get("walls") if u.get("walls") and isinstance(u["walls"][0], str) else [pc["id"] for pc in u.get("pieces") or []]
     return {"project_id": str(project_id), "company_id": company_id, "question_id": u["id"], "answer": answer,
             "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"], "floors": u["floors"],
+            "walls": sorted(walls), "lf": u.get("lf"), "history": _history_of(previous),
             "answered_by": user_id, "answered_by_name": name, "answered_by_role": role, "answered_at": now,
             "missing_taps": [[float(x), float(y)] for x, y in (missing_taps or [])]}
 
 
 def make_group_answers(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str, *, user_id: str, name: str,
-                       role: str, now: Any, missing_taps: Optional[Sequence[Tuple[float, float]]] = None) -> List[Dict[str, Any]]:
-    """The stored answers of one question: ONE PER PLACE it covers (`u["covers"]`), each bound to that place's own geometry
-    hash. A place answered through a group carries `from_group` (the question's id) and `group_places` (every place the
-    answer covered), so it is never mistaken for an answer given about that place's own picture. A question that covers
-    only itself gives exactly make_answer's document."""
-    cov = u.get("covers") or [{"id": u["id"], "name": u["name"], "floors": u["floors"], "geometry_hash": u["geometry_hash"]}]
+                       role: str, now: Any, missing_taps: Optional[Sequence[Tuple[float, float]]] = None,
+                       previous: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """The stored answers of one question: ONE PER PLACE it covers (`u["covers"]`), each bound to that place's own
+    hash and walls. A place answered through a group carries `from_group` (the question's id) and `group_places`.
+    `previous`: {question id: stored answer}, for each document's history."""
+    cov = u.get("covers") or [_cover(u)]
     out = []
     for c in cov:
         place = {"id": c["id"], "kind": c.get("kind") or u["kind"], "name": c["name"], "floors": c.get("floors") or u["floors"],
-                 "geometry_hash": c["geometry_hash"]}
+                 "geometry_hash": c["geometry_hash"], "walls": c.get("walls"), "lf": c.get("lf")}
         doc = make_answer(project_id, company_id, place, answer, user_id=user_id, name=name, role=role, now=now,
-                          missing_taps=missing_taps if c["id"] == u["id"] else None)
+                          missing_taps=missing_taps if c["id"] == u["id"] else None,
+                          previous=(previous or {}).get(c["id"]))
         if len(cov) > 1:
             doc["from_group"] = u["id"]
             doc["group_places"] = [x["id"] for x in cov]
             doc["group_tolerance_in"] = u.get("tolerance_in", GROUP_TOL_IN)
+        if u.get("state") == DISPUTED:
+            doc["settled_dispute"] = True
         out.append(doc)
     return out
 
@@ -686,6 +842,8 @@ def make_group_answers(project_id: Any, company_id: Any, u: Dict[str, Any], answ
 def floor_name(d_floors: Sequence[int], floor: Any, sheet_title: Any) -> str:
     if len(d_floors) > 1:
         return "floors " + ", ".join(str(f) for f in d_floors[:-1]) + " and " + str(d_floors[-1]) + " (typical plan)"
+    if len(d_floors) == 1:
+        return f"{_ordinal(d_floors[0])} floor"
     m = re.match(r"FLOOR[_ ]?(\d+)", str(floor or ""), re.I)
     if m:
         return f"{_ordinal(int(m.group(1)))} floor"
@@ -730,48 +888,157 @@ def not_shown_words(kind: str, thick: float, opts: Dict[str, str]) -> str:
     return f"{what}, type not shown"
 
 
-def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """The Walls takeoff of a layerless set, from the stored rows and the people's answers.
+#: why a piece is left out of the wall length
+EXCLUDED_WINDOW = "a window frame, not a wall"
 
-    -> {"floors": [{name, floors, state: complete|waiting, lf_by_type, lf_total, left, left_names, units}],
-        "apartments": n, "apartments_settled": n, "by_drawings": n, "by_person": n, "questions_left": n}
-    A floor's LF is given ONLY when every apartment and the core of the drawing is proven or confirmed; otherwise
-    `lf_by_type` is None and `left` says how many questions are open for it. Never a partial total."""
+
+def _who(a: Dict[str, Any]) -> str:
+    return f"{a.get('answered_by_name')} ({role_name(a.get('answered_by_role'))})"
+
+
+def _classify(d: Dict[str, Any], us: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(counted, open, excluded): every piece of every wall row read on drawing `d`, in exactly one list."""
+    from lib.plan_takeoff_trades import MIN_WALL_IN, pt_per_inch
+    suspect = excluded_pieces(d)
+    shown: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for u in us:
+        for pc in u["pieces"]:
+            shown[pc["id"]].append(u)
+    counted: List[Dict[str, Any]] = []
+    left_open: List[Dict[str, Any]] = []
+    out: List[Dict[str, Any]] = []
+    for w, window in [(w, False) for w in d["walls"]] + [(w, True) for w in d.get("window_rows") or []]:
+        for pc in pieces_of(w, d["page_number"], d["file_hash"]):
+            e = {"id": pc["id"], "row": pc["row"], "i": pc["i"], "lf": pc["lf"], "type": pc["type"], "thick_in": pc["thick_in"],
+                 "at": [round(float(v)) for v in pc["rect"]], "sheet": d["sheet_number"]}
+            if window:
+                out.append({**e, "why": EXCLUDED_WINDOW})
+            elif pc.get("proof") and pc["thick_in"] < MIN_WALL_IN and pc["type"] != "furring":      # (furring is thin, and its own line)
+                out.append({**e, "why": f"painted thinner than {MIN_WALL_IN:g} inches: thinner than any wall"})
+            elif not pt_per_inch(pc.get("scale")):
+                out.append({**e, "why": "no verified scale is recorded for this wall, so it has no length"})
+            elif not _unproven(pc):
+                check = suspect.get(pc["id"])
+                counted.append({**e, "by": "", **({"check": "counted because the drawings prove it, but check it: " + check} if check else {})})
+            elif pc["id"] in suspect:
+                out.append({**e, "why": suspect[pc["id"]]})
+            else:
+                us_ = shown.get(pc["id"]) or []
+                if us_ and all(u["state"] in (PROVEN, CONFIRMED) for u in us_):
+                    who = list(dict.fromkeys(_who(u["answer"]) for u in us_ if u["state"] == CONFIRMED and u.get("answer")))
+                    counted.append({**e, "by": " and ".join(who) or "a person"})
+                else:
+                    u_ = next((u for u in us_ if u["state"] in (DISPUTED, MISSING)), None) \
+                        or next((u for u in us_ if u["state"] not in (PROVEN, CONFIRMED)), None)
+                    left_open.append({**e, "why": (u_ or {}).get("reason") or REASON[NOT_CONFIRMED]})
+    return counted, left_open, out
+
+
+def _sum(entries: Sequence[Dict[str, Any]]) -> float:
+    return round(sum(e["lf"] for e in entries), 4)
+
+
+def _refused_floors(rows: Sequence[Dict[str, Any]], seen_files: set) -> List[Dict[str, Any]]:
+    """A drawing (or sheet) of a layerless file the reader refused: it names its floor and why."""
+    out = []
+    for r in sorted(rows, key=lambda r: (r.get("page_number") or 0, r.get("ordinal") or 0)):
+        p = _p(r)
+        if p.get("kind") not in ("refused_viewport", "refused_sheet") or str(r.get("file_id")) not in seen_files:
+            continue
+        what = str(p.get("viewport") or "") if p.get("kind") == "refused_viewport" else ""
+        blank = p.get("wall_line_paper_pt") == 0 and not p.get("tags_in_it")
+        out.append(dict(_floor_record(
+            r, drawing=f"{r.get('page_id')}:{p.get('track') or 'filed'}:{what}", track=p.get("track") or "filed", viewport=what,
+            floors=drawing_floors(r.get("sheet_title"), p.get("floor"), []), floor=p.get("floor"),
+            reason=f"{what or 'this sheet'} was not read: {p.get('why') or 'refused'}"), blank=blank))
+    return out
+
+
+def _floor_record(head: Dict[str, Any], *, drawing: str, track: str, viewport: str, floors: List[int], floor: Any,
+                  reason: str = "") -> Dict[str, Any]:
+    return {"name": floor_name(floors, floor, head.get("sheet_title")), "sheet": head.get("sheet_number", head.get("sheet")),
+            "sheet_title": head.get("sheet_title"), "floors": floors, "typical": len(floors) > 1, "drawing": drawing,
+            "page_id": head.get("page_id"), "track": track, "viewport": viewport, "file_id": head.get("file_id"),
+            "state": "waiting", "status": NOT_FINISHED, "by": [], "reason": reason, "lf_by_type": None, "lf_total": None,
+            "lf_furring": None, "lf_how_typed": {}, "lf_not_shown": [], "left": 0, "units": 0,
+            "left_reasons": [reason] if reason else [], "read_lf": 0.0, "counted_lf": 0.0, "open_lf": 0.0, "excluded_lf": 0.0,
+            "counted": [], "open": [], "excluded": []}
+
+
+def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """THE Walls result of a layerless set, from the stored rows and the people's answers.
+
+    -> {"floors": [...], "apartments": n, "apartments_settled": n, "by_drawings": n, "by_person": n,
+        "questions_left": n, "core_left": n}
+    A floor (one traced drawing) is `status` confirmed (by whom, in `by`), read (from the drawings) or not_finished
+    (`reason`). Its wall LF (`lf_total`, `lf_by_type`) is given only when it is finished: never a partial total.
+    Every piece read on it is in exactly one of `counted`, `open`, `excluded` (lengths in feet, along the wall:
+    read_lf = counted_lf + open_lf + excluded_lf; `lf_furring` is inside counted_lf and outside lf_total)."""
     qd = questions(rows, answers)
-    by_draw: "OrderedDict[str, List[Dict[str, Any]]]" = OrderedDict()
+    by_draw: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for u in qd["units"]:
-        by_draw.setdefault(u["drawing"], []).append(u)
+        by_draw[u["drawing"]].append(u)
     floors = []
-    for key, us in by_draw.items():
-        all_floors = sorted({f for u in us for f in u["floors"]})
-        head = us[0]
+    unlayered = [r for r in rows if _p(r).get("source") == "unlayered" or _p(r).get("kind") == "oracle_proof"]
+    for d in drawings(unlayered, empty=True):
+        key = d["key"]
+        us = by_draw.get(key, [])
+        names = [n for a in d["apartments"] for n in (a.get("names") or [a["name"]])]
+        all_floors = drawing_floors(d["sheet_title"], d["floor"], names)
+        f = _floor_record(d, drawing=key, track=d["track"], viewport=str(d["viewport"] or ""), floors=all_floors, floor=d["floor"])
+        counted, left_open, excluded = _classify(d, us)
         left = [u for u in us if u["state"] not in (PROVEN, CONFIRMED)]
+        reasons = sorted({u["reason"] or REASON[NOT_CONFIRMED] for u in left})
+        if not d["walls"]:
+            reasons = ["no wall was read on this drawing"]
+        elif not counted and not left:
+            reasons = ["every traced piece on this drawing was left out (see the list)"]
+        done = bool(counted) and not left and not left_open
         by_type: Dict[str, float] = defaultdict(float)
         how: Dict[str, float] = defaultdict(float)
         not_shown: Dict[Tuple[str, float], Dict[str, Any]] = {}
-        if not left:
-            for pc in unique_pieces(us):                 # a party wall is two questions' picture and ONE wall of the floor
-                by_type[pc["type"]] += pc["lf"]
-                if pc.get("type_by") and pc["type"] != "type not shown":
-                    how[pc["type_by"]] += pc["lf"]
-                if pc["type"] == "type not shown" and pc.get("type_options") is not None:
-                    ns = not_shown.setdefault((str(pc.get("wall_kind") or "partition"), round(pc["thick_in"] * 2) / 2.0), {"lf": 0.0, "opts": {}})
-                    ns["lf"] += pc["lf"]
-                    for o_ in pc["type_options"]:
+        if done:
+            all_pcs = {pc["id"]: pc for w in d["walls"] for pc in pieces_of(w, d["page_number"], d["file_hash"])}
+            typed_by = {str(w.get("_id") or w.get("id") or ""): _p(w) for w in d["walls"]}
+            for e in counted:
+                by_type[e["type"]] += e["lf"]
+                p = typed_by.get(e["row"], {})
+                if p.get("type_by") and e["type"] != "type not shown":
+                    how[p["type_by"]] += e["lf"]
+                if e["type"] == "type not shown" and all_pcs[e["id"]].get("type_options") is not None:
+                    ns = not_shown.setdefault((str(p.get("wall_kind") or "partition"), round(e["thick_in"] * 2) / 2.0), {"lf": 0.0, "opts": {}})
+                    ns["lf"] += e["lf"]
+                    for o_ in p.get("type_options") or []:
                         ns["opts"].setdefault(o_["tag"], o_.get("says") or "")
-        floors.append({"name": floor_name(all_floors if any(u["typical"] for u in us) else [], head["floor"], head["sheet_title"]),
-                       "sheet": head["sheet"], "sheet_title": head["sheet_title"], "floors": all_floors,
-                       "typical": any(u["typical"] for u in us), "state": "complete" if not left else "waiting",
-                       "lf_by_type": ({k: round(v, 2) for k, v in sorted(by_type.items())} if not left else None),
-                       # FURRING IS PAINTED ON A CONCRETE WALL: the same stretch of the same wall, its own work. It is never added to
-                       # the length of wall (the concrete under it is already in it).
-                       "lf_total": round(sum(v for k, v in by_type.items() if k != "furring"), 2) if not left else None,
-                       "lf_furring": round(by_type.get("furring", 0.0), 2) if not left else None,
-                       "lf_how_typed": {k: round(v, 2) for k, v in sorted(how.items())},
-                       "lf_not_shown": [{"kind": k[0], "thickness_in": k[1], "lf": round(v["lf"], 2), "legend": dict(sorted(v["opts"].items())),
-                                         "text": not_shown_words(k[0], k[1], v["opts"])} for k, v in sorted(not_shown.items())],
-                       "left": len(left), "units": len(us), "drawing": key,
-                       "left_reasons": sorted({u["reason"] or REASON[NOT_CONFIRMED] for u in left})})
+        people = list(dict.fromkeys(e["by"] for e in counted if e["by"])) or \
+            list(dict.fromkeys(_who(u["answer"]) for u in us if u["state"] == CONFIRMED and u.get("answer")))
+        f.update({"state": "complete" if done else "waiting",
+                  "status": NOT_FINISHED if not done else (BY_PERSON if people else FROM_DRAWINGS),
+                  "by": people if done else [], "reason": "" if done else "; ".join(reasons),
+                  "lf_by_type": ({k: round(v, 2) for k, v in sorted(by_type.items())} if done else None),
+                  # FURRING IS PAINTED ON A CONCRETE WALL: the same stretch of the same wall, its own work. It is never added to
+                  # the length of wall (the concrete under it is already in it).
+                  "lf_total": round(sum(v for k, v in by_type.items() if k != "furring"), 2) if done else None,
+                  "lf_furring": round(by_type.get("furring", 0.0), 2) if done else None,
+                  "lf_how_typed": {k: round(v, 2) for k, v in sorted(how.items())},
+                  "lf_not_shown": [{"kind": k[0], "thickness_in": k[1], "lf": round(v["lf"], 2), "legend": dict(sorted(v["opts"].items())),
+                                    "text": not_shown_words(k[0], k[1], v["opts"])} for k, v in sorted(not_shown.items())],
+                  "left": len(left), "units": len(us), "left_reasons": [] if done else reasons,
+                  "counted": counted, "open": left_open, "excluded": excluded,
+                  "counted_lf": _sum(counted), "open_lf": _sum(left_open), "excluded_lf": _sum(excluded),
+                  "read_lf": _sum(counted + left_open + excluded)})
+        floors.append(f)
+    for x in _refused_floors(rows, {str(r.get("file_id")) for r in unlayered}):
+        # a box with no wall line in it and no apartment tag, on a sheet whose floor WAS read, is not a second floor: the
+        # floor says it was not read, and keeps its length
+        same = next((f for f in floors if x.pop("blank", False) is True and f["page_id"] == x["page_id"]
+                     and f["track"] == x["track"] and f["status"] != NOT_FINISHED), None)
+        x.pop("blank", None)
+        if same is None:
+            floors.append(x)
+        else:
+            same.setdefault("notes", []).append(
+                f"A box on this sheet with no wall lines in it was not read ({x['reason'].split(': ', 1)[-1]}).")
     apts = [u for u in qd["units"] if u["kind"] == APARTMENT]
     ok = [u for u in apts if u["state"] in (PROVEN, CONFIRMED)]
     return {"floors": floors, "apartments": len(apts), "apartments_settled": len(ok),
@@ -781,6 +1048,56 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) 
             "core_left": sum(1 for u in qd["units"] if u["kind"] == CORE and u["state"] not in (PROVEN, CONFIRMED))}
 
 
+def takeoff_rows(rows: Sequence[Dict[str, Any]], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The stored wall rows as the result `t` says to read them (the export's wall lines and the 3D model): a row whose
+    pieces the drawings prove is returned untouched; a piece a person confirmed comes back as its own counted row; a
+    piece left out of an UNPROVEN wall is gone; a piece still open stays unproven."""
+    by_person: Dict[str, str] = {}
+    gone: set = set()
+    for f in t.get("floors") or []:
+        by_person.update({e["id"]: e["by"] for e in f["counted"] if e.get("by")})
+        gone.update(e["id"] for e in f["excluded"])
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        p = _p(r)
+        if not is_unlayered_wall(r) or r.get("status") != "unproven":
+            out.append(r)
+            continue
+        rid = str(r.get("_id") or r.get("id") or "")
+        pcs = pieces_of(r)
+        parts: "OrderedDict[Optional[str], List[int]]" = OrderedDict()
+        for pc in pcs:
+            if pc["id"] not in gone:
+                parts.setdefault(by_person.get(pc["id"]), []).append(pc["i"])
+        if list(parts) == [None] and len(parts[None]) == len(pcs):
+            out.append(r)
+            continue
+        for who, idx in parts.items():
+            out.append(_part_row(r, rid, pcs, idx, who))
+    return out
+
+
+def _part_row(r: Dict[str, Any], rid: str, pcs: Sequence[Dict[str, Any]], idx: Sequence[int], who: Optional[str]) -> Dict[str, Any]:
+    """The pieces `idx` of row `r` as a row of their own; `who` (a person who confirmed them) makes it a counted wall."""
+    from lib.plan_walls import wall_length_share
+    p = dict(_p(r))
+    total = sum(pc["lf"] for pc in pcs) or 1.0
+    share = sum(pcs[i]["lf"] for i in idx) / total
+    for k in ("pieces", "quads", "looks", "open_air"):
+        if p.get(k):
+            p[k] = [p[k][i] for i in idx if i < len(p[k])]
+    rects = [pcs[i]["rect"] for i in idx]
+    p["rect"] = [min(q[0] for q in rects), min(q[1] for q in rects), max(q[2] for q in rects), max(q[3] for q in rects)]
+    p = wall_length_share(p, share)
+    status = r.get("status")
+    if who:
+        typ = p.get("wall_type") or p.get("measured_type")
+        status = "typed" if typ else "untyped"
+        p.update({"wall_type": typ, "confirmed_by": who, "proof_by": f"a person ({who})", "type_options": p.get("type_options") or []})
+        p.pop("why", None)
+    return {**r, "_id": f"{rid}:{idx[0]}", "status": status, "payload": p}
+
+
 def headline(t: Dict[str, Any]) -> str:
     """"Walls: 12 of 64 apartments confirmed (0 by the drawings, 12 by a person); 58 questions left." in plain words."""
     if not t["apartments"]:
@@ -788,8 +1105,57 @@ def headline(t: Dict[str, Any]) -> str:
     s = (f"Walls: {t['apartments_settled']} of {t['apartments']} apartments confirmed "
          f"({t['by_drawings']} proven by the drawings, {t['by_person']} confirmed by a person)")
     left = t["questions_left"]
-    return s + (f"; {left} question{'s' if left != 1 else ''} left, so a floor's wall length is shown only when all of its "
-                "questions are done" if left else "; every floor's wall length is shown")
+    if left:
+        return s + (f"; {left} question{'s' if left != 1 else ''} left, so a floor's wall length is shown only when all of its "
+                    "questions are done")
+    unfinished = sum(1 for f in t["floors"] if f["status"] == NOT_FINISHED)
+    return s + (f"; {unfinished} drawing{'s are' if unfinished != 1 else ' is'} not finished" if unfinished else
+                "; every floor's wall length is shown")
+
+
+def _cap(s: str) -> str:
+    return s[:1].upper() + s[1:]
+
+
+def floor_line(f: Dict[str, Any]) -> str:
+    """One floor's walls in one sentence: the length and who says so, or why it is not finished. The takeoff screen,
+    /wall-takeoff, the workbook and the PDF all print THIS."""
+    nm = _cap(f["name"])
+    if f["status"] == NOT_FINISHED:
+        n, of = f["left"], f["units"]
+        why = (f"{n} of {of} question{'s' if of != 1 else ''} still to answer ({'; '.join(f['left_reasons'])})" if n
+               else f["reason"])
+        return f"{nm}: no wall length yet. {why}."
+    parts = ", ".join(f"{k} {v:,.1f} LF" for k, v in f["lf_by_type"].items())
+    each = " on each of these floors" if f["typical"] else ""
+    src = f"Confirmed by {' and '.join(f['by'])}" if f["status"] == BY_PERSON else "Read from the drawings"
+    if f.get("lf_furring"):
+        parts += "; the furring is NOT in the wall length"
+    return f"{nm}: {f['lf_total']:,.1f} LF of wall in all{each} ({parts}). {src}."
+
+
+def left_out_line(f: Dict[str, Any]) -> str:
+    """"Left out: 4 pieces, 12.3 LF (...)", or "" when nothing was."""
+    if not f["excluded"]:
+        return ""
+    by: "OrderedDict[str, List[float]]" = OrderedDict()
+    for e in f["excluded"]:
+        by.setdefault(e["why"], []).append(e["lf"])
+    n = len(f["excluded"])
+    head = f"Left out of the length: {n} piece{'s' if n != 1 else ''}, {f['excluded_lf']:,.1f} LF"
+    if len(by) == 1:
+        return f"{head}: {next(iter(by))}."
+    return (f"{head} ("
+            + "; ".join(f"{len(v)} piece{'s' if len(v) != 1 else ''} {sum(v):,.1f} LF: {why}" for why, v in by.items()) + ").")
+
+
+def check_line(f: Dict[str, Any]) -> str:
+    c = [e for e in f["counted"] if e.get("check")]
+    notes = list(f.get("notes") or [])
+    if c:
+        notes.insert(0, f"Please check: {len(c)} piece{'s' if len(c) != 1 else ''}, {_sum(c):,.1f} LF, counted because the "
+                        "drawings prove it, though it looks like it could be something else (under a room label, or on a column).")
+    return " ".join(notes)
 
 
 def takeoff_text(t: Dict[str, Any], deck: Optional[Dict[str, Any]] = None) -> List[str]:
@@ -798,17 +1164,13 @@ def takeoff_text(t: Dict[str, Any], deck: Optional[Dict[str, Any]] = None) -> Li
     full-height wall SF, using the existing per-floor deck-height answer."""
     out = [headline(t)] if headline(t) else []
     for f in t["floors"]:
-        nm = f["name"][:1].upper() + f["name"][1:]
-        if f["state"] != "complete":
-            n = f["left"]
-            out.append(f"{nm}: no wall length yet. {n} of {f['units']} question{'s' if f['units'] != 1 else ''} still to answer "
-                       f"({'; '.join(f['left_reasons'])}).")
+        nm = _cap(f["name"])
+        out.append(floor_line(f))
+        for extra in (left_out_line(f), check_line(f)):
+            if extra:
+                out.append("  " + extra)
+        if f["status"] == NOT_FINISHED:
             continue
-        parts = ", ".join(f"{k} {v:,.1f} LF" for k, v in f["lf_by_type"].items())
-        each = " on each of these floors" if f["typical"] else ""
-        out.append(f"{nm}: {f['lf_total']:,.1f} LF of wall in all{each} ({parts}).")
-        if f.get("lf_furring"):
-            out[-1] = out[-1][:-2] + "; the furring is NOT in the wall length)."
         if f.get("lf_furring"):
             out.append(f"  Furring painted on concrete walls: {f['lf_furring']:,.1f} LF, its own work: the same stretch as the concrete "
                        "under it, so it is not added to the wall length.")
@@ -1095,6 +1457,27 @@ def render_crop(page: Any, unit: Dict[str, Any], others: Sequence[Dict[str, Any]
     buf = BytesIO()
     img.save(buf, "PNG", optimize=True)
     return buf.getvalue(), img.width, img.height
+
+
+def stack_pictures(pics: Sequence[Tuple[bytes, int, int]], gap: int = 24) -> Tuple[bytes, int, int]:
+    """Several question pictures one above the other (one per place an answer covers), a dark rule between them."""
+    if len(pics) == 1:
+        return pics[0]
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    ims = [Image.open(BytesIO(p[0])).convert("RGB") for p in pics]
+    W, H = max(i.width for i in ims), sum(i.height for i in ims) + gap * (len(ims) - 1)
+    out = Image.new("RGB", (W, H), (255, 255, 255))
+    y = 0
+    for k, im in enumerate(ims):
+        if k:
+            ImageDraw.Draw(out).rectangle((0, y + gap // 2 - 2, W, y + gap // 2 + 2), fill=(40, 40, 40))
+            y += gap
+        out.paste(im, (0, y))
+        y += im.height
+    buf = BytesIO()
+    out.save(buf, "PNG", optimize=True)
+    return buf.getvalue(), W, H
 
 
 def note_for(unit: Dict[str, Any], outer_near: bool) -> str:

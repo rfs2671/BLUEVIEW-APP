@@ -579,6 +579,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                                               "scale": p.get("scale_text")})
                 ns["lf"] += lf
                 ns["n"] += 1
+                if p.get("confirmed_by"):
+                    ns.setdefault("people", defaultdict(float))[p["confirmed_by"]] += lf
                 for o_ in p.get("type_options") or []:
                     ns["opts"].setdefault(o_["tag"], o_.get("says") or "")
                 beside[(label, sheet)]["untyped"] += lf
@@ -603,6 +605,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             a["matched"] += matched
             a["unm_gap"] += sum(unmatched_gaps.get(rid, []))
             a["n"] += 1
+            if p.get("confirmed_by"):
+                a.setdefault("people", defaultdict(float))[p["confirmed_by"]] += lf
             a["tags"] += len(p.get("tags") or [])
             if p.get("source") == "unlayered":        # walls read from a drawing with no CAD layers
                 a["unlayered"] = True
@@ -620,11 +624,13 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         item_ = f"{t_:g} inch {kind_words.get(kind_, kind_)}, " + (f"type {' or '.join(tags_)}" if len(tags_) > 1 else
                                                                    f"type {tags_[0]} (the legend's only {t_:g} inch entry; not shown on the drawing)" if tags_ else
                                                                    "type not shown")
-        lines.append(TLine(WALLS, item_, "length proven by the architect's wall shading; the type of these walls is not shown on the drawing",
+        said_ = _confirmed_note(ns.get("people"))
+        lines.append(TLine(WALLS, item_, ("length from the architect's wall shading and from a person's confirmation" if said_ else
+                                          "length proven by the architect's wall shading") + "; the type of these walls is not shown on the drawing",
                            "Gross LF (type not shown)", level_, sheet_, label_, _r2(ns["lf"]), "LF",
                            "wall paint read against the legend's samples + verified viewport scale",
                            _src(sheet_, ns["file"], ns["page"]), f"{ns['n']} wall run(s); no tag, no rule gave them a type", VERIFIED,
-                           ("legend: " + "; ".join(f"{t} {ns['opts'][t]}".strip() for t in tags_)) if tags_ else "no legend entry has this thickness",
+                           "; ".join(x for x in (said_, ("legend: " + "; ".join(f"{t} {ns['opts'][t]}".strip() for t in tags_)) if tags_ else "no legend entry has this thickness") if x),
                            ""))
     for (label_, track_, sheet_, level_), tn in sorted(thin.items(), key=lambda kv: (kv[0][1], kv[0][2])):
         lines.append(TLine(WALLS, "Paint pieces too thin to be a wall", f"painted pieces under {MIN_WALL_IN:g} inches thick",
@@ -646,6 +652,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         label, track, sheet, level, wt = k
         b = beside.get((label, sheet), {})
         note = []
+        if a.get("people"):
+            note.append(_confirmed_note(a["people"]))
         if a.get("col_faces"):
             note.append(f"{_r2(a['col_faces']):g} LF of it continues along column faces (framing on a column's face in "
                         f"this wall's line: counted here, once)")
@@ -710,6 +718,11 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
     refused = [l._replace(typical=typ_of[(l.track, l.sheet, l.level)]) if typ_of.get((l.track, l.sheet, l.level)) else l for l in refused]
     totals = _wall_totals(lines, refused, track_missing)
     return Result(lines, refused, totals, openings)
+
+
+def _confirmed_note(people: Optional[Dict[str, float]]) -> str:
+    """"12.5 LF of it confirmed by Ann (Project Manager) from the drawing", or ""."""
+    return "; ".join(f"{_r2(v)} LF of it confirmed by {who} from the drawing" for who, v in sorted((people or {}).items()))
 
 
 def _tag_counts(items: Sequence[str]) -> str:
@@ -1502,14 +1515,20 @@ def build(*, wall_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
           sources: Optional[Dict[str, dict]] = None, height: Optional[dict] = None,
           level_table_in: Sequence[float] = (), schedules: Sequence[dict] = (),
           deck_height: Optional[dict] = None, column_answers: Optional[Dict[str, dict]] = None,
-          project_id: Any = "") -> Result:
+          project_id: Any = "", wall_result: Optional[dict] = None) -> Result:
     sources = dict(sources or {})
     parts = []
     proof = None
     if wall_rows:
         from lib import plan_column_proof as _cp
         proof = _cp.decide(wall_rows, structure_rows, column_answers, project_id=project_id)
-        parts.append(wall_lines(wall_rows, opening_rows, sources, height, level_table_in,
+        # the wall lines read the rows as THE wall result says (lib.plan_wall_confirm): a person's yes counts here too.
+        # The column proof reads the stored rows: a confirmation is not a drawing.
+        walls_read = wall_rows
+        if wall_result:
+            from lib import plan_wall_confirm as _wc
+            walls_read = _wc.takeoff_rows(wall_rows, wall_result)
+        parts.append(wall_lines(walls_read, opening_rows, sources, height, level_table_in,
                                 opening_sizes(schedules), deck_height))
         parts.append(column_lines(wall_rows, sources, deck_height, structure_rows, column_answers, project_id, proof=proof))
     if stack_rows:

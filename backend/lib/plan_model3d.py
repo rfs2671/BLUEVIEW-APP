@@ -928,6 +928,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                    "label": "column" if is_col else f"{p.get('wall_type') or 'untyped'} wall", "ppf": ppf}
         note = WALL_STATUS_NOTE.get(w.get("status"))
         extra = {"read_text": note} if note else {}
+        if p.get("confirmed_by"):
+            extra["read_text"] = f"wall confirmed by {p['confirmed_by']} from the drawing"
         if is_col:
             extra["read_text"] = ("free-standing concrete column: a closed rectangle drawn with concrete hatch, "
                                   "standing clear of other walls")
