@@ -1075,6 +1075,7 @@ def _stroked_outlines(page, layers, tag: float) -> Tuple[List[Dict[str, Any]], b
         return len(pts_) - 1
 
     found: List[Dict[str, Any]] = []
+    unjoinable = False
     on: Dict[str, List[Dict[str, Any]]] = {}
     for d in page.drawings:
         on.setdefault(str(d.get("layer") or ""), []).append(d)
@@ -1136,12 +1137,11 @@ def _stroked_outlines(page, layers, tag: float) -> Tuple[List[Dict[str, Any]], b
                                   "items": [("l", pts_[n], pts_[m]) for n in core for m in left[n] if n < m]})
             elif min(max(xs) - min(xs), max(ys) - min(ys)) > _JOIN_PT and len(part) >= 3:
                 bad = True               # not a straight line, and it closes nowhere
-        if bad:
-            return [], True
+        unjoinable = unjoinable or bad          # said, and the outlines that did join are still given
         found.extend(out_layer)
         nodes.clear()
         pts_.clear()
-    return found, False
+    return found, unjoinable
 
 
 def outlines_reconciled(page, mark: str, read_at: Sequence[Dict[str, Any]], outline: Optional[str],
