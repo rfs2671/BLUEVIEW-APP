@@ -68984,6 +68984,7 @@ async def _opening_schedules_for_questions(pid: str, page_ids: List[str],
         logger.warning("pass-read door and window schedules unreadable for %s: %r", pid, e)
         if failures is None:
             raise
+        _could_not_read("door and window schedules", e)
         failures.append(repr(e))
         read = []
     return stored + read
@@ -69085,6 +69086,7 @@ async def _set_decisions(pid: str, skip: Optional[str] = None) -> List[dict]:
         return await db[psq.COLLECTION].find(flt).to_list(500)
     except Exception as e:
         logger.warning("plan set decisions unreadable for %s: %r", pid, e)
+        _could_not_read("set decisions", e)
         return []
 
 
@@ -69109,6 +69111,7 @@ async def _glyph_page_ids(pid: str) -> List[str]:
         ids |= {str(p["_id"]) for _t, ps in tracks for p in ps}
     except Exception as e:
         logger.warning("glyph track pages unavailable for %s: %r", pid, e)
+        _could_not_read("track pages", e)
     return sorted(ids)
 
 
@@ -71755,6 +71758,7 @@ async def _plan_index_worker() -> None:
 SHEET_TILES_OFF = os.environ.get("SHEET_TILES_OFF", "").strip().lower() in ("1", "true", "yes")
 SHEET_TILE_IDLE_SECONDS = 5
 _SHEET_TILE_WORKER_TASK = None
+_PLAN_WARM_TASK = None
 
 
 async def get_current_user_header_only(
@@ -72675,6 +72679,13 @@ def _cosine_similarity(a: list, b: list) -> float:
     return dot / (math.sqrt(na) * math.sqrt(nb))
 
 
+def _could_not_read(what: str, error: BaseException) -> None:
+    """Beside every log line that says a plan read failed and the answer goes on without it: whatever is being built from
+    it (the takeoff, the 3D file) is shown and NEVER kept in memory (lib.plan_takeoff_cache.could_not_read)."""
+    from lib import plan_takeoff_cache as _tc
+    _tc.could_not_read(what, error)
+
+
 async def _live_plan_file_ids(project_id: str, *, strict: bool = False) -> list:
     """The `project_files` ids this project still has, as index `file_id`s.
 
@@ -72733,6 +72744,7 @@ async def _live_plan_file_ids(project_id: str, *, strict: bool = False) -> list:
         if strict:
             raise
         logger.warning(f"live plan file ids lookup failed for {project_id}: {e!r}")
+        _could_not_read("live files", e)
         return None
 
 
@@ -72879,6 +72891,7 @@ async def _file_tracks(project_id: str, file_ids: Any, *, strict: bool = False) 
         if strict:
             raise
         logger.warning(f"drawing tracks lookup failed for {project_id}: {type(e).__name__}")
+        _could_not_read("file tracks", e)
         return {}
     return {str(r["_id"]): r.get("drawing_track") for r in rows if str(r["_id"]) in set(ids)}
 
@@ -72919,6 +72932,7 @@ async def _default_track_hidden_ids(project_id: str, live_ids: Optional[list],
         if strict:
             raise
         logger.warning(f"default track hiding failed for {project_id}: {type(e).__name__}")
+        _could_not_read("hidden pages", e)
         return set()
     return plan_sources.default_track_hidden(pages, tracks, owner_set)
 
@@ -73041,6 +73055,7 @@ async def _plan_file_sources(project_id: str, file_ids: Any) -> Dict[str, dict]:
             {"name": 1, "drawing_track": 1, "drawing_track_label": 1}).to_list(len(ids))
     except Exception as e:
         logger.warning(f"plan file sources lookup failed for {project_id}: {type(e).__name__}")
+        _could_not_read("file names", e)
         return {}
     out = {}
     for r in rows:
@@ -73093,6 +73108,7 @@ async def _unnumbered_marks(project_id: str, file_rows: Any) -> Dict[str, Dict[i
         return plan_sources.unnumbered_marks(decisions, pages, files)
     except Exception as e:
         logger.warning(f"unnumbered replacing pages lookup failed for {project_id}: {type(e).__name__}")
+        _could_not_read("replacing pages", e)
         return {}
 
 
@@ -73964,6 +73980,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         plan_only = {n: po_all[n] for n in po_want}
     except Exception as e:
         logger.warning("plan-only families unavailable for %s: %r", pid, e)
+        _could_not_read("plan-only families", e)
     want = dict(want, **{n: plan_only[n]["tags"] for n in plan_only})
     # SET HEALTH (PR 5): what the pass recorded about the set, and - read
     # live, from the same schedules - every family with no identifier column,
@@ -73987,6 +74004,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                     if stored else [_health.not_assessed()])]
     except Exception as e:
         logger.warning("plan set health read failed for %s: %r", pid, e)
+        _could_not_read("set health", e)
         health.append(dict(_health.unavailable(e, datetime.now(timezone.utc)),
                            record_type="set_health"))
     # DRAWING-SET QUESTIONS (ruling 21): the open ones, so the render can say
@@ -74000,6 +74018,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                 {"project_id": pid, "status": {"$in": [_psq.OPEN, _psq.ANSWERED]}}).to_list(200)]
         except Exception as e:
             logger.warning("plan set questions unreadable for %s: %r", pid, e)
+            _could_not_read("set questions", e)
     if not want and not owant:
         unrec = plan_search.unreconciled_families_for(
             subject, [h["subject"] for h in health if h["kind"] == _health.FAMILY_NOT_RECONCILED])
@@ -74027,6 +74046,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                                               if p.get("sheet_number")})}
         except Exception as e:
             logger.warning("glyph track reads unavailable for %s: %r", pid, e)
+            _could_not_read("track reads", e)
             reads = {}
     checks = []
     for track in tracks:
@@ -88224,6 +88244,7 @@ async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict
         return out
     except Exception as e:
         logger.warning("person-confirmed counts unreadable for %s: %r", pid, e)
+        _could_not_read("counted places", e)
         return records
 
 
@@ -88249,12 +88270,14 @@ async def _spot_blockers(pid: str) -> Dict[Tuple[str, str], List[str]]:
     held = _SPOT_BLOCKERS.get(pid)
     if key and held and held[0] == key:
         return {k: list(v) for k, v in held[1].items()}
+    from lib import plan_takeoff_cache as _tc
     try:
-        out = (await _takeoff_built(pid))[_BLOCKERS_KEY]
+        with _tc.reads_watched() as unread:
+            out = (await _takeoff_built(pid))[_BLOCKERS_KEY]
     except Exception as e:
         logger.warning("spot questions: takeoff unreadable for %s: %r", pid, e)
         return {}
-    if key:
+    if key and not unread:
         _SPOT_BLOCKERS[pid] = (key, {k: list(v) for k, v in out.items()})
     return {k: list(v) for k, v in out.items()}
 
@@ -88965,8 +88988,9 @@ async def _deck_build(pid: str):
                 neighbour_pages.add(hp)
         except DeckReadFailed:                               # a failed read never decides anything
             raise
-        except Exception:                                    # a page that cannot be joined is left unmarked: its head asks
+        except Exception as e:                               # a page that cannot be joined is left unmarked: its head asks
             logger.exception("deck height: neighbour rows failed for %s", pid)
+            _could_not_read("neighbour rows", e)
             neighbour_pages = set()
     if rows:
         # A page read by the vision model (scanned: its text_source is not "vector") has no text layer of its own: nothing it
@@ -89012,9 +89036,10 @@ async def _deck_build(pid: str):
                 LEVEL_EVIDENCE_MAX, pid, "slab notes")
             unchecked = len(more_said) > LEVEL_EVIDENCE_MAX
             said = rows + more_said
-        except DeckReadFailed:
+        except DeckReadFailed as e:
             # these records only show words under a floor that has no question: say they were not checked
             unchecked = True
+            _could_not_read("slab notes", e)
     built = dh.build_questions(pid, levels, facts, types, unread=unread, texts=dh.slab_texts(rows, neighbour_pages),
                                mentions=dh.slab_mentions(said), notes_unchecked=unchecked)
     # the slab the structural plans print against the architect's is computed at request time from these
@@ -89328,9 +89353,10 @@ async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
         inp = await _deck_inputs(str(project_id))
     except DeckReadFailed:
         raise                  # a takeoff without the stored picks would drop wall square feet without saying so
-    except Exception:
+    except Exception as e:
         # the takeoff must never fail for want of a question: without the inputs it is exactly what it was
         logger.exception("deck height inputs failed for %s; takeoff built without them", project_id)
+        _could_not_read("wall heights people picked", e)
         return None
     qs = inp["built"]["questions"]
     # the floors nothing gives the slab of: their takeoff lines say why
@@ -89349,8 +89375,9 @@ async def _deck_height_progress(project_id: str) -> Optional[dict]:
         inp = await _deck_inputs(str(project_id))
     except DeckReadFailed:
         raise
-    except Exception:
+    except Exception as e:
         logger.exception("deck height progress failed for %s", project_id)
+        _could_not_read("wall height progress", e)
         return None
     qs = inp["built"]["questions"]
     states = [dh.resolve(q, inp["answers"])["state"] for q in qs]
@@ -89498,8 +89525,9 @@ async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
     try:
         inp = await _wall_inputs(str(project_id))
         t = wc.takeoff(inp["rows"], inp["answers"])
-    except Exception:
+    except Exception as e:
         logger.exception("wall confirmation progress failed for %s", project_id)
+        _could_not_read("wall confirmations", e)
         return None
     return {"trade": "Walls", "text": wc.headline(t) + ".", "counted": t["apartments_settled"], "of": t["apartments"],
             "unit": "apartments"} if t["apartments"] else None
@@ -89518,8 +89546,9 @@ async def _takeoff_settings_inputs(project_id: str) -> dict:
     level_in: list = []
     try:
         level_in = [float(x) for x in _f2f.stated_floor_to_floor(await _level_evidence(pid, False))]
-    except Exception:
+    except Exception as e:
         logger.exception("takeoff level table read failed for %s", pid)
+        _could_not_read("level table", e)
     return {"plan_settings": (proj or {}).get("plan_settings"), "level_table_in": level_in,
             "schedules": schedules}
 
@@ -89531,21 +89560,18 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     takeoff and writes nothing."""
     from lib import plan_takeoff_export as _tx
     pid = str(project_id)
-    records = await _glyph_evidence(pid, "", everything=True)
-    areas = await _area_evidence(pid)
-    legend = await _legend_count_evidence(pid)
-    lights = await _light_fixture_evidence(pid)
-    plumbing = await _plumbing_evidence(pid)
     from lib import plan_takeoff_trades as _tt
     from lib.plan_walls import COLLECTION as _WALLS
     from lib.plan_stacks import COLLECTION as _STACKS
     from lib.plan_structural import COLLECTION as _STRUCT
-    wall_rows = await _takeoff_pass_rows(pid, _WALLS)
-    stack_rows = await _takeoff_pass_rows(pid, _STACKS)
-    structure_rows = await _takeoff_pass_rows(pid, _STRUCT)
+    # asked together: one after the other, every read waits for the answer to the one before it
+    (records, areas, legend, lights, plumbing, wall_rows, stack_rows, structure_rows, settings_in,
+     deck_in) = await asyncio.gather(
+        _glyph_evidence(pid, "", everything=True), _area_evidence(pid), _legend_count_evidence(pid),
+        _light_fixture_evidence(pid), _plumbing_evidence(pid), _takeoff_pass_rows(pid, _WALLS),
+        _takeoff_pass_rows(pid, _STACKS), _takeoff_pass_rows(pid, _STRUCT), _takeoff_settings_inputs(pid),
+        _deck_height_for_takeoff(pid))
     fids = set(_tt.file_ids(wall_rows, stack_rows, structure_rows))
-    settings_in = await _takeoff_settings_inputs(pid)
-    deck_in = await _deck_height_for_takeoff(pid)
     for r in list(records) + list(areas) + list(legend) + list(lights):
         fids.add(r.get("file_id"))
         a = (r.get("payload") or {}).get("arch") if isinstance(r.get("payload"), dict) else None
@@ -89624,29 +89650,33 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     pid = str(project_id)
     by_project = {"project_id": pid}
     from lib.plan_openings import SCHEDULE_COLLECTION as OPENING_SCHEDULES
-    # asked together: ten collections one after the other is twenty round trips to the database on every page open
-    colls = (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, PLUMBING, HEALTH, OPENING_SCHEDULES)
-    marks = dict(zip(colls, await asyncio.gather(*(_coll_mark(c, by_project) for c in colls))))
-    pages = await db.document_page_index.find(by_project, {
-        "file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "floors": 1,
-        "superseded_by": 1, "page_complete": 1}).to_list(50000)
-    files = await db.project_files.find(by_project).to_list(5000)
-    questions = await db[_psq.COLLECTION].find(by_project).to_list(2000)
-    # A PERSON'S ANSWERS CHANGE THE LIST (lib.plan_spot_questions): every answer is an input
     from lib import plan_spot_questions as _spq
-    spots = (await db[_spq.COLLECTION].find(by_project, {"status": 1, "spots": 1, "page_hash": 1}).to_list(5000)
-             if with_answers else [])
-    # A PERSON'S PICKED WALL HEIGHT makes wall square feet (lib.plan_deck_height): every pick is an input
     from lib import plan_deck_height as _dhh
-    # the WHOLE answer document: which answer wins is decided by answered_at, and resolve() reads the floor keys, the
-    # acknowledged structural figure and the height text too - a projection of a few fields left the cache stale
-    spots += (await db[_dhh.COLLECTION].find(by_project).to_list(2000)) if with_answers else []
-    # A PERSON'S WALL CONFIRMATIONS (lib.plan_wall_confirm): every answer is an input
     from lib import plan_wall_confirm as _wcc
-    spots += (await db[_wcc.COLLECTION].find(by_project, {"question_id": 1, "answer": 1, "geometry_hash": 1})
-              .to_list(5000)) if with_answers else []
-    project = await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1})
-    run = await db[GLYPH_PASS_RUNS].find_one(by_project, {"_id": 0})
+
+    async def answers(coll, cap, fields=None):
+        return await db[coll].find(by_project, fields).to_list(cap) if with_answers else []
+    colls = (PLAN_RECORDS, WALLS, STACKS, STRUCT, AREAS, LEGEND, LIGHTS, PLUMBING, HEALTH, OPENING_SCHEDULES)
+    # asked together: this is read on EVERY open, and one after the other it is thirty trips to the database
+    pages, files, questions, counted, heights, walls, project, run, *found = await asyncio.gather(
+        db.document_page_index.find(by_project, {
+            "file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "floors": 1,
+            "superseded_by": 1, "page_complete": 1}).to_list(50000),
+        db.project_files.find(by_project).to_list(5000),
+        db[_psq.COLLECTION].find(by_project).to_list(2000),
+        # A PERSON'S ANSWERS CHANGE THE LIST (lib.plan_spot_questions): every answer is an input
+        answers(_spq.COLLECTION, 5000, {"status": 1, "spots": 1, "page_hash": 1}),
+        # A PERSON'S PICKED WALL HEIGHT makes wall square feet (lib.plan_deck_height): every pick is an input, and
+        # the WHOLE answer document: which answer wins is decided by answered_at, and resolve() reads the floor keys, the
+        # acknowledged structural figure and the height text too - a projection of a few fields left the cache stale
+        answers(_dhh.COLLECTION, 2000),
+        # A PERSON'S WALL CONFIRMATIONS (lib.plan_wall_confirm): every answer is an input
+        answers(_wcc.COLLECTION, 5000, {"question_id": 1, "answer": 1, "geometry_hash": 1}),
+        db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}),
+        db[GLYPH_PASS_RUNS].find_one(by_project, {"_id": 0}),
+        *(_coll_mark(c, by_project) for c in colls))
+    marks = dict(zip(colls, found))
+    spots = counted + heights + walls
     return _tc.digest(
         marks,
         sorted(_tc.digest(p) for p in pages),
@@ -89788,38 +89818,51 @@ async def _model3d_inputs(pid: str) -> dict:
     proj = {"embedding": 0}
 
     async def rows(col, extra=None):
-        return await db[col].find({**q, **(extra or {})}, proj).to_list(20000)
-    walls, struct, stacks, areas = (await rows(WALLS), await rows(STRUCT), await rows(STACKS), await rows(AREAS))
-    stairs = await rows(_ps.COLLECTION) if _ps.enabled() else []
-    regs = await rows(_m3.COLLECTION, {"record_type": _m3.RECORD_REGISTRATION})
-    doors = await rows(_m3.COLLECTION, {"record_type": _m3.RECORD_DOORS})
-    for coll in (walls, struct, stacks, areas, stairs, regs, doors):
-        for r in coll:
+        got = await db[col].find({**q, **(extra or {})}, proj).to_list(20000)
+        for r in got:
             r["_id"] = str(r.get("_id"))
-    levels: Dict[str, Optional[dict]] = {}
-    for track in ("filed", "post_co"):
+        return got
+
+    async def no_rows():
+        return []
+
+    async def level(track):
         got = await _level_evidence(pid, False, (), owner_set=(track == "post_co"))
-        levels[track] = got[0] if got else None
-    heights: Dict[str, dict] = {}
-    try:
-        page_ids = await _current_record_page_ids(pid, retrieval=True, owner_set=True)
-        found = await db[PLAN_RECORDS].find(
-            {"project_id": pid, "page_id": {"$in": page_ids},
-             "quote": {"$regex": r"(WALL|PARTITION)S?\s+(HEIGHT|HT)|(HEIGHT|HT)\.?\s+OF\s+(ALL\s+)?(WALL|PARTITION)",
-                       "$options": "i"}},
-            {"_id": 0, "quote": 1, "sheet_number": 1, "file_name": 1}).to_list(2000)
-        printed = _m3.printed_wall_heights(found)
-        heights = {"filed": printed, "post_co": printed}
-    except Exception as e:
-        logger.warning("model3d wall-height notes unreadable for %s: %r", pid, e)
-    ftf = None
-    try:        # the project's confirmed floor-to-floor, wherever the settings are kept; unset when absent
-        from bson import ObjectId as _Oid
-        ftf = _m3.read_floor_to_floor(await db.projects.find_one({"_id": _Oid(pid)}, {"plan_settings": 1}))
-        if ftf is None:
-            ftf = _m3.read_floor_to_floor(await db["plan_settings"].find_one({"project_id": pid}))
-    except Exception as e:
-        logger.warning("model3d floor-to-floor setting unreadable for %s: %r", pid, e)
+        return got[0] if got else None
+
+    async def wall_heights() -> Dict[str, dict]:
+        try:
+            page_ids = await _current_record_page_ids(pid, retrieval=True, owner_set=True)
+            found = await db[PLAN_RECORDS].find(
+                {"project_id": pid, "page_id": {"$in": page_ids},
+                 "quote": {"$regex": r"(WALL|PARTITION)S?\s+(HEIGHT|HT)|(HEIGHT|HT)\.?\s+OF\s+(ALL\s+)?(WALL|PARTITION)",
+                           "$options": "i"}},
+                {"_id": 0, "quote": 1, "sheet_number": 1, "file_name": 1}).to_list(2000)
+            printed = _m3.printed_wall_heights(found)
+        except Exception as e:
+            logger.warning("model3d wall-height notes unreadable for %s: %r", pid, e)
+            _could_not_read("printed wall heights", e)
+            printed = {"inches": None, "unread": True}      # never worded as "no sheet prints one"
+        return {"filed": printed, "post_co": printed}
+
+    async def floor_to_floor():
+        try:    # the project's confirmed floor-to-floor, wherever the settings are kept; unset when absent
+            ftf = _m3.read_floor_to_floor(await db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}))
+            if ftf is None:
+                ftf = _m3.read_floor_to_floor(await db["plan_settings"].find_one({"project_id": pid}))
+            return ftf
+        except Exception as e:
+            logger.warning("model3d floor-to-floor setting unreadable for %s: %r", pid, e)
+            _could_not_read("floor to floor", e)
+            return None
+    # asked together: one after the other, every read waits for the answer to the one before it
+    walls, struct, stacks, areas, stairs, regs, doors, filed, post_co, heights, ftf = await asyncio.gather(
+        rows(WALLS), rows(STRUCT), rows(STACKS), rows(AREAS),
+        rows(_ps.COLLECTION) if _ps.enabled() else no_rows(),
+        rows(_m3.COLLECTION, {"record_type": _m3.RECORD_REGISTRATION}),
+        rows(_m3.COLLECTION, {"record_type": _m3.RECORD_DOORS}),
+        level("filed"), level("post_co"), wall_heights(), floor_to_floor())
+    levels = {"filed": filed, "post_co": post_co}
     return {"walls": walls, "structure": struct, "stacks": stacks, "areas": areas, "stairs": stairs,
             "registrations": regs, "doors": doors, "levels": levels, "wall_heights": heights, "floor_to_floor": ftf}
 
@@ -89837,14 +89880,14 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
 async def _model3d_fingerprint(project_id: str) -> str:
     """A hash of every stored input _model3d_build reads, from cheap reads. The takeoff's own fingerprint already holds
     most of them (walls, structure, stacks, areas, the printed level marks and wall-height notes in plan_records, the
-    pages, the files, people's answers, the project's settings, the code); the model adds the stairs and their switch,
-    its own registrations and doors, and the settings kept apart. An answer that changes nothing in the model rebuilds
-    it too: a second of work, and the file keeps its address when its bytes are the same.
+    pages, the files, the answers that shape them, the project's settings, the code); the model adds the stairs and their
+    switch, its own registrations and doors, and the settings kept apart. The counts, wall heights and walls a person
+    answers for the takeoff (with_answers) are not read here, so answering them does not make the building wait.
     tests/test_plan_model3d_served_from_store.py derives the list of collections from what the build really reads."""
     from lib import plan_model3d as _m3, plan_stairs as _ps, plan_takeoff_cache as _tc
     pid = str(project_id)
     base, stairs, model, settings = await asyncio.gather(
-        _takeoff_summary_fingerprint(pid), _coll_mark(_ps.COLLECTION, {"project_id": pid}),
+        _takeoff_summary_fingerprint(pid, with_answers=False), _coll_mark(_ps.COLLECTION, {"project_id": pid}),
         _coll_mark(_m3.COLLECTION, {"project_id": pid}),
         db["plan_settings"].find({"project_id": pid}).to_list(100))
     return _tc.digest(base, stairs, model, settings, _ps.enabled())
@@ -89856,9 +89899,15 @@ _MODEL3D_SERVED: Dict[str, tuple] = {}
 _MODEL3D_SERVED_MAX = 24
 
 
-def _model3d_pack(models: Dict[str, Dict[str, Any]], pid: str) -> dict:
-    """{"summary": the contract, "files": {track: {"etag", "gz"}}, "why": {track: the reason it has no file}}. Each
-    file's address carries the hash of its bytes: a browser that holds that address never has to ask again."""
+#: said over a building made while something could not be read (that building is not kept, so opening again mends it)
+MODEL3D_UNREAD = {"kind": "unread", "what": "Some parts or heights",
+                  "why": "the app could not read all of the drawings just now. Open this page again"}
+
+
+def _model3d_pack(models: Dict[str, Dict[str, Any]], pid: str, whole: bool = True) -> dict:
+    """{"summary": the contract, "files": {track: {"etag", "gz"}}, "why": {track: the reason it has no file}, "whole":
+    False when something could not be read}. Each file's address carries the hash of its bytes: a browser that holds
+    that address never has to ask again."""
     from lib import plan_model3d as _m3
     files = {t: {"etag": hashlib.sha256(m["glb"]).hexdigest()[:32], "gz": gzip.compress(m["glb"], 6, mtime=0)}
              for t, m in models.items() if m.get("status") == "ready" and m.get("glb")}
@@ -89866,17 +89915,22 @@ def _model3d_pack(models: Dict[str, Dict[str, Any]], pid: str) -> dict:
     for t in out.get("tracks") or []:
         if t["track"] in files:
             t["url"] += "?v=" + files[t["track"]]["etag"]
-    return {"summary": out, "files": files,
+        if not whole:
+            t["not_drawn"] = [MODEL3D_UNREAD] + list(t.get("not_drawn") or [])
+    return {"summary": out, "files": files, "whole": whole,
             "why": {t: m.get("reason") for t, m in models.items() if t not in files}}
 
 
 async def _model3d_served(project_id: str) -> dict:
-    """What the two routes send, built once per fingerprint; two people opening the screen together share one build."""
+    """What the two routes send, built once per fingerprint; two people opening the screen together share one build. One
+    made while a read failed is sent, says so, and is not kept (lib.plan_takeoff_cache.could_not_read)."""
     from lib import plan_takeoff_cache as _tc
     pid = str(project_id)
 
     async def _build() -> dict:
-        return await asyncio.to_thread(_model3d_pack, await _model3d_build(pid), pid)
+        with _tc.reads_watched() as unread:
+            models = await _model3d_build(pid)
+        return await asyncio.to_thread(_model3d_pack, models, pid, not unread)
     value, _hit = await _tc.get_or_build(pid, lambda: _model3d_fingerprint(pid), _build,
                                          cache=_MODEL3D_SERVED, max_entries=_MODEL3D_SERVED_MAX)
     return value
@@ -89888,6 +89942,29 @@ async def _warm_model3d(project_id: str) -> None:
         await _model3d_served(project_id)
     except Exception as e:
         logger.warning("3D model warm-up for %s failed: %r", project_id, e)
+
+
+#: a deploy empties the memory: how long the new server settles first, and for how many projects it then builds
+PLAN_WARM_AFTER_S = 45
+PLAN_WARM_PROJECTS = 12
+
+
+async def _warm_plans_after_a_deploy() -> None:
+    """The takeoff and the 3D building of the projects read last, built before anybody opens them: one project at a time,
+    newest reading first. Somebody who opens one meanwhile waits for that same build, never starts a second. READ ONLY.
+    Never raises."""
+    try:
+        await asyncio.sleep(PLAN_WARM_AFTER_S)
+        runs = await db[GLYPH_PASS_RUNS].find({"result": "ok"}, {"project_id": 1, "ended_at": 1}).to_list(1000)
+        runs.sort(key=lambda r: str(r.get("ended_at") or ""), reverse=True)
+        pids = list(dict.fromkeys(str(r["project_id"]) for r in runs if r.get("project_id")))
+        live = {str(p["_id"]) for p in await db.projects.find(
+            {"_id": {"$in": [to_query_id(p) for p in pids]}, "is_deleted": {"$ne": True}}, {"_id": 1}).to_list(1000)}
+        for pid in [p for p in pids if p in live][:PLAN_WARM_PROJECTS]:
+            await _warm_takeoff_summary(pid)
+            await _warm_model3d(pid)
+    except Exception as e:
+        logger.warning("plans not built ahead after the deploy: %r", e)
 
 
 @api_router.get("/projects/{project_id}/plan-model3d",
@@ -89914,10 +89991,9 @@ async def get_project_plan_model3d_glb(project_id: str, track: str, request: Req
     computer the next account's request does not match, is asked again here, and passes this route's own access check."""
     if track not in DRAWING_TRACKS:
         raise HTTPException(status_code=404, detail="no such drawing track")
-    held = (_MODEL3D_SERVED.get(str(project_id)) or (None, {}))[1].get("files", {}).get(track)
-    if v and held and held["etag"] == v:        # the very bytes asked for: nothing to look up
-        served, f = None, held
-    else:
+    served = (_MODEL3D_SERVED.get(str(project_id)) or (None, {"files": {}}))[1]
+    f = served["files"].get(track)
+    if not (v and f and f["etag"] == v):        # not the very bytes asked for: look today's up
         served = await _model3d_served(project_id)
         f = served["files"].get(track)
     if not f:
@@ -89925,7 +90001,8 @@ async def get_project_plan_model3d_glb(project_id: str, track: str, request: Req
                             detail=served["why"].get(track) or "no plan rows are stored for this track")
     tag = f'W/"{f["etag"]}"'
     headers = {"ETag": tag, "Vary": "Authorization, Accept-Encoding",
-               "Cache-Control": ("private, max-age=31536000, immutable" if v == f["etag"] else "private, no-cache")}
+               "Cache-Control": ("private, max-age=31536000, immutable" if v == f["etag"] and served["whole"]
+                                 else "private, no-cache")}
     if f["etag"] in (request.headers.get("if-none-match") or ""):
         return Response(status_code=304, headers=headers)
     headers["Content-Disposition"] = f'inline; filename="model_{track}.glb"'
@@ -92157,6 +92234,10 @@ async def startup_event():
 
     global _SHEET_TILE_WORKER_TASK
     _SHEET_TILE_WORKER_TASK = asyncio.create_task(_sheet_tile_worker())
+
+    # held in a name so it is not collected half way (asyncio keeps only a weak reference)
+    global _PLAN_WARM_TASK
+    _PLAN_WARM_TASK = asyncio.create_task(_warm_plans_after_a_deploy())
 
     # ── EVERY UNIQUE BUILD GOES THROUGH THE RESILIENT HELPER ───────────────
     #
