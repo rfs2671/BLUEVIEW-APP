@@ -221,3 +221,39 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
         out, _applied = psq.apply_to_records(recs + markers, pseudo, pages)
         recs = [r for r in out if not any(r is m for m in markers)]
     return recs
+
+
+# ── A DOUBTFUL PLACE IS OPEN: the count is "at least N" wherever it is said ──
+OPEN_WHY = "places on the drawings that may be this tag are waiting for an answer"
+
+
+def mark_open(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """THE ONE PLACE A ROW IS TOLD ITS COUNT IS NOT CONFIRMED (called after every answer is applied). A tag printed more
+    often than it was read (`tag_count_refused`) or a sheet with an unanswered tag outline: the tag's rows on that sheet
+    say `open`, and every row of that tag in that drawing set says `open_any` (a building total holds that sheet). No row
+    is removed: what was read is counted, as at least that many."""
+    sheets, tags, sets, everywhere = set(), set(), set(), set()
+    for h in records:
+        if h.get("record_type") != "set_health":
+            continue
+        track, sheet = str(h.get("track") or "filed"), str(h.get("sheet"))
+        if h.get("kind") == psq.KIND:
+            sheets.add((track, sheet, str(h.get("subject"))))
+            tags.add((track, str(h.get("subject"))))
+        elif h.get("kind") == HEALTH and h.get("open", len(h.get("places") or [])):
+            sets.add((track, sheet))
+            everywhere.add(track)
+    if not sheets and not sets:
+        return list(records)
+    out = []
+    for r in records:
+        px = r.get("payload")
+        if r.get("record_type") != "glyph" or not isinstance(px, dict) or px.get("kind") != "opening":
+            out.append(r)
+            continue
+        track = str(px.get("track") or "filed")
+        key = (track, str(r.get("sheet_number")))
+        here = key in sets or (*key, str(r.get("label"))) in sheets
+        any_ = track in everywhere or (track, str(r.get("label"))) in tags
+        out.append(dict(r, payload=dict(px, open=here, open_any=any_)) if here or any_ else r)
+    return out

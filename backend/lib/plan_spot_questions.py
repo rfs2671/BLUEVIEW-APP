@@ -1328,6 +1328,22 @@ def located_records(group: Dict[str, Any]) -> List[Dict[str, Any]]:
     return recs
 
 
+def _sheet_row(x: Dict[str, Any], group: Dict[str, Any], page_id: str, family: str) -> bool:
+    """A located row the pass stored for this family on this group's page."""
+    px = x.get("payload") if isinstance(x.get("payload"), dict) else {}
+    return (x.get("record_type") == "glyph" and str(x.get("page_id")) == page_id and px.get("family") == family
+            and "label_at" in px and px.get("mech_count") is not None
+            and str(px.get("track") or "filed") == group["track"])
+
+
+def _withdrawn_row(x: Dict[str, Any], group: Dict[str, Any], page_id: str, family: str) -> bool:
+    """The stored row of a read tag a person said is not a tag."""
+    if not _sheet_row(x, group, page_id, family) or str(x.get("label")) != group["tag"]:
+        return False
+    at = x["payload"]["label_at"]
+    return any(abs(at[0] - s["x"]) <= 2 and abs(at[1] - s["y"]) <= 2 for s in withdrawn_reads(group))
+
+
 def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[str, Any]],
                      pages: Dict[Tuple[Any, int], Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """(records, applied). `records` is what server._glyph_evidence read (rows,
@@ -1458,7 +1474,32 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
             continue
         family = cen.get("family")
         located = located_records(g)
+        removed = 0
+        if h.get("counted") is not None:
+            # the pass stored a row for every tag it read: what a person said yes to is added, and a read one a person
+            # said is not a tag is taken out
+            located = [r for r in located if "_person" in r]
+            kept = [x for x in recs if not _withdrawn_row(x, g, str(page.get("page_id")), family)]
+            removed = len(recs) - len(kept)
+            recs = kept
+            if removed or not located:
+                for i, x in enumerate(recs):
+                    px = x.get("payload") if isinstance(x.get("payload"), dict) else {}
+                    if removed and _sheet_row(x, g, str(page.get("page_id")), family):
+                        recs[i] = dict(x, payload=dict(px, mech_count=int(px["mech_count"]) - removed))
+                    elif removed and x is cen:
+                        recs[i] = cen = dict(x, count=int(x.get("count") or 0) - removed)
+            if not located:
+                recs = [x for x in recs if x is not h]
+                applied.append({"group": g["_id"], "sheet": g["sheet_number"], "tag": g["tag"], "count": 0,
+                                "provenance": provenance(g)})
+                continue
         person_of = {id(r): r.pop("_person") for r in located if "_person" in r}
+        if not located:
+            recs = [x for x in recs if x is not h]
+            applied.append({"group": g["_id"], "sheet": g["sheet_number"], "tag": g["tag"], "count": 0,
+                            "provenance": provenance(g)})
+            continue
         rows = emit.glyph_rows(
             {"records": located, "method": "sheet_scope", "fallback_reason": None,
              "registration": {"dx": 0.0, "dy": 0.0, "usable": True, "anchors": None, "refused": None},

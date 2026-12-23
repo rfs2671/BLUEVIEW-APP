@@ -88182,10 +88182,10 @@ async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict
         from lib import plan_sheet_check as sc
         checks = await db[sc.COLLECTION].find({"project_id": str(pid)}).to_list(2000)
         if not groups and not sc.items_of(records):
-            return records
+            return sc.mark_open(records)
         pages = await _spot_pages_now(str(pid), page_ids)
         out = psq.apply_to_records(records, groups, pages)[0] if groups else records
-        return sc.apply(out, checks, pages)
+        return sc.mark_open(sc.apply(out, checks, pages))
     except Exception as e:
         logger.warning("person-confirmed counts unreadable for %s: %r", pid, e)
         return records

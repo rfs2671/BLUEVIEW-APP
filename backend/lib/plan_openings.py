@@ -713,16 +713,10 @@ def _more(got, c_) -> int:
     return c_["printed_unseated"]
 
 
-def _stated(got: Dict[str, Any]) -> Dict[str, Any]:
-    """The pass's rows: a held tag (read, its sheet's count not settled) is stated by no row."""
-    got["records"] = {name: [r for r in recs if not r.get("held")] for name, recs in (got.get("records") or {}).items()}
-    return got
-
-
 def _count_refused_health(got, sheet, track) -> List[Dict[str, Any]]:
     return [{"kind": "tag_count_refused", "sheet": sheet, "subject": c_["tag"], "track": track,
              "counted": int((got.get("count_numbers") or {}).get(c_["tag"], {}).get("symbols_read") or 0),
-             "detail": f"{c_['tag']} on {sheet} ({track} set): not counted - the text layer prints it "
+             "detail": f"{c_['tag']} on {sheet} ({track} set): not confirmed - the text layer prints it "
                        f"{_more(got, c_)} more time(s) than a tag symbol was read for "
                        f"({(got.get('count_numbers') or {}).get(c_['tag'], {}).get('symbols_read', 0)} tag "
                        f"symbol(s) read, "
@@ -1421,13 +1415,13 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
             if left or orphan_recs:
                 refused.append({"tag": t, "printed_unseated": len(left) + orphan_recs})
                 numbers[t] = {"symbols_read": len(rs), "printed": len(rs) + len(left)}
-        # A TAG THAT WAS READ IS NEVER THROWN AWAY because other places print the same letters: its records are HELD (read,
-        # not stated as confirmed) until every one of those places is settled - run_openings keeps them out of the rows.
+        # A TAG THAT WAS READ IS ALWAYS COUNTED AND STORED, whatever else prints the same letters: while a place is open
+        # its count is "at least N" wherever it is said (mark_open).
         short = {r["tag"] for r in refused}
         for name in recs:
             for r in recs[name]:
                 if r.get("tag") in short:
-                    r["held"], r["count_confirmed"] = True, False
+                    r["count_confirmed"] = False
         return {"refused": sorted(refused, key=lambda c: c["tag"]), "numbers": numbers, "table": table}
     except Exception as e:                          # never silently count without the check
         log.exception("census guard failed: %r", e)
@@ -1782,8 +1776,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
             out: List[Dict[str, Any]] = []
             try:
                 pg = open_page(page)
-                got = _stated(floor_records(pg, run, None,
-                                    f"refused: {sheet}: {why}: counted at sheet scope, not placed"))
+                got = floor_records(pg, run, None,
+                                    f"refused: {sheet}: {why}: counted at sheet scope, not placed")
             except Exception as e:                  # one page never sinks the pass
                 log.exception("openings %s failed: %r", sheet, e)
                 got = None
@@ -1845,13 +1839,13 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
             if space is not None and units_.get("tags") is not None:
                 member = Units(space["units"], space["lo"], space["cell_pt"],
                                space["refused"], space, space["tags"])
-                got = _stated(floor_records(pg, run, member))
+                got = floor_records(pg, run, member)
                 units_row, refused_tags = units_, _refused_tags(space)
                 method, fallback = space.get("method"), space.get("fallback_reason")
             else:
                 why = units_.get("why") or "no units derivable"
-                got = _stated(floor_records(pg, run, None,
-                                    f"refused: {a_sheet}: {why}: counted at sheet scope, not placed"))
+                got = floor_records(pg, run, None,
+                                    f"refused: {a_sheet}: {why}: counted at sheet scope, not placed")
                 units_row = {"tags": [], "method": "sheet_scope", "zero_units": False,
                              "multi_level": {}}
                 refused_tags, method, fallback = [], "sheet_scope", None

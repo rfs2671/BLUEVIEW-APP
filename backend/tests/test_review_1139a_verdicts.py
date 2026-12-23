@@ -246,15 +246,15 @@ def test_an_empty_outline_drawn_stroke_by_stroke_means_not_reconciled(seed):
     tl = "X|A-DOOR-IDEN"
     ws = [w("W1", c, 100) for c in (200, 400, 600)]
     dr = [hx(c, 100, tl) for c in (200, 400, 600)]
-    row = op._stated(op.floor_records(page(ws, dr), FAMS, None, "x"))["census"]["W1"]
+    row = op.floor_records(page(ws, dr), FAMS, None, "x")["census"]["W1"]
     assert row["reconciled"] is True
     rng = random.Random(seed)
-    row = op._stated(op.floor_records(page(ws, dr + strokes(hx(800, 400, tl), rng)), FAMS, None, "x"))["census"]["W1"]
+    row = op.floor_records(page(ws, dr + strokes(hx(800, 400, tl), rng)), FAMS, None, "x")["census"]["W1"]
     assert row["reconciled"] is False
     broken = strokes(hx(800, 400, tl), rng)
     lost = broken[0]["items"][0]
     broken = [d for d in broken if {d["items"][0][1], d["items"][0][2]} != {lost[1], lost[2]}]
-    row = op._stated(op.floor_records(page(ws, dr + broken), FAMS, None, "x"))["census"]["W1"]
+    row = op.floor_records(page(ws, dr + broken), FAMS, None, "x")["census"]["W1"]
     assert row["reconciled"] is False, "a stroke cluster of a tag's size that cannot be joined"
 
 
@@ -263,7 +263,7 @@ def test_a_leader_line_on_the_tag_layer_is_not_a_tag():
     ws = [w("W1", c, 100) for c in (200, 400, 600)]
     dr = [hx(c, 100, tl) for c in (200, 400, 600)]
     dr.append({"layer": tl, "rect": (212, 100, 236, 118), "items": [("l", (212, 100), (236, 118))], "colour": (0, 0, 0)})
-    assert op._stated(op.floor_records(page(ws, dr), FAMS, None, "x"))["census"]["W1"]["reconciled"] is True
+    assert op.floor_records(page(ws, dr), FAMS, None, "x")["census"]["W1"]["reconciled"] is True
 
 
 # ── 5: odd spellings are places ──────────────────────────────────────────────
@@ -275,8 +275,8 @@ def test_a_mark_spelt_oddly_is_asked_never_counted_and_never_dropped(spelt):
     g, live = read_page(ws, dr)
     assert g is not None and len(live["read"]) == 3 and len(g["spots"]) == 1
     with patch.object(op, "ocr_symbols_of", lambda a, b: NO_OCR):
-        got = op._stated(op.floor_records(page(ws, dr), FAMS, None, "x"))
-    assert not any(got["records"].values()) and got["count_refused"][0]["printed_unseated"] == 1
+        got = op.floor_records(page(ws, dr), FAMS, None, "x")
+    assert got["count_refused"][0]["printed_unseated"] == 1
 
 
 # ── one place, one question; dependants wait ─────────────────────────────────

@@ -279,7 +279,7 @@ FAMS = {"DOOR SCHEDULE": {"tags": ["S36"], "shapes": {"S36": "rect"}, "sizes": {
 def _run(page, fams=FAMS):
     with mock.patch.object(C, "page_ppi", return_value=PPI), \
             mock.patch.object(O, "ocr_symbols_of", return_value={"symbols": [], "unread": [], "other": []}):
-        return O._stated(O.layerless_records(page, fams, {"S36": "DOOR SCHEDULE"}, None, "not placed"))
+        return O.layerless_records(page, fams, {"S36": "DOOR SCHEDULE"}, None, "not placed")
 
 
 class ThePassCountsAProvenTagAndNeverPrintsAShortTotal(unittest.TestCase):
@@ -303,7 +303,7 @@ class ThePassCountsAProvenTagAndNeverPrintsAShortTotal(unittest.TestCase):
         fams = {"DOOR SCHEDULE": dict(FAMS["DOOR SCHEDULE"], sizes={})}
         got = _run(self._page(), fams)
         self.assertEqual(got["count_refused"], [{"tag": "S36", "printed_unseated": 1}])
-        self.assertEqual(got["records"]["DOOR SCHEDULE"], [])
+        self.assertEqual([(r["tag"], r["count_confirmed"]) for r in got["records"]["DOOR SCHEDULE"]], [("S36", False)])
 
     def test_a_printed_place_whose_symbol_is_not_counted_refuses_the_total(self):
         # the second tag reads as a symbol in the WRONG shape (the schedule draws it as a rect): "a symbol is there" accounts
@@ -317,6 +317,6 @@ class ThePassCountsAProvenTagAndNeverPrintsAShortTotal(unittest.TestCase):
             if abs(s_["x"] - PLACE[0]) < 5:
                 s_["table"] = True
         got = _run(page, fams)
-        self.assertEqual(len(got["records"]["DOOR SCHEDULE"]), 0)
+        self.assertEqual([r["count_confirmed"] for r in got["records"]["DOOR SCHEDULE"]], [False])
         self.assertEqual([r["tag"] for r in got["count_refused"]], ["S36"], "a short total was printed as whole")
         self.assertEqual(got["count_numbers"]["S36"], {"symbols_read": 1, "printed": 2})
