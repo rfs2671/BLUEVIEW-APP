@@ -89632,7 +89632,7 @@ async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
     except Exception:
         logger.exception("wall confirmation progress failed for %s", project_id)
         return None
-    return {"trade": "Walls", "text": wc.headline(t) + ".", "counted": t["apartments_settled"], "of": t["apartments"],
+    return {"trade": "Walls", "text": wc.headline(t).rstrip(".") + ".", "counted": t["apartments_settled"], "of": t["apartments"],
             "unit": "apartments"} if t["apartments"] else None
 
 

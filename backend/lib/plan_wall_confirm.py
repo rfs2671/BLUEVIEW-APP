@@ -1558,16 +1558,8 @@ def _part_row(r: Dict[str, Any], rid: str, pcs: Sequence[Dict[str, Any]], idx: S
     return {**r, "_id": f"{rid}:{idx[0]}", "status": status, "payload": p}
 
 
-def headline(t: Dict[str, Any]) -> str:
-    """"Walls: 12 of 64 apartments confirmed (0 by the drawings, 12 by a person); 58 questions left." in plain words."""
-    if not t["apartments"]:
-        return ""
-    s = (f"Walls: {t['apartments_settled']} of {t['apartments']} apartments confirmed "
-         f"({t['by_drawings']} proven by the drawings, {t['by_person']} confirmed by a person)")
+def _figures(t: Dict[str, Any]) -> str:
     two = len(t.get("building") or {}) > 1
-    s += "".join(f"; {b['lf']:,.1f} LF of wall in the building"
-                 + (f" ({'city-filed' if k == 'filed' else 'latest'} drawings)" if two else "")
-                 for k, b in (t.get("building") or {}).items() if b["finished"])      # never a partial total
     said = ""
     for k, b in (t.get("building") or {}).items():
         conc = round(sum(b["concrete"].values()), 2)
@@ -1581,13 +1573,28 @@ def headline(t: Dict[str, Any]) -> str:
             said += f"\nConcrete walls{who}: {'at least ' if not b['finished'] or bad else ''}{conc:,.1f} ft."
         if bad:
             said += f"\nDrawings disagree{who}: {bad:,.1f} ft, in neither of the two."
+    return said.strip()
+
+
+def headline(t: Dict[str, Any]) -> str:
+    """The wall figures, one kind a line ("Framed walls: at least N ft", then type not shown, concrete and what the
+    drawings disagree about: together, everything counted), then how far the questions are."""
+    said = _figures(t)
+    if not t["apartments"]:
+        return said
+    s = (f"Walls: {t['apartments_settled']} of {t['apartments']} apartments confirmed "
+         f"({t['by_drawings']} proven by the drawings, {t['by_person']} confirmed by a person)")
+    two = len(t.get("building") or {}) > 1
+    s += "".join(f"; {b['lf']:,.1f} LF of wall in the building"
+                 + (f" ({'city-filed' if k == 'filed' else 'latest'} drawings)" if two else "")
+                 for k, b in (t.get("building") or {}).items() if b["finished"])      # never a partial total
     left = t["questions_left"]
     if left:
-        return s + (f"; {left} question{'s' if left != 1 else ''} left, so a floor's wall length is shown only when all of its "
-                    "questions are done") + said
+        return said + "\n" + s + (f"; {left} question{'s' if left != 1 else ''} left, so a floor's wall length is shown only when all of its "
+                    "questions are done")
     unfinished = sum(1 for f in t["floors"] if f["status"] == NOT_FINISHED)
-    return s + (f"; {unfinished} drawing{'s are' if unfinished != 1 else ' is'} not finished" if unfinished else
-                "; every floor's wall length is shown") + said
+    return said + "\n" + s + (f"; {unfinished} drawing{'s are' if unfinished != 1 else ' is'} not finished" if unfinished else
+                "; every floor's wall length is shown")
 
 
 def _cap(s: str) -> str:
