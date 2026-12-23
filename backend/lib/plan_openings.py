@@ -494,10 +494,13 @@ def page_schedules(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[st
                         "marks": ms, "qty": {},
                         "shapes": {m: shapes[kind][m] for m in ms if m in shapes[kind]},
                         "sizes": {m: sizes[kind][m] for m in ms if m in sizes[kind]},
-                        "units": {m: facts[m]["unit"] for m in ms if m in facts and facts[m]["unit"]},
-                        "types": {m: facts[m]["type"] for m in ms if m in facts and facts[m]["type"]},
-                        "size_not_read": {m: facts[m]["unit_said"] for m in ms if m in facts and not facts[m]["unit"]},
                         "read_from": sorted(by_sheet)})
+            for key, got in (("units", {m: facts[m]["unit"] for m in ms if m in facts and facts[m]["unit"]}),
+                             ("types", {m: facts[m]["type"] for m in ms if m in facts and facts[m]["type"]}),
+                             ("size_not_read", {m: facts[m]["unit_said"] for m in ms
+                                                if m in facts and not facts[m]["unit"]})):
+                if got:                     # only a captioned panel says these
+                    out[-1][key] = got
     drawn = schedule_outlines(pages, open_page)
     if drawn:
         out.append(drawn)
