@@ -692,8 +692,17 @@ def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Gl
                 rows = by_sheet.get(sheet) or []
                 level = next((str(r.get("sheet_title")) for r in rows if r.get("sheet_title")), sheet)
                 sheets, src = _source(rows[:1], ctx.sources) if rows else (sheet, "")
-                if not any(ln.item == name and ln.tag == shown and ln.level == level
-                           and ln.set_label == label for ln in ctx.refused):
+                counted = int(h.get("counted") or 0)
+                if counted:
+                    # the tags read are counted, as "at least": the other printed places wait for a person's answer
+                    if not any(ln.item == name and ln.tag == shown and ln.level == level and ln.set_label == label
+                               for ln in ctx.out):
+                        here, typ = (sheets if rows else sheet), _typical_of(rows)
+                        ctx.out.append(Line(DOORS_WINDOWS, name, shown, FLOOR, level, counted, "ea", label, here, src,
+                                            "at least: the tags read; not confirmed until the other places that print "
+                                            f"{tag} are answered" + (f"; {typical_check(typ)}" if typ else ""), "", "", True))
+                elif not any(ln.item == name and ln.tag == shown and ln.level == level
+                             and ln.set_label == label for ln in ctx.refused):
                     typ = _typical_of(rows)
                     ctx.refused.append(Line(DOORS_WINDOWS, name, shown, FLOOR, level, None, "ea",
                                             label, sheets, src, typical_check(typ) if typ else "",
