@@ -261,7 +261,7 @@ def test_every_full_height_phrasing_is_fetched_and_makes_a_type(phrase):
     for i, r in enumerate(legend):
         db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(PID), ordinal=i))
 
-    async def pages(pid, retrieval=False):
+    async def pages(pid, retrieval=False, **_how):
         return ["pw"]
 
     async def no_levels(*a, **k):
@@ -301,7 +301,7 @@ def test_a_big_legend_page_is_not_refused_for_its_unrelated_lines():
     for i, r in enumerate(legend + noise):
         db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(PID), ordinal=i))
 
-    async def pages(pid, retrieval=False):
+    async def pages(pid, retrieval=False, **_how):
         return ["pw"]
 
     async def no_levels(*a, **k):
@@ -372,7 +372,7 @@ def test_r3_a_legacy_record_of_a_scanned_page_is_marked_from_the_page_index():
             note(sheet, "3RD FLOOR FRAMING PLAN", 'SLAB THICKNESS AT FLOOR, U.O.N.: 8"', str(pid)),
             _id=ObjectId(), project_id=str(PID), ordinal=0))
 
-    async def pages(pid, retrieval=False):
+    async def pages(pid, retrieval=False, **_how):
         return [str(scanned), str(vector)]
 
     async def no_levels(*a, **k):

@@ -338,7 +338,7 @@ def test_s4_a_bad_note_never_fails_the_build():
     for q in ('SLAB THICKNESS: 8 1/0"', 'FLOOR TYPE: TYPICAL FLOOR | DESCRIPTION: 3/0" CONCRETE SLAB'):
         db["plan_records"].docs.append(dict(note("S-103", "3RD FLOOR FRAMING PLAN", q, "p3"), _id=ObjectId(), project_id=str(pid), ordinal=0))
 
-    async def pages(p, retrieval=False):
+    async def pages(p, retrieval=False, **_how):
         return ["p3"]
 
     async def lev(*a, **k):
@@ -527,7 +527,7 @@ def test_inv1_the_real_deck_build_asks_floor_5(tmp_path):
     for i, r in enumerate(recs + legend):
         db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(pid), ordinal=i))
 
-    async def pages(p, retrieval=False):
+    async def pages(p, retrieval=False, **_how):
         return ["p5", "p6", "p1"]
 
     async def lev(*a, **k):

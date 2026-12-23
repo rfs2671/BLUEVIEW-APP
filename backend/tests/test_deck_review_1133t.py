@@ -116,6 +116,24 @@ def test_not_sure_leaves_the_stored_thickness_as_it_was():
     assert heights(j) == [None]
 
 
+def _shown_answer(j):
+    asks = j.plan()["asks"]
+    assert len(asks) == 1
+    return dh.person_question(asks[0], j.a)["answer"]
+
+
+def test_not_sure_after_a_pick_holds_only_for_the_drawings_it_was_said_about():
+    """a pick, then Not sure, then new drawings: the floor is a new question, not one already answered Not sure"""
+    j = job([head("S-203", title(3))], [iv(2, 3)])
+    j.answer(j.plan()["asks"][0], "slab:10")
+    q = job([read("S-203", title(3), 12)], [iv(2, 3)], j).plan()["asks"][0]
+    j.answer(q, "unsure", name="Bob")
+    assert _shown_answer(j) == "not_sure"                      # the same drawings: Bob's Not sure stands
+    job([read("S-203", title(3), 14)], [iv(2, 3)], j)
+    assert _shown_answer(j) is None and heights(j) == [None]
+    assert j.a[dh.floors_doc_id("p")]["floors"][0]["picked_slab_in"] == 10.0      # Ann's pick stays as history
+
+
 # ── 2: one question, one source picture ────────────────────────────────────────────────────────────────────────
 
 def test_two_unread_sheets_are_two_questions_even_when_their_options_match():

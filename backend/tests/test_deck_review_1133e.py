@@ -146,7 +146,7 @@ def test_r4_the_server_fetches_the_rows_beside_a_head_and_reads_them_with_it():
         db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=pid, ordinal=i + 1))
     db["plan_records"].docs[1]["quote"] = '10"'
 
-    async def pages(p, retrieval=False):
+    async def pages(p, retrieval=False, **_how):
         return ["pw"]
 
     async def no_levels(*a, **k):

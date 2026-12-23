@@ -331,7 +331,7 @@ class TheContradictionIsListedWithItsPlaces(unittest.TestCase):
 
     def test_the_slab_difference_is_one_finding_with_places(self):
         h = Harness()
-        with patch.object(server, "_spot_health_docs", lambda pid: _async([])):
+        with patch.object(server, "_spot_health_docs", lambda pid, **_how: _async([])):
             r = run(h.send("admin", "GET", "drawing-disagreements"))
         self.assertEqual(r.status_code, 200, r.text[:300])
         body = r.json()
@@ -433,7 +433,7 @@ class ThePictureNoteKeepsItsNotesBoxThroughTheRealRetrieval(unittest.TestCase):
         for r in (U.ROOF_NOTE, U.GRID):
             db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(PROJ)))
 
-        async def pages(pid, retrieval=False):
+        async def pages(pid, retrieval=False, **_how):
             return ["s205"]
 
         async def no_levels(*a, **k):
@@ -454,7 +454,7 @@ class RetrievalFetchesEverySpellingTheParsersAccept(unittest.TestCase):
         for r in [U.rec('SLAB THICKNESS AT FLOOR, U.O.N.: 8"', "S-202.00", "3RD FLOOR FRAMING PLAN", page="s202"), *extra]:
             db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(PROJ)))
 
-        async def pages(pid, retrieval=False):
+        async def pages(pid, retrieval=False, **_how):
             return ["s202"]
 
         async def no_levels(*a, **k):
@@ -513,7 +513,7 @@ class AReachedRetrievalCapRefusesInsteadOfBuildingOnPartOfTheData(unittest.TestC
         for r in rows:
             db["plan_records"].docs.append(dict(r, _id=ObjectId(), project_id=str(PROJ)))
 
-        async def pages(pid, retrieval=False):
+        async def pages(pid, retrieval=False, **_how):
             return ["s202"]
 
         async def no_levels(*a, **k):
@@ -541,7 +541,7 @@ class TheListCarriesTheFindingsExtraDetail(unittest.TestCase):
         h = Harness()
         h.slabs = U.SLABS + [U.rec('FLOOR TYPE: REGULAR FLOOR | DESCRIPTION: 8.5" IN-CAST MONOLITHIC SLAB | UL DESIGN: UL DESIGN #D502 | FIRE RATING: 4 HR RATED',
                                    "A-401.00", rt="schedule", tier="schedule_cell", page="a401")]
-        with patch.object(server, "_spot_health_docs", lambda pid: _async([])):
+        with patch.object(server, "_spot_health_docs", lambda pid, **_how: _async([])):
             r = run(h.send("admin", "GET", "drawing-disagreements"))
         self.assertEqual(r.status_code, 200, r.text[:300])
         f = r.json()["findings"][0]
@@ -553,7 +553,7 @@ class TheListIsWordedFromTheAnswersAsTheyAre(unittest.TestCase):
     def test_a_stored_height_that_differs_is_not_listed_as_used(self):
         h = Harness()
         AStoredPickThatTheStructuralPlanContradicts._stored(None, h, 115.5)
-        with patch.object(server, "_spot_health_docs", lambda pid: _async([])):
+        with patch.object(server, "_spot_health_docs", lambda pid, **_how: _async([])):
             f = run(h.send("admin", "GET", "drawing-disagreements")).json()["findings"][0]
         self.assertTrue(f["sentence"].startswith("Not used yet:"), f["sentence"][:120])
         self.assertIn("neither is used until a person chooses", f["sentence"])
