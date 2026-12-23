@@ -68,6 +68,8 @@ MARGINAL_SF = 0.25
 EPS = 0.005
 #: at most this many places ride on one finding (the picture list stays short)
 MAX_PLACES = 4
+#: a slab finding names every sheet its floors rest on (one picture each), up to this many
+MAX_SLAB_PLACES = 8
 
 SIZE_PAGE = re.compile(r"\d+\s*[\"”]\s*[xX]\s*\d+\s*[\"”]")
 LIGHT_AIR_PAGE = re.compile(r"LIGHT\s*(?:&|AND)\s*AIR", re.I)
@@ -711,6 +713,269 @@ def checked(tot: Dict[str, Any], found: int) -> dict:
 def unread(error: BaseException) -> dict:
     return {"kind": KIND_UNREAD, "sheet": None, "subject": type(error).__name__, "track": None,
             "detail": f"the check of the drawings against themselves did not run: {type(error).__name__}"}
+
+
+# ── check 3: the slab thickness, structural plans against the architect's assemblies ─────────────
+
+#: computed from the stored text rows each time (lib.plan_deck_height facts), never stored: the list route adds these to
+#: what the last reading stored
+KIND_SLAB = "drawings_disagree_slab"
+
+
+def _slab_level_words(tokens: Sequence[str], names: Dict[str, str]) -> str:
+    """"floors 3 and 4", "floors 2 to 7", "the roof", "the bulkhead roof"."""
+    nums = sorted(int(t[6:]) for t in tokens if re.fullmatch(r"FLOOR_\d+", t))
+    rest = [names.get(t) or t.title() for t in tokens if not re.fullmatch(r"FLOOR_\d+", t)]
+    parts = []
+    if nums:
+        runs: List[List[int]] = []
+        for n in nums:
+            if runs and n == runs[-1][-1] + 1:
+                runs[-1].append(n)
+            else:
+                runs.append([n])
+        txt = [f"{r[0]} to {r[-1]}" if len(r) >= 3 else " and ".join(str(x) for x in r) if len(r) == 2 else str(r[0]) for r in runs]
+        parts.append(("floor " if len(nums) == 1 else "floors ") + (txt[0] if len(txt) == 1 else ", ".join(txt[:-1]) + " and " + txt[-1]))
+    parts += ["the " + r.lower() for r in rest]
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _fraction_text(x: float) -> str:
+    from fractions import Fraction
+    f = Fraction(x).limit_denominator(16)
+    return str(int(f)) if f.denominator == 1 else f"{float(f):g}"
+
+
+def first_per_sheet(fs: Sequence[dict]) -> List[dict]:
+    """One fact per sheet (the first), in order: one picture per sheet a finding rests on."""
+    out: Dict[str, dict] = {}
+    for f in fs:
+        out.setdefault(str(f.get("sheet")), f)
+    return list(out.values())
+
+
+def _own_text(f: dict) -> bool:
+    from lib import plan_deck_height as dh
+    return dh.is_proof(f)
+
+
+def _slab_place(f: dict, role: str) -> dict:
+    printed = re.sub(r"\s+", " ", str(f.get("needle") or f.get("quote") or "")).strip()[:90]
+    return {"sheet": f.get("sheet"), "file_id": str(f.get("file_id")), "file_hash": f.get("file_hash"),
+            "page_number": f.get("page_number"), "box": None, "printed": printed, "role": role,
+            "needle": f.get("needle") or "", "context": f.get("context") or [], "region": f.get("region"),
+            "what": f"On {f.get('sheet')} it says: {printed}"
+                    # the same test the sentence uses (lib.plan_deck_height.is_proof): a picture tier, a callout row, a page the
+                    # vision model read - none of it is the sheet's own text
+                    + ("" if _own_text(f) else " (read from the picture of the sheet)")}
+
+
+def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Optional[Sequence[dict]] = None,
+                  answers: Optional[dict] = None) -> List[dict]:
+    """Where the STRUCTURAL plans print one slab thickness and the ARCHITECT's assemblies print another, grouped: one item
+    per real difference (structural figure, architect figures), listing every floor it holds on - never one per floor. Also
+    where two structural sheets name the same level with different thicknesses. Pure: the facts are
+    lib.plan_deck_height.slab_facts and the levels its derive_levels / levels_from_record. The sentence says which figure
+    the app uses (lib.plan_deck_height: the structural one, once it is proven from the sheet's own text), and, as a fact to
+    check and never as an opinion, what fire rating the architect's assembly prints with its slab.
+    With `questions` (lib.plan_deck_height.build_questions) and `answers`, every line says what resolve() really did on each
+    floor it names: the structural figure used, not used yet (a person is asked), a conflict with a stored height, or
+    a height a person chose after seeing both. Floors that differ in that are never on one line."""
+    from lib import plan_deck_height as dh
+    if not levels or not levels.get("intervals"):
+        return []
+    qmap = {dh.floor_key(q): q for q in (questions or [])}
+    groups: Dict[tuple, dict] = {}
+    names: Dict[str, str] = {}
+    kept: Dict[tuple, dict] = {}          # floors counted with a person's figure that no structural plan prints
+    typed: Dict[tuple, dict] = {}         # floors counted with an ENTERED figure the architect does not print
+    for iv, key in dh.keyed_storeys(levels):     # the same storeys build_questions asks about (a BASE PLANE is the first)
+        tok = str(iv.get("to_token") or iv.get("to") or "")
+        names[tok] = "bulkhead roof" if dh._above_kind(iv) == "bulkhead" else ("roof" if dh._above_kind(iv) == "roof" else str(iv.get("to") or tok))
+        kind = dh._above_kind(iv)
+        sv, arch = dh.structural_view(iv, facts), dh.architect_view(iv, facts)
+        own_q = qmap.get(key)
+        if sv and own_q is not None and answers is not None:
+            ap = dh.resolve(own_q, answers)["answer"]
+            if ap and not ap.get("settled") and all(abs(float(ap["picked_slab_in"]) - x["slab_in"]) >= 0.01 for x in sv):
+                slab = float(ap["picked_slab_in"])
+                who = ap.get("answered_by_name") or "Someone"
+                did = "entered" if ap.get("entered") and ap.get("entered_by") in (None, who) else "answered"
+                k_ = (kind, slab, tuple(x["slab_in"] for x in sv), who, dh.when(ap.get("answered_at")), str(ap["height_text"]), did)
+                kept.setdefault(k_, {"tokens": [], "sv": sv})["tokens"].append(tok)
+        if arch and own_q is not None and answers is not None:
+            ap = dh.resolve(own_q, answers)["answer"]
+            off = [a for a in arch if ap and ap.get("entered") and abs(float(ap["picked_slab_in"]) - a["slab_in"]) >= 0.001]
+            if off:
+                who = ap.get("answered_by_name") or "Someone"
+                did = "entered" if ap.get("entered_by") in (None, who) else "kept"
+                k_ = (kind, float(ap["picked_slab_in"]), tuple(a["slab_in"] for a in off), who, dh.when(ap.get("answered_at")),
+                      str(ap["height_text"]), did)
+                typed.setdefault(k_, {"tokens": [], "off": off})["tokens"].append(tok)
+        for x in sv:
+            diff = [a for a in arch if abs(a["slab_in"] - x["slab_in"]) > 1e-6]
+            if diff:
+                # only floors the structural plans really settle (ONE structural figure, proven) share a "Used" line with
+                # each other: the line says what lib.plan_deck_height.resolve() does for every floor it names
+                used, own = len(sv) == 1 and bool(x["proof"]), None
+                q = qmap.get(key)
+                if questions is not None and q is None:
+                    # the floor has no question (no wall type in the set runs slab to deck): no height is worked out or
+                    # applied there, so no line may say it is "Used"
+                    used, own, state = False, None, "none"
+                elif q is not None and answers is not None:
+                    r = dh.resolve(q, answers)
+                    ap = r["answer"]
+                    used = bool(ap) and abs(float(ap["picked_slab_in"]) - x["slab_in"]) < 0.01
+                    own = ap if (ap and not used) else None
+                    state = "used" if used else ("own:" + str(ap["height_text"]) if own else ("conflict" if r["state"] == "conflict" else "asked"))
+                else:
+                    used = False          # no answers given: a proposal is not "used" until a person confirms it (Roy, 2026-12-22)
+                    state = "asked"
+                k = ("arch", kind, x["slab_in"], tuple(a["slab_in"] for a in diff), state)
+                g = groups.setdefault(k, {"tokens": [], "x": x, "diff": diff, "agree": [], "kind": kind, "used": used,
+                                          "state": state, "own": own})
+                g["tokens"].append(tok)
+                g["agree"] += [a for a in arch if a not in diff and a not in g["agree"]]
+                # every floor of the group brings its own structural sheet (S-202 for one, S-203 for the next)
+                g["x"] = dict(g["x"], sheets=list(dict.fromkeys(g["x"]["sheets"] + x["sheets"])),
+                              facts=g["x"]["facts"] + [f for f in x["facts"] if f not in g["x"]["facts"]],
+                              others=g["x"]["others"] + [o for o in x["others"] if o not in g["x"]["others"]])
+                g["diff"] = [dict(d0, sheets=list(dict.fromkeys(d0["sheets"] + a0["sheets"])),
+                                  facts=d0["facts"] + [f for f in a0["facts"] if f not in d0["facts"]],
+                                  fire=min((x_ for x_ in (d0.get("fire"), a0.get("fire")) if x_), default=None,
+                                           key=lambda x_: (str(x_.get("hours")), str(x_.get("ul")))))
+                             for d0 in g["diff"] for a0 in diff if abs(a0["slab_in"] - d0["slab_in"]) < 1e-6]
+        if len(sv) > 1:
+            used_in = None          # which structural figure resolve() applies on this floor, if any
+            q = qmap.get(key)
+            if q is not None and answers is not None:
+                ap = dh.resolve(q, answers)["answer"]
+                used_in = next((x["slab_in"] for x in sv if ap and abs(float(ap["picked_slab_in"]) - x["slab_in"]) < 0.01), None)
+            who = (ap.get("answered_by_name") or "") if used_in is not None else ""
+            k = ("struct", kind, tuple(x["slab_in"] for x in sv), used_in, who)
+            g = groups.setdefault(k, {"tokens": [], "sv": sv, "kind": kind, "used_in": used_in, "who": who})
+            if g["tokens"]:
+                # every floor of the group brings its own sheets for each thickness: merge them, never keep only the first floor's
+                g["sv"] = [dict(a, sheets=list(dict.fromkeys(a["sheets"] + b["sheets"])),
+                                facts=a["facts"] + [f for f in b["facts"] if f not in a["facts"]])
+                           for a, b in zip(g["sv"], sv)]
+            g["tokens"].append(tok)
+    items: List[dict] = []
+    for (kind, slab, _s, who, day, height, did), g in kept.items():
+        tokens, sv = list(dict.fromkeys(g["tokens"])), g["sv"]
+        where = _slab_level_words(tokens, names)
+        printed = " and ".join(f'{_fraction_text(x["slab_in"])}" ({sheets_phrase(x["sheets"])})' for x in sv)
+        sentence = (f'{who} {did} {dh._a(_fraction_text(slab) + chr(34))} slab on {where} on {day}. The structural plans print {printed}. '
+                    f"The walls are counted {height} high, as {who} {did}. Check with the engineer before you order.")
+        places = [_slab_place(f, "flagged") for x in sv for f in first_per_sheet(x["facts"])][:MAX_SLAB_PLACES]
+        subject = f"{kind}:{_fraction_text(sv[0]['slab_in'])}:K{_fraction_text(slab)}:{','.join(tokens)}"
+        items.append(_item(KIND_SLAB, sv[0]["sheets"][0], subject, "", sentence, places))
+    for (kind, slab, _a, who, day, height, did), g in typed.items():
+        tokens, off = list(dict.fromkeys(g["tokens"])), g["off"]
+        where = _slab_level_words(tokens, names)
+        printed = " and ".join(f'{_fraction_text(a["slab_in"])}" ({sheets_phrase(a["sheets"])})' for a in off)
+        sentence = (f'{who} {did} {dh._a(_fraction_text(slab) + chr(34))} slab on {where} on {day}. The architect prints {printed}. '
+                    f"The walls are counted {height} high, as {who} {did}. Check with the engineer before you order.")
+        places = [_slab_place(f, "flagged") for a in off for f in first_per_sheet(a["facts"])][:MAX_SLAB_PLACES]
+        subject = f"{kind}:A:{_fraction_text(off[0]['slab_in'])}:K{_fraction_text(slab)}:{','.join(tokens)}"
+        items.append(_item(KIND_SLAB, off[0]["sheets"][0], subject, "", sentence, places))
+    for k, g in groups.items():
+        tokens = list(dict.fromkeys(g["tokens"]))
+        where = _slab_level_words(tokens, names)
+        what = {"floor": "floor assembly", "roof": "roof assembly", "bulkhead": "bulkhead roof assembly"}.get(g["kind"], "assembly")
+        if k[0] == "struct":
+            sv = g["sv"]
+            vals = " and ".join(f'{_fraction_text(x["slab_in"])}" ({sheets_phrase(x["sheets"])})' for x in sv)
+            if g["used_in"] is not None:
+                said = dh.prints_words(sv)
+                sentence = (f'{said}. {g["who"] or "Someone"} chose {_fraction_text(g["used_in"])}". The walls on {where} are '
+                            f"counted with it. Ask the engineer to correct one of the sheets.")
+            else:
+                sentence = (f"Not used: two structural sheets give different slabs on {where}: {vals}. "
+                            f"Ask the engineer to correct one of them.")
+            places = [_slab_place(f, "flagged" if i else "other") for i, x in enumerate(sv) for f in first_per_sheet(x["facts"])][:MAX_SLAB_PLACES]
+            subject = f"{g['kind']}:S:" + "/".join(_fraction_text(x["slab_in"]) for x in sv) + ":" + ",".join(tokens)
+            items.append(_item(KIND_SLAB, sv[0]["sheets"][0], subject, "", sentence, places))
+            continue
+        x, diff = g["x"], g["diff"]
+        S = _fraction_text(x["slab_in"])
+        settled = g["used"]
+        agree = [a for a in g["agree"]]
+        who = sheets_phrase(x["sheets"])
+        # three short lines: what is used, what disagrees, what to do. The rest is behind the tap (`more`).
+        if settled:
+            line1 = f'Used: {S}" slab on {where}, from the structural plans ({who})'
+            if agree:
+                line1 += "; the architect's detail on " + " and ".join(sheets_phrase(a["sheets"]) for a in agree) + " says the same"
+            line1 += "."
+        elif g["state"] == "none":
+            line1 = (f'Not used: the structural plans say {S}" on {where} ({who}' + ("" if x["proof"] else ", read from the picture")
+                     + "), but no wall type in the drawings runs slab to deck, so no wall height is worked out from it.")
+        elif g["state"] == "conflict":
+            line1 = (f'Not used yet: the structural plans say {S}" on {where} ({who}), but a different height was picked '
+                     f"earlier, so neither is used until a person chooses.")
+        elif g["own"]:
+            line1 = (f'Not used: the structural plans say {S}" on {where} ({who}); the height {g["own"]["height_text"]} that '
+                     f"a person picked is used instead.")
+        else:
+            line1 = (f'Not used yet: the structural plans say {S}" on {where} ({who}' + ("" if x["proof"] else ", read from the picture")
+                     + "), so a person is asked.")
+        line2 = "Disagrees: the architect's " + what + " says " + " and ".join(
+            f'{_fraction_text(a["slab_in"])}" ({sheets_phrase(a["sheets"])})' for a in diff) + "."
+        sent = [line1, line2, "Ask the architect or engineer to correct one."]
+        more = []
+        for o in x["others"]:
+            more.append(f'{o["sheet"]} also prints {_fraction_text(o["inches"])}" for part of the slab, so {S}" is not claimed for that part.')
+        for a in diff:
+            fr = a.get("fire")
+            if fr:
+                bits = (f"{fr['hours']} hour fire-rated " if fr.get("hours") else "fire-rated ")
+                more.append(f"A fact to check: the architect's {bits}{what}" + (f" (UL design {fr['ul']})" if fr.get("ul") else "")
+                            + f' is described with the {_fraction_text(a["slab_in"])}" slab.')
+        places = ([_slab_place(f, "other") for f in first_per_sheet(x["facts"])]
+                  + [_slab_place(f, "flagged") for a in diff for f in first_per_sheet(a["facts"])])[:MAX_SLAB_PLACES]
+        subject = f"{g['kind']}:{S}:" + "/".join(_fraction_text(a["slab_in"]) for a in diff) + ":" + ",".join(tokens)
+        items.append(_item(KIND_SLAB, x["sheets"][0], subject, "", " ".join(sent), places, more=" ".join(more)))
+    items.sort(key=lambda i: (i["subject"].split(":")[0] != "floor", i["subject"]))
+    return items
+
+
+def elevation_findings(levels: Optional[dict], elevations: Sequence[dict]) -> List[dict]:
+    """Where a STRUCTURAL sheet's top-of-slab elevations put two levels a different distance apart than the architect's
+    floor-to-floor does. Only the DIFFERENCE between two levels printed on the same sheet is compared (a datum offset between
+    the sets is not a disagreement). `elevations`: lib.plan_deck_height.structural_elevations. The floor-to-floor the app
+    uses stays the architect's; this says the structural sheet does not agree with it."""
+    from lib import plan_deck_height as dh
+    from lib import plan_floor_to_floor as f2f
+    if not levels or not levels.get("intervals"):
+        return []
+    items: List[dict] = []
+    seen: set = set()
+    for iv in levels["intervals"]:
+        fk, tk = dh.level_key(iv.get("from"), iv.get("from_token")), dh.level_key(iv.get("to"), iv.get("to_token"))
+        for e in elevations:
+            lv = e.get("levels") or {}
+            if fk not in lv or tk not in lv or fk == tk:
+                continue
+            diff = lv[tk] - lv[fk]
+            if abs(diff - iv["inches"]) <= 1:
+                continue
+            ident = (e["sheet"], fk, tk)
+            if ident in seen:
+                continue
+            seen.add(ident)
+            who = f"{e['sheet']}"
+            sentence = (f"{who} puts the top of the {tk.lower().replace('_', ' ')} {f2f.feet_inches(diff)} above the top of the "
+                        f"{fk.lower().replace('_', ' ')}; the architect's section ({levels.get('sheet') or 'the section'}) has "
+                        f"{iv.get('text') or f2f.feet_inches(iv['inches'])} between them. The two do not agree: ask the architect "
+                        f"and the engineer which is right. The app uses the architect's floor-to-floor.")
+            places = [{"sheet": e["sheet"], "file_id": str(e.get("file_id")), "file_hash": e.get("file_hash"),
+                       "page_number": e.get("page_number"), "box": None, "printed": e["quotes"].get(k, ""), "role": "flagged",
+                       "needle": e["quotes"].get(k, "")[:40], "context": [], "region": None,
+                       "what": f"On {e['sheet']} it says: {e['quotes'].get(k, '')}"} for k in (tk, fk)]
+            items.append(_item(KIND_SLAB, e["sheet"], f"elevation:{fk}:{tk}:{e['sheet']}", "", sentence, places))
+    return items
 
 
 # ── the picture ────────────────────────────────────────────────────────────
