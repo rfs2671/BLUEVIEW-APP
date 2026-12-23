@@ -126,7 +126,8 @@ def plan_series(pages: Sequence[dict], disc: str) -> str:
 
 
 def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
-                  series: str = "1", arch_series: str = "1", allow_compound: bool = True) -> Dict[str, Any]:
+                  series: str = "1", arch_series: str = "1", allow_compound: bool = True,
+                  drawings_of: Optional[Callable[[dict], Any]] = None) -> Dict[str, Any]:
     """{"offset": k | None, "pairs": [{"s", "a", "level"}], "refused":
     [{"page", "reason"}]} for every `disc` plan in the track.
 
@@ -171,6 +172,8 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
     for i, p in plans.get(disc, []):
         numbers[i] += 1
     matched = []
+    compound_served: set = set()
+    views: Dict[int, tuple] = {}
     for i, p in sorted(plans.get(disc, []), key=lambda t: t[0]):
         sn, title = p.get("sheet_number"), p.get("sheet_title")
         if numbers[i] > 1:
@@ -185,6 +188,18 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
         cands = a_by_level.get(lvs, [])
         if not cands and allow_compound:  # a compound plan ("ROOF & MECHANICAL BULKHEAD PLAN") covers the single level it names
             cands = [c for alv, cs in a_by_level.items() if _K.same_floor(lvs, alv) for c in cs]
+            # a plan of several levels serves one of them under lib.plan_sheet_kind.compound_refusal
+            whys = [(c, _K.compound_refusal(lvs[0], c[1], drawings_of)
+                     if len(lvs) == 1 and len(title_levels(c[1].get("sheet_title")) or ()) > 1 else None) for c in cands]
+            if cands and all(w for _c, w in whys):
+                refused.append({"page": p, "reason": f"{sn}: " + "; ".join(w for _c, w in whys)})
+                continue
+            cands = [c for c, w in whys if not w]
+            if cands:
+                compound_served.add(id(p))
+                view = _K.compound_view(lvs[0], cands[0][1], drawings_of) if len(cands) == 1 else None
+                if view:
+                    views[id(p)] = view
         if not cands:
             comp = [c[1] for alv, cs in a_by_level.items() if _K.same_floor(lvs, alv) for c in cs]
             if comp:
@@ -218,18 +233,21 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
         votes[k] += 1
     offset = next((k for k, v in votes.items() if 2 * v > len(matched)), None)
     pairs = []
+    held = {id(a) for k, _s, a, _lvs in matched if k == offset}
     for k, s, a, lvs in matched:
         lv = level_text(lvs)
         if offset is None:
             refused.append({"page": s, "reason": "the set states no series offset: "
                                                  + ", ".join(f"{v} sheet(s) at {k:+d}" for k, v in sorted(votes.items()))})
-        elif k != offset:
+        elif k != offset and not (id(s) in compound_served and id(a) in held):
+            # (the second level of a compound plan stands one off by its nature)
             refused.append({"page": s, "reason": f"{s.get('sheet_number')} ({lv}) would pair with "
                                                  f"{a.get('sheet_number')}, {k:+d} in the series; the set's "
                                                  f"offset is {offset:+d}"})
         else:
             pairs.append({"s": s, "a": a, "level": lv, "levels": list(lvs), "typical": _K.is_typical_levels(lvs),
-                          "compared_with": _K.compared_with(s.get("sheet_number"), lvs, a.get("sheet_number"), title_levels(a.get("sheet_title")) or lvs)})
+                          "compared_with": _K.compared_with(s.get("sheet_number"), lvs, a.get("sheet_number"), title_levels(a.get("sheet_title")) or lvs),
+                          **({"a_view": views[id(s)]} if id(s) in views else {})})
     return {"offset": offset, "pairs": pairs, "refused": refused}
 
 
@@ -1486,7 +1504,9 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
 
     THE ENTRY POINT. Nothing in the server calls it yet: it writes nothing,
     and a pass that stores its rows waits for the operator (see the PR)."""
-    pairing = pair_by_level(pages, series=plan_series(pages, "S"), arch_series=plan_series(pages, "A"))
+    from lib import plan_sheet_kind as _SK
+    pairing = pair_by_level(pages, series=plan_series(pages, "S"), arch_series=plan_series(pages, "A"),
+                            drawings_of=_SK.drawings_reader(open_page))
     rows: List[dict] = []
     schedule: Dict[Tuple[str, str], dict] = {}
     hold_notes: List[dict] = []
@@ -1514,6 +1534,9 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
         levels = pr.get("levels") or [lv]
         typical = bool(pr.get("typical"))
         spg, apg = open_page(s), open_page(a)
+        if pr.get("a_view"):                     # several drawings on the sheet: the one captioned for this level
+            from lib.plan_sheet_roles import MaskedPage
+            apg = MaskedPage(apg, *pr["a_view"])
         basis = None
         try:
             ssheet, asheet = PS.load_sheet(spg), PS.load_sheet(apg)

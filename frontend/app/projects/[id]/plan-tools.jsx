@@ -371,7 +371,7 @@ function PlacePicture({ projectId, item, colors }) {
   if (img.state === 'failed') return item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null;
   return (
     <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height}
-                 label="The plan at this place, with the concrete tinted orange and outlined in red."
+                 label="The plan at this place, with the area tinted orange and outlined in red."
                  bigName="Bigger picture" />
   );
 }
@@ -464,7 +464,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
         <PlanButton title={`Show more (${mine.length - shown} left)`} onPress={() => setShown((n) => n + PAGE)} />
       ) : null}
       {unread.places.length ? (
-        <Collapsible title={`Concrete the app could not read (${unread.places.length})`} colors={colors}>
+        <Collapsible title={`Areas the app could not read (${unread.places.length})`} colors={colors}>
           {unread.places.map((p, n) => (
             <View key={p.id} style={styles.gap2}>
               {n > 0 ? <Rule colors={colors} /> : null}

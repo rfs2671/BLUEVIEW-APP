@@ -278,4 +278,16 @@ def test_a_plumbing_plan_pairs_with_the_compound_plan_that_names_its_level_when_
     got = PS.pair_by_title_level(others, arch + [pg("A-103.00", "ROOF PLAN")])      # the level's own plan comes first
     assert ("P-102.00", "A-102.00") not in [(p["sheet_number"], a["sheet_number"]) for p, a, _o in got["pairs"]]
     got = PS.pair_by_title_level(others + [pg("P-103.00", "BULKHEAD SANITARY PLAN")], arch)
-    assert "0 architectural plans titled at level BULKHEAD" in dict((p["sheet_number"], w) for p, w in got["refused"])["P-103.00"]
+    # one rule for both levels the title names (ruling 2026-12-23): the bulkhead plan is served too
+    assert ("P-103.00", "A-102.00") in [(p["sheet_number"], a["sheet_number"]) for p, a, _o in got["pairs"]]
+
+
+def test_a_hatched_area_is_shown_with_its_own_words_and_a_picture():
+    """It is a place with a picture, like unread concrete: never a line the screen cannot read, and never called concrete."""
+    row = {"record_type": "clash_not_checked", "what": "Hatched or filled area the app could not identify", "fill_style": "cross-hatching",
+           "reason": "Check on site: goes through a hatched area the app could not identify.", "track": "filed", "level": "FLOOR_1",
+           "floors_text": "1st floor", "place": "plan A-101", "crosses": ["vent pipe"], "id": "abc", "crop": {"page_id": "a", "box": [0, 0, 1, 1]}}
+    summ = {"record_type": "clash_summary", "emit_version": C.EMIT_VERSION, "computed_at": "2026-12-23T00:00:00+00:00", "summary": {}}
+    (got,) = [n for n in C.route_payload([row, summ])["not_checked"] if n.get("id") == "abc"]
+    assert got["crop"] and got["what"].startswith("Hatched or filled area the app could not identify: 1st floor")
+    assert got["why"].startswith("Check on site: goes through a hatched area") and "oncrete" not in got["what"] + got["why"]

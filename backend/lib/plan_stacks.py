@@ -1830,11 +1830,22 @@ def _K_same(level: str, levels: Sequence[str]) -> bool:
     return K.same_floor([level], levels)
 
 
+def _K_compound(level: str, page: dict, drawings_of) -> Optional[str]:
+    from lib import plan_sheet_kind as K
+    return K.compound_refusal(level, page, drawings_of)
+
+
+def _K_view(level: str, page: dict, drawings_of):
+    from lib import plan_sheet_kind as K
+    return K.compound_view(level, page, drawings_of)
+
+
 def is_riser_diagram(page: dict) -> bool:
     return bool(re.search(r"\bRISER\s+DIAGRAM\b", str(page.get("sheet_title") or ""), re.I))
 
 
-def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[str, Any]:
+def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
+                        drawings_of: Optional[Callable[[dict], Any]] = None) -> Dict[str, Any]:
     """{"pairs": [(other, arch, offset)], "refused": [(other, why)],
     "series": {"P-2": {"offset", "held_by", "of"}},
     "below_slab": [(other, first-floor arch)]}.
@@ -1860,6 +1871,8 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
     arch_typical: Dict[Tuple[str, ...], List[dict]] = defaultdict(list)
     #: a plan titled for two or more named levels ("ROOF AND BULKHEAD PLAN"): it covers each of them (plan_sheet_kind.same_floor)
     arch_compound: List[Tuple[Tuple[str, ...], dict]] = []
+    compound_served: set = set()
+    views: Dict[int, tuple] = {}
     for a in arch:
         s = _series(a.get("sheet_number"))
         if not s or not _K_is_arch(a) or not is_plan(a):
@@ -1918,9 +1931,20 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
             cand[f"{s[0]}-{s[1]}"].append((p, a, s[2] - _series(a["sheet_number"])[2]))
             typical.append((p, a, floors))
             continue
-        # the level's own plan first; else, for the roof, the compound plan that names it ("ROOF AND BULKHEAD PLAN"). A bulkhead plan
-        # is not given that sheet: it stays refused, as before
-        match = arch_by_level.get(lvl) or [a for levels, a in arch_compound if lvl == "ROOF" and _K_same(lvl, levels)]
+        # the level's own plan first; else the compound plan that names it, under lib.plan_sheet_kind.compound_refusal
+        match = arch_by_level.get(lvl) or []
+        if not match:
+            named = [a for levels, a in arch_compound if _K_same(lvl, levels)]
+            whys = [(a, _K_compound(lvl, a, drawings_of)) for a in named]
+            match = [a for a, w in whys if not w]
+            if named and not match:
+                refused.append((p, f"{num}: " + "; ".join(w for _a, w in whys)))
+                continue
+            if len(match) == 1:
+                compound_served.add(id(p))
+                view = _K_view(lvl, match[0], drawings_of)
+                if view:
+                    views[id(p)] = view
         if not match and _K_off(lvl, arch_by_level):
             refused.append((p, f"{num}: the level {lvl} is compared with plans named by the other numbering: {_K_off(lvl, arch_by_level)}"))
             continue
@@ -1945,15 +1969,17 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
                                    f"offset ({dict(c)}); not paired"))
             continue
         series[key] = {"offset": off, "held_by": n, "of": len(rows)}
+        held = {id(a) for _p, a, o in rows if o == off}
         for p, a, o in rows:
-            if o == off:
+            # the second level of a compound plan stands one off by its nature: its sheet's other level holds the offset
+            if o == off or (id(p) in compound_served and id(a) in held):
                 pairs.append((p, a, o))
             else:
                 refused.append((p, f"{p['sheet_number']}: titled at the level of "
                                    f"{a['sheet_number']}, but that is offset {o:+d} and "
                                    f"series {key}xx runs {off:+d}; not paired"))
     paired = {id(p) for p, _a, _o in pairs}
-    return {"pairs": pairs, "refused": refused, "series": series, "below_slab": below,
+    return {"pairs": pairs, "refused": refused, "series": series, "below_slab": below, "views": views,
             "typical": [(p, a, fl) for p, a, fl in typical if id(p) in paired]}
 
 
@@ -2543,7 +2569,8 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
     pairing: Dict[str, Any] = {}
     for track, pages in tracks:
         arch = [p for p in pages if _K_is_arch(p)]
-        pr = pair_by_title_level(plans, arch)
+        from lib import plan_sheet_kind as _SK
+        pr = pair_by_title_level(plans, arch, drawings_of=_SK.drawings_reader(open_page))
         pairing[track] = {"series": pr["series"],
                           "pairs": [(p["sheet_number"], a["sheet_number"], o) for p, a, o in pr["pairs"]],
                           "below_slab": [(p["sheet_number"], a["sheet_number"])
@@ -2569,6 +2596,9 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 rows.append(sheet_row(track, p, "no_tags", "the sheet prints no split-circle tag"))
             try:
                 arch_pg = open_page(a)
+                if id(p) in pr["views"]:           # several drawings on the sheet: the one captioned for this level
+                    from lib.plan_sheet_roles import MaskedPage
+                    arch_pg = MaskedPage(arch_pg, *pr["views"][id(p)])
                 # register_offset reads the two sheets' corners and nothing
                 # else: the text of a page is its own 30 s parse, so it is
                 # read only for the sheet that is placed on (below)

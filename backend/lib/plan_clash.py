@@ -1988,7 +1988,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     pd = [i for i in pd if i["status"] != "plan_note"]
     items = [i for i in pd if i["status"] == STATUS_FLAG] + items + [i for i in pd if i["status"] != STATUS_FLAG]
     sm = summ.get("summary") or {}
-    out_nc = [_unread_view(n) if n.get("what") == "concrete not read" else
+    out_nc = [_unread_view(n) if n.get("what") == "concrete not read" or n.get("fill_style") else
               {"what": f"{n.get('what')} {n.get('label') or ''}".strip(), "why": n.get("reason"),
                "track": n.get("track"), "level": n.get("level")} for n in nc] + list(summ.get("limits") or STANDING_LIMITS)
     payload = {"status": "ready", "reason": None, "label": FLAG_LABEL, "computed_at": summ.get("computed_at"),
@@ -2110,7 +2110,7 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
         ws.append([])
     places = [n for n in payload.get("not_checked") or [] if n.get("crop")]
     if places:
-        ws.append(["Check on site: concrete the app could not read"])
+        ws.append(["Check on site: areas the app could not read"])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
         for n in places:
             ws.append([SET_NAME[which_set(n.get("track"))], n["what"].split(": ", 1)[-1], n["why"]])

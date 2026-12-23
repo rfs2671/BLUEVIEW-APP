@@ -69501,30 +69501,68 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["clash_written"] = await _write_clash_rows(pid, clash_rows, failure=clash_failure,
                                                         company_id=clash_company)
     summary["clash_queued"] = await _queue_clash_flags(clash_company, pid, clash_flags)
-    # PRINTED MARKS drawn as outlines are read AFTER the list is stored (it is never delayed), once per sheet content;
-    # where that finds anything to say, the list is worked out again with it (lib.plan_member_marks).
-    if clash_rows and any(p.get("marks_checked") is False for p in clash_skips):
-        try:
-            from lib import plan_member_marks as _marks
-            checked, more = await asyncio.to_thread(
-                _marks.cross_check, clash_skips, [p for _t, ps in by_track for p in ps], open_page)
-            if more:
-                again = await asyncio.to_thread(clash_again, checked)
-                again["plan_differences"] = clash_res.get("plan_differences")
-                summary["clash_written"] = await _write_clash_rows(
-                    pid, _clash.pass_rows(again, project_id=pid, company_id=clash_company, now=datetime.now(timezone.utc)),
-                    company_id=clash_company)
-                summary["clash_queued"] = await _queue_clash_flags(clash_company, pid, again["flags"])
-        except Exception as e:
-            logger.exception("plan printed marks %s failed: %r", pid, e)
     try:
         summary["set_questions"] = await _store_set_questions(
             pid, set_questions, opening_rows, actor or "system:glyph_pass")
     except Exception as e:                  # the rows stand on their own
         logger.exception("plan set questions %s not stored: %r", pid, e)
         summary["set_questions"] = {"error": type(e).__name__}
+    # PRINTED MARKS drawn as outlines (lib.plan_member_marks): last, when everything else is stored, and only when
+    # PLAN_MARK_CROSS_CHECK is on. It never sinks the pass.
+    if clash_rows:
+        try:
+            marked = await _plan_mark_cross_check(
+                pid, clash_company, clash_skips, [p for _t, ps in by_track for p in ps], files, clash_again,
+                clash_res, clash_rows[-1].get("computed_at"))
+            if marked:
+                summary["clash_written"], summary["clash_queued"] = marked["written"], marked["queued"]
+        except Exception as e:
+            logger.exception("plan printed marks %s failed: %r", pid, e)
     logger.info("plan glyph pass %s: %s", pid, summary)
     return summary
+
+
+async def _plan_mark_cross_check(pid: str, company_id: Any, clash_skips: List[dict], pages: List[dict], files: Dict[str, dict],
+                                 clash_again, clash_res: dict, stored_at: Optional[str]) -> Optional[dict]:
+    """The clash list worked out again with the printed marks read from the sheets, and stored over the pass's own write.
+    None when the switch is off, nothing new was read, or a newer pass has written meanwhile. A person's decisions live
+    on the review queue's items, which are only ever added: a flag already queued keeps its item."""
+    from lib import plan_clash as _clash
+    from lib import plan_member_marks as _marks
+    if not _marks.enabled() or not any(p.get("marks_checked") is False for p in clash_skips):
+        return None
+    from lib.plan_page import PlanPage
+    import tempfile as _tf
+    with _tf.TemporaryDirectory(prefix="planmarks-") as tmp:
+        paths: Dict[str, str] = {}
+
+        def open_page(page):                       # the pass's own files are gone with its folder
+            fid = str(page["file_id"])
+            if fid not in paths:
+                rec = files.get(fid)
+                if not rec or not rec.get("r2_key") or not _r2_client:
+                    raise FileNotFoundError(f"no R2 object for {page.get('file_name')}")
+                path = os.path.join(tmp, f"{fid}.pdf")
+                obj = _r2_client.get_object(Bucket=R2_BUCKET_NAME, Key=rec["r2_key"])
+                with open(path, "wb") as fh:
+                    fh.write(obj["Body"].read())
+                paths[fid] = path
+            return PlanPage(paths[fid], int(page["page_number"]), cache_dir=tmp)
+
+        checked, more = await _marks.cross_check_in_worker(clash_skips, pages, open_page, db[_marks.READS])
+    if not more:
+        return None
+    again = await asyncio.to_thread(clash_again, checked)
+    again["plan_differences"] = clash_res.get("plan_differences")
+    # never over a newer pass's list, or over its word that it failed
+    current = await db[_clash.COLLECTION].find_one({"project_id": str(pid), "record_type": "clash_summary"})
+    if (current or {}).get("computed_at") != stored_at or await db[_clash.COLLECTION].find_one(
+            {"project_id": str(pid), "record_type": "clash_failed"}):
+        return None
+    written = await _write_clash_rows(
+        pid, _clash.pass_rows(again, project_id=pid, company_id=company_id, now=datetime.now(timezone.utc)),
+        company_id=company_id)
+    return {"written": written, "queued": await _queue_clash_flags(company_id, pid, again["flags"])}
 
 
 # ══════════════════════════════════════════════════════════════════════════

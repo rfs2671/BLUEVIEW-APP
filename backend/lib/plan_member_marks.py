@@ -6,9 +6,15 @@ schedule of the set: no list of prefixes), and says which marks are tied and whi
 did not read, named in the coverage."""
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import logging
 import math
+import os
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+logger = logging.getLogger(__name__)
 
 #: a mark stands this close to the member it names (from the middle of the lettering to the member's outline)
 TIE_IN = 30.0
@@ -150,17 +156,46 @@ def scheduled_marks(pages: Sequence[dict]) -> List[str]:
 _KIND_WORD = {"column": "column", "shear_wall": "shear wall", "beam": "beam"}
 
 
-def cross_check(skips: Sequence[dict], pages: Sequence[dict], open_page, read=None) -> Tuple[List[dict], bool]:
-    """(the plan pairs with their printed marks cross-checked, whether anything new has to be said). A pair whose sheet
-    had no text marks is read from the picture; an untied mark is named, and the unread pair of lines at it is tested as
-    an obstacle like any unread area. A sheet that cannot be read stays "not cross-checked"."""
+def check_pair(pr: dict, page, scheduled: Sequence[str], words: Sequence[dict]) -> dict:
+    """One plan pair with the words read from its sheet: untied marks named, and the unread pair of lines at one tested
+    as an obstacle like any unread area."""
     from lib import plan_structural_concrete as SC
+    ppi = float(pr["ppi"])
+    members = [{"element": k, "polygon": poly} for k, poly in pr.get("members") or []]
+    got = census(words, members, ppi, scheduled)
+    kinds: Dict[str, str] = {}
+    for f in got["tied"]:
+        if members:
+            near = min(members, key=lambda m: _dist_to(m["polygon"], f["x"], f["y"]))
+            kinds.setdefault(f["family"], _KIND_WORD.get(near["element"], "member"))
+    untied, areas = [], list(pr.get("areas") or [])
+    lines = None
+    for f in got["untied"]:
+        untied.append({"mark": f["mark"], "kind": kinds.get(f["family"], "member"), "at": [round(f["x"], 1), round(f["y"], 1)]})
+        if lines is None:
+            lines = [(*c["a"], *c["b"]) for c in SC._chains(SC._dash_pieces(page))] + [tuple(s) for s in SC._ink(page)["segs"]]
+        poly = pair_at(lines, f["x"], f["y"], ppi)
+        if poly:
+            xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+            box = [min(xs), min(ys), max(xs), max(ys)]
+            areas.append({"box": box, "cells": [box], "poly": poly, "pieces": 0, "mark": f["mark"]})
+    return dict(pr, untied_marks=untied, areas=areas, marks_checked=True)
+
+
+def _unchecked(pr: dict, row: Optional[dict]) -> bool:
+    return bool(pr.get("marks_checked") is False and row and pr.get("ppi") and pr.get("viewport"))
+
+
+def cross_check(skips: Sequence[dict], pages: Sequence[dict], open_page, read=None) -> Tuple[List[dict], bool]:
+    """(the plan pairs with their printed marks cross-checked, whether anything new has to be said), in THIS process.
+    The server never calls this: it reads in a worker (`cross_check_in_worker`). A sheet that cannot be read stays
+    "not cross-checked"."""
     by_id = {str(p.get("page_id")): p for p in pages}
     scheduled = scheduled_marks(pages)
     out, changed = [], False
     for pr in skips:
         row = by_id.get(str((pr.get("s_sheet") or {}).get("page_id")))
-        if pr.get("marks_checked") is not False or not row or not pr.get("ppi") or not pr.get("viewport"):
+        if not _unchecked(pr, row):
             out.append(pr)
             continue
         page = open_page(row)
@@ -168,25 +203,90 @@ def cross_check(skips: Sequence[dict], pages: Sequence[dict], open_page, read=No
         if words is None:
             out.append(pr)
             continue
-        ppi = float(pr["ppi"])
-        members = [{"element": k, "polygon": poly} for k, poly in pr.get("members") or []]
-        got = census(words, members, ppi, scheduled)
-        kinds: Dict[str, str] = {}
-        for f in got["tied"]:
-            if members:
-                near = min(members, key=lambda m: _dist_to(m["polygon"], f["x"], f["y"]))
-                kinds.setdefault(f["family"], _KIND_WORD.get(near["element"], "member"))
-        untied, areas = [], list(pr.get("areas") or [])
-        lines = None
-        for f in got["untied"]:
-            untied.append({"mark": f["mark"], "kind": kinds.get(f["family"], "member"), "at": [round(f["x"], 1), round(f["y"], 1)]})
-            if lines is None:
-                lines = [(*c["a"], *c["b"]) for c in SC._chains(SC._dash_pieces(page))] + [tuple(s) for s in SC._ink(page)["segs"]]
-            poly = pair_at(lines, f["x"], f["y"], ppi)
-            if poly:
-                xs, ys = [p[0] for p in poly], [p[1] for p in poly]
-                box = [min(xs), min(ys), max(xs), max(ys)]
-                areas.append({"box": box, "cells": [box], "poly": poly, "pieces": 0, "mark": f["mark"]})
-        out.append(dict(pr, untied_marks=untied, areas=areas, marks_checked=True))
+        out.append(check_pair(pr, page, scheduled, words))
         changed = True
+    return out, changed
+
+
+# ── in the server: off unless switched on, one low-priority worker process, sheet by sheet ──
+
+SWITCH = "PLAN_MARK_CROSS_CHECK"
+#: the words read from one sheet, by the sheet's content
+READS = "plan_mark_reads"
+SHEET_TIMEOUT_S = 900.0
+
+
+def enabled() -> bool:
+    """OFF by default: reading outlined lettering costs minutes of CPU and its memory on the server is not measured."""
+    return os.environ.get(SWITCH, "").strip().lower() in ("1", "true", "on", "yes")
+
+
+def worker_pool():
+    """One spawned worker at a lower priority than the web server."""
+    from lib import plan_set_health
+    return plan_set_health._make_pool(1)
+
+
+def sheet_key(path: str, page_number: int, viewport: Sequence[float]) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return f"marks1|{h.hexdigest()}|{int(page_number)}|{OCR_DPI}|" + ",".join(str(round(float(v))) for v in viewport)
+
+
+def check_sheet(path: str, page_number: int, cache_dir: Optional[str], pr: dict, scheduled: Sequence[str],
+                words: Optional[List[dict]] = None) -> Tuple[Optional[dict], Optional[List[dict]]]:
+    """IN THE WORKER: one sheet read (unless its words are already held) and checked. (None, None) when no engine reads."""
+    from lib.plan_page import PlanPage
+    page = PlanPage(path, page_number, cache_dir=cache_dir)
+    try:
+        if words is None:
+            words = read_outlined(page, pr["viewport"])
+        if words is None:
+            return None, None
+        return check_pair(pr, page, scheduled, words), words
+    finally:
+        page.close()
+
+
+async def cross_check_in_worker(skips: Sequence[dict], pages: Sequence[dict], open_page, reads, *,
+                                make_pool: Callable = None, job: Callable = None) -> Tuple[List[dict], bool]:
+    """`cross_check` for the server: every sheet in the worker process, one at a time, its words kept in `reads` by the
+    sheet's content. `open_page` only fetches the file here. A sheet that fails or takes too long stays "not
+    cross-checked", and a worker that failed is ended."""
+    from lib import plan_set_health
+    by_id = {str(p.get("page_id")): p for p in pages}
+    scheduled = scheduled_marks(pages)
+    loop = asyncio.get_running_loop()
+    out, changed, pool = [], False, None
+    try:
+        for pr in skips:
+            row = by_id.get(str((pr.get("s_sheet") or {}).get("page_id")))
+            if not _unchecked(pr, row):
+                out.append(pr)
+                continue
+            try:
+                pg = await asyncio.to_thread(open_page, row)
+                path, number, cache_dir = pg.path, int(pg.page_number), getattr(pg, "_cache_dir", None)
+                pg.close()
+                key = await asyncio.to_thread(sheet_key, path, number, pr["viewport"])
+                held = await reads.find_one({"_id": key})
+                pool = pool or (make_pool or worker_pool)()
+                got, words = await asyncio.wait_for(
+                    loop.run_in_executor(pool, job or check_sheet, path, number, cache_dir, pr, scheduled,
+                                         (held or {}).get("words")), SHEET_TIMEOUT_S)
+                if got is not None and not held:
+                    await reads.update_one({"_id": key}, {"$set": {"words": words}}, upsert=True)
+            except Exception as e:
+                logger.warning("printed marks not read on %s: %r", (row or {}).get("sheet_number"), e)
+                got = None
+                if pool is not None:
+                    plan_set_health._stop_pool(pool)
+                    pool = None
+            out.append(got if got is not None else pr)
+            changed = changed or got is not None
+    finally:
+        if pool is not None:
+            plan_set_health._stop_pool(pool)
     return out, changed

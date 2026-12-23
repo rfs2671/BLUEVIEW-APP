@@ -263,6 +263,89 @@ def same_floor(a: Sequence[str], b: Sequence[str]) -> bool:
     return False
 
 
+class Drawing(tuple):
+    """One plan drawing on a sheet: the levels its own caption names (empty: no caption), and its box."""
+    bbox: Optional[Tuple[float, ...]] = None
+
+    def __new__(cls, levels, bbox=None):
+        d = super().__new__(cls, levels)
+        d.bbox = tuple(bbox) if bbox else None
+        return d
+
+
+#: an uncaptioned body of ink counts as a drawing from this share of the sheet's largest one (a legend or a key is far smaller)
+DRAWING_SHARE = 0.06
+
+
+def plan_drawings(page) -> List[Drawing]:
+    """The plan drawings on an opened sheet (lib.plan_scale's viewports): those captioned PLAN, and every large body with no
+    caption. A captioned detail, section or schedule is not one."""
+    from lib import plan_scale
+    got = []
+    for v in plan_scale.read_sheet(page).viewports:
+        x0, y0, x1, y1 = v.drawing_bbox
+        title = str(v.title or "").strip()
+        if min(x1 - x0, y1 - y0) < plan_scale.DRAWING_MIN_PT or (title and not _PLAN_WORD.search(title.upper())):
+            continue
+        got.append((title, (x0, y0, x1, y1), (x1 - x0) * (y1 - y0)))
+    largest = max((a for _t, _b, a in got), default=0.0)
+    return [Drawing(floors_of(t) if t else (), b) for t, b, a in got if t or a >= DRAWING_SHARE * largest]
+
+
+def drawings_reader(open_page):
+    """`drawings_of` for the pairing functions: each sheet read once, only when a plan of several levels is asked about."""
+    held: Dict[str, Any] = {}
+
+    def drawings_of(row):
+        key = str(row.get("page_id"))
+        if key not in held:
+            pg = open_page(row)
+            try:
+                held[key] = plan_drawings(pg)
+            finally:
+                if hasattr(pg, "close"):
+                    pg.close()
+        return held[key]
+    return drawings_of
+
+
+def compound_view(level: str, page: Dict[str, Any], drawings_of) -> Optional[Tuple[tuple, List[tuple]]]:
+    """(the box of the drawing captioned for `level`, the other drawings' boxes) on a sheet with several drawings, else None:
+    the sheet is then lined up on that drawing alone."""
+    if drawings_of is None:
+        return None
+    try:
+        got = drawings_of(page) or []
+    except Exception:
+        return None
+    if len(got) < 2:
+        return None
+    keep = [d for d in got if tuple(d) == (level,) and getattr(d, "bbox", None)]
+    if not keep:
+        return None
+    return keep[0].bbox, [d.bbox for d in got if d is not keep[0] and getattr(d, "bbox", None)]
+
+
+def compound_refusal(level: str, page: Dict[str, Any], drawings_of) -> Optional[str]:
+    """THE ONE RULE, plumbing and structural, for a plan titled for two or more levels, asked only when no plan is titled for `level`
+    alone: None when the plan serves `level`. One plan drawing on the sheet serves every level the title names; with two or more, each
+    serves the level its own caption names. `drawings_of(page)` is one entry per drawing, the levels its caption names (() for no
+    caption); None or empty means they could not be counted, which refuses. Without `drawings_of` nothing on the sheet is asked."""
+    if drawings_of is None:
+        return None
+    try:
+        got = drawings_of(page)
+    except Exception:
+        got = None
+    what = f"{page.get('sheet_number')} ({page.get('sheet_title')!r})"
+    word = level_words([level])
+    if not got:
+        return f"{what} is titled for more than one level and the drawings on it could not be counted, so it is not used for {word}"
+    if len(got) == 1 or any(tuple(d) == (level,) for d in got):
+        return None
+    return f"{what} holds {len(got)} drawings and none has a caption naming {word}, so it is not used for {word}"
+
+
 def offset_why(levels: Sequence[str], others: Iterable[Sequence[str]]) -> Optional[str]:
     """When `levels` (LEVEL_n tokens, say) are compared with a plan whose levels are of the OTHER numbering family (FLOOR_n), the reason
     that is not a comparison: plan_title_floors.same_floor answers "unknown" ("levels and floors may be offset"). None when no plan
