@@ -89790,41 +89790,65 @@ async def get_plan_clash(project_id: str, current_user=Depends(get_project_admin
 @api_router.get("/projects/{project_id}/plan-scan-check",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def get_plan_scan_check(project_id: str, current_user=Depends(get_current_user)):
-    """Pages with no text of their own, from what the index stored. A file with no readable page is named in
-    `unread_files`; unreadable pages (`text_source` "none" / "sparse") of a file that was otherwise read are listed by
-    number in `partial`. `ocr` pages had their text read from the picture; `where_ocr` names them when they are only some
-    of the pages. Read only; nothing is opened. A file is not mentioned until its reading has finished: a job that is
-    queued, running or stopped short has not said what it could not read."""
-    live = await _live_plan_file_ids(str(project_id))
-    flt: Dict[str, Any] = {"project_id": str(project_id)}
-    if live is not None:
-        flt["file_id"] = {"$in": live}
-    rows = await db.document_page_index.find(flt, {"_id": 0, "text_source": 1, "superseded_by": 1, "file_id": 1,
-                                                   "file_name": 1, "page_number": 1}).to_list(20000)
-    jobs = await db[PLAN_INDEX_JOBS].find({"project_id": str(project_id)}, {"status": 1}).to_list(5000)
-    unfinished = {str(j["_id"]) for j in jobs if j.get("status") != "done"}
-    pages = sorted((r for r in rows if r.get("text_source") and not r.get("superseded_by")
-                    and str(r.get("file_id")) not in unfinished),
-                   key=lambda r: (str(r.get("file_name") or ""), str(r.get("file_id")), r.get("page_number") or 0))
-    files: Dict[str, List[dict]] = {}
-    for r in pages:
-        files.setdefault(str(r.get("file_id")), []).append(r)
+    """What the numbers are missing, or rest on a picture, one file at a time. A file queued or being read is not
+    mentioned (the progress line covers it). A file left unread for good is named: `stopped` (the reading failed or was
+    cancelled) and `left_out` (skipped on purpose), each with a reason code or "". A read file with no readable page is
+    in `unread_files`; its single unreadable pages (`text_source` "none" / "sparse") are in `partial`; `ocr` pages had
+    their text read from the picture, `where_ocr` naming them when they are only some of the pages. Read only."""
+    pid = str(project_id)
+    files = await db.project_files.find(
+        {"project_id": pid, "is_deleted": {"$ne": True}, "drawing_track": {"$ne": IGNORED_TRACK}},
+        {"name": 1, "index_status": 1, "page_count": 1}).to_list(2000)
+    rows = await db.document_page_index.find(
+        {"project_id": pid, "file_id": {"$in": [str(f["_id"]) for f in files]}},
+        {"_id": 0, "text_source": 1, "page_complete": 1, "superseded_by": 1, "file_id": 1, "page_number": 1}).to_list(20000)
+    jobs = {str(j["_id"]): j for j in await db[PLAN_INDEX_JOBS].find(
+        {"project_id": pid}, {"status": 1, "error": 1}).to_list(5000)}
+    by_file: Dict[str, List[dict]] = {}
+    for r in sorted(rows, key=lambda r: r.get("page_number") or 0):
+        by_file.setdefault(str(r.get("file_id")), []).append(r)
+    why_skipped = {COMBINED_SET_SKIPPED: "copy_of_others", GENERATED_REPORT_SKIPPED: "report"}
+    why_stopped = {"page count is 0": "open", "no R2 object for this file": "copy"}
     unread_files: List[str] = []
     partial: List[dict] = []
-    for group in files.values():
-        unread = [r.get("page_number") for r in group if r["text_source"] in ("none", "sparse")]
-        name = str(group[0].get("file_name") or "")
-        if len(unread) == len(group):
+    stopped: List[dict] = []
+    left_out: List[dict] = []
+    ocr: List[tuple] = []
+    total = 0
+    for f in sorted(files, key=lambda f: (str(f.get("name") or ""), str(f["_id"]))):
+        fid, name = str(f["_id"]), str(f.get("name") or "")
+        job = jobs.get(fid) or {}
+        status = job.get("status")
+        if status in PLAN_INDEX_ACTIVE:
+            continue
+        skipped = (f.get("index_status") or {}).get("state")
+        if skipped:
+            left_out.append({"file": name, "why": why_skipped.get(skipped, "")})
+            continue
+        stored = by_file.get(fid, [])
+        if status and status != "done":
+            # an older finished reading still covers every page: that file is in the numbers
+            complete = {r.get("page_number") for r in stored if r.get("page_complete")}
+            if not f.get("page_count") or len(complete) < f["page_count"]:
+                if status == "skipped":
+                    left_out.append({"file": name, "why": ""})
+                else:
+                    stopped.append({"file": name, "why": why_stopped.get(job.get("error"), "")})
+                continue
+        pages = [r for r in stored if r.get("text_source") and not r.get("superseded_by")]
+        total += len(pages)
+        unread = [r.get("page_number") for r in pages if r["text_source"] in ("none", "sparse")]
+        if pages and len(unread) == len(pages):
             unread_files.append(name)
         elif unread:
             partial.append({"file": name, "pages": unread})
-    ocr = [r for r in pages if r["text_source"] == "ocr"]
+        ocr += [(name, r.get("page_number")) for r in pages if r["text_source"] == "ocr"]
     where_ocr: Dict[str, List[str]] = {}
-    if len(ocr) < len(pages):
-        for r in ocr:
-            where_ocr.setdefault(str(r.get("file_name") or ""), []).append(f"page {r.get('page_number')}")
-    return {"unread_files": unread_files, "partial": partial, "ocr": len(ocr),
-            "where_ocr": [{"file": f, "pages": p} for f, p in where_ocr.items()]}
+    if len(ocr) < total:
+        for name, number in ocr:
+            where_ocr.setdefault(name, []).append(f"page {number}")
+    return {"unread_files": unread_files, "partial": partial, "stopped": stopped, "left_out": left_out,
+            "ocr": len(ocr), "where_ocr": [{"file": f, "pages": p} for f, p in where_ocr.items()]}
 
 
 @api_router.get("/projects/{project_id}/plan-clash.xlsx",

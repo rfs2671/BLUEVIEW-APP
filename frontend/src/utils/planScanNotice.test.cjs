@@ -27,6 +27,13 @@ section('the words', () => {
   ok(eq(line({ ocr: 3, where_ocr: [{ file: 'S.pdf', pages: ['page 2'] }] }), { first: '3 pages were read from the picture.', rest: 'Check those numbers against the drawing.', rows: ['S.pdf: page 2'] }),
     'read from the picture is not called unread');
   ok(eq(line({ ocr: 1 }), { first: '1 page was read from the picture.', rest: 'Check its numbers against the drawing.', rows: [] }), 'one page');
+  ok(eq(line({ stopped: [{ file: 'a.pdf', why: '' }] }), { first: 'The app stopped reading a.pdf.', rest: 'It is not in these numbers.', rows: [] }), 'a reading that stopped');
+  ok(line({ stopped: [{ file: 'a.pdf', why: 'open' }] }).rest === 'It would not open. It is not in these numbers.'
+    && line({ stopped: [{ file: 'a.pdf', why: 'copy' }] }).rest === 'It did not finish copying. It is not in these numbers.', 'with the true reason');
+  ok(eq(line({ stopped: ['a', 'b', 'c'].map((file) => ({ file, why: '' })) }), { first: 'The app stopped reading 3 files.', rest: 'They are not in these numbers.', rows: ['a', 'b', 'c'] }), 'three or more behind the button');
+  ok(eq(line({ left_out: [{ file: 'a.pdf', why: 'copy_of_others' }] }), { first: 'The app did not read a.pdf.', rest: 'Its sheets look like they are already in other files. It is not in these numbers.', rows: [] }), 'left out as a likely copy');
+  ok(line({ left_out: [{ file: 'a.pdf', why: 'report' }] }).rest === 'It is a report this app made, not a drawing. It is not in these numbers.', 'a report of ours');
+  ok(W.scanNotice({ left_out: [{ file: 'a', why: 'report' }, { file: 'b', why: 'copy_of_others' }] }).lines.length === 2, 'one point for each reason');
   const all = { unread_files: ['a', 'b', 'c'], partial: [{ file: x, pages: [4, 5, 6] }], ocr: 1 };
   ok(W.scanNotice(all).lines.length === 3, 'each kind its own point');
   ok(W.scanNotice(all).show === 'Show which files and pages' && W.scanNotice(all).hide === 'Hide the files and pages', 'one button for all the lists');

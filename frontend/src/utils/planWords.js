@@ -44,9 +44,18 @@ export function downloadName(project, name, at = new Date()) {
 }
 
 
+// why a file is not in the numbers: [said of one file, said of several]
+const LEFT_WHY = {
+  open: ['It would not open.', 'They would not open.'],
+  copy: ['It did not finish copying.', 'They did not finish copying.'],
+  report: ['It is a report this app made, not a drawing.', 'They are reports this app made, not drawings.'],
+  copy_of_others: ['Its sheets look like they are already in other files.', 'Their sheets look like they are already in other files.'],
+};
+
 /** What to say about pages with no text of their own: { lines: [{ first, rest, rows }], show, hide }, or null.
  * `first` is read in bold, `rest` is what to do; `rows` are behind the one button (show / hide, "" when there are none).
- * One or two names or page numbers are said in the sentence, more are behind the button. */
+ * One or two names or page numbers are said in the sentence, more are behind the button. A file whose reading stopped or
+ * was skipped is named too, with why: nothing left out of the numbers is left unsaid. */
 export function scanNotice(r) {
   const names = (r && r.unread_files) || [];
   const ocr = Number(r && r.ocr) || 0;
@@ -63,6 +72,20 @@ export function scanNotice(r) {
     if (!few) opens.push('files');
   }
   let pageRows = false;
+  [['The app stopped reading', r && r.stopped], ['The app did not read', r && r.left_out]].forEach(([lead, list]) => {
+    const byWhy = new Map();
+    (list || []).forEach(({ file, why }) => byWhy.set(why || '', [...(byWhy.get(why || '') || []), file]));
+    byWhy.forEach((files, why) => {
+      const one = files.length === 1;
+      const few = files.length < 3;
+      lines.push({
+        first: few ? `${lead} ${nameList(files)}.` : `${lead} ${files.length} files.`,
+        rest: [(LEFT_WHY[why] || [])[one ? 0 : 1], one ? 'It is not in these numbers.' : 'They are not in these numbers.'].filter(Boolean).join(' '),
+        rows: few ? [] : files,
+      });
+      if (!few && !opens.includes('files')) opens.push('files');
+    });
+  });
   ((r && r.partial) || []).forEach(({ file, pages }) => {
     const one = pages.length === 1;
     const few = pages.length < 3;

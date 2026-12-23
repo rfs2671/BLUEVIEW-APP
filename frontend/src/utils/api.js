@@ -2130,7 +2130,7 @@ export const planToolsAPI = {
     });
     return { blob: response.data };
   },
-  // { unread_files, partial: [{ file, pages }], ocr, where_ocr }: the pages with no text of their own.
+  // { unread_files, partial, stopped, left_out, ocr, where_ocr }: what the numbers are missing or read from a picture.
   scanCheck: async (projectId) => {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-scan-check`);
     return response.data;
