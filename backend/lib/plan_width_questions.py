@@ -5,18 +5,38 @@ left out of the count. Here all of a set's sheets with one width are ONE picture
 wide?"), never one per door or per sheet; answering yes counts them, and nothing else changes a count. A width
 with no door waiting is not asked.
 
-The question has the shape of the shared picture-question screen (lib.plan_spot_questions): group_id, spot_id,
-question, help, buttons, verdicts, shown, seen. Pure: no database, no network. The routes and the storage are the
-caller's."""
+At most MAX_PER_SET questions a drawing set, the widths with the most doors first: the rest stay named as
+"about W" on the takeoff. An answered question keeps its place, so answering never brings up a new one.
+
+The question has the shape of the shared picture-question screen (lib.plan_spot_questions) for one place: kind
+"spot", group_id, spot_id, question, where, help, buttons, verdicts, shown, seen. Pure: no database, no network.
+server.py stores the answers (COLLECTION) and applies them where the person-confirmed tag counts are applied."""
 from __future__ import annotations
 
 import hashlib
 from typing import Any, Dict, List, Sequence, Tuple
 
 PREFIX = "wq-"
+COLLECTION = "plan_width_answers"
+MAX_PER_SET = 3
+#: the set-health items these are read from (lib.plan_plan_tags.KIND)
+ITEMS = "tags_counted_from_plans"
 YES, NO, NOT_SURE = "yes", "no", "not_sure"
 VERDICTS = {"yes": "width_is_right", "no": "width_is_wrong", "not_sure": "not_sure"}
 PERSON_SAYS = "confirmed by a person from the drawing"
+
+
+def items_of(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [r for r in records if r.get("kind") == ITEMS]
+
+
+def answer_of(verdict: str) -> str | None:
+    return next((a for a, v in VERDICTS.items() if v == verdict), None)
+
+
+def stamp(answers: Dict[str, Dict[str, Any]] | None, gid: str) -> str:
+    prev = (answers or {}).get(gid) or {}
+    return f"{prev.get('answer')}|{prev.get('answered_at')}"
 
 
 def _waiting(items: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, int, int], List[Dict[str, Any]]]:
@@ -42,29 +62,63 @@ def _shown(places: Sequence[Dict[str, Any]]) -> str:
     return hashlib.sha1(text.encode()).hexdigest()[:20]
 
 
-def questions(project_id: Any, items: Sequence[Dict[str, Any]],
-              answers: Dict[str, Dict[str, Any]] | None = None) -> List[Dict[str, Any]]:
-    """The open questions. `answers` is {group_id: {"answer", "shown", ...}} as stored."""
-    out = []
-    for (track, n, w), got in sorted(_waiting(items).items()):
-        gid, places = _key(project_id, track, n, w), _places(got)
+def every(project_id: Any, items: Sequence[Dict[str, Any]],
+          answers: Dict[str, Dict[str, Any]] | None = None) -> List[Dict[str, Any]]:
+    """The questions of the set, answered or not: MAX_PER_SET a drawing set, most doors first."""
+    out: List[Dict[str, Any]] = []
+    asked: Dict[str, int] = {}
+    waiting = sorted(_waiting(items).items(), key=lambda kv: (kv[0][0], -sum(it["count"] for it in kv[1]), kv[0]))
+    for (track, n, w), got in waiting:
+        places = _places(got)
+        if not places or asked.get(track, 0) >= MAX_PER_SET:
+            continue
+        asked[track] = asked.get(track, 0) + 1
+        gid = _key(project_id, track, n, w)
         shown = _shown(places)
         prev = (answers or {}).get(gid) or {}
-        if prev.get("shown") == shown and prev.get("answer") in (YES, NO):
-            continue
+        current = prev.get("shown") == shown
         k = sum(it["count"] for it in got)
-        what = f'pairs of {w}" doors' if n == 2 else f'{w}" doors'
         sheets = sorted({p["sheet"] for p in places})
-        out.append({"kind": "spot_group", "group_id": gid, "spot_id": gid, "tag": "", "sheet": None,
-                    "floor": ", ".join(sheets), "question": f"Are these {what}?" if k > 1 else
-                    f'Is this a {("pair of " + str(w)) if n == 2 else w}" door?',
-                    "where": f"{k} door{'s' if k > 1 else ''} with no printed width: " + ", ".join(sheets),
-                    "help": f'No width is printed at {"these doors" if k > 1 else "this door"}. The drawing measures about '
-                            f'{w}". One answer covers all {k}.',
+        one = f'pair of {w}" doors' if n == 2 else f'{w}" door'
+        others = (f"the one in the picture and {k - 1} other{'s' if k > 2 else ''} like it" if k > 1
+                  else "the one in the picture")
+        out.append({"kind": "spot", "group_id": gid, "spot_id": gid, "tag": f'{w}"', "track": track,
+                    "sheet": places[0]["sheet"], "floor": ", ".join(sheets), "callout": "", "hidden": False,
+                    "question": f"Is this a {one}?",
+                    "where": f"No width is printed at {others}: {', '.join(sheets)}.",
+                    "help": f'The drawing measures about {w}". One answer counts {"all " + str(k) if k > 1 else "it"}.',
                     "buttons": {"yes": f'Yes, {w}"', "no": "No", "not_sure": "Not sure"}, "verdicts": dict(VERDICTS),
-                    "places": places, "count": k, "shown": shown, "answer": prev.get("answer"),
-                    "seen": f"{prev.get('answer')}|{prev.get('answered_at')}"})
+                    "places": places, "count": k, "shown": shown,
+                    "answer": prev.get("answer") if current else None, "seen": stamp(answers, gid),
+                    "building_blocked_by": [],
+                    "finishes": f"Answering this counts {k} door{'s' if k > 1 else ''}."})
     return out
+
+
+def questions(project_id: Any, items: Sequence[Dict[str, Any]],
+              answers: Dict[str, Dict[str, Any]] | None = None) -> List[Dict[str, Any]]:
+    """The open ones: not yet answered yes or no for the places as they now are."""
+    return [q for q in every(project_id, items, answers) if q["answer"] not in (YES, NO)]
+
+
+def render_place(page: Any, box: Sequence[float], *, width_px: int = 900) -> bytes:
+    """A PNG of one of the doors: `page` is a lib.plan_page.PlanPage, `box` the door's box, outlined in yellow."""
+    from io import BytesIO
+    from PIL import ImageDraw
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    half = max(90.0, 2.0 * max(box[2] - box[0], box[3] - box[1]))
+    clip = (max(0.0, cx - half), max(0.0, cy - 0.7 * half), min(page.width, cx + half),
+            min(page.height, cy + 0.7 * half))
+    img = page.render(clip, max(72, int(72 * width_px / (clip[2] - clip[0]))))
+    k = img.width / (clip[2] - clip[0])
+    d = ImageDraw.Draw(img)
+    x0, y0 = (box[0] - 4 - clip[0]) * k, (box[1] - 4 - clip[1]) * k
+    x1, y1 = (box[2] + 4 - clip[0]) * k, (box[3] + 4 - clip[1]) * k
+    for i in range(6):
+        d.rectangle((x0 - i, y0 - i, x1 + i, y1 + i), outline=(250, 204, 21))
+    buf = BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
 
 
 def apply(project_id: Any, items: Sequence[Dict[str, Any]],

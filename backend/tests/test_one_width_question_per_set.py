@@ -25,6 +25,7 @@ def _answer(q, answer="yes"):
 def test_one_question_a_width_and_leaf_count_over_all_sheets():
     qs = wq().questions("p", ITEMS)
     assert sorted((q["count"], q["floor"]) for q in qs) == [(1, "A-101"), (2, "A-102"), (5, "A-101, A-102")]
+    assert all(q["kind"] == "spot" and q["spot_id"] == q["group_id"] for q in qs)
     assert all(q["verdicts"] and q["places"] and q["buttons"]["yes"] for q in qs)
 
 
@@ -48,3 +49,14 @@ def test_an_answer_does_not_cover_a_door_it_was_not_shown():
 
 def test_nothing_waiting_asks_nothing():
     assert wq().questions("p", [_item("A-101", 36, 4, counted=True)]) == []
+
+
+def test_at_most_three_questions_a_set_and_an_answer_brings_up_no_other():
+    items = [_item("A-101", w, k, x=100 * w) for w, k in ((36, 5), (30, 4), (24, 3), (18, 2), (28, 1))]
+    qs = wq().questions("p", items)
+    assert [(q["tag"], q["count"]) for q in qs] == [('36"', 5), ('30"', 4), ('24"', 3)]
+    left = wq().questions("p", items, _answer(qs[0]))
+    assert [q["tag"] for q in left] == ['30"', '24"']
+    got = wq().apply("p", items, _answer(qs[0]))
+    assert [i["subject"] for i in got if not i["counted"]][-2:] == ['about 18" doors, from the drawing',
+                                                                    'about 28" doors, from the drawing']
