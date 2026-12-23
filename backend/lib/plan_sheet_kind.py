@@ -277,6 +277,17 @@ class Drawing(tuple):
 DRAWING_SHARE = 0.06
 
 
+#: a caption made ONLY of these words and floor numbers names a floor's drawing even without the word PLAN
+#: ("5TH, 6TH, 7TH FLOOR"); one other word (CEILING, DETAIL, ...) and it must say PLAN as before
+_FLOOR_WORD = re.compile(r"PROPOSED|TYPICAL|FLOORS?|FLR|AND|TO|THRU|THROUGH|ROOF|CELLAR|BASEMENT|BULKHEAD|FIRST|SECOND|THIRD|"
+                         r"FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|\d{1,2}(ST|ND|RD|TH)?")
+
+
+def _floor_caption(title: str) -> bool:
+    words = re.findall(r"[A-Z0-9]+", title.upper())
+    return bool(floors_of(title)) and all(_FLOOR_WORD.fullmatch(w) for w in words)
+
+
 def plan_drawings(page) -> List[Drawing]:
     """The plan drawings on an opened sheet (lib.plan_scale's viewports): those captioned PLAN, and every large body with no
     caption. A captioned detail, section or schedule is not one."""
@@ -285,7 +296,8 @@ def plan_drawings(page) -> List[Drawing]:
     for v in plan_scale.read_sheet(page).viewports:
         x0, y0, x1, y1 = v.drawing_bbox
         title = str(v.title or "").strip()
-        if min(x1 - x0, y1 - y0) < plan_scale.DRAWING_MIN_PT or (title and not _PLAN_WORD.search(title.upper())):
+        if min(x1 - x0, y1 - y0) < plan_scale.DRAWING_MIN_PT or (title and not _PLAN_WORD.search(title.upper())
+                                                           and not _floor_caption(title)):
             continue
         got.append((title, (x0, y0, x1, y1), (x1 - x0) * (y1 - y0)))
     largest = max((a for _t, _b, a in got), default=0.0)

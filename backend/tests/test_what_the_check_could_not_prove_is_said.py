@@ -108,3 +108,21 @@ def test_the_second_level_of_a_two_level_plan_passes_one_step_and_no_more():
     assert not C.second_level({"off": 2, "a": two}, [first], 0, title)
     assert not C.second_level({"off": 1, "a": two}, [], 0, title)                       # nothing one below on this plan
     assert not C.second_level({"off": 1, "a": dict(A3)}, [(1, {"off": 0, "a": dict(A3)})], 0, title)
+
+
+def test_a_caption_that_is_only_floor_names_is_that_floors_drawing(monkeypatch):
+    from types import SimpleNamespace as N
+
+    from lib import plan_scale
+    from lib import plan_sheet_kind as K
+
+    def drawings(*titles):
+        vps = [N(title=t, drawing_bbox=(0, 0, 2000, 1500)) for t in titles]
+        monkeypatch.setattr(plan_scale, "read_sheet", lambda page: N(viewports=vps))
+        return K.plan_drawings(None)
+
+    assert drawings("5TH, 6TH, 7TH FLOOR") == [("FLOOR_5", "FLOOR_6", "FLOOR_7")]
+    page = {"sheet_number": "A-105", "sheet_title": "PROPOSED 5TH, 6TH, 7TH FLOOR PLAN"}
+    assert K.compound_refusal("FLOOR_6", page, lambda p: drawings("5TH, 6TH, 7TH FLOOR")) is None
+    for other in ("5TH FLOOR CEILING", "5TH FLOOR DETAIL", "DOOR SCHEDULE", "WALL SECTION AT 5TH FLOOR", "NOTES"):
+        assert drawings(other) == [], other
