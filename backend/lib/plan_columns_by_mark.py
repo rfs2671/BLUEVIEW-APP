@@ -958,6 +958,12 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
     # ── 4. every outline left over ──
     layers_hinted = any(s["hint"] for s in shapes)
     taken = [shapes[k]["box"] for k, st in shape_state.items() if st[0] != "set_aside"]
+    # "3 #6" is a number of bars, never a mark: the figure run up against a bar size
+    bar_sizes = [(x0, (top + bot) / 2, bot - top) for t, x0, top, _x1, bot, _d in page.directed_word_boxes if t.startswith("#")]
+    for w in ours + other:
+        if id(w) not in word_state and not lettered(w) and any(
+                0 <= bx - w["box"][2] <= h and abs(by - _centre(w["box"])[1]) <= 0.5 * h for bx, by, h in bar_sizes):
+            aside("a number of reinforcing bars", words=[w])
     loose = [w for w in ours if id(w) not in word_state]
     tags = [((x0 + x1) / 2, (top + bot) / 2) for t, x0, top, x1, bot, _d in page.directed_word_boxes if sheet_ref(t) in refs]
     for k, s in enumerate(shapes):
@@ -992,8 +998,16 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
         elif sized or like:
             name("plain_outline", "a plain outline of a column's size carries no mark", (cx, cy), None, k, inside)
         elif looks:
-            name("outline_other_size", "drawn like a column, of no size the schedule gives, and carries no mark", (cx, cy), None,
-                 k, inside)
+            # one smaller or larger than every column scheduled is said, and leaves the count whole; one between is open
+            short, long_ = s["sides"][0] / ppi, s["sides"][1] / ppi
+            lows = [min(z[1:]) for z in sizes]
+            tall = [max(z[1:]) for z in sizes]
+            among = bool(sizes) and short >= min(lows) - SIZE_TOL_IN and long_ <= max(tall) + SIZE_TOL_IN
+            name("outline_other_size" if among else "outline_not_a_column_size",
+                 "drawn like a column, of no size the schedule gives, and carries no mark", (cx, cy), None, k, inside)
+        elif inside and s["shape"] == "round" and not any(_has_round(schedule, w["mark"]) for w in inside):
+            aside("a number in a plain circle, and the schedule gives no such round column: a title, grid or detail bubble", k,
+                  inside)
         elif inside:
             name("mark_without_outline", f"{inside[0]['printed']!r} stands in a run of text inside a plain outline: not taken as "
                                          "its mark", (cx, cy), inside[0]["mark"], k, inside)
