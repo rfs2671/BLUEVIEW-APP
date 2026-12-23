@@ -5,7 +5,7 @@ import { clearAccountQueues } from './accountQueues';
 import { wipeLast } from './lastKnown';
 import Constants from 'expo-constants';
 import {
-  refreshedTokenFrom, unauthorizedVerdict, KEEP, EXPIRED, VERIFY, REJECTED,
+  refreshedTokenFrom, unauthorizedVerdict, samePerson, KEEP, EXPIRED, VERIFY, REJECTED,
 } from './sessionSurvival';
 
 // The NATIVE build's version, which is what eligibility for an OTA is keyed on.
@@ -263,13 +263,21 @@ export const parseRateLimitError = (err) => {
 // before this one) leaves the device exactly as it was, and refreshedTokenFrom
 // refuses anything that is not a live JWT rather than writing it over a token
 // that is currently working.
+// AND ONLY FOR THE PERSON WHO ASKED. An answer can arrive after a sign-out, or after somebody else has signed in on the
+// same phone: a renewed token of the first person is then not stored, and a refusal of theirs (handleUnauthorized) is
+// not a refusal of the session that is here now.
+const askedWith = (config) => {
+  const sent = String((config && config.headers && config.headers.Authorization) || '');
+  return sent.startsWith('Bearer ') ? sent.slice(7) : null;
+};
+
 apiClient.interceptors.response.use(
   (response) => {
     try {
       const fresh = refreshedTokenFrom(response);
       // Not awaited: this is a housekeeping write, and making every response
       // in the app wait on AsyncStorage to satisfy it would be a poor trade.
-      if (fresh) setToken(fresh);
+      if (fresh) getToken().then((now) => { if (samePerson(fresh, now)) setToken(fresh); });
     } catch (_e) { /* never let the success path throw */ }
     return response;
   },
@@ -343,6 +351,8 @@ export const handleUnauthorized = async (error) => {
   try {
     const url = error?.config?.url || '';
     const token = await getToken();
+    const sent = askedWith(error?.config);
+    if (sent && sent !== token) return;
     const verdict = unauthorizedVerdict({ url, token });
 
     if (verdict === KEEP) return;
