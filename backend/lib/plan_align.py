@@ -1,0 +1,919 @@
+"""Lay one sheet over another when their scales, shifts or quarter turns differ.
+
+plan_sheet.register_offset only SHIFTS. A structural plan drawn at 3/16" over
+an architect's plan at 1/4" can never line up that way, and a sheet with few
+drawn corners loses the corner census to chance. This module works in REAL
+INCHES and decides on evidence that does not come from one count.
+
+THE CONVENTION. `ratio` = arch pt-per-inch / other pt-per-inch (1/4" over
+3/16" is 4/3), `rotation` = the quarter turn of the other sheet, and
+
+    arch = ratio * turn(other) - (dx, dy)
+
+so ratio 1 / rotation 0 is exactly register_offset's `other = arch + d`.
+
+THE RATIO is never fitted. It is the quotient of the two sheets' PROVEN scales;
+with only one proven, standard drawing scales are tried and exactly one of them
+must pass. The ratio is then re-estimated from the matched features and a
+disagreement over MAX_SCALE_DEV refuses.
+
+EVIDENCE, each its own reading of the drawings:
+    grid     grid lines with the same bubble name on both sheets
+    columns  closed rectangles of column size: same size, same place
+    outline  straight linework at the edge of the drawing (slab edge, exterior
+             walls, lot line): same place
+    walls    straight linework inside it (core, stair, elevator, partitions)
+    corners  drawn corners (what register_offset counts)
+What two placements both explain says nothing about which is right (repeated
+bays, mirrored apartments, a slab edge that fits at any position along it), so
+each kind compares only what one placement explains and the other does not.
+An alignment is accepted only when two kinds of evidence each prefer it that way
+over every truly different placement by plan_registration_confidence.MIN_MARGIN (at
+least one of the two is not corners), no kind prefers another by that
+margin, the support spreads over the plan, and a part of the matches held out
+of the fit lands within MAX_HOLDOUT_IN. Anything else is refused.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import re
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+from lib import plan_registration as reg
+from lib.plan_registration_confidence import MIN_MARGIN
+
+log = logging.getLogger(__name__)
+
+#: 1/S" = 1'-0" as pt per real inch = 6/S.  The plan scales a set is drawn at.
+STANDARD_PPI = tuple(6.0 * s for s in (1 / 16, 3 / 32, 1 / 8, 3 / 16, 1 / 4, 3 / 8, 1 / 2))
+#: the ratio re-estimated from matched features may differ by this from the proven one
+MAX_SCALE_DEV = 0.003
+#: two sheets' own linework may be square to each other within this (deg)
+MAX_SKEW_DEG = reg.FLAG_ROTATION_DEG
+MAX_HOLDOUT_IN = 1.0
+#: a column's centre matches within this and each side within COLUMN_SIZE_IN
+COLUMN_MATCH_IN = 1.5
+COLUMN_SIZE_IN = 2.0
+COLUMN_MIN_IN, COLUMN_MAX_IN = 6.0, 60.0
+#: linework matches within this; only lines at least LINE_MIN_IN long vote for a
+#: shift, pieces at least PIECE_MIN_IN long are compared, sampled every SAMPLE_IN
+LINE_MATCH_IN = 0.75
+LINE_MIN_IN = 48.0
+PIECE_MIN_IN = 8.0
+SAMPLE_IN = 2.0
+#: linework is explained only where an unbroken stretch this long lies on the arch
+#: sheet's lines (a shorter overlap is chance on a busy plan)
+RUN_MIN_IN = 20.0
+#: see dashed()
+DASH_COUNT, DASH_MAX_IN, DASH_GAP_IN = 4, 60.0, 60.0
+#: two placements this far apart (real inches) or in another turn are DIFFERENT
+DISTINCT_IN = 6.0
+#: the least each kind needs before it says anything
+MIN_COLUMNS = 4
+#: of the other sheet's linework, each way (an engineer's plan is mostly its own
+#: reinforcement, so this is a floor against chance, not a score)
+MIN_WALL_SHARE = 0.10
+MIN_WALL_IN = 240.0
+#: what a placement must explain that the next one does not, per kind
+MIN_ONLY = {"grid": 1, "columns": 3, "outline": int(MIN_WALL_IN / SAMPLE_IN), "walls": int(MIN_WALL_IN / SAMPLE_IN),
+            "corners": reg.MIN_ANCHORS}
+#: linework this close to the edge of the other sheet's drawing is its outline
+OUTLINE_BAND_IN = 36.0
+#: a segment this long (share of the paper) or this near its edge is the sheet's frame, not the building
+FRAME_SHARE, FRAME_MARGIN_PT = 0.8, 54.0
+MIN_COLUMN_SHARE = 0.30
+#: the matches must span this much of the other sheet's structure, both ways
+MIN_SPREAD = reg.MIN_ANCHOR_SPREAD_FRAC
+CANDIDATES_PER_SOURCE = 12
+
+
+def quarter(pts: np.ndarray, rotation: int) -> np.ndarray:
+    """`pts` turned by a quarter turn about the origin (display frame, y down)."""
+    p = np.asarray(pts, dtype=float).reshape(-1, 2)
+    r = int(rotation) % 360
+    if r == 0:
+        return p.copy()
+    x, y = p[:, 0], p[:, 1]
+    if r == 90:
+        return np.stack([-y, x], 1)
+    if r == 180:
+        return np.stack([-x, -y], 1)
+    if r == 270:
+        return np.stack([y, -x], 1)
+    raise ValueError(f"not a quarter turn: {rotation}")
+
+
+def to_arch_point(x: float, y: float, registration: dict) -> Tuple[float, float]:
+    """A point of the other sheet in the architectural sheet's frame."""
+    k = float(registration.get("ratio") or 1.0)
+    q = quarter(np.array([[x, y]]), int(registration.get("rotation") or 0))[0] * k
+    return float(q[0] - registration["dx"]), float(q[1] - registration["dy"])
+
+
+# ── features ───────────────────────────────────────────────────────────────
+
+def _axis_segments(segs, tol=0.12):
+    """(horizontal [(y, x0, x1)], vertical [(x, y0, y1)]) in pt."""
+    a = np.asarray(segs, dtype=float).reshape(-1, 4)
+    if not len(a):
+        e = np.zeros((0, 3))
+        return e, e
+    dx, dy = a[:, 2] - a[:, 0], a[:, 3] - a[:, 1]
+    h = (np.abs(dy) <= tol) & (np.abs(dx) > tol)
+    v = (np.abs(dx) <= tol) & (np.abs(dy) > tol)
+    H = np.stack([(a[h, 1] + a[h, 3]) / 2, np.minimum(a[h, 0], a[h, 2]), np.maximum(a[h, 0], a[h, 2])], 1)
+    V = np.stack([(a[v, 0] + a[v, 2]) / 2, np.minimum(a[v, 1], a[v, 3]), np.maximum(a[v, 1], a[v, 3])], 1)
+    return H, V
+
+
+def skew_of(segs, min_len: float) -> float:
+    """The length-weighted median angle (deg, within +/-2) of the long lines
+    off the sheet's own axes."""
+    a = np.asarray(segs, dtype=float).reshape(-1, 4)
+    if not len(a):
+        return 0.0
+    dx, dy = a[:, 2] - a[:, 0], a[:, 3] - a[:, 1]
+    length = np.hypot(dx, dy)
+    ang = (np.degrees(np.arctan2(dy, dx)) + 45.0) % 90.0 - 45.0
+    ok = (length >= min_len) & (np.abs(ang) <= 2.0)
+    if not ok.any():
+        return 0.0
+    order = np.argsort(ang[ok])
+    w = np.cumsum(length[ok][order])
+    return float(ang[ok][order][np.searchsorted(w, w[-1] / 2)])
+
+
+def lines_of(S: np.ndarray, gap: float, min_len: float) -> np.ndarray:
+    """Collinear pieces joined into lines at least `min_len` long: [(pos, lo, hi)]."""
+    if not len(S):
+        return np.zeros((0, 3))
+    out: List[Tuple[float, float, float]] = []
+    order = np.lexsort((S[:, 1], np.round(S[:, 0] / 0.2)))
+    cur = None
+    for pos, lo, hi in S[order]:
+        if cur is not None and abs(pos - cur[0]) <= 0.2 and lo <= cur[2] + gap:
+            cur[2] = max(cur[2], hi)
+            continue
+        if cur is not None and cur[2] - cur[1] >= min_len:
+            out.append(tuple(cur))
+        cur = [pos, lo, hi]
+    if cur is not None and cur[2] - cur[1] >= min_len:
+        out.append(tuple(cur))
+    return np.array(out, dtype=float).reshape(-1, 3)
+
+
+def samples_of(lines: np.ndarray) -> np.ndarray:
+    """[(pos, along, line number)] every SAMPLE_IN along each line."""
+    out = []
+    for i, (pos, lo, hi) in enumerate(lines):
+        n = max(int((hi - lo) / SAMPLE_IN), 1)
+        t = lo + (np.arange(n) + 0.5) * (hi - lo) / n
+        out.append(np.stack([np.full(n, pos), t, np.full(n, i)], 1))
+    return np.vstack(out) if out else np.zeros((0, 3))
+
+
+def dashed(lines: np.ndarray) -> np.ndarray:
+    """A broken line (a lot line, a line above) joined into one: DASH_COUNT or
+    more short pieces on one line, each within DASH_GAP_IN of the next. Two
+    drawings dash the same line at different phases, so only the whole compares."""
+    if not len(lines):
+        return lines
+    out: List[Tuple[float, float, float]] = []
+    chain: List[np.ndarray] = []
+
+    def close():
+        if len(chain) >= DASH_COUNT:
+            out.append((float(np.median([c[0] for c in chain])), chain[0][1], max(c[2] for c in chain)))
+        else:
+            out.extend(tuple(c) for c in chain)
+        chain.clear()
+
+    for row in lines[np.lexsort((lines[:, 1], np.round(lines[:, 0] / 0.5)))]:
+        short = row[2] - row[1] <= DASH_MAX_IN
+        if chain and not (short and abs(row[0] - chain[-1][0]) <= 0.5 and 0 <= row[1] - chain[-1][2] <= DASH_GAP_IN):
+            close()
+        if short:
+            chain.append(row)
+        else:
+            out.append(tuple(row))
+    close()
+    return np.array(out, dtype=float).reshape(-1, 3)
+
+
+def rectangles(H: np.ndarray, V: np.ndarray, lo: float, hi: float, snap: float) -> np.ndarray:
+    """Closed axis rectangles with both sides in [lo, hi]: [(cx, cy, w, h)].
+    Each side must be drawn (one segment covering it)."""
+    if not len(H) or not len(V):
+        return np.zeros((0, 4))
+    H = H[(H[:, 2] - H[:, 1] >= lo - snap) & (H[:, 2] - H[:, 1] <= hi + snap)]
+    V = V[(V[:, 2] - V[:, 1] >= lo - snap) & (V[:, 2] - V[:, 1] <= hi + snap)]
+    vx = np.argsort(V[:, 0])
+    Vs = V[vx]
+    groups: Dict[Tuple[int, int], List[Tuple[float, float, float]]] = {}
+    for y, x0, x1 in H:
+        groups.setdefault((int(round(x0 / snap)), int(round(x1 / snap))), []).append((y, x0, x1))
+
+    def side(x, y0, y1) -> bool:
+        i = np.searchsorted(Vs[:, 0], x - snap)
+        while i < len(Vs) and Vs[i, 0] <= x + snap:
+            if Vs[i, 1] <= y0 + snap and Vs[i, 2] >= y1 - snap:
+                return True
+            i += 1
+        return False
+
+    out = []
+    for g in groups.values():
+        g.sort()
+        for i, (y0, x0, x1) in enumerate(g):
+            for y1, _a, _b in g[i + 1:]:
+                if y1 - y0 < lo - snap:
+                    continue
+                if y1 - y0 > hi + snap:
+                    break
+                if side(x0, y0, y1) and side(x1, y0, y1):
+                    out.append(((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0))
+                    break
+    if not out:
+        return np.zeros((0, 4))
+    R = np.array(out)
+    keep = np.ones(len(R), dtype=bool)
+    for i, j in cKDTree(R[:, :2]).query_pairs(2 * snap):
+        if keep[i] and np.abs(R[i, 2:] - R[j, 2:]).max() <= 2 * snap:
+            keep[j] = False
+    return R[keep]
+
+
+_GRID_NAME = re.compile(r"^(?:[A-HJ-NP-Z]{1,2}|\d{1,2}|[A-Z]\.?\d{1,2}|\d{1,2}\.\d)$")
+
+
+def grid_lines(sheet: dict, H: np.ndarray, V: np.ndarray) -> List[Tuple[str, str, float]]:
+    """[(name, "x"|"y", pos pt)]: a long line that ends at a bubble (a circle
+    drawn in curves) holding a grid name. "x" is a vertical line at x = pos."""
+    words = sheet.get("words") or ()
+    drawings = sheet.get("drawings") or ()
+    if not words or not drawings:
+        return []
+    bubbles = []
+    for d in drawings:
+        curves = [it for it in d.get("items") or () if it[0] == "c"]
+        if len(curves) < 2:
+            continue
+        pts = np.array([p for it in curves for p in (it[1], it[4])], dtype=float)
+        lo, hi = pts.min(0), pts.max(0)
+        w, h = hi - lo
+        if 12.0 <= w <= 60.0 and abs(w - h) <= 0.15 * w:
+            bubbles.append(((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, w / 2))
+    out = {}
+    long_v = V[V[:, 2] - V[:, 1] >= 144.0] if len(V) else V
+    long_h = H[H[:, 2] - H[:, 1] >= 144.0] if len(H) else H
+    for cx, cy, r in bubbles:
+        names = [t for t, x, y in words if math.hypot(x - cx, y - cy) <= 0.7 * r and _GRID_NAME.match(t)]
+        if len(names) != 1:
+            continue
+        for axis, L, c, along in (("x", long_v, cx, cy), ("y", long_h, cy, cx)):
+            if not len(L):
+                continue
+            near = (np.abs(L[:, 0] - c) <= 1.5) & ((np.abs(L[:, 1] - along) <= 2 * r + 6) | (np.abs(L[:, 2] - along) <= 2 * r + 6))
+            if near.any():
+                out.setdefault((names[0], axis), float(L[near][0, 0]))
+    return [(n, a, p) for (n, a), p in out.items()]
+
+
+class Features:
+    """One sheet's evidence in REAL INCHES at `ppi` pt per inch, turned by
+    `rotation` quarter turns."""
+
+    def __init__(self, sheet: dict, ppi: float, rotation: int = 0):
+        segs = np.asarray(sheet.get("segs") or (), dtype=float).reshape(-1, 4)
+        corners = np.asarray(sheet.get("corners"), dtype=float).reshape(-1, 2) if sheet.get("corners") is not None else np.zeros((0, 2))
+        # the drawing area: where the sheet's own corners are (the title block is already cut)
+        if len(segs) and len(corners):
+            hi_x = corners[:, 0].max() + 1.0
+            segs = segs[(segs[:, 0] <= hi_x) & (segs[:, 2] <= hi_x)]
+        page = sheet.get("page")
+        if len(segs) and page:
+            W, H0 = page
+            dx, dy = np.abs(segs[:, 2] - segs[:, 0]), np.abs(segs[:, 3] - segs[:, 1])
+            near = ((np.maximum(segs[:, 0], segs[:, 2]) < FRAME_MARGIN_PT) | (np.minimum(segs[:, 0], segs[:, 2]) > W - FRAME_MARGIN_PT)
+                    | (np.maximum(segs[:, 1], segs[:, 3]) < FRAME_MARGIN_PT) | (np.minimum(segs[:, 1], segs[:, 3]) > H0 - FRAME_MARGIN_PT))
+            segs = segs[~(near | (dx > FRAME_SHARE * W) | (dy > FRAME_SHARE * H0))]
+        if rotation:
+            segs = np.hstack([quarter(segs[:, :2], rotation), quarter(segs[:, 2:], rotation)])
+            corners = quarter(corners, rotation)
+        H, V = _axis_segments(segs)
+        self.corners = corners / ppi
+        H, V = H / ppi, V / ppi
+        # a segment's snapping is paper precision, never more than an inch
+        snap = min(1.0, 0.6 / ppi)
+        R = rectangles(H, V, COLUMN_MIN_IN, COLUMN_MAX_IN, snap)
+        self.columns = R
+        self.lines = {"x": lines_of(V, 2.0, LINE_MIN_IN), "y": lines_of(H, 2.0, LINE_MIN_IN)}
+        self.pieces = {"x": dashed(lines_of(V, 2.0, PIECE_MIN_IN)), "y": dashed(lines_of(H, 2.0, PIECE_MIN_IN))}
+        self.samples = {ax: samples_of(self.pieces[ax]) for ax in ("x", "y")}
+        # which samples lie at the edge of the drawing
+        every = np.vstack([np.stack([self.samples["x"][:, 0], self.samples["x"][:, 1]], 1),
+                           np.stack([self.samples["y"][:, 1], self.samples["y"][:, 0]], 1)])
+        if len(every):
+            lo, hi = every.min(0), every.max(0)
+        else:
+            lo = hi = np.zeros(2)
+        self.edge = {}
+        for i, ax in enumerate(("x", "y")):
+            P = self.samples[ax]
+            xy = P[:, :2] if i == 0 else P[:, [1, 0]]
+            self.edge[ax] = (((xy - lo) <= OUTLINE_BAND_IN) | ((hi - xy) <= OUTLINE_BAND_IN))[:, i]
+        self._line_trees: Dict[str, Any] = {}
+        grids = []
+        if sheet.get("words") and sheet.get("drawings"):
+            h0, v0 = _axis_segments(np.asarray(sheet.get("segs") or (), dtype=float).reshape(-1, 4))
+            for name, axis, pos in grid_lines(sheet, h0, v0):
+                p = quarter(np.array([[pos, 0.0] if axis == "x" else [0.0, pos]]), rotation)[0] / ppi
+                new_axis = axis if rotation in (0, 180) else ("y" if axis == "x" else "x")
+                grids.append((name, new_axis, float(p[0] if new_axis == "x" else p[1])))
+        self.grids = grids
+        self._tree = None
+
+    def line_tree(self, ax: str):
+        """The samples of one direction, the across-line axis stretched so that a
+        square search is LINE_MATCH_IN across and SAMPLE_IN along."""
+        if ax not in self._line_trees:
+            P = self.samples[ax][:, :2]
+            self._line_trees[ax] = cKDTree(P * np.array([SAMPLE_IN / LINE_MATCH_IN, 1.0])) if len(P) else None
+        return self._line_trees[ax]
+
+    @property
+    def tree(self):
+        if self._tree is None:
+            self._tree = cKDTree(self.corners) if len(self.corners) else None
+        return self._tree
+
+
+def _features(sheet: dict, ppi: float, rotation: int) -> Features:
+    """Features(), read once per sheet, scale and turn (the standard scales are
+    tried one after another on the same two sheets)."""
+    cache = sheet.setdefault("_features", {})
+    key = (round(float(ppi), 9), int(rotation))
+    if key not in cache:
+        cache[key] = Features(sheet, ppi, rotation)
+    return cache[key]
+
+
+# ── candidate placements: t with  other = arch + t  (inches) ───────────────
+
+def _peaks(T: np.ndarray, W: Optional[np.ndarray] = None, cell: float = 2.0,
+           n: int = CANDIDATES_PER_SOURCE, sep: float = DISTINCT_IN) -> List[np.ndarray]:
+    """The n best separated peaks of a cloud of shift votes."""
+    if not len(T):
+        return []
+    W = np.ones(len(T)) if W is None else W
+    out: List[np.ndarray] = []
+    seen: Dict[Tuple[int, ...], float] = {}
+    # two half-offset lattices, so no peak is split by a cell edge
+    keys, vals = [], []
+    for off in (0.0, cell / 2):
+        k = np.floor((T + off) / cell).astype(np.int64)
+        # one integer per cell: sorting 2-D rows is many times slower
+        key = k[:, 0] - k[:, 0].min()
+        for i in range(1, k.shape[1]):
+            key = key * (np.ptp(k[:, i]) + 1) + (k[:, i] - k[:, i].min())
+        _u, inv = np.unique(key, return_inverse=True)
+        inv = inv.ravel()
+        s = np.bincount(inv, weights=W)
+        centres = np.stack([np.bincount(inv, weights=W * T[:, i]) / s for i in range(T.shape[1])], 1)
+        keys.append(centres)
+        vals.append(s)
+    C, S = np.vstack(keys), np.concatenate(vals)
+    for i in np.argsort(-S, kind="stable"):
+        if all(np.abs(C[i] - p).max() > sep for p in out):
+            out.append(C[i])
+            if len(out) >= n:
+                break
+    return out
+
+
+def candidates(a: Features, o: Features) -> List[np.ndarray]:
+    out: List[np.ndarray] = []
+    # columns of the same size
+    if len(a.columns) and len(o.columns):
+        d = []
+        for c in o.columns:
+            same = np.abs(a.columns[:, 2:] - c[2:]).max(1) <= COLUMN_SIZE_IN
+            d.append(c[:2] - a.columns[same, :2])
+        out += _peaks(np.vstack(d))
+    # wall lines, each axis by itself, then paired
+    axis_peaks = {}
+    for ax in ("x", "y"):
+        A, B = a.lines[ax], o.lines[ax]
+        if not len(A) or not len(B):
+            axis_peaks[ax] = []
+            continue
+        T = (B[:, None, 0] - A[None, :, 0]).reshape(-1, 1)
+        W = np.minimum(B[:, None, 2] - B[:, None, 1], (A[:, 2] - A[:, 1])[None, :]).reshape(-1)
+        axis_peaks[ax] = [p[0] for p in _peaks(T, W, cell=1.0, n=8)]
+    out += [np.array([x, y]) for x in axis_peaks["x"] for y in axis_peaks["y"]]
+    # drawn corners
+    if len(a.corners) and len(o.corners):
+        step = max(1, len(o.corners) // 1500)
+        step_a = max(1, len(a.corners) // 4000)
+        T = (o.corners[::step, None, :] - a.corners[None, ::step_a, :]).reshape(-1, 2)
+        out += _peaks(T)
+    # grid names: each shared name fixes one axis
+    gx = [o_p - a_p for n, ax, o_p in o.grids for m, bx, a_p in a.grids if n == m and ax == bx == "x"]
+    gy = [o_p - a_p for n, ax, o_p in o.grids for m, bx, a_p in a.grids if n == m and ax == bx == "y"]
+    if gx and gy:
+        out.append(np.array([float(np.median(gx)), float(np.median(gy))]))
+    return out
+
+
+# ── reading one placement ──────────────────────────────────────────────────
+
+def match_columns(a: Features, o: Features, t, mask: Optional[list] = None) -> Tuple[np.ndarray, np.ndarray]:
+    """(residual vectors o - (a + t), arch centres) of the columns matched one to
+    one; with `mask` (a list) the other sheet's matched columns are marked in it."""
+    if mask is not None:
+        mask.append(np.zeros(len(o.columns), dtype=bool))
+    if not len(a.columns) or not len(o.columns):
+        return np.zeros((0, 2)), np.zeros((0, 2))
+    tree = cKDTree(a.columns[:, :2])
+    used, res, at = set(), [], []
+    d, j = tree.query(o.columns[:, :2] - t, k=min(4, len(a.columns)), distance_upper_bound=COLUMN_MATCH_IN)
+    d, j = d.reshape(len(o.columns), -1), j.reshape(len(o.columns), -1)
+    for i in np.argsort(d[:, 0], kind="stable"):
+        for dist, jj in zip(d[i], j[i]):
+            if not np.isfinite(dist) or jj in used:
+                continue
+            if np.abs(a.columns[jj, 2:] - o.columns[i, 2:]).max() > COLUMN_SIZE_IN:
+                continue
+            used.add(jj)
+            if mask is not None:
+                mask[-1][i] = True
+            res.append(o.columns[i, :2] - t - a.columns[jj, :2])
+            at.append(a.columns[jj, :2])
+            break
+    return np.array(res).reshape(-1, 2), np.array(at).reshape(-1, 2)
+
+
+def runs(ok: np.ndarray, line: np.ndarray, least: int) -> np.ndarray:
+    """`ok` kept only where at least `least` samples in a row of one line are ok."""
+    if not len(ok):
+        return ok
+    start = np.ones(len(ok), dtype=bool)
+    start[1:] = (ok[1:] != ok[:-1]) | (line[1:] != line[:-1])
+    group = np.cumsum(start) - 1
+    return ok & (np.bincount(group)[group] >= least)
+
+
+def match_lines(a: Features, o: Features, t) -> Dict[str, Any]:
+    """Per axis: which samples of the other sheet's linework lie on the arch
+    sheet's, and, per line with most of itself there, its residual."""
+    out: Dict[str, Any] = {}
+    for i, ax in enumerate(("x", "y")):
+        B, tree = o.samples[ax], a.line_tree(ax)
+        empty = {"res": np.zeros(0), "pos": np.zeros(0), "mid": np.zeros(0), "mask": np.zeros(len(B), dtype=bool),
+                 "share": 0.0, "length": 0.0, "n": 0}
+        out[ax] = empty
+        if tree is None or not len(B):
+            continue
+        q = np.stack([B[:, 0] - t[i], B[:, 1] - t[1 - i]], 1)
+        d, j = tree.query(q * np.array([SAMPLE_IN / LINE_MATCH_IN, 1.0]), p=np.inf,
+                          distance_upper_bound=SAMPLE_IN)
+        ok = np.isfinite(d)
+        if not ok.any():
+            continue
+        A = a.samples[ax]
+        line = B[ok, 2].astype(int)
+        r = q[ok, 0] - A[j[ok], 0]
+        per = np.bincount(line, minlength=len(o.pieces[ax]))
+        whole = np.bincount(B[:, 2].astype(int), minlength=len(o.pieces[ax]))
+        res, pos, mid = [], [], []
+        order = np.argsort(line, kind="stable")
+        starts = np.concatenate([[0], np.cumsum(per)])
+        for k in np.nonzero((per >= whole / 2) & (per * SAMPLE_IN >= RUN_MIN_IN))[0]:
+            sel = order[starts[k]:starts[k + 1]]
+            res.append(float(np.median(r[sel])))
+            pos.append(float(np.median(A[j[ok], 0][sel])))
+            mid.append(float(np.median(q[ok, 1][sel])))
+        # only an unbroken stretch counts: a crossing or a hatch stroke that happens to lie there does not
+        hit = runs(ok, B[:, 2].astype(int), int(RUN_MIN_IN / SAMPLE_IN))
+        out[ax] = {"res": np.array(res), "pos": np.array(pos), "mid": np.array(mid), "mask": hit,
+                   "share": float(hit.mean()), "length": float(hit.sum() * SAMPLE_IN), "n": len(res)}
+    return out
+
+
+def corner_count(a: Features, o: Features, t) -> Tuple[int, np.ndarray, np.ndarray]:
+    if a.tree is None or not len(o.corners):
+        return 0, np.zeros((0, 2)), np.zeros(len(o.corners), dtype=bool)
+    d, j = a.tree.query(o.corners - t, distance_upper_bound=reg.ANCHOR_MATCH_RADIUS_IN)
+    ok = np.isfinite(d)
+    return int(ok.sum()), o.corners[ok] - t - a.corners[j[ok]], ok
+
+
+def grid_match(a: Features, o: Features, t) -> Tuple[int, int, List[float]]:
+    """(names that agree, names that disagree, residuals)."""
+    ag = bad = 0
+    res = []
+    for n, ax, p in o.grids:
+        for m, bx, q in a.grids:
+            if n == m and ax == bx:
+                r = p - q - t[0 if ax == "x" else 1]
+                if abs(r) <= COLUMN_MATCH_IN:
+                    ag += 1
+                    res.append(r)
+                else:
+                    bad += 1
+    return ag, bad, res
+
+
+def refine(a: Features, o: Features, t: np.ndarray) -> np.ndarray:
+    """The shift the structural features themselves want (columns and walls;
+    corners only where neither speaks)."""
+    for _ in range(3):
+        cres, _at = match_columns(a, o, t)
+        L = match_lines(a, o, t)
+        step = np.zeros(2)
+        for i, ax in enumerate(("x", "y")):
+            r = list(cres[:, i]) + list(L[ax]["res"])
+            if not r:
+                _n, kres, _m = corner_count(a, o, t)
+                r = list(kres[:, i])
+            if r:
+                step[i] = float(np.median(r))
+        t = t + step
+        if np.abs(step).max() < 1e-3:
+            break
+    return t
+
+
+def read_placement(a: Features, o: Features, t: np.ndarray) -> Dict[str, Any]:
+    cmask: list = []
+    cres, cat = match_columns(a, o, t, cmask)
+    L = match_lines(a, o, t)
+    n_k, kres, kmask = corner_count(a, o, t)
+    ag, bad, gres = grid_match(a, o, t)
+    edge = np.concatenate([o.edge["x"], o.edge["y"]])
+    hit = np.concatenate([L["x"]["mask"], L["y"]["mask"]])
+    P = np.vstack([o.samples["x"][:, :2], o.samples["y"][:, [1, 0]]])
+    return {"t": t, "columns": len(cres), "column_res": cres, "column_at": cat, "lines": L,
+            "outline": int((hit & edge).sum()), "walls": int((hit & ~edge).sum()),
+            "wall_share": min(L["x"]["share"], L["y"]["share"]),
+            "corners": n_k, "corner_res": kres, "grid": ag - bad, "grid_bad": bad, "grid_res": gres,
+            "sets": {"columns": o.columns[cmask[0], :2], "outline": P[hit & edge], "walls": P[hit & ~edge],
+                     "corners": o.corners[kmask]}}
+
+
+KINDS = ("grid", "columns", "outline", "walls", "corners")
+
+
+def _speaks(kind: str, p: dict, o: Features) -> bool:
+    """Has this placement enough of this kind of evidence to say anything?"""
+    if kind == "grid":
+        return p["grid"] >= 2 and not p["grid_bad"]
+    if kind == "columns":
+        return p["columns"] >= MIN_COLUMNS and p["columns"] >= MIN_COLUMN_SHARE * min(len(o.columns), 40)
+    if kind in ("outline", "walls"):
+        # enough of it, and it must hold in both directions: lines of one direction fix one axis only
+        edge = {ax: o.edge[ax] if kind == "outline" else ~o.edge[ax] for ax in ("x", "y")}
+        got = {ax: int((p["lines"][ax]["mask"] & edge[ax]).sum()) for ax in ("x", "y")}
+        return (min(got.values()) * SAMPLE_IN >= MIN_WALL_IN / 4
+                and sum(got.values()) >= MIN_WALL_SHARE * max(int(edge["x"].sum() + edge["y"].sum()), 1))
+    return p["corners"] >= reg.MIN_ANCHORS
+
+
+def on_the_sheet(points: np.ndarray, rotation: int) -> np.ndarray:
+    """Turned points as one number each for the place on the UNTURNED sheet, so
+    that placements of different turns can be compared piece by piece."""
+    p = np.round(quarter(points, -rotation) / SAMPLE_IN).astype(np.int64)
+    return np.unique((p[:, 0] + (1 << 30)) * (1 << 31) + (p[:, 1] + (1 << 30)))
+
+
+def only(kind: str, p: dict, q: dict) -> Tuple[int, int]:
+    """(what `p` explains of the other sheet and `q` does not, the reverse)."""
+    if kind == "grid":
+        d = p["grid"] - q["grid"]
+        return max(d, 0), max(-d, 0)
+    a, b = p["explained"][kind], q["explained"][kind]
+    both = len(np.intersect1d(a, b, assume_unique=True))
+    return len(a) - both, len(b) - both
+
+
+def holdout(best: dict) -> Optional[float]:
+    """The matched columns and lines are split into two halves by where they
+    lie; the shift fitted on one half is applied to the other. The worse of the
+    two median disagreements, inches. None when either half cannot fix both axes."""
+    worst = 0.0
+    obs = {0: [], 1: []}          # axis -> [(across position, residual)]
+    for (rx, ry), (x, y) in zip(best["column_res"], best["column_at"]):
+        obs[0].append((x + 0.37 * y, rx))
+        obs[1].append((y + 0.37 * x, ry))
+    for i, ax in enumerate(("x", "y")):
+        L = best["lines"][ax]
+        for pos, mid, r in zip(L["pos"], L["mid"], L["res"]):
+            obs[i].append((pos + 0.37 * mid, r))
+    for i in (0, 1):
+        v = sorted(obs[i])
+        if len(v) < 4:
+            return None
+        # alternate blocks across the sheet: each half spans the whole plan
+        block = max(1, len(v) // 8)
+        first = [r for j, (_s, r) in enumerate(v) if (j // block) % 2 == 0]
+        second = [r for j, (_s, r) in enumerate(v) if (j // block) % 2 == 1]
+        if not first or not second:
+            return None
+        worst = max(worst, abs(float(np.median(first)) - float(np.median(second))))
+        for part, fit in ((first, float(np.median(second))), (second, float(np.median(first)))):
+            worst = max(worst, abs(float(np.median(np.array(part) - fit))))
+    return float(worst)
+
+
+def fitted_scale(best: dict) -> Optional[float]:
+    """The scale the matched features want on top of the one applied, minus 1:
+    the slope of residual against position, both axes together."""
+    pos, res = {0: [], 1: []}, {0: [], 1: []}
+    for (rx, ry), (x, y) in zip(best["column_res"], best["column_at"]):
+        pos[0].append(x), res[0].append(rx), pos[1].append(y), res[1].append(ry)
+    for i, ax in enumerate(("x", "y")):
+        pos[i] += list(best["lines"][ax]["pos"])
+        res[i] += list(best["lines"][ax]["res"])
+    num = den = 0.0
+    for i in (0, 1):
+        if len(pos[i]) < 2:
+            continue
+        p = np.array(pos[i]) - np.mean(pos[i])
+        r = np.array(res[i]) - np.mean(res[i])
+        num += float((p * r).sum())
+        den += float((p * p).sum())
+    return num / den if den > 0 else None
+
+
+def spread_of(best: dict, o: Features) -> float:
+    pts = [p for p in best["column_at"]]
+    for i, ax in enumerate(("x", "y")):
+        L = best["lines"][ax]
+        for pos, mid in zip(L["pos"], L["mid"]):
+            pts.append((pos, mid) if i == 0 else (mid, pos))
+    if len(pts) < 2:
+        return 0.0
+    got = np.ptp(np.array(pts), axis=0)
+    whole = []
+    if len(o.columns):
+        whole += [c[:2] - best["t"] for c in o.columns]
+    for i, ax in enumerate(("x", "y")):
+        for p, lo, hi in o.lines[ax]:
+            q, m = p - best["t"][i], (lo + hi) / 2 - best["t"][1 - i]
+            whole.append((q, m) if i == 0 else (m, q))
+    want = np.ptp(np.array(whole), axis=0)
+    return float(np.min(got / np.maximum(want, 1e-9)))
+
+
+def _same(p: dict, q: dict) -> bool:
+    return p["rotation"] == q["rotation"] and float(np.abs(p["t"] - q["t"]).max()) <= DISTINCT_IN
+
+
+def decide(reads: Sequence[dict], o_of: Dict[int, Features]) -> Dict[str, Any]:
+    """The one placement the evidence agrees on, or why none."""
+    if not reads:
+        return {"ok": False, "why": ["no placement has any evidence"], "best": None, "runner": None}
+
+    top = {k: max((q[k] for q in reads), default=0) for k in KINDS}
+
+    def rank(p):
+        return sum(p[k] / top[k] for k in KINDS if top[k] > 0 and p[k] > 0)
+
+    best = max(reads, key=rank)
+    o = o_of[best["rotation"]]
+    others = [q for q in reads if not _same(best, q)]
+    support, against, margins = [], [], {}
+    for k in KINDS:
+        least = None
+        beaten = True
+        for q in others:
+            mine, theirs = only(k, best, q)
+            if theirs > 0:
+                ratio = mine / theirs
+                least = ratio if least is None else min(least, ratio)
+            beaten = beaten and mine >= MIN_ONLY[k] and mine >= MIN_MARGIN * theirs
+            # corners and the outline alone are what pick wrong peaks (a corner count, a lot line that
+            # happens to fall on a wall): they speak against only for a placement the drawings' structure
+            # (grid names, columns, inner walls) also supports
+            credible = k not in ("corners", "outline") or any(
+                _speaks(s, q, o_of[q["rotation"]]) for s in ("grid", "columns", "walls"))
+            if (theirs >= MIN_ONLY[k] and theirs >= MIN_MARGIN * mine and _speaks(k, q, o_of[q["rotation"]])
+                    and credible and k not in against):
+                against.append(k)
+        margins[k] = None if least is None else round(float(least), 3)
+        if _speaks(k, best, o) and beaten:
+            support.append(k)
+    why = []
+    if best["grid_bad"]:
+        why.append(f"{best['grid_bad']} grid line(s) of the same name do not meet")
+    if against:
+        why.append("the " + " and ".join(against) + " evidence points to another placement")
+    if len(support) < 2 or not set(support) - {"corners"}:
+        why.append("two kinds of evidence do not agree on one placement (clear: "
+                   + (", ".join(support) or "none") + "; margins over the next different placement: "
+                   + ", ".join(f"{k} {margins[k]}" for k in KINDS if margins[k] is not None) + ")")
+    runner = max(others, key=rank, default=None)
+    return {"ok": not why, "why": why, "best": best, "runner": runner, "support": support,
+            "margins": margins}
+
+
+def placements(arch: dict, other: dict, ppi_a: float, ppi_o: float,
+               rotations: Sequence[int] = (0, 90, 180, 270)) -> Tuple[List[dict], Dict[int, Features]]:
+    a = _features(arch, ppi_a, 0)
+    o_of, reads = {}, []
+    for rot in rotations:
+        o = _features(other, ppi_o, rot)
+        o_of[rot] = o
+        seen: List[np.ndarray] = []
+        cands = candidates(a, o)
+        # cheap first reading, then refine only what has any support
+        for t in cands:
+            if any(np.abs(t - s).max() <= 1.0 for s in seen):
+                continue
+            seen.append(t)
+        quick = []
+        for t in seen:
+            cres, _ = match_columns(a, o, t)
+            L = match_lines(a, o, t)
+            n_k, _k, _m = corner_count(a, o, t)
+            quick.append((t, len(cres), L["x"]["length"] + L["y"]["length"], n_k))
+        if not quick:
+            continue
+        keep = set()
+        for i in (1, 2, 3):
+            keep.update(sorted(range(len(quick)), key=lambda j: -quick[j][i])[:10])
+        for j in sorted(keep):
+            t = refine(a, o, quick[j][0])
+            p = read_placement(a, o, t)
+            p["rotation"] = rot
+            p["explained"] = {k: on_the_sheet(v, rot) for k, v in p.pop("sets").items()}
+            if not any(_same(p, q) and np.abs(p["t"] - q["t"]).max() <= 0.5 for q in reads):
+                reads.append(p)
+    return reads, o_of
+
+
+def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: str) -> Dict[str, Any]:
+    reads, o_of = placements(arch, other, ppi_a, ppi_o)
+    d = decide(reads, o_of)
+    k = ppi_a / ppi_o
+    out: Dict[str, Any] = {"ratio": k, "ratio_from": ratio_from, "usable": False, "dx": None, "dy": None,
+                           "rotation": 0, "proven_by": "evidence"}
+    why = list(d["why"])
+    best = d["best"]
+    if best is None:
+        out["refused"] = "; ".join(why)
+        return out
+    o = o_of[best["rotation"]]
+    ho = holdout(best)
+    sd = fitted_scale(best)
+    sp = spread_of(best, o)
+    skew_a = skew_of(arch.get("segs") or (), 36.0 * ppi_a)
+    skew_o = skew_of(other.get("segs") or (), 36.0 * ppi_o)
+    skew = skew_o - skew_a
+    if ho is None:
+        why.append("too few matched columns and walls to hold any out and test the placement")
+    elif ho > MAX_HOLDOUT_IN:
+        why.append(f"the held-out matches disagree by {ho:.2f}in, over {MAX_HOLDOUT_IN}in")
+    if sd is None or abs(sd) > MAX_SCALE_DEV:
+        why.append("the matched points do not give a scale" if sd is None else
+                   f"the matched points want a scale {sd:+.2%} from the printed scales' ratio {k:.4f}")
+    if sp < MIN_SPREAD:
+        why.append(f"the matches cover only {sp:.0%} of the plan in one direction")
+    if abs(skew) > MAX_SKEW_DEG:
+        why.append(f"one sheet is skewed {skew:+.2f} degrees to the other; a skew is not fitted")
+    res = [abs(v) for v in best["column_res"].ravel()]
+    res += [abs(v) for ax in ("x", "y") for v in best["lines"][ax]["res"]]
+    res += [abs(v) for v in best["grid_res"]]
+    res = np.array(res) if res else np.array([np.inf])
+    t_pt = best["t"] * ppi_a
+    runner = d.get("runner")
+    out.update({
+        "rotation": best["rotation"], "dx": float(t_pt[0]), "dy": float(t_pt[1]),
+        "skew_deg": round(float(skew), 4), "holdout_in": None if ho is None else round(ho, 3),
+        "scale_check": None if sd is None else round(float(sd), 5), "spread": round(sp, 3),
+        "rms_in": float(math.sqrt((res ** 2).mean())), "max_in": float(res.max()),
+        "evidence": {"kinds": d.get("support") or [], "margins": d.get("margins") or {},
+                     "columns": best["columns"], "columns_on_sheet": int(len(o.columns)),
+                     "wall_lines": int(best["lines"]["x"]["n"] + best["lines"]["y"]["n"]),
+                     "wall_in": float(best["lines"]["x"]["length"] + best["lines"]["y"]["length"]),
+                     "wall_share": round(float(best["wall_share"]), 3),
+                     "outline_in": best["outline"] * SAMPLE_IN, "inner_wall_in": best["walls"] * SAMPLE_IN, "grid_names": max(best["grid"], 0),
+                     "corners": best["corners"]},
+        "second_peak": None if runner is None else [float(runner["t"][0] * ppi_a), float(runner["t"][1] * ppi_a)],
+        "usable": not why, "refused": "; ".join(why) or None})
+    return out
+
+
+def align(arch: dict, other: dict, *, ppi_arch: Optional[float] = None,
+          ppi_other: Optional[float] = None) -> Dict[str, Any]:
+    """The placement of `other` on `arch` from their evidence. `ppi_*` are the
+    sheets' PROVEN pt per real inch, None when not proven."""
+    if not arch.get("segs") or not other.get("segs"):
+        return {"usable": False, "refused": "a sheet has no linework to take evidence from"}
+    if ppi_arch and ppi_other:
+        return _attempt(arch, other, ppi_arch, ppi_other, "both sheets' proven scales")
+    known = ppi_arch or ppi_other
+    if not known:
+        return {"usable": False, "refused": "neither sheet's scale is proven, so the ratio between them is not known"}
+    # the standard scale nearest first (a set usually shares one), all tried
+    tried = []
+    for std in sorted(STANDARD_PPI, key=lambda s: abs(math.log(s / known))):
+        if not 0.3 <= known / std <= 3.4:
+            continue
+        pa, po = (known, std) if ppi_arch else (std, known)
+        tried.append(_attempt(arch, other, pa, po, "one proven scale and one standard scale tried"))
+    good = [r for r in tried if r["usable"]]
+    if len(good) == 1:
+        return good[0]
+    if good:
+        out = dict(good[0], usable=False)
+        out["refused"] = ("more than one standard scale lines up (ratios "
+                          + ", ".join(f"{r['ratio']:.3f}" for r in good) + "): the ratio is not known")
+        return out
+    best = max(tried, key=lambda r: (len((r.get("evidence") or {}).get("kinds") or []),
+                                     (r.get("evidence") or {}).get("columns") or 0))
+    out = dict(best)
+    out["refused"] = "no standard scale lines the sheets up; nearest: " + str(best.get("refused"))
+    return out
+
+
+#: what a stored row keeps of a placement the evidence decided, so the gates
+#: that re-read the row (plan_registration_confidence) can check it again
+ROW_KEYS = ("proven_by", "ratio", "ratio_from", "rotation", "skew_deg", "holdout_in", "scale_check",
+            "spread", "evidence", "rms_in", "max_in")
+
+
+# ── the one entry point for a discipline pair ──────────────────────────────
+
+def plan_ppi(page) -> Optional[float]:
+    """The pt per real inch of a page's plan drawing, only when plan_scale
+    PROVED it: the verified viewports that are not details, one value."""
+    try:
+        from lib import plan_scale as SC
+        sheet = SC.read_sheet(page)
+    except Exception:
+        log.warning("plan_align: the page's scale could not be read", exc_info=True)
+        return None
+    got = []
+    for v in sheet.viewports:
+        if v.verified and v.pt_per_in:
+            x0, y0, x1, y1 = v.drawing_bbox
+            got.append(((x1 - x0) * (y1 - y0), v.pt_per_in))
+    if not got:
+        return None
+    got.sort(reverse=True)
+    biggest = got[0][1]
+    # a second drawing of comparable size at another scale: which one is the plan is not decided here
+    if any(abs(p / biggest - 1) > 0.01 and area >= 0.5 * got[0][0] for area, p in got[1:]):
+        return None
+    return float(biggest)
+
+
+def _lazy(v) -> Optional[float]:
+    return v() if callable(v) else v
+
+
+def _names(arch: dict, other: dict) -> str:
+    return f"{other.get('name') or 'the other sheet'} against {arch.get('name') or 'the architectural sheet'}"
+
+
+def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
+                    census_arch: Optional[dict] = None, census_other: Optional[dict] = None,
+                    **census_kw) -> Dict[str, Any]:
+    """The registration of a discipline pair.
+
+    `census` is plan_sheet.register_offset (the translation rule). Its answer
+    stands, unchanged, when it is usable and nothing contradicts it: neither
+    proven scale differs, and no two kinds of evidence put the sheet elsewhere.
+    Otherwise the evidence decides, at the ratio the proven scales give.
+    `arch` / `other` may carry "pt_per_in" (a number or a function returning
+    one) and "name". `census_arch` / `census_other` are the dicts the census
+    reads when they differ (an underlay)."""
+    old = dict(census(census_arch or arch, census_other or other, **census_kw))
+    if old.get("usable"):
+        return old
+    if not arch.get("segs") or not other.get("segs"):
+        return old                      # no linework to take evidence from: the census' refusal stands
+    pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
+    new = align(arch, other, ppi_arch=pa, ppi_other=po)
+    if new.get("usable"):
+        out = dict(old)
+        # the census' own numbers describe a translation that is not this placement
+        out.update({k: None for k in ("best_peak_anchors", "second_peak_anchors", "margin", "anchor_fraction",
+                                      "best_peak", "offset_from_best_pt", "sweep")})
+        out.update(new)
+        out["anchors"] = new["evidence"]["columns"] + new["evidence"]["wall_lines"]
+        out["census_refused"] = old.get("refused")
+        return out
+    why = f"{_names(arch, other)}: {new.get('refused')}"
+    old.update(usable=False, ratio=new.get("ratio", 1.0), evidence=new.get("evidence"))
+    old["refused"] = why if not old.get("refused") else f"{old['refused']}; and by the drawings' evidence, {why}"
+    return old
+
+
+__all__ = ["align", "register_sheets", "to_arch_point", "quarter", "plan_ppi", "Features", "placements",
+           "decide", "holdout", "fitted_scale", "MAX_SCALE_DEV", "MAX_HOLDOUT_IN", "DISTINCT_IN", "STANDARD_PPI"]

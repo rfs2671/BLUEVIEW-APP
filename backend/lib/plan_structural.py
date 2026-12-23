@@ -53,6 +53,7 @@ whether the structure's walls then stand on the architect's (`wall_check`).
 from __future__ import annotations
 
 import json
+import functools
 import math
 import re
 from collections import defaultdict
@@ -60,6 +61,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import numpy as np
 
+from lib import plan_align as AL
 from lib import plan_registration as reg
 from lib import plan_sheet as PS
 from lib.plan_derive import title_ordinal
@@ -244,12 +246,18 @@ peak_census = PS.peak_census
 
 
 def register_pair(arch: dict, struct: dict, *, coarse_pt: Optional[float] = None,
-                  span_pt: float = 360.0) -> dict:
+                  span_pt: float = 360.0, evidence_struct: Optional[dict] = None) -> dict:
     """plan_sheet.register_offset - the shared rule (R1 the offset is the
     exact census' best peak, R2 that peak is single, R3 MIN_ANCHORS), with
     the margin reported. The S-only wall check is `wall_check`, applied by
-    run_track once the sheet's walls are read."""
-    return PS.register_offset(arch, struct, coarse_pt=coarse_pt, span_pt=span_pt)
+    run_track once the sheet's walls are read.
+
+    A pair the shift-only rule cannot place (another scale, a quarter turn,
+    too few corners for the census) goes to lib.plan_align, which decides on
+    grid lines, columns and walls. `evidence_struct` is the whole S sheet
+    when `struct` is only its underlay."""
+    return AL.register_sheets(arch, evidence_struct or struct, census=PS.register_offset,
+                              census_arch=arch, census_other=struct, coarse_pt=coarse_pt, span_pt=span_pt)
 
 
 #: a structural wall face lies ON an architectural wall line within this
@@ -358,6 +366,8 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     if not len(aw):
         out["why"] = "the A plan has no wall layer to check against"
         return out
+    # the faces in the A sheet's scale and turn; the offset is what is left
+    faces = AL.quarter(faces, int(registration.get("rotation") or 0)) * float(registration.get("ratio") or 1.0)
     best = wall_share(faces, aw, (registration["dx"], registration["dy"]))
     second = wall_share(faces, aw, registration["second_peak"])
     out.update(wall_share_best=round(best, 4), wall_share_second=round(second, 4))
@@ -1363,12 +1373,11 @@ def size_posts_from_schedule(els: List[dict]) -> None:
 
 
 def to_arch(polygon, registration) -> Optional[List[List[float]]]:
-    """S display pt -> A display pt (S = A + d, so A = S - d), or None when
-    the registration is not usable."""
+    """S display pt -> A display pt (A = ratio * turn(S) - d; for the common
+    one-scale pair that is S - d), or None when the registration is not usable."""
     if not registration or not registration.get("usable"):
         return None
-    dx, dy = registration["dx"], registration["dy"]
-    return [[round(x - dx, 2), round(y - dy, 2)] for x, y in polygon]
+    return [[round(v, 2) for v in AL.to_arch_point(x, y, registration)] for x, y in polygon]
 
 
 def _page_ref(p: dict) -> dict:
@@ -1527,7 +1536,11 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     reg_sheet, basis = under, SC.UNDERLAY_BASIS
                 if not any(layer for _seg, layer in asheet["att"]):
                     asheet["ink_pts"] = SC.dark_ink_points(apg)
-            rg = dict(register_pair(asheet, reg_sheet))
+            # what lib.plan_align reads when the shift-only rule cannot place the pair; the scales only if asked
+            for sh, pg, row in ((asheet, apg, a), (ssheet, spg, s)):
+                sh.update(name=str(row.get("sheet_number") or "a sheet"), drawings=getattr(pg, "drawings", None),
+                          pt_per_in=functools.lru_cache(1)(functools.partial(AL.plan_ppi, pg)))
+            rg = dict(register_pair(asheet, reg_sheet, evidence_struct=ssheet))
             if basis:
                 rg["basis"] = basis
             got = read_structure(spg)
@@ -1576,6 +1589,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors", "margin",
                     "wall_share_best", "wall_share_second", "usable",
                     "corners_arch", "corners_other", "anchor_fraction")}
+                if rg.get("proven_by"):
+                    reg_row.update({k: rg.get(k) for k in AL.ROW_KEYS})
                 if rg.get("basis"):
                     reg_row["basis"] = rg["basis"]
                 # the residual of THIS pair's registration, the A page it was registered to, and its verdict; None

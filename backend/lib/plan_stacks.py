@@ -65,6 +65,7 @@ anything with `.drawings`), page dicts as the index rows.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import threading
 import io
@@ -1943,7 +1944,15 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
 def register_pair(arch_sheet: dict, other_sheet: dict) -> Tuple[dict, bool, List[str]]:
     """(registration, usable, why not) for a pair ALREADY decided by title
     level: plan_sheet.register_offset, the one rule for S->A and P->A
-    (ruling 63) - the stack pass's only registration call."""
+    (ruling 63), and lib.plan_align for a pair it cannot place (another scale,
+    a quarter turn) - the stack pass's only registration call."""
+    from lib import plan_align as AL
+    reg = AL.register_sheets(arch_sheet, other_sheet, census=_census_pair)
+    return reg, bool(reg.get("usable")), ([reg["refused"]] if reg.get("refused") else [])
+
+
+def _census_pair(arch_sheet: dict, other_sheet: dict) -> dict:
+    """register_offset, once more on a wider window when the first clips the peak."""
     from lib.plan_sheet import register_offset
     reg = register_offset(arch_sheet, other_sheet)
     if not reg.get("usable") and _peak_on_window_edge(arch_sheet, other_sheet, reg):
@@ -1955,8 +1964,8 @@ def register_pair(arch_sheet: dict, other_sheet: dict) -> Tuple[dict, bool, List
         wide = register_offset(arch_sheet, other_sheet, span_pt=WIDE_SPAN_PT)
         if wide.get("usable"):
             wide["span_pt"] = WIDE_SPAN_PT
-            return wide, True, []
-    return reg, bool(reg.get("usable")), ([reg["refused"]] if reg.get("refused") else [])
+            return wide
+    return reg
 
 
 #: the wider registration window (pt) tried when the default one clips the best peak
@@ -1997,13 +2006,20 @@ def _reg_view(reg: Optional[dict], usable: bool, why_not: Sequence[str]) -> Opti
             "corners_arch": reg.get("corners_arch"), "corners_other": reg.get("corners_other"),
             "anchor_fraction": reg.get("anchor_fraction"),
             "rms_in": r3(reg.get("rms_in")), "max_in": r3(reg.get("max_in")),
-            "usable": usable, "why_not": list(why_not) or None}
+            "usable": usable, "why_not": list(why_not) or None,
+            **({k: reg.get(k) for k in _row_keys()} if reg.get("proven_by") else {})}
+
+
+def _row_keys() -> Sequence[str]:
+    from lib.plan_align import ROW_KEYS
+    return ROW_KEYS
 
 
 def to_arch(x: float, y: float, reg: dict) -> Tuple[float, float]:
     """A point on the other sheet in the architectural sheet's frame
-    (register returns other = arch + (dx, dy))."""
-    return x - reg["dx"], y - reg["dy"]
+    (arch = ratio * turn(other) - (dx, dy); plan_align.to_arch_point)."""
+    from lib.plan_align import to_arch_point
+    return to_arch_point(x, y, reg)
 
 
 # ── which space a stack is in ──────────────────────────────────────────────
@@ -2200,7 +2216,8 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
                 ax, ay = to_arch(st["x"], st["y"], reg)
                 row.update(at_arch=(round(ax, 2), round(ay, 2)),
                            footprint_arch={"type": "circle", "x": round(ax, 2), "y": round(ay, 2),
-                                           "r": round(st["r"], 2), "frame": "arch_page_pt"},
+                                           "r": round(st["r"] * float(reg.get("ratio") or 1.0), 2),
+                                           "frame": "arch_page_pt"},
                            placement_refused=None)
                 if placed is not None and not level:
                     where, how = placed(ax, ay)
@@ -2275,7 +2292,8 @@ def _circle_rows(tbase: dict, t: dict, ld: dict, st: dict, reg, usable, why_not,
             ax, ay = to_arch(c["x"], c["y"], reg)
             row.update(at_arch=(round(ax, 2), round(ay, 2)),
                        footprint_arch={"type": "circle", "x": round(ax, 2), "y": round(ay, 2),
-                                       "r": round(c["r"], 2), "frame": "arch_page_pt"},
+                                       "r": round(c["r"] * float(reg.get("ratio") or 1.0), 2),
+                                       "frame": "arch_page_pt"},
                        placement_refused=None)
             if placed is not None and not level:
                 where_, how = placed(ax, ay)
@@ -2300,12 +2318,15 @@ def pipe_segment_row(track: str, p_page: dict, a_page: Optional[dict], segs: Seq
     P-204.00, 34 straight and 36 curved sanitary/vent pieces fall in SW 1,
     the 70 T3 counts."""
 
-    def fmtc(dx, dy):
-        return [[[[round(x - dx, 2), round(y - dy, 2)] for x, y in pl], layer_system(layer)]
+    own = {"dx": 0.0, "dy": 0.0}              # the P sheet's own frame
+
+    def fmtc(rg):
+        return [[[[round(v, 2) for v in to_arch(x, y, rg)] for x, y in pl], layer_system(layer)]
                 for pl, layer in curves]
-    def fmt(dx, dy):
-        return [[round(a[0] - dx, 2), round(a[1] - dy, 2), round(b[0] - dx, 2),
-                 round(b[1] - dy, 2), layer_system(layer)] for a, b, layer in segs]
+
+    def fmt(rg):
+        return [[*(round(v, 2) for v in to_arch(a[0], a[1], rg)), *(round(v, 2) for v in to_arch(b[0], b[1], rg)),
+                 layer_system(layer)] for a, b, layer in segs]
     placed = refused is None and usable and reg is not None
     lvl = {"level": level} if level else {}
     extra = {} if runs is None else {"runs": runs.get("runs"), "runs_why": runs.get("why"),
@@ -2321,10 +2342,10 @@ def pipe_segment_row(track: str, p_page: dict, a_page: Optional[dict], segs: Seq
                 "sheet_title", "file_hash")},
             "frame": "arch_page_pt",
             "systems": dict(Counter(layer_system(l) or "unknown" for _a, _b, l in segs)),
-            "segments": fmt(reg["dx"], reg["dy"]) if placed else None,
-            "segments_p": fmt(0.0, 0.0),
-            "curves": fmtc(reg["dx"], reg["dy"]) if placed else None,
-            "curves_p": fmtc(0.0, 0.0),
+            "segments": fmt(reg) if placed else None,
+            "segments_p": fmt(own),
+            "curves": fmtc(reg) if placed else None,
+            "curves_p": fmtc(own),
             "registration": _reg_view(reg, usable, why_not),
             "placement_refused": None if placed else (
                 refused or "registration not usable: " + "; ".join(why_not))}
@@ -2554,7 +2575,11 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 # else: the text of a page is its own 30 s parse, so it is
                 # read only for the sheet that is placed on (below)
                 A = load_sheet(_DrawingOnly(arch_pg))
-                O = load_sheet(_DrawingOnly(open_page(p)))
+                other_pg = open_page(p)
+                O = load_sheet(_DrawingOnly(other_pg))
+                for sh, pg, row in ((A, arch_pg, a), (O, other_pg, p)):
+                    if isinstance(sh, dict):
+                        sh.update(name=str(row.get("sheet_number") or "a sheet"), pt_per_in=_scale_of(pg))
                 reg, ok, why = register_pair(A, O)
                 # WHY A LEGEND FIX SURFACES REGISTRATIONS (Baily, PR #1101): `reg` above
                 # reads only the two sheets' CORNERS - it never touched the wall legend and
@@ -2603,6 +2628,12 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
             "riser_tags": [{"sheet": p["sheet_number"],
                             "ids": [t.get("id") for t in located[str(p["page_id"])]["tags"]]}
                            for p in risers]}
+
+
+def _scale_of(page):
+    """The page's proven plan scale, read only when the registration asks."""
+    from lib.plan_align import plan_ppi
+    return functools.lru_cache(1)(lambda: plan_ppi(page))
 
 
 class _DrawingOnly:
