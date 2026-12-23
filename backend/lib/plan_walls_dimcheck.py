@@ -11,7 +11,7 @@ tolerance. This finds every such pair on a page and says where they differ.
     line is the one it dimensions. A wall the run was read in more than one piece of (12 + 16 for one printed 28'-4")
     is reported with its pieces: the reader split what the plan prints as one.
   * AGREE. The run as drawn between the dimension's ends - each wall's span, and each gap between two walls that a
-    counted wall crosses or a drawn opening fills - within max(AGREE_MIN_IN, DIM_TOL x the printed length) of the
+    counted wall crosses, a pier stands in, a drawn opening fills or a column stands in - within max(AGREE_MIN_IN, DIM_TOL x the printed length) of the
     printed inches, and no gap that NOTHING explains (a run counted short). The walls' counted feet past the
     dimension's ends (a corner square the run takes, its ends) are reported, beyond_in, never a disagreement.
 
@@ -57,7 +57,15 @@ def printed_dimensions(page, sheet) -> List[Dict[str, Any]]:
     return out
 
 
+def _run(w) -> tuple:
+    """The run the wall COUNTS along its axis (its corner squares and absorbed ends in), else its pieces' extent."""
+    if w.get("from_pt") is not None:
+        return float(w["from_pt"]), float(w["to_pt"])
+    return _span(w)
+
+
 def _span(w) -> tuple:
+    """The wall as DRAWN along its axis: a printed dimension runs to drawn faces."""
     rs = w["pieces"]
     if w["axis"] == "h":
         return min(r[0] for r in rs), max(r[2] for r in rs)
@@ -73,6 +81,7 @@ def compare(page, sheet, res: Dict[str, Any], dims: Optional[Sequence[Dict[str, 
         from lib import plan_walls as pw
         openings = list(pw.opening_boxes(page, plain=True)) + [
             tuple(n["rect"]) for n in res.get("not_counted") or [] if str(n.get("why", "")).startswith("window")]
+    columns = column_boxes(page)
     walls = [w for w in res.get("walls") or [] if w.get("pieces") and w.get("status") != "not_counted"]
     out = []
     for d in dims:
@@ -101,11 +110,15 @@ def compare(page, sheet, res: Dict[str, Any], dims: Optional[Sequence[Dict[str, 
         # windows inside it are the wall's), then each gap between two walls - a counted wall crossing it (the square
         # is that wall's), an opening drawn in it (a door or a window, never wall), or NOTHING: a run counted short
         lo, hi = d["a"], d["b"]
-        spans = [(max(_span(w)[0], lo), min(_span(w)[1], hi)) for w in ws]
+        spans = [(max(_run(w)[0], lo), min(_run(w)[1], hi)) for w in ws]
         covered = sum(max(0.0, y - x) for x, y in spans) / ppi
-        crossed = opened = unexplained = 0.0
+        crossed = opened = columned = unexplained = 0.0
+        holes = []
         band = _band(ws[0], d["axis"])
-        for (x0, x1), (y0, _y1) in zip(spans, spans[1:]):
+        # ... and the stretches between the dimension's ends and the run's: a wall that took the corner square there
+        # (the run was cut back to its face) stands in it
+        edges = [(lo, lo)] + sorted(spans) + [(hi, hi)]
+        for (x0, x1), (y0, _y1) in zip(edges, edges[1:]):
             if y0 - x1 <= 0.5:
                 continue
             g = (y0 - x1) / ppi
@@ -114,21 +127,61 @@ def compare(page, sheet, res: Dict[str, Any], dims: Optional[Sequence[Dict[str, 
                 crossed += g
             elif _opened(openings, d["axis"], x1, y0, band):
                 opened += g
+            elif _opened(columns, d["axis"], x1, y0, band):
+                columned += g                       # a column in the wall: the columns lane's, never wall
             else:
                 unexplained += g
-        measured = covered + crossed + opened
+                holes.append((round(x1, 1), round(y0, 1)))
+        measured = covered + crossed + opened + columned
         diff = measured - d["inches"]
         tol = max(AGREE_MIN_IN, DIM_TOL * d["inches"])
         counted = sum(w["lf"] + (w.get("opening_lf") or 0.0) for w in ws) * 12
         out.append({"text": d["text"], "printed_in": round(d["inches"], 2), "measured_in": round(measured, 2),
                     "diff_in": round(diff, 2), "agrees": abs(diff) <= tol and unexplained <= tol,
                     "uncounted_gap_in": round(unexplained, 2), "opening_gap_in": round(opened, 2),
-                    "crossed_in": round(crossed, 2),
+                    "crossed_in": round(crossed, 2), "column_gap_in": round(columned, 2),
                     # the walls' counted feet past the dimension's ends: corner squares and ends the run takes
                     "beyond_in": round(counted - covered, 2),
                     "split": len(ws) > 1, "walls": [w["lf"] for w in ws], "types": [w.get("type") for w in ws],
                     "axis": d["axis"], "line": round(best[0], 1), "a": round(lo, 1), "b": round(hi, 1),
-                    "viewport": d["viewport"]})
+                    "viewport": d["viewport"], "uncounted_at": holes,
+                    "drawn_in_gaps": sorted(drawn_in(page, d["axis"], band, holes))})
+    return out
+
+
+def drawn_in(page, axis: str, band, holes) -> set:
+    """The layers drawn inside the uncounted gaps (each wholly in a gap's box): what the person is shown it holds."""
+    from lib import plan_walls as pw
+    got = set()
+    s, e = band
+    for d in getattr(page, "drawings", None) or ():
+        x0, y0, x1, y1 = d["rect"]
+        a0, a1, t0, t1 = (x0, x1, y0, y1) if axis == "h" else (y0, y1, x0, x1)
+        for g0, g1 in holes:
+            if a0 >= g0 + 1.0 and a1 <= g1 - 1.0 and t0 >= s - 0.5 and t1 <= e + 0.5:   # not the walls' own ends
+                got.add(pw.own_layer_name(d.get("layer")))
+    return got
+
+
+def line_for_person(q: Dict[str, Any]) -> str:
+    """The named line for a disagreement: what the plan prints, what the app counts there, what is drawn in the gap."""
+    from lib.plan_wall_legend import _fi as fmt_in
+    held = ", ".join(q.get("drawn_in_gaps") or ()) or "nothing"
+    return (f"The plan prints {q['text']} here; the app counts {fmt_in(q['printed_in'] + q['diff_in'])} of wall and "
+            f"opening on that line ({fmt_in(q['uncounted_gap_in'])} between walls holds {held}); check.")
+
+
+#: a layer named for columns (closed: its own name's words), or a dark solid fill: a column's box
+COLUMN_WORDS = frozenset({"COL", "COLS", "COLUMN", "COLUMNS"})
+
+
+def column_boxes(page) -> List[tuple]:
+    from lib import plan_walls as pw
+    from lib.plan_space_layers import _WORDS
+    out = list(pw.solid_boxes(page))
+    for d in getattr(page, "drawings", None) or ():
+        if any(w.upper() in COLUMN_WORDS for w in _WORDS.findall(pw.own_layer_name(d.get("layer")))):
+            out.append(tuple(d["rect"]))
     return out
 
 
@@ -177,9 +230,11 @@ def _in_line(walls, ws, axis: str, g0: float, g1: float, band: tuple) -> bool:
 
 def _crosses(x: Dict[str, Any], axis: str, g0: float, g1: float, band: tuple) -> bool:
     """Does counted wall `x` (the other axis) stand in the gap g0..g1 of a run on `axis` whose band is `band`."""
+    lo, hi = _run(x)                                                    # what x counts, its corner squares in
     for r in x["pieces"]:
         a0, a1 = (r[0], r[2]) if axis == "h" else (r[1], r[3])          # x's thickness, along the run
         b0, b1 = (r[1], r[3]) if axis == "h" else (r[0], r[2])          # x's length, across the run
+        b0, b1 = min(b0, lo), max(b1, hi)
         if a0 <= g0 + 1.0 and a1 >= g1 - 1.0 and b0 <= band[1] + 1.0 and b1 >= band[0] - 1.0:
             return True
     return False

@@ -92,6 +92,18 @@ class APrintedDimensionAndTheMeasuredRun(unittest.TestCase):
         self.assertEqual(len(got), 1, got)
         self.assertTrue(got[0]["agrees"], got)
 
+    def test_a_square_the_stem_of_a_T_took_is_the_stems_not_a_gap(self):
+        # the run steps from 4" to 6" thick at a 6" stem below it: the stem's faces stop at the 6" wall's lower face
+        # (below the 4" wall's band) and
+        # the corner rule gives it the square - the run's line is measured through that wall, never a gap
+        gap0, gap1 = X0 + 12 * 12 * Q, X0 + (12 * 12 + T) * Q
+        stem = G._draw("A-WALL", G._seg(gap0, Y + T * Q, gap0, Y + 200), G._seg(gap1, Y + T * Q, gap1, Y + 200))
+        d, b = dimension(X0, X1, Y - 40, '28\'-4"')
+        got = [g for g in check([wall(X0, gap0, t=4.0), wall(gap1, X1), stem, d], [b]) if g["axis"] == "h"]
+        self.assertEqual(len(got), 1, got)
+        self.assertTrue(got[0]["agrees"], got)
+        self.assertEqual(got[0]["uncounted_gap_in"], 0.0)
+
     def test_a_dimension_that_disagrees_with_the_scale_is_never_used(self):
         d, b = dimension(X0, X1, Y + 60, '30\'-0"')             # drawn 28'-4" long at the verified scale
         self.assertEqual(check([wall(X0, X1), d], [b]), [])

@@ -624,13 +624,26 @@ def along_segments(page) -> Dict[str, List[Tuple[float, float, float]]]:
     return out
 
 
+#: a dark solid fill is a column's or a wall's poche only off the annotation and symbol layers (their glyphs are filled
+#: paths, one of them as big as the sheet) and no bigger than this on either side
+SOLID_MAX_PT = 200.0
+SOLID_NOT_WORDS = frozenset({"SYMBOL", "SYMBOLS", "SYMB", "TAG", "TAGS", "TTLB", "TITLE"})
+
+
 def solid_boxes(page) -> List[Tuple[float, float, float, float]]:
     """The box of every dark solid fill on the page (a concrete column's or wall's poche): never a window's inside."""
+    from lib.plan_space_layers import ANNOTATION, _WORDS
     out = []
     for d in getattr(page, "drawings", None) or ():
         col = d.get("colour") or d.get("fill_colour")
-        if d.get("filled") and col is not None and sum(float(c) for c in col[:3]) < 1.5 * (255 if max(col[:3]) > 1 else 1):
-            out.append(tuple(d["rect"]))
+        if not (d.get("filled") and col is not None
+                and sum(float(c) for c in col[:3]) < 1.5 * (255 if max(col[:3]) > 1 else 1)):
+            continue
+        x0, y0, x1, y1 = d["rect"]
+        words = {w.upper() for w in _WORDS.findall(own_layer_name(d.get("layer")))}
+        if words & (ANNOTATION | SOLID_NOT_WORDS) or x1 - x0 > SOLID_MAX_PT or y1 - y0 > SOLID_MAX_PT:
+            continue
+        out.append((x0, y0, x1, y1))
     return out
 
 
@@ -722,6 +735,10 @@ def credit_windows(walls: List[Dict[str, Any]], windows: Sequence[tuple], ppi: f
         ln = round((((x1 - x0) if w["axis"] == "h" else (y1 - y0))) / ppi / 12, 2)
         w["opening_lf"] = round(w.get("opening_lf", 0.0) + ln, 2)
         w["window_lf"] = round(w.get("window_lf", 0.0) + ln, 2)
+        # ... and the wall's extent runs over it: its box is its gross, never shorter (plan_walls_area)
+        g0, g1 = (x0, x1) if w["axis"] == "h" else (y0, y1)
+        if w.get("from_pt") is not None:
+            w["from_pt"], w["to_pt"] = round(min(w["from_pt"], g0), 1), round(max(w["to_pt"], g1), 1)
     return alone
 
 
@@ -1124,6 +1141,34 @@ def inside_perpendicular(pieces: Sequence[Piece]) -> List[bool]:
             mutual = (p.s - t <= qs[:, 2]) & (qs[:, 3] <= p.e + t) & (p.a - t <= qs[:, 0]) & (qs[:, 1] <= p.b + t)
             thinner = (p.e - p.s) < (qs[:, 1] - qs[:, 0])
             out[i] = bool((hit & ~(mutual & thinner)).any())
+    return out
+
+
+#: a piece inside a perpendicular wall's band that a wall on its own line runs into (its band the same within this,
+#: its end within CONTINUE_GAP_IN) is that wall crossing the junction, not a stroke across the other wall
+CONTINUE_BAND_PT = 1.0
+CONTINUE_GAP_IN = 1.0
+
+
+def spare_continuing(pieces: Sequence[Piece], across: Sequence[bool], ppi: float) -> List[bool]:
+    """`across` with every piece spared that continues a kept wall on its own line: the same band (both faces within
+    CONTINUE_BAND_PT) and an end within CONTINUE_GAP_IN of the kept piece's, repeated until nothing changes - a wall's
+    faces through a junction are that wall; a stroke from face to face of the other wall has no wall on its line."""
+    out = list(across)
+    g, tb = CONTINUE_GAP_IN * ppi, CONTINUE_BAND_PT
+    changed = True
+    while changed:
+        changed = False
+        kept = [q for q, x in zip(pieces, out) if not x]
+        for i, p in enumerate(pieces):
+            if not out[i]:
+                continue
+            for q in kept:
+                if (q.axis == p.axis and abs(q.s - p.s) <= tb and abs(q.e - p.e) <= tb
+                        and q.a - g <= p.b and p.a <= q.b + g):
+                    out[i] = False
+                    changed = True
+                    break
     return out
 
 
@@ -1863,7 +1908,7 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         pieces = [Piece(ax, s, e, a, b, vp=k) for ax in ("h", "v")
                   for s, e, a, b in bands(ink[ax], ppi, max_t_in, stubs[ax], fits)]
         # ... and a piece inside a perpendicular wall's band is a stroke across that wall
-        across = inside_perpendicular(pieces)
+        across = spare_continuing(pieces, inside_perpendicular(pieces), ppi)
         fill_lf = sum(p.length for p, x in zip(pieces, across) if x) / ppi / 12
         pieces = [p for p, x in zip(pieces, across) if not x]
         # A WINDOW DRAWN IN A WALL: the piece is cut where its fill stops and glass is drawn (window_stretches)
@@ -2408,6 +2453,8 @@ def _wall(part, types, pieces, joints, ends, ppi, v, space, tags_on) -> Dict[str
     w.update(_ps=ps, _ptags=[list(tags_on.get(i, ())) for i in part], _spans=_union(spans), _open=_union(opens),
              _joints=_union(gaps),
              _band=(min(q.s for q in ps), max(q.e for q in ps)))
+    # its extent is what it counts: an absorbed end (a jamb return) is in its lf, so it is inside from..to
+    w["from_pt"], w["to_pt"] = round(w["_spans"][0][0], 1), round(w["_spans"][-1][1], 1)
     return w
 
 
