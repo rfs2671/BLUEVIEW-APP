@@ -429,7 +429,7 @@ export default function PlanQuestionsScreen() {
         const res = await sendAnswer(() => (isWallQuestion(was) ? planToolsAPI.wallAnswer(projectId, was.id, value, was.geometry_hash)
           : planToolsAPI.spotAnswer(projectId, was.group_id, was.spot_id, value)));
         if (res && res.reset_completeness) {
-          setData((d) => ({ ...d, questions: withAnswer(d.questions, d.questions.findIndex((x) => sameQuestion(x, was)), value, true) }));
+          setData((d) => (d ? { ...d, questions: withAnswer(d.questions, d.questions.findIndex((x) => sameQuestion(x, was)), value, true) } : d));
         }
         setSaved({ text: `Saved: ${WORD[value] || ''}.`, n: Date.now() });
         return true;
