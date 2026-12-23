@@ -441,11 +441,15 @@ class FiledSecondFloor(unittest.TestCase):
             self.assertEqual(w["thick_in"], 10.0)
 
     def test_the_long_walls_are_the_building_length_less_the_side_walls(self):
-        # printed 70'-0" BUILDING, less two W1 walls drawn 10" thick
+        # printed 70'-0" BUILDING. EVERY CORNER SQUARE COUNTS EXACTLY ONCE (ruled 2026-12-23): the side walls run
+        # between the long walls' faces (35'-8" less 2 x 11", above), so the long walls take the four corner squares
+        # and run the building's full 70'-0". The old expectation (70'-0" less 2 x 10") left the four 11" x 10" squares
+        # in no wall: over W1 + W2 the sum of length x thickness fell 3.1 sf short of their union (ratio 0.983); read
+        # this way it is 184.72 sf against 184.73 (lib.plan_walls_area.identity, ratio 0.9999).
         w2 = typed(self.r, "W2")
         self.assertEqual(len(w2), 2)
         for w in w2:
-            self.assertAlmostEqual(w["lf"], 70 - 2 * 10 / 12, delta=0.05)
+            self.assertAlmostEqual(w["lf"], 70.0, delta=0.05)
 
     def test_the_demising_wall_is_its_printed_28_4(self):
         p2 = [w for w in typed(self.r, "P2") if w["axis"] == "h"]
@@ -492,8 +496,11 @@ class FiledFirstFloor(unittest.TestCase):
         # runs from the left W1's face to the building's: 70'-0" less ONE W1
         # (10") = 69'-2". The corner square is read as the W2's end - and
         # 0.3" hatch strokes read as faces would block that (69'-0").
+        # EVERY CORNER SQUARE COUNTS EXACTLY ONCE (ruled 2026-12-23): both W1 run to the W2 faces, so each W2 takes
+        # the squares at both ends and runs the building's 70'-0" (was 69'-2": the left corner squares in no wall).
+        # Over W1 + W2 the sum of length x thickness is 182.22 sf against a union of 181.82 (ratio 1.0022).
         r = _boyland("AR - 3.28.25.pdf", 11)
-        self.assertEqual([w["lf"] for w in typed(r, "W2")], [69.17, 69.17])
+        self.assertEqual([w["lf"] for w in typed(r, "W2")], [70.0, 70.0])
 
     def test_the_stair_wall_is_cut_where_it_leaves_the_stair(self):
         # one 6" wall line tagged P1 along the stair and P2 past it, top and
