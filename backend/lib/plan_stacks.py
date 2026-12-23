@@ -2165,11 +2165,6 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
                      tag_number=t.get("number"), tag_read=t.get("read_why"),
                      tag_at=(round(t["x"], 2), round(t["y"], 2)),
                      tag_system=TAG_SYSTEM.get(t.get("letter") or ""),
-                     # the note's OCR, as evidence only: NO SIZE IS STORED.
-                     # Measured 2026-10-28: the SHX inch mark reads as 17,
-                     # 99, 7J; a size came out on 13 of 117 plan tags and at
-                     # least two were wrong (P-101.00 W-1's 3/4" read 4").
-                     note_ocr=t.get("note"),
                      findings=tag_system_check(t) or None)
         if not t.get("leaders"):
             rows.append(dict(tbase, stack_at=None, footprint_arch=None, at_arch=None,
@@ -2506,19 +2501,16 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
         composed = None
         if workers > 1:                    # every distinct image, read OCR_WORKERS at a time
             composed = {id(t): tag_renderings(t) for t in by_strokes}
-            reader.prefill([png for c in composed.values() for _r, (png, _g) in c]
-                           + [note_image(pl)[0] for t in every
-                              for pl in (t.get("note_polys") or {}).values() if pl], workers, tick)
+            reader.prefill([png for c in composed.values() for _r, (png, _g) in c], workers, tick)
         layered = [t for t in by_strokes if not t.get("layerless")]
         layerless = [t for t in by_strokes if t.get("layerless")]
         if layered:
             read_tags(layered, reader, composed)
         if layerless:
             read_tags(layerless, reader, composed, strict=True)
+    # THE NOTE BESIDE A TAG IS NOT READ: its OCR was stored on the row and read by nothing (no size is stored from it)
     for t in every:
-        polys = t.pop("note_polys", None) or {}
-        note = {side: read_note(pl, reader) for side, pl in polys.items() if pl}
-        t["note"] = note or None
+        t.pop("note_polys", None)
     plans = [p for p in p_pages if is_plan(p) and str(p.get("page_id")) in located]
     risers = [p for p in p_pages if is_riser_diagram(p) and str(p.get("page_id")) in located]
     pairing: Dict[str, Any] = {}
