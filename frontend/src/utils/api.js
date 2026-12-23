@@ -2213,9 +2213,10 @@ export const planToolsAPI = {
     const response = await apiClient.get(`/api/projects/${projectId}/wall-questions`);
     return response.data;
   },
-  wallCrop: async (projectId, id) => {
+  // plan: which floor plan's picture of a question that is for walls on several (the question's `plans`)
+  wallCrop: async (projectId, id, plan = 0) => {
     const response = await apiClient.get(
-      `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/crop`, { timeout: 60000 });
+      `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/crop${plan ? `?plan=${plan}` : ''}`, { timeout: 60000 });
     return response.data;
   },
   // answer: 'yes' | 'no' | 'not_sure'; geometryHash: the hash of the walls the picture showed (a stale one is a 409)

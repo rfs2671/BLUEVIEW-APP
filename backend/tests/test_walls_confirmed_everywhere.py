@@ -94,7 +94,7 @@ class App(Harness):
     def stored(self, name):
         return next((d for d in self.db[wc.COLLECTION].docs if d["name"] == name), None)
 
-    def blue(self, question, who="admin"):
+    def blue(self, question, who="admin", plan=0):
         """The wall ids the question's picture draws blue (the crop route's own render calls)."""
         drawn = []
 
@@ -115,7 +115,7 @@ class App(Harness):
         with patch.object(wc, "render_crop", fake_render), patch.object(server, "_spot_pdf", pdf), \
                 patch.object(server, "_spot_current_items", items), \
                 patch("lib.plan_page.open_page", lambda *a, **k: Page()):
-            self.get(f"wall-questions/{question['id']}/crop", who)
+            self.get(f"wall-questions/{question['id']}/crop?plan={plan}", who)
         return set(drawn)
 
     # ── the three places a total is read ──
@@ -259,13 +259,14 @@ def identity(t, h, where=None):
             if f["status"] == "not_finished":
                 t.assertIn(f["name"], sure, where)
     # a number of the Details sheets that is not this one is explained, in feet
+    times = {f["sheet"]: len(f["floors"]) or 1 for f in screen}
     detail = 0.0
     for name in wb.sheetnames:
         if name.startswith("Details") and name.endswith(" Walls"):
             for r in wb[name].iter_rows(values_only=True):
                 item, basis, qty, lvl = str(r[0]), str(r[2]), r[6], str(r[3])
                 if basis.startswith("Gross LF") and "furring" not in item.lower() and "too thin" not in item:
-                    detail += float(qty or 0) * (3 if "5TH-7TH" in lvl else 1)
+                    detail += float(qty or 0) * times.get(str(r[4] or r[3]), 1)
     if abs(detail - want) > 0.05:
         t.assertRegex(str(wb["What to order"].values and [c for r in wb["What to order"].values for c in r]),
                       r"Details wall sheets add up to [\d,.]+ feet", where)
@@ -394,8 +395,8 @@ class FloorLengthOnTheOrder(unittest.TestCase):
         self.assertEqual(order["Framed walls (length)"][1], 412)
         self.assertEqual([number(v) for v in by_floor["Framed walls (length)"][1:6]], [112, 100, 100, 100, 412])
         said = str([c for r in wb["What to order"].values for c in r])
-        self.assertIn("The Details wall sheets add up to 412 feet, not 417", said)
-        self.assertIn("leave out 5 feet", said)
+        # the framed wall with no type is listed on Details - Walls too: the sheets leave nothing out
+        self.assertNotIn("leave out 5 feet", said)
 
     def test_please_check_is_on_what_to_order(self):
         for how in ("a room label", "a column body"):
@@ -495,8 +496,8 @@ class OneResult(unittest.TestCase):
         self.assertIn("Confirmed by Admin", line)
         wb = h.workbook()
         self.assertEqual(walls_sheet(wb)[0], screen)
-        # (the 5 ft wall with no type at all is in the floor's length; the per-type lines say it apart, as they always did)
-        self.assertEqual(detail_wall_lf(wb), {"A-15": 112.0, "A-18": 100.0})
+        # (the 5 ft wall with no type at all is in the floor's length and listed on Details - Walls as type not shown)
+        self.assertEqual(detail_wall_lf(wb), {"A-15": 117.0, "A-18": 100.0})
         self.assertIn("117.0 LF", h.pdf())
         self.assertEqual(identity(self, h), 117.0 + 100.0 * 3)
 

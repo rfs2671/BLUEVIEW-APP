@@ -621,12 +621,21 @@ def _wall_set(track: str) -> str:
 
 
 def _wall_keys(f: dict) -> List[str]:
-    """The By floor columns one drawing of the wall result is counted in: every floor it is for."""
+    """The By floor columns one drawing of the wall result is counted in: every floor it is for (none when its title
+    and the reading of the sheet name no floor in common: it counts nothing until somebody says which)."""
+    if f.get("floors_none"):
+        return []
     return [str(n) for n in f["floors"]] or floor_keys(f.get("sheet_title") or f.get("name"))
 
 
 def _feet(x: float) -> str:
     return f"{x:,.2f}".rstrip("0").rstrip(".")
+
+
+def _type_names(items: Sequence[str]) -> str:
+    """{"Wall type W1", "Wall type P2"} -> "P2, W1": the types a "not given" line means."""
+    return ", ".join(sorted(str(x)[len("Wall type "):] if str(x).startswith("Wall type ") else
+                            ("type not shown" if str(x) == "Wall, no type" else str(x)) for x in items))
 
 
 def _wall_area_rows(takeoff, sk: str, fs: Sequence[dict]) -> Tuple[List[Item], set]:
@@ -653,7 +662,7 @@ def _wall_area_rows(takeoff, sk: str, fs: Sequence[dict]) -> Tuple[List[Item], s
                 walls_open += [k for k in _wall_keys(f) if k not in walls_open]
                 said.append(f"{f['name']} ({f['why_not']})")
             lf = (f.get("now_by_type") or {}).get(typ)
-            if not lf:
+            if not lf or f.get("floors_none"):
                 continue
             for fl in (f["floors"] or [None]):
                 key = str(fl) if fl else _wall_keys(f)[0]
@@ -675,24 +684,21 @@ def _wall_area_rows(takeoff, sk: str, fs: Sequence[dict]) -> Tuple[List[Item], s
         types_open = bool((getattr(takeoff, "walls", None) or {}).get("types_open"))
         short = sorted(set(walls_open) | set(no_height) | ({k for d in got.values() for k in d} if types_open else set()),
                        key=_floor_order)
+        picked = [p["text"] for p in (getattr(takeoff, "walls", None) or {}).get("type_picks") or []
+                  if p["type"] == typ and _wall_set(p["track"]) == sk]
         why_parts = (["not finished: " + "; ".join(said)] if said else []) + \
                     ([f"no wall height yet for {floors_phrase(no_height)}"] if no_height else []) + \
                     ([TYPES_OPEN_WHY] if types_open else [])
         for basis, fl in got.items():
             qty = round(sum(fl.values()), 2)
-            note = ("Wall length x wall height (" + ", ".join(f"floor {k} {h}" for k, h in heights.items())
-                    + "), door and window openings not taken out")
-            mine = [l for l in (tr.lines if tr is not None else []) if l.trade == "Walls" and l.unit == "SF"
-                    and which_set(l.track) == sk and l.item == f"Wall type {typ}"
-                    and l.basis.startswith("Sheetrock") == basis.startswith("sheetrock")]
-            detail = round(sum(float(l.qty or 0) * (len(l.typical) or 1) for l in mine), 2)
-            if mine and abs(detail - qty) > 0.5:
-                note += (f". The Details wall sheets add up to {_feet(detail)} SF: they add headers over doorways, take "
-                         "matched openings out, and give no square feet for a plan titled for several floors")
+            note = ". ".join(["Wall length x wall height (" + ", ".join(f"floor {k} {h}" for k, h in heights.items())
+                              + "), door and window openings not taken out"] + picked)
             keys = sorted(set(fl) | set(short), key=_floor_order)
-            rows.append(Item(sk, TRADE_NAME["Walls"], f"Wall type {typ} {basis}", _r(qty), "SF", not short, "",
-                             tuple((k, _r(fl.get(k, 0.0))) for k in keys), minimum=bool(short), caveat=note,
-                             minimum_why=f"No, at least {_feet(qty)} SF - " + "; ".join(why_parts) if short else "",
+            least = bool(why_parts)
+            short = short or (sorted(fl, key=_floor_order) if least else [])
+            rows.append(Item(sk, TRADE_NAME["Walls"], f"Wall type {typ} {basis}", _r(qty), "SF", not least, "",
+                             tuple((k, _r(fl.get(k, 0.0))) for k in keys), minimum=least, caveat=note,
+                             minimum_why=f"No, at least {_feet(qty)} SF - " + "; ".join(why_parts) if least else "",
                              unfinished=tuple(short), total=True))
     return rows, spoken
 
@@ -760,9 +766,10 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
         def row(what: str, fl: Dict[str, float], cav: str = "", total: bool = False, open_: Sequence[str] = (),
                 trade: str = "Walls") -> Item:
             qty = round(sum(fl.values()), 2)
-            reasons = (["not finished: " + "; ".join(said)] if unfinished else []) + list(open_)
+            reasons = (["not finished: " + "; ".join(said)] if said else []) + list(open_)
             short_on = list(unfinished) if not open_ else sorted(set(unfinished) | set(fl), key=_floor_order)
             why = f"No, at least {_feet(qty)} feet - " + "; ".join(reasons) if reasons else ""
+            short_on = short_on or (list(fl) if reasons else [])     # a plan that counts nothing is on no floor: all say it
             return Item(sk, TRADE_NAME[trade], what, _r(qty), "LF", not reasons, "",
                         tuple((k, _r(round(v, 2))) for k, v in fl.items()), minimum=bool(reasons), caveat=cav,
                         minimum_why=why, unfinished=tuple(short_on), total=total)
@@ -770,10 +777,15 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
         disagreed = [DISAGREE_WHY] if bad else []
 
         kinds = sorted(t for t in acc if t not in (TYPE_NOT_SHOWN, "furring"))
+        type_notes = list(dict.fromkeys(x for f in fs for x in f.get("type_notes") or []))
+        picks = [p for p in result.get("type_picks") or [] if _wall_set(p["track"]) == sk]
         for t in kinds:
-            rows.append(row(f"Wall type {t} (length)", total_of([t]), open_=unanswered))
+            rows.append(row(f"Wall type {t} (length)", total_of([t]), open_=unanswered,
+                            cav=". ".join([p["text"] for p in picks if p["type"] == t]
+                                          + [x for x in type_notes if f" type {t} " in x + " "])))
         if TYPE_NOT_SHOWN in acc:
-            rows.append(row("Type not shown (length)", total_of([TYPE_NOT_SHOWN]), total=True))
+            rows.append(row("Type not shown (length)", total_of([TYPE_NOT_SHOWN]), total=True,
+                            open_=unanswered + disagreed, cav=". ".join(type_notes)))
         both = total_of(kinds + ([TYPE_NOT_SHOWN] if TYPE_NOT_SHOWN in acc else []))
         framed = total_of(kinds)
         length = OrderedDict((k, framed.get(k, 0.0)) for k in keys)     # every floor has its line, finished or not
@@ -1005,8 +1017,10 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         elif riser:
             nouns[key] = ("riser tag", "riser tags")
     for sk in sf_types:
+        why_ = f"{WALL_HEIGHT_WHY} ({_type_names(sf_types[sk])})"
+        rows = [r._replace(why=why_) if r.set_key == sk and r.what == WALL_AREA_ITEM else r for r in rows]
         if not any(r.set_key == sk and r.what == WALL_AREA_ITEM for r in rows):
-            rows.append(Item(sk, TRADE_NAME["Walls"], WALL_AREA_ITEM, None, "SF", False, WALL_HEIGHT_WHY))
+            rows.append(Item(sk, TRADE_NAME["Walls"], WALL_AREA_ITEM, None, "SF", False, why_))
     rows.sort(key=lambda r: (rank[r.set_key], order.get(r.trade, 99)))
     # any other wall figure of a set with an unfinished floor (square feet from a picked height) is "at least" too
     rows = [r._replace(checked=False, minimum=True, unfinished=short[r.set_key][0],
@@ -1024,7 +1038,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         notc.append(NotChecked(sk, TRADE_NAME["Walls"], "Wall square feet: " + why.replace("Square feet not given: ", ""), 1, "sf"))
     for sk in sorted(sf_types, key=lambda k: rank[k]):
         n = len(sf_types[sk])
-        notc.append(NotChecked(sk, TRADE_NAME["Walls"], f"Wall square feet: {WALL_HEIGHT_WHY[0].lower() + WALL_HEIGHT_WHY[1:]} ({n} wall type{'s' if n != 1 else ''})", n, "sf"))
+        notc.append(NotChecked(sk, TRADE_NAME["Walls"], f"Wall square feet: {WALL_HEIGHT_WHY[0].lower() + WALL_HEIGHT_WHY[1:]} ({_type_names(sf_types[sk])})", n, "sf"))
     notc.sort(key=lambda n: (rank[n.set_key], order.get(n.trade, 99), n.kind == "sf"))
     printed.sort(key=lambda q: (rank[q.set_key], q.unit == "", q.unit, q.name, q.figure or 0.0))
     arows, aleft = area_rows(printed, _sheet_floors(takeoff))
@@ -1127,6 +1141,12 @@ def area_words(t: Dict[str, Any]) -> str:
     return out + (f". Left out: {' and '.join(gone)}" if gone else "")
 
 
+def _not_counted_name(r: "Item") -> str:
+    """A row's name in "Not counted: ...": wall square feet says which wall types it means."""
+    m = re.search(r"\(([^()]*)\)\s*$", str(r.why or "")) if r.what == WALL_AREA_ITEM else None
+    return f"{r.what} for {m.group(1)}" if m else r.what
+
+
 def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str, Any]]:
     """One plain line per trade, each comparing like with like: a trade's TYPES counted of its types, rooms of rooms,
     riser tags of riser tags. Never one ratio across different units. Read only; every number is counted from the
@@ -1158,6 +1178,7 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
                     for n in gaps))
                 tgaps += len(pl_refused)
                 other = []
+            summed = [r for r in rows if r.total and r.qty is not None]      # walls counted by the foot: no "types" among them
             rows = [r for r in rows if not r.total]
             exact = [r for r in rows if r.checked]
             least = [r for r in rows if r.minimum]
@@ -1168,11 +1189,15 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
                 if least:
                     line += f" exactly; {len(least)} more {'is' if len(least) == 1 else 'are'} \"at least\" counts"
                 if none:
-                    line += f". Not counted: {_names([r.what for r in none])}"
+                    line += f". Not counted: {_names([_not_counted_name(r) for r in none])}"
                 if pl_refused:
                     line += f"{'. ' if not none else '; '}Not counted: {_names(pl_refused)} (the reason is under \"What was left out\")"
                 elif tgaps and rows:
                     line += f"{'. ' if not none else '; '}{_plural(tgaps, 'more type', 'more types')} could not be matched to the drawings"
+            elif summed:
+                line = f"{label}: counted " + "; ".join(
+                    f"{r.what.replace(' (length)', '')}, {'at least ' if r.minimum else ''}{_fmt(r.qty)} "
+                    f"{'feet' if r.unit == 'LF' else r.unit}" for r in summed)
             else:
                 line = f"{label}: nothing could be counted"
             # entries that are not types (riser tags, sheets) are said in their own unit, beside the count, never in it

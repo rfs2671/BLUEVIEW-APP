@@ -89493,9 +89493,11 @@ async def list_wall_questions(project_id: str, current_user=Depends(get_project_
 
 @api_router.get("/projects/{project_id}/wall-questions/{question_id}/crop",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def wall_question_crop(project_id: str, question_id: str, current_user=Depends(get_project_admin_user)):
+async def wall_question_crop(project_id: str, question_id: str, plan: int = 0,
+                             current_user=Depends(get_project_admin_user)):
     """The picture of one question: the walls of the apartment (or the core) in ONE blue over the faded drawing,
-    the neighbours grey, the name large. Base64 in JSON like the other question crops."""
+    the neighbours grey, the name large. Base64 in JSON like the other question crops. `plan`: a type question is for
+    walls on several floor plans; each plan is one picture (the question's `plans`, by `n`)."""
     from lib import plan_wall_confirm as wc
     pid = str(project_id)
     inp = await _wall_inputs(pid)
@@ -89503,13 +89505,17 @@ async def wall_question_crop(project_id: str, question_id: str, current_user=Dep
     u = next((x for x in pool if x["id"] == question_id), None)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
-    ck = (pid, question_id, u["geometry_hash"], wc.picture_hash(u))
+    if u["kind"] == wc.WALL_TYPE:
+        if not 0 <= plan < len(u["plans"]):
+            raise HTTPException(status_code=404, detail="no such plan in this question")
+        u = {**u, **u["plans"][plan]}
+    ck = (pid, question_id, u["geometry_hash"], wc.picture_hash(u), plan)
     if ck in _WALL_CROPS:
         _WALL_CROPS.move_to_end(ck)
         return _WALL_CROPS[ck]
     _items, _page_of, files = await _spot_current_items(pid)
     # A YES COVERS EXACTLY WHAT IS DRAWN BLUE: one panel for every place this question covers
-    shown = wc.panels(u, pool)
+    shown = [u] if u["kind"] == wc.WALL_TYPE else wc.panels(u, pool)
     paths = {}
     try:
         for p_ in shown:

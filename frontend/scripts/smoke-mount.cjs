@@ -1267,13 +1267,13 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await grab('real-confirm-7th-floor');
           }
         } else if (route === '/projects/p1/plan-questions?pt=walltype') {
-          const ASKED = 'These 4 in walls have no tag. What type are they?';
+          const ASKED = 'These 4 in walls have no tag: 35 walls on 3 floor plans. What type are they?';
           await page.waitForFunction((q) => (document.body.innerText || '').includes(q)
             && [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40),
             ASKED, { timeout: 20000 }).catch(() => null);
           await page.waitForTimeout(700);
           const t = await page.evaluate(() => document.body.innerText || '');
-          for (const w of [ASKED, 'Type P2: PROPOSED 4" UNRATED', 'Type P3: PROPOSED 4" UNRATED - MOLD RESIST.', 'They are different types', 'Not sure']) {
+          for (const w of [ASKED, 'All of them are P2: PROPOSED 4" UNRATED', 'All of them are P3: PROPOSED 4" UNRATED - MOLD RESIST.', 'Plan 1 of 3: A-102, 2nd floor', 'They are different types', 'Not sure']) {
             if (!t.includes(w)) errors.push(`wall type question did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`wall type question shows jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
@@ -1281,7 +1281,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const vw = window.innerWidth; const vh = window.innerHeight;
             const img = [...document.querySelectorAll('img')].find((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40);
             const r = img ? img.getBoundingClientRect() : null;
-            const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => /^(Type P|They are different|Not sure)/.test((b.getAttribute('aria-label') || b.innerText || '').trim()))
+            const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => /^(All of them are|They are different|Not sure)/.test((b.getAttribute('aria-label') || b.innerText || '').trim()))
               .map((b) => b.getBoundingClientRect());
             return { vw, vh, scrollW: document.documentElement.scrollWidth, picW: r ? r.width : 0, picH: r ? r.height : 0,
                      picSeen: r ? Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0)) : 0,
@@ -1294,8 +1294,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (!(m.picSeen >= 0.25 * m.vh)) errors.push(`wall type question: under a quarter of the phone screen shows the picture (${JSON.stringify(m)})`);
           }
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-type-${theme}.png`), fullPage: false });
+          // the pictures of the other plans turn under the same question
+          await page.getByText('Next plan', { exact: true }).first().click();
+          await page.waitForTimeout(700);
+          if (!(await page.evaluate(() => document.body.innerText || '')).includes('Plan 2 of 3: A-103')) errors.push('wall type question: Next plan did not turn the picture');
           seen.wallPosts = [];
-          await page.getByText('Type P3: PROPOSED 4" UNRATED - MOLD RESIST.', { exact: true }).first().click();
+          await page.getByText('All of them are P3: PROPOSED 4" UNRATED - MOLD RESIST.', { exact: true }).first().click();
           await page.waitForTimeout(700);
           const p = (seen.wallPosts || [])[0];
           if (!(p && p.answer === 'yes' && p.choice === 'P3')) errors.push(`wall type question: the pick was not sent: ${JSON.stringify(p)}`);

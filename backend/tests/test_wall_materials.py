@@ -136,7 +136,7 @@ class NoTag(unittest.TestCase):
         h = App(self.rows())
         qs = {q["thickness_in"]: q for q in self.types(h)}
         self.assertEqual(sorted(qs), [4, 6])                         # 7 in: the legend has no type to offer
-        self.assertEqual(qs[4]["question"], "These 4 in walls have no tag. What type are they?")
+        self.assertEqual(qs[4]["question"], "These 4 in walls have no tag: 2 walls on 1 floor plan. What type are they?")
         self.assertEqual([c["value"] for c in qs[4]["choices"]], ["P2", "P3"])
         self.assertIsNone(qs[4]["prefill"])
         self.assertEqual(qs[6]["prefill"], "P1A")

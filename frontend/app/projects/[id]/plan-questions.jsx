@@ -116,7 +116,7 @@ function Notice({ tone, children, style }) {
 const WORD = { yes: 'Yes', no: 'No', not_sure: 'Not sure' };
 
 // One picture per question, per set of walls and per set of places drawn: any of them changing fetches it again.
-const cropKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.picture_hash || ''}/${q.evidence || ''}`;
+const cropKey = (q) => `${q.group_id}/${q.spot_id}/${q.geometry_hash || ''}/${q.picture_hash || ''}/${q.evidence || ''}/${q.plan_n || 0}`;
 
 export default function PlanQuestionsScreen() {
   const router = useRouter();
@@ -204,7 +204,14 @@ export default function PlanQuestionsScreen() {
   }, [projectId, load]);
 
   const questions = (data && data.questions) || [];
-  const q = questions[index] || null;
+  const asked = questions[index] || null;
+  // a "these walls have no tag" question is for walls on several floor plans: one picture each, turned by swipe or button
+  const [planAt, setPlanAt] = useState({ id: '', n: 0 });
+  const plans = (asked && asked.plans) || [];
+  const planN = plans.length > 1 && planAt.id === asked.id && planAt.n < plans.length ? planAt.n : 0;
+  const q = plans.length > 1 ? { ...asked, plan_n: planN } : asked;
+  const turn = (by) => setPlanAt({ id: asked.id, n: (planN + by + plans.length) % plans.length });
+  const swipe = useRef(null);
 
   // "See why" opens the floor list, whatever other questions are open (once: Back to the questions stays there).
   const sawFloors = useRef(false);
@@ -274,7 +281,7 @@ export default function PlanQuestionsScreen() {
     const k = cropKey(q);
     let p = crops.current.get(k);
     if (!p) {
-      p = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id)
+      p = isWallQuestion(q) ? planToolsAPI.wallCrop(projectId, q.id, q.plan_n || 0)
         : isColumnQuestion(q) ? planToolsAPI.columnCrop(projectId, q.id)
         : isDeckQuestion(q) ? (q.pictures && q.pictures.length ? planToolsAPI.deckCrop(projectId, q.id, q.pictures[0].part, q.pictures[0].n, q.pictures[0].k) : Promise.reject(new Error('no slab picture')))   // never the wall drawing
           : planToolsAPI.spotCrop(projectId, q.group_id, q.spot_id);
@@ -297,7 +304,7 @@ export default function PlanQuestionsScreen() {
       .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
       .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
     return undefined;
-  }, [q && q.group_id, q && q.spot_id, q && q.geometry_hash, q && q.picture_hash, q && q.evidence, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q && q.group_id, q && q.spot_id, q && q.geometry_hash, q && q.picture_hash, q && q.evidence, q && q.plan_n, projectId, allowed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Once this picture is up, fetch the next question's: tapping an answer then shows the next picture at once.
   useEffect(() => {
@@ -586,15 +593,16 @@ export default function PlanQuestionsScreen() {
   // (a question with something to read first - who said what - keeps a usable picture: the page scrolls instead)
   const slabQ = deck && (q.one_figure || q.slab_ask);
   const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + (q.one_figure ? 0.14 : 0.07);   // one figure: Yes, No and Not sure all show
-  const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : 0.28), avail));
   const fitW = win.width - 2 * PAD;
+  const pagerH = plans.length > 1 ? 56 : 0;
+  const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : 0.28), avail - pagerH, wall && q.choices ? (image.width ? (fitW * image.height) / image.width : fitW) : 0));
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
   const answeredNote = q.answer && yesNo ? (wall ? `${q.choices ? typeAnswerNote(q) : WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}`
     : isColumnQuestion(q) ? `${COLUMN_ANSWER_NOTES[q.answer] || ''}${q.provenance ? ` (${q.provenance})` : ''}`
       : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
 
-  const picture = (
+  const onePicture = (
     <ZoomPicture ref={zoomRef} maxHeight={picHeight} fitWidth={phone ? fitW : undefined} title={q.question}
       uri={here ? image.uri : ''}
       state={here ? image.state : 'loading'}
@@ -603,6 +611,25 @@ export default function PlanQuestionsScreen() {
       bigName={bigName}
       label={picAlt}
     />);
+  const picture = plans.length > 1 ? (
+    <View
+      onTouchStart={(e) => { const t = e.nativeEvent; swipe.current = { x: t.pageX, y: t.pageY }; }}
+      onTouchEnd={(e) => {
+        const from = swipe.current;
+        swipe.current = null;
+        if (!from) return;
+        const dx = e.nativeEvent.pageX - from.x;
+        if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(e.nativeEvent.pageY - from.y)) turn(dx < 0 ? 1 : -1);
+      }}>
+      <View style={styles.planRow}>
+        <PlanButton variant="tonal" title="Previous" onPress={() => turn(-1)} />
+        <Text style={[styles.small, styles.grow, styles.planName, text]} accessibilityLiveRegion="polite">
+          {`Plan ${planN + 1} of ${plans.length}: ${plans[planN].sheet}, ${plans[planN].name}`}
+        </Text>
+        <PlanButton variant="tonal" title="Next plan" onPress={() => turn(1)} />
+      </View>
+      {onePicture}
+    </View>) : onePicture;
   const pictureCard = phone ? picture : (
     <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>{picture}</GlassCard>);
 
@@ -1039,6 +1066,8 @@ const styles = StyleSheet.create({
   questionPhone: { fontSize: 22, lineHeight: 28, fontWeight: '800', letterSpacing: -0.2 },
   where: { fontSize: 20, lineHeight: 26, fontWeight: '600', marginBottom: spacing.sm },
   whereRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 2 },
+  planRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
+  planName: { textAlign: 'center' },
   zoomBtn: { minHeight: 48, borderRadius: 14, borderWidth: 1.5, paddingHorizontal: 10, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
   zoomText: { fontSize: 16, lineHeight: 19, fontWeight: '800' },
   wherePhone: { fontSize: 16, lineHeight: 22, fontWeight: '600', marginTop: 2 },

@@ -1182,10 +1182,13 @@ def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head) -> N
     ws.append(["Walls, floor by floor"])
     ws["A1"].font = Font(bold=True, size=16)
     ws.append([_pl.WALLS_INTRO])
-    head(ws, ["Floor", "Sheet", "Wall length (feet)", "Counted", "Still open", "Left out", "What this is"])
+    head(ws, ["Floor", "Sheet", "Wall length (feet)", "Counted", "Still open", "Left out", "What this is",
+              "Furring (in Counted, not in wall length)"])
     for label, f in floors:
         ws.append([label, f["sheet"], f["lf_total"], round(f["counted_lf"], 2), round(f["open_lf"], 2),
-                   round(f["excluded_lf"], 2), _pl.wall_words(f)])
+                   round(f["excluded_lf"], 2), _pl.wall_words(f),
+                   # furring is counted and is not wall length: its own column, so Counted = wall length + furring
+                   round(sum(e["lf"] for e in f["counted"] if e.get("type") == "furring" and e.get("material") == "framed"), 2)])
         ws.cell(row=ws.max_row, column=7).alignment = Alignment(wrap_text=True, vertical="top")
     ws.append([])
     head(ws, list(_WALL_PIECE_COLUMNS))
@@ -1200,7 +1203,7 @@ def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head) -> N
                 if made:
                     why = "; ".join(x for x in (made, e.get("note"), why) if x)
                 ws.append([label, f["sheet"], what, round(e["lf"], 2), why, e["type"], f"{e['at'][0]}, {e['at'][1]}"])
-    for col, w in zip("ABCDEFG", (30, 14, 18, 16, 60, 14, 80)):
+    for col, w in zip("ABCDEFGH", (30, 14, 18, 16, 60, 14, 80, 36)):
         ws.column_dimensions[col].width = w
 
 
