@@ -125,6 +125,51 @@ def build(track="filed", regs=None, level=LEVELS, wall_height=None, mutate=None,
                          wall_height=wall_height, floor_to_floor=ftf)
 
 
+class AParapetIsItsPrintedHeight(unittest.TestCase):
+    """A wall its own PARAPET note names (lib.plan_walls.name_parapets) stands its printed height, never a full floor:
+    a 3'-6" parapet drawn 12'-6" tall is wrong for anyone looking at it (ruled 2026-12-23)."""
+
+    def _parapet(self, height_in):
+        def mutate(W, S, K, A):
+            W[0]["status"] = "parapet"
+            W[0]["payload"]["wall_type"] = None
+            W[0]["payload"]["parapet"] = {"height_in": height_in, "note": "3'-6\" HIGH PARAPET", "how": "leader",
+                                          "at": [0, 0]}
+        m = build(mutate=mutate)
+        return [e for e in m["elements"] if e.get("status") == "parapet"], m
+
+    def test_a_parapet_stands_its_printed_height(self):
+        els, _m = self._parapet(42.0)
+        par = [e for e in els if e.get("status") == "parapet"]
+        self.assertEqual(len(par), 1)
+        self.assertAlmostEqual(par[0]["z_top_ft"] - par[0]["z_bottom_ft"], 3.5, places=3)
+        self.assertIn("42", par[0]["height_status"])
+        self.assertIn("parapet", par[0]["height_status"])
+        self.assertTrue(par[0]["height_confirmed"])
+
+    def test_even_when_a_wall_height_is_printed(self):
+        def mutate(W, S, K, A):
+            W[0]["status"] = "parapet"
+            W[0]["payload"]["parapet"] = {"height_in": 42.0, "note": "PARAPET", "how": "leader", "at": [0, 0]}
+        m = build(mutate=mutate, wall_height={"inches": 110.0, "sheets": ["A-5"]})
+        par = [e for e in m["elements"] if e.get("status") == "parapet"][0]
+        self.assertAlmostEqual(par["z_top_ft"] - par["z_bottom_ft"], 3.5, places=3)
+
+    def test_a_parapet_note_with_no_height_says_so(self):
+        els, _m = self._parapet(None)
+        par = [e for e in els if e.get("status") == "parapet"][0]
+        self.assertIn("parapet", par["height_status"])
+        self.assertIn("no height", par["height_status"])
+        self.assertFalse(par["height_confirmed"])
+
+    def test_other_walls_keep_their_height(self):
+        els, m = self._parapet(42.0)
+        rest = [e for e in m["elements"] if e["kind"] == "wall" and e.get("status") != "parapet" and e["level"] == "FLOOR_2"]
+        self.assertTrue(rest)
+        for e in rest:
+            self.assertEqual((e["z_bottom_ft"], e["z_top_ft"]), (112.5, 125.0))
+
+
 class NoProjectConstants(unittest.TestCase):
     def test_the_module_names_no_project_value(self):
         text = open(SRC, encoding="utf8").read()

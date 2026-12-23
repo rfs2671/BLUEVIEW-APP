@@ -919,6 +919,13 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             hs = f"printed wall height {printed_h_in:g} in ({', '.join(wall_h.get('sheets') or [])})"
         else:
             z0, z1, hs = li["bottom"], li["top"], ltl
+        # A PARAPET stands its own printed height (lib.plan_walls.name_parapets), never a full floor (ruled 2026-12-23)
+        par = p.get("parapet") if w.get("status") == "parapet" else None
+        if par and par.get("height_in"):
+            z0, z1 = li["bottom"], li["bottom"] + float(par["height_in"]) / 12.0
+            hs = f"printed wall height {float(par['height_in']):g} in: a parapet, its note {par.get('note')!r}"
+        elif par:
+            hs = "a parapet whose note prints no height - drawn level to level, height not confirmed"
         _pcs = p.get("pieces") or [p.get("rect")]
         is_col = len(_pcs) == 1 and bool(_pcs[0]) and not p.get("quads") and (
             str(w.get("page_id")), tuple(round(float(v), 1) for v in _pcs[0])) in col_keys
