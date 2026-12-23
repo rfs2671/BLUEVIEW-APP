@@ -673,6 +673,14 @@ def _same(p: dict, q: dict) -> bool:
     return p["rotation"] == q["rotation"] and float(np.abs(p["t"] - q["t"]).max()) <= DISTINCT_IN
 
 
+def _dominated(q: dict, best: dict) -> bool:
+    """`best` beats `q` by MIN_MARGIN on some structural kind (grid names,
+    columns, inner walls) and `q` beats `best` so on none."""
+    pairs = [(k, only(k, best, q)) for k in ("grid", "columns", "walls")]
+    return (any(a >= MIN_ONLY[k] and a >= MIN_MARGIN * b for k, (a, b) in pairs)
+            and not any(b >= MIN_ONLY[k] and b >= MIN_MARGIN * a for k, (a, b) in pairs))
+
+
 def decide(reads: Sequence[dict], o_of: Dict[int, Features]) -> Dict[str, Any]:
     """The one placement the evidence agrees on, or why none."""
     if not reads:
@@ -699,8 +707,9 @@ def decide(reads: Sequence[dict], o_of: Dict[int, Features]) -> Dict[str, Any]:
             # corners and the outline alone are what pick wrong peaks (a corner count, a lot line that
             # happens to fall on a wall): they speak against only for a placement the drawings' structure
             # (grid names, columns, inner walls) also supports
-            credible = k not in ("corners", "outline") or any(
-                _speaks(s, q, o_of[q["rotation"]]) for s in ("grid", "columns", "walls"))
+            # - and not at all for one the structure has already decisively answered
+            credible = k not in ("corners", "outline") or (not _dominated(q, best) and any(
+                _speaks(s, q, o_of[q["rotation"]]) for s in ("grid", "columns", "walls")))
             if (theirs >= MIN_ONLY[k] and theirs >= MIN_MARGIN * mine and _speaks(k, q, o_of[q["rotation"]])
                     and credible and k not in against):
                 against.append(k)
@@ -790,7 +799,9 @@ def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: st
     res += [abs(v) for v in best["grid_res"]]
     res = np.array(res) if res else np.array([np.inf])
     t_pt = best["t"] * ppi_a
-    runner = d.get("runner")
+    # the next different placement of the SAME turn: the offset the structural wall check compares against
+    runner = max((q for q in reads if q["rotation"] == best["rotation"] and not _same(best, q)),
+                 key=lambda q: q["walls"], default=None)
     out.update({
         "rotation": best["rotation"], "dx": float(t_pt[0]), "dy": float(t_pt[1]),
         "skew_deg": round(float(skew), 4), "holdout_in": None if ho is None else round(ho, 3),
@@ -887,18 +898,23 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
     """The registration of a discipline pair.
 
     `census` is plan_sheet.register_offset (the translation rule). Its answer
-    stands, unchanged, when it is usable and nothing contradicts it: neither
-    proven scale differs, and no two kinds of evidence put the sheet elsewhere.
-    Otherwise the evidence decides, at the ratio the proven scales give.
+    stands, unchanged, when it is usable, unless the two sheets' proven scales
+    differ: a shift cannot line those up. Otherwise the evidence decides, at
+    the ratio the proven scales give.
     `arch` / `other` may carry "pt_per_in" (a number or a function returning
     one) and "name". `census_arch` / `census_other` are the dicts the census
     reads when they differ (an underlay)."""
     old = dict(census(census_arch or arch, census_other or other, **census_kw))
+    pa = po = None
     if old.get("usable"):
-        return old
+        pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
+        if not (pa and po and abs(pa / po - 1) > MAX_SCALE_DEV):
+            return old
+        old.update(usable=False, refused="the two sheets are proven at different scales: a shift cannot line them up")
     if not arch.get("segs") or not other.get("segs"):
         return old                      # no linework to take evidence from: the census' refusal stands
-    pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
+    pa = pa or _lazy(arch.get("pt_per_in"))
+    po = po or _lazy(other.get("pt_per_in"))
     new = align(arch, other, ppi_arch=pa, ppi_other=po)
     if new.get("usable"):
         out = dict(old)

@@ -211,6 +211,18 @@ def test_the_shift_only_census_refuses_two_different_buildings():
     assert not PS.register_offset(A, S)["usable"]
 
 
+def test_a_shift_accepted_between_two_scales_does_not_stand():
+    A, S, ta, ts = pair(Building(1))
+    A["pt_per_in"], S["pt_per_in"] = 1.5, 1.125
+    taken = lambda a, o, **kw: {"usable": True, "dx": 0.0, "dy": 0.0, "refused": None}
+    got = AL.register_sheets(A, S, census=taken)
+    assert got["usable"] and got["ratio"] == pytest.approx(4 / 3)
+    assert true_error_in(got, ta, ts, 1.5) <= 1.0
+    assert got["second_peak"] is not None          # the structural wall check needs an offset to compare
+    A["pt_per_in"] = S["pt_per_in"] = 1.5
+    assert AL.register_sheets(A, S, census=taken)["dx"] == 0.0
+
+
 @pytest.mark.parametrize("seed", range(40))
 def test_never_accepted_more_than_an_inch_out(seed):
     """Random scales, shifts, turns, missing columns, moved columns, decoys, a
