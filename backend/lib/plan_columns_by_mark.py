@@ -748,6 +748,27 @@ def _leader_out(segs, s) -> bool:
     return False
 
 
+def _range_dot(page, s: dict) -> bool:
+    """A dot with one straight line running through its centre to an arrowhead at EACH end: the mark for the range a
+    reinforcing bar is repeated over. A grid or centre line has no arrowheads at its ends."""
+    b = s["box"]
+    cx, cy = _centre(b)
+    heads = [d["rect"] for d in page.drawings
+             if d.get("filled") and len(d["items"]) == 3 and max(d["rect"][2] - d["rect"][0], d["rect"][3] - d["rect"][1]) <= 14]
+    for d in page.drawings:
+        if len(d["items"]) != 1 or d["items"][0][0] != "l":
+            continue
+        (x1, y1), (x2, y2) = d["items"][0][1], d["items"][0][2]
+        for axis, mid, lo, hi in ((0, cx, b[0], b[2]), (1, cy, b[1], b[3])):
+            ends = sorted(((x1, y1), (x2, y2)), key=lambda p: p[1 - axis])
+            side = (b[1], b[3]) if axis == 0 else (b[0], b[2])
+            if (abs(ends[0][axis] - mid) <= 1.0 and abs(ends[1][axis] - mid) <= 1.0
+                    and ends[0][1 - axis] < side[0] - 2 and ends[1][1 - axis] > side[1] + 2
+                    and all(any(r[0] - 1.5 <= x <= r[2] + 1.5 and r[1] - 1.5 <= y <= r[3] + 1.5 for r in heads) for x, y in ends)):
+                return True
+    return False
+
+
 def sheet_scale(page) -> Optional[float]:
     """Points per real inch: the concrete reader's scale reading, else the one scale printed with its "=" run into a word
     ('=1\'-0"'). Only a scale a building plan is drawn at is taken (1/16" to 1" to the foot): anything else is a figure
@@ -968,6 +989,7 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
                 continue
         col = {"mark": w["mark"], "printed": w["printed"], "polygon": s["polygon"], "shape": s["shape"], "by": by,
                "at": [round(cx, 1), round(cy, 1)], "h": w["h"], "solid": s["dark"] or s.get("filled", False),
+               "evident": bool(evidence(s)),
                "drawn_in": ([round(s["sides"][0] / ppi, 1), round(s["sides"][1] / ppi, 1)] if ppi else None)}
         if s["dashed"]:
             name("dashed", "the outline is dashed: a column below or above this slab, not counted", (cx, cy), w["mark"], k, ws)
@@ -1038,6 +1060,9 @@ def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
         if any(t[0] - 2 <= cx <= t[2] + 2 and t[1] - 2 <= cy <= t[3] + 2 or b[0] <= (t[0] + t[2]) / 2 <= b[2]
                and b[1] <= (t[1] + t[3]) / 2 <= b[3] for t in taken):
             aside(_PART_OF, k)
+            continue
+        if s["shape"] == "round" and _range_dot(page, s):
+            aside("a dot on a double-arrow line: the range of reinforcing bars", k)
             continue
         if s["dashed"]:
             aside("drawn broken and unmarked: not a column at this level", k)
@@ -1167,8 +1192,8 @@ def rising_plans(plans_by_floor: Dict[str, dict], schedule: dict) -> bool:
 
 
 def resolve(col: dict, schedule: dict, level: str, rising: bool = False) -> Dict[str, Any]:
-    """One drawn column on one floor: {"confirmed", "size", "why"}. A contradiction is never confirmed; a size that cannot be
-    settled leaves the column counted with no size and says why."""
+    """One drawn column on one floor: {"confirmed", "size", "why"}. A column drawn as one whose size cannot be settled, or
+    disagrees with the schedule, is counted with no size and says why; any other contradiction is not confirmed."""
     mark = col["mark"]
     row = schedule["cells"].get(mark, {})
     below, above = stories_at(schedule, level)
@@ -1191,7 +1216,9 @@ def resolve(col: dict, schedule: dict, level: str, rising: bool = False) -> Dict
     if drawn and shape_ok:
         match = [z for z in shape_ok if _size_agrees(z, drawn[0], drawn[1], col["shape"])]
         if not match:
-            return {"confirmed": False, "size": None,
+            # drawn as a column: that it is there is proven, its size is the question. A plain outline may be anything
+            return {"confirmed": bool(col.get("evident")), "size": None,
+                    "to_settle": f"drawn {drawn[0]:g}x{drawn[1]:g} in, schedule " + " / ".join(size_text(z) for z in shape_ok),
                     "why": f"contradiction: drawn {drawn[0]:g}x{drawn[1]:g} in, scheduled "
                            + " / ".join(size_text(z) for z in shape_ok)}
         if len(match) == 1 and not gap:
@@ -1209,6 +1236,7 @@ def resolve(col: dict, schedule: dict, level: str, rising: bool = False) -> Dict
 OPEN_KINDS = ("contradiction", "two_marks", "mark_not_in_schedule", "mark_without_outline", "outline_without_mark",
               "sizes_not_checked", "outline_other_size", "in_schedule_box", "ends_here", "no_scale", "bubble_or_column", "unread_sheet")
 SIZE_OPEN = "size not settled"
+SIZE_TO_SETTLE = "size to settle"       # drawn and scheduled sizes disagree: the column is counted, its size is not
 
 
 def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False) -> Dict[str, Any]:
@@ -1221,8 +1249,10 @@ def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False) -
     for c in plan["columns"]:
         r = resolve(c, schedule, level, rising)
         if r["confirmed"]:
-            confirmed.append(dict(c, size=r["size"]))
-            if r["why"]:
+            confirmed.append(dict(c, size=r["size"], to_settle=r.get("to_settle")))
+            if r.get("to_settle"):
+                named.append({"kind": "size_contradiction", "mark": c["mark"], "at": c["at"], "why": r["why"]})
+            elif r["why"]:
                 named.append({"kind": "size_gap", "mark": c["mark"], "at": c["at"], "why": r["why"]})
         else:
             named.append({"kind": "ends_here" if r.get("ends_here") else "contradiction", "mark": c["mark"], "at": c["at"], "why": r["why"]})
@@ -1243,7 +1273,8 @@ def floor_result(plan: dict, schedule: dict, level: str, rising: bool = False) -
                                  "and no confirmed outline carries it on the plan"})
     named = [n if "open" in n else dict(n, open=n["kind"] in OPEN_KINDS) for n in named]
     return {"level": level, "count": len(confirmed), "by_mark": dict(Counter(c["mark"] for c in confirmed)),
-            "by_size": dict(Counter(c["size"] or SIZE_OPEN for c in confirmed)),
+            "by_size": dict(Counter(c["size"] or (f"{SIZE_TO_SETTLE}, {c['to_settle']}" if c["to_settle"] else SIZE_OPEN)
+                                    for c in confirmed)),
             "columns": confirmed, "named": named}
 
 

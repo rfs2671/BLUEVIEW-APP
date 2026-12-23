@@ -58,7 +58,7 @@ def _takeoff(track_row, extra=()):
     return result, PL.plain(tk)
 
 
-def test_the_takeoff_shows_columns_by_size_and_floor_at_least_and_the_disagreements_with_both_sheets(tmp_path):
+def test_the_takeoff_shows_columns_by_size_and_floor_and_the_disagreements_with_both_sheets(tmp_path):
     made, bad, left_out, rows, opener = _set_with_a_contradiction_and_an_architect(tmp_path)
     cs = CM.read_set(rows, opener)
     row = S.track_row("filed", {"summary": {"columns_by_mark": CM.report(cs)}, "rows": []}, project_id="p", company_id="c")
@@ -74,12 +74,16 @@ def test_the_takeoff_shows_columns_by_size_and_floor_at_least_and_the_disagreeme
         a, b = made["cells"][m][1]
         sizes[f"{min(a, b)}x{max(a, b)}"] += n
     got = {(l.item, l.level): l.qty for l in result.lines}
+    (unsized,) = [k for k in got if "size to settle" in k[0]]
+    assert got.pop(unsized) == 1.0 and unsized[1] == "2nd floor"
     assert got == {(f"Concrete column {s}", "2nd floor"): float(n) for s, n in sizes.items()}
 
+    # the number is every column drawn (the set's own stray mark and unmarked outline make it "at least"); the sizes in
+    # agreement leave the one in question out, and say so
     cols = [r for r in plain.rows if r.what.startswith("Concrete columns")]
-    assert {r.what: (r.qty, r.floors) for r in cols} == {
-        f"Concrete columns {s} (at least)": (n, (("2", n),)) for s, n in sizes.items()}
+    assert sum(r.qty for r in cols) == sum(sizes.values()) + 1
     assert all(r.minimum and not r.checked for r in cols)
+    assert all("not in this figure" in r.minimum_why for r in cols if "size to settle" not in r.what)
 
     words = [n.what for n in plain.not_checked]
     want_bad = [w for w in words if w.startswith(f"Column {bad}, 2nd floor") and "drawn" in w]

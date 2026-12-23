@@ -944,10 +944,14 @@ def column_lines(track_rows: Sequence[dict]) -> Result:
             plain = f.get("plain") or {}
             beside = (f"{words}: {sum(plain.values())} plain outline(s) of a column's size not counted: {_sizes(plain)}"
                       if plain else "")
+            # a column whose size is in question is in the number and in no size's figure
+            unsized = sum(n for size, n in (f.get("by_size") or {}).items() if size.startswith("size "))
+            apart = f"{words}: {unsized} column(s) with a size to settle are not in this figure" if unsized else ""
             for size, n in sorted((f.get("by_size") or {}).items()):
                 item = f"{COLUMN_ITEM} {size.lower()}"
                 note = "; ".join(x for x in ("at least this many on this floor" if open_ else "",
-                                             "no scale on this sheet, sizes not checked" if unscaled else "", beside) if x)
+                                             "no scale on this sheet, sizes not checked" if unscaled else "", beside,
+                                             "" if size.startswith("size ") else apart) if x)
                 ln = TLine(STRUCTURE, item, size, "Count", words, sheet, label, float(n), "ea", _COLUMN_METHOD,
                            f"{sheet}; column schedule {sched}", "", VERIFIED, note)
                 lines.append(ln)
@@ -960,6 +964,15 @@ def column_lines(track_rows: Sequence[dict]) -> Result:
             for (kind, size), count in alike.items():
                 said = _ALIKE[kind][0 if count == 1 else 1].format(sheet=sheet, size=size)
                 left("", f"Columns, {words}: {count} {said}.", f"{sheet}, {sched}" if sheet else sched)
+            if unsized:
+                split = "; ".join(f"{n} at {z.lower()}" if not z.startswith("size ") else f"{n} with a {z}"
+                                  for z, n in sorted((f.get("by_size") or {}).items(), key=lambda t: t[0].startswith("size ")))
+                left("", f"Columns, {words}: {f['count']} columns - {split}. A size to settle is in the number of columns and in "
+                         "no size's figure.", f"{sheet}, {sched}" if sheet else sched)
+                for n in [x for x in f.get("named") or [] if x["kind"] == "size_contradiction"]:
+                    why = str(n["why"]).replace("contradiction: ", "").replace(" in, scheduled", f" in on {sheet}, scheduled")
+                    left(str(n["mark"]), f"Column {n['mark']}, {words}: {why} on {sched}. It is counted; which size is right?",
+                         f"{sheet}, {sched}" if sheet else sched)
             if plain:
                 left("", f"Columns, {words}: {sum(plain.values())} plain outline(s) of a column's size on {sheet} carry no mark "
                          f"and are not counted: {_sizes(plain)}. They are not filled or speckled like columns.",
