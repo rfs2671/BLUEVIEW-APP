@@ -69245,6 +69245,15 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 paths[fid] = path
             return PlanPage(paths[fid], int(page["page_number"]), cache_dir=tmp)
 
+        dense: set = set()
+        opened = open_page
+
+        def open_page(page):
+            pg = opened(page)
+            if getattr(pg, "too_dense", False):   # not parsed (lib.plan_page): the takeoff says so for this page
+                dense.add((str(page["file_id"]), int(page["page_number"])))
+            return pg
+
         sweeps: Dict[Any, Any] = {}
         rows: List[dict] = []
         opening_rows: List[dict] = []
@@ -69276,6 +69285,9 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             set_questions += out.get("set_questions") or []
             summary["tracks"][track] = out["summary"]
         rows += opening_rows
+        from lib import plan_page as _pp
+        opening_health += [_pp.too_dense_health(p, track) for track, pages in by_track for p in pages
+                           if (str(p.get("file_id")), int(p.get("page_number") or 0)) in dense]
         # SET HEALTH (PR 5), while the PDFs are still here - a callout bubble
         # is read from the page's geometry. A failure is logged, never sinks
         # the pass: its rows stand on their own.
@@ -88193,7 +88205,7 @@ async def _spot_pages_now(pid: str, page_ids: List[str]) -> Dict[Tuple[Any, int]
     return out
 
 
-async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict]) -> List[dict]:
+async def _apply_tag_answers(pid: str, page_ids: List[str], records: List[dict]) -> List[dict]:
     """The one place a person-confirmed count joins the evidence (see
     lib.plan_spot_questions.apply_to_records). No answered group: the records
     are returned as they came. A failure here is logged and leaves them as they
@@ -88217,6 +88229,26 @@ async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict
     except Exception as e:
         logger.warning("person-confirmed counts unreadable for %s: %r", pid, e)
         return records
+
+
+async def _width_answers(pid: str) -> Dict[str, dict]:
+    """{question id: the stored answer} for the "about W" door questions (lib.plan_width_questions)."""
+    from lib import plan_width_questions as wq
+    return {d["_id"]: d for d in await db[wq.COLLECTION].find({"project_id": str(pid)}).to_list(500)}
+
+
+async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict]) -> List[dict]:
+    """Every person's answer joins the evidence here: the tag questions, then the door widths."""
+    out = await _apply_tag_answers(pid, page_ids, records)
+    from lib import plan_width_questions as wq
+    try:
+        if not wq.items_of(out):
+            return out
+        answers = await _width_answers(pid)
+        return wq.apply(str(pid), out, answers) if answers else out
+    except Exception as e:
+        logger.warning("door width answers unreadable for %s: %r", pid, e)
+        return out
 
 
 _SPOT_BLOCKERS: Dict[str, Tuple[str, Dict[Tuple[str, str], List[str]]]] = {}
@@ -88699,6 +88731,9 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     with_group = {(str(g.get("track") or "filed"), str(g.get("sheet_number"))) for g in live
                   if g.get("status") == psq.READY and psq.needs_completeness(g)}
     questions = sc.questions(checks) + questions + sc.floor_questions(checks, with_group)
+    # the doors whose width only the drawing gives: at most a few a set, one a width (lib.plan_width_questions)
+    from lib import plan_width_questions as wq
+    questions = questions + wq.questions(pid, wq.items_of(health_now), await _width_answers(pid))
     # A PLACE IN DISPUTE WHOSE FLOOR HAS NO REFUSAL LEFT (the app counts the tag itself, and a person's no stands against one
     # of its rows) is asked again too, with both readings: the only way the app can settle it
     by_id = {g["_id"]: g for g in any_reader}
@@ -88760,6 +88795,9 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str, tight
     in JSON so the phone app and the web page read it the same way."""
     from lib import plan_spot_questions as psq
     from lib.plan_page import open_page
+    from lib import plan_width_questions as wq
+    if group_id.startswith(wq.PREFIX):
+        return await _width_question_crop(str(project_id), group_id)
     from lib import plan_sheet_check as sc
     pid = str(project_id)
     if group_id.startswith(sc.PREFIX):
@@ -88800,6 +88838,36 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str, tight
     w, h = _Image.open(_io.BytesIO(png)).size
     return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
             "width": w, "height": h}
+
+
+async def _width_question_crop(pid: str, group_id: str) -> dict:
+    """One of the doors an "about W" question is about, cut from its sheet."""
+    from lib import plan_width_questions as wq
+    from lib.plan_page import open_page
+    q = next((x for x in wq.every(pid, wq.items_of(await _spot_health_docs(pid))) if x["group_id"] == group_id), None)
+    if q is None:
+        raise HTTPException(status_code=404, detail="no such question on this project")
+    _items, page_of, files = await _spot_current_items(pid)
+    place = q["places"][0]
+    page = page_of.get((q["track"], place["sheet"]))
+    if page is None:
+        raise HTTPException(status_code=409, detail="the drawing was replaced; this question is no longer open")
+    try:
+        path = await _spot_pdf(files, page["file_id"], page.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+
+    def _render():
+        pg = open_page(path, int(page["page_number"]))
+        try:
+            return wq.render_place(pg, place["box"])
+        finally:
+            pg.close()
+    png = await asyncio.to_thread(_render)
+    from PIL import Image as _Image
+    import io as _io
+    w, h = _Image.open(_io.BytesIO(png)).size
+    return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h}
 
 
 # ── WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (lib.plan_disagree) ─────────
@@ -89151,6 +89219,9 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
     pid = str(project_id)
     if body.verdict == psq.V_ONE_BY_ONE:         # "show me one at a time": nothing to store
         return {"group_id": group_id, "spot_id": spot_id, "answer": None, "opened": True}
+    from lib import plan_width_questions as wq
+    if group_id.startswith(wq.PREFIX):
+        return await _width_write_answer(pid, group_id, spot_id, body, current_user)
     from lib import plan_sheet_check as sc
     if group_id.startswith(sc.PREFIX):
         docs = await _sheet_write_answers(pid, [{"group_id": group_id, "spot_id": spot_id, "seen": body.seen,
@@ -89170,6 +89241,47 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
             # a spot's new answer takes the floor's "every tag is boxed" back
             "reset_completeness": bool(spot_id != psq.COMPLETE and (before[group_id].get("completeness") or {}).get("answer")),
             "provenance": psq.provenance(new) if psq.state(new) == "complete" else ""}
+
+
+async def _width_write_answer(pid: str, group_id: str, spot_id: str, body: "SpotAnswer", current_user: dict) -> dict:
+    """One "about W" answer: the question must still be the one shown, over the same doors, and unanswered by anyone
+    else since the screen was loaded. Kept with who, their role and the time; audit-logged."""
+    from lib import plan_width_questions as wq
+    from pymongo.errors import DuplicateKeyError
+    answers = await _width_answers(pid)
+    q = next((x for x in wq.every(pid, wq.items_of(await _spot_health_docs(pid)), answers)
+              if x["group_id"] == group_id), None)
+    if q is None:
+        raise HTTPException(status_code=409, detail="that question is no longer open")
+    if not body.shown or not body.verdict:
+        raise HTTPException(status_code=409, detail=_SPOT_STALE_SCREEN)
+    if body.shown != q["shown"]:
+        raise HTTPException(status_code=409, detail=_SPOT_CHANGED)
+    if (body.seen or "") != q["seen"]:
+        raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+    answer = wq.answer_of(body.verdict)
+    if answer is None:
+        raise HTTPException(status_code=422, detail="that is not one of this question's buttons")
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    doc = {"project_id": pid, "answer": answer, "verdict": body.verdict, "shown": body.shown, "answered_by": who,
+           "answered_by_name": (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member",
+           "answered_by_role": str((current_user or {}).get("role") or ""),
+           "answered_at": datetime.now(timezone.utc).isoformat()}
+    before = answers.get(group_id)
+    if before is None:
+        try:
+            await db[wq.COLLECTION].insert_one(dict(doc, _id=group_id))
+        except DuplicateKeyError:
+            raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+    else:
+        res = await db[wq.COLLECTION].update_one(
+            {"_id": group_id, "project_id": pid, "answered_at": before.get("answered_at")}, {"$set": doc})
+        if not getattr(res, "matched_count", 0):
+            raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+    await audit_log("plan_spot_answered", who, "plan_width_answer", group_id,
+                    {"project_id": pid, "answer": answer, "doors": q["count"], "width": q["tag"], "track": q["track"]})
+    return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict, "answer": answer,
+            "seen": wq.stamp({group_id: doc}, group_id), "reset_completeness": False}
 
 
 class SpotAnswerMany(BaseModel):
@@ -89709,6 +89821,8 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
              if with_answers else [])
     from lib import plan_sheet_check as _sc
     spots += (await db[_sc.COLLECTION].find(by_project).to_list(2000)) if with_answers else []
+    from lib import plan_width_questions as _wq
+    spots += (await db[_wq.COLLECTION].find(by_project).to_list(500)) if with_answers else []
     # A PERSON'S PICKED WALL HEIGHT makes wall square feet (lib.plan_deck_height): every pick is an input
     from lib import plan_deck_height as _dhh
     spots += (await db[_dhh.COLLECTION].find(by_project, {"input_hash": 1, "answer": 1, "picked_inches": 1})

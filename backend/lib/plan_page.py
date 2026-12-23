@@ -52,6 +52,19 @@ def _mul(m, n):
 
 log = logging.getLogger(__name__)
 
+#: A PAGE TOO DENSE TO READ. Parsing the text of a page with a million drawn paths takes gigabytes and minutes, and a
+#: process that runs out of memory there dies with everything it was reading (Baily's zoning sheet: 942,974 paths,
+#: 4.7 GB). Past this many objects a page is not parsed at all: no ink, no words, and the reason on the takeoff.
+TOO_DENSE_OBJECTS = int(os.environ.get("PLAN_TOO_DENSE_OBJECTS", "600000"))
+TOO_DENSE = "This page is too dense to read. Its doors, windows and walls are not counted"
+#: the set-health kind the takeoff lists such a page by
+TOO_DENSE_KIND = "page_too_dense"
+
+
+def too_dense_health(page: dict, track: str) -> dict:
+    sheet = str(page.get("sheet_number") or f"p{page.get('page_number')}")
+    return {"kind": TOO_DENSE_KIND, "sheet": sheet, "subject": sheet, "track": track, "detail": TOO_DENSE}
+
 #: THE DRAWINGS OF A PAGE ARE PARSED ONCE PER PASS, NOT ONCE PER STAGE. Reading a page's
 #: paths through pdfium is the slowest single step of the glyph pass (5-13 s a plan sheet,
 #: 890,000 paths over Baily's six floors) and every stage opened its own PlanPage and read
@@ -88,6 +101,8 @@ class PlanPage:
             self._pg = self._doc[self.page_number - 1]
             self.rotation = int(self._pg.get_rotation()) % 360
             l, b, r, t = self._pg.get_cropbox()
+            import pypdfium2.raw as R
+            self.too_dense = R.FPDFPage_CountObjects(self._pg) > TOO_DENSE_OBJECTS
         self._box = (l, b, r, t)
         uw, uh = r - l, t - b
         self.width, self.height = ((uh, uw) if self.rotation in (90, 270)
@@ -115,6 +130,8 @@ class PlanPage:
     # ── drawings ──────────────────────────────────────────────────────────
     @property
     def drawings(self) -> List[dict]:
+        if self.too_dense:
+            return []
         if self._drawings is None:
             got = self._load_cached_drawings()
             if got is None:
@@ -339,6 +356,9 @@ class PlanPage:
         `directed_words`, keeping each one's box. A dimension string sits ON
         its dimension line, and which edge of the box faces the line depends
         on the direction (lib.plan_scale)."""
+        if self.too_dense:
+            self._frame_refusal = TOO_DENSE
+            return []
         if self._word_boxes is None:
             key = _words_key(self.path, self.page_number)
             got = _WORDS.get(key)

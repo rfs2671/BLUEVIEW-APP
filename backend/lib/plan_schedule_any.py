@@ -192,6 +192,21 @@ def length(cell: Any, header: str = "") -> Optional[float]:
     return (round(value / 25.4, 4) if unit == "mm" else value) or None
 
 
+#: the schedule's own words for a pair: "(2) 3'-0\"", "PR 3'-0\"", "PAIR OF 3'-0\"", "2 @ 3'-0\"", "3'-0\" PR"
+_PAIR_BEFORE = re.compile(r"(?i)^\s*(?:\(\s*2\s*\)|PAIR(?:\s+OF)?|PR\.?|2\s*@)\s*")
+_PAIR_AFTER = re.compile(r"(?i)\s*(?:\(\s*2\s*\)|\(?\s*(?:PAIR|PR)\.?\s*\)?)\s*$")
+
+
+def _one_leaf(cell: Any) -> Tuple[str, int]:
+    """(the cell without its pair words, 2) for a cell worded as a pair, else (the cell, 1)."""
+    s = str(cell or "")
+    for rx in (_PAIR_BEFORE, _PAIR_AFTER):
+        got, n = rx.subn("", s, count=1)
+        if n:
+            return got, 2
+    return s, 1
+
+
 def size_of(cell: Any, header: str = "") -> Tuple[Optional[float], Optional[float]]:
     """(width, height) of a size cell. Width x height unless the heading says height first. A side the cell does
     not print ("VARIES X 8'-0\"") stays None."""
@@ -251,13 +266,17 @@ def _entry(mark: str, note: str, name: str, sub: Optional[str], header: str, cel
     w, h = (None, None)
     size_text = _value(cells.get("size"))
     if size_text:
-        w, h = size_of(size_text, cells.get("size_head") or "")
+        one, leaves = _one_leaf(size_text)
+        w, h = size_of(one, cells.get("size_head") or "")
+        w = w * leaves if w else w
     said = {}
     for side, head in (("width", "width_head"), ("height", "height_head")):
         cell, unit = _value(cells.get(side)), unit_of(cells.get(head) or "")
         said[side] = f"{cell} {unit}" if cell and unit and _BARE.match(cell) else cell
     if w is None:
-        w = length(said["width"])
+        one, leaves = _one_leaf(said["width"])
+        w = length(one)
+        w = w * leaves if w else w
     if h is None:
         h = length(said["height"])
     shown = size_text or " x ".join(x for x in (_value(cells.get("width")), _value(cells.get("height"))) if x)

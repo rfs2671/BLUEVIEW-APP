@@ -200,13 +200,16 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     raw = str(reason or "")
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
+    said = re.search(r"This page is too dense to read\. Its doors, windows and walls are not counted", raw)
+    if said:
+        return said.group(0)
     said = _NOT_FOUND.search(raw)
     if said:
         return said.group(0)
     said = re.search(r"Doors with no tag were not looked for on this set: (?:(?! \(sheet)[^;])+", raw)
     if said:
         return said.group(0)
-    said = re.search(r"\d+ doors? (?:has|have) no tag and (?:is|are) not in this count|doors with no tag are not read on this sheet", raw)
+    said = re.search(r"\d+ doors? (?:has|have) no tag and (?:is|are) not in this count|doors with no tag are not read on this sheet|doors with no tag were not counted here", raw)
     if said:                        # the number is the point: a door total is never shown as complete
         return said.group(0)
     m = re.search(r"\((DOOR|WINDOW) SCHEDULE\): in the schedule, but not counted - .*no plan prints it", raw)

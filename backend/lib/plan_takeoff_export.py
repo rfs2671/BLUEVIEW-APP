@@ -959,6 +959,17 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
             _unlisted_words(shown, sh, kind, records)))
 
 
+def _unread_page_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """A page too dense to read (set health `page_too_dense`, lib.plan_page): named, one line a page, never silent."""
+    for h in records:
+        if h.get("record_type") != "set_health" or h.get("kind") != "page_too_dense":
+            continue
+        sheet = str(h.get("sheet") or "")
+        ctx.refused.append(Line(DOORS_WINDOWS, "Pages not read", sheet, BUILDING, "", None, "ea",
+                                ob.labels.get(str(h.get("track") or S._FILED)) or S._FILED_LABEL, sheet, "", "", "",
+                                f"{h.get('detail')} (sheet {sheet})"))
+
+
 def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
     """Door and window tags counted off the plans that no schedule mark answers (set health
     `tags_counted_from_plans`, lib.plan_plan_tags): tags holding a WIDTH, and marks on a set with no readable
@@ -973,6 +984,9 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         if h.get("class") == "width":
             item, shown = "Door tags by width", tag if tag.endswith("doors") else f"{tag} doors"
             said = f"counted from the width tags on the plan, not from a schedule mark: {h.get('detail')}"
+        elif h.get("class") == "tag_no_door":
+            item, shown = "Door tags with no door drawn", tag
+            said = str(h.get("detail"))
         elif h.get("class") == "elevator":
             item, shown = "Elevator doors", "elevator doors"
             said = str(h.get("detail"))
@@ -987,15 +1001,19 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         if h.get("counted") and levels:
             for lv in levels:
                 ctx.out.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level if len(levels) == 1 else _floor_word(lv),
-                                    n, "ea", label, sheet, sheet, said, f'{n} tags reading {tag} on {sheet}'))
+                                    n, "ea", label, sheet, sheet, said,
+                                    f'{n} drawn on {sheet}' if h.get("kind_of") == "elevator door"
+                                    else f'{n} drawn with no tag on {sheet}' if h.get("class") == "untagged"
+                                    else f'{n} tags reading {tag} on {sheet}'))
         elif h.get("counted"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not added up: which floor the sheet "
                                         f"is for is not read"))
         elif h.get("class") == "untagged" and str(h.get("detail")).startswith("Doors with no tag were not looked"):
-            ctx.refused.append(Line(DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, "", "", "",
-                                    "", str(h.get("detail"))))
-        elif h.get("class") == "untagged":
+            on = "" if sheet == "(set)" else sheet
+            ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR if on else BUILDING, level if on else "", None,
+                                    "ea", label, on, "", "", "", str(h.get("detail"))))
+        elif h.get("class") in ("untagged", "tag_no_door", "elevator"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{h.get('detail')} (sheet {sheet})"))
         else:
@@ -1212,6 +1230,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     _not_found_lines(ctx, records, ob)
     _unscheduled_tag_lines(ctx, records, ob)
     _plan_tag_lines(ctx, records, ob)
+    _unread_page_lines(ctx, records, ob)
     _size_notes(ctx, records)
     _ambiguous_lines(ctx, records, ob)
     _unread_schedule_lines(ctx, records)

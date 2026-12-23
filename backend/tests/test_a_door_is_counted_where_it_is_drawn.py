@@ -59,6 +59,16 @@ class Plan:
         for p, q in zip(pts, pts[1:]):
             self.line(p, q)
 
+    def walls(self, at, deg, gap):
+        """A wall's two ends, `gap` points apart from `at` in the direction `deg`, running on away from the doorway."""
+        a = math.radians(deg)
+        u, v = (math.cos(a), math.sin(a)), (-math.sin(a), math.cos(a))
+        for start, away in ((0.0, -1), (gap, 1)):
+            end = [(at[0] + u[0] * start + v[0] * s, at[1] + u[1] * start + v[1] * s) for s in (-3.0, 3.0)]
+            far = [(p[0] + away * u[0] * 20, p[1] + away * u[1] * 20) for p in end]
+            for p, q in ((end[0], end[1]), (end[0], far[0]), (end[1], far[1])):
+                self.page.draw_line(p, q, color=(0, 0, 0), width=1.4)
+
     def text(self, at, words):
         self.page.insert_text((at[0] - 4 * len(words) / 2, at[1] + 3), words, fontsize=8)
 
@@ -69,6 +79,8 @@ class Plan:
         self.leaf(at, (tip.x, tip.y))
         if swing:
             self.swing(at, width * PPI, turn, 1)
+        if not self.oc:                                 # off a door layer a door is known by the wall it stands in
+            self.walls(at, turn + 90, width * PPI)
         label = f'{width}"' if text is None else text
         if label:
             mid = _turn((at[0] + length / 2, at[1] + 10), at, turn)
@@ -82,6 +94,8 @@ class Plan:
             h = _turn(hinge, at, turn)
             t = _turn(_turn((hinge[0] + length, hinge[1]), hinge, deg), at, turn)
             self.leaf((h.x, h.y), (t.x, t.y), 1.9 if deg == 45 else -1.9)
+        if not self.oc:
+            self.walls(at, turn, 2 * width * PPI)
         label = f'(2){width}"' if text is None else text
         if label:
             mid = _turn((at[0] + width * PPI, at[1] + 8), at, turn)
@@ -391,8 +405,6 @@ def test_sliding_panels_beside_an_elevator_label_are_elevator_doors_outside_the_
 
 
 @pytest.mark.parametrize("families,layered,why", [
-    ({"DOOR SCHEDULE": {"kind": "door", "tags": ["D-1"]}}, False, "states no door sizes"),
-    ({}, False, "no door schedule"),
     ({"DOOR SCHEDULE": {"kind": "door", "tags": ["D-1"], "widths": {"D-1": 36.0}}}, True, "door tag layers")])
 def test_a_set_where_doors_with_no_tag_are_not_looked_for_says_so(tmp_path, monkeypatch, families, layered, why):
     page = Plan().read(tmp_path)
@@ -401,6 +413,16 @@ def test_a_set_where_doors_with_no_tag_are_not_looked_for_says_so(tmp_path, monk
     said = [h for h in ppt.census(floors, lambda p: page, [], families) if h.get("class") == "untagged"]
     assert len(said) == 1 and not said[0]["counted"]
     assert said[0]["detail"].startswith("Doors with no tag were not looked for on this set") and why in said[0]["detail"]
+
+
+@pytest.mark.parametrize("families", [{"DOOR SCHEDULE": {"kind": "door", "tags": ["D-1"]}}, {}])
+def test_a_plan_with_no_tag_layers_is_looked_at_with_or_without_a_schedule(tmp_path, monkeypatch, families):
+    """Doors with no tag are read from the drawing there: nothing says they were not looked for."""
+    page = Plan().read(tmp_path)
+    _tagged(monkeypatch, [], False)
+    floors = [{"arch_p": {"sheet_number": "A-1", "page_number": 1, "sheet_title": "1ST FLOOR PLAN"}}]
+    assert not [h for h in ppt.census(floors, lambda p: page, [], families)
+                if "not looked for" in str(h.get("detail"))]
 
 
 def test_the_not_looked_for_statement_reaches_the_sheet():
