@@ -182,3 +182,11 @@ def test_a_continued_heading_is_the_same_schedule(tail):
     b = _sch([["D2", "2'-6\"", HIGH, "A", "1"]], name="DOOR SCHEDULE" + tail, sheet="A-601")
     fams = popen.families([a, b])
     assert list(fams) == ["DOOR SCHEDULE"] and fams["DOOR SCHEDULE"]["widths"] == {"D1": 36.0, "D2": 30.0}
+
+
+def test_an_equipment_heading_names_no_other_tables_marks():
+    from lib import plan_glyph_pass as gp
+    rows = lambda *m: {"name": "FAN SCHEDULE", "columns": [{"header": "TAG", "role": "identifier"}],
+                       "rows": [[x] for x in m], "sheet_number": "M-200", "tier": "schedule_cell"}
+    fams = gp.families([rows("EF-1", "EF-2"), rows("SF-9")])
+    assert fams and all("other_table_lists" not in f for f in fams.values())

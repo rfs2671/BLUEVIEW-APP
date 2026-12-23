@@ -81,6 +81,7 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         psa.picture_copies(out[name], s, [o for o in schedules if (o.get("name") or "").strip().upper() == name],
                            lambda o: psm.expand_tags(psym.closed_set_from_schedule(o.get("columns") or [],
                                                                                    o.get("rows") or [])[0]))
+        out[name].pop("other_table_lists", None)        # an equipment heading's other tables are legends as often
     return out
 
 
