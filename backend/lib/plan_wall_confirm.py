@@ -32,6 +32,8 @@ import re
 from collections import OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib.plan_dates import local_day
+
 COLLECTION = "plan_wall_answers"
 
 YES, NO, NOT_SURE = "yes", "no", "not_sure"
@@ -374,10 +376,8 @@ def provenance(a: Dict[str, Any]) -> str:
 
 
 def _when(d: Any) -> str:
-    try:
-        return d.strftime("%b %d, %Y").replace(" 0", " ")
-    except Exception:
-        return str(d or "")[:10]
+    day = local_day(d)
+    return day.strftime("%b %d, %Y").replace(" 0", " ") if day else str(d or "")[:10]
 
 
 def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:

@@ -196,8 +196,8 @@ def test_r6_a_failed_slab_reading_with_only_architect_rows_still_asks_never_says
     lv = {"sheet": "A-301", "title": "S", "levels": [], "proof": True,
           "intervals": [{"from": "4TH FLOOR", "to": "5TH FLOOR", "from_token": "FLOOR_4", "to_token": "FLOOR_5", "inches": Fraction(124), "text": "10'-4\""}]}
     built = dh.build_questions("p", lv, facts, TYPES, unread=unread)
-    assert built["not_asked"] and all("no slab thickness is printed" not in x["why"] for x in built["not_asked"])
-    assert "could not be read" in built["not_asked"][0]["why"]
+    assert not built["not_asked"] and built["questions"][0]["options"] == []                    # asked, never "no height"
+    assert built["questions"][0]["unread_structural"]
 
 
 def test_p2_a_blocker_record_carries_its_quote_and_its_reason():

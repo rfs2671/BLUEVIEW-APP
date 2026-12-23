@@ -602,10 +602,9 @@ def test_p2_the_failure_fallback_names_the_sheet_and_never_says_no_slab_is_print
     with patch.object(dh, "_slab_facts_impl", side_effect=RuntimeError("x")):
         b, facts, un = _questions(recs)
     assert facts == [] and [u["reason"] for u in un] == ["the notes on S-105 could not be read", "the notes could not be read"]
-    assert [x["floor"] for x in b["not_asked"]] == ["4th floor"]
-    why = b["not_asked"][0]["why"]
-    assert "could not be read" in why and "S-105" in why and "no slab thickness is printed" not in why
-    assert sorted(str(r["sheet"]) for r in b["not_asked"][0]["records"]) == ["", "S-105"]
+    # ruled 2026-12-22: a floor a structural plan covers is ASKED, with nothing to pick and the plan named: never left without a height
+    assert not b["not_asked"] and [(x["floor"], x["options"]) for x in b["questions"]] == [("4th floor", [])]
+    assert sorted(str(r["sheet"]) for r in b["questions"][0]["unread_structural"]) == ["", "S-105"]
 
 
 def test_p2_a_dying_cursor_or_titles_iterable_never_raises():

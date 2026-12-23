@@ -32,11 +32,11 @@ def job(recs, intervals=None, pages=PAGES):
 
 
 def buttons(j):
-    """the slab thicknesses the floor's question offers"""
+    """the slab thicknesses the floor's question offers, "It could be" ones included"""
     out = set()
     for a in j.plan()["asks"]:
         for o in dh.person_question(a, j.a)["options"]:
-            out.add(o["label"].replace("Yes, ", "").split('" slab')[0])
+            out.add(o["label"].replace("Yes, ", "").replace("It could be ", "").split('"')[0])
     return out
 
 
@@ -44,7 +44,7 @@ def screen_words(j):
     return str(j.screen()) + str([q["evidence"]["text"] for q in j.qs])
 
 
-# ── P1-1: only a note that says it is the foundation's is the lowest floor's alone ──────────────────────────────
+# ── P1-1: a foundation sheet is a general sheet; its title only stops it blocking the floors above ──────────────
 
 FP = [{"sheet_number": "S-100", "sheet_title": "FOUNDATION PLAN", "_id": "f", "discipline": "ST"}]
 
@@ -62,10 +62,12 @@ def test_a_note_on_a_foundation_plan_that_is_not_the_foundations_reaches_the_upp
 
 
 @pytest.mark.parametrize("text", ['36" THK. MAT SLAB', 'FOOTING SLAB 24" THK.', '5" SLAB ON GRADE', '5" S.O.G. SLAB', 'FOUNDATION SLAB 24"'])
-def test_a_note_that_says_mat_footing_or_slab_on_grade_stays_the_lowest_floors(text):
+def test_a_foundation_note_never_blocks_or_changes_the_proposal_above_it(text):
     j = job([note("S-202", 2, 8), note("S-203", 3, 8), found(text)], [iv(1, 2), iv(2, 3)], FP)
     top = next(q for q in j.qs if q["level_token"] == "FLOOR_2")
-    assert not any("S-100" in t for t in top["evidence"]["text"]), (text, top["evidence"]["text"])
+    # listed like any general sheet's note; the floor above still proposes its own sheet's figure and nothing else
+    assert any("S-100" in t for t in top["evidence"]["text"]) and top["state"] == "settled" and not top["unread_structural"], (text, top)
+    assert [o["slab_in"] for o in top["options"]] == [8.0], (text, top["options"])
 
 
 # ── P1-2: the next note in the box does not stop a clear figure being read ──────────────────────────────────────

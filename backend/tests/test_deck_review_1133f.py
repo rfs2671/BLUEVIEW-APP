@@ -232,8 +232,8 @@ def test_13_the_ask_after_a_no_asks_the_slab_in_two_short_lines():
     assert pq["where"] == ('S-202.00 and S-203.00 print 8". The architect\'s A-401.00 prints 8.5". You said 8" was not right.')
     assert "The app read" in pq["why"]
     labels = [o["label"] for o in pq["options"]]
-    assert labels == ['8" slab (S-202.00 and S-203.00)', '8.5" slab (architect\'s A-401.00)'], labels
-    assert all(o["detail"].startswith("Walls would be ") for o in pq["options"])
+    assert labels == ['8" slab', '8.5" slab'], labels
+    assert [o["detail"].split(" Walls would be ")[0] for o in pq["options"]] == ["S-202.00 and S-203.00.", "Architect's A-401.00."]
     assert pq["buttons"]["not_sure"] == "Not sure"
 
 
@@ -290,7 +290,7 @@ def test_16_the_button_text_is_only_the_height_and_how_it_was_read_is_behind_the
     for a in asks:
         pq = dh.person_question(a, {}, 1, 1)
         for o in pq["options"]:
-            assert o["detail"] in ("Your earlier answer, kept.",) or (o["detail"].startswith("Walls would be ") and o["detail"].endswith(" tall.")), o["detail"]
+            assert ". Walls would be " in o["detail"] and o["detail"].endswith('".') and '"' not in o["detail"].split(". Walls")[0], o["detail"]
         assert "text layer" not in str(pq) and "text layer" not in pq["where"]
     pq = dh.person_question(next(a for a in asks if any("2ND FLOOR" in k for k in a["floor_keys"])), {}, 1, 1)
     assert "from a picture of the sheet" in pq["why"] and "S-202.00" in pq["why"]

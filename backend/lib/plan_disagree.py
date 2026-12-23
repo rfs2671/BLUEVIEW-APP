@@ -784,22 +784,23 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
     from lib import plan_deck_height as dh
     if not levels or not levels.get("intervals"):
         return []
-    qmap = {str(q.get("level_token") or q.get("level")): q for q in (questions or [])}
+    qmap = {dh.floor_key(q): q for q in (questions or [])}
     groups: Dict[tuple, dict] = {}
     names: Dict[str, str] = {}
     kept: Dict[tuple, dict] = {}          # floors counted with a person's figure that no structural plan prints
-    for iv in dh.storey_intervals(levels):       # the same storeys build_questions asks about (a BASE PLANE is the first)
+    for iv, key in dh.keyed_storeys(levels):     # the same storeys build_questions asks about (a BASE PLANE is the first)
         tok = str(iv.get("to_token") or iv.get("to") or "")
         names[tok] = "bulkhead roof" if dh._above_kind(iv) == "bulkhead" else ("roof" if dh._above_kind(iv) == "roof" else str(iv.get("to") or tok))
         kind = dh._above_kind(iv)
         sv, arch = dh.structural_view(iv, facts), dh.architect_view(iv, facts)
-        own_q = qmap.get(str(iv.get("from_token") or iv.get("from")))
+        own_q = qmap.get(key)
         if sv and own_q is not None and answers is not None:
             ap = dh.resolve(own_q, answers)["answer"]
             if ap and not ap.get("settled") and all(abs(float(ap["picked_inches"]) - x["deck_in"]) >= 0.01 for x in sv):
                 slab = float(own_q["floor_to_floor_in"]) - float(ap["picked_inches"])
                 who = ap.get("answered_by_name") or "Someone"
-                k_ = (kind, slab, tuple(x["slab_in"] for x in sv), who, dh.when(ap.get("answered_at")), str(ap["picked_text"]))
+                did = "entered" if ap.get("entered") and ap.get("entered_by") in (None, who) else "answered"
+                k_ = (kind, slab, tuple(x["slab_in"] for x in sv), who, dh.when(ap.get("answered_at")), str(ap["picked_text"]), did)
                 kept.setdefault(k_, {"tokens": [], "sv": sv})["tokens"].append(tok)
         for x in sv:
             diff = [a for a in arch if abs(a["slab_in"] - x["slab_in"]) > 1e-6]
@@ -807,7 +808,7 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                 # only floors the structural plans really settle (ONE structural figure, proven) share a "Used" line with
                 # each other: the line says what lib.plan_deck_height.resolve() does for every floor it names
                 used, own = len(sv) == 1 and bool(x["proof"]), None
-                q = qmap.get(str(iv.get("from_token") or iv.get("from")))
+                q = qmap.get(key)
                 if questions is not None and q is None:
                     # the floor has no question (no wall type in the set runs slab to deck): no height is worked out or
                     # applied there, so no line may say it is "Used"
@@ -837,12 +838,13 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                              for d0 in g["diff"] for a0 in diff if abs(a0["slab_in"] - d0["slab_in"]) < 1e-6]
         if len(sv) > 1:
             used_in = None          # which structural figure resolve() applies on this floor, if any
-            q = qmap.get(str(iv.get("from_token") or iv.get("from")))
+            q = qmap.get(key)
             if q is not None and answers is not None:
                 ap = dh.resolve(q, answers)["answer"]
                 used_in = next((x["slab_in"] for x in sv if ap and abs(float(ap["picked_inches"]) - x["deck_in"]) < 0.01), None)
-            k = ("struct", kind, tuple(x["slab_in"] for x in sv), used_in)
-            g = groups.setdefault(k, {"tokens": [], "sv": sv, "kind": kind, "used_in": used_in})
+            who = (ap.get("answered_by_name") or "") if used_in is not None else ""
+            k = ("struct", kind, tuple(x["slab_in"] for x in sv), used_in, who)
+            g = groups.setdefault(k, {"tokens": [], "sv": sv, "kind": kind, "used_in": used_in, "who": who})
             if g["tokens"]:
                 # every floor of the group brings its own sheets for each thickness: merge them, never keep only the first floor's
                 g["sv"] = [dict(a, sheets=list(dict.fromkeys(a["sheets"] + b["sheets"])),
@@ -850,12 +852,12 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
                            for a, b in zip(g["sv"], sv)]
             g["tokens"].append(tok)
     items: List[dict] = []
-    for (kind, slab, _s, who, day, height), g in kept.items():
+    for (kind, slab, _s, who, day, height, did), g in kept.items():
         tokens, sv = list(dict.fromkeys(g["tokens"])), g["sv"]
         where = _slab_level_words(tokens, names)
         printed = " and ".join(f'{_fraction_text(x["slab_in"])}" ({sheets_phrase(x["sheets"])})' for x in sv)
-        sentence = (f'{who} answered a {_fraction_text(slab)}" slab on {where} on {day}. The structural plans print {printed}. '
-                    f"The walls are counted {height} high, as {who} answered. Check with the engineer before you order.")
+        sentence = (f'{who} {did} {dh._a(_fraction_text(slab) + chr(34))} slab on {where} on {day}. The structural plans print {printed}. '
+                    f"The walls are counted {height} high, as {who} {did}. Check with the engineer before you order.")
         places = [_slab_place(f, "flagged") for x in sv for f in first_per_sheet(x["facts"])][:MAX_SLAB_PLACES]
         subject = f"{kind}:{_fraction_text(sv[0]['slab_in'])}:K{_fraction_text(slab)}:{','.join(tokens)}"
         items.append(_item(KIND_SLAB, sv[0]["sheets"][0], subject, "", sentence, places))
@@ -867,10 +869,9 @@ def slab_findings(levels: Optional[dict], facts: Sequence[dict], questions: Opti
             sv = g["sv"]
             vals = " and ".join(f'{_fraction_text(x["slab_in"])}" ({sheets_phrase(x["sheets"])})' for x in sv)
             if g["used_in"] is not None:
-                um = next(x for x in sv if x["slab_in"] == g["used_in"])
-                sentence = (f'Used: {_fraction_text(um["slab_in"])}" slab on {where}, the one a saved height matches '
-                            f"({sheets_phrase(um['sheets'])}). Two structural sheets give different slabs: {vals}. "
-                            f"Ask the engineer to correct one of them.")
+                said = dh.prints_words(sv)
+                sentence = (f'{said}. {g["who"] or "Someone"} chose {_fraction_text(g["used_in"])}". The walls on {where} are '
+                            f"counted with it. Ask the engineer to correct one of the sheets.")
             else:
                 sentence = (f"Not used: two structural sheets give different slabs on {where}: {vals}. "
                             f"Ask the engineer to correct one of them.")

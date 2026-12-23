@@ -126,14 +126,14 @@ def test_k3_every_note_that_is_not_read_is_listed_on_the_question():
                                    "3RD FLOOR FRAMING PLAN", "LEVEL 3 FRAMING PLAN"])
 def test_k3_a_plan_the_app_cannot_tie_to_a_floor_is_named(title):
     pages = [{"sheet_number": "S-203", "sheet_title": title, "_id": "p3", "discipline": "ST"}]
-    why = Job().build([], [iv(2, 3)], pages).built["not_asked"][0]["why"]
-    assert "no slab thickness is printed" not in why and "S-203" in why, why
+    j = Job().build([], [iv(2, 3)], pages)
+    assert not j.built["not_asked"] and "S-203" in j.screen()[0]["where"], (j.built["not_asked"], j.screen())
 
 
 def test_k3_the_words_for_an_untied_sheet():
     pages = [{"sheet_number": "S-203", "sheet_title": "FRAMING PLAN", "_id": "p3", "discipline": "ST"}]
-    why = Job().build([], [iv(2, 3)], pages).built["not_asked"][0]["why"]
-    assert "The app could not tell which floor sheet S-203 covers" in why, why
+    where = Job().build([], [iv(2, 3)], pages).screen()[0]["where"]
+    assert "The app could not tell which floor sheet S-203 covers" in where, where
 
 
 def test_k3_lost_keeps_every_note():

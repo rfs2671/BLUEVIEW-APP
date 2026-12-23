@@ -176,6 +176,21 @@ class WhoMayAsk(unittest.TestCase):
         self.assertEqual(h.db[dh.COLLECTION].docs, [])
         self.assertEqual(run(h.send("admin", "POST", f"deck-height-questions/nope/answer", json={"choice": "o1"})).status_code, 409)
 
+    def test_another_thickness_is_stored_as_the_persons_own(self):
+        h = Harness()
+        qs = run(h.send("admin", "GET", "deck-height-questions")).json()["questions"]
+        self.assertTrue(all(q["other"]["label"] == "Another thickness" for q in qs))
+        r = run(h.send("admin", "POST", f"deck-height-questions/{qs[0]['id']}/answer", json={"choice": "slab:10.25"}))
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertIn('Admin entered 10.25"', r.json()["provenance"])
+        rows = h.db[dh.COLLECTION].docs[0]["floors"]
+        self.assertTrue(all(e["entered"] and e["entered_by"] == "Admin" for e in rows), rows)
+        before = len(rows)
+        for bad in ("slab:3", "slab:37", "slab:10.3"):
+            r = run(h.send("admin", "POST", f"deck-height-questions/{qs[0]['id']}/answer", json={"choice": bad}))
+            self.assertEqual(r.status_code, 422, (bad, r.text[:150]))
+        self.assertEqual(len(h.db[dh.COLLECTION].docs[0]["floors"]), before)
+
     def test_a_floor_question_id_of_a_proposed_floor_is_not_the_confirm_question(self):
         """The single floor's own build-time id is not a listed question (the confirm question's id is): 409, nothing stored."""
         h = Harness()
@@ -226,7 +241,7 @@ class AStoredPickThatTheStructuralPlanContradicts(unittest.TestCase):
         h.db[dh.COLLECTION].docs.append({"_id": "old-1", "evidence": evidence, "project_id": str(PROJ), "answer": dh.PICK, "picked_inches": inches,
                                          "picked_text": "9'-7 1/2\"", "level_token": "FLOOR_2", "level": "2ND FLOOR", "floor": "2nd floor",
                                          "input_hash": "older", "answered_by_name": "Roy", "answered_by_role": "Admin",
-                                         "answered_at": datetime(2026, 12, 20, tzinfo=timezone.utc)})
+                                         "answered_at": datetime(2026, 12, 20, 12, tzinfo=timezone.utc)})
 
     def test_both_are_shown_nothing_is_applied_and_the_stored_pick_is_untouched(self):
         h = Harness()
@@ -383,7 +398,7 @@ class AConflictAnsweredStaysOpenableAndKeepsItsAcknowledgement(unittest.TestCase
         keep = next(o["id"] for o in c["options"] if o["keep"])
         self.assertEqual(self._answer(h, c["id"], keep).status_code, 200)
         floor2 = next(q for q in run(h.again("admin", "GET", "deck-height-questions")).json()["questions"] if q["floor"] == "2nd floor")
-        same = next((o["id"] for o in floor2["options"] if o["label"] == "9'-7 1/2\"" or "Walls would be 9'-7 1/2\" tall." in o["detail"]), None)
+        same = next((o["id"] for o in floor2["options"] if o["label"] == "9'-7 1/2\"" or "Walls would be 9'-7 1/2\"." in o["detail"]), None)
         self.assertIsNotNone(same, floor2["options"])
         self.assertEqual(self._answer(h, floor2["id"], same).status_code, 200)
         after = run(h.again("admin", "GET", "deck-height-questions")).json()
@@ -552,7 +567,8 @@ class AKeptHeightTheDrawingsNoLongerOfferIsShownAndConfirmable(unittest.TestCase
         q = next(q for q in run(h.send("admin", "GET", "deck-height-questions")).json()["questions"] if q["floor"] == "2nd floor")
         self.assertEqual(q["answer"], "yes")
         picked = next(o for o in q["options"] if o["id"] == q["picked_option"])
-        self.assertEqual(picked["label"], '7" slab (your earlier answer)')
+        self.assertEqual(picked["label"], '7" slab')
+        self.assertTrue(picked["detail"].startswith("Your earlier answer. Walls would be "), picked["detail"])
         r = run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": picked["id"]}))
         self.assertEqual(r.status_code, 200, r.text[:200])
         self.assertEqual(r.json()["picked"], "9'-9\"")
@@ -566,7 +582,7 @@ class TheCachedSummaryRebuildsWhenAnswerOrderChanges(unittest.TestCase):
         db = AsyncFakeDB()
         base = {"_id": "g1", "project_id": str(PROJ), "answer": dh.PICK, "input_hash": "h", "picked_inches": 115.5,
                 "picked_text": "9'-7 1/2\"", "floor_keys": ["FLOOR_1"], "level_token": "FLOOR_1", "against_structural_in": None,
-                "answered_at": datetime(2026, 12, 20, tzinfo=timezone.utc)}
+                "answered_at": datetime(2026, 12, 20, 12, tzinfo=timezone.utc)}
         db[dh.COLLECTION].docs.append(dict(base, **doc_changes))
         col = db[dh.COLLECTION]
         plain = col.find
@@ -584,7 +600,7 @@ class TheCachedSummaryRebuildsWhenAnswerOrderChanges(unittest.TestCase):
     def test_every_field_resolve_reads_moves_the_fingerprint(self):
         base = self._fp({})
         self.assertEqual(base, self._fp({}))
-        for change in ({"answered_at": datetime(2026, 12, 21, tzinfo=timezone.utc)}, {"against_structural_in": 116.0},
+        for change in ({"answered_at": datetime(2026, 12, 21, 12, tzinfo=timezone.utc)}, {"against_structural_in": 116.0},
                        {"floor_keys": ["FLOOR_1", "FLOOR_7"]}, {"level_token": "FLOOR_7"}, {"picked_text": "9'-9\""},
                        {"answer": dh.NOT_SURE}, {"picked_inches": 117.0}):
             self.assertNotEqual(base, self._fp(change), change)

@@ -104,10 +104,11 @@ export function sameAsFor(questions, index) {
   const q = qs[index];
   const p = index > 0 ? qs[index - 1] : null;
   if (!isDeckQuestion(q) || !isDeckQuestion(p) || p.answer !== 'yes' || q.answer === 'yes' || !p.picked_option) return null;
-  const mine = (q.options || []).map((o) => o.label).join('|');
-  if (!mine || mine !== (p.options || []).map((o) => o.label).join('|')) return null;
+  const same = (o) => `${o.label}~${o.source || ''}`;      // the same slab, printed in the same place
+  const mine = (q.options || []).map(same).join('|');
+  if (!mine || mine !== (p.options || []).map(same).join('|')) return null;
   const picked = (p.options || []).find((o) => o.id === p.picked_option);
-  const opt = picked && (q.options || []).find((o) => o.label === picked.label);
+  const opt = picked && (q.options || []).find((o) => same(o) === same(picked));
   return opt ? { floor: p.floor, option_id: opt.id, label: `Same as the ${p.floor}: ${opt.label}` } : null;
 }
 

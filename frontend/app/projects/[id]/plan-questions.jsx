@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, useWindowDimensions,
+  View, StyleSheet, ScrollView, Pressable, ActivityIndicator, useWindowDimensions,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -9,6 +9,8 @@ import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
 import { SoftPebble } from '../../../src/components/SoftPanel';
 import { PlanButton } from '../../../src/components/PlanUI';
+import Text from '../../../src/components/PlanText';
+import ThicknessPicker from '../../../src/components/ThicknessPicker';
 import TapPicture from '../../../src/components/TapPicture';
 import ZoomPicture from '../../../src/components/ZoomPicture';
 import HeaderBrand from '../../../src/components/HeaderBrand';
@@ -25,6 +27,7 @@ import {
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
+import { feetInches } from '../../../src/utils/slabPicker';
 
 // Project -> Takeoff & Model -> "quick questions". For somebody who has never used an app:
 // ONE picture, ONE question, big buttons. The picture is the exact spot on the drawing with
@@ -138,6 +141,7 @@ export default function PlanQuestionsScreen() {
   const notesOpen = useRef('');                     // the question whose note pictures are still being fetched
   const [noteImgs, setNoteImgs] = useState({});     // their pictures, by "question:note"
   const [whyFor, setWhyFor] = useState('');         // a slab question whose "Why is the app asking?" is open
+  const [picking, setPicking] = useState('');       // a slab question whose "Another thickness" picker is open
   const [dockH, setDockH] = useState(90);           // phone: the height of the bottom bar, kept clear under the last button
   const [vp, setVp] = useState(0);                  // phone: the height of the middle part (between the top and the answers)
   const [askH, setAskH] = useState(150);            // phone: the measured height of the question's words
@@ -473,7 +477,7 @@ export default function PlanQuestionsScreen() {
   const avail = vp > 0 ? vp - askH - 2 * 8 - 6 : win.height * 0.4;
   const slabQ = deck && (q.one_figure || q.slab_ask);
   const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + (q.one_figure ? 0.14 : 0.07);   // one figure: Yes, No and Not sure all show
-  const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines)) : Math.round(Math.max(win.height * 0.28, avail));
+  const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * 0.28, avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
   const answeredNote = q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
@@ -595,6 +599,15 @@ export default function PlanQuestionsScreen() {
   // sheets it was read from after them (structural first), and the long reasons behind "Why is the app asking?".
   const whyText = q.slab_ask ? q.why : q.read_note && !counted ? q.read_note : '';
   const pics = (slabQ && q.pictures) || [];
+  // the last choice on every slab question: any thickness
+  const anotherButton = deck && q.other ? (
+    <PlanButton big variant="tonal" title={q.other.label} disabled={saving} onPress={() => setPicking(q.id)} />) : null;
+  const picker = deck && q.other ? (
+    <ThicknessPicker visible={picking === q.id} floor={q.floor ? `${q.floor[0].toUpperCase()}${q.floor.slice(1)}` : ''}
+                     floorToFloorIn={q.other.floor_to_floor_in} floorToFloor={feetInches(q.other.floor_to_floor_in)}
+                     prefill={q.other.prefill} note={q.other.note} saving={saving} onClose={() => setPicking('')}
+                     onUse={(choice) => { setPicking(''); answer(choice); }} />) : null;
+
   const proposalBlock = slabQ ? (
     <View style={styles.buttons}>
       {q.one_figure ? (
@@ -609,7 +622,11 @@ export default function PlanQuestionsScreen() {
           {q.buttons.no ? <PlanButton big variant="tonal" title={q.buttons.no} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer('not_sure')} /> : null}
           <PlanButton big variant="plain" title={q.buttons.not_sure} busy={saving && savingKey === 'unsure'} disabled={saving} onPress={() => answer('unsure')} />
           {q.options.filter((o) => !o.proposed && !o.keep).map((o) => (
-            <PlanButton key={o.id} big variant="tonal" title={`It is ${o.label}`} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />))}
+            <View key={o.id} style={styles.optionBox}>
+              <PlanButton big variant="tonal" title={`It is ${o.label}`} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
+              {o.detail ? <Text style={[styles.small, sub]}>{o.detail}</Text> : null}
+            </View>))}
+          {anotherButton}
         </View>) : (
         <View style={styles.buttons}>
           {q.options.map((o) => (
@@ -618,11 +635,12 @@ export default function PlanQuestionsScreen() {
               <PlanButton big variant="primary" title={o.label} busy={saving && savingKey === o.id} disabled={saving} onPress={() => answer(o.id)} />
               {o.detail ? <Text style={[styles.small, sub]}>{o.detail}</Text> : null}
             </View>))}
+          {anotherButton}
           <PlanButton big variant="tonal" title={q.buttons.not_sure} busy={saving && savingKey === 'not_sure'} disabled={saving} onPress={() => answer(q.answer === 'yes' ? 'unsure' : 'not_sure')} />
         </View>)}
       {phone ? notesBlock : null}
       {q.unread_note ? <Text style={[styles.small, sub]}>{q.unread_note}</Text> : null}
-      {q.one_figure ? (q.unread || []).map((u, ui) => (
+      {q.one_figure || !pics.length || !q.options.length ? (q.unread || []).map((u, ui) => (
         <View key={`unread:${ui}`}>
           <PlanButton variant="plain" title={u.label} disabled={saving} onPress={() => showUnread(ui)} />
           {slab.option === `unread:${ui}` ? (
@@ -679,6 +697,7 @@ export default function PlanQuestionsScreen() {
           ))}
         </View>
       ))}
+      {anotherButton}
       {(q.unread || []).map((u, ui) => (
         <View key={`unread:${ui}`}>
           <PlanButton variant="plain" title={u.label} disabled={saving} onPress={() => showUnread(ui)} />
@@ -777,6 +796,7 @@ export default function PlanQuestionsScreen() {
                 {q.one_figure || q.slab_ask ? null : <AnswerButton small text={q.buttons.not_sure} disabled={saving} onPress={() => answer('not_sure')} busy={saving && savingKey === 'not_sure'} />}
               </View>)}
           </View>
+          {picker}
         </SafeAreaView>
       </AnimatedBackground>);
   }
@@ -803,6 +823,7 @@ export default function PlanQuestionsScreen() {
       {words}
       <Text style={[styles.body2, sub]}>{q.help}</Text>
       {yesNo ? <View style={styles.buttons}>{answerRow}</View> : <View>{deckBlock}{proposalBlock}</View>}
+      {picker}
       {answeredNote && !wall ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {wall && answeredNote ? <Text style={[styles.small, sub]}>{answeredNote}</Text> : null}
       {saved ? <Text style={[styles.body2, { color: colors.status.success }]}>{saved.text}</Text> : null}

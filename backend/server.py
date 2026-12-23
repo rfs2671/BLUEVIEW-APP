@@ -88694,7 +88694,7 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
 # ══════════════════════════════════════════════════════════════════════════
 
 class DeckHeightAnswer(BaseModel):
-    choice: str          # "o1".."oN" (an offered height), "kept:<inches>" (a height a person kept), "not_sure" or "unsure"
+    choice: str          # "o1".."oN" (an offered height), "kept:<inches>" (a height a person kept), "slab:<inches>" (a thickness they entered), "not_sure" or "unsure"
     same_as: Optional[str] = None   # the floor whose answer the "Same as the ..." button repeated (kept with the answer)
     #: what the screen showed, echoed back (lib.plan_deck_height.person_question): a save without them is refused
     evidence: Optional[str] = None

@@ -31,17 +31,20 @@ def test_the_ask_names_the_sheets_that_print_each_figure_and_puts_the_structural
     pq = _after_no([note("S-202", 2, 8), note("S-212", 2, 8), arch("8.5")])
     assert pq["slab_ask"]
     assert pq["where"] == 'S-202 and S-212 print 8". The architect\'s A-601 prints 8.5". You said 8" was not right.', pq["where"]
-    assert [o["label"] for o in pq["options"]] == ['8" slab (S-202 and S-212)', '8.5" slab (architect\'s A-601)']
+    assert [o["label"] for o in pq["options"]] == ['8" slab', '8.5" slab']
+    assert [o["source"] for o in pq["options"]] == ["S-202 and S-212", "architect's A-601"]
 
 
 def test_a_thinner_architect_figure_still_comes_after_the_structural_one():
     pq = _after_no([note("S-202", 2, 10), arch(8)])
-    assert [o["label"] for o in pq["options"]] == ['10" slab (S-202)', '8" slab (architect\'s A-601)']
+    assert [o["label"] for o in pq["options"]] == ['10" slab', '8" slab']
+    assert [o["source"] for o in pq["options"]] == ["S-202", "architect's A-601"]
 
 
 def test_a_proposal_says_which_sheet_each_other_figure_is_from():
     _j, (pq,) = _ask([note("S-202", 2, 8), arch("8.5")])
-    assert [o["label"] for o in pq["options"]] == ['Yes, 8" slab', '8.5" slab (architect\'s A-601)']
+    assert [o["label"] for o in pq["options"]] == ['Yes, 8" slab', '8.5" slab']
+    assert pq["options"][1]["detail"] == "Architect's A-601."
 
 
 def test_with_only_the_architects_figures_the_ask_says_which_plan_was_not_read():

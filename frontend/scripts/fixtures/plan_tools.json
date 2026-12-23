@@ -299,6 +299,7 @@
         "types": "",
         "layers": "",
         "pictures": [{"part": "unread", "n": 0, "k": 0, "sheet": "S-201.00", "structural": true, "label": "its slab note could not be read"}, {"part": "slab", "n": 0, "k": 0, "sheet": "S-202.00", "structural": true, "label": "8\" slab"}, {"part": "slab", "n": 1, "k": 0, "sheet": "A-401.00", "structural": false, "label": "8.5\" slab"}],
+        "other": {"label": "Another thickness", "floor_to_floor_in": 124, "prefill": null, "note": ""},
         "options": [
           {"id": "o1", "label": "8\" slab", "detail": "Walls would be 9'-8\" tall.", "sheets": ["S-202.00"], "proposed": false},
           {"id": "o2", "label": "8.5\" slab", "detail": "Walls would be 9'-7 1/2\" tall.", "sheets": ["A-401.00"], "proposed": false}

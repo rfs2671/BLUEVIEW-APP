@@ -229,7 +229,9 @@ def test_a_foundation_plan_does_not_make_the_floors_above_ask(title):
     j = _with_foundation(title)
     assert j.states() == ["ask", "propose"], (title, j.states())
     upper = j.qs[1]
-    assert not upper["unread_structural"] and not any("MAT SLAB" in r for r in upper["evidence"]["text"])
+    # ruled 2026-12-22: listed on the floors above like any general sheet's note; it never blocks or changes their proposal
+    assert not upper["unread_structural"] and any("MAT SLAB" in r for r in upper["evidence"]["text"])
+    assert [o["slab_in"] for o in upper["options"]] == [8.0]
     assert any("MAT SLAB" in r for r in j.qs[0]["evidence"]["text"])
 
 

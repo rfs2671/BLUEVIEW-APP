@@ -103,8 +103,10 @@ def test_a2_the_floor_to_floor_and_the_slab_growing_together_is_not_the_same_ans
     j = _yes([note("S-202", 2, 8)])
     j.build([note("S-202", 2, 10)], [iv(1, 2, 126)])
     assert j.applied() == [None]
-    pq = j.screen()[0]
-    assert 'S-202 now prints 10" (it printed 8").' in pq["changed"] and "floor to floor is now 10'-6\"" in pq["changed"]
+    pq = j.screen()[0]                                   # ruled 2026-12-22: a kept answer the plan now contradicts is the conflict screen
+    assert pq["conflict"] and pq["question"] == 'The 1st floor: S-202 now prints a 10" slab. Use 10"?', pq["question"]
+    assert 'S-202 now prints 10" (it printed 8").' in pq["read_note"] and "floor to floor is now 10'-6\"" in pq["read_note"]
+    assert pq["where"].endswith("(with 8\", 9'-10\").") and [o["label"] for o in pq["options"]][-1] == 'No, keep 8"', pq["where"]
 
 
 def test_a3_a_note_that_became_unreadable_and_a_revised_typical_plan_are_asked_again():
@@ -187,10 +189,14 @@ def test_b3_anchored_non_figures_are_not_counted_and_can_still_be_opened():
 def test_b4_no_thickness_is_printed_only_when_nothing_was_left_unread():
     pages = [{"sheet_number": "S-203", "sheet_title": S3[1], "_id": "p3", "discipline": "ST"}]
     said = lambda j: j.built["not_asked"][0]["why"]
-    assert "could not be read" in said(Job().build([], [iv(2, 3)], pages=pages)) and "S-203" in said(Job().build([], [iv(2, 3)], pages=pages))
+
+    def asked(j):                                        # ruled 2026-12-22: such a floor is asked, with the sheet named
+        assert not j.built["not_asked"] and j.qs[0]["options"] == [], j.built["not_asked"]
+        return str(j.screen()[0]["where"])
+    assert "could not read" in asked(Job().build([], [iv(2, 3)], pages=pages)) and "S-203" in asked(Job().build([], [iv(2, 3)], pages=pages))
     for t in SWALLOWED[:4] + ["SLAB ZONE 7"]:
         j = Job().build([rec(*S3[:2], t, "p3")], [iv(2, 3)], pages=pages)
-        assert "no slab thickness is printed" not in said(j), (t, said(j))
+        assert not j.built["not_asked"], (t, j.built["not_asked"])
     assert "no slab thickness is printed" in said(Job().build([], [iv(2, 3)]))
 
 

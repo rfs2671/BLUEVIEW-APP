@@ -67,6 +67,7 @@ from fractions import Fraction
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_floor_to_floor as f2f
+from lib.plan_dates import local_day
 
 COLLECTION = "plan_deck_height_answers"
 
@@ -236,7 +237,6 @@ def storey_intervals(levels: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
 from lib import plan_title_floors as TF  # noqa: E402
 
 
-LOWEST = "LOWEST"
 _FOUNDATION_KIND = frozenset({"FOUNDATION", "FOUNDATIONS", "FOOTING", "FOOTINGS", "FTG", "MAT", "MATS"})
 _FOUNDATION_ALSO = frozenset({"PLAN", "PLANS", "SLAB", "PILE", "PILES", "CAP", "CAPS", "AND", "PART", "OF"})
 
@@ -250,19 +250,8 @@ def is_foundation_title(title: Any) -> bool:
         for i, w in enumerate(words))
 
 
-_FOUNDATION_NOTE = re.compile(r"(?<![A-Z])(?:MATS?|FOOTINGS?|FTGS?|FOUNDATIONS?|S\.?\s?O\.?\s?G(?![A-Z])\.?|SLABS?[\s-]*ON[\s-]*GRADE)(?![A-Z])", re.I)
-_UPPER_NOTE = re.compile(r"(?<![A-Z])(?:FLOORS?|FLRS?|SUPERSTRUCTURE|ROOF|BULKHEAD|FRAMED|ELEVATED)(?![A-Z])|(?<![\d.])\d{1,2}(?:ST|ND|RD|TH)(?![A-Z])", re.I)
-
-
-def is_foundation_note(words: Any) -> bool:
-    """A note that itself says mat, footing, foundation, slab on grade or S.O.G. and names no floor. Only such a note on a
-    foundation plan is the lowest floor's alone; any other note there may be about every floor."""
-    w = str(words or "")
-    return bool(_FOUNDATION_NOTE.search(w)) and not _UPPER_NOTE.search(w)
-
-
 def _covers(tokens: Sequence[str], to_token: str, lowest: bool) -> bool:
-    return "*" in tokens or to_token in tokens or (lowest and LOWEST in tokens)
+    return "*" in tokens or to_token in tokens
 
 
 def slab_tokens_of_title(title: str) -> List[str]:
@@ -853,6 +842,11 @@ def _value_rows(head: Dict[str, Any], others: Sequence[Dict[str, Any]]) -> List[
     return _reading_order(own + under)
 
 
+def _away_from(head: Dict[str, Any], o: Dict[str, Any]) -> float:
+    a, b = _box(head), _box(o)
+    return max(0.0, b[0] - a[2], a[0] - b[2]) ** 2 + max(0.0, b[1] - a[3], a[1] - b[3]) ** 2
+
+
 _BARE_VALUE = re.compile(r"^\s*\d+(?:\.\d+)?\s*$")
 
 
@@ -925,7 +919,12 @@ def _join_label_heads(rows: List[Dict[str, Any]], neighbour_pages: Optional[Iter
             force[id(new)] = "the head prints no figure and the rows beside it do not give exactly one thickness"
             out.append(new)
             at = "ROOF" if re.search(r"\bROOF\b", q, re.I) else "FLOOR"
-            for inches, row in seen:
+            offered = dict(seen)                 # the figures on its line or under it, and every inch figure in its box
+            for o in near:
+                for v in thickness_figures(_q(o), prefixes):
+                    if float(MIN_SLAB_INCHES) <= v <= float(MAX_UNKEYED_INCHES):
+                        offered.setdefault(round(v, 3), o)
+            for inches, row in sorted(offered.items(), key=lambda x: (_away_from(r, x[1]), x[0]))[:MAX_SEEN]:
                 out.append(dict(r, quote=f'SLAB THICKNESS AT {at}, U.O.N.: {_trim(Fraction(inches).limit_denominator(16))}"',
                                 seen_only=True, bbox=row.get("bbox")))
             continue
@@ -1384,8 +1383,9 @@ def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str,
         parsed = TF.parse(title)
         toks = slab_tokens_of_title(title)
         why = "unread"
-        if is_foundation_title(title):
-            toks = [LOWEST]                            # its slab is under the lowest floor: no floor above asks because of it
+        foundation = is_foundation_title(title)        # all its title decides: it never blocks a floor above the lowest
+        if foundation:
+            toks = ["*"]
         elif parsed["status"] == "typical":
             toks = ["*"]                               # a bare TYPICAL FLOOR plan covers floors its title does not list
         elif not toks:
@@ -1403,21 +1403,20 @@ def unread_structural(pages: Iterable[Dict[str, Any]], facts: Sequence[Dict[str,
             continue                                   # the other PART of a plan whose note was read
         out.append({"sheet": sheet, "title": p.get("sheet_title"), "tokens": toks, "why": why, "page_id": str(pid),
                     "file_id": p.get("file_id"), "file_hash": p.get("file_hash"), "page_number": p.get("page_number"),
-                    "region": zones.get(str(pid)) or zones.get(pid), "structural": True, "quote": "",
+                    "region": zones.get(str(pid)) or zones.get(pid), "structural": True, "quote": "", "foundation": foundation,
                     "reason": _DEFAULT_WHY[why]})
     for u in unscoped:
         toks = list(u.get("tokens") or []) or (slab_tokens_of_title(u.get("title")) if u.get("why") in ("deck", "note") else [])
         if u.get("why") in ("deck", "note") and TF.parse(u.get("title"))["status"] == "typical":
             toks = ["*"]
         why_u = u["why"]
-        if is_foundation_title(u.get("title")):
-            said = u.get("full") or u.get("quote")
-            toks = ([LOWEST] if is_foundation_note(said) else toks) if said else [LOWEST]
-            why_u = "note" if why_u == "title" else why_u
+        foundation = is_foundation_title(u.get("title"))
+        if foundation:
+            toks, why_u = ["*"], "note" if why_u == "title" else why_u
         out.append({"sheet": str(u.get("sheet") or ""), "title": u.get("title"), "tokens": toks or ["*"], "why": why_u,
                     "page_id": str(u.get("page_id")), "file_id": u.get("file_id"), "file_hash": u.get("file_hash"),
                     "page_number": u.get("page_number"), "region": u.get("region"), "structural": bool(u.get("structural")),
-                    "quote": u.get("quote") or "", "full": u.get("full") or u.get("quote") or "",
+                    "quote": u.get("quote") or "", "full": u.get("full") or u.get("quote") or "", "foundation": foundation,
                     "reason": u.get("reason") or _DEFAULT_WHY[why_u], "bbox": u.get("bbox"), "rows": u.get("rows")})
     out.sort(key=lambda u: (_sheet_key(u["sheet"]), u["page_id"], u["why"]))
     return out
@@ -1629,7 +1628,10 @@ def fact_applies(f: Dict[str, Any], iv: Dict[str, Any]) -> bool:
 
 #: what an option keeps of each figure it comes from: where it is, and HOW IT WAS READ (a copy that dropped these lost the caption)
 _FACT_KEYS = ("sheet", "page_id", "page_number", "file_id", "file_hash", "quote", "tier", "needle", "context", "region",
-              "read_by", "record_type", "glyph_exact", "structural", "composite", "proposed", "on_structural", "sheet_title", "bbox")
+              "read_by", "record_type", "glyph_exact", "structural", "composite", "proposed", "on_structural", "sheet_title", "bbox",
+              "seen_only")
+#: how many figures seen beside an unread head are offered, the nearest first ("Another thickness" covers the rest)
+MAX_SEEN = 4
 
 
 def _comp_note(fs: Sequence[Dict[str, Any]]) -> str:
@@ -1818,13 +1820,13 @@ def slab_texts(rows: Iterable[Dict[str, Any]], neighbour_pages: Optional[Iterabl
         head = bool(_NOTE_HEAD.search(words))
         if not (head or members or (_EVIDENCE_SLAB.search(words) and _says_a_number(words))):
             continue
-        toks = ["*"]
+        toks, foundation = ["*"], False
         try:
             title = r.get("sheet_title")
             placed = slab_tokens_of_title(title)
-            if is_foundation_title(title):
-                if is_foundation_note(_q(r)):
-                    toks = [LOWEST] + named_levels(_q(r))
+            foundation = is_foundation_title(title)
+            if foundation:
+                pass                                            # as a general sheet: every floor
             elif TF.parse(title)["status"] == "named" and placed and len(placed) == len(TF.tokens_of(title)):
                 toks = list(placed) + [x for x in named_levels(_q(r)) if x not in placed]
         except Exception:                                       # noqa: BLE001
@@ -1833,6 +1835,7 @@ def slab_texts(rows: Iterable[Dict[str, Any]], neighbour_pages: Optional[Iterabl
             said = words if piece is r else _own_words(piece)
             full = _q(piece)
             out.append({"sheet": norm_text(r.get("sheet_number")), "tokens": toks, "text": norm_text(said),
+                        "head": bool(head or members), "foundation": foundation,
                         "note": {"sheet": str(r.get("sheet_number") or ""), "title": r.get("sheet_title"), "why": "other", "tokens": toks,
                                  "structural": True, "full": full, "quote": full, "page_id": str(piece.get("page_id")),
                                  "page_number": piece.get("page_number"), "file_id": piece.get("file_id"), "file_hash": piece.get("file_hash"),
@@ -2111,6 +2114,18 @@ def _said(a: Dict[str, Any]) -> str:
         return ""
 
 
+def keyed_storeys(levels: Dict[str, Any]) -> List[Tuple[Dict[str, Any], str]]:
+    """[(storey, its floor's own identity)]: the printed name and which one of that name it is, in the section's order.
+    Never the level token, which MAIN ROOF and LOWER ROOF share."""
+    names: Counter = Counter()
+    out = []
+    for iv in storey_intervals(levels):
+        name = re.sub(r"\s+", " ", str(iv.get("from") or iv.get("from_token") or "")).strip().upper()
+        names[name] += 1
+        out.append((iv, f"{name}#{names[name]}"))
+    return out
+
+
 def build_questions(project_id: Any, levels: Optional[Dict[str, Any]], facts: Sequence[Dict[str, Any]],
                     types: Sequence[Dict[str, Any]], unread: Sequence[Dict[str, Any]] = (),
                     texts: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
@@ -2129,45 +2144,28 @@ def build_questions(project_id: Any, levels: Optional[Dict[str, Any]], facts: Se
         return {"questions": [], "not_asked": [],
                 "why_none": "the set prints no floor-to-floor the app can read"}
     qs, skipped = [], []
-    seen_names: Counter = Counter()
     prefixes = sheet_prefixes([t["sheet"] for t in texts] + [u.get("sheet") for u in unread] + [f.get("sheet") for f in facts]
                               + [t.get("sheet") for t in types] + [levels.get("sheet")])
-    for at, iv in enumerate(storey_intervals(levels)):
+    for at, (iv, key) in enumerate(keyed_storeys(levels)):
         lowest = at == 0
-        # THE FLOOR'S OWN IDENTITY: its printed name and which one of that name it is, in the section's order. Never the level token,
-        # which MAIN ROOF and LOWER ROOF share.
-        name = re.sub(r"\s+", " ", str(iv.get("from") or iv.get("from_token") or "")).strip().upper()
-        seen_names[name] += 1
-        key = f"{name}#{seen_names[name]}"
         opts = options_for(iv, facts)
         label = floor_label(iv)
         to = str(iv.get("to_token") or "")
         here = [u for u in unread if _covers(u["tokens"], to, lowest)]
+        if not lowest:                                 # a foundation sheet is listed here, and never blocks
+            here = [dict(u, why="other") if u.get("foundation") else u for u in here if u.get("quote") or not u.get("foundation")]
         others = [u for u in here if u.get("why") == "other"]
         unread_here = [u for u in here if u.get("why") != "other"]
         # INVARIANT: a level settles only if EVERY slab-related record on EVERY structural sheet whose title covers it was fully read.
         # A record that asks (a note the template did not read, a deck without its depth, a title that names a level not placed, a
         # failed read) makes the level ask, whatever another sheet prints.
         blockers = [u for u in here if u.get("why") in ("note", "deck", "title") and u.get("structural")]
-        if not opts:
-            if blockers:
-                sheets = ", ".join(sorted({str(u.get("sheet") or "a sheet") for u in blockers}))
-                skipped.append({"floor": label, "why": f"the notes on {sheets} could not be read, so no slab thickness is taken for the slab above "
-                                                       f"the {label} ({iv['text']} floor to floor); the records are listed",
-                                "records": [{"sheet": u.get("sheet"), "quote": u.get("quote"), "reason": u.get("reason")} for u in blockers]})
-            elif others or unread_here:
-                untied = sorted({str(u.get("sheet") or "a sheet") for u in unread_here if u.get("why") == "floor"}, key=_sheet_key)
-                not_read = sorted({str(u.get("sheet") or "a sheet") for u in unread_here if u.get("why") != "floor"})
-                noted = sorted({str(u.get("sheet") or "a sheet") for u in others})
-                why_ = ([f"{', '.join(not_read)} could not be read"] if not_read else []) + (
-                    [f"the slab notes on {', '.join(noted)} give no thickness the app can use"] if noted else []) + [
-                    f"The app could not tell which floor sheet {x} covers" for x in untied]
-                skipped.append({"floor": label, "why": f"no slab thickness is taken for the slab above the {label} ({iv['text']} floor to floor): "
-                                                       + "; ".join(why_),
-                                "records": [{"sheet": u.get("sheet"), "quote": u.get("quote"), "reason": u.get("reason")} for u in unread_here + others]})
-            else:
-                skipped.append({"floor": label, "why": f"no slab thickness is printed for the slab above the {label} "
-                                                       f"({iv['text']} floor to floor)"})
+        # INVARIANT: a floor a structural slab head or plan covers has a question, with or without a figure to offer: a person
+        # can always enter the thickness
+        head_here = any(t.get("head") and _covers(t["tokens"], to, lowest) and (lowest or not t.get("foundation")) for t in texts)
+        if not opts and not (head_here or unread_here or others):
+            skipped.append({"floor": label, "why": f"no slab thickness is printed for the slab above the {label} "
+                                                   f"({iv['text']} floor to floor)"})
             continue
         for i, o in enumerate(opts, 1):
             o["id"] = f"o{i}"
@@ -2269,12 +2267,18 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
         if int((e or {}).get("rev") or 0) != int(rev):
             raise Refused("answered_by_other", "Someone else just answered this. " + (answer_words(e) if e else "Look at the question again."))
     choice = NOT_SURE if unsure_only else choice
-    pick = None
-    if choice != NOT_SURE:
+    pick, entered_by = None, None
+    typed = str(choice).startswith("slab:")
+    if typed:
+        picks = {floor_key(m): _entered_pick(choice, m) for m in members}      # every floor checked before any is written
+        pick = picks[floor_key(members[0])]
+    elif choice != NOT_SURE:
         pick = next((o for o in members[0]["options"] if o["id"] == choice), None)
         if pick is None:
             # a height a person kept, which the drawings no longer offer: only one that is stored for these floors
-            stored = [a for m in members for a in _mine(m, answers) if a.get("answer") == PICK]
+            stored = [_on_floor(a, m) for m in members for a in _mine(m, answers) if a.get("answer") == PICK]
+            entered_by = next((a.get("entered_by") or a.get("answered_by_name") for a in stored
+                               if a.get("entered") and choice == _kept_id(a["picked_inches"])), None)
             pick = next(({"id": choice, "inches": float(a["picked_inches"]), "text": a["picked_text"],
                           "cite": a.get("picked_cite") or a["picked_text"],
                           "slab_in": round(float(members[0]["floor_to_floor_in"]) - float(a["picked_inches"]), 3)}
@@ -2286,6 +2290,8 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
         k = floor_key(m)
         r = resolve(m, answers)
         prior = r.get("pick")
+        if typed:
+            pick = picks[k]
         q = dict(m, options=[o for o in m["options"] if pick is None or o["id"] != pick["id"]] + ([pick] if pick else []))
         if pick is None:
             st, one = m.get("settled"), _only_slab(m)
@@ -2300,6 +2306,11 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
             q = dict(q, against_structural_in=st["inches"] if st else (m.get("struct") or [{}])[0].get("deck_in"))
         elif r["state"] == "decided" and prior:
             q = dict(q, against_structural_in=prior.get("against_structural_in"))
+        if typed:
+            # typed against a printed structural figure: the person's own answer stands, and is listed as a contradiction
+            decks = [m["settled"]["inches"]] if m.get("settled") else [x["deck_in"] for x in m.get("struct") or []]
+            if decks and not any(_eq(pick["inches"], d) for d in decks):
+                q = dict(q, against_structural_in=decks[0])
         row = make_answer(project_id, company_id, q, choice, user_id=user_id, name=name, role=role, now=now,
                           same_as_floor=same_as_floor, rev=int(floor_revs[k]) + 1)
         if pick is None and r["state"] == "conflict" and prior:
@@ -2310,6 +2321,8 @@ def write_answer(project_id: Any, company_id: Any, doc: Optional[Dict[str, Any]]
             before = prior if prior and prior.get("answer") == PICK and _said(prior) else None
             row["earlier_yes"] = ({"by": before.get("answered_by_name"), "slab": _said(before), "on": before.get("answered_at")}
                                   if before else (have.get(k) or {}).get("earlier_yes"))
+        if typed or entered_by:
+            row.update(entered=True, entered_by=entered_by or name)
         row.pop("_id", None)
         have[k] = dict(row, key=k, floor_keys=[k], level_token=None, level=None, from_rev=int(floor_revs[k]), choice=sent,
                        sent_question=question_id, sent_evidence=evidence, sent_floors=sorted(floor_revs), write=write)
@@ -2357,16 +2370,67 @@ def make_answer(project_id: Any, company_id: Any, q: Dict[str, Any], choice: str
             "answered_by_role": role_name(role), "answered_at": now, "updated_at": now}
 
 
+def _another(q: Dict[str, Any], shown: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """The last choice on every slab question: any thickness. It opens on the architect's figure when the architect prints
+    one that has no button of its own, and says whose it is."""
+    have = {o["id"] for o in shown}
+    for o in q["options"]:
+        arch = sorted({str(f["sheet"]) for f in o.get("facts") or [] if not _on_structural(f) and str(f["sheet"]).startswith("A")},
+                      key=_sheet_key)
+        if o["id"] not in have and arch and o.get("slab_in") is not None:
+            return {"label": "Another thickness", "floor_to_floor_in": q["floor_to_floor_in"], "prefill": o["slab_in"],
+                    "note": f"The architect's {_and(arch)} prints {_inch_words(o['slab_in'])}."}
+    return {"label": "Another thickness", "floor_to_floor_in": q["floor_to_floor_in"], "prefill": None, "note": ""}
+
+
 def when(d: Any) -> str:
-    try:
-        return d.strftime("%b %d, %Y").replace(" 0", " ")
-    except Exception:
-        return str(d or "")[:10]
+    day = local_day(d)
+    return day.strftime("%b %d, %Y").replace(" 0", " ") if day else str(d or "")[:10]
+
+
+#: a thickness a person typed in ("Another thickness"): whole inches 4 to 36, and a quarter, half or three quarters
+_ENTERED = re.compile(r"^slab:(\d{1,2})(\.25|\.5|\.75)?$")
+ENTERED_MIN, ENTERED_MAX = 4, 36
+
+
+def _entered_pick(choice: str, q: Dict[str, Any]) -> Dict[str, Any]:
+    """The pick a typed thickness stands for on one floor; Refused when it is no thickness or leaves no wall."""
+    m = _ENTERED.match(choice)
+    if not m or not ENTERED_MIN <= int(m.group(1)) <= ENTERED_MAX:
+        raise Refused("invalid", f"enter a slab thickness from {ENTERED_MIN} to {ENTERED_MAX} inches")
+    t = int(m.group(1)) + float(m.group(2) or 0)
+    deck = float(q["floor_to_floor_in"]) - t
+    if deck <= 0:
+        raise Refused("invalid", f"a {_inch_words(t)} slab leaves no wall height on {q['floor_to_floor']} floor to floor")
+    text = f2f.feet_inches(Fraction(deck).limit_denominator(16))
+    return {"id": choice, "inches": deck, "text": text, "slab_in": t,
+            "cite": f"{text} ({q['floor_to_floor']} floor to floor, {_inch_words(t)} slab entered by a person)"}
+
+
+def _on_floor(a: Dict[str, Any], q: Dict[str, Any]) -> Dict[str, Any]:
+    """A stored pick as it stands on this floor today: the SLAB the person chose is kept, so the wall height follows a
+    changed floor to floor"""
+    slab, old = a.get("picked_slab_in"), _old_evidence(q, a)
+    if slab is None and old and a.get("picked_inches"):
+        slab = float(old.get("f2f") or 0) - float(a["picked_inches"])
+    if slab is None:
+        return a
+    deck = float(q["floor_to_floor_in"]) - float(slab)
+    if deck <= 0 or _eq(deck, a.get("picked_inches")):
+        return a
+    text = f2f.feet_inches(Fraction(deck).limit_denominator(16))
+    return dict(a, picked_inches=deck, picked_text=text, picked_slab_in=float(slab),
+                picked_cite=f"{text} ({q['floor_to_floor']} floor to floor, {_inch_words(slab)} slab)")
 
 
 def provenance(ans: Dict[str, Any]) -> str:
     if ans.get("provenance"):
         return ans["provenance"]
+    if ans.get("entered"):
+        who, by = ans.get("answered_by_name"), ans.get("entered_by")
+        said = _inch_words(ans.get("picked_slab_in"))
+        did = f"{who} entered {said}" if by in (None, who) else f"{who} kept the {said} {by} entered"
+        return f"{did} ({ans.get('answered_by_role')}, {when(ans.get('answered_at'))}); a person's figure, not one read from the drawings"
     return (f"height picked by {ans.get('answered_by_name')}, {ans.get('answered_by_role')}, "
             f"{when(ans.get('answered_at'))}, from the drawings' options")
 
@@ -2409,6 +2473,11 @@ def _mine(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], *, rejections: 
                 or (lvl and not tok and a.get("level") == lvl)):
             mine.append(a)
     return mine
+
+
+def prints_words(struct: Sequence[Dict[str, Any]]) -> str:
+    """'S-202 prints 8", S-203 prints 10"': what each structural sheet prints, thickness by thickness"""
+    return ", ".join(f"{', '.join(str(s) for s in x['sheets'])} prints {_inch_words(x['slab_in'])}" for x in struct)
 
 
 def _struct_words(q: Dict[str, Any]) -> str:
@@ -2454,9 +2523,9 @@ def resolve(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, 
             said = stale.get("picked_slab_in")
             if said is None and old:
                 said = old.get("f2f", 0) - float(stale.get("picked_inches") or 0)
-            if (old and old.get("f2f") == q["evidence"]["f2f"] and old.get("struct") != q["evidence"]["struct"] and slabs
-                    and not any(_eq(said, x) for x in slabs)):
-                return out("conflict", p=stale)
+            # a kept answer that still differs from the structural plan comes back on the conflict screen, keep button and all
+            if slabs and said is not None and not any(_eq(said, x) for x in slabs) and q["evidence"]["f2f"] > float(said):
+                return out("conflict", p=_on_floor(stale, q))
         if st:
             # RULING (Roy, 2026-12-22): a slab thickness is ALWAYS confirmed by a person. What the structural plans settle is a PROPOSAL:
             # nothing is applied (no wall SF) until a person says yes. A "no" turns it into the ordinary ask, showing what the app read,
@@ -2485,12 +2554,15 @@ def resolve(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, 
         return out("conflict", p=pick)
     if sdeck:
         if any(_eq(pick["picked_inches"], d) for d in sdeck):
-            return out("corroborated", dict(pick, provenance=provenance(pick)
-                       + f"; the structural plan agrees ({_struct_words(q)})"), pick)
+            # two structural thicknesses are a contradiction the pick does not remove: both are named, never "agrees"
+            said = (f"; {prints_words(q['struct'])}. {pick.get('answered_by_name') or 'Someone'} chose "
+                    f"{_inch_words(float(q['floor_to_floor_in']) - float(pick['picked_inches']))}."
+                    if len({x["slab_in"] for x in q["struct"]}) > 1 else f"; the structural plan agrees ({_struct_words(q)})")
+            return out("corroborated", dict(pick, provenance=provenance(pick) + said), pick)
         if any(_eq(pick.get("against_structural_in"), d) for d in sdeck):
             return out("decided", _decided(pick, q), pick)
         return out("conflict", p=pick)
-    if any(_eq(pick["picked_inches"], o["inches"]) for o in q["options"]):
+    if pick.get("entered") or any(_eq(pick["picked_inches"], o["inches"]) for o in q["options"]):
         return out("picked", pick, pick)
     return out("ask", p=pick)
 
@@ -2899,7 +2971,7 @@ def _why_asked(q: Dict[str, Any], unread: Sequence[Dict[str, Any]]) -> str:
     by: Dict[Tuple[int, str], List[str]] = {}
     for o in q["options"]:
         for f in o.get("facts") or []:
-            if o.get("slab_in") is None:
+            if o.get("slab_in") is None or f.get("seen_only"):
                 continue
             sheet = str(f["sheet"])
             group = 0 if _on_structural(f) else (2 if sheet.startswith("A") else 1)
@@ -2950,7 +3022,10 @@ def _conflict_screen(q: Dict[str, Any]) -> Dict[str, Any]:
     mine = _inch_words(float(q["floor_to_floor_in"]) - float(pk["picked_inches"]))
     name = pk.get("answered_by_name") or "Someone"
     day = when(pk.get("answered_at")).split(",")[0]
-    old = (((q.get("earlier") or {}).get("evidence") or {}).get(floor_key(q)) or {}).get("struct") or []
+    seen_then = ((q.get("earlier") or {}).get("evidence") or {}).get(floor_key(q)) or {}
+    old = seen_then.get("struct") or []
+    #: the walls "were" the kept height only while the floor to floor is the one the person was shown
+    was = (lambda x: f"they were {x}") if seen_then.get("f2f") == float(q["floor_to_floor_in"]) else (lambda x: f"with {mine}, {x}")
     now_ = sorted({round(float(x["slab_in"]), 3) for x in struct})
     changed = bool(old) and sorted(old) != now_
     floor = _the(q["floor"])
@@ -2965,7 +3040,7 @@ def _conflict_screen(q: Dict[str, Any]) -> Dict[str, Any]:
             line = f"It printed {said} when {name} answered on {day}."
             if said != mine:
                 line = f"It printed {said} when {name} answered {mine} on {day}."
-            line += f" Full-height walls would be {x['text']} (they were {pk['picked_text']})."
+            line += f" Full-height walls would be {x['text']} ({was(pk['picked_text'])})."
         else:
             line = (f"{name} answered {mine} on {day}. With {fig}, full-height walls would be {x['text']} "
                     f"(with {mine}, {pk['picked_text']}).")
@@ -3036,7 +3111,9 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
                 cur = max(ms, key=lambda m: str(m.get("answered_at") or ""))
     n_opt = len(q["options"])
     unread = q.get("unread_structural") or []
-    confirm = n_opt == 1 and not q.get("conflict") and not q.get("proposal") and not q.get("rejected")
+    seen = lambda o: bool(o.get("facts")) and all(f.get("seen_only") for f in o["facts"])
+    any_seen = any(seen(o) for o in q["options"])
+    confirm = n_opt == 1 and not any_seen and not q.get("conflict") and not q.get("proposal") and not q.get("rejected")
     has_struct = any(f.get("structural") for o in q["options"] for f in o.get("facts") or [])
     against = _conflict_screen(q) if q.get("conflict") else None
     one_figure = bool(q.get("proposal")) or bool(against) or (confirm and q["options"][0].get("slab_in") is not None)
@@ -3105,7 +3182,7 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
             where = f"{said} {where}"
     # THE SLAB ASK (Roy's ruling: the structural slab decides, so the question asks the SLAB): the thicknesses are the buttons, each with
     # the wall height it gives in small words; two short lines say why it is asked; the long reasons sit behind a tap ("why").
-    slab_ask = (n_opt >= 2 or bool(q.get("rejected"))) and not q.get("conflict") and not q.get("proposal")
+    slab_ask = (n_opt != 1 or any_seen or bool(q.get("rejected"))) and not q.get("conflict") and not q.get("proposal")
     why = ""
     if slab_ask:
         many_ = len(q.get("floor_keys") or []) > 1
@@ -3124,11 +3201,15 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         return o["slab_in"] if o.get("slab_in") is not None else float(q["floor_to_floor_in"]) - float(o["inches"])
 
     def slab_label(o):
-        src = _source(o) if o.get("slab_in") is not None else "your earlier answer"
-        return f"{_inch_words(slab_of(o))} slab" + (f" ({src})" if src else "")
+        return f"{_inch_words(slab_of(o))} slab"
+
+    def slab_source(o):
+        return (_source(o) if o.get("slab_in") is not None else "your earlier answer")
     shown_options = q["options"]
     if slab_ask:                                  # the structural figure's button first
-        shown_options = sorted(shown_options, key=lambda o: 0 if any(_on_structural(f) for f in o.get("facts") or []) else 1)
+        shown_options = sorted(shown_options, key=lambda o: 2 if seen(o) else 0 if any(_on_structural(f) for f in o.get("facts") or []) else 1)
+    if one_figure:                                # a figure that was not read is never on the one-figure screen
+        shown_options = [o for o in shown_options if not seen(o)]
     if against:
         out_options = against["options"]
         read_note = f"{read_note} {against['note']}".strip()
@@ -3137,8 +3218,11 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         out_options = []
         for o in shown_options:
             yes = one_figure and (o.get("role") == "proposal" or not q.get("proposal"))
-            out_options.append({"id": o["id"], "label": f"Yes, {_inch_words(slab_of(o))} slab" if yes else slab_label(o),
-                                "detail": "" if one_figure else f"Walls would be {o['text']} tall.",
+            src = slab_source(o)
+            said = f"{src[0].upper()}{src[1:]}." if src else ""
+            label = f"It could be {_inch_words(slab_of(o))} (seen near the note)" if seen(o) else slab_label(o)
+            out_options.append({"id": o["id"], "label": f"Yes, {label}" if yes else label, "source": src,
+                                "detail": "" if yes else said if one_figure else f"{said} Walls would be {o['text']}.".strip(),
                                 "sheets": o["sheets"], "proposed": yes, "keep": False})
     return {
         "kind": "deck_height", "group_id": "deck", "spot_id": q["id"], "id": q["id"],
@@ -3151,6 +3235,7 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         "layers": ("" if q.get("proposal") else " / ".join(sorted({f"{x['layers_side1']} layer(s) on side 1 + {x.get('layers_side2') or 0} on side 2"
                                       for x in t if x.get("layers_side1")})) if layers else ""),
         "options": out_options,
+        "other": _another(q, out_options),
         "confirm": confirm,
         "unread": [{"sheet": u["sheet"], "label": f"See the {'structural plan' if u.get('structural', True) else 'sheet'} {u['sheet']}"} for u in unread],
         #: what the answer must echo back (write_answer): the hash of what this screen shows, and each floor's revision

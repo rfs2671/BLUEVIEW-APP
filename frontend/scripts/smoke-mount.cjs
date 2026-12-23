@@ -574,6 +574,36 @@ async function bannedWords(page, errors, tag) {
   if (bad.length) errors.push(`${tag}: banned words or a bare height as a button: ${bad.join(' | ')}`);
 }
 
+// no sheet number on screen may split: every one carries the non-breaking hyphen
+async function sheetsOnOneLine(page, errors, tag) {
+  const bad = await page.evaluate(() => {
+    const out = [];
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (/\b[A-Z]{1,4}-\d{3}\.\d{2}/.test(n.nodeValue || '') && n.parentElement.getClientRects().length) out.push(n.nodeValue.trim().slice(0, 80));
+    }
+    return out;
+  });
+  if (bad.length) errors.push(`${tag}: a sheet number can break across lines: ${bad[0]}`);
+}
+
+// "Another thickness": open it, tap the inches, read the wall height; `use` saves it, otherwise Cancel
+async function pickThickness(page, errors, tag, { inches, part, use, shot }) {
+  await page.getByText('Another thickness', { exact: true }).first().click().catch(() => null);
+  await page.getByText('1. Tap the inches', { exact: true }).first().waitFor({ timeout: 5000 }).catch(() => errors.push(`${tag}: the thickness picker did not open`));
+  await page.getByRole('button', { name: `${inches} inches`, exact: true }).first().click().catch(() => errors.push(`${tag}: no ${inches} inches button`));
+  if (part) await page.getByRole('button', { name: `and ${part} of an inch`, exact: true }).first().click().catch(() => errors.push(`${tag}: no ${part} button`));
+  await page.waitForTimeout(500);
+  const t = await page.evaluate(() => document.body.innerText || '');
+  const words = `Use ${inches}${part ? ` ${part}` : ''}" slab`;
+  for (const w of ['Walls would be ', words, 'Cancel']) if (!t.includes(w)) errors.push(`${tag}: the picker did not show ${w}`);
+  const low = await page.evaluate((w) => { const b = [...document.querySelectorAll('[role="button"]')].find((x) => (x.getAttribute('aria-label') || '') === w); return b ? b.getBoundingClientRect().bottom - window.innerHeight : null; }, words);
+  if (low === null || low > 1) errors.push(`${tag}: "${words}" is not on the screen (${low})`);
+  if (shot && process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${shot}.png`), fullPage: false });
+  await page.getByText(use ? words : 'Cancel', { exact: true }).first().click().catch(() => errors.push(`${tag}: could not tap ${use ? words : 'Cancel'}`));
+  await page.waitForTimeout(600);
+}
+
 async function slabAskChecks(page, errors, tag, whyText) {
   const g = await page.evaluate(() => {
     const body = document.body.innerText || '';
@@ -930,7 +960,12 @@ function apiHandler(req, res) {
   }
   else if (REAL_DECK && /\/deck-height-questions(\?|$)/.test(url)) body = seen.deckNo ? REAL_DECK.after : REAL_DECK.before;
   else if (/\/deck-height-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
-  else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
+  else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => { try { (seen.deckPosts = seen.deckPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
+    body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
+  }
   else if (/\/deck-height-questions(\?|$)/.test(url)) body = PLAN_TOOLS.deck_height;
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
@@ -1015,6 +1050,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
     for (const route of (process.env.SMOKE_ONLY_ROUTE ? [process.env.SMOKE_ONLY_ROUTE] : ROUTES)) {
       if (ONLY_ROUTE && !route.includes(ONLY_ROUTE)) continue;
       const page = await ctx.newPage();
+      // a plan screen shows sheet numbers with a non-breaking hyphen (U+2011) so they never split across lines: the text
+      // checks read it as a hyphen; sheetsOnOneLine() reads the raw text
+      await page.addInitScript(() => {
+        const d = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText');
+        Object.defineProperty(HTMLElement.prototype, 'innerText', { ...d, get() { return d.get.call(this).replace(/\u2011/g, '-'); } });
+      });
       const me = siteRoute(route) ? SITE_USER : USER;
       // Page-level init scripts run after the context one, so this overwrites
       // the stored user for the gate tablet without disturbing the other routes.
@@ -1073,12 +1114,13 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const g = await page.evaluate(() => {
               const btns = [...document.querySelectorAll('[role="button"]')];
               const label = (e) => (e.getAttribute('aria-label') || e.textContent || '').trim();
-              const first = btns.find((e) => /^(Yes, )?\d+(\.\d+)?" slab( \(.*\))?$/.test(label(e)));
+              const slabs = btns.filter((e) => /^(Yes, )?\d+(\.\d+)?" slab$/.test(label(e))).map((e) => e.getBoundingClientRect());
               const back = btns.find((e) => /Go back one question/.test(label(e)));
-              const r = first && first.getBoundingClientRect();
-              return { top: r && r.top, bottom: r && r.bottom, dockTop: back ? back.getBoundingClientRect().top : window.innerHeight };
+              return { top: slabs.length ? slabs[0].top : null, bottom: slabs.length ? Math.max(...slabs.map((r) => r.bottom)) : null, dockTop: back ? back.getBoundingClientRect().top : window.innerHeight };
             });
-            if (g.bottom === undefined || g.bottom === null || g.top < 0 || g.bottom > g.dockTop) errors.push(`${tag} (${theme}): the first answer is not fully on the screen ${JSON.stringify(g)}`);
+            if (g.bottom === null || g.top < 0 || g.bottom > g.dockTop) errors.push(`${tag} (${theme}): the slab choices are not all on the first screen ${JSON.stringify(g)}`);
+            if (!(await page.evaluate(() => document.body.innerText || '')).includes('Another thickness')) errors.push(`${tag} (${theme}): no "Another thickness" choice`);
+            await sheetsOnOneLine(page, errors, `${tag} (${theme})`);
             await bannedWords(page, errors, `${tag} (${theme})`);
             await zoomOnOneLine(page, errors, `${tag} (${theme})`);
           };
@@ -1099,6 +1141,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.waitForTimeout(1500);
             await firstVisible('real floors 1 and 4 to 6');
             await grab('real-first-closed');
+            await pickThickness(page, errors, `real picker (${theme})`, { inches: 10, part: '1/4', shot: `real-picker-${theme}` });
             await page.getByText(/(other|general) slab notes? (on these sheets|for every floor)/).first().click().catch(() => null);
             await page.waitForTimeout(2000);
             const long = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: true }); };
@@ -1160,7 +1203,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.getByText(/^Also on these sheets:/).first().scrollIntoViewIfNeeded().catch(() => null);
             await grab('real-notes-also');
           }
-          await page.getByText('See it on sheet S-203.00', { exact: true }).first().click().catch(() => null);
+          await page.getByText(/^See it on sheet S.203\.00$/).first().click().catch(() => null);
           await page.waitForTimeout(1500);
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `real-confirm-floors-2-3-sheet-S-203-${theme}.png`), fullPage: true });
           await page.getByText('No, that is not right', { exact: true }).first().click().catch(() => null);
@@ -1232,7 +1275,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (PLAN_TOOLS_NEVER.test(pt)) errors.push(`confirm question shows jargon: ${(pt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-confirm-${theme}.png`), fullPage: true });
-            await page.getByText('See it on sheet S-203.00', { exact: true }).first().click().catch(() => null);
+            await page.getByText(/^See it on sheet S.203\.00$/).first().click().catch(() => null);
             await page.waitForTimeout(700);
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-confirm-picture-${theme}.png`), fullPage: true });
           }
@@ -1247,6 +1290,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForTimeout(1200);
           await slabAskChecks(page, errors, 'slab ask', 'its slab note could not be read; here it is');
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-slab-ask-${theme}.png`), fullPage: false });
+          await sheetsOnOneLine(page, errors, 'slab ask');
+          seen.deckPosts = [];
+          await pickThickness(page, errors, 'picker', { inches: 10, part: '1/4', use: true });
+          const sent = (seen.deckPosts || []).map((p) => p.choice);
+          if (!sent.includes('slab:10.25')) errors.push(`picker: the answer sent was ${JSON.stringify(sent)}, not slab:10.25`);
           // the wall questions come last (biggest first): "Not sure" through what is left to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
