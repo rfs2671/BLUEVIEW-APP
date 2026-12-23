@@ -307,7 +307,8 @@ def _labelled_title(page, strip) -> Optional[tuple]:
         closers = [ln["v0"] for ln in band if (_is_label(ln["text"].strip()) or is_number(ln["text"].strip()))
                    and ln["u0"] <= lab["u0"] + 0.25 * span and ln["u1"] >= lab["u0"] - 0.03 * span]
         closer = min(closers, default=None)
-        cell = [ln for ln in band if closer is None or ln["v0"] < closer - 0.3 * ln["size"]]
+        # the next cell starts at its label: a value set on the label's own line is that cell's, however tall
+        cell = [ln for ln in band if closer is None or (ln["v0"] + ln["v1"]) / 2 < closer]
         got, whole = [], True
         for ln in cell:
             t = ln["text"].strip()

@@ -128,3 +128,8 @@ def test_a_bigger_caption_beside_the_block_is_not_the_title():
     pages = [page([L(a, 2400, 1500, 14), L(b, 2405, 1516, 14), L("PLOT N.T.S. PLAN" if k == 0 else f"STAIR {k} DETAIL",
                    2100, 1620, 19), L(f"S-10{k}", 2380, 1600, 60)]) for k, (a, b) in enumerate(own)]
     assert [r["sheet_title"] for r in read(*pages)[:2]] == ["GENERAL NOTES", "BEAM SCHEDULE"]
+
+
+def test_a_taller_value_beside_the_next_label_is_not_part_of_the_title():
+    got = read(block("A-101", [("1ST FLOOR PLAN", 1475, 18), ("DOB JOB #", 1520, 9), ("X0123-I1", 1515, 18)]), other())[0]
+    assert (got["sheet_title"], got["title_read"]["status"]) == ("1ST FLOOR PLAN", "single")
