@@ -68924,13 +68924,19 @@ async def _opening_schedules(pid: str, page_ids: List[str]) -> List[dict]:
     schedule records on ARCHITECTURAL sheets whose printed name says DOOR or
     WINDOW SCHEDULE - A-400.00's three on 588 Boyland. The pass and the
     count gate read them the same way, as the equipment's M-sheet schedules."""
-    sched = await db[PLAN_RECORDS].find(
-        {"project_id": pid, "record_type": "schedule", "page_id": {"$in": list(page_ids)},
-         "sheet_number": {"$regex": "^A"},
-         "payload.name": {"$regex": "(?i)(door|window)s?\\b.*\\bschedule"}},
-        {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
-         "payload.rows": 1},
-    ).to_list(500)
+    from lib import plan_openings as _openings
+    sched = []
+    # the named schedules first, then what families() has to see beside them: louvers and tables with no heading
+    for name_rx in ("(?i)(door|window)s?\\b.*\\bschedule", "(?i)louv(er|re)|^(table)?$"):
+        sched += await db[PLAN_RECORDS].find(
+            {"project_id": pid, "record_type": "schedule", "page_id": {"$in": list(page_ids)},
+             "sheet_number": {"$regex": "^A"}, "payload.name": {"$regex": name_rx}},
+            {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
+             "payload.rows": 1},
+        ).to_list(500)
+    sched = [r for r in sched if _openings.may_belong((r.get("payload") or {}).get("name"),
+                                                      (r.get("payload") or {}).get("columns"),
+                                                      (r.get("payload") or {}).get("rows"))]
     return [{"name": (r.get("payload") or {}).get("name"),
              "columns": (r.get("payload") or {}).get("columns"),
              "rows": (r.get("payload") or {}).get("rows"),

@@ -1048,6 +1048,8 @@ function apiHandler(req, res) {
   else if (/\/deck-height-questions(\?|$)/.test(url)) {
     body = !/^noslab/.test(current.pt || '') ? PLAN_TOOLS.deck_height
       : { state: seen.floorRefused ? 'ready' : 'none', questions: seen.floorRefused ? [PLAN_TOOLS.deck_height.questions.find((q) => !q.answer)] : [], no_slab: PLAN_TOOLS.deck_height.no_slab, why_none: 'stub' };
+    // The walk counts questions only: floors with no slab question end a flow on their own screen, checked above.
+    if (seen.flow) body = { ...body, no_slab: [] };
     if (seen.flow) { const left = body.questions.filter((q) => !seen.flow.deck.has(q.id)); body = left.some((q) => q.answer !== 'yes') ? { ...body, questions: left } : { ...body, state: 'none', questions: [] }; }
   }
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
@@ -1750,7 +1752,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
         }
         if (route === '/projects/p1/plan-tools') {
-          await page.waitForFunction(() => (document.body.innerText || '').includes('Drawings read on'), null, { timeout: 20000 }).catch(() => null);
+          // the question box and the disagreements arrive on their own requests: wait for them, not only for the first one
+          await page.waitForFunction((want) => want.every((x) => (document.body.innerText || '').includes(x)), ['Drawings read on', ...PLAN_TOOLS_MUST_SHOW, ...PLAN_TOOLS_DISAGREE_MUST_SHOW], { timeout: 20000 }).catch(() => null);
           const seenText = await page.evaluate((want) => {
             const body = document.body.innerText || '';
             return { missing: want.filter((s) => !body.includes(s)), canvas: !!document.querySelector('[data-testid="model-canvas"]') };

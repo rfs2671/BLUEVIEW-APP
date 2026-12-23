@@ -778,7 +778,7 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
     ONE size: its own lines (never merged with a scheduled tag), a line per floor and the building. True when it was
     written; False leaves the caller's refusal exactly as it has always been. The figure carries no schedule basis: it is
     a count of tags proven on the drawings, and says so."""
-    if not items or any(not (h.get("proven") and h["proven"].get("count")) for h in items):
+    if not items or any(not (h.get("proven") and h["proven"].get("count")) for h in items) or _unread_tables(records, kind):
         return False
     from lib import plan_unlisted_tags as _pun
     ok, printed_size = _pun.one_size([h["proven"] for h in items])
@@ -918,7 +918,31 @@ def _not_found_words(shown: str, noun: str, levels: str, pictured: bool) -> str:
     return f"{shown} is in the {noun} schedule, but no {shown} {noun} tag was found on {levels}."
 
 
+def _unread_tables(records: Sequence[Dict[str, Any]], kind: str) -> List[Dict[str, Any]]:
+    """The tables of that kind that were not read whole: while there is one, no tag is said to be in no schedule."""
+    return [h for h in records if h.get("record_type") == "set_health" and h.get("kind") == "schedule_table_not_read"
+            and str(h.get("kind_of")) in kind]
+
+
+def _table_not_read_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
+    """A schedule table that was not read is a refused line of its own, never silence."""
+    said: set = set()
+    for h in records:
+        if h.get("record_type") != "set_health" or h.get("kind") != "schedule_table_not_read":
+            continue
+        detail = str(h.get("detail") or "")
+        if detail not in said:
+            said.add(detail)
+            ctx.refused.append(Line(DOORS_WINDOWS, str(h.get("family") or "Schedules"), "(table)", BUILDING, "", None,
+                                    "ea", S._FILED_LABEL, str(h.get("sheet") or ""), "", "", "", detail))
+
+
 def _unlisted_words(shown: str, sheets: str, kind: str, records: Sequence[Dict[str, Any]]) -> str:
+    unread = _unread_tables(records, kind)
+    if unread:
+        where = ", ".join(dict.fromkeys(str(h.get("sheet")) for h in unread if h.get("sheet"))) or "of the schedule"
+        return (f"{shown} is drawn on the plans (sheets {sheets}); a table on sheet {where} may list it and was not "
+                f"read, so it is not counted")
     if any(h.get("kind") == "schedule_read_from_picture" and str(h.get("kind_of")) in kind for h in records):
         return (f"{shown} is drawn on the plans (sheets {sheets}) and was not read from the picture of the {kind} "
                 f"schedule, so it is not counted: check it against the drawing")
@@ -1233,6 +1257,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     _unread_page_lines(ctx, records, ob)
     _size_notes(ctx, records)
     _ambiguous_lines(ctx, records, ob)
+    _table_not_read_lines(ctx, records)
     _unread_schedule_lines(ctx, records)
     _unreconciled_lines(ctx, records)
     if area_rows:

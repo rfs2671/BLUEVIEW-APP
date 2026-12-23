@@ -134,6 +134,30 @@ DOOR_LINK_PT = 1.0
 MIN_OPENING_PT = 6.0
 
 
+_DW_SCHEDULE_NAME = re.compile(r"(?i)(door|window)s?\b.*\bschedule")
+_LOUVER_NAME = re.compile(r"(?i)\bLOUV(?:ER|RE)S?\b")
+
+
+def may_belong(name: str, columns: Sequence[Any], rows: Sequence[Sequence[Any]]) -> bool:
+    """A stored table families() has to see: a door or window schedule, a louver schedule (named, not counted), or a
+    table with no heading that carries D or W marks and sizes (a continuation sheet, or a heading turned sideways)."""
+    n = re.sub(r"\s+", " ", str(name or "")).strip()
+    if _DW_SCHEDULE_NAME.search(n) or _LOUVER_NAME.search(n):
+        return True
+    if n.upper() not in ("", "TABLE"):
+        return False
+    heads = [str((c.get("header") if isinstance(c, dict) else c) or "") for c in columns or []]
+    cells = heads + [str(c or "") for r in rows or [] for c in r or []]
+    marks = {c.strip().upper() for c in cells if re.match(r"(?i)^\s*[DW]-?\d{1,3}[A-Z]?\s*$", c)}
+    # a size heading, or figures that can be sizes: 3'-0", 36", 36, 3-0, 3068
+    sized = any(re.search(r"(?i)\b(?:size|width|height)\b|\d\s*['\u2019]\s*-?\s*\d|^\s*(?:\d{2,5}(?:\.\d+)?(?:\s*\")?|\d-\d{1,2})\s*$|^\s*\d-\d{1,2}\s*[x\u00d7]|\d\s*\"\s*[x\u00d7]", c)
+                for c in cells)
+    # ...or every line of it, "heading" included, starts with a mark: a sheet of the schedule whose sizes are notes
+    first = [r[0] for r in [heads] + [[str(c or "") for c in r] for r in rows or []] if r]
+    listing = len(first) > 1 and all(c.strip().upper() in marks for c in first)
+    return bool(marks) and (sized or listing)
+
+
 def schedule_kind(name: str) -> Optional[str]:
     m = SCHEDULE_NAME.search(name or "")
     return m.group(1).lower() if m else None
@@ -192,10 +216,10 @@ def _reads(psa, s: Dict[str, Any]) -> bool:
 
 def _unheaded_table(psa, out: Dict[str, Dict[str, Any]], s: Dict[str, Any]) -> None:
     """A table with more of a schedule's marks in it and no heading that was understood is named."""
-    if not any(re.search(r"(?i)\b(?:size|width|height)\b", str(c.get("header") if isinstance(c, dict) else c))
-               for c in s.get("columns") or []):
+    if not may_belong(s.get("name") or "", s.get("columns") or [], s.get("rows") or []):
         return
-    codes = psa.cell_codes(s)
+    head = [str((c.get("header") if isinstance(c, dict) else c) or "") for c in s.get("columns") or []]
+    codes = psa.cell_codes(dict(s, rows=[head] + list(s.get("rows") or [])))
     for f in out.values():
         letters = {re.match(r"[A-Z]*", t).group() for t in f.get("tags") or []} - {""}
         if f.get("kind") not in ("door", "window") or len(letters) != 1:
@@ -255,10 +279,11 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
             best[name] = s
     out: Dict[str, Dict[str, Any]] = {}
     louvers = {(s.get("name") or "").strip().upper(): s for s in schedules
-               if re.search(r"(?i)\bLOUV(?:ER|RE)S?\b", s.get("name") or "") and not schedule_kind(s.get("name") or "")}
+               if _LOUVER_NAME.search(s.get("name") or "") and not schedule_kind(s.get("name") or "")}
     for name, s in sorted(dict(best, **louvers).items()):
         if name in louvers:
-            out[name] = {"tags": [], "corroborations": {}, "tier": s.get("tier"), "kind": "louver",
+            listed = sorted(c for c in psa.cell_codes(s) if any(x.isdigit() for x in c))
+            out[name] = {"tags": [], "listed": listed, "corroborations": {}, "tier": s.get("tier"), "kind": "louver",
                          "sheet": s.get("sheet_number") or s.get("sheet"), "qty": {}, "numeric": [], "proof": False,
                          "form": None, "why_not": "it lists louvers, which are not counted"}
             continue
@@ -346,13 +371,19 @@ def unit_health(fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
         for t, rows in sorted((f.get("two_rows") or {}).items()):
             item("schedule_two_rows", t, f"{t}: {rows}. Its size is not given" if rows.startswith("another table")
                  else f"{t}: two rows under this heading disagree: {rows}. Its size is not given")
+        def unread(detail: str) -> None:
+            item("schedule_table_not_read", name, detail)
+            out[-1]["kind_of"] = f.get("kind")
         if f.get("kind") == "louver":
-            item("schedule_sizes_not_read", name, f"{name}: louvers are not counted; see the schedule{at}")
+            said = f" It lists {', '.join(f['listed'])}." if f.get("listed") else ""
+            unread(f"{name}: louvers are not counted; see the schedule{at}.{said}")
         for cell in f.get("odd_rows") or []:
-            item("schedule_sizes_not_read", name, f'{name}: a row reading "{cell}" was not read as a mark{at}')
+            unread(f'{name}: a row reading "{cell}" was not read as a mark{at}')
         for sheet, marks in f.get("unread_tables") or []:
-            item("schedule_sizes_not_read", name, f"A table on sheet {sheet} lists {', '.join(marks)} and its heading "
-                 f"was not read; it may continue the {name.lower()}")
+            unread(f"A table on sheet {sheet} may continue the {name.lower()}. It was not read. It lists "
+                   f"{', '.join(marks)}.")
+        if f.get("kind") in ("door", "window") and not f.get("tags") and not f.get("numeric") and f.get("why_not"):
+            unread(f"{name}{at}: it was not read ({f['why_not']})")
         if f.get("sizes_unread") and f.get("tags"):
             item("schedule_sizes_not_read", name, psa.sizes_unread_says(name, f.get("sheet")) + ".")
         if f.get("sizes_not_read"):
@@ -2049,6 +2080,19 @@ def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: D
     return out, changed
 
 
+def may_be_listed(health: List[Dict[str, Any]]) -> None:
+    """No tag is said to be in no schedule while a door or window table was not read: it is said which one may list it."""
+    sheets = [str(h.get("sheet")) for h in health
+              if h.get("kind") == "schedule_table_not_read" and h.get("kind_of") in ("door", "window") and h.get("sheet")]
+    if not sheets:
+        return
+    where = ", ".join(dict.fromkeys(sheets))
+    for h in health:
+        if h.get("kind") == "plan_tag_not_in_schedule":
+            h["detail"] = re.sub(r"(?: but)? (?:is not in the .*?schedule|no door or window schedule lists it)",
+                                 f"; a table on sheet {where} may list it and was not read", str(h.get("detail")), count=1)
+
+
 def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any],
                  fams: Dict[str, Dict[str, Any]], *, track: str = "filed",
                  refused: Sequence[Tuple[Dict[str, Any], str]] = (),
@@ -2086,8 +2130,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
     summary: Dict[str, Any] = {"track": track, "families": {n: f["tags"] for n, f in run.items()},
                                "floors": [], "refused": [], "set_questions": []}
     health: List[Dict[str, Any]] = []
-    if not run:
-        return {"rows": rows, "summary": summary, "health": health, "questions": []}
+    if not run:                                  # nothing to count: what was not read is still said
+        return {"rows": rows, "summary": summary, "health": unit_health(fams), "questions": []}
     door = widest_door or {"inches": None}
     answers = answers or {}
 
@@ -2320,6 +2364,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                          f"{d['schedule']}; the plans' tags count {d['plans']} on "
                                          f"the {track} set. Both are shown; neither is settled"})
     health += unit_health(fams)
+    may_be_listed(health)
     for name, f in sorted(fams.items()):
         for t in f.get("ambiguous") or []:
             health.append({"kind": "tag_in_two_schedules", "sheet": f.get("sheet"),
