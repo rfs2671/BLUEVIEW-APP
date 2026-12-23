@@ -107,6 +107,28 @@ def _stands_on(m: Dict[str, Any], columns: Sequence[Sequence[float]], concrete: 
     return False
 
 
+def _one_member(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Two structural rows that may be one member: they overlap or touch, or they are walls on one line."""
+    slack = max(a["tol"], b["tol"]) + EPS_PT
+    p, q = a["box"], b["box"]
+    gap = [max(p[k], q[k]) - min(p[k + 2], q[k + 2]) for k in (0, 1)]
+    if max(gap) <= slack:
+        return True
+    if a["kind"] != "wall" or b["kind"] != "wall":
+        return False
+    i, j = _axes(p)
+    return _axes(q) == (i, j) and gap[j] <= 0
+
+
+def independent(members: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """The members, those that may be one (read twice, split, continued in line) put together."""
+    groups: List[List[Dict[str, Any]]] = []
+    for m in members:
+        joined = [g for g in groups if any(_one_member(m, o) for o in g)]
+        groups = [g for g in groups if g not in joined] + [[m] + [o for g in joined for o in g]]
+    return groups
+
+
 def shear_wall_at(walls: Sequence[Dict[str, Any]], drawing: Dict[str, Any], floor: int, rect: Sequence[float],
                   thick_in: float, concrete: Sequence[Sequence[float]] = ()) -> Dict[str, Any]:
     """Does the structural plan of THIS FLOOR draw this very wall in concrete?
@@ -129,26 +151,33 @@ def shear_wall_at(walls: Sequence[Dict[str, Any]], drawing: Dict[str, Any], floo
     if not used:
         used = _covers(rect, stood)
         differing = [w for w in used if abs(w["thick_in"] - float(thick_in or 0)) > THICK_TOL_IN]
-        if not differing or _unproven(used, here, drawing, thick_in, concrete):
+        if not differing or _unproven(used, here, drawing, rect, thick_in, concrete):
             return {}
         return {"other_in": sorted({w["thick_in"] for w in differing}), "sheet": differing[0]["sheet"]}
-    why = _unproven(used, here, drawing, thick_in, concrete)
+    why = _unproven(used, here, drawing, rect, thick_in, concrete)
     return {"why": why} if why else {"thick_in": used[0]["thick_in"], "sheet": used[0]["sheet"]}
 
 
-def _unproven(used: Sequence[Dict[str, Any]], here: Sequence[Dict[str, Any]], drawing: Dict[str, Any], thick_in: float,
-              concrete: Sequence[Sequence[float]]) -> str:
+def _unproven(used: Sequence[Dict[str, Any]], here: Sequence[Dict[str, Any]], drawing: Dict[str, Any],
+              rect: Sequence[float], thick_in: float, concrete: Sequence[Sequence[float]]) -> str:
     """Why the alignment cannot say that `used` is the wall in question, or "" where it is proven."""
     thinner = min([float(thick_in)] + [w["thick_in"] for w in used])
     off = max(w["off_in"] for w in used)
     if not off < thinner / 2.0:
         return f"the structural plan's alignment is off by up to {off:g} in here, too much to tell that it is this wall"
-    others: set = set()
-    for m in here:
-        if m["reg"] in {w["reg"] for w in used} and not any(m["box"] == w["box"] for w in used) \
-                and _stands_on(m, drawing.get("columns") or [], concrete):
-            others.add((m["kind"], tuple(round(v) for v in m["box"])))
-    if len(others) < MIN_OTHER_MEMBERS:
+    # OTHER members: one read twice or split is one, the wall being settled is none of them, and one of them stands
+    # off that wall's line, where a shift along the wall would show
+    _i, j = _axes(rect)
+    mine = [w["box"] for w in used]
+    others = []
+    for g in independent([m for m in here if m["reg"] in {w["reg"] for w in used}]):
+        if any(m["box"] in mine for m in g):
+            continue
+        stood = [m for m in g if _stands_on(m, drawing.get("columns") or [], concrete)]
+        if stood:
+            others.append(stood)
+    away = any(m["box"][j] > rect[j + 2] + m["tol"] or m["box"][j + 2] < rect[j] - m["tol"] for g in others for m in g)
+    if len(others) < MIN_OTHER_MEMBERS or not away:
         return "the structural plan's alignment here could not be checked against two other members on this floor"
     return ""
 

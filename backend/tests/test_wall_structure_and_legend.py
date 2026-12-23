@@ -13,6 +13,7 @@ Run alone: python -m pytest tests/test_wall_structure_and_legend.py
 from __future__ import annotations
 
 import sys
+import random
 import unittest
 from pathlib import Path
 
@@ -262,6 +263,88 @@ class AnotherThickness(unittest.TestCase):
         h, found = self.build([wall(40.0, 0, thick=10.0, kind="concrete")])
         self.assertEqual(found, [])
         self.assertNotIn("draws a 10 in wall", everything(h))
+
+
+class TwoOtherMembers(unittest.TestCase):
+    """The alignment is shown by two members that are not one member read twice, nor the wall being settled."""
+    W = [100, 100, 700, 106]                              # the wall being settled
+    COLS = [[100, 300, 112, 312], [500, 300, 512, 312], [900, 300, 912, 312]]
+    ON_LINE = [[800, 100, 900, 106], [1000, 100, 1100, 106]]
+
+    def row(self, box, element="shear_wall", thick=8.0):
+        return {**shear(*box, thick=thick), "element": element}
+
+    def col(self, box):
+        return self.row(box, "column", 12.0)
+
+    def says(self, rows, walls_drawn=(), columns=None):
+        from lib import plan_wall_evidence as ev
+        d = {"track": "filed", "floors": [2], "page_id": "pg15", "columns": self.COLS if columns is None else columns}
+        return ev.shear_wall_at(ev.concrete_walls(rows), d, 2, self.W, 8.0, list(walls_drawn))
+
+    def assert_not_checked(self, got, name):
+        self.assertIn("two other members", got.get("why", ""), (name, got))
+
+    def test_two_columns_apart_settle(self):
+        got = self.says([self.row(self.W), self.col(self.COLS[0]), self.col(self.COLS[1])])
+        self.assertEqual(got.get("thick_in"), 8.0, got)
+
+    def test_one_column_read_twice_is_one(self):
+        for dx in (0.0, 0.3, 1.0):
+            again = [self.COLS[0][0] + dx, 300, self.COLS[0][2] + dx, 312]
+            self.assert_not_checked(self.says([self.row(self.W), self.col(self.COLS[0]), self.col(again)]), dx)
+
+    def test_one_wall_as_two_rows_or_two_segments_is_one(self):
+        other = [100, 400, 400, 406]
+        for name, rows in (("overlapping", [other, [100, 400, 399, 406]]),
+                           ("split", [[100, 400, 250, 406], [250, 400, 400, 406]]),
+                           ("in line", [[100, 400, 250, 406], [280, 400, 400, 406]])):
+            got = self.says([self.row(self.W), *[self.row(b) for b in rows]], walls_drawn=[other])
+            self.assert_not_checked(got, name)
+
+    def test_the_wall_being_settled_is_not_another_member_of_itself(self):
+        for name, extra in (("twice", [[100.4, 100, 700.4, 106]]), ("segments", [[700, 100, 800, 106]]),
+                            ("further along", [[800, 100, 900, 106]])):
+            got = self.says([self.row(self.W), *[self.row(b) for b in extra], self.col(self.COLS[0])], walls_drawn=extra)
+            self.assert_not_checked(got, name)
+
+    def test_one_of_the_two_stands_away_from_the_walls_line(self):
+        on_line = [[800, 97, 812, 109], [1000, 97, 1012, 109]]
+        got = self.says([self.row(self.W), *[self.col(b) for b in on_line]], columns=on_line)
+        self.assert_not_checked(got, "both on the line")
+        got = self.says([self.row(self.W), self.col(on_line[0]), self.col(self.COLS[1])], columns=on_line + self.COLS)
+        self.assertEqual(got.get("thick_in"), 8.0, got)
+
+    def test_splitting_and_jitter_never_add_a_member(self):
+        from lib import plan_wall_evidence as ev
+        rng = random.Random(1134)
+        for case in range(200):
+            rows = []
+            for slot in rng.sample(range(16), rng.randint(1, 6)):         # each in its own place, far from the rest
+                x = 100 + (slot % 4) * 300 + (slot // 4) * 40                  # (no two on one line)
+                y = 100 + (slot // 4) * 300 + (slot % 4) * 40
+                kind = rng.choice(("column", "across", "up"))
+                box = {"column": [x, y, x + 12, y + 12], "across": [x, y, x + 120, y + 6], "up": [x, y, x + 6, y + 120]}[kind]
+                rows.append(self.col(box) if kind == "column" else self.row(box))
+            want = len(ev.independent(ev.concrete_walls(rows)))
+            self.assertEqual(want, len(rows), case)
+            read = []
+            for r in rows:
+                (x0, y0), _b, (x1, y1), _d = r["polygon_a"]
+                boxes = [[x0, y0, x1, y1]]
+                if rng.random() < 0.6:                                     # split along the long side
+                    cut = rng.uniform(0.3, 0.7)
+                    if x1 - x0 >= y1 - y0:
+                        m = x0 + (x1 - x0) * cut
+                        boxes = [[x0, y0, m, y1], [m, y0, x1, y1]]
+                    else:
+                        m = y0 + (y1 - y0) * cut
+                        boxes = [[x0, y0, x1, m], [x0, m, x1, y1]]
+                for b in boxes + ([rng.choice(boxes)] if rng.random() < 0.5 else []):   # and read again, a little off
+                    jx, jy = rng.uniform(-1, 1), rng.uniform(-1, 1)
+                    read.append(self.row([b[0] + jx, b[1] + jy, b[2] + jx, b[3] + jy], r["element"],
+                                         r["attrs"]["thickness_in"]))
+            self.assertEqual(len(ev.independent(ev.concrete_walls(read))), want, case)
 
 
 def box(word, x, y):
