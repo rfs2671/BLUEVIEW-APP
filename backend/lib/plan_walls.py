@@ -945,6 +945,25 @@ def _in_box(x: float, y: float, b) -> bool:
     return b[0] <= x <= b[2] and b[1] <= y <= b[3]
 
 
+def _legend_says(legend: Dict[str, Any], tag: Any) -> Dict[str, Any]:
+    """What the legend's words say of a wall's tag (lib.plan_wall_evidence): block, a tag of several walls, or a tag the
+    legend does not have. {} for a wall with no tag or a legend that was not read."""
+    from lib.plan_walls_unlayered import is_wall_tag, norm_tag
+    if not tag or not is_wall_tag(str(tag)):
+        return {}
+    t = norm_tag(str(tag))
+    mine = [r for r in legend.get("rows") or [] if r["tag"] == t]
+    out: Dict[str, Any] = {}
+    if t in (legend.get("block") or []):
+        out["legend_block"] = True
+    if len({r["thickness_in"] for r in mine}) > 1:
+        out["legend_rows"] = [{"thickness_in": r["thickness_in"], "says": r.get("describes") or r.get("text") or "",
+                               **({"fill": r["fill"]} if r.get("fill") else {})} for r in mine]
+    if legend.get("tags") and not mine and t not in legend["tags"]:
+        out["legend_missing"] = True
+    return out
+
+
 def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
               track: Optional[str] = None) -> List[Dict[str, Any]]:
     """The rows one plan writes (floor_walls' result, the page it cites):
@@ -1001,6 +1020,7 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        **({"open_air": w["open_air"]} if w.get("open_air") else {}),
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),
                        why=w.get("why") or "",
+                       **_legend_says(result.get("legend") or {}, w.get("type")),
                        **({"legend_fill": legend_fill(w.get("type"), w["thick_in"])}
                           if w.get("type") and legend_fill(w.get("type"), w["thick_in"]) else {}),
                        # a wall with no type on a set with no paint: the legend entries of its thickness, to ask about

@@ -38,6 +38,7 @@ TRADE_NAME = OrderedDict([
     ("Plumbing stacks", "Plumbing pipes (stacks)"),
     ("Structure", "Structure"),
     ("Concrete", "Concrete"),
+    ("Masonry", "Masonry"),
     ("Sheetrock", "Sheetrock"),
 ])
 
@@ -712,6 +713,7 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
         fs = [f for f in floors if _wall_set(f["track"]) == sk]
         acc: Dict[str, Dict[str, float]] = OrderedDict()       # type -> floor column -> feet (framing)
         conc: Dict[int, Dict[str, float]] = OrderedDict()      # concrete: drawn thickness -> floor column -> feet
+        block: Dict[int, Dict[str, float]] = OrderedDict()     # block (CMU): drawn thickness -> floor column -> feet
         bad: Dict[str, Dict[str, float]] = OrderedDict()       # the drawing and the legend disagree: type -> floor -> feet
         keys: List[str] = []
         unfinished: List[str] = []
@@ -722,7 +724,8 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
             if f["status"] == wc.NOT_FINISHED:
                 unfinished += [k for k in ks if k not in unfinished]
                 said.append(f"{f['name']} ({f['why_not']})")
-            for into, field, as_ in ((acc, "now_by_type", str), (conc, "now_concrete", int), (bad, "now_conflict", str)):
+            for into, field, as_ in ((acc, "now_by_type", str), (conc, "now_concrete", int), (bad, "now_conflict", str),
+                                     (block, "now_block", int)):
                 for typ, v in (f.get(field) or {}).items():
                     for k in ks:
                         d = into.setdefault(as_(typ), OrderedDict())
@@ -806,6 +809,8 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
         for t_ in sorted(conc, reverse=True):
             rows.append(row(f"Concrete walls, {t_} in (length)", conc[t_], cav=". ".join(said_of.get(t_) or []),
                             total=True, open_=disagreed, trade="Concrete"))
+        for t_ in sorted(block, reverse=True):
+            rows.append(row(f"Block walls (CMU), {t_} in (length)", block[t_], total=True, trade="Masonry"))
         for t in sorted(bad):
             rows.append(row(f"{t}: the drawing and the legend disagree (length)", bad[t], total=True,
                             cav="in neither the framed walls nor the concrete walls until the architect says which",

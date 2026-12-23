@@ -1195,7 +1195,8 @@ def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head) -> N
                 why = e.get("why") or (f"confirmed by {e['by']}" if e.get("by") else "read from the drawings")
                 if e.get("check"):
                     why += "; " + e["check"]
-                made = {"concrete": "concrete wall", "conflict": "the drawing and the legend disagree"}.get(e.get("material"))
+                made = {"concrete": "concrete wall", "block": "block wall (CMU)",
+                        "conflict": "the drawing and the legend disagree"}.get(e.get("material"))
                 if made:
                     why = "; ".join(x for x in (made, e.get("note"), why) if x)
                 ws.append([label, f["sheet"], what, round(e["lf"], 2), why, e["type"], f"{e['at'][0]}, {e['at'][1]}"])

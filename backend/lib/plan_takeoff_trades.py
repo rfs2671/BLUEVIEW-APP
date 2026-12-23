@@ -58,8 +58,9 @@ STRUCTURE = "Structure"
 #: the columns of a painted plan, by the trade that builds round them: the concrete trade forms them, the sheetrock trade
 #: wraps their exposed faces (column_lines)
 CONCRETE = "Concrete"
+MASONRY = "Masonry"            # block walls (the legend says CMU)
 SHEETROCK = "Sheetrock"
-TRADE_SHEETS = (WALLS, STACKS, STRUCTURE, CONCRETE, SHEETROCK)
+TRADE_SHEETS = (WALLS, STACKS, STRUCTURE, CONCRETE, MASONRY, SHEETROCK)
 
 VERIFIED, REFUSED = "Verified", "Refused"
 #: no takeoff line carries this status any more: square feet from a floor-to-floor were removed
@@ -577,6 +578,8 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             if material != "framed" and lf and lf > 0 and ppi and r.get("status") != "unproven":
                 if material == "concrete":
                     key = (label, track, sheet, level, f"Concrete walls, {_wc.thickness_group(p.get('thick_in'))} in")
+                elif material == "block":
+                    key = (label, track, sheet, level, f"Block walls (CMU), {_wc.thickness_group(p.get('thick_in'))} in")
                 else:
                     key = (label, track, sheet, level, f"Wall type {said_type}, drawings disagree")
                 m_ = made_of.setdefault(key, {"lf": 0.0, "n": 0, "notes": {}, "file": first.get("file_name"),
@@ -644,10 +647,11 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
 
     kind_words = {"partition": "partitions", "concrete": "concrete walls", "chase": "chases", "furring": "furring"}
     for (label_, track_, sheet_, level_, item_), m_ in sorted(made_of.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
-        conc = m_["material"] == "concrete"
-        lines.append(TLine(CONCRETE if conc else WALLS, item_,
-                           "drawn as concrete on the plan" if conc else "the tag and the fill on the drawing disagree",
-                           "Gross LF (concrete wall)" if conc else "LF, drawings disagree", level_, sheet_, label_,
+        trade_, how_, basis_ = {
+            "concrete": (CONCRETE, "drawn as concrete on the plan", "Gross LF (concrete wall)"),
+            "block": (MASONRY, "the legend names it block (CMU)", "Gross LF (block wall)"),
+        }.get(m_["material"], (WALLS, "the tag and the fill on the drawing disagree", "LF, drawings disagree"))
+        lines.append(TLine(trade_, item_, how_, basis_, level_, sheet_, label_,
                            _r2(m_["lf"]), "LF", "wall fill read against the legend + verified viewport scale",
                            _src(sheet_, m_["file"], m_["page"]), f"{m_['n']} wall run(s)", VERIFIED, "; ".join(m_["notes"]), ""))
     for (label_, track_, sheet_, level_, kind_, t_), ns in sorted(not_shown.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4], kv[0][5])):

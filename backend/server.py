@@ -88590,12 +88590,15 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
         slab = await _slab_contradictions(str(project_id))     # computed from the stored text rows, not stored
     except DeckReadFailed as e:                                # only the slab part is "try again"
         slab, slab_unread = [], str(e.detail)
-    found = slab + found
+    from lib import plan_wall_evidence as _wev
+    from lib.plan_walls import COLLECTION as _WALLS
+    legend = _wev.legend_findings(await _takeoff_pass_rows(str(project_id), _WALLS))
+    found = slab + legend + found
     if slab_unread:                                            # never "nothing differs" over an unchecked part
         state = "found" if found else "unread"
-    elif not docs and not slab:
+    elif not docs and not slab and not legend:
         state = "not_read"
-    elif failed and not slab:
+    elif failed and not slab and not legend:
         state = "unread"
     elif found:
         state = "found"
@@ -89435,7 +89438,15 @@ async def _wall_inputs(pid: str, *, strict: bool = False) -> dict:
             if (r.get("payload") or {}).get("source") == "unlayered"
             or (r.get("payload") or {}).get("kind") in ("oracle_proof", "refused_viewport", "refused_sheet")]
     answers = await _wall_answers(pid, **how)
-    return {"rows": rows, "answers": answers, "built": wc.questions(rows, answers)}
+    structure = await _wall_structure(pid, **how)
+    return {"rows": rows, "answers": answers, "structure": structure, "built": wc.questions(rows, answers)}
+
+
+async def _wall_structure(pid: str, *, strict: bool = False) -> list:
+    """The stored structural rows (lib.plan_structural): where the architect's tag and fill disagree, a shear wall the
+    structural plan draws in the same place settles it (lib.plan_wall_confirm.takeoff)."""
+    from lib.plan_structural import COLLECTION as _STRUCT
+    return await _takeoff_pass_rows(str(pid), _STRUCT, **({"strict": True} if strict else {}))
 
 
 async def _wall_answers(pid: str, *, strict: bool = False) -> Dict[str, dict]:
@@ -89460,7 +89471,7 @@ async def _wall_result(pid: str, wall_rows: list) -> Optional[dict]:
     except Exception:
         logger.exception("wall answers could not be read for %s; walls built without them", pid)
         answers = {}
-    return await asyncio.to_thread(wc.takeoff, wall_rows, answers)
+    return await asyncio.to_thread(wc.takeoff, wall_rows, answers, await _wall_structure(pid))
 
 
 @api_router.get("/projects/{project_id}/wall-questions",
@@ -89472,7 +89483,7 @@ async def list_wall_questions(project_id: str, current_user=Depends(get_project_
     inp = await _wall_inputs(str(project_id))
     qs = inp["built"]["questions"]
     out = [wc.person_question(u, i, len(qs)) for i, u in enumerate(qs, 1)]
-    t = wc.takeoff(inp["rows"], inp["answers"])
+    t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"])
     return {"state": "ready" if out else "none", "questions": out, "summary": {
                 "apartments": t["apartments"], "settled": t["apartments_settled"], "by_drawings": t["by_drawings"],
                 "by_person": t["by_person"], "questions": len(out),
@@ -89603,7 +89614,7 @@ async def wall_takeoff(project_id: str, current_user=Depends(get_project_admin_u
     apartment and core is proven or confirmed; full-height wall SF from the existing deck-height answers."""
     from lib import plan_wall_confirm as wc
     inp = await _wall_inputs(str(project_id))
-    t = wc.takeoff(inp["rows"], inp["answers"])
+    t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"])
     return {**{k: v for k, v in t.items()}, "headline": wc.headline(t),
             "lines": wc.takeoff_text(t, await _deck_height_for_takeoff(str(project_id)))}
 
@@ -89628,7 +89639,7 @@ async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
     from lib import plan_wall_confirm as wc
     try:
         inp = await _wall_inputs(str(project_id))
-        t = wc.takeoff(inp["rows"], inp["answers"])
+        t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"])
     except Exception:
         logger.exception("wall confirmation progress failed for %s", project_id)
         return None

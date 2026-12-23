@@ -229,6 +229,8 @@ def mixes(rng):
             else:
                 wtype = tag
                 extra["legend_fill"] = fill
+        if wtype and wtype != "furring" and rng.random() < 0.2:
+            extra["legend_block"] = True
         walls.append(wall(lf, k, thick=thick, kind=kind, wtype=wtype, options=() if wtype else opts, **extra))
     return walls
 
@@ -239,7 +241,8 @@ class AddsUp(unittest.TestCase):
         screen = h.screen()
         counted = sum(f["counted_lf"] for f in screen)
         furring = sum((f["lf_furring"] or 0) for f in screen)
-        parts = [k for k in rows if k in (FRAMED, NOT_SHOWN) or k.startswith("Concrete walls, ") or "legend disagree" in k]
+        parts = [k for k in rows if k in (FRAMED, NOT_SHOWN) or k.startswith(("Concrete walls, ", "Block walls (CMU), "))
+                 or "legend disagree" in k]
         got = sum(number(rows[k][1]) for k in parts)
         self.assertAlmostEqual(got, counted - furring, delta=0.06, msg=(where, rows))
         typed = sum(number(r[1]) for k, r in rows.items() if k.startswith("Wall type ") and k.endswith("(length)"))
