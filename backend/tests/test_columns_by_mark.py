@@ -206,6 +206,22 @@ def make_set(seed, tmp_path, **force):
         plan.line((cx, cy), (cx + dx * k * (r[2] - r[0]), cy), width=0.42)
         plan.line((cx, cy), (cx, cy + dy * k * (r[3] - r[1])), width=0.42)
     plan.text(x, y, printed[0])
+    x, y = spots.pop()                                                # below the slab: open at the middle of its long sides,
+    r = outline(plan, x, y, cells[marks[0]][0], False)                # a heavy bar close beside it, dots crowded inside and out
+    mid = (r[1] + r[3]) / 2
+    for a, b in (((r[0], r[1]), (r[2], r[1])), ((r[0], r[3]), (r[2], r[3])),
+                 ((r[0], r[1]), (r[0], mid - 2.3)), ((r[0], mid + 2.3), (r[0], r[3])),
+                 ((r[2], r[1]), (r[2], mid - 2.3)), ((r[2], mid + 2.3), (r[2], r[3]))):
+        plan.line(a, b, width=0.42)
+    for i in range(200):
+        dx, dy = -30 + (i % 10) * 6.3, -11 + (i // 10) * 1.15
+        plan.line((x + dx, y + dy), (x + dx + 0.3, y + dy), width=0.1)
+    plan.line((r[2] + 6, r[1] - 40), (r[2] + 6, r[3] + 40), width=2.0)
+    plan.text(x, y, printed[0])
+    x, y = spots.pop()                                                # a section tag in a box: a sheet reference, not a mark
+    plan.rect(x - 14, y - 8, x + 14, y + 8, layer=col_layer)
+    speckle(plan, x - 14, y - 8, x + 14, y + 8, rng)
+    plan.text(x, y, "A-300", size=7)
     x, y = spots.pop()                                                # a column whose number touches a bar label
     r = outline(plan, x, y, cells[marks[1]][0], False)
     plan.rect(*r, layer=col_layer)
@@ -240,7 +256,8 @@ def make_set(seed, tmp_path, **force):
 
 def pages():
     return [{"page_id": "s", "page_number": 1, "sheet_number": "S-301", "sheet_title": "COLUMN SCHEDULE", "discipline": "S"},
-            {"page_id": "p", "page_number": 2, "sheet_number": "S-102", "sheet_title": "2ND FLOOR FRAMING PLAN", "discipline": "S"}]
+            {"page_id": "p", "page_number": 2, "sheet_number": "S-102", "sheet_title": "2ND FLOOR FRAMING PLAN", "discipline": "S"},
+            {"page_id": "x", "page_number": 3, "sheet_number": "A-300.00", "sheet_title": "SECTIONS", "discipline": "A"}]
 
 
 def read(made):
@@ -263,7 +280,8 @@ def check(made):
         a, b = made["cells"][c["mark"]][1]
         assert c["size"] == f"{min(a, b)}X{max(a, b)}", c
     kinds = Counter(n["kind"] for n in floor["named"])
-    assert kinds["dashed"] >= 2, floor["named"]
+    assert kinds["dashed"] >= 3, floor["named"]
+    assert not any("A-300" in n["why"] for n in floor["named"]), floor["named"]
     for kind in ("dashed", "mark_not_in_schedule", "outline_without_mark", "mark_without_outline", "bubble"):
         assert kinds[kind] >= 1, (kind, floor["named"])
     # exactly the one mark the generator left without an outline: a bar count or a note number is not a mark
@@ -439,8 +457,8 @@ def _mutants():
     def no_alias(mp):
         real = CM.plan_word_marks
 
-        def f(page, marks):
-            ours, other, alias = real(page, marks)
+        def f(page, marks, refs=frozenset()):
+            ours, other, alias = real(page, marks, refs)
             return ([w for w in ours if w["printed"].upper() == w["mark"]],
                     other + [w for w in ours if w["printed"].upper() != w["mark"]], alias)
         mp.setattr(CM, "plan_word_marks", f)

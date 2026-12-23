@@ -33,6 +33,7 @@ SIZE_TOL_IN = 1.0
 SIDE_MIN_IN, SIDE_MAX_IN, ASPECT_MAX = 6.0, 60.0, 5.0
 #: without a proven scale, a column outline is no longer than this on paper (pt)
 SIDE_MAX_PT, SIDE_MIN_PT = 90.0, 4.0
+STUB_PT = 1.2                     # a stroke shorter than this is a dot or a speckle, never part of a column's side
 #: a mark stands beside an outline when the gap is at most this many text heights
 BESIDE_H = 1.2
 SPECKLE_PT = 3.0
@@ -534,8 +535,12 @@ def column_shapes(page, ppi: Optional[float], dashed: Sequence[tuple] = ()) -> L
 def _segment_box(segs_h, segs_v, x, y, ppi) -> Optional[dict]:
     """A rectangle of column size drawn as separate strokes round (x, y): solid, or dashed when its sides are broken."""
     reach = (SIDE_MAX_IN * ppi) if ppi else SIDE_MAX_PT
-    near_h = [s for s in segs_h if abs(s[0] - y) <= reach and s[2] >= x - reach and s[1] <= x + reach]
-    near_v = [s for s in segs_v if abs(s[0] - x) <= reach and s[2] >= y - reach and s[1] <= y + reach]
+    # a speckle or a dot is no piece of a side; and a side passes near the mark it surrounds (else the dots and short
+    # strokes of a busy sheet crowd the real sides out of the nearest few looked at)
+    stub = STUB_PT
+    close = reach / 3.0
+    near_h = [s for s in segs_h if abs(s[0] - y) <= reach and s[2] - s[1] >= stub and s[2] >= x - close and s[1] <= x + close]
+    near_v = [s for s in segs_v if abs(s[0] - x) <= reach and s[2] - s[1] >= stub and s[2] >= y - close and s[1] <= y + close]
     tops = sorted({round(s[0], 1) for s in near_h if s[0] < y}, reverse=True)[:6]
     bots = sorted({round(s[0], 1) for s in near_h if s[0] > y})[:6]
     lefts = sorted({round(s[0], 1) for s in near_v if s[0] < x}, reverse=True)[:6]
@@ -621,7 +626,14 @@ def _has_round(schedule: dict, mark: str) -> bool:
     return any(z and z[0] == "round" for z in schedule["cells"].get(mark, {}).values())
 
 
-def plan_word_marks(page, marks: Sequence[str]) -> Tuple[List[dict], List[dict], Dict[str, str]]:
+def sheet_ref(text: str) -> Optional[str]:
+    """"A-300.00" -> "A-300": the letter-hyphen-number form of a sheet number, or None when the word is not of it."""
+    m = re.fullmatch(r"([A-Z]{1,3}-\d{1,4}[A-Z]?)(\.\d{1,3})?", str(text or "").strip().strip(":,()").upper())
+    return m.group(1) if m else None
+
+
+def plan_word_marks(page, marks: Sequence[str], refs: frozenset = frozenset()
+                    ) -> Tuple[List[dict], List[dict], Dict[str, str]]:
     """(words that are schedule marks, other mark-looking words, what a bare number stands for).
 
     A plan that writes bare numbers against a schedule of C1..Cn is read as C-numbers, and says so."""
@@ -648,6 +660,8 @@ def plan_word_marks(page, marks: Sequence[str]) -> Tuple[List[dict], List[dict],
             continue
         n = norm_mark(u)
         m = n if n in have else alias.get(n)
+        if not m and sheet_ref(t) in refs:          # a tag naming a sheet of this set: a reference, not a mark
+            continue
         key = (u, round(x0), round(top))
         if key in seen:
             continue
@@ -658,14 +672,15 @@ def plan_word_marks(page, marks: Sequence[str]) -> Tuple[List[dict], List[dict],
     return ours, other, {v: k for k, v in alias.items()}
 
 
-def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None) -> Dict[str, Any]:
+def read_plan(page, schedule: dict, *, dashed: Optional[Sequence[tuple]] = None,
+              refs: frozenset = frozenset()) -> Dict[str, Any]:
     """Columns of one plan by mark. {"columns": [...], "named": [...], "ppi", "alias"}; floor-independent."""
     ppi = sheet_scale(page)
     from lib import plan_cells as pc
     from lib import plan_sheet as PS
     segments = PS.display_segments(page)
     edge = pc.title_block_edge(segments, page.width, page.height)
-    ours, other, alias = plan_word_marks(page, schedule["marks"])
+    ours, other, alias = plan_word_marks(page, schedule["marks"], refs)
     ours = [w for w in ours if _centre(w["box"])[0] < edge]
     other = [w for w in other if _centre(w["box"])[0] < edge]
     shapes = column_shapes(page, ppi, _dashed_rects(page) if dashed is None else dashed)
@@ -936,13 +951,14 @@ def read_set(pages: Sequence[dict], open_page: Callable[[dict], Any]) -> Optiona
         for lv in levels:
             claims[lv].append(p)
     plans: Dict[tuple, dict] = {}
+    refs = frozenset(r for r in (sheet_ref(p.get("sheet_number")) for p in pages) if r)
 
     def plan_of(p):
         k = _key(p)
         if k not in plans:
             pg = open_page(p)
             try:
-                plans[k] = read_plan(pg, schedule)
+                plans[k] = read_plan(pg, schedule, refs=refs)
             finally:
                 pg.close()
         return plans[k]
