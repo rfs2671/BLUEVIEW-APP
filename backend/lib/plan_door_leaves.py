@@ -199,6 +199,24 @@ def _facing(a: Dict[str, Any], b: Dict[str, Any], ppi: float, angles: Sequence[f
     return None
 
 
+def _parted(a: Dict[str, Any], b: Dict[str, Any], hinges: Tuple[Point, Point], walls: "_Walls",
+            weight: float) -> bool:
+    """A wall line crosses between the two leaves' other ends."""
+    p, q = (max((lf["a"], lf["b"]), key=lambda e, h=h: math.dist(e, h)) for lf, h in zip((a, b), hinges))
+
+    def side(u, v, w) -> float:
+        return (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+    d = math.dist(p, q)
+    if d <= 8.0 * walls.ppi:                        # free ends that meet have nothing between them
+        return False
+    k = 4.0 * walls.ppi / d                         # the leaves' own thickness stands at each end
+    p, q = ((p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k),
+            (q[0] + (p[0] - q[0]) * k, q[1] + (p[1] - q[1]) * k))
+    mid = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+    return any(w >= weight and n >= 18.0 * walls.ppi and side(p, q, c) * side(p, q, d) < 0
+               and side(c, d, p) * side(c, d, q) < 0 for c, d, w, n in walls.near(mid, math.dist(p, q) / 2 + 1))
+
+
 def _stacked(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     """Two leaves lying side by side along one line: sliding panels."""
     if abs(a["len"] - b["len"]) > 2.0:
@@ -398,6 +416,10 @@ def openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any]]:
         for j in range(i + 1, len(leaves)):
             if math.dist(a["a"], leaves[j]["a"]) <= 3 * a["len"]:
                 hinges = _facing(a, leaves[j], ppi, angles)
+                # with no swing on each to say which end is hinged, the free ends of two doors that open away from each
+                # other are also a door's width apart: a wall runs between those, and between no pair's free ends
+                if hinges and not (a["hinge"] and leaves[j]["hinge"]) and _parted(a, leaves[j], hinges, walls, weight):
+                    hinges = None
                 if hinges:
                     pairs.append((math.dist(a["a"], leaves[j]["a"]), i, j, hinges))
     used: set = set()

@@ -302,3 +302,19 @@ def test_sliding_panels_at_an_elevator_are_an_elevator_door_on_their_own_line(wo
     items = ppt.untagged_items([o])
     assert [(i["kind_of"] == "elevator door", i["counted"]) for i in items] == [(is_lift, is_lift)]
     assert bool(__import__("re").fullmatch(r"(?i)ELEV(ATORS?)?", word)) is is_lift
+
+
+def test_two_doors_opening_away_from_each_other_across_a_wall_are_not_a_pair(tmp_path):
+    """Their free ends are a door's width apart, as a pair's hinges are; a wall runs between the hinges."""
+    s = Sheet(layered=False)
+    for k in range(3):
+        s.origin = (300 + 300 * k, 600)
+        s.walls(36)                                     # the sheet's walls, so its wall weight and angle are known
+        s.door(32, None, style={"frame": 2, "arc": True, "deg": 90})
+        s.origin = (300 + 300 * k, 900)
+        s.poly([(-2, -5), (2, -5), (2, 40), (-2, 40)], WALL)
+        s.leaf((-10, 0), 120, 20)
+        s.leaf((10, 0), 60, 20)
+    pg = s.read(tmp_path)
+    assert [o["n"] for o in dl.openings(pg, importlib.import_module("lib.plan_tag_symbols").word_frame(pg)[0], PPI)
+            if o["n"] == 2] == []
