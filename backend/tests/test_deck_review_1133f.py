@@ -335,6 +335,23 @@ def test_17_a_sheet_is_located_once_and_the_answer_is_kept():
     assert a == b == {"box": [1, 2, 3, 4], "lh": 5.0} and len(calls) == 2
 
 
+def test_17b_two_notes_with_the_same_words_on_one_sheet_each_get_their_own_box():
+    from lib import plan_note_locate as pnl
+    from tests.async_fake_mongo import AsyncFakeDB
+    db = _upserting(AsyncFakeDB(), "plan_note_boxes")
+
+    async def child(pdf, page, clip, needle):
+        return {"box": [float(v) for v in clip], "lh": 5.0}
+
+    async def go():
+        with patch.object(pnl, "_child", child):
+            one = await pnl.locate(db, "x.pdf", "h1", 6, (0, 0, 10, 10), "SLAB THICKNESS")
+            two = await pnl.locate(db, "x.pdf", "h1", 6, (50, 0, 60, 10), "SLAB THICKNESS")
+        return one, two
+    one, two = _run(go())
+    assert one["box"] == [0.0, 0.0, 10.0, 10.0] and two["box"] == [50.0, 0.0, 60.0, 10.0]
+
+
 def test_18_a_slow_locate_is_capped_and_the_next_open_finds_it_stored():
     from lib import plan_note_locate as pnl
     from tests.async_fake_mongo import AsyncFakeDB
