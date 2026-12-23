@@ -133,3 +133,16 @@ def test_a_sheet_not_looked_at_is_named_on_a_set_where_others_were(tmp_path, mon
     said = [h for h in ppt.census(floors, lambda p: a if p["page_number"] == 1 else b, [], fams)
             if "not looked for" in h["detail"]]
     assert [h["sheet"] for h in said] == ["A-2"] and "A-2" in said[0]["detail"] and not said[0]["counted"]
+
+
+def test_a_dimension_line_and_the_car_inside_a_shaft_are_not_a_wall(tmp_path, monkeypatch):
+    plan = Plan()
+    for x, y in ((300, 300), (330, 305)):
+        plan.leaf((x, y), (x + 34 * PPI, y))
+    plan.page.draw_line((250, 370), (430, 315), width=0.3)          # a dimension across the car
+    plan.page.draw_line((270, 318), (420, 318), width=0.3)          # the car's own side
+    plan.text((340, 380), "ELEVATOR")
+    plan.door((700, 300), 36)
+    _tagged(monkeypatch, [], False)
+    items = ppt.page_items(plan.read(tmp_path), [_row("D-4", 36.0)], {"door"}, ["D-4"])
+    assert [i["count"] for i in items if i["class"] == "elevator"] == [1]

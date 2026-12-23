@@ -264,13 +264,14 @@ _BY_A_SHAFT = re.compile(r"(?i)LOBBY|HALL|VEST(IBULE|\.)?|MACHINE|M/?C|ROOM|RM|P
 
 
 def _wall_between(p: Point, o: Dict[str, Any], segs, ppi: float) -> bool:
-    """A long line lies across the way from the shaft's label to the panels, clear of the panels themselves: they
-    are on the far side of a wall, not in the shaft's own."""
+    """A wall (two long parallel faces) lies across the way from the shaft's label to the panels, clear of the panels
+    themselves: they are on the far side of it, not in the shaft's own. One line alone is the car or a dimension."""
     q = o["centre"]
     far = math.dist(p, q)
     if far <= 18 * ppi:
         return False
     stop = 1 - 14 * ppi / far                                   # the doorway's own wall and sill
+    crossed: List[Tuple[Point, Point]] = []
     for a, b in segs:
         if math.dist(a, b) < 48 * ppi:
             continue
@@ -281,7 +282,13 @@ def _wall_between(p: Point, o: Dict[str, Any], segs, ppi: float) -> bool:
         t = ((a[0] - p[0]) * sy - (a[1] - p[1]) * sx) / den
         u = ((a[0] - p[0]) * ry - (a[1] - p[1]) * rx) / den
         if 0.0 < t < stop and 0.0 <= u <= 1.0:
-            return True
+            n = math.hypot(sx, sy)
+            way = (sx / n, sy / n)
+            for c, other in crossed:
+                if abs(way[0] * other[1] - way[1] * other[0]) < 0.03 \
+                        and 2 * ppi <= abs((a[0] - c[0]) * way[1] - (a[1] - c[1]) * way[0]) <= 16 * ppi:
+                    return True
+            crossed.append((a, way))
     return False
 
 
