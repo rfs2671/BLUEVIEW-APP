@@ -594,8 +594,13 @@ export default function PlanQuestionsScreen() {
   const slabQ = deck && (q.one_figure || q.slab_ask);
   const extraLines = !deck ? 0 : (q.changed ? 0.09 : 0) + (q.one_figure ? 0.14 : 0.07);   // one figure: Yes, No and Not sure all show
   const fitW = win.width - 2 * PAD;
-  const pagerH = plans.length > 1 ? 56 : 0;
-  const phoneH = deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : 0.28), avail - pagerH, wall && q.choices ? (image.width ? (fitW * image.height) / image.width : fitW) : 0));
+  // A TYPE QUESTION ON A PHONE: the whole plan is seen before it is answered. The picture takes the height left between the
+  // question and the answers (no more, so none of it is behind them; no less, unless the screen is very short).
+  const fitQ = phone && wall && !!q.choices;
+  const paged = fitQ && plans.length > 1;     // Previous, Bigger, Next on one row, and which plan on a line under it
+  const pagerH = paged ? 78 : plans.length > 1 ? 56 : 0;
+  const leftH = Math.round(Math.max(win.height * 0.3, avail - pagerH - 6));
+  const phoneH = fitQ ? leftH : deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : 0.28), avail - pagerH));
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
   const answeredNote = q.answer && yesNo ? (wall ? `${q.choices ? typeAnswerNote(q) : WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}`
     : isColumnQuestion(q) ? `${COLUMN_ANSWER_NOTES[q.answer] || ''}${q.provenance ? ` (${q.provenance})` : ''}`
@@ -611,6 +616,13 @@ export default function PlanQuestionsScreen() {
       bigName={bigName}
       label={picAlt}
     />);
+  const planWords = plans.length > 1 ? `Plan ${planN + 1} of ${plans.length}: ${plans[planN].sheet}, ${plans[planN].name}` : '';
+  const biggerButton = here && image.state === 'ok' ? (
+    <Pressable onPress={() => zoomRef.current && zoomRef.current.open()} accessibilityRole="button" accessibilityLabel={bigName}
+               style={({ pressed }) => [styles.zoomBtn, { backgroundColor: colors.glass.backgroundHover, borderColor: colors.glass.border }, pressed && { opacity: 0.8 }]}>
+      <Search size={22} color={colors.text.primary} strokeWidth={2.4} />
+      <Text style={[styles.zoomText, text]} numberOfLines={1}>Bigger</Text>
+    </Pressable>) : null;
   const picture = plans.length > 1 ? (
     <View
       onTouchStart={(e) => { const t = e.nativeEvent; swipe.current = { x: t.pageX, y: t.pageY }; }}
@@ -621,13 +633,14 @@ export default function PlanQuestionsScreen() {
         const dx = e.nativeEvent.pageX - from.x;
         if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(e.nativeEvent.pageY - from.y)) turn(dx < 0 ? 1 : -1);
       }}>
-      <View style={styles.planRow}>
+      <View style={[styles.planRow, paged && styles.planRowPhone]}>
         <PlanButton variant="tonal" title="Previous" onPress={() => turn(-1)} />
-        <Text style={[styles.small, styles.grow, styles.planName, text]} accessibilityLiveRegion="polite">
-          {`Plan ${planN + 1} of ${plans.length}: ${plans[planN].sheet}, ${plans[planN].name}`}
-        </Text>
+        {paged ? biggerButton : (
+          <Text style={[styles.small, styles.grow, styles.planName, text]} accessibilityLiveRegion="polite">{planWords}</Text>)}
         <PlanButton variant="tonal" title="Next plan" onPress={() => turn(1)} />
       </View>
+      {paged ? (
+        <Text style={[styles.small, styles.planName, text]} numberOfLines={1} accessibilityLiveRegion="polite">{planWords}</Text>) : null}
       {onePicture}
     </View>) : onePicture;
   const pictureCard = phone ? picture : (
@@ -638,13 +651,13 @@ export default function PlanQuestionsScreen() {
       {typeButtons(q).map((b) => (
         <View key={b.value} style={styles.pairRow}>
           <AnswerButton text={b.text} selected={b.selected} busy={saving && savingKey === b.value}
-                        disabled={saving} onPress={() => answer(b.value)} />
+                        small={fitQ} minHeight={fitQ ? 48 : undefined} disabled={saving} onPress={() => answer(b.value)} />
         </View>
       ))}
       <View style={styles.pairRow}>
         {q.choices ? null : <AnswerButton text={q.buttons.yes} minHeight={phone ? 84 : 76} selected={q.answer === 'yes'} busy={saving && savingKey === 'yes'}
                       disabled={saving} onPress={() => answer('yes')} />}
-        <AnswerButton text={q.buttons.no} minHeight={phone ? 84 : 76} selected={q.answer === 'no'} busy={saving && savingKey === 'no'}
+        <AnswerButton text={q.buttons.no} small={fitQ} minHeight={fitQ ? 48 : phone ? 84 : 76} selected={q.answer === 'no'} busy={saving && savingKey === 'no'}
                       disabled={saving} onPress={() => answer('no')} />
       </View>
       <View style={styles.pairRow}>
@@ -712,16 +725,11 @@ export default function PlanQuestionsScreen() {
   const words = (
     <View onLayout={phone ? (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - askH) > 2) setAskH(h); } : undefined}>
       <Text style={[phone ? styles.questionPhone : styles.question, text]}>{q.question}</Text>
-      {phone ? (
+      {phone ? (paged ? null : (
         <View style={styles.whereRow}>
           <Text style={[styles.wherePhone, styles.grow, sub]}>{q.where}</Text>
-          {here && image.state === 'ok' ? (
-            <Pressable onPress={() => zoomRef.current && zoomRef.current.open()} accessibilityRole="button" accessibilityLabel={bigName}
-                       style={({ pressed }) => [styles.zoomBtn, { backgroundColor: colors.glass.backgroundHover, borderColor: colors.glass.border }, pressed && { opacity: 0.8 }]}>
-              <Search size={22} color={colors.text.primary} strokeWidth={2.4} />
-              <Text style={[styles.zoomText, text]} numberOfLines={1}>Bigger</Text>
-            </Pressable>) : null}
-        </View>
+          {biggerButton}
+        </View>)
       ) : <Text style={[styles.where, sub]}>{q.where}</Text>}
       {q.changed ? <Text style={[phone ? styles.wherePhone : styles.where, text]}>{q.changed}</Text> : null}
       {phone && deck ? null : notesBlock}
@@ -1068,6 +1076,7 @@ const styles = StyleSheet.create({
   whereRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: 2 },
   planRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
   planName: { textAlign: 'center' },
+  planRowPhone: { justifyContent: 'space-between', marginBottom: 2 },
   zoomBtn: { minHeight: 48, borderRadius: 14, borderWidth: 1.5, paddingHorizontal: 10, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
   zoomText: { fontSize: 16, lineHeight: 19, fontWeight: '800' },
   wherePhone: { fontSize: 16, lineHeight: 22, fontWeight: '600', marginTop: 2 },

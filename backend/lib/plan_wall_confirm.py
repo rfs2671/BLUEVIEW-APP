@@ -700,7 +700,7 @@ def type_states(pieces: Iterable[Dict[str, Any]], answers: Dict[str, Dict[str, A
 
 def type_questions(units: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     """ONE QUESTION PER THICKNESS PER SET for the walls with no tag (the concrete ones are the concrete trade's): the
-    choices are the legend's types of that thickness. It names how many walls on how many plans it is for, and carries a
+    choices are the legend's types of that thickness. It names how many feet on how many plans it is for, and carries a
     picture of every one of those plans. An answer covers the pieces it was given about; a piece read later, or one
     that now reads otherwise, is asked on its own. The MAX_TYPE_QUESTIONS longest per set."""
     said = type_states([pc for u in units for pc in u["pieces"]], answers)
@@ -757,6 +757,8 @@ def type_questions(units: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str,
             "pt_per_in": head.get("pt_per_in") or 1.125, "callout": " ".join(callout),
             "options": dict(g["opts"] if tag else sorted(g["opts"].items())), "geometry_hash": gh, "rev": doc_rev(a),
             "lf": round(sum(pc["lf"] for pc, _d in shown), 2), "lf_unproven": 0.0, "shared_pieces": 0,
+            # the same feet as the takeoff counts them: a plan for several floors counts once for each
+            "lf_floors": round(sum(pc["lf"] * (len(g["units"][d].get("plan_floors") or []) or 1) for pc, d in shown), 2),
             "needs_answer": True, "answer": a,
             "stale": bool(a) and bool(new) and not fought and a.get("answer") != NOT_SURE,
             "state": state, "reason": "" if state == CONFIRMED else
@@ -804,7 +806,7 @@ def questions(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]
             rec = {"id": uid, "kind": u["kind"], "name": u["name"], "names": u["names"], "title": title,
                    "drawing": d["key"], "page_id": d["page_id"], "page_number": d["page_number"], "file_id": d["file_id"],
                    "file_hash": d["file_hash"], "sheet": d["sheet_number"], "sheet_title": d["sheet_title"], "track": d["track"],
-                   "floor": d["floor"], "floors": floors, "typical": len(floors) > 1,
+                   "floor": d["floor"], "floors": floors, "typical": len(floors) > 1, "plan_floors": d["floors"],
                    "wall_ids": [str(w.get("_id") or "") for w in ws], "walls": ws, "pieces": pcs, "geometry_hash": gh,
                    "rooms": u.get("rooms") or [], "windows": list(d.get("windows") or []) + list(d.get("window_openings") or []), "columns": d.get("columns") or [],
                    "pt_per_in": d.get("pt_per_in") or 1.125, "excluded": d.get("excluded") or [],
@@ -1036,20 +1038,20 @@ def _plural(n: int, word: str) -> str:
 
 
 def _how_many(u: Dict[str, Any]) -> str:
-    """"35 walls on 5 floor plans": what one answer to a type question is for."""
-    return f"{_plural(len(u['covered']), 'wall')} on {_plural(len(u['plans']), 'floor plan')}"
+    """"1,059 ft on 5 floor plans": what one answer to a type question is for."""
+    return f"{max(u['lf_floors'], 1):,.0f} ft on {_plural(len(u['plans']), 'floor plan')}"
 
 
 def question_words(u: Dict[str, Any]) -> Dict[str, str]:
     if u["kind"] == WALL_TYPE and u.get("tag"):
         n = len(u["options"])
-        return {"question": f"These {u['thickness_in']} in walls are tagged {u['tag']}: {_how_many(u)}. The legend uses "
+        return {"question": f"{u['thickness_in']} in walls tagged {u['tag']}: {_how_many(u)}. The legend uses "
                             f"{u['tag']} for { {2: 'two', 3: 'three', 4: 'four'}.get(n, n)} walls. Which are they?",
                 "where": f"{u['sheet'] or 'The sheet'}: {u['sheet_title'] or ''}".strip(),
                 "help": "The walls in blue carry this tag, and none of the legend's walls of this tag is drawn this thick with "
                         "this fill. Look at every plan: your answer is for all of these walls."}
     if u["kind"] == WALL_TYPE:
-        return {"question": f"These {u['thickness_in']} in walls have no tag: {_how_many(u)}. What type are they?",
+        return {"question": f"{u['thickness_in']} in walls with no tag: {_how_many(u)}. What type are they?",
                 "where": f"{u['sheet'] or 'The sheet'}: {u['sheet_title'] or ''}".strip(),
                 "help": "The walls in blue are this thick and carry no tag. There is a picture of every plan they are on: look "
                         "at each. Your answer is for all of them. If they are not all one type, press They are different "
@@ -1117,8 +1119,10 @@ def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
                              f"All of them are {t}" + (f": {s}" if s else "")} for t, s in opts.items()],
                 "prefill": next(iter(opts)) if len(opts) == 1 else None,
                 "buttons": {YES: "", NO: "They are different types", NOT_SURE: BUTTONS[NOT_SURE]},
-                "finishes": f"The blue walls, with the others like them, are {u['lf']:.0f} ft. Your pick is the type they "
-                            "are counted as.",
+                "finishes": (f"The blue walls, with the others like them, are {u['lf']:,.0f} ft"
+                             + (f" on the drawings and {u['lf_floors']:,.0f} ft in the building (a plan for several floors "
+                                "counts once for each)" if abs(u["lf_floors"] - u["lf"]) >= 0.5 else "")
+                             + ". Your pick is the type they are counted as."),
                 "choice": said.get("choice") if said else None,
                 "answer": (said.get("answer") if said and (st == CONFIRMED or said.get("answer") == NOT_SURE) else None),
                 "state": st, "reason": u["reason"], "stale": u["stale"],
@@ -1765,7 +1769,12 @@ def _figures(t: Dict[str, Any]) -> str:
         bad = round(sum(b["conflict"].values()), 2)
         least = "at least " if not b["finished"] or t.get("types_open") or bad else ""
         who = f" ({'city-filed' if k == 'filed' else 'latest'} drawings)" if two else ""
-        said += f"\nFramed walls{who}: {least}{b['framed']:,.1f} ft."
+        if b["framed"]:
+            said += f"\nFramed walls{who}: {least}{b['framed']:,.1f} ft."
+        elif least:                          # nothing found yet is not "at least 0 ft"; nothing found at all is no line
+            why = ("a drawing is not finished" if not b["finished"] else
+                   "the type of some walls has not been answered" if t.get("types_open") else "the drawings disagree")
+            said += f"\nFramed walls{who}: none counted yet ({why})."
         if b["not_shown"]:
             said += f"\nType not shown{who}: {least}{b['not_shown']:,.1f} ft."
         if conc:

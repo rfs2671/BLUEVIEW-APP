@@ -259,10 +259,12 @@ class TypeAnswers(unittest.TestCase):
         self.addCleanup(h.close)
         return h
 
-    def test_the_question_says_how_many_walls_on_how_many_plans_and_draws_them_all(self):
+    def test_the_question_says_how_many_feet_on_how_many_plans_and_draws_them_all(self):
         h = self.app()
         q = h.tq()[0]
-        self.assertIn("3 walls on 2 floor plans", q["question"])
+        # 10 ft on the 2nd floor, 180 ft on the plan for floors 5, 6 and 7: the feet the answer is for in the building
+        self.assertEqual(q["question"], "4 in walls with no tag: 550 ft on 2 floor plans. What type are they?")
+        self.assertIn("190 ft on the drawings", q["finishes"])
         self.assertEqual([c["text"].split(":")[0] for c in q["choices"]], ["All of them are P1", "All of them are P2"])
         self.assertEqual(len(q["plans"]), 2)
         blue = set()
@@ -323,6 +325,31 @@ class Words(unittest.TestCase):
         self.addCleanup(h2.close)
         agree(self, h2, "concrete beside framed")
         self.assertNotIn("Concrete: nothing", " ".join(t["text"] for t in h2.get("takeoff-summary").json()["by_trade"]))
+
+    def test_a_line_with_nothing_found_is_left_out(self):
+        h = Deck(reading({15: [piece(15, 0, 40.0, thick=8.0, kind="concrete")]}))
+        self.addCleanup(h.close)
+        agree(self, h, "concrete only, finished")
+        said = str([c for r in h.workbook()["What to order"].values for c in r]) + h.pdf() + str(h.get("wall-takeoff").json()["headline"]) \
+            + str(h.get("takeoff-summary").json())
+        self.assertNotIn("Framed walls", said)
+        self.assertIn("Concrete walls, 8 in", said)
+
+    def test_nothing_found_on_a_drawing_not_finished_is_none_counted_yet_with_the_reason(self):
+        h = Deck(reading({15: [piece(15, 0, 40.0, thick=8.0, kind="concrete")], 18: []}))
+        self.addCleanup(h.close)
+        agree(self, h, "concrete only, unfinished")
+        rows = [r for r in h.workbook()["What to order"].values if r and str(r[0]).startswith("Framed walls")]
+        rows = [r for r in rows if not str(r[0]).endswith(".")]      # (the trade's summary line is above the item)
+        self.assertEqual([(r[0], r[1]) for r in rows], [("Framed walls: none counted yet", None)])
+        self.assertIn("not finished", str(rows[0][3]))
+        headline = h.get("wall-takeoff").json()["headline"]
+        self.assertIn("Framed walls: none counted yet (a drawing is not finished).", headline)
+        summary = " ".join(x["text"] for x in h.get("takeoff-summary").json()["by_trade"])
+        self.assertIn("Framed walls: none counted yet", summary)
+        for said in (headline, summary, h.pdf(), str([c for r in h.workbook()["What to order"].values for c in r])):
+            self.assertNotIn("at least 0", said)
+        self.assertIn("Framed walls: none counted yet", h.pdf())
 
     def test_not_given_names_the_types_without_a_figure(self):
         h = Deck(reading(base_pieces()))

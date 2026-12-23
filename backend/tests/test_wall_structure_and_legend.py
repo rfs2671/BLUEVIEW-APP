@@ -203,7 +203,7 @@ class OneTagForThreeWalls(unittest.TestCase):
         qs = [q for q in h.questions() if q["unit"] == "wall_type"]
         self.assertEqual(len(qs), 1)
         q = qs[0]
-        self.assertEqual(q["question"], "These 11 in walls are tagged P1D: 1 wall on 1 floor plan. The legend uses P1D for three walls. Which are they?")
+        self.assertEqual(q["question"], "11 in walls tagged P1D: 12 ft on 1 floor plan. The legend uses P1D for three walls. Which are they?")
         self.assertEqual([c["text"] for c in q["choices"]],
                          ["P1D: 10 in chase wall", "P1D: 8 in concrete wall with furring", "P1D: 6 in concrete wall"])
         self.assertEqual(q["lf"], 12.0)

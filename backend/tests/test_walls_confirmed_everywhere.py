@@ -227,7 +227,10 @@ def identity(t, h, where=None):
     total = sum(number(order[k][1]) for k in ("Framed walls (length)", "Type not shown (length)") if k in order)
     by_floor = sheet_rows(wb, "By floor")
     head = by_floor.pop("#head")
-    row = list(by_floor["Framed walls (length)"])
+    # no framed wall found yet: no line of feet, and the order page says "none counted yet" instead
+    none_yet = [r for r in wb["What to order"].values if r and r[0] == "Framed walls: none counted yet" and r[1] is None]
+    n = len([x for x in head if x])
+    row = list(by_floor.get("Framed walls (length)") or ["Framed walls (length)"] + [0] * (n - 1))
     if "Type not shown (length)" in by_floor:
         other = by_floor["Type not shown (length)"]
         for col in range(1, len(row)):
@@ -245,12 +248,16 @@ def identity(t, h, where=None):
     page = h.pdf()
     cell = re.search(r"<td[^>]*>Framed walls \(length\)(?: \(at least\))?</td><td class='n'>([\d,.]+)", page)
     other = re.search(r"<td[^>]*>Type not shown \(length\)(?: \(at least\))?</td><td class='n'>([\d,.]+)", page)
-    got["pdf"] = number(cell.group(1)) + (number(other.group(1)) if other else 0.0)
+    got["pdf"] = (number(cell.group(1)) if cell else 0.0) + (number(other.group(1)) if other else 0.0)
     got["3d"] = model_wall_lf(h)
     for k, v in got.items():
         t.assertAlmostEqual(v, want, delta=0.05, msg=(where, k, got, want))
     # "Count sure?" says yes exactly when every floor is finished
-    sure = str(order["Framed walls (length)"][3])
+    if "Framed walls (length)" not in order:
+        t.assertFalse(finished and none_yet, where)
+        t.assertTrue(finished or none_yet, (where, "no framed line and no 'none counted yet'"))
+    sure = str(order["Framed walls (length)"][3]) if "Framed walls (length)" in order else \
+        "No, at least " + str(none_yet[-1][3] if none_yet else "") if not finished else "Yes"
     t.assertEqual(sure.startswith("Yes"), finished, (where, sure))
     t.assertEqual(all(b["finished"] for b in summ.values()), finished, where)
     if not finished:

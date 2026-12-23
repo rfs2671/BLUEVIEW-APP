@@ -136,13 +136,15 @@ class NoTag(unittest.TestCase):
         h = App(self.rows())
         qs = {q["thickness_in"]: q for q in self.types(h)}
         self.assertEqual(sorted(qs), [4, 6])                         # 7 in: the legend has no type to offer
-        self.assertEqual(qs[4]["question"], "These 4 in walls have no tag: 2 walls on 1 floor plan. What type are they?")
+        self.assertEqual(qs[4]["question"], "4 in walls with no tag: 22 ft on 1 floor plan. What type are they?")
         self.assertEqual([c["value"] for c in qs[4]["choices"]], ["P2", "P3"])
         self.assertIsNone(qs[4]["prefill"])
         self.assertEqual(qs[6]["prefill"], "P1A")
         self.assertIsNone(qs[6]["answer"])                           # pre-filled is not answered
         self.assertEqual(order(h)[NOT_SHOWN][1], 35.5)
-        self.assertTrue(str(order(h)[FRAMED][3]).startswith("No, at least "))
+        # no framed wall is found yet: no "at least 0 feet" line, one that says none is counted yet
+        self.assertNotIn(FRAMED, order(h))
+        self.assertIn("Framed walls: none counted yet", [r[0] for r in h.workbook()["What to order"].values if r])
         self.assertEqual(len(h.blue(qs[4])), 2)
 
     def test_the_answer_types_the_pieces_it_showed_everywhere(self):

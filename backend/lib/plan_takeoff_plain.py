@@ -613,6 +613,7 @@ DISAGREE_WHY = "some walls are drawn one way and tagged another: ask the archite
 #: the framed walls whose type the drawings or a person say. Walls with no type, concrete walls and walls the drawings
 #: disagree about are lines of their own, never inside this one (ruling 2026-12-23)
 WALL_TOTAL = "Framed walls (length)"
+NONE_YET = ": none counted yet"
 WALL_FURRING = "Furring on concrete walls (length)"
 
 
@@ -817,6 +818,7 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
             feet = sum(f[key] * wc.floor_count(f) for f in fs)
             if feet > 0.05:
                 notes.append(f"{_feet(feet)} feet {words} (listed on Walls by floor)")
+        first = len(rows)
         rows.append(row(WALL_TOTAL, length, cav=". ".join(notes), total=True, open_=unanswered + disagreed))
         for t_ in sorted(conc, reverse=True):
             rows.append(row(f"Concrete walls, {t_} in (length)", conc[t_], cav=". ".join(said_of.get(t_) or []),
@@ -833,6 +835,12 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
         if "furring" in acc:
             rows.append(row(WALL_FURRING, total_of(["furring"]), total=True,
                             cav="painted on a concrete wall already counted; not added to any wall length"))
+        # A LINE WITH NOTHING FOUND is left out; where it could still find something, it says none yet and why - never
+        # "at least 0 feet"
+        rows[first:] = [r if not (r.total and r.unit == "LF" and not r.qty) else
+                        r._replace(what=r.what.replace(" (length)", "") + NONE_YET, qty=None, minimum=False, floors=(),
+                                   unfinished=(), minimum_why="", why=r.minimum_why.split(" - ", 1)[-1])
+                        for r in rows[first:] if r.qty or r.minimum or not (r.total and r.unit == "LF")]
     return rows, covered, area_types
 
 
@@ -1178,6 +1186,7 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
                     for n in gaps))
                 tgaps += len(pl_refused)
                 other = []
+            all_rows = rows
             summed = [r for r in rows if r.total and r.qty is not None]      # walls counted by the foot: no "types" among them
             rows = [r for r in rows if not r.total]
             exact = [r for r in rows if r.checked]
@@ -1199,7 +1208,7 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
                     f"{r.what.replace(' (length)', '')}, {'at least ' if r.minimum else ''}{_fmt(r.qty)} "
                     f"{'feet' if r.unit == 'LF' else r.unit}" for r in summed)
             else:
-                line = f"{label}: nothing could be counted"
+                line = "; ".join(r.what for r in all_rows if r.what.endswith(NONE_YET)) or f"{label}: nothing could be counted"
             # entries that are not types (riser tags, sheets) are said in their own unit, beside the count, never in it
             left = _left_words(other, bool(rows) or tgaps > 0)
             if left:
