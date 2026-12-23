@@ -1333,7 +1333,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
           if (!(await hasZoom(page))) errors.push('spot question: no button to make the picture bigger');
-          for (const w of ['7 questions left', 'Make the picture bigger', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
+          for (const w of ['9 questions left', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
             if (!t.includes(w)) errors.push(`quick questions did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`quick questions show jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
@@ -1425,7 +1425,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           // the "Saved" line takes the count's place in the top bar for a moment after an answer: wait for the count
           await page.waitForFunction(() => /6 questions left/.test(document.body.innerText || ''), null, { timeout: 5000 }).catch(() => null);
           const wt = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '6 questions left', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure', 'Make the picture bigger']) {
+          if (!(await hasZoom(page))) errors.push('wall question: no button to make the picture bigger');
+          for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '6 questions left', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure']) {
             if (!wt.includes(w)) errors.push(`wall question did not show: ${w} (the screen says: ${(wt.match(/\d+ questions? left/) || ['no count'])[0]})`);
           }
           if (PLAN_TOOLS_NEVER.test(wt)) errors.push(`wall question shows jargon: ${(wt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
@@ -1576,11 +1577,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const entered = (seen.deckPosts || []).map((p) => p.choice);
           if (!entered.includes('slab:8')) errors.push(`floors with no slab question: the answer sent was ${JSON.stringify(entered)}, not slab:8`);
         }
-        // ONE NUMBER, WALKED TO THE DONE SCREEN. The fixture asks 2 tag questions, 1 floor question, 1 height (the 2nd floor's
-        // height is already answered and is not shown again) and 3 wall questions in ONE flow: 7. Every yes takes exactly one off;
+        // ONE NUMBER, WALKED TO THE DONE SCREEN. The fixture asks 2 tag questions, 1 floor question, 3 slab questions (the 2nd floor's
+        // is already answered and is not shown again) and 3 wall questions in ONE flow: 9. Every yes takes exactly one off;
         // "Not sure" is shown again later, so it leaves the number where it is; it never goes up. The stub stops listing what was
         // answered, so the last answer reaches the done screen.
         if (route === '/projects/p1/plan-questions') {
+          seen.stored = false;   // the slab checks above read the lists back answered; the walk starts open again
           seen.flow = { spot: new Set(), deck: new Set(), wall: new Set() };
           await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
           await page.waitForFunction(() => /\d+ questions? left/.test(document.body.innerText || ''), null, { timeout: 20000 }).catch(() => null);
@@ -1593,7 +1595,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const walk = [];
           let cur = await readN();
           walk.push(cur.n);
-          if (cur.n !== 7) errors.push(`the first screen says ${cur.n} questions left; the fixture asks 7 (2 tags, 1 floor, 1 height, 3 walls)`);
+          if (cur.n !== 9) errors.push(`the first screen says ${cur.n} questions left; the fixture asks 9 (2 tags, 1 floor, 3 slabs, 3 walls)`);
           if (/Question \d+ of \d+|\d+ of \d+ answered/.test(cur.body)) errors.push('a second number ("Question N of M") is on the first screen');
           // "Not sure" on the first question: it is shown again, so the number stays
           await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
@@ -1602,10 +1604,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           walk.push(after.n);
           if (after.n !== cur.n) errors.push(`"Not sure" changed the number from ${cur.n} to ${after.n}; the question is shown again, so it must stay`);
           cur = after;
-          for (let step = 0; step < 12 && cur.n > 0; step += 1) {
+          for (let step = 0; step < 14 && cur.n > 0; step += 1) {
             if (/Question \d+ of \d+|\d+ of \d+ answered/.test(cur.body)) errors.push(`a second number is on the screen at ${cur.n} left: ${(cur.body.match(/Question \d+ of \d+|\d+ of \d+ answered/) || [''])[0]}`);
             const yes = page.getByText(/^(Yes|Same as the)/).first();
             if (await yes.count()) await yes.click().catch(() => null);
+            else if (/how thick is the slab\?/.test(cur.body)) await page.getByText('8" slab', { exact: true }).first().click().catch(() => null);
             else await page.getByText('9\'-8"', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(1000);
             after = await readN();
