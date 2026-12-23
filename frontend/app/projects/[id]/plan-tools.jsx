@@ -33,7 +33,7 @@ import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
-  coverageFor, limitsFor, unreadFor, floorsFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
+  coverageFor, limitsFor, unreadFor, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
@@ -285,12 +285,13 @@ function CardDetails({ text, colors, about, label }) {
 }
 
 // A section that stays shut until it is tapped.
-function Collapsible({ title, children, colors }) {
-  const [open, setOpen] = useState(false);
+function Collapsible({ title, children, colors, isOpen, onToggle }) {
+  const [own, setOwn] = useState(false);
+  const open = onToggle ? isOpen : own;
   const wash = useWash();
   return (
     <View style={[styles.collapsible, { backgroundColor: wash }]}>
-      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button"
+      <Pressable onPress={onToggle || (() => setOwn((o) => !o))} accessibilityRole="button"
                  accessibilityState={{ expanded: open }} style={styles.collapsibleHead}>
         <Text style={[styles.label, styles.grow, { color: colors.text.primary }]}>{title}</Text>
         {open ? <ChevronUp size={22} color={colors.text.secondary} /> : <ChevronDown size={22} color={colors.text.secondary} />}
@@ -416,8 +417,11 @@ function ProblemRow({ item, colors, projectId }) {
   );
 }
 
-function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectId }) {
+function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectId, onShow }) {
   const [shown, setShown] = useState(PAGE);
+  const [seeChecked, setSeeChecked] = useState(false);
+  const [checkedDetail, setCheckedDetail] = useState(false);
+  const checkedAt = useRef(null);
   useEffect(() => { setShown(PAGE); }, [set]);
   const mine = filterClash(clash.items, { track: set });
   const groups = pageGroups(groupByFloor(mine), shown);
@@ -429,10 +433,21 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
   const unread = unreadFor(clash, set);
   const floors = floorsFor(clash, set);
   const missed = floors.some((f) => f.status === 'not_checked');
+  const floorLine = floorSummaryFor(clash, set);
+  const showChecked = () => {
+    setSeeChecked(true);
+    setTimeout(() => { if (onShow) onShow(checkedAt.current); }, 50);
+  };
   return (
     <View style={styles.panelBody}>
       {sum.headline ? (
         <Text style={[styles.problemLine, { color: colors.text.primary }]}>{sum.headline}</Text>
+      ) : null}
+      {floorLine ? (
+        <View style={styles.gap2}>
+          <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>{plain(floorLine)}</Text>
+          <PlanButton title="See what was checked" variant="plain" onPress={showChecked} style={styles.detailsTap} />
+        </View>
       ) : null}
       {unread.lines.length ? (
         <View style={styles.gap2}>
@@ -442,7 +457,6 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
           <Text style={[styles.small, { color: colors.text.primary }]}>This list is not complete. Check those on site.</Text>
         </View>
       ) : null}
-      <FloorLines floors={floors} never={clash.neverChecked} colors={colors} />
       {mine.length === 0 ? (
         <Text style={[styles.body2, { color: colors.text.primary }]}>
           {unread.lines.length || missed ? `Nothing found in what could be read of the ${trackLabel(set).toLowerCase()}.`
@@ -481,40 +495,51 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
       </View>
       {sheet.error ? <Text style={[styles.small, { color: colors.status.error }]}>{sheet.error}</Text> : null}
       {disagree.length ? (
-        <Collapsible title={`Drawings disagree with each other (${disagree.length})`} colors={colors}>
+        <Collapsible title={`Pipes, sleeves and columns that don't match (${disagree.length})`} colors={colors}>
           {disagree.map((r) => (
             <View key={r.id} style={styles.gap2}>
               <Text style={[styles.small, { color: colors.text.primary }]}>{whereWords(r)}</Text>
               <Text style={[styles.small, { color: colors.text.secondary }]}>{r.plain ? `${plain(r.plain)} Ask the engineer to look.` : 'Two drawings do not match here. Ask the engineer to look.'}</Text>
-              {r.note ? <Text selectable style={[styles.small, { color: colors.text.secondary }]}>{`For the office: ${plain(r.note)}`}</Text> : null}
+              {r.note ? <CardDetails text={plain(r.note)} about={whereWords(r)} colors={colors} /> : null}
             </View>
           ))}
         </Collapsible>
       ) : null}
-      {cov.coverage.length ? (
-        <Collapsible title={`What was checked on each floor (${cov.coverage.length})`} colors={colors}>
-          {cov.common.length ? (
-            <View style={styles.gap2}>
-              <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>On every floor</Text>
-              {cov.common.map((t, k) => (
-                <Text key={`m${k}`} style={[styles.small, { color: colors.text.secondary }]}>{`Not checked: ${plain(t)}`}</Text>
+      {floors.length || cov.coverage.length ? (
+        <View ref={checkedAt}>
+        <Collapsible title="What was checked" colors={colors} isOpen={seeChecked} onToggle={() => setSeeChecked((o) => !o)}>
+          <FloorLines floors={floorGroupsFor(clash, set)} never={floorLine ? '' : clash.neverChecked} colors={colors} />
+          {cov.coverage.length ? (
+            <PlanButton title={checkedDetail ? 'Hide detail' : 'More detail'} variant="plain" hint="What was checked on each floor"
+                        onPress={() => setCheckedDetail((o) => !o)} style={styles.detailsTap} />
+          ) : null}
+          {checkedDetail ? (
+            <View style={styles.panelBody}>
+              {cov.common.length ? (
+                <View style={styles.gap2}>
+                  <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>On every floor</Text>
+                  {cov.common.map((t, k) => (
+                    <Text key={`m${k}`} style={[styles.small, { color: colors.text.secondary }]}>{`Not checked: ${plain(t)}`}</Text>
+                  ))}
+                </View>
+              ) : null}
+              {cov.coverage.map((c) => (
+                <View key={c.id} style={styles.gap2}>
+                  <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>
+                    {`${levelLabel(c.level)}${c.typical.length > 1 ? ` (same plan for floors ${c.typical.join(', ')})` : ''}`}
+                  </Text>
+                  {c.checked.map((t, k) => (
+                    <Text key={`c${k}`} style={[styles.small, { color: colors.text.primary }]}>{`Checked: ${plain(t)}`}</Text>
+                  ))}
+                  {c.notChecked.map((t, k) => (
+                    <Text key={`n${k}`} style={[styles.small, { color: colors.text.secondary }]}>{`Not checked: ${plain(t)}`}</Text>
+                  ))}
+                </View>
               ))}
             </View>
           ) : null}
-          {cov.coverage.map((c) => (
-            <View key={c.id} style={styles.gap2}>
-              <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>
-                {`${levelLabel(c.level)}${c.typical.length > 1 ? ` (same plan for floors ${c.typical.join(', ')})` : ''}`}
-              </Text>
-              {c.checked.map((t, k) => (
-                <Text key={`c${k}`} style={[styles.small, { color: colors.text.primary }]}>{`Checked: ${plain(t)}`}</Text>
-              ))}
-              {c.notChecked.map((t, k) => (
-                <Text key={`n${k}`} style={[styles.small, { color: colors.text.secondary }]}>{`Not checked: ${plain(t)}`}</Text>
-              ))}
-            </View>
-          ))}
         </Collapsible>
+        </View>
       ) : null}
       {limits.length || sens ? (
         <Collapsible title={limits.length ? `What we could not check (${limits.length})` : 'How sure is this?'}
@@ -534,7 +559,7 @@ function FloorLines({ floors, never, colors }) {
     <View style={styles.gap2}>
       {never ? <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>{never}</Text> : null}
       {floors.map((f) => (
-        <Text key={`${f.track}-${f.level}`} style={[styles.small, { color: f.status === 'not_checked' ? colors.status.error : colors.text.primary }]}>
+        <Text key={`${f.track}-${f.text}`} style={[styles.small, { color: f.status === 'not_checked' ? colors.status.error : colors.text.primary }]}>
           {plain(f.text)}
         </Text>
       ))}
@@ -607,6 +632,7 @@ export default function ProjectPlanToolsScreen() {
     return () => clearInterval(t);
   }, [running, reloadReading]);
   const wasRunning = useRef(running);
+  const bodyRef = useRef(null);
   useEffect(() => {
     if (wasRunning.current && !running) { reloadModel(); reloadClash(); reloadSummary(); }
     wasRunning.current = running;
@@ -742,19 +768,30 @@ export default function ProjectPlanToolsScreen() {
                  icon={<Box size={26} color={colors.primary} />}>
         {track ? (
           <ModelPanel key={track.track} track={track} colors={colors} isDesktop={isDesktop}
-                      online={isOnline} onRetry={reloadModel} floors={floorsFor(clash, activeSet)} never={clash ? clash.neverChecked : ''} />
+                      online={isOnline} onRetry={reloadModel} floors={floorGroupsFor(clash, activeSet)}
+                      never={floorSummaryFor(clash, activeSet) || (clash ? clash.neverChecked : '')} />
         ) : (
           <Text style={[styles.body2, text]}>{`No 3D building for the ${trackLabel(activeSet).toLowerCase()} yet.`}</Text>
         )}
       </OpenPanel>
     </View>
   ) : null;
+  // bring a section opened from further up into view (a browser scrolls the element itself; a phone app scrolls the page)
+  const showInView = (node) => {
+    if (!node) return;
+    if (node.scrollIntoView) { node.scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
+    const page = bodyRef.current;
+    if (page && node.measureLayout && page.getInnerViewRef) {
+      node.measureLayout(page.getInnerViewRef(), (x, y) => page.scrollTo({ y, animated: true }), () => {});
+    }
+  };
+
   const panelProblems = openCard === 'problems' && cardP.canOpen && clash ? (
     <View style={styles.fullWidth}>
       <OpenPanel title="Problems to check" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<AlertTriangle size={26} color={colors.state.attention} />}>
         <ProblemsPanel clash={clash} set={activeSet} colors={colors}
-                       onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} projectId={projectId} />
+                       onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} projectId={projectId} onShow={showInView} />
       </OpenPanel>
     </View>
   ) : null;
@@ -763,7 +800,7 @@ export default function ProjectPlanToolsScreen() {
     <AnimatedBackground>
       <SafeAreaView style={styles.flex} edges={['top']}>
         {header}
-        <ScrollView contentContainerStyle={styles.body}>
+        <ScrollView ref={bodyRef} contentContainerStyle={styles.body}>
           <View style={pageWidth}>
             {/* ── WHICH JOB, and (once read) when the drawings were read ───── */}
             <GlassCard style={styles.cardGap} contentStyle={styles.band} hoverEffect={false}>

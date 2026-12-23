@@ -233,6 +233,10 @@ export function normalizeClash(body) {
         track: typeof i.track === 'string' ? i.track : null,
         where: String(i.where || ''), note: String(i.note || ''), plain: String(i.plain || '') })),
     neverChecked: typeof b.never_checked === 'string' ? b.never_checked : '',
+    floorSummary: (Array.isArray(b.floor_summary) ? b.floor_summary : []).filter((f) => f && f.line)
+      .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, line: String(f.line) })),
+    floorGroups: (Array.isArray(b.floor_groups) ? b.floor_groups : []).filter((f) => f && f.text)
+      .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, status: String(f.status || ''), text: String(f.text) })),
     // Places where the drawing has concrete the app could not read, and a pipe or sleeve crosses it: each with its picture.
     notChecked: cleanReasons((Array.isArray(b.not_checked) ? b.not_checked : []).filter((r) => !(r && r.crop && r.id))),
     unreadPlaces: (Array.isArray(b.not_checked) ? b.not_checked : [])
@@ -617,6 +621,18 @@ export function unreadFor(clash, set) {
 
 export function floorsFor(clash, set) {
   return ((clash && clash.floors) || []).filter((f) => !f.track || !set || f.track === set);
+}
+
+/** The one line under the headline: which floors were checked, checked in part, not checked. '' for an older list. */
+export function floorSummaryFor(clash, set) {
+  const hit = ((clash && clash.floorSummary) || []).find((f) => !f.track || !set || f.track === set);
+  return hit ? hit.line : '';
+}
+
+/** The floor lines with equal floors said once; an older list has one line per floor. */
+export function floorGroupsFor(clash, set) {
+  const mine = ((clash && clash.floorGroups) || []).filter((f) => !f.track || !set || f.track === set);
+  return mine.length ? mine : floorsFor(clash, set);
 }
 
 /** "2 floors not checked", or '' when every floor was looked at. */

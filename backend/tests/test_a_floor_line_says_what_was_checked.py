@@ -162,3 +162,81 @@ def test_a_sleeve_drawing_that_was_not_used_is_said_once():
     (row,) = F.floor_statuses(structure=[], plumbing=[pipe], sleeves=[], pages=[], coverage=[cov], not_checked=[], reads=[],
                               pair_refusals=[], sleeve_sheets=[{"track": "t", "floor": "roof", "status": "refused"}])
     assert row["text"] == "Roof: pipes checked against columns. Sleeves not checked: the sleeve drawing for this floor could not be used."
+
+
+# ── the one line under the headline, and equal floors said once ─────────────
+
+MARKS = "Beam and wall marks not cross-checked"
+
+
+def frow(fl, gaps=(), status=None, done="pipes checked against columns and walls", track="t"):
+    gaps = list(gaps)
+    status = status or (F.PARTIAL if gaps else F.FULL)
+    return {"record_type": "clash_floor", "track": track, "floor": fl, "level": fl, "status": status, "reasons": [],
+            "done": None if status == F.NOT_CHECKED else done, "gaps": gaps, "text": "x"}
+
+
+def baily():
+    return [frow("1", [MARKS, "2 hatchings not checked"])] + [frow(str(n), [MARKS]) for n in range(2, 8)] \
+        + [frow("roof", [MARKS, "Sleeves not checked: the sleeve drawing for this floor could not be used"])]
+
+
+def test_one_line_says_which_floors_and_what_every_floor_lacks():
+    got = F.summarise(baily(), "ducts, sprinklers, rebar, pipe heights")
+    assert got["line"] == ("Checked: floors 2 to 7. Checked in part: floor 1 and the roof. "
+                           "Not checked: ducts, sprinklers, rebar, pipe heights. On every floor: beam and wall marks not cross-checked.")
+
+
+def test_equal_floors_are_one_line_and_a_shared_gap_is_not_repeated():
+    got = F.summarise(baily(), "ducts")["groups"]
+    assert [g["text"] for g in got] == [
+        "Floor 1: pipes checked against columns and walls. 2 hatchings not checked.",
+        "Floors 2 to 7: pipes checked against columns and walls.",
+        "Roof: pipes checked against columns and walls. Sleeves not checked: the sleeve drawing for this floor could not be used."]
+
+
+def test_a_floor_not_checked_is_named_and_never_counted_as_checked():
+    rows = [frow("1"), frow("2"), dict(frow("3", status=F.NOT_CHECKED), reasons=["no structural plan for this floor"])]
+    got = F.summarise(rows, "ducts")
+    assert got["line"] == "Checked: floors 1 and 2. Not checked: floor 3, ducts."
+    assert got["groups"][-1] == {"status": F.NOT_CHECKED, "text": "Floor 3: NOT CHECKED. No structural plan for this floor."}
+
+
+def test_one_floor_alone_shares_nothing():
+    assert F.summarise([frow("1", [MARKS])], "ducts")["line"] == "Checked in part: floor 1. Not checked: ducts."
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_every_floor_is_in_exactly_one_list_and_a_gap_of_its_own_is_in_part(seed):
+    import random
+    import re
+    r = random.Random(seed)
+    rows = [frow(str(n), r.sample([MARKS, "a", "b"], r.randint(0, 2)), F.NOT_CHECKED if r.random() < .15 else None)
+            for n in range(1, r.randint(2, 7))]
+    got = F.summarise(rows, "ducts")
+    seen = [x for x in rows if x["status"] != F.NOT_CHECKED]
+    shared = set.intersection(*[set(x["gaps"]) for x in seen]) if len(seen) > 1 else set()
+
+    def named(head):
+        m = re.search(head + r": (floors? [\d, to and]+)", got["line"])
+        if not m:
+            return set()
+        t = m.group(1)
+        span = re.match(r"floors (\d+) to (\d+)", t)
+        return {str(n) for n in range(int(span[1]), int(span[2]) + 1)} if span else set(re.findall(r"\d+", t))
+    for x in rows:
+        head = "Not checked" if x["status"] == F.NOT_CHECKED else ("Checked in part" if set(x["gaps"]) - shared else "Checked")
+        assert x["floor"] in named(head), (got["line"], x)
+    assert len(got["groups"]) <= len(rows)
+
+
+def test_the_payload_carries_the_summary_and_drops_the_roof_row_its_floor_line_covers():
+    rows = [dict(frow("1"), emit_version=C.EMIT_VERSION), dict(frow("roof", ["Sleeves not checked: x"]), emit_version=C.EMIT_VERSION),
+            refused("the roof", "", "standing")]
+    summ = {"record_type": "clash_summary", "emit_version": C.EMIT_VERSION, "computed_at": "2026-12-23T00:00:00+00:00",
+            "summary": {}, "limits": [{"what": "the roof", "why": "x"}]}
+    pay = C.route_payload(rows + [summ])
+    assert pay["floor_summary"][0]["line"].startswith("Checked: floor 1. Checked in part: the roof.")
+    assert [g["track"] for g in pay["floor_groups"]] == ["t", "t"]
+    pay = C._drop_said_twice(dict(pay, not_checked=[{"what": "The roof"}, {"what": "Ducts"}, {"what": "other"}]))
+    assert [n["what"] for n in pay["not_checked"]] == ["other"]

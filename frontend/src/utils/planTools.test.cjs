@@ -251,7 +251,7 @@ const helperWords = [
   M.downloadErrorText(http(404)),
 ].join('\n');
 ok(!BANNED.test(helperWords.replace(/did not finish/g, '')), 'the helper wording never says a banned word');
-ok(/Drawings disagree with each other/.test(screen) && /What we could not check/.test(screen) 
+ok(/that don't match \(/.test(screen) && /What we could not check/.test(screen) 
   && /Which drawings\?/.test(screen) && /refused=\{track\.refused\}/.test(screen)
   && /More detail/.test(screen) && /Takeoff &amp; Model/.test(screen), 'the plain words Roy asked for are on the screen');
 ok(/seen3d && cardM\.canOpen \?/.test(screen) && /useEffect\(\(\) => \{ if \(openCard === '3d'\) setSeen3d\(true\)/.test(screen),
@@ -278,7 +278,7 @@ ok(M.shortDate(mm.tracks[0].madeOn, new Date('2026-12-20')) === 'Dec 4' && M.sho
 const ms = M.normalizeModel({ status: 'not_ready', reason: 'rebuild failed', made_at: '2026-01-01T00:00:00Z', tracks: [{ track: 'filed', url: '/old.glb' }] });
 ok(ms.status === 'not_ready' && ms.tracks.length === 0 && ms.madeOn === undefined && ms.reason === 'rebuild failed', 'a not_ready model never shows an old model');
 const scr = read('app/projects/[id]/plan-tools.jsx');
-ok(/Drawings disagree with each other/.test(scr), 'the screen has the disagreements section');
+ok(/that don't match \(/.test(scr), 'the screen has the disagreements section');
 // Roy 2026-12-15: wall square feet never come from the floor-to-floor height, so nothing on screen offers it.
 const allSrc = scr + read('src/utils/planTools.js');
 ok(!/square feet|floor height|Floor height|plan-settings|planSettings|floor_to_floor/i.test(allSrc.replace(/\/\/[^\n]*/g, '')),
@@ -659,6 +659,21 @@ ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the tr
   ok(rows[0].what === '' && rows[0].why === 'The roof is checked only where this list says so, floor by floor.' && !rows[0].office, 'a reason leads with the plain sentence');
   ok(rows[1].why === 'Its end posts are not drawn on this sheet' && !rows[1].office, 'an unknown real reason replaces the generic sentence');
   ok(rows[2].why === M.FALLBACK_REASON && !/RuntimeError/.test(rows[2].office), 'a raw exception keeps the generic sentence');
+}
+
+// the list first: one summary line under the headline, the floor lines after the problems and shut
+{
+  const b = M.normalizeClash({ status: 'ready', items: [], summary: {}, floor_summary: [{ track: 'filed', line: 'Checked: floor 2.' }],
+    floor_groups: [{ track: 'filed', status: 'full', text: 'Floor 2: pipes.' }, { track: 'post_co', status: 'full', text: 'x' }] });
+  ok(M.floorSummaryFor(b, 'filed') === 'Checked: floor 2.' && M.floorSummaryFor(b, 'post_co') === '', 'the summary line of the chosen set only');
+  ok(M.floorGroupsFor(b, 'filed').length === 1 && M.floorGroupsFor(b, 'filed')[0].text === 'Floor 2: pipes.', 'grouped floor lines of the chosen set');
+  const src = fs.readFileSync(path.join(ROOT, 'app', 'projects', '[id]', 'plan-tools.jsx'), 'utf8');
+  const panel = src.slice(src.indexOf('function ProblemsPanel'), src.indexOf('function FloorLines'));
+  const at = (w) => panel.indexOf(w);
+  ok(at('{sum.headline ?') < at('{floorLine ?') && at('{floorLine ?') < at('groups.map') && at('See what was checked') < at('groups.map') && at('groups.map') < at('title="What was checked"'),
+    'headline, the summary line and its button, the problems, then What was checked');
+  ok(!/<FloorLines[\s\S]*groups\.map\(\(g\)/.test(panel), 'no floor lines before the problems');
+  ok(!/For the office: \$\{plain\(r\.note\)\}/.test(panel) && /CardDetails text=\{plain\(r\.note\)\}/.test(panel), 'the office text is behind More detail');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

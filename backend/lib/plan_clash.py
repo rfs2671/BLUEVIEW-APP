@@ -1944,6 +1944,17 @@ def _unread_view(n: dict) -> Dict[str, Any]:
             "track": n.get("track"), "level": n.get("level"), "id": n.get("id"), "crop": n.get("crop")}
 
 
+def _drop_said_twice(out: Dict[str, Any]) -> Dict[str, Any]:
+    """Not again as rows of the list: what the top line says once, and "the roof" when every set has the roof's own floor line."""
+    said = {"Reinforcing steel", "Ducts", "Heights"} if out.get("never_checked") else set()
+    floors = out.get("floors") or []
+    if floors and {f.get("track") for f in floors} == {f.get("track") for f in floors if str(f.get("floor")) == "roof"}:
+        said.add("The roof")
+    out["not_checked"] = [n for n in out.get("not_checked") or [] if n.get("what") not in said]
+    out["summary"]["not_checked"] = len(out["not_checked"])
+    return out
+
+
 def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     """GET /api/projects/{id}/plan-clash from the stored rows (see the route contract)."""
     out = _route_payload(rows)
@@ -1952,9 +1963,7 @@ def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
         out["summary"]["headline"] = h
         from lib import plan_clash_concrete as _X
         out["not_checked"] = _X.plain_not_checked(out.get("not_checked") or [])
-        if out.get("never_checked"):                 # said once, at the top: not again as three rows of the list
-            out["not_checked"] = [n for n in out["not_checked"] if n.get("what") not in ("Reinforcing steel", "Ducts", "Heights")]
-        out["summary"]["not_checked"] = len(out["not_checked"])
+        out = _drop_said_twice(out)
     return out
 
 
@@ -1985,8 +1994,8 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     nc = [r for r in rows if r.get("record_type") == "clash_not_checked"]
     cov = [r for r in rows if r.get("record_type") == "clash_coverage"]
     shs = [r for r in rows if r.get("record_type") == "clash_sleeve_sheet"]
-    floors_ = [{k: r.get(k) for k in ("track", "floor", "level", "status", "count", "reasons", "text")}
-               for r in rows if r.get("record_type") == "clash_floor"]
+    floor_rows = [r for r in rows if r.get("record_type") == "clash_floor"]
+    floors_ = [{k: r.get(k) for k in ("track", "floor", "level", "status", "count", "reasons", "text")} for r in floor_rows]
     items = group_same_place([item_view(r) for r in sorted(flags + tol, key=_flag_order)])
     items = _order_items(items)
     # the structure-against-architect items: the ones for an engineer first (a door through a solid wall, a column in a door), then
@@ -2027,8 +2036,13 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     if floors_:
         from lib import plan_clash_floors as _F
         payload["floors"] = floors_
-        payload["never_checked"] = _F.never_checked(
-            concrete=bool(cov), sleeves=any((r.get("counts") or {}).get("sleeves") for r in cov))
+        kw = {"concrete": bool(cov), "sleeves": any((r.get("counts") or {}).get("sleeves") for r in cov)}
+        payload["never_checked"] = _F.never_checked(**kw)
+        if all("gaps" in r for r in floor_rows):
+            said = {t: _F.summarise([r for r in floor_rows if r.get("track") == t], _F.never_words(**kw))
+                    for t in dict.fromkeys(r.get("track") for r in floor_rows)}
+            payload["floor_summary"] = [{"track": t, "line": v["line"]} for t, v in said.items()]
+            payload["floor_groups"] = [dict(g, track=t) for t, v in said.items() for g in v["groups"]]
     if sm.get("unread_sheets"):
         from lib import plan_clash_concrete as _X
         payload["summary"]["unread_lines"] = [{"track": r.get("track"), "text": _X.unread_line(r)} for r in sm["unread_sheets"]]

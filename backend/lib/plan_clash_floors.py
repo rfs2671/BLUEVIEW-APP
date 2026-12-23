@@ -58,9 +58,47 @@ def is_never_line(line: str) -> bool:
     return str(line).startswith(NEVER_LINES)
 
 
-def never_checked(*, concrete: bool, sleeves: bool) -> str:
+def never_words(*, concrete: bool, sleeves: bool) -> str:
     ducts = "ducts (other than openings on the sleeve drawing)" if sleeves else "ducts"
-    return f"Not part of this check: {ducts}, sprinklers, {'rebar, ' if concrete else ''}pipe heights."
+    return f"{ducts}, sprinklers, {'rebar, ' if concrete else ''}pipe heights"
+
+
+def never_checked(*, concrete: bool, sleeves: bool) -> str:
+    return f"Not part of this check: {never_words(concrete=concrete, sleeves=sleeves)}."
+
+
+def _label(floors: Sequence[str]) -> str:
+    w = C.floors_words(floors)
+    w = w[4:] if w.startswith("the ") else w
+    return w[:1].upper() + w[1:]
+
+
+def summarise(rows: Sequence[dict], never: str) -> Dict[str, Any]:
+    """ONE track's floor rows as the screen says them: {"line", "groups": [{"status", "text"}]}. A gap every compared floor
+    shares is said once, in the line; a floor with any other gap is "in part"; floors that read the same are one group."""
+    compared = [r for r in rows if r.get("status") != NOT_CHECKED]
+    shared = [g for g in (compared[0].get("gaps") or [] if len(compared) > 1 else [])
+              if all(g in (r.get("gaps") or []) for r in compared[1:])]
+    own = lambda r: [g for g in r.get("gaps") or [] if g not in shared]
+    parts = []
+    for head, pick in (("Checked", [r for r in compared if not own(r)]), ("Checked in part", [r for r in compared if own(r)])):
+        if pick:
+            parts.append(f"{head}: {C.floors_words([r['floor'] for r in pick])}.")
+    missed = [r["floor"] for r in rows if r.get("status") == NOT_CHECKED]
+    parts.append("Not checked: " + ", ".join(([C.floors_words(missed)] if missed else []) + [never]) + ".")
+    if shared:
+        parts.append("On every floor: " + " ".join(g[:1].lower() + g[1:] + "."
+                                                   for g in shared))
+    groups: Dict[Tuple, List[str]] = {}
+    for r in rows:
+        if r.get("status") == NOT_CHECKED:
+            key = (NOT_CHECKED, "NOT CHECKED.", tuple(r.get("reasons") or []))
+        else:
+            key = (PARTIAL if own(r) else FULL, f"{r.get('done')}.", tuple(own(r)))
+        groups.setdefault(key, []).append(r["floor"])
+    return {"line": " ".join(parts),
+            "groups": [{"status": status, "text": " ".join([f"{_label(floors)}: {done}"] + [_sentence(s) for s in bits])}
+                       for (status, done, bits), floors in groups.items()]}
 
 
 def _join(words: Sequence[str]) -> str:
@@ -206,6 +244,7 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
                 why_s.append("this floor's plan could not be checked (no floor or scale read from it)")
                 compared = False
 
+        done, bits = None, []
         if not compared or why_p:
             status = NOT_CHECKED
             reasons = list(dict.fromkeys((why_s if not compared else []) + why_p))
@@ -220,5 +259,6 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
             done = _what_was_checked(covs, len(placed_sl), placed_p)
             text = " ".join([f"{_words(floor)}: {done}."] + [_sentence(s) for s in bits])
         out.append({"record_type": "clash_floor", "emit_version": C.EMIT_VERSION, "track": track, "floor": floor, "level": level,
-                    "status": status, "count": areas, "reasons": reasons, "text": text})
+                    "status": status, "count": areas, "reasons": reasons, "text": text,
+                    "done": done, "gaps": [_sentence(b)[:-1] for b in bits]})
     return out
