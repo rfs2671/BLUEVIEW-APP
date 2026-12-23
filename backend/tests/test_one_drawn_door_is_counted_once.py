@@ -53,14 +53,24 @@ def test_a_declared_mark_of_any_shape_takes_its_door(tmp_path, monkeypatch):
 
 def test_a_door_that_may_be_an_unreached_tags_door_is_not_counted(tmp_path, monkeypatch):
     plan = Plan()
-    for x in (300, 700, 1100):
-        plan.door((x, 300), 36)
-    far = 300 + 100 * PPI * 1.0                        # beyond a tag's reach of the door, within twice it
+    plan.door((300, 300), 36, text="")                  # prints no width; the tag is beyond reach, within twice it
+    plan.door((700, 300), 36)
+    plan.door((1100, 300), 36)
     _tagged(monkeypatch, [_tag("D-1", 300, 300 - 90 * PPI, None)], False)
     items = ppt.page_items(plan.read(tmp_path), [_row("D-1", 36.0)], {"door"}, ["D-1"])
     assert sum(i["count"] for i in items if i["class"] == "untagged" and i["counted"]) == 2
     (asked,) = [i for i in items if i["class"] == "untagged" and not i["counted"]]
     assert asked["count"] == 1 and "D-1" in asked["detail"]
+
+
+def test_a_door_printing_its_own_width_is_not_given_to_a_tag_that_reaches_no_door(tmp_path, monkeypatch):
+    plan = Plan()
+    for x in (300, 700, 1100):
+        plan.door((x, 300), 36)
+    _tagged(monkeypatch, [_tag("D-6", 300, 300 - 90 * PPI, None)], False)
+    items = ppt.page_items(plan.read(tmp_path), [_row("D-6", 36.0)], {"door"}, ["D-6"])
+    assert sum(i["count"] for i in items if i["class"] == "untagged" and i["counted"]) == 3
+    assert [i["subject"] for i in items if i["class"] == "tag_no_door"] == ["D-6"]
 
 
 @pytest.mark.parametrize("second", [((390, 405), "LOBBY"), ((340, 418), "LOBBY"), ((345, 405), "HALL")])

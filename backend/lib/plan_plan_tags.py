@@ -166,11 +166,12 @@ def _door_tag(text: str, door_marks: Sequence[str]) -> bool:
 
 def _may_be(found: Sequence[Dict[str, Any]], loose: Sequence[Dict[str, Any]], ppi: float) -> None:
     """A door mark no door is in reach of is still counted as a tag, so the nearest untagged door a little further
-    off may be the one it names: that door is asked about, not counted a second time. One door to a mark."""
+    off may be the one it names: that door is asked about, not counted a second time. One door to a mark. A door
+    that prints its own width is what it says, and is never taken."""
     taken: set = set()
     for t in loose:
         near = [(dl._opening_dist(o, (t["x"], t["y"])), i) for i, o in enumerate(found)
-                if not o["tags"] and i not in taken]
+                if not o["tags"] and o["width_in"] is None and i not in taken]
         near = [x for x in near if x[0] <= 2 * dl.TAG_REACH_IN * ppi]
         if near:
             i = min(near)[1]
