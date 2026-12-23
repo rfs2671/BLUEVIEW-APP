@@ -70,6 +70,8 @@ class Building:
         self.sleeve_floors, self.struct_floors = list(floors), list(floors)
         self.unusable = []                              # sheets that are in the set and gave no row: "s" or "k" + floor
         self.boxes = {f: [] for f in self.floors}       # closed outlines the architect draws: (x, y, w, h)
+        self.floor_lines = {f: [] for f in self.floors} # tile, paving: open lines the architect draws ((x0, y0), (x1, y1))
+        self.titles = {}                                # floor -> another title on its architect's and structural plan
         self.put_off = {}                               # floor -> how far (in) its sleeve plan was put from its true place
         self.redraw = True
         self.opens = []
@@ -80,7 +82,7 @@ class Building:
     def ctx(self, pages=True):
         st, sl, red, pl, idx, sheets, scales = [], [], [], [], [], {}, {}
         for i, f in enumerate(self.floors):
-            nm = {"roof": "ROOF PLAN", "cellar": "CELLAR FLOOR PLAN"}.get(f, f"{f}TH FLOOR PLAN")
+            nm = {"roof": "ROOF PLAN", "cellar": "CELLAR FLOOR PLAN", "mezzanine": "MEZZANINE FLOOR PLAN"}.get(f, f"{f}TH FLOOR PLAN")
             lv = f"FLOOR_{f}" if f.isdigit() else f.upper()
             a = {"page_id": f"a{f}", "sheet_number": f"A-10{i}.00", "sheet_title": nm}
             s, k = {"page_id": f"s{f}", "sheet_number": f"S-20{i}.00", "sheet_title": nm}, {"page_id": f"k{f}", "sheet_number": None, "sheet_title": f"{nm} SLEEVES"}
@@ -113,6 +115,7 @@ class Building:
                 ink.append(cloud(*q[0], *q[2]))
             sheets[s["page_id"]] = lambda ink=ink: Page(ink, [])
             arch = [lines(pts(box(*self.at(f, x, y), w, h))) for x, y, w, h in self.boxes[f]]
+            arch += [lines(pts([self.at(f, *p) for p in ln]), closed=False) for ln in self.floor_lines[f]]
             for d in self.drawn[f]:
                 x, y = self.at(f, d[1], d[2])
                 if d[0] == "X":
@@ -824,3 +827,126 @@ def test_random_shafts_and_passing_pipes_list_every_move_and_nothing_else(seed):
     counted = sum(int(r["what"].split()[0]) for r in said if "between two floors" in str(r.get("what")))
     # an opening that stops and one of the same size that starts elsewhere on the next floor cannot be told from one that moved
     assert sorted(got) == sorted(want) and counted == ends
+
+
+# ── what the reviewers found when the parts were joined ──────────────────────────────────────────────────────────
+
+def paving(b, f, how, pitch, x0=560, y0=350, x1=760, y1=510):
+    if how in ("tile", "stripes"):
+        b.floor_lines[f] += [((x0, y0 + k * pitch), (x1, y0 + k * pitch)) for k in range(int((y1 - y0) / pitch) + 1)]
+    if how == "tile":
+        b.floor_lines[f] += [((x0 + k * pitch, y0), (x0 + k * pitch, y1)) for k in range(int((x1 - x0) / pitch) + 1)]
+    if how == "slant":
+        n = int((x1 - x0) / pitch)
+        b.floor_lines[f] += [((x0 + k * pitch, y0), (x0 + k * pitch + (y1 - y0), y1)) for k in range(-n, n)] + [((x0 + k * pitch, y1), (x0 + k * pitch + (y1 - y0), y0)) for k in range(-n, n)]
+
+
+@pytest.mark.parametrize("how, pitch", [("tile", 12), ("tile", 24), ("tile", 40), ("slant", 12), ("slant", 20)])
+@pytest.mark.parametrize("size", [(60, 60), (48, 36), (30, 30)])
+def test_tile_and_paving_prove_no_shaft(how, pitch, size):
+    b = house()
+    b.openings["3"].append((660, 430, *size))
+    for f in ("2", "3"):
+        paving(b, f, how, pitch)
+    it, = kind(run(b)[0], "openings_without_shaft")
+    assert it["status"] in (M.SITE, M.FLAG) and it["floors"] == ["3"]
+
+
+@pytest.mark.parametrize("size", [(60, 60), (48, 36), (30, 30)])
+@pytest.mark.parametrize("proof", ["SHAFT", "X", "box"])
+def test_a_real_shaft_on_a_tiled_floor_is_still_a_shaft(size, proof):
+    b = house()
+    b.openings["3"].append((660, 430, *size))
+    for f in ("2", "3"):
+        paving(b, f, "tile", 17)
+        if proof == "box":
+            b.drawn[f].append(("X", 660, 430, *size))
+            b.boxes[f].append((660, 430, *size))
+        else:
+            b.drawn[f].append((proof, 660, 430) if proof != "X" else ("X", 660, 430, *size))
+    assert kind(run(b)[0], "openings_without_shaft") == []
+
+
+def test_a_mezzanine_whose_place_the_set_does_not_show_is_next_to_nothing():
+    b = Building(["1", "2", "mezzanine", "3"])
+    for f in b.floors:
+        b.holes[f] += [("dcw", 200, 420, 4), ("vent", 212, 420, 6)]
+    ctx = b.ctx()
+    assert H.Building(ctx, "t").order == ["1", "2", "mezzanine", "3"]        # its sheet stands between those of 2 and 3
+    ctx.pages = [p for p in ctx.pages if "MEZZ" not in p["sheet_title"]] + [p for p in ctx.pages if "MEZZ" in p["sheet_title"]]
+    c = H.Building(ctx, "t")
+    assert all(c.adjacent(f, 1) is None for f in c.order)
+    said = [r for r in M.gather(ctx, modules=[H]) if r["record_type"] == "clash_line"]
+    assert any("mezzanine" in r["why"] and "between which two floors" in r["why"] for r in said if r.get("why"))
+
+
+@pytest.mark.parametrize("title", ["GROUND FLOOR PLAN", "LOWER LEVEL PLAN", "LOBBY LEVEL PLAN", "LL1 FLOOR PLAN"])
+def test_with_a_level_nobody_can_place_no_slab_is_called_the_lowest(title):
+    b = house()
+    b.openings["1"].append((400, 180, 160, 78))
+    assert any("lowest" in i["title"] for i in run(b)[0])
+    c = b.ctx()
+    c.pages.append({"page_id": "aX", "sheet_number": "A-099", "sheet_title": title, "discipline": "A"})
+    c.page_tracks["aX"] = "t"
+    rows = M.gather(c, modules=[H])
+    assert not [r for r in rows if r["record_type"] == "clash_more_item"]
+    assert any("A-099" in str(r.get("why")) and "could not tell which floor" in r["why"] for r in rows)
+
+
+def test_a_penthouse_nobody_can_place_stands_between_the_last_floor_and_the_roof():
+    b = moved(20.0)
+    c = b.ctx()
+    c.pages.append({"page_id": "aX", "sheet_number": "A-109", "sheet_title": "PENTHOUSE FLOOR PLAN", "discipline": "A"})
+    c.page_tracks["aX"] = "t"
+    rows = M.gather(c, modules=[H])
+    assert H.Building(c, "t").adjacent("4", 1) is None and H.Building(c, "t").adjacent("3", 1) == "4"
+    assert any("A-109" in str(r.get("why")) for r in rows) and [r for r in rows if r["record_type"] == "clash_more_item"]
+
+
+@pytest.mark.parametrize("which", ["k", "s"])
+def test_a_plan_of_the_set_that_gave_nothing_is_named_by_its_floor(which):
+    b = house()
+    (b.sleeve_floors if which == "k" else b.struct_floors).remove("roof")
+    b.unusable.append(which + "roof")
+    if which == "s":
+        b.openings["roof"] = []
+    said = run(b)[1]
+    assert any(r["state"] == "not_compared" and "the roof" in r["what"] and "could place" in r["why"] for r in said)
+
+
+@pytest.mark.parametrize("on", ["2", "3"])
+def test_a_sideways_pipe_on_either_floors_plan_explains_the_move(on):
+    b = moved(20.0)
+    b.runs[on] += [(620, 420 + 14 * k, 640, 420 + 14 * k, "sanitary" if k % 2 else "cold water") for k in range(4)]
+    assert run(b)[0] == []
+
+
+def test_a_storm_hole_that_starts_far_from_every_other_is_checked_on_site_and_shows_the_nearest():
+    b = house()
+    for f in b.floors:
+        b.holes[f].append(("storm", 150, 180, 6))
+    for f in b.floors[2:]:
+        b.holes[f].append(("storm", 660, 430, 6))
+    it, = run(b)[0]
+    assert it["status"] == M.SITE and "starts on floor 3" in it["title"] and "terrace" not in it["story"][0] and len(it["crop"]["runs"]) == 1
+
+
+def test_a_duct_turned_by_a_quarter_is_not_said_to_be_nought_inches_away():
+    b = slide(0, size=(40, 16), other=(16, 40))
+    it, = run(b)[0]
+    said = " ".join(it["story"])
+    assert "about 0 in" not in said and "turned" in said and "about 12 in" in said
+
+
+def test_many_drawn_pipes_are_joined_quickly_and_the_same_way():
+    import time
+    rng = random.Random(5)
+    runs = []
+    for k in range(3000):
+        x, y = rng.uniform(0, 4000), rng.uniform(0, 4000)
+        runs.append(("vent", [(x, y), (x + rng.uniform(-60, 60), y + rng.uniform(-60, 60))]))
+    chain = [("vent", [(5000 + 40 * k, 100), (5040 + 40 * k, 100)]) for k in range(50)]
+    t = time.time()
+    p = H._Pipes(runs + chain)
+    assert p.joins((5000, 105), (7000, 95)) and not p.joins((5000, 105), (7000, 140))
+    assert time.time() - t < 4
