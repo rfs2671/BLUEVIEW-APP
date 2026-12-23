@@ -109,8 +109,8 @@ class AnA400TypeBindsByItsPanel(unittest.TestCase):
         rec = _doors()
         for c in ("Door D: 3.", "Door B: 3.", "Door C: 7.", "Door E: 6.", "Door D: 0."):
             self.assertFalse(_ok(c, rec), c)
-        # the same words on another sheet are not under the panel-sheet rule
-        self.assertTrue(_ok("Door D: 3.", _doors("A-401.00")))
+        # the sheet's number says nothing: the same grid on another sheet is under the same rule
+        self.assertFalse(_ok("Door D: 3.", _doors("A-401.00")))
 
     def test_a_fragment_of_a_dimension_refuses_in_every_panel(self):
         # Roy 2026-10-31: whole printed dimensions only; the 5 of 5'-0", the 10 of 2'-10" are fragments

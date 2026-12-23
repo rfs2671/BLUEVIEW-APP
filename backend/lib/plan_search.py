@@ -4180,19 +4180,22 @@ def _panel_label(cell: Any) -> Optional[List[str]]:
     return tags
 
 
+#: one printed feet-inch dimension
+_ONE_DIMENSION = re.compile(r"\d+\s*'\s*-?\s*\d+(?:\s+\d+/\d+)?\s*\"")
+
+
 def _is_panel_sheet(record: Dict[str, Any]) -> bool:
-    """Is this record a grid drawn as PANELS rather than as a column table? Told by its own cells: no identifier
-    column; two or more column headers that are only a label word and a tag ("NUMBER D", "W1 NUMBER"); and either a
-    panel's value column with no header of its own or a second label in the body (a panel starting under another)."""
+    """Is this record a grid of drawn PANELS rather than a column table? Told by its own cells: no identifier column;
+    two or more column headers that are only a label word and a tag ("NUMBER D", "W1 NUMBER"); and a cell holding two or
+    more printed dimensions, which is a drawing's own text gathered up, not a table's value."""
     payload = record.get("payload") or {}
     cols = [c if isinstance(c, dict) else {"header": c} for c in payload.get("columns") or []]
     if any(c.get("role") == "identifier" for c in cols):
         return False
-    heads = [str(c.get("header") or "").strip() for c in cols]
-    if sum(1 for h in heads if _panel_label(h)) < 2:
+    if sum(1 for c in cols if _panel_label(str(c.get("header") or "").strip())) < 2:
         return False
-    return not all(heads) or any(_panel_label(cell) for row in payload.get("rows") or [] if isinstance(row, (list, tuple))
-                                 for cell in row)
+    return any(len(_ONE_DIMENSION.findall(str(cell or ""))) > 1
+               for row in payload.get("rows") or [] if isinstance(row, (list, tuple)) for cell in row)
 
 
 def _panel_tags(col_tags: Sequence[Sequence[str]], rows: Sequence[Any]) -> List[List[str]]:
