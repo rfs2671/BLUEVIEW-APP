@@ -973,16 +973,18 @@ def confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
     p0["explained"] = {k: on_the_sheet(v, 0) for k, v in p0.pop("sets").items()}
     if p0["grid_bad"]:
         return CONTRADICTED, f"{p0['grid_bad']} grid line(s) of the same name do not meet at this offset"
-    few = min(len(a.columns), len(o0.columns))
-    # not when most of the smaller sheet's corners stand on the other's here: outlines that then fail to meet are not
-    # both columns (a roof plan's curbs and pads), and are no evidence against the offset
-    if (few >= 2 * MIN_COLUMNS and p0["columns"] < MIN_COLUMNS and p0["columns"] < 0.1 * few
-            and not (corner_share is not None and corner_share >= COLUMNS_UNHEARD_SHARE)):
-        return CONTRADICTED, (f"both sheets draw columns ({len(a.columns)} and {len(o0.columns)} column-sized outlines) and "
-                              f"{p0['columns']} stand on each other at this offset")
     reads, o_of = placements(arch, other, ppi, ppi)
     reads = [p0] + [q for q in reads if not (q["rotation"] == 0 and np.abs(q["t"] - here).max() <= 0.5)]
     d = decide(reads, o_of)
+    # column-sized outlines that fail to meet are evidence against the offset only if they are both columns: not when
+    # most of the smaller sheet's corners stand here, nor when two other kinds of evidence decide this very offset (a
+    # roof plan's curbs and pads, a plumbing sheet's symbols)
+    few = min(len(a.columns), len(o0.columns))
+    if (few >= 2 * MIN_COLUMNS and p0["columns"] < MIN_COLUMNS and p0["columns"] < 0.1 * few
+            and not (corner_share is not None and corner_share >= COLUMNS_UNHEARD_SHARE)
+            and not (d["ok"] and _same(d["best"], p0))):
+        return CONTRADICTED, (f"both sheets draw columns ({len(a.columns)} and {len(o0.columns)} column-sized outlines) and "
+                              f"{p0['columns']} stand on each other at this offset")
     best = d["best"]
     if d["ok"] and not _same(best, p0):
         return CONTRADICTED, _elsewhere(best, p0, "the drawings' evidence puts the sheet")

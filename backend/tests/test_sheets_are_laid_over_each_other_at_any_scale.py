@@ -404,3 +404,31 @@ def test_symbols_taken_for_columns_do_not_refuse_sheets_whose_corners_stand_on_e
     got = AL.register_sheets(A, S, census=PS.register_offset)
     assert got["usable"], got.get("refused")
     assert true_error_in(got, pa[:16], ps[:16], PPI["1/4"]) <= 1.0
+
+
+def _own_strips(seed, b, n):
+    """Corners of one sheet's own: long thin strips, never taken for columns."""
+    r = np.random.default_rng(seed)
+    out = []
+    for _ in range(n):
+        x, y = float(r.uniform(20, b.W - 180)), float(r.uniform(20, b.D - 20))
+        out += _box(x, y, x + float(r.uniform(80, 160)), y + 3.0)
+    return out
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_unmatched_symbols_are_not_heard_over_walls_and_corners_that_decide(seed):
+    # a plumbing sheet on a roof plan: under half its corners stand, its symbols are not columns, the walls still decide
+    b = Building(seed)
+    b.columns = []
+    for i in range(30):
+        x, y = 40.0 + 110.0 * (i % 6) + 7 * i, 40.0 + 90.0 * (i // 6)
+        b.walls += _box(x, y, x + 95.0 + i, y + 6.0)
+    A, pa = sheet(b.arch_inches() + _own_boxes(100 + seed, b), PPI["1/4"], name="A-106")
+    S, ps = sheet(list(b.walls) + _own_boxes(200 + seed, b) + _own_strips(300 + seed, b, 150), PPI["1/4"],
+                  (150.0, 260.0), name="P-306")
+    old = PS.register_offset(A, S)
+    assert old["usable"] and old["anchor_fraction"] < 0.5, old
+    got = AL.register_sheets(A, S, census=PS.register_offset)
+    assert got["usable"], got.get("refused")
+    assert true_error_in(got, pa[:16], ps[:16], PPI["1/4"]) <= 1.0
