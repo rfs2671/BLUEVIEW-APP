@@ -1,7 +1,7 @@
 """A small in-memory Mongo for WhatsApp tests. Enough operators, no more.
 
 Supports: equality (incl. a scalar against an array field), $in, $nin, $ne,
-$gt, $gte, $lt, $lte, $exists, $regex, $or; updates $set, $setOnInsert, $inc,
+$gt, $gte, $lt, $lte, $exists, $regex, $or, $and; updates $set, $setOnInsert, $inc,
 $push (with $each, $slice), $addToSet (with $each),
 $unset; unique `_id` and optional unique single fields (or a tuple of fields,
 a compound key, given to FakeDb(unique=...)); find / find_one /
@@ -44,7 +44,8 @@ def _cmp(val, cond):
                 if any(v in arg for v in vals):
                     return False
             elif op == "$ne":
-                if val == arg:
+                # As Mongo: a missing field is null, so "$ne" null excludes it.
+                if (None if val is _MISSING else val) == arg:
                     return False
                 # As Mongo: an array field "$ne" x when no element is x.
                 if isinstance(val, list) and not isinstance(arg, list) and arg in val:
@@ -108,6 +109,10 @@ def _get(doc, dotted):
 
 def matches(doc, query):
     for key, cond in (query or {}).items():
+        if key == "$and":
+            if not all(matches(doc, c) for c in cond):
+                return False
+            continue
         if key == "$or":
             if not any(matches(doc, c) for c in cond):
                 return False

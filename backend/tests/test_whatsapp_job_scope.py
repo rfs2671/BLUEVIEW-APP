@@ -751,5 +751,16 @@ class TriesAtACode(_Base):
         self.assertEqual((st, body["detail"]), (429, self.LIMITED))
 
 
+class TheTestStore(unittest.TestCase):
+    def test_and_and_not_null_as_mongodb(self):
+        from tests._fake_mongo import matches
+        self.assertTrue(matches({"a": 1, "b": 2}, {"$and": [{"a": 1}, {"b": 2}]}))
+        self.assertFalse(matches({"a": 1}, {"$and": [{"a": 1}, {"b": 2}]}))
+        self.assertFalse(matches({}, {"a": {"$ne": None}}))
+        self.assertFalse(matches({"a": None}, {"a": {"$ne": None}}))
+        self.assertTrue(matches({"a": 1}, {"a": {"$ne": None}}))
+        self.assertTrue(matches({}, {"a": {"$ne": 1}}))
+
+
 if __name__ == "__main__":
     unittest.main()
