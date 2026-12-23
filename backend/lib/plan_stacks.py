@@ -1664,7 +1664,33 @@ def locate(page, *, tags_only: bool = False) -> Dict[str, Any]:
             words = []
         got = pipe_runs(page.drawings, words, sheet.symbols, sheet.edge)
         out.update(pipe_segments=got["segs"], pipe_curves=got["curves"], pipe_runs=got)
+    if not tags_only:
+        # the vents, drains and pipes no round tag points at (plan_stacks_symbols): named once the whole set is read
+        from lib import plan_stacks_symbols as symbols
+        try:
+            out["symbol_candidates"] = symbols.candidates(page, sheet, tags)
+        except Exception as e:                      # never the stacks' problem: the row says it was not read
+            logger.exception("pipe symbols of a sheet could not be read")
+            out["symbols_failed"] = f"{type(e).__name__}: {e}"
     return out
+
+
+def pipe_symbols_row(track: str, p_page: dict, a_page: Optional[dict], got: dict, reg: Optional[dict], usable: bool,
+                     why_not: Sequence[str], refused: Optional[str] = None, level: Optional[str] = None,
+                     typical: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
+    """The one "pipe_symbols" row of a plumbing plan on a track (plan_stacks_symbols.row): every vent, drain and pipe symbol no round tag
+    points at, and what of them has no name. Beside the "stack" rows, never among them."""
+    from lib import plan_stacks_symbols as symbols
+    base = {k: v for k, v in pipe_segment_row(track, p_page, a_page, (), reg, usable, why_not, refused=refused, level=level).items()
+            if k not in ("segments", "segments_p", "curves", "curves_p", "systems")}
+    base.update(sheet_title=p_page.get("sheet_title"))
+    if typical:
+        base.update(typical=True, typical_floors=list(typical))
+    if got.get("symbols_named") is None:
+        return [dict(base, record_type=symbols.RECORD_TYPE, row_version=symbols.ROW_VERSION, status="failed", symbols=[], unread=[],
+                     reason=got.get("symbols_failed") or "the sheet's pipe symbols were not read")]
+    placed = refused is None and usable and reg is not None
+    return [dict(symbols.row(base, got["symbols_named"], (lambda x, y: to_arch(x, y, reg)) if placed else None), status="read")]
 
 
 def _layerless_reads(page, sheet: Sheet, tags: Sequence[dict]) -> None:
@@ -2580,6 +2606,16 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
         t["note"] = note or None
     plans = [p for p in p_pages if is_plan(p) and str(p.get("page_id")) in located]
     risers = [p for p in p_pages if is_riser_diagram(p) and str(p.get("page_id")) in located]
+    from lib import plan_stacks_symbols as symbols
+    cands = {str(p["page_id"]): located[str(p["page_id"])]["symbol_candidates"] for p in plans
+             if located[str(p["page_id"])].get("symbol_candidates")}
+    try:
+        for key, named in symbols.name_symbols(cands).items():
+            located[key]["symbols_named"] = named
+    except Exception as e:                          # said on each sheet's row, never sinks the stacks
+        logger.exception("pipe symbols of the set could not be named")
+        for key in cands:
+            located[key]["symbols_failed"] = f"{type(e).__name__}: {e}"
     pairing: Dict[str, Any] = {}
     for track, pages in tracks:
         arch = [p for p in pages if _K_is_arch(p)]
@@ -2600,6 +2636,7 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                                          False, [], refused=why,
                                          curves=got_p.get("pipe_curves") or [], level=lv,
                                          runs=got_p.get("pipe_runs")))
+            rows += pipe_symbols_row(track, p, None, got_p, None, False, [], refused=why, level=lv)
         typ = {id(p): fl for p, _a, fl in pr.get("typical", [])}
         for p, a, off in list(pr["pairs"]) + [(p, a, None) for p, a in pr["below_slab"]]:
             got_p = located[str(p["page_id"])]
@@ -2647,12 +2684,15 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                                    typical=typ.get(id(p)))
                 rows.append(pipe_segment_row(track, p, a, segs, reg, ok, why, curves=curves,
                                              level=lv, runs=got_p.get("pipe_runs")))
+                symbols_at = (reg, ok, why, None)
             except Exception as e:
                 why_f = f"placement failed: {type(e).__name__}: {e}"
                 rows += stack_rows(track, p, a, tags, None, False, [], refused=why_f, level=lv,
                                    typical=typ.get(id(p)))
                 rows.append(pipe_segment_row(track, p, a, segs, None, False, [], refused=why_f,
                                              curves=curves, level=lv, runs=got_p.get("pipe_runs")))
+                symbols_at = (None, False, [], why_f)
+            rows += pipe_symbols_row(track, p, a, got_p, *symbols_at, level=lv, typical=typ.get(id(p)))
     cc = crosscheck({p["sheet_number"]: [t.get("id") for t in located[str(p["page_id"])]["tags"]]
                      for p in plans},
                     {p["sheet_number"]: [t.get("id") for t in located[str(p["page_id"])]["tags"]]
