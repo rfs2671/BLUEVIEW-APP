@@ -44,7 +44,7 @@ export function StaleNotice({ projectId, allowed, onUpdate }) {
 export function DrawingFileState({ file }) {
   const { colors } = useTheme();
   if (!file) return null;
-  const bad = file.state === 'failed';
+  const bad = file.state === 'failed' || file.state === 'partial';
   return (
     <View style={styles.state}>
       <Text style={[styles.label, { color: bad ? colors.status.error : colors.text.primary }]}>{file.label}</Text>

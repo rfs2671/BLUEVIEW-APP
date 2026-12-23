@@ -1,6 +1,6 @@
 /**
  * The drawing files, as GET /api/projects/{id}/drawing-files-status reports them:
- *   { files: [{ file_id, name, state: 'reading'|'read'|'waiting'|'not_used'|'failed',
+ *   { files: [{ file_id, name, state: 'reading'|'read'|'partial'|'waiting'|'not_used'|'failed',
  *               label, next_step, pages, not_used }],
  *     failed_count, drawings_changed: { sentence, on } | null }
  * The words for one file and the "drawings changed" sentence are the server's; nothing
@@ -23,9 +23,9 @@ export function failedLine(data) {
     : `${n} files could not be read. They are not in these numbers.`;
 }
 
-/** True when a file needs a person to look: it failed, or another file is used instead. */
+/** True when a file needs a person to look: it failed, some of its pages did, or another file is used instead. */
 export function needsLooking(data) {
-  return [...filesById(data).values()].some((f) => f.state === 'failed' || !!f.not_used);
+  return [...filesById(data).values()].some((f) => f.state === 'failed' || f.state === 'partial' || !!f.not_used);
 }
 
 export function anyReading(data) {

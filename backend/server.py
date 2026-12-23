@@ -29568,6 +29568,16 @@ async def _index_job_failed(file_id: Any) -> bool:
     return (job or {}).get("status") == "failed"
 
 
+async def _has_unfinished_pages(file_id: Any) -> bool:
+    """Pages of a file that could not be opened or read, with no reading of it
+    under way."""
+    job = await db[PLAN_INDEX_JOBS].find_one({"_id": str(file_id)}, {"status": 1})
+    if (job or {}).get("status") in PLAN_INDEX_ACTIVE:
+        return False
+    return bool(await db.document_page_index.count_documents(
+        {"file_id": str(file_id), "page_complete": False}))
+
+
 async def _mark_gone_from_dropbox(project_id: str, listed: set) -> None:
     """Rows whose file a complete listing no longer has. They are kept."""
     rows = await db.project_files.find(
@@ -29644,9 +29654,11 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
                 same = bool(existing and content_hash
                             and existing.get("dropbox_content_hash") == content_hash)
                 # Unchanged bytes are still copied again when the copy never
-                # stored, or when the Sync button asks and the reading failed.
+                # stored, or when the Sync button asks and the reading failed or
+                # left pages unread.
                 if same and (existing.get("r2_key") or not _r2_client) and not (
-                        retry_failed and await _index_job_failed(existing["_id"])):
+                        retry_failed and (await _index_job_failed(existing["_id"])
+                                          or await _has_unfinished_pages(existing["_id"]))):
                     # Unchanged — just update last_synced_at
                     await db.project_files.update_one(
                         {"_id": existing["_id"]},
@@ -29691,7 +29703,8 @@ async def _sync_project_to_r2(project_id: str, company_id: str, folder_path: str
                     # nothing deleted until a new one is stored.
                     await db.project_files.update_one(
                         {"_id": existing["_id"]},
-                        {"$set": {"copy_failed": True, "last_synced_at": now}})
+                        {"$set": {"copy_failed": True, "copy_failed_same": same,
+                                  "last_synced_at": now}})
                     failures.append({"path": dropbox_path, "reason": "store failed"})
                     continue
 
@@ -31101,7 +31114,8 @@ async def delete_project_file(project_id: str, file_id: str, current_user = Depe
         logger.error(f"[file-delete] sheet tiles of file_id={file_id} not fully removed: {e!r}")
 
     delete_result = await db.project_files.delete_one({"_id": rec_oid})
-    await _record_file_removed(project_id, str(file_id))
+    if _is_drawing_name(rec.get("name")):
+        await _record_file_removed(project_id, str(file_id))
     await _store_drawing_summary(project_id)
 
     # ── THE SOURCE OBJECT IS THE ONE THING THAT CAN OUTLIVE THIS ───────────
@@ -70798,9 +70812,6 @@ async def _index_single_page(
         # in _index_pdf_file redoes any page without it.
         "page_complete": False,
     }
-    if layout:
-        base_doc["title_block_addresses"] = drawing_files.title_block_addresses(
-            plan_text.title_region(layout))
 
     # Spec-sheet detection: must be BOTH long (>5000 chars — a drawing with
     # annotations rarely gets that high) AND paragraph-style (avg non-empty
@@ -89667,18 +89678,27 @@ async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_proje
 PLAN_READ_FILES = "plan_reading_files"
 
 
+def _is_drawing_name(name: Any) -> bool:
+    """A PDF that is not our own report: the only files that are drawings."""
+    name = str(name or "")
+    return name.lower().endswith(".pdf") and not is_generated_report(name)
+
+
 async def _drawing_rows(pid: str) -> List[dict]:
     """The job's drawing files: its PDFs, our own reports left out."""
     rows = await db.project_files.find(
         {"project_id": str(pid), "is_deleted": {"$ne": True}}).to_list(2000)
-    return [r for r in rows if str(r.get("name") or "").lower().endswith(".pdf")
-            and not is_generated_report(str(r.get("name") or ""))]
+    return [r for r in rows if _is_drawing_name(r.get("name"))]
 
 
-#: One document a project: {pages: {file_id: n}, left_out: {file_id: sentence}},
-#: worked out when a file finishes indexing, so the status route reads it
-#: instead of the index rows and their page text.
+#: One document a project, its _id the project id: {pages: {file_id: complete
+#: pages}, unfinished: {file_id: n}, unrendered: {file_id: n}, left_out:
+#: {file_id: sentence}}, worked out when a file finishes indexing, so the status
+#: route reads it instead of the index rows.
 PLAN_FILE_SUMMARIES = "plan_file_summaries"
+
+#: a page that counts as read; a row from before the field is one
+_PAGE_READ = {"$ne": False}
 
 
 async def _store_drawing_summary(pid: str) -> None:
@@ -89689,29 +89709,47 @@ async def _store_drawing_summary(pid: str) -> None:
         pages = await db.document_page_index.find(
             {"project_id": pid},
             {"file_id": 1, "sheet_number": 1, "superseded_by": 1,
-             "title_block_addresses": 1}).to_list(50000)
+             "page_complete": 1, "render_failed": 1}).to_list(50000)
         count: Dict[str, int] = {}
+        unfinished: Dict[str, int] = {}
+        unrendered: Dict[str, int] = {}
         for p in pages:
-            count[str(p.get("file_id"))] = count.get(str(p.get("file_id")), 0) + 1
-        await db[PLAN_FILE_SUMMARIES].delete_many({"project_id": pid})
-        await db[PLAN_FILE_SUMMARIES].insert_one(
-            {"project_id": pid, "pages": count,
-             "left_out": drawing_files.files_left_out(files, pages)})
+            fid = str(p.get("file_id"))
+            if p.get("page_complete") is False:
+                unfinished[fid] = unfinished.get(fid, 0) + 1
+                if p.get("render_failed"):
+                    unrendered[fid] = unrendered.get(fid, 0) + 1
+            else:
+                count[fid] = count.get(fid, 0) + 1
+        # One upsert: two writers cannot leave two documents.
+        await db[PLAN_FILE_SUMMARIES].update_one(
+            {"_id": pid},
+            {"$set": {"project_id": pid, "pages": count, "unfinished": unfinished,
+                      "unrendered": unrendered,
+                      "left_out": drawing_files.files_left_out(files, pages)}},
+            upsert=True)
     except Exception as e:
         logger.warning("drawing summary of %s not stored: %r", pid, e)
 
 
-async def _page_counts(pid: str, files: List[dict], summary: Optional[dict] = None) -> Dict[str, int]:
-    """{file_id: indexed pages}: the stored summary, and a count for a file it
-    does not have."""
+async def _page_counts(pid: str, files: List[dict],
+                       summary: Optional[dict] = None) -> Dict[str, Tuple[int, int, int]]:
+    """{file_id: (complete, unfinished, of those not drawn)}: the stored summary,
+    and a count for a file it does not have or had unfinished."""
     if summary is None:
-        summary = await db[PLAN_FILE_SUMMARIES].find_one({"project_id": str(pid)}) or {}
-    kept = summary.get("pages") or {}
+        summary = await db[PLAN_FILE_SUMMARIES].find_one({"_id": str(pid)}) or {}
+    kept, stuck = summary.get("pages") or {}, summary.get("unfinished") or {}
+    index = db.document_page_index
     out = {}
     for f in files:
         fid = str(f["_id"])
-        out[fid] = kept.get(fid) or await db.document_page_index.count_documents(
-            {"project_id": str(pid), "file_id": fid})
+        if kept.get(fid) and not stuck.get(fid):
+            out[fid] = (kept[fid], 0, 0)
+            continue
+        by = {"project_id": str(pid), "file_id": fid}
+        bad = await index.count_documents({**by, "page_complete": False})
+        out[fid] = (await index.count_documents({**by, "page_complete": _PAGE_READ}), bad,
+                    await index.count_documents({**by, "render_failed": True}) if bad else 0)
     return out
 
 
@@ -89725,9 +89763,13 @@ async def _drawing_states(pid: str, *, admin: Optional[bool] = None,
     count = await _page_counts(pid, files, summary)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"dropbox_folder_path": 1})
     linked = bool((project or {}).get("dropbox_folder_path"))
-    return [(f, drawing_files.read_state(f, jobs.get(str(f["_id"])), count.get(str(f["_id"]), 0),
-                                         admin=admin, linked=linked))
-            for f in files]
+    out = []
+    for f in files:
+        read, unopened, unrendered = count.get(str(f["_id"]), (0, 0, 0))
+        out.append((f, drawing_files.read_state(
+            f, jobs.get(str(f["_id"])), read, admin=admin, linked=linked,
+            unopened=unopened, unrendered=unrendered)))
+    return out
 
 
 async def _nothing_to_read(pid: str) -> str:
@@ -89746,7 +89788,8 @@ async def _no_usable_pages(pid: str, *, even_without_files: bool = False) -> Opt
         if not files and not even_without_files:
             return None
         if files and await db.document_page_index.count_documents(
-                {"project_id": str(pid), "file_id": {"$in": [str(f["_id"]) for f in files]}}):
+                {"project_id": str(pid), "file_id": {"$in": [str(f["_id"]) for f in files]},
+                 "render_failed": {"$ne": True}}):
             return None
         return await _nothing_to_read(pid)
     except Exception as e:
@@ -89764,9 +89807,10 @@ async def _drawing_identities(pid: str) -> Optional[Dict[str, str]]:
 
 
 async def _readable_pages(pid: str, file_ids) -> Dict[str, int]:
-    """Indexed pages of each file now, counted: what a reading starts from."""
+    """Complete pages of each file now, counted: what a reading starts from."""
     return {fid: await db.document_page_index.count_documents(
-        {"project_id": str(pid), "file_id": fid}) for fid in (file_ids or {})}
+        {"project_id": str(pid), "file_id": fid, "page_complete": _PAGE_READ})
+        for fid in (file_ids or {})}
 
 
 async def _record_reading_files(pid: str, read_from: Optional[Dict[str, str]],
@@ -89797,6 +89841,7 @@ async def _record_file_removed(pid: str, file_id: str) -> None:
 
 #: Every collection a reading writes rows to that name the file they came from.
 def _reading_row_collections() -> List[str]:
+    """PLAN_RECORDS first: the rest are written only by a reading."""
     import importlib
     names = [PLAN_RECORDS, importlib.import_module("lib.plan_openings").SCHEDULE_COLLECTION]
     for mod in ("plan_areas", "plan_walls", "plan_stairs", "plan_structural", "plan_model3d",
@@ -89808,8 +89853,9 @@ def _reading_row_collections() -> List[str]:
 
 async def _old_reading(pid: str) -> Optional[dict]:
     """What a reading made before its files were recorded left behind: when it
-    started, every file any of its rows names, and the files deleted after it.
-    Gathered once and kept; a later reading replaces the document."""
+    started, every file the job's rows name, the files the reading itself used
+    (glyph and takeoff rows) and the drawings deleted since. Gathered once and
+    kept; a later reading replaces the document."""
     kept = await db[PLAN_READ_FILES].find_one({"project_id": pid}) or {}
     if kept.get("legacy"):
         return kept["legacy"]
@@ -89821,14 +89867,21 @@ async def _old_reading(pid: str) -> Optional[dict]:
         read_at = max((g["created_at"] for g in glyphs if g.get("created_at")), default=None)
     if not read_at:
         return None                     # never read: nothing more is gathered
-    rows: List[dict] = []
+    named: set = set()
+    used: set = set()
     for name in _reading_row_collections():
-        rows += await db[name].find({"project_id": pid}, {"file_id": 1}).to_list(50000)
+        for r in await db[name].find(
+                {"project_id": pid}, {"file_id": 1, "record_type": 1}).to_list(50000):
+            if r.get("file_id"):
+                named.add(str(r["file_id"]))
+                if name != PLAN_RECORDS or r.get("record_type") == "glyph":
+                    used.add(str(r["file_id"]))
     deleted = {str(a.get("resource_id")): a.get("timestamp") for a in await db.audit_logs.find(
         {"action": "project_file_delete", "details.project_id": pid},
-        {"resource_id": 1, "timestamp": 1}).to_list(5000)}
+        {"resource_id": 1, "timestamp": 1, "details": 1}).to_list(5000)
+        if _is_drawing_name((a.get("details") or {}).get("name"))}
     old = {"read_at": read_at, "deleted": deleted,
-           "file_ids": sorted({str(r["file_id"]) for r in rows if r.get("file_id")})}
+           "file_ids": sorted(named), "used_ids": sorted(used)}
     got = await db[PLAN_READ_FILES].update_one({"project_id": pid}, {"$set": {"legacy": old}})
     if not getattr(got, "matched_count", 0):
         await db[PLAN_READ_FILES].insert_one({"project_id": pid, "legacy": old})
@@ -89842,16 +89895,18 @@ async def _drawings_changed(pid: str, *, summary: Optional[dict] = None) -> Opti
     pid = str(pid)
     kept = await db[PLAN_READ_FILES].find_one({"project_id": pid}) or {}
     read_from = kept.get("files")
-    read_at, record_files, removed = None, set(), dict(kept.get("removed") or {})
+    read_at, record_files, used_files = None, set(), set()
+    removed = dict(kept.get("removed") or {})
     if read_from is None:
         old = await _old_reading(pid)
         if old:
             read_at, record_files = old["read_at"], set(old["file_ids"])
+            used_files = set(old.get("used_ids") or [])
             removed = {**old["deleted"], **removed}
     files = await _drawing_rows(pid)
     changed, when = drawing_files.set_changed(
         files, read_files=read_from, read_at=read_at,
-        record_file_ids=record_files, removed=removed)
+        record_file_ids=record_files, removed=removed, used_ids=used_files)
     if changed:
         return {"sentence": drawing_files.changed_sentence(when),
                 "on": when.isoformat() if when else None}
@@ -89862,7 +89917,7 @@ async def _drawings_changed(pid: str, *, summary: Optional[dict] = None) -> Opti
             == drawing_files.file_identity(f)]
     now = await _page_counts(pid, same, summary)
     later = [str(f.get("name") or "A file") for f in same
-             if now[str(f["_id"])] > started.get(str(f["_id"]), 0)]
+             if now[str(f["_id"])][0] > started.get(str(f["_id"]), 0)]
     return {"sentence": drawing_files.read_later_sentence(later), "on": None} if later else None
 
 
@@ -89887,7 +89942,7 @@ async def get_drawing_files_status(project_id: str, current_user=Depends(get_pro
     file says about itself, which file is left out, and whether the set changed
     after the last reading."""
     pid = str(project_id)
-    summary = await db[PLAN_FILE_SUMMARIES].find_one({"project_id": pid})
+    summary = await db[PLAN_FILE_SUMMARIES].find_one({"_id": pid})
     if summary is None and pid not in _SUMMARISING:
         # Files indexed before summaries were kept: worked out once, beside
         # the request. The next poll has which file is left out.

@@ -95,28 +95,34 @@ def _advice(rec: dict, admin: Optional[bool], linked: bool) -> dict:
         return f"Ask a company admin to {do_it}."
 
     if not rec.get("dropbox_path"):
-        return {"again": ask("delete it and add it again"),
+        again = ask("delete it and add it again")
+        return {"again": again, "pages": again,
                 "new": ask("add the new copy and delete this one")}
     if rec.get("gone_from_dropbox_at"):
         words = "It is no longer in Dropbox. Put it back there, or " + (
             "delete it here." if admin else "ask a company admin to delete it here.")
-        return {"again": words, "new": words}
+        return {"again": words, "new": words, "pages": words}
     if not linked:
         words = "This job is no longer linked to Dropbox. "
-        return {"again": words + ask("delete it and add it again"),
+        again = words + ask("delete it and add it again")
+        return {"again": again, "pages": again,
                 "new": words + ask("add the new copy and delete this one")}
     put = "Put it in the Dropbox folder in place of this one, then "
     return {"again": ask("press Sync to copy it again") if admin is None else
             ("Press Sync to copy it again." if admin else "Ask a company admin to press Sync."),
-            "new": put + ("press Sync." if admin else "ask a company admin to press Sync.")}
+            "new": put + ("press Sync." if admin else "ask a company admin to press Sync."),
+            "pages": "A company admin can press Sync to try them again." if admin is None else
+            ("Press Sync to try them again." if admin else "Ask a company admin to press Sync.")}
 
 
 def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
-               admin: Optional[bool] = True, linked: bool = True) -> dict:
+               admin: Optional[bool] = True, linked: bool = True,
+               unopened: int = 0, unrendered: int = 0) -> dict:
     """What one file says about itself: reading, read, waiting, not used or
     failed, with the words a person reads and what to do next. `job` is its
-    plan_index_jobs row, `pages` how many of its pages are indexed, `admin`
-    whether the reader can press Sync and delete."""
+    plan_index_jobs row, `pages` how many of its pages are indexed complete,
+    `unopened` how many are not (`unrendered` of those could not be drawn),
+    `admin` whether the reader can press Sync and delete."""
     advice = _advice(rec, admin, linked)
     again = advice["again"]
     if str(rec.get("drawing_track") or "") == "ignored":
@@ -135,7 +141,8 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
     if not rec.get("r2_key"):
         return _could_not("it did not finish copying", again)
     if rec.get("copy_failed"):
-        return _state("failed", "The newer version did not finish copying. The old one is shown.",
+        return _state("failed", "This file did not finish copying." if rec.get("copy_failed_same")
+                      else "The newer version did not finish copying. The old one is shown.",
                       again, pages)
     if status == "failed":
         tail = f"{again} If it fails again, tell the LeveLog office."
@@ -145,6 +152,11 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
             return _could_not("it would not open. It may be damaged or locked with a password",
                               f'Ask whoever sent it for a new copy. {advice["new"]}')
         return _could_not("the reading stopped", tail)
+    if unopened:
+        what = "opened" if unrendered >= unopened else "read"
+        return _state("partial" if pages else "failed",
+                      f"Read {pages} of {pages_words(pages + unopened)}. "
+                      f"{pages_words(unopened)} could not be {what}.", advice["pages"], pages)
     if pages:
         return _state("read", f"Read, {pages_words(pages)}", "", pages)
     if status == "done":
@@ -161,7 +173,7 @@ def nothing_to_read_words(rows: list) -> str:
     failed = [(n, s) for n, s in rows if s["state"] == "failed"]
     if failed:
         name, s = failed[0]
-        why = s["label"].replace("Could not be read: ", "")
+        why = s["label"].replace("Could not be read: ", "").rstrip(".")
         more = f" {len(failed) - 1} more could not be read either." if len(failed) > 1 else ""
         return f'None of the drawings could be read. "{name}": {why}. {s["next_step"]}{more}'
     return "None of the drawings has been read yet. Wait until a file on the Files screen says Read, then try again."
@@ -169,36 +181,10 @@ def nothing_to_read_words(rows: list) -> str:
 
 # ── a file left out because another has the same sheet numbers ───────────────
 
-#: the only words that make a street. "PL" is not one: it is a plate.
-_WAYS = {"STREET": "ST", "ST": "ST", "AVENUE": "AVE", "AVE": "AVE", "BOULEVARD": "BLVD",
-         "BLVD": "BLVD", "ROAD": "RD", "RD": "RD", "PLACE": "PLACE", "PARKWAY": "PKWY",
-         "PKWY": "PKWY", "DRIVE": "DRIVE", "LANE": "LANE", "COURT": "COURT"}
-_ADDRESS_RE = re.compile(
-    r"\b(\d{1,5}(?:-\d{1,5})?)[ \t]+((?:[A-Z][A-Z'.]+[ \t]+){1,4}?)(" + "|".join(_WAYS) + r")\b")
-
-
-def title_block_addresses(text) -> list:
-    """The street addresses in the text of a sheet's title block. The indexer
-    stores them on the page row; nothing else is read for an address."""
-    return sorted({f"{n} {' '.join(mid.split())} {_WAYS[way]}"
-                   for n, mid, way in _ADDRESS_RE.findall(str(text or "").upper())})
-
-
-def _different_addresses(mine: list, theirs: list) -> bool:
-    """Each file's title blocks print, on two sheets or more, an address the
-    other file's never print. An architect's office address is on both."""
-    def two_sheets(pages: list) -> tuple:
-        seen = Counter(x for p in pages for x in set(p.get("title_block_addresses") or []))
-        return {x for x, n in seen.items() if n >= 2}, set(seen)
-    a, all_a = two_sheets(mine)
-    b, all_b = two_sheets(theirs)
-    return bool(a - all_b) and bool(b - all_a)
-
-
 def files_left_out(files: list, pages: list) -> dict:
     """{file_id: a sentence naming both files} where most of one file's sheets
-    are replaced by another's, or the two print different addresses. Read from
-    the index's own `superseded_by` marks: nothing is decided here."""
+    are replaced by another's. Read from the index's own `superseded_by` marks:
+    nothing is decided here."""
     names = {str(f["_id"]): str(f.get("name") or "a file") for f in files}
     by_file: dict = {}
     for p in pages:
@@ -212,16 +198,13 @@ def files_left_out(files: list, pages: list) -> dict:
         if not winners:
             continue
         winner, n = winners.most_common(1)[0]
-        apart = _different_addresses(mine, by_file[winner])
-        if n * 2 < len(sheets) and not apart:
+        if n * 2 < len(sheets):
             continue
         a, b = names[fid], names[winner]
         how_much = "" if n == len(sheets) else f" for {n} of {len(sheets)} sheets"
-        tail = ("The two files print different addresses. If they are two different buildings, "
-                "keep only this job's drawings here." if apart else
-                "If they are two different buildings, keep only this job's drawings here.")
         out[fid] = (f'"{a}" is not used{how_much}: "{b}" has the same sheet numbers, '
-                    f'and "{b}" is used instead. {tail}')
+                    f'and "{b}" is used instead. If they are two different buildings, '
+                    "keep only this job's drawings here.")
     return out
 
 
@@ -264,14 +247,23 @@ def _latest(dates: list) -> Optional[datetime]:
     return max(known) if known else None
 
 
+def _came_back(rec: dict) -> Optional[datetime]:
+    """When a file the reading did not have became part of the set: when it
+    arrived, or later, when it was taken back from being set aside."""
+    return _latest([arrived(rec), _when(rec.get("drawing_track_set_at"))])
+
+
 def set_changed(files: list, *, read_files: Optional[dict] = None, read_at=None,
-                record_file_ids: Iterable = (), removed: Optional[dict] = None):
+                record_file_ids: Iterable = (), removed: Optional[dict] = None,
+                used_ids: Iterable = ()):
     """(changed, when). `files` are the job's drawing files now, ignored ones
     included. `read_files` {file_id: identity} is what the last finished reading
     started from; a reading made before that was recorded is judged by
-    `read_at` and by the files its rows name. `removed` {file_id: when}.
-    `changed` is None when the app cannot tell: a file the old reading may or
-    may not have read was deleted after it."""
+    `read_at`, by the files the job's rows name (`record_file_ids`, which keep
+    files that left long before) and by those the reading itself used
+    (`used_ids`). `removed` {file_id: when}. `changed` is None when the app
+    cannot tell: a used file left at no known time, or a file the rows do not
+    name was deleted after the reading."""
     removed = removed or {}
     live = {str(f["_id"]): f for f in files if str(f.get("drawing_track") or "") != "ignored"}
     set_aside = {str(f["_id"]): f for f in files if str(f["_id"]) not in live}
@@ -283,11 +275,14 @@ def set_changed(files: list, *, read_files: Optional[dict] = None, read_at=None,
         for fid, f in live.items():
             if fid not in read_files:
                 if fid not in skipped and file_identity(f) not in before:
-                    dates.append(arrived(f))
+                    dates.append(_came_back(f))
             elif read_files[fid] != file_identity(f):
                 dates.append(arrived(f))
         gone = [fid for fid, was in read_files.items()
                 if fid not in live and not (_same_bytes(was) and was in held)]
+        for fid in gone:
+            dates.append(_when((set_aside.get(fid) or {}).get("drawing_track_set_at"))
+                         or _when(removed.get(fid)))
     else:
         since = _when(read_at)
         if since is None:
@@ -297,13 +292,18 @@ def set_changed(files: list, *, read_files: Optional[dict] = None, read_at=None,
         dates = [arrived(f) for fid, f in live.items()
                  if fid not in skipped and (arrived(f) or since) > since
                  and file_identity(f) not in before]
-        recorded = {str(x) for x in record_file_ids if x}
-        gone = [x for x in recorded if x not in live]
-        unknown = any(fid not in recorded and fid not in live and (_when(at) or since) > since
-                      for fid, at in removed.items())
-    for fid in gone:
-        dates.append(_when((set_aside.get(fid) or {}).get("drawing_track_set_at"))
-                     or _when(removed.get(fid)))
+        used = {str(x) for x in used_ids if x}
+        recorded = {str(x) for x in record_file_ids if x} | used
+        for fid in recorded - set(live):
+            at = (_when((set_aside.get(fid) or {}).get("drawing_track_set_at"))
+                  or _when(removed.get(fid)))
+            if at and at > since:
+                dates.append(at)
+            elif not at and fid in used:
+                unknown = True
+        unknown = unknown or any(
+            fid not in recorded and fid not in live and (_when(at) or since) > since
+            for fid, at in removed.items())
     if dates:
         return True, _latest(dates)
     return (None if unknown else False), None
