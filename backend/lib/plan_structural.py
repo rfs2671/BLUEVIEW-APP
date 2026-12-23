@@ -323,7 +323,7 @@ def bodies_of(got: Dict[str, Any], ppi: Optional[float], none: Optional[dict] = 
     for w in got.get("walls") or ():
         out["walls"] += [poly(r) for r in (w.get("pieces") or ())]
     for c in got.get("columns") or ():
-        r = c.get("poly") or c.get("rect") or (c.get("pieces") or [None])[0]
+        r = c.get("quad") or c.get("poly") or c.get("rect")
         if r is not None:
             out["columns"].append(poly(r))
     if not out["walls"] and not out["columns"]:
@@ -1607,7 +1607,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     def set_legend():
         if not _legend:
             from lib import plan_wall_legend as WL
-            _legend.append(WL.read_set(pages, open_page))
+            _legend.append(WL.read_set([p for p in pages if _K.is_discipline(p, "A")], open_page))
         return _legend[0]
 
     for pr in pairing["pairs"]:

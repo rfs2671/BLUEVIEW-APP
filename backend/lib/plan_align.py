@@ -86,6 +86,15 @@ OUTLINE_BAND_IN = 36.0
 #: a segment this long (share of the paper) or this near its edge is the sheet's frame, not the building
 FRAME_SHARE, FRAME_MARGIN_PT = 0.8, 54.0
 MIN_COLUMN_SHARE = 0.30
+#: the search: candidates are first read on every COARSE_STEP-th sample; per turn the KEEP_EACH best by columns, linework
+#: and corners are read in full, if they reach KEEP_SHARE of the best of any turn
+COARSE_STEP = 4
+KEEP_EACH = 8
+KEEP_SHARE = 0.4
+#: after one standard ratio passes, another is read in full when its candidates explain this share of as much
+RIVAL_RATIO_SHARE = 0.6
+#: threads for the nearest-line searches (the same answers as one)
+WORKERS = 1
 #: the scale assumed to read the census' own offset when neither sheet's is proven (1/4" = 1'-0")
 DEFAULT_PPI = 1.5
 #: the matches must span this much of the other sheet's structure, both ways
@@ -338,6 +347,7 @@ class Features:
                 grids.append((name, new_axis, float(p[0] if new_axis == "x" else p[1])))
         self.grids = grids
         self._tree = None
+        self._column_tree = None
 
     def line_tree(self, ax: str):
         """The samples of one direction, the across-line axis stretched so that a
@@ -346,6 +356,12 @@ class Features:
             P = self.samples[ax][:, :2]
             self._line_trees[ax] = cKDTree(P * np.array([SAMPLE_IN / LINE_MATCH_IN, 1.0])) if len(P) else None
         return self._line_trees[ax]
+
+    @property
+    def column_tree(self):
+        if self._column_tree is None:
+            self._column_tree = cKDTree(self.columns[:, :2])
+        return self._column_tree
 
     @property
     def tree(self):
@@ -469,6 +485,43 @@ def runs(ok: np.ndarray, line: np.ndarray, least: int) -> np.ndarray:
     return ok & (np.bincount(group)[group] >= least)
 
 
+def _medians(v: np.ndarray, line: np.ndarray, start: np.ndarray, n: np.ndarray) -> np.ndarray:
+    """The median of `v` over each picked line's samples (`start`, `n` in the order of `line`), all at once."""
+    if not len(n):
+        return np.zeros(0)
+    s = v[np.lexsort((v, line))]
+    return (s[start + (n - 1) // 2] + s[start + n // 2]) / 2
+
+
+def screen(a: Features, o: Features, t) -> Tuple[int, float, int]:
+    """(columns, inches of linework, corners) a candidate explains, read on every COARSE_STEP-th sample: it only says
+    which candidates are worth reading properly."""
+    cols = 0
+    if len(a.columns) and len(o.columns):
+        d, j = a.column_tree.query(o.columns[:, :2] - t, distance_upper_bound=COLUMN_MATCH_IN)
+        ok = np.isfinite(d)
+        cols = int(len(np.unique(j[ok][np.abs(a.columns[j[ok], 2:] - o.columns[ok, 2:]).max(1) <= COLUMN_SIZE_IN])))
+    length = 0
+    for i, ax in enumerate(("x", "y")):
+        B, tree = o.samples[ax][::COARSE_STEP], a.line_tree(ax)
+        if tree is None or not len(B):
+            continue
+        q = np.stack([B[:, 0] - t[i], B[:, 1] - t[1 - i]], 1)
+        d, _j = tree.query(q * np.array([SAMPLE_IN / LINE_MATCH_IN, 1.0]), p=np.inf, distance_upper_bound=SAMPLE_IN,
+                           workers=WORKERS)
+        ok = runs(np.isfinite(d), B[:, 2].astype(int), math.ceil(RUN_MIN_IN / SAMPLE_IN / COARSE_STEP))
+        length += int(ok.sum())
+    return cols, length * SAMPLE_IN * COARSE_STEP, corner_count(a, o, t)[0]
+
+
+def screened(a: Features, o: Features) -> List[Tuple[np.ndarray, Tuple[int, float, int]]]:
+    seen: List[np.ndarray] = []
+    for t in candidates(a, o):
+        if not any(np.abs(t - s).max() <= 1.0 for s in seen):
+            seen.append(t)
+    return [(t, screen(a, o, t)) for t in seen]
+
+
 def match_lines(a: Features, o: Features, t) -> Dict[str, Any]:
     """Per axis: which samples of the other sheet's linework lie on the arch
     sheet's, and, per line with most of itself there, its residual."""
@@ -482,7 +535,7 @@ def match_lines(a: Features, o: Features, t) -> Dict[str, Any]:
             continue
         q = np.stack([B[:, 0] - t[i], B[:, 1] - t[1 - i]], 1)
         d, j = tree.query(q * np.array([SAMPLE_IN / LINE_MATCH_IN, 1.0]), p=np.inf,
-                          distance_upper_bound=SAMPLE_IN)
+                          distance_upper_bound=SAMPLE_IN, workers=WORKERS)
         ok = np.isfinite(d)
         if not ok.any():
             continue
@@ -491,17 +544,12 @@ def match_lines(a: Features, o: Features, t) -> Dict[str, Any]:
         r = q[ok, 0] - A[j[ok], 0]
         per = np.bincount(line, minlength=len(o.pieces[ax]))
         whole = np.bincount(B[:, 2].astype(int), minlength=len(o.pieces[ax]))
-        res, pos, mid = [], [], []
-        order = np.argsort(line, kind="stable")
+        pick = np.nonzero((per >= whole / 2) & (per * SAMPLE_IN >= RUN_MIN_IN))[0]
         starts = np.concatenate([[0], np.cumsum(per)])
-        for k in np.nonzero((per >= whole / 2) & (per * SAMPLE_IN >= RUN_MIN_IN))[0]:
-            sel = order[starts[k]:starts[k + 1]]
-            res.append(float(np.median(r[sel])))
-            pos.append(float(np.median(A[j[ok], 0][sel])))
-            mid.append(float(np.median(q[ok, 1][sel])))
+        res, pos, mid = (_medians(v, line, starts[pick], per[pick]) for v in (r, A[j[ok], 0], q[ok, 1]))
         # only an unbroken stretch counts: a crossing or a hatch stroke that happens to lie there does not
         hit = runs(ok, B[:, 2].astype(int), int(RUN_MIN_IN / SAMPLE_IN))
-        out[ax] = {"res": np.array(res), "pos": np.array(pos), "mid": np.array(mid), "mask": hit,
+        out[ax] = {"res": res, "pos": pos, "mid": mid, "mask": hit,
                    "share": float(hit.mean()), "length": float(hit.sum() * SAMPLE_IN), "n": len(res)}
     return out
 
@@ -745,36 +793,37 @@ def worst_in(best: dict) -> float:
 def placements(arch: dict, other: dict, ppi_a: float, ppi_o: float,
                rotations: Sequence[int] = (0, 90, 180, 270)) -> Tuple[List[dict], Dict[int, Features]]:
     a = _features(arch, ppi_a, 0)
-    o_of, reads = {}, []
-    for rot in rotations:
-        o = _features(other, ppi_o, rot)
-        o_of[rot] = o
-        seen: List[np.ndarray] = []
-        cands = candidates(a, o)
-        # cheap first reading, then refine only what has any support
-        for t in cands:
-            if any(np.abs(t - s).max() <= 1.0 for s in seen):
-                continue
-            seen.append(t)
-        quick = []
-        for t in seen:
-            cres, _ = match_columns(a, o, t)
-            L = match_lines(a, o, t)
-            n_k, _k, _m = corner_count(a, o, t)
-            quick.append((t, len(cres), L["x"]["length"] + L["y"]["length"], n_k))
-        if not quick:
-            continue
+    o_of = {rot: _features(other, ppi_o, rot) for rot in rotations}
+    quick = {rot: screened(a, o) for rot, o in o_of.items()}
+    every = [q for got in quick.values() for _t, q in got]
+    best = [max((q[i] for q in every), default=0) for i in range(3)]
+    reads: List[dict] = []
+    for rot, got in quick.items():
+        o = o_of[rot]
         keep = set()
-        for i in (1, 2, 3):
-            keep.update(sorted(range(len(quick)), key=lambda j: -quick[j][i])[:10])
+        for i in (0, 1, 2):
+            top = sorted(range(len(got)), key=lambda j: -got[j][1][i])[:KEEP_EACH]
+            # a candidate far behind the best of every turn explains too little to decide or to contest anything
+            keep.update(j for j in top if got[j][1][i] >= KEEP_SHARE * best[i] and got[j][1][i] > 0)
+        refined: List[np.ndarray] = []
         for j in sorted(keep):
-            t = refine(a, o, quick[j][0])
+            t = refine(a, o, got[j][0])
+            if any(np.abs(t - s).max() <= 0.05 for s in refined):
+                continue
+            refined.append(t)
             p = read_placement(a, o, t)
             p["rotation"] = rot
             p["explained"] = {k: on_the_sheet(v, rot) for k, v in p.pop("sets").items()}
             if not any(_same(p, q) and np.abs(p["t"] - q["t"]).max() <= 0.5 for q in reads):
                 reads.append(p)
     return reads, o_of
+
+
+def _score(arch: dict, other: dict, ppi_a: float, ppi_o: float) -> Tuple[int, float]:
+    """The most columns and linework any candidate of this ratio explains, at any turn."""
+    a = _features(arch, ppi_a, 0)
+    got = [q for rot in (0, 90, 180, 270) for _t, q in screened(a, _features(other, ppi_o, rot))]
+    return max((q[0] for q in got), default=0), max((q[1] for q in got), default=0.0)
 
 
 def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: str) -> Dict[str, Any]:
@@ -842,13 +891,21 @@ def align(arch: dict, other: dict, *, ppi_arch: Optional[float] = None,
     known = ppi_arch or ppi_other
     if not known:
         return {"usable": False, "refused": "neither sheet's scale is proven, so the ratio between them is not known"}
-    # the standard scale nearest first (a set usually shares one), all tried
-    tried = []
+    # the standard scale nearest first (a set usually shares one). Once one passes, another is read in full only when
+    # its candidates explain nearly as much: it could pass too, and then the ratio is not known
+    tried: List[dict] = []
+    passed: Optional[Tuple[int, float]] = None
     for std in sorted(STANDARD_PPI, key=lambda s: abs(math.log(s / known))):
         if not 0.3 <= known / std <= 3.4:
             continue
         pa, po = (known, std) if ppi_arch else (std, known)
+        if passed is not None:
+            cols, length = _score(arch, other, pa, po)
+            if cols < max(MIN_COLUMNS, RIVAL_RATIO_SHARE * passed[0]) and length < RIVAL_RATIO_SHARE * passed[1]:
+                continue
         tried.append(_attempt(arch, other, pa, po, "one proven scale and one standard scale tried"))
+        if passed is None and tried[-1]["usable"]:
+            passed = _score(arch, other, pa, po)
     good = [r for r in tried if r["usable"]]
     if len(good) == 1:
         return good[0]
