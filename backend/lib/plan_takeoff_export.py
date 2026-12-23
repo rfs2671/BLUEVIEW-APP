@@ -678,12 +678,18 @@ def _size_notes(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
                 grilles.add(key)
             else:
                 said.setdefault(key, []).append(str(h.get("detail")))
+    twice = [h for h in records if h.get("record_type") == "set_health" and h.get("kind") == "schedule_two_widths"]
+    for h in twice:
+        said.setdefault((str(h.get("family")), S._type_name(str(h.get("subject")))), []).append(str(h.get("detail")))
     for lines in (ctx.out, ctx.refused):
         for i, ln in enumerate(lines):
             picture = pictured.get(ln.item) or []
             check = ln.check
             if picture:             # the picture's QTY is shown below: "there is none" would be untrue
                 check = "; ".join(x for x in check.split("; ") if x != "no schedule QTY")
+            if ln.item == "Door tags by width":       # a tag of the SIZE row's width may be that type's door
+                picture = picture + [str(h.get("detail")) for h in twice
+                                     if ln.tag.startswith(f'{float(h.get("width_in") or 0):g}" doors')]
             notes = ([check] if check else []) + said.get((ln.item, ln.tag), []) + picture
             if (ln.item, ln.tag) in said or picture:
                 ln = ln._replace(check="; ".join(notes))

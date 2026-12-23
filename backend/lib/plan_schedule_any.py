@@ -531,6 +531,60 @@ def _captions(words) -> List[Tuple[float, float, float]]:
     return out
 
 
+# ── a schedule laid across that says each width twice ──────────────────────
+
+_ACROSS_MARK = re.compile(r"^[A-Z]{0,2}-?\d{1,2}$")
+_SIZE_CELL = re.compile(r"""^\s*(.+?["'])\s*X\s*(.+?["'])\s*(?:@.*)?$""", re.I)
+
+
+def two_widths(words) -> List[Tuple[str, float, float]]:
+    """[(mark, the SIZE row's width, the width drawn over its elevation)] in inches, where the two differ. Words are
+    (text, x0, y0, x1, y1, direction). Under a DESIGNATION row's marks, a SIZE row gives width X height; above the
+    mark, the elevation's height is dimensioned sideways and its width over it. Said only when the height drawn is
+    the SIZE row's (so the drawing is that mark's) and exactly one length, in feet or inches, is printed over it in
+    the mark's column, no farther above the height than twice the way down to the marks (a chain of pane widths,
+    or a figure of the block above, says nothing)."""
+    def mid(w):
+        return (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
+
+    def inch(text):
+        return inches(str(text).replace("''", '"'))
+    heads = sorted((w for w in words if w[5] == "ltr" and w[0].upper().rstrip(":") == "DESIGNATION"),
+                   key=lambda w: w[2])
+    out: List[Tuple[str, float, float]] = []
+    above = 0.0                     # the bottom of the block before
+    for head in heads:
+        hx, hy = mid(head)
+        marks = sorted((mid(w)[0], w[0].upper()) for w in words if w[5] == "ltr" and mid(w)[0] > hx
+                       and abs(mid(w)[1] - hy) < 8 and _ACROSS_MARK.match(w[0].upper()))
+        top, above = above, hy
+        if not marks:
+            continue
+        gaps = [b[0] - a[0] for a, b in zip(marks, marks[1:])]
+        half = (min(gaps) if gaps else 2 * (marks[0][0] - hx)) / 2
+        under = [mid(w)[1] for w in words if w[0].upper().rstrip(":") == "SIZE" and mid(w)[1] > hy
+                 and mid(w)[0] < marks[0][0] - half]
+        if not under:
+            continue
+        sy = min(under)
+        for x, mark in marks:
+            col = [w for w in words if abs(mid(w)[0] - x) < half]
+            cell = sorted((w for w in col if w[5] == "ltr" and abs(mid(w)[1] - sy) < 6), key=lambda w: w[1])
+            m = _SIZE_CELL.match(" ".join(w[0] for w in cell))
+            wide, high = (inch(m.group(1)), inch(m.group(2))) if m else (None, None)
+            if not wide or not high:
+                continue
+            tall = [mid(w)[1] for w in col if w[5] != "ltr" and top < mid(w)[1] < hy and inch(w[0]) == high]
+            if not tall:
+                continue
+            centre = max(tall)
+            drawn = [v for w in col if w[5] == "ltr" and ("'" in w[0] or '"' in w[0])
+                     and max(top, centre - 2 * (hy - centre)) < mid(w)[1] < centre and (v := inch(w[0]))]
+            if len(drawn) == 1 and drawn[0] != wide:
+                out.append((mark, wide, drawn[0]))
+    return out
+
+
 # ── what a panel says of its unit ──────────────────────────────────────────
 
 #: a printed area agrees with the product of its sides within this (square feet; two decimals are printed)

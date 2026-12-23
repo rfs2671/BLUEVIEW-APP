@@ -278,6 +278,38 @@ def unit_health(fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+def two_width_health(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]], Any],
+                     fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Set health for each door type a schedule sheet gives two widths for (plan_schedule_any.two_widths)."""
+    from lib import plan_schedule_any as psa
+    from lib import plan_tag_symbols as pts
+    doors = sorted(n for n, f in fams.items() if f.get("kind") == "door")
+    out: List[Dict[str, Any]] = []
+    seen: set = set()
+    for p in pages:
+        if not SCHEDULE_PAGE_TITLE.search(str(p.get("sheet_title") or "")):
+            continue
+        try:
+            boxes, _note = pts.word_frame(open_page(p))
+            found = psa.two_widths(boxes or [])
+        except Exception as e:                      # one sheet never sinks the pass
+            log.exception("schedule sheet %s not checked for two widths: %r", p.get("sheet_number"), e)
+            continue
+        for mark, wide, drawn in found:
+            listed = [n for n in doors if mark in (fams[n].get("tags") or []) + (fams[n].get("numeric") or [])]
+            family = (listed or doors or ["DOOR SCHEDULE"])[0]
+            if (family, mark) in seen:
+                continue
+            seen.add((family, mark))
+            named = f"type {mark}" if mark.isdigit() else mark
+            feet = [f"{int(v // 12)}'-{v % 12:g}\"" for v in (wide, drawn)]
+            out.append({"kind": "schedule_two_widths", "sheet": p.get("sheet_number"), "subject": mark,
+                        "family": family, "width_in": wide,
+                        "detail": f"The schedule gives two widths for {named}: {feet[0]} in its size row and "
+                                  f"{feet[1]} over its elevation. Check it against the drawing."})
+    return out
+
+
 # ── the tags a plan prints ─────────────────────────────────────────────────
 
 def _touch(a, b, pad) -> bool:
