@@ -20,6 +20,8 @@ import HeaderBrand from '../../../src/components/HeaderBrand';
 import ModelViewer from '../../../src/components/ModelViewer';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
+import ClashSpot from '../../../src/components/ClashSpot';
+import ZoomPicture from '../../../src/components/ZoomPicture';
 import ReadingProgress from '../../../src/components/ReadingProgress';
 import { useToast } from '../../../src/components/Toast';
 import apiClient, { getToken, planToolsAPI, projectsAPI } from '../../../src/utils/api';
@@ -30,8 +32,8 @@ import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
 import { spacing } from '../../../src/styles/theme';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
-  clashStatusLabel, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
-  runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
+  clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
+  coverageFor, limitsFor, unreadFor, summaryFor, runOutcome, RUN_CONFIRM, downloadErrorText, trackLabel, CLASH_STATUS, readingHero, plainReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, itemDetails, groupByFloor, pageGroups,
   plain, marginLine, shortDate,
@@ -353,10 +355,31 @@ function LeftOut({ info, colors }) {
 
 // One place two things meet. A flag has an amber bar down its left edge and a pill that says what to do; a
 // within-tolerance line is the same row, quiet.
-function ProblemRow({ item, colors }) {
+// The real plan cut round the place (concrete tinted, member outlined, pipes ringed), served like the drawing questions' pictures;
+// when no page image can be served the sketch drawn from the item's own numbers stands in.
+function PlacePicture({ projectId, item, colors }) {
+  const [img, setImg] = useState({ state: item.hasCrop && projectId ? 'loading' : 'failed', uri: '', width: 0, height: 0 });
+  useEffect(() => {
+    if (!item.hasCrop || !projectId) return undefined;
+    let live = true;
+    setImg({ state: 'loading', uri: '', width: 0, height: 0 });     // a changed picture never shows the old outline while the new one loads
+    planToolsAPI.clashCrop(projectId, item.id, item.cropKey)
+      .then((r) => { if (live) setImg({ state: 'ok', uri: r.image, width: r.width, height: r.height }); })
+      .catch(() => { if (live) setImg({ state: 'failed', uri: '', width: 0, height: 0 }); });
+    return () => { live = false; };
+  }, [projectId, item.id, item.hasCrop, item.cropKey]);
+  if (img.state === 'failed') return item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null;
+  return (
+    <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height}
+                 label="The plan at this place, with the concrete tinted orange and outlined in red."
+                 bigName="Bigger picture" />
+  );
+}
+
+function ProblemRow({ item, colors, projectId }) {
   const [open, setOpen] = useState(false);
   const wash = useWash();
-  const flag = item.status !== CLASH_STATUS.withinTolerance;
+  const flag = item.status === CLASH_STATUS.flag;
   const rows = itemDetails(item);
   return (
     <View style={styles.problem}>
@@ -364,8 +387,16 @@ function ProblemRow({ item, colors }) {
       <View style={[styles.grow, styles.problemBody]}>
         <Text style={[styles.problemLine, { color: colors.text.primary }]}>{meetsLine(item)}</Text>
         <Text style={[styles.small, { color: colors.text.secondary }]}>{whereWords(item)}</Text>
+        {item.title ? <PlacePicture projectId={projectId} item={item} colors={colors} /> : (item.spot ? <ClashSpot spot={item.spot} colors={colors} /> : null)}
+        {item.story && item.story.length ? (
+          <View style={styles.gap2}>
+            {item.story.map((t, k) => (
+              <Text key={`st${k}`} style={[styles.small, { color: colors.text.primary }]}>{t}</Text>
+            ))}
+          </View>
+        ) : null}
         <View style={styles.rowWrap}>
-          <StatusPill tone={flag ? 'warn' : 'info'}>{clashStatusLabel(item.status)}</StatusPill>
+          <StatusPill tone={flag ? 'warn' : 'info'}>{item.title ? placeStatusLabel(item.status) : clashStatusLabel(item.status)}</StatusPill>
           {rows.length ? (
             <PlanButton title={open ? 'Hide detail' : 'More detail'} variant="plain" onPress={() => setOpen((o) => !o)}
                         style={styles.detailsTap} />
@@ -385,18 +416,34 @@ function ProblemRow({ item, colors }) {
   );
 }
 
-function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
+function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectId }) {
   const [shown, setShown] = useState(PAGE);
   useEffect(() => { setShown(PAGE); }, [set]);
   const mine = filterClash(clash.items, { track: set });
   const groups = pageGroups(groupByFloor(mine), shown);
   const disagree = filterClash(clash.inconsistencies, { track: set });
-  const sens = clash.summary && clash.summary.sensitivity ? marginLine(clash.summary.sensitivity) : '';
+  const sum = summaryFor(clash, set);
+  const sens = sum.sensitivity ? marginLine(sum.sensitivity) : '';
+  const cov = coverageFor(clash, set);
+  const limits = limitsFor(clash, set);
+  const unread = unreadFor(clash, set);
   return (
     <View style={styles.panelBody}>
+      {sum.headline ? (
+        <Text style={[styles.problemLine, { color: colors.text.primary }]}>{sum.headline}</Text>
+      ) : null}
+      {unread.lines.length ? (
+        <View style={styles.gap2}>
+          {unread.lines.map((t) => (
+            <Text key={t} style={[styles.problemLine, { color: colors.status.error }]}>{t}</Text>
+          ))}
+          <Text style={[styles.small, { color: colors.text.primary }]}>This list is not complete. Check those on site.</Text>
+        </View>
+      ) : null}
       {mine.length === 0 ? (
         <Text style={[styles.body2, { color: colors.text.primary }]}>
-          {`Nothing found for the ${trackLabel(set).toLowerCase()}.`}
+          {unread.lines.length ? `Nothing found in what could be read of the ${trackLabel(set).toLowerCase()}.`
+            : `Nothing found for the ${trackLabel(set).toLowerCase()}.`}
         </Text>
       ) : null}
       {groups.map((g) => (
@@ -405,13 +452,25 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
           {g.items.map((i, n) => (
             <View key={i.id}>
               {n > 0 ? <Rule colors={colors} /> : null}
-              <ProblemRow item={i} colors={colors} />
+              <ProblemRow item={i} colors={colors} projectId={projectId} />
             </View>
           ))}
         </View>
       ))}
       {mine.length > shown ? (
         <PlanButton title={`Show more (${mine.length - shown} left)`} onPress={() => setShown((n) => n + PAGE)} />
+      ) : null}
+      {unread.places.length ? (
+        <Collapsible title={`Check on site: not read (${unread.places.length})`} colors={colors}>
+          {unread.places.map((p, n) => (
+            <View key={p.id} style={styles.gap2}>
+              {n > 0 ? <Rule colors={colors} /> : null}
+              <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>{plain(p.what)}</Text>
+              <Text style={[styles.small, { color: colors.text.secondary }]}>{plain(p.why)}</Text>
+              <PlacePicture projectId={projectId} item={p} colors={colors} />
+            </View>
+          ))}
+        </Collapsible>
       ) : null}
       <View style={styles.panelFoot}>
         <PlanButton title="Download this list (Excel)" onPress={onDownload} busy={sheet.busy} disabled={!online}
@@ -429,10 +488,35 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online }) {
           ))}
         </Collapsible>
       ) : null}
-      {clash.notChecked.length || sens ? (
-        <Collapsible title={clash.notChecked.length ? `What we could not check (${clash.notChecked.length})` : 'How sure is this?'}
+      {cov.coverage.length ? (
+        <Collapsible title={`What was checked on each floor (${cov.coverage.length})`} colors={colors}>
+          {cov.common.length ? (
+            <View style={styles.gap2}>
+              <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>On every floor</Text>
+              {cov.common.map((t, k) => (
+                <Text key={`m${k}`} style={[styles.small, { color: colors.text.secondary }]}>{`Not checked: ${plain(t)}`}</Text>
+              ))}
+            </View>
+          ) : null}
+          {cov.coverage.map((c) => (
+            <View key={c.id} style={styles.gap2}>
+              <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>
+                {`${levelLabel(c.level)}${c.typical.length > 1 ? ` (same plan for floors ${c.typical.join(', ')})` : ''}`}
+              </Text>
+              {c.checked.map((t, k) => (
+                <Text key={`c${k}`} style={[styles.small, { color: colors.text.primary }]}>{`Checked: ${plain(t)}`}</Text>
+              ))}
+              {c.notChecked.map((t, k) => (
+                <Text key={`n${k}`} style={[styles.small, { color: colors.text.secondary }]}>{`Not checked: ${plain(t)}`}</Text>
+              ))}
+            </View>
+          ))}
+        </Collapsible>
+      ) : null}
+      {limits.length || sens ? (
+        <Collapsible title={limits.length ? `What we could not check (${limits.length})` : 'How sure is this?'}
                      colors={colors}>
-          <ReasonRows rows={clash.notChecked} colors={colors} />
+          <ReasonRows rows={limits} colors={colors} />
           {sens ? <Text style={[styles.small, { color: colors.text.primary }]}>{sens}</Text> : null}
         </Collapsible>
       ) : null}
@@ -647,7 +731,7 @@ export default function ProjectPlanToolsScreen() {
       <OpenPanel title="Problems to check" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<AlertTriangle size={26} color={colors.state.attention} />}>
         <ProblemsPanel clash={clash} set={activeSet} colors={colors}
-                       onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} />
+                       onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} projectId={projectId} />
       </OpenPanel>
     </View>
   ) : null;
@@ -761,7 +845,7 @@ export default function ProjectPlanToolsScreen() {
               <ResultTile
                 icon={(c) => <AlertTriangle size={26} color={c} />}
                 title="Problems to check"
-                meaning="Places where pipes run through a steel brace or wall."
+                meaning={problemsMeaning(clash)}
                 card={cardP}
                 detail={firstTime ? '' : cardP.detail}
                 note={dateNote(cardP)}

@@ -829,6 +829,7 @@ function apiHandler(req, res) {
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
   else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) body = { state: 'open', answer: 'yes' };
   // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
+  else if (/\/plan-clash\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
   else if (/\/spot-questions(\?|$)/.test(url)) body = PLAN_TOOLS.spot_questions;

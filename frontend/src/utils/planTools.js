@@ -92,6 +92,19 @@ export function defaultSet(tracks) {
   return (tracks && tracks[0]) || null;
 }
 
+// A short stable fingerprint of a crop (page, box, outlines, marks): the same geometry always gives the same text.
+function cropFingerprint(crop) {
+  const sorted = (v) => {
+    if (Array.isArray(v)) return v.map(sorted);
+    if (v && typeof v === 'object') return Object.keys(v).sort().reduce((o, k) => { o[k] = sorted(v[k]); return o; }, {});
+    return v;
+  };
+  const text = JSON.stringify(sorted(crop));
+  let h = 5381;
+  for (let n = 0; n < text.length; n += 1) h = ((h * 33) ^ text.charCodeAt(n)) >>> 0;
+  return `${h.toString(36)}-${text.length}`;
+}
+
 function cleanTracks(list) {
   const seen = new Set();
   const out = [];
@@ -132,7 +145,7 @@ function cleanLevels(l) {
 function cleanReasons(list) {
   return (Array.isArray(list) ? list : [])
     .filter((r) => r && (r.what || r.why))
-    .map((r) => ({ what: String(r.what || ''), why: String(r.why || '') }));
+    .map((r) => ({ what: String(r.what || ''), why: String(r.why || ''), ...(typeof r.track === 'string' && r.track ? { track: r.track } : {}) }));
 }
 
 // ── reading a server answer ──────────────────────────────────────────────────
@@ -156,7 +169,7 @@ export function normalizeModel(body) {
   return { status: 'not_ready', reason: UNREADABLE, tracks: [] };
 }
 
-export const CLASH_STATUS = { flag: 'flag', withinTolerance: 'within_tolerance' };
+export const CLASH_STATUS = { flag: 'flag', withinTolerance: 'within_tolerance', planDifference: 'plan_difference' };
 
 /**
  * An item with a status this app does not know is kept as a FLAG: the cautious
@@ -181,19 +194,36 @@ export function normalizeClash(body) {
       a: String(i.a || ''),
       b: String(i.b || ''),
       where: String(i.where || ''),
-      status: i.status === CLASH_STATUS.withinTolerance ? CLASH_STATUS.withinTolerance : CLASH_STATUS.flag,
+      status: i.status === CLASH_STATUS.withinTolerance ? CLASH_STATUS.withinTolerance
+        : i.status === CLASH_STATUS.planDifference ? CLASH_STATUS.planDifference : CLASH_STATUS.flag,
       note: String(i.note || ''),
       overlapIn: Number.isFinite(Number(i.overlap_in)) && i.overlap_in !== null && i.overlap_in !== '' ? Number(i.overlap_in) : null,
       sheets: Array.isArray(i.sheets) ? i.sheets.map(String).filter(Boolean) : (i.sheets ? [String(i.sheets)] : []),
       basis: String(i.pair_basis || ''),
+      // CONCRETE: a pipe drawn as a symbol has no confirmed size, and a plan drawn once can stand for several floors.
+      floorsText: typeof i.floors_text === 'string' ? i.floors_text : '',
+      title: typeof i.title === 'string' ? i.title : '',
+      place: typeof i.place === 'string' ? i.place : '',
+      perFloor: Array.isArray(i.per_floor) ? i.per_floor.filter((p) => p && typeof p === 'object').map((p) => ({ floor: String(p.floor || ''), sheet: String(p.sheet || ''), text: String(p.text || '') })) : [],
+      lessCertain: Array.isArray(i.less_certain_floors) ? i.less_certain_floors.map(String) : [],
+      story: Array.isArray(i.story) ? i.story.map(String).filter(Boolean) : [],
+      detail: Array.isArray(i.detail) ? i.detail.filter((d) => d && typeof d === 'object').map((d) => ({ label: String(d.label || ''), value: String(d.value || '') })) : [],
+      hasCrop: !!(i.crop && typeof i.crop === 'object' && i.crop.page_id),
+      // the picture's own fingerprint: a rerun that moves an outline keeps the id and hasCrop, so the screen refetches on this
+      cropKey: i.crop && typeof i.crop === 'object' && i.crop.page_id ? cropFingerprint(i.crop) : '',
+      spot: i.spot && typeof i.spot === 'object' && Array.isArray(i.spot.wall) ? i.spot : null,
+      sizeConfirmed: i.size_confirmed === false ? false : null,
+      typical: Array.isArray(i.typical_floors) ? i.typical_floors.map(String) : [],
     }));
   const s = b.summary && typeof b.summary === 'object' ? b.summary : {};
   return {
     status: 'ready',
     reason: null,
     computedAt: madeOnIso(b),
-    summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0,
-               sensitivity: typeof s.sensitivity === 'string' ? s.sensitivity : '' },
+    summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0, headline: typeof s.headline === 'string' ? s.headline : '',
+               sensitivity: typeof s.sensitivity === 'string' ? s.sensitivity : '',
+               headlineByTrack: s.headline_by_track && typeof s.headline_by_track === 'object' ? s.headline_by_track : null,
+               sensitivityByTrack: s.sensitivity_by_track && typeof s.sensitivity_by_track === 'object' ? s.sensitivity_by_track : null },
     items,
     inconsistencies: (Array.isArray(b.inconsistencies) ? b.inconsistencies : [])
       .filter((i) => i && typeof i === 'object')
@@ -201,7 +231,23 @@ export function normalizeClash(body) {
         level: i.level == null || i.level === '' ? null : String(i.level),
         track: typeof i.track === 'string' ? i.track : null,
         where: String(i.where || ''), note: String(i.note || '') })),
-    notChecked: cleanReasons(b.not_checked),
+    // Places where the drawing has concrete the app could not read, and a pipe or sleeve crosses it: each with its picture.
+    notChecked: cleanReasons((Array.isArray(b.not_checked) ? b.not_checked : []).filter((r) => !(r && r.crop && r.id))),
+    unreadPlaces: (Array.isArray(b.not_checked) ? b.not_checked : [])
+      .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
+      .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
+        hasCrop: true, cropKey: cropFingerprint(r.crop), spot: null })),
+    unreadLines: (Array.isArray(s.unread_lines) ? s.unread_lines : []).filter((u) => u && u.text)
+      .map((u) => ({ track: typeof u.track === 'string' ? u.track : null, text: String(u.text) })),
+    coverageCommon: (Array.isArray(b.coverage_common) ? b.coverage_common : []).map(String),
+    coverageCommonByTrack: b.coverage_common_by_track && typeof b.coverage_common_by_track === 'object'
+      ? Object.fromEntries(Object.entries(b.coverage_common_by_track).map(([t, l]) => [t, (Array.isArray(l) ? l : []).map(String)])) : null,
+    coverage: (Array.isArray(b.coverage) ? b.coverage : [])
+      .filter((c) => c && typeof c === 'object')
+      .map((c, n) => ({ id: `cov-${n}`, track: typeof c.track === 'string' && c.track ? c.track : null, level: c.level == null || c.level === '' ? null : String(c.level),
+        where: String(c.where || ''), typical: Array.isArray(c.typical_floors) ? c.typical_floors.map(String) : [],
+        checked: (Array.isArray(c.checked) ? c.checked : []).map(String),
+        notChecked: (Array.isArray(c.not_checked) ? c.not_checked : []).map(String) })),
   };
 }
 
@@ -229,6 +275,18 @@ export function startPart(prev) {
 }
 
 // ── the words ────────────────────────────────────────────────────────────────
+
+/** The pill on a concrete place (an item that has a title): never "probably fine". */
+export function placeStatusLabel(status) {
+  if (status === CLASH_STATUS.planDifference) return 'The plans differ';
+  return status === CLASH_STATUS.withinTolerance ? 'Check on site' : 'Needs an engineer';
+}
+
+/** What the Problems card says it is about: concrete places say so; the steel wording stays as it was. */
+export function problemsMeaning(clash) {
+  const concrete = clash && Array.isArray(clash.items) && clash.items.some((i) => i.title);
+  return concrete ? 'Places where pipes or holes meet concrete.' : 'Places where pipes run through a steel brace or wall.';
+}
 
 export function clashStatusLabel(status) {
   return status === CLASH_STATUS.withinTolerance ? 'Probably fine, check on site' : 'An engineer should look at this one';
@@ -359,6 +417,12 @@ const REASON_RULES = [
   [/no plumbing sheet is placed|no shear wall or braced frame is placed/i, 'No matching drawing could be found to compare it with.'],
   [/not shown to be one floor|series offset|numbered plan sheet|not in the track's index/i, 'Two drawings could not be shown to be the same floor, so they were not compared.'],
   [/no sheet prints a wall height|different wall heights/i, 'One clear wall height could not be found on the drawings.'],
+  [/roof is checked only where/i, 'The roof is checked only where this list says so. Where it does not, no flag does not mean it is clear.'],
+  [/rebar/i, 'The steel bars inside the concrete are not read. A pipe near them is never marked.'],
+  [/slab penetrations|core or slab opening/i, 'We do not check whether each hole through a floor has been approved.'],
+  [/duct runs are not read/i, 'Ducts are not checked, except the duct openings the sleeve drawing shows.'],
+  [/scale could not be read/i, 'The scale of a drawing could not be found, so distances could not be worked out.'],
+  [/sleeve sheet is not read|sleeve sheet does not|sleeve reader failed|sleeves are not placed|exactly one floor|architectural plans are titled/i, 'A drawing of floor sleeves could not be read or matched to its floor plan, so it was left out.'],
   [/nothing on the roof is checked/i, 'Nothing on the roof is checked. No flag there does not mean it is clear.'],
   [/sleeve through a concrete/i, 'Only plumbing against steel walls and braces is checked. Pipe sleeves through concrete are not looked at.'],
   [/mechanical duct runs are not read/i, 'Ducts are not checked against the steel walls. Only plumbing is.'],
@@ -504,6 +568,40 @@ export function clashTracks(items) {
  * The items for one drawing set and (optionally) one level. A set is always
  * chosen: the two sets are never listed together.
  */
+/** The floor coverage and its common lines for ONE set (a floor of the other set is never shown as this set's). A list whose rows carry
+ *  no track (an older list, or one track) is shown whole. */
+export function coverageFor(clash, set) {
+  const cov = (clash && clash.coverage) || [];
+  const mine = cov.filter((c) => !c.track || !set || c.track === set);
+  const by = clash && clash.coverageCommonByTrack;
+  const common = by && set && Array.isArray(by[set]) ? by[set] : ((clash && clash.coverageCommon) || []);
+  return { coverage: mine, common };
+}
+
+/** What could not be checked for ONE set: that set's own entries plus those that name no set (the standing limits). */
+export function limitsFor(clash, set) {
+  return ((clash && clash.notChecked) || []).filter((r) => !r.track || !set || r.track === set);
+}
+
+/** The headline and the sensitivity line of ONE set. With two sets the server sends one of each per set (the all-sets ones add the two
+ *  sets' counts); a list with one set shows its own as before. */
+export function summaryFor(clash, set) {
+  const s = (clash && clash.summary) || {};
+  const hb = s.headlineByTrack;
+  const sb = s.sensitivityByTrack;
+  return {
+    headline: hb && set ? (typeof hb[set] === 'string' ? hb[set] : '') : (s.headline || ''),
+    sensitivity: sb && set ? (typeof sb[set] === 'string' ? sb[set] : '') : (s.sensitivity || ''),
+  };
+}
+
+/** "S-200: 5 concrete shapes could not be read", for ONE set. A list with any of these is not complete. */
+export function unreadFor(clash, set) {
+  const mine = (r) => !r.track || !set || r.track === set;
+  return { lines: ((clash && clash.unreadLines) || []).filter(mine).map((u) => u.text),
+    places: ((clash && clash.unreadPlaces) || []).filter(mine) };
+}
+
 export function filterClash(items, { track, level } = {}) {
   return (items || []).filter((i) => (!track || i.track === track)
     && (!level || i.level === level));
@@ -512,10 +610,13 @@ export function filterClash(items, { track, level } = {}) {
 export function countClash(items) {
   let flags = 0;
   let within = 0;
+  let diffs = 0;
   for (const i of items || []) {
-    if (i.status === CLASH_STATUS.withinTolerance) within += 1; else flags += 1;
+    if (i.status === CLASH_STATUS.withinTolerance) within += 1;
+    else if (i.status === CLASH_STATUS.planDifference) diffs += 1;
+    else flags += 1;
   }
-  return { flags, withinTolerance: within };
+  return { flags, withinTolerance: within, planDifferences: diffs };
 }
 
 function plural(n, one, many) {
@@ -529,6 +630,7 @@ export function toCheckLine(flags) {
 
 /** Where an item is, in words: its floor and the place, without the drawing sheet (that is a detail). */
 export function whereWords(item) {
+  if (item && item.place) return plain(item.place);
   const where = plain(item && item.where)
     .replace(/,?\s*\bsheets?\s+[A-Z0-9][A-Z0-9.\-]*/gi, '')
     .replace(/\s+/g, ' ').trim().replace(/^[,;\s]+|[,;\s]+$/g, '');
@@ -537,6 +639,7 @@ export function whereWords(item) {
 
 /** "Duct D-1 meets Beam B-4". */
 export function meetsLine(item) {
+  if (item && item.title) return plain(item.title);
   const a = plain(item && item.a).trim();
   const b = plain(item && item.b).trim();
   if (a && b) return `${a} meets ${b}`;
@@ -547,10 +650,18 @@ export function meetsLine(item) {
 export function itemDetails(item) {
   const rows = [];
   const i = item || {};
-  if (i.where) rows.push({ label: 'Where', value: plain(i.where) });
-  if (i.overlapIn != null) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
+  if (i.title && i.detail && i.detail.length) {
+    for (const d of i.detail) rows.push({ label: d.label, value: plain(d.value) });
+  }
+  if (i.title && i.perFloor && i.perFloor.length) {
+    for (const p of i.perFloor) rows.push({ label: `Floor ${p.floor}${p.sheet ? ` (${p.sheet})` : ''}`, value: plain(p.text) });
+  }
+  if (i.where && !i.title) rows.push({ label: 'Where', value: plain(i.where) });
+  if (i.overlapIn != null && i.overlapIn > 0) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
   if (i.sheets && i.sheets.length) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
   if (i.basis) rows.push({ label: 'Based on', value: plain(i.basis) });
+  if (i.sizeConfirmed === false) rows.push({ label: 'Pipe size', value: 'Not known. This goes by where the middle of the pipe is.' });
+  if (i.typical && i.typical.length > 1) rows.push({ label: 'Same on several floors', value: `One drawing for floors ${i.typical.join(', ')}. It is listed once for each floor.` });
   if (i.note) rows.push({ label: 'Note', value: plain(i.note) });
   return rows;
 }
@@ -560,6 +671,15 @@ export function itemDetails(item) {
  * come first. [{ level, label, items }]
  */
 export function groupByFloor(items) {
+  if ((items || []).length && items.every((i) => i.title)) {
+    // PLACES: engineer items first, then the ones to check on site; no floor headings (each place lists its own floors)
+    const eng = items.filter((i) => i.status === CLASH_STATUS.flag);
+    const site = items.filter((i) => i.status === CLASH_STATUS.withinTolerance);
+    const diff = items.filter((i) => i.status === CLASH_STATUS.planDifference);
+    return [eng.length ? { level: null, label: `Needs an engineer (${eng.length})`, items: eng } : null,
+            site.length ? { level: null, label: `Check on site (${site.length})`, items: site } : null,
+            diff.length ? { level: null, label: `Where the plans differ (${diff.length})`, items: diff } : null].filter(Boolean);
+  }
   const by = new Map();
   for (const it of items || []) {
     const key = it.level == null ? '' : it.level;
@@ -998,8 +1118,18 @@ export function problemsCard({ load, clash, set, now, finished }) {
   const { flags } = countClash(mine);
   const when = shortDate(clash.computedAt, now);
   const note = when ? `Updated ${when}` : '';
-  if (mine.length === 0) return { tone: 'none', badge: 'None found', note, canOpen: true, count: 0 };
-  return { tone: flags > 0 ? 'warn' : 'none', badge: toCheckLine(flags), note, canOpen: true, count: flags };
+  // concrete the app could not read is said beside the count: the list is never shown as complete or clean over it
+  const unread = unreadFor(clash, set).lines.length ? 'some concrete not read' : '';
+  const beside = (badge) => [badge, unread].filter(Boolean).join(', ');
+  if (mine.length === 0) return { tone: unread ? 'warn' : 'none', badge: beside(unread ? 'Nothing found yet' : 'None found'), note, canOpen: true, count: 0 };
+  if (mine.every((i) => i.title)) {
+    // CONCRETE: two counts, the ones for an engineer and the ones to measure on site
+    const { withinTolerance, planDifferences } = countClash(mine);
+    const parts = [flags ? `${flags} for an engineer` : '', withinTolerance ? `${withinTolerance} to check on site` : '',
+                   planDifferences ? `${planDifferences} where the plans differ` : ''].filter(Boolean);
+    return { tone: flags > 0 || unread ? 'warn' : 'none', badge: beside(parts.join(', ') || (unread ? '' : 'Nothing to check')), note, canOpen: true, count: flags };
+  }
+  return { tone: flags > 0 || unread ? 'warn' : 'none', badge: beside(unread && !flags ? '' : toCheckLine(flags)), note, canOpen: true, count: flags };
 }
 
 // ── the takeoff ──────────────────────────────────────────────────────────────

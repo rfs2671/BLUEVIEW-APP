@@ -552,6 +552,13 @@ def _words_by_direction(page) -> List[Tuple[str, float, float, str]]:
 
 
 def _word_boxes_by_direction(page) -> List[Tuple[str, float, float, float, float, str]]:
+    # a glyph the page's text layer cannot name reads "(cid:N)": read it from the embedded font's own tables
+    # when they name it (exact, no guess); a glyph they do not name stays "(cid:N)" (lib.plan_glyph_text)
+    try:
+        from lib import plan_glyph_text
+        plan_glyph_text.decode_chars_by_font(page)
+    except Exception:
+        pass
     groups = {}
     for c in page.chars:
         groups.setdefault(_char_dir(c), set()).add(id(c))

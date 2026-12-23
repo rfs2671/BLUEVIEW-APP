@@ -69359,8 +69359,10 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         from lib import plan_structural as _structural
         from lib import plan_clash as _clash
         clash_input, clash_rows, clash_flags, clash_company = [], [], [], None
+        clash_skips: list = []
         clash_failure = None
         structure_step_failed = False
+        structure_results: Dict[str, Any] = {}
         if progress is not None:
             progress.server_stage("structure")
         try:
@@ -69370,6 +69372,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                                             project_id=pid, company_id=cid)
             structure = got_s["rows"]
             clash_input = got_s["clash_input"]
+            clash_skips = got_s.get("skips") or []
+            structure_results = got_s.get("results") or {}
         except Exception as e:
             structure_step_failed = True
             logger.exception("plan structure %s failed: %r", pid, e)
@@ -69404,7 +69408,19 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         # in-memory rows (the S->A residual is on the run's pairs, not on any stored row). Pairs
         # are admitted only by printed title level (check_gated). Own collection; a failure
         # writes nothing and never sinks the pass.
-        if not clash_input:
+        # SLEEVES (lib.plan_sleeves): the engineer's floor-sleeve sheets, recognised by title and content (never by
+        # file name), read and placed on each floor's plan. A failure here is a stated sheet refusal and NEVER sinks the
+        # pass or the plumbing-against-structure check below.
+        from lib import plan_sleeves as _sleeves
+        sleeve_read = {"sleeves": [], "sheets": [], "redraw": [], "scales": {}}
+        try:
+            sleeve_read = await asyncio.to_thread(_sleeves.read_sleeve_sheets, by_track, open_page)
+        except Exception as e:
+            logger.exception("plan sleeves %s failed: %r", pid, e)
+            sleeve_read["sheets"] = [{"record_type": "sleeve_sheet", "status": "refused", "track": None, "floor": None,
+                                      "sheet": {"sheet_title": "the sleeve sheets"}, "a_sheet": None,
+                                      "reason": f"the sleeve reader failed ({type(e).__name__}); no sleeve was read"}]
+        if not clash_input and not sleeve_read["sleeves"] and not sleeve_read["redraw"]:
             # A STATED REFUSAL, not a crash: nothing was read from the structure sheets, so there is
             # nothing to compare plumbing with. It leaves the same marker the route already serves (an
             # earlier list is said to be out of date, never "ready"), in words the screen already
@@ -69418,8 +69434,42 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             try:
                 clash_company = next((p.get("company_id") for _t, ps in by_track for p in ps
                                       if p.get("company_id")), None)
+                clash_scales = dict(sleeve_read["scales"])
+                try:
+                    clash_scales = await asyncio.to_thread(
+                        _sleeves.plan_scales, by_track,
+                        {str((r.get("a_sheet") or {}).get("page_id")) for r in clash_input
+                         if (r.get("attrs") or {}).get("material") == "concrete"}, open_page, clash_scales)
+                except Exception as e:
+                    logger.exception("plan clash scales %s failed: %r", pid, e)
+                clash_facts = {"dates": {}, "notes": []}
+                try:
+                    clash_facts = await asyncio.to_thread(
+                        _sleeves.sheet_facts, by_track,
+                        open_page, {str(r.get("plumbing_page_id")) for r in stacks if r.get("plumbing_page_id")})
+                    clash_facts["labels"] = await asyncio.to_thread(
+                        _sleeves.sheet_labels, by_track, open_page,
+                        {str(r.get("arch_page_id") or (r.get("a_sheet") or {}).get("page_id")) for r in stacks if r.get("arch_page_id") or r.get("a_sheet")})
+                except Exception as e:
+                    logger.exception("plan clash facts %s failed: %r", pid, e)
+                try:
+                    clash_facts["openings"] = (await asyncio.to_thread(_clash.opening_facts, by_track, open_page))["by_track"]
+                except Exception as e:
+                    logger.exception("plan clash opening notes %s failed: %r", pid, e)
                 clash_res = await asyncio.to_thread(
-                    _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps])
+                    _clash.check_gated, clash_input, stacks, [p for _t, ps in by_track for p in ps],
+                    sleeves=sleeve_read["sleeves"], scales=clash_scales,
+                    sleeve_sheets=sleeve_read["sheets"], redraw=sleeve_read["redraw"], facts=clash_facts,
+                    skips=clash_skips,
+                    pair_refusals=[dict(r, track=t) for t, _res in structure_results.items()
+                                   for r in ((_res.get("summary") or {}).get("refused") or [])])
+                # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list;
+                # a failure here leaves it out and never sinks the list
+                try:
+                    clash_res["plan_differences"] = await asyncio.to_thread(
+                        _clash.plan_differences, structure_results, by_track, open_page, clash_facts)
+                except Exception as e:
+                    logger.exception("plan structure-vs-architect %s failed: %r", pid, e)
                 clash_rows = _clash.pass_rows(clash_res, project_id=pid, company_id=clash_company,
                                               now=datetime.now(timezone.utc))
                 clash_flags = clash_res["flags"]
@@ -89422,6 +89472,60 @@ async def get_plan_clash(project_id: str, current_user=Depends(get_project_admin
     sheets, the overlap and the registration residual behind it; `not_checked` lists what was
     refused and the standing limits."""
     return await _clash_payload(project_id)
+
+
+_CLASH_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+@api_router.get("/projects/{project_id}/plan-clash/{item_id}/crop",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depends(get_project_admin_user)):
+    """The picture of one concrete clash item: the real architectural plan cut round the place, the concrete tinted, the member
+    outlined and the pipes or holes ringed. Same access rule as the list and the drawing questions' crops (admin and PM/SM only);
+    base64 in JSON like theirs. 404 when the item has no plan to cut (the screen then draws its own sketch)."""
+    from lib import plan_clash_concrete as _X
+    from lib.plan_page import open_page as _open_page
+    pid = str(project_id)
+    payload = await _clash_payload(pid)
+    it = next((i for i in [*(payload.get("items") or []), *(payload.get("not_checked") or [])]    # a place not read has one too
+               if str(i.get("id")) == item_id), None)
+    crop = (it or {}).get("crop")
+    if not crop:
+        raise HTTPException(status_code=404, detail="no drawing to show for this item")
+    ck = _X.crop_key(pid, item_id, crop)          # the whole crop, not its box: a rerun can move an outline inside the same box
+    if ck in _CLASH_CROPS:
+        _CLASH_CROPS.move_to_end(ck)
+        return _CLASH_CROPS[ck]
+    tracks, files = await _glyph_pages(pid)
+    page = next((p for _t, ps in tracks for p in ps if str(p.get("_id") or p.get("page_id")) == str(crop["page_id"])), None)
+    if page is None:
+        raise HTTPException(status_code=404, detail="the drawing page is not part of this project's current set")
+    try:
+        path = await _spot_pdf(files, page["file_id"], page.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    # a wide cut (the whole parking row) is rendered at fewer dots so the picture stays about 1400 px across
+    dpi = max(40, min(110, int(1400 * 72 / max(float(crop["box"][2]) - float(crop["box"][0]), 1.0))))
+
+    def _render():
+        pg = _open_page(path, int(page["page_number"]))
+        try:
+            out = _X.render_crop(pg, crop, dpi)       # the box clamped to the page, the overlay drawn in that same box
+        finally:
+            pg.close()
+        if out is None:
+            return None, (0, 0)
+        import io as _io
+        buf = _io.BytesIO()
+        out.save(buf, format="PNG")
+        return buf.getvalue(), out.size
+    png, (w, h) = await asyncio.to_thread(_render)
+    if png is None:
+        raise HTTPException(status_code=404, detail="the place is off the drawing page")
+    out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
+           "sheet": crop.get("sheet")}
+    _lru_put(_CLASH_CROPS, ck, out, 64)
+    return out
 
 
 @api_router.get("/projects/{project_id}/plan-clash.xlsx",

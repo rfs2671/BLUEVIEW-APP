@@ -335,6 +335,16 @@ const CENSUS = [
   'only plumbing against cold-formed steel shear walls and braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for',
   'mechanical duct runs are not read: only plumbing stacks and pipes are compared with the frames',
   'this is a plan-view comparison: no pipe\'s or frame\'s height is proven from the drawings, so a pipe drawn through a wall in plan may pass above or below it. Every flag is for an engineer to look at, none is a finding',
+  // CONCRETE (lib/plan_clash_concrete.py CONCRETE_LIMITS, plan_sleeves refusals, not-checked reasons)
+  'the roof is checked only where the list shows it under what was checked, floor by floor; where it is not shown, no flag does not mean it is clear',
+  'reinforcing steel is not read from the drawings: a pipe near rebar is never flagged, and no flag or absence of a flag says anything about rebar',
+  'whether each sleeve or opening has an approved core or slab opening is not checked: a thing inside a drawn slab opening is not flagged, and one outside it is not flagged either',
+  'duct runs are not read; a duct opening is read only where the sleeve sheet draws one',
+  'this is a plan-view comparison: no pipe\'s, beam\'s or wall\'s height is proven from the drawings, so a pipe drawn across a beam in plan may pass above or below it. Every flag is for an engineer to look at, none is a finding',
+  'the plan\'s scale could not be read, so no distance in inches can be stated: not checked',
+  'the sleeve sheet is not read: the title \'ROOF FLOOR SLEEVES\' does not name exactly one floor',
+  'the sleeves are not placed on the plan: registration not usable: no single confident best peak',
+  'the sleeve reader failed (RuntimeError); no sleeve was read',
   'a re-index is in progress for this project; run the pass when it is done (GET .../plan-index/jobs/{job_id})',
   'a pass is already running',
   'The model has no file yet.',
@@ -539,6 +549,100 @@ ok(lvm.tracks[0].levels.missing.length === 1 && lvm.tracks[0].levels.missing[0].
 ok(M.normalizeModel(MODEL).tracks[0].levels.missing.length === 0, 'an older answer with no levels says nothing is missing');
 
 ok(/cardQ\.lines\.map\(/.test(scrU), 'headline: the Quantities card draws the trade lines');
+
+// ── CONCRETE: a symbol-sized pipe says its size is not known; a typical plan says it counts for several floors;
+// the per-floor coverage reaches the screen in plain words.
+{
+  const cc = M.normalizeClash({ status: 'ready', summary: { flags: 1 }, items: [{
+    id: 'x', level: 'FLOOR_6', track: 't', a: '1 pipe riser (sanitary)', b: 'Concrete column', where: 'A-105 FLOOR_6',
+    status: 'flag', note: 'n', overlap_in: null, size_confirmed: false, typical_floors: ['5', '6', '7'] }],
+    coverage: [{ level: 'FLOOR_6', where: 'A-105', typical_floors: ['5', '6', '7'], checked: ['1 columns'], not_checked: ['rebar is not read'] }],
+    not_checked: [] });
+  const rows = M.itemDetails(cc.items[0]);
+  ok(rows.some((r) => r.label === 'Pipe size' && /Not known/.test(r.value)) && !rows.some((r) => r.label === 'How far they overlap'),
+    'concrete: a pipe drawn as a symbol claims no overlap and says its size is not known');
+  ok(rows.some((r) => r.label === 'Same on several floors' && /5, 6, 7/.test(r.value)), 'concrete: a typical plan says which floors it stands for');
+  ok(cc.coverage.length === 1 && cc.coverage[0].notChecked[0] === 'rebar is not read' && cc.coverage[0].typical.length === 3,
+    'concrete: the per-floor coverage reaches the screen');
+  const zero = M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 'z', a: 'a', b: 'b', status: 'within_tolerance', overlap_in: 0, floors_text: 'floors 2 to 7' }],
+    coverage_common: ['rebar is not read'] });
+  ok(!M.itemDetails(zero.items[0]).some((r) => r.label === 'How far they overlap') && zero.coverageCommon.length === 1 && zero.items[0].floorsText === 'floors 2 to 7',
+    'concrete: a touch with no overlap shows no overlap line; lines shared by every floor are said once');
+  ok(M.normalizeClash({ status: 'ready', summary: {}, items: [] }).coverage.length === 0, 'a steel list has no coverage section');
+  const sp = M.normalizeClash({ status: 'ready', summary: {}, items: [
+    { id: 's', a: 'a', b: 'b', status: 'flag', story: ['On floor 2, a pipe is inside a wall.', '', 'Ask the engineer.'],
+      spot: { w_in: 100, h_in: 80, wall: [[0, 0], [10, 0], [10, 80], [0, 80]], pipes: [{ x: 5, y: 40, r: 1 }], sleeves: [] } },
+    { id: 't', a: 'a', b: 'b', status: 'flag', spot: { wall: 'x' } }] });
+  const pl2 = M.normalizeClash({ status: 'ready', summary: { headline: '1 place needs an engineer, 2 to check on site' }, items: [
+    { id: 'e', a: 'x', b: 'y', status: 'flag', title: '4 pipes drawn inside a concrete wall', place: 'Apartment 3F, near the room printed as KITCHEN', per_floor: [{ floor: '3', sheet: 'A-103', text: '4 drawn inside the wall' }] },
+    { id: 'w', a: 'x', b: 'y', status: 'within_tolerance', title: '1 duct opening drawn touching a concrete wall', place: 'Near BATHROOM' }] });
+  const grp = M.groupByFloor(pl2.items);
+  ok(pl2.summary.headline.startsWith('1 place needs an engineer') && grp.length === 2 && /^Needs an engineer/.test(grp[0].label) && /^Check on site/.test(grp[1].label)
+     && M.meetsLine(pl2.items[0]) === '4 pipes drawn inside a concrete wall' && /^Apartment 3F/.test(M.whereWords(pl2.items[0]))
+     && M.itemDetails(pl2.items[0]).some((r) => r.label === 'Floor 3 (A-103)'),
+    'concrete: places read engineer first then check-on-site, with a plain title, a place in words and the per-floor facts behind More detail');
+  ok(sp.items[0].story.length === 2 && sp.items[0].spot && sp.items[0].spot.pipes.length === 1 && sp.items[1].spot === null && sp.items[1].story.length === 0,
+    'concrete: the plain-words story and the picture of the spot reach the screen; a malformed picture is dropped, not drawn');
+  // ROUND 3: concrete card wording, two counts, the pill, the detail rows and the picture flag; steel wording unchanged
+  const pl3 = M.normalizeClash({ status: 'ready', summary: {}, items: [
+    { id: 'e', a: 'x', b: 'y', status: 'flag', title: 'Gas and water pipes drawn inside a concrete wall', place: 'Stair wall, by Corridor.',
+      story: ['3 pipes (2 on the 1st floor); the sleeve drawing shows no hole here.', 'Ask the engineer and the plumber which drawing is right.'],
+      detail: [{ label: 'Floors', value: 'Floors 1 to 7 and the roof.' }], crop: { page_id: 'p1' } },
+    { id: 'w', a: 'x', b: 'y', status: 'within_tolerance', title: '1 duct opening drawn touching a concrete wall', place: 'Wall, by Bathroom.' }] });
+  const card3 = M.problemsCard({ load: 'ok', clash: pl3, set: null, now: new Date('2026-12-21T00:00:00Z'), finished: true });
+  ok(card3.badge === '1 for an engineer, 1 to check on site' && M.problemsMeaning(pl3) === 'Places where pipes or holes meet concrete.',
+    'concrete card: both counts and the concrete wording');
+  const steel3 = M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 's', a: 'a', b: 'b', status: 'flag' }] });
+  ok(M.problemsMeaning(steel3) === 'Places where pipes run through a steel brace or wall.'
+     && M.problemsCard({ load: 'ok', clash: steel3, set: null, now: new Date(), finished: true }).badge === '1 to check',
+    'steel card wording is unchanged');
+  ok(M.placeStatusLabel('within_tolerance') === 'Check on site' && !/fine/i.test(M.placeStatusLabel('within_tolerance')) && M.placeStatusLabel('flag') === 'Needs an engineer',
+    'concrete pill never says "probably fine"');
+  ok(pl3.items[0].hasCrop === true && pl3.items[1].hasCrop === false && pl3.items[0].story.length === 2
+     && M.itemDetails(pl3.items[0])[0].label === 'Floors',
+    'concrete: the picture flag, two sentences on the first level, the rest behind More detail');
+  // a rerun that moves an outline inside the same box keeps the id and hasCrop: the picture must still be fetched again
+  const mk = (poly) => M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 'c', a: 'x', b: 'y', status: 'flag', title: 't', place: 'p',
+    crop: { page_id: 'p1', box: [0, 0, 100, 100], polygons: { structural_a: poly } } }] }).items[0];
+  const k1 = mk([[1, 1], [5, 1], [5, 5]]); const k1b = mk([[1, 1], [5, 1], [5, 5]]); const k2 = mk([[1, 1], [6, 1], [5, 5]]);
+  ok(k1.hasCrop && k2.hasCrop && k1.id === k2.id && typeof k1.cropKey === 'string' && k1.cropKey !== '' && k1.cropKey === k1b.cropKey && k1.cropKey !== k2.cropKey,
+    'concrete: the crop fingerprint changes when the geometry changes under the same id, and not otherwise');
+  ok(/\[projectId, item\.id, item\.hasCrop, item\.cropKey\]/.test(read('app/projects/[id]/plan-tools.jsx')) && /clashCrop\(projectId, item\.id, item\.cropKey\)/.test(read('app/projects/[id]/plan-tools.jsx')),
+    'concrete: the picture effect depends on, and requests with, the crop fingerprint');
+  ok(M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 'n', a: 'x', b: 'y', status: 'flag', title: 't' }] }).items[0].cropKey === '',
+    'concrete: an item without a crop has no fingerprint');
+  // plan differences: their own section last, own count on the card, own pill
+  const pl4 = M.normalizeClash({ status: 'ready', summary: {}, items: [
+    { id: 'd', a: 'x', b: 'y', status: 'plan_difference', title: 'Parking, 1st floor: bigger columns take room from 10 spaces', place: 'Parking spaces. 1st floor.' },
+    { id: 'e', a: 'x', b: 'y', status: 'flag', title: 'Doors drawn through solid concrete walls', place: 'Core wall. 1st floor.' },
+    { id: 'w', a: 'x', b: 'y', status: 'within_tolerance', title: '1 duct opening drawn touching a concrete wall', place: 'Wall.' }] });
+  const g4 = M.groupByFloor(pl4.items);
+  ok(pl4.items[0].status === 'plan_difference' && g4.length === 3 && /^Where the plans differ \(1\)/.test(g4[2].label) && M.placeStatusLabel('plan_difference') === 'The plans differ',
+    'plan differences: a section of their own after check on site');
+  ok(M.problemsCard({ load: 'ok', clash: pl4, set: null, now: new Date(), finished: true }).badge === '1 for an engineer, 1 to check on site, 1 where the plans differ',
+    'plan differences: counted on the card');
+  // coverage belongs to a set: the chosen set shows only its own floors, its own common lines and its own limits
+  const two = M.normalizeClash({ status: 'ready', summary: {}, items: [],
+    coverage: [{ track: 'filed', level: 'FLOOR_2', where: 'A-102 (filed)', checked: ['1 columns'], not_checked: ['heights'] },
+               { track: 'post_co', level: 'FLOOR_2', where: 'A-102 (post_co)', checked: ['3 columns'], not_checked: [] }],
+    coverage_common: [], coverage_common_by_track: { filed: ['rebar'], post_co: ['ducts'] },
+    not_checked: [{ what: 'sleeve sheet', why: 'not read', track: 'filed' }, { what: 'the roof', why: 'standing' }] });
+  const cf = M.coverageFor(two, 'filed');
+  const cp = M.coverageFor(two, 'post_co');
+  ok(two.coverage[0].track === 'filed' && cf.coverage.length === 1 && cf.coverage[0].checked[0] === '1 columns'
+     && cp.coverage.length === 1 && cp.coverage[0].checked[0] === '3 columns', 'coverage: each set shows only its own floors');
+  ok(cf.common[0] === 'rebar' && cp.common[0] === 'ducts' && cf.common.length === 1, 'coverage: the common lines are the chosen set\'s own');
+  ok(M.limitsFor(two, 'post_co').length === 1 && M.limitsFor(two, 'filed').length === 2, 'limits: a set\'s own plus the standing ones');
+  const one = M.normalizeClash({ status: 'ready', summary: {}, items: [], coverage: [{ level: 'FLOOR_2', checked: ['x'], not_checked: [] }], coverage_common: ['rebar'] });
+  ok(M.coverageFor(one, 'filed').coverage.length === 1 && M.coverageFor(one, 'filed').common[0] === 'rebar', 'coverage: a list with no track looks as before');
+  // the headline and the sensitivity line belong to a set too
+  const hs = M.normalizeClash({ status: 'ready', items: [], summary: { headline: 'all', headline_by_track: { filed: 'A for filed', post_co: 'B for post' },
+    sensitivity: 'both', sensitivity_by_track: { filed: 'S filed' } } });
+  ok(M.summaryFor(hs, 'filed').headline === 'A for filed' && M.summaryFor(hs, 'post_co').headline === 'B for post'
+     && M.summaryFor(hs, 'filed').sensitivity === 'S filed' && M.summaryFor(hs, 'post_co').sensitivity === '', 'summary: the headline and sensitivity line are the chosen set\'s own');
+  const h1 = M.normalizeClash({ status: 'ready', items: [], summary: { headline: 'only', sensitivity: 's' } });
+  ok(M.summaryFor(h1, 'filed').headline === 'only' && M.summaryFor(h1, 'filed').sensitivity === 's', 'summary: one track looks as before');
+}
 
 // nothing counted or compared: the server's sentence, which names each trade, is what a person reads
 const nothing = 'Nothing was compared, so this is not a clean result. Structure: no structural framing plan was found (no S sheet whose title names a floor).';
