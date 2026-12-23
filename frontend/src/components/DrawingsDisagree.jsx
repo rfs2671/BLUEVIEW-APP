@@ -56,6 +56,9 @@ function Finding({ projectId, f }) {
         <PlanButton title={pictureButton(open, places.length)} onPress={() => setOpen((o) => !o)}
                     hint={`${pictureButton(open, places.length)}: ${f.sentence}`} />
       ) : null}
+      {open && f.more ? (
+        <Text selectable style={[styles.small, { color: colors.text.secondary }]}>{f.more}</Text>
+      ) : null}
       {open ? (
         <View style={styles.pics}>
           {places.map((p) => <Picture key={`${f.key}-${p.n}`} projectId={projectId} findingKey={f.key} place={p} />)}
@@ -68,19 +71,25 @@ function Finding({ projectId, f }) {
 export default function DrawingsDisagree({ projectId, allowed }) {
   const { colors } = useTheme();
   const [data, setData] = useState(null);
+  const [unread, setUnread] = useState('');       // the server could not compare just now: said, never shown as nothing
   const load = useCallback(() => {
     if (!allowed || !projectId) return undefined;
     let live = true;
-    planToolsAPI.drawingDisagreements(projectId).then((d) => { if (live) setData(d); }).catch(() => {});
+    planToolsAPI.drawingDisagreements(projectId).then((d) => { if (live) { setData(d); setUnread(''); } }).catch((e) => {
+      const r = e && e.response;
+      if (live && r && r.status === 503 && r.data && r.data.detail) setUnread(String(r.data.detail));
+    });
     return () => { live = false; };
   }, [projectId, allowed]);
   useEffect(() => load(), [load]);
-  const intro = sectionIntro(data);
+  const part = (data && data.slab_unread) || '';  // only the slab comparison could not be made
+  const list = unread ? [] : orderedFindings(data);
+  const alone = unread || (list.length ? '' : part);
+  const intro = alone || sectionIntro(data);
   if (!intro) return null;
-  const list = orderedFindings(data);
   return (
     <View>
-      <SectionHeading label={sectionTitle(data)} />
+      <SectionHeading label={alone ? 'Drawings that disagree' : sectionTitle(data)} />
       <GlassCard style={styles.gap} contentStyle={styles.pad} hoverEffect={false}>
         <View style={styles.head}>
           <IconTile size={52}>{(c) => <FileWarning size={26} color={c} />}</IconTile>
@@ -89,7 +98,8 @@ export default function DrawingsDisagree({ projectId, allowed }) {
         {list.map((f) => (
           <Finding key={f.key || f.sentence} projectId={projectId} f={f} />
         ))}
-        {comparedLine(data) ? <Text style={[styles.small, { color: colors.text.secondary }]}>{comparedLine(data)}</Text> : null}
+        {!alone && part ? <Text style={[styles.small, { color: colors.text.primary }]}>{part}</Text> : null}
+        {!alone && comparedLine(data) ? <Text style={[styles.small, { color: colors.text.secondary }]}>{comparedLine(data)}</Text> : null}
       </GlassCard>
     </View>
   );
