@@ -214,9 +214,10 @@ def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                                f"all {k})"))
     if lifts:
         k = len(lifts)
-        out.append(dict(base, subject="elevator door", kind_of="elevator door", count=k, counted=True,
+        out.append(dict(base, subject="elevator door", kind_of="elevator door", count=k, counted=False,
                         places=_places(lifts),
-                        detail="sliding panels at a shaft labelled ELEVATOR: on its own line, not one of the doors"))
+                        detail=f"{k} elevator door(s) read at a shaft labelled ELEVATOR, on their own line and not among "
+                               f"the doors; panels drawn another way are not read, so this is not the number of them"))
     if asked:
         why = defaultdict(int)
         for o in asked:

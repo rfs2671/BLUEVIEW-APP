@@ -300,7 +300,8 @@ def test_sliding_panels_at_an_elevator_are_an_elevator_door_on_their_own_line(wo
     o = {"n": 2, "tags": [], "gaps": [], "on_layer": False, "width_in": None, "centre": (40.0, 0.0),
          "box": (0.0, 0.0, 80.0, 3.0), "drawn_in": 36.0, "leaves": [a], "why": "two sliding panels", "elevator": is_lift}
     items = ppt.untagged_items([o])
-    assert [(i["kind_of"] == "elevator door", i["counted"]) for i in items] == [(is_lift, is_lift)]
+    # never a confirmed number: an elevator door drawn with open-ended panels is not read
+    assert [(i["kind_of"] == "elevator door", i["counted"]) for i in items] == [(is_lift, False)]
     assert bool(__import__("re").fullmatch(r"(?i)ELEV(ATORS?)?", word)) is is_lift
 
 
