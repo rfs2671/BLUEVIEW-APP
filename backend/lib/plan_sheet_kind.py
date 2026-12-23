@@ -184,7 +184,8 @@ def not_whole_why(sheet: Any, title: Any) -> Optional[str]:
         part = f"the {a} part of the floor" if a else "only part of its floor"
         return (f"{name} ({title!r}) shows {'only ' + part if a else part}: not checked, no architect plan covers this place "
                 "(a plan of part of a floor is not compared as the whole floor)")
-    t = str(title or "")
+    from lib.plan_title_floors import readable
+    t = readable(title)
     if t.strip() and _NOT_A_PLAN.search(t):
         return f"{name} ({title!r}) is not a plan of a floor ({_NOT_A_PLAN.search(t).group(0).lower()}): not compared"
     return None
@@ -213,7 +214,8 @@ def _judged_by_purpose() -> frozenset:
 def not_the_floor_plan_why(sheet: Any, title: Any) -> Optional[str]:
     """THE ONE CLAIM CHECK every pairing path asks of an architectural sheet: is it the floor's own plan? None when it is (or when
     it prints no title, which says nothing), else why not, naming the sheet."""
-    t = str(title or "").strip()
+    from lib.plan_title_floors import readable
+    t = readable(title)
     if not t:
         return None
     why = not_whole_why(sheet, title) or other_purpose_why(sheet, title)
@@ -224,6 +226,22 @@ def not_the_floor_plan_why(sheet: Any, title: Any) -> Optional[str]:
         return (f"{sheet or 'a sheet'} ({title!r}) is not shown to be the floor's own plan ({' '.join(other).lower()}): "
                 "not taken as the floor plan")
     return None
+
+
+#: words that make an architectural sheet NEVER its floor's plan, however few other plans the floor has: it is made for
+#: something else, or it shows only part of the floor. CLOSED.
+_NEVER_THE_FLOOR_PLAN = frozenset("""DEMOLITION DEMO REFLECTED CEILING CEILINGS RCP FURNITURE FINISH FINISHES POWER
+    LIGHTING KEY ENLARGED PARTIAL PART UNIT UNITS EGRESS SAFETY SEPARATION SMOKE OCCUPANCY ACCESSIBILITY ADA""".split())
+
+
+def never_the_floor_plan(title: Any) -> bool:
+    """Whether a sheet that is not plainly its floor's plan may still never be taken for it. One that may (a partition,
+    dimension or "2ND FL. PLAN" sheet) stands for its floor only when nothing plainer and nothing else claims it."""
+    from lib.plan_title_floors import readable
+    t = readable(title)
+    words = set(re.findall(r"[A-Z]+", t.upper()))
+    return bool(words & _NEVER_THE_FLOOR_PLAN or _NOT_A_PLAN.search(t) or plan_area(t) or coverage_of(t) == "partial"
+                or _secondary(t))
 
 
 def partial_why(sheet: Any, title: Any) -> Optional[str]:
@@ -356,7 +374,8 @@ def role_of(page: Dict[str, Any]) -> str:
 
 def floor_plan_info(page: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """{"levels", "typical", "secondary"} when the title is a plan of one or more levels, else None."""
-    title = str(page.get("sheet_title") or "").strip()
+    from lib.plan_title_floors import readable
+    title = readable(page.get("sheet_title"))
     if not title or _NOT_A_PLAN.search(title):
         return None
     levels = floors_of(title)

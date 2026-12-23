@@ -99,10 +99,10 @@ def title_levels(title: Optional[str]) -> List[str]:
     """The levels a sheet title names, as sorted strings ("1", "2", ..,
     "cellar", "mezzanine", "penthouse", "roof", "bulkhead"); [] when it names
     none. "FIRST UNDERGROUND FLOOR" is the cellar, not floor 1."""
-    from lib.plan_title_floors import TITLE_CUT
-    t = str(title or "")
-    if TITLE_CUT in t:
+    from lib.plan_title_floors import TITLE_CUT, floor_unknown, readable
+    if TITLE_CUT in str(title or "") or floor_unknown(title):
         return []
+    t = readable(title, digits=True)
     below = bool(_BELOW.search(t))
     got = set()
     spans = []
@@ -150,8 +150,9 @@ def classify_sheet(page: Dict[str, Any]) -> Dict[str, Any]:
     """{"discipline": "A"|"M"|.. or None, "plan": bool, "levels": [...],
     "typical": bool, "why": str}. `why` names each reading's source, and is
     stored on the row the pass writes for the sheet."""
+    from lib.plan_title_floors import readable
     num = str(page.get("sheet_number") or "").strip()
-    title = str(page.get("sheet_title") or "").strip()
+    title = readable(page.get("sheet_title"))
     why: List[str] = []
     d_num = _prefix(num) if num else None
     d_title = next((d for rx, d in _TITLE_DISC if rx.search(title)), None)
@@ -225,13 +226,26 @@ def floor_claims(arch: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]], taken: D
     from lib import plan_sheet_kind as K
     why: Dict[int, str] = {}
     claim: Dict[str, List[int]] = {}
+    variants: List[Tuple[int, str]] = []
     for k, (p, i) in enumerate(arch):
         other = K.not_the_floor_plan_why(plan_label(p, taken), p.get("sheet_title"))
         if other:
-            why[k] = other
+            if K.never_the_floor_plan(p.get("sheet_title")):
+                why[k] = other
+            else:
+                variants.append((k, other))
             continue
         for lv in i["levels"]:
             claim.setdefault(lv, []).append(k)
+    # A SHEET WORDED ANOTHER WAY claims a floor only when no plainly titled plan does; two of them claim it against
+    # each other below, and neither is chosen
+    plain = set(claim)
+    for k, other in variants:
+        if plain & set(arch[k][1]["levels"]):
+            why[k] = other
+        else:
+            for lv in arch[k][1]["levels"]:
+                claim.setdefault(lv, []).append(k)
 
     def said(j):
         return f"{arch[j][0].get('sheet_number') or 'unnumbered'} p{arch[j][0].get('page_number')}"

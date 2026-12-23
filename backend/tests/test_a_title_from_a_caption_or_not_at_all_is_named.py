@@ -29,7 +29,7 @@ def pg(n, title, sources, number=None, status="single", **extra):
 
 
 PAGES = [
-    pg(4, "ROOF PLAN", {"caption": ["ROOF PLAN"]}),
+    pg(4, "ROOF PLAN", {"caption": ["ROOF PLAN"]}, discipline="PL"),
     pg(5, None, {}, number="M-201.00", status="missing"),
     pg(6, "1ST FLOOR PLAN", {"title_block": "1ST FLOOR PLAN"}, number="A-101.00"),
     pg(7, "3RD FLOOR PLAN", {"model": "3RD FLOOR PLAN", "caption": ["3RD FLOOR PLAN"]}, number="A-103.00"),
@@ -47,10 +47,10 @@ def test_only_the_caption_and_the_unread_sheets_are_listed():
     assert CAPTION in got[0]["detail"] and UNREAD in got[1]["detail"]
 
 
-def test_a_page_never_read_for_a_title_is_not_listed():
+def test_a_page_the_ledger_cannot_place_is_listed_however_old_its_row():
     old = [{"file_name": "set.pdf", "page_number": 1, "sheet_number": "S-001", "sheet_title": None},
            pg(2, None, {}, status="missing", index_state="failed")]
-    assert H.title_items(old) == []
+    assert [g["sheet"] for g in H.title_items(old)] == ["S-001", "set.pdf p2"]
 
 
 @pytest.mark.parametrize("sheet,why", [("set.pdf p4", CAPTION), ("M-201.00", UNREAD)])
@@ -116,5 +116,15 @@ def test_the_one_list_the_routes_read_holds_them(monkeypatch):
             return Coll([])
 
     monkeypatch.setattr(server, "db", DB())
+    rows = [dict(p, _id=f"p{p['page_number']}", file_id="f") for p in PAGES]
+
+    async def inputs(_pid):
+        return rows, {"f": {"_id": "f", "name": "set.pdf"}}, {"f"}
+
+    async def none(_pid):
+        return []
+
+    monkeypatch.setattr(server, "_glyph_inputs", inputs)
+    monkeypatch.setattr(server, "_set_decisions", none)
     got = asyncio.run(server._sheet_not_read_items("p"))
     assert [g["sheet"] for g in got] == ["set.pdf p4", "M-201.00"]

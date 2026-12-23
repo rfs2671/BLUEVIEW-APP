@@ -1,6 +1,7 @@
 """One floor, one architectural plan, whichever way the set is numbered. A second sheet that names the floor is either not the
-floor's own plan (partition, construction, partial, existing, power, amended, demolition) and is refused by name, or it claims the
-floor too and both are named and asked about. Invented sheets."""
+floor's own plan (partition, partial, existing, power, amended, demolition) and is refused by name, or it claims the floor too
+(a second floor plan, a construction plan) and both are named and asked about. A partition, existing or amended plan that is
+the only plan of its floor stands for it, as main reads it (ruled 2026-12-23). Invented sheets."""
 import os
 import sys
 from pathlib import Path
@@ -26,8 +27,11 @@ def taken(r):
 
 
 NUMBERED = [P(1, "A-101.00", "1ST FLOOR PLAN"), P(2, "M-101.00", "1ST FLOOR HVAC PLAN")]
-OTHERS = ["1ST FLOOR PARTITION PLAN", "1ST FLOOR CONSTRUCTION PLAN", "PARTIAL 1ST FLOOR PLAN", "EXISTING 1ST FLOOR PLAN",
-          "1ST FLOOR POWER PLAN", "1ST FLOOR AMENDED PLAN", "1ST FLOOR DEMOLITION PLAN"]
+#: never the floor's plan, alone or not
+NEVER = ["PARTIAL 1ST FLOOR PLAN", "1ST FLOOR POWER PLAN", "1ST FLOOR DEMOLITION PLAN"]
+#: the floor's plan only when nothing plainer claims the floor
+ALONE_ONLY = ["1ST FLOOR PARTITION PLAN", "EXISTING 1ST FLOOR PLAN", "1ST FLOOR AMENDED PLAN"]
+OTHERS = NEVER + ALONE_ONLY
 
 
 @pytest.mark.parametrize("title", OTHERS)
@@ -38,7 +42,21 @@ def test_another_kind_of_sheet_is_not_a_second_floor_plan(title, numbered):
     assert taken(r) == ["A-101.00" if numbered else "A1.1"], (title, taken(r))
 
 
-@pytest.mark.parametrize("title", OTHERS)
+@pytest.mark.parametrize("title", ALONE_ONLY + ["1ST FLOOR CONSTRUCTION PLAN"])
+def test_the_only_plan_of_its_floor_stands_for_it(title):
+    r = D.pair_plan_sheets([P(1, "A-101.00", title), P(2, "M-101.00", "1ST FLOOR HVAC PLAN")])
+    assert taken(r) == ["A-101.00"]
+
+
+@pytest.mark.parametrize("numbers", [("A-101.00", "A-102.00"), ("A1.1", "A1.2")])
+def test_a_construction_plan_beside_the_floor_plan_takes_neither(numbers):
+    r = D.pair_plan_sheets([P(1, numbers[0], "1ST FLOOR PLAN"), P(2, numbers[1], "1ST FLOOR CONSTRUCTION PLAN"),
+                            P(3, "M-101.00" if numbers[0].startswith("A-") else "M1.1", "1ST FLOOR HVAC PLAN")])
+    assert taken(r) == []
+    assert all(numbers[0] in w and numbers[1] in w for p, w, _r in r["refused"] if p["sheet_number"] in numbers)
+
+
+@pytest.mark.parametrize("title", NEVER)
 def test_alone_it_is_still_not_the_floor_plan_and_is_said(title):
     r = D.pair_plan_sheets([P(1, "A-101.00", title), P(2, "M-101.00", "1ST FLOOR HVAC PLAN")])
     assert taken(r) == []

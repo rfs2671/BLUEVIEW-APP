@@ -122,6 +122,11 @@ def numbering_states_the_floors(pages: Sequence[dict]) -> bool:
     return True
 
 
+def _readable(title) -> str:
+    from lib.plan_title_floors import readable
+    return readable(title)
+
+
 def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     """{"pairs": [(arch, mech)], "refused": [(page, reason, role)],
     "unpaired_mech": [mech]}.
@@ -187,7 +192,7 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
                                "looks like a mechanical plan, but its number is not in the "
                                "plan series M-1xx.yy: it cannot be paired or counted",
                             ROLE_MECHANICAL))
-        elif PLAN_TITLE.search(p.get("sheet_title") or "") and \
+        elif PLAN_TITLE.search(_readable(p.get("sheet_title"))) and \
                 (not num or re.match(r"^A[.\-]", num)):
             # ARCHITECTURAL or unnumbered only: FA-007 is a fire-alarm plan,
             # not an apartment plan missing its partner
@@ -485,7 +490,10 @@ def title_ordinal(title: Optional[str]) -> Optional[int]:
     "4TH FLOOR FRAMING PLAN" -> 4), or None ("MEZZANINE PLAN", "ROOF ...").
     A title naming two ordinals ("FIRST AND SECOND FLOOR PLANS") has none:
     it is not one level."""
-    t = str(title or "")
+    from lib.plan_title_floors import floor_unknown, readable
+    if floor_unknown(title):
+        return None
+    t = readable(title, digits=True)
     if not _TITLE_FLOOR_WORD.search(t) or _BELOW_GRADE.search(t):
         return None
     found = set()

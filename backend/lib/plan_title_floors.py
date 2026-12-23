@@ -29,7 +29,7 @@ import functools
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-MAX_FLOOR = 60
+MAX_FLOOR = 99
 
 _ORD_WORDS = {"FIRST": 1, "SECOND": 2, "THIRD": 3, "FOURTH": 4, "FIFTH": 5, "SIXTH": 6, "SEVENTH": 7, "EIGHTH": 8,
               "NINTH": 9, "TENTH": 10, "ELEVENTH": 11, "TWELFTH": 12, "THIRTEENTH": 13, "FOURTEENTH": 14, "FIFTEENTH": 15}
@@ -214,6 +214,69 @@ VOCABULARY = frozenset({
     "SANITARY", "STORM", "SLEEVES", "SLEEVE", "ALTERNATE", "LIGHTING", "POWER", "PROTECTION", "DEMOLITION", "REINFORCING",
     "REINF", "LAYOUT", "FRMG", "PLN", "SUPPLY", "RETURN", "EXHAUST", "VENTILATION", "TELECOM", "DATA", "SECURITY"}) | PURPOSE_WORDS | _AREA_LONG
 
+
+
+# ── WHAT IS SETTLED BEFORE A TITLE IS READ, FOR EVERY READER ────────────────
+#
+# One place, used by this parser and by plan_sheet_roles.title_levels, plan_takeoff_plain.floor_keys and
+# plan_derive.title_ordinal: written ordinals 1 to 99 become digits, a "(SEE ...)" bracket is a reference and not a
+# level, "PLAN & NOTES" / "PLAN AND DETAILS" (or schedules, legends) is a plan, and a "CONSTRUCTION PLAN" is a plan.
+_UNIT_ORD = dict(zip("FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH".split(), range(1, 10)))
+_TEEN_ORD = dict(zip(("TENTH ELEVENTH TWELFTH THIRTEENTH FOURTEENTH FIFTEENTH SIXTEENTH SEVENTEENTH EIGHTEENTH "
+                      "NINETEENTH").split(), range(10, 20)))
+_TENS = dict(zip("TWENTY THIRTY FORTY FIFTY SIXTY SEVENTY EIGHTY NINETY".split(), range(20, 100, 10)))
+_TENS_ORD = dict(zip("TWENTIETH THIRTIETH FORTIETH FIFTIETH SIXTIETH SEVENTIETH EIGHTIETH NINETIETH".split(),
+                     range(20, 100, 10)))
+_WRITTEN = {**_UNIT_ORD, **_TEEN_ORD, **_TENS_ORD}
+_COMPOUND_RX = re.compile(r"\b(" + "|".join(_TENS) + r")(?:\s*-\s*|\s+)?(" + "|".join(_UNIT_ORD) + r")\b", re.I)
+_WRITTEN_RX = re.compile(r"\b(" + "|".join(_WRITTEN) + r")\b", re.I)
+#: a bracket that opens with SEE and says what to see; a bare "(SEE)" is not a reference
+_SEE_BRACKET = re.compile(r"[(\[]\s*SEE\b[^()\[\]]*?(?:\b(?:FLOORS?|PLANS?|NOTES?|DWGS?|DRAWINGS?|SHEETS?|DETAILS?)\b|\d)"
+                          r"[^()\[\]]*[)\]]", re.I)
+_PLAN_ENDING = re.compile(r"\b(PLANS?)\s*(?:&|\bAND\b|/|\+|,|\bW/|\bWITH\b)\s*(?:(?:GENERAL|KEY)\s+)?(?:NOTES?|DETAILS?|SCHEDULES?|LEGENDS?)"
+                          r"(?:\s*(?:&|\bAND\b|,|/)\s*(?:NOTES?|DETAILS?|SCHEDULES?|LEGENDS?))*(?=\s*(?:$|[(\[]))", re.I)
+_CONSTRUCTION = re.compile(r"\bCONSTRUCTION\s+(?=PLANS?\b)", re.I)
+#: words that may stand before a written ordinal without being part of the number (besides the vocabulary below)
+_BEFORE_ORDINAL = frozenset(("AND TO THRU THROUGH OR FLOOR FLOORS LEVEL ROOF BULKHEAD BULKHEADS CELLAR BASEMENT "
+                             "MEZZANINE PENTHOUSE NOTES DETAILS SCHEDULE CONSTRUCTION RCP RISER FINISH FURNITURE DEMO "
+                             "PARTITION EQUIPMENT PIPING DUCTWORK HEATING COOLING GENERAL REVISED AS BUILT IN WITH "
+                             "STREET AVENUE ROAD PLACE BOULEVARD FL FLR RESIDENTIAL COMMERCIAL RETAIL TENANT LOBBY "
+                             "COMMUNITY DIMENSION WALL LAYOUT AMENDED MODIFIED").split())
+
+
+def _digits(n: int) -> str:
+    return f"{n}{_suffix(n)}"
+
+
+def _understood_before(word: str) -> bool:
+    if len(word) == 1 or word in _WRITTEN or word in _BEFORE_ORDINAL:
+        return True
+    return any(word in s for s in (VOCABULARY, DESCRIBING, NOT_FLOOR_NOUNS, OWN_LEVEL, NOT_THIS_ROOF, AREA_QUALIFIERS))
+
+
+def readable(title: Any, *, digits: bool = False) -> str:
+    """The title as every reader reads it (see above). A written number this cannot read is left as it was printed.
+    FIRST to FIFTEENTH are left written for this module's own grammar unless `digits`."""
+    t = _SEE_BRACKET.sub(" ", str(title or ""))
+    t = _COMPOUND_RX.sub(lambda m: _digits(_TENS[m.group(1).upper()] + _UNIT_ORD[m.group(2).upper()]), t)
+    if not floor_unknown(t):
+        t = _WRITTEN_RX.sub(lambda m: _digits(_WRITTEN[m.group(1).upper()])
+                            if digits or _WRITTEN[m.group(1).upper()] > 15 else m.group(1), t)
+    t = _CONSTRUCTION.sub("", t)
+    t = _PLAN_ENDING.sub(r"\1", t)
+    return re.sub(r"[ \t]{2,}", " ", t).strip()
+
+
+def floor_unknown(title: Any) -> bool:
+    """A written ordinal whose word in front is not understood ("HUNDRED FIRST", "TWNETY-FIRST"): the floor is unknown,
+    never the last word on its own. A dash with a space on both sides separates; it does not join."""
+    t = _SEE_BRACKET.sub(" ", str(title or "")).upper()
+    t = _COMPOUND_RX.sub(" 1ST ", t)
+    for m in _WRITTEN_RX.finditer(t):
+        before = re.search(r"(?<![0-9A-Z])([A-Z]+)(\s*-\s*|\s+)$", t[:m.start()])
+        if before and not re.fullmatch(r"\s+-\s+", before.group(2)) and not _understood_before(before.group(1)):
+            return True
+    return False
 
 
 def _read_chain(toks: Sequence[tuple], i: int, plain_ok: bool, mixed_ok: bool = False):
@@ -1123,9 +1186,17 @@ def _failed() -> Dict[str, Any]:
     return {"status": "unparsed", "tokens": [], "other_levels": [], "unparsed": [_INTERNAL], "partial_tokens": []}
 
 
-parse = _total(_parse, _failed)
+def _as_read(fn):
+    """`fn` of the title as every reader reads it (`readable`)."""
+    def wrapped(title, *a, **k):
+        return fn(readable(title), *a, **k)
+    wrapped.__name__, wrapped.__doc__ = fn.__name__, fn.__doc__
+    return wrapped
+
+
+parse = _total(_as_read(_parse), _failed)
 tokens_of = _total(_tokens_of, [])
-purpose = _total(_purpose, "primary")
-area = _total(_area, None)
-sheet_role = _total(_sheet_role, "unsure")
-coverage = _total(_coverage, ("unknown", _INTERNAL))
+purpose = _total(_as_read(_purpose), "primary")
+area = _total(_as_read(_area), None)
+sheet_role = _total(_as_read(_sheet_role), "unsure")
+coverage = _total(_as_read(_coverage), ("unknown", _INTERNAL))

@@ -69057,7 +69057,8 @@ async def _glyph_inputs(pid: str) -> Tuple[List[dict], Dict[str, dict], set]:
         {"file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1,
          "sheet_number": 1, "sheet_title": 1, "discipline": 1,
          "company_id": 1, "superseded_by": 1, "raw_text": 1,
-         "revision_date": 1, "sheet_position": 1},
+         "revision_date": 1, "sheet_position": 1,
+         "title_read": 1, "index_state": 1, "is_spec_page": 1},
     ).to_list(5000)
     files = {str(f["_id"]): f for f in await db.project_files.find(
         {"project_id": pid, "is_deleted": {"$ne": True}},
@@ -70305,12 +70306,12 @@ async def _sheet_not_read_items(project_id: str) -> List[dict]:
     from lib import plan_set_health as _health
     failed = await db[_health.COLLECTION].find({"project_id": str(project_id), "kind": _health.SHEET_NOT_READ},
                                                {"_id": 0, "created_at": 0}).to_list(2000)
-    # and the sheets read without a floor to trust: a title from a caption only, or none
-    pages = await db.document_page_index.find(
-        {"project_id": str(project_id), "superseded_by": None},
-        {"_id": 0, "file_name": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "title_read": 1,
-         "index_state": 1}).to_list(5000)
-    return list(failed) + _health.title_items(pages)
+    # and the ledger of sheets (lib.plan_sheet_ledger): every current page is used, set aside, or named here
+    pid = str(project_id)
+    raw, files, live = await _glyph_inputs(pid)
+    pages = [p for p in raw if str(p.get("file_id")) in live]
+    tracks = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
+    return list(failed) + _health.title_items(pages, tracks)
 
 
 async def _write_set_health(project_id: str, items: List[dict]) -> int:
@@ -72083,9 +72084,10 @@ INDEX_FAILED = "failed"
 
 
 async def _stored_page(file_id: str, page_number: int) -> Optional[dict]:
-    """The page's stored row when it holds a reading worth keeping (not a bare failure marker), else None."""
+    """The page's stored row when it holds a reading worth keeping (not a bare failure marker), else None. A row with a
+    number or a title is worth keeping whatever indexer wrote it: a failed re-read never writes over them."""
     row = await db.document_page_index.find_one({"file_id": file_id, "page_number": page_number})
-    return row if row and row.get("index_version") else None
+    return row if row and (row.get("index_version") or row.get("sheet_number") or row.get("sheet_title")) else None
 
 
 async def _index_page_or_mark(process, page_num: int, sheet_read: Optional[dict], base: dict) -> None:

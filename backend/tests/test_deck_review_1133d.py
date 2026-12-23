@@ -149,8 +149,13 @@ def test_the_architects_figure_over_six_feet_is_never_a_slab():
 
 # ── titles the closed vocabulary does not read are listed, never scoped ────────────────────────────────────────────
 
+def test_a_see_bracket_is_a_reference_and_not_a_floor():
+    facts, _un = _facts("3RD FLOOR FRAMING PLAN (SEE 5TH FLOOR FOR TRANSFER GIRDERS)", K + '14"')
+    assert facts and "5" not in str([f.get("floors") for f in facts])
+
+
 @pytest.mark.parametrize("title", ["2ND CELLAR FRAMING PLAN", "LOW ROOF FRAMING PLAN OVER 2ND FLOOR", "TYPICAL FLOOR FRAMING PLAN (EXCEPT 5TH FLOOR)",
-                                   "3RD FLOOR FRAMING PLAN (SEE 5TH FLOOR FOR TRANSFER GIRDERS)", "PARKING FRAMING PLAN - 4 LEVELS",
+                                   "PARKING FRAMING PLAN - 4 LEVELS",
                                    "3RD FLOOR FRAMING PLAN - BEAM B1", "ROOF PLAN ABOVE 2ND FLOOR"])
 def test_a_title_with_a_word_outside_the_vocabulary_settles_no_floor(title):
     facts, un = _facts(title, K + '14"')

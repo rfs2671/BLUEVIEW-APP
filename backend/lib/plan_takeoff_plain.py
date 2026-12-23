@@ -330,7 +330,10 @@ _ORDINAL_RX = re.compile(r"\b(?:(\d{1,2})(?:st|nd|rd|th)|(" + "|".join(_ORDINAL_
 def floor_keys(level: str) -> List[str]:
     """Every floor a level title names: "PROPOSED 5TH, 6TH, 7TH FLOOR PLAN" -> ["5", "6", "7"]; a title that
     names none is Mezz, Roof or Other. The floors are read from the title, not from a fixed list."""
-    l = str(level or "").lower()
+    from lib.plan_title_floors import floor_unknown, readable
+    if floor_unknown(level):
+        return ["Other"]
+    l = readable(level, digits=True).lower()
     nums = sorted({int(m.group(1)) if m.group(1) else _ORDINAL_WORDS[m.group(2)] for m in _ORDINAL_RX.finditer(l)})
     if nums:
         return [str(n) for n in nums]
@@ -550,9 +553,16 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
             have = [t for t in trades if any(r.set_key == sk and r.trade == t for r in rows)]
             hit = [TRADE_NAME["Structure"]] if structure else (
                 [t for t in have if t != TRADE_NAME["Structure"]] or [TRADE_NAME["Equipment"]])
+            # a sheet with a reason of its own says it; "not read" and "from a caption" are one sentence for many sheets
+            # and a sheet that cannot hold a floor is named without shortening any total
+            short_of = u.get("quantity", True)
+            if u["step"] in ("conflict", "cut", "failed", "unused"):
+                said = f"sheet {u['why'].rstrip('.')}" + (". So a total is at least what it says" if short_of else "")
+            else:
+                said = f"sheet {u['sheet']}{': ' + note if note else ' could not be read'}" \
+                       + (", so a total is at least what it says" if short_of else "")
             for trade in hit:
-                out.append(NotChecked(sk, trade, f"sheet {u['sheet']}{': ' + note if note else ' could not be read'}, "
-                                      "so a total is at least what it says", 1, noun=("sheet", "sheets")))
+                out.append(NotChecked(sk, trade, said, 1, noun=("sheet", "sheets")))
             if not u.get("quantity", True):
                 continue
             for i, r in enumerate(rows):

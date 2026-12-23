@@ -581,30 +581,32 @@ def sheets_not_read(tracks: Dict[str, dict]) -> List[dict]:
 # Every step's failed sheet (and the structure step's) is a sheet_not_read item. The takeoff and its exports, the clash
 # list, the 3D model and the card's per-trade lines all read THAT list: a total never stands without the sheet's name.
 
-#: a sheet that was read and whose floor is still not known for sure; said in place of "could not be read"
-NOTES = {"caption": "Floor name read from the drawing's caption", "title": "Title could not be read"}
+#: a sheet whose floor is not known for sure, or that nothing uses; said in place of "could not be read"
+NOTES = {"caption": "Floor name read from the drawing's caption", "title": "Title could not be read",
+         "conflict": "Its title is read two ways", "cut": "Part of its title could not be read",
+         "failed": "The page could not be read", "unused": "Not used"}
 
 
-def title_items(pages: Iterable[dict]) -> List[dict]:
-    """One item per current sheet whose floor is named only by a drawing's caption (a caption can leave out a floor), or
-    whose title could not be read at all. A page that was never read for a title (no title_read) or that failed is not one."""
-    from lib import plan_takeoff_plain as pl
-    from lib import plan_title_block as tb
+def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None) -> List[dict]:
+    """One item per current sheet the ledger (lib.plan_sheet_ledger) says something about: every sheet that is not read
+    or not used, and a used one whose floor is named only by a drawing's caption."""
+    from lib import plan_sheet_ledger as ledger
 
     out = []
-    for p in pages or ():
-        read = p.get("title_read")
-        if not read or p.get("index_state") == "failed":
-            continue
-        floors = [f for f in pl.floor_keys(p.get("sheet_title")) if f != "Other"] if tb.from_caption(p) else []
-        step = "caption" if floors else "title" if read.get("status") == tb.MISSING and not p.get("sheet_title") else None
+    for e in ledger.ledger(pages, tracks):
+        step = e["step"]
         if not step:
             continue
+        p = e["page"]
         where = f"{p.get('file_name')} p{p.get('page_number')}"
-        name = str(p.get("sheet_number") or "").strip() or where
-        out.append({"kind": SHEET_NOT_READ, "sheet": name, "track": None, "subject": f"{step} {where}",
-                    "floors": floors, "structural": str(p.get("sheet_number") or "").strip().upper().startswith("S"),
-                    "detail": f"{name}: {NOTES[step]}"})
+        if step in ("caption", "title"):
+            detail = f"{e['name']}: {NOTES[step]}"
+        else:
+            what = e["what"]
+            said = what if what.startswith((f"{e['name']}:", f"{e['name']} ")) else f"{e['name']}: {what}"
+            detail = f"{said}. Not used."
+        out.append({"kind": SHEET_NOT_READ, "sheet": e["name"], "track": None, "subject": f"{step} {where}",
+                    "floors": e["floors"], "structural": e["structural"], "can_hold": e["can_hold"], "detail": detail})
     return out
 
 
@@ -633,7 +635,8 @@ def unread_list(items: Iterable[dict]) -> List[dict]:
         if key not in seen:
             seen.add(key)
             out.append({"sheet": name, "step": step, "track": it.get("track"),
-                        "why": str(it.get("detail") or f"{name} could not be read"), "quantity": step not in _NO_QUANTITY})
+                        "why": str(it.get("detail") or f"{name} could not be read"),
+                        "quantity": step not in _NO_QUANTITY and it.get("can_hold", True)})
             if step in NOTES:
                 out[-1].update(note=NOTES[step], floors=list(it.get("floors") or []), structural=bool(it.get("structural")))
     return out
