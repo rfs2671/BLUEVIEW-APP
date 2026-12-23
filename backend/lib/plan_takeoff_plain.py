@@ -917,6 +917,16 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                        "a framer must add those headers")
             rows.append(Item(sk, TRADE_NAME["Walls"], what, _r(tot), _unit(d["unit"]), not d["conf"],
                              "", tuple((f, _r(v)) for f, v in d["fl"].items()), caveat=cav))
+        # concrete walls of a set the wall result does not hold: their own lines, under Concrete
+        made: "OrderedDict[tuple, Dict[str, float]]" = OrderedDict()
+        for l in tr.lines:
+            if l.trade == "Concrete" and l.item.startswith("Concrete walls, ") and which_set(l.track) not in by_result:
+                d = made.setdefault((which_set(l.track), l.item), OrderedDict())
+                for f in ([str(x) for x in getattr(l, "typical", ())] or [floor_key(l.level)]):
+                    d[f] = d.get(f, 0.0) + float(l.qty or 0)
+        for (sk, item), fl in made.items():
+            rows.append(Item(sk, TRADE_NAME["Concrete"], f"{item} (length)", _r(sum(fl.values())), "LF", True, "",
+                             tuple((f, _r(v)) for f, v in fl.items())))
         for t in tr.totals:
             if t.trade == "Walls":
                 continue
