@@ -82,12 +82,14 @@ export default function DrawingsDisagree({ projectId, allowed }) {
     return () => { live = false; };
   }, [projectId, allowed]);
   useEffect(() => load(), [load]);
-  const intro = unread || sectionIntro(data);
-  if (!intro) return null;
+  const part = (data && data.slab_unread) || '';  // only the slab comparison could not be made
   const list = unread ? [] : orderedFindings(data);
+  const alone = unread || (list.length ? '' : part);
+  const intro = alone || sectionIntro(data);
+  if (!intro) return null;
   return (
     <View>
-      <SectionHeading label={unread ? 'Drawings that disagree' : sectionTitle(data)} />
+      <SectionHeading label={alone ? 'Drawings that disagree' : sectionTitle(data)} />
       <GlassCard style={styles.gap} contentStyle={styles.pad} hoverEffect={false}>
         <View style={styles.head}>
           <IconTile size={52}>{(c) => <FileWarning size={26} color={c} />}</IconTile>
@@ -96,7 +98,8 @@ export default function DrawingsDisagree({ projectId, allowed }) {
         {list.map((f) => (
           <Finding key={f.key || f.sentence} projectId={projectId} f={f} />
         ))}
-        {!unread && comparedLine(data) ? <Text style={[styles.small, { color: colors.text.secondary }]}>{comparedLine(data)}</Text> : null}
+        {!alone && part ? <Text style={[styles.small, { color: colors.text.primary }]}>{part}</Text> : null}
+        {!alone && comparedLine(data) ? <Text style={[styles.small, { color: colors.text.secondary }]}>{comparedLine(data)}</Text> : null}
       </GlassCard>
     </View>
   );

@@ -70202,12 +70202,14 @@ async def _area_evidence(project_id: str) -> List[dict]:
                                      {"_id": 0, "created_at": 0}).to_list(2000)
 
 
-async def _takeoff_pass_rows(project_id: str, collection: str) -> List[dict]:
+async def _takeoff_pass_rows(project_id: str, collection: str, *, strict: bool = False) -> List[dict]:
     """Every stored row of one operator pass (lib.plan_walls / plan_stacks /
     plan_structural: each its own collection) for the takeoff export. Read
-    only; rows keep their `_id` as text so a wall row can be told apart."""
-    rows = await db[collection].find({"project_id": str(project_id)},
-                                     {"created_at": 0}).to_list(20000)
+    only; rows keep their `_id` as text so a wall row can be told apart.
+    `strict`: a read that is not whole raises (_whole_read)."""
+    flt, fields = {"project_id": str(project_id)}, {"created_at": 0}
+    rows = (await _whole_read(db[collection], flt, fields, 20000) if strict
+            else await db[collection].find(flt, fields).to_list(20000))
     for r in rows:
         r["_id"] = str(r.get("_id"))
     return rows
@@ -88296,11 +88298,21 @@ async def _spot_pdf(files: Dict[str, dict], file_id: str, file_hash: Any) -> str
     return path
 
 
-async def _spot_health_docs(pid) -> List[dict]:
+async def _spot_health_docs(pid, *, strict: bool = False) -> List[dict]:
     """The project's set-health items, read the way every other reader does (db[COLLECTION]); the writer is
-    _write_set_health, which stores project_id as a string on every item."""
+    _write_set_health, which stores project_id as a string on every item. `strict` (the differences list): a read that is
+    not whole is a 503 the card shows, never a shorter list."""
     from lib.plan_set_health import COLLECTION
-    return await db[COLLECTION].find({"project_id": str(pid)}).to_list(5000)
+    flt = {"project_id": str(pid)}
+    if not strict:
+        return await db[COLLECTION].find(flt).to_list(5000)
+    try:
+        return await _whole_read(db[COLLECTION], flt, None, 5000)
+    except DeckTooLarge:
+        raise
+    except Exception as e:
+        logger.exception("drawing disagreements: the stored findings could not be read for %s", pid)
+        raise DeckReadFailed(SLAB_DIFF_UNREAD) from e
 
 
 def psq_cover(*a, **k):
@@ -88564,17 +88576,24 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str,
 async def list_drawing_disagreements(project_id: str, current_user=Depends(get_project_admin_user)):
     """The places the drawings contradict themselves, as the last reading stored them. `state`:
     `not_read` (no reading yet), `unread` (the check itself failed), `found` (disagreements) or
-    `none` (compared, and nothing disagreed). `compared` says what was compared."""
+    `none` (compared, and nothing disagreed). `compared` says what was compared. `slab_unread`: the slab thickness
+    comparison could not be made just now; the stored findings are still listed."""
     from lib import plan_disagree as pd
-    docs = await _spot_health_docs(str(project_id))
+    docs = await _spot_health_docs(str(project_id), strict=True)
     found = [d for d in docs if d.get("kind") in pd.FINDING_KINDS]
     checked = next((d for d in docs if d.get("kind") == pd.KIND_CHECKED), None)
     failed = any(d.get("kind") == pd.KIND_UNREAD for d in docs)
     order = {k: i for i, k in enumerate(pd.FINDING_KINDS)}
     found.sort(key=lambda d: (order.get(d.get("kind"), 9), str(d.get("sheet")), str(d.get("subject"))))
-    slab = await _slab_contradictions(str(project_id))     # computed from the stored text rows, not stored
+    slab_unread = ""
+    try:
+        slab = await _slab_contradictions(str(project_id))     # computed from the stored text rows, not stored
+    except DeckReadFailed as e:                                # only the slab part is "try again"
+        slab, slab_unread = [], str(e.detail)
     found = slab + found
-    if not docs and not slab:
+    if slab_unread:                                            # never "nothing differs" over an unchecked part
+        state = "found" if found else "unread"
+    elif not docs and not slab:
         state = "not_read"
     elif failed and not slab:
         state = "unread"
@@ -88584,7 +88603,7 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
         state = "none"
     else:
         state = "nothing_to_compare"
-    return {"state": state, "count": len(found),
+    return {"state": state, "count": len(found), "slab_unread": slab_unread,
             "compared": (checked or {}).get("compared"), "summary": (checked or {}).get("detail"),
             "findings": [{"key": d.get("key"), "kind": d["kind"], "sentence": d.get("sentence") or d.get("detail"),
                           "sheet": d.get("sheet"), "track": d.get("track"),
@@ -88607,6 +88626,8 @@ async def _slab_contradictions(pid: str) -> List[dict]:
         # worded from what resolve() does today on each floor, so the answers are part of the input (not cached with the build)
         return (list(_pdis.slab_findings(b.get("levels"), b.get("facts") or inp["facts"], b.get("questions"), inp["answers"]))
                 + list(_pdis.elevation_findings(b.get("levels"), b.get("elevations") or [])))
+    except DeckTooLarge:
+        raise
     except Exception as e:
         logger.exception("slab contradictions failed for %s", pid)
         raise DeckReadFailed(SLAB_DIFF_UNREAD) from e
@@ -88764,17 +88785,32 @@ class DeckReadFailed(HTTPException):
         super().__init__(status_code=503, detail=detail)
 
 
+#: a set with more rows than a read's cap: said as its own reason, never worded as a finding about the drawings
+SET_TOO_LARGE = "This drawing set is too large to read in full, so the app has not worked it out."
+
+
+class DeckTooLarge(DeckReadFailed):
+    """More rows than the read's cap. Nothing is built or kept from a cut read."""
+
+    def __init__(self):
+        super().__init__(SET_TOO_LARGE)
+
+
 #: said where the drawings are compared and could not be: never an empty list, which reads as "nothing differs"
 SLAB_DIFF_UNREAD = "The app could not check for differences just now. Try again in a few minutes."
 
 
 async def _whole_read(collection, flt: dict, projection: Optional[dict], cap: int) -> list:
     """`find(flt).to_list(cap)` for the slab paths: counted first, so nothing back, or fewer than there are, is a failed
-    read and never a smaller drawing set."""
+    read and never a smaller drawing set. One more than the cap is asked for: past it the set is too large (DeckTooLarge),
+    never cut without a word."""
     there = await collection.count_documents(flt)
-    got = await collection.find(flt, projection).to_list(cap)
-    if there is None or got is None or len(got) < min(there, cap):
+    got = await collection.find(flt, projection).to_list(cap + 1)
+    if there is None or got is None or len(got) < min(there, cap + 1):
         raise DeckReadFailed()
+    if len(got) > cap:
+        logger.warning("whole read: more than %d rows for %s", cap, flt.get("project_id"))
+        raise DeckTooLarge()
     return got
 
 
@@ -89000,7 +89036,7 @@ async def list_deck_height_questions(project_id: str, current_user=Depends(get_p
 
 async def _deck_walls(pid: str) -> Optional[dict]:
     """{level token: the wall types measured on that floor, "" for a wall of no type}, from the stored wall rows. None when
-    nothing is measured or it cannot be read: no floor is then ruled out."""
+    nothing is measured or it cannot be read WHOLE (a short read would rule out a floor): no floor is then ruled out."""
     from lib import plan_wall_confirm as wc
     from lib.plan_walls import COLLECTION as _WALLS
     from lib.plans.level_suggestion import tokens_in
@@ -89009,13 +89045,13 @@ async def _deck_walls(pid: str) -> Optional[dict]:
     def add(token, wall_type):
         out.setdefault(token, set()).add(str(wall_type or ""))
     try:
-        for r in await _takeoff_pass_rows(pid, _WALLS):
+        for r in await _takeoff_pass_rows(pid, _WALLS, strict=True):
             p = r.get("payload") or {}
             if p.get("kind") != "wall":
                 continue
             for token in tokens_in(str(r.get("sheet_title") or ""), field_is_a_level=False)[0]:
                 add(token, p.get("wall_type") if r.get("status") == "typed" else "")
-        inp = await _wall_inputs(pid)
+        inp = await _wall_inputs(pid, strict=True)
         for u in wc.questions(inp["rows"], inp["answers"])["units"]:
             for floor in u.get("floors") or []:
                 for piece in u.get("pieces") or []:
@@ -89336,15 +89372,18 @@ class WallAnswer(BaseModel):
 _WALL_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
 
 
-async def _wall_inputs(pid: str) -> dict:
+async def _wall_inputs(pid: str, *, strict: bool = False) -> dict:
     """The stored layerless wall rows, the people's answers (keyed by question id) and the questions built from them.
     Read only; nothing is cached (the stored answers and rows are read fresh)."""
     from lib import plan_wall_confirm as wc
     from lib.plan_walls import COLLECTION as _WALLS
     pid = str(pid)
-    rows = [r for r in await _takeoff_pass_rows(pid, _WALLS)
+    how = {"strict": True} if strict else {}
+    rows = [r for r in await _takeoff_pass_rows(pid, _WALLS, **how)
             if (r.get("payload") or {}).get("source") == "unlayered" or (r.get("payload") or {}).get("kind") == "oracle_proof"]
-    answers = {str(a.get("question_id")): a for a in await db[wc.COLLECTION].find({"project_id": pid}).to_list(5000)}
+    stored = (await _whole_read(db[wc.COLLECTION], {"project_id": pid}, None, 5000) if strict
+              else await db[wc.COLLECTION].find({"project_id": pid}).to_list(5000))
+    answers = {str(a.get("question_id")): a for a in stored}
     return {"rows": rows, "answers": answers, "built": wc.questions(rows, answers)}
 
 

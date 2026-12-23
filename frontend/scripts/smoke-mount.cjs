@@ -263,6 +263,7 @@ const ROUTES = [
   '/projects/p1/plan-tools?pt=noslab',
   // The same with wall questions still open: "See why" opens the floor list itself, and a refused save there never says All done.
   '/projects/p1/plan-tools?pt=noslab_walls',
+  '/projects/p1/plan-tools?pt=noslab_retry',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
   '/projects/p1/plan-questions',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
@@ -964,8 +965,9 @@ function apiHandler(req, res) {
   }
   else if (REAL_DECK && /\/deck-height-questions(\?|$)/.test(url)) body = seen.deckNo ? REAL_DECK.after : REAL_DECK.before;
   else if (/\/deck-height-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900 };
-  else if (current.pt === 'noslab_walls' && /\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+  else if (/^noslab_(walls|retry)$/.test(current.pt || '') && /\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) {
     seen.floorRefused = true;     // the drawings changed under the floor list: the floor is now a question
+    seen.listFails = current.pt === 'noslab_retry';   // ... and the next read of the list fails once
     res.writeHead(409, cors); return res.end(JSON.stringify({ detail: 'stub', code: 'drawings_changed' }));
   }
   else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) {
@@ -973,6 +975,10 @@ function apiHandler(req, res) {
     req.on('data', (d) => { raw += d; });
     req.on('end', () => { try { (seen.deckPosts = seen.deckPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
     body = { id: 'dk1', answer: 'yes', picked: '9\'-8"' };
+  }
+  else if (seen.listFails && /\/deck-height-questions(\?|$)/.test(url)) {
+    seen.listFails = false;
+    res.writeHead(503, cors); return res.end(JSON.stringify({ detail: 'The drawings could not be read just now. Try again in a few minutes.' }));
   }
   else if (/\/deck-height-questions(\?|$)/.test(url)) {
     body = !/^noslab/.test(current.pt || '') ? PLAN_TOOLS.deck_height
@@ -1003,6 +1009,9 @@ function apiHandler(req, res) {
   }
   else if (/\/(logbooks|checkins|nfc|site-devices|documents|reports|notifications|annotations|admins|companies)/.test(url)) body = [];
   res.writeHead(200, cors);
+  if (seen.stored && body && Array.isArray(body.questions) && /\/(spot|deck-height|wall)-questions(\?|$)/.test(url)) {
+    body = { ...body, questions: body.questions.map((q) => ({ ...q, answer: q.answer || 'not_sure' })) };
+  }
   res.end(JSON.stringify(body));
 }
 
@@ -1077,6 +1086,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       current.filed = (route.match(/[?&]filed=([a-z_]+)/) || [])[1] || null;
       current.me = me;
       seen.floorRefused = false;
+      seen.listFails = false;
+      seen.stored = false;
       seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
       const errors = [];
@@ -1084,7 +1095,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       page.on('console', (m) => {
         if (m.type() !== 'error') return;
         const t = m.text();
-        if (seen.floorRefused && /Failed to load resource.*\b409\b/.test(t)) return;
+        if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
       });
@@ -1456,6 +1467,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
           // the floors with no slab question are never silent: on the finished screen, never under another question
           if ((await page.evaluate(() => document.body.innerText || '')).includes('can\'t be worked out for these floors')) errors.push('the floors with no slab question were shown under a question');
+          seen.stored = true;   // from here the lists read back answered, as the server's do after "Not sure"
           for (let i = 0; i < 40; i += 1) {
             if ((await page.evaluate(() => document.body.innerText || '')).includes('can\'t be worked out for these floors')) break;
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
@@ -1534,6 +1546,21 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.getByText('Answer it', { exact: true }).first().click().catch(() => errors.push('refused floor: could not tap Answer it'));
           await page.waitForTimeout(800);
           if (!(await page.evaluate(() => document.body.innerText || '')).includes('how thick is the slab?')) errors.push('refused floor: Answer it did not open the new question');
+        }
+        if (route === '/projects/p1/plan-tools?pt=noslab_retry') {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('retry: could not tap See why'));
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Enter the slab thickness'), null, { timeout: 20000 }).catch(() => null);
+          await pickThickness(page, errors, 'retry', { inches: 10, use: true });
+          await page.waitForFunction(() => (document.body.innerText || '').includes('The questions did not open'), null, { timeout: 20000 }).catch(() => null);
+          const f = await page.evaluate(() => document.body.innerText || '');
+          if (!f.includes('The drawings could not be read just now.')) errors.push('retry: did not show the reason the server gave');
+          await page.getByText('Try again', { exact: true }).first().click().catch(() => errors.push('retry: could not tap Try again'));
+          await page.waitForTimeout(1500);
+          const r = await page.evaluate(() => document.body.innerText || '');
+          if (/All done/.test(r)) errors.push('retry: says All done over an open question');
+          if (!/how thick is the slab\?|Answer it|Go to the questions/.test(r)) errors.push('retry: the open question cannot be reached');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `retry-after-failed-read-${theme}.png`), fullPage: false });
         }
         const ptState = (route.match(/plan-tools\?pt=(unread|reading|failed)$/) || [])[1];
         if (ptState) {

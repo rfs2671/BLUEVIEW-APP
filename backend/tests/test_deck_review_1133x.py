@@ -6,8 +6,8 @@ functions (only the database is a fake): "try again", stored answers unchanged, 
 good read gives what it gave before.
 
 Not on the list, and why: the sign-in and project-access reads in front of every route (they refuse the request, nothing
-is built), and the measured-walls read behind the floors with no question (when it fails no floor is left out, so more is
-listed, never less; nothing is decided or stored from it)."""
+is built). The measured-walls reads behind the floors with no question are held to the same whole-read rule but do not
+refuse the request: when one fails or comes back short, no floor is left out (WALL_READS, below)."""
 from __future__ import annotations
 
 import asyncio
@@ -220,7 +220,11 @@ def test_a_failed_read_is_try_again_everywhere(read, mode):
         with Fail(s.db, read, mode) as f:
             r = act()
         assert f.hits, f"{read[0]}: never reached by {name}"
-        assert r.status_code == 503 and "Try again" in r.json()["detail"], (name, r.status_code, r.text[:200])
+        if name == "differences":
+            assert r.status_code == 200 and r.json()["slab_unread"] == server.SLAB_DIFF_UNREAD, (r.status_code, r.text[:200])
+            assert r.json()["state"] in ("found", "unread"), r.json()["state"]
+        else:
+            assert r.status_code == 503 and "Try again" in r.json()["detail"], (name, r.status_code, r.text[:200])
         assert s.stored() == before and not server._DECK_BUILT, name
     server._DECK_BUILT.clear()
     with Fail(s.db, read, mode), patch.object(server, "db", s.db), pytest.raises(server.HTTPException):
@@ -259,7 +263,8 @@ def test_differences_are_never_an_empty_list_when_they_could_not_be_worked_out()
     s = _answered()
     with patch.object(server, "_deck_inputs", side_effect=RuntimeError("x")):
         r = s.call("GET", "drawing-disagreements")
-    assert r.status_code == 503 and "could not check for differences just now" in r.json()["detail"], r.text
+    assert r.status_code == 200 and "could not check for differences just now" in r.json()["slab_unread"], r.text
+    assert r.json()["state"] == "unread" and r.json()["findings"] == []
 
 
 @pytest.mark.parametrize("coll,drop", [(PAGES, "s204"), (ANSWERS, None)])
@@ -303,3 +308,137 @@ def test_no_floor_is_ever_listed_as_already_worked_out():
     states = set(re.findall(r'out\("(\w+)"', inspect.getsource(dh.resolve)))
     assert states == {"propose", "confirmed", "decided", "corroborated", "picked", "conflict", "ask"}, states
     assert "state ==" not in inspect.getsource(dh.resolve).split("def out")[1].split("return r")[0]
+
+
+# ── 2026-12-23, the last follow-ups ─────────────────────────────────────────
+from lib import plan_disagree as pdis
+from lib import plan_set_health as health
+from lib import plan_wall_confirm as wc
+from lib import plan_walls
+
+HEALTH = health.COLLECTION
+
+
+def _stored_finding(s):
+    s.db[HEALTH].docs.append({"_id": ObjectId(), "project_id": s.pid, "kind": pdis.FINDING_KINDS[1], "key": "k1",
+                              "sentence": "two sizes are printed", "places": []})
+
+
+def test_a_slab_error_keeps_the_stored_disagreements_and_reaches_the_log(caplog):
+    s = _answered()
+    _stored_finding(s)
+    with patch.object(pdis, "slab_findings", side_effect=KeyError("floors")):
+        r = s.call("GET", "drawing-disagreements")
+    assert r.status_code == 200, r.text[:200]
+    body = r.json()
+    assert [f["key"] for f in body["findings"]] == ["k1"] and body["count"] == 1 and body["state"] == "found", body
+    assert body["slab_unread"] == server.SLAB_DIFF_UNREAD
+    assert any(rec.levelname == "ERROR" and rec.exc_info and rec.exc_info[0] is KeyError for rec in caplog.records)
+    assert s.call("GET", "drawing-disagreements").json()["slab_unread"] == ""
+
+
+@pytest.mark.parametrize("mode", MODES + ("short",))
+def test_the_stored_disagreements_are_read_whole_or_not_at_all(mode):
+    s = _answered()
+    _stored_finding(s)
+    col = s.db[HEALTH]
+    if mode == "short":
+        plain = col.find
+
+        def short(flt=None, projection=None, *a, **k):
+            cur = plain(flt, projection, *a, **k)
+            cur._docs = []
+            return cur
+        with patch.object(col, "find", short):
+            r = s.call("GET", "drawing-disagreements")
+    else:
+        with Fail(s.db, ("health", HEALTH, "find", lambda f, p: True), mode) as f:
+            r = s.call("GET", "drawing-disagreements")
+        assert f.hits
+    assert r.status_code == 503 and r.json()["detail"] == server.SLAB_DIFF_UNREAD, (r.status_code, r.text[:200])
+
+
+def _many_files(s, n):
+    s.db[FILES].docs.extend({"_id": ObjectId(), "project_id": s.pid, "name": f"{i}.pdf"} for i in range(n))
+
+
+def test_a_set_past_the_cap_says_it_is_too_large():
+    """never a cut read worded as a finding about the drawings, and nothing kept"""
+    s = _answered()
+    good, before = s.listed(), s.stored()
+    q = good["questions"][0]
+    server._DECK_BUILT.clear()
+    n = len(s.db[FILES].docs)
+    _many_files(s, 2001)
+    for r in (s.call("GET", "deck-height-questions"), _post(s, q)):
+        assert r.status_code == 503 and "too large to read in full" in r.json()["detail"], (r.status_code, r.text[:200])
+        assert "full-height" not in r.text
+    d = s.call("GET", "drawing-disagreements")
+    assert d.status_code == 200 and "too large to read in full" in d.json()["slab_unread"], d.text[:200]
+    assert not server._DECK_BUILT and s.stored() == before
+    del s.db[FILES].docs[n:]
+    assert s.listed() == good
+
+
+class _Rows:
+    def __init__(self, n):
+        self.n = n
+
+    async def count_documents(self, flt):
+        return self.n
+
+    def find(self, flt, projection=None):
+        outer = self
+
+        class C:
+            async def to_list(_self, k):
+                return [{}] * min(k, outer.n)
+        return C()
+
+
+def test_the_whole_read_tells_at_the_cap_from_past_it():
+    assert len(asyncio.run(server._whole_read(_Rows(5), {}, None, 5))) == 5
+    with pytest.raises(server.DeckReadFailed) as e:
+        asyncio.run(server._whole_read(_Rows(6), {}, None, 5))
+    assert "too large to read in full" in e.value.detail
+
+
+WALL_READS = [("measured walls, counted", plan_walls.COLLECTION, "count_documents", lambda f, p: True),
+              ("measured walls", plan_walls.COLLECTION, "find", lambda f, p: True),
+              ("wall answers, counted", wc.COLLECTION, "count_documents", lambda f, p: True),
+              ("wall answers", wc.COLLECTION, "find", lambda f, p: True)]
+
+
+def _walls_measured(s):
+    for level in ("3RD FLOOR PLAN", "THIRD FLOOR PLAN", "4TH FLOOR PLAN"):
+        s.db[plan_walls.COLLECTION].docs.append({"_id": ObjectId(), "project_id": s.pid, "status": "typed", "sheet_title": level,
+                                                 "payload": {"kind": "wall", "wall_type": "ZZ9"}})
+
+
+@pytest.mark.parametrize("mode", MODES + ("short",))
+@pytest.mark.parametrize("read", WALL_READS, ids=[r[0] for r in WALL_READS])
+def test_a_failed_or_short_wall_read_hides_no_floor(read, mode):
+    s = _answered()
+    everyone = [x["floor"] for x in s.listed()["no_slab"]]
+    assert everyone
+    _walls_measured(s)
+    assert len(s.listed()["no_slab"]) < len(everyone), "the measured walls rule a floor out"
+    if mode == "short":
+        col = s.db[read[1]]
+        if read[2] == "count_documents":
+            return                                       # a short count is not a short read
+        plain = col.find
+
+        def short(flt=None, projection=None, *a, **k):
+            cur = plain(flt, projection, *a, **k)
+            cur._docs = cur._docs[:-1]
+            return cur
+        if not col.docs:
+            col.docs.append({"_id": ObjectId(), "project_id": s.pid, "question_id": "none"})
+        with patch.object(col, "find", short):
+            got = [x["floor"] for x in s.listed()["no_slab"]]
+    else:
+        with Fail(s.db, read, mode) as f:
+            got = [x["floor"] for x in s.listed()["no_slab"]]
+        assert f.hits, read[0]
+    assert got == everyone, (got, everyone)

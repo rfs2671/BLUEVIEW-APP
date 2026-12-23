@@ -197,6 +197,11 @@ ok(asks && asks.words === '1 quick question about wall heights' && asks.primary,
 // "See why" opens the floor list itself, whatever else is open; a refused save there never leaves "All done" over a question
 ok(way.see === 'floors' && !asks.see, 'See why asks for the floor list');
 ok(/see=\$\{box\.see\}/.test(read('src/components/PlanQuestionsBanner.jsx')) && /see !== 'floors'/.test(noSlabScreen) && /\{pending \?/.test(noSlabScreen), 'the screen opens it');
+ok(/const pending = open >= 0;/.test(noSlabScreen) && !/floorsFirst/.test(noSlabScreen), 'never "All done" over an open question, however the screen got there');
+ok(/setFinished\(false\);\s*startedFor\.current = '';\s*setLoadState\('failed'\)/.test(noSlabScreen), 'a list that was not read leaves nothing finished');
+ok(/const d = await load\(\);\s*if \(!d\) return;/.test(noSlabScreen), 'finished only after the list was read again');
+ok(/setFailSaid/.test(noSlabScreen), 'the reason the server gave is shown');
+ok(/slab_unread/.test(read('src/components/DrawingsDisagree.jsx')), 'the slab part alone says try again');
 const was = [{ group_id: 'walls', spot_id: 'w1', answer: null }];
 ok(M.newQuestionWords(was, [...was, { group_id: 'deck', spot_id: 'd9', answer: null }]) === 'The drawings changed. There is 1 new question.', 'one new question');
 ok(M.newQuestionWords(was, [...was, { group_id: 'deck', spot_id: 'd9', answer: null }, { group_id: 'deck', spot_id: 'd8' }]) === 'The drawings changed. There are 2 new questions.', 'two');

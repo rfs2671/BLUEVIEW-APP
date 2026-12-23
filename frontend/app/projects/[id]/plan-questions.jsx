@@ -143,7 +143,7 @@ export default function PlanQuestionsScreen() {
   const [whyFor, setWhyFor] = useState('');         // a slab question whose "Why is the app asking?" is open
   const [picking, setPicking] = useState('');       // a slab question whose thickness picker is open
   const [finished, setFinished] = useState(false);  // the screen after the last question
-  const [floorsFirst, setFloorsFirst] = useState(false);  // the floor list was opened by "See why"
+  const [failSaid, setFailSaid] = useState('');     // why the list did not open, in the server's words
   const [changedWords, setChangedWords] = useState('');   // a save there was refused and there are questions again
   const [dockH, setDockH] = useState(90);           // phone: the height of the bottom bar, kept clear under the last button
   const [vp, setVp] = useState(0);                  // phone: the height of the middle part (between the top and the answers)
@@ -172,6 +172,11 @@ export default function PlanQuestionsScreen() {
       setLoadState('ok');
       return d;
     } catch (e) {
+      const r = e && e.response;
+      setFailSaid(r && r.status === 503 && r.data && typeof r.data.detail === 'string' ? r.data.detail : '');
+      // nothing stays finished over a list that was not read: the next good one decides again
+      setFinished(false);
+      startedFor.current = '';
       setLoadState('failed');
       return null;
     }
@@ -201,7 +206,6 @@ export default function PlanQuestionsScreen() {
     if (see !== 'floors' || sawFloors.current || !noSlabRows(data).length) return;
     sawFloors.current = true;
     setFinished(true);
-    setFloorsFirst(true);
   }, [data, see]);
 
   // A floor with no question: a person who knows its slab enters it. Stored like any entered thickness; the screen stays
@@ -212,6 +216,7 @@ export default function PlanQuestionsScreen() {
     try {
       await planToolsAPI.deckAnswer(projectId, row.question_id, choice, undefined, row.evidence, row.floor_revs);
       const d = await load();
+      if (!d) return;
       startedFor.current = ((d && d.questions) || []).map((x) => x.spot_id).join(',');
       setFinished(true);                     // entered on the finished screen: stay there
       setSaved({ text: 'Saved.', n: Date.now() });
@@ -219,9 +224,10 @@ export default function PlanQuestionsScreen() {
       setNoteFor(failWords(e));
       // refused: the floors are read again, as after any other answer (the note says what happened)
       if (e && e.response && e.response.status === 409) {
-        setFinished(true);
         const d = await load();
-        const list = (d && d.questions) || [];
+        if (!d) return;
+        setFinished(true);
+        const list = d.questions || [];
         const words = newQuestionWords(questions, list);
         if (words) { startedFor.current = list.map((x) => x.spot_id).join(','); setChangedWords(words); setNoteFor(''); }
       }
@@ -468,7 +474,7 @@ export default function PlanQuestionsScreen() {
     return wrap(
       <GlassCard style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
         <Text style={[styles.h1, text]}>The questions did not open</Text>
-        <Text style={[styles.body2, sub]}>Check the internet, then try again.</Text>
+        <Text style={[styles.body2, sub]}>{failSaid || 'Check the internet, then try again.'}</Text>
         <PlanButton big variant="primary" title="Try again" onPress={() => { setLoadState('loading'); load(); }} />
       </GlassCard>);
   }
@@ -494,9 +500,9 @@ export default function PlanQuestionsScreen() {
   if (finished || data.state === 'none' || data.state === 'done' || !q) {
     const words = data.state === 'none' ? { ...NOTHING_TO_ASK, extra: '' } : doneWords(data);
     const open = questions.findIndex((x) => !x.answer);          // -1: every question has some answer
-    // the floor list reached with questions still open ("See why", or a refused save that made a new one): never "All done"
-    const pending = !!changedWords || (floorsFirst && open >= 0);
-    const toQuestions = () => { setChangedWords(''); setFloorsFirst(false); setNoteFor(''); setFinished(false); setIndex(open < 0 ? questions.length - 1 : open); };
+    // never "All done" over an open question, however this screen was reached
+    const pending = open >= 0;
+    const toQuestions = () => { setChangedWords(''); setNoteFor(''); setFinished(false); setIndex(open < 0 ? questions.length - 1 : open); };
     return wrap(
       <View>
       {pending ? (
