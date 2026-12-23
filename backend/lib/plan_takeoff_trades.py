@@ -77,6 +77,7 @@ FILED_LABEL = "the filed set"
 #: constants, not a copy, so a change there moves this standard too
 from lib.plan_registration_confidence import MIN_ANCHOR_FRACTION, MIN_MARGIN  # noqa: E402
 from lib import plan_walls as _pw  # noqa: E402  (THE wall length: _pw.wall_lf)
+from lib import plan_wall_confirm as _wc  # noqa: E402  (THE wall material: _wc.material_of)
 #: A registration row written before the anchor fraction was recorded:
 #: every verified level of the calibration had margin >= 1.618, every known
 #: wrong peak <= 1.158 (plan_registration_confidence docstring).
@@ -336,6 +337,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
 
     # per (track, sheet, level, type): sums
     agg: Dict[tuple, Dict[str, Any]] = {}
+    made_of: Dict[tuple, Dict[str, Any]] = {}          # concrete walls and disagreeing walls, by sheet
     not_shown: Dict[tuple, Dict[str, Any]] = {}
     conflicts: Dict[tuple, Dict[str, Any]] = {}      # a tag that points at a concrete wall the legend draws otherwise: ONE entry per building
     thin: Dict[tuple, Dict[str, Any]] = {}           # painted pieces under MIN_WALL_IN: never a line of their own
@@ -554,7 +556,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 if sheet not in c_["sheets"]:
                     c_["sheets"].append(sheet)
             if (p.get("source") == "unlayered" and p.get("proof_by") and lf and lf > 0
-                    and float(p.get("thick_in") or 0) < MIN_WALL_IN):
+                    and float(p.get("thick_in") or 0) < MIN_WALL_IN and p.get("wall_type") != "furring"):    # (furring is thin)
                 # A PAINTED PIECE THINNER THAN ANY WALL (a sliver of shading between two faces, a hatch edge): its length is
                 # shown in the detail, never as a line to order from and never in a type's figure
                 tn = thin.setdefault((label, track, sheet, level), {"lf": 0.0, "n": 0, "file": first.get("file_name"),
@@ -564,6 +566,26 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 continue
             wt = p.get("wall_type")
             ppi = pt_per_inch(p.get("scale_text"))
+            # WHAT THE WALL IS MADE OF, as the wall result says it (lib.plan_wall_confirm.material_of): concrete is the
+            # concrete trade's, and a tag and a fill that disagree are in neither trade's figure
+            material, said_type, said_note = ("framed", "", "")
+            if p.get("source") == "unlayered":
+                material, said_type, said_note = _wc.material_of(p)
+                if p.get("material"):
+                    material, said_note = p["material"], p.get("material_note") or ""
+                    said_type = p.get("wall_type") or said_type
+            if material != "framed" and lf and lf > 0 and ppi and r.get("status") != "unproven":
+                if material == "concrete":
+                    key = (label, track, sheet, level, f"Concrete walls, {_wc.thickness_group(p.get('thick_in'))} in")
+                else:
+                    key = (label, track, sheet, level, f"Wall type {said_type}, drawings disagree")
+                m_ = made_of.setdefault(key, {"lf": 0.0, "n": 0, "notes": {}, "file": first.get("file_name"),
+                                              "page": first.get("page_number"), "material": material})
+                m_["lf"] += lf
+                m_["n"] += 1
+                if said_note:
+                    m_["notes"][said_note] = None
+                continue
             why = None
             if r.get("status") != "typed" or not wt:
                 why = (p.get("why") or "no wall type") + (" (ambiguous between two types)"
@@ -621,6 +643,13 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             a["touch"].extend(x for x in touch.get(rid, []) if x[3] not in seen_t)
 
     kind_words = {"partition": "partitions", "concrete": "concrete walls", "chase": "chases", "furring": "furring"}
+    for (label_, track_, sheet_, level_, item_), m_ in sorted(made_of.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
+        conc = m_["material"] == "concrete"
+        lines.append(TLine(CONCRETE if conc else WALLS, item_,
+                           "drawn as concrete on the plan" if conc else "the tag and the fill on the drawing disagree",
+                           "Gross LF (concrete wall)" if conc else "LF, drawings disagree", level_, sheet_, label_,
+                           _r2(m_["lf"]), "LF", "wall fill read against the legend + verified viewport scale",
+                           _src(sheet_, m_["file"], m_["page"]), f"{m_['n']} wall run(s)", VERIFIED, "; ".join(m_["notes"]), ""))
     for (label_, track_, sheet_, level_, kind_, t_), ns in sorted(not_shown.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4], kv[0][5])):
         tags_ = sorted(ns["opts"])
         item_ = f"{t_:g} inch {kind_words.get(kind_, kind_)}, " + (f"type {' or '.join(tags_)}" if len(tags_) > 1 else
@@ -806,7 +835,8 @@ def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[s
     out = []
     by: Dict[Tuple[str, str, str], List[TLine]] = defaultdict(list)
     for ln in lines:
-        by[(ln.track, ln.item, ln.basis)].append(ln)
+        if ln.trade == WALLS:
+            by[(ln.track, ln.item, ln.basis)].append(ln)
     for (track, item, basis), ls in sorted(by.items()):
         parts = []
         for (sheet, what), lf in sorted(track_missing.get(track, {}).items()):

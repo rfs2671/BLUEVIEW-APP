@@ -89363,6 +89363,7 @@ class WallTap(BaseModel):
 
 class WallAnswer(BaseModel):
     answer: Literal["yes", "no", "not_sure"]
+    choice: Optional[str] = Field(default=None, max_length=24)     # the type picked, for a "walls with no tag" question
     geometry_hash: str          # the hash of the walls the picture showed: a stale one is refused (409)
     # ONE DOCUMENT PER PLACE (ruling 2026-12-22, P1-8): the place's answer revision the screen saw (0: none) and the
     # question's evidence hash; a missing or stale one is 409 naming who answered
@@ -89487,7 +89488,7 @@ async def wall_question_crop(project_id: str, question_id: str, current_user=Dep
     from lib import plan_wall_confirm as wc
     pid = str(project_id)
     inp = await _wall_inputs(pid)
-    pool = inp["built"]["units"] + inp["built"]["floor_questions"]
+    pool = inp["built"]["units"] + inp["built"]["floor_questions"] + inp["built"]["type_questions"]
     u = next((x for x in pool if x["id"] == question_id), None)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
@@ -89547,6 +89548,24 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
                                                                     "question"))
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    if u["kind"] == wc.WALL_TYPE:
+        if body.answer == wc.YES and body.choice not in u["options"]:
+            raise HTTPException(status_code=422, detail="pick one of the legend types shown")
+        doc = wc.make_type_answer(pid, await _project_company_id(pid), u, body.answer, body.choice, user_id=who, name=name,
+                                  role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
+                                  previous=inp["answers"].get(question_id))
+        ok, cur = await _store_answer(db[wc.COLLECTION], wc.answer_doc_id(pid, question_id), int(u.get("rev") or 0), doc)
+        if not ok:
+            raise HTTPException(status_code=409, detail=_answered_since(cur, "question"))
+        await audit_log("plan_wall_confirmed", who, "plan_wall_answers", question_id,
+                        {"project_id": pid, "answer": body.answer, "choice": cur.get("choice"),
+                         "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"],
+                         "pieces": len(u["covered"])})
+        after = wc.questions(inp["rows"], {**inp["answers"], question_id: cur})["questions"]
+        u2 = next((x for x in after if x["id"] == question_id), None)
+        return {"id": question_id, "answer": body.answer, "choice": cur.get("choice"), "provenance": wc.provenance(cur),
+                "reason": "", "rev": int(cur.get("rev") or 1), "evidence_hash": wc.evidence_hash(u2) if u2 else "",
+                "places_not_written": []}
     # ONE ANSWER PER PLACE: a question that covers identical apartments stores an answer for each (marked as from a group)
     docs = wc.make_group_answers(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
                                  role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),

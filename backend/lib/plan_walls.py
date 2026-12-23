@@ -927,6 +927,7 @@ TYPE_BY_WORDS = {
     "other floor": "type read from the same wall on another floor, not tagged on this floor",
     "room rule": "type read by a rule measured on this set, not tagged on the wall",
     "paint": "furring painted on a concrete wall",
+    "person": "type answered by a person for walls with no tag",
 }
 #: payload.kind of a row
 WALL, REFUSED_VIEWPORT, REFUSED_SHEET, UNATTACHED_TAG = (
@@ -979,6 +980,14 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
     #: columns inside it, lib.plan_column_proof)
     vbox = {v["title"]: v.get("bbox") for v in result.get("viewports") or []}
     leg_rows = (result.get("legend") or {}).get("rows") or []
+
+    def legend_fill(tag, thick):
+        """"concrete" / "framed": the fill of the legend's swatch of `tag` at this thickness (plan_walls_ink marks it on
+        the legend row), or None when no swatch of it was read."""
+        mine = [r for r in leg_rows if r.get("fill") and str(r["tag"]).upper() == str(tag or "").upper()]
+        at = [r for r in mine if abs(r["thickness_in"] - thick) <= 0.75] or mine
+        fills = {r["fill"] for r in at}
+        return fills.pop() if len(fills) == 1 else None
     for w in result.get("walls") or []:
         xs = [r[0] for r in w["pieces"]] + [r[2] for r in w["pieces"]]
         ys = [r[1] for r in w["pieces"]] + [r[3] for r in w["pieces"]]
@@ -992,6 +1001,13 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
                        **({"open_air": w["open_air"]} if w.get("open_air") else {}),
                        viewport=w.get("viewport"), scale_text=scale.get(w.get("viewport"), ""),
                        why=w.get("why") or "",
+                       **({"legend_fill": legend_fill(w.get("type"), w["thick_in"])}
+                          if w.get("type") and legend_fill(w.get("type"), w["thick_in"]) else {}),
+                       # a wall with no type on a set with no paint: the legend entries of its thickness, to ask about
+                       **({"type_choices": [{"tag": r["tag"], "says": r.get("describes") or r.get("text") or ""}
+                                            for r in leg_rows if abs(r["thickness_in"] - w["thick_in"]) <= 0.75]}
+                          if result.get("source") and not w.get("kind") and w["status"] == "untyped"
+                          and w.get("proof_by") else {}),
                        **({"source": result["source"], "proof_share": w.get("proof_share"), "proof_by": w.get("proof_by"),
                            "measured_type": w.get("measured_type"), "type_note": w.get("type_note"),
                            "unlayered_version": UNLAYERED_VERSION, "viewport_box": vbox.get(w.get("viewport"))}

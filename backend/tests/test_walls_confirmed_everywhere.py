@@ -223,13 +223,19 @@ def identity(t, h, where=None):
     order = sheet_rows(wb, "What to order")
     order.pop("#head", None)
     types = sum(number(r[1]) for k, r in order.items() if k.startswith(("Wall type ", "Type not shown")))
-    total = number(order["All walls (length)"][1])
+    # the framed walls, and the walls with no type on their own line: together, everything read (no concrete here)
+    total = sum(number(order[k][1]) for k in ("Framed walls (length)", "Type not shown (length)") if k in order)
     by_floor = sheet_rows(wb, "By floor")
     head = by_floor.pop("#head")
-    row = by_floor["All walls (length)"]
+    row = list(by_floor["Framed walls (length)"])
+    if "Type not shown (length)" in by_floor:
+        other = by_floor["Type not shown (length)"]
+        for col in range(1, len(row)):
+            if isinstance(row[col], (int, float, str)) and col < len([x for x in head if x]):
+                row[col] = number(row[col]) + number(other[col])
     n = len([x for x in head if x])
     floors = sum(number(v) for v in row[1:n - 1])
-    for col in range(1, n):        # type by type, floor by floor, typed + not shown = the floor's length
+    for col in range(1, n):        # type by type, floor by floor, typed + not shown = framed + not shown
         t.assertAlmostEqual(sum(number(r[col]) for k, r in by_floor.items() if k.startswith(("Wall type ", "Type not shown"))),
                             number(row[col]), delta=0.05, msg=(where, head[col]))
     got = {"types": types, "total": total, "by floor": floors, "by floor, building": number(row[n - 1])}
@@ -237,13 +243,14 @@ def identity(t, h, where=None):
     got["summary"] = sum(b["lf"] for b in summ.values())
     got["screen"] = sum(b["lf"] for b in h.get("wall-takeoff").json()["building"].values())
     page = h.pdf()
-    cell = re.search(r"<td[^>]*>All walls \(length\)(?: \(at least\))?</td><td class='n'>([\d,.]+)", page)
-    got["pdf"] = number(cell.group(1))
+    cell = re.search(r"<td[^>]*>Framed walls \(length\)(?: \(at least\))?</td><td class='n'>([\d,.]+)", page)
+    other = re.search(r"<td[^>]*>Type not shown \(length\)(?: \(at least\))?</td><td class='n'>([\d,.]+)", page)
+    got["pdf"] = number(cell.group(1)) + (number(other.group(1)) if other else 0.0)
     got["3d"] = model_wall_lf(h)
     for k, v in got.items():
         t.assertAlmostEqual(v, want, delta=0.05, msg=(where, k, got, want))
     # "Count sure?" says yes exactly when every floor is finished
-    sure = str(order["All walls (length)"][3])
+    sure = str(order["Framed walls (length)"][3])
     t.assertEqual(sure.startswith("Yes"), finished, (where, sure))
     t.assertEqual(all(b["finished"] for b in summ.values()), finished, where)
     if not finished:
@@ -384,8 +391,8 @@ class FloorLengthOnTheOrder(unittest.TestCase):
         wb = h.workbook()
         order, by_floor = sheet_rows(wb, "What to order"), sheet_rows(wb, "By floor")
         self.assertEqual(order["Type not shown (length)"][1], 5)
-        self.assertEqual(order["All walls (length)"][1], 417)
-        self.assertEqual([number(v) for v in by_floor["All walls (length)"][1:6]], [117, 100, 100, 100, 417])
+        self.assertEqual(order["Framed walls (length)"][1], 412)
+        self.assertEqual([number(v) for v in by_floor["Framed walls (length)"][1:6]], [112, 100, 100, 100, 412])
         said = str([c for r in wb["What to order"].values for c in r])
         self.assertIn("The Details wall sheets add up to 412 feet, not 417", said)
         self.assertIn("leave out 5 feet", said)
