@@ -266,6 +266,8 @@ const ROUTES = [
   '/projects/p1/plan-tools?pt=noslab_retry',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
   '/projects/p1/plan-questions',
+  // The walls with no tag: the pictured walls, the legend's types as buttons, "They are different types".
+  '/projects/p1/plan-questions?pt=walltype',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -924,6 +926,7 @@ function apiHandler(req, res) {
   // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
+  else if (current.pt === 'walltype' && /\/(spot|column|deck-height|wall)-questions(\?|$)/.test(url)) body = /\/wall-questions/.test(url) ? PLAN_TOOLS.wall_type_questions : { state: 'none', questions: [], summary: {} };
   else if (/\/spot-questions(\?|$)/.test(url)) body = /^noslab/.test(current.pt || '') ? { state: 'none', questions: [], summary: {} } : PLAN_TOOLS.spot_questions;
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings' own heights.
   // DO THE BLUE LINES COVER EVERY WALL (backend lib/plan_wall_confirm.py): one question per apartment, its picture, an answer.
@@ -1263,6 +1266,39 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await firstVisible('real 7th floor');
           await grab('real-confirm-7th-floor');
           }
+        } else if (route === '/projects/p1/plan-questions?pt=walltype') {
+          const ASKED = 'These 4 in walls have no tag. What type are they?';
+          await page.waitForFunction((q) => (document.body.innerText || '').includes(q)
+            && [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40),
+            ASKED, { timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(700);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          for (const w of [ASKED, 'Type P2: PROPOSED 4" UNRATED', 'Type P3: PROPOSED 4" UNRATED - MOLD RESIST.', 'They are different types', 'Not sure']) {
+            if (!t.includes(w)) errors.push(`wall type question did not show: ${w}`);
+          }
+          if (PLAN_TOOLS_NEVER.test(t)) errors.push(`wall type question shows jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          const m = await page.evaluate(() => {
+            const vw = window.innerWidth; const vh = window.innerHeight;
+            const img = [...document.querySelectorAll('img')].find((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40);
+            const r = img ? img.getBoundingClientRect() : null;
+            const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => /^(Type P|They are different|Not sure)/.test((b.getAttribute('aria-label') || b.innerText || '').trim()))
+              .map((b) => b.getBoundingClientRect());
+            return { vw, vh, scrollW: document.documentElement.scrollWidth, picW: r ? r.width : 0, picH: r ? r.height : 0,
+                     picSeen: r ? Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0)) : 0,
+                     buttons: btns.length, onScreen: btns.filter((b) => b.top >= 0 && b.bottom <= vh && b.height >= 44).length };
+          });
+          if (m.scrollW > m.vw + 1) errors.push(`wall type question: the page scrolls sideways (${m.scrollW} > ${m.vw})`);
+          if (m.vw < 768) {
+            if (!(m.picW >= 0.9 * m.vw)) errors.push(`wall type question: the picture is narrow on a phone (${JSON.stringify(m)})`);
+            if (!(m.buttons === 4 && m.onScreen === 4)) errors.push(`wall type question: the four answers are not all on the phone screen (${JSON.stringify(m)})`);
+            if (!(m.picSeen >= 0.25 * m.vh)) errors.push(`wall type question: under a quarter of the phone screen shows the picture (${JSON.stringify(m)})`);
+          }
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-type-${theme}.png`), fullPage: false });
+          seen.wallPosts = [];
+          await page.getByText('Type P3: PROPOSED 4" UNRATED - MOLD RESIST.', { exact: true }).first().click();
+          await page.waitForTimeout(700);
+          const p = (seen.wallPosts || [])[0];
+          if (!(p && p.answer === 'yes' && p.choice === 'P3')) errors.push(`wall type question: the pick was not sent: ${JSON.stringify(p)}`);
         } else if (route === '/projects/p1/plan-questions') {
           // wait for the PICTURE too: the question's words are on screen before its picture arrives, and "Make the picture bigger"
           // is drawn only once it has (waiting for the words alone failed now and then on a loaded machine)

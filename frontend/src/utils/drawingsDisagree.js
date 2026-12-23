@@ -7,6 +7,7 @@
 /** Kinds shown as ordinary rows, in the order a person should meet them. */
 export const KIND_ORDER = [
   'drawings_disagree_slab',
+  'drawings_disagree_legend',
   'drawings_disagree_size',
   'drawings_disagree_light_air',
   'light_air_short',
