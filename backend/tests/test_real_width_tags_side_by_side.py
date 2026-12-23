@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from lib import plan_openings as popen
 from lib import plan_plan_tags as ppt
 from lib.plan_page import PlanPage
 
@@ -19,3 +20,11 @@ def test_singles_and_pairs_of_each_width():
     want = {'36" doors': 6, '32" doors': 4, 'pair of 32" doors': 2, 'pair of 26" doors': 4,
             'pair of 27" doors': 2, '30" doors': 11}
     assert {k: got.get(k) for k in want} == {k: (n, True) for k, n in want.items()}
+
+
+@pytest.mark.skipif(not os.environ.get("PLAN_FIXTURE_PDFS") or not PDF.exists(), reason="the drawing is not here")
+def test_each_window_is_one_line():
+    fams = {"WINDOW SCHEDULE": {"kind": "window", "tags": ["W1", "W2", "W3"], "widths": {}, "corroborations": {},
+                                "qty": {}, "numeric": [], "proof": True, "tier": "schedule_cell", "ambiguous": []}}
+    rows = popen.floor_records(PlanPage(str(PDF), 6), fams, None, "sheet scope")["records"]["WINDOW SCHEDULE"]
+    assert [r["tag"] for r in rows] == ["W1"] * 12

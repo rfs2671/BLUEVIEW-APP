@@ -935,15 +935,22 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
         t["owner"] = t if (near is t and not tie) else (near if near is not t else
                                                          every[ds[1][1]])
     # symbols no tag names: A-Door objects grown by touch, A-Glaz by 10 pt
-    claimed = [t["symbol_bbox"] for t in named if t.get("symbol_bbox")]
-    untagged = []
-    for kind, pad in (("door", DOOR_LINK_PT), ("window", WINDOW_LINK_PT)):
-        boxes = [psym._bbox(o["points"]) for o in objs if o["kind"] == kind]
-        for c in _clusters(boxes, pad):
-            if max(c[2] - c[0], c[3] - c[1]) < MIN_OPENING_PT:
-                continue
-            if not any(_touch(c, b, 1.0) for b in claimed):
-                untagged.append({"kind": kind, "box": [round(v, 1) for v in c]})
+    def no_tag_names():
+        claimed = [t["symbol_bbox"] for t in named if t.get("symbol_bbox")]
+        out = []
+        for kind, pad in (("door", DOOR_LINK_PT), ("window", WINDOW_LINK_PT)):
+            boxes = [psym._bbox(o["points"]) for o in objs if o["kind"] == kind]
+            for c in _clusters(boxes, pad):
+                if max(c[2] - c[0], c[3] - c[1]) < MIN_OPENING_PT:
+                    continue
+                if not any(_touch(c, b, 1.0) for b in claimed):
+                    out.append({"kind": kind, "box": [round(v, 1) for v in c]})
+        return out
+
+    kinds = {t: fams[n]["kind"] for t, n in family_of.items()}
+    while give_missed_symbols(named, no_tag_names(), objs, kinds, _pts(LABEL_SEARCH_IN)):
+        pass                            # a tag that moves to its own opening frees the one it had picked up
+    untagged = no_tag_names()
     recs: Dict[str, List[Dict[str, Any]]] = {n: [] for n in fams}
     for t in sorted(named, key=lambda t: (t["y"], t["x"])):
         fam = family_of[t["text"]]
@@ -989,6 +996,33 @@ def floor_records(page, fams: Dict[str, Dict[str, Any]], units=None,
     return {"records": recs, "orphans": orphans, "legend": legend,
             "untagged": untagged, "unreadable": unreadable, "unlisted": unlisted_layered(page, orphans, named, fams),
             "count_refused": census["refused"], "count_numbers": census["numbers"], "census": census["table"]}
+
+
+def give_missed_symbols(named: Sequence[Dict[str, Any]], spare: Sequence[Dict[str, Any]], objs, kinds: Dict[str, str],
+                        reach: float) -> bool:
+    """ONE DRAWN OPENING IS ONE LINE. A tag is counted whether or not the right symbol was picked up beside it (a wide
+    window is larger than a symbol is looked for), so a tag left with no symbol of its own, or with one of the other
+    kind, takes the nearest opening of its kind that no tag holds: otherwise that opening is listed a second time as
+    one no tag names. One opening to a tag, nearest first. True when any tag took one."""
+    def holds(t) -> bool:
+        b = t.get("symbol_bbox")
+        return b is not None and t.get("owner") is t and any(
+            o["kind"] == kinds[t["text"]] and _touch(psym._bbox(o["points"]), b, 0.5) for o in objs)
+
+    near = []
+    for i, t in enumerate(named):
+        if holds(t):
+            continue
+        near += [(d, i, j) for j, u in enumerate(spare) if u["kind"] == kinds[t["text"]]
+                 and (d := _dist_to_box(t["x"], t["y"], u["box"])) <= reach]
+    tags_, took = set(), set()
+    for _d, i, j in sorted(near):
+        if i not in tags_ and j not in took:
+            tags_.add(i)
+            took.add(j)
+            b = spare[j]["box"]
+            named[i].update(symbol_bbox=tuple(b), symbol_at=((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), owner=named[i])
+    return bool(took)
 
 
 #: tag layers of things that are NOT doors or windows (a CLOSED vocabulary: a layer outside it never excuses a place)
