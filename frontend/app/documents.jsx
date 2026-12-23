@@ -381,6 +381,8 @@ export default function DocumentsScreen() {
         toast.info(tUp('uploadingTitle'), tUp('uploadingMany').replace('{n}', String(files.length)));
       }
       const pid = selectedProject._id || selectedProject.id;
+      // A file that is stored but cannot be read is not "uploaded".
+      const unreadable = [];
       const res = await uploadEach(files, async (file) => {
         const formData = new FormData();
         if (Platform.OS === 'web') {
@@ -389,12 +391,15 @@ export default function DocumentsScreen() {
         } else {
           formData.append('file', { uri: file.uri, name: file.name, type: 'application/pdf' });
         }
-        await dropboxAPI.uploadFile(pid, formData, file);
+        const got = await dropboxAPI.uploadFile(pid, formData, file);
+        if (got?.read?.state === 'failed') unreadable.push({ name: got.name || file.name, ...got.read });
       });
       if (files.length === 1) {
         if (res.failed.length) {
           console.error('Upload failed:', res.failed[0].error);
           toast.error('Upload Error', res.failed[0].error?.response?.data?.detail || 'Could not upload file');
+        } else if (unreadable.length) {
+          toast.error(unreadable[0].label, `${unreadable[0].name}: ${unreadable[0].next_step}`);
         } else {
           toast.success('Uploaded', `${files[0].name} uploaded`);
         }
@@ -402,6 +407,7 @@ export default function DocumentsScreen() {
         res.failed.forEach((f) => console.error('Upload failed:', f.item?.name, f.error));
         const sum = batchSummary(tUp, res, (f) => f?.name);
         toast[sum.kind](sum.title, sum.body);
+        unreadable.forEach((u) => toast.error(u.label, `${u.name}: ${u.next_step}`));
       }
       if (res.ok.length) handleRefresh();
     } catch (error) {

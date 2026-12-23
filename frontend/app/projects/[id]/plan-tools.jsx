@@ -658,7 +658,8 @@ export default function ProjectPlanToolsScreen() {
   // Said while the numbers are on the screen: files that are not in them, and a set that changed since.
   const someFailed = failedLine(filesPart.data);
   const missing = missingLine(filesPart.data);
-  const changed = running ? '' : changedSentence(filesPart.data);
+  // not while one is running or in line: there is nothing to press
+  const changed = running || reading.queued ? '' : changedSentence(filesPart.data);
   const drawingFiles = (filesPart.data && filesPart.data.files) || [];
   // The date is true either way; the green check is for a reading that gave something usable.
   const readTone = readingTone({ quantities: cardQ, model: cardM, problems: cardP });

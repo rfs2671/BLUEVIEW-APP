@@ -21,11 +21,14 @@ server runs the job (server._run_job).
 """
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
 
 from pymongo.errors import DuplicateKeyError
+
+logger = logging.getLogger(__name__)
 
 QUEUE = "plan_run_queue"
 SLOTS = "plan_run_slots"
@@ -166,7 +169,11 @@ async def claim_next(db, owner: str, slot: str, kind: str,
     due = [j for j in queued if int(j.get("handovers") or 0) <= MAX_HANDOVERS
            and (not j.get("not_before") or as_utc(j["not_before"]) <= now)]
     for job in service_order(due, await turns_for(db, _turns(kind))):
-        if not await ready(job):
+        try:
+            if not await ready(job):
+                continue
+        except Exception as e:      # one job's check holds that job and no other
+            logger.warning("plan run %s: not checked: %r", job.get("_id"), e)
             continue
         res = await db[QUEUE].update_one(
             {"_id": job["_id"], "status": "queued"},

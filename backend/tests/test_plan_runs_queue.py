@@ -280,7 +280,7 @@ class IndexingTakesTurns(_Case):
         try:
             order = self.drive(db, go, env={"PLAN_INDEX_TURN_PAGES": "3"})
         finally:
-            for p in patches:
+            for p in reversed(patches):
                 p.stop()
         self.assertEqual(order[:2], [(a, "queued"), (b, "done")], "company B waited for all of company A's file")
         self.assertEqual(len(paid.posts), 10, "a page was paid for twice")

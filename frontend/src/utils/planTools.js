@@ -642,7 +642,7 @@ export const STATE_WORDS = {
 
 // ── the plan reading (plan-glyphs) ───────────────────────────────────────────
 
-export const PLAN_READING_TAKES = 'an hour or two';
+export const PLAN_READING_TAKES = 'up to an hour and a half';
 
 function dateWords(iso) {
   const d = new Date(iso);
@@ -687,7 +687,7 @@ export function describePlanReading(status) {
   const s = status && typeof status === 'object' ? status : null;
   if (!s) {
     return { known: false, queued: false, waitingLine: '', running: false, hasData: false, updatedAt: null, failedLast: false, stoppedLast: false, interrupted: false, stoppedWords: null,
-             busyReindex: false, progressLine: '', done: 0, total: 0, fraction: null, etaLine: '', technical: '' };
+             busyReindex: false, heldWhy: '', progressLine: '', done: 0, total: 0, fraction: null, etaLine: '', technical: '' };
   }
   const lr = s.last_result && typeof s.last_result === 'object' ? s.last_result : {};
   const p = s.progress && typeof s.progress === 'object' ? s.progress : null;
@@ -723,6 +723,7 @@ export function describePlanReading(status) {
     interrupted,
     stoppedWords: interrupted ? stoppedWords(lr, hasData) : null,
     busyReindex,
+    heldWhy: busyReindex && typeof s.held_reason === 'string' ? s.held_reason : '',
     done,
     total,
     fraction: running && total > 0 ? Math.max(0, Math.min(1, done / total)) : null,
@@ -755,6 +756,8 @@ export function runOutcome(body, error) {
     }
     if (status === 409) {
       const reason = detail && typeof detail === 'object' ? detail.reason : null;
+      // `plain`: the server's own words (which file waits, and until when).
+      if (reason && detail.plain) return { started: false, text: String(reason) };
       return { started: false, text: reason ? plainReason(reason) : 'The drawings are still being sorted. Try again in a little while.' };
     }
     return { started: false, text: 'The reading did not start. Tap the button to try again.' };
@@ -800,7 +803,7 @@ export function readingHero({ load, reading, mayRun, online, starting, now, know
     if (!mayRun) return null;
     if (starting) return { label, action: 'run', disabled: true, busy: true, why: '' };
     if (!online) return { label, action: 'run', disabled: true, why: offlineWhy };
-    if (r.busyReindex) return { label, action: 'run', disabled: true, why: 'The drawings are still being sorted. Try again in a little while.' };
+    if (r.busyReindex) return { label, action: 'run', disabled: true, why: r.heldWhy || 'The drawings are still being sorted. Try again in a little while.' };
     return { label, action: 'run', disabled: false, why: '' };
   };
   if (r.running) {

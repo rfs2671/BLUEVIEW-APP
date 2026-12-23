@@ -368,7 +368,9 @@ class ReindexAllWritesTheQueue(_WithDb):
         self.assertEqual(out["queued"], 2)
         self.assertEqual({j["_id"]: j["status"] for j in self.jobs}, {"st": "queued", "ar": "queued"})
         # nothing is removed before its replacement is written
-        self.assertEqual(self.db.document_page_index.rows,
+        # (a re-index also starts the page's tries over; this fake ignores the "$gt" filter)
+        self.assertEqual([{k: v for k, v in r.items() if k != "read_tries"}
+                          for r in self.db.document_page_index.rows],
                          [{"file_id": "st", "page_number": 1, "reread": True}])
 
     def test_resume_keeps_the_rows(self):

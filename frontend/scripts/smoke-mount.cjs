@@ -546,7 +546,7 @@ const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (3)',
   'We compared 554 door and window sizes'];
 // The not-read / reading / failed states: the words the first screen must carry, and words it must never carry.
 const PLAN_TOOLS_STATES = {
-  unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take an hour or two', 'Waiting for the drawings to be read',
+  unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take up to an hour and a half', 'Waiting for the drawings to be read',
     'Ready after the drawings are read'],
   reading: ['Reading your drawings', 'Reading the floor plans', '12 of 35 sheets done', 'You can leave this screen. We will keep going.'],
   failed: ['The last reading did not finish', 'Try again', 'tell the LeveLog office'],

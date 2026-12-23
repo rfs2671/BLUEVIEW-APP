@@ -85,10 +85,24 @@ class YieldingCollection(AsyncFakeCollection):
         await asyncio.sleep(0)
         return sum(1 for d in self.docs if matches(d, flt))
 
+    #: the unique indexes production builds, beside _id
+    UNIQUE = {"document_page_index": ("file_id", "page_number"),
+              "project_files": ("project_id", "dropbox_path")}
+
+    def _check_unique(self, doc):
+        fields = self.UNIQUE.get(self.name)
+        # production's project_files index is partial: a direct upload's "" is free
+        if not fields or any(doc.get(f) in (None, "") for f in fields):
+            return
+        key = tuple(doc.get(f) for f in fields)
+        if any(d is not doc and tuple(d.get(f) for f in fields) == key for d in self.docs):
+            raise DuplicateKeyError(f"E11000 duplicate key {self.name} {key}")
+
     def _insert(self, doc):
         doc.setdefault("_id", ObjectId())
         if any(str(d.get("_id")) == str(doc["_id"]) for d in self.docs):
             raise DuplicateKeyError(f"E11000 duplicate key {self.name} {doc['_id']}")
+        self._check_unique(doc)
         self.docs.append(copy.deepcopy(doc))
 
     async def insert_one(self, doc, **kw):
@@ -132,7 +146,14 @@ class YieldingCollection(AsyncFakeCollection):
     def _update(self, flt, update, upsert):
         for d in self.docs:
             if matches(d, flt):
+                was = copy.deepcopy(d)
                 self._apply(d, update)
+                try:
+                    self._check_unique(d)
+                except DuplicateKeyError:
+                    d.clear()
+                    d.update(was)
+                    raise
                 return _Result(matched_count=1, modified_count=1, upserted_id=None), d
         if upsert:
             doc = {k: v for k, v in flt.items()

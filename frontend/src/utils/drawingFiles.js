@@ -30,7 +30,8 @@ export function missingLine(data) {
 
 /** True when a file needs a person to look: it failed, some of its pages did, or another file is used instead. */
 export function needsLooking(data) {
-  return [...filesById(data).values()].some((f) => f.state === 'failed' || f.state === 'partial' || !!f.not_used);
+  return [...filesById(data).values()].some((f) => f.state === 'failed' || f.state === 'partial' || !!f.not_used
+    || (f.state === 'waiting' && !!f.next_step));    // held for the daily page limit
 }
 
 export function anyReading(data) {

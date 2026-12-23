@@ -72,7 +72,7 @@ class _Reindex(_Case):
         try:
             return self.drive(self.db, main, env=env)
         finally:
-            for p in patches:
+            for p in reversed(patches):     # one name patched twice: last first
                 p.stop()
 
     async def reindex(self, c, every=False):

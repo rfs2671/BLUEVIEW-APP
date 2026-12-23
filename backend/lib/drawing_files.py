@@ -136,6 +136,34 @@ def missing_pages_sentence(files: list) -> Optional[str]:
     return " ".join(out) or None
 
 
+def unread_files_sentence(names: list) -> Optional[str]:
+    """For the downloads: files none of whose pages are in the numbers."""
+    return " ".join(f"{n} could not be read. It is not in these numbers." for n in names) or None
+
+
+def _newer(rec: dict) -> bool:
+    """The pages in use come from an earlier version than the file the row holds."""
+    if rec.get("read_problem") or rec.get("next_pages"):
+        return True
+    if rec.get("copy_failed") and not rec.get("copy_failed_same"):
+        return True
+    changed, read_at = rec.get("content_changed_at"), rec.get("read_at")
+    if not (rec.get("read_hash") or rec.get("read_version_at") or rec.get("read_r2_key")):
+        return False                # never read before: nothing earlier
+    return bool(changed) and (not read_at or changed > read_at)
+
+
+def _failed_but_used(rec: dict, got: dict, pages: int) -> dict:
+    """A file that says it failed while pages of it are in the numbers: it is
+    never called absent, and an earlier version is named by its date."""
+    if not pages or got["state"] != "failed":
+        return got
+    got = {**got, "in_numbers": True}
+    if _newer(rec):
+        got.update(earlier=True, in_use_from=rec.get("read_version_at"))
+    return got
+
+
 def _advice(rec: dict, admin: Optional[bool], linked: bool) -> dict:
     """What to do about a failed file, for the person reading it. Only a company
     admin can press Sync, add or delete; Sync does nothing for a file that is no
@@ -181,11 +209,16 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
     `admin` whether the reader can press Sync and delete."""
     advice = _advice(rec, admin, linked)
     again = advice["again"]
+    if rec.get("switch_error"):
+        return {**_state("failed", "The app could not finish putting the newer version in place.",
+                         "The LeveLog office has been told. This job's numbers are not shown until "
+                         "it is fixed.", pages), "in_numbers": True}
     if str(rec.get("drawing_track") or "") == "ignored":
         return _state("not_used", "Set aside: not used in the numbers")
     problem = rec.get("read_problem")
     if problem in _PROBLEMS:
-        return _could_not(_PROBLEMS[problem], f'{_ASK[problem]} {advice["new"]}')
+        return _failed_but_used(rec, _could_not(
+            _PROBLEMS[problem], f'{_ASK[problem]} {advice["new"]}', pages), pages)
     skipped = (rec.get("index_status") or {}).get("state")
     if skipped == "skipped_generated_report":
         # named on the file list only, never next to the numbers (`own_report`)
@@ -195,6 +228,8 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
     if skipped and skipped != WAITING:
         return _state("not_used", "Not read: its sheets seem to be in other files already. It is not in these numbers.")
     status = (job or {}).get("status")
+    if status == "failed":
+        waiting = ""        # nothing goes on by itself any more
     # `next_pages`: a new version is being read beside this one. So is it when
     # new bytes arrived after the last finished reading and a job is on them.
     changed, read_at = rec.get("content_changed_at"), rec.get("read_at")
@@ -207,24 +242,30 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
         return {**_state("reading" if active else "partial", label, next_step, pages), "earlier": True,
                 "in_use_from": rec.get("read_version_at")}
     if waiting:
-        return _state("waiting", "Waiting for the daily page limit", waiting, pages)
+        return {**_state("waiting", "Waiting for the daily page limit", waiting, pages),
+                "missing": unopened if pages else 0}
     if status in ("queued", "running"):
         # `resume`: pages that failed are being tried again, and until they
         # are read they are still not in the numbers.
         return {**_state("reading", "Reading", "This can take a while. You can leave this screen.", pages),
                 "missing": unopened if (job or {}).get("resume") else 0}
     if not rec.get("r2_key"):
-        return _could_not("it did not finish copying", again)
+        return _failed_but_used(rec, _could_not("it did not finish copying", again, pages), pages)
     if rec.get("copy_failed"):
-        return _state("failed", "This file did not finish copying." if rec.get("copy_failed_same")
-                      else "The newer version did not finish copying. The old one is shown.",
-                      again, pages)
+        return _failed_but_used(rec, _state(
+            "failed", "This file did not finish copying." if rec.get("copy_failed_same")
+            else "The newer version did not finish copying. The old one is shown.",
+            again, pages), pages)
     if status == "failed":
         tail = f"{again} If it fails again, tell the LeveLog office."
         if pages:
             if not rec.get("dropbox_path"):
                 tail = "Check the other pages in the PDF."
-            return _could_not(f"the reading stopped part way, after {pages_words(pages)}", tail, pages)
+            got = _failed_but_used(rec, _could_not(
+                f"the reading stopped part way, after {pages_words(pages)}", tail, pages), pages)
+            if not got.get("earlier"):      # the pages the reading never reached
+                got["missing"] = max(unopened, int((job or {}).get("pages_total") or 0) - pages)
+            return got
         if (job or {}).get("error") == "page count is 0":
             return _could_not("it would not open. It may be damaged or locked with a password",
                               f'Ask whoever sent it for a new copy. {advice["new"]}')
@@ -257,6 +298,11 @@ def nothing_to_read_words(rows: list) -> str:
         why = s["label"].replace("Could not be read: ", "").rstrip(".")
         more = f" {len(failed) - 1} more could not be read either." if len(failed) > 1 else ""
         return f'None of the drawings could be read. "{name}": {why}. {s["next_step"]}{more}'
+    skipped = [n for n, s in rows if s["label"].startswith("Not read: its sheets")]
+    if skipped and all(s["state"] == "not_used" for _n, s in rows):
+        return (f'None of the drawings has been read. "{skipped[0]}" was skipped because its sheets '
+                "seemed to be in other files, and none of those can be used now. Delete it and add it "
+                "again on the Files screen, or rename it in Dropbox and press Sync.")
     return "None of the drawings has been read yet. Wait until a file on the Files screen says Read, then try again."
 
 
@@ -348,7 +394,13 @@ def set_changed(files: list, *, read_files: Optional[dict] = None, read_at=None,
     removed = removed or {}
     live = {str(f["_id"]): f for f in files if str(f.get("drawing_track") or "") != "ignored"}
     set_aside = {str(f["_id"]): f for f in files if str(f["_id"]) not in live}
-    skipped = {k for k, f in live.items() if (f.get("index_status") or {}).get("state")}
+    # left out on purpose; a file waiting for the daily limit is not
+    skipped = {k for k, f in live.items()
+               if (f.get("index_status") or {}).get("state") not in (None, "", WAITING)}
+    # a newer version not read yet: the numbers name the version they use, and
+    # reading the drawings again would change nothing
+    pending = {k for k, f in live.items() if f.get("next_pages")}
+    skipped |= pending
     held = {file_identity(f) for f in live.values()}
     dates, unknown = [], False
     if read_files is not None:
@@ -357,7 +409,7 @@ def set_changed(files: list, *, read_files: Optional[dict] = None, read_at=None,
             if fid not in read_files:
                 if fid not in skipped and file_identity(f) not in before:
                     dates.append(_came_back(f))
-            elif read_files[fid] != file_identity(f):
+            elif read_files[fid] != file_identity(f) and fid not in pending:
                 dates.append(arrived(f))
         gone = [fid for fid, was in read_files.items()
                 if fid not in live and not (_same_bytes(was) and was in held)]
