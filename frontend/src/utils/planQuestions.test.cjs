@@ -143,6 +143,10 @@ ok(M.thicknessChoices(TQ).map((c) => c.value).join() === '2,3' && M.thicknessCho
 ok(/layerAnswer\(projectId, q\.id, value, q\.geometry_hash, version, pick\)/.test(scr) && /answer\('yes', null, c\.value\)/.test(scr)
   && /answer\('no'\)/.test(scr) && /choice \? \{ choice \}/.test(read('src/utils/api.js')),
   'a pick is sent as the choice with a yes; "They are different types" is a no');
+const TG = { kind: 'tag_wall', id: 'g1', prefill: null, choices: [{ value: 'a|1|h|1', text: 'The wall in red in picture 1' }, { value: 'a|1|v|2', text: 'The wall in red in picture 2' }] };
+ok(M.isLayerQuestion(TG) && M.isPickQuestion(TG) && M.isPickQuestion(TQ) && !M.isPickQuestion(LQ('l1')) && !M.isThicknessQuestion(TG),
+  'a tag at a junction goes through the layer endpoints and is answered by picking a wall, as a thickness is by a type');
+ok(/const thick = isPickQuestion\(q\)/.test(scr), 'the screen shows the choices for both');
 ok(/\(q\.evidence \|\| \[\]\)\.map/.test(scr), 'what the other floors tag at the same place is said on the question (evidence, never a pick)');
 ok(/thick \? thickBlock : deckBlock/.test(scr) && /\{thickBlock\}/.test(scr), 'the choices show on a laptop and on a phone');
 

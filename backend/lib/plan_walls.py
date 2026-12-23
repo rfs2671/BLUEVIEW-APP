@@ -1539,7 +1539,12 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                     break
             if i is None:
                 out["unattached"].append({"text": t["text"], "x": round(t["x"], 1),
-                                          "y": round(t["y"], 1), "why": how})
+                                          "y": round(t["y"], 1), "why": how,
+                                          # where its leaders run and its box: the walls they reach are offered to a
+                                          # person (tag_candidates, lib.plan_layer_questions TAG_Q)
+                                          "leaders": [[round(z, 1) for z in ld] for ld in
+                                                      ([t["leader"]] if t.get("leader") else []) + list(t.get("others") or [])],
+                                          "box": [round(z, 1) for z in t["box"]]})
             else:
                 tags_on[i].append(t["text"])
         runs: Dict[int, List[int]] = defaultdict(list)
@@ -1621,12 +1626,42 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         inner_lines(out, sheet, souts)
     for i, w in enumerate(out["walls"], 1):
         w["id"] = i
+    # A TAG WHOSE LEADER ENDS WHERE WALLS MEET names no wall: the walls without a type its leaders reach are offered to a
+    # person (2026-12-23), never guessed
+    for u in out["unattached"]:
+        if u.get("leaders"):
+            u["candidates"] = tag_candidates(u["leaders"], out["walls"])
     out["parapet_notes"] = [{k: v for k, v in n.items() if k != "_wall"} for n in notes]
     for n, src in zip(out["parapet_notes"], notes):
         n["wall"] = src["_wall"]["id"] if src.get("_wall") is not None else None
     for w in out["walls"]:
         for key in [x for x in w if x.startswith("_")]:
             del w[key]
+    return out
+
+
+# ── a tag that names no wall: the walls its leaders reach ──────────────────
+
+#: a wall is offered for a tag that names no wall when the tag's leader touches its run (its pieces' box, this many
+#: points round) and it is at least this many feet long
+TAG_REACH_PT = 1.0
+TAG_CANDIDATE_MIN_LF = 1.0
+
+
+def tag_candidates(leaders: Sequence[Sequence[float]], walls: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """[{"wall", "axis", "thick_in", "lf", "rect", "pieces"}]: the walls without a type a tag's leaders reach."""
+    out = []
+    for w in walls:
+        if w.get("status") != UNTYPED or float(w.get("lf") or 0) < TAG_CANDIDATE_MIN_LF or not w.get("pieces"):
+            continue
+        xs = [r[0] for r in w["pieces"]] + [r[2] for r in w["pieces"]]
+        ys = [r[1] for r in w["pieces"]] + [r[3] for r in w["pieces"]]
+        box = (min(xs) - TAG_REACH_PT, min(ys) - TAG_REACH_PT, max(xs) + TAG_REACH_PT, max(ys) + TAG_REACH_PT)
+        for px, py, qx, qy in leaders:
+            if min(px, qx) <= box[2] and max(px, qx) >= box[0] and min(py, qy) <= box[3] and max(py, qy) >= box[1]:
+                out.append({"wall": w.get("id"), "axis": w["axis"], "thick_in": w["thick_in"], "lf": w["lf"],
+                            "rect": [min(xs), min(ys), max(xs), max(ys)], "pieces": w["pieces"]})
+                break
     return out
 
 
@@ -2311,7 +2346,8 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
         if k is not None:
             in_refused[k].append(u["text"])
             continue
-        out.append(row(UNATTACHED_TAG, UNATTACHED, tag=u["text"], at=[u["x"], u["y"]], why=u["why"]))
+        out.append(row(UNATTACHED_TAG, UNATTACHED, tag=u["text"], at=[u["x"], u["y"]], why=u["why"],
+                       **({"candidates": u["candidates"], "box": u.get("box")} if u.get("candidates") else {})))
     for k, v in enumerate(refused):
         out.append(row(REFUSED_VIEWPORT, REFUSED, viewport=v["title"], rect=v["bbox"], why=v["why"],
                        wall_line_paper_pt=v["wall_line_paper_pt"],

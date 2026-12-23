@@ -89396,7 +89396,7 @@ async def answer_layer_question(project_id: str, question_id: str, body: LayerAn
     await audit_log("plan_layer_confirmed", who, lq.COLLECTION, question_id,
                     {"project_id": pid, "answer": body.answer, "layer": u["layer"], "track": u["track"],
                      "geometry_hash": u["geometry_hash"], "rev": cur["rev"],
-                     **({"choice": doc.get("choice"), "kind": u["kind"]} if u.get("kind") == lq.THICK else {})})
+                     **({"choice": doc.get("choice"), "kind": u["kind"]} if u.get("kind") in (lq.THICK, lq.TAG_Q) else {})})
     return {"id": question_id, "answer": body.answer, "provenance": lq.provenance(doc), "rev": cur["rev"],
             "evidence_hash": lq.evidence_hash(u, {**inp["answers"], question_id: cur})}
 

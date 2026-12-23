@@ -141,9 +141,12 @@ export const COLUMN_ANSWER_NOTES = {
 // differently, a stud with no width, walls drawn off their legend's thickness
 // and the walls no tag reaches, asked one question per thickness per set: a type is PICKED from the legend's types of that
 // thickness (q.choices, pre-filled when there is one: q.prefill), or "They are different types" (no), or "Not sure"
-export const LAYER_KINDS = ['layer_confirm', 'legend_conflict', 'stud_width', 'legend_mismatch', 'wall_thickness'];
+// and a tag whose leader ends where walls meet: the wall it names is PICKED from the walls it reaches (kind 'tag_wall')
+export const LAYER_KINDS = ['layer_confirm', 'legend_conflict', 'stud_width', 'legend_mismatch', 'wall_thickness', 'tag_wall'];
 export const isLayerQuestion = (q) => !!q && LAYER_KINDS.includes(q.kind);
 export const isThicknessQuestion = (q) => !!q && q.kind === 'wall_thickness';
+/** A question answered by picking one of its choices (a type for a thickness, a wall for a tag). */
+export const isPickQuestion = (q) => !!q && (q.kind === 'wall_thickness' || q.kind === 'tag_wall');
 /** The choices of a thickness question in the order shown: the pre-filled one first. */
 export function thicknessChoices(q) {
   const cs = (q && Array.isArray(q.choices)) ? q.choices : [];

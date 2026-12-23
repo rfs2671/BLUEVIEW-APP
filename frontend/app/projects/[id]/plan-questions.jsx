@@ -24,7 +24,7 @@ import {
   NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, mergeDeck, sameAsFor,
   isWallQuestion, mergeWalls, wallProgressWords, wallProgressShare, WALL_ANSWER_NOTES,
   isColumnQuestion, mergeColumns, COLUMN_ANSWER_NOTES,
-  isLayerQuestion, mergeLayers, LAYER_ANSWER_NOTES, isThicknessQuestion, thicknessChoices,
+  isLayerQuestion, mergeLayers, LAYER_ANSWER_NOTES, isPickQuestion, thicknessChoices,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
 } from '../../../src/utils/planQuestions';
 
@@ -269,6 +269,8 @@ export default function PlanQuestionsScreen() {
         next = next.map((x, i) => (i === index ? { ...x, rev: res.rev, evidence_hash: res.evidence_hash || x.evidence_hash } : x));
       }
       if (isDeckQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, picked_option: x.options.some((o) => o.id === picked) ? picked : null } : x));
+      // a pick (a type for a thickness, a wall for a tag) is kept with the answer, so the screen can say what was picked
+      if (isPickQuestion(q)) next = next.map((x, i) => (i === index ? { ...x, choice: value === 'yes' ? pick : null } : x));
       const to = nextToAnswer(next, index + 1);
       setSaved({ text: isDeckQuestion(q) ? 'Saved.' : `Saved: ${WORD[value] || ''}.`, n: Date.now() });
       if (isWallQuestion(q) && value === 'no') {
@@ -443,12 +445,13 @@ export default function PlanQuestionsScreen() {
   const picAlt = wall ? `The walls of ${q.title}: blue lines are the walls the app counts for this apartment. A name beside a grey wall is the apartment asked about it.`
     : deck ? 'The wall drawing. The yellow box is where the drawings say the wall goes from the slab up to the underside of the deck.'
       : isColumnQuestion(q) ? 'Left: the structural drawing. Right: the architect\'s drawing of the same place. The red box is the outline asked about.'
+      : thick && q.kind === 'tag_wall' ? `The floor plan ${q.where || ''}: each picture shows in red one wall tag ${q.tag || ''}'s leader reaches, the tag boxed.`
       : thick ? `The floor plans ${q.where || ''}, one under the other. Every wall in red is drawn ${q.title || ''}: no wall-type tag reaches it.`
       : isLayerQuestion(q) ? (q.kind === 'layer_confirm' ? `The floor plan ${q.where || ''}. Everything in red is drawn on the layer "${q.layer || ''}": are these walls?`
         : `The wall legend ${q.where || ''}: the red box is the entry for wall type ${q.tag || ''}.`)
       : isFloorQuestion(q) ? `The whole floor, sheet ${q.sheet}. Every counted ${q.tag} has a green box.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
   const bigName = isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger';
-  const thick = isThicknessQuestion(q);   // walls with no tag, one thickness: a type is picked from the legend's types
+  const thick = isPickQuestion(q);   // walls with no tag (a type is picked) or a tag at a junction (a wall is picked)
   const yesNo = !deck && !thick;        // a wall, tag or whole-floor question: Yes / No / Not sure. A deck question picks a height.
 
   // The picture's height on a phone: what is left of the middle part under the question's words, never less than 28% of the
@@ -458,7 +461,8 @@ export default function PlanQuestionsScreen() {
   const phoneH = deck ? Math.round(win.height * 0.36) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : 0.28), avail));
   const fitW = win.width - 2 * PAD;
   const picHeight = phone ? phoneH : !wall ? undefined : Math.round(win.height * (side ? 0.66 : 0.5));
-  const answeredNote = q.answer && thick ? `${q.answer === 'yes' ? `You picked type ${q.choice}.` : `You answered: ${(q.buttons || {})[q.answer] || q.answer}.`}${q.provenance ? ` (${q.provenance})` : ''}`
+  const pickedText = thick && q.answer === 'yes' ? (thicknessChoices(q).find((c) => c.value === q.choice) || {}).text : '';
+  const answeredNote = q.answer && thick ? `${q.answer === 'yes' ? `You picked: ${pickedText || q.choice || ''}.` : `You answered: ${(q.buttons || {})[q.answer] || q.answer}.`}${q.provenance ? ` (${q.provenance})` : ''}`
     : q.answer && yesNo ? (wall ? `${WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}`
     : isColumnQuestion(q) ? `${COLUMN_ANSWER_NOTES[q.answer] || ''}${q.provenance ? ` (${q.provenance})` : ''}`
     : isLayerQuestion(q) ? `${(q.kind === 'layer_confirm' ? LAYER_ANSWER_NOTES[q.answer] : `You answered: ${(q.buttons || {})[q.answer] || q.answer}.`) || ''}${q.provenance ? ` (${q.provenance})` : ''}`
