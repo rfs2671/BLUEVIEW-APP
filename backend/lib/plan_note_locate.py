@@ -37,8 +37,10 @@ def enabled() -> bool:
     return os.environ.get(FLAG, "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def cache_key(file_hash: Any, page_number: Any, query: str) -> str:
-    return hashlib.sha1(f"{file_hash}|{int(page_number)}|{' '.join(str(query).upper().split())}".encode("utf-8")).hexdigest()
+def cache_key(file_hash: Any, page_number: Any, query: str, clip: Sequence[float]) -> str:
+    """One note of one sheet: two notes with the same words are told apart by the region that was searched."""
+    where = ",".join(str(round(float(v))) for v in clip)
+    return hashlib.sha1(f"{file_hash}|{int(page_number)}|{' '.join(str(query).upper().split())}|{where}".encode("utf-8")).hexdigest()
 
 
 async def _child(pdf_path: str, page_number: int, clip: Sequence[float], needle: str) -> Optional[Dict[str, Any]]:
@@ -66,7 +68,7 @@ async def locate(db: Any, pdf_path: str, file_hash: Any, page_number: Any, clip:
     """The located box ({"box", "lh"}), {"box": None} when the sheet was read and the note is not there, or None when it is not known
     (yet): never blocks longer than WAIT_S, never runs two children at once, never runs a sheet twice."""
     global _SEM
-    key = cache_key(file_hash, page_number, needle)
+    key = cache_key(file_hash, page_number, needle, clip)
     try:
         doc = await db[COLLECTION].find_one({"_id": key})
     except Exception:
