@@ -84,7 +84,7 @@ def _rooms(ctx, a_pid) -> List[dict]:
 
 def _near(ctx, a_pid, x, y, ppi) -> Optional[str]:
     near = min(((math.hypot(l["x"] - x, l["y"] - y) / ppi, str(l["text"])) for l in _rooms(ctx, a_pid)), default=None)
-    return near[1].capitalize() if near and near[0] <= NEAR_ROOM_IN else None
+    return near[1].capitalize().replace("Living kitchen", "Living room and kitchen") if near and near[0] <= NEAR_ROOM_IN else None
 
 
 def _part(x, y, box) -> str:

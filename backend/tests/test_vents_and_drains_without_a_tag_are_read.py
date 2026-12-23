@@ -787,3 +787,10 @@ class WhatTheReviewersFound(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_living_room_with_a_kitchen_is_said_in_words():
+    from types import SimpleNamespace
+    from lib import plan_clash_symbols as PCS
+    ctx = SimpleNamespace(facts={"labels": {"a": [{"text": "LIVING KITCHEN", "x": 10, "y": 10}]}})
+    assert PCS._near(ctx, "a", 12, 12, 1.0) == "Living room and kitchen"
