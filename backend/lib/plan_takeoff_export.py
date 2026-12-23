@@ -655,6 +655,19 @@ def _ambiguous_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                                           "it is counted in none"))
 
 
+def _size_notes(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
+    """A MARK WHOSE SIZE IS NOT READ KEEPS ITS COUNT, and every line of it says so and where to look."""
+    said = {(str(h.get("family")), S._type_name(str(h.get("subject")))): str(h.get("detail"))
+            for h in records if h.get("record_type") == "set_health" and h.get("kind") == "schedule_size_not_read"}
+    if not said:
+        return
+    for lines in (ctx.out, ctx.refused):
+        for i, ln in enumerate(lines):
+            note = said.get((ln.item, ln.tag))
+            if note:
+                lines[i] = ln._replace(check=f"{ln.check}; {note}" if ln.check else note)
+
+
 def _opening_health_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
     """THE TAGS A LAYERLESS COUNT REFUSES, NAMED (operator ruling 2026-12-14:
     "any tag not proven is refused by name with the reason").
@@ -1153,6 +1166,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     _not_found_lines(ctx, records, ob)
     _unscheduled_tag_lines(ctx, records, ob)
     _plan_tag_lines(ctx, records, ob)
+    _size_notes(ctx, records)
     _ambiguous_lines(ctx, records, ob)
     _unread_schedule_lines(ctx, records)
     _unreconciled_lines(ctx, records)

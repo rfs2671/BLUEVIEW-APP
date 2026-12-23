@@ -530,6 +530,8 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
             log.exception("plan not read for tag symbols: %r", e)
     if not layerless:
         return health
+    from lib import plan_mark_outlines as pmo
+    pmo.extend(layerless, fams)     # a mark in its family's own outline is a tag, however the outline was drawn
     allsyms: List[Dict[str, Any]] = []
     why: List[str] = []
     empty = 0
@@ -729,6 +731,8 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
     # drawn under a dimension or half under another symbol, a row the table test set aside, a different shape of the label,
     # a gridline bubble: each is a place a person settles, never one the app excuses.
     census = layered_census(page, fams, family_of, recs, [])
+    from lib import plan_mark_outlines as pmo
+    pmo.fold_pairs(page, recs, fams)        # a double door tagged over each leaf is one door
     unlisted = unlisted_marks(page, got, fams, orphans)
     return {"records": recs, "orphans": orphans, "legend": [], "untagged": [], "unreadable": [],
             "tag_symbols": True, "count_refused": census["refused"], "count_numbers": census["numbers"],
@@ -1994,6 +1998,11 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                          f"{d['schedule']}; the plans' tags count {d['plans']} on "
                                          f"the {track} set. Both are shown; neither is settled"})
     for name, f in sorted(fams.items()):
+        for t, cell in sorted((f.get("no_size") or {}).items()):
+            says = f'its schedule cell reads "{cell}"' if cell else "its schedule row states none"
+            health.append({"kind": "schedule_size_not_read", "sheet": f.get("sheet"), "subject": t, "family": name,
+                           "detail": f"{t}: size not read, {says}; see the {name}"
+                                     f'{" on sheet " + str(f.get("sheet")) if f.get("sheet") else ""}'})
         for t in f.get("ambiguous") or []:
             health.append({"kind": "tag_in_two_schedules", "sheet": f.get("sheet"),
                            "subject": t, "family": name,
