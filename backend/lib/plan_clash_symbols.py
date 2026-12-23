@@ -5,9 +5,12 @@ the three other drawings, as a tagged pipe is:
 
     the concrete     columns, shear walls and beams of that floor (plan_clash_concrete.vertical_entry, the rule for a riser: the middle of a
                      drawn symbol is what is measured, never its size)
-    the sleeves      the floor's sleeve plan: is there a hole of its kind at it (one hole for one pipe, MATCH_IN / NEAR_MAX_IN of
-                     plan_clash_concrete)
+    the sleeves      the floor's sleeve plan: is there a hole of its kind at it (one hole for one pipe, the pipes with round tags included).
+                     Within MATCH_IN it is there; up to NEAR_MAX_IN it is off, and said with its distance; further, there is none
     the architect    the drains the floor plan prints by name
+
+A pipe known by its layer alone, and a rain leader, may end at this floor: the drawing does not say. They are put beside the concrete and the
+sleeves too, and those with no hole at them are one item for the building, to check on site.
 
 One item per PLACE: a roof drain and its overflow drain are one place, the vents of a roof are one item. What has no name on the plumbing
 plan, and every sheet that could not be compared, is a "not compared" line with the places."""
@@ -28,6 +31,9 @@ KIND = "unread_pipe_symbols"
 #: the sleeve plan's names for a hole one of these pipes may use. A floor drain runs to the sanitary or the storm drain: the plan does not say
 HOLES_FOR = {"vent": ("vent",), "storm": ("storm", "cd drain"), "drain": ("sanitary", "storm", "cd drain")}
 HOLE_WORD = {"vent": "vent", "storm": "storm", "drain": "drain"}
+#: said of a pipe that is known by its layer alone
+NO_TAG = "without a round tag"
+SMALL_OVERLAP = "smaller than the drawings can prove."
 DRAINS = (Y.ROOF_DRAIN, Y.OVERFLOW, Y.FLOOR_DRAIN, Y.AREA_DRAIN, Y.DRAIN)
 
 #: drains whose middles are within this are one place (a roof drain and its overflow drain stand side by side)
@@ -90,7 +96,7 @@ def _part(x, y, box) -> str:
 def _names(symbols: Sequence[dict]) -> str:
     c = Counter(s["kind"] for s in symbols)
     word = {Y.VENT: ("vent through the roof", "vents through the roof"), Y.SCUPPER: ("scupper", "scuppers"), Y.CLEANOUT: ("cleanout", "cleanouts"),
-            Y.LEADER: ("rain leader", "rain leaders")}
+            Y.LEADER: ("rain leader", "rain leaders"), Y.PIPE: (f"pipe {NO_TAG}", f"pipes {NO_TAG}")}
     return ", ".join(_s(n, *word.get(k, (k, k + "s"))) for k, n in sorted(c.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
@@ -131,16 +137,33 @@ def _holes(ctx, track, a_pid, floor) -> List[dict]:
             and str(r.get("floor")) == str(floor) and r.get("footprint_arch") and r.get("kind") != "opening"]
 
 
-def match_holes(symbols: Sequence[dict], holes: Sequence[dict], ppi: float) -> List[Dict[str, Any]]:
+def hole_kinds(s: dict) -> Tuple[str, ...]:
+    """The sleeve plan's names for a hole this pipe may use; () when the drawing does not say what it carries: any hole counts then."""
+    if s["kind"] != Y.PIPE:
+        return HOLES_FOR.get(s["system"], ())
+    return tuple(dict.fromkeys(k for v in s.get("systems") or [s["system"]] for k in X.RISER_TO_SLEEVE.get(v, ())))
+
+
+def tagged_pipes(ctx, track, a_pid) -> List[dict]:
+    """The pipes of this plan that a round tag points at, as match_holes takes them: each has the hole that stands at it."""
+    return [{"at_arch": (r["footprint_arch"]["x"], r["footprint_arch"]["y"]),
+             "holes": tuple(dict.fromkeys(k for v in r["systems"] for k in X.RISER_TO_SLEEVE.get(v, ())))}
+            for r in X._risers([r for r in ctx.gated.get("plumbing") or () if r.get("track") == track and str(r.get("arch_page_id")) == str(a_pid)])
+            if r["footprint_arch"].get("x") is not None]
+
+
+def match_holes(symbols: Sequence[dict], holes: Sequence[dict], ppi: float, tagged: Sequence[dict] = ()) -> List[Dict[str, Any]]:
     """[{"in": distance or None, "hole": row or None, "nearest": inches or None}] beside `symbols`: the hole of its kind each pipe has within
     NEAR_MAX_IN. One hole serves one pipe, and as many pipes as possible get one (nearest first, then a pipe left over may move a
-    neighbour to its second hole). "nearest" is to any hole of its kind, used or not. A hole whose kind is not told counts for every kind:
-    the plan has a hole there."""
-    def want(s, h):
-        return h.get("system") in HOLES_FOR.get(s["system"], ()) or not h.get("system")
-    d = [[math.dist(s["at_arch"], (h["footprint_arch"]["x"], h["footprint_arch"]["y"])) / ppi if want(s, h) else math.inf for h in holes]
-         for s in symbols]
-    options = [sorted((v, j) for j, v in enumerate(r) if v <= X.NEAR_MAX_IN) for r in d]
+    neighbour to its second hole). `tagged` pipes take the hole that stands at them (MATCH_IN) as the others do: it is not free for a
+    neighbour. "nearest" is to any hole of its kind, used or not. A hole whose kind is not told counts for every kind: the plan has a
+    hole there."""
+    def far(at, kinds, h):
+        if kinds and h.get("system") and h["system"] not in kinds:
+            return math.inf
+        return math.dist(at, (h["footprint_arch"]["x"], h["footprint_arch"]["y"])) / ppi
+    d = [[far(s["at_arch"], hole_kinds(s), h) for h in holes] for s in symbols] + [[far(t["at_arch"], t["holes"], h) for h in holes] for t in tagged]
+    options = [sorted((v, j) for j, v in enumerate(r) if v <= (X.NEAR_MAX_IN if i < len(symbols) else X.MATCH_IN)) for i, r in enumerate(d)]
     used: Dict[int, int] = {}
 
     def give(i, seen):
@@ -152,7 +175,7 @@ def match_holes(symbols: Sequence[dict], holes: Sequence[dict], ppi: float) -> L
                 used[j] = i
                 return True
         return False
-    for i in sorted(range(len(symbols)), key=lambda i: options[i][0][0] if options[i] else math.inf):
+    for i in sorted(range(len(d)), key=lambda i: options[i][0][0] if options[i] else math.inf):
         give(i, set())
     mine = {i: j for j, i in used.items()}
     out = []
@@ -195,6 +218,8 @@ class _Sheet:
         self.p_no, self.a_no = _no(row.get("plumbing_sheet")), _no(row.get("arch_sheet"))
         self.lined = all(M.lined_up(ctx, self.track, f) for f in floors) and bool(floors)
         self.through = [s for s in row["symbols"] if s.get("through") and s.get("at_arch")]
+        #: what may end at this floor: the drawing does not say
+        self.loose = [s for s in row["symbols"] if s.get("through") is None and s.get("at_arch")]
         pts = [s["at_arch"] for s in row["symbols"] + row["unread"] if s.get("at_arch")] + [(l["x"], l["y"]) for l in _rooms(ctx, self.a_pid)]
         self.box = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)) if pts else (0, 0, 1, 1)
 
@@ -228,8 +253,23 @@ def _what(symbols: Sequence[dict]) -> str:
     if len(symbols) == 2 and set(kinds) == {Y.ROOF_DRAIN, Y.OVERFLOW}:
         return "roof drain and its overflow drain"
     if len(symbols) == 1:
-        return symbols[0]["kind"]
+        s = symbols[0]
+        return s["kind"] if s["kind"] != Y.PIPE else f"{s['system']} pipe {NO_TAG}" if s.get("system") else f"pipe {NO_TAG}"
     return _names(symbols)
+
+
+def _on_a_run(ctx, sh: "_Sheet", e: dict, s: dict) -> bool:
+    """Whether the list already has this pipe in this concrete, as the end of a pipe run that crosses it (plan_clash_concrete, "pipe")."""
+    ref = X._centre(e["polygon_a"])
+    for f in [*(ctx.result.get("flags") or ()), *(ctx.result.get("within_tolerance") or ())]:
+        poly = (f.get("frame") or {}).get("polygon_a")
+        if f.get("source") != "pipe" or not poly or f.get("track") != sh.track or _pid(f.get("a_sheet")) != sh.a_pid \
+                or math.dist(X._centre(poly), ref) > X.DRAWN_LINE_PT:
+            continue
+        if any(C.point_seg_dist(tuple(s["at_arch"]), tuple(a), tuple(b)) <= float(s["r"]) + X.DRAWN_LINE_PT
+               for ent in f.get("entries") or () for a, b in zip(ent.get("points") or (), (ent.get("points") or ())[1:])):
+            return True
+    return False
 
 
 def _concrete_items(sh: _Sheet, floor: str) -> List[dict]:
@@ -237,11 +277,11 @@ def _concrete_items(sh: _Sheet, floor: str) -> List[dict]:
     view = C._margin_view(sh.row.get("registration"))
     for e in _elements(sh.ctx, sh.track, sh.a_pid, floor):
         hit = []
-        for s in sh.through:
+        for s in [*sh.through, *sh.loose]:
             t = {"source": "riser", "registration": view,
                  "footprint_arch": {"type": "circle", "x": s["at_arch"][0], "y": s["at_arch"][1], "r": s["r"], "size_confirmed": False}}
             ent = X.vertical_entry(t, e["polygon_a"], sh.ppi, X._pair_residual(t, e, e.get("registration"), sh.ppi))
-            if ent:
+            if ent and not (s["kind"] == Y.PIPE and _on_a_run(sh.ctx, sh, e, s)):
                 hit.append((s, ent))
         if not hit:
             continue
@@ -254,13 +294,14 @@ def _concrete_items(sh: _Sheet, floor: str) -> List[dict]:
         crop["member"] = [[round(q[0], 1), round(q[1], 1)] for q in e["polygon_a"]]
         s_no = _no((e.get("s_sheet") or {}).get("sheet_number"))
         inside = any(ent["centre_inside"] for _s2, ent in hit)
-        out.append({"kind": what, "with": "concrete", "x": x, "y": y, "sheet": sh, "floors": [floor], "args": dict(
+        out.append({"kind": what, "with": "concrete", "x": x, "y": y, "sheet": sh, "floors": [floor], "symbols": symbols, "member": member, "args": dict(
             title=f"{what[0].upper()}{what[1:]} {'in' if inside else 'against'} a concrete {X._STRUCT_WORD[e['element']]}",
             story=[f"{sh.p_no} draws {_a(what)} {'inside' if inside else 'at the edge of'} a concrete {member}.",
                    "Flag for engineer review before pouring." if sure and sh.lined else "Check on site before pouring"
-                   + ("." if sure else ": the overlap is smaller than the drawings can prove.")],
+                   + ("." if sure else f": the overlap is {SMALL_OVERLAP}")],
             status=sh.status if sure else M.SITE, rank=M.STRUCTURE, crop=crop, sheets=[sh.row.get("plumbing_sheet"), sh.row.get("arch_sheet"), s_no],
-            detail=[("Concrete", member), ("Printed on the plumbing plan", ", ".join(str(s["label"]) for s in symbols if s.get("label")) or what)]
+            detail=[("Concrete", member), ("Printed on the plumbing plan", ", ".join(str(s["label"]) for s in symbols if s.get("label")) or (
+                "nothing the app could read: the layer says what it is" if any(s["kind"] == Y.PIPE for s in symbols) else what))]
             + sh.why_site())})
     return out
 
@@ -272,64 +313,171 @@ def _sleeve_name(hole_rows: Sequence[dict]) -> str:
     return f"the sleeve plan ({', '.join(names[:2])})" if names else "the sleeve plan"
 
 
-def _sleeve_items(sh: _Sheet, floor: str, arch: Optional[List[dict]]) -> Tuple[List[dict], Dict[str, int]]:
-    """The places whose pipe has no hole of its kind within NEAR_MAX_IN on the floor's sleeve plan."""
+def _hole_word(symbols: Sequence[dict]) -> str:
+    return " or ".join(dict.fromkeys(HOLE_WORD[s["system"]] for s in symbols))
+
+
+def _span(inches: Sequence[float]) -> str:
+    """"about 5 ft", "about 15 in to 3 ft"."""
+    a, b = _feet(min(inches)), _feet(max(inches))
+    return a if a == b else f"{a} to {b.replace('about ', '')}"
+
+
+def _with_concrete(sh: _Sheet, place: dict, lost: Sequence[Tuple[dict, dict]], plan: str) -> None:
+    """A pipe that already is a place of this list for its concrete: what the sleeve plan shows at it is said there, not as a second place."""
+    symbols = [s for s, _g in lost]
+    args, none, word = place["args"], [g for _s2, g in lost if g["in"] is None], _hole_word(symbols)
+    near = [g["in"] if g["in"] is not None else g["nearest"] for _s2, g in lost if g["in"] is not None or g["nearest"] is not None]
+    args["detail"] = [*args["detail"], ("Sleeve plan", f"{_what(symbols)}: no {word} sleeve within {X.MATCH_IN:g} in on {plan}"
+                                       + (f"; the nearest is {_span(near)} away" if near else ""))]
+    if not none:
+        return
+    if args["story"][1].endswith(SMALL_OVERLAP):
+        args["detail"].append(("Overlap with the concrete", SMALL_OVERLAP))
+    if sh.lined:
+        args["status"] = M.FLAG
+    args["story"] = [args["story"][0], "The sleeve plan shows no hole for it either. "
+                     + ("Flag for engineer review" if sh.lined else "Check on site and ask the engineer") + " before pouring."]
+
+
+def _sleeve_items(sh: _Sheet, floor: str, arch: Optional[List[dict]], at_concrete: Sequence[dict] = ()
+                  ) -> Tuple[List[dict], List[dict], List[Tuple[dict, dict]]]:
+    """(items, the symbols that are said, [(symbol, match)] of the loose pipes with no hole at them): the places whose pipe has no hole of its
+    kind at it (MATCH_IN) on the floor's sleeve plan. `at_concrete` are the places already found in the concrete."""
     holes = _holes(sh.ctx, sh.track, sh.a_pid, floor)
-    if not holes or not sh.through:
-        return [], {}
-    got = match_holes(sh.through, holes, sh.ppi)
-    n = {"compared": len(got), "at": sum(1 for g in got if g["in"] is not None and g["in"] <= X.MATCH_IN),
-         "near": sum(1 for g in got if g["in"] is not None and g["in"] > X.MATCH_IN), "none": sum(1 for g in got if g["in"] is None)}
+    both = [*sh.through, *sh.loose]
+    if not holes or not both:
+        return [], [], []
+    got = match_holes(both, holes, sh.ppi, tagged_pipes(sh.ctx, sh.track, sh.a_pid))
     plan = _sleeve_name(holes)
-    lost = [(s, g) for s, g in zip(sh.through, got) if g["in"] is None]
+    off = [(s, g) for s, g in zip(both, got) if g["in"] is None or g["in"] > X.MATCH_IN]
+    lost, loose = [p for p in off if p[0].get("through")], [p for p in off if not p[0].get("through")]
+    said = [s for s, _g in lost]
+
+    def concrete_of(symbols):
+        return next((p for p in at_concrete if any(s is q for s in symbols for q in p["symbols"])), None)
     out = []
     vents = [(s, g) for s, g in lost if s["system"] == "vent"]
-    if vents:
+    alone = [p for p in vents if concrete_of([p[0]]) is None]
+    for p in vents:
+        if concrete_of([p[0]]) is not None:
+            _with_concrete(sh, concrete_of([p[0]]), [p], plan)
+    if alone:
         every = [s for s in sh.through if s["system"] == "vent"]
         # the picture shows the sleeves round the vents: one far from every vent (a legend's sample) only makes the picture smaller
         mine = [h for h in holes if h.get("system") == "vent" and any(
-            math.dist(s["at_arch"], (h["footprint_arch"]["x"], h["footprint_arch"]["y"])) <= PICTURE_IN * sh.ppi for s, _g in vents)]
-        symbols = [s for s, _g in vents]
+            math.dist(s["at_arch"], (h["footprint_arch"]["x"], h["footprint_arch"]["y"])) <= PICTURE_IN * sh.ppi for s, _g in alone)]
+        symbols = [s for s, _g in alone]
         x, y = _middle(symbols)
-        far = [g["nearest"] for _s2, g in vents if g["nearest"] is not None]
-        place = sh.where(x, y) if len(vents) == 1 else "All over " + sh.a_no
-        have = len(every) - len(vents)
+        far = [g["in"] if g["in"] is not None else g["nearest"] for _s2, g in vents if g["in"] is not None or g["nearest"] is not None]
+        flag = sh.lined and any(g["in"] is None for _s2, g in vents)
+        place = sh.where(x, y) if len(alone) == 1 else "All over " + sh.a_no
+        have, other = len(every) - len(vents), len(vents) - len(alone)
         out.append({"kind": "vents", "with": "sleeves", "x": x, "y": y, "sheet": sh, "floors": [floor], "place": place, "args": dict(
             title=(f"{len(vents)} of {len(every)} vents have no sleeve where they are drawn" if len(every) > 1 else
                    "A vent has no sleeve where it is drawn"),
             story=[f"{sh.p_no} draws {_s(len(every), 'vent')} through this slab; "
-                   + ("none has" if not have else f"only {_s(have, 'has', 'have')}") + f" a vent sleeve within {X.NEAR_MAX_IN:g} in on {plan}.",
-                   "Flag for engineer review: which plan is right?" if sh.lined else "Check on site and ask the engineer which plan is right."],
-            status=sh.status, rank=M.FIXTURE, crop=sh.picture(symbols, mine), sheets=[sh.row.get("plumbing_sheet"), sh.row.get("arch_sheet")],
-            detail=([("Nearest vent sleeve", f"{_feet(min(far))} to {_feet(max(far)).replace('about ', '')}" if len(far) > 1 else _feet(far[0]))] if far else [])
+                   + ("it has no" if len(every) == 1 else "none has a" if not have else f"only {_s(have, 'has', 'have')} a")
+                   + f" vent sleeve within {X.MATCH_IN:g} in on {plan}.",
+                   "Flag for engineer review: which plan is right?" if flag else "Check on site and ask the engineer which plan is right."],
+            status=M.FLAG if flag else M.SITE, rank=M.FIXTURE, crop=sh.picture(symbols, mine),
+            sheets=[sh.row.get("plumbing_sheet"), sh.row.get("arch_sheet")],
+            detail=([("Nearest vent sleeve", _span(far))] if far else [])
+            + ([("Listed by itself", f"{other} of them, because it stands at concrete" if other == 1 else
+                 f"{other} of them, because they stand at concrete")] if other else [])
             + [("In the picture", "circles are the vents of the plumbing plan, squares the vent sleeves")] + sh.why_site())})
     drains = [(s, g) for s, g in lost if s["system"] != "vent"]
-    for g_ in _clusters([s for s, _g in drains], ONE_PLACE_IN * sh.ppi):
-        x, y = _middle(g_)
-        what = _what(sorted(g_, key=lambda s: s["kind"] == Y.OVERFLOW))
-        word = HOLE_WORD[g_[0]["system"]]
-        kin = [h for h in holes if h.get("system") in HOLES_FOR[g_[0]["system"]]]
-        near = min((math.dist((x, y), (h["footprint_arch"]["x"], h["footprint_arch"]["y"])) / sh.ppi for h in kin), default=None)
-        closest = sorted(kin, key=lambda h: math.dist((x, y), (h["footprint_arch"]["x"], h["footprint_arch"]["y"])))[:len(g_)]
-        a_word = _nearest_drain(sh, g_, arch)
-        one = f"{sh.p_no} draws {_a(what)} here; " + (f"the nearest {word} sleeve on {plan} is {_feet(near)} away." if near is not None else
-                                                  f"{plan} has no {word} sleeve on this floor.")
-        two = ("Flag for engineer review" if sh.lined else "Check on site and ask the engineer") + " before pouring"
-        if a_word and a_word["d"] > ARCH_WORD_IN:
-            two += f": the nearest drain the architect prints (\"{a_word['text']}\") is {_feet(a_word['d'])} away too."
+    for place in _clusters([s for s, _g in drains], ONE_PLACE_IN * sh.ppi):
+        pairs = [p for p in drains if any(p[0] is s for s in place)]
+        if concrete_of(place) is not None:
+            _with_concrete(sh, concrete_of(place), pairs, plan)
+            continue
+        out.append(_drain_item(sh, floor, pairs, holes, plan, arch))
+    left = []
+    for p in loose:
+        if concrete_of([p[0]]) is None:
+            left.append(p)
         else:
-            two += ": the hole may be missing or in the wrong place."
-        pic_words = [(a_word["x"], a_word["y"])] if a_word and a_word["d"] <= PICTURE_IN * 2 else []
-        out.append({"kind": what, "with": "sleeves", "x": x, "y": y, "sheet": sh, "floors": [floor], "args": dict(
-            title=f"{what[0].upper()}{what[1:]}: no sleeve where {'they are' if len(g_) > 1 else 'it is'} drawn", story=[one, two],
-            status=sh.status, rank=M.FIXTURE,
-            crop=sh.picture(g_, [h for h in closest if math.dist((x, y), (h["footprint_arch"]["x"], h["footprint_arch"]["y"])) / sh.ppi <= PICTURE_IN * 2], pic_words),
-            sheets=[sh.row.get("plumbing_sheet"), sh.row.get("arch_sheet")],
-            detail=[("Printed on the plumbing plan", ", ".join(str(s["label"]) for s in g_ if s.get("label")) or what)]
-            + ([(f"Nearest {word} sleeve", _feet(near))] if near is not None else [])
-            + ([("Architect's drain", f"\"{a_word['text']}\", {_feet(a_word['d'])}")] if a_word else [])
-            + [("In the picture", "circles are the drains of the plumbing plan, squares the nearest sleeves")] + sh.why_site())})
-    return out, n
+            c = concrete_of([p[0]])
+            c["args"]["detail"] = [*c["args"]["detail"], ("Sleeve plan", f"{_what([p[0]])}: no hole of its kind within {X.MATCH_IN:g} in on {plan}")]
+    return out, said, left
+
+
+def _drain_item(sh: _Sheet, floor: str, pairs: Sequence[Tuple[dict, dict]], holes: Sequence[dict], plan: str, arch: Optional[List[dict]]) -> dict:
+    """ONE PLACE where drains have no sleeve at them, or have it 12 to 30 in off."""
+    pairs = sorted(pairs, key=lambda p: p[0]["kind"] == Y.OVERFLOW)
+    g_ = [s for s, _g in pairs]
+    x, y = _middle(g_)
+    what, word = _what(g_), _hole_word(g_)
+    kinds = {k for s in g_ for k in hole_kinds(s)}
+    kin = sorted((math.dist((x, y), (h["footprint_arch"]["x"], h["footprint_arch"]["y"])) / sh.ppi, i) for i, h in enumerate(holes)
+                 if h.get("system") in kinds)
+    none = [g for _s2, g in pairs if g["in"] is None]
+    a_word = _nearest_drain(sh, g_, arch)
+    if none:
+        near = min((g["nearest"] for g in none if g["nearest"] is not None), default=None)
+        if near is not None and near > X.NEAR_MAX_IN:
+            near = kin[0][0]                                # said from the middle of the place, as it is measured on the picture
+        off = None if near is None else _feet(near)
+        one = f"{plan} has no {word} sleeve on this floor." if near is None else \
+            f"{plan} has fewer {word} sleeves within {X.NEAR_MAX_IN:g} in than there are pipes for them." if near <= X.NEAR_MAX_IN else \
+            f"the nearest {word} sleeve on {plan} is {off} away."
+        title = f"no sleeve where {'they are' if len(g_) > 1 else 'it is'} drawn"
+        reason = "the hole may be missing or in the wrong place"
+    else:
+        near = max(g["in"] for _s2, g in pairs)
+        off = _span([g["in"] for _s2, g in pairs])
+        one = f"the nearest free {word} sleeve{' on' if len(g_) == 1 else 's on'} {plan} {'is' if len(g_) == 1 else 'are'} {off} away."
+        title = f"the sleeve is drawn {_feet(near)} off"
+        reason = "the hole may be in the wrong place"
+    flag = sh.lined and bool(none)
+    two = ("Flag for engineer review" if flag else "Check on site and ask the engineer") + " before pouring"
+    if a_word and a_word["d"] > ARCH_WORD_IN:
+        two += f": the nearest drain the architect prints (\"{a_word['text']}\") is {_feet(a_word['d'])} away{' too' if none else ''}."
+    else:
+        two += f": {reason}."
+    pic_words = [(a_word["x"], a_word["y"])] if a_word and a_word["d"] <= PICTURE_IN * 2 else []
+    return {"kind": what, "with": "sleeves" if none else "sleeves off", "x": x, "y": y, "sheet": sh, "floors": [floor], "args": dict(
+        title=f"{what[0].upper()}{what[1:]}: {title}", story=[f"{sh.p_no} draws {_a(what)} here; {one}", two],
+        status=M.FLAG if flag else M.SITE, rank=M.FIXTURE,
+        crop=sh.picture(g_, [holes[i] for v, i in kin[:len(g_)] if v <= PICTURE_IN * 2], pic_words),
+        sheets=[sh.row.get("plumbing_sheet"), sh.row.get("arch_sheet")],
+        detail=[("Printed on the plumbing plan", ", ".join(str(s["label"]) for s in g_ if s.get("label")) or what)]
+        + ([(f"Nearest {word} sleeve", off)] if off else [])
+        + ([("Architect's drain", f"\"{a_word['text']}\", {_feet(a_word['d'])}")] if a_word else [])
+        + [("In the picture", "circles are the drains of the plumbing plan, squares the nearest sleeves")] + sh.why_site())}
+
+
+def _loose_items(ctx, found: Sequence[Tuple[_Sheet, str, List[Tuple[dict, dict]]]]) -> List[dict]:
+    """The pipes that may end at their floor and have no hole at them: one item for the building, its plans listed, the plan with most in the picture."""
+    out = []
+    by: Dict[Any, Dict[int, Tuple[_Sheet, List[str], List[dict]]]] = defaultdict(dict)
+    for sh, floor, off in found:
+        if off:
+            _sh, floors, symbols = by[sh.track].setdefault(id(sh), (sh, [], []))
+            floors.append(floor)
+            symbols += [s for s, _g in off if not any(s is q for q in symbols)]
+    for plans in by.values():
+        plans = sorted(plans.values(), key=lambda p: -len(p[2]))
+        sh, _floors2, mine = plans[0]
+        every, drawn = [s for p in plans for s in p[2]], [s for p in plans for s in p[0].loose]
+        x, y = _middle(mine)
+        one = len(every) == 1
+        holes = [h for h in _holes(ctx, sh.track, sh.a_pid, _floors2[0]) if any(
+            math.dist(s["at_arch"], (h["footprint_arch"]["x"], h["footprint_arch"]["y"])) <= PICTURE_IN * sh.ppi for s in mine)]
+        names = _names(every)
+        out.append({"kind": "loose", "with": "sleeves", "x": x, "y": y, "sheet": sh, "floors": list(dict.fromkeys(f for p in plans for f in p[1])),
+                    "place": sh.where(x, y) if one else "All over " + ", ".join(p[0].a_no for p in plans), "args": dict(
+            title=f"{names} {'has' if one else 'have'} no sleeve where {'it is' if one else 'they are'} drawn",
+            story=[(f"{sh.p_no} draws" if len(plans) == 1 else f"{len(plans)} plumbing plans draw") + f" {_names(drawn)}; "
+                   + (f"{len(every)} of them {'has' if one else 'have'}" if len(drawn) > 1 else "it has")
+                   + f" no hole of {'its' if one else 'their'} kind within {X.MATCH_IN:g} in on the sleeve plan{'s' if len(plans) > 1 else ''}.",
+                   f"The drawings do not say whether {'it goes' if one else 'they go'} through this floor. Check on site before pouring."],
+            status=M.SITE, rank=M.OTHER, crop=sh.picture(mine, holes),
+            sheets=[v for p in plans for v in (p[0].row.get("plumbing_sheet"), p[0].row.get("arch_sheet"))],
+            detail=[(f"{p[0].p_no}, {C.floors_words(p[1])}", f"{len(p[2])}: {_places(ctx, p[0].row, p[2])}") for p in plans]
+            + [("In the picture", f"circles are these pipes on {sh.p_no}, squares the sleeves near them")] + sh.why_site())})
+    return out
 
 
 def _nearest_drain(sh: _Sheet, g: Sequence[dict], arch: Optional[Sequence[dict]]) -> Optional[dict]:
@@ -371,7 +519,7 @@ def _one_per_plan(found: List[dict]) -> List[dict]:
     """More than PLACES_BEFORE_ONE_ITEM places of one plan and floor with the same difference become one item with every place marked."""
     by: Dict[Tuple, List[dict]] = defaultdict(list)
     for f in found:
-        by[(id(f["sheet"]), f["with"], tuple(f["floors"]), f["args"]["status"]) if f["with"] != "concrete" and f["kind"] != "vents" else (id(f),)].append(f)
+        by[(id(f["sheet"]), f["with"], tuple(f["floors"]), f["args"]["status"]) if f["with"] != "concrete" and f["kind"] not in ("vents", "loose") else (id(f),)].append(f)
     out = []
     for fs in by.values():
         if len(fs) <= PLACES_BEFORE_ONE_ITEM:
@@ -382,13 +530,15 @@ def _one_per_plan(found: List[dict]) -> List[dict]:
         x, y = sum(f["x"] for f in fs) / len(fs), sum(f["y"] for f in fs) / len(fs)
         half = (max(190.0, max(abs(m[0] - x) for m in marks) + 40), max(140.0, max(abs(m[1] - y) for m in marks) + 40))
         crop = M.picture(sh.a_pid, sh.a_no, x, y, half=half, marks=marks, hits=[h for f in fs for h in f["args"]["crop"]["hits"]])
-        other = "the sleeve plan has no sleeve of their kind within " + f"{X.NEAR_MAX_IN:g} in" if first["with"] == "sleeves" else \
+        other = f"the sleeve plan has no sleeve of their kind within {X.NEAR_MAX_IN:g} in" if first["with"] == "sleeves" else \
+            f"their sleeve is drawn {X.MATCH_IN:g} to {X.NEAR_MAX_IN:g} in off" if first["with"] == "sleeves off" else \
             f"no drain that {sh.a_no} prints is within {ARCH_WORD_IN / 12:g} ft"
         out.append(dict(first, kind="drains", x=x, y=y, place="All over " + sh.a_no, args=dict(
-            first["args"], title=f"Drains in {len(fs)} places are not where the {'sleeves' if first['with'] == 'sleeves' else 'architect shows them'}"
-            + (" are" if first["with"] == "sleeves" else ""), crop=crop,
+            first["args"], title=f"Drains in {len(fs)} places are not where the {'architect shows them' if first['with'] == 'architect' else 'sleeves are'}",
+            crop=crop,
             story=[f"{sh.p_no} draws drains in {len(fs)} places where {other}.",
-                   "Flag for engineer review: which plan is right?" if sh.lined else "Check on site and ask the engineer which plan is right."],
+                   "Flag for engineer review: which plan is right?" if first["args"]["status"] == M.FLAG else
+                   "Check on site and ask the engineer which plan is right."],
             detail=[("In the picture", "circles are the drains of the plumbing plan")] + sh.why_site())))
     return out
 
@@ -427,7 +577,8 @@ def _places(ctx, row, points: Sequence[dict]) -> str:
     ppi = X._ppi(ctx.scales, a_pid) or X.PT_PER_INCH
     on_plan = all(p.get("at_arch") for p in points)
     pts = [tuple(p["at_arch"]) if on_plan else (p["x"], p["y"]) for p in points]
-    everything = [((s["at_arch"] or (s["x"], s["y"])) if on_plan else (s["x"], s["y"])) for s in row["symbols"] + row["unread"]]
+    everything = [((s["at_arch"] or (s["x"], s["y"])) if on_plan else (s["x"], s["y"])) for s in
+                  row["symbols"] + row["unread"] + (row.get("unproven") or [])]
     everything = [p for p in everything if p] + ([(l["x"], l["y"]) for l in _rooms(ctx, a_pid)] if on_plan else []) or pts
     box = (min(p[0] for p in everything), min(p[1] for p in everything), max(p[0] for p in everything), max(p[1] for p in everything))
     said = Counter()
@@ -450,21 +601,38 @@ def _unread_lines(ctx, row) -> List[dict]:
         line("vents, drains and pipes without a round tag", "the symbols on this sheet could not be read")
         return out
     un = row.get("unread") or []
+
+    def whys(rows):
+        c = Counter(u["why"] for u in rows)
+        return "; ".join(w + (f" ({n})" if len(c) > 1 else "") for w, n in c.most_common())
+    bare = [u for u in un if u.get("kind")]
+    un = [u for u in un if not u.get("kind")]
     if un:
-        why = "; ".join(f"{w}" + (f" ({n})" if len({u['why'] for u in un}) > 1 else "") for w, n in Counter(u["why"] for u in un).most_common())
-        line(f"{_s(len(un), 'pipe or drain', 'pipes or drains')} on this sheet {'was' if len(un) == 1 else 'were'} not read",
-             f"{why}. Where: {_places(ctx, row, un)}")
+        line(f"{_s(len(un), 'round symbol')} the size of a pipe or larger {'was' if len(un) == 1 else 'were'} not read", f"{whys(un)}. Where: {_places(ctx, row, un)}")
+    if bare:
+        line(f"{_s(len(bare), 'drain symbol')} {'was' if len(bare) == 1 else 'were'} not compared", f"{whys(bare)}. Where: {_places(ctx, row, bare)}")
+    unproven = row.get("unproven") or []
+    if unproven:
+        line(f"{_s(len(unproven), 'circle')} that may be {'a pipe, a drain' if len(unproven) == 1 else 'pipes, drains'} or something else "
+             f"{'was' if len(unproven) == 1 else 'were'} not read",
+             ("no round tag could be followed to a pipe on any plumbing plan, and no name could be read at one" if row.get("read_from") != "layers"
+              else "the layers of this sheet do not say which circles are pipes or drains") + f". Where: {_places(ctx, row, unproven)}")
     small = row.get("other_round") or 0
     if small:
         line(f"{_s(small, 'other round symbol')} that may be {'a pipe, a valve or equipment' if small == 1 else 'pipes, valves or equipment'}",
-             "drawn thinner, smaller or larger than the pipes of this set, with no round tag")
+             "drawn in another size, line or layer than the pipes with round tags, or with a gap in the circle")
     lost = row.get("tags_lost") or []
     if lost:
-        line(f"{_s(len(lost), 'round pipe tag')} whose pipe was not found", "the line from the tag could not be followed to a pipe")
+        line(f"{_s(len(lost), 'round pipe tag')} whose pipe was not found", "the line from the tag could not be followed to a pipe"
+             + (f". Their pipes may be among the {len(un)} round symbols above" if len(un) > 1 else ""))
     alone = row.get("labels_alone") or []
     if alone:
-        line(f"{_s(len(alone), 'printed drain or vent name')} with no symbol the app could find", "Printed: " + ", ".join(
-            f"{t}" + (f" ({n})" if n > 1 else "") for t, n in Counter(a["text"] for a in alone).most_common(PLACES_SAID)))
+        by: Dict[str, Counter] = defaultdict(Counter)
+        for a in alone:
+            by[str(a.get("why") or "no symbol was found beside it")][a["text"]] += 1
+        line(f"{_s(len(alone), 'printed drain or vent name')} {'was' if len(alone) == 1 else 'were'} not matched to a symbol", "; ".join(
+            ", ".join(f"\"{t}\"" + (f" ({n})" if n > 1 else "") for t, n in c.most_common(PLACES_SAID))
+            + (f" and {len(c) - PLACES_SAID} more" if len(c) > PLACES_SAID else "") + f": {w}" for w, c in sorted(by.items())))
     return out
 
 
@@ -478,67 +646,60 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
     lines: List[dict] = []
     did: Dict[Any, List[str]] = defaultdict(list)
     used: Dict[Any, List[str]] = defaultdict(list)
-    read: Dict[Any, int] = {}
+    loose: List[Tuple[_Sheet, str, List[Tuple[dict, dict]]]] = []
+    tracks: List[Any] = []
     for row in sorted(rows, key=lambda r: (str(r.get("track")), str(r.get("plumbing_sheet")))):
         track, p_no = row.get("track"), _no(row.get("plumbing_sheet"))
         lines += _unread_lines(ctx, row)
         if row.get("status") == "failed":
             continue
-        read[track] = read.get(track, 0) + len(row["symbols"])
-        named = [s for s in row["symbols"] if s["kind"] != Y.PIPE]
-        pipes = len(row["symbols"]) - len(named)
+        if track not in tracks:
+            tracks.append(track)
         if not row["symbols"] and not row.get("unread"):
             continue
 
         def not_done(what, why, row=row, track=track, p_no=p_no):
             lines.append(M.not_compared(KIND, track=track, what=f"{p_no}: {what}", why=why, page_id=row.get("plumbing_page_id"),
                                         sheet=row.get("plumbing_sheet")))
-        through = [s for s in named if s.get("through")]
+        through = [s for s in row["symbols"] if s.get("through")]
+        maybe = [s for s in row["symbols"] if s.get("through") is None]          # the drawing does not say whether it goes through this floor
         # a whole plan that nothing can be put beside is said as that, whatever could be read on it
         whole = f"the pipes on this plan{f', with {_names(through)},' if through else ''} against walls, columns, footings and sleeves"
         if row.get("level") == C.BELOW_SLAB_LEVEL:
             not_done(whole, "it is the plan of the pipes under the lowest floor, and no sleeve or floor plan shows that level")
             continue
-        if row.get("placement_refused") or not all(s.get("at_arch") for s in through):
+        if row.get("placement_refused") or not all(s.get("at_arch") for s in through + maybe):
             not_done(whole, "this plan could not be lined up with a floor plan")
             continue
         if (track, str(row.get("plumbing_page_id")), str(row.get("arch_page_id"))) not in lined:
             not_done(whole, "this plan and the floor plan are not proven to be the same floor")
             continue
         floors = _floors(row)
-        if pipes and any(_elements(ctx, track, str(row.get("arch_page_id")), f) for f in floors):
-            # their circles are among the sheet's pipe runs, which plan_clash_concrete puts beside the concrete
-            did[track].append(f"{p_no}: {_s(pipes, 'pipe')} that no round tag was followed to, named by the drawing's layers, against the concrete")
-        beside = [s for s in named if not s.get("through")]
+        beside = [s for s in row["symbols"] if s.get("through") is False]
         if beside:
             not_done(_names(beside), "read, but it does not go through this slab, so there is no hole to compare"
                      if len(beside) == 1 else "read, but they do not go through this slab, so there is no hole to compare")
-        if not through:
+        if not through and not maybe:
             continue
         if not floors:
-            not_done(_names(through), "read, but the sheet's title does not say which floor it is")
+            not_done(_names(through + maybe), "read, but the sheet's title does not say which floor it is")
             continue
         sh = _Sheet(ctx, row, floors)
         wide = [s for s in through if s["kind"] in DRAINS and 2 * float(s["r"]) > DRAIN_MAX_IN * sh.ppi]
         if wide:
             not_done(_names(wide), f"drawn wider than {DRAIN_MAX_IN:g} in, so {'it is' if len(wide) == 1 else 'they are'} more likely equipment")
             through = sh.through = [s for s in through if not any(s is w for w in wide)]
-            if not through:
+            if not through and not maybe:
                 continue
         arch, arch_why = architect_drains(ctx, sh.a_pid) if any(s["kind"] in DRAINS for s in through) else ([], None)
         against = []
         concrete = [f for f in floors if _elements(ctx, track, sh.a_pid, f)]
         sleeved = [f for f in floors if _holes(ctx, track, sh.a_pid, f)]
         for f in floors:
-            found += _concrete_items(sh, f)
-            got, _n = _sleeve_items(sh, f, arch)
-            found += got
-            if not got or not any(g["with"] == "sleeves" and g["kind"] != "vents" for g in got):
-                told: List[dict] = []
-            else:
-                told = [s for s in through for g in got if g["kind"] != "vents"
-                        and math.dist(s["at_arch"], (g["x"], g["y"])) <= ONE_PLACE_IN * sh.ppi]
-            found += _architect_items(sh, f, arch, told)
+            in_concrete = _concrete_items(sh, f)
+            got, told, off = _sleeve_items(sh, f, arch, in_concrete)
+            found += in_concrete + got + _architect_items(sh, f, arch, told)
+            loose.append((sh, f, off))
         if concrete:
             against.append("the concrete")
         if sleeved:
@@ -552,27 +713,26 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
             not_done(f"{_names(alone)} against the architect's drains", f"{sh.a_no} prints no drain of that sort by name")
         if against:
             used[track].append(str(row.get("plumbing_page_id")))
-            did[track].append(f"{p_no}: {_names(through)} against " + (", ".join(against[:-1]) + " and " + against[-1] if len(against) > 1 else against[0]))
+            did[track].append(f"{p_no}: {_names(through + maybe)} against " + (", ".join(against[:-1]) + " and " + against[-1] if len(against) > 1 else against[0]))
             used[track].append(sh.a_pid)
         gaps = [f for f in floors if f not in concrete]
         if gaps:
-            not_done(f"{_names(through)} against concrete", "no concrete was read for " + C.floors_words(gaps))
+            not_done(f"{_names(through + maybe)} against concrete", "no concrete was read for " + C.floors_words(gaps))
         gaps = [f for f in floors if f not in sleeved]
         if gaps:
-            not_done(f"{_names(through)} against sleeves", "no sleeve plan was read for " + C.floors_words(gaps))
+            not_done(f"{_names(through + maybe)} against sleeves", "no sleeve plan was read for " + C.floors_words(gaps))
         if arch_why:
             not_done(f"{_names(drains)} against the architect's drains", arch_why)
     items = []
-    for f in _grouped(_one_per_plan(found)):
+    for f in _grouped(_one_per_plan(found + _loose_items(ctx, loose))):
         sh = f["sheet"]
         items.append(M.item(kind=KIND, key=(sh.row.get("plumbing_page_id"), f["with"], f["kind"], round(f["x"] / 12), round(f["y"] / 12)),
                             track=sh.track, floors=f["floors"], place=f.get("place") or sh.where(f["x"], f["y"]), **f["args"]))
-    for track, n in read.items():
+    for track in tracks:
         texts = did.get(track) or []
-        if n and not texts:
-            continue                                        # symbols were read and none could be compared: each is said above
-        lines.append(M.compared(KIND, track=track, text="vents, drains and pipes that carry no round tag" + (": " + "; ".join(texts) if texts else ""),
-                                page_ids=list(dict.fromkeys(used[track]))))
+        if texts:                                           # nothing read, or nothing that could be put beside another plan: said above, never "compared"
+            lines.append(M.compared(KIND, track=track, text="vents, drains and pipes that carry no round tag: " + "; ".join(texts),
+                                    page_ids=list(dict.fromkeys(used[track]))))
     return {"items": items, "lines": lines}
 
 

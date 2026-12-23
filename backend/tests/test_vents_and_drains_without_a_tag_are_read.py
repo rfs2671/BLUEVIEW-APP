@@ -202,7 +202,172 @@ class ASheetWithLayers(unittest.TestCase):
             self.assertEqual((f["unread"], f["other_round"]), ([], 1), r)
 
 
+class TheNameGoesToTheSymbolItStandsAt(unittest.TestCase):
+    """Any closed outline nearer to a printed name than the pipe, whatever it is drawn in, keeps the name from the pipe."""
+
+    def _alone(self, extra, words):
+        d, _c = _tagged()
+        f, = _read(Page(d + extra, words))
+        self.assertEqual(f["symbols"], [])
+        self.assertEqual(len(f["labels_alone"]), 1)
+        return f
+
+    def test_a_drain_drawn_in_another_pen_keeps_its_name(self):
+        plain = _pipe(1026, 800)
+        for drain in (_pipe(1000, 800, r=4, pen=.7), _pipe(1000, 800, r=4, pen=.7, colour=GREY), _pipe(1000, 800, r=11, pen=.7),
+                      _ink(_poly([(996, 796), (1004, 796), (1004, 804), (996, 804), (996, 796)], ""), BLACK, PEN)):
+            f = self._alone([drain, plain], [_w("FD", 1013 if drain["rect"][2] > 1010 else 1006, 800)])
+            self.assertEqual([u["x"] for u in f["unread"]], [1026.0])
+
+    def test_a_drain_with_its_name_inside_the_circle(self):
+        f = self._alone([_pipe(1000, 800, r=6), _pipe(1012, 800)], [_w("FD", 996.5, 800, 6)])
+        self.assertEqual([u["x"] for u in f["unread"]], [1012.0])
+
+    def test_a_name_at_a_tagged_pipe_is_not_given_to_the_next_one(self):
+        d, c = _tagged()
+        x, y = c[0]
+        f, = _read(Page(d + [_pipe(x + 42, y)], [_w("VTR", x + 5, y)]))
+        self.assertEqual((f["symbols"], [u["x"] for u in f["unread"]]), ([], [round(x + 42, 2)]))
+
+    def test_what_is_no_symbol_keeps_no_name(self):
+        """A note's balloon, a dot, and the same drain drawn a second time in grey: the pipe beside them has its name."""
+        d, _c = _tagged()
+        for near in ([_pipe(1008, 786, r=6, pen=.7)], [_pipe(1000, 800, r=4, pen=.3, colour=GREY)]):
+            f, = _read(Page(d + near + [_pipe(1000, 800)], [_w("VTR", 990, 790), _w("7", 1005.6, 786)]))
+            self.assertEqual(_kinds(f), ["vent through the roof"])
+
+    def test_names_as_offices_write_them(self):
+        d, _c = _tagged()
+        for words, kind, size in ((['4"-VTR'], "vent through the roof", '4"'), (['VTR-4"'], "vent through the roof", '4"'),
+                                  (["VENT", "THRU", "ROOF"], "vent through the roof", None), (["TRENCH", "DRAIN"], "drain", None),
+                                  (['4"', "RD", "TYP.", "OF", "4"], "roof drain", '4"')):
+            x, boxes = 990, []
+            for w in words:
+                boxes.append(_w(w, x, 786))
+                x = boxes[-1][3] + 3
+            f, = _read(Page(d + [_pipe(1000, 800)], boxes))
+            self.assertEqual([(s["kind"], s["size"]) for s in f["symbols"]], [(kind, size)], words)
+
+
+class WhatCannotBeReadIsCounted(unittest.TestCase):
+
+    def test_with_no_pen_proven_every_closed_circle_is_counted(self):
+        f, = _read(Page([_pipe(1000, 800), _pipe(1100, 800), _pipe(1200, 900)]))
+        self.assertEqual((f["symbols"], f["unread"], len(f["unproven"])), ([], [], 3))
+
+    def test_a_large_symbol_in_the_plumbing_pen_is_counted(self):
+        d, _c = _tagged()
+        for r in (5.0, 10.0):
+            f, = _read(Page(d + [_pipe(1000, 800, r=r)]))
+            self.assertEqual((f["symbols"], f["other_round"]), ([], 1), r)
+        f, = _read(Page(d + [_pipe(1000, 800, r=10.0)], [_w("RD", 1012, 800)]))
+        self.assertEqual(_kinds(f), ["roof drain"])
+
+    def test_a_circle_of_another_size_on_a_pipe_layer_is_counted(self):
+        s = ASheetWithLayers()
+        f, = _read(s._sheet(_circle(1000, 800, 4.5, "P-Pipe-Sswr"), _circle(1100, 800, 12.0, "P-Pipe-Sswr"), _circle(1200, 800, 0.9, "P-Pipe-Sswr")))
+        self.assertEqual((f["symbols"], [u["x"] for u in f["unread"]], f["other_round"]), ([], [1000.0, 1100.0], 1))
+
+    def test_the_box_of_a_valve_is_no_circle(self):
+        """Its four corners lie on one circle; so do those of a bow tie. In lines or in curves that run straight."""
+        for r in (2.25, 4.0):
+            a = r / math.sqrt(2)
+            p = [(1000 - a, 800 - a), (1000 + a, 800 - a), (1000 + a, 800 + a), (1000 - a, 800 + a), (1000 - a, 800 - a)]
+            box = _poly(p, "P-Pipe-Domh")
+            tie = _poly([(p[0][0] + 100, p[0][1]), (p[1][0] + 100, p[1][1]), (p[3][0] + 100, p[3][1]), (p[2][0] + 100, p[2][1]), (p[0][0] + 100, p[0][1])],
+                        "P-Pipe-Domh")
+            third = lambda u, v, k: (u[0] + (v[0] - u[0]) * k / 3, u[1] + (v[1] - u[1]) * k / 3)
+            curved = dict(box, items=[("c", u, third(u, v, 1), third(u, v, 2), v) for u, v in zip(p, p[1:])])
+            for shape in ([box, tie], [curved]):
+                f, = _read(ASheetWithLayers()._sheet(*shape))
+                self.assertEqual((f["symbols"], f["unread"], f["other_round"]), ([], [], 0), r)
+            d, _c = _tagged()
+            f, = _read(Page(d + [_ink(curved, BLACK, PEN)]))
+            self.assertEqual((f["symbols"], f["unread"], f["other_round"]), ([], [], 0), r)
+
+    def test_a_circle_with_a_gap_at_a_pipes_size_is_counted_and_a_small_elbow_is_not(self):
+        s = ASheetWithLayers()
+        f, = _read(s._sheet(_circle(1000, 800, 2.25, "P-Pipe-Sswr", quarters=3), _circle(1100, 800, 0.9, "P-Pipe-Sswr", quarters=3)))
+        self.assertEqual((f["symbols"], f["unread"], f["other_round"]), ([], [], 1))
+
+    def test_a_drawing_with_layer_names_of_its_own(self):
+        """No layer is a pipe layer by its name's form: what carries a printed name is named, the rest is counted, a note's balloon is neither."""
+        page = Page([_circle(1000, 800, 2.25, "PLUMB-VENT"), _circle(1100, 800, 2.25, "PLUMB-VENT"), _circle(1200, 800, 4, "PLUMB-DRAIN"),
+                     _circle(1300, 800, 6, "PLUMB-NOTE"), _circle(1400, 800, 2.25, "XREF|PLUMB-VENT")], [_w("VTR", 992, 790), _w("RD", 1206, 800)])
+        f, = _read(page)
+        self.assertEqual((_kinds(f), [u["x"] for u in f["unproven"]]), (["roof drain", "vent through the roof"], [1100.0]))
+
+
+class PrintedNamesOnASheetWithLayers(unittest.TestCase):
+
+    def _sheet(self, *more, words=()):
+        p = ASheetWithLayers()._sheet(*more)
+        return Page(p.drawings, words)
+
+    def test_a_printed_name_names_the_circle_beside_it(self):
+        f, = _read(self._sheet(_circle(1000, 800, 2.25, "P-Pipe-Sswr-Vent"), _circle(1200, 800, 4, "P-FIXT"), _circle(1400, 800, 4, "P-FIXT"),
+                               _circle(1600, 800, 4, "P-Fixt-Dran-Flor"), words=[_w("V.T.R.", 990, 790), _w("R.D.", 1206, 800), _w("F.D.", 1606, 800)]))
+        self.assertEqual([(s["x"], s["kind"], s["through"]) for s in sorted(f["symbols"], key=lambda s: s["x"])],
+                         [(1000.0, "vent through the roof", True), (1200.0, "roof drain", True), (1600.0, "floor drain", True)])
+
+    def test_the_architects_name_at_his_own_drain_is_not_the_plumbers(self):
+        """A roof whose background plan prints "AD" at its own drain, drawn twice; the plumbing drawing's drain and pipe stand beside it."""
+        back = [_circle(1020, 800, 3, "XREF|A-PLUMBING FIXTURE"), _circle(1020, 830, 9, "P-Fixt-Dran-Roof"), _circle(1028, 806, 2.25, "P-Pipe-Strm")]
+        f, = _read(self._sheet(*back, words=[_w("AD", 1005, 800, 10), _w("AD", 1005.2, 800, 10)]))
+        self.assertEqual(sorted(s["kind"] for s in f["symbols"]), ["pipe", "roof drain"])
+        self.assertEqual([(a["text"], "background" in a["why"]) for a in f["labels_alone"]], [("AD", True)])
+        f, = _read(self._sheet(_circle(1020, 800, 9, "P-Fixt-Dran-Roof"), words=[_w("AD", 1000, 800)]))
+        self.assertEqual(_kinds(f), ["roof drain"])                          # its layer says which drain it is
+
+    def test_a_name_drawn_twice_names_one_symbol(self):
+        for sheet in (self._sheet(_circle(1000, 800, 2.25, "P-Pipe-Sswr"), _circle(1026, 800, 2.25, "P-Pipe-Sswr"), words=[_w("FD", 1006, 800), _w("FD", 1006.3, 800)]),
+                      Page(_tagged()[0] + [_pipe(1000, 800), _pipe(1026, 800)], [_w("FD", 1006, 800), _w("FD", 1006.3, 800)])):
+            f, = _read(sheet)
+            self.assertEqual([s["x"] for s in f["symbols"] if s["kind"] == "floor drain"], [1000.0])
+
+    def test_a_name_goes_to_no_pipe_of_another_kind_and_to_none_past_an_unread_symbol(self):
+        square = _poly([(1200, 796), (1208, 796), (1208, 804), (1200, 804), (1200, 796)], "P-Fixt-Dran-Flor")
+        f, = _read(self._sheet(_circle(1000, 800, 2.25, "P-Pipe-Domc"), square, _circle(1230, 800, 2.25, "P-Pipe-Sswr"),
+                               words=[_w("V.T.R.", 990, 790), _w("FD", 1210, 800)]))
+        self.assertEqual(sorted((s["x"], s["kind"], s["system"]) for s in f["symbols"]), [(1000.0, "pipe", "cold water"), (1230.0, "pipe", "sanitary")])
+        self.assertEqual(sorted(a["text"] for a in f["labels_alone"]), ["FD", "V.T.R."])
+
+
 class NothingMissedNothingInvented(unittest.TestCase):
+
+    def test_a_name_never_goes_past_a_nearer_symbol_and_every_circle_is_told(self):
+        """Random sheets in both forms: at each name one symbol that is or is not drawn as a pipe, and a plain pipe near by."""
+        rnd = random.Random(5)
+        for trial in range(120):
+            layered = trial % 2
+            d, boxes, named, plain, lost = [], [], set(), set(), 0
+            for k in range(rnd.randint(2, 14)):
+                x, y = 700 + 150 * (k % 7), 300 + 200 * (k // 7)
+                good, gap = rnd.random() < 0.5, round(rnd.uniform(0.5, 6), 1)
+                r = 2.25 if good else rnd.uniform(2, 8)
+                boxes.append(_w("FD", x + r + gap, y))
+                right = round(boxes[-1][3] + gap + rnd.uniform(1.5, 7) + 2.25, 1)
+                if layered:
+                    at = _circle(x, y, 2.25, "P-Pipe-Sswr") if good else _circle(x, y, r, rnd.choice(("XREF|A-FLOR", "P-TEXT")))
+                    d += [at, _circle(right, y, 2.25, "P-Pipe-Sswr")]
+                else:
+                    at = _pipe(x, y) if good else _pipe(x, y, r, pen=rnd.choice((0.3, 0.7)), colour=rnd.choice((BLACK, GREY)))
+                    d += [at, _pipe(right, y)]
+                plain.add(right)
+                if good:
+                    named.add((round(x, 2), y))
+                else:
+                    lost += 1
+            rnd.shuffle(d)
+            f, = _read(self._tagged_page(layered, d, boxes))
+            drains = {(s["x"], s["y"]) for s in f["symbols"] if s["kind"] == "floor drain"}
+            self.assertEqual((drains, len(f["labels_alone"])), (named, lost), trial)
+            told = {u["x"] for u in f["unread"]} | {s["x"] for s in f["symbols"] if s["kind"] == "pipe"}
+            self.assertEqual(told, plain, trial)
+
+    @staticmethod
+    def _tagged_page(layered, d, boxes):
+        return Page((list(ASheetWithLayers()._sheet().drawings) if layered else _tagged()[0]) + d, boxes)
 
     NAMES = {"V.T.R.": "vent through the roof", "FD": "floor drain", "F.D.": "floor drain", "R.D.": "roof drain", "O.D": "overflow drain",
              "AD-2": "area drain", "C.O.": "cleanout"}
@@ -320,6 +485,12 @@ def _run(*a, **kw):
 FAR = 120 * PPI          # ten feet on the building
 
 
+def _column(x, y, w, h):
+    return {"element": "column", "tag": "C4", "track": "filed", "a_sheet": A_REF, "s_sheet": {"page_id": "st", "sheet_number": "S-106"},
+            "level": "ROOF", "registration": REG, "attrs": {"material": "concrete", "drawn_as": "at_level"},
+            "polygon_a": [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]}
+
+
 class TheComparison(unittest.TestCase):
 
     def test_a_drain_with_its_hole_is_no_item_and_one_without_is(self):
@@ -387,6 +558,105 @@ class TheComparison(unittest.TestCase):
         lines = _mod("plan_clash_symbols").clash_more(ctx)["lines"]
         self.assertEqual([l["state"] for l in lines], ["not_compared"])
 
+    def test_an_untagged_pipe_in_a_column_is_an_item(self):
+        """The run check leaves a lone circle to the riser check, and that one takes tagged pipes only."""
+        col = _column(980, 780, 40, 40)
+        pipe = _symbol("pipe", 1000, 800, "storm", None, None)
+        items, lines = _run(_row([pipe]), structure=[col])
+        self.assertEqual([(i["status"], i["rank"], i["title"]) for i in items], [("flag", 1, "Storm pipe without a round tag in a concrete column")])
+        self.assertTrue(any("1 pipe without a round tag against the concrete" in l["text"] for l in lines if l["state"] == "compared"))
+        self.assertEqual(_run(_row([dict(pipe, x=1100, at_arch=[1100, 800])]), structure=[col])[0], [])
+
+    def test_an_untagged_pipe_that_ends_a_run_through_the_same_column_is_not_said_twice(self):
+        col = _column(980, 780, 40, 40)
+        ctx = _ctx(_row([_symbol("pipe", 1000, 800, "storm", None, None)]), structure=[col])
+        run = {"source": "pipe", "track": "filed", "a_sheet": A_REF, "frame": {"polygon_a": col["polygon_a"]}, "entries": [{"points": [[1002, 800], [1200, 800]]}]}
+        ctx.result["flags"] = [run]
+        Z = _mod("plan_clash_symbols")
+        self.assertEqual(Z.clash_more(ctx)["items"], [])
+        run["entries"][0]["points"] = [[1002, 812], [1200, 812]]                # another pipe's run
+        self.assertEqual(len(Z.clash_more(ctx)["items"]), 1)
+
+    def test_every_untagged_pipe_in_concrete_is_said_and_no_other(self):
+        rnd = random.Random(3)
+        for trial in range(60):
+            pipes, cols, truth = [], [], set()
+            for i in range(rnd.randint(1, 8)):
+                x, y = 300 + 200 * (i % 4), 300 + 200 * (i // 4)
+                w, h = rnd.uniform(18, 60), rnd.uniform(18, 60)
+                cols.append(_column(x - w / 2, y - h / 2, w, h))
+                inside = rnd.random() < 0.5
+                px = x + rnd.uniform(-.5, .5) * (w - 8) if inside else x + w / 2 + rnd.uniform(4, 40)
+                py = y + rnd.uniform(-.5, .5) * (h - 8)
+                pipes.append(_symbol("pipe", round(px, 2), round(py, 2), rnd.choice(("storm", "sanitary", "vent", "gas")), None, None))
+                if inside:
+                    truth.add((round(px, 2), round(py, 2)))
+            items, _l = _run(_row(pipes), structure=cols)
+            self.assertEqual({tuple(m[:2]) for i in items for m in i["crop"]["marks"]}, truth, trial)
+
+    def test_pipes_that_may_end_here_are_one_item_to_check_on_site(self):
+        """A pipe known by its layer, and a rain leader: the drawing does not say whether they go through."""
+        s = [_symbol("pipe", 600, 800, "storm", None, None), _symbol("pipe", 800, 800, "sanitary", None, None), _symbol("rain leader", 1000, 800, "storm", "RWL", None)]
+        items, lines = _run(_row(s), [_hole("storm", 603, 800), _hole("storm", 600, 1200)])
+        self.assertEqual([(i["status"], i["rank"], len(i["crop"]["marks"])) for i in items], [("within_tolerance", 3, 2)])
+        self.assertIn("do not say whether they go through", items[0]["story"][1])
+        self.assertFalse(any("does not go through" in str(l.get("why")) for l in lines), lines)
+        self.assertEqual(_run(_row(s), [_hole("storm", 603, 800), _hole("sanitary", 800, 803), _hole("storm", 1000, 800)])[0], [])
+
+    def test_untagged_pipes_on_a_floor_with_nothing_to_compare_are_said(self):
+        items, lines = _run(_row([_symbol("pipe", 1000, 800, "storm", None, None)]))
+        self.assertEqual((items, sorted(l["what"] for l in lines)), ([], ["P-106: 1 pipe without a round tag against concrete",
+                                                                         "P-106: 1 pipe without a round tag against sleeves"]))
+
+    def test_nothing_read_is_never_called_compared(self):
+        self.assertFalse([l for l in _run(_row(), [_hole("storm", 1000, 800)])[1] if l["state"] == "compared"])
+        _i, lines = _run(_row(unproven=[{"x": 1000 + i, "y": 790, "r": 2, "why": "w", "at_arch": [1000 + i, 790]} for i in range(3)]), [_hole("storm", 1000, 800)])
+        self.assertEqual([l["state"] for l in lines], ["not_compared"])
+        self.assertIn("3 circles that may be pipes, drains or something else were not read", lines[0]["what"])
+        self.assertIn("near mech room (3)", lines[0]["why"])
+
+    def test_a_hole_12_to_30_in_off_is_said_with_its_distance(self):
+        items, _l = _run(_row([_symbol("floor drain", 1000, 800, "drain", "FD")]), [_hole("sanitary", 1000 + 25 * PPI, 800)])
+        self.assertEqual([i["status"] for i in items], ["within_tolerance"])
+        self.assertIn("about 25 in away", items[0]["story"][0])
+        self.assertIn("Check on site", items[0]["story"][1])
+        vents = [_symbol("vent through the roof", 600 + 200 * i, 800, "vent", "VTR") for i in range(5)]
+        items, _l = _run(_row(vents), [_hole("vent", 600 + 200 * i + 25 * PPI, 800) for i in range(5)])
+        self.assertEqual([(i["title"], i["status"]) for i in items], [("5 of 5 vents have no sleeve where they are drawn", "within_tolerance")])
+
+    def test_the_hole_at_a_tagged_pipe_is_not_free_for_the_drain_beside_it(self):
+        row, holes = _row([_symbol("floor drain", 1000, 800, "drain", "FD")]), [_hole("sanitary", 1000 + 20 * PPI, 800)]
+        tagged = {"record_type": "stack", "track": "filed", "plumbing_page_id": "p", "arch_page_id": "a", "a_sheet": A_REF, "system": "sanitary",
+                  "footprint_arch": {"type": "circle", "x": 1000 + 21 * PPI, "y": 800, "r": 2.25}}
+        ctx = _ctx(row, holes)
+        ctx.gated["plumbing"].append(tagged)
+        items = _mod("plan_clash_symbols").clash_more(ctx)["items"]
+        self.assertEqual([i["status"] for i in items], ["flag"])
+        self.assertIn("fewer drain sleeves", items[0]["story"][0])
+
+    def test_a_vent_at_a_wall_without_a_sleeve_is_one_place(self):
+        vents = [_symbol("vent through the roof", 600 + 200 * i, 800, "vent", "VTR") for i in range(3)]
+        items, _l = _run(_row(vents), [_hole("vent", 600, 800)], structure=[_column(980, 780, 40, 40)])
+        marks = sorted(tuple(m[:2]) for i in items for m in i["crop"]["marks"])
+        self.assertEqual(marks, [(800, 800), (1000, 800)])
+        self.assertIn("no hole for it either", next(i for i in items if i["rank"] == 1)["story"][1])
+        self.assertIn("2 of 3 vents", next(i for i in items if i["rank"] == 2)["title"])
+
+    def test_a_roof_drain_beside_a_floor_drain_are_both_measured(self):
+        s = [_symbol("roof drain", 1000, 800), _symbol("floor drain", 1012, 800, "drain")]
+        items, _l = _run(_row(s), [_hole("storm", 1000 + 2 * FAR, 800), _hole("sanitary", 1012 + FAR, 800)])
+        self.assertEqual(len(items), 1)
+        self.assertIn("about 10 ft", items[0]["story"][0])
+        self.assertIn("storm or drain sleeve", items[0]["story"][0])
+
+    def test_the_words_for_what_was_not_read_claim_no_missing_tag(self):
+        u = [{"x": 1000, "y": 790, "r": 2, "why": _mod("plan_stacks_symbols").NOT_READ, "at_arch": None}] * 2
+        _i, lines = _run(_row(unread=u, tags_lost=[(1, 2)] * 2))
+        text = " ".join(l["what"] + l["why"] for l in lines)
+        self.assertNotIn("no round tag", text)
+        self.assertNotIn("pipes or drains", text)
+        self.assertIn("may be among the 2 round symbols", text)
+
     def test_a_drain_of_another_sort_says_nothing(self):
         far = [_w("R.D.", 1000 + FAR, 800)]
         items, lines = _run(_row([_symbol("area drain", 1000, 800)]), arch=far)
@@ -409,7 +679,7 @@ class TheComparison(unittest.TestCase):
         u = [{"x": 1000, "y": 790, "r": 2, "why": "no name", "at_arch": [1000, 790]}, {"x": 1001, "y": 760, "r": 2, "why": "no name", "at_arch": [1001, 760]}]
         _i, lines = _run(_row(unread=u))
         said = [l for l in lines if l["state"] == "not_compared"]
-        self.assertEqual(said[0]["what"], "P-106: 2 pipes or drains on this sheet were not read")
+        self.assertEqual(said[0]["what"], "P-106: 2 round symbols the size of a pipe or larger were not read")
         self.assertIn("near mech room (2)", said[0]["why"])
 
     def test_a_plan_that_is_not_placed_makes_no_item_and_says_so(self):
@@ -418,21 +688,25 @@ class TheComparison(unittest.TestCase):
         self.assertEqual(items, [])
         self.assertTrue([l for l in lines if l["state"] == "not_compared" and "1 roof drain" in l["what"]])
 
-    def test_every_drain_far_from_a_hole_is_an_item_and_no_other_is(self):
+    def test_every_drain_without_its_hole_at_it_is_an_item_and_no_other_is(self):
+        """At it (12 in), 12 to 30 in off (check on site, with the distance), or none within 30 in (the engineer)."""
         rnd = random.Random(7)
         for trial in range(80):
-            symbols, holes, lost = [], [], set()
+            symbols, holes, lost = [], [], {}
             for i in range(rnd.randint(1, 6)):
                 x, y = 300 + 200 * (i % 6) + 0.0, 300 + 250 * (i // 6) + 0.0
                 symbols.append(_symbol("floor drain", x, y, "drain", "FD"))
                 a = rnd.uniform(0, 2 * math.pi)
-                off = rnd.choice((rnd.uniform(0, 29), rnd.uniform(31, 60))) * PPI
+                off = rnd.choice((rnd.uniform(0, 11.5), rnd.uniform(12.5, 29.5), rnd.uniform(30.5, 60))) * PPI
                 holes.append(_hole(rnd.choice(("sanitary", "storm")), x + off * math.cos(a), y + off * math.sin(a)))
-                if off > 30 * PPI:
-                    lost.add((x, y))
+                if off > 12 * PPI:
+                    lost[(x, y)] = ("flag" if off > 30 * PPI else "within_tolerance", off / PPI)
             rnd.shuffle(holes)
             items, _l = _run(_row(symbols), holes)
-            self.assertEqual({tuple(i["crop"]["marks"][0][:2]) for i in items}, lost, trial)
+            self.assertEqual({tuple(i["crop"]["marks"][0][:2]): i["status"] for i in items}, {k: v[0] for k, v in lost.items()}, trial)
+            for i in items:
+                inches = lost[tuple(i["crop"]["marks"][0][:2])][1]
+                self.assertIn(f"about {round(inches)} in" if inches < 36 else f"about {round(inches / 12)} ft", i["story"][0])
 
 
 if __name__ == "__main__":
