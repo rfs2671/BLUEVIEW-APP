@@ -986,7 +986,6 @@ export default function ProjectFilesScreen() {
           contentContainerStyle={s.scrollContent}
           showsVerticalScrollIndicator={false}
         >
-          <ScanNotice projectId={projectId} version={files.length} />
           {/* Title row: name, count, and the three everyday actions. */}
           <View style={s.titleSection}>
             <View style={s.titleRow}>
@@ -1040,6 +1039,8 @@ export default function ProjectFilesScreen() {
               )}
             </View>
           </View>
+
+          <ScanNotice projectId={projectId} version={files.length} />
 
           {loading ? (
             <View style={s.loadingContainer}>

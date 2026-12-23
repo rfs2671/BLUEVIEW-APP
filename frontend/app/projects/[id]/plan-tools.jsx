@@ -690,7 +690,6 @@ export default function ProjectPlanToolsScreen() {
               </View>
             </GlassCard>
             <BetaLine style={styles.cardGap} />
-            {allowed ? <ScanNotice projectId={projectId} /> : null}
             {!isOnline ? (
               <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
                 <CloudOff size={22} color={colors.text.primary} />
@@ -707,6 +706,7 @@ export default function ProjectPlanToolsScreen() {
 
             {/* a few questions a person can answer by looking at the drawing */}
             {hero.kind === 'ready' ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} /> : null}
+            {allowed ? <ScanNotice projectId={projectId} /> : null}
             {/* ── which drawings (only when there are two) ─────────────────── */}
             {choices.length > 1 ? (
               <View style={styles.switchBlock}>

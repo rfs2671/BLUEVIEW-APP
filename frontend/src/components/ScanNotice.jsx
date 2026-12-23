@@ -24,7 +24,7 @@ export default function ScanNotice({ projectId, version, style }) {
   return (
     <View accessibilityRole="alert" style={[styles.box, { backgroundColor: colors.status.warningBg }, style]}>
       {notice.lines.map((line, at) => (
-        <View key={line.words}>
+        <View key={line.words} style={styles.line}>
           <Text style={[styles.text, { color: colors.text.primary }]}>{line.words}</Text>
           {line.more ? (
             <PlanButton variant="plain" title={open[at] ? line.more.hide : line.more.show} onPress={() => setOpen((v) => ({ ...v, [at]: !v[at] }))} />
@@ -41,5 +41,6 @@ export default function ScanNotice({ projectId, version, style }) {
 const styles = StyleSheet.create({
   box: { borderRadius: 14, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, marginBottom: spacing.md },
   text: { fontSize: 16, lineHeight: 23, fontWeight: '700' },
+  line: { marginBottom: spacing.xs },
   list: { fontSize: 15, lineHeight: 22, marginBottom: spacing.xs },
 });

@@ -45,6 +45,9 @@ section('shown', () => {
   ok(/<ScanNotice projectId=\{projectId\}/.test(read('app/projects/[id]/files.jsx')), 'on Plans & Files, where drawings are uploaded');
   ok(/<ScanNotice projectId=\{projectId\}/.test(read('app/projects/[id]/plan-tools.jsx')), 'and on Takeoff & Model');
   ok(/plan-scan-check/.test(read('src/utils/api.js')), 'the call');
+  const after = (file, first) => { const t = read(file); return t.indexOf('<ScanNotice') > t.indexOf(first) && t.indexOf(first) > 0; };
+  ok(after('app/projects/[id]/files.jsx', 'accessibilityLabel="Upload PDF"'), 'below the upload button: a long notice never pushes it off the screen');
+  ok(after('app/projects/[id]/plan-tools.jsx', '<PlanQuestionsBanner'), 'below the first button on Takeoff & Model');
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
