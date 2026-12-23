@@ -84,6 +84,10 @@ def legend_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             continue
         tr, tag, kind = _track(r), str(p.get("tag")), str(p.get("issue"))
         places = p.get("places") or []
+        # only what a person on the job can answer: a note that differs from its section is the architect's to settle
+        # (both quoted, never one picked), a thickness that is the structural engineer's is the structural rule's
+        if kind not in ("legend_conflict", "stud_width"):
+            continue
         if kind == "stud_width" and not (places and places[0].get("width_elsewhere")):
             continue
         key = f"{'CONFLICT' if kind == 'legend_conflict' else 'STUD'}:{tag}"
