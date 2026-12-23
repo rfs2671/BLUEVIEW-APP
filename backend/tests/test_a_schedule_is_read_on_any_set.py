@@ -263,7 +263,8 @@ def _doors(*widths):
 
 def _census(page, schedules, fams=None):
     floors = [{"arch_p": {"sheet_number": "p1"}}]
-    return {i["subject"]: i for i in ppt.census(floors, lambda _p: page, schedules, fams or {})}
+    return {i["subject"]: i for i in ppt.census(floors, lambda _p: page, schedules, fams or {})
+            if i.get("sheet") != "(set)"}          # the set's own "not looked for" statement is tested apart
 
 
 def test_doors_tagged_by_width_are_counted_by_width_and_linked_only_when_one_row_has_it():
@@ -310,7 +311,8 @@ def test_a_typical_plan_counts_once_for_each_floor_it_names_and_an_unnamed_floor
         items = ppt.census([{"arch_p": plan}], lambda _p: page, _doors(36), {})
         out = export.build([dict(i, record_type="set_health") for i in items])
         assert [ln.qty for ln in out.lines] == want
-        assert bool(out.refused) is not bool(want)
+        refused = [ln for ln in out.refused if "not looked for" not in ln.reason]
+        assert bool(refused) is not bool(want)
 
 
 # ── a panel's unit size and type ───────────────────────────────────────────

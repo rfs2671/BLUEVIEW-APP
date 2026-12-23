@@ -203,6 +203,9 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     said = _NOT_FOUND.search(raw)
     if said:
         return said.group(0)
+    said = re.search(r"Doors with no tag were not looked for on this set: (?:(?! \(sheet)[^;])+", raw)
+    if said:
+        return said.group(0)
     said = re.search(r"\d+ doors? (?:has|have) no tag and (?:is|are) not in this count|doors with no tag are not read on this sheet", raw)
     if said:                        # the number is the point: a door total is never shown as complete
         return said.group(0)
@@ -321,7 +324,7 @@ _NOUN = {"ROOMS PTAC UNITS": "room AC unit", "EXHAUST FAN": "exhaust fan", "WALL
          "WINDOW": "window", "INTERIOR DOOR": "interior door", "EXTERIOR DOOR": "exterior door"}
 
 
-_UNIT_SAYS = re.compile(r"(?:Size as scheduled|Schedule type): [^;]+|[^;]+: size not read, [^;]+")
+_UNIT_SAYS = re.compile(r"(?:Size as scheduled|Schedule type|Schedule and plan disagree): [^;]+|[^;]+: size not read, [^;]+")
 
 
 def item_name(item: str, tag: str) -> str:

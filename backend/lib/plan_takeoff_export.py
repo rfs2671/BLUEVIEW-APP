@@ -666,7 +666,7 @@ def _size_notes(ctx: _Ctx, records: Sequence[Dict[str, Any]]) -> None:
     grilles: set = set()
     for h in records:
         if h.get("record_type") == "set_health" and h.get("kind") in (
-                "schedule_unit_size", "schedule_size_not_read", "schedule_unit_type"):
+                "schedule_unit_size", "schedule_size_not_read", "schedule_unit_type", "schedule_plan_width_disagrees"):
             key = (str(h.get("family")), S._type_name(str(h.get("subject"))))
             if h["kind"] == "schedule_unit_type" and str(h.get("detail")).startswith("grille"):
                 grilles.add(key)
@@ -942,6 +942,9 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         if h.get("class") == "width":
             item, shown = "Door tags by width", tag if tag.endswith("doors") else f"{tag} doors"
             said = f"counted from the width tags on the plan, not from a schedule mark: {h.get('detail')}"
+        elif h.get("class") == "elevator":
+            item, shown = "Elevator doors", "elevator doors"
+            said = str(h.get("detail"))
         elif h.get("class") == "untagged":
             item, shown = "Doors with no tag, by width", tag
             said = f"counted from the drawing: {h.get('detail')}"
@@ -958,6 +961,9 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not added up: which floor the sheet "
                                         f"is for is not read"))
+        elif h.get("class") == "untagged" and str(h.get("detail")).startswith("Doors with no tag were not looked"):
+            ctx.refused.append(Line(DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, "", "", "",
+                                    "", str(h.get("detail"))))
         elif h.get("class") == "untagged":
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{h.get('detail')} (sheet {sheet})"))

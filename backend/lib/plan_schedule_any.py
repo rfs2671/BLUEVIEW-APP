@@ -227,7 +227,7 @@ def _entry(mark: str, note: str, name: str, sub: Optional[str], header: str, cel
         h = inches(cells.get("height"))
     return {"mark": mark, "note": note or None, "kind": _kind_for(name, sub, header, mark, words),
             "width_in": w, "height_in": h, "size_text": size_text, "type": _value(cells.get("type")),
-            "rating": _value(cells.get("rating"))}
+            "rating": _value(cells.get("rating")), "words": words}
 
 
 def _read_down(name: str, headers: List[str], rows: Sequence[Sequence[Any]], cand: Dict[str, Any]

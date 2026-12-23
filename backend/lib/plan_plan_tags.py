@@ -99,7 +99,7 @@ def door_rows(schedules: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         for e in psa.read_entries(name, s.get("columns") or [], s.get("rows") or [])["entries"]:
             if e["kind"] == "door" and (e["mark"], e["width_in"]) not in seen:
                 seen.add((e["mark"], e["width_in"]))
-                out.append(e)
+                out.append(dict(e, family=name, sheet=s.get("sheet_number")))
     return out
 
 
@@ -199,6 +199,83 @@ def settle_pairs(found: Sequence[Dict[str, Any]], text_width: float, places: Seq
     return {k: sum(1 for _o, n in mine if n == k) for k in (1, 2)}
 
 
+# ── the schedule against the plan ─────────────────────────────────────────
+
+#: two widths are the same within this (inches)
+SAME_IN = 0.01
+#: a plan label is at a door within this distance of its leaves (inches)
+LABEL_IN = 48.0
+#: an elevator's label is at its door panels within this distance (inches)
+ELEVATOR_IN = 96.0
+_CLOSET_FILLER = {"CLOSET", "CLOSETS", "DOOR", "DOORS", "DOUBLE", "AND", "THE", "AT"}
+
+
+def _feet(inches: float) -> str:
+    ft, rest = divmod(round(inches), 12)
+    return f"{ft}'-{rest}\""
+
+
+def _on(sheet) -> str:
+    return f"the door schedule (sheet {sheet})" if sheet else "the door schedule"
+
+
+def _double_rows(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The rows that say they are a closet's double door and state no one width."""
+    return [r for r in rows if r.get("width_in") is None
+            and re.search(r"\bCLOSETS?\b.*\bDOUBLE\s+DOOR", str(r.get("words") or "").upper())]
+
+
+def _closet_names(row: Dict[str, Any]) -> set:
+    """The closets a double-door row names ("W/D & HWH CLOSETS DOUBLE DOOR": W/D, HWH)."""
+    words = str(row.get("words") or "").upper()
+    before = words[:words.find("DOUBLE")]
+    return {w for w in re.findall(r"[A-Z][A-Z/]*[A-Z]", before) if w not in _CLOSET_FILLER and len(w) <= 4}
+
+
+def _near(o: Dict[str, Any], box: Sequence[Any], reach: float) -> bool:
+    x, y = (box[1] + box[3]) / 2, (box[2] + box[4]) / 2
+    return math.hypot(max(o["box"][0] - x, 0.0, x - o["box"][2]), max(o["box"][1] - y, 0.0, y - o["box"][3])) <= reach
+
+
+def _marked_widths(found: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each marked door whose printed width (agreeing with its drawn leaf) is not the scheduled one. The door is
+    counted once either way; which width is ordered is not decided here."""
+    by = {r["mark"]: r for r in rows if r.get("width_in")}
+    out, seen = [], set()
+    for o in found:
+        for t in o["tags"]:
+            r = by.get(t["text"])
+            if r is None or o["width_in"] is None or abs(o["n"] * o["width_in"] - r["width_in"]) <= SAME_IN:
+                continue
+            if (t["text"], o["width_in"]) not in seen:
+                seen.add((t["text"], o["width_in"]))
+                out.append({"subject": t["text"], "class": "schedule_plan", "kind_of": "door", "count": 0,
+                            "counted": False, "family": r.get("family"), "schedule_width": r["width_in"],
+                            "schedule_sheet": r.get("sheet"), "plan_width": o["n"] * o["width_in"],
+                            "leaves": o["n"], "leaf_width": o["width_in"]})
+    return out
+
+
+def disagreements(items: Sequence[Dict[str, Any]], track: str) -> List[Dict[str, Any]]:
+    """One set-health item per mark: the schedule's width, what the plans print, and the sheets of both."""
+    by: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    for it in items:
+        by[(str(it.get("family")), it["subject"])].append(it)
+    out = []
+    for (family, mark), got in sorted(by.items()):
+        plan = []
+        for width in sorted({(g["leaves"], g["leaf_width"]) for g in got}):
+            sheets = sorted({str(g.get("sheet")) for g in got if (g["leaves"], g["leaf_width"]) == width})
+            shown = f'{width[1]:g}"' if width[0] == 1 else f'two {width[1]:g}" leaves'
+            plan.append(f"{shown} on sheet {', '.join(sheets)}")
+        out.append({"kind": "schedule_plan_width_disagrees", "sheet": got[0].get("schedule_sheet"), "subject": mark,
+                    "family": family, "track": track,
+                    "detail": f"Schedule and plan disagree: {_on(got[0].get('schedule_sheet'))} gives {mark} as "
+                              f"{_feet(got[0]['schedule_width'])} wide, the plans print {' and '.join(plan)} at "
+                              f"the door. Counted once, both widths shown"})
+    return out
+
+
 def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
                door_marks: Sequence[str] = ()) -> List[Dict[str, Any]]:
     """[{"subject", "class": "width" | "mark" | "untagged", "count", "counted", "detail", ...}] for one plan page."""
@@ -224,26 +301,60 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
     # THE DRAWN DOORS: on a plan with no tag layers, to count what no tag names; on any plan, to say whether two
     # width tags side by side are two doors or one pair. A layered plan's untagged symbols are the layer path's.
     found, unread = None, None
-    if (not layered and door_marks) or any(_paired(p) for p in widths.values()):
+    doubles = _double_rows(rows)
+    if (not layered and door_marks) or any(_paired(p) for p in widths.values()) or (doubles and widths):
         # only a tag that is counted as a door may take a drawn door: a printed length that is a dimension may not,
         # or the door beside it would be in neither list
         named = [{"text": printed_as[v], "x": x, "y": y} for v, places in widths.items() for x, y in places]
         named += [t for t in tags if (m := _MARK.match(t["text"])) and m.group(1) in ("D", "DR")
                   and t.get("shape") != "diamond"]
         found, unread = drawn_doors(page, named, door_marks)
+    stated = sorted({r["width_in"] for r in rows if r.get("width_in")})
+    words = (pts.word_frame(page)[0] or []) if found is not None else []
+
+    def against_schedule(v: float) -> str:
+        """A tagged width no schedule row states: both are named, neither is chosen."""
+        if not stated or any(abs(v - w) <= SAME_IN for w in stated):
+            return ""
+        sheet = next((r.get("sheet") for r in rows if r.get("width_in")), None)
+        listed = ", ".join(f'{w:g}"' for w in stated)
+        open_rows = ", ".join(str(r["mark"]) for r in rows if r.get("width_in") is None)
+        also = f", and gives no width for type {open_rows}" if open_rows else ""
+        return (f". Schedule and plan disagree: this sheet tags {v:g}\" doors and {_on(sheet)} states no door of "
+                f"that width (it states {listed}{also})")
+
+    def closets(v: float) -> str:
+        """A single door drawn at a closet the schedule calls a double door."""
+        said = []
+        for r in doubles:
+            for o in found or []:
+                if o["n"] != 1 or not any(width_of(t["text"]) == v for t in o["tags"]):
+                    continue
+                for name in sorted(_closet_names(r)):
+                    if any(w[0].upper() == name and _near(o, w, LABEL_IN * dl.sheet_scale(words)) for w in words):
+                        said.append(f". Schedule and plan disagree: {_on(r.get('sheet'))} calls {name} closets "
+                                    f"double doors, this sheet draws a single {v:g}\" door at {name}. Counted as drawn")
+        return "".join(dict.fromkeys(said))
     for v, places in sorted(widths.items()):
         link = link_width(v, rows)
         pairs = _paired(places)
-        settled = settle_pairs(found, v, places) if pairs and found is not None else None
+        settled = settle_pairs(found, v, places) if found is not None and (pairs or doubles) else None
         if settled is not None:
             for n, k in sorted(settled.items()):
                 if k:
+                    mark, said = link["mark"], link["words"] + against_schedule(v) + closets(v)
+                    if n == 2:      # a drawn pair is the type whose own row says it is a double door
+                        mark, said = None, link["words"]
+                        if len(doubles) == 1:
+                            mark = doubles[0]["mark"]
+                            said = (f"type {mark} in {_on(doubles[0].get('sheet'))}: its row reads closets, double "
+                                    f"door, and a pair is drawn")
                     out.append({"subject": _size_words(n, v), "class": "width", "kind_of": "door", "width_in": v,
-                                "count": k, "counted": True, "mark": link["mark"],
-                                "detail": f"settled by the door drawn at each tag; {link['words']}"})
+                                "count": k, "counted": True, "mark": mark,
+                                "detail": f"settled by the door drawn at each tag; {said}"})
             continue
         counted = not pairs
-        detail = link["words"]
+        detail = link["words"] + against_schedule(v) + closets(v)
         if pairs:
             detail = (f"{len(places)} tags read {printed_as[v]} and {pairs} of them stand side by side: whether two "
                       f"such tags are one door or two is not shown; {detail}")
@@ -269,7 +380,16 @@ def page_items(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
                                                 "like a door has neither a tag nor a printed width that agrees, so "
                                                 "the door count here is not complete"})
         elif found is not None:
-            out += untagged_items(found)
+            lifts = [o for o in found if o["sliding"] and not o["tags"]
+                     and any(re.match(r"ELEVATORS?\b", w[0].upper())
+                             and _near(o, w, ELEVATOR_IN * dl.sheet_scale(words)) for w in words)]
+            if lifts:
+                out.append({"subject": "Elevator doors", "class": "elevator", "kind_of": "door",
+                            "count": len(lifts), "counted": True, "mark": None,
+                            "detail": "sliding panels drawn beside an ELEVATOR label: elevator doors, not doors to "
+                                      "order, and in no door total"})
+            out += untagged_items([o for o in found if o not in lifts])
+            out += _marked_widths(found, rows)
         elif unread:
             out.append({"subject": "(all)", "class": "untagged", "kind_of": "door", "count": 0, "counted": False,
                         "mark": None, "detail": f"doors with no tag are not read on this sheet: {unread}, so the "
@@ -290,6 +410,9 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
                          for t in list(f.get("tags") or []) + [u[0] for u in f.get("unproven") or []]
                          if _MARK.match(t)})
     out: List[Dict[str, Any]] = []
+    differ: List[Dict[str, Any]] = []
+    looked = False                      # whether doors with no tag were looked for on any sheet
+    layers: List[bool] = []
     seen: set = set()
     for f in floors or []:
         p = f.get("arch_p") or {}
@@ -298,7 +421,11 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
             continue
         seen.add(sheet)
         try:
-            items = page_items(open_page(p), rows, listed, door_marks)
+            page = open_page(p)
+            items = page_items(page, rows, listed, door_marks)
+            layered = page_tags(page)[1]
+            layers.append(layered)
+            looked = looked or bool(door_marks and not layered)
         except Exception as e:                      # one sheet never sinks the pass
             log.exception("plan tags on %s not counted: %r", sheet, e)
             out.append({"kind": KIND, "sheet": sheet, "subject": "(all)", "track": track, "class": "unread",
@@ -307,7 +434,22 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
             continue
         from lib.plan_glyph_pass import _own_levels
         levels = [str(x) for x in p.get("typical_levels") or _own_levels(p)]
+        differ += [dict(it, sheet=sheet) for it in items if it["class"] == "schedule_plan"]
         for it in items:
-            out.append(dict(it, kind=KIND, sheet=sheet, track=track, floor=str(p.get("sheet_title") or ""),
+            if it["class"] != "schedule_plan":
+                out.append(dict(it, kind=KIND, sheet=sheet, track=track, floor=str(p.get("sheet_title") or ""),
                             levels=levels))
+    out += disagreements(differ, track)
+    if seen and not looked:                 # silence is an undercount nobody sees
+        if not any(f.get("kind") == "door" for f in families.values()):
+            why = "no door schedule was read"
+        elif not door_marks:
+            why = "the door schedule read for this set states no door sizes to know a door tag by"
+        elif layers and all(layers):
+            why = "its plans draw door tag layers, and doors with no tag are not read on such plans"
+        else:
+            why = "its floor plans could not be read for them"
+        out.append({"kind": KIND, "sheet": "(set)", "track": track, "subject": "(all)", "class": "untagged",
+                    "kind_of": "door", "count": 0, "counted": False, "mark": None, "floor": "", "levels": [],
+                    "detail": f"Doors with no tag were not looked for on this set: {why}"})
     return out
